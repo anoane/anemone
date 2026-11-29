@@ -7,7 +7,8 @@
  * compare_engine_capture.py holds to the reference's. Test support: no part of the engine.
  *
  * Contract:
- *   - The program is a thin one of program_prepare (model_seam.h) for steps of one row, its cards open and their state
+ *   - The program is a thin one of program_prepare (model_program.h) for steps of one row, its cards open and their
+ *     state
  *     set by arena_initialise. Its layers are ds41f_geometry.h's. The segment of a layer holds, in this order, the mix
  *     finish and the post of its attention site, the mix finish of its FFN site, one router select, the post of its
  *     FFN site with the combine (ds41f_hyper_connection.h, ds41f_router.h), or the fused launches that stand for them
@@ -59,7 +60,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/engram/engram.h"
-#include "engine/program/model_seam.h"
+#include "engine/program/program_records.h"
 #include "common/status.h"
 #include "support/capture_reader.h"
 

@@ -18,6 +18,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "models/model_entry.h"
+#include "models/model_program.h"
 #include "engine/backend/backend_seam.h"
 #include "engine/input/image/request_images.h"
 #include "engine/runtime/scheduler/front_end_seam.h"
@@ -27,9 +29,11 @@
 #include "engine/input/tokenizer/tokenizer.h"
 #include "support/byte_identity.h"
 #include "engine/runtime/scheduler/scheduler_internal.h" /* the driver the rows_landed sink reads the logits from */
-#include "models/deepseek_v41_flash/plan/model_v41.h" /* the plan record step_images_attach takes */
 #include "engine/runtime/scheduler/serving_cursor.h"
 #include "support/serving_fixture.h"
+#include "support/test_pretokenizer.h"
+#include "support/test_function_model.h"
+#include "support/engine_model_numbers.h"
 
 #define CONTEXT 256u
 #define PROMPT 5u
@@ -530,9 +534,10 @@ static void test_refusals(void)
 }
 
 /* engine_submit_forced's own refusals, each of a command engine_submit takes and runs to its end: on a serial engine
- * whose slot holds a prior command's tokens, whose driver takes images (attached without a tower: an input of no image
- * runs as text) and with the byte tables' tokenizer, a kept count (even, within the slot's reach), a reasoning budget,
- * images and forced tokens beyond the context (new tokens that fit) are refused, queuing nothing. */
+ * whose slot holds a prior command's tokens, whose driver takes images (the tests' function model's encoder, of no
+ * tower: an input of no image runs as text) and with the byte tables' tokenizer, a kept count (even, within the slot's
+ * reach), a reasoning budget, images and forced tokens beyond the context (new tokens that fit) are refused, queuing
+ * nothing. */
 static void test_forced_only_refusals(void)
 {
 	static const struct chat_images no_image; /* an input of no image */
@@ -545,20 +550,25 @@ static void test_forced_only_refusals(void)
 	};
 	context_text = "forced-only refusals";
 	struct inference_engine *const engine = opened(SERIAL);
-	struct ds41f_plan *const plan = calloc(1, sizeof(*plan));
+	/* the tests' function model's image plan of one session: its encoder enabled, of no tower */
+	const struct program_limits limits = { .context_token_limit = CONTEXT,
+					       .row_capacity =
+						       TEST_SERVING_ROWS,
+					       .session_capacity = 1u };
+	struct model_plan *plan = NULL;
+	const result_status planned =
+		test_function_model_image_plan_create(&limits, &plan);
 	uint64_t table_bytes = 0;
 	void *const tables = test_serving_tables(&table_bytes);
 	struct text_tokenizer *tokenizer = NULL;
-	if (plan != NULL) {
-		plan->limits.session_capacity = 1;
-		plan->vision.enabled = true;
-	}
 	uint32_t unused = 0;
 	const struct generation_command_record prior = command_of(FORCED);
 	const bool is_ready =
-		engine != NULL && plan != NULL && tables != NULL &&
-		tokenizer_open(tables, table_bytes, &tokenizer) == STATUS_OK &&
-		step_images_attach(engine->driver, plan,
+		engine != NULL && planned == STATUS_OK && tables != NULL &&
+		test_tokenizer_open(tables, table_bytes, &tokenizer) ==
+			STATUS_OK &&
+		step_images_attach(engine->driver,
+				   test_function_model_entry.encoder, plan,
 				   ARITHMETIC_CLASS_SM_80) == STATUS_OK &&
 		step_images_supported(engine->driver) &&
 		engine_submit(engine, &prior) == STATUS_OK &&
@@ -592,7 +602,7 @@ static void test_forced_only_refusals(void)
 			(void)pthread_mutex_lock(&engine->lock);
 			commands[KEPT].kept_token_count =
 				engine->slots[0].processed_count /
-				SERVING_KEPT_GRANULE * SERVING_KEPT_GRANULE;
+				TEST_KEPT_GRANULE * TEST_KEPT_GRANULE;
 			(void)pthread_mutex_unlock(&engine->lock);
 			expect(commands[KEPT].kept_token_count != 0,
 			       "the slot holds tokens to keep");
@@ -616,7 +626,7 @@ static void test_forced_only_refusals(void)
 	test_serving_close();
 	tokenizer_close(tokenizer);
 	free(tables);
-	free(plan);
+	test_function_model_entry.program->plan_destroy(plan);
 }
 
 /* An ordinary command after a forced one gives what it gives on a fresh engine. */

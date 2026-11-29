@@ -178,11 +178,15 @@ def load_corpus_tokens(tokenizer, corpus_directory, token_count):
     return torch.cat(pieces).unsqueeze(0)
 
 
+# exllamav3's InferParams field that holds the layers whose routed experts run on the processor (its expert offload)
+EXLLAMAV3_EXPERT_OFFLOAD_FIELD = "moe_cpu_offload"
+
+
 def load_model(arguments):
     from exllamav3 import Config, Model, Cache, Tokenizer
     from exllamav3.model.config import moe_cpu_layers, moe_cpu_split_sizes
     config = Config.from_directory(arguments.model)
-    config.infer_params.moe_cpu_offload = moe_cpu_layers(arguments.ram_layers)
+    setattr(config.infer_params, EXLLAMAV3_EXPERT_OFFLOAD_FIELD, moe_cpu_layers(arguments.ram_layers))
     if arguments.ram_split != "0":
         config.infer_params.moe_cpu_split = moe_cpu_split_sizes(arguments.ram_split)
     model = Model.from_config(config)

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * relaxed_linear_records.h: the records of the trunk products of class 80 in the RELAXED ORDER
- * (kernel_trunk_relaxed.cu), and the layout of every array they name. C11 and CUDA, of the engine
+ * (kernel_trunk_relaxed.cuh), and the layout of every array they name. C11 and CUDA, of the engine
  * linear_records.h alone.
  *
  * Contract:
@@ -41,7 +41,7 @@
  *     form's tiles: class 80's carried form, a block of 32 inputs summed by two instructions on a zero accumulator,
  *     chain = fma(p, 2^e, chain) over the blocks in ascending order, rounded once from 0 + chain: every output the
  *     bits of trunk_linear_quantized_<S> or trunk_linear_bfloat16_<S> (linear_records.h), at any
- *     row count (trunk_relaxed_card_test holds them byte for byte).
+ *     row count (the model's relaxed trunk card test holds them byte for byte).
  *   - Launches (grid[2] the splits; block[1] and block[2] 1; tiles of rows: ceil(row_count / rows of the instance)):
  *       kernel                                        grid[0]          grid[1]                     block[0]  shared
  *       trunk_relaxed_wide_quantized_<R>      tiles of rows    outputs / 128               256 or 128  (1)
@@ -54,7 +54,7 @@
  *     <R> is the rows of a tile of rows, RELAXED_WIDE_ROWS_SMALL or _LARGE (block of 128 or 256 threads);
  *     outputs is output_size[0] + output_size[1]. (1) RELAXED_WIDE_SHARED_BYTES(R, input_size); (2) 16
  *     bytes a thread. Above 16 tiles of rows a wide block takes its place in chunks of 16 row tiles, each chunk
- *     taking every block of outputs in turn (kernel_trunk_relaxed.cu, relaxed_block_place_of). A k_split_count of
+ *     taking every block of outputs in turn (kernel_trunk_relaxed.cuh, relaxed_block_place_of). A k_split_count of
  *     1 has grid[2] 1 and no reduce launch; above 1 the wide launch writes the partial sums and the reduce launch
  *     the outputs.
  *   - Sizes: every output_size a multiple of RELAXED_WIDE_OUTPUTS (each block of 128 outputs lies in one
@@ -71,8 +71,8 @@
 #include <stdint.h>
 
 #include "linear_records.h"
+#include "engine/library/product_records.h"
 
-#define KERNEL_FILE_TRUNK_RELAXED "kernel_trunk_relaxed"
 #define KERNEL_RELAXED_WIDE_QUANTIZED_SMALL "trunk_relaxed_wide_quantized_64"
 #define KERNEL_RELAXED_WIDE_QUANTIZED_LARGE "trunk_relaxed_wide_quantized_128"
 #define KERNEL_ORDERED_WIDE_QUANTIZED_SMALL "trunk_ordered_wide_quantized_64"

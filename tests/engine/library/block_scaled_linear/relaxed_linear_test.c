@@ -54,6 +54,9 @@
 #define STEP_BYTES (16ull + TEST_ROWS * 16ull)
 #define CONE_LAYER 30u /* a decoder layer */
 #define FRONT_LAYER 19u /* not one */
+/* the cone: a model's decoder layers, 20 to 39 */
+#define TEST_CONE_FIRST_LAYER 20u
+#define TEST_CONE_LAYER_COUNT 20u
 #define DECODE_ROWS 8u
 #define STEP_SHORTFALL 16u /* a step range this much short */
 
@@ -487,7 +490,7 @@ static void test_cone(void)
 	expect(relaxed_trunk_quantized_prepare(&quantized, ARENA_BYTES,
 					       &kernels, launches,
 					       &count) == STATUS_OK &&
-		       relaxed_trunk_cone_set(&kernels, step, CONE_LAYER,
+		       relaxed_trunk_cone_set(&kernels, step, CONE_LAYER, TEST_CONE_FIRST_LAYER, TEST_CONE_LAYER_COUNT,
 					      ARENA_BYTES,
 					      &launches[0]) == STATUS_OK,
 	       "an ordered quantized launch takes the cone");
@@ -495,17 +498,19 @@ static void test_cone(void)
 	expect(quantized_record.step_offset == STEP_OFFSET && quantized_record.cone_layer == CONE_LAYER &&
 		       quantized_record.row_count == TEST_ROWS,
 	       "the quantized record holds the step area and the layer");
-	expect(relaxed_trunk_cone_set(&kernels, step, FRONT_LAYER, ARENA_BYTES,
+	expect(relaxed_trunk_cone_set(&kernels, step, FRONT_LAYER,
+				      TEST_CONE_FIRST_LAYER, TEST_CONE_LAYER_COUNT, ARENA_BYTES,
 				      &launches[0]) ==
 			       STATUS_INVALID_ARGUMENT &&
 		       relaxed_trunk_cone_set(&kernels, short_step, CONE_LAYER,
+					      TEST_CONE_FIRST_LAYER, TEST_CONE_LAYER_COUNT,
 					      ARENA_BYTES, &launches[0]) ==
 			       STATUS_INVALID_ARGUMENT,
 	       "the cone refuses a front layer and a short step area");
 	bfloat16.is_ordered = 1;
 	expect(relaxed_trunk_bfloat16_prepare(&bfloat16, ARENA_BYTES, &kernels,
 					      launches, &count) == STATUS_OK &&
-		       relaxed_trunk_cone_set(&kernels, step, CONE_LAYER,
+		       relaxed_trunk_cone_set(&kernels, step, CONE_LAYER, TEST_CONE_FIRST_LAYER, TEST_CONE_LAYER_COUNT,
 					      ARENA_BYTES,
 					      &launches[0]) == STATUS_OK,
 	       "an ordered bfloat16 launch takes the cone");
@@ -521,7 +526,8 @@ static void test_cone(void)
 	       "a decode launch");
 	memcpy(&quantized_record, launches[0].argument, sizeof(quantized_record));
 	const uint32_t decode_kernel = launches[0].kernel;
-	expect(relaxed_trunk_cone_set(&kernels, step, CONE_LAYER, ARENA_BYTES,
+	expect(relaxed_trunk_cone_set(&kernels, step, CONE_LAYER,
+				      TEST_CONE_FIRST_LAYER, TEST_CONE_LAYER_COUNT, ARENA_BYTES,
 				      &launches[0]) == STATUS_OK &&
 		       launches[0].kernel == decode_kernel &&
 		       memcmp(launches[0].argument, &quantized_record,

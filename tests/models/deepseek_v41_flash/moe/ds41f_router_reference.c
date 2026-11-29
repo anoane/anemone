@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 
 #define EXPERTS DS41F_EXPERTS
 #define PICKS DS41F_EXPERTS_PER_ROW

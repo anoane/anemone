@@ -9,7 +9,7 @@ ENGRAM_IO_ENGINE_SOURCES := source/engine/engram/engram.c source/engine/engram/e
                             source/engine/storage/io/storage_direct_linux.c source/engine/formats/pack/pack.c \
                             source/engine/formats/digest/pack_digest.c source/common/status.c source/common/hooks.c \
                             source/engine/formats/weights/weight_format.c source/engine/library/exl3/exl3.c \
-                            source/engine/library/exl3/exl3_layout.c source/engine/library/prepare_checks.c \
+                            source/engine/formats/weights/exl3_storage.c source/engine/library/prepare_checks.c \
                             source/engine/engram/engram_hot.c source/common/sha256.c
 ENGRAM_IO_BENCH_OBJECTS := $(patsubst %.c,build/release/%.o,$(ENGRAM_IO_BENCH_SOURCES) $(ENGRAM_IO_ENGINE_SOURCES))
 build/release/tools/measure/%.o: tools/measure/%.c tools/measure/engram_io_bench.h Makefile \

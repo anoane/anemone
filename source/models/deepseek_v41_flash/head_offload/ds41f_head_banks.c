@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Immutable startup copies of the target-head records; bank0 and non-THIN launch tables are shared. */
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "ds41f_head.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 #include "engine/library/tensor_parallel/peer_row_copy.h"
 #include "common/hooks.h"
-#include "engine/runtime/step/step.h"
+#include "engine/program/program_attach.h"
 
 #define HEAD_PATCH_RECORDS (DS41F_HEAD_SAMPLE * DS41F_HEAD_RANKS + 1u)
 #define OK STATUS_OK

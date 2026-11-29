@@ -7,7 +7,7 @@
  * Contract:
  *   - A card's step area is one struct step_block and, right behind it, row_capacity row records: row r at
  *     the area's offset plus STEP_BLOCK_BYTES_VALUE plus r STEP_ROW_BYTES_VALUE. row_capacity is the plan's and
- *     the program names the area's offset on each card (model_seam.h). Before a step's first launch the host writes
+ *     the program names the area's offset on each card (model_program.h). Before a step's first launch the host writes
  *     the block and rows 0 .. row_count - 1 and uploads them to every card; the rows behind keep a row an earlier
  *     step checked, or the zeros the arena began with. The verification launch writes a draft step area and its
  *     one-row views on the result card in the step it answers, before the draft launches read them. The host's
@@ -23,7 +23,8 @@
  *   - A row: a position from 0 to the context limit less 1; a token id below the vocabulary; a session slot below
  *     the plan's session capacity; flags of STEP_ROW_* only; the rows of one session its next positions,
  *     ascending and consecutive. A step's rows are all front rows or none, and a front row asks for no logits
- *     (model_seam.h: a front step). The step driver holds every row to this before the upload: kernels check nothing.
+ *     (model_program.h: a front step). The step driver holds every row to this before the upload: kernels check
+ *     nothing.
  *   - The session settings lie at an offset of the card that samples, slot s at s STEP_SESSION_BYTES,
  *     uploaded when they change and read by the sampler for every row of the slot: seed, temperature and top_p as
  *     front_end_seam.h defines them (a draw keyed by seed, position and token; temperature 0 takes the argmax).
@@ -57,7 +58,7 @@
 #define STEP_ROW_LOGITS \
 	0x1u /* flag: the head computes this row's logits, the sampler draws */
 #define STEP_ROW_FRONT \
-	0x2u /* flag: only the program's front runs for the row (model_seam.h) */
+	0x2u /* flag: only the program's front runs for the row (model_program.h) */
 #define STEP_ROW_PADDED \
 	0x20u /* headless prefill: fixed-capacity chunk, unused rows stay inactive   \
          */
@@ -193,5 +194,38 @@ RECORD_HAS(step_session, STEP_SESSION_BYTES);
 RECORD_HAS(step_result, STEP_RESULT_BYTES);
 RECORD_HAS(step_row_result, STEP_ROW_RESULT_BYTES);
 RECORD_HAS(step_round, STEP_ROUND_BYTES);
+
+#define LINEAR_MAXIMUM_ROWS \
+	8u /* rows of one thin trunk launch (a group of a wide one); columns of
+                                                     one job */
+#define LINEAR_WIDE_MOST_ROWS \
+	1024u /* rows of one wide trunk launch: a wide step's chunk */
+#define EXPERT_JOB_BYTES 96u
+
+/* One routed expert with every row of the batch that is routed to it: an entry of the job table of the two expert
+ * kernels, which a launch reads at jobs_offset, 96 grid[1] bytes. The rows are the columns of the tensor-core
+ * instruction, so the expert is read once whatever their number.
+ *   - row_count is 0 to LINEAR_MAXIMUM_ROWS. A job of 0 rows is empty: nothing else of it is read, and
+ *     its blocks read and write nothing more. A launch may so keep one grid for every number of routed experts.
+ *   - Column c below row_count carries the pair pair_index[c] = row * pairs_per_row + slot, slot counting the
+ *     routed experts of that row in ascending expert order, and its route weight. Every pair_index in use is below
+ *     the launch's pair_count, and no pair stands in two columns of one launch. The entries from row_count on are
+ *     not read; zero keeps a table's bytes the same in every run.
+ *   - The three offsets are the expert's matrices, each stored as WEIGHT_FORMAT_E2M1_SCALED: gate and up
+ *     of output_size by input_size of the gate-up record, down of the down record's. The gate-up kernel reads
+ *     the first two whole (output_size * input_size / 2 + output_size * input_size / 32 bytes), down the third.
+ *   - expert: the routed expert's index (the routers write it; the tensor-core MoE's mixed widths read it,
+ *     exl3_tc_records.h; the other kernels do not). */
+struct expert_job_record {
+	uint64_t gate_offset;
+	uint64_t up_offset;
+	uint64_t down_offset;
+	uint32_t row_count;
+	uint32_t expert;
+	uint32_t pair_index[LINEAR_MAXIMUM_ROWS];
+	float route_weight[LINEAR_MAXIMUM_ROWS];
+};
+
+RECORD_HAS(expert_job_record, EXPERT_JOB_BYTES);
 
 #endif

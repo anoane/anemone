@@ -116,7 +116,7 @@ struct context {
 	bool drops_thinking; /* the option, unless a message has tools */
 	bool is_checking_only; /* tools or calls the encoder reads but does not write */
 	struct tool_result
-		*tool_results; /* MODEL_PROMPT_MOST_TOOL_CALLS of each */
+		*tool_results; /* DS41F_PROMPT_MOST_TOOL_CALLS of each */
 	struct call_identifier *
 		call_identifiers; /* those of the last assistant message that made calls, sorted */
 	uint32_t identifier_count;
@@ -334,7 +334,7 @@ static void write_calls(struct context *context, struct json_value calls)
 	    read_fields(context, fields[FIELD_FUNCTION], function);
 	    if (!is_kind(function[FIELD_NAME], '"') ||
 		function[FIELD_ARGUMENTS].text == NULL ||
-		count == MODEL_PROMPT_MOST_TOOL_CALLS ||
+		count == DS41F_PROMPT_MOST_TOOL_CALLS ||
 		holds(context, function[FIELD_NAME], NAMESPACE_SEPARATOR,
 		      true) ||
 		(fields[FIELD_NAMESPACE].text != NULL &&
@@ -377,14 +377,15 @@ static void write_parts(struct context *context, struct json_value parts, size_t
 				    is_kind(fields[FIELD_IMAGE_URL], '"') ?
 					    fields[FIELD_IMAGE_URL] :
 					    image[FIELD_URL];
-			    if (trusted->image_count == IMAGE_MAX_IMAGES ||
+			    if (trusted->image_count ==
+					MODEL_PROMPT_MOST_IMAGES ||
 				context->writer->length >
 					TOKENIZER_MAXIMUM_TEXT_BYTES) {
 				    refuse(context,
 					   "the number of images exceeds the request bound");
 			    } else {
 				    trusted->images[trusted->image_count++] =
-					    (struct chat_template_image){
+					    (struct model_prompt_image){
 						    url.begin, url.end,
 						    (uint32_t)context->writer
 							    ->length
@@ -439,7 +440,7 @@ static void keep_call_identifiers(struct context *context, struct json_value cal
     context->scratch.used = 0;
     context->identifier_count = 0;
     for (size_t cursor = calls.begin, index = 0;
-	 is_kind(calls, '[') && index < MODEL_PROMPT_MOST_TOOL_CALLS &&
+	 is_kind(calls, '[') && index < DS41F_PROMPT_MOST_TOOL_CALLS &&
 	 json_next(calls, &cursor, NULL, &call);
 	 index++) {
 	    read_fields(context, call, fields);
@@ -506,7 +507,7 @@ static void write_user(struct context *context, const struct entry *entry)
 	    read_fields(context, message, fields);
 	    const bool is_tool = is_string_of(context, fields[FIELD_ROLE],
 					      role_names[ROLE_TOOL]);
-	    if (is_tool && result_count == MODEL_PROMPT_MOST_TOOL_CALLS) {
+	    if (is_tool && result_count == DS41F_PROMPT_MOST_TOOL_CALLS) {
 		    refuse(context,
 			   "a merged user message holds not too many tool results");
 		    return;
@@ -649,14 +650,14 @@ static void write_entry(struct context *context, uint32_t index)
 			const struct json_bytes signature = json_unescape(
 				&context->scratch, next_fields[FIELD_NAME]);
 			const size_t prefix_bytes =
-				strlen(SERVER_SIGNATURE_PREFIX);
+				strlen(MODEL_PROMPT_SIGNATURE_PREFIX);
 			/* The server writes the prefix and the effort's decimal digits (at most 100): a checked parse
 			 * of at most EFFORT_SIGNATURE_DIGITS digits, defined for any client-supplied signature. */
 			if (signature.count > prefix_bytes &&
 			    signature.count <=
 				    prefix_bytes + EFFORT_SIGNATURE_DIGITS &&
 			    memcmp(signature.data,
-				   SERVER_SIGNATURE_PREFIX,
+				   MODEL_PROMPT_SIGNATURE_PREFIX,
 				   prefix_bytes) == 0) {
 				uint32_t parsed = 0;
 				bool digits = true;
@@ -839,9 +840,9 @@ render_prompt(const char *messages_json, size_t messages_byte_count,
     if (messages_json == NULL || options == NULL || prompt_out == NULL ||
 	prompt_byte_count_out == NULL ||
 	(tools_json == NULL && tools_byte_count > 0) ||
-	messages_byte_count > MODEL_PROMPT_MOST_INPUT_BYTES ||
+	messages_byte_count > DS41F_PROMPT_MOST_INPUT_BYTES ||
 	tools_byte_count >
-		MODEL_PROMPT_MOST_INPUT_BYTES - messages_byte_count ||
+		DS41F_PROMPT_MOST_INPUT_BYTES - messages_byte_count ||
 	options->reasoning_effort < DS41F_CHAT_TEMPLATE_LOWEST_EFFORT ||
 	options->reasoning_effort > DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT) {
 	    return STATUS_INVALID_ARGUMENT;
@@ -868,7 +869,7 @@ render_prompt(const char *messages_json, size_t messages_byte_count,
 		    NULL :
 		    malloc((message_count + 1u) * sizeof(struct entry) +
 			   scratch_bytes +
-			   MODEL_PROMPT_MOST_TOOL_CALLS *
+			   DS41F_PROMPT_MOST_TOOL_CALLS *
 				   (sizeof(struct tool_result) +
 				    sizeof(struct call_identifier)));
     if (entries == NULL) {
@@ -877,23 +878,22 @@ render_prompt(const char *messages_json, size_t messages_byte_count,
     struct tool_result *const tool_results = (struct tool_result *)(entries + message_count + 1u);
     struct call_identifier *const call_identifiers =
 	    (struct call_identifier *)(tool_results +
-				       MODEL_PROMPT_MOST_TOOL_CALLS);
+				       DS41F_PROMPT_MOST_TOOL_CALLS);
     struct json_writer writer = {prompt_out, prompt_capacity, 0};
     struct model_prompt_spans trusted = { 0 };
-    struct context context = {
-	    .options = options,
-	    .writer = &writer,
-	    .messages = messages,
-	    .tools = tools,
-	    .entries = entries,
-	    .last_user_index = -1,
-	    .tool_results = tool_results,
-	    .call_identifiers = call_identifiers,
-	    .trusted = trusted_out != NULL ? &trusted : NULL,
-	    .scratch = { (char *)(call_identifiers +
-				  MODEL_PROMPT_MOST_TOOL_CALLS),
-			 scratch_bytes, 0, false }
-    };
+    struct context context = { .options = options,
+			       .writer = &writer,
+			       .messages = messages,
+			       .tools = tools,
+			       .entries = entries,
+			       .last_user_index = -1,
+			       .tool_results = tool_results,
+			       .call_identifiers = call_identifiers,
+			       .trusted = trusted_out != NULL ? &trusted : NULL,
+			       .scratch = {
+				       (char *)(call_identifiers +
+						DS41F_PROMPT_MOST_TOOL_CALLS),
+				       scratch_bytes, 0, false } };
     read_messages(&context);
     bool has_tools = false;
     for (uint32_t index = 0; index < context.entry_count; index++) {

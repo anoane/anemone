@@ -5,11 +5,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 
 #include "engine/formats/pack/tokenizer_tables_pack.h"
+#include "engine/storage/load/loader.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
 #include "support/pack_builder.h"
+
+/* The binder over a view of a load, as the cli fills it from the layout and the result. */
+MUST_CHECK static result_status tables_match(const struct pack_record *pack,
+					     const struct load_layout *layout,
+					     const struct load_result *loaded,
+					     const void *external,
+					     uint64_t byte_count)
+{
+	const struct pack_tables_view view = { layout->byte_offset_of_extent,
+					       layout->card_of_extent,
+					       layout->extent_count,
+					       layout->host_byte_count,
+					       loaded->host_arena };
+	return tokenizer_tables_match(pack, &view, external, byte_count);
+}
 
 #define TABLE_NAME "front_end.tables"
 #define OTHER_NAME "other_end.tables"
@@ -103,17 +120,16 @@ static void test_binding(bool present, uint32_t element_type, bool matrix_shape)
 			element_type != PACK_ELEMENT_UINT8 || matrix_shape ?
 				   STATUS_CORRUPT_PACK :
 				   STATUS_OK;
-		expect(tokenizer_tables_match(pack, layout, &loaded, external,
-					      sizeof(external)),
+		expect(tables_match(pack, layout, &loaded, external,
+				    sizeof(external)),
 		       expected,
 		       "absence and valid-but-incompatible metadata are refused");
 		if (expected == STATUS_OK) {
 			for (size_t position = 0; position < sizeof(external);
 			     position++) {
 				external[position] ^= 1;
-				expect(tokenizer_tables_match(pack, layout,
-							      &loaded, external,
-							      sizeof(external)),
+				expect(tables_match(pack, layout, &loaded,
+						    external, sizeof(external)),
 				       STATUS_INVALID_ARGUMENT,
 				       "every external byte is bound");
 				external[position] ^= 1;
@@ -122,41 +138,34 @@ static void test_binding(bool present, uint32_t element_type, bool matrix_shape)
 			struct load_result wrong_loaded = loaded;
 			uint64_t bad_offset = UINT64_MAX;
 			uint32_t bad_card = 0;
-			expect(tokenizer_tables_match(pack, layout, &loaded,
-						      external,
-						      sizeof(external) - 1),
+			expect(tables_match(pack, layout, &loaded, external,
+					    sizeof(external) - 1),
 			       STATUS_INVALID_ARGUMENT, "length mismatch");
 			wrong_layout.byte_offset_of_extent = &bad_offset;
-			expect(tokenizer_tables_match(pack, &wrong_layout,
-						      &loaded, external,
-						      sizeof(external)),
+			expect(tables_match(pack, &wrong_layout, &loaded,
+					    external, sizeof(external)),
 			       STATUS_CORRUPT_PACK,
 			       "overflowing host offset is never dereferenced");
 			wrong_layout = *layout;
 			wrong_layout.card_of_extent = &bad_card;
-			expect(tokenizer_tables_match(pack, &wrong_layout,
-						      &loaded, external,
-						      sizeof(external)),
+			expect(tables_match(pack, &wrong_layout, &loaded,
+					    external, sizeof(external)),
 			       STATUS_CORRUPT_PACK,
 			       "device placement is never dereferenced as host");
 			wrong_layout = *layout;
 			wrong_layout.host_byte_count--;
-			expect(tokenizer_tables_match(pack, &wrong_layout,
-						      &loaded, external,
-						      sizeof(external)),
+			expect(tables_match(pack, &wrong_layout, &loaded,
+					    external, sizeof(external)),
 			       STATUS_CORRUPT_PACK, "short loaded extent");
 			wrong_loaded.host_arena = NULL;
-			expect(tokenizer_tables_match(pack, layout,
-						      &wrong_loaded, external,
-						      sizeof(external)),
+			expect(tables_match(pack, layout, &wrong_loaded,
+					    external, sizeof(external)),
 			       STATUS_CORRUPT_PACK, "missing loaded owner");
-			expect(tokenizer_tables_match(NULL, layout, &loaded,
-						      external,
-						      sizeof(external)),
+			expect(tables_match(NULL, layout, &loaded, external,
+					    sizeof(external)),
 			       STATUS_INVALID_ARGUMENT, "missing pack");
-			expect(tokenizer_tables_match(pack, layout, &loaded,
-						      external,
-						      sizeof(external)),
+			expect(tables_match(pack, layout, &loaded, external,
+					    sizeof(external)),
 			       STATUS_OK, "restored external bytes bind again");
 		}
 	}

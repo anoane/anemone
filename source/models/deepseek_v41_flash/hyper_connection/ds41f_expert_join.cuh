@@ -17,6 +17,7 @@
 #include "ds41f_hyper_connection.cuh"
 
 #include "engine/library/moe/expert_producer_records.h"
+#include "ds41f_expert_join_records.h"
 
 #define DS41F_JOIN_STREAMS DS41F_HYPER_STREAMS
 #define DS41F_JOIN_VALUES DS41F_EXPERT_JOIN_VALUES

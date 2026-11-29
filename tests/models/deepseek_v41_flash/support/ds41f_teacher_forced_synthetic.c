@@ -8,6 +8,7 @@
  * of a card lie at the same offsets on both cards.
  */
 #include "ds41f_teacher_forced_synthetic.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_expert_join_records.h"
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -756,9 +757,15 @@ void ds41f_test_synthetic_program_build(struct ds41f_test_synthetic_program *mad
 		.cards = made->cards,
 		.segments = made->segments,
 		.hand_offs = made->hand_offs,
-		.limits = { DS41F_CONTEXT_GRANULE, 1, 1, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED,
-			    CMP_ORDER_REFERENCE, 0, 0, 0 },
+		.limits = { DS41F_CONTEXT_GRANULE,
+			    1,
+			    1,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    0,
+			    { { 0, 0 } } },
 		.card_count = CARDS,
 		.segment_count = DS41F_TEST_SYNTHETIC_SEGMENTS,
 		.hand_off_count = DS41F_TEST_SYNTHETIC_HAND_OFFS,
@@ -822,22 +829,23 @@ bool ds41f_test_synthetic_cards_set(struct device_card **cards,
 	    held = backend->card_open(card, ARENA_BYTES, &cards[card]) ==
 			   STATUS_OK &&
 		   ds41f_hyper_kernels_prepare(backend, cards[card],
-					 &kernels[card].hyper) == STATUS_OK &&
-		   router_kernels_prepare(backend, cards[card],
-					  &kernels[card].router) == STATUS_OK &&
+					       &kernels[card].hyper) ==
+			   STATUS_OK &&
+		   ds41f_router_kernels_prepare(backend, cards[card],
+						&kernels[card].router) ==
+			   STATUS_OK &&
 		   ds41f_engram_rows_kernels_prepare(backend, cards[card],
-					       &kernels[card].engram) ==
+						     &kernels[card].engram) ==
 			   STATUS_OK &&
 		   ds41f_site_front_kernels_prepare(backend, cards[card],
-					      &kernels[card].fronts) ==
+						    &kernels[card].fronts) ==
 			   STATUS_OK &&
-		   ds41f_attention_output_kernels_prepare(backend, cards[card],
-						    ARITHMETIC_CLASS_SM_80,
-						    &kernels[card].outputs) ==
-			   STATUS_OK &&
-		   expert_fused_kernels_prepare(backend, cards[card],
-						ARITHMETIC_CLASS_SM_80,
-						&kernels[card].joins) ==
+		   ds41f_attention_output_kernels_prepare(
+			   backend, cards[card], ARITHMETIC_CLASS_SM_80,
+			   &kernels[card].outputs) == STATUS_OK &&
+		   ds41f_expert_join_kernels_prepare(backend, cards[card],
+						     ARITHMETIC_CLASS_SM_80,
+						     &kernels[card].joins) ==
 			   STATUS_OK &&
 		   backend->kernel_prepare(cards[card], KERNEL_FILE_FILL,
 					   KERNEL_FILL_WORDS, FILL_RECORD_BYTES,

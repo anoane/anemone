@@ -16,7 +16,10 @@ Reported:
     it that hold none (a model's part folders); source/main.c alone lies at the root;
   - a name used twice in source/, tests/ and generated/: a kernel module and a test program are named by it, and an
     include spelled from its root finds one file;
-  - no engine file at all, and a top-level directory this tool does not know, where code would be checked by nothing.
+  - no engine file at all, and a top-level directory this tool does not know, where code would be checked by nothing;
+  - a model's file in source/, tests/ or generated/ (below models/<model>/) whose name does not start with the model's
+    prefix and an underscore (its module.mk's MODEL_PREFIX_<model>; module.mk itself aside): two models build into
+    one tree, and a kernel module and a test program are named by their files.
 There is no limit on lines (the owner, 2026-10-25): the code is as long as what it needs.
 
 Check tool: not part of the engine.
@@ -67,6 +70,19 @@ def lines_checked(root, path, problems):
         problems.append(f"{path}: not UTF-8 text")
 
 
+def model_prefixes(root):
+    """{model: prefix} of each source/models/<model>/module.mk that names MODEL_PREFIX_<model>"""
+    prefixes, folder = {}, os.path.join(root, "source", "models")
+    for model in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+        path = os.path.join(folder, model, MODULE_FILE)
+        if os.path.isfile(path):
+            with open(path, encoding = "utf8") as handle:
+                found = re.search(rf"^MODEL_PREFIX_{model}\s*:?=\s*(\S+)", handle.read(), re.M)
+            if found:
+                prefixes[model] = found[1]
+    return prefixes
+
+
 def module_folder(root, path):
     """The folder of the module.mk nearest above path below source/, or None."""
     folder = os.path.dirname(path)
@@ -83,6 +99,7 @@ def main():
         return EXIT_STATUS_USAGE
     root = sys.argv[1]
     problems, engine_count, test_count, names = [], 0, 0, {}
+    prefixes = model_prefixes(root)
     for top, accepted_name, kinds, lines in CHECKED_DIRECTORIES:
         for path in files_under(root, top):
             name = os.path.basename(path)
@@ -100,6 +117,9 @@ def main():
                 problems.append(f"{path}: in no module: no {MODULE_FILE} in its folder or above it below source/")
             if name in names:
                 problems.append(f"{path}: the name of {names[name]}: a name is the tree's once")
+            model = next((model for model in prefixes if path.startswith(f"{top}/models/{model}/")), None)
+            if model and not name.startswith(prefixes[model] + "_"):
+                problems.append(f"{path}: a file of the model {model} without its prefix {prefixes[model]}_")
             names.setdefault(name, path)
             if lines:
                 lines_checked(root, path, problems)

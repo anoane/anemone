@@ -1,0 +1,89 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * gpu_splits.c: the GPU splits' table, in the codes' order, and the lookup by --placement's name.
+ */
+#include "gpu_splits.h"
+
+#include <stddef.h>
+#include <string.h>
+
+#include "machine_topology.h"
+
+const struct gpu_split gpu_splits[GPU_SPLITS] = {
+	[GPU_SPLIT_PP5] = { .name = "pp5",
+			    .shape = GPU_SPLIT_PIPELINE,
+			    .card_count = MACHINE_MOST_CARDS,
+			    .weights_family = WEIGHTS_ORIGINAL },
+	[GPU_SPLIT_TP5] = { .name = "tp5",
+			    .shape = GPU_SPLIT_TENSOR,
+			    .card_count = MACHINE_MOST_CARDS,
+			    .weights_family = WEIGHTS_ORIGINAL },
+	[GPU_SPLIT_TP4_PRO] = { .name = "tp4_pro",
+				.shape = GPU_SPLIT_TENSOR,
+				.card_count = MACHINE_MOST_CARDS,
+				.group_ranks = GPU_SPLIT_TP4_RANKS,
+				.tail_on_pro = true,
+				.weights_family = WEIGHTS_ORIGINAL },
+	[GPU_SPLIT_TP2_PP2_PRO] = { .name = "tp2_pp2_pro",
+				    .shape = GPU_SPLIT_TENSOR,
+				    .card_count = MACHINE_MOST_CARDS,
+				    .group_ranks = GPU_SPLIT_TP2_RANKS,
+				    .tail_on_pro = true,
+				    .weights_family = WEIGHTS_ORIGINAL },
+	[GPU_SPLIT_TP2_SINGLE_SINGLE_PRO] = { .name = "tp2_single_single_pro",
+					      .shape = GPU_SPLIT_TENSOR,
+					      .card_count = MACHINE_MOST_CARDS,
+					      .group_ranks =
+						      GPU_SPLIT_TP2_RANKS,
+					      .tail_on_pro = true,
+					      .weights_family =
+						      WEIGHTS_ORIGINAL },
+	[GPU_SPLIT_TP4_EXL3] = { .name = "tp4_exl3",
+				 .shape = GPU_SPLIT_TENSOR,
+				 .card_count = MACHINE_CMP_CARDS,
+				 .group_ranks = GPU_SPLIT_TP4_RANKS,
+				 .weights_family = WEIGHTS_EXL3 },
+};
+
+const struct gpu_split *gpu_split_named(const char *name)
+{
+	for (uint32_t split = 0; name != NULL && split < GPU_SPLITS; split++)
+		if (strcmp(name, gpu_splits[split].name) == 0)
+			return &gpu_splits[split];
+	return NULL;
+}
+
+result_status gpu_split_cards_select(
+	const struct gpu_split *split, const struct backend_operations *backend,
+	uint32_t cards_found, uint32_t card_order_out[BACKEND_MAXIMUM_CARDS],
+	uint32_t *card_count_out)
+{
+	if (split == NULL || backend == NULL || card_order_out == NULL ||
+	    card_count_out == NULL || cards_found > BACKEND_MAXIMUM_CARDS)
+		return STATUS_INVALID_ARGUMENT;
+	if (split->card_count != MACHINE_CMP_CARDS) {
+		for (uint32_t card = 0; card < cards_found; card++)
+			card_order_out[card] = card;
+		*card_count_out = cards_found;
+		return STATUS_OK;
+	}
+	uint32_t selected[MACHINE_CMP_CARDS], count = 0;
+	for (uint32_t ordinal = 0; ordinal < cards_found; ordinal++) {
+		struct card_description_record description = { 0 };
+		const result_status status =
+			backend->card_describe(ordinal, &description);
+		if (status != STATUS_OK)
+			return status;
+		if (description.arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
+		    strstr(description.name, "CMP") == NULL)
+			continue;
+		if (count == MACHINE_CMP_CARDS)
+			return STATUS_UNSUPPORTED;
+		selected[count++] = ordinal;
+	}
+	if (count != MACHINE_CMP_CARDS)
+		return STATUS_UNSUPPORTED;
+	(void)memcpy(card_order_out, selected, sizeof(selected));
+	*card_count_out = count;
+	return STATUS_OK;
+}

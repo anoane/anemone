@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * ds41f_program_walk.c: stage hand-offs, visits, leases, program_prepare and its modes, the image program,
- * program_destroy (split from model_v41_program.c by whole items).
+ * program_destroy.
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -37,6 +40,7 @@
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
 #include "models/deepseek_v41_flash/vision/ds41f_image_routing.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
+#include "engine/library/moe/moe_dispatch.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
 #include "engine/library/sampling/sampler.h"
 #include "engine/library/sampling/sampler_shard_records.h"
@@ -71,7 +75,8 @@ static void stage_hand_off(struct ds41f_builder *b, uint32_t card)
 	b->stage++;
 }
 
-/* Whether the walk's unit on card begins a visit (model_seam.h) that holds a layer: the embedding where layer 0 goes on
+/* Whether the walk's unit on card begins a visit (model_program.h) that holds a layer: the embedding where layer 0 goes
+ * on
  * on its card, or a layer on another card than the unit before. */
 static bool visit_begins_layers(const struct ds41f_builder *b, uint32_t unit,
 				uint32_t card)
@@ -204,7 +209,7 @@ MUST_CHECK result_status ds41f_steps_over(struct ds41f_builder *b,
 	return status;
 }
 
-/* A chunk's walk (model_seam.h): a wide program's (WIDE, agent H's B) the embedding, layers 0 to 19 and layer 20's
+/* A chunk's walk (model_program.h): a wide program's (WIDE, agent H's B) the embedding, layers 0 to 19 and layer 20's
  * front; a full program's every layer, no head (its steps carry no row of logits: the engine leaves a prompt's last
  * rows to thin steps). A card's step segment holds each slab's rotation step; the embedding is one launch over the
  * chunk; a layer is one segment (its experts resident). Of a layer every launch that reads no state runs over the
@@ -213,8 +218,8 @@ MUST_CHECK result_status ds41f_steps_over(struct ds41f_builder *b,
  * it reads: the n-gram rows, engram.wkv and the gate; the mix and finish; the quantization, wq_a with wkv, a source's
  * compressor products, qr alone (ds41f_attention_state.h), wq_b, the indexer's and its weights; then each slab's state
  * writes, scan and core in slab order, so that a slab's attention finishes before the next slab's state writes, as
- * consecutive thin steps would, the queries of each span of 8 slabs (a span's arrays, model_v41.h) ahead of its first
- * slab; wo_a, wo_b and the post; the FFN (wide_ffn_launches). Layer 20's front (its
+ * consecutive thin steps would, the queries of each span of 8 slabs (a span's arrays, ds41f_tensors.h) ahead of its
+ * first slab; wo_a, wo_b and the post; the FFN (wide_ffn_launches). Layer 20's front (its
  * state writes) is a segment of its own behind which its copies go, as in a thin program; a wide walk ends there,
  * every segment a front step's; a full walk takes the rest of layer 20 (the front of all slabs has written every
  * window, pool entry and key the rest reads, and QUERY_NORMED is a chunk's), then its FFN and later copies. */
@@ -322,7 +327,7 @@ MUST_CHECK static result_status chunk_walk(struct ds41f_builder *b,
 	return status;
 }
 
-/* The program's leases (model_seam.h): on each card, of each index layer's selection and of the candidates, from the
+/* The program's leases (model_program.h): on each card, of each index layer's selection and of the candidates, from the
  * visit that writes them (the index layer, layer 20) or takes them in (the card's first behind the writer, where
  * their hand-off goes up, whether or not it reads them) to the last visit of the card that reads them (the group's
  * layers, the candidate readers), where those two differ. */
@@ -441,10 +446,10 @@ program_prepare_mode(const struct ds41f_plan *plan,
 	if (!ds41f_plan_is_valid(plan)) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	if (plan->limits.official_reference != 0 &&
+	if (DS41F_OFFICIAL_REFERENCE(plan->limits) != 0 &&
 	    (kind != PROGRAM_THIN || row_count != 1 || vision_active))
 		return STATUS_UNSUPPORTED;
-	if (plan->limits.official_hc_rows != 0) {
+	if (DS41F_OFFICIAL_HC_ROWS(plan->limits) != 0) {
 		if (is_wide || vision_active ||
 		    plan->limits.draft_positions != 0 ||
 		    (row_count != 1 &&
@@ -520,7 +525,7 @@ program_prepare_mode(const struct ds41f_plan *plan,
 					 DS41F_DRAFT_MOST_LAUNCHES(
 						 plan->limits.draft_positions));
 		}
-		if (plan->limits.official_reference != 0)
+		if (DS41F_OFFICIAL_REFERENCE(plan->limits) != 0)
 			launch_capacity[card] += layers * LINEAR_MAXIMUM_ROWS +
 						 LINEAR_MAXIMUM_ROWS;
 		if (!is_wide && plan->original_head.enabled)

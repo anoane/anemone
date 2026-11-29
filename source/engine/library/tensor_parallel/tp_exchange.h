@@ -2,13 +2,14 @@
 /* Startup-only TP exchange preparation. The underlying ordered_push.h ownership, casts and ordered sums apply.
  *
  * The positive model sequence s becomes 2*(s*layer_count+layer)+(s&1), preserving the input/output parity.
- * All ranks use the same layer in [0,layer_count), layer_count in1..DS41F_LAYERS, and increasing model sequences.
+ * All ranks use the same layer in [0,layer_count), layer_count in1..TP_EXCHANGE_MOST_PHASES, and increasing model
+ * sequences. The model names its instance's module and passes its row width (row_elements).
  * Within a step, layers using one shared site region execute in increasing order. Ordered push's all-rank DONE
  * barrier retires every inbox reader before return, so later layers may reuse that site's payload AND metadata.
  * Two sublayer sites use distinct regions. No concurrent flight may use a region; group scheduling must enforce it.
  * Bounds and sequence overflow fail closed. This is a scheduling change with the same active-row arithmetic.
  *
- * The prepared element_count is a whole number of HIDDEN rows. STEP.row_count selects1..that many at execution;
+ * The prepared element_count is a whole number of rows. STEP.row_count selects1..that many at execution;
  * only those rows are communicated. Input/output capacities and rank inbox strides retain the prepared maximum.
  * Caller prepares local inputs before this launch and consumes its output after. The ordinary step parity still
  * selects their slot. This leaves the standalone generic ordered-push ABI and behavior unchanged.
@@ -46,20 +47,21 @@
 #include "engine/library/collectives/ordered_push.h"
 #include "tp_exchange_records.h"
 
-MUST_CHECK result_status
-tp_exchange_kernel_prepare(const struct backend_operations *backend,
-			   struct device_card *card, uint32_t *kernel_out);
+MUST_CHECK result_status tp_exchange_kernel_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	const char *module, uint32_t *kernel_out);
 MUST_CHECK result_status
 tp_exchange_prepare(const struct ordered_push_description *description,
-		    uint32_t layer, uint32_t layer_count, uint32_t kernel,
-		    struct kernel_launch *launch_out);
+		    uint32_t layer, uint32_t layer_count, uint32_t row_elements,
+		    uint32_t kernel, struct kernel_launch *launch_out);
 MUST_CHECK result_status tp_exchange_wide_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t form, uint32_t kernels_out[TP_EXCHANGE_WIDE_LAUNCHES]);
+	const char *module, uint32_t form,
+	uint32_t kernels_out[TP_EXCHANGE_WIDE_LAUNCHES]);
 MUST_CHECK result_status tp_exchange_wide_prepare(
 	const struct ordered_push_description *description, uint32_t layer,
-	uint32_t layer_count, const uint32_t kernels[TP_EXCHANGE_WIDE_LAUNCHES],
-	uint32_t form,
+	uint32_t layer_count, uint32_t row_elements,
+	const uint32_t kernels[TP_EXCHANGE_WIDE_LAUNCHES], uint32_t form,
 	struct kernel_launch launches_out[TP_EXCHANGE_WIDE_LAUNCHES]);
 
 #endif

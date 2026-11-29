@@ -14,7 +14,6 @@
 #include <string.h>
 
 #include "common/hooks.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/library/prepare_checks.h"
 
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
@@ -79,12 +78,12 @@ static uint64_t (*const byte_count_of[DENSE_TYPE_COUNT])(uint64_t, uint64_t) = {
 
 result_status
 dense_linear_kernels_prepare(const struct backend_operations *backend,
-			     struct device_card *card,
+			     struct device_card *card, const char *module,
 			     struct dense_linear_kernels *kernels_out)
 {
 	struct dense_linear_kernels kernels;
 	if (backend == NULL || backend->kernel_prepare == NULL ||
-	    card == NULL || kernels_out == NULL) {
+	    card == NULL || module == NULL || kernels_out == NULL) {
 		LOG_ERROR(
 			"the kernels of the dense products: a missing argument");
 		return STATUS_INVALID_ARGUMENT;
@@ -104,7 +103,7 @@ dense_linear_kernels_prepare(const struct backend_operations *backend,
 	    kernels.products[instance] =
 		    BACKEND_NO_KERNEL; /* what a backend that gives no handle leaves */
 	    const result_status status = backend->kernel_prepare(
-		    card, KERNEL_FILE_DENSE_LINEAR, function_names[instance],
+		    card, module, function_names[instance],
 		    DENSE_ARGUMENT_BYTES, &kernels.products[instance]);
 	    if (status != STATUS_OK) {
 		    LOG_ERROR(
@@ -119,13 +118,14 @@ dense_linear_kernels_prepare(const struct backend_operations *backend,
 
 result_status dense_linear_wide_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t arithmetic_class, struct dense_linear_kernels *kernels)
+	const char *module, uint32_t arithmetic_class,
+	struct dense_linear_kernels *kernels)
 {
 	const bool is_class_120 = arithmetic_class == ARITHMETIC_CLASS_SM_120 ||
 				  arithmetic_class ==
 					  ARITHMETIC_CLASS_SM_120_NATIVE;
 	if (backend == NULL || backend->kernel_prepare == NULL ||
-	    card == NULL || kernels == NULL ||
+	    card == NULL || module == NULL || kernels == NULL ||
 	    (arithmetic_class != ARITHMETIC_CLASS_SM_80 && !is_class_120)) {
 		LOG_ERROR(
 			"the wide kernels of the dense products: a missing argument, or class %" PRIu32
@@ -144,7 +144,7 @@ result_status dense_linear_wide_kernels_prepare(
 				skinny_block_outputs_of[type][regime])
 			    continue;
 		    const result_status status = backend->kernel_prepare(
-			    card, KERNEL_FILE_DENSE_LINEAR,
+			    card, module,
 			    wide_function_names[form], DENSE_ARGUMENT_BYTES,
 			    &prepared.skinny_products[type][regime]);
 		    if (status != STATUS_OK) {
@@ -162,7 +162,7 @@ result_status dense_linear_wide_kernels_prepare(
 	    }
 	    prepared.wide_products[type] = BACKEND_NO_KERNEL;
 	    const result_status status = backend->kernel_prepare(
-		    card, KERNEL_FILE_DENSE_LINEAR, wide_function_names[form],
+		    card, module, wide_function_names[form],
 		    DENSE_ARGUMENT_BYTES, &prepared.wide_products[type]);
 	    if (status != STATUS_OK) {
 		    LOG_ERROR(
@@ -178,13 +178,14 @@ result_status dense_linear_wide_kernels_prepare(
 
 result_status
 dense_linear_staged_kernels_prepare(const struct backend_operations *backend,
-				    struct device_card *card, uint32_t staged,
+				    struct device_card *card, const char *module,
+				    uint32_t staged,
 				    struct dense_linear_kernels *kernels)
 {
     if (staged == 0)
 	    return STATUS_OK;
     if (backend == NULL || backend->kernel_prepare == NULL || card == NULL ||
-	kernels == NULL || staged > DENSE_STAGED_MOST_OUTPUTS ||
+	module == NULL || kernels == NULL || staged > DENSE_STAGED_MOST_OUTPUTS ||
 	staged_function_names[staged][0] == NULL) {
 	    LOG_ERROR("the staged dense forms: a missing argument, or %" PRIu32
 		      " outputs a block (8,16,32,64)",
@@ -195,7 +196,7 @@ dense_linear_staged_kernels_prepare(const struct backend_operations *backend,
     for (uint32_t type = 0; type < DENSE_TYPE_COUNT; type++) {
 	    handles[type] = BACKEND_NO_KERNEL;
 	    const result_status status = backend->kernel_prepare(
-		    card, KERNEL_FILE_DENSE_LINEAR,
+		    card, module,
 		    staged_function_names[staged][type], DENSE_ARGUMENT_BYTES,
 		    &handles[type]);
 	    if (status != STATUS_OK)
@@ -208,8 +209,8 @@ dense_linear_staged_kernels_prepare(const struct backend_operations *backend,
 
 result_status
 dense_linear_skinny_kernel_prepare(const struct backend_operations *backend,
-				   struct device_card *card, uint32_t type,
-				   uint32_t block_outputs,
+				   struct device_card *card, const char *module,
+				   uint32_t type, uint32_t block_outputs,
 				   struct dense_linear_kernels *kernels)
 {
 	const uint32_t regime = DENSE_SKINNY_REGIMES -
@@ -217,7 +218,8 @@ dense_linear_skinny_kernel_prepare(const struct backend_operations *backend,
 	if (block_outputs == 0)
 		return STATUS_OK;
 	for (uint32_t form = 0;
-	     backend != NULL && card != NULL && kernels != NULL &&
+	     backend != NULL && card != NULL && module != NULL &&
+	     kernels != NULL &&
 	     type < DENSE_TYPE_COUNT && form < DENSE_WIDE_INSTANCES;
 	     form++) {
 		if (wide_forms[form].weight_type != type ||
@@ -225,7 +227,7 @@ dense_linear_skinny_kernel_prepare(const struct backend_operations *backend,
 			continue;
 		uint32_t handle = BACKEND_NO_KERNEL;
 		const result_status status =
-			backend->kernel_prepare(card, KERNEL_FILE_DENSE_LINEAR,
+			backend->kernel_prepare(card, module,
 						wide_function_names[form],
 						DENSE_ARGUMENT_BYTES, &handle);
 		if (status != STATUS_OK)
@@ -255,9 +257,12 @@ numbers_are_valid(const char *what,
     const bool cone_is_valid =
 	    is_cone ? description->row_count > LINEAR_MAXIMUM_ROWS &&
 			      (description->flags & DENSE_STEP_ROWS) == 0 &&
+			      description->cone_first_layer != 0 &&
 			      description->cone_layer >=
-				      DS41F_DECODER_FIRST_LAYER &&
-			      description->cone_layer < DS41F_LAYERS :
+				      description->cone_first_layer &&
+			      description->cone_layer -
+					      description->cone_first_layer <
+				      description->cone_layer_count :
 		      description->cone_layer == 0;
     const bool is_valid =
 	    cone_is_valid && description->weight_type < DENSE_TYPE_COUNT &&

@@ -4,6 +4,8 @@
 
 #include "exl3.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/program/step_records.h"
+#include "engine/program/arena_range.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -61,9 +63,9 @@ bb_exl3_pass_prepare(const struct bb_exl3_pass_description *description,
 	    (uint32_t)description->pass >= BB_EXL3_PASSES) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	const struct bb_exl3_output_shard_plan plan = *description->plan;
-	struct bb_exl3_output_shard_plan canonical;
-	if (bb_exl3_output_shard_prepare(
+	const struct exl3_output_shard_plan plan = *description->plan;
+	struct exl3_output_shard_plan canonical;
+	if (exl3_output_shard_prepare(
 		    plan.gate_up.input_size, plan.down.input_size,
 		    plan.gate_up.bits_per_weight, plan.rank_count, plan.rank,
 		    plan.order, &canonical) != STATUS_OK ||
@@ -75,7 +77,7 @@ bb_exl3_pass_prepare(const struct bb_exl3_pass_description *description,
 	     tiles != BB_EXL3_PRODUCT_FOUR_TILES &&
 	     tiles != BB_EXL3_PRODUCT_EIGHT_TILES) ||
 	    ((tiles == 1u || tiles == BB_EXL3_PRODUCT_EIGHT_TILES) &&
-	     plan.order == BB_EXL3_EIGHT_PART_ORDER))
+	     plan.order == EXL3_EIGHT_PART_ORDER))
 		return STATUS_UNSUPPORTED;
 	const struct exl3_expert_record record = description->record;
 	const enum bb_exl3_pass pass = description->pass;
@@ -147,7 +149,7 @@ bb_exl3_pass_prepare(const struct bb_exl3_pass_description *description,
 				description->arena_bytes)) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	const bool optional_order = plan.order == BB_EXL3_EIGHT_PART_ORDER;
+	const bool optional_order = plan.order == EXL3_EIGHT_PART_ORDER;
 	const char *const width_name =
 		exl3_width_name(exl3_bits_x2(record.bits_per_weight));
 	const char *const order_suffix = optional_order ? "_s8" : "";

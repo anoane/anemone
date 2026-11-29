@@ -37,7 +37,7 @@ ds41f_official_router_order_prepare(const struct ds41f_router_description *descr
 	    description->pick_count != DS41F_EXPERTS_PER_ROW ||
 	    description->order != LINEAR_ORDER_REFERENCE)
 		return STATUS_INVALID_ARGUMENT;
-	const struct router_kernels_record kernels = { .select = kernel };
+	const struct ds41f_router_kernels_record kernels = { .select = kernel };
 	struct kernel_launch validated;
 	const result_status status = ds41f_router_select_prepare(
 		description, arena_byte_count, &kernels, &validated);

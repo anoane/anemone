@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * gpu_splits.h: the GPU splits the engine runs, --placement's values, as shapes over the machine (machine_topology.h):
+ * each with the cards it spans, its rank groups, its tail and the weights family it serves. A model says which splits
+ * it supports and its policy on each (DeepSeek's: options/ds41f_splits.h).
+ */
+#ifndef GPU_SPLITS_H
+#define GPU_SPLITS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "common/status.h"
+#include "engine/backend/backend_seam.h"
+
+enum gpu_split_code {
+	GPU_SPLIT_PP5,
+	GPU_SPLIT_TP5,
+	GPU_SPLIT_TP4_PRO,
+	GPU_SPLIT_TP2_PP2_PRO,
+	GPU_SPLIT_TP2_SINGLE_SINGLE_PRO,
+	GPU_SPLIT_TP4_EXL3,
+	GPU_SPLITS /* the splits' count: a row each in gpu_splits[], in the codes' order */
+};
+#define GPU_SPLIT_PIPELINE 0u /* layers in sequence over the cards */
+#define GPU_SPLIT_TENSOR \
+	1u /* tensor-parallel rank groups, then a tail stage on the PRO when the split has one */
+#define GPU_SPLIT_TP2_RANKS 2u /* a TP2 group's ranks */
+#define GPU_SPLIT_TP4_RANKS 4u /* a TP4 group's ranks */
+
+/* The pack family a split serves (--weights; unset: the split's own): the original pack, or the EXL3 maps */
+enum weights_family { WEIGHTS_UNSET, WEIGHTS_ORIGINAL, WEIGHTS_EXL3 };
+
+struct gpu_split {
+	const char *
+		name; /* --placement's value: "pp5", "tp4_pro", "tp4_exl3", ... */
+	uint32_t shape; /* GPU_SPLIT_PIPELINE or GPU_SPLIT_TENSOR */
+	uint32_t card_count; /* MACHINE_MOST_CARDS, or MACHINE_CMP_CARDS: tp4_exl3's four class-80 CMPs */
+	/* a tensor split's rank group, GPU_SPLIT_TP2_RANKS or GPU_SPLIT_TP4_RANKS; 0 on the pipeline split, and on tp5,
+	 * whose design this build does not hold (its policy refuses it) */
+	uint32_t group_ranks;
+	bool tail_on_pro; /* a tail stage, the head and the draft on the PRO card */
+	enum weights_family weights_family; /* WEIGHTS_ORIGINAL or WEIGHTS_EXL3 */
+};
+
+extern const struct gpu_split gpu_splits[GPU_SPLITS];
+
+/* The split --placement names, or NULL for a name no split has (and for NULL). */
+const struct gpu_split *gpu_split_named(const char *name);
+
+/* With no --card_order, the split's cards in logical order, of the cards_found the backend numbers: a split of
+ * MACHINE_CMP_CARDS cards (TP4_EXL3) takes the class-80 CMPs in the backend's order, read from their descriptions
+ * alone (a PRO is skipped without opening its arena), and STATUS_UNSUPPORTED unless there are exactly that many;
+ * every other split takes every card, 0 .. cards_found - 1. Refused (STATUS_INVALID_ARGUMENT): a missing argument,
+ * or more cards than BACKEND_MAXIMUM_CARDS. The outputs are written only on success. */
+MUST_CHECK result_status gpu_split_cards_select(
+	const struct gpu_split *split, const struct backend_operations *backend,
+	uint32_t cards_found, uint32_t card_order_out[BACKEND_MAXIMUM_CARDS],
+	uint32_t *card_count_out);
+
+#endif

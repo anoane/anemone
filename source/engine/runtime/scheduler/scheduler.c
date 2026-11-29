@@ -20,7 +20,6 @@
  * drawing row would give them, and the driver's history of the session is cut back to the rows those tokens commit.
  */
 #include "front_end_seam.h"
-#include "engine/library/sampling/sampler_records.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -57,6 +56,12 @@ void engine_destroy(struct inference_engine *engine)
 	(void)pthread_mutex_destroy(&engine->lock);
 	(void)close(engine->event_descriptor);
 	free(engine);
+}
+
+const struct engine_model_numbers *
+engine_model_numbers_of(const struct inference_engine *engine)
+{
+	return engine != NULL ? &engine->model : NULL;
 }
 
 result_status engine_describe(const struct inference_engine *engine,

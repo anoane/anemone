@@ -6,27 +6,25 @@
 #include "engine/input/image/request_images.h"
 #include "common/hooks.h"
 #include "step_images.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
 #include "step_driver.h"
-#include "engine/runtime/scheduler/serving_cursor.h"
+#include "models/model_encoder.h"
 
 #define IMAGE_NO_OWNER UINT32_MAX
-#define IMAGE_PATCH_BYTES                                                 \
-	((uint64_t)DS41F_IMAGE_MAX_PATCHES * DS41F_IMAGE_PATCH_ELEMENTS * \
-	 sizeof(uint16_t))
-#define IMAGE_QUANTUM DS41F_VISION_PASSES_PER_LAYER
-#define IMAGE_LAUNCH_CAPACITY (DS41F_VISION_MAXIMUM_LAUNCHES + 1u)
 
 struct image_slot {
 	const struct chat_images *inputs;
-	struct ds41f_vision_session metadata;
+	struct model_image_session session;
 	uint32_t next_image;
 };
 
 struct step_images {
-	const struct ds41f_plan *plan;
-	struct ds41f_vision_kernels kernels;
-	struct kernel_launch launches[IMAGE_LAUNCH_CAPACITY];
+	const struct model_plan *plan;
+	const struct model_encoder_operations *encoder_ops;
+	struct model_encoder
+		*encoder; /* the model's kernels and an image's launches */
+	const struct kernel_launch
+		*launches; /* the encoder's, taken once at attach */
+	struct model_encoder_description description;
 	unsigned char *staging;
 	uint32_t owner, launch_count, next_launch;
 	uint32_t slot_count; /* the plan's sessions */
@@ -39,18 +37,26 @@ bool step_images_supported(const struct step_driver *driver)
 }
 
 result_status step_images_attach(struct step_driver *driver,
-				 const struct ds41f_plan *plan,
+				 const struct model_encoder_operations *encoder,
+				 const struct model_plan *plan,
 				 uint32_t arithmetic_class)
 {
 	if (driver == NULL || plan == NULL || driver->images != NULL ||
-	    driver->sequence != 0 || driver->pipeline != NULL ||
-	    plan->limits.session_capacity > SERVING_SLOTS_MOST) {
+	    driver->sequence != 0 || driver->pipeline != NULL) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	if (!plan->vision.enabled) {
+	if (encoder == NULL) {
+		return STATUS_OK; /* a model without an encoder: text only */
+	}
+	const struct model_encoder_description description =
+		encoder->describe(plan);
+	if (description.session_capacity > SERVING_SLOTS_MOST) {
+		return STATUS_INVALID_ARGUMENT;
+	}
+	if (!description.enabled) {
 		return STATUS_OK;
 	}
-	const uint32_t slot_count = plan->limits.session_capacity;
+	const uint32_t slot_count = description.session_capacity;
 	struct step_images *const images =
 		FAULT_POINT(step_driver_memory) ?
 			NULL :
@@ -62,16 +68,20 @@ result_status step_images_attach(struct step_driver *driver,
 	}
 	images->slot_count = slot_count;
 	images->plan = plan;
+	images->encoder_ops = encoder;
+	images->description = description;
 	images->owner = IMAGE_NO_OWNER;
-	result_status status = ds41f_vision_kernels_prepare(driver->backend,
-							    driver->cards[0],
-							    arithmetic_class,
-							    &images->kernels);
+	result_status status =
+		encoder->create(driver->backend, driver->cards[0],
+				arithmetic_class, &images->encoder);
 	if (status == STATUS_OK) {
+		images->launches = encoder->launches(images->encoder);
 		status = driver->backend->staging_allocate(
-			IMAGE_PATCH_BYTES, (void **)&images->staging);
+			description.patch_bytes_most,
+			(void **)&images->staging);
 	}
 	if (status != STATUS_OK) {
+		encoder->destroy(images->encoder);
 		free(images);
 		return status;
 	}
@@ -84,7 +94,8 @@ MUST_CHECK static result_status image_upload(struct step_driver *driver,
 					     uint64_t byte_count)
 {
 	struct step_images *const images = driver->images;
-	if (byte_count > IMAGE_PATCH_BYTES || bytes == NULL) {
+	if (byte_count > images->description.patch_bytes_most ||
+	    bytes == NULL) {
 		return STATUS_INVALID_ARGUMENT;
 	}
 	memcpy(images->staging, bytes, (size_t)byte_count);
@@ -120,9 +131,9 @@ result_status step_images_begin(struct step_driver *driver, uint32_t slot,
 		return STATUS_BUSY_VALUE;
 	}
 	struct image_slot prepared = { .inputs = inputs };
-	prepared.metadata.image_count = inputs == NULL ? 0 : inputs->count;
+	prepared.session.image_count = inputs == NULL ? 0 : inputs->count;
 	uint32_t previous_end = 0;
-	for (uint32_t index = 0; index < prepared.metadata.image_count;
+	for (uint32_t index = 0; index < prepared.session.image_count;
 	     index++) {
 		const struct chat_image_input *const image =
 			&inputs->images[index];
@@ -131,46 +142,29 @@ result_status step_images_begin(struct step_driver *driver, uint32_t slot,
 		    image->byte_count > IMAGE_MAX_BYTES ||
 		    image->token_begin < previous_end ||
 		    image->token_begin >=
-			    images->plan->limits.context_token_limit ||
+			    images->description.context_token_limit ||
 		    image->plan.token_count == 0 ||
 		    image->plan.token_count >
-			    images->plan->limits.context_token_limit -
+			    images->description.context_token_limit -
 				    image->token_begin ||
 		    image->plan.width == 0 || image->plan.height == 0 ||
 		    image->plan.vit_height == 0 || image->plan.vit_width == 0 ||
-		    image->plan.vit_height >
-			    DS41F_IMAGE_MAX_PATCHES / image->plan.vit_width ||
-		    image->plan.llm_height !=
-			    (image->plan.vit_height + DS41F_IMAGE_DOWNSAMPLE -
-			     1u) / DS41F_IMAGE_DOWNSAMPLE ||
-		    image->plan.llm_width !=
-			    (image->plan.vit_width + DS41F_IMAGE_DOWNSAMPLE -
-			     1u) / DS41F_IMAGE_DOWNSAMPLE ||
-		    image->plan.patch_elements !=
-			    (size_t)image->plan.vit_height *
-				    image->plan.vit_width *
-				    DS41F_IMAGE_PATCH_ELEMENTS ||
-		    image->plan.token_count !=
-			    image->plan.llm_height *
-					    (image->plan.llm_width + 1u) +
-				    DS41F_VISION_HALF_DIVISOR ||
-		    image->plan.token_count > DS41F_IMAGE_MAX_TOKENS) {
+		    !images->encoder_ops->image_admitted(&image->plan)) {
 			return STATUS_INVALID_ARGUMENT;
 		}
-		prepared.metadata.spans[index] = (struct ds41f_vision_span){
+		prepared.session.spans[index] = (struct model_image_span){
 			.token_begin = image->token_begin,
-			.token_count = image->plan.token_count,
-			.embedding_row = index * DS41F_IMAGE_MAX_TOKENS
+			.token_count = image->plan.token_count
 		};
 		previous_end = image->token_begin + image->plan.token_count;
 	}
-	unsigned char metadata[DS41F_VISION_SESSION_METADATA_BYTES] = { 0 };
-	memcpy(metadata, &prepared.metadata, sizeof(prepared.metadata));
+	unsigned char record[MODEL_IMAGE_SESSION_MOST_BYTES] = { 0 };
+	images->encoder_ops->session_write(&prepared.session, record);
 	const uint64_t offset =
-		images->plan->vision.session_metadata.byte_offset +
-		(uint64_t)slot * DS41F_VISION_SESSION_METADATA_BYTES;
-	const result_status status =
-		image_upload(driver, offset, metadata, sizeof(metadata));
+		images->description.session_offset +
+		(uint64_t)slot * images->description.session_bytes;
+	const result_status status = image_upload(
+		driver, offset, record, images->description.session_bytes);
 	if (status == STATUS_OK) {
 		images->slots[slot] = prepared;
 	}
@@ -185,41 +179,13 @@ MUST_CHECK static result_status image_started(struct step_driver *driver,
 	const struct image_slot *const session = &images->slots[slot];
 	const struct chat_image_input *const image =
 		&session->inputs->images[session->next_image];
-	const struct ds41f_model_vision *const planned = &images->plan->vision;
-	const uint64_t arena_bytes = images->plan->cards[0].arena_byte_count;
-	const struct ds41f_vision_description description = {
-		.config = ds41f_vision_official_config(),
-		.weights = &planned->weights,
-		.patches = { planned->patches.byte_offset,
-			     image->plan.patch_elements * sizeof(uint16_t) },
-		.output = planned->encoded,
-		.scratch = planned->scratch,
-		.grid_height = image->plan.vit_height,
-		.grid_width = image->plan.vit_width
-	};
-	result_status status = ds41f_vision_prepare(
-		&description, arena_bytes, &images->kernels, images->launches,
-		DS41F_VISION_MAXIMUM_LAUNCHES, &images->launch_count);
-	const struct linear_range output = {
-		.byte_offset =
-			planned->session_embeddings.byte_offset +
-			(uint64_t)slot * planned->session_embedding_stride +
-			(uint64_t)session->next_image * DS41F_IMAGE_MAX_TOKENS *
-				DS41F_HIDDEN_ROW_BYTES,
-		.byte_count = (uint64_t)image->plan.token_count *
-			      DS41F_HIDDEN_ROW_BYTES
-	};
+	result_status status = images->encoder_ops->image_prepare(
+		images->encoder, images->plan, &image->plan, slot,
+		session->next_image, &images->launch_count);
 	if (status == STATUS_OK) {
-		status = ds41f_vision_merge_prepare(
-			&planned->weights, &planned->encoded, &output,
-			DS41F_HIDDEN, image->plan.llm_height,
-			image->plan.llm_width, 1, arena_bytes, &images->kernels,
-			&images->launches[images->launch_count]);
-	}
-	if (status == STATUS_OK) {
-		images->launch_count++;
 		TIMER_BEGIN(image_patch_upload);
-		status = image_upload(driver, planned->patches.byte_offset,
+		status = image_upload(driver,
+				      images->description.patches_offset,
 				      image->patches,
 				      (uint64_t)image->plan.patch_elements *
 					      sizeof(uint16_t));
@@ -244,9 +210,8 @@ result_status step_images_advance(struct step_driver *driver, uint32_t slot,
 		return driver->failure;
 	}
 	struct step_images *const images = driver->images;
-	if (images == NULL ||
-	    images->slots[slot].next_image ==
-		    images->slots[slot].metadata.image_count) {
+	if (images == NULL || images->slots[slot].next_image ==
+				      images->slots[slot].session.image_count) {
 		*finished_out = true;
 		return STATUS_OK;
 	}
@@ -257,8 +222,9 @@ result_status step_images_advance(struct step_driver *driver, uint32_t slot,
 				       image_started(driver, slot) :
 				       STATUS_OK;
 	const uint32_t remaining = images->launch_count - images->next_launch;
-	const uint32_t count = remaining > IMAGE_QUANTUM ? IMAGE_QUANTUM :
-							   remaining;
+	const uint32_t count = remaining > images->description.quantum ?
+				       images->description.quantum :
+				       remaining;
 	if (status == STATUS_OK) {
 		/* Summing these completed quanta gives encoder occupancy without intervening session turns. */
 		TIMER_BEGIN(image_encoder_quantum);
@@ -282,7 +248,7 @@ result_status step_images_advance(struct step_driver *driver, uint32_t slot,
 			COUNTER_ADD(image_encoder_completed, 1u);
 		}
 		*finished_out = images->slots[slot].next_image ==
-				images->slots[slot].metadata.image_count;
+				images->slots[slot].session.image_count;
 	}
 	return status;
 }
@@ -296,7 +262,7 @@ void step_images_cancel(struct step_driver *driver, uint32_t slot)
 							images->owner;
 		images->slots[slot].inputs = NULL;
 		images->slots[slot].next_image =
-			images->slots[slot].metadata.image_count;
+			images->slots[slot].session.image_count;
 	}
 }
 
@@ -307,11 +273,11 @@ bool step_image_position(const struct step_driver *driver, uint32_t slot,
 	    slot >= driver->images->slot_count) {
 		return false;
 	}
-	const struct ds41f_vision_session *const metadata =
-		&driver->images->slots[slot].metadata;
-	for (uint32_t index = 0; index < metadata->image_count; index++) {
-		const struct ds41f_vision_span *const span =
-			&metadata->spans[index];
+	const struct model_image_session *const session =
+		&driver->images->slots[slot].session;
+	for (uint32_t index = 0; index < session->image_count; index++) {
+		const struct model_image_span *const span =
+			&session->spans[index];
 		if (position >= span->token_begin &&
 		    position - span->token_begin < span->token_count) {
 			return true;
@@ -329,6 +295,7 @@ void step_images_free(struct step_driver *driver, bool staging_is_read)
 		} else if (driver->backend->staging_retire != NULL) {
 			driver->backend->staging_retire(images->staging);
 		}
+		images->encoder_ops->destroy(images->encoder);
 		free(images);
 		driver->images = NULL;
 	}

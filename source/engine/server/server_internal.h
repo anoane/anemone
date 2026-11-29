@@ -63,10 +63,10 @@ struct connection {
 	uint64_t metrics_response_bytes;
 	bool metrics_http_done, metrics_http_excluded;
 	bool authenticated_user; /* bound with live.user when the head is authorized; survives key reloads */
-	struct chat_buffer input;
-	struct chat_buffer
+	struct byte_buffer input;
+	struct byte_buffer
 		responses_fields; /* request echoes, owned until this connection closes */
-	struct chat_buffer
+	struct byte_buffer
 		responses_input; /* converted Chat spans, erased after encoding or disconnect; then the declared tool
 				    names (chat_tool_names_kept), erased when the answer finishes */
 	struct server_head head;
@@ -193,6 +193,10 @@ struct http_server {
 	uint32_t cache_scope, session_grace_seconds, session_save_tokens,
 		session_load_tokens;
 	uint32_t session_idle_save_seconds;
+	struct engine_model_numbers
+		model; /* the engine's, taken at start (engine_model_numbers_of) */
+	uint32_t image_token_id; /* options: the model's image token and image processor */
+	const struct image_processor *image_processor;
 };
 
 /* Called only after chat_request_read validated the whole JSON. Reads identity values, never logs them.
@@ -253,7 +257,7 @@ void server_stats_refused(struct http_server *server,
 			  double now);
 MUST_CHECK result_status server_stats_json(struct http_server *server,
 					   double now,
-					   struct chat_buffer *output);
+					   struct byte_buffer *output);
 
 /* Poll-thread validated records: tokens and image digest must both match before any prefix can be kept. */
 uint32_t

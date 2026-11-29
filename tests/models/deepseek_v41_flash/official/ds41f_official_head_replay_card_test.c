@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "engine/library/bf16_linear/dense_linear.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_head.h"
 #include "support/capture_reader.h"
 #include "support/capture_writer.h"
@@ -382,6 +383,7 @@ int main(int argument_count, char **arguments)
 			 test_linear_expect_status(
 				 dense_linear_kernels_prepare(
 					 &backend_cuda_value, replay.card.card,
+					 DS41F_MODULE_DENSE_LINEAR,
 					 &replay.dense),
 				 STATUS_OK, "prepare dense control") &&
 			 plan_output(&replay, arguments[OUTPUT_ARGUMENT]);

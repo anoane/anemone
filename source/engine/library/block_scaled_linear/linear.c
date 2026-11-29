@@ -13,6 +13,8 @@
  *   - A record is built whole, its reserved member zero, and copied into a launch whose other bytes are zero.
  */
 #include "linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -24,6 +26,7 @@
 #include "engine/program/step_records.h"
 #include "relaxed_linear.h"
 #include "engine/library/prepare_checks.h"
+#include "linear_slice_table.h"
 
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 
@@ -127,91 +130,6 @@ static const char stamped_counts_text[] =
 	LINEAR_EVERY_SLICE_COUNT; /* " 1 2 ..": for an error line */
 #undef LINEAR_SLICE_STAMP
 
-/* The default slice counts: a row per kernel family, shape and class of card, a count per profile. From batches i01
- * and i04; the experts from the sweep of 25 October 2026: on class 80 one slice, a warp's own chain (gate/up 136 ->
- * 84 us at a row, 1,019 -> 693 at 8; down 67 -> 48 and 488 -> 295); on class 120, with its whole-number groups,
- * gate/up 2 (131 us at a row, 1,020 at 8). Every other row confirmed by it.
- * A trunk row then gives a wide launch (linear_default_wide_form) its count (0: the profile's) and form: the
- * fastest of the trunk wide card test at 1,024 rows after a flush of the L2 (26 October 2026, wide_wiring_v1's
- * CARD_TIMES.txt; counts other than the default measured for attn.wq_a with attn.wkv and attn.wo_a alone). Thin
- * launches of 8 rows -> the form, us: class 80 (cards 1 to 4) wq_a+wkv 2,167-2,239 -> 486-525 (16 slices a block a
- * group: 1,330-1,347), wq_b 4,157-4,237 -> 2,463-2,838, the indexer 1,144-1,223 -> 675-713, wo_b 5,791-6,058 ->
- * 4,687-4,836, engram.wkv 18,458-20,087 -> 10,461-10,908, shared gate/up 2,863-3,092 -> 2,389-2,514, down
- * 1,820-2,010 -> 1,123-1,198, wo_a 5,641-5,863 -> 3,682-3,762 (4 slices: 5,061-5,238); class 120 wq_a+wkv 14,908 ->
- * 5,067 (8 slices: 5,221), wo_a 27,778 -> 19,009 (8: 21,207), wq_b 25,234 -> 28,376 (its thin launches are faster at
- * 1,024 rows, the wide at 100), the others 8 to 54 % below thin; class 120 native wo_a 1,533 -> 1,269 a block a tile
- * (a group: 1,419), the others 8 to 65 % below thin, a block a group. The draft's mtp.0.main_proj (26 October 2026,
- * dspark_parts_v1 K8, under the shared timing lock, production serving beside it): engine_linear_timing_probe on cold
- * weights, us at 1 / 8 rows, class 120 native 1 slice 119.9 / 120.8, 2: 68.8 / 70.1, 4: 56.1 / 56.5, 8: 54.4 / 54.7,
- * 16: 54.3 / 54.6; class 80 4 slices 78.8 / 93.2, 8: 85.0 / 103.4, 16: 78.8 / 101.4 (a second run the same order);
- * the trunk wide card test on class 80 at 1,024 rows: thin 11,756 -> 4,510 interleaved in one slice (4 slices a
- * group: 13,213). Its class 120 native wide form is not measured yet (the test's arena did not fit beside production
- * on the PRO): a block a group, the form every native shape of quantized rows measured fastest. */
-enum { PROFILE_COUNT = LINEAR_PROFILE_SPEED + 1 };
-struct slice_default {
-	enum linear_family_code family;
-	uint32_t output_size;
-	uint32_t input_size;
-	uint32_t arithmetic_class;
-	uint32_t slice_counts[PROFILE_COUNT];
-	uint32_t wide_slice_count; /* of a wide trunk launch; 0: the profile's count */
-	enum linear_wide_form wide_form;
-};
-#define SM_80 \
-	ARITHMETIC_CLASS_SM_80 /* short names for the table, undefined behind it */
-#define SM_120 ARITHMETIC_CLASS_SM_120
-#define SM_120_NATIVE ARITHMETIC_CLASS_SM_120_NATIVE
-#define EXPERT_GATE_UP LINEAR_FAMILY_EXPERT_GATE_UP
-#define EXPERT_DOWN LINEAR_FAMILY_EXPERT_DOWN
-#define TRUNK LINEAR_FAMILY_TRUNK_QUANTIZED
-#define TRUNK_BFLOAT16 LINEAR_FAMILY_TRUNK_BFLOAT16
-#define GROUPS LINEAR_WIDE_GROUP_BLOCKS
-#define TILES LINEAR_WIDE_TILE_BLOCKS
-#define INTERLEAVED_CHUNKS LINEAR_INTERLEAVED_CHUNK_BLOCKS
-#define INTERLEAVED_TILES LINEAR_INTERLEAVED_TILE_BLOCKS
-static const struct slice_default slice_defaults[] = {
-    {EXPERT_GATE_UP, 2304, 5120, SM_80, {1, 1}, 0, GROUPS},  {EXPERT_GATE_UP, 2304, 5120, SM_120, {2, 2}, 0, GROUPS},
-    {EXPERT_DOWN, 5120, 2304, SM_80, {1, 1}, 0, GROUPS},     {EXPERT_DOWN, 5120, 2304, SM_120, {4, 4}, 0, GROUPS},
-    {TRUNK, 1280, 5120, SM_80, {16, 16}, 1, INTERLEAVED_CHUNKS},  /* attn.wq_a */
-    {TRUNK, 512, 5120, SM_80, {16, 16}, 1, INTERLEAVED_CHUNKS},   /* attn.wkv */
-    {TRUNK, 32768, 1280, SM_80, {1, 1}, 0, INTERLEAVED_TILES},    /* attn.wq_b */
-    {TRUNK, 4096, 1280, SM_80, {8, 8}, 0, GROUPS},                /* attn.indexer.wq_b */
-    {TRUNK, 5120, 8192, SM_80, {4, 4}, 0, GROUPS},                /* attn.wo_b */
-    {TRUNK, 25600, 6144, SM_80, {1, 1}, 0, INTERLEAVED_CHUNKS},   /* engram.wkv */
-    {TRUNK, 2304, 5120, SM_80, {8, 8}, 0, GROUPS},                /* shared gate, up */
-    {TRUNK, 5120, 2304, SM_80, {4, 4}, 0, GROUPS},                /* shared down */
-    {TRUNK, 5120, 15360, SM_80, {4, 4}, 1, INTERLEAVED_CHUNKS},   /* mtp.0.main_proj, the draft's */
-    {TRUNK_BFLOAT16, 8192, 4096, SM_80, {4, 4}, 1, GROUPS},       /* attn.wo_a */
-    {TRUNK, 1280, 5120, SM_120, {16, 16}, 4, GROUPS},             {TRUNK, 512, 5120, SM_120, {16, 16}, 4, GROUPS},
-    {TRUNK, 32768, 1280, SM_120, {4, 4}, 0, GROUPS},              {TRUNK, 4096, 1280, SM_120, {4, 4}, 0, GROUPS},
-    {TRUNK, 5120, 8192, SM_120, {16, 16}, 0, GROUPS},             {TRUNK, 25600, 6144, SM_120, {4, 4}, 0, GROUPS},
-    {TRUNK, 2304, 5120, SM_120, {16, 16}, 0, GROUPS},             {TRUNK, 5120, 2304, SM_120, {4, 4}, 0, GROUPS},
-    {TRUNK_BFLOAT16, 8192, 4096, SM_120, {8, 8}, 1, GROUPS},
-    /* class 120 native, the PRO in its own forms (the default), from the native sweep of 25 October 2026, 21:00
-     * (tmp_trunk/native_sweep.sh, every check passed), us at 1 / 8 rows: experts 79.7 / 562.8 (8 x 4), wq_a+wkv
-     * 10.7 / 10.5, wq_b 31.2 / 31.2, wo_b 31.2 / 31.1, shared expert 29.0 / 29.8 (16 x 4), wo_a 24.0 / 24.0,
-     * indexer 8.6 / 8.4, engram.wkv 101.3 / 103.1; a layer's linears about 207 us at a row against 453 emulated */
-    {EXPERT_GATE_UP, 2304, 5120, SM_120_NATIVE, {8, 8}, 0, GROUPS},
-    {EXPERT_DOWN, 5120, 2304, SM_120_NATIVE, {4, 4}, 0, GROUPS},
-    {TRUNK, 1280, 5120, SM_120_NATIVE, {16, 16}, 0, GROUPS}, {TRUNK, 512, 5120, SM_120_NATIVE, {16, 16}, 0, GROUPS},
-    {TRUNK, 32768, 1280, SM_120_NATIVE, {2, 2}, 0, GROUPS},  {TRUNK, 4096, 1280, SM_120_NATIVE, {8, 8}, 0, GROUPS},
-    {TRUNK, 5120, 8192, SM_120_NATIVE, {8, 8}, 0, GROUPS},   {TRUNK, 25600, 6144, SM_120_NATIVE, {16, 16}, 0, GROUPS},
-    {TRUNK, 2304, 5120, SM_120_NATIVE, {16, 16}, 0, GROUPS}, {TRUNK, 5120, 2304, SM_120_NATIVE, {4, 4}, 0, GROUPS},
-    {TRUNK, 5120, 15360, SM_120_NATIVE, {16, 16}, 0, GROUPS},     /* mtp.0.main_proj, the draft's */
-    {TRUNK_BFLOAT16, 8192, 4096, SM_120_NATIVE, {8, 8}, 0, TILES},
-};
-#undef SM_80
-#undef SM_120
-#undef SM_120_NATIVE
-#undef EXPERT_GATE_UP
-#undef EXPERT_DOWN
-#undef TRUNK
-#undef TRUNK_BFLOAT16
-#undef GROUPS
-#undef TILES
-#undef INTERLEAVED_CHUNKS
-#undef INTERLEAVED_TILES
-
 _Static_assert(COUNT_OF(slice_instances) == INSTANCES, "ANEMONE_LINEAR_SLICE_INSTANCES counts the stamped counts");
 _Static_assert(
 	sizeof(struct linear_kernels_record) ==
@@ -243,7 +161,7 @@ static uint64_t product_or_most(uint64_t first, uint64_t second)
 }
 
 /* A row's count in a profile and order (the table's comment); of a wide trunk launch, its own where it has one. */
-static uint32_t slices_of_row(const struct slice_default *known,
+static uint32_t slices_of_row(const struct linear_slice_default *known,
 			      enum linear_profile_code profile,
 			      enum linear_order_code order)
 {
@@ -261,7 +179,7 @@ static uint32_t slices_of_row(const struct slice_default *known,
 		   slices;
 #endif
 }
-static uint32_t wide_slices_of_row(const struct slice_default *known,
+static uint32_t wide_slices_of_row(const struct linear_slice_default *known,
 				   enum linear_profile_code profile,
 				   enum linear_order_code order)
 {
@@ -269,18 +187,21 @@ static uint32_t wide_slices_of_row(const struct slice_default *known,
 }
 
 /* The row of a matrix of family and shape on a card of arithmetic_class; NULL, behind the error line, for none. */
-static const struct slice_default *
+static const struct linear_slice_default *
 slice_default_of(enum linear_family_code family,
 		 const struct matrix_shape_record *shape,
 		 uint32_t arithmetic_class)
 {
-    for (uint32_t row = 0; row < COUNT_OF(slice_defaults); row++) {
-        const struct slice_default *const known = &slice_defaults[row];
-        if (known->family == family && known->output_size == shape->output_size &&
-            known->input_size == shape->input_size && known->arithmetic_class == arithmetic_class) {
-            return known;
-        }
-    }
+	for (uint32_t row = 0; row < COUNT_OF(linear_slice_defaults); row++) {
+		const struct linear_slice_default *const known =
+			&linear_slice_defaults[row];
+		if (known->family == family &&
+		    known->output_size == shape->output_size &&
+		    known->input_size == shape->input_size &&
+		    known->arithmetic_class == arithmetic_class) {
+			return known;
+		}
+	}
     LOG_ERROR("the default slice count: no row for family %" PRIu32 ", %" PRIu32
 	      " by %" PRIu32 " on cards of class %" PRIu32
 	      ": a shape is measured before it is served",
@@ -295,17 +216,18 @@ result_status linear_default_slice_count(
 	uint32_t arithmetic_class, uint32_t *slice_count_out)
 {
 	if (shape == NULL || slice_count_out == NULL ||
-	    (uint32_t)profile >= PROFILE_COUNT ||
+	    (uint32_t)profile >= LINEAR_PROFILE_COUNT ||
 	    (uint32_t)order > LINEAR_ORDER_REFERENCE ||
 	    (uint32_t)family > LINEAR_FAMILY_TRUNK_BFLOAT16) {
 		LOG_ERROR(
 			"the default slice count: a missing argument, or a profile, order or family not known");
 		return STATUS_INVALID_ARGUMENT;
 	}
-    const struct slice_default *const known = slice_default_of(family, shape, arithmetic_class);
-    if (known == NULL) {
-	    return STATUS_INVALID_ARGUMENT;
-    }
+	const struct linear_slice_default *const known =
+		slice_default_of(family, shape, arithmetic_class);
+	if (known == NULL) {
+		return STATUS_INVALID_ARGUMENT;
+	}
     *slice_count_out = slices_of_row(known, profile, order);
     return STATUS_OK;
 }
@@ -325,12 +247,6 @@ static bool cmp_selection_is_valid(uint32_t arithmetic_class,
 	}
     return true;
 }
-
-/* The relaxed decode count is fixed by shape (26 October trunk card report), so rows 1 through 8 have one order.
- * Most match the class-80 thin count. The indexer and engram take four slices instead of eight and one. */
-#define RELAXED_INDEXER_OUTPUTS 4096u
-#define RELAXED_ENGRAM_OUTPUTS 25600u
-#define RELAXED_FOUR_SLICES 4u
 MUST_CHECK static result_status
 relaxed_decode_slices(enum linear_family_code family,
 		      const struct matrix_shape_record *shape,
@@ -341,13 +257,14 @@ relaxed_decode_slices(enum linear_family_code family,
 	    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED, family, shape,
 	    ARITHMETIC_CLASS_SM_80, &slices);
     if (status == STATUS_OK) {
-	    *slices_out = family == LINEAR_FAMILY_TRUNK_QUANTIZED &&
-					  (shape->output_size ==
-						   RELAXED_INDEXER_OUTPUTS ||
-					   shape->output_size ==
-						   RELAXED_ENGRAM_OUTPUTS) ?
-				  RELAXED_FOUR_SLICES :
-				  slices;
+	    *slices_out =
+		    family == LINEAR_FAMILY_TRUNK_QUANTIZED &&
+				    (shape->output_size ==
+					     LINEAR_RELAXED_INDEXER_OUTPUTS ||
+				     shape->output_size ==
+					     LINEAR_RELAXED_ENGRAM_OUTPUTS) ?
+			    LINEAR_RELAXED_FOUR_SLICES :
+			    slices;
     }
     return status;
 }
@@ -553,7 +470,7 @@ result_status linear_default_wide_form(enum linear_profile_code profile,
     }
     const result_status status = linear_default_slice_count(
 	    profile, order, family, shape, arithmetic_class, &slice_count);
-    const struct slice_default *const known =
+    const struct linear_slice_default *const known =
 	    status == STATUS_OK ?
 		    slice_default_of(family, shape, arithmetic_class) :
 		    NULL;
@@ -640,25 +557,27 @@ static uint64_t wide_kernels_of(enum linear_profile_code profile,
 				uint32_t arithmetic_class)
 {
     uint64_t kernels = 0;
-    for (uint32_t row = 0; row < COUNT_OF(slice_defaults); row++) {
-        const struct slice_default *const known = &slice_defaults[row];
-	const bool is_quantized = known->family ==
-				  LINEAR_FAMILY_TRUNK_QUANTIZED;
-	if (known->arithmetic_class == arithmetic_class &&
-	    (is_quantized || known->family == LINEAR_FAMILY_TRUNK_BFLOAT16)) {
-		const uint32_t instance =
-			instance_of(wide_slices_of_row(known, profile, order));
-		ASSERT(instance < INSTANCES);
-		kernels |=
-			1ull << kernel_place_of(
-				trunk_family_of(
-					is_quantized ?
-						FAMILY_TRUNK_LINEAR_QUANTIZED :
-						FAMILY_TRUNK_LINEAR_BFLOAT16,
-					LINEAR_WIDE_MOST_ROWS,
-					known->wide_form),
-				instance);
-	}
+    for (uint32_t row = 0; row < COUNT_OF(linear_slice_defaults); row++) {
+	    const struct linear_slice_default *const known =
+		    &linear_slice_defaults[row];
+	    const bool is_quantized = known->family ==
+				      LINEAR_FAMILY_TRUNK_QUANTIZED;
+	    if (known->arithmetic_class == arithmetic_class &&
+		(is_quantized ||
+		 known->family == LINEAR_FAMILY_TRUNK_BFLOAT16)) {
+		    const uint32_t instance = instance_of(
+			    wide_slices_of_row(known, profile, order));
+		    ASSERT(instance < INSTANCES);
+		    kernels |=
+			    1ull << kernel_place_of(
+				    trunk_family_of(
+					    is_quantized ?
+						    FAMILY_TRUNK_LINEAR_QUANTIZED :
+						    FAMILY_TRUNK_LINEAR_BFLOAT16,
+					    LINEAR_WIDE_MOST_ROWS,
+					    known->wide_form),
+				    instance);
+	    }
     }
     return kernels;
 }
@@ -727,7 +646,7 @@ result_status linear_wide_kernels_prepare(
 	enum linear_profile_code profile, enum linear_order_code order,
 	uint32_t arithmetic_class, struct linear_kernels_record *kernels)
 {
-	if ((uint32_t)profile >= PROFILE_COUNT ||
+	if ((uint32_t)profile >= LINEAR_PROFILE_COUNT ||
 	    (uint32_t)order > LINEAR_ORDER_REFERENCE) {
 		LOG_ERROR(
 			"the wide kernels of the linear: a profile or order not known");

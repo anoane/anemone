@@ -14,7 +14,7 @@ A corpus is written to standard output, one case a block of lines, every byte st
     case NAME / tools HEX,HEX ("-": the request renders no tool) / stops HEX,HEX / thinking 0|1 / mode tolerant /
     finish stop|length / stream HEX / content HEX / reasoning HEX / calls HEX / expect_finish R /
     repairs N1 ... N11 (dsml_model.REPAIR_KINDS) / end
-tests/engine/server/api/chat_tool_calls_test.c reads it: build/<build>/chat_tool_calls_test FILE. The output is the same for the same
+tests/models/deepseek_v41_flash/prompt/ds41f_chat_tool_calls_test.c reads it: build/<build>/ds41f_chat_tool_calls_test FILE. The output is the same for the same
 arguments (the fuzz's random source is seeded).
 
 The variants: each place of each head (the five runs of spaces, both bars, the word, the keyword and its case) in
@@ -369,7 +369,7 @@ def summary(path):
 
 def g3_listings(path, base_path, tolerant_path):
     """The zero-repair cases of a corpus whose whole (not streamed) outputs differ between the two listings; a stream's
-    chunks may part differently (a held space), its joined text is the whole answer's (chat_tool_calls_test). Each
+    chunks may part differently (a held space), its joined text is the whole answer's (ds41f_chat_tool_calls_test). Each
     is labelled by its intended cause: a stop string (the head's verdict first), a name with spaces (trimmed)."""
     clean, stops, trims, names, index = set(), {}, {}, {}, -1
     with open(path) as handle:

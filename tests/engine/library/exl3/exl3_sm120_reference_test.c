@@ -21,7 +21,7 @@
 #include <string.h>
 
 #include "engine/backend/backend_seam.h"
-#include "models/deepseek_v41_flash/attention/ds41f_attention_state_reference.h"
+#include "support/test_numerics.h"
 #include "exl3_chain_reference.h"
 #include "exl3_reference.h"
 #include "support/mma_class_reference.h"
@@ -249,9 +249,8 @@ static void random_sums(void)
 		for (uint32_t k = 0; k < TEST_MMA_PRODUCTS; k++) {
 			row[k] = random_half();
 			column[k] = random_half();
-			const double product =
-				test_attention_half_value(row[k]) *
-				test_attention_half_value(column[k]);
+			const double product = test_half_value(row[k]) *
+					       test_half_value(column[k]);
 			exact += product;
 			largest =
 				fmax(largest, PRODUCT_HEADROOM * fabs(product));
@@ -354,9 +353,9 @@ static bool chain_output_checked(uint32_t bits, uint32_t column,
 	double exact = 0.0, largest = 0.0;
 	for (uint32_t input = 0; input < CHAIN_INPUTS; input++) {
 		const double product =
-			test_attention_half_value(
+			test_half_value(
 				weights[input * CHAIN_OUTPUTS + output]) *
-			test_attention_half_value(
+			test_half_value(
 				operands[column * CHAIN_INPUTS + input]);
 		exact += product;
 		largest = fmax(largest, fmax(PRODUCT_HEADROOM * fabs(product),

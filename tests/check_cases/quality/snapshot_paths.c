@@ -1,12 +1,19 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Real filesystem refusal cases; the driver supplies an isolated temporary directory and deadline. */
+/* Real filesystem refusal cases; the driver supplies an isolated temporary directory and deadline. The case fakes
+ * server_sessions.c's status calls and session commands through its checking seam (server_sessions.h). */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "engine/server/server_internal.h"
+#include "engine/server/server_sessions.h"
+#include "support/engine_model_numbers.h"
+
+#if !CHECKING_HOOKS_ENABLED
+#error "snapshot_paths needs server_sessions.c's checking seam: build it with CHECKING_HOOKS_ENABLED=1"
+#endif
 
 static const char *test_foreign_directory;
 static bool test_nonregular_file;
@@ -37,7 +44,7 @@ test_session_state(struct inference_engine *engine, uint32_t slot,
 {
 	(void)engine;
 	(void)slot;
-	*output = (struct session_state){ .reach_count = SERVING_KEPT_GRANULE };
+	*output = (struct session_state){ .reach_count = TEST_KEPT_GRANULE };
 	return STATUS_OK;
 }
 
@@ -51,17 +58,8 @@ test_session_refusal(struct inference_engine *engine,
 	return STATUS_INVALID_ARGUMENT;
 }
 
-#define engine_session test_session_refusal
-#define lstat test_lstat
-#define fstat test_fstat
-#define engine_session_state test_session_state
-#include "../../../source/engine/server/server_sessions.c"
-#undef engine_session
-#undef engine_session_state
-#undef fstat
-#undef lstat
-
 #define TEST_ARGUMENT_COUNT 3
+#define TEST_DIRECTORY_ARGUMENT 2 /* after the program and the case's name */
 #define TEST_PERMISSIVE_GROUP 0720
 #define TEST_PERMISSIVE_OTHER 0702
 #define TEST_FILE_BYTES 5u
@@ -133,7 +131,8 @@ static bool test_directory(struct http_server *server, const char *name,
 	server->session_directory = session;
 	const result_status status = server_sessions_open(server);
 	const bool safe = strcmp(name, "directory_safe") == 0;
-	const bool passed = safe ? status == OK && server->store != NULL :
+	const bool passed = safe ? status == STATUS_OK &&
+					    server->store != NULL :
 				   status == STATUS_INPUT_OUTPUT_ERROR &&
 					    server->store == NULL;
 	server_sessions_close(server);
@@ -144,9 +143,10 @@ static bool test_directory(struct http_server *server, const char *name,
 static bool test_partial(struct http_server *server, const char *name)
 {
 	struct session_store *const store = server->store;
-	uint32_t tokens[SERVING_KEPT_GRANULE] = { 0 };
+	/* static: the server holds it past the early returns */
+	static uint32_t tokens[TEST_KEPT_GRANULE];
 	server->histories = tokens;
-	server->slot_histories[0].processed_count = SERVING_KEPT_GRANULE;
+	server->slot_histories[0].processed_count = TEST_KEPT_GRANULE;
 	/* The null engine refuses after opening and removes only our newly created file. */
 	if (session_started(server, 0, SESSION_SAVE, 0)) {
 		return false;
@@ -254,7 +254,10 @@ static bool test_snapshot(struct http_server *server, const char *name)
 
 int main(int count, char **arguments)
 {
-	(void)test_lstat;
+	server_sessions_calls.path_status = test_lstat;
+	server_sessions_calls.descriptor_status = test_fstat;
+	server_sessions_calls.session = test_session_refusal;
+	server_sessions_calls.session_state = test_session_state;
 	if (count != TEST_ARGUMENT_COUNT) {
 		return 1;
 	}
@@ -262,7 +265,8 @@ int main(int count, char **arguments)
 	if (server == NULL) {
 		return 1;
 	}
-	server->description.context_token_limit = SERVING_KEPT_GRANULE;
+	server->description.context_token_limit = TEST_KEPT_GRANULE;
+	server->model = test_engine_model_numbers;
 	server->description.session_slot_count = 1;
 	/* the run's per-slot tables, as a run starts them (server_tables): session_started indexes them */
 	bool passed = server_tables(server) == STATUS_OK;
@@ -272,17 +276,18 @@ int main(int count, char **arguments)
 			stderr);
 	} else if (strncmp(arguments[1], "directory_", strlen("directory_")) ==
 		   0) {
-		passed = test_directory(server, arguments[1], arguments[2]);
+		passed = test_directory(server, arguments[1],
+					arguments[TEST_DIRECTORY_ARGUMENT]);
 	} else {
 		server->store = calloc(1, sizeof(*server->store));
 		passed = server->store != NULL;
 		if (passed) {
 			server->store->identity = 1;
-			server->store->context_limit = SERVING_KEPT_GRANULE;
+			server->store->context_limit = TEST_KEPT_GRANULE;
 			const int length =
 				snprintf(server->store->directory,
 					 sizeof(server->store->directory), "%s",
-					 arguments[2]);
+					 arguments[TEST_DIRECTORY_ARGUMENT]);
 			passed = length >= 0 &&
 				 (size_t)length <
 					 sizeof(server->store->directory) &&

@@ -59,12 +59,12 @@ ds41f_site_front_kernels_prepare(const struct backend_operations *backend,
     return STATUS_OK;
 }
 
-result_status
-ds41f_site_front_prepare(const struct ds41f_site_front_description *description,
-		   uint64_t arena_byte_count,
-		   const struct router_kernels_record *router_kernels,
-		   const struct ds41f_site_front_kernels *kernels,
-		   struct kernel_launch *launch_out)
+result_status ds41f_site_front_prepare(
+	const struct ds41f_site_front_description *description,
+	uint64_t arena_byte_count,
+	const struct ds41f_router_kernels_record *router_kernels,
+	const struct ds41f_site_front_kernels *kernels,
+	struct kernel_launch *launch_out)
 {
     static const char what[] = "a site front";
     struct kernel_launch select;

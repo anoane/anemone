@@ -43,6 +43,7 @@
 #include <stdint.h>
 
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/library/product_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 
 #define DS41F_MODULE_ATTENTION_OUTPUT "ds41f_attention_output"

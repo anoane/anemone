@@ -17,7 +17,6 @@
 #include "common/hooks.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/runtime/placement/placement.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
 
 #define LAYER_NAME_CAPACITY 64u
 #define BYTES_PER_GIB 1073741824.0

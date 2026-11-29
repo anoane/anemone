@@ -6,12 +6,14 @@
  *     dsml_dump CORPUS reference|tolerant [CASE] > LISTING
  *
  * With CASE (its index in the corpus), that case's outputs themselves follow each line, for a difference to be read.
- * Each case is read as tests/engine/server/api/chat_tool_calls_test.c reads it (its tools, stops and thinking, as the server reads a
+ * Each case is read as tests/models/deepseek_v41_flash/prompt/ds41f_chat_tool_calls_test.c reads it (its tools, stops and thinking, as the server reads a
  * request), then fed whole, one byte at a time, cycling 1..6 bytes, in pieces of 2..6, and split in two at every
  * SPLIT_STEP-th byte, to Chat Completions, Messages and Responses, whole and streamed. A line is
- *     case feeding size api streamed sha256(output) calls
- * A tree without the knob (v0.0.5-alpha) has only the reference rule; its listing is compared with the other tree's in
- * reference mode. Check tool: not part of the engine; built by tools/models/deepseek_v41_flash/tool_calls/dsml_dump.mk.
+ *     case feeding size api streamed sha256(output) calls [repairs]
+ * repairs: the finished answer's repair counts by kind (chat_answer_repairs), comma-separated, in a tree with the
+ * tolerant reading. A tree without the knob (v0.0.5-alpha) has only the reference rule; its listing is compared with
+ * the other tree's in reference mode. Check tool: not part of the engine; built by
+ * tools/models/deepseek_v41_flash/tool_calls/dsml_dump.mk.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -27,10 +29,33 @@
 #include "engine/server/api/chat_completions.h"
 #include "common/json.h"
 #include "common/sha256.h"
+#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
 #else /* v0.0.5-alpha's layout */
 #include "anemone/chat_completions.h"
 #include "json.h"
 #include "sha256.h"
+#endif
+/* The tolerant reading: the format's calls table (P5c.2b), else the knob's tree with the grammar in the server */
+#if __has_include("models/deepseek_v41_flash/prompt/ds41f_tool_calls.h")
+#include "models/deepseek_v41_flash/prompt/ds41f_tool_calls.h"
+#define DUMP_TOLERANT 1
+#define DUMP_REPAIR_KINDS DS41F_CALLS_REPAIR_KINDS
+#define DUMP_REPAIR_ROOM MODEL_PROMPT_MOST_REPAIR_KINDS
+#elif defined(CHAT_MARKER_SPACE_MAX)
+#define DUMP_TOLERANT 1
+#define DUMP_REPAIR_KINDS CHAT_CALLS_REPAIR_KINDS
+#define DUMP_REPAIR_ROOM CHAT_CALLS_REPAIR_KINDS
+#endif
+/* The server's own buffer, before common/'s (P5c.2a) */
+#if !__has_include("common/byte_buffer.h")
+#define byte_buffer chat_buffer
+#define byte_buffer_free chat_buffer_free
+#endif
+#if __has_include("engine/input/tokenizer/tokenizer_classes.h") /* the kinds' tree (P5c.1): the program's own list */
+const struct pretokenizer *const pretokenizer_list[] = {
+	&ds41f_pretokenizer_kind_0
+};
+const uint32_t pretokenizer_count = 1u;
 #endif
 
 #define BODY_CAPACITY 65536u
@@ -139,10 +164,13 @@ static void dumped(unsigned long index, const struct text *stream,
 	struct chat_request defaults = { .max_tokens = UINT32_MAX,
 					 .top_p = 1.0f,
 					 .is_seeded = true };
-#ifdef CHAT_MARKER_SPACE_MAX /* the knob's tree; v0.0.5-alpha has only the reference rule */
+#ifdef DUMP_TOLERANT /* the knob's tree; v0.0.5-alpha has only the reference rule */
 	defaults.is_calls_reference = is_reference;
 #else
 	(void)is_reference;
+#endif
+#ifdef DS41F_PROMPT_FORMAT_V41_1017 /* the formats' tree (P5c.1): the request's prompt format, as the cli passes it */
+	defaults.format = &ds41f_prompt_format_v41_1017;
 #endif
 	struct chat_request *const request = calloc(1, sizeof(*request));
 	struct chat_refusal refusal = { 0 };
@@ -153,10 +181,10 @@ static void dumped(unsigned long index, const struct text *stream,
 		free(request);
 		return;
 	}
-	struct chat_buffer names = {
+	struct byte_buffer names = {
 		0
 	}; /* the names the server keeps for an answer */
-#ifdef CHAT_MARKER_SPACE_MAX
+#ifdef DUMP_TOLERANT
 	chat_tool_names_kept(body + request->tools_begin,
 			     request->tools_end - request->tools_begin, &names);
 #endif
@@ -181,7 +209,7 @@ static void dumped(unsigned long index, const struct text *stream,
 					chat_answer_begin(&answer, request,
 							  "test-model",
 							  "chatcmpl-1", 1, 3u);
-#ifdef CHAT_MARKER_SPACE_MAX
+#ifdef DUMP_TOLERANT
 					answer.tool_names = &names;
 #endif
 					answer.messages.scratch = scratch;
@@ -246,9 +274,23 @@ static void dumped(unsigned long index, const struct text *stream,
 						(void)printf("%02x",
 							     digest[byte]);
 					}
-					(void)printf(" %u%s\n",
-						     answer.call_count,
+					(void)printf(" %u%s", answer.call_count,
 						     hashed ? "" : " unhashed");
+#ifdef DUMP_TOLERANT
+					uint32_t repairs[DUMP_REPAIR_ROOM] = {
+						0
+					};
+					chat_answer_repairs(&answer, is_limited,
+							    repairs);
+					for (uint32_t kind = 0;
+					     kind < DUMP_REPAIR_KINDS; kind++) {
+						(void)printf("%c%u",
+							     kind == 0 ? ' ' :
+									 ',',
+							     repairs[kind]);
+					}
+#endif
+					(void)printf("\n");
 					if (index == raw_case) {
 						(void)fwrite(
 							answer.output.bytes +
@@ -262,7 +304,7 @@ static void dumped(unsigned long index, const struct text *stream,
 			}
 		}
 	}
-	chat_buffer_free(&names);
+	byte_buffer_free(&names);
 	free(request);
 }
 

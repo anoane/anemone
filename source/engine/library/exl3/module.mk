@@ -6,8 +6,8 @@ engine/library/exl3_REQUIRES := common engine/backend engine/program engine/form
     engine/library/block_scaled_linear engine/library/moe engine/formats/pack engine/formats/exl3
 NATIVE_KERNEL_SOURCES += source/engine/library/exl3/kernel_exl3.cu
 SM_80_ONLY_KERNEL_SOURCES += source/engine/library/exl3/kernel_exl3_product.cu
-SM_80_ONLY_KERNEL_SOURCES += source/engine/library/exl3/kernel_exl3_tc.cu
-SM_80_ONLY_KERNEL_SOURCES += source/engine/library/exl3/kernel_exl3_tcp.cu
-REQUIRED_TRAPS_kernel_exl3_tcp := exl3_tcp_route
+# the tensor-core MoE bodies (kernel_exl3_tc_moe.cuh, kernel_exl3_tcp_moe.cuh) are built by a model's units, sm_80
+# only; the prefill body's required traps, which its instance names
+EXL3_TCP_REQUIRED_TRAPS := exl3_tcp_route
 NATIVE_KERNEL_SOURCES += source/engine/library/exl3/kernel_exl3_wide.cu
 NATIVE_ONLY_KERNEL_SOURCES += source/engine/library/exl3/kernel_exl3_wide.cu

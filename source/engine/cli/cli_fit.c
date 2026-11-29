@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_fit.c: the fits: prompt token ids, row capacity, limits, slots, sessions and context, the TP plan's fit (split
- * from commands.c by whole items).
+ * cli_fit.c: the fits: prompt token ids, row capacity, limits, slots, sessions and context, the TP plan's fit.
+ *
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -16,11 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/model_prompt.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
@@ -47,13 +45,12 @@
 #include "common/json.h"
 #include "engine/engram/engram_step.h"
 #include "engine/engram/engram_hot.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
-#include "commands.h"
+#include "cli.h"
 #include "cli_golden_capture.h"
 
-#include "cli_internal.h"
+#include "cli_state.h"
+#include "models/model_tensor.h"
+#include "models/model_head_offload.h"
 
 /* Explicit token input is a complete JSON uint32 array, with one context slot
  * left for generation. Tokenization and chat rendering are not applied. */
@@ -102,7 +99,7 @@ MUST_CHECK result_status prompt_token_ids_parse(const char *text,
 uint32_t effective_row_capacity(void)
 {
 	uint32_t rows = wide_rows > step_rows ? wide_rows : step_rows;
-	for (uint32_t index = 0; index < MOST_BATCH_PROGRAMS; index++)
+	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++)
 		rows = batch_rows[index] > rows ? batch_rows[index] : rows;
 	return speculative >= SPECULATIVE_DEVICE && draft_block > rows ?
 		       draft_block :
@@ -112,7 +109,7 @@ uint32_t effective_row_capacity(void)
 /* The model's limits of the parsed options (run_program's, and the host tests'). */
 struct program_limits options_limits(void)
 {
-	return (struct program_limits){
+	struct program_limits limits = {
 		.context_token_limit = context_tokens,
 		.row_capacity = effective_row_capacity(),
 		.session_capacity = session_slots,
@@ -120,27 +117,84 @@ struct program_limits options_limits(void)
 		.linear_profile = (enum linear_profile_code)linear_profile,
 		.linear_order = (enum linear_order_code)linear_order,
 		.cmp_order = cmp_order,
-		.official_hc_rows = official_hc_rows,
-		.official_reference = official_reference,
 		.draft_positions =
 			speculative >= SPECULATIVE_DEVICE ? draft_block : 0
 	};
+	model_options()->limits_words(&limits); /* its words */
+	return limits;
 }
 
 /* What the open adds to the plan's arenas after plan_create (session_fit's plan_grown, so the fit sees the arenas
  * that are opened, and the program dumps'): the original head offload's shards on every card, and with banked heads a
- * bank for each pipeline step. Nothing else grows an arena between the plan and the open (run_program, which names
- * each of the two as a step). */
-MUST_CHECK result_status plan_grown(struct ds41f_plan *grown)
+ * bank for each pipeline step. Nothing else grows an arena between the plan and the open (run_program calls the
+ * same two growths, each a named step). Each growth is a no-op when the run's --original_head_offload does not ask
+ * for it. */
+MUST_CHECK result_status head_shards_grown(struct model_plan *grown)
 {
-	result_status status =
-		original_head_offload != 0 ?
-			ds41f_original_head_plan(grown, descriptions) :
-			STATUS_OK;
-	if (status == STATUS_OK &&
-	    original_head_offload == DS41F_HEAD_MODE_BANKED)
-		status = ds41f_original_head_banks_plan(grown, pipeline_steps);
+	return head_offload_mode() != 0 ?
+		       model_head_offload()->shards_plan(grown, descriptions) :
+		       STATUS_OK;
+}
+
+MUST_CHECK result_status head_banks_grown(struct model_plan *grown)
+{
+	return head_offload_banked() ?
+		       model_head_offload()->banks_plan(grown, pipeline_steps) :
+		       STATUS_OK;
+}
+
+MUST_CHECK result_status plan_grown(struct model_plan *grown_plan)
+{
+	const result_status status = head_shards_grown(grown_plan);
+	return status == STATUS_OK ? head_banks_grown(grown_plan) : status;
+}
+
+/* The table's plan_create, the run's plan (plan): plan is set only when the plan is made. */
+MUST_CHECK result_status plan_made(const struct pack_record *made_pack,
+				   const struct load_layout *made_layout,
+				   const struct program_limits *made_limits)
+{
+	struct model_plan *made = NULL;
+	const result_status status = instance.operations->plan_create(
+		made_pack, made_layout, made_limits, &made);
+	if (status == STATUS_OK)
+		plan = made;
 	return status;
+}
+
+MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits,
+					     uint64_t kept_free_bytes,
+					     uint32_t *unit_homes)
+{
+	const struct engine_option_values values = engine_values();
+	const struct model_tensor_request request = {
+		.pack = pack,
+		.descriptions = descriptions,
+		.card_count = card_count,
+		.limits = limits,
+		.kept_free_bytes = kept_free_bytes,
+		.values = &values
+	};
+	const struct model_tensor_operations *const tensor = model_tensor();
+	struct model_tensor *made = NULL;
+	struct model_plan *canonical = NULL;
+	const result_status status =
+		tensor == NULL ?
+			STATUS_UNSUPPORTED :
+			tensor->create(&request, unit_homes, &made, &canonical);
+	if (status == STATUS_OK) {
+		tensor_model = made;
+		plan = canonical;
+	}
+	return status;
+}
+
+struct model_tensor_facts tensor_facts(void)
+{
+	struct model_tensor_facts facts = { 0 };
+	if (tensor_model != NULL)
+		model_tensor()->facts(tensor_model, &facts);
+	return facts;
 }
 
 #define FIT_BISECTION_PARTS 2u /* each trial halves what is left */
@@ -152,10 +206,10 @@ MUST_CHECK static result_status slots_fit(const struct slot_fit *fit,
 {
 	if (!tensor_placement_selected())
 		return session_fit(fit->cards, limits);
-	const result_status status = ds41f_tensor_plan_prepare(
+	const result_status status = tensor_plan_prepare(
 		limits, fit->kept_free_bytes, fit->unit_homes);
 	if (status == STATUS_OK) {
-		ds41f_tp2_model_destroy(tensor_model);
+		model_tensor()->destroy(tensor_model);
 		tensor_model = NULL;
 		plan = NULL;
 	}
@@ -165,7 +219,9 @@ MUST_CHECK static result_status slots_fit(const struct slot_fit *fit,
 /* A BATCH serve runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (parse_arguments). */
 bool batch_serving(void)
 {
-	return is_serving && (original_batch != 0 || batch_rows[0] != 0);
+	const struct engine_option_values values = engine_values();
+	return is_serving &&
+	       (model_options()->batch_selected(&values) || batch_rows[0] != 0);
 }
 
 /* The most sessions of limits' context that fit, 1 to SERVING_SLOTS_MOST by bisection (the arena grows with the count;
@@ -206,26 +262,27 @@ uint32_t slots_most(const struct slot_fit *fit,
 	return fits;
 }
 
-/* The longest context, in DS41F_CONTEXT_GRANULE steps up to limits' (TP: from DS41F_CONTEXT_WITHOUT_CANDIDATES), at
- * which limits' sessions fit, by bisection (a trial context's refusal is taken as not fitting): 0 when none does, with
+/* The longest context, in the run's model's context granules up to limits' (TP: from its candidate context), at which
+ * limits' sessions fit, by bisection (a trial context's refusal is taken as not fitting): 0 when none does, with
  * *refusal_out as slots_most's. */
 static uint32_t context_most(const struct slot_fit *fit,
 			     const struct program_limits *limits,
 			     result_status *refusal_out)
 {
 	struct program_limits trial = *limits;
+	const struct model_descriptor *const descriptor = model_descriptor();
+	const uint32_t granule = descriptor->context_granule;
 	const uint32_t least = tensor_placement_selected() ?
-				       DS41F_CONTEXT_WITHOUT_CANDIDATES /
-					       DS41F_CONTEXT_GRANULE :
+				       descriptor->candidate_context / granule :
 				       1u;
 	uint32_t fits = least - 1u,
-		 refused = limits->context_token_limit / DS41F_CONTEXT_GRANULE +
+		 refused = limits->context_token_limit / granule +
 			   1u; /* in granules */
 	result_status status = STATUS_OK;
 	while (refused - fits > 1u) {
 		const uint32_t middle =
 			fits + (refused - fits) / FIT_BISECTION_PARTS;
-		trial.context_token_limit = middle * DS41F_CONTEXT_GRANULE;
+		trial.context_token_limit = middle * granule;
 		status = slots_fit(fit, &trial);
 		if (status == STATUS_OK)
 			fits = middle;
@@ -235,7 +292,7 @@ static uint32_t context_most(const struct slot_fit *fit,
 	*refusal_out = fits < least && status != STATUS_OUT_OF_MEMORY ?
 			       status :
 			       STATUS_OK;
-	return fits >= least ? fits * DS41F_CONTEXT_GRANULE : 0u;
+	return fits >= least ? fits * granule : 0u;
 }
 
 /* The TP plan of limits' sessions. For --session_slots=max the most sessions its cards hold (slots_most), then their
@@ -246,16 +303,16 @@ MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 					 uint32_t *unit_homes)
 {
 	if (!session_slots_max)
-		return ds41f_tensor_plan_prepare(limits, kept_free_bytes,
-						 unit_homes);
+		return tensor_plan_prepare(limits, kept_free_bytes, unit_homes);
 	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes };
 	result_status refusal = STATUS_OK;
 	const uint32_t most = slots_most(&fit, limits, &refusal);
 	limits->session_capacity = most != 0 ? most : 1u;
-	return refusal != STATUS_OK ? refusal :
-	       most == 0 ? STATUS_OUT_OF_MEMORY :
-			   ds41f_tensor_plan_prepare(limits, kept_free_bytes,
-						     unit_homes);
+	return refusal != STATUS_OK ?
+		       refusal :
+	       most == 0 ?
+		       STATUS_OUT_OF_MEMORY :
+		       tensor_plan_prepare(limits, kept_free_bytes, unit_homes);
 }
 
 /* A TP pipeline's queue depth, once the session count is known (single_session_defaults may set it). */

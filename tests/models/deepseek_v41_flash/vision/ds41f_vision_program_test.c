@@ -9,16 +9,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "models/deepseek_v41_flash/vision/ds41f_vision_step.h"
 #include "models/deepseek_v41_flash/vision/ds41f_image_routing.h"
 #include "engine/storage/load/loader.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
 #include "engine/runtime/step/step_images.h"
 #include "support/engram_pack.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "engine/runtime/step/step_validation.h"
+#include "models/model_registry.h"
 
 #define TEST_CARDS DS41F_TEST_MODEL_V41_CARDS
 #define TEST_CONTEXT 16384u
@@ -205,10 +210,9 @@ make_plan(const struct model_program_operations *model,
 					       order,
 					       CMP_ORDER_REFERENCE,
 					       draft ? DS41F_DRAFT_BLOCK : 0,
-					       0,
-					       0 };
+					       { { 0, 0 } } };
 	struct load_layout *layout = NULL;
-	struct ds41f_plan *plan = NULL;
+	struct model_plan *plan = NULL;
 	result_status status =
 		load_layout_create(pack, placement, units, TEST_CARDS, &layout);
 	if (status == STATUS_OK) {
@@ -217,7 +221,7 @@ make_plan(const struct model_program_operations *model,
 	(void)require(status == STATUS_OK && plan != NULL,
 		      "make table-only base model plan");
 	load_layout_destroy(layout);
-	return plan;
+	return (void *)plan;
 }
 
 static void run_case(const struct model_program_operations *model,
@@ -264,9 +268,9 @@ static void run_case(const struct model_program_operations *model,
 	for (uint32_t index = 0; ready && index < COUNT_OF(program_forms);
 	     index++) {
 		const result_status status = model->program_prepare(
-			plan, &test_host_memory_backend, cards, descriptions,
-			program_forms[index].kind, program_forms[index].rows,
-			&base[index]);
+			(const void *)plan, &test_host_memory_backend, cards,
+			descriptions, program_forms[index].kind,
+			program_forms[index].rows, &base[index]);
 		ready = require(status == STATUS_OK && base[index] != NULL,
 				"prepare every legacy program first");
 	}
@@ -316,11 +320,10 @@ static void run_case(const struct model_program_operations *model,
 				      problem);
 		}
 		struct execution_program *again = NULL;
-		status = model->program_prepare(plan, &test_host_memory_backend,
-						cards, descriptions,
-						program_forms[index].kind,
-						program_forms[index].rows,
-						&again);
+		status = model->program_prepare(
+			(const void *)plan, &test_host_memory_backend, cards,
+			descriptions, program_forms[index].kind,
+			program_forms[index].rows, &again);
 		(void)require(
 			status == STATUS_OK && same_program(base[index], again),
 			"vision-enabled plan preserves every text program scalar and published byte");
@@ -334,14 +337,16 @@ static void run_case(const struct model_program_operations *model,
 	if (ready) {
 		const result_status created = step_driver_create(
 			&test_host_memory_backend, cards, base_driver,
-			TEST_DRIVER_PROGRAMS, engram, TEST_WAIT_NS, &driver);
+			TEST_DRIVER_PROGRAMS, engram, &test_step_model_numbers,
+			TEST_WAIT_NS, &driver);
 		(void)require(
 			created == STATUS_OK && driver != NULL,
 			"base programs create a driver without vision snapshot arrays");
 		if (driver != NULL) {
 			(void)require(
 				step_images_attach(
-					driver, plan,
+					driver, &ds41f_encoder_operations,
+					(const void *)plan,
 					descriptions[0].arithmetic_class) ==
 					STATUS_OK,
 				"complete vision encoder registers within the card kernel bound");
@@ -377,13 +382,13 @@ static void run_case(const struct model_program_operations *model,
 		     " order=%" PRIu32 " maximum kernels=%" PRIu32 "/%u\n",
 		     arithmetic_class, selected_draft, selected_order,
 		     case_maximum, (uint32_t)BACKEND_MAXIMUM_KERNELS);
-	model->plan_destroy(plan);
+	model->plan_destroy((void *)plan);
 }
 
 int main(void)
 {
 	const struct model_program_operations *const model =
-		model_operations_of(DS41F_MODEL_NAME);
+		model_registry_program(DS41F_MODEL_NAME);
 	if (!require(model != NULL, "model operations available")) {
 		return EXIT_FAILURE;
 	}

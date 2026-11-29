@@ -1,14 +1,16 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * builder.h: the builder's interface to the TP program units and the model root (split from
- * model_v41_program.c
- * by whole items).
+ * ds41f_builder.h: the builder's interface to the TP program units and the model root.
+ *
+ *
  */
 #ifndef DS41F_BUILDER_H
 #define DS41F_BUILDER_H
 
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -55,6 +57,8 @@
 
 #include "engine/library/bf16_linear/head_mma_records.h"
 #include "engine/library/bf16_linear/trunk_mma_records.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_expert_join.h"
 
 #define DS41F_DRAFT_WIDE_PRODUCTS \
 	2u /* batch_draft_wide: the batched draft's products over all its rows too */
@@ -236,7 +240,7 @@ struct ds41f_builder {
 	struct ds41f_hyper_kernels_record hyper;
 	struct dense_linear_kernels dense;
 	struct ds41f_official_hc_kernels official_hc;
-	struct router_kernels_record router;
+	struct ds41f_router_kernels_record router;
 	struct ds41f_attention_state_kernels state;
 	struct ds41f_index_scan_kernels scan;
 	struct ds41f_attention_core_kernels core;
@@ -248,7 +252,7 @@ struct ds41f_builder {
 	struct ds41f_image_routing_kernels image_routing;
 	uint32_t fill;
 	struct ds41f_attention_output_kernels output, draft_output;
-	struct expert_fused_kernels fused, draft_fused;
+	struct ds41f_expert_join_kernels fused, draft_fused;
 
 	struct linear_kernels_record draft_linear;
 	struct ds41f_attention_core_kernels draft_core;
@@ -344,7 +348,7 @@ enum ds41f_layer_step {
 	(DS41F_ENGRAM_VALUES | DS41F_ENGRAM_PRODUCT | DS41F_ENGRAM_GATE)
 #define DS41F_FRONT_STEPS                                             \
 	(DS41F_SITE_MIX | DS41F_INPUT_PRODUCTS | DS41F_STATE_WRITES | \
-	 DS41F_POOL_PRODUCTS) /* layer 20's front (model_seam.h) */
+	 DS41F_POOL_PRODUCTS) /* layer 20's front (model_program.h) */
 #define DS41F_REST_STEPS                                                      \
 	(DS41F_QUERY_PRODUCTS | DS41F_INDEX_WEIGHTS_PRODUCT | DS41F_QUERIES | \
 	 DS41F_CORE | DS41F_OUTPUT_PRODUCTS | DS41F_SITE_POST)

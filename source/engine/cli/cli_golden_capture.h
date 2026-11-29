@@ -34,7 +34,7 @@
  *   - Each landed row is a witness: its position and input token, every logit finite, the draw the row's lowest-ID
  *     argmax, the draw's logit the row's at the draw bit for bit. A failure fails the case and the run, naming it.
  *   - A refusal or a case's failure is one line on stderr ("capture refused: WHY", "capture: case KEY failed (STATUS):
- *     position K: WHY"), in every build: a product output, as commands.c's.
+ *     position K: WHY"), in every build: a product output, as the cli's.
  */
 #ifndef CLI_GOLDEN_CAPTURE_H
 #define CLI_GOLDEN_CAPTURE_H

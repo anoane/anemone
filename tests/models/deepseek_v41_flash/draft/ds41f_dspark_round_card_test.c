@@ -402,15 +402,14 @@ static void round_run(struct test_linear_card *card,
 						    confidence_weight);
 		const uint32_t slot = (uint32_t)draft_rows[position].position %
 				      DS41F_RING_SLOTS;
-		test_attention_window_row(
+		ds41f_test_attention_window_row(
 			window_input[position], window_weight, 1.0f,
 			rotation[position],
 			ring_expected + ((size_t)SESSION * DS41F_RING_SLOTS +
 					 slot) * DS41F_HEAD_DIMS);
 	}
 	const double core_value =
-		((double)DS41F_WINDOW *
-			 test_attention_half_value(HALF_CONTEXT) +
+		((double)DS41F_WINDOW * test_half_value(HALF_CONTEXT) +
 		 POSITIONS) /
 		(double)(DS41F_WINDOW + POSITIONS + 1u);
 	for (uint32_t position = 0; position < POSITIONS; position++) {
@@ -480,7 +479,7 @@ int main(int argument_count, char **arguments)
 	for (uint32_t card_index = 0; card_index < card_count; card_index++) {
 		static struct test_linear_card card;
 		struct ds41f_hyper_kernels_record hyper = { 0 };
-		struct router_kernels_record router = { 0 };
+		struct ds41f_router_kernels_record router = { 0 };
 		struct ds41f_attention_state_kernels state = { 0 };
 		struct ds41f_attention_core_kernels target_core = { 0 },
 						    core = { 0 };
@@ -507,7 +506,7 @@ int main(int argument_count, char **arguments)
 				&target_linear)) &&
 			status_holds(ds41f_hyper_kernels_prepare(
 				&backend_cuda_value, card.card, &hyper)) &&
-			status_holds(router_kernels_prepare(
+			status_holds(ds41f_router_kernels_prepare(
 				&backend_cuda_value, card.card, &router)) &&
 			status_holds(ds41f_attention_state_kernels_prepare(
 				&backend_cuda_value, card.card, &state)) &&

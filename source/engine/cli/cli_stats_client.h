@@ -23,7 +23,7 @@ struct stats_client_options {
 bool stats_client_parse(int argument_count, char *const *arguments,
 			struct stats_client_options *options_out);
 MUST_CHECK result_status stats_client_fetch(
-	const struct stats_client_options *options, struct chat_buffer *output);
+	const struct stats_client_options *options, struct byte_buffer *output);
 int stats_client_cli(int argument_count, char *const *arguments);
 
 #endif

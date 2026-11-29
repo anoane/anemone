@@ -194,7 +194,7 @@ bool ds41f_test_attention_within(double card, double reference, double magnitude
 {
     const double difference = card > reference ? card - reference : reference - card;
     return difference <=
-           HALF_A_PLACE * test_attention_last_place(reference, fraction_bits, lowest) + ERROR_FRACTION * magnitude;
+           HALF_A_PLACE * test_last_place(reference, fraction_bits, lowest) + ERROR_FRACTION * magnitude;
 }
 
 void ds41f_test_attention_tally(struct ds41f_test_attention_tally *tallies, enum ds41f_test_attention_check check,

@@ -3,11 +3,9 @@
 #ifndef TP_EXCHANGE_RECORDS_H
 #define TP_EXCHANGE_RECORDS_H
 
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
 #include "engine/library/collectives/ordered_push_records.h"
 
-#define KERNEL_FILE_TP_EXCHANGE "kernel_tp_exchange"
 #define KERNEL_TP_EXCHANGE "tp_exchange"
 /* tp_exchange.h's wide form: four launches, the first and third over TP_EXCHANGE_WIDE_BLOCKS CTAs */
 #define KERNEL_TP_EXCHANGE_PUBLISH "tp_exchange_publish"
@@ -32,16 +30,15 @@
 	4u /* the BF16 ring's ranks (kernel_cut_through.cuh) */
 #define TP_EXCHANGE_OWNER_ALIGNMENT 16u
 #define TP_EXCHANGE_WIDE_LAUNCHES 4u
-/* Phases a layer: an exchange's layer argument is 8 l + 2 + 2 h, h the half of split_overlap's chunk (0 without it),
- * its pipeline's gathers at 8 l + 0, 1 and 5, each where no other exchange of its channel runs beside it
- * (model_v41_program.c), and its layer count TP_EXCHANGE_PHASES for every exchange of every program, so a
- * region's phases keep increasing. */
-#define DS41F_TP_EXCHANGE_LAYER_PHASES 8u
-#define TP_EXCHANGE_PHASES (DS41F_TP_EXCHANGE_LAYER_PHASES * DS41F_LAYERS)
+/* the most phases an exchange's region takes (its layer_count): a model's phase protocol must fit */
+#define TP_EXCHANGE_MOST_PHASES 320u
 #define TP_EXCHANGE_WIDE_BLOCKS 64u
 #define TP_EXCHANGE_ARGUMENT_BYTES 112u
-/* a channel's rows: split_overlap's chunks of two wide launches (ds41f_tp_stage.h), an exchange a half */
-#define TP_EXCHANGE_MAXIMUM_ELEMENTS (DS41F_HIDDEN * 2u * LINEAR_WIDE_MOST_ROWS)
+/* split_overlap's chunk: two wide launches, an exchange a half */
+#define TP_EXCHANGE_CHUNK_LAUNCHES 2u
+/* a channel's rows of row_elements values: a chunk's */
+#define TP_EXCHANGE_MAXIMUM_ELEMENTS(row_elements) \
+	((row_elements) * TP_EXCHANGE_CHUNK_LAUNCHES * LINEAR_WIDE_MOST_ROWS)
 
 struct tp_exchange_arguments {
 	struct ordered_push_arguments collective;

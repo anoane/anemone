@@ -12,7 +12,7 @@
  *     reasoning_content, tool_calls and tool_call_id kept as the template renders them; name ignored), tools (an
  *     array the template renders on the first message; empty: none), tool_choice ("auto", or "none": the tools are
  *     not rendered), stream, stream_options.include_usage, max_tokens and max_completion_tokens (the smaller),
- *     temperature 0 to 2, top_p in (0, 1], top_k integer 0..SAMPLER_MOST_VOCABULARY (0 off), seed (0 to 2^64 - 1), stop
+ *     temperature 0 to 2, top_p in (0, 1], top_k integer 0..PROGRAM_MOST_VOCABULARY (0 off), seed (0 to 2^64 - 1), stop
  * (a string or up to CHAT_MOST_STOPS of     1 to CHAT_MOST_STOP_BYTES bytes), n (1), reasoning_effort ("none" and "off"
  * 0, "minimal" and "low" 50,     "medium", "high" and "xhigh" 75, "max" 100, or 0 to 100; 0, "none" and "off" turn
  * thinking off). Null keeps     the default. The canonical 1017 encoder names low, high and max; minimal, medium and
@@ -49,38 +49,19 @@
  *     Streamed: server-sent events, a
  *     chunk with the role, one for each piece of text, one with the finish, with include_usage one with the usage,
  *     then "data: [DONE]"; a failure after the head is an error event and no [DONE].
- *   - Calls, when the request rendered tools. With is_calls_reference (--dsml_parsing=reference): the DSML block that
- *     encoding.py's parse_message_from_completion_text reads after "\n\n<｜DSML｜ calls" ends the content (or the
- *     reasoning, which the reference would refuse). Each invoke keeps the reference's attributes and parameter
- *     values, with any Python Unicode whitespace (or none) between tags instead of its required newline. Values are
- *     never trimmed; duplicate parameter names are refused. Malformed blocks are held through the end token or
- *     request limit, then parsed again, including the reference's accepted EOF forms. A block of no whole call is
- *     given out as content as written; after emitted calls, only its unread suffix is returned as content.
- *     Tolerantly (the default): a marker head is "<" WS ["/" WS] bar WS "DSML" WS bar WS keyword (WS at most
- *     CHAT_MARKER_SPACE_MAX spaces, tabs, CRs or LFs; bar U+FF5C or "|"; "DSML" and the keyword in any case;
- *     calls, function_calls and tool_calls the block, invoke a call, parameter an argument), its tag running to its
- *     ">", the next head or the end, attributes in any order and quoting. An opening block or invoke head starts a
- *     block anywhere in the content (and in the reasoning, where the reference rule looks), the marker whitespace
- *     before it trimmed up to its last two line feeds; any other head there is text. A block opened by the
- *     reference's exact head is read by the reference first: each invoke it accepts is its reading. From the first
- *     it refuses, one unfinished at the end, or a whole closing block head in any spelling while it waits, the rest
- *     is read tolerantly: a parameter ends at the next head, an invoke at the next invoke, its closing, the block's
- *     closing or the end token; at a request limit an invoke the end cut, closed by none of these, goes out as text,
- *     never as a call. Names are trimmed and, when the call
- *     is given out, resolved against tool_names, the declared tools' names the owner gives the answer after begin
- *     (chat_tool_names_kept; exactly, else ignoring case and '-'/'_', never by prefix); a repeated
- *     parameter keeps its first place and last value; without a string attribute a JSON number, literal, object
- *     or array is written as it is and anything else as a string; text between tags is content, given out before
- *     the next call or at the end; a head that text forms with the text given before it is counted stray. A block
- *     with no named call goes out as text. chat_answer_repairs counts a finished answer's repairs (enum
- *     chat_calls_repair).
- *     Either way, during generation a whole invoke is given out once as tool_calls: an id, namespace and bare name
- *     as the reference splits them, and its decode_dsml_to_arguments arguments (a string="true" value as a JSON
- *     string, any other as written). A stream gives each call as one delta of its index. A closed calls block stops
+ *   - Calls, when the request rendered tools: the format's calls block (models/model_prompt.h's struct
+ *     model_tool_calls; DeepSeek's DSML: ds41f_tool_calls.h), read by the format's reference rule alone with
+ *     is_calls_reference (--dsml_parsing=reference), else tolerantly (the default). Names are resolved against
+ *     tool_names, the declared tools' names the owner gives the answer after begin (chat_tool_names_kept). Text that
+ *     is no call goes out as content, through the held bytes; with tolerant reading the content keeps the format's
+ *     held tail at the end of held, which text between tags joins. chat_answer_repairs counts a finished answer's
+ *     repairs by the format's kinds.
+ *     Either way, during generation a whole call is given out once as tool_calls: an id, namespace and bare name
+ *     as the reference splits them, and the arguments the format's reading wrote. A stream gives each call as one
+ *     delta of its index. A closed calls block stops
  *     generation, malformed bytes never do. With a call given out, the end token or a closed block finishes
  *     "tool_calls"; a request limit stays "length".
- *   - A buffer grows to at most CHAT_MOST_OUTPUT_BYTES; a write beyond, or memory refused (fault point
- *     chat_memory), sets is_short, and what it holds must not be sent.
+ *   - Requests and responses are held in common/byte_buffer.h's buffers, of at most CHAT_MOST_OUTPUT_BYTES.
  */
 #ifndef CHAT_COMPLETIONS_H
 #define CHAT_COMPLETIONS_H
@@ -89,13 +70,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "common/byte_buffer.h"
 #include "common/status.h"
 #include "engine/runtime/speculation/draft_policy.h"
 #include "engine/input/tokenizer/tokenizer.h"
+#include "models/model_prompt.h"
 
 #define CHAT_MOST_BODY_BYTES \
 	33554432u /* 32 MiB: a million-token history, escaped, with room */
-#define CHAT_MOST_OUTPUT_BYTES 67108864u /* 64 MiB of one response or request */
+#define CHAT_MOST_OUTPUT_BYTES \
+	BYTE_BUFFER_MOST_BYTES /* 64 MiB of one response or request */
 #define CHAT_MOST_MESSAGES 4096u
 #define CHAT_MOST_STOPS 4u
 #define CHAT_MOST_STOP_BYTES 256u
@@ -110,8 +94,6 @@
 #define CHAT_RETRY_AFTER "5" /* seconds, as the header writes them */
 #define CHAT_ENGINE_FAILED \
 	"the engine failed: this server answers no more requests"
-#define CHAT_MARKER_SPACE_MAX \
-	16u /* the longest run of spaces a marker head takes at each of its places */
 
 enum chat_route {
 	CHAT_ROUTE_HEALTH,
@@ -141,35 +123,11 @@ enum http_status {
 	HTTP_VERSION_NOT_SUPPORTED = 505
 };
 
-/* Zero-initialized defaults select compact. The source order in compact remains lookup, DSpark. */
+/* Zero-initialized defaults select compact. The source order in compact remains lookup, device draft. */
 enum chat_draft_usage {
 	CHAT_DRAFT_USAGE_COMPACT,
 	CHAT_DRAFT_USAGE_NONE,
 	CHAT_DRAFT_USAGE_FULL
-};
-
-/* What the tolerant reading repaired, the kinds of anemone_dsml_repairs_total in this order. */
-enum chat_calls_repair {
-	CHAT_CALLS_REPAIR_BLOCK_START, /* a block not after the reference's "\n\n<｜DSML｜ calls" */
-	CHAT_CALLS_REPAIR_MARKER_SPELLING, /* a head not spelled as the reference does */
-	CHAT_CALLS_REPAIR_ATTRIBUTE, /* a tag's attributes not as the reference writes them */
-	CHAT_CALLS_REPAIR_CLOSING_IMPLIED, /* a parameter, invoke or block closed by the next head or the end */
-	CHAT_CALLS_REPAIR_MARKER_STRAY, /* a head that opens or closes nothing: text, or passed over in a block */
-	CHAT_CALLS_REPAIR_PARAMETER_REPEATED,
-	CHAT_CALLS_REPAIR_NAME_FOLDED, /* the declared tool's name, ignoring case and '-'/'_' */
-	CHAT_CALLS_REPAIR_NAME_UNKNOWN, /* no declared tool: given out as written */
-	CHAT_CALLS_REPAIR_INVOKE_UNNAMED, /* passed over */
-	CHAT_CALLS_REPAIR_TEXT_IN_BLOCK, /* text between tags, given out as content */
-	CHAT_CALLS_REPAIR_BLOCK_AS_TEXT, /* a block with no named call, given out as text */
-	CHAT_CALLS_REPAIR_CUT_AT_LIMIT, /* an invoke a request limit cut, given out as text, never a call */
-	CHAT_CALLS_REPAIR_KINDS
-};
-
-/* Bytes of one request or response: the response is sent from sent to count. */
-struct chat_buffer {
-	char *bytes;
-	size_t count, sent, capacity;
-	bool is_short;
 };
 
 /* A request as chat_request_read reads it; the server's defaults are one too. */
@@ -197,6 +155,8 @@ struct chat_request {
 	bool is_responses; /* server route, never an HTTP setting */
 	bool tools_declared; /* nonempty tools, including when tool_choice is none */
 	bool is_calls_reference; /* tool calls by v0.0.5-alpha's reference rule alone, not tolerantly */
+	/* What the request is read, rendered and answered by: the defaults' */
+	const struct model_prompt_format *format;
 };
 
 /* Why a request is refused: its status, a message for people (NULL: the status's own), the API's code or NULL, and the
@@ -222,17 +182,17 @@ struct chat_answer {
 	struct server_messages_output messages;
 	uint32_t matched_stop; /* stop_count sentinel until a content stop matches */
 	uint32_t heads_as_text; /* marker heads given out as text: stray ones */
-	const struct chat_buffer *
+	const struct byte_buffer *
 		pending_responses_fields; /* begin consumes it; owner keeps it until finish */
 	struct server_responses_output
 		*responses; /* private Responses formatter, NULL for Chat */
-	struct chat_buffer
+	struct byte_buffer
 		output; /* the response; every response of its connection */
-	struct chat_buffer reasoning,
+	struct byte_buffer reasoning,
 		content; /* a whole answer's text so far */
-	struct chat_buffer
+	struct byte_buffer
 		calls_block; /* the calls' block, from the whitespace it trims */
-	struct chat_buffer
+	struct byte_buffer
 		calls; /* a whole answer's tool_calls, JSON objects with commas */
 	const struct chat_request *request;
 	char prefix[CHAT_PREFIX_CAPACITY]; /* the JSON of a chunk, or of the whole, before its choices */
@@ -242,7 +202,7 @@ struct chat_answer {
 	uint32_t held_count;
 	uint32_t prompt_token_count, completion_token_count;
 	uint64_t reasoning_token_count; /* caller's token-phase count, before token/finish */
-	const struct chat_buffer *
+	const struct byte_buffer *
 		tool_names; /* chat_tool_names_kept's, the owner's: set after begin, kept through repairs; NULL: none */
 	size_t calls_block_read; /* bytes of the block whose calls were given out */
 	uint32_t cached_token_count; /* of the prompt's, those the session kept: usage says them */
@@ -255,12 +215,6 @@ struct chat_answer {
 		draft_total; /* usage.anemone_draft, set before finish */
 };
 
-/* Room for more bytes behind count (NULL and is_short when there is none), a write, and the memory given back. */
-char *chat_buffer_room(struct chat_buffer *buffer, size_t more);
-void chat_buffer_write(struct chat_buffer *buffer, const void *bytes,
-		       size_t count);
-void chat_buffer_free(struct chat_buffer *buffer);
-
 /* 0 and request_out (the defaults with what the body sets), or the status of a refusal and refusal_out; 500 for a
  * missing argument or memory refused. */
 MUST_CHECK uint32_t chat_request_read(const char *body, size_t byte_count,
@@ -272,14 +226,14 @@ MUST_CHECK uint32_t chat_request_read(const char *body, size_t byte_count,
 /* The names of a tools span (a request's tools_begin to tools_end) in names, each behind its uint32_t length, for an
  * answer's tool_names; is_short when memory is refused. */
 void chat_tool_names_kept(const char *tools, size_t count,
-			  struct chat_buffer *names);
+			  struct byte_buffer *names);
 /* A refusal's response, in output, which it empties first; body is the request's (NULL: no member is named). */
-void chat_refusal_write(struct chat_buffer *output,
+void chat_refusal_write(struct byte_buffer *output,
 			const struct chat_refusal *refusal, const char *body,
 			uint32_t route);
 /* The response of GET /health ({"status": "ok"}) or GET /v1/models, in output, which it empties first; a model alias
  * (NULL: none) is listed too, and a request may name it as the model. */
-void chat_listing_write(struct chat_buffer *output, uint32_t route,
+void chat_listing_write(struct byte_buffer *output, uint32_t route,
 			const char *model_name, const char *model_alias,
 			int64_t created_seconds, uint32_t context_token_limit);
 /* An answer: begin (a stream's head and first chunk), the bytes of each generated token (none for the end token; true
@@ -294,16 +248,16 @@ bool chat_answer_token(struct chat_answer *answer, const char *bytes,
 		       uint32_t byte_count);
 void chat_answer_finish(struct chat_answer *answer, const char *finish_reason);
 void chat_answer_fail(struct chat_answer *answer);
-/* A finished answer's repairs by kind (enum chat_calls_repair): the stray heads it gave out as text and its block's;
- * is_limited when it finished "length" at a request limit. */
+/* A finished answer's repairs by its format's kinds (struct model_tool_calls' repair_names): the stray heads it gave
+ * out as text and its block's; is_limited when it finished "length" at a request limit. */
 void chat_answer_repairs(const struct chat_answer *answer, bool is_limited,
-			 uint32_t repairs[CHAT_CALLS_REPAIR_KINDS]);
+			 uint32_t repairs[MODEL_PROMPT_MOST_REPAIR_KINDS]);
 void chat_answer_free(
 	struct chat_answer *answer); /* its buffers; the record stays */
 
 /* Shared HTTP reason phrase; unknown statuses use the native server-error fallback. */
-void chat_json_body_begin(struct chat_buffer *output);
-void chat_json_body_finish(struct chat_buffer *output, uint32_t status,
+void chat_json_body_begin(struct byte_buffer *output);
+void chat_json_body_finish(struct byte_buffer *output, uint32_t status,
 			   const char *extra);
 
 #endif

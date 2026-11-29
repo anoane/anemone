@@ -14,11 +14,14 @@
 #include "engine/library/exl3/exl3_records.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/program/step_records.h"
 #include "engine/library/sampling/sampler_records.h"
 #include "engine/library/sampling/sampler_shard_records.h"
 #include "engine/library/sampling/sampler.h"
 #include "engine/library/tensor_parallel/tp_exchange_records.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
@@ -556,14 +559,18 @@ static void check_load_admission(struct ds41f_tp2_model *model,
 }
 
 static void check_case(const struct pack_record *pack, uint32_t capacity,
-		       enum bb_exl3_product_order order, bool exact)
+		       enum exl3_product_order_code order, bool exact)
 {
 	struct ds41f_tp2_model_description description = {
-		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES, capacity,
-			    EXL3_SESSIONS, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED,
+		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+			    capacity,
+			    EXL3_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
 			    CMP_ORDER_REFERENCE,
-			    exact ? EXL3_DRAFT : DS41F_DRAFT_BLOCK, 0, 0 },
+			    exact ? EXL3_DRAFT : DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.exact_output_shards = exact,
 		.wire_format = exact ? 0u : ORDERED_PUSH_BF16,
@@ -608,8 +615,7 @@ static void check_case(const struct pack_record *pack, uint32_t capacity,
 		       "exact/gather and approximate/BF16 mode pairs cannot be mixed");
 		if (!exact) {
 			wrong_mode = description;
-			wrong_mode.exl3_product_order =
-				BB_EXL3_EIGHT_PART_ORDER;
+			wrong_mode.exl3_product_order = EXL3_EIGHT_PART_ORDER;
 			expect(ds41f_tp2_model_create(pack, &wrong_mode,
 						    &untouched) ==
 					       STATUS_INVALID_ARGUMENT &&
@@ -803,11 +809,15 @@ static void check_head_shards(const struct pack_record *pack, uint32_t capacity,
 {
 	const uint32_t shard = DS41F_VOCABULARY_VALUE / TP_GROUP_MOST_RANKS;
 	struct ds41f_tp2_model_description description = {
-		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES, capacity,
-			    EXL3_SESSIONS, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED,
+		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+			    capacity,
+			    EXL3_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
 			    CMP_ORDER_REFERENCE,
-			    exact ? EXL3_DRAFT : DS41F_DRAFT_BLOCK, 0, 0 },
+			    exact ? EXL3_DRAFT : DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.exact_output_shards = exact,
 		.wire_format = exact ? 0u : ORDERED_PUSH_BF16,
@@ -1166,8 +1176,8 @@ static void check_head_shards(const struct pack_record *pack, uint32_t capacity,
 		expect(step_driver_create(
 			       &test_host_memory_backend, cards,
 			       (const struct execution_program *const *)programs,
-			       program_count, NULL, EXL3_WAIT_NS,
-			       &driver) == STATUS_OK &&
+			       program_count, NULL, &test_step_model_numbers,
+			       EXL3_WAIT_NS, &driver) == STATUS_OK &&
 			       driver != NULL,
 		       "head shards: the step driver takes the thin, wide and full programs");
 		step_driver_destroy(driver);
@@ -1181,7 +1191,7 @@ static void check_head_shards(const struct pack_record *pack, uint32_t capacity,
 	}
 }
 
-/* batch: BATCH programs of 12 to 64 rows (model_seam.h): FULL's layers and draft context, then each sampling card's
+/* batch: BATCH programs of 12 to 64 rows (model_program.h): FULL's layers and draft context, then each sampling card's
  * heads slab by slab (sampler uses 0 .. slabs - 1 with head shards), each slab's own result area. */
 static void check_batch(const struct pack_record *pack, bool shards,
 			bool drafts, bool wide, bool rows_draft,
@@ -1190,9 +1200,14 @@ static void check_batch(const struct pack_record *pack, bool shards,
 	const uint32_t shard = DS41F_VOCABULARY_VALUE / TP_GROUP_MOST_RANKS;
 	struct ds41f_tp2_model_description description = {
 		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
-			    STEP_WIDE_LEAST_ROWS, sessions, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED,
-			    CMP_ORDER_REFERENCE, positions, 0, 0 },
+			    STEP_WIDE_LEAST_ROWS,
+			    sessions,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    positions,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.exact_output_shards = exact,
 		.wire_format = exact ? 0u : ORDERED_PUSH_BF16,
@@ -1478,9 +1493,9 @@ static void check_batch(const struct pack_record *pack, bool shards,
 					PROGRAM_BATCH_MOST_ROWS + 1u, &program,
 					&companions) == STATUS_INVALID_ARGUMENT,
 	       "BATCH programs take at most 64 rows");
-	/* the step driver takes a BATCH cohort and the chunked programs (commands.c's --batch_rows set): BATCH programs
-	 * of 8 (a thin walk), 12, 24, 48 and 64 rows with the batched draft rows; with draft shards or without the
-	 * batched draft rows one BATCH size (a verifier's walk its own segments: commands.c refuses more) */
+	/* the step driver takes a BATCH cohort and the chunked programs (cli_options.c's --batch_rows set): BATCH
+	 * programs of 8 (a thin walk), 12, 24, 48 and 64 rows with the batched draft rows; with draft shards or without
+	 * the batched draft rows one BATCH size (a verifier's walk its own segments: ds41f_options.c refuses more) */
 	if (model != NULL) {
 		enum { SET = 7 };
 		struct execution_program *set[SET] = { 0 };
@@ -1524,7 +1539,8 @@ static void check_batch(const struct pack_record *pack, bool shards,
 					&test_host_memory_backend, cards,
 					(const struct execution_program *const *)
 						set,
-					count, NULL, EXL3_WAIT_NS, &driver) :
+					count, NULL, &test_step_model_numbers,
+					EXL3_WAIT_NS, &driver) :
 				STATUS_INVALID_ARGUMENT;
 		if (getenv("BATCH_DRIVER_DEBUG") != NULL)
 			(void)fprintf(stderr, "batch driver: prepared %d created %u (shards %d drafts %d wide %d "
@@ -1550,10 +1566,15 @@ static void check_batch(const struct pack_record *pack, bool shards,
 static void check_exact_dense(const struct pack_record *pack, uint32_t capacity)
 {
 	struct ds41f_tp2_model_description description = {
-		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES, capacity,
-			    EXL3_SESSIONS, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED,
-			    CMP_ORDER_REFERENCE, EXL3_DRAFT, 0, 0 },
+		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+			    capacity,
+			    EXL3_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    EXL3_DRAFT,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.exact_output_shards = true,
 		.exact_dense = true,
@@ -1653,9 +1674,12 @@ static void check_draft_layers(const struct pack_record *pack,
 		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
 			    batch ? STEP_WIDE_LEAST_ROWS : capacity,
 			    batch ? EXL3_C8_SESSIONS : EXL3_SESSIONS,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE,
-			    DS41F_DRAFT_BLOCK, 0, 0 },
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.wire_format = ORDERED_PUSH_BF16,
 		.head_shards = true,
@@ -1777,7 +1801,8 @@ static void check_draft_layers(const struct pack_record *pack,
 		const result_status created = step_driver_create(
 			&test_host_memory_backend, cards,
 			(const struct execution_program *const *)programs,
-			program_count, NULL, EXL3_WAIT_NS, &driver);
+			program_count, NULL, &test_step_model_numbers,
+			EXL3_WAIT_NS, &driver);
 		if (created != STATUS_OK)
 			(void)fprintf(stderr,
 				      "draft layers: the step driver: %s\n",
@@ -1809,8 +1834,8 @@ int main(void)
 		const uint32_t capacities[] = { LINEAR_MAXIMUM_ROWS,
 						STEP_WIDE_LEAST_ROWS,
 						LINEAR_WIDE_MOST_ROWS };
-		const enum bb_exl3_product_order orders[] = {
-			BB_EXL3_REFERENCE_ORDER, BB_EXL3_EIGHT_PART_ORDER
+		const enum exl3_product_order_code orders[] = {
+			EXL3_REFERENCE_ORDER, EXL3_EIGHT_PART_ORDER
 		};
 		for (uint32_t shape = 0;
 		     shape < sizeof(capacities) / sizeof(capacities[0]);
@@ -1821,7 +1846,7 @@ int main(void)
 				check_case(pack, capacities[shape],
 					   orders[order], true);
 			check_case(pack, capacities[shape],
-				   BB_EXL3_REFERENCE_ORDER, false);
+				   EXL3_REFERENCE_ORDER, false);
 			check_head_shards(pack, capacities[shape], false, true, false);
 			check_head_shards(pack, capacities[shape], true, true, false);
 			check_head_shards(pack, capacities[shape], true, false, false);

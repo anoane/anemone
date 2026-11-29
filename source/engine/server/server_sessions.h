@@ -1,0 +1,96 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* SOURCE ONLY: the session store's records (server_sessions.c), which the quality case snapshot_paths reads too, and
+ * that case's seam, FAULT_POINT's pattern (hooks.h). With the checking hooks, server_sessions.c reaches the
+ * filesystem's status calls and the engine's session commands through server_sessions_calls, which holds the real
+ * four until a case sets its own, and the five functions declared below have external linkage; without the hooks
+ * every call is the direct one and the five are static. */
+#ifndef SERVER_SESSIONS_H
+#define SERVER_SESSIONS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+
+#include "common/hooks.h"
+#include "engine/runtime/scheduler/front_end_seam.h"
+#include "server_internal.h"
+
+#define MOST_SNAPSHOTS 64u
+#define NAME_CAPACITY 64u
+#define PATH_CAPACITY 4096u
+#define SNAPSHOT_MAGIC "anemone snapshot"
+#define SNAPSHOT_MAGIC_BYTES 16u
+#define SNAPSHOT_VERSION 4u
+#define SNAPSHOT_SUBDIRECTORY "v4"
+#define SNAPSHOT_SUFFIX ".snapshot"
+#define PARTIAL_SUFFIX ".partial"
+#define DIRECTORY_MODE 0700
+#define FILE_MODE 0600
+
+struct snapshot_head {
+	char magic[SNAPSHOT_MAGIC_BYTES];
+	uint64_t identity;
+	uint64_t payload_bytes; /* 0 until the payload is whole */
+	uint32_t version;
+	uint32_t token_count;
+	uint32_t reach_count; /* the saving slot's (front_end_seam.h) */
+	uint32_t decoder_from; /* may exceed token_count after a cancelled FRONT prefill */
+	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
+	struct cache_namespace cache_namespace;
+};
+
+struct snapshot {
+	char name[NAME_CAPACITY]; /* in the directory */
+	uint32_t *token_ids;
+	uint32_t token_count, reach_count, decoder_from;
+	uint64_t file_bytes;
+	uint64_t last_used;
+	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
+	struct cache_namespace cache_namespace;
+};
+
+struct session_store {
+	char directory[PATH_CAPACITY];
+	uint64_t identity, byte_budget, uses;
+	uint32_t context_limit, snapshot_count;
+	uint32_t kept_granule,
+		kept_lag; /* the server's (struct engine_model_numbers, the engine's) */
+	struct snapshot snapshots[MOST_SNAPSHOTS];
+	char saving[NAME_CAPACITY]; /* the snapshot a save writes, with its tokens */
+	uint32_t *saving_token_ids;
+	uint32_t saving_token_count, saving_reach_count, saving_decoder_from;
+	uint8_t saving_image_identity[SERVER_IMAGE_IDENTITY_BYTES];
+	struct cache_namespace saving_namespace;
+};
+
+#if CHECKING_HOOKS_ENABLED
+struct server_sessions_calls {
+	int (*path_status)(const char *path, struct stat *status);
+	int (*descriptor_status)(int descriptor, struct stat *status);
+	MUST_CHECK result_status (*session)(struct inference_engine *engine,
+					    const struct session_command *command);
+	MUST_CHECK result_status (*session_state)(struct inference_engine *engine,
+						  uint32_t session_slot,
+						  struct session_state *state_out);
+};
+extern struct server_sessions_calls server_sessions_calls;
+#define SESSIONS_CALL(member, function) (server_sessions_calls.member)
+#define SESSIONS_STATIC
+bool path_of(const struct session_store *store, const char *name,
+	     const char *suffix, char path[PATH_CAPACITY]);
+bool bytes_moved(int descriptor, void *bytes, size_t byte_count, off_t offset,
+		 bool is_write);
+void snapshot_read(struct session_store *store, const char *file_name);
+bool snapshot_matches(int descriptor, const struct session_store *store,
+		      const struct snapshot *snapshot, uint32_t *token_ids,
+		      size_t token_bytes);
+bool session_started(struct http_server *server, uint32_t session_slot,
+		     uint32_t operation, uint32_t snapshot);
+#else
+#define SESSIONS_CALL(member, function) function
+#define SESSIONS_STATIC static
+#endif
+
+#endif

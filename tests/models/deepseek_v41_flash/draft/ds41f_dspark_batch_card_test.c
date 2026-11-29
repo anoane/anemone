@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * ds41f_dspark_batch_card_test (tp4_v3_b): a BATCH step's draft kernels (ds41f_dspark_records.h's ROUND_TABLE and
- * SLAB_RESULTS, model_seam.h's BATCH) on the real cards against the host reference (ds41f_dspark_reference.h), with no
+ * SLAB_RESULTS, model_program.h's BATCH) on the real cards against the host reference (ds41f_dspark_reference.h), with
+ * no
  * model:
  *
  *     ds41f_dspark_batch_card_test [TRIALS]
@@ -22,11 +23,13 @@
  *     position-major views (view j: D rows, row v verifier v's row j); then the Markov bias of each position over
  *     every slot (MARKOV_VOCABULARY entries, plain W1 and W2, its tokens the anchors and given draws in the position
  *     result areas) and each verifier's confidence over its collapse rows and those Markov rows: every block header,
- *     row, view, logit, Markov row and the round table byte for byte the reference's placement, slots of no
- *     verifier untouched.
+ *     row, view, Markov row and the round table byte for byte the reference's placement; each drafting slot's logits
+ *     within linear_reference.h's tensor-core bound of the double sum (markov_bias_slots_mma adds on the tensor
+ *     cores, in no order a host reproduces), the slots of no verifier untouched.
  * A card without room FAILS the test.
  */
 #include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -57,6 +60,14 @@
 #define VOCABULARY DS41F_VOCABULARY_VALUE
 #define MARKOV_VOCABULARY 32771u /* the batched Markov bias's: no whole last block of 8 entries */
 #define BATCH_SLOTS DS41F_DRAFT_BATCH_SLOTS
+/* the k of the m16n8k16 instruction; the instructions of a Markov row's sum, as a double for the bound; the most a
+ * float32 rounding moves a value, relative */
+#define MARKOV_MMA_K 16u
+#define MARKOV_MMA_STEPS ((double)RANK / MARKOV_MMA_K)
+#define FLOAT32_ROUNDING 0x1p-24
+#define FLOAT32_SMALLEST_PLACE 0x1p-149
+_Static_assert(RANK % MARKOV_MMA_K == 0u,
+	       "a Markov row is a whole number of the instruction's k");
 #define LOGIT_SPAN 8.0
 #define LOGIT_STEPS (1u << 16u)
 #define STREAM_W1 3u
@@ -402,6 +413,46 @@ static void trial_run(struct test_linear_card *card,
 		fail("the round table is not the reference's", index, VERIFIERS);
 }
 
+/* A bfloat16 value: the high half of its float32, exactly. */
+static float bfloat16_float(uint16_t bits)
+{
+	const uint32_t word = (uint32_t)bits << BF16_SHIFT;
+	float value;
+	memcpy(&value, &word, sizeof(value));
+	return value;
+}
+
+/* A BATCHED row of the card's logits against its inputs plus the double sums of token's Markov bias: each entry within
+ * linear_reference.h's bound for MARKOV_MMA_STEPS tensor-core instructions, and the rounding of the add. */
+static bool batched_logits_are_within(const float *card, const float *inputs,
+				      uint32_t token)
+{
+	double embedded[RANK];
+	for (uint32_t rank = 0; rank < RANK; rank++)
+		embedded[rank] =
+			(double)bfloat16_float(w1[(size_t)token * RANK + rank]);
+	for (uint32_t entry = 0; entry < MARKOV_VOCABULARY; entry++) {
+		const uint16_t *const head = w2 + (size_t)entry * RANK;
+		double sum = 0.0, magnitude = 0.0;
+		for (uint32_t rank = 0; rank < RANK; rank++) {
+			const double product =
+				(double)bfloat16_float(head[rank]) *
+				embedded[rank];
+			sum += product;
+			magnitude += fabs(product);
+		}
+		const double bound =
+			(TEST_LINEAR_TENSOR_CORE_ALLOWANCE + MARKOV_MMA_STEPS) *
+				FLOAT32_ROUNDING * magnitude +
+			FLOAT32_ROUNDING * fabs((double)card[entry]) +
+			MARKOV_MMA_STEPS * FLOAT32_SMALLEST_PLACE;
+		if (!(fabs((double)card[entry] -
+			   ((double)inputs[entry] + sum)) <= bound))
+			return false;
+	}
+	return true;
+}
+
 /* BATCHED (ds41f_dspark_records.h): one draft step of slab blocks and position-major views for every verifier; the
  * Markov bias of each position over every slot; each verifier's confidence from view 0's slot. */
 static void trial_run_batched(struct test_linear_card *card,
@@ -591,6 +642,11 @@ static void trial_run_batched(struct test_linear_card *card,
 			ds41f_test_draft_markov_bias(w1, w2, MARKOV_VOCABULARY, token,
 						     logits_expected[position][verifier],
 					       markov_expected);
+			if (!batched_logits_are_within(
+				    logits_back[position][verifier],
+				    logits_in[position][verifier], token))
+				fail("a batched Markov logit is not within the tensor cores' bound of the double sum",
+				     index, verifier);
 			round.proposals[position] = TOKEN_BASE + (int32_t)(verifier * TOKEN_STRIDE + position);
 			round.confidence_logits[position] =
 				ds41f_test_draft_confidence(collapse_rows[verifier][position], markov_expected,
@@ -624,9 +680,13 @@ static void trial_run_batched(struct test_linear_card *card,
 		verifier++;
 	}
 	const uint32_t drafting = verifier;
-	if (!bytes_identical(logits_back, logits_expected, sizeof(logits_back)))
-		fail("the batched Markov logits are not the reference's (slots of no verifier untouched)",
-		     index, drafting);
+	for (uint32_t position = 0; position < POSITIONS; position++)
+		for (uint32_t slot = drafting; slot < BATCH_SLOTS; slot++)
+			if (!bytes_identical(logits_back[position][slot],
+					     logits_in[position][slot],
+					     sizeof(logits_in[position][slot])))
+				fail("the batched Markov logits of a slot of no verifier are not untouched",
+				     index, slot);
 	for (uint32_t position = 0; position < POSITIONS; position++) {
 		const struct step_block header = { trial.block.sequence,
 						   drafting, 0 };
@@ -674,7 +734,7 @@ int main(int argument_count, char **arguments)
 	for (uint32_t card_index = 0; card_index < card_count; card_index++) {
 		static struct test_linear_card card;
 		struct ds41f_hyper_kernels_record hyper_kernels;
-		struct router_kernels_record router_kernels;
+		struct ds41f_router_kernels_record router_kernels;
 		struct ds41f_attention_state_kernels state_kernels;
 		struct ds41f_attention_core_kernels core_kernels;
 		struct ds41f_draft_kernels_record kernels;
@@ -692,9 +752,14 @@ int main(int argument_count, char **arguments)
 				trial_run(&card, &kernels, trial);
 				trial_run_batched(&card, &kernels, trial);
 			}
-			(void)printf("card %" PRIu32 " (class %" PRIu32 "): %" PRIu32 " BATCH steps %s\n", card_index,
-				     card.arithmetic_class, trials,
-				     failures == before ? "byte for byte the reference's" : "NOT the reference's");
+			(void)printf(
+				"card %" PRIu32 " (class %" PRIu32 "): %" PRIu32
+				" BATCH steps%s\n",
+				card_index, card.arithmetic_class, trials,
+				failures == before ?
+					": rows, views, Markov rows and the round table byte for byte the reference's, "
+					"logits within the tensor-core bound" :
+					": NOT the reference's");
 		} else {
 			failures++;
 		}

@@ -32,6 +32,8 @@
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "common/status.h"
 #include "support/host_memory_backend.h"
 

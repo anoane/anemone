@@ -135,24 +135,9 @@
 #include <stdint.h>
 
 #include "common/record_layout.h"
-
-#define LINEAR_MAXIMUM_ROWS \
-	8u /* rows of one thin trunk launch (a group of a wide one); columns of
-                                                     one job */
-#define EXPERT_MOST_ROUTES_PER_ROW 6u /* experts a row of the expert producer may route to */
-#define LINEAR_WIDE_MOST_ROWS \
-	1024u /* rows of one wide trunk launch: a wide step's chunk */
+#include "engine/program/step_records.h"
 #define LINEAR_INTERLEAVED_ROWS \
 	32u /* a chunk of the interleaved instance: 4 groups of 8 rows */
-#define LINEAR_OUTPUTS_PER_TILE \
-	16u /* the outputs one block of a product owns */
-#define LINEAR_VALUES_PER_BLOCK \
-	32u /* values of a vector that share one scale exponent */
-#define LINEAR_VALUES_PER_LOAD \
-	64u /* what a width is a multiple of; the unit of a slice */
-#define LINEAR_THREADS_PER_WARP 32u
-#define LINEAR_MAXIMUM_SLICES \
-	16u /* gate with up is then a block of 1,024 threads */
 /* LINEAR_SLICE_STAMP(S) for each count S a product kernel is stamped for, ascending: the one list of them.
  * Whoever expands it defines LINEAR_SLICE_STAMP first and undefines it after. */
 #define LINEAR_EVERY_SLICE_COUNT                                          \
@@ -161,20 +146,12 @@
 		LINEAR_SLICE_STAMP(16)
 #define LINEAR_SLICE_INSTANCES 5u /* how many they are: linear.c asserts it */
 #define LINEAR_MERGED_MATRICES 2u /* the most matrices one trunk launch reads */
-#define EXPERT_GATE_UP_MATRICES \
-	2u /* gate and up share a block: its block[0] is this times 32 S */
-#define LINEAR_SHARED_BYTES_PER_THREAD \
-	64u /* of a product: its dynamic shared memory is block[0] times it */
 /* The exact profile on class 120 emulates class 80's tensor-core sums, whose registers fit blocks of 256 threads: its
  * products take at most these slices (blocks of 32 or, for gate with up, 64 threads a slice). */
 #define LINEAR_CLASS_120_EXACT_MOST_SLICES 8u
 #define LINEAR_CLASS_120_EXACT_MOST_GATE_UP_SLICES 4u
 #define LINEAR_ELEMENT_THREADS 256u
-#define LINEAR_OFFSET_ALIGNMENT_BYTES 16u
-#define LINEAR_BFLOAT16_BYTES 2u /* of a value */
 #define LINEAR_SUM_BYTES 4u /* of a float32 */
-#define ACTIVATION_EXPONENT_SMALLEST_VALUE \
-	105u /* 2^-22: what the floor of 1e-4 gives */
 #define ACTIVATION_EXPONENT_LARGEST \
 	247u /* 2^120: what the largest finite bfloat16 gives */
 #define EXPERT_SCALE_SUM_SMALLEST 106u
@@ -182,8 +159,6 @@
 #define TRUNK_SCALE_SUM_SMALLEST 112u
 #define TRUNK_SCALE_SUM_LARGEST 365u
 #define TRUNK_BFLOAT16_SCALE_LARGEST 246u
-#define ACTIVATION_CARRIED_EXPONENT_LARGEST \
-	146u /* largest magnitude 448 * 2^19: operands of 1.75 * 2^127 */
 #define EXPERT_CARRIED_SCALE_LARGEST 228u
 #define TRUNK_CARRIED_SCALE_LARGEST 234u
 /* The names kernel_prepare takes: a kernel file without directory and suffix, and the functions in it. A product
@@ -210,7 +185,6 @@
 #define KERNEL_TRUNK_HIDDEN_VALUE "trunk_hidden_entry"
 #define ACTIVATION_QUANTIZE_ARGUMENT_BYTES \
 	40u /* the bytes of each record, and of an entry of the job table */
-#define EXPERT_JOB_BYTES 96u
 #define EXPERT_GATE_UP_ARGUMENT_BYTES 64u
 #define EXPERT_DOWN_ARGUMENT_BYTES 56u
 #define EXPERT_ROW_SUM_ARGUMENT_BYTES 24u
@@ -232,31 +206,7 @@ struct activation_quantize_arguments {
 };
 
 /* One routed expert with every row of the batch that is routed to it: an entry of the job table of the two expert
- * kernels, which a launch reads at jobs_offset, 96 grid[1] bytes. The rows are the columns of the tensor-core
- * instruction, so the expert is read once whatever their number.
- *   - row_count is 0 to LINEAR_MAXIMUM_ROWS. A job of 0 rows is empty: nothing else of it is read, and
- *     its blocks read and write nothing more. A launch may so keep one grid for every number of routed experts.
- *   - Column c below row_count carries the pair pair_index[c] = row * pairs_per_row + slot, slot counting the
- *     routed experts of that row in ascending expert order, and its route weight. Every pair_index in use is below
- *     the launch's pair_count, and no pair stands in two columns of one launch. The entries from row_count on are
- *     not read; zero keeps a table's bytes the same in every run.
- *   - The three offsets are the expert's matrices, each stored as WEIGHT_FORMAT_E2M1_SCALED: gate and up
- *     of output_size by input_size of the gate-up record, down of the down record's. The gate-up kernel reads
- *     the first two whole (output_size * input_size / 2 + output_size * input_size / 32 bytes), down the third.
- *   - expert: the routed expert's index (the routers write it; the tensor-core MoE's mixed widths read it,
- *     exl3_tc_records.h ds41f_exl3_tc_width; the other kernels do not). */
-struct expert_job_record {
-	uint64_t gate_offset;
-	uint64_t up_offset;
-	uint64_t down_offset;
-	uint32_t row_count;
-	uint32_t expert;
-	uint32_t pair_index[LINEAR_MAXIMUM_ROWS];
-	float route_weight[LINEAR_MAXIMUM_ROWS];
-};
-
-/* kernel_expert_linear, expert_gate_up_<S>: gate and up of every job from the rows' quantized input, and the
- * hidden step. With R rows (pair_count = R * pairs_per_row):
+ * kernels. With R rows (pair_count = R * pairs_per_row):
  *   reads   the jobs and their gate and up matrices; codes_offset, R input_size bytes: codes [R][input_size];
  *           exponents_offset, R input_size / 32 bytes; operands_offset, 2 R input_size bytes: operands
  *           [R][input_size] (each form reads what it takes of the three);
@@ -360,7 +310,6 @@ struct trunk_hidden_arguments {
 
 RECORD_HAS(activation_quantize_arguments,
 		  ACTIVATION_QUANTIZE_ARGUMENT_BYTES);
-RECORD_HAS(expert_job_record, EXPERT_JOB_BYTES);
 RECORD_HAS(expert_gate_up_arguments, EXPERT_GATE_UP_ARGUMENT_BYTES);
 RECORD_HAS(expert_down_arguments, EXPERT_DOWN_ARGUMENT_BYTES);
 RECORD_HAS(expert_row_sum_arguments, EXPERT_ROW_SUM_ARGUMENT_BYTES);

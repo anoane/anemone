@@ -102,7 +102,7 @@ struct tp_load_copies {
 	/* Optional measured aggregate shares; zero keeps the original online delivery-rate estimator. */
 	uint32_t tuned_weights[STORAGE_MAXIMUM_COPIES];
 };
-/* reads_most: a drive delivers most with a few large reads at once (RND_H.md, 3 Nov: two per 9100 PRO); host_reads_most
+/* reads_most: a drive delivers most with a few large reads at once (R&D log, 3 Nov: two per 9100 PRO); host_reads_most
  * starts at 0 */
 MUST_CHECK result_status tp_load_copies_init(struct tp_load_copies *copies,
 					     uint32_t reads_most);

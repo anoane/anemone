@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "exl3_reference.h"
-#include "models/deepseek_v41_flash/attention/ds41f_attention_state_reference.h"
+#include "support/test_numerics.h"
 
 #define STATE_BITS 16u
 #define WORD_BITS 32u
@@ -29,11 +29,9 @@ uint16_t test_exl3_codebook(uint32_t state)
 	for (uint32_t shift = 0; shift < WORD_BITS; shift += BYTE_BITS) {
 		sum += (hashed >> shift) & BYTE_MASK;
 	}
-	const double value =
-		test_attention_half_value((uint16_t)(MUL1_BASE + sum));
-	return test_attention_half_nearest(
-		value * test_attention_half_value(MUL1_SCALE) +
-		test_attention_half_value(MUL1_BIAS));
+	const double value = test_half_value((uint16_t)(MUL1_BASE + sum));
+	return test_half_nearest(value * test_half_value(MUL1_SCALE) +
+				 test_half_value(MUL1_BIAS));
 }
 
 uint32_t test_exl3_position(uint32_t input, uint32_t output)

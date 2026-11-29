@@ -15,9 +15,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "engine/library/exl3/exl3_tc_records.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
@@ -112,10 +114,15 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 		return false;
 	}
 	struct ds41f_tp2_model_description description = {
-		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES, wide_rows,
-			    SPLIT_SESSIONS, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED,
-			    CMP_ORDER_REFERENCE, DS41F_DRAFT_BLOCK, 0, 0 },
+		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+			    wide_rows,
+			    SPLIT_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.wire_format = ORDERED_PUSH_BF16,
 		.head_shards = true,
@@ -140,8 +147,8 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 		.gather_balance = balance_weighted ?
 					  DS41F_GATHER_BALANCE_WEIGHTED :
 				  !track_c_knobs ? 0u :
-				  balance_wide ? DS41F_GATHER_BALANCE_WIDE :
-						 DS41F_GATHER_BALANCE_ALL,
+				  balance_wide	 ? DS41F_GATHER_BALANCE_WIDE :
+						   DS41F_GATHER_BALANCE_ALL,
 		.pool_chunk = (track_c_knobs && !balance_alone) ||
 			      pool_chunk_alone,
 		.pool_gather = pool_gather,
@@ -224,7 +231,8 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 		const result_status taken = step_driver_create(
 			&test_host_memory_backend, cards,
 			(const struct execution_program *const *)programs,
-			SPLIT_PROGRAMS, NULL, SPLIT_WAIT_NS, &driver);
+			SPLIT_PROGRAMS, NULL, &test_step_model_numbers,
+			SPLIT_WAIT_NS, &driver);
 		expect(taken == STATUS_OK,
 		       "the step driver takes the thin, wide and full programs with halves");
 		step_driver_destroy(driver);
@@ -473,8 +481,8 @@ int main(void)
 		}
 	}
 	/* --prefill_tail_rows=128: the 128-row full program takes its 64-row groups in the 64-row chunk's forms (the
-	 * decode TC MoE's launches, trunk_mma's _64 form a group); a wide program of 128 rows too (commands.c prepares
-	 * one with --prefill_front_tail alone: no ladder has 128 rows then) */
+	 * decode TC MoE's launches, trunk_mma's _64 form a group); a wide program of 128 rows too (cli_engine_start.c
+	 * prepares one with --prefill_front_tail alone: no ladder has 128 rows then) */
 	const bool plain_ready = programs_prepare(
 		DS41F_SPLIT_JOINT, rings, true, SPLIT_TAIL_ROWS, tail_plain);
 	tail_rows = SPLIT_TAIL_ROWS;
@@ -560,7 +568,7 @@ int main(void)
 	tail_rows = 0;
 	expect(sets_ready, "tail_sets: the 448- and 128-row tail programs prepare");
 	/* --prefill_thin_tail=1: full programs of 16 to 56 rows in a thin step's forms (without it, none below 64 rows:
-	 * model_v41_program.c refuses them) */
+	 * ds41f_program_trunk_mma.c refuses them) */
 	struct execution_program *thin_forms[SPLIT_PROGRAMS] = { 0 },
 				 *thin_least[SPLIT_PROGRAMS] = { 0 };
 	tail_rows = SPLIT_LONG_TAIL_ROWS;
@@ -646,8 +654,8 @@ int main(void)
 	struct execution_program *dead_wide[SPLIT_PROGRAMS] = { 0 },
 				 *dead_widest[SPLIT_PROGRAMS] = { 0 },
 				 *dead_down[SPLIT_PROGRAMS] = { 0 };
-	cone_behind =
-		engine_full_cone_behind(1u, 1u, 0, DEAD_HALVES_MARGIN, 1u);
+	cone_behind = program_full_cone_behind(DS41F_KEPT_LAG - 1u, 1u, 1u, 0,
+					       DEAD_HALVES_MARGIN, 1u);
 	expect(cone_behind == STEP_FULL_GRANULE_ROWS - DEAD_HALVES_MARGIN,
 	       "the exact plan's bound: a granule less the margin");
 	const bool dead_ready =
@@ -662,8 +670,8 @@ int main(void)
 	/* --prefill_dead_halves=2: the 2,048-row full programs' sums copy each half's live rows alone (no more launches
 	 * than 1's: a quarter of no live row copies nothing), every side run resumed and joined once */
 	struct execution_program *trimmed[SPLIT_PROGRAMS] = { 0 };
-	cone_behind =
-		engine_full_cone_behind(1u, 1u, 0, DEAD_HALVES_MARGIN, 1u);
+	cone_behind = program_full_cone_behind(DS41F_KEPT_LAG - 1u, 1u, 1u, 0,
+					       DEAD_HALVES_MARGIN, 1u);
 	rows_trimmed = true;
 	const bool trimmed_ready = programs_prepare(
 		DS41F_SPLIT_JOINT, rings, true, SPLIT_WIDEST_ROWS, trimmed);

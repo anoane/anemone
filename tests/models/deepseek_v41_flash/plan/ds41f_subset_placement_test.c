@@ -24,10 +24,11 @@
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/support/ds41f_program_view.h"
 #include "models/deepseek_v41_flash/support/ds41f_subset_placement.h"
+#include "models/model_registry.h"
 
 #define CARDS 4u
 #define RESULT_CARD 3u                          /* the RTX PRO 6000, last in the card test's order */
@@ -129,17 +130,16 @@ static bool program_holds(const struct pack_record *pack,
 			  const uint64_t *budgets, uint64_t layers)
 {
 	const struct program_limits limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
-					     1,
-					     1,
-					     STATE_WIDTH_16,
-					     LINEAR_PROFILE_PRECISION,
-					     LINEAR_ORDER_FIXED,
-					     CMP_ORDER_REFERENCE,
-					     0,
-					     0,
-					     0 };
+					       1,
+					       1,
+					       STATE_WIDTH_16,
+					       LINEAR_PROFILE_PRECISION,
+					       LINEAR_ORDER_FIXED,
+					       CMP_ORDER_REFERENCE,
+					       0,
+					       { { 0, 0 } } };
 	const struct model_program_operations *const model =
-		model_operations_of(DS41F_MODEL_NAME);
+		model_registry_program(DS41F_MODEL_NAME);
 	struct device_card *cards[CARDS] = { NULL };
 	struct card_description_record descriptions[CARDS];
 	struct ds41f_plan *plan = NULL;
@@ -147,8 +147,8 @@ static bool program_holds(const struct pack_record *pack,
 	struct ds41f_test_program_view *view = NULL;
 	test_host_memory_backend_reset(CARDS, CARD_MEMORY_BYTES);
 	bool holds = model != NULL &&
-		     model->plan_create(pack, &placement->plan_layout, &limits,
-					&plan) == STATUS_OK;
+		     ds41f_plan_create(pack, &placement->plan_layout, &limits,
+				       &plan) == STATUS_OK;
 	for (uint32_t card = 0; holds && card < CARDS; card++) {
 		test_host_memory_backend_set_arithmetic_class(
 			card, card == RESULT_CARD ? ARITHMETIC_CLASS_SM_120 :
@@ -166,12 +166,12 @@ static bool program_holds(const struct pack_record *pack,
 				layer)];
 	}
 	holds = holds &&
-		model->program_prepare(plan, backend, cards, descriptions,
-				       PROGRAM_THIN, 1,
+		model->program_prepare((const void *)plan, backend, cards,
+				       descriptions, PROGRAM_THIN, 1,
 				       &program) == STATUS_OK &&
-		ds41f_test_program_view_create(backend, cards, descriptions, program,
-					 DS41F_LAYERS, layers,
-					 &view) == STATUS_OK;
+		ds41f_test_program_view_create(backend, cards, descriptions,
+					       program, DS41F_LAYERS, layers,
+					       &view) == STATUS_OK;
 	for (uint32_t layer = 0; holds && layer < DS41F_LAYERS; layer++) {
 		holds = (layers & BIT(layer)) == 0 ||
 			program->segments[view->layers[layer].segment].card ==
@@ -182,7 +182,7 @@ static bool program_holds(const struct pack_record *pack,
         model->program_destroy(program);
     }
     if (plan != NULL) {
-        model->plan_destroy(plan);
+	    model->plan_destroy((void *)plan);
     }
     for (uint32_t card = 0; card < CARDS; card++) {
         backend->card_close(cards[card], WAIT_LIMIT_NANOSECONDS);

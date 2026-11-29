@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "engine/library/bf16_linear/dense_linear.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc_partitioned.h"
@@ -537,6 +538,7 @@ int main(int argument_count, char **arguments)
 			 test_linear_expect_status(
 				 dense_linear_kernels_prepare(
 					 &backend_cuda_value, card->card,
+					 DS41F_MODULE_DENSE_LINEAR,
 					 &replay.dense),
 				 STATUS_OK, "prepare dense kernels") &&
 			 test_linear_expect_status(

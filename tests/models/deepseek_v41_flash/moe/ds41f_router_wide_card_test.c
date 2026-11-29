@@ -51,9 +51,13 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
+#include "engine/library/moe/moe_dispatch.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 #include "common/status.h"
 #include "engine/program/step_records.h"
 #include "engine/library/block_scaled_linear/expert_tile_records.h"
@@ -151,7 +155,7 @@ struct wide_case {
 };
 
 static uint64_t expert_offsets[TABLE_ENTRIES];
-static struct router_kernels_record router_kernels;
+static struct ds41f_router_kernels_record router_kernels;
 static unsigned char rubbish[RUBBISH_BYTES];
 static struct wide_case wide_cases[1 + 1];     /* a case, and the 64 sampled rows of one */
 static bool is_light = false;
@@ -287,12 +291,12 @@ static bool case_lay_out(struct test_linear_card *card, struct wide_case *wide, 
         is_laid_out = test_linear_card_put(card, wide->picks, (uint64_t)row * sizeof(wide->picks_back[0]),
                                            wide->picks_back[row], sizeof(wide->picks_back[0]));
     }
-    return is_laid_out &&
-	   test_linear_expect_status(router_wide_prepare(&wide->description,
-							 card->arena_byte_count,
-							 &router_kernels,
-							 wide->launches),
-				     STATUS_OK, "the launches are prepared");
+    return is_laid_out && test_linear_expect_status(
+				  router_wide_prepare(&wide->description,
+						      card->arena_byte_count,
+						      &router_kernels.dispatch,
+						      wide->launches),
+				  STATUS_OK, "the launches are prepared");
 }
 
 /* Runs the four launches, or the count, the place and the jobs alone, and takes back what they wrote. */
@@ -887,9 +891,9 @@ int main(int argument_count, char **arguments)
 						  WORK_CAPACITY,
 						  WEIGHTS_CAPACITY) &&
 			    test_linear_expect_status(
-				    router_kernels_prepare(&backend_cuda_value,
-							   card.card,
-							   &router_kernels),
+				    ds41f_router_kernels_prepare(
+					    &backend_cuda_value, card.card,
+					    &router_kernels),
 				    STATUS_OK,
 				    "the router's kernels are prepared");
 		    is_passed = is_passed && synthetic_run(&card);

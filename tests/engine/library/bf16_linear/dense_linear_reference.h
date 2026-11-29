@@ -2,7 +2,7 @@
 /*
  * dense_linear_reference.h: the host reference of the dense products (dense_linear_records.h), in double, and the
  * bound a card's output is held to (first_token_plan.md 3.2). The oracle of the card test of the family; its own
- * test is dense_linear_test. Test support: no part of the engine.
+ * test is its model instance's host test. Test support: no part of the engine.
  *
  * Contract:
  *   - It is written from the definitions, with no call into the engine and no formula of the kernel, and calls no

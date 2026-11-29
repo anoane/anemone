@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Candidate SM80 exact dense product for the head: y = W x with bfloat16
- * weights and up to 8 rows, word for word kernel_dense_linear.cu's 8-row
+ * weights and up to 8 rows, word for word kernel_dense_linear.cuh's 8-row
  * bfloat16 instance (dense_linear_records.h's one order of additions):
  * thread t of 256 takes chunks t, t + 256, ... of 8 inputs; its chain of an
  * output and a row runs from +0 in ascending input order with fmaf; a warp adds

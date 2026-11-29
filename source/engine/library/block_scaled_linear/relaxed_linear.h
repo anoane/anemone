@@ -32,6 +32,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "linear.h"
+#include "engine/program/arena_range.h"
 #include "relaxed_linear_records.h"
 #include "common/status.h"
 
@@ -57,9 +58,11 @@ struct relaxed_linear_kernels {
 
 /* Prepares every kernel, as linear_kernels_prepare does, on a card of class 80 (any other class is
  * STATUS_UNSUPPORTED: the module is built for sm_80 alone). */
+/* The kernels of module, the name of a model's instance of kernel_trunk_relaxed.cuh. */
 MUST_CHECK result_status relaxed_linear_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t arithmetic_class, struct relaxed_linear_kernels *kernels_out);
+	const char *module, uint32_t arithmetic_class,
+	struct relaxed_linear_kernels *kernels_out);
 
 enum relaxed_rows_code {
 	RELAXED_QUANTIZED_ROWS = 0,
@@ -112,11 +115,13 @@ MUST_CHECK result_status relaxed_trunk_bfloat16_prepare(
 
 /* A prepared launch of the wide form (either rows, either order) takes the cone of a decoder layer
  * (relaxed_linear_records.h's cone_layer): step, the step area of its row_count rows (its block, then its rows), and
- * cone_layer, a decoder layer (DS41F_DECODER_FIRST_LAYER to DS41F_LAYERS - 1). A launch of any other
+ * cone_layer, a layer of the cone of cone_layer_count layers from cone_first_layer (the module's
+ * TRUNK_RELAXED_CONE_FIRST_LAYER, at least 1). A launch of any other
  * kernel (the decode form, a reduce, trunk_mma's) is left as it is: it computes every row. */
 MUST_CHECK result_status
 relaxed_trunk_cone_set(const struct relaxed_linear_kernels *kernels,
 		       struct linear_range step, uint32_t cone_layer,
+		       uint32_t cone_first_layer, uint32_t cone_layer_count,
 		       uint64_t arena_byte_count, struct kernel_launch *launch);
 
 #endif

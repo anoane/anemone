@@ -2,18 +2,21 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Converts a folder of safetensors files into ONE Anemone pack, format version 2, and checks a pack.
 
-    make_pack.py convert <source folder> <output pack file> [--jobs N] [--overwrite]
+    make_pack.py convert <source folder> <output pack file> [--jobs N] [--overwrite] [--model FOLDER]
                          [--reference <checkpoint folder> | --without-tables]
     make_pack.py verify <pack file> [--jobs N]
-    make_pack.py self-test
+    make_pack.py self-test [--model FOLDER]
 
-The format is pack.h; the unit kinds are model_seam.h's and the digest is pack_digest.h's. What the
+The format is pack.h; the unit kinds are model_program.h's and the digest is pack_digest.h's. What the
 three commands do about a model's quantized weights (weight_format_seam.h) is in kernel_layouts.py, beside this
-file, and in its text; what they do about its n-gram tables (engram.h) is in engram_tables.py and in its text.
+file, and in its text; what they do about its n-gram tables (engram.h) is in engram_tables.py and in its text. What
+is the model's own, the name its packs carry, its model table and the self-test's model, is its part of this tool:
+tools/models/FOLDER/convert/pack_units.py, of the folder --model names, else of the one model folder that holds such
+a file (model_parts.py).
 
 convert reads the header of every *.safetensors file of the folder in sorted order (a name stored in more than one
 file is the LAST file's, as the engine that wrote these folders takes it; one line says so), sorts every tensor
-into a unit with the model table below (a name no rule takes stops the run; the n-gram tables get host-only units
+into a unit with the model's table (a name no rule takes stops the run; the n-gram tables get host-only units
 of their own behind the others) and lays the whole pack out before it writes a byte. Every unit is one extent, in
 which the tensors lie in the order of their names, each on a multiple of 64 bytes, zero-filled between them and up
 to the next block. A quantized weight and its scales are ONE tensor, a matrix of a weight format in the layout its
@@ -31,7 +34,7 @@ extent, recomputed by the worker processes, which also look in every matrix for 
 at the first rule or digest that does not hold. The two rules about the storage reader are one about the file's size.
 
 self-test proves the tool without a model: the known answer of the digest, the digest in pieces and against plain
-integer arithmetic, a small folder it writes itself (the real name shapes, a repeated name, quantized weights of
+integer arithmetic, a small folder it writes itself (the model's name shapes, a repeated name, quantized weights of
 both formats) converted, verified and compared byte for byte (kernel_layouts.py, with the matrices' own cases), and
 what must be refused shown refused: an output that exists, six folders that break a rule of convert, one bit of an
 extent, one tensor record's offset, a file one block short; then the n-gram tables (engram_tables.py).
@@ -62,13 +65,14 @@ import numpy
 import engram_tables                                       # used inside functions only: the two files import each other
 import front_end_tables
 import kernel_layouts                                      # the same
+import model_parts
 
 BYTES_PER_GIB = 2 ** 30
 UINT32_MAXIMUM = 2 ** 32 - 1
 UINT64_MODULUS = 2 ** 64
 EXIT_STATUS_FAILURE = 1
 
-# ---- The format: pack.h, model_seam.h, weight_format_seam.h ----------------------------------------
+# ---- The format: pack.h, model_program.h, weight_format_seam.h ----------------------------------------
 PACK_MAGIC = b"ANEMONE\0"
 PACK_FORMAT_VERSION = 2
 PACK_BLOCK_BYTES = 4096
@@ -119,26 +123,17 @@ DIGEST_KNOWN_ANSWER = 0x9F861E2075053703
 DIGEST_PIECE_WORDS = 2 ** 15                               # digested at a time: every temporary is 256 KiB
 DIGEST_TEXT_FORMAT = "#018x"
 
-# ---- The model table -------------------------------------------------------------------------------------------------
-# What model_seam.h calls a unit, as rules over tensor names: the groups of a model in the order they run. A pattern
+# ---- The model tables ------------------------------------------------------------------------------------------------
+# What model_program.h calls a unit, as rules over tensor names: the groups of a model in the order they run. A pattern
 # takes a name it matches whole. A group whose patterns hold a block number yields, for every number from 0, one
 # stage unit (stage) and then one on-demand unit for every expert number (expert); a group without one is a single
-# stage unit. Names that match left_out belong to no unit of the table. Another model is another table.
+# stage unit. Names that match left_out belong to no unit of the table. Another model is another table: a model's is
+# MODEL_UNIT_GROUPS of its part, beside MODEL_NAME, the name its packs carry.
 NUMBER = "(?:0|[1-9][0-9]{0,8})"                           # as a name writes it: no sign, no leading zero, below 10^9
 BLOCK = "(?P<block>" + NUMBER + ")"
 EXPERT = "(?P<expert>" + NUMBER + ")"
 UnitGroup = collections.namedtuple("UnitGroup", ("label", "has_layer_index", "stage", "expert", "left_out"))
-MODEL_NAME = "DeepSeek-V4.1-Flash"
-MODEL_UNIT_GROUPS = (
-    UnitGroup("vision", False, r"(?:vision|aligner)\..*|image_start|image_end|image_newline", None, None),
-    UnitGroup("embedding", False, r"embed\.weight", None, None),
-    UnitGroup("layer", True, rf"layers\.{BLOCK}\.(?!ffn\.experts\.).*",
-              rf"layers\.{BLOCK}\.ffn\.experts\.{EXPERT}\..*",
-              rf"layers\.{NUMBER}\.engram\.embed\.(?:weight|scale)"),      # the n-gram tables: engram_tables.py
-    UnitGroup("head", False, r"norm\.weight|head\..*", None, None),
-    UnitGroup("draft block", False, rf"mtp\.{BLOCK}\.(?!ffn\.experts\.).*",
-              rf"mtp\.{BLOCK}\.ffn\.experts\.{EXPERT}\..*", None),
-)
+MODEL_PART_FILE_NAME = "pack_units.py"                     # a model's part of this tool, in its folder's convert/
 
 # ---- Reading and writing ---------------------------------------------------------------------------------------------
 SAFETENSORS_SUFFIX = ".safetensors"
@@ -163,56 +158,11 @@ TensorRow = collections.namedtuple("TensorRow", ("name", "extent_index", "byte_o
 PackLayout = collections.namedtuple("PackLayout", ("extents", "tensor_rows", "name_byte_count", "tables_byte_count",
                                                    "file_byte_count"))
 
-# ---- The self-test's model: the name shapes of the three source folders at toy sizes; every element type appears ----
-# Its quantized weights: the smallest matrix of each weight format, and one of 8 bits with a half last scale block.
+# ---- The self-test: the model part's toy model (self_test_units) in these files, and the digest's samples ------------
 SELF_TEST_JOBS = 2
-SELF_TEST_LAYER_COUNT = 2
-SELF_TEST_EXPERTS_PER_LAYER = 11                           # two digits: units run by number, records sort by bytes
-SELF_TEST_DRAFT_BLOCK_COUNT = 2
-SELF_TEST_EXPERTS_PER_DRAFT_BLOCK = 2
-SELF_TEST_VISION = (("vision.patch_embed.proj.weight", "BF16", (2, 12)),
-                    ("vision.patch_embed.proj.bias", "BF16", (2,)),
-                    ("vision.blocks.0.norm1.weight", "F32", (2,)),
-                    ("vision.blocks.0.attn.wqkv.weight", "BF16", (6, 2)),
-                    ("vision.blocks.0.attn.wqkv.bias", "BF16", (6,)),
-                    ("vision.blocks.0.attn.wo.weight", "BF16", (2, 2)),
-                    ("vision.blocks.0.attn.wo.bias", "BF16", (2,)),
-                    ("vision.blocks.0.norm2.weight", "F32", (2,)),
-                    ("vision.blocks.0.mlp.w1.weight", "BF16", (6, 2)),
-                    ("vision.blocks.0.mlp.w2.weight", "BF16", (2, 3)),
-                    ("vision.norm.weight", "F32", (2,)),
-                    ("aligner.w1.weight", "BF16", (5, 18)), ("aligner.w1.bias", "BF16", (5,)),
-                    ("aligner.w2.weight", "BF16", (5, 5)), ("aligner.w2.bias", "BF16", (5,)),
-                    ("image_start", "BF16", (5,)), ("image_end", "BF16", (5,)), ("image_newline", "BF16", (5,)))
-SELF_TEST_EMBEDDING = (("embed.weight", "BF16", (120000, 5)),)         # an extent longer than a piece of verify
-SELF_TEST_LAYER = (("attn_norm.weight", "BF16", (5,)), ("attn.wq_a.weight", "F8_E4M3", (16, 32)),
-                   ("attn.wq_a.scale", "F8_E8M0", (1, 1)), ("hc_attn_fn", "F32", (3, 4)),
-                   ("ffn.gate.weight", "F16", (SELF_TEST_EXPERTS_PER_LAYER, 5)),
-                   ("ffn.gate.bias_vl", "F32", (SELF_TEST_EXPERTS_PER_LAYER,)),
-                   ("ffn.shared_experts.w1.weight", "F8_E4M3", (48, 64)),
-                   ("ffn.shared_experts.w1.scale", "F8_E8M0", (2, 2)), ("engram.q_weight", "BF16", (4, 5)))
-SELF_TEST_EXPERT = (("w1.weight", "I8", (16, 32)), ("w1.scale", "F8_E8M0", (16, 2)), ("w2.trellis", "I16", (2, 3, 4)),
-                    ("w2.suh", "F16", (5,)), ("w2.mul1", "I32", ()))
-SELF_TEST_HEAD = (("norm.weight", "BF16", (5,)), ("head.trellis", "I16", (2, 3, 4)), ("head.mul1", "I32", ()))
-SELF_TEST_DRAFT_BLOCK = (("attn_norm.weight", "BF16", (5,)), ("markov_head.embed.weight", "U8", (3, 7)),
-                         ("hc_attn_base", "I64", (3,)), ("tid2eid", "I8", (3, 4)))     # I8 under such a name: plain
-SELF_TEST_REPEATED_NAME = "layers.1.engram.q_weight"       # stored twice: the last file's copy is SELF_TEST_LAYER's
-SELF_TEST_REPEATED_EARLIER = (SELF_TEST_REPEATED_NAME, "F32", (4, 5))
 SELF_TEST_FILE_NAMES = ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors",
                         "model-00003-of-00003.safetensors")            # the last: the repeated name
 SELF_TEST_STRAY_FILE_NAME = "model-00004-of-00004.safetensors"
-# One more tensor with which convert must refuse the folder, and what the refusal says: a name under the experts
-# with no number, a layer too far, an expert too many, an expert too far, a dimension too many, a dimension too large.
-SELF_TEST_REFUSED_TENSORS = (
-    (("layers.0.ffn.experts.first.w1.weight", "F16", (1,)), "takes the tensor 'layers.0.ffn.experts.first.w1.weight'"),
-    ((f"layers.{SELF_TEST_LAYER_COUNT + 1}.hc_attn_fn", "F16", (1,)), f"layer {SELF_TEST_LAYER_COUNT} is missing"),
-    ((f"layers.1.ffn.experts.{SELF_TEST_EXPERTS_PER_LAYER}.w1.weight", "F16", (1,)),
-     f"layer 1 holds {SELF_TEST_EXPERTS_PER_LAYER + 1} experts, layer 0 holds {SELF_TEST_EXPERTS_PER_LAYER}"),
-    ((f"layers.0.ffn.experts.{SELF_TEST_EXPERTS_PER_LAYER + 1}.w1.weight", "F16", (1,)),
-     "layer 0: its expert numbers are not contiguous from 0"),
-    (("head.weight", "F16", (1,) * (PACK_MAXIMUM_DIMENSIONS + 1)), f"{PACK_MAXIMUM_DIMENSIONS + 1} dimensions"),
-    (("head.weight", "U8", (UINT32_MAXIMUM + 1, 0)), f"a dimension of {UINT32_MAXIMUM + 1} does not fit 32 bits"),
-)
 SELF_TEST_SAMPLE_EXTRA_WORDS = 1000                        # the digest sample is longer than one piece by this
 SELF_TEST_FIRST_PIECE_WORDS = 24
 SELF_TEST_FAR_WORD_INDEX = 2 ** 40                         # a position no 32 bits count
@@ -294,6 +244,14 @@ def run_in_workers(worker, tasks, task_byte_counts, jobs, activity):
     finally:
         pool.shutdown(wait = True, cancel_futures = True)
     return results
+
+
+def model_part():
+    """The run's model: its part of this tool (model_parts.py)."""
+    try:
+        return model_parts.model_part(MODEL_PART_FILE_NAME)
+    except model_parts.ModelPartError as failure:
+        raise PackError(str(failure)) from failure
 
 
 # ---- convert ---------------------------------------------------------------------------------------------------------
@@ -531,14 +489,15 @@ def convert(source_directory, output_path, jobs, overwrite, reference_directory 
         raise PackError(f"{output_path} is a directory")
     if os.path.lexists(output_path) and not overwrite:
         raise PackError(f"{output_path} exists: --overwrite replaces it")
-    model_name = MODEL_NAME.encode("ascii")
+    model = model_part()
+    model_name = model.MODEL_NAME.encode("ascii")
     if len(model_name) >= PACK_MODEL_NAME_CAPACITY:                 # the header must hold the name and its NUL
-        raise PackError(f"the model name {MODEL_NAME} does not fit the header")
+        raise PackError(f"the model name {model.MODEL_NAME} does not fit the header")
     sources = read_source_folder(source_directory)
     if os.path.exists(output_path) and any(os.path.samefile(output_path, path)
                                            for path in {source.path for source in sources.values()}):
         raise PackError(f"{output_path} is one of the source files")
-    units, left_out_names = plan_units(MODEL_UNIT_GROUPS, sources)
+    units, left_out_names = plan_units(model.MODEL_UNIT_GROUPS, sources)
     units, sources, matrices_line = kernel_layouts.with_matrices(units, sources)
     units, sources, front_end_line = front_end_tables.with_tables(
         units, sources, reference_directory or source_directory)
@@ -579,7 +538,7 @@ def convert(source_directory, output_path, jobs, overwrite, reference_directory 
     kind_counts = ", ".join(f"{sum(unit.kind == kind for unit in units)} {kind_name}"
                             for kind, kind_name in enumerate(UNIT_KIND_NAMES))
     extent_byte_count = sum(extent.byte_count for extent in layout.extents)
-    print(f"{output_path}: {MODEL_NAME}, {len(units)} units ({kind_counts}), {len(layout.extents)} extents, "
+    print(f"{output_path}: {model.MODEL_NAME}, {len(units)} units ({kind_counts}), {len(layout.extents)} extents, "
           f"{len(layout.tensor_rows)} tensors")
     print(f"  extents {extent_byte_count} bytes, tables {layout.tables_byte_count} bytes, file "
           f"{layout.file_byte_count} bytes ({layout.file_byte_count / BYTES_PER_GIB:.2f} GiB)")
@@ -812,25 +771,6 @@ def reference_digest(data, first_word_index):
     return digest
 
 
-def self_test_units():
-    """The self-test's model, unit by unit in the order the units run: (unit kind, layer index, tensors), a tensor
-    being (name, dtype, shape)."""
-    def named(prefix, tensors):
-        return tuple((prefix + name, dtype, shape) for name, dtype, shape in tensors)
-
-    units = [(UNIT_STAGE, PACK_NO_LAYER, SELF_TEST_VISION), (UNIT_STAGE, PACK_NO_LAYER, SELF_TEST_EMBEDDING)]
-    for layer in range(SELF_TEST_LAYER_COUNT):
-        units.append((UNIT_STAGE, layer, named(f"layers.{layer}.", SELF_TEST_LAYER)))
-        units += [(UNIT_ON_DEMAND, layer, named(f"layers.{layer}.ffn.experts.{expert}.", SELF_TEST_EXPERT))
-                  for expert in range(SELF_TEST_EXPERTS_PER_LAYER)]
-    units.append((UNIT_STAGE, PACK_NO_LAYER, SELF_TEST_HEAD))
-    for block in range(SELF_TEST_DRAFT_BLOCK_COUNT):
-        units.append((UNIT_STAGE, PACK_NO_LAYER, named(f"mtp.{block}.", SELF_TEST_DRAFT_BLOCK)))
-        units += [(UNIT_ON_DEMAND, PACK_NO_LAYER, named(f"mtp.{block}.ffn.experts.{expert}.", SELF_TEST_EXPERT))
-                  for expert in range(SELF_TEST_EXPERTS_PER_DRAFT_BLOCK)]
-    return units
-
-
 def write_safetensors_file(path, tensors):
     """Writes (name, dtype, shape) tensors as one safetensors file, their bytes drawn from the names of the file and
     of the tensor (codes and scales: none that is no number); returns name: bytes."""
@@ -873,7 +813,7 @@ def reseal(pack_path):
 
 def self_test():
     """Proves the digest, a conversion and what verify and convert must refuse; returns the exit status."""
-    failures = []
+    failures, model = [], model_part()
 
     def expect(condition, what):
         if not condition:
@@ -905,13 +845,13 @@ def self_test():
         source_folder = os.path.join(folder, "source")
         pack_path, broken_path = os.path.join(folder, "model.pack"), os.path.join(folder, "broken.pack")
         os.mkdir(source_folder)
-        stored_units = self_test_units()
+        stored_units = model.self_test_units()
         tensors_in_units = [tensor for _, _, unit_tensors in stored_units for tensor in unit_tensors]
-        repeated = [tensor for tensor in tensors_in_units if tensor[0] == SELF_TEST_REPEATED_NAME]
-        shared_out = [tensor for tensor in tensors_in_units if tensor[0] != SELF_TEST_REPEATED_NAME]
+        repeated = [tensor for tensor in tensors_in_units if tensor[0] == model.SELF_TEST_REPEATED_NAME]
+        shared_out = [tensor for tensor in tensors_in_units if tensor[0] != model.SELF_TEST_REPEATED_NAME]
         shard_count = len(SELF_TEST_FILE_NAMES) - 1
         file_tensors = [shared_out[shard_index::shard_count] for shard_index in range(shard_count)]
-        file_tensors[0] = file_tensors[0] + [SELF_TEST_REPEATED_EARLIER]
+        file_tensors[0] = file_tensors[0] + [model.SELF_TEST_REPEATED_EARLIER]
         file_tensors.append(repeated)
         stored_bytes = {}
         for file_name, tensors_of_file in zip(SELF_TEST_FILE_NAMES, file_tensors):     # in sorted order: the last wins
@@ -921,9 +861,9 @@ def self_test():
         with contextlib.redirect_stdout(printed):
             convert(source_folder, pack_path, SELF_TEST_JOBS, False)
             header, extents, units, _ = verify(pack_path, SELF_TEST_JOBS)
-        expect(f"{REPEATED_NAME_LINE} {SELF_TEST_REPEATED_NAME} in " in printed.getvalue(),
+        expect(f"{REPEATED_NAME_LINE} {model.SELF_TEST_REPEATED_NAME} in " in printed.getvalue(),
                "a repeated name is printed")
-        expect(header["model_name"] == MODEL_NAME.encode("ascii"), "the header names the model")
+        expect(header["model_name"] == model.MODEL_NAME.encode("ascii"), "the header names the model")
         expect([(unit["unit_kind"], unit["layer_index"]) for unit in units]
                == [(kind, layer_index) for kind, layer_index, _ in stored_units],
                "the units are the model's, in the order they run")
@@ -940,7 +880,7 @@ def self_test():
         with open(pack_path, "rb") as handle:
             expect(handle.read() == pack_bytes, "a second conversion writes the same bytes")
         stray_path = os.path.join(source_folder, SELF_TEST_STRAY_FILE_NAME)
-        for stray_tensor, rule_text in SELF_TEST_REFUSED_TENSORS:
+        for stray_tensor, rule_text in model.SELF_TEST_REFUSED_TENSORS:
             write_safetensors_file(stray_path, (stray_tensor,))
             expect_refusal(lambda: convert(source_folder, broken_path, SELF_TEST_JOBS, False), rule_text,
                            f"a folder that also holds {stray_tensor[0]} {list(stray_tensor[-1])}")
@@ -994,8 +934,12 @@ def main():
     for command_arguments in (convert_arguments, verify_arguments):
         command_arguments.add_argument("--jobs", type = job_count, default = min(os.cpu_count() or 1, JOBS_LIMIT),
                                        help = "worker processes (default: the number of processors)")
-    commands.add_parser("self-test", help = "prove the tool on a small model it writes itself")
+    self_test_arguments = commands.add_parser("self-test", help = "prove the tool on a small model it writes itself")
+    for command_arguments in (convert_arguments, self_test_arguments):
+        command_arguments.add_argument("--model", metavar = "FOLDER",
+                                       help = "the model's folder under tools/models/ (default: the one there)")
     arguments = parser.parse_args()
+    model_parts.run_model_folder = vars(arguments).get("model")
     try:
         if arguments.command == "convert":
             convert(arguments.source_folder, arguments.output_pack_file, arguments.jobs, arguments.overwrite,

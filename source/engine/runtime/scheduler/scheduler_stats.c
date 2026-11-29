@@ -154,7 +154,7 @@ void engine_live_publish(struct inference_engine *engine)
 		slot->reach = state->reach_count;
 		slot->decoder_from = state->decoder_from;
 		slot->checkpoint = state->checkpoint_count;
-		slot->kept_lag = SERVING_KEPT_LAG;
+		slot->kept_lag = engine->model.kept_lag;
 		slot->reach_lag =
 			state->reach_count > cursor->position ?
 				state->reach_count - cursor->position :

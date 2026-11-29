@@ -9,7 +9,7 @@
  *     them) kept byte for byte; a schema 2 profile or another source's refused; each stale and malformed reason;
  *   - the schedule (the seeded grid, the disturbed points again, the A D D A) and the state's resume on its identity;
  *   - the trace on the n-gram test pack of the model's geometry (TEST_MODEL_HEADS: two tables of
- *     DS41F_ENGRAM_ROWS_PER_TOKEN rows a token, as DeepSeek-V4.1-Flash's): its rows, the level shapes and the
+ *     TEST_MODEL_ENGRAM_ROWS_PER_TOKEN rows a token, as DeepSeek-V4.1-Flash's): its rows, the level shapes and the
  *     rotation's whole-block move;
  *   - a point of the stage's measurement over a store of two copies of that pack (under TMPDIR, else /var/tmp: the
  *     step I/O does not start on a tmpfs): every level, the identity check, and in checking builds a failed read
@@ -17,16 +17,19 @@
  *   - in the two-device scratch environment, the stage end to end beside a receipted replica.
  */
 #include "engine/storage/autotune/storage_autotune.h"
+#include "engine/engram/engram_autotune.h"
 #include "engine/cli/cli_autotune.h"
 #include "engine/engram/engram_disk.h"
 #include "common/hooks.h"
 #include "engine/formats/pack/pack.h"
 #include "engine/storage/replicas/replicas.h"
 #include "engine/storage/profile/storage_profile.h"
+#include "engine/engram/engram_profile.h"
+#include "engine/storage/replicas/storage_prepare.h"
 #include "support/engram_pack.h"
 #include "engine/engram/engram_step.h"
 #include "support/log_expectation.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "support/test_geometry.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -41,6 +44,7 @@
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <stddef.h>
 
 #define PROFILE_BYTES (1u << 20u)
 #define SECTION_BYTES 1024u
@@ -122,7 +126,7 @@
 #define FIRST_TABLE_BLOCK \
 	3u /* the test pack's tables: from block 3, each a run of whole blocks (engram_pack.c) */
 #define TEST_MODEL_HEADS \
-	DS41F_ENGRAM_ROWS_PER_TOKEN /* the test pack's look-back of 2: a head a row, the model's rows a token */
+	TEST_MODEL_ENGRAM_ROWS_PER_TOKEN /* the test pack's look-back of 2: a head a row, the model's rows a token */
 #define CORRUPT_OFFSET 100u
 #define CAPTURE_LARGE (1u << 20u)
 #define ENGRAM_STAGE_TURN \
@@ -288,7 +292,7 @@ static bool section_written(const char *profile, uint32_t threads,
 	return section_text(section, sizeof(section), threads, key, interface,
 			    spin_us) &&
 	       storage_stage_section_write(profile, FIXTURE_SOURCE,
-					   STORAGE_ENGRAM_SECTION_NAME, section,
+					   &storage_engram_member, section,
 					   strlen(section),
 					   refusal) == STATUS_OK;
 }
@@ -379,15 +383,11 @@ static void reason_cases(const char *profile)
 	struct storage_engram_section two = section;
 	two.copy_count = STORE_KEYS;
 	(void)snprintf(two.keys[1], sizeof(two.keys[1]), "%s", OTHER_KEY);
-	const char ordered[STORE_KEYS][STORAGE_PROFILE_KEY_BYTES] = {
-		FIXTURE_KEY, OTHER_KEY
-	};
-	const char swapped[STORE_KEYS][STORAGE_PROFILE_KEY_BYTES] = {
-		OTHER_KEY, FIXTURE_KEY
-	};
-	const char unread[STORE_KEYS][STORAGE_PROFILE_KEY_BYTES] = {
-		FIXTURE_KEY, ""
-	};
+	const char ordered[STORE_KEYS][SHA256_HEX_BYTES] = { FIXTURE_KEY,
+							     OTHER_KEY };
+	const char swapped[STORE_KEYS][SHA256_HEX_BYTES] = { OTHER_KEY,
+							     FIXTURE_KEY };
+	const char unread[STORE_KEYS][SHA256_HEX_BYTES] = { FIXTURE_KEY, "" };
 	expect(storage_engram_section_matches(&two, &same, ordered, STORE_KEYS,
 					      FIXTURE_STEPS, FIXTURE_SLOTS,
 					      reason) &&
@@ -421,8 +421,8 @@ static void serving_cases(const char *folder)
 	const struct pack_header stale = { .header_digest = FIXTURE_DIGEST + 1u,
 					   .file_byte_count =
 						   FIXTURE_FILE_BYTES };
-	const char keys[1][STORAGE_PROFILE_KEY_BYTES] = { FIXTURE_KEY };
-	const char other[1][STORAGE_PROFILE_KEY_BYTES] = { OTHER_KEY };
+	const char keys[1][SHA256_HEX_BYTES] = { FIXTURE_KEY };
+	const char other[1][SHA256_HEX_BYTES] = { OTHER_KEY };
 	const struct storage_engram_choice defaults = {
 		.threads_per_copy = ENGRAM_STEP_IO_THREADS_DEFAULT,
 		.spin_us = ENGRAM_STEP_SPIN_US_DEFAULT,
@@ -456,7 +456,7 @@ static void serving_cases(const char *folder)
 		       choice_same(&choice, &defaults),
 	       "serving never applies a candidate section (enabled 0): the defaults hold, by name");
 	expect(storage_stage_section_qualify(profile, FIXTURE_SOURCE,
-					     STORAGE_ENGRAM_SECTION_NAME,
+					     &storage_engram_member,
 					     &refusal) == STATUS_OK,
 	       "the serving cases' section is qualified");
 	storage_engram_section_apply(&serving, &choice, reason);
@@ -610,13 +610,13 @@ static void section_cases(const char *folder)
 		       section.threads_per_copy == FIXTURE_REPLACED_THREADS,
 	       "a section written again replaces the old one in place, the load member kept");
 	expect(storage_stage_section_qualify(profile, FIXTURE_SOURCE,
-					     STORAGE_LOAD_SECTION_NAME,
+					     &storage_load_member,
 					     &refusal) != STATUS_OK &&
 		       refusal != NULL &&
 		       strstr(refusal, "no candidate load section") != NULL,
 	       "the load stage's qualify finds no candidate load section in another stage's member");
 	expect(storage_stage_section_qualify(profile, FIXTURE_SOURCE,
-					     STORAGE_ENGRAM_SECTION_NAME,
+					     &storage_engram_member,
 					     &refusal) == STATUS_OK &&
 		       storage_engram_section_read(profile, &section, reason) &&
 		       section.enabled == 1u &&
@@ -627,18 +627,18 @@ static void section_cases(const char *folder)
 		       strstr(text, LOAD_MEMBER) != NULL,
 	       "qualifying enables the engram candidate and changes nothing else");
 	expect(storage_stage_section_qualify(profile, FIXTURE_SOURCE,
-					     STORAGE_ENGRAM_SECTION_NAME,
+					     &storage_engram_member,
 					     &refusal) != STATUS_OK &&
 		       refusal != NULL &&
 		       strstr(refusal, "no candidate engram section") != NULL,
 	       "a qualified section is no candidate to qualify again");
-	expect(storage_stage_section_write(profile, FIXTURE_SOURCE, "tune",
-					   "{}", strlen("{}"), &refusal) ==
+	expect(storage_stage_section_write(profile, FIXTURE_SOURCE, NULL, "{}",
+					   strlen("{}"), &refusal) ==
 			       STATUS_INVALID_ARGUMENT &&
 		       storage_stage_section_qualify(profile, FIXTURE_SOURCE,
-						     "tune", &refusal) ==
+						     NULL, &refusal) ==
 			       STATUS_INVALID_ARGUMENT,
-	       "a member of no stage is refused");
+	       "no stage's member is refused");
 	static const char combined[] =
 		"{\"schema\":2,\"source\":\"" FIXTURE_SOURCE "\"}\n";
 	expect(file_write(profile, combined, sizeof(combined) - 1u) &&
@@ -773,7 +773,8 @@ static int engram_captured(int count, char **arguments,
 	    dup2(capture, STDERR_FILENO) == STDERR_FILENO) {
 		status = storage_autotune_cli(count, arguments,
 					      cli_autotune_stages,
-					      CLI_AUTOTUNE_STAGES);
+					      CLI_AUTOTUNE_STAGES,
+					      &cli_autotune_context);
 		(void)fflush(stderr);
 		if (dup2(saved, STDERR_FILENO) != STDERR_FILENO ||
 		    test_log_capture_read(capture, text, capacity) < 0)
@@ -1369,7 +1370,8 @@ static void point_cases(const char *folder, const unsigned char *bytes)
 			.pin = 1
 		};
 		const result_status status = autotune_engram_point_measure(
-			store.disk, &trace, 0, true, point);
+			store.disk, &trace, &cli_autotune_context, 0, true,
+			point);
 		bool every = status == STATUS_OK;
 		for (uint32_t level = 0; level < AUTOTUNE_ENGRAM_LEVELS;
 		     level++)
@@ -1394,9 +1396,9 @@ static void point_cases(const char *folder, const unsigned char *bytes)
 		point->arm = (struct autotune_engram_arm){
 			.threads_per_copy = 1, .spin_us = 0, .pin = 0
 		};
-		expect(autotune_engram_point_measure(store.disk, &trace, 1,
-						     true,
-						     point) == STATUS_OK &&
+		expect(autotune_engram_point_measure(
+			       store.disk, &trace, &cli_autotune_context, 1,
+			       true, point) == STATUS_OK &&
 			       point->disturbance == AUTOTUNE_ENGRAM_QUIET,
 		       "a point of one free thread a copy without spin, the rows moved by a rotation, passes too");
 #if CHECKING_HOOKS_ENABLED
@@ -1404,7 +1406,8 @@ static void point_cases(const char *folder, const unsigned char *bytes)
 		point->arm.threads_per_copy = 1;
 		expect(fault_arm("engram_step_digest", 1) &&
 			       autotune_engram_point_measure(
-				       store.disk, &trace, DIGEST_ROTATION,
+				       store.disk, &trace,
+				       &cli_autotune_context, DIGEST_ROTATION,
 				       true, point) == STATUS_OK &&
 			       fault_disarm() != 0 &&
 			       point->disturbance ==
@@ -1415,7 +1418,8 @@ static void point_cases(const char *folder, const unsigned char *bytes)
 		point->arm.threads_per_copy = 1;
 		expect(fault_arm("engram_tune_compare", 1) &&
 			       autotune_engram_point_measure(
-				       store.disk, &trace, COMPARE_ROTATION,
+				       store.disk, &trace,
+				       &cli_autotune_context, COMPARE_ROTATION,
 				       true, point) == STATUS_CORRUPT_PACK &&
 			       fault_disarm() != 0,
 		       "a byte of the step path's rows that differs from the per-row path's refuses the point");
@@ -1590,8 +1594,8 @@ static void stage_case(const char *folder, const char *second)
 	       "removes its progress");
 	struct storage_engram_section section;
 	char reason[STORAGE_PROFILE_REASON_BYTES];
-	char keys[STORE_COPIES][STORAGE_PROFILE_KEY_BYTES],
-		swapped[STORE_COPIES][STORAGE_PROFILE_KEY_BYTES];
+	char keys[STORE_COPIES][SHA256_HEX_BYTES],
+		swapped[STORE_COPIES][SHA256_HEX_BYTES];
 	struct local_device_description device;
 	const bool keyed = storage_device_key_for(source, false, keys[0],
 						  &device) == STATUS_OK &&
@@ -1604,13 +1608,12 @@ static void stage_case(const char *folder, const char *second)
 	expect(keyed && read && section.enabled == 0 &&
 		       storage_engram_section_matches(
 			       &section, &header,
-			       (const char (*)[STORAGE_PROFILE_KEY_BYTES])keys,
+			       (const char (*)[SHA256_HEX_BYTES])keys,
 			       STORE_COPIES, section.steps, section.slots,
 			       reason) &&
 		       !storage_engram_section_matches(
 			       &section, &header,
-			       (const char (*)[STORAGE_PROFILE_KEY_BYTES])
-				       swapped,
+			       (const char (*)[SHA256_HEX_BYTES])swapped,
 			       STORE_COPIES, section.steps, section.slots,
 			       reason) &&
 		       strcmp(reason, "engram_section_stale_copies") == 0,
@@ -1980,9 +1983,9 @@ int main(void)
 	expect(description != NULL &&
 		       description->table_count ==
 			       (uint32_t)__builtin_popcountll(
-				       DS41F_ENGRAM_LAYERS) &&
+				       TEST_MODEL_ENGRAM_LAYERS) &&
 		       description->rows_per_token ==
-			       DS41F_ENGRAM_ROWS_PER_TOKEN,
+			       TEST_MODEL_ENGRAM_ROWS_PER_TOKEN,
 	       "the n-gram test pack opens with the model's geometry: its two tables of 24 rows a token");
 	if (packed)
 		trace_cases(folder, engram);

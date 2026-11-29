@@ -6,6 +6,7 @@
 #define KERNEL_SAMPLER_CUH
 
 #include "engine/library/kernel_mma_common.cuh"
+#include "engine/program/arena_range.h"
 
 #include "sampler_records.h"
 

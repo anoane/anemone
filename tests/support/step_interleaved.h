@@ -3,8 +3,10 @@
 #define TEST_STEP_INTERLEAVED_H
 #include <stddef.h>
 #ifdef TEST_STEP_FIXTURE_IMPLEMENTATION
+#include "support/step_model_numbers.h"
 /*
- * step_interleaved.h: step_test's model with card 0 visited twice a step (model_seam.h's visits), for the step tests:
+ * step_interleaved.h: step_test's model with card 0 visited twice a step (model_program.h's visits), for the step
+ * tests:
  *     S_EMBED  card 0: embed                S_LAYER card 0: a layer                (card 0's first visit)
  *     S_POOL   card 1: a layer that writes the pool entry of every emitting row (ratio 2): the front ends behind it
  *     S_REST   card 1: a layer                                                     (card 1's first visit: two runs)
@@ -267,8 +269,9 @@ interleaved_driver(const struct backend_operations *backend,
 		   const struct interleaved *made)
 {
 	struct step_driver *driver = NULL;
-	expect_status(step_driver_create(backend, cards, made->pointers,
-					 PROGRAMS, engram, WAIT_LIMIT, &driver),
+	expect_status(step_driver_create(
+			      backend, cards, made->pointers, PROGRAMS, engram,
+			      &test_step_model_numbers, WAIT_LIMIT, &driver),
 		      STATUS_OK, "the interleaved driver is made");
 	if (test_step_use_graphs) {
 		expect_status(step_graphs_prepare(driver), STATUS_OK,

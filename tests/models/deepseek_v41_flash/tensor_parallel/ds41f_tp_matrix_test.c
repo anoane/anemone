@@ -8,6 +8,7 @@
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
+#include "engine/library/exl3/exl3_records.h"
 
 #define MATRIX_CARDS 5u
 #define MATRIX_PRO 4u
@@ -230,10 +231,15 @@ static void check_layout(const struct pack_record *pack,
 			 uint32_t row_capacity)
 {
 	struct ds41f_tp2_model_description description = {
-		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES, row_capacity, 1,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE,
-			    MATRIX_DRAFT, 0, 0 },
+		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+			    row_capacity,
+			    1,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    MATRIX_DRAFT,
+			    { { 0, 0 } } },
 		.tensor_layout = expected->layout,
 		.exact_output_shards = expected->exact_output_shards,
 		.attention_owner = expected->attention_owner
@@ -437,10 +443,15 @@ static void check_layout(const struct pack_record *pack,
 static struct ds41f_tp2_model_description exl3_cold_description(void)
 {
 	struct ds41f_tp2_model_description description = {
-		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES, MATRIX_ROWS, 1,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE,
-			    MATRIX_DRAFT, 0, 0 },
+		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+			    MATRIX_ROWS,
+			    1,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    MATRIX_DRAFT,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.exact_output_shards = true
 	};
@@ -566,7 +577,7 @@ static void check_exl3_cold_model(const struct pack_record *pack)
 		       untouched == model,
 	       "EXL3 full40 does not combine with original-hybrid attention ownership");
 	description.attention_owner = false;
-	description.exl3_product_order = BB_EXL3_EIGHT_PART_ORDER;
+	description.exl3_product_order = EXL3_EIGHT_PART_ORDER;
 	struct ds41f_tp2_model *optional = NULL;
 	status = ds41f_tp2_model_create(pack, &description, &optional);
 	expect(status == STATUS_OK && optional != NULL,

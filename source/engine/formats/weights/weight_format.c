@@ -7,7 +7,7 @@
  * one scale for 32 consecutive inputs: one check of a shape serves both, each with its own figures.
  */
 #include "weight_format_seam.h"
-#include "engine/library/exl3/exl3.h"
+#include "exl3_storage.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -66,6 +66,8 @@ e4m3_scaled_stored_byte_count(const struct matrix_shape_record *shape,
 
 /* By the values a pack stores. The entry of a format this build does not carry is empty: it has no function. */
 static const struct weight_format_operations carried_operations[WEIGHT_FORMAT_COUNT] = {
+	[WEIGHT_FORMAT_EXL3] = { .name = "exl3_mul1",
+				 .stored_byte_count = exl3_stored_byte_count },
 	[WEIGHT_FORMAT_E2M1_SCALED] = { .name = "e2m1_scaled",
 					.stored_byte_count =
 						e2m1_scaled_stored_byte_count },
@@ -77,9 +79,6 @@ static const struct weight_format_operations carried_operations[WEIGHT_FORMAT_CO
 const struct weight_format_operations *
 weight_format_operations_of(enum weight_format_code format)
 {
-	if (format == WEIGHT_FORMAT_EXL3) {
-		return &exl3_weight_operations;
-	}
 	const struct weight_format_operations *operations = NULL;
 	/* a pack gives any 32 bits: the value is held against both ends, whatever integer the enumeration is */
 	if ((int)format >= 0 && format < WEIGHT_FORMAT_COUNT) {

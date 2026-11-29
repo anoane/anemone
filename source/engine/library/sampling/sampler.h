@@ -14,6 +14,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "sampler_records.h"
 #include "common/status.h"
 

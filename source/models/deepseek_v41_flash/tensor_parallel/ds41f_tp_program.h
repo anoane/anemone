@@ -38,7 +38,7 @@
 #ifndef DS41F_TP_PROGRAM_H
 #define DS41F_TP_PROGRAM_H
 
-#include "engine/runtime/step/step.h"
+#include "engine/program/program_attach.h"
 #include "ds41f_tp_stage.h"
 
 #define DS41F_TP2_PROGRAM_CARDS 5u

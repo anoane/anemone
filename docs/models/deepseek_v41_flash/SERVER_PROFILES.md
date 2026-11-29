@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.7-alpha
+# Server profiles for Anemone v0.0.8-alpha
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -10,7 +10,7 @@ enables nor exercises them.
 Use this page for the three release launch recipes: original exact, original
 balanced and EXL3 balanced. Each complete command below passed the real axis
 resolver and argument parser at source
-`440bba129eb83e62dcb12d97c5296bf7cd1e70ff` (v0.0.7-alpha). Four separate functional
+`e4cd84e9e543c936a1ca12bd90fd817664d0bdaa` (v0.0.8-alpha). Four separate functional
 smokes, at source `6b9e276fe4da6750be46c874e5fb5c0ee2a46871` and with that source's
 arrays, started these three servers plus the optional guard: all 12 health, model-listing
 and tiny T0 Chat requests returned HTTP 200. Every Chat request completed eight
@@ -37,7 +37,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.7-alpha`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.8-alpha`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -94,7 +94,7 @@ CLI's draft prices 14300/0/690 and learned acceptance 1, session acceptance 0, p
 not the generated concurrency=multiple set, which runs batch_adaptive's own prices (13000/0/1200), split rows and
 prefill scheduling. See
 [the four-axis rules](../../USAGE.md#7-four-axis-configuration) and
-[strict reference scope](../../USAGE.md#97-the-exactnessexact-tier-original-weight-reference-profile).
+[strict reference scope](SERVING.md#97-the-exactnessexact-tier-original-weight-reference-profile).
 
 All three commands explicitly choose operating sampling defaults **T=1,
 top_p=1**. Raw omitted CLI temperature remains 0, including when only the exact
@@ -273,13 +273,13 @@ also remains an allocation result, not full-context inference qualification.
 
 ## Axis compatibility and retained routes
 
-The generated [axis table](../../../tools/cli/AXES.md) is the current selector map.
+The generated [axis table](../../../tools/models/deepseek_v41_flash/cli/AXES.md) is the current selector map.
 
 `--placement` picks the GPU split (PP5 when omitted) and each split has its own table: each selected axis
 value adds its knob set to the split's base (the knobs its measured routes share, [USAGE.md section
 7.1](../../USAGE.md#71-availability-and-meanings)). A generate or serve without axis flags runs the split's all-balanced
 row; `--axes=off` runs the raw engine defaults with nothing inserted. Each route has three separate parameters, derived
-from its settings (generated route table in [AXES.md](../../../tools/cli/AXES.md)); a generate value that differs
+from its settings (generated route table in [AXES.md](../../../tools/models/deepseek_v41_flash/cli/AXES.md)); a generate value that differs
 follows in parentheses:
 
 | Original axis value | Route | GPU split (`--placement`) | Pipeline depth (`--pipeline_steps`) | Serving slots (`--session_slots`) |
@@ -314,7 +314,8 @@ override contract.
 
 For example, the scoped original decode selection can be requested as
 `--placement=tp4_pro --category=code --exactness=fast --concurrency=single --focus=decode`.
-It inserts the measured TP4_PRO recipe (pipeline depth 2, 1 serving slot) with session0, as does the
+On serve, add `--session_slots=1`: with the default max, cards with room for a second 1M session run out of memory for the step graphs and serve exits at startup with a device error (v0.0.8-alpha Limits).
+It inserts the measured TP4_PRO recipe (pipeline depth 2; measured at 1 serving slot, which the axes do not insert: a serve takes `--session_slots=max`) with session0, as does the
 balanced category after its same-binary decode win. The PP5 banked/session6 recipe below is retained as a raw alternative. Session6 on TP4_PRO is flat within repeat spread. `single` describes the measured workload rather than
 setting a numeric slot count by itself. Explicit low-level overrides still win
 for balanced/fast, and ordinary parser/program admission still applies.
@@ -394,7 +395,7 @@ marked `C` give the current parser's range, raw default or text: `--session_slot
 Messages and others) are documented in [USAGE](../../USAGE.md) and
 [the knob catalogue](../../../tools/cli/KNOBS.md). Actions and
 other-command flags follow separately. Each option links to its detailed definition
-in the single canonical [USAGE manual](../../USAGE.md#15-compact-serve-flag-reference).
+in the single canonical [serving manual](SERVING.md#15-compact-serve-flag-reference).
 The shown ranges describe the parser vocabulary, not blanket admission of every
 combination. Normal whole-recipe startup, program, weight-family, device and
 memory gates still apply.
@@ -406,7 +407,7 @@ column shows those no-axis omitted defaults: `O:` original and `E:` EXL3 where
 they differ. Bare EXL3 defaults are a parser snapshot, not a runnable TP recipe:
 TP startup additionally needs context at least 16,384, rows at most 8, DSpark or
 hybrid, native arithmetic and reference CMP order. No axis defaults are invented.
-The `C` rows give the current parser's range, raw default or text (source/engine/cli/commands.c and
+The `C` rows give the current parser's range, raw default or text (source/engine/cli/cli_options.c, source/models/deepseek_v41_flash/options/ds41f_options.c and
 [the knob catalogue](../../../tools/cli/KNOBS.md)), which changed after that pin or, for `--metrics`, were added after it:
 serve takes `--session_slots=max` and 1M context when they are omitted.
 
@@ -471,63 +472,63 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
 | [--pro_emulation](../../USAGE.md#knob-pro_emulation): 0..1. Emulate class-80 sums on the PRO; zero uses class-120 native arithmetic. | 0 | 0 (R) | 0 | 0 (I) |
-| [--tp_code_wire](../../USAGE.md#knob-tp_code_wire): 0..1. Transport original quantized codes/scales losslessly across TP ranks. | 0 | 0 (I, R) | 0 (I) | 0 (I, R) |
-| [--original_dense_staged](../../USAGE.md#knob-original_dense_staged): parser0..16; admitted0 or16. Stage original TP4 BF16/FP32 dense products. | 0 | 0 (I) | 0 (I) | 0 (I) |
-| [--original_wide_experts](../../USAGE.md#knob-original_wide_experts): 0..1. Run original TP4 expert jobs over complete chunks with lossless slab gathers. | 0 | 0 (I, R) | 0 (I, R) | 0 (I, R) |
-| [--original_chunk_core](../../USAGE.md#knob-original_chunk_core): 0..1. Use original TP4 full-head attention core on whole eight-row slabs. | 0 | 0 (I, R) | 0 (I, R) | 0 (I, R) |
-| [--original_batch](../../USAGE.md#knob-original_batch): 0..1. Admit the fixed original TP4 BATCH48/eight-verifier/eight-slot pilot. | 0 | 0 (I, R) | 0 (I, R) | 0 (I, R) |
+| [--tp_code_wire](SERVING.md#knob-tp_code_wire): 0..1. Transport original quantized codes/scales losslessly across TP ranks. | 0 | 0 (I, R) | 0 (I) | 0 (I, R) |
+| [--original_dense_staged](SERVING.md#knob-original_dense_staged): parser0..16; admitted0 or16. Stage original TP4 BF16/FP32 dense products. | 0 | 0 (I) | 0 (I) | 0 (I) |
+| [--original_wide_experts](SERVING.md#knob-original_wide_experts): 0..1. Run original TP4 expert jobs over complete chunks with lossless slab gathers. | 0 | 0 (I, R) | 0 (I, R) | 0 (I, R) |
+| [--original_chunk_core](SERVING.md#knob-original_chunk_core): 0..1. Use original TP4 full-head attention core on whole eight-row slabs. | 0 | 0 (I, R) | 0 (I, R) | 0 (I, R) |
+| [--original_batch](SERVING.md#knob-original_batch): 0..1. Admit the fixed original TP4 BATCH48/eight-verifier/eight-slot pilot. | 0 | 0 (I, R) | 0 (I, R) | 0 (I, R) |
 | [--tp_pipeline_overlap](../../USAGE.md#knob-tp_pipeline_overlap): 0..1. Run the CMP prefix and native PRO tail on disjoint workers. | 0 | 0 (I, R) | 0 (I, R) | 0 (I, R) |
 
 ### MoE and expert products
 
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
-| [--exl3_expert_parts](../../USAGE.md#knob-exl3_expert_parts): 4 or8. Choose four reference or eight alternate expert product parts. | 4 | 4 (I) | 4 (I) | 4 |
-| [--exl3_fast_products](../../USAGE.md#knob-exl3_fast_products): 0..1. Use wide-kernel EXL3 products instead of the retained chain. | 1 | 1 (I) | 1 (I) | 1 |
-| [--exl3_wide_entry](../../USAGE.md#knob-exl3_wide_entry): 0..1. Run each chunk's EXL3 experts once over the full chunk. | 1 | 1 (I) | 1 (I) | 1 |
-| [--exl3_tc_moe](../../USAGE.md#knob-exl3_tc_moe): 0..1. Use GNmac-style tensor-core EXL3 routed MoE products. | 0 | 0 (I) | 0 (I) | 1 |
-| [--exl3_tc_product_blocks](../../USAGE.md#knob-exl3_tc_product_blocks): 0..592. Override the two EXL3 TC-MoE product grids in THIN/BATCH programs. | 0 | 0 (I) | 0 (I) | 0 |
-| [--exl3_expert_rotation](../../USAGE.md#knob-exl3_expert_rotation): 0 fixed chunks;1 four-way rotation;2 three-way rotation. Rotate per-expert TC chunks across four ranks or three non-head ranks. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_router_mma](../../USAGE.md#knob-tp_router_mma): 0 dense;1 BATCH router MMA;2 also prefill routers. Use split-K tensor-core BATCH router products (two alternate modes). | 0 | 0 (I) | 0 (I) | 0 |
-| [--exl3_tcp_two_blocks](../../USAGE.md#knob-exl3_tcp_two_blocks): 0..1. Launch prefill TC MoE products at two blocks per multiprocessor. | 1 | 1 (I) | 1 (I) | 1 |
+| [--exl3_expert_parts](SERVING.md#knob-exl3_expert_parts): 4 or8. Choose four reference or eight alternate expert product parts. | 4 | 4 (I) | 4 (I) | 4 |
+| [--exl3_fast_products](SERVING.md#knob-exl3_fast_products): 0..1. Use wide-kernel EXL3 products instead of the retained chain. | 1 | 1 (I) | 1 (I) | 1 |
+| [--exl3_wide_entry](SERVING.md#knob-exl3_wide_entry): 0..1. Run each chunk's EXL3 experts once over the full chunk. | 1 | 1 (I) | 1 (I) | 1 |
+| [--exl3_tc_moe](SERVING.md#knob-exl3_tc_moe): 0..1. Use GNmac-style tensor-core EXL3 routed MoE products. | 0 | 0 (I) | 0 (I) | 1 |
+| [--exl3_tc_product_blocks](SERVING.md#knob-exl3_tc_product_blocks): 0..592. Override the two EXL3 TC-MoE product grids in THIN/BATCH programs. | 0 | 0 (I) | 0 (I) | 0 |
+| [--exl3_expert_rotation](SERVING.md#knob-exl3_expert_rotation): 0 fixed chunks;1 four-way rotation;2 three-way rotation. Rotate per-expert TC chunks across four ranks or three non-head ranks. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_router_mma](SERVING.md#knob-tp_router_mma): 0 dense;1 BATCH router MMA;2 also prefill routers. Use split-K tensor-core BATCH router products (two alternate modes). | 0 | 0 (I) | 0 (I) | 0 |
+| [--exl3_tcp_two_blocks](SERVING.md#knob-exl3_tcp_two_blocks): 0..1. Launch prefill TC MoE products at two blocks per multiprocessor. | 1 | 1 (I) | 1 (I) | 1 |
 
 ### Attention, index and Engram
 
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
-| [--tp_attention_owner](../../USAGE.md#knob-tp_attention_owner): 0..1. Keep experimental TP4 attention state on its owning rank. | 0 | 0 (I, R) | 0 (I) | 0 (I, R) |
-| [--tp_exact_dense](../../USAGE.md#knob-tp_exact_dense): 0..1. Use exact output-sharded attention dense products on the FP32 EXL3 recipe. | 1 | 1 (I) | 1 (I) | 1 (I) |
-| [--tp_gather_balance](../../USAGE.md#knob-tp_gather_balance): 0 off;1 all chunk gathers;2 wide only;3 weighted by rank width. Assign chunk index/router work to narrower expert ranks (four policies). | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_pool_chunk](../../USAGE.md#knob-tp_pool_chunk): 0..1. Prepare pooled entries/keys before chunk-slab scans. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_pool_gather](../../USAGE.md#knob-tp_pool_gather): 0..1. Partition pooled-source compressor rows over ranks and gather results. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_router_first_whole](../../USAGE.md#knob-tp_router_first_whole): 0..1. Compute first-half router rows on every rank without gathering. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_queries_piece](../../USAGE.md#knob-tp_queries_piece): 0..1. Project wide-program queries by piece alongside wq_b. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_index_span](../../USAGE.md#knob-tp_index_span): 0..1. Scan/select a span of chunk index rows per launch. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_core_compact_halves](../../USAGE.md#knob-tp_core_compact_halves): 0..1. Write split-half core results into compact wo_a rows. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_chunk_core](../../USAGE.md#knob-tp_chunk_core): 0..1. Run a chunk's attention core over the whole chunk. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_core_heads](../../USAGE.md#knob-tp_core_heads): 0,8,..64. Limit attention-core heads per block; zero uses the measured rule. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_attention_owner](SERVING.md#knob-tp_attention_owner): 0..1. Keep experimental TP4 attention state on its owning rank. | 0 | 0 (I, R) | 0 (I) | 0 (I, R) |
+| [--tp_exact_dense](SERVING.md#knob-tp_exact_dense): 0..1. Use exact output-sharded attention dense products on the FP32 EXL3 recipe. | 1 | 1 (I) | 1 (I) | 1 (I) |
+| [--tp_gather_balance](SERVING.md#knob-tp_gather_balance): 0 off;1 all chunk gathers;2 wide only;3 weighted by rank width. Assign chunk index/router work to narrower expert ranks (four policies). | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_pool_chunk](SERVING.md#knob-tp_pool_chunk): 0..1. Prepare pooled entries/keys before chunk-slab scans. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_pool_gather](SERVING.md#knob-tp_pool_gather): 0..1. Partition pooled-source compressor rows over ranks and gather results. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_router_first_whole](SERVING.md#knob-tp_router_first_whole): 0..1. Compute first-half router rows on every rank without gathering. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_queries_piece](SERVING.md#knob-tp_queries_piece): 0..1. Project wide-program queries by piece alongside wq_b. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_index_span](SERVING.md#knob-tp_index_span): 0..1. Scan/select a span of chunk index rows per launch. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_core_compact_halves](SERVING.md#knob-tp_core_compact_halves): 0..1. Write split-half core results into compact wo_a rows. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_chunk_core](SERVING.md#knob-tp_chunk_core): 0..1. Run a chunk's attention core over the whole chunk. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_core_heads](SERVING.md#knob-tp_core_heads): 0,8,..64. Limit attention-core heads per block; zero uses the measured rule. | 0 | 0 (I) | 0 (I) | 0 |
 | [--engram_shared](../../USAGE.md#knob-engram_shared): 0 or1. Gather identical TP Engram inputs once into a shared pinned block. | 0 | 0 (I) | 0 (I) | 0 |
 
 ### Precision, exactness, head and dense forms
 
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
-| [--tp_head_shards](../../USAGE.md#knob-tp_head_shards): 0..1. Shard target head products and sampling over TP4_EXL3 ranks. | 0 | 0 (I, R) | 0 (I, R) | 1 (R) |
-| [--tp_head_stream](../../USAGE.md#knob-tp_head_stream): 0..1. Use the dense-stream target head products. | 0 | 0 (I, R) | 0 (I, R) | 1 |
-| [--tp_head_mma](../../USAGE.md#knob-tp_head_mma): 0..1. Use tensor-core target-head products on the BF16 recipe. | 0 | 0 (I) | 0 (I) | 1 |
-| [--tp_trunk_mma](../../USAGE.md#knob-tp_trunk_mma): 0..1. Use tensor-core BF16-row trunk products on the BF16 recipe. | 0 | 0 (I) | 0 (I) | 1 |
-| [--tp_trunk_mma_fused](../../USAGE.md#knob-tp_trunk_mma_fused): 0..1. Sum trunk MMA split partials inside the 64-row kernel. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_trunk_mma_thin_splits](../../USAGE.md#knob-tp_trunk_mma_thin_splits): 0..1. Give 64-row trunk MMA products the THIN split geometry. | 0 | 0 (I) | 0 (I) | 0 |
-| [--dense_skinny_bf16](../../USAGE.md#knob-dense_skinny_bf16): 0 retain default;1/4/8 outputs per block (other CLI-range values fail preparation). Tile BF16 skinny dense outputs per block above 48 rows; zero retains wide form. | 0 | 0 (I) | 0 (I) | 0 |
-| [--dense_skinny_f32](../../USAGE.md#knob-dense_skinny_f32): 0 retain default;1/4/8 outputs per block (other CLI-range values fail preparation). Tile FP32-weight skinny dense outputs per block above 48 rows. | 0 | 0 (I) | 0 (I) | 0 |
-| [--dense_staged](../../USAGE.md#knob-dense_staged): 0,8,16,32,64. Stage wide dense-product inputs with a selectable output-block width. | 16 | 16 (I) | 16 (I) | 16 |
-| [--tp_front_branch](../../USAGE.md#knob-tp_front_branch): 0..2. Branch THIN attention mix coefficients; mode two also branches FFN coefficients. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_decode_round_once](../../USAGE.md#knob-tp_decode_round_once): 0..1. Sum published BF16 target partials in ascending-rank FP32 and round the result once. | 0 | 0 (I, R) | 0 (I, R) | 0 |
-| [--tp_wire_bf16](../../USAGE.md#knob-tp_wire_bf16): 0..1. Round TP transport partials/sums to BF16; zero retains FP32 wire. | 0 | 0 (I) | 0 (I) | 1 |
+| [--tp_head_shards](SERVING.md#knob-tp_head_shards): 0..1. Shard target head products and sampling over TP4_EXL3 ranks. | 0 | 0 (I, R) | 0 (I, R) | 1 (R) |
+| [--tp_head_stream](SERVING.md#knob-tp_head_stream): 0..1. Use the dense-stream target head products. | 0 | 0 (I, R) | 0 (I, R) | 1 |
+| [--tp_head_mma](SERVING.md#knob-tp_head_mma): 0..1. Use tensor-core target-head products on the BF16 recipe. | 0 | 0 (I) | 0 (I) | 1 |
+| [--tp_trunk_mma](SERVING.md#knob-tp_trunk_mma): 0..1. Use tensor-core BF16-row trunk products on the BF16 recipe. | 0 | 0 (I) | 0 (I) | 1 |
+| [--tp_trunk_mma_fused](SERVING.md#knob-tp_trunk_mma_fused): 0..1. Sum trunk MMA split partials inside the 64-row kernel. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_trunk_mma_thin_splits](SERVING.md#knob-tp_trunk_mma_thin_splits): 0..1. Give 64-row trunk MMA products the THIN split geometry. | 0 | 0 (I) | 0 (I) | 0 |
+| [--dense_skinny_bf16](SERVING.md#knob-dense_skinny_bf16): 0 retain default;1/4/8 outputs per block (other CLI-range values fail preparation). Tile BF16 skinny dense outputs per block above 48 rows; zero retains wide form. | 0 | 0 (I) | 0 (I) | 0 |
+| [--dense_skinny_f32](SERVING.md#knob-dense_skinny_f32): 0 retain default;1/4/8 outputs per block (other CLI-range values fail preparation). Tile FP32-weight skinny dense outputs per block above 48 rows. | 0 | 0 (I) | 0 (I) | 0 |
+| [--dense_staged](SERVING.md#knob-dense_staged): 0,8,16,32,64. Stage wide dense-product inputs with a selectable output-block width. | 16 | 16 (I) | 16 (I) | 16 |
+| [--tp_front_branch](SERVING.md#knob-tp_front_branch): 0..2. Branch THIN attention mix coefficients; mode two also branches FFN coefficients. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_decode_round_once](SERVING.md#knob-tp_decode_round_once): 0..1. Sum published BF16 target partials in ascending-rank FP32 and round the result once. | 0 | 0 (I, R) | 0 (I, R) | 0 |
+| [--tp_wire_bf16](SERVING.md#knob-tp_wire_bf16): 0..1. Round TP transport partials/sums to BF16; zero retains FP32 wire. | 0 | 0 (I) | 0 (I) | 1 |
 | [--linear_profile](../../USAGE.md#knob-linear_profile): 0 precision;1 speed. Choose precision or speed linear-product preparation. | 0 | 0 | 0 | 0 |
 | [--linear_order](../../USAGE.md#knob-linear_order): 0 fixed;1 reference. Choose fixed (zero) or source reference (one) product accumulation order. | 1 | 1 | 1 | 1 |
-| [--official_hc_rows](../../USAGE.md#knob-official_hc_rows): parser0..8; admitted0/1/3/4/8. Select pinned HC arithmetic with an explicit reference call shape. | 0 | 1 | 0 | 0 (I) |
-| [--official_reference](../../USAGE.md#knob-official_reference): 0 / 1. Select composed official-reference arithmetic through prepared original-weight programs. | 0 | 1 (R) | 0 (R) | 0 (I, R) |
+| [--official_hc_rows](SERVING.md#knob-official_hc_rows): parser0..8; admitted0/1/3/4/8. Select pinned HC arithmetic with an explicit reference call shape. | 0 | 1 | 0 | 0 (I) |
+| [--official_reference](SERVING.md#knob-official_reference): 0 / 1. Select composed official-reference arithmetic through prepared original-weight programs. | 0 | 1 (R) | 0 (R) | 0 (I, R) |
 | [--numerics](../../USAGE.md#knob-numerics): exact / relaxed / fast. Choose admitted startup numerical policy. | exact | exact | exact | relaxed |
 | [--placement](../../USAGE.md#knob-placement): pp5 / tp4_pro / tp4_exl3 / tp2_pp2_pro / tp2_single_single_pro. Choose prepared weight/state placement. | O: pp5; E: tp4_exl3 | pp5 | pp5 | tp4_exl3 |
 | [--cmp_order](../../USAGE.md#knob-cmp_order): reference / relaxed. Choose CMP trunk/expert sum order. | reference | reference | reference | reference |
@@ -536,14 +537,14 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
-| [--tp_draft_shards](../../USAGE.md#knob-tp_draft_shards): 0..1. Shard draft head, Markov projection and sampler with the target head. | 0 | 0 (I, R) | 0 (I, R) | 1 (R) |
-| [--tp_draft_layers](../../USAGE.md#knob-tp_draft_layers): 0..1. Tensor-parallelize the draft model's three layers. | 0 | 0 (I, R) | 0 (I, R) | 1 |
-| [--batch_draft_rows](../../USAGE.md#knob-batch_draft_rows): 0..1. Batch verifier draft rows into the BATCH program. | 0 | 0 (I, R) | 0 (I, R) | 1 (R) |
-| [--batch_wide_head](../../USAGE.md#knob-batch_wide_head): 0..1. Use the wide target head for BATCH verification. | 0 | 0 (I, R) | 0 (I, R) | 1 (R) |
-| [--batch_draft_slots_head](../../USAGE.md#knob-batch_draft_slots_head): 0..1. Run one verifier's draft head across eight slots at each position. | 0 | 0 (I) | 0 (I) | 0 |
-| [--draft_bf16_rows](../../USAGE.md#knob-draft_bf16_rows): 0..1. Use BF16 rows for draft attention products. | 0 | 0 (I) | 0 | 0 |
-| [--batch_draft_wide](../../USAGE.md#knob-batch_draft_wide): 0..3. Widen draft work: one sums/posts, two products, three cores. | 3 | 3 (I) | 3 (I) | 3 |
-| [--draft_bf16_operands](../../USAGE.md#knob-draft_bf16_operands): 0..1. Use BF16 operands for class-80 draft quantized products. | 0 | 0 (I) | 0 | 0 |
+| [--tp_draft_shards](SERVING.md#knob-tp_draft_shards): 0..1. Shard draft head, Markov projection and sampler with the target head. | 0 | 0 (I, R) | 0 (I, R) | 1 (R) |
+| [--tp_draft_layers](SERVING.md#knob-tp_draft_layers): 0..1. Tensor-parallelize the draft model's three layers. | 0 | 0 (I, R) | 0 (I, R) | 1 |
+| [--batch_draft_rows](SERVING.md#knob-batch_draft_rows): 0..1. Batch verifier draft rows into the BATCH program. | 0 | 0 (I, R) | 0 (I, R) | 1 (R) |
+| [--batch_wide_head](SERVING.md#knob-batch_wide_head): 0..1. Use the wide target head for BATCH verification. | 0 | 0 (I, R) | 0 (I, R) | 1 (R) |
+| [--batch_draft_slots_head](SERVING.md#knob-batch_draft_slots_head): 0..1. Run one verifier's draft head across eight slots at each position. | 0 | 0 (I) | 0 (I) | 0 |
+| [--draft_bf16_rows](SERVING.md#knob-draft_bf16_rows): 0..1. Use BF16 rows for draft attention products. | 0 | 0 (I) | 0 | 0 |
+| [--batch_draft_wide](SERVING.md#knob-batch_draft_wide): 0..3. Widen draft work: one sums/posts, two products, three cores. | 3 | 3 (I) | 3 (I) | 3 |
+| [--draft_bf16_operands](SERVING.md#knob-draft_bf16_operands): 0..1. Use BF16 operands for class-80 draft quantized products. | 0 | 0 (I) | 0 | 0 |
 | [--draft_learned_acceptance](../../USAGE.md#knob-draft_learned_acceptance): 0..1. Update the draft policy's shared confidence table from outcomes. | O: 0; E: 1 | 0 (I) | 0 | 1 |
 | [--draft_session_acceptance](../../USAGE.md#knob-draft_session_acceptance): 0 shared table;1 session ratio;2 log-odds shift;3 Platt scale+shift;4 shift+hindsight;5 full depth while measured match&gt;=0.82;6 position-local EMA;7 middle scout;8 second-position scout;9 natural selector;10 conditional residual calibration;11 actual successful BATCH shape costs. Scale proposal acceptance by the current session's measured outcomes. | 0 | 0 (I) | 0 | 0 |
 | [--batch_plan_ties](../../USAGE.md#knob-batch_plan_ties): 0..1. Cut planned drafts only between unequal predicted reach. | 0 | 0 (I) | 0 (I) | 0 |
@@ -570,19 +571,19 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
 | [--tp_parallel_launch](../../USAGE.md#knob-tp_parallel_launch): 0..1. Launch each TP card's graph groups from a separate host thread. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_graph_parts](../../USAGE.md#knob-tp_graph_parts): 1..8. Partition each card's graph behind the prefill cone. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_ordered_wide](../../USAGE.md#knob-tp_ordered_wide): 0..1. Use ordered-wide attention trunk products for EXL3 prefill. | 0 | 0 (I) | 0 (I) | 1 |
-| [--tp_graph_branches](../../USAGE.md#knob-tp_graph_branches): 0..2. Branch shared-expert work beside routed experts; mode two includes BATCH. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_piece_rings](../../USAGE.md#knob-tp_piece_rings): 0..1. Exchange BF16 wide results over 64-row pieces instead of eight-row slabs. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_trunk_shape_slices](../../USAGE.md#knob-tp_trunk_shape_slices): 0..1. Use the measured slice count per THIN trunk shard shape; zero forces four. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_bf16_slab_rings](../../USAGE.md#knob-tp_bf16_slab_rings): 0..1. Use BF16 slab-ring attention sums instead of whole-row FP32 accumulation. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_wide_exchange](../../USAGE.md#knob-tp_wide_exchange): 0 legacy;1 push;2 owner sums;3 owner rings;4 CE owner sums;5 CE rings. Choose wide transport: push, slab rings, owner sums or copy-engine rings. | 5 | 5 (I) | 5 (I) | 5 |
-| [--tp_split_overlap](../../USAGE.md#knob-tp_split_overlap): 0 off;1 overlap;2 serial;3 attention;4 FFN;5 pipeline;6 joint;7 joint down. Overlap layer halves and wide exchange with a chosen split schedule. | 7 | 7 (I) | 7 (I) | 7 |
-| [--tp_split_least_rows](../../USAGE.md#knob-tp_split_least_rows): 0..2048. Run chunks below this row count whole instead of split. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_launch_trims](../../USAGE.md#knob-tp_launch_trims): 0..1. Remove redundant ring-input copies and wo_b quantization launches. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_full_split_overlap](../../USAGE.md#knob-tp_full_split_overlap): 0 inherit;1..7 as tp_split_overlap. Override full-program split overlap; zero inherits tp_split_overlap. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_replicated_embedding](../../USAGE.md#knob-tp_replicated_embedding): 0..1. Embed input rows on every rank instead of handing off rank zero. | 1 | 1 (I) | 1 (I) | 1 |
-| [--tp_ring_column_owners](../../USAGE.md#knob-tp_ring_column_owners): 0..1. Assign BF16 ring ownership by column quarter for batch-independent addition order. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_graph_parts](SERVING.md#knob-tp_graph_parts): 1..8. Partition each card's graph behind the prefill cone. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_ordered_wide](SERVING.md#knob-tp_ordered_wide): 0..1. Use ordered-wide attention trunk products for EXL3 prefill. | 0 | 0 (I) | 0 (I) | 1 |
+| [--tp_graph_branches](SERVING.md#knob-tp_graph_branches): 0..2. Branch shared-expert work beside routed experts; mode two includes BATCH. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_piece_rings](SERVING.md#knob-tp_piece_rings): 0..1. Exchange BF16 wide results over 64-row pieces instead of eight-row slabs. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_trunk_shape_slices](SERVING.md#knob-tp_trunk_shape_slices): 0..1. Use the measured slice count per THIN trunk shard shape; zero forces four. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_bf16_slab_rings](SERVING.md#knob-tp_bf16_slab_rings): 0..1. Use BF16 slab-ring attention sums instead of whole-row FP32 accumulation. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_wide_exchange](SERVING.md#knob-tp_wide_exchange): 0 legacy;1 push;2 owner sums;3 owner rings;4 CE owner sums;5 CE rings. Choose wide transport: push, slab rings, owner sums or copy-engine rings. | 5 | 5 (I) | 5 (I) | 5 |
+| [--tp_split_overlap](SERVING.md#knob-tp_split_overlap): 0 off;1 overlap;2 serial;3 attention;4 FFN;5 pipeline;6 joint;7 joint down. Overlap layer halves and wide exchange with a chosen split schedule. | 7 | 7 (I) | 7 (I) | 7 |
+| [--tp_split_least_rows](SERVING.md#knob-tp_split_least_rows): 0..2048. Run chunks below this row count whole instead of split. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_launch_trims](SERVING.md#knob-tp_launch_trims): 0..1. Remove redundant ring-input copies and wo_b quantization launches. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_full_split_overlap](SERVING.md#knob-tp_full_split_overlap): 0 inherit;1..7 as tp_split_overlap. Override full-program split overlap; zero inherits tp_split_overlap. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_replicated_embedding](SERVING.md#knob-tp_replicated_embedding): 0..1. Embed input rows on every rank instead of handing off rank zero. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_ring_column_owners](SERVING.md#knob-tp_ring_column_owners): 0..1. Assign BF16 ring ownership by column quarter for batch-independent addition order. | 1 | 1 (I) | 1 (I) | 1 |
 | [--step_graphs](../../USAGE.md#knob-step_graphs): 0..1. Capture/replay prepared CUDA step graphs instead of eager launches. | 0 | 1 (R) | 1 | 1 |
 | [--pipeline_steps](../../USAGE.md#knob-pipeline_steps): 1..8. Bound ordinary step pipeline depth. | 1 | 1 | 5 | 1 |
 
@@ -591,12 +592,12 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
 | [--batch_rows](../../USAGE.md#knob-batch_rows): 1..64; comma list, at most8. Prepare BATCH programs at these row capacities instead of THIN programs. | none | none (I) | none (I) | 8,8,12,12,16,24,32,48 |
-| [--batch_context_slabs](../../USAGE.md#knob-batch_context_slabs): 0..1. Process BATCH draft context in THIN-sized eight-row slabs. | 0 | 0 (I, R) | 0 (I, R) | 0 |
-| [--batch_thin_bits](../../USAGE.md#knob-batch_thin_bits): 0..1. Use THIN numerical splits in BATCH trunk/head/TC-MoE products. | 1 | 1 (I) | 1 (I) | 1 |
-| [--batch_tc_paired](../../USAGE.md#knob-batch_tc_paired): 0..64. Pair TC MoE short forms from this many BATCH rows; zero disables pairing. | 0 | 0 (I) | 0 (I) | 0 |
-| [--batch_row_sets](../../USAGE.md#knob-batch_row_sets): 0,8,16,24. Use trunk-product row sets above the grouped-row threshold. | 0 | 0 (I) | 0 (I) | 0 |
-| [--batch_core_once](../../USAGE.md#knob-batch_core_once): 0..3. Compute BATCH attention core once; mode2 adds window writes and mode3 pools/deferred slots. | O: 2; E: 3 | 2 (I) | 2 (I) | 3 |
-| [--batch_grouped_rows](../../USAGE.md#knob-batch_grouped_rows): 0..48. Use grouped THIN trunk forms through this BATCH row count. | 16 | 16 (I) | 16 (I) | 16 |
+| [--batch_context_slabs](SERVING.md#knob-batch_context_slabs): 0..1. Process BATCH draft context in THIN-sized eight-row slabs. | 0 | 0 (I, R) | 0 (I, R) | 0 |
+| [--batch_thin_bits](SERVING.md#knob-batch_thin_bits): 0..1. Use THIN numerical splits in BATCH trunk/head/TC-MoE products. | 1 | 1 (I) | 1 (I) | 1 |
+| [--batch_tc_paired](SERVING.md#knob-batch_tc_paired): 0..64. Pair TC MoE short forms from this many BATCH rows; zero disables pairing. | 0 | 0 (I) | 0 (I) | 0 |
+| [--batch_row_sets](SERVING.md#knob-batch_row_sets): 0,8,16,24. Use trunk-product row sets above the grouped-row threshold. | 0 | 0 (I) | 0 (I) | 0 |
+| [--batch_core_once](SERVING.md#knob-batch_core_once): 0..3. Compute BATCH attention core once; mode2 adds window writes and mode3 pools/deferred slots. | O: 2; E: 3 | 2 (I) | 2 (I) | 3 |
+| [--batch_grouped_rows](SERVING.md#knob-batch_grouped_rows): 0..48. Use grouped THIN trunk forms through this BATCH row count. | 16 | 16 (I) | 16 (I) | 16 |
 | [--batch_step_us](../../USAGE.md#knob-batch_step_us): 0 off, or distinct positive costs1..4294967295; never mix0 into a list; comma list, at most8. Supply per-program measured costs for the BATCH expected-token planner. | none | none (I) | none (I) | 19500,21500,28600,30000,32000,39000,46000,58000 |
 | [--batch_verifiers](../../USAGE.md#knob-batch_verifiers): 1..8; comma list, at most8. Supply each BATCH program's drafting-session capacity. | none | none (I) | none (I) | 1,2,2,4,4,4,8,8 |
 | [--prefill_first](../../USAGE.md#knob-prefill_first): 0..1. Prefer another session's wide/full prefill chunk before ordinary steps. | 0 | 0 (I) | 0 | 0 |
@@ -624,10 +625,10 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--prefill_ladder_1536](../../USAGE.md#knob-prefill_ladder_1536): 0..1. Add 1536-row programs below larger wide programs. | 1 | 1 (I) | 1 | 1 |
 | [--prefill_ladder_fine](../../USAGE.md#knob-prefill_ladder_fine): 0..1. Add 1792/1280/768-row exact-plan programs. | 0 | 0 (I) | 0 | 0 |
 | [--prefill_front_tail](../../USAGE.md#knob-prefill_front_tail): 0..2. Use tail programs for the front region; two also uses the longer full tails. | 0 | 0 (I) | 0 (I) | 1 |
-| [--prefill_tail_overlay](../../USAGE.md#knob-prefill_tail_overlay): 0..1. Overlay tail TC MoE workspace on prefill workspace. | 1 | 1 (I) | 1 (I) | 1 |
-| [--prefill_tail_sets](../../USAGE.md#knob-prefill_tail_sets): 0..1. Run tail trunk products over their 64-row groups in one launch. | 1 | 1 (I) | 1 (I) | 1 |
+| [--prefill_tail_overlay](SERVING.md#knob-prefill_tail_overlay): 0..1. Overlay tail TC MoE workspace on prefill workspace. | 1 | 1 (I) | 1 (I) | 1 |
+| [--prefill_tail_sets](SERVING.md#knob-prefill_tail_sets): 0..1. Run tail trunk products over their 64-row groups in one launch. | 1 | 1 (I) | 1 (I) | 1 |
 | [--prefill_thin_tail](../../USAGE.md#knob-prefill_thin_tail): 0..1. Use 16..56-row programs for rows below a 64-row tail. | 0 | 0 (I, R) | 0 (I, R) | 0 |
-| [--prefill_dead_halves](../../USAGE.md#knob-prefill_dead_halves): 0..2. Trim cone-dead sums; mode two also trims dead copies. | 2 | 2 (I) | 2 (I) | 2 |
+| [--prefill_dead_halves](SERVING.md#knob-prefill_dead_halves): 0..2. Trim cone-dead sums; mode two also trims dead copies. | 2 | 2 (I) | 2 (I) | 2 |
 | [--prefill_cone](../../USAGE.md#knob-prefill_cone): 0..1. Use a bounded front region with a prepared prefill cone. | 0 | 0 (I) | 1 (R) | 1 (R) |
 
 ### Cache, prefix reuse and snapshots
@@ -712,7 +713,7 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `440bba129eb83e62dcb12d97c5296bf7cd1e70ff` (v0.0.7-alpha), the release
+At source `e4cd84e9e543c936a1ca12bd90fd817664d0bdaa` (v0.0.8-alpha), the release
 executable itself ran the four arrays of [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json)
 with nonexistent data paths: each parsed and stopped with exit 1 at its first
 front-end step, `open the tables and the socket`, before any model, socket or GPU

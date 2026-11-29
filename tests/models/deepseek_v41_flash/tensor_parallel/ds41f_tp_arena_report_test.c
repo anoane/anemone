@@ -34,7 +34,7 @@ struct part {
 	uint64_t bytes;
 };
 
-/* A serving configuration: its programs (BATCH or THIN), wide rows and draft placement (commands.c's flags). */
+/* A serving configuration: its programs (BATCH or THIN), wide rows and draft placement (the cli's flags). */
 struct configuration {
 	const char *title;
 	uint32_t wide_rows;
@@ -74,7 +74,7 @@ static int by_bytes(const void *left, const void *right)
 	return a->bytes < b->bytes ? 1 : a->bytes > b->bytes ? -1 : 0;
 }
 
-/* The arrays' sizes from their offsets (laid out one after another in enum order, model_v41.c), the state areas by
+/* The arrays' sizes from their offsets (laid out one after another in enum order, ds41f_plan.c), the state areas by
  * kind, and the stage's named areas. */
 static void card_report(uint32_t configuration,
 			const struct ds41f_tp2_model *model, uint32_t card)
@@ -218,10 +218,15 @@ static bool model_report(uint32_t configuration)
 		return false;
 	}
 	struct ds41f_tp2_model_description description = {
-		.limits = { REPORT_CONTEXT, chosen->wide_rows, REPORT_SESSIONS,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE,
-			    DS41F_DRAFT_BLOCK, 0, 0 },
+		.limits = { REPORT_CONTEXT,
+			    chosen->wide_rows,
+			    REPORT_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.wire_format = ORDERED_PUSH_BF16,
 		.head_shards = true,

@@ -11,20 +11,27 @@
 #include <string.h>
 
 #include "models/deepseek_v41_flash/attention/ds41f_attention_core_records.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_output_records.h"
 #include "engine/library/moe/expert_producer_records.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_expert_join_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state_records.h"
 #include "models/deepseek_v41_flash/draft/ds41f_dspark_records.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/program/step_records.h"
+#include "engine/library/product_records.h"
 #include "engine/storage/load/loader.h"
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
 #include "engine/library/sampling/sampler_records.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
+#include "models/model_registry.h"
 
 #define CARDS DS41F_TEST_MODEL_V41_CARDS
 #define RESULT_CARD (CARDS - 1u)
@@ -128,7 +135,7 @@ static void check_context_product(const struct kernel_launch *launch,
 	struct trunk_linear_quantized_arguments product;
 	memcpy(&product, launch->argument, sizeof(product));
 	/* CMP full programs take the ordered record, whose input is the explicit operand range. */
-	if (module_is(launch, KERNEL_FILE_TRUNK_RELAXED)) {
+	if (module_is(launch, DS41F_MODULE_TRUNK_RELAXED)) {
 		struct trunk_relaxed_quantized_arguments ordered;
 		memcpy(&ordered, launch->argument, sizeof(ordered));
 		expect(ordered.operands_offset == operands &&
@@ -415,8 +422,8 @@ static void check_draft(const struct ds41f_plan *plan,
 					       launch,
 					       arithmetic_class ==
 							       ARITHMETIC_CLASS_SM_80 ?
-						       KERNEL_FILE_TRUNK_LINEAR :
-						       KERNEL_FILE_TRUNK_LINEAR_NATIVE),
+						       DS41F_MODULE_SHARED_JOIN :
+						       DS41F_MODULE_SHARED_JOIN_NATIVE),
 			       "draft shared join keeps three-slot sums available to capture and uses native down");
 			join_count++;
 		}
@@ -554,14 +561,13 @@ static void run_case(const struct model_program_operations *model,
 					       order,
 					       CMP_ORDER_REFERENCE,
 					       DS41F_DRAFT_BLOCK,
-					       0,
-					       0 };
+					       { { 0, 0 } } };
 	ds41f_test_model_v41_five_cards(placement, 0, 0);
 	ds41f_test_model_v41_draft_place(placement, RESULT_CARD);
 	result_status status = load_layout_create(
 		pack, placement, COUNT_OF(placement), CARDS, &layout);
 	status = status == STATUS_OK ?
-			 model->plan_create(pack, layout, &limits, &plan) :
+			 ds41f_plan_create(pack, layout, &limits, &plan) :
 			 status;
 	expect(status == STATUS_OK, "draft plan admitted");
 	test_host_memory_backend_reset(CARDS, HOST_BYTES);
@@ -593,9 +599,9 @@ static void run_case(const struct model_program_operations *model,
 	     index++) {
 		struct execution_program *program = NULL;
 		status = model->program_prepare(
-			plan, &test_host_memory_backend, cards, descriptions,
-			(enum program_kind)cases[index].kind, cases[index].rows,
-			&program);
+			(const void *)plan, &test_host_memory_backend, cards,
+			descriptions, (enum program_kind)cases[index].kind,
+			cases[index].rows, &program);
 		expect(status == STATUS_OK && program != NULL,
 		       "draft-enabled program prepared");
 		if (program == NULL) {
@@ -641,7 +647,7 @@ static void run_case(const struct model_program_operations *model,
 	for (uint32_t card = 0; card < CARDS; card++) {
 		test_host_memory_backend.card_close(cards[card], 0);
 	}
-	model->plan_destroy(plan);
+	model->plan_destroy((void *)plan);
 	load_layout_destroy(layout);
 }
 
@@ -655,7 +661,7 @@ int main(void)
 		       &pack) == STATUS_OK,
 	       "draft table-only pack opens");
 	const struct model_program_operations *const model =
-		model_operations_of(DS41F_MODEL_NAME);
+		model_registry_program(DS41F_MODEL_NAME);
 	expect(model != NULL, "model operations available");
 	const uint32_t classes[] = { ARITHMETIC_CLASS_SM_80,
 				     ARITHMETIC_CLASS_SM_120_NATIVE,

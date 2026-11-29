@@ -18,7 +18,7 @@
  * by rank reduction and one final BF16 round changes the original full-dot arithmetic: relaxed/fast only.
  * BF16 upcast alone and BF16_COPY preserve represented values/bits; they do not establish exact model TP.
  *
- * Counts: 1..LINEAR_WIDE_MOST_ROWS rows, width 1..MODEL_HEADS*DS41F_HEAD_DIMS, every element stride at
+ * Counts: 1..LINEAR_WIDE_MOST_ROWS rows, width 1..TP_JOIN_MOST_WIDTH, every element stride at
  * least width. Missing routed_sums is exactly {0,0} with zero routed stride. A routed array is allowed only for
  * BFLOAT16_TO_FLOAT32. Reserved words are zero. Ranges follow prepare_checks.h: aligned, bounded, large enough
  * for the final strided row in both slots. Used row spans, both used parity spans and the step are disjoint;
@@ -31,6 +31,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "tp_join_records.h"
 
 struct tp2_join_description {

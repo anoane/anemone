@@ -72,7 +72,7 @@ int main(void)
 						0)) {
 			return 1;
 		}
-		struct chat_buffer text = { 0 };
+		struct byte_buffer text = { 0 };
 		const result_status text_status = live_stats_text(
 			input, count, TEST_COLUMNS, false, &text);
 		const uint64_t text_head[] = { (uint64_t)text_status,
@@ -83,7 +83,7 @@ int main(void)
 			test_write(text_head, sizeof(text_head)) &&
 			test_write(text.bytes,
 				   text_status == STATUS_OK ? text.count : 0);
-		chat_buffer_free(&text);
+		byte_buffer_free(&text);
 		if (!text_written) {
 			return 1;
 		}
@@ -92,7 +92,7 @@ int main(void)
 						       .top_p = 1.0f };
 		struct chat_request request = { 0 };
 		struct chat_refusal refusal = { 0 };
-		struct chat_buffer normalized = { 0 }, fields = { 0 };
+		struct byte_buffer normalized = { 0 }, fields = { 0 };
 		const uint32_t status = server_responses_read_fields(
 			input, count, "anemone", NULL, &defaults, &request,
 			&normalized, &fields, &refusal);
@@ -106,8 +106,8 @@ int main(void)
 				   status == 0 ? normalized.count : 0) &&
 			test_write(fields.bytes,
 				   status == 0 ? fields.count : 0);
-		chat_buffer_free(&normalized);
-		chat_buffer_free(&fields);
+		byte_buffer_free(&normalized);
+		byte_buffer_free(&fields);
 		if (!response_written) {
 			return 1;
 		}

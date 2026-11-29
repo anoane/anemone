@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.7-alpha
+# Model data for Anemone v0.0.8-alpha
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -222,7 +222,7 @@ and before anything loads. It refuses a descriptor that disagrees, with one line
 prints the descriptor's path and sha256, the quantiser's source, the widths and the quality. With no descriptor beside
 the map (or no room for one: a map name over 239 bytes leaves its descriptor's name over the file system's 255), what
 the open pack carries decides: a pack whose header digest and size the model lists as established
-(`V41_DATA_ESTABLISHED_EXL3_PACKS` in `source/models/deepseek_v41_flash/plan/model_v41.h`: TP4_EXL3's 2.9 bpw map, digest 17897322250946657769,
+(`DS41F_1017_ESTABLISHED_EXL3_PACKS` in `source/models/deepseek_v41_flash/checkpoints/ds41f_checkpoint_1017.h`: TP4_EXL3's 2.9 bpw map, digest 17897322250946657769,
 424522379264 bytes) is served by default, any other only with `--exl3_unrated_map=1`, and refused otherwise, naming
 its digest; startup says which.
 
@@ -397,21 +397,24 @@ cmp generated/models/deepseek_v41_flash/vision/ds41f_vision_rope_corrections.inc
 
 These byte counts and SHA256s describe the current wrapper, adapters, local
 converter imports and SPDX declarations. The optional `w4a16_pack_scan.py` row
-records development-only provenance. The six original converter identities are
+records development-only provenance. The eight original converter identities are
 also recorded in [converter-sources.json](model-data/converter-sources.json).
 The numeric fixtures and runtime model-input/output hashes are unchanged;
 source-file hashes differ from the earlier v2 tag because of the added license comments.
 
 | File | Bytes | SHA256 |
 | --- | ---: | --- |
-| `tools/convert/engram_tables.py` | 53751 | `6f801ae69e22675b983ef10239e74e7b02a62cf7383b30ae81898d03d3607ea0` |
-| `tools/convert/front_end_tables.py` | 15140 | `9846ba86db8c110caf17dbb227ce3e8edb96f9dba20073f1e51149dc5fc8f4f3` |
+| `tools/convert/engram_tables.py` | 53740 | `a0d35d777bd29420751793c7f09aff2a80451d3e45288c9309946233efeeeace` |
+| `tools/convert/front_end_tables.py` | 15190 | `8367b136bdc5e6f8afcae1159aaa375968b82dfd9764c59e02fcb4fec2da6dfc` |
+| `tools/models/deepseek_v41_flash/convert/pretokenizer.py` | 2779 | `d14babe6137b8d947a43eee4e885177fbe7d1300332de06d0302f5ee7517fd2a` |
+| `tools/convert/model_parts.py` | 2469 | `125b185348b203a9c041c42867d6074d3abb7ac4effeed9dfd20fe8fa735b97d` |
 | `tools/convert/kernel_layouts.py` | 64450 | `605771c18fcec1b8c02a31ba56643177eaf98b059553462dc7f20283b738cf85` |
 | `tools/models/deepseek_v41_flash/convert/make_hybrid.py` | 2054 | `ae7d0f6b508a34f5c57bb43739631e86d33f6c531c572082d0d5881109401c28` |
-| `tools/convert/make_pack.py` | 64248 | `3b89c5c1da4609a44e683ed0f6e5fda40d59c455b9a5b204d0a370c0a0a2eba0` |
+| `tools/convert/make_pack.py` | 59852 | `a9f975da09c157017b791e3ea793851ca0241eace5b3c46c95c1d8a1af6fc696` |
+| `tools/models/deepseek_v41_flash/convert/pack_units.py` | 6507 | `000f4c40c1ff35fe4a556ecb7a8823838f944c1c23a03e040ce601174a1dcdfb` |
 | `tools/convert/make_pack_copies.sh` | 2616 | `e0c7db7c788a0ee52a0a69d53b5efc7ce3c8202b7cbc633484bbdbfee879f60d` |
 | `tools/models/deepseek_v41_flash/convert/make_virtual_pack.py` | 20019 | `8d20a46156d29dd872ae025d9e4d25125156159925faf6565dc77702c4f62ef3` |
-| `tools/models/deepseek_v41_flash/convert/w4a16_pack_scan.py` | 64001 | `0364b948a4cec122f2a8339022fcd86f0b8abfe7846396af69c078ba5a9456f2` |
+| `tools/models/deepseek_v41_flash/convert/w4a16_pack_scan.py` | 64091 | `f7ae69b22ca9e6232d00704337628fe82c619c59e3a0fc179c4c74a859723e3e` |
 | `tools/models/deepseek_v41_flash/model_data.sh` | 2388 | `43ec0eee08f7754287dd0da8f56b16c8567d33360c923438483ef36e14550d7b` |
 
 ## Complete source-file appendix

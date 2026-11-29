@@ -43,6 +43,8 @@
 #include "engine/backend/backend_seam.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "common/status.h"
 #include "support/card_timing.h"

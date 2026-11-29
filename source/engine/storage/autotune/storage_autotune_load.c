@@ -35,6 +35,7 @@
  * enabled, and only to the pack and copies it names.
  */
 #include "storage_autotune.h"
+#include "storage_autotune_load.h"
 #include "common/hooks.h"
 #include "engine/storage/replicas/replicas.h"
 #include "engine/storage/io/storage_exl3.h"
@@ -119,8 +120,8 @@ struct load_warmup {
 /* The stage's resumable progress: the points measured, for these copies, this pack and this window. */
 struct load_state {
 	uint32_t schema, copy_count, window_gib, point_count;
-	char pack_identity[STORAGE_PROFILE_KEY_BYTES];
-	char keys[STORAGE_MAXIMUM_COPIES][STORAGE_PROFILE_KEY_BYTES];
+	char pack_identity[SHA256_HEX_BYTES];
+	char keys[STORAGE_MAXIMUM_COPIES][SHA256_HEX_BYTES];
 	uint64_t file_byte_count;
 	struct load_warmup grid_warmup, warmup;
 	struct load_point points[LOAD_POINTS_MOST];
@@ -782,8 +783,8 @@ MUST_CHECK static result_status context_open(struct load_context *context,
 	const uint32_t found = replicas_find_policy(&source, 1u, &header,
 						    context->replica_paths,
 						    REPLICAS_MOST, external);
-	/* an EXL3 map reads as serving's --map_reads auto (commands.c): direct descriptors while the copies open, then
-	 * DROPPED for a lone map (a native pack's storage has no read mode) */
+	/* an EXL3 map reads as serving's --map_reads auto (cli_options.c): direct descriptors while the copies open,
+	 * then DROPPED for a lone map (a native pack's storage has no read mode) */
 	storage_exl3_read_mode(EXL3_READS_DIRECT_DROPPED);
 	const uint32_t kept = replicas_reader_open(
 		context->storage, &source, 1u,
@@ -1039,10 +1040,12 @@ section_qualify(const struct load_context *context, const char *profile,
 	return status;
 }
 
-bool storage_autotune_load_current(const char *source, const char *profile,
-				   bool external,
-				   char reason[STORAGE_PROFILE_REASON_BYTES])
+bool storage_autotune_load_current(
+	const char *source, const char *profile, bool external,
+	const struct storage_autotune_context *autotune,
+	char reason[STORAGE_PROFILE_REASON_BYTES])
 {
+	(void)autotune;
 	struct storage_load_section section;
 	if (!storage_load_section_read(profile, &section, reason))
 		return false;
@@ -1081,8 +1084,10 @@ static const char *const foreign_options[] = {
 };
 #define FOREIGN_OPTIONS (sizeof(foreign_options) / sizeof(foreign_options[0]))
 
-int storage_autotune_load_cli(int count, char **arguments)
+int storage_autotune_load_cli(int count, char **arguments,
+			      const struct storage_autotune_context *autotune)
 {
+	(void)autotune;
 	const char *source = NULL, *profile = NULL;
 	uint32_t seconds = AUTOTUNE_SECONDS_DEFAULT,
 		 window_gib = LOAD_WINDOW_GIB_DEFAULT, points_per_run = 0,

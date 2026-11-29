@@ -28,14 +28,14 @@ enum draft_kernel {
 	DRAFT_KERNEL_COUNT
 };
 
-result_status ds41f_draft_kernels_prepare(const struct backend_operations *backend,
-				    struct device_card *card,
-				    uint32_t arithmetic_class,
-				    struct ds41f_hyper_kernels_record *hyper,
-				    struct router_kernels_record *router,
-				    struct ds41f_attention_state_kernels *state,
-				    struct ds41f_attention_core_kernels *core,
-				    struct ds41f_draft_kernels_record *kernels_out)
+result_status
+ds41f_draft_kernels_prepare(const struct backend_operations *backend,
+			    struct device_card *card, uint32_t arithmetic_class,
+			    struct ds41f_hyper_kernels_record *hyper,
+			    struct ds41f_router_kernels_record *router,
+			    struct ds41f_attention_state_kernels *state,
+			    struct ds41f_attention_core_kernels *core,
+			    struct ds41f_draft_kernels_record *kernels_out)
 {
 	if (backend == NULL || backend->kernel_prepare == NULL ||
 	    card == NULL || hyper == NULL || router == NULL || state == NULL ||

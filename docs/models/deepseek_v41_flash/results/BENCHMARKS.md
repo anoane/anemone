@@ -158,7 +158,7 @@ were corrected in the published matrix. No archived operator instructions are re
 
 **Review disposition:** Historical claim corrected.
 
-At the 6 Nov audit, the runtime notice and actual clean-build/opening identities contradicted a4d19/tcb80 as the current identity.
+At the 6 Nov audit, the runtime notice and actual clean-build/opening identities contradicted the a4d19 run of 5 Nov 2026 as the current identity.
 
 Implementation: [source/engine/cli/](../../../../source/engine/cli/).
 
@@ -190,7 +190,7 @@ Implementation: [Makefile](../../../../Makefile), [source/engine/backend/cuda/ba
 
 Prepared THIN/WIDE/CONE/FULL/BATCH programs use the shared step driver; step_graphs chooses graph replay and raw default is 0. Published recipes explicitly choose 1.
 
-Implementation: [source/engine/program/model_seam.h](../../../../source/engine/program/model_seam.h), [source/engine/backend/cuda/backend_cuda_launch.c](../../../../source/engine/backend/cuda/backend_cuda_launch.c), [source/engine/cli/](../../../../source/engine/cli/).
+Implementation: [source/models/model_program.h](../../../../source/models/model_program.h), [source/engine/backend/cuda/backend_cuda_launch.c](../../../../source/engine/backend/cuda/backend_cuda_launch.c), [source/engine/cli/](../../../../source/engine/cli/).
 
 <a id="source-audit-a-a5"></a>
 
@@ -510,7 +510,7 @@ Implementation: [source/models/deepseek_v41_flash/plan/](../../../../source/mode
 
 EXL3 loader admits mul1 K2/K3 trellis weights;2.9 bpw is the pinned public checkpoint family label, not one uniform integer width.
 
-Implementation: [source/engine/library/exl3/exl3_records.h](../../../../source/engine/library/exl3/exl3_records.h), [source/engine/library/exl3/exl3_layout.h](../../../../source/engine/library/exl3/exl3_layout.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/).
+Implementation: [source/engine/library/exl3/exl3_records.h](../../../../source/engine/library/exl3/exl3_records.h), [source/engine/formats/weights/exl3_storage.h](../../../../source/engine/formats/weights/exl3_storage.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/).
 
 <a id="source-audit-a-c3"></a>
 
@@ -600,7 +600,7 @@ Implementation: [source/models/deepseek_v41_flash/plan/](../../../../source/mode
 
 Compressor wkv/wgate/norm rules are BF16 at the declared source/pooled layers; loader rejects another element/shape/format.
 
-Implementation: [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/models/deepseek_v41_flash/plan/model_v41.h](../../../../source/models/deepseek_v41_flash/plan/model_v41.h).
+Implementation: [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/models/deepseek_v41_flash/tensors/ds41f_tensors.h](../../../../source/models/deepseek_v41_flash/tensors/ds41f_tensors.h).
 
 <a id="source-audit-a-c12"></a>
 
@@ -640,7 +640,7 @@ Implementation: [source/models/deepseek_v41_flash/plan/](../../../../source/mode
 
 Engram layers 1/14 use host-only tables;24 rows/token×264 bytes=6336 bytes/table/token are gathered and uploaded, separate from the full resident tables.
 
-Implementation: [source/models/deepseek_v41_flash/plan/model_v41.h](../../../../source/models/deepseek_v41_flash/plan/model_v41.h), [source/engine/engram/engram.h](../../../../source/engine/engram/engram.h).
+Implementation: [source/models/deepseek_v41_flash/tensors/ds41f_tensors.h](../../../../source/models/deepseek_v41_flash/tensors/ds41f_tensors.h), [source/engine/engram/engram.h](../../../../source/engine/engram/engram.h).
 
 <a id="source-audit-a-c16"></a>
 
@@ -650,7 +650,7 @@ Implementation: [source/models/deepseek_v41_flash/plan/model_v41.h](../../../../
 
 Load-time EXL3 slice copy preserves codes/scales without FP arithmetic; native tensors are validated/repacked separately. Extent digests detect accidental corruption and are not cryptographic SHA proof.
 
-Implementation: [source/engine/library/exl3/exl3_layout.h](../../../../source/engine/library/exl3/exl3_layout.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/engine/formats/digest/pack_digest.h](../../../../source/engine/formats/digest/pack_digest.h).
+Implementation: [source/engine/formats/weights/exl3_storage.h](../../../../source/engine/formats/weights/exl3_storage.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/engine/formats/digest/pack_digest.h](../../../../source/engine/formats/digest/pack_digest.h).
 
 <a id="source-audit-a-c17"></a>
 
@@ -710,7 +710,7 @@ Implementation: [source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage
 
 Balanced EXL3 inner expert width 2304 is split 512/640/512/640 on 128-column transforms. Exact output-shard helpers are a different explicitly prepared arithmetic path.
 
-Implementation: [source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h](../../../../source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h), [source/engine/cli/cli_policy.c](../../../../source/engine/cli/cli_policy.c), [source/engine/library/exl3/exl3_layout.h](../../../../source/engine/library/exl3/exl3_layout.h).
+Implementation: [source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h](../../../../source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h), [source/engine/cli/cli_policy.c](../../../../source/engine/cli/cli_policy.c), [source/engine/formats/exl3/exl3_format.h](../../../../source/engine/formats/exl3/exl3_format.h).
 
 <a id="source-audit-a-d4"></a>
 
@@ -800,7 +800,7 @@ Implementation: [source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage
 
 The documented server prepares one model across its admitted TP/PP placement; no data-parallel serving-replica controller is implemented by this launch.
 
-Implementation: [source/engine/cli/cli_policy.c](../../../../source/engine/cli/cli_policy.c), [source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h](../../../../source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h), [source/engine/program/model_seam.h](../../../../source/engine/program/model_seam.h).
+Implementation: [source/engine/cli/cli_policy.c](../../../../source/engine/cli/cli_policy.c), [source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h](../../../../source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h), [source/models/model_program.h](../../../../source/models/model_program.h).
 
 <a id="source-audit-a-e1"></a>
 
@@ -1010,7 +1010,7 @@ Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../
 
 Balanced hyper_mix_finish/hyper_post and site fronts explicitly combine residual/post work; BATCH and THIN have different preparation. Fusion is conditional, not one universal launch sequence.
 
-Implementation: [source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h), [source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h), [source/engine/program/model_seam.h](../../../../source/engine/program/model_seam.h).
+Implementation: [source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h), [source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h), [source/models/model_program.h](../../../../source/models/model_program.h).
 
 <a id="source-audit-a-f3"></a>
 
@@ -1040,7 +1040,7 @@ Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../
 
 Current code fuses selected site fronts and prepares separate wide/BATCH mixes. It does not establish current 2.25ms/3.7ms totals.
 
-Implementation: [source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h), [source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h), [source/engine/program/model_seam.h](../../../../source/engine/program/model_seam.h).
+Implementation: [source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h), [source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h](../../../../source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h), [source/models/model_program.h](../../../../source/models/model_program.h).
 
 <a id="source-audit-a-f6"></a>
 
@@ -1060,7 +1060,7 @@ Implementation: [source/models/deepseek_v41_flash/hyper_connection/ds41f_hyper_c
 
 Model masks/constants encode window-only layers 0–1, ratio 2 layers 2–19, ratio 1 layers 20–39 and pool sources 2/8/14/20.
 
-Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../source/models/deepseek_v41_flash/ds41f_geometry.h), [source/models/deepseek_v41_flash/plan/model_v41.h](../../../../source/models/deepseek_v41_flash/plan/model_v41.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/).
+Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../source/models/deepseek_v41_flash/ds41f_geometry.h), [source/models/deepseek_v41_flash/tensors/ds41f_tensors.h](../../../../source/models/deepseek_v41_flash/tensors/ds41f_tensors.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/).
 
 <a id="source-audit-a-g2"></a>
 
@@ -1110,7 +1110,7 @@ Implementation: [source/models/deepseek_v41_flash/attention/ds41f_attention_stat
 
 Balanced index scoring uses FP16 tiled queries/keys and specified FP32 reductions; index source mask includes 2/8/14/20/24/28/32/36.
 
-Implementation: [source/models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h](../../../../source/models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h), [source/models/deepseek_v41_flash/plan/model_v41.h](../../../../source/models/deepseek_v41_flash/plan/model_v41.h), [source/models/deepseek_v41_flash/indexer/ds41f_index_scan.c](../../../../source/models/deepseek_v41_flash/indexer/ds41f_index_scan.c), [source/models/deepseek_v41_flash/official/ds41f_official_index.c](../../../../source/models/deepseek_v41_flash/official/ds41f_official_index.c).
+Implementation: [source/models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h](../../../../source/models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h), [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../source/models/deepseek_v41_flash/ds41f_geometry.h), [source/models/deepseek_v41_flash/indexer/ds41f_index_scan.c](../../../../source/models/deepseek_v41_flash/indexer/ds41f_index_scan.c), [source/models/deepseek_v41_flash/official/ds41f_official_index.c](../../../../source/models/deepseek_v41_flash/official/ds41f_official_index.c).
 
 <a id="source-audit-a-g7"></a>
 
@@ -1200,7 +1200,7 @@ Implementation: [source/models/deepseek_v41_flash/attention/ds41f_attention_core
 
 Chunk core is a conditional prepared prefill path whose state-write/scan dependencies precede the core; it is distinct from ordinary per-slab execution.
 
-Implementation: [source/engine/program/model_seam.h](../../../../source/engine/program/model_seam.h), [source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h](../../../../source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h), [source/models/deepseek_v41_flash/attention/ds41f_attention_core_records.h](../../../../source/models/deepseek_v41_flash/attention/ds41f_attention_core_records.h).
+Implementation: [source/models/model_program.h](../../../../source/models/model_program.h), [source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h](../../../../source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h), [source/models/deepseek_v41_flash/attention/ds41f_attention_core_records.h](../../../../source/models/deepseek_v41_flash/attention/ds41f_attention_core_records.h).
 
 <a id="source-audit-a-g16"></a>
 
@@ -1230,7 +1230,7 @@ Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../
 
 Step metadata is uploaded for prepared graph/program runs; source does not establish12 copies/~40us as a current invariant.
 
-Implementation: [source/engine/program/model_seam.h](../../../../source/engine/program/model_seam.h), [source/engine/backend/cuda/backend_cuda_launch.c](../../../../source/engine/backend/cuda/backend_cuda_launch.c).
+Implementation: [source/models/model_program.h](../../../../source/models/model_program.h), [source/engine/backend/cuda/backend_cuda_launch.c](../../../../source/engine/backend/cuda/backend_cuda_launch.c).
 
 <a id="source-audit-a-h1"></a>
 
@@ -1260,7 +1260,7 @@ Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../
 
 State arrays are arena-relative per-session rings/pools/key tiles with explicit strides and source-layer ownership/mirroring.
 
-Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../source/models/deepseek_v41_flash/ds41f_geometry.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/models/deepseek_v41_flash/plan/model_v41.h](../../../../source/models/deepseek_v41_flash/plan/model_v41.h).
+Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../source/models/deepseek_v41_flash/ds41f_geometry.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/models/deepseek_v41_flash/tensors/ds41f_tensors.h](../../../../source/models/deepseek_v41_flash/tensors/ds41f_tensors.h).
 
 <a id="source-audit-a-h4"></a>
 
@@ -1270,7 +1270,7 @@ Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../
 
 Server allocates fixed session slots and static arena state; no vLLM-style block-table paging allocator is selected.
 
-Implementation: [source/engine/program/model_seam.h](../../../../source/engine/program/model_seam.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/engine/server/server.c](../../../../source/engine/server/server.c).
+Implementation: [source/models/model_program.h](../../../../source/models/model_program.h), [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/engine/server/server.c](../../../../source/engine/server/server.c).
 
 <a id="source-audit-a-h5"></a>
 
@@ -1300,7 +1300,7 @@ Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../
 
 For replicated TP4 source caches, pool/key rules yield 3200 bytes/context-token plus target rings:40×4096×1024 bytes=160 MiB/session before drafts/scratch/other arrays. This is a source derivation, not measured total GPU use.
 
-Implementation: [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/models/deepseek_v41_flash/plan/model_v41.h](../../../../source/models/deepseek_v41_flash/plan/model_v41.h), [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../source/models/deepseek_v41_flash/ds41f_geometry.h).
+Implementation: [source/models/deepseek_v41_flash/plan/](../../../../source/models/deepseek_v41_flash/plan/), [source/models/deepseek_v41_flash/tensors/ds41f_tensors.h](../../../../source/models/deepseek_v41_flash/tensors/ds41f_tensors.h), [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../source/models/deepseek_v41_flash/ds41f_geometry.h).
 
 <a id="source-audit-a-h8"></a>
 
@@ -1390,7 +1390,7 @@ Implementation: [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../
 
 Current target router reads dense scores, bias and sqrt-softplus top-6 for every target layer; no target hash-router branch is selected. Engram hashing is a separate mechanism.
 
-Implementation: [source/models/deepseek_v41_flash/moe/ds41f_router_records.h](../../../../source/models/deepseek_v41_flash/moe/ds41f_router_records.h), [source/models/deepseek_v41_flash/moe/ds41f_router.cu](../../../../source/models/deepseek_v41_flash/moe/ds41f_router.cu), [source/models/deepseek_v41_flash/plan/model_v41.h](../../../../source/models/deepseek_v41_flash/plan/model_v41.h).
+Implementation: [source/models/deepseek_v41_flash/moe/ds41f_router_records.h](../../../../source/models/deepseek_v41_flash/moe/ds41f_router_records.h), [source/models/deepseek_v41_flash/moe/ds41f_router.cu](../../../../source/models/deepseek_v41_flash/moe/ds41f_router.cu), [source/models/deepseek_v41_flash/ds41f_geometry.h](../../../../source/models/deepseek_v41_flash/ds41f_geometry.h).
 
 <a id="source-audit-a-i3"></a>
 
@@ -1510,7 +1510,7 @@ Implementation: [source/engine/library/exl3/kernel_exl3_tcp.cuh](../../../../sou
 
 EXL3 prefill work can cover the configured 1024/2048chunk under validated TC geometry; row capacity and actual emitted pieces are explicit preparation choices.
 
-Implementation: [source/engine/program/model_seam.h](../../../../source/engine/program/model_seam.h), [source/engine/library/exl3/exl3_tc.c](../../../../source/engine/library/exl3/exl3_tc.c).
+Implementation: [source/models/model_program.h](../../../../source/models/model_program.h), [source/engine/library/exl3/exl3_tc.c](../../../../source/engine/library/exl3/exl3_tc.c).
 
 <a id="source-audit-a-i15"></a>
 
@@ -2380,7 +2380,7 @@ Implementation: [source/engine/backend/cuda/backend_cuda_launch.c](../../../../s
 
 Kernel launch geometry is explicit: sampler uses1024 threads, EXL3 prefill operands map tasks to blocks and GEMMs have one/two-block variants. Geometry is source-audited; achieved occupancy, register spills and performance are compiler/device observations, not guaranteed by a comment. Original/exact paths differ from EXL3 TC dispatch.
 
-Implementation: [source/engine/library/sampling/sampler_records.h](../../../../source/engine/library/sampling/sampler_records.h), [source/engine/library/exl3/kernel_exl3_tcp.cu](../../../../source/engine/library/exl3/kernel_exl3_tcp.cu), [source/models/deepseek_v41_flash/builder/](../../../../source/models/deepseek_v41_flash/builder/).
+Implementation: [source/engine/library/sampling/sampler_records.h](../../../../source/engine/library/sampling/sampler_records.h), [source/engine/library/exl3/kernel_exl3_tcp_moe.cuh](../../../../source/engine/library/exl3/kernel_exl3_tcp_moe.cuh), [source/models/deepseek_v41_flash/builder/](../../../../source/models/deepseek_v41_flash/builder/).
 
 <a id="source-audit-b-q4"></a>
 
@@ -2910,7 +2910,7 @@ Implementation: [source/engine/runtime/scheduler/scheduler.c](../../../../source
 
 30K prefill expert time is a hardware/profile trace metric. Current source has the cited work category, but the old traced/untraced times, call counts, percentages and comparative speed gaps remain dated evidence. This source audit does not rerun, rescale or promote them; competitor historical cells remain intact.
 
-Implementation: [source/engine/library/exl3/kernel_exl3_tcp.cu](../../../../source/engine/library/exl3/kernel_exl3_tcp.cu).
+Implementation: [source/engine/library/exl3/kernel_exl3_tcp_moe.cuh](../../../../source/engine/library/exl3/kernel_exl3_tcp_moe.cuh).
 
 <a id="source-audit-b-aa12"></a>
 
@@ -3122,3 +3122,20 @@ This historical competitor weak-spots row has no Anemone comparison text to vali
 
 Implementation: [source/engine/cli/](../../../../source/engine/cli/), [source/engine/runtime/scheduler/scheduler.c](../../../../source/engine/runtime/scheduler/scheduler.c).
 
+## The slice table's shapes
+
+The engine's slice table (`linear_slice_table.c`) keys each measured slice count by family, shape and card class; its rows name their shapes. These are the shapes of DeepSeek-V4.1-Flash's tensors that were measured for it, with the tensor each shape was measured for:
+
+| family | card class | outputs x inputs | tensor |
+|---|---|---|---|
+| TRUNK | SM_80 | 1,280 x 5,120 | attn.wq_a |
+| TRUNK | SM_80 | 512 x 5,120 | attn.wkv |
+| TRUNK | SM_80 | 32,768 x 1,280 | attn.wq_b |
+| TRUNK | SM_80 | 4,096 x 1,280 | attn.indexer.wq_b |
+| TRUNK | SM_80 | 5,120 x 8,192 | attn.wo_b |
+| TRUNK | SM_80 | 25,600 x 6,144 | engram.wkv |
+| TRUNK | SM_80 | 2,304 x 5,120 | shared gate, up |
+| TRUNK | SM_80 | 5,120 x 2,304 | shared down |
+| TRUNK | SM_80 | 5,120 x 15,360 | mtp.0.main_proj, the draft's |
+| TRUNK_BFLOAT16 | SM_80 | 8,192 x 4,096 | attn.wo_a |
+| TRUNK | SM_120_NATIVE | 5,120 x 15,360 | mtp.0.main_proj, the draft's |

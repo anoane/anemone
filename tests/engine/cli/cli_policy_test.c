@@ -1,30 +1,17 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Numerical contract admission, strict values and design-only tensor geometry. No card is opened. */
+/* Numerical contract admission and strict values. No card is opened. */
 #include <stdio.h>
 #include <string.h>
 
 #include "engine/backend/backend_seam.h"
 #include "engine/cli/cli_policy.h"
+#include "engine/topology/machine_topology.h"
+#include "engine/program/numerics.h"
+#include "engine/topology/gpu_splits.h"
+#include "support/test_no_model.h"
 
 #define COUNT_OF(table) (sizeof(table) / sizeof((table)[0]))
 #define INVALID_ENUMERATOR 99
-#define TARGET_HIDDEN 5120u
-#define TARGET_HEADS 64u
-#define TARGET_EXPERT_WIDTH 2304u
-#define TARGET_LAYER_COUNT 40u
-#define TP4_LAYER_COUNT 29u
-#define EXPECTED_REDUCTIONS 2u
-#define TP5_CMP_HIDDEN 896u
-#define TP5_PRO_HIDDEN 1536u
-#define TP5_CMP_HEADS 11u
-#define TP5_PRO_HEADS 20u
-#define TP5_CMP_EXPERT 432u
-#define TP5_PRO_EXPERT 576u
-#define TP4_HIDDEN 1280u
-#define TP4_HEADS 16u
-#define TP4_PAIR_RANKS 2u
-#define TP4_EXPERT_SMALL 512u
-#define TP4_EXPERT_LARGE 640u
 
 static int failures;
 _Static_assert(
@@ -44,40 +31,6 @@ static bool policies_equal(const struct startup_policy *first,
 	return first->numerics == second->numerics &&
 	       first->placement == second->placement &&
 	       first->cmp_order == second->cmp_order;
-}
-
-/* Compare semantic fields: structure padding is outside the prepare contract. */
-static bool designs_equal(const struct ds41f_tensor_placement_design *first,
-			  const struct ds41f_tensor_placement_design *second)
-{
-	if (first->rank_count != second->rank_count ||
-	    first->pro_card != second->pro_card ||
-	    first->tensor_layer_count != second->tensor_layer_count ||
-	    first->target_layer_count != second->target_layer_count ||
-	    first->reductions_per_layer != second->reductions_per_layer ||
-	    first->kernel_aligned != second->kernel_aligned) {
-		return false;
-	}
-	for (uint32_t rank = 0; rank < MACHINE_MOST_CARDS; rank++) {
-		const struct ds41f_tensor_shard_geometry *const first_shard =
-			&first->ranks[rank];
-		const struct ds41f_tensor_shard_geometry *const second_shard =
-			&second->ranks[rank];
-		if (first_shard->card != second_shard->card ||
-		    first_shard->hidden_begin != second_shard->hidden_begin ||
-		    first_shard->hidden_count != second_shard->hidden_count ||
-		    first_shard->attention_head_begin !=
-			    second_shard->attention_head_begin ||
-		    first_shard->attention_head_count !=
-			    second_shard->attention_head_count ||
-		    first_shard->expert_intermediate_begin !=
-			    second_shard->expert_intermediate_begin ||
-		    first_shard->expert_intermediate_count !=
-			    second_shard->expert_intermediate_count) {
-			return false;
-		}
-	}
-	return true;
 }
 
 static void expect(bool condition, const char *what)
@@ -381,172 +334,12 @@ static void test_policy(void)
 	}
 }
 
-static void test_tensor_design(void)
-{
-	for (uint32_t pro_card = 0; pro_card < MACHINE_MOST_CARDS; pro_card++) {
-		uint32_t classes[MACHINE_MOST_CARDS];
-		for (uint32_t card = 0; card < MACHINE_MOST_CARDS; card++) {
-			classes[card] = card == pro_card ?
-						ARITHMETIC_CLASS_SM_120_NATIVE :
-						ARITHMETIC_CLASS_SM_80;
-		}
-		for (uint32_t mode = GPU_SPLIT_TP5; mode <= GPU_SPLIT_TP4_PRO;
-		     mode++) {
-			const struct startup_policy policy = {
-				.numerics = NUMERICS_RELAXED,
-				.placement = (enum gpu_split_code)mode,
-				.cmp_order = CMP_ORDER_RELAXED
-			};
-			struct ds41f_tensor_placement_design design = { 0 };
-			const bool uneven = policy.placement == GPU_SPLIT_TP5;
-			expect(ds41f_tensor_placement_design_prepare(
-				       &policy, classes, COUNT_OF(classes),
-				       &design) == STATUS_OK,
-			       "design prepares for every PRO ordinal");
-			const uint32_t expected_ranks =
-				uneven ? MACHINE_MOST_CARDS : MACHINE_CMP_CARDS;
-			expect(design.rank_count == expected_ranks &&
-				       design.pro_card == pro_card &&
-				       design.target_layer_count ==
-					       TARGET_LAYER_COUNT &&
-				       design.tensor_layer_count ==
-					       (uneven ? TARGET_LAYER_COUNT :
-							 TP4_LAYER_COUNT) &&
-				       design.reductions_per_layer ==
-					       EXPECTED_REDUCTIONS &&
-				       design.kernel_aligned != uneven,
-			       "design retains dependent stages and exposes incompatible TP5 kernel dimensions");
-			uint32_t hidden = 0, heads = 0, expert = 0,
-				 card_mask = 0;
-			for (uint32_t rank = 0; rank < expected_ranks; rank++) {
-				const struct ds41f_tensor_shard_geometry *const
-					shard = &design.ranks[rank];
-				const bool is_pro = shard->card == pro_card;
-				expect(shard->card < MACHINE_MOST_CARDS &&
-					       (card_mask &
-						(1u << shard->card)) == 0 &&
-					       shard->hidden_begin == hidden &&
-					       shard->attention_head_begin ==
-						       heads &&
-					       shard->expert_intermediate_begin ==
-						       expert,
-				       "tensor ownership is unique and ranges are contiguous");
-				expect(shard->hidden_count ==
-						       (uneven ?
-								is_pro ?
-								TP5_PRO_HIDDEN :
-								TP5_CMP_HIDDEN :
-								TP4_HIDDEN) &&
-					       shard->attention_head_count ==
-						       (uneven ? is_pro ?
-								 TP5_PRO_HEADS :
-								 TP5_CMP_HEADS :
-								 TP4_HEADS) &&
-					       shard->expert_intermediate_count ==
-						       (uneven ?
-								is_pro ?
-								TP5_PRO_EXPERT :
-								TP5_CMP_EXPERT :
-								(rank % TP4_PAIR_RANKS ==
-										 0 ?
-									 TP4_EXPERT_SMALL :
-									 TP4_EXPERT_LARGE)),
-				       "design preserves the modeled uneven shares");
-				card_mask |= 1u << shard->card;
-				hidden += shard->hidden_count;
-				heads += shard->attention_head_count;
-				expert += shard->expert_intermediate_count;
-			}
-			expect(hidden == TARGET_HIDDEN &&
-				       heads == TARGET_HEADS &&
-				       expert == TARGET_EXPERT_WIDTH,
-			       "design conserves the original tensor dimensions exactly");
-			expect(startup_policy_admit(&policy) ==
-				       STATUS_UNSUPPORTED,
-			       "geometry never grants execution admission");
-		}
-	}
-	uint32_t classes[MACHINE_MOST_CARDS] = { ARITHMETIC_CLASS_SM_120,
-						 ARITHMETIC_CLASS_SM_80,
-						 ARITHMETIC_CLASS_SM_80,
-						 ARITHMETIC_CLASS_SM_80,
-						 ARITHMETIC_CLASS_SM_80 };
-	struct startup_policy policy = { .numerics = NUMERICS_FAST,
-					 .placement = GPU_SPLIT_TP5,
-					 .cmp_order = CMP_ORDER_RELAXED };
-	struct ds41f_tensor_placement_design design = {
-		.rank_count = INVALID_ENUMERATOR,
-		.pro_card = INVALID_ENUMERATOR,
-		.tensor_layer_count = INVALID_ENUMERATOR,
-		.target_layer_count = INVALID_ENUMERATOR,
-		.reductions_per_layer = INVALID_ENUMERATOR,
-		.kernel_aligned = true
-	};
-	for (uint32_t rank = 0; rank < MACHINE_MOST_CARDS; rank++) {
-		design.ranks[rank] = (struct ds41f_tensor_shard_geometry){
-			.card = INVALID_ENUMERATOR,
-			.hidden_begin = INVALID_ENUMERATOR,
-			.hidden_count = INVALID_ENUMERATOR,
-			.attention_head_begin = INVALID_ENUMERATOR,
-			.attention_head_count = INVALID_ENUMERATOR,
-			.expert_intermediate_begin = INVALID_ENUMERATOR,
-			.expert_intermediate_count = INVALID_ENUMERATOR
-		};
-	}
-	const struct ds41f_tensor_placement_design before = design;
-	expect(ds41f_tensor_placement_design_prepare(
-		       NULL, classes, COUNT_OF(classes), &design) ==
-			       STATUS_INVALID_ARGUMENT &&
-		       ds41f_tensor_placement_design_prepare(
-			       &policy, NULL, COUNT_OF(classes), &design) ==
-			       STATUS_INVALID_ARGUMENT &&
-		       ds41f_tensor_placement_design_prepare(
-			       &policy, classes, COUNT_OF(classes), NULL) ==
-			       STATUS_INVALID_ARGUMENT &&
-		       ds41f_tensor_placement_design_prepare(
-			       &policy, classes, COUNT_OF(classes) - 1u,
-			       &design) == STATUS_INVALID_ARGUMENT &&
-		       designs_equal(&design, &before),
-	       "bad tensor arguments leave output untouched");
-	classes[1] = ARITHMETIC_CLASS_SM_120;
-	expect(ds41f_tensor_placement_design_prepare(
-		       &policy, classes, COUNT_OF(classes), &design) ==
-			       STATUS_UNSUPPORTED &&
-		       designs_equal(&design, &before),
-	       "two PRO cards cannot masquerade as the design hardware");
-	classes[1] = ARITHMETIC_CLASS_SM_80;
-	policy.placement = GPU_SPLIT_TP2_PP2_PRO;
-	expect(ds41f_tensor_placement_design_prepare(
-		       &policy, classes, COUNT_OF(classes), &design) ==
-			       STATUS_UNSUPPORTED &&
-		       designs_equal(&design, &before),
-	       "two TP2 pipeline groups never masquerade as one TP4 geometry");
-	const uint32_t cmp_classes[MACHINE_CMP_CARDS] = {
-		ARITHMETIC_CLASS_SM_80, ARITHMETIC_CLASS_SM_80,
-		ARITHMETIC_CLASS_SM_80, ARITHMETIC_CLASS_SM_80
-	};
-	const struct startup_policy exl3 = { .numerics = NUMERICS_EXACT,
-					     .placement = GPU_SPLIT_TP4_EXL3,
-					     .cmp_order = CMP_ORDER_REFERENCE };
-	expect(ds41f_tensor_placement_design_prepare(
-		       &exl3, cmp_classes, COUNT_OF(cmp_classes), &design) ==
-			       STATUS_UNSUPPORTED &&
-		       designs_equal(&design, &before),
-	       "four-CMP EXL3 execution policy does not invent a tensor design geometry");
-	policy.numerics = NUMERICS_EXACT;
-	policy.cmp_order = CMP_ORDER_REFERENCE;
-	expect(ds41f_tensor_placement_design_prepare(
-		       &policy, classes, COUNT_OF(classes), &design) ==
-			       STATUS_UNSUPPORTED &&
-		       designs_equal(&design, &before),
-	       "modeled exact TP does not acquire equivalence");
-}
-
 int main(void)
 {
+	if (test_no_model()) /* make no_models: its one refusal (P8b.2d) */
+		return test_no_model_refused() ? 0 : 1;
 	test_text();
 	test_policy();
-	test_tensor_design();
 	(void)printf("startup numerical/placement policy: %s\n",
 		     failures == 0 ? "PASS" : "FAIL");
 	return failures == 0 ? 0 : 1;

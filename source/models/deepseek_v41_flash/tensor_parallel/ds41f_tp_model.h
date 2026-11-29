@@ -49,29 +49,34 @@ struct ds41f_tp2_model_description {
 	bool original_wide_experts; /* default off, original exact QUAD: chunk-wide jobs and slab lossless gathers */
 	bool original_batch; /* default off, exact original QUAD: BATCH48, legacy native PRO heads and verifier walks */
 	bool attention_owner; /* default off, exact quad only; lossless residual distribution precedes the FFN */
-	enum bb_exl3_product_order
+	enum exl3_product_order_code
 		exl3_product_order; /* cold QUAD_ALL only; zero preserves four-part order */
 	bool head_shards; /* default off, QUAD_ALL only: the target head and sampler cut by outputs over the ranks */
 	bool exact_dense; /* default off, exact QUAD_ALL only: the attention's wq_b/wo_a/wo_b output shards, 2
 			     gathers */
 	bool draft_shards; /* default off, with head_shards: the draft's head, Markov bias and sampler cut too */
-	bool draft_layers; /* default off, BF16 recipe, with draft_shards, no batch: the draft's layers TP (stage.h) */
+	bool draft_layers; /* default off, BF16 recipe, with draft_shards, no batch: the draft's layers TP
+			      (ds41f_tp_stage.h) */
 	bool batch; /* default off, QUAD_ALL or explicit original_batch: BATCH programs can be prepared */
 	bool batch_wide_head; /* default off, with batch: BATCH heads by the wide dense_stream form, one launch */
 	bool batch_draft_rows; /* default off, with batch, no draft shards: one draft of all verifiers' rows in slabs */
-	bool batch_context_slabs; /* default off, with batch: a step's draft context in slabs of 8 rows (stage.h) */
+	bool batch_context_slabs; /* default off, with batch: a step's draft context in slabs of 8 rows
+				     (ds41f_tp_stage.h) */
 	bool batch_thin_bits; /* with batch: a BATCH program's rows the thin steps' bits (ds41f_tp_stage.h) */
-	uint32_t batch_grouped_rows; /* with batch_thin_bits: grouped trunk forms to so many rows (stage.h) */
-	uint32_t batch_tc_paired; /* with batch_thin_bits: TC MoE short forms paired from so many rows (stage.h) */
-	bool batch_draft_slots_head; /* with batch_wide_head: one verifier's draft head over the slots (stage.h) */
-	uint32_t batch_row_sets; /* with batch_thin_bits: trunk row sets above batch_grouped_rows (stage.h) */
-	uint32_t batch_core_once; /* a BATCH program's attention core (2: and window writes) once (stage.h) */
-	uint32_t front_branch; /* thin coefficient fronts as graph side branches: 1 attention, 2 both (stage.h) */
-	uint32_t core_heads; /* the attention core's most heads a block, 0 the rule (stage.h) */
+	uint32_t batch_grouped_rows; /* with batch_thin_bits: grouped trunk forms to so many rows (ds41f_tp_stage.h) */
+	uint32_t batch_tc_paired; /* with batch_thin_bits: TC MoE short forms paired from so many rows
+				     (ds41f_tp_stage.h) */
+	bool batch_draft_slots_head; /* with batch_wide_head: one verifier's draft head over the slots
+					(ds41f_tp_stage.h) */
+	uint32_t batch_row_sets; /* with batch_thin_bits: trunk row sets above batch_grouped_rows (ds41f_tp_stage.h) */
+	uint32_t batch_core_once; /* a BATCH program's attention core (2: and window writes) once (ds41f_tp_stage.h) */
+	uint32_t front_branch; /* thin coefficient fronts as graph side branches: 1 attention, 2 both (ds41f_tp_stage.h)
+				  */
+	uint32_t core_heads; /* the attention core's most heads a block, 0 the rule (ds41f_tp_stage.h) */
 	bool decode_round_once; /* default off: target decode BF16 partials summed in FP32, one rounding */
-	bool draft_bf16_rows; /* the draft layers' attention products of BF16 rows (stage.h) */
-	uint32_t batch_draft_wide; /* a batched draft's sites summed and posted once over its rows (stage.h) */
-	bool draft_bf16_operands; /* class 80: the draft's quantized products of BF16 operands (stage.h) */
+	bool draft_bf16_rows; /* the draft layers' attention products of BF16 rows (ds41f_tp_stage.h) */
+	uint32_t batch_draft_wide; /* a batched draft's sites summed and posted once over its rows (ds41f_tp_stage.h) */
+	bool draft_bf16_operands; /* class 80: the draft's quantized products of BF16 operands (ds41f_tp_stage.h) */
 	bool ring_column_owners; /* the BF16 ring sums with column owners (ds41f_tp_stage.h) */
 	bool head_stream; /* default off, QUAD_ALL only: the CMP head products by dense_stream's kernel (same bits) */
 	bool exl3_fast_products; /* EXL3 tensor layers: kernel_exl3_wide's transforms/products (identical words) */
@@ -79,7 +84,7 @@ struct ds41f_tp2_model_description {
 	bool exl3_tc_moe; /* default off, BF16 recipe EXL3 tensor layers: GNmac's tensor-core MoE (exl3_tc.h) */
 	uint32_t exl3_tc_product_blocks; /* decode TC product grid: 0 keeps the measured geometry */
 	uint32_t exl3_expert_rotation; /* default 0, with exl3_tc_moe: per-expert chunk rotation 1 or 2
-					  (exl3_tc_records.h) */
+					  (ds41f_exl3_tc_geometry.h) */
 	bool head_mma; /* default off, BF16 recipe: the head products on the tensor cores (kernel_head_mma) */
 	bool trunk_mma; /* default off, BF16 recipe: thin BF16-row trunk products on the tensor cores
 			   (kernel_trunk_mma) */
@@ -87,36 +92,45 @@ struct ds41f_tp2_model_description {
 	bool trunk_mma_thin_splits; /* with trunk_mma: the _64 form's splits the thin form's (ds41f_tp_stage.h) */
 	bool router_mma; /* default off, BF16 recipe: a BATCH step's router by split-K MMAs (ds41f_tp_stage.h) */
 	bool router_mma_wide; /* with router_mma: prefill (wide) steps' routers too (ds41f_tp_stage.h) */
-	uint32_t gather_balance; /* a chunk's gathered index scans and router rows on the narrower ranks (stage.h) */
+	uint32_t gather_balance; /* a chunk's gathered index scans and router rows on the narrower ranks
+				    (ds41f_tp_stage.h) */
 	bool pool_chunk; /* a chunk's pool entries and keys ahead of its slabs' scans (ds41f_tp_stage.h) */
-	bool pool_gather; /* a pooled source layer's compressor products quartered and gathered (stage.h) */
-	bool router_first_whole; /* the first half's router on every rank, not gathered (stage.h) */
-	bool tcp_two_blocks; /* the prefill TC MoE's GEMMs at two blocks a multiprocessor (stage.h) */
-	bool queries_piece; /* a wide program's queries over each piece with wq_b, not a span at a time (stage.h) */
-	bool index_span; /* a chunk's index scans over spans of rows, not a slab at a time (stage.h) */
-	bool core_compact_halves; /* a split half's core into the compact rows, no copy (stage.h) */
-	uint32_t dense_skinny_bf16; /* the BF16 skinny dense products' outputs a block above 48 rows (stage.h) */
-	uint32_t dense_skinny_f32; /* the float32-weight skinny products' outputs a block above 48 rows (stage.h) */
-	uint32_t dense_staged; /* 0, or the staged wide dense form's outputs a block (stage.h) */
+	bool pool_gather; /* a pooled source layer's compressor products quartered and gathered (ds41f_tp_stage.h) */
+	bool router_first_whole; /* the first half's router on every rank, not gathered (ds41f_tp_stage.h) */
+	bool tcp_two_blocks; /* the prefill TC MoE's GEMMs at two blocks a multiprocessor (ds41f_tp_stage.h) */
+	bool queries_piece; /* a wide program's queries over each piece with wq_b, not a span at a time
+			       (ds41f_tp_stage.h) */
+	bool index_span; /* a chunk's index scans over spans of rows, not a slab at a time (ds41f_tp_stage.h) */
+	bool core_compact_halves; /* a split half's core into the compact rows, no copy (ds41f_tp_stage.h) */
+	uint32_t dense_skinny_bf16; /* the BF16 skinny dense products' outputs a block above 48 rows (ds41f_tp_stage.h)
+				       */
+	uint32_t dense_skinny_f32; /* the float32-weight skinny products' outputs a block above 48 rows
+				      (ds41f_tp_stage.h) */
+	uint32_t dense_staged; /* 0, or the staged wide dense form's outputs a block (ds41f_tp_stage.h) */
 	uint32_t graph_parts; /* a card's step graph behind the cone in this many parts (ds41f_tp_stage.h) */
 	bool ordered_wide; /* wide EXL3 attention trunk products by the ordered wide form (ds41f_tp_stage.h) */
-	uint32_t graph_branches; /* TC-MoE layers' shared expert a graph branch: 1 thin, 2 BATCH too (stage.h) */
+	uint32_t graph_branches; /* TC-MoE layers' shared expert a graph branch: 1 thin, 2 BATCH too (ds41f_tp_stage.h)
+				    */
 	bool piece_rings; /* BF16 rings over 64-row pieces in wide steps (ds41f_tp_stage.h) */
 	bool trunk_shape_slices; /* thin trunk products at their shard shape's measured slice count (same bits) */
 	bool bf16_slab_rings; /* default off, BF16 recipe chunked steps: the attention summed a slab at a time (ring) */
 	uint32_t wide_exchange; /* BF16 recipe chunked steps: a piece's ordered push by many CTAs,
 				   V41_DATA_TP_EXCHANGE_* (ds41f_tp_stage.h; the same bits) */
 	uint32_t split_overlap; /* default 0, BF16 recipe chunked steps: layers in two halves, sums beside work
-				   (stage.h) */
+				   (ds41f_tp_stage.h) */
 	uint32_t split_least_rows; /* split_overlap: chunks of fewer rows whole (ds41f_tp_stage.h) */
 	bool launches_untrimmed; /* --tp_launch_trims=0: the launches as before 3 November (ds41f_tp_stage.h) */
-	uint32_t full_split_overlap; /* the full programs' split_overlap mode; 0: split_overlap's (stage.h) */
-	uint32_t tail_rows; /* 0, or a full program of these rows takes the 64-row forms a 64-row group (stage.h) */
-	bool tail_overlay; /* tail_rows: the tail programs' TC MoE workspace over the prefill form's (stage.h) */
-	bool tail_sets; /* tail_rows: a tail program's trunk products one launch over its 64-row groups (stage.h) */
-	bool thin_tail; /* tail_rows: full programs of 9 to 63 rows in a thin step's forms (stage.h) */
-	uint32_t full_cone_behind; /* 0, or the full programs' dead halves' bound (stage.h) */
-	bool dead_rows_trimmed; /* with full_cone_behind: the sums' copies of the rows the cone reads alone (stage.h) */
+	uint32_t full_split_overlap; /* the full programs' split_overlap mode; 0: split_overlap's (ds41f_tp_stage.h) */
+	uint32_t tail_rows; /* 0, or a full program of these rows takes the 64-row forms a 64-row group
+			       (ds41f_tp_stage.h) */
+	bool tail_overlay; /* tail_rows: the tail programs' TC MoE workspace over the prefill form's (ds41f_tp_stage.h)
+			      */
+	bool tail_sets; /* tail_rows: a tail program's trunk products one launch over its 64-row groups
+			   (ds41f_tp_stage.h) */
+	bool thin_tail; /* tail_rows: full programs of 9 to 63 rows in a thin step's forms (ds41f_tp_stage.h) */
+	uint32_t full_cone_behind; /* 0, or the full programs' dead halves' bound (ds41f_tp_stage.h) */
+	bool dead_rows_trimmed; /* with full_cone_behind: the sums' copies of the rows the cone reads alone
+				   (ds41f_tp_stage.h) */
 	bool chunk_core; /* default off, chunked steps: the attention core over the chunk (ds41f_tp_stage.h) */
 	bool replicated_embedding; /* QUAD_ALL: every rank embeds its own rows (the same bits; no streams leave card 0
 				      at a step's start through the host) */

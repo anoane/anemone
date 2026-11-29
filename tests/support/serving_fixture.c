@@ -12,8 +12,11 @@
 
 #include "engine/backend/fill_records.h"
 #include "engine/runtime/scheduler/scheduler_stats.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
+#include "support/test_pretokenizer.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "support/engine_model_numbers.h"
 #include "engine/input/tokenizer/tokenizer.h"
 #include "host_memory_backend.h"
 #include "engine/library/prepare_checks.h"
@@ -30,7 +33,7 @@
 #define HAND_OFFS 2u
 #define CHECKPOINT_OFFSET \
 	(STATE_OFFSET + TEST_SERVING_SLOT_ROOM * TEST_SERVING_STATE_POSITIONS)
-#define CHECKPOINT_ROWS (DS41F_WINDOW - 1u)
+#define CHECKPOINT_ROWS (TEST_MODEL_WINDOW - 1u)
 #define DRAFT_STATE_OFFSET \
 	(CHECKPOINT_OFFSET + TEST_SERVING_SLOT_ROOM * CHECKPOINT_ROWS)
 #define ARENA_BYTES           \
@@ -78,7 +81,7 @@ _Static_assert(SESSION_OFFSET + TEST_SERVING_SLOT_ROOM * STEP_SESSION_BYTES <=
 #define HASH_MULTIPLIER 0x9E3779B97F4A7C15ull /* the function model's mixing */
 #define HASH_SHIFT 29u
 #define DRAW_SHIFT 32u /* a draw reads the hash's high half */
-#define NGRAM_MOST 4u /* the drafter's n-grams (commands.c's defaults) */
+#define NGRAM_MOST 4u /* the drafter's n-grams (cli_options.c's defaults) */
 #define NGRAM_LEAST 2u
 
 static struct device_card *cards[CARDS];
@@ -127,9 +130,9 @@ static uint32_t function_end_position = UINT32_MAX;
 static uint32_t ring_positions = TEST_SERVING_STATE_POSITIONS,
 		model_window = TEST_SERVING_WINDOW;
 static bool device_draft;
-static uint32_t device_block = DS41F_DRAFT_BLOCK;
-static uint32_t device_rejected_position = DS41F_DRAFT_BLOCK;
-static uint32_t device_low_confidence = DS41F_DRAFT_BLOCK;
+static uint32_t device_block = TEST_MODEL_DRAFT_BLOCK;
+static uint32_t device_rejected_position = TEST_MODEL_DRAFT_BLOCK;
+static uint32_t device_low_confidence = TEST_MODEL_DRAFT_BLOCK;
 static bool device_wrong_round;
 static uint32_t configured_prefill_first, configured_prefill_order,
 	configured_prefill_order_wait;
@@ -658,8 +661,9 @@ result_status test_serving_open(uint32_t context_tokens,
 			.draft_segment_first = target_segments,
 			.checkpoints = &checkpoint_range,
 			.checkpoint_count =
-				ring_positions == DS41F_RING_SLOTS &&
-						model_window == DS41F_WINDOW ?
+				ring_positions == TEST_MODEL_RING_SLOTS &&
+						model_window ==
+							TEST_MODEL_WINDOW ?
 					1u :
 					0u
 		};
@@ -670,12 +674,14 @@ result_status test_serving_open(uint32_t context_tokens,
 			 step_driver_create(&test_host_memory_backend, cards,
 					    pointers,
 					    engine_rows == 1 ? 1u : PROGRAMS,
-					    NULL, WAIT_LIMIT, &driver);
+					    NULL, &test_step_model_numbers,
+					    WAIT_LIMIT, &driver);
 	status = status != STATUS_OK || pipeline_depth == 1 ?
 			 status :
 			 step_pipeline_start(driver, pipeline_depth);
 	status = status != STATUS_OK ? status :
 				       engine_create(driver, &description,
+						     &test_engine_model_numbers,
 						     engine_rows, &engine);
 	if (status != STATUS_OK) {
 		test_serving_close();
@@ -786,7 +792,7 @@ void test_serving_set_device_draft(bool enabled, uint32_t rejected_position)
 {
 	device_draft = enabled;
 	device_rejected_position = rejected_position;
-	device_low_confidence = DS41F_DRAFT_BLOCK;
+	device_low_confidence = TEST_MODEL_DRAFT_BLOCK;
 	device_wrong_round = false;
 }
 
@@ -906,7 +912,8 @@ void *test_serving_tables(uint64_t *byte_count_out)
 		.vocabulary_size = TEST_SERVING_VOCABULARY,
 		.added_token_count = ADDED_TOKENS,
 		.class_block_count = 1,
-		.token_byte_count = TOKENIZER_BYTE_VALUES + added_bytes
+		.token_byte_count = TOKENIZER_BYTE_VALUES + added_bytes,
+		.pretokenizer_kind = TEST_PRETOKENIZER_TABLES_KIND
 	};
 	memcpy(header.magic, TOKENIZER_TABLES_MAGIC,
 	       TOKENIZER_TABLES_MAGIC_BYTES);

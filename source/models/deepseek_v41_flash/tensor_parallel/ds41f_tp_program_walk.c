@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_tp_program_walk.c: the TP walk, session checkpoints, graph ranges, the TP and TP2 program prepares (split from
- * model_v41_program.c by whole items).
+ * ds41f_tp_program_walk.c: the TP walk, session checkpoints, graph ranges, the TP and TP2 program prepares.
+ *
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_program.h"
 #include "models/model_registry.h"

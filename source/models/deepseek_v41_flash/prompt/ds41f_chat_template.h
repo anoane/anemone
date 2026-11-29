@@ -42,7 +42,7 @@
  *       string nor null;
  *       by this contract, where Python keeps the last value in the place of the first: an object written as JSON (a
  *       tool's function, a response format, a call's arguments, and every object inside them) with a key twice;
- *       more than MODEL_PROMPT_MOST_TOOL_CALLS calls in a message or tool results in a merged one;
+ *       more than DS41F_PROMPT_MOST_TOOL_CALLS calls in a message or tool results in a merged one;
  *       continues_final_message when the last message is not an assistant's.
  *     A task or role the encoder would never read is refused all the same.
  *   - A prompt above prompt_capacity, in a request refused for nothing else, is STATUS_UNSUPPORTED. A prompt
@@ -63,38 +63,20 @@
 #include "common/status.h"
 #include "engine/input/image/image.h"
 #include "engine/input/tokenizer/tokenizer.h"
+#include "models/model_prompt.h"
 
-#define MODEL_PROMPT_MOST_TOOL_CALLS 1024
-#define MODEL_PROMPT_MOST_INPUT_BYTES \
+#define DS41F_PROMPT_MOST_TOOL_CALLS 1024
+#define DS41F_PROMPT_MOST_INPUT_BYTES \
 	1073741824ull /* 1 GiB of messages and tools together */
 #define DS41F_CHAT_TEMPLATE_LOWEST_EFFORT 1
 #define DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT 100
-
-#define SERVER_SIGNATURE_PREFIX "anemone-v1-effort-"
 #define DS41F_CHAT_TEMPLATE_DEFAULT_EFFORT 75u
+#define DS41F_PROMPT_FORMAT_V41_1017 \
+	"ds41f_v41_1017" /* the format's name: checkpoint 1017's (ds41f_prompt_format.c) */
 
-struct model_prompt_options {
-	uint32_t reasoning_effort; /* 1 to 100 (the encoder's names: low 50, high 75, max 100) */
-	bool is_thinking; /* false is the encoder's "chat" mode: thinking off */
-	bool drops_thinking; /* the encoder's drop_thinking: earlier reasoning is not kept */
-	bool continues_final_message; /* the last message is the start of the answer to continue */
-	bool stable_turns; /* opt-in per-turn reasoning, independent of the next turn mode */
-};
-
-/* Image source offsets refer to the messages_json given to render_spans, including the URL's JSON quotes.
- * prompt_byte_offset identifies the placeholder written by the template, after tool-result sorting. */
-struct chat_template_image {
-	size_t url_begin, url_end;
-	uint32_t prompt_byte_offset;
-};
-
-/* Owned result of render_spans; free(spans) after encoding. No prompt or JSON bytes are borrowed. */
-struct model_prompt_spans {
-	struct tokenizer_span *spans;
-	uint32_t count;
-	struct chat_template_image images[IMAGE_MAX_IMAGES];
-	uint32_t image_count;
-};
+extern const struct model_prompt_format ds41f_prompt_format_v41_1017;
+extern const struct pretokenizer
+	ds41f_pretokenizer_kind_0; /* ds41f_pretokenizer.c */
 
 /* First users: the server, for every request, and the tests. tools_json is NULL when the request has no tools.
  * On failure prompt_byte_count_out is untouched. */
@@ -106,7 +88,7 @@ MUST_CHECK result_status ds41f_chat_template_render(
 
 /* Same prompt bytes as render, plus coalesced spans written by the template itself. It additionally accepts the
  * image-placeholder spelling in text/replayed reasoning as literal payload. Image parts have trusted placeholders
- * and source metadata in prompt order; more than IMAGE_MAX_IMAGES is INVALID_ARGUMENT.
+ * and source metadata in prompt order; more than MODEL_PROMPT_MOST_IMAGES is INVALID_ARGUMENT.
  * All other refusals are render's. Message content and text parts of every role, retained reasoning, names,
  * schemas, descriptions, response formats and decoded
  * call arguments are payload, including their canonical JSON serialization. Feed these spans to tokenizer's

@@ -11,7 +11,8 @@
 #include <string.h>
 
 #include "engine/library/exl3/exl3.h"
-#include "engine/library/exl3/exl3_layout.h"
+#include "engine/formats/exl3/exl3_format.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "engine/library/exl3/exl3_tc.h"
 #include "exl3_reference.h"
 
@@ -55,6 +56,7 @@
 #define WIDTH_K7_5 120u
 #define NO_WIDTH_K8_SIXTEENTHS 128u
 #define TC_BEYOND_WIDTHS 17u /* bits_x2 past K8 */
+#define TC_JOB_CAPACITY 1u /* any: the width is refused first */
 
 struct width_case {
 	uint32_t stored;
@@ -214,7 +216,8 @@ static void format_check(const struct width_case *width)
 	struct matrix_shape_record shape = { EXPERT_INNER, EXPERT_HIDDEN,
 					     width->stored, 0 };
 	uint64_t bytes = SENTINEL;
-	expect(exl3_weight_operations.stored_byte_count(&shape, &bytes) ==
+	expect(weight_format_operations_of(WEIGHT_FORMAT_EXL3)
+				       ->stored_byte_count(&shape, &bytes) ==
 			       STATUS_OK &&
 		       bytes == width->expert_bytes,
 	       "an expert matrix's bytes", width->stored);
@@ -225,16 +228,16 @@ static void format_check(const struct width_case *width)
 	       "an expert matrix's code bytes", width->stored);
 	uint32_t inner_begin = 0;
 	for (uint32_t rank = 0; rank < SHARD_RANKS; rank++) {
-		struct bb_exl3_output_shard_plan plan;
-		const bool planned = bb_exl3_output_shard_prepare(
-					     EXPERT_HIDDEN, EXPERT_INNER,
-					     width->stored, SHARD_RANKS, rank,
-					     BB_EXL3_REFERENCE_ORDER,
-					     &plan) == STATUS_OK;
-		struct bb_exl3_slice_sizes sizes = { 0, 0 };
+		struct exl3_output_shard_plan plan;
+		const bool planned =
+			exl3_output_shard_prepare(EXPERT_HIDDEN, EXPERT_INNER,
+						  width->stored, SHARD_RANKS,
+						  rank, EXL3_REFERENCE_ORDER,
+						  &plan) == STATUS_OK;
+		struct exl3_slice_sizes sizes = { 0, 0 };
 		expect(planned && plan.gate_up.output_begin == inner_begin &&
-			       bb_exl3_matrix_slice_prepare(
-				       &plan.gate_up, &sizes) == STATUS_OK &&
+			       exl3_matrix_slice_prepare(&plan.gate_up,
+							 &sizes) == STATUS_OK &&
 			       sizes.source_bytes == width->expert_bytes &&
 			       sizes.packed_bytes ==
 				       exl3_code_bytes(EXPERT_HIDDEN,
@@ -275,7 +278,7 @@ static void slice_check(const struct width_case *width)
 	}
 	for (uint32_t form = 0; form < SLICE_FORMS; form++) {
 		const bool outputs = form == 0;
-		const struct bb_exl3_matrix_slice slice = {
+		const struct exl3_matrix_slice slice = {
 			.input_size = SLICE_SIDE,
 			.output_size = SLICE_SIDE,
 			.input_begin = outputs ? 0u : SLICE_HALF,
@@ -284,10 +287,9 @@ static void slice_check(const struct width_case *width)
 			.output_count = outputs ? SLICE_HALF : SLICE_SIDE,
 			.bits_per_weight = width->stored
 		};
-		bool kept = bb_exl3_matrix_slice_copy(&slice, source,
-						      matrix_bytes, sliced,
-						      matrix_bytes) ==
-			    STATUS_OK;
+		bool kept = exl3_matrix_slice_copy(&slice, source, matrix_bytes,
+						   sliced,
+						   matrix_bytes) == STATUS_OK;
 		for (uint32_t input = 0; kept && input < slice.input_count;
 		     input++)
 			for (uint32_t output = 0; output < slice.output_count;
@@ -336,18 +338,20 @@ static void refusal_check(void)
 			EXPERT_INNER, EXPERT_HIDDEN, refusals[index].stored, 0
 		};
 		uint64_t bytes = SENTINEL;
-		struct bb_exl3_output_shard_plan plan;
+		struct exl3_output_shard_plan plan;
 		memset(&plan, 0, sizeof(plan));
-		expect(exl3_weight_operations.stored_byte_count(
-			       &shape, &bytes) == refusals[index].status &&
+		expect(weight_format_operations_of(WEIGHT_FORMAT_EXL3)
+					       ->stored_byte_count(&shape,
+								   &bytes) ==
+				       refusals[index].status &&
 			       bytes == SENTINEL,
 		       "a width this build does not decode is refused, the count unchanged",
 		       refusals[index].stored);
-		expect(bb_exl3_output_shard_prepare(
-			       EXPERT_HIDDEN, EXPERT_INNER,
-			       refusals[index].stored, SHARD_RANKS, 0,
-			       BB_EXL3_REFERENCE_ORDER,
-			       &plan) == STATUS_INVALID_ARGUMENT,
+		expect(exl3_output_shard_prepare(EXPERT_HIDDEN, EXPERT_INNER,
+						 refusals[index].stored,
+						 SHARD_RANKS, 0,
+						 EXL3_REFERENCE_ORDER, &plan) ==
+			       STATUS_INVALID_ARGUMENT,
 		       "no shard plan of a width this build does not decode",
 		       refusals[index].stored);
 	}
@@ -387,24 +391,30 @@ static void tensor_core_check(void)
 	const struct backend_operations backend = { .kernel_prepare =
 							    no_kernel };
 	struct device_card card_place = { 0 };
+	/* the refusals come before any kernel is asked for, and before the call's pairs are counted: modules no build
+	 * holds, and no numbers */
+	const struct exl3_moe_geometry exl3_moe_geometry = {
+		.tc_module = "absent_tc", .tcp_module = "absent_tcp"
+	};
 	struct device_card *const card = &card_place;
 	struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 	uint32_t launch_count = 0;
 	const struct exl3_tc_record decode = {
 		.row_count = 1u,
-		.job_capacity = DS41F_EXL3_TC_PAIRS_PER_ROW,
-		.intermediate = DS41F_EXL3_TC_MIXED_WIDTH,
+		.job_capacity = TC_JOB_CAPACITY,
+		.intermediate = EXL3_TC_WIDE_INTERMEDIATE,
 		.bits_x2 = EXL3_BITS_X2_K4
 	};
 	const struct exl3_tcp_record prefill = {
 		.row_count = 1u,
-		.intermediate = DS41F_EXL3_TC_MIXED_WIDTH,
+		.intermediate = EXL3_TC_WIDE_INTERMEDIATE,
 		.bits_x2 = EXL3_BITS_X2_K4
 	};
-	expect(exl3_tc_prepare(&decode, SENTINEL, &backend, card, launches) ==
-		       STATUS_UNSUPPORTED,
+	expect(exl3_tc_prepare(&decode, &exl3_moe_geometry, SENTINEL, &backend,
+			       card, launches) == STATUS_UNSUPPORTED,
 	       "the decode tensor-core MoE refuses K4, unsupported", EXL3_K4);
-	expect(exl3_tcp_prepare(&prefill, SENTINEL, &backend, card, launches,
+	expect(exl3_tcp_prepare(&prefill, &exl3_moe_geometry, SENTINEL,
+				&backend, card, launches,
 				&launch_count) == STATUS_UNSUPPORTED,
 	       "the prefill tensor-core MoE refuses K4, unsupported", EXL3_K4);
 	expect(kernel_requests == 0, "before any kernel", EXL3_K4);

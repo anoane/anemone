@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_arena.c: state and arena bytes, initialisation, folds, the embedding copy (split from model_v41.c by whole
- * items).
+ * ds41f_arena.c: state and arena bytes, initialisation, folds, the embedding copy.
+ *
  */
-#include "model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
@@ -30,6 +30,7 @@
 
 #include "ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "engine/storage/load/loader.h"
 
 #define E2M1_VALUES_PER_BYTE 2u
 
@@ -306,9 +307,9 @@ folds_prepare(struct ds41f_plan *plan, const struct backend_operations *backend,
 	return status;
 }
 
-/* The draft's copy of embed.weight (model_v41.h): from the embedding card's weights into DRAFT_EMBEDDING of the result
- * card through staging, a piece at a time, each piece seen to arrive before the next; then the cards' digests of both
- * ranges, held equal. staging_is_read as card_initialise sets it. */
+/* The draft's copy of embed.weight (ds41f_tensors.h): from the embedding card's weights into DRAFT_EMBEDDING of the
+ * result card through staging, a piece at a time, each piece seen to arrive before the next; then the cards' digests of
+ * both ranges, held equal. staging_is_read as card_initialise sets it. */
 MUST_CHECK static result_status
 embedding_copy(const struct ds41f_plan *plan,
 	       const struct backend_operations *backend,

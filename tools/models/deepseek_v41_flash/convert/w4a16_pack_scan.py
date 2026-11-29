@@ -26,7 +26,7 @@ scan reads the headers of both folders, and of their tensors only what it compar
     same element type and shape, byte for byte; bfloat16 here where the checkpoint holds E4M3 with a power-of-two
     scale per 32 x 32 block, against that product made bfloat16, bit for bit (and how many of those products a
     bfloat16 cannot hold).
-  - fit: the folder as make_pack.py would lay it out (its model table: one stage unit for vision, the embedding,
+  - fit: the folder as make_pack.py would lay it out (pack_units.py's table: one stage unit for vision, the embedding,
     each layer, the head and each draft block, one on-demand unit for each expert), and the same with the trunk
     taken from the checkpoint and the qzeros left out where the scan found both lossless; placed as placement.c
     places, on the PRO with two and with four 170HX, both orders; with the 1M-token attention state of every card.
@@ -59,7 +59,8 @@ import numpy
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../convert"))
 import kernel_layouts                                      # the checkpoint's 8-bit matrices as a pack stores them
-import make_pack                                           # the safetensors reader, the model table, the layout
+import make_pack                                           # the safetensors reader, the layout
+import pack_units                                          # the model table, beside this file
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, os.pardir, "golden"))
 import check_pack_linears as golden                        # the values of the E4M3 and E2M1 codes
@@ -710,9 +711,9 @@ def print_trunk(sources, reference, jobs):
 
 # ---- scan: the fit ---------------------------------------------------------------------------------------------------
 def unit_bytes(sources):
-    """The units of make_pack.py's model table over these tensors, in the order they run, with the bytes of each
-    as a pack lays it out; and the bytes of what the table leaves out (the n-gram tables)."""
-    units, left_out = make_pack.plan_units(make_pack.MODEL_UNIT_GROUPS, sources)
+    """The units of the model table (pack_units.py) over these tensors, in the order they run, with the bytes of
+    each as a pack lays it out; and the bytes of what the table leaves out (the n-gram tables)."""
+    units, left_out = make_pack.plan_units(pack_units.MODEL_UNIT_GROUPS, sources)
     units, sources, _ = kernel_layouts.with_matrices(units, sources)
     layout = make_pack.lay_out(units, sources)
     return units, [extent.byte_count for extent in layout.extents], sum(sources[name].byte_count for name in left_out)

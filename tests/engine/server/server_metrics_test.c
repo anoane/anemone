@@ -14,11 +14,14 @@
 
 #include "engine/server/server_internal.h"
 #include "support/serving_fixture.h"
+#include "support/test_pretokenizer.h"
 #include "support/stats_tables.h"
+#include "support/test_prompt_format.h"
 #include "common/json.h"
 #include "engine/storage/profile/storage_profile.h"
 #include "engine/input/tokenizer/tokenizer.h"
 #include "support/byte_identity.h"
+#include "support/engine_model_numbers.h"
 
 #define TEST_TEXT_BYTES METRICS_TEXT_BYTES
 #define TEST_PORT_FIRST 23000u
@@ -125,13 +128,13 @@ static uint64_t count_of(const struct metrics_histogram *histogram)
 
 static void review_render(struct http_server *server,
 			  const struct engine_stats *engine,
-			  struct chat_buffer *output)
+			  struct byte_buffer *output)
 {
 	output->count = 0;
 	output->is_short = false;
 	expect(server_metrics_render(server, engine, output) == STATUS_OK,
 	       "review snapshot renders");
-	chat_buffer_write(output, "", 1);
+	byte_buffer_write(output, "", 1);
 }
 
 static void review_http(struct http_server *server, const char *head,
@@ -144,13 +147,13 @@ static void review_http(struct http_server *server, const char *head,
 		.live = { .arrival_seconds = TEST_ARRIVAL },
 		.metrics_status = status
 	};
-	chat_buffer_write(&connection->input, head, strlen(head));
+	byte_buffer_write(&connection->input, head, strlen(head));
 	server_metrics_http_head(connection, false);
 	server_metrics_http_done(server, connection, TEST_FINISHED);
-	chat_buffer_free(&connection->input);
+	byte_buffer_free(&connection->input);
 }
 
-static void review_artifact(const struct chat_buffer *output,
+static void review_artifact(const struct byte_buffer *output,
 			    const char *suffix)
 {
 	if (review_artifact_prefix == NULL)
@@ -181,9 +184,12 @@ static void test_http_protocol_boundary(void)
 		return;
 	server->description.session_slot_count =
 		1; /* the run's tables, then no slot as before */
+	server->model = test_engine_model_numbers;
 	expect(server_tables(server) == STATUS_OK, "the run's tables");
 	server->description.session_slot_count = 0;
 	server->metrics.enabled = true;
+	server->defaults.format =
+		&test_synthetic_prompt_format; /* the repairs' kinds, as server_open takes them */
 	static const struct {
 		const char *bytes;
 		uint32_t refusal;
@@ -269,7 +275,7 @@ static void test_http_protocol_boundary(void)
 			.live = { .arrival_seconds = TEST_ARRIVAL },
 			.metrics_status = malformed[index].refusal
 		};
-		chat_buffer_write(&connection->input, bytes, strlen(bytes));
+		byte_buffer_write(&connection->input, bytes, strlen(bytes));
 		connection->is_head_read = server_head_read_metrics(
 			bytes, strlen(bytes), true, &connection->head);
 		expect(connection->is_head_read &&
@@ -281,7 +287,7 @@ static void test_http_protocol_boundary(void)
 		expect(bytes_identical(before, &server->metrics,
 				       sizeof(before)),
 		       "protocol-malformed head leaves every HTTP family unchanged");
-		chat_buffer_free(&connection->input);
+		byte_buffer_free(&connection->input);
 	}
 	char *const oversized = malloc(SERVER_MOST_HEAD_BYTES);
 	expect(oversized != NULL, "oversized-head storage");
@@ -294,7 +300,7 @@ static void test_http_protocol_boundary(void)
 			.live = { .arrival_seconds = TEST_ARRIVAL },
 			.metrics_status = HTTP_FIELDS_TOO_LARGE
 		};
-		chat_buffer_write(&connection->input, oversized,
+		byte_buffer_write(&connection->input, oversized,
 				  SERVER_MOST_HEAD_BYTES);
 		connection->is_head_read = server_head_read_metrics(
 			oversized, SERVER_MOST_HEAD_BYTES, true,
@@ -308,7 +314,7 @@ static void test_http_protocol_boundary(void)
 		expect(bytes_identical(before, &server->metrics,
 				       sizeof(before)),
 		       "protocol-oversized head leaves every HTTP family unchanged");
-		chat_buffer_free(&connection->input);
+		byte_buffer_free(&connection->input);
 		free(oversized);
 	}
 	/* Even an inconsistent supplied route cannot make path scanning cross the request line. */
@@ -365,7 +371,7 @@ static void test_http_protocol_boundary(void)
 			.live = { .arrival_seconds = TEST_ARRIVAL },
 			.metrics_status = accepted[index].status
 		};
-		chat_buffer_write(&connection->input, bytes, strlen(bytes));
+		byte_buffer_write(&connection->input, bytes, strlen(bytes));
 		connection->is_head_read = server_head_read_metrics(
 			bytes, strlen(bytes), true, &connection->head);
 		expect(connection->is_head_read &&
@@ -384,7 +390,7 @@ static void test_http_protocol_boundary(void)
 				       prior_duration + TEST_FINISHED -
 					       TEST_ARRIVAL,
 		       "parser-accepted HTTP refusals retain count and duration observations");
-		chat_buffer_free(&connection->input);
+		byte_buffer_free(&connection->input);
 	}
 	server_tables_free(server);
 	free(server);
@@ -398,9 +404,12 @@ static void test_parity_review(void)
 		return;
 	server->description.session_slot_count =
 		1; /* the run's tables, then no slot as before */
+	server->model = test_engine_model_numbers;
 	expect(server_tables(server) == STATUS_OK, "the run's tables");
 	server->description.session_slot_count = 0;
 	server->metrics.enabled = true;
+	server->defaults.format =
+		&test_synthetic_prompt_format; /* the repairs' kinds, as server_open takes them */
 	server->started_seconds = 1;
 	server->model_alias = "anemone";
 	server->description.context_token_limit = TEST_LARGE_CONTEXT;
@@ -413,8 +422,8 @@ static void test_parity_review(void)
 				       TEST_STATS_TABLES(engine_tables) };
 	engine.sessions[0].position = TEST_RETAINED_POSITIONS;
 	engine.sessions[0].context_capacity = TEST_LARGE_CONTEXT;
-	struct chat_buffer output = { 0 };
-	expect(chat_buffer_room(&output, METRICS_TEXT_BYTES) != NULL,
+	struct byte_buffer output = { 0 };
+	expect(byte_buffer_room(&output, METRICS_TEXT_BYTES) != NULL,
 	       "review output");
 	review_render(server, &engine, &output);
 	review_artifact(&output, "fresh_large");
@@ -575,7 +584,7 @@ static void test_parity_review(void)
 				"http_request_duration_seconds_created",
 				"handler=\"/v1/models\"") == created,
 	       "review 6: later status child has its own epoch without resetting parent children");
-	chat_buffer_free(&output);
+	byte_buffer_free(&output);
 	server_tables_free(server);
 	free(server);
 }
@@ -589,9 +598,12 @@ static void test_accounting(void)
 	}
 	server->description.session_slot_count =
 		1; /* the run's tables, then no slot as before */
+	server->model = test_engine_model_numbers;
 	expect(server_tables(server) == STATUS_OK, "the run's tables");
 	server->description.session_slot_count = 0;
 	server->metrics.enabled = true;
+	server->defaults.format =
+		&test_synthetic_prompt_format; /* the repairs' kinds, as server_open takes them */
 	static const char *const reasons[] = { "stop", "length", "tool_calls",
 					       "error", "cancelled" };
 	for (uint32_t reason = 0; reason < METRICS_FINISH_COUNT; reason++) {
@@ -644,12 +656,12 @@ static void test_accounting(void)
 	memset(&engine_tables, 0, sizeof(engine_tables));
 	struct engine_stats engine = { .now_ns = TEST_NANOSECONDS,
 				       TEST_STATS_TABLES(engine_tables) };
-	struct chat_buffer output = { 0 };
-	expect(chat_buffer_room(&output, METRICS_TEXT_BYTES) != NULL,
+	struct byte_buffer output = { 0 };
+	expect(byte_buffer_room(&output, METRICS_TEXT_BYTES) != NULL,
 	       "exporter test storage");
 	expect(server_metrics_render(server, &engine, &output) == STATUS_OK,
 	       "immutable counter snapshot renders");
-	chat_buffer_write(&output, "", 1);
+	byte_buffer_write(&output, "", 1);
 	expect(strstr(output.bytes, "le=\"0.1\"") != NULL &&
 		       strstr(output.bytes, "0.10000000000000001") == NULL &&
 		       strstr(output.bytes, "le=\"0.005\"") != NULL,
@@ -665,7 +677,7 @@ static void test_accounting(void)
 	output.count = 0;
 	expect(server_metrics_render(server, &engine, &output) == STATUS_OK,
 	       "speculation snapshot renders");
-	chat_buffer_write(&output, "", 1);
+	byte_buffer_write(&output, "", 1);
 	expect(value_of(output.bytes,
 			"anemone_speculation_proposed_tokens_total",
 			NULL) == 1 &&
@@ -720,7 +732,7 @@ static void test_accounting(void)
 	expect(server_metrics_render(server, &engine, &output) ==
 		       STATUS_INVALID_ARGUMENT,
 	       "raw carriage return cannot enter LF-only exposition");
-	chat_buffer_free(&output);
+	byte_buffer_free(&output);
 	server_tables_free(server);
 	free(server);
 }
@@ -734,9 +746,12 @@ static void test_scrape_failure_accounting(void)
 	}
 	server->description.session_slot_count =
 		1; /* the run's tables, then no slot as before */
+	server->model = test_engine_model_numbers;
 	expect(server_tables(server) == STATUS_OK, "the run's tables");
 	server->description.session_slot_count = 0;
 	server->metrics.enabled = true;
+	server->defaults.format =
+		&test_synthetic_prompt_format; /* the repairs' kinds, as server_open takes them */
 	server->model_alias = "anemone";
 	server->live.user_count = 1;
 	(void)snprintf(server->live.users[0].user,
@@ -748,7 +763,7 @@ static void test_scrape_failure_accounting(void)
 	static struct test_stats_tables engine_tables;
 	memset(&engine_tables, 0, sizeof(engine_tables));
 	struct engine_stats engine = { TEST_STATS_TABLES(engine_tables) };
-	struct chat_buffer failed = { .is_short = true };
+	struct byte_buffer failed = { .is_short = true };
 	expect(server_metrics_render(server, &engine, &failed) ==
 		       STATUS_OUT_OF_MEMORY,
 	       "failed exporter buffer returns a scrape failure");
@@ -778,7 +793,8 @@ static void test_startup_labels(void)
 			.bind_address = SERVER_DEFAULT_ADDRESS,
 			.port = TEST_PORT_FIRST,
 			.model_alias = invalid[index],
-			.metrics = true
+			.metrics = true,
+			.defaults = { .format = &test_synthetic_prompt_format }
 		};
 		struct http_server *server = NULL;
 		expect(server_open(&options, &server) ==
@@ -860,7 +876,8 @@ static bool start(struct running *running, bool metrics)
 		.user_queue_depth = TEST_OUTPUT,
 		.defaults = { .max_tokens = TEST_OUTPUT,
 			      .top_p = 1.0f,
-			      .is_seeded = true }
+			      .is_seeded = true,
+			      .format = &test_synthetic_prompt_format }
 	};
 	result_status opened = STATUS_INPUT_OUTPUT_ERROR;
 	for (uint32_t attempt = 0;
@@ -1221,7 +1238,7 @@ static void test_visible_http_head(void)
 	const size_t prefix = sizeof(response);
 	(void)memcpy(bytes + prefix, response, sizeof(response) - 1u);
 	connection.answer.output =
-		(struct chat_buffer){ .bytes = bytes,
+		(struct byte_buffer){ .bytes = bytes,
 				      .count = prefix + sizeof(response) - 1u,
 				      .sent = prefix };
 	server_metrics_http_output(&connection);
@@ -1249,7 +1266,7 @@ int main(int argument_count, char **arguments)
 	struct text_tokenizer *tokenizer = NULL;
 	struct inference_engine *engine = NULL;
 	if (tables == NULL ||
-	    tokenizer_open(tables, table_bytes, &tokenizer) != STATUS_OK) {
+	    test_tokenizer_open(tables, table_bytes, &tokenizer) != STATUS_OK) {
 		free(tables);
 		return 1;
 	}

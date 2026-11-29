@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_tp_layer_program.c: the TP2 layer program (split from model_v41_program.c by whole items).
+ * ds41f_tp_layer_program.c: the TP2 layer program.
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_program.h"
 #include "models/model_registry.h"

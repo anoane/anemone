@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_options.c: the generic option state, the option takers and parse_arguments with its tables (split from
- * commands.c by whole items).
+ * cli_options.c: the generic option state, the option takers and parse_arguments with its tables.
+ *
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -16,11 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/model_prompt.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
@@ -33,10 +31,13 @@
 #include "engine/runtime/placement/session_fit.h"
 #include "cli_stats_client.h"
 #include "cli_policy.h"
+#include "engine/program/numerics.h"
+#include "engine/topology/gpu_splits.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
 #include "models/model_registry.h"
+#include "models/model_head_offload.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
 #include "cli_axes.h"
 #include "engine/runtime/step/step.h"
@@ -47,19 +48,20 @@
 #include "common/json.h"
 #include "engine/engram/engram_step.h"
 #include "engine/engram/engram_hot.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
-#include "commands.h"
+#include "engine/storage/load/tp_load.h"
+#include "cli.h"
 #include "cli_golden_capture.h"
 
-#include "cli_internal.h"
+#include "cli_state.h"
+#include "engine/library/bf16_linear/dense_linear_records.h"
+#include "common/option_table.h"
 
 #define MOST_CARD_MEMORY_KEPT_FREE_MIB \
 	1048576 /* a TiB: above any card, and its bytes fit in 64 bits */
 #define FRACTION_OPTIONS 2 /* --temperature and --top_p */
 #define TEXT_OPTIONS \
-	13 /* serving text, the hot set, storage profile/sources, generate's ring dump and layout */
+	14 /* the model, serving text, the hot set, storage profile/sources, generate's ring dump and layout */
+#define MODEL_TEXT 0u /* --model: every command takes it */
 #define LAYOUT_TEXT (TEXT_OPTIONS - 1u) /* the one text every command takes */
 #define ENGRAM_HOT_SET_TEXT \
 	(TEXT_OPTIONS - 6u) /* then its SHA-256, then the sources */
@@ -67,22 +69,14 @@
 #define STORAGE_PROFILE_TEXT (TEXT_OPTIONS - 3u)
 #define DUMP_TEXT \
 	(TEXT_OPTIONS - 2u) /* generate's diagnostic dump of the draft rings */
-#define DEFAULT_BATCH_GROUPED_ROWS 16u /* --batch_grouped_rows */
-#define DEFAULT_BATCH_CORE_ONCE \
-	3u /* step-wide pools, then deferred compressor slot retention */
-#define DEFAULT_OTHER_BATCH_CORE_ONCE 2u
-#define LEAST_MEASURED_BATCH_CORE_ONCE \
-	2u /* measured menu: step-wide window and core, with optional pools */
-#define DEFAULT_BATCH_DRAFT_WIDE \
-	3u /* target-independent draft walk over complete verifier blocks */
-#define MOST_BATCH_GROUPED_ROWS 48u
 #define DEFAULT_GENERATED 64u /* tokens */
-#define TAIL_LEAST_WIDE_ROWS 1024u
+#define DRAFT_SESSION_ACCEPTANCE_MOST \
+	11u /* --draft_session_acceptance's modes (scheduler_flights.c) */
+#define PREFILL_CONE_SKIP_MOST \
+	3u /* --prefill_cone_skip's modes (front_end_seam.h) */
 #define THIN_TAIL_AUTO \
 	UINT32_MAX /* --prefill_thin_tail not given: 1 with the tail program and no BATCH (a BATCH step
 				    takes the rows short of a 64-row chunk with the row of logits in one; EVIDENCE) */
-#define OVERLAP_LEAST_PIPELINE_STEPS \
-	2u /* --tp_pipeline_overlap: a step beside the next */
 #define LADDER_FINE_AUTO \
 	UINT32_MAX /* --prefill_ladder_fine not given: 1 with TAIL_LONG_WIDE_ROWS or more, no BATCH */
 #define TAIL_ROWS_AUTO \
@@ -90,9 +84,6 @@
 				    DS41F_TAIL_WIDEST_ROWS (and so DS41F_TAIL_LONG_ROWS too) where also --wide_rows is
 				    TAIL_LONG_WIDE_ROWS or more and no BATCH, DS41F_TAIL_LONG_ROWS with BATCH (gsk03:
 				    with the tail overlay the 640-column cards keep 341 MiB free, cold prefill +2.3%) */
-#define TAIL_LONG_WIDE_ROWS \
-	2048u /* --prefill_tail_rows=320's default (ri03), 448's (gsk01: identical, the 2K cell
-				     1,696 -> 1,722 tok/s, cold prefill 3,798 -> 3,818) with 2,048-row chunks */
 #define FRONT_TAIL_AUTO \
 	UINT32_MAX /* --prefill_front_tail not given: 1 where the tail program applies, FRONT_TAIL_ALL
 				      with the 448-row tail (THIN; rk04k: identical, the 30K prompt 8.214 -> 8.190 s) */
@@ -109,14 +100,6 @@
 #define DRAFT_CALIBRATION_WORD_BYTES 8u
 #define DRAFT_CALIBRATION_FILE_BYTES 4096u
 #define DRAFT_CALIBRATION_SPACES " \t\r\n\v\f"
-#define EXL3_EXPERT_REFERENCE_PARTS 4u
-
-enum command_kind {
-	TAKEN_BY_LOAD = 1,
-	TAKEN_BY_GENERATE = 2,
-	TAKEN_BY_SERVE = 4,
-	TAKEN_BY_ALL = 7
-};
 
 const char *const *copy_paths; /* the copies of the pack, as typed */
 const char *
@@ -150,7 +133,7 @@ uint32_t tp_load_host_reads_per_copy = DEFAULT_TP_LOAD_READS_PER_COPY;
 uint32_t tp_load_host_threads = DEFAULT_TP_LOAD_HOST_THREADS;
 /* with tp_load_threads and copies (tp_load.h, enum tp_load_split): 2 (default) host-arena chunks prefer copy 0 and
  * card extents the last copy, and a role that has claimed its last read leaves its copy to the other; 1: each role
- * only its preferred copy (tcb96's default); 0: each read from the copy soonest to finish it */
+ * only its preferred copy (the default since 9 Nov 2026); 0: each read from the copy soonest to finish it */
 uint32_t tp_load_copy_split = TP_LOAD_SPLIT_STEAL;
 /* the load's read size in MiB, both loaders' (the PP loader's piece and staging slot, the TP host arena's chunk); 0
  * (default): LOADER_CHUNK_BYTES and TP_HOST_LOAD_CHUNK_BYTES, 16 MiB. The knob wins over a profile, a profile over
@@ -212,12 +195,12 @@ struct storage_reader *engram_source_reader;
  * the copy split: 29.7 s against 31.0), else 1 (one copy: rh08t 62.5 s with 3 against 45.9 with 1) */
 uint32_t map_reads = MAP_READS_AUTO;
 uint32_t card_memory_kept_free_mib;
-/* pipeline_steps took its TP default, DS41F_TP_MULTI_PIPELINE_STEPS (commands.h) */
+/* pipeline_steps took its TP default, DS41F_TP_MULTI_PIPELINE_STEPS (the model's splits) */
 bool pipeline_steps_defaulted;
 /* --pipeline_steps and --draft_policy were given: session_defaults keeps them */
 static bool pipeline_steps_was_given, draft_policy_was_given;
 uint32_t session_slots = 1, step_graphs, pipeline_steps = 1, prefill_cone;
-/* --session_slots=max was given: resolved at the placement step, as commands.h says at SESSION_SLOTS_MAX_* */
+/* --session_slots=max was given: resolved at the placement step, as cli_state.h says at SESSION_SLOTS_MAX_* */
 bool session_slots_max;
 /* 0: serial companion flights; 1: disjoint CMP-prefix and native-PRO-tail workers. */
 uint32_t tp_pipeline_overlap;
@@ -226,130 +209,19 @@ uint32_t tp_pipeline_overlap;
 uint32_t pro_emulation;
 enum cmp_order_code cmp_order = CMP_ORDER_REFERENCE;
 enum numerics_code numerics = NUMERICS_EXACT;
-uint32_t tp_code_wire;
-uint32_t tp_attention_owner;
-uint32_t tp_head_shards;
-uint32_t tp_exact_dense =
-	1; /* tp4_exl3 exact recipe: attention output shards (xdense01: same bits) */
-uint32_t tp_draft_shards;
-uint32_t tp_draft_layers; /* tp4_exl3 BF16 recipe, thin: the draft's layers tensor-parallel (GNmac's DSpark) */
-uint32_t tp_head_stream;
-uint32_t exl3_fast_products =
-	1; /* kernel_exl3_wide's products (identical words); 0 the retained chain */
-uint32_t exl3_wide_entry =
-	1; /* chunked steps run an EXL3 layer's experts once over the chunk (fast01/02) */
-uint32_t exl3_tc_moe; /* tp4_exl3 BF16 recipe: GNmac's tensor-core EXL3 MoE (exl3_tc.h; GNmac numerics) */
-uint32_t exl3_tc_product_blocks; /* decode product grid override; 0 keeps the measured 148-block grid */
-#define TC_PRODUCT_BLOCKS_MOST \
-	592u /* eight product blocks per CMP multiprocessor */
-uint32_t exl3_expert_rotation; /* with exl3_tc_moe: per-expert chunk rotation 1 or 2 (exl3_tc_records.h) */
 uint32_t exl3_unrated_map; /* 1: an EXL3 pack with no quality record is served: its descriptor's none, or no descriptor
 			   * and a pack the model does not list (exl3_descriptor.h) */
-uint32_t tp_head_mma; /* tp4_exl3 BF16 recipe: the head products on the tensor cores (kernel_head_mma) */
-uint32_t tp_trunk_mma; /* tp4_exl3 BF16 recipe: thin BF16-row trunk products on the tensor cores (GNmac) */
-uint32_t tp_trunk_mma_fused; /* trunk_mma's _64 form adds its own splits (same bits; relbench03: 1-5 us slower) */
-uint32_t tp_trunk_mma_thin_splits; /* trunk_mma's _64 form splits as the thin form: the thin steps' bits */
-uint32_t tp_router_mma; /* tp4_exl3 BF16 recipe: a BATCH step's router by split-K tensor-core MMAs (GNmac's) */
-uint32_t tp_gather_balance; /* tp4_exl3: a chunk's index scans and router rows on the narrower expert ranks */
-uint32_t tp_pool_chunk =
-	1; /* tp4_exl3: a chunk's pool entries and keys ahead of its slabs' scans (same bits;
-				       rc02ab 30K prompt 9.828 -> 9.430 s); 0: in the slabs' order */
-uint32_t tp_pool_gather =
-	1; /* tp4_exl3: a pooled source layer's compressor products a quarter of a half's
-				       rows a rank, gathered (the same bits; ri01); 0: every row on every rank */
-uint32_t tp_router_first_whole; /* tp4_exl3: the first half's router over its rows on every rank, no gather */
-uint32_t exl3_tcp_two_blocks =
-	1; /* the prefill TC MoE's GEMMs at two blocks a multiprocessor (the same bits;
-					    ri03: a 2,048-row call -15%, Fraser first token -17 ms); 0: one block */
-uint32_t tp_queries_piece =
-	1; /* tp4_exl3: a wide program's queries over each piece with wq_b (the same bits;
-					 ri05 30K -77 ms); 0: a span at a time from the heads copied into the full
-					 rows */
-uint32_t tp_index_span =
-	1; /* tp4_exl3: a chunk's index scans and selections a span of rows a launch (same
-				      bits; ri05 30K -51 ms); 0: a slab of 8 rows a launch */
-uint32_t tp_core_compact_halves =
-	1; /* tp4_exl3: a split half's core into wo_a's compact rows (same bits;
-					       ri06: -9 / -11 ms); 0: the full rows and a copy */
-uint32_t dense_skinny_bf16; /* tp4_exl3 class 80: BF16 skinny dense products' outputs a block above 48 rows */
-uint32_t dense_skinny_f32; /* tp4_exl3 class 80: float32-weight skinny products' outputs a block above 48 rows */
-#define DENSE_SKINNY_MOST_OUTPUTS \
-	8u /* --dense_skinny_bf16: the widest stamped wide form (dense_linear.h) */
-/* tp4_exl3 class 80: the wide dense products of 64 rows or more staged, 16 outputs a block (the same bits; rk05:
- * IDENTICAL, the 2K cell prompt 1.175 -> 1.150 s, Fraser 1.393 -> 1.385, 30K equal) */
-uint32_t dense_staged = DENSE_STAGED_OUTPUTS;
-/* Original TP4 CMP prefill: opt in to the existing guarded BF16 staged dense form. */
-uint32_t original_dense_staged;
-uint32_t original_head_offload; /* experimental target-only four-CMP head; default keeps native PRO */
-uint32_t original_wide_experts; /* compatible TP4_PRO recipes default to one wide expert pass */
 uint32_t tp_parallel_launch; /* TP: each card's graphs of a step's group launched from a thread of its own */
-uint32_t tp_graph_parts =
-	1; /* TP: a card's step graph behind the prefill cone in this many parts */
-uint32_t tp_ordered_wide; /* TP EXL3: wide attention trunk products by the ordered wide form (same bits) */
-uint32_t tp_graph_branches =
-	1; /* TP EXL3 TC MoE: the shared expert a graph branch beside the routed (same bits,
-					  engab18 -0.34 ms a C1 round); 2: BATCH steps too; 0: one chain */
-uint32_t tp_piece_rings; /* TP BF16 recipe: wide steps' BF16 rings over 64-row pieces, not 8-row slabs */
-uint32_t tp_trunk_shape_slices =
-	1; /* tp4_exl3: thin trunk products at the slice count measured for their
-					       shard shape (trunk01; ordered chains: the same bits at any count); 0:
-					       4 */
-uint32_t tp_bf16_slab_rings; /* 1: BF16 recipe chunked attention summed a slab at a time by the ring */
-/* BF16 recipe chunked steps' sums: copy-engine owner sums and owner ring sums with the layer's halves overlapped (the
- * push's and the slab rings' bits; pf19: 30K-token prefill 19.08 -> 14.80 s) */
-uint32_t tp_wide_exchange = DS41F_TP_EXCHANGE_CE_RINGS;
-uint32_t tp_split_overlap =
-	DS41F_SPLIT_JOINT_DOWN; /* ri01: identical (6: rb02 12.370 -> 12.057 s) */
-uint32_t tp_split_least_rows; /* split_overlap: chunks of fewer rows run whole (0: halves of more than 64 rows) */
-uint32_t tp_launch_trims =
-	1; /* 0: the launches as before 3 Nov (ring input copies, wo_b's quantization) */
-uint32_t tp_full_split_overlap; /* the full programs' split_overlap mode (0: --tp_split_overlap's) */
-uint32_t tp_chunk_core =
-	1; /* chunked steps' attention core over the chunk (same bits; pf16: 18.93 -> 17.80 s) */
-uint32_t original_chunk_core; /* default 0: exact original attention retains its eight-row cores */
-uint32_t tp_replicated_embedding =
-	1; /* tp4_exl3: every rank embeds its rows (same bits); 0: card 0 hands off */
 /* BATCH (tp4_v3's host half, tp4_v3_b's programs): --batch_rows=R[,R...] (9 to 64 each) prepares BATCH programs of
  * those rows in place of the thin ones; with the queue's depth 1 (step_pipeline_start(driver, 1)); a row count
  * may repeat with --batch_verifiers (another count of draft walks: e.g. BATCH-8 of one for C1 and of two for C2) */
-uint32_t batch_rows[MOST_BATCH_PROGRAMS];
-uint32_t batch_draft_rows, batch_wide_head;
-uint32_t original_batch; /* default 0: original TP4_PRO keeps THIN; 1: fixed native-tail BATCH48 */
-uint32_t batch_context_slabs; /* BATCH: a step's draft context in slabs of 8 rows (the thin steps' forms) */
-/* BATCH: a BATCH program's rows the thin steps' bits (trunk_mma's _64 form at the thin splits, the target head at
- * the thin split, the TC MoE's short forms at every row count): a session's tokens independent of the batch */
-uint32_t batch_thin_bits = 1;
-/* BATCH, with batch_thin_bits: a step of 9 to this many rows (at most 48) runs its trunk products by the grouped forms
- * (the 1-8-row forms over its row groups of 8: the thin bits in one launch, no partials); 0: trunk_mma's _64 form */
-uint32_t batch_grouped_rows = DEFAULT_BATCH_GROUPED_ROWS;
-uint32_t batch_tc_paired; /* with batch_thin_bits: the TC MoE's short forms paired from so many rows */
-uint32_t batch_draft_slots_head; /* with --batch_wide_head: one verifier's draft head over 8 slots a position */
-uint32_t batch_row_sets; /* with batch_thin_bits: trunk products in row sets above --batch_grouped_rows */
-/* A BATCH program's core, window and pools once over its slabs; retain compressor slots after the pools read them.
- * Level 3 preserves both reference widths and mixed-user outputs; level 2 remains selectable. */
-uint32_t batch_core_once = DEFAULT_BATCH_CORE_ONCE;
-uint32_t tp_front_branch; /* thin coefficient fronts as side branches: 1 attention, 2 both (same bits) */
-uint32_t tp_core_heads; /* the attention core's most heads a block, 0 the measured rule (same bits) */
-uint32_t tp_decode_round_once; /* BF16 decode partials summed in FP32 at their owners, rounded once */
-uint32_t draft_bf16_rows; /* the draft layers' attention products of BF16 rows (drafts only) */
-uint32_t batch_draft_wide =
-	DEFAULT_BATCH_DRAFT_WIDE; /* 1 sums; 2 products; 3 cores over whole blocks */
-uint32_t draft_bf16_operands; /* class 80: the draft's quantized products of its rows' BF16 values (drafts) */
-#define MOST_CORE_HEADS 64u
-#define CORE_HEADS_STEP \
-	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */
-#define MOST_BATCH_ROW_SETS 24u
-/* the BF16 ring sums with column owners: a row's order of additions independent of its place in the step, so a
- * T=0 stream's bits do not depend on the batch or the schedule (default since 3 Nov, owner: new references 30K
- * 41eeb9c16e10, Fraser f49e8badff47); 0: row-quarter owners, the old reference order */
-uint32_t tp_ring_column_owners = 1;
+uint32_t batch_rows[PROGRAM_BATCH_COSTS];
 /* BATCH: a step's microseconds on each BATCH program, fewest rows first: each step verifies the drafts that buy the
  * most expected tokens a microsecond (scheduler.c's step plan); none: the draft policy's depths */
 uint32_t batch_step_us[SERVING_BATCH_COSTS];
 /* BATCH: each --batch_rows program's drafting sessions (its draft walks), apart from its rows: a step then takes the
  * fewest-row program holding its rows and its drafting sessions (--batch_step_us can then trim rows); none: rows / 6 */
-uint32_t batch_verifiers[MOST_BATCH_PROGRAMS];
-uint32_t exl3_expert_parts = EXL3_EXPERT_REFERENCE_PARTS;
+uint32_t batch_verifiers[PROGRAM_BATCH_COSTS];
 enum gpu_split_code execution_placement = GPU_SPLIT_PP5;
 bool numerics_was_given;
 uint32_t prefix_reuse_exact;
@@ -364,14 +236,12 @@ uint32_t session_save_tokens = SERVER_DEFAULT_SAVE_TOKENS;
 uint32_t session_load_tokens = SERVER_DEFAULT_LOAD_TOKENS;
 uint32_t session_idle_save_seconds = SERVER_DEFAULT_IDLE_SAVE_SECONDS;
 uint32_t full_steps =
-	1; /* with wide rows: the rows behind the front in full chunks (model_seam.h's FULL) */
+	1; /* with wide rows: the rows behind the front in full chunks (model_program.h's FULL) */
 uint32_t chunks_in_flight = DEFAULT_CHUNKS_IN_FLIGHT;
 uint32_t prefill_margin =
 	DEFAULT_PREFILL_MARGIN; /* full rows beyond a prompt's cone (scheduler.c) */
 uint32_t prefill_fast_plan; /* chunks_in_flight 1: the largest program that fits (other bits than exact) */
 uint32_t prefill_prefix_stable; /* fixed-capacity prefill; default off */
-#define PREFIX_STABLE_SMALL_ROWS 1024u
-#define PREFIX_STABLE_LARGE_ROWS 2048u
 /* The measured bounded BATCH recipe selects shortest first; other recipes retain turns. */
 #define PREFILL_ORDER_AUTO UINT32_MAX
 uint32_t prefill_order =
@@ -384,7 +254,9 @@ uint32_t prefill_order_wait = PREFILL_ORDER_DEFAULT_WAIT;
 	64u /* --prefill_decode_every: the most chunk steps between decoding steps */
 uint32_t prefill_decode_every; /* with prefill_order: a decoding step after so many head chunks (scheduler.c) */
 #define PREFILL_SCHEDULING_AUTO UINT32_MAX
-#define PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS 1024u
+_Static_assert(PREFILL_SCHEDULING_AUTO == MODEL_DEFAULT_AUTO &&
+		       TAIL_ROWS_AUTO == MODEL_DEFAULT_AUTO,
+	       "a default the run left unset is the model's AUTO");
 /* An exact whole-granule cap even without another stream decoding. */
 uint32_t prefill_chunk_rows;
 uint32_t prefill_decode_rows = PREFILL_SCHEDULING_AUTO;
@@ -395,10 +267,6 @@ uint32_t prefill_cone_skip =
 	1; /* full steps' rows past their cone: no core or routed experts (scheduler.c) */
 uint32_t prefill_tail_rows =
 	TAIL_ROWS_AUTO; /* the 64-row tail chunks two a step, their forms (scheduler.c) */
-uint32_t prefill_dead_halves =
-	DEAD_ROWS_TRIMMED; /* full programs leave the sums of a decoder layer's half
-							     the cone never reads; 2: and every sum's copies the rows
-							     before a half's first one it reads (ri01); 0: none */
 uint32_t prefill_ladder_1024 =
 	1; /* a ladder above DS41F_CHUNK_LADDER_TOP takes a program of that many rows too
 					    (ri01: with front_tail identical, 30K -82 ms) */
@@ -412,12 +280,6 @@ uint32_t prefill_ladder_1536 =
 uint32_t prefill_front_tail =
 	FRONT_TAIL_AUTO; /* with the tail program: a wide one for the front region's tail
 							   too (by default where the tail program applies) */
-uint32_t prefill_tail_overlay =
-	1; /* the tail programs' TC MoE workspace over the prefill form's (the same
-					     launches and bits; 320-row tail: 244 MiB a card less) */
-/* a tail program's trunk products one launch over its 64-row groups (the same bits; rk03c: the 2K prompt -12 ms with
- * the 320-row tail, -15 ms with the 448-row one, identical) */
-uint32_t prefill_tail_sets = 1;
 uint32_t prefill_thin_tail =
 	THIN_TAIL_AUTO; /* the tail's rows short of a 64-row chunk in one full step,
 							thin steps' forms (by default with the tail program, THIN) */
@@ -426,17 +288,17 @@ uint32_t prefill_prompt_chunks; /* opt-in after the measured C8 cost */
 uint32_t draft_learned_acceptance =
 	1; /* the policy's acceptance table follows outcomes (scheduler.c) */
 uint32_t draft_session_acceptance; /* a session's acceptances scaled by its own outcomes (scheduler.c) */
-/* a command's first DSpark round at the policy's depth (scheduler.c), not a probe of one draft: other steps, so other
- * bits while the BF16 ring's owners follow a row's place in the step (with --tp_ring_column_owners=1, the default:
- * the same); 0: the probe round */
+/* a command's first device-draft round at the policy's depth (scheduler.c), not a probe of one draft: other steps, so
+ * other bits while the BF16 ring's owners follow a row's place in the step (with --tp_ring_column_owners=1, the
+ * default: the same); 0: the probe round */
 uint32_t draft_start_economic = 1;
 uint32_t batch_plan_ties; /* the BATCH step plan cuts only between drafts of unequal reach (drafts only) */
-uint32_t wide_rows; /* 0: no wide steps; else a wide program of so many rows (model_seam.h) */
+uint32_t wide_rows; /* 0: no wide steps; else a wide program of so many rows (model_program.h) */
 uint32_t step_rows = 1;
 uint32_t generated_token_limit; /* 0 until given: the command's default */
 /* speculative decoding (front_end_seam.h): off by default; a round verifies at most draft_positions proposals, and at
  * most --rows less 1, of the lookup drafter's n-grams of lookup_ngram_max down to lookup_ngram_min tokens */
-uint32_t draft_block = DS41F_DRAFT_BLOCK;
+uint32_t draft_block; /* 0 until a parse: the run's model's (its descriptor's draft.block) */
 uint32_t speculative, draft_positions = SERVING_DRAFT_MOST;
 uint32_t lookup_ngram_max = DEFAULT_LOOKUP_NGRAM_MOST,
 	 lookup_ngram_min = DEFAULT_LOOKUP_NGRAM_LEAST;
@@ -447,17 +309,19 @@ struct draft_policy_record draft_policy;
 static const char *draft_calibration_path;
 const char *prompt_token_ids_path;
 uint32_t ignore_eos;
-uint32_t context_tokens =
-	DS41F_CONTEXT_MOST; /* the default (owner, 9 Nov): 1M tokens a session, generate's and every served one's */
+/* 0 until a parse: the run's model's context_most, the default (owner, 9 Nov): 1M tokens a session, generate's and
+ * every served one's */
+uint32_t context_tokens;
 uint32_t seed,
 	linear_profile = LINEAR_PROFILE_PRECISION,
 	linear_order =
 		LINEAR_ORDER_REFERENCE; /* the exact profile: the reference's orders (core, router) */
 uint32_t reasoning_effort;
-uint32_t official_hc_rows; /* 0 retains existing arithmetic; else pinned HC reference call shape. */
-uint32_t official_reference; /* 0: existing forms; 1: original PP THIN serial M1 reference recipe. */
 bool is_seed_given; /* serve: else a request without a seed draws one */
 float temperature = 0.0f, top_p = 1.0f;
+/* --model: a model folder of this build (NULL: the build's default), and the entry the run serves */
+const char *model_folder;
+const struct model_entry *model_chosen;
 const char *bind_address = SERVER_DEFAULT_ADDRESS, *key_file, *model_alias,
 	   *session_directory;
 const char *
@@ -486,12 +350,11 @@ struct card_description_record descriptions[BACKEND_MAXIMUM_CARDS];
 struct load_result result;
 struct model_instance
 	instance; /* the run's model (model_registry.h): bound when its pack opens */
-struct ds41f_plan *plan;
-struct ds41f_tp2_model *tensor_model;
-uint32_t tp_wire_bf16; /* TP-only explicit wire cast; PP retains its original numerical contract. */
+struct model_plan *plan;
+struct model_tensor *tensor_model;
 struct execution_program *programs[MOST_PROGRAMS];
 struct execution_program *image_programs[MOST_PROGRAMS];
-struct ds41f_head_program_banks *head_program_banks;
+struct model_head_banks *head_program_banks;
 uint32_t program_count;
 struct engram_record *engram;
 struct step_driver *driver;
@@ -581,12 +444,6 @@ static bool parse_refused(const char *option, const char *why)
 	return false;
 }
 
-/* One refusal of a command line: whether it holds, the option it names and why. */
-struct parse_refusal {
-	bool refused;
-	const char *option, *why;
-};
-
 /* True when no refusal holds; else false, the first that holds named (each condition is evaluated: none has a side
  * effect). */
 static bool none_refused(const struct parse_refusal *refusals, size_t count)
@@ -598,13 +455,244 @@ static bool none_refused(const struct parse_refusal *refusals, size_t count)
 	return true;
 }
 
-/* A numeric option: its name with the "=", where its values go, their range, how many it takes and the commands that
- * take it (TAKEN_BY_*). */
-struct number_option {
-	const char *name;
-	uint32_t *numbers;
-	uint32_t least, most, most_numbers, commands;
+/* True when no refusal holds; else false, the first that holds written (each condition is evaluated: none has a
+ * side effect but the writerless one's message). */
+static bool none_written(const struct parse_refusal_written *refusals,
+			 size_t count)
+{
+	for (size_t index = 0; index < count; index++)
+		if (refusals[index].refused) {
+			if (refusals[index].write != NULL)
+				refusals[index].write(refusals[index].state);
+			return false;
+		}
+	return true;
+}
+
+/* The engine's parsed values a model's refusals read, as they stand where a group is evaluated (model_options.h) */
+struct engine_option_values engine_values(void)
+{
+	struct engine_option_values values = {
+		.split = execution_placement,
+		.numerics = numerics,
+		.pro_emulation = pro_emulation,
+		.cmp_order = cmp_order,
+		.linear_order = linear_order,
+		.linear_profile = linear_profile,
+		.wide_rows = wide_rows,
+		.pipeline_steps = pipeline_steps,
+		.session_slots = session_slots,
+		.speculative = speculative,
+		.draft_block = draft_block,
+		.draft_positions = draft_positions,
+		.tp_pipeline_overlap = tp_pipeline_overlap,
+		.chunks_in_flight = chunks_in_flight,
+		.prefill_fast_plan = prefill_fast_plan,
+		.prefill_chunk_rows = prefill_chunk_rows,
+		.prefill_decode_rows = prefill_decode_rows,
+		.prefill_first = prefill_first,
+		.prefill_order = prefill_order,
+		.numerics_was_given = numerics_was_given,
+		.is_generating = is_generating,
+		.context_tokens = context_tokens,
+		.step_rows = step_rows,
+		.full_steps = full_steps,
+		.is_serving = is_serving,
+		.prefill_cone = prefill_cone,
+		.prefill_margin = prefill_margin,
+		.prefill_cone_skip = prefill_cone_skip,
+		.prefill_prefix_stable = prefill_prefix_stable,
+		.prefill_tail_rows = prefill_tail_rows,
+		.prefill_thin_tail = prefill_thin_tail,
+		.session_slots_max = session_slots_max,
+		.session_directory_given = session_directory != NULL,
+		.prefix_reuse = prefix_reuse,
+		.prefix_reuse_exact = prefix_reuse_exact,
+		.session_fork = session_fork,
+		.prefix_stable_granule = SERVING_STABLE_GRANULE
+	};
+	(void)memcpy(values.batch_rows, batch_rows, sizeof(values.batch_rows));
+	(void)memcpy(values.batch_verifiers, batch_verifiers,
+		     sizeof(values.batch_verifiers));
+	(void)memcpy(values.batch_step_us, batch_step_us,
+		     sizeof(values.batch_step_us));
+	return values;
+}
+
+void model_chosen_resolve(int count, char **values)
+{
+	const char *folder = NULL;
+	for (int index = ARGUMENTS_BEFORE_THE_OPTIONS;
+	     folder == NULL && index < count &&
+	     strncmp(values[index], "--", strlen("--")) == 0;
+	     index++)
+		if (strncmp(values[index], "--model=", strlen("--model=")) ==
+			    0 &&
+		    values[index][strlen("--model=")] != '\0')
+			folder = values[index] + strlen("--model=");
+	model_chosen = folder != NULL ? model_registry_named(folder) :
+					model_registry_default();
+}
+
+#define NO_MODEL_REFUSAL "refused: --model: this build carries no model\n"
+
+/* A build that carries no model (make no_models) refuses where a model is first read: the line, then the exit */
+_Noreturn static void no_model_exit(void)
+{
+	(void)fputs(NO_MODEL_REFUSAL, stderr);
+	exit(EXIT_FAILURE);
+}
+
+/* The run's model: the model --model chose, or before the choice and for a folder this build does not carry (refused)
+ * the build's default; a build with no model refuses (no_model_exit) */
+static const struct model_entry *model_run(void)
+{
+	const struct model_entry *const run =
+		model_chosen != NULL ? model_chosen : model_registry_default();
+	if (run == NULL)
+		no_model_exit();
+	return run;
+}
+
+const struct model_options_operations *model_options(void)
+{
+	return model_run()->options;
+}
+
+const struct model_descriptor *model_descriptor(void)
+{
+	return model_run()->descriptor;
+}
+
+const struct model_tensor_operations *model_tensor(void)
+{
+	return model_run()->tensor;
+}
+
+const struct model_head_offload_operations *model_head_offload(void)
+{
+	return model_run()->head_offload;
+}
+
+const struct model_encoder_operations *model_encoder(void)
+{
+	return model_run()->encoder;
+}
+
+uint32_t head_offload_mode(void)
+{
+	const struct model_head_offload_operations *const head_offload =
+		model_head_offload();
+	return head_offload != NULL ? head_offload->mode() : 0u;
+}
+
+bool head_offload_banked(void)
+{
+	const struct model_head_offload_operations *const head_offload =
+		model_head_offload();
+	return head_offload != NULL && head_offload->banked();
+}
+
+/* The model's group of refusals at place, evaluated where it stands: true when none holds (or it has none there);
+ * else false, the first that holds named (none_refused) */
+static bool model_refusals_none(enum model_refusal_place place)
+{
+	const model_refusals group = model_options()->refusal_groups[place];
+	if (group == NULL)
+		return true;
+	const struct engine_option_values values = engine_values();
+	struct parse_refusal refusals[MODEL_GROUP_MOST_REFUSALS] = { 0 };
+	return none_refused(refusals, group(&values, refusals,
+					    MODEL_GROUP_MOST_REFUSALS));
+}
+
+/* The same, of a written group */
+static bool model_written_none(enum model_written_place place)
+{
+	const model_written_refusals group =
+		model_options()->written_groups[place];
+	if (group == NULL)
+		return true;
+	const struct engine_option_values values = engine_values();
+	struct parse_refusal_written refusals[MODEL_GROUP_MOST_REFUSALS] = { 0 };
+	return none_written(refusals, group(&values, refusals,
+					    MODEL_GROUP_MOST_REFUSALS));
+}
+
+/* The writers of parse_arguments' own refusals, each the message it printed in place */
+static void context_granule_written(const void *state)
+{
+	(void)state;
+	const uint32_t granule = model_descriptor()->context_granule;
+	const uint32_t below = context_tokens - context_tokens % granule;
+	(void)fprintf(
+		stderr,
+		"--context_tokens=%" PRIu32
+		" is not a multiple of the context's granule, %u tokens: give %" PRIu32
+		"\n",
+		context_tokens, granule, below != 0u ? below : granule);
+}
+
+static void text_written(const void *state)
+{
+	(void)fputs(state, stderr);
+}
+
+static void model_dir_copies_written(const void *state)
+{
+	(void)state;
+	(void)fprintf(
+		stderr,
+		"--model_dir replaces the tables and pack arguments: %s is one too many\n",
+		copy_paths[0]);
+}
+
+static void exl3_map_written(const void *state)
+{
+	(void)state;
+	(void)fprintf(
+		stderr,
+		"--exl3_map=%s names the EXL3 map in --model_dir's folder: give it with --model_dir and "
+		"--weights=exl3 or --placement=tp4_exl3\n",
+		exl3_map_name);
+}
+
+static void weights_pack_written(const void *state)
+{
+	(void)state;
+	(void)fprintf(stderr, "--weights=%s needs %s; %s is %s\n",
+		      weights_family == WEIGHTS_EXL3 ? "exl3" : "original",
+		      weights_family == WEIGHTS_EXL3 ?
+			      "an .exl3map pack" :
+			      "an original pack, not an .exl3map",
+		      copy_paths[0],
+		      weights_family == WEIGHTS_EXL3 ? "an original pack" :
+						       "an EXL3 map");
+}
+
+/* What the one-session refusals name: the knob that serves one session and the words of what it serves without */
+struct one_session_knob {
+	const char *knob, *unreserved;
 };
+
+static void one_session_max_written(const void *state)
+{
+	const struct one_session_knob *given = state;
+	(void)fprintf(
+		stderr,
+		"serve: %s serves one session%s: give --session_slots=1, not max\n",
+		given->knob, given->unreserved);
+}
+
+static void one_session_slots_written(const void *state)
+{
+	const struct one_session_knob *given = state;
+	(void)fprintf(
+		stderr,
+		"serve: %s serves one session%s: give --session_slots=1, not %" PRIu32
+		"\n",
+		given->knob, given->unreserved, session_slots);
+}
 
 /* Whether the option's list may repeat a value: BATCH's two lists of counts, one a program. */
 static bool numbers_repeat(const struct number_option *option)
@@ -752,16 +840,11 @@ static bool draft_calibration_read(void)
 	return valid && (size_t)(cursor - text) == byte_count;
 }
 
-/* Exact cold-boundary eligibility is an actual recipe capability, independent of the selected same-session policy:
- * several sessions need their prompts reserved (--prefill_first or --prefill_order). */
+/* The model's exact cold-boundary plan for the run's values (models/model_options.h) */
 bool prefix_cold_plan_is_qualified(void)
 {
-	return execution_placement == GPU_SPLIT_TP4_EXL3 &&
-	       tp_ring_column_owners != 0 && batch_thin_bits != 0 &&
-	       chunks_in_flight == 1u && prefill_fast_plan == 0 &&
-	       prefill_chunk_rows == 0 && prefill_decode_rows == 0 &&
-	       (session_slots <= 1u || prefill_first != 0 ||
-		prefill_order != 0);
+	const struct engine_option_values values = engine_values();
+	return model_options()->cold_prefix_qualified(&values);
 }
 
 /* The knob given that serves one session (--official_reference always; the stable prefix,
@@ -771,7 +854,10 @@ bool prefix_cold_plan_is_qualified(void)
 static const char *one_session_knob(void)
 {
 	const bool reserved = prefill_first != 0 || prefill_order != 0;
-	return official_reference != 0	  ? "--official_reference" :
+	const struct engine_option_values values = engine_values();
+	const char *const model_knob =
+		model_options()->one_session_knob(&values);
+	return model_knob != NULL	  ? model_knob :
 	       reserved			  ? NULL :
 	       prefill_prefix_stable != 0 ? "--prefill_prefix_stable" :
 	       session_fork != 0	  ? "--session_fork" :
@@ -781,7 +867,7 @@ static const char *one_session_knob(void)
 
 /* Every parse-time default that reads the session count, for sessions of them (the same count
  * runs the same configuration, however it was reached); an explicit --pipeline_steps or --draft_policy is kept:
- * - a serve's pipeline depth with a device draft (DSpark or hybrid) and without BATCH: PP5
+ * - a serve's pipeline depth with a device draft (--draft=dspark or hybrid) and without BATCH: PP5
  *   DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS and the TP splits DS41F_TP_MULTI_PIPELINE_STEPS (one flight is refused
  *   there) for several sessions, else 1;
  * - TP4_EXL3's draft depth policy: the rate objective for BATCH or several sessions, else fixed.
@@ -789,21 +875,21 @@ static const char *one_session_knob(void)
  * session when max resolves to one (single_session_defaults). */
 void session_defaults(uint32_t sessions)
 {
+	const struct model_split_support *const support =
+		&model_options()->splits[execution_placement];
 	const bool several = is_serving && sessions > 1u && batch_rows[0] == 0;
-	const bool pp5_flights = several &&
-				 execution_placement == GPU_SPLIT_PP5 &&
-				 speculative >= SPECULATIVE_DEVICE;
-	pipeline_steps_defaulted = several && tensor_placement_selected() &&
-				   speculative >= SPECULATIVE_DEVICE &&
+	const bool several_drafted = several &&
+				     speculative >= SPECULATIVE_DEVICE;
+	pipeline_steps_defaulted = several_drafted &&
+				   tensor_placement_selected() &&
 				   !pipeline_steps_was_given;
 	if (!pipeline_steps_was_given)
 		pipeline_steps =
-			pipeline_steps_defaulted ?
-				DS41F_TP_MULTI_PIPELINE_STEPS :
-			pp5_flights ? DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS :
-				      1u;
-	if (execution_placement == GPU_SPLIT_TP4_EXL3 &&
-	    !draft_policy_was_given)
+			several_drafted &&
+					support->pipeline_steps_several != 0 ?
+				support->pipeline_steps_several :
+				1u;
+	if (support->draft_rate_when_several && !draft_policy_was_given)
 		draft_policy.depth_policy =
 			batch_rows[0] != 0 || sessions > 1u ? DRAFT_DEPTH_RATE :
 							      DRAFT_DEPTH_FIXED;
@@ -812,13 +898,22 @@ void session_defaults(uint32_t sessions)
 /* False for a command line the usage does not describe. */
 bool parse_arguments(int argument_count, char **arguments)
 {
+	/* make no_models: no model to read the options of */
+	if (model_registry_default() == NULL)
+		return parse_refused("--model", "this build carries no model");
 	draft_policy_default(&draft_policy);
 	/* The local fixed objective is resolved after parsing the configured concurrency. */
 	draft_policy.depth_policy = DRAFT_DEPTH_FIXED;
 	draft_policy.base_us = DEFAULT_CODE_DRAFT_BASE_US;
 	draft_policy.tail_us = 0;
 	draft_policy.row_us = DEFAULT_CODE_DRAFT_ROW_US;
-	static const struct number_option options[] = {
+	/* automatic and never written: six rows' bounds are the run's model's (its descriptor) */
+	const struct model_descriptor *const descriptor = model_descriptor();
+	/* the two model defaults, set by the first parse (0 is never taken): a value an earlier parse took stays */
+	draft_block = draft_block != 0u ? draft_block : descriptor->draft.block;
+	context_tokens = context_tokens != 0u ? context_tokens :
+						descriptor->context_most;
+	const struct number_option options[] = {
 		{ "--card_order=", card_order, 0, BACKEND_MAXIMUM_CARDS - 1,
 		  BACKEND_MAXIMUM_CARDS, TAKEN_BY_ALL },
 		{ "--metrics=", &metrics, 0, 1, 1, TAKEN_BY_SERVE },
@@ -875,135 +970,17 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--card_memory_kept_free_mib=", &card_memory_kept_free_mib, 0,
 		  MOST_CARD_MEMORY_KEPT_FREE_MIB, 1, TAKEN_BY_ALL },
 		{ "--pro_emulation=", &pro_emulation, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--tp_code_wire=", &tp_code_wire, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--exl3_expert_parts=", &exl3_expert_parts,
-		  EXL3_EXPERT_REFERENCE_PARTS, EXL3_EXPERT_OPTIONAL_PARTS, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_attention_owner=", &tp_attention_owner, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_head_shards=", &tp_head_shards, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--tp_exact_dense=", &tp_exact_dense, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--tp_draft_shards=", &tp_draft_shards, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_draft_layers=", &tp_draft_layers, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_head_stream=", &tp_head_stream, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--exl3_fast_products=", &exl3_fast_products, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--exl3_wide_entry=", &exl3_wide_entry, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--exl3_tc_moe=", &exl3_tc_moe, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--exl3_tc_product_blocks=", &exl3_tc_product_blocks, 0,
-		  TC_PRODUCT_BLOCKS_MOST, 1, TAKEN_BY_ALL },
-		{ "--exl3_expert_rotation=", &exl3_expert_rotation, 0,
-		  DS41F_EXL3_TC_ROTATION_THREE_WAY, 1, TAKEN_BY_ALL },
 		{ "--exl3_unrated_map=", &exl3_unrated_map, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_head_mma=", &tp_head_mma, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--tp_trunk_mma=", &tp_trunk_mma, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--tp_trunk_mma_fused=", &tp_trunk_mma_fused, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_trunk_mma_thin_splits=", &tp_trunk_mma_thin_splits, 0,
-		  1, 1, TAKEN_BY_ALL },
-		{ "--tp_router_mma=", &tp_router_mma, 0, 2, 1, TAKEN_BY_ALL },
-		{ "--tp_gather_balance=", &tp_gather_balance, 0,
-		  DS41F_GATHER_BALANCE_WEIGHTED, 1, TAKEN_BY_ALL },
-		{ "--tp_pool_chunk=", &tp_pool_chunk, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--tp_pool_gather=", &tp_pool_gather, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--tp_router_first_whole=", &tp_router_first_whole, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--exl3_tcp_two_blocks=", &exl3_tcp_two_blocks, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_queries_piece=", &tp_queries_piece, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_index_span=", &tp_index_span, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--tp_core_compact_halves=", &tp_core_compact_halves, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--dense_skinny_bf16=", &dense_skinny_bf16, 0,
-		  DENSE_SKINNY_MOST_OUTPUTS, 1, TAKEN_BY_ALL },
-		{ "--dense_skinny_f32=", &dense_skinny_f32, 0,
-		  DENSE_SKINNY_MOST_OUTPUTS, 1, TAKEN_BY_ALL },
-		{ "--dense_staged=", &dense_staged, 0,
-		  DENSE_STAGED_MOST_OUTPUTS, 1, TAKEN_BY_ALL },
-		{ "--original_dense_staged=", &original_dense_staged, 0,
-		  DENSE_STAGED_OUTPUTS, 1, TAKEN_BY_ALL },
-		{ "--original_head_offload=", &original_head_offload, 0,
-		  DS41F_HEAD_MODE_BANKED, 1, TAKEN_BY_ALL },
-		{ "--original_wide_experts=", &original_wide_experts, 0, 1, 1,
 		  TAKEN_BY_ALL },
 		{ "--tp_parallel_launch=", &tp_parallel_launch, 0, 1, 1,
 		  TAKEN_BY_ALL },
-		{ "--tp_graph_parts=", &tp_graph_parts, 1,
-		  DS41F_TP_MOST_GRAPH_PARTS, 1, TAKEN_BY_ALL },
-		{ "--tp_ordered_wide=", &tp_ordered_wide, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_graph_branches=", &tp_graph_branches, 0, 2, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_piece_rings=", &tp_piece_rings, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--tp_trunk_shape_slices=", &tp_trunk_shape_slices, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_bf16_slab_rings=", &tp_bf16_slab_rings, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_wide_exchange=", &tp_wide_exchange, 0,
-		  DS41F_TP_EXCHANGE_CE_RINGS, 1, TAKEN_BY_ALL },
-		{ "--tp_split_overlap=", &tp_split_overlap, 0,
-		  DS41F_SPLIT_JOINT_DOWN, 1, TAKEN_BY_ALL },
-		{ "--tp_split_least_rows=", &tp_split_least_rows, 0,
-		  DS41F_TP_SPLIT_MOST_ROWS, 1, TAKEN_BY_ALL },
-		{ "--tp_launch_trims=", &tp_launch_trims, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_full_split_overlap=", &tp_full_split_overlap, 0,
-		  DS41F_SPLIT_JOINT_DOWN, 1, TAKEN_BY_ALL },
-		{ "--tp_chunk_core=", &tp_chunk_core, 0, 1, 1, TAKEN_BY_ALL },
-		{ "--original_chunk_core=", &original_chunk_core, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--original_batch=", &original_batch, 0, 1, 1,
-		  TAKEN_BY_SERVE },
-		{ "--tp_replicated_embedding=", &tp_replicated_embedding, 0, 1,
-		  1, TAKEN_BY_ALL },
 		{ "--batch_rows=", batch_rows, 1, PROGRAM_BATCH_MOST_ROWS,
-		  MOST_BATCH_PROGRAMS, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--batch_draft_rows=", &batch_draft_rows, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--batch_wide_head=", &batch_wide_head, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--batch_context_slabs=", &batch_context_slabs, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--batch_thin_bits=", &batch_thin_bits, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--batch_tc_paired=", &batch_tc_paired, 0,
-		  PROGRAM_BATCH_MOST_ROWS, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--batch_draft_slots_head=", &batch_draft_slots_head, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--batch_row_sets=", &batch_row_sets, 0, MOST_BATCH_ROW_SETS,
-		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--batch_core_once=", &batch_core_once, 0, 3, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--tp_front_branch=", &tp_front_branch, 0, 2, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_core_heads=", &tp_core_heads, 0, MOST_CORE_HEADS, 1,
-		  TAKEN_BY_ALL },
-		{ "--tp_decode_round_once=", &tp_decode_round_once, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--draft_bf16_rows=", &draft_bf16_rows, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--batch_draft_wide=", &batch_draft_wide, 0, 3, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--draft_bf16_operands=", &draft_bf16_operands, 0, 1, 1,
-		  TAKEN_BY_ALL },
-		{ "--batch_grouped_rows=", &batch_grouped_rows, 0,
-		  MOST_BATCH_GROUPED_ROWS, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--tp_ring_column_owners=", &tp_ring_column_owners, 0, 1, 1,
-		  TAKEN_BY_ALL },
+		  PROGRAM_BATCH_COSTS, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--batch_step_us=", batch_step_us, 0, DRAFT_MOST_COST_US,
 		  SERVING_BATCH_COSTS, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--batch_verifiers=", batch_verifiers, 1,
-		  STEP_BATCH_MAXIMUM_SESSIONS, MOST_BATCH_PROGRAMS,
+		  STEP_BATCH_MAXIMUM_SESSIONS, PROGRAM_BATCH_COSTS,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--tp_wire_bf16=", &tp_wire_bf16, ORDERED_PUSH_FP32,
-		  ORDERED_PUSH_BF16, 1, TAKEN_BY_ALL },
 		{ "--full_steps=", &full_steps, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_first=", &prefill_first, 0, 1, 1, TAKEN_BY_SERVE },
@@ -1012,15 +989,17 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--draft_learned_acceptance=", &draft_learned_acceptance, 0,
 		  1, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_session_acceptance=", &draft_session_acceptance, 0,
-		  11, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		  DRAFT_SESSION_ACCEPTANCE_MOST, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--batch_plan_ties=", &batch_plan_ties, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_start_economic=", &draft_start_economic, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--chunks_in_flight=", &chunks_in_flight, 1,
 		  STEP_PIPELINE_MOST, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--prefill_margin=", &prefill_margin, 1, SERVING_CONE_MARGIN,
-		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--prefill_margin=", &prefill_margin, 1,
+		  descriptor->kept_lag - 1u, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_fast_plan=", &prefill_fast_plan, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_prefix_stable=", &prefill_prefix_stable, 0, 1, 1,
@@ -1039,10 +1018,11 @@ bool parse_arguments(int argument_count, char **arguments)
 		  STEP_WIDE_MOST_ROWS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_decode_rows=", &prefill_decode_rows, 0,
 		  STEP_WIDE_MOST_ROWS, 1, TAKEN_BY_SERVE },
-		{ "--prefill_cone_skip=", &prefill_cone_skip, 0, 3, 1,
+		{ "--prefill_cone_skip=", &prefill_cone_skip, 0,
+		  PREFILL_CONE_SKIP_MOST, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_tail_rows=", &prefill_tail_rows, 0,
-		  DS41F_TAIL_WIDEST_ROWS, 1,
+		  descriptor->exact.tail_most_rows, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_ladder_1024=", &prefill_ladder_1024, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
@@ -1052,14 +1032,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_front_tail=", &prefill_front_tail, 0,
 		  FRONT_TAIL_ALL, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--prefill_tail_overlay=", &prefill_tail_overlay, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--prefill_tail_sets=", &prefill_tail_sets, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_thin_tail=", &prefill_thin_tail, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--prefill_dead_halves=", &prefill_dead_halves, 0,
-		  DEAD_ROWS_TRIMMED, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefix_reuse=", &prefix_reuse, 0, 1, 1, TAKEN_BY_SERVE },
 		{ "--prefix_reuse_exact=", &prefix_reuse_exact, 0,
 		  SERVER_PREFIX_COLD_PLAN, 1, TAKEN_BY_SERVE },
@@ -1071,9 +1045,9 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--session_grace_seconds=", &session_grace_seconds, 0,
 		  SERVER_MOST_GRACE_SECONDS, 1, TAKEN_BY_SERVE },
 		{ "--session_save_tokens=", &session_save_tokens, 1,
-		  DS41F_CONTEXT_MOST, 1, TAKEN_BY_SERVE },
+		  descriptor->context_most, 1, TAKEN_BY_SERVE },
 		{ "--session_load_tokens=", &session_load_tokens, 1,
-		  DS41F_CONTEXT_MOST, 1, TAKEN_BY_SERVE },
+		  descriptor->context_most, 1, TAKEN_BY_SERVE },
 		{ "--session_idle_save_seconds=", &session_idle_save_seconds, 1,
 		  SERVER_MOST_IDLE_SAVE_SECONDS, 1, TAKEN_BY_SERVE },
 		{ "--session_slots=", &session_slots, 1, SERVING_SLOTS_MOST, 1,
@@ -1096,23 +1070,20 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--rows=", &step_rows, 1, LINEAR_MAXIMUM_ROWS, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--context_tokens=", &context_tokens, 1, DS41F_CONTEXT_MOST,
-		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--context_tokens=", &context_tokens, 1,
+		  descriptor->context_most, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--generated_tokens=", &generated_token_limit, 1, UINT32_MAX,
 		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--seed=", &seed, 0, UINT32_MAX, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--reasoning_effort=", &reasoning_effort, 0,
-		  DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT, 1,
+		  MODEL_PROMPT_MOST_EFFORT, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--linear_profile=", &linear_profile, 0, LINEAR_PROFILE_SPEED,
 		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--linear_order=", &linear_order, 0, LINEAR_ORDER_REFERENCE,
 		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--official_hc_rows=", &official_hc_rows, 0,
-		  LINEAR_MAXIMUM_ROWS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--official_reference=", &official_reference, 0, 1, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--ignore_eos=", &ignore_eos, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--port=", &port, 1, SERVER_MOST_PORT, 1, TAKEN_BY_SERVE },
@@ -1141,7 +1112,7 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_trace=", &draft_trace, 0, TIMING_HOOKS_ENABLED, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--draft_block=", &draft_block, DS41F_DRAFT_BLOCK,
+		{ "--draft_block=", &draft_block, descriptor->draft.block,
 		  STEP_DRAFT_MOST, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_positions=", &draft_positions, 1, SERVING_DRAFT_MOST,
 		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
@@ -1152,12 +1123,13 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--lookup_ngram_min=", &lookup_ngram_min, 1,
 		  DRAFT_LOOKUP_MOST_NGRAM, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE }
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	};
 	static const struct text_option {
 		const char *name;
 		const char **text;
 	} texts[TEXT_OPTIONS] = {
+		{ "--model=", &model_folder },
 		{ "--bind_address=", &bind_address },
 		{ "--key_file=", &key_file },
 		{ "--stats_users=", &stats_users },
@@ -1172,8 +1144,22 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--dump_draft_ring=", &dump_draft_ring },
 		{ "--layout=", &layout_text }
 	};
-	const uint32_t option_count = sizeof(options) / sizeof(options[0]);
-	uint32_t given[sizeof(options) / sizeof(options[0]) + FRACTION_OPTIONS +
+	/* the scan's rows: the engine's above, then the run's model's (its options part's) */
+	const struct model_options_operations *const model_rows =
+		model_options();
+	const struct number_option *scanned[sizeof(options) / sizeof(options[0]) +
+					    MODEL_NUMBER_OPTIONS_MOST];
+	const uint32_t option_count =
+		(uint32_t)(sizeof(options) / sizeof(options[0])) +
+		model_rows->option_count;
+	for (uint32_t index = 0; index < option_count; index++)
+		scanned[index] =
+			index < sizeof(options) / sizeof(options[0]) ?
+				&options[index] :
+				&model_rows->options[index -
+						     sizeof(options) /
+							     sizeof(options[0])];
+	uint32_t given[sizeof(scanned) / sizeof(scanned[0]) + FRACTION_OPTIONS +
 		       TEXT_OPTIONS] = { 0 }; /* then the rest */
 	uint32_t *const given_fractions = &given[option_count];
 	uint32_t *const given_texts = &given[option_count + FRACTION_OPTIONS];
@@ -1183,14 +1169,12 @@ bool parse_arguments(int argument_count, char **arguments)
 	bool speculative_was_given = false;
 	bool depth_was_given = false;
 	pipeline_steps_was_given = false;
-	bool original_wide_experts_was_given = false;
 	bool engram_step_io_was_given = false;
 	bool engram_ram_auto_was_given = false;
 	draft_policy_was_given = false;
 	bool batch_costs_were_given = false;
 	bool draft_learning_was_given = false, draft_base_was_given = false;
 	bool draft_tail_was_given = false, draft_row_was_given = false;
-	bool batch_core_was_given = false;
 	uint32_t draft_kind = SPECULATIVE_OFF;
 	uint32_t calibration_given = 0, stats_format_given = 0;
 	uint32_t prompt_token_ids_given = 0;
@@ -1266,7 +1250,7 @@ bool parse_arguments(int argument_count, char **arguments)
 		for (uint32_t index = 0; index < TEXT_OPTIONS && !is_taken;
 		     index++) {
 			if (!is_serving && index != LAYOUT_TEXT &&
-			    index != DUMP_TEXT &&
+			    index != MODEL_TEXT && index != DUMP_TEXT &&
 			    index != STORAGE_PROFILE_TEXT &&
 			    !(is_generating && index >= ENGRAM_HOT_SET_TEXT &&
 			      index <= ENGRAM_SOURCES_TEXT)) {
@@ -1278,64 +1262,56 @@ bool parse_arguments(int argument_count, char **arguments)
 		}
 		for (uint32_t index = 0; index < option_count && !is_taken;
 		     index++) {
-			is_taken = (options[index].commands & command) != 0 &&
-				   take_option(argument, options[index].name,
-					       options[index].least,
-					       options[index].most,
-					       options[index].most_numbers,
-					       numbers_repeat(&options[index]),
-					       options[index].numbers,
+			is_taken = (scanned[index]->commands & command) != 0 &&
+				   take_option(argument, scanned[index]->name,
+					       scanned[index]->least,
+					       scanned[index]->most,
+					       scanned[index]->most_numbers,
+					       numbers_repeat(scanned[index]),
+					       scanned[index]->numbers,
 					       &given[index]);
 			is_seed_given =
 				is_seed_given ||
-				(is_taken && options[index].numbers == &seed);
+				(is_taken && scanned[index]->numbers == &seed);
 			speculative_was_given =
 				speculative_was_given ||
 				(is_taken &&
-				 options[index].numbers == &speculative);
+				 scanned[index]->numbers == &speculative);
 			depth_was_given =
 				depth_was_given ||
 				(is_taken &&
-				 options[index].numbers == &draft_positions);
-			original_wide_experts_was_given =
-				original_wide_experts_was_given ||
-				(is_taken && options[index].numbers ==
-						     &original_wide_experts);
+				 scanned[index]->numbers == &draft_positions);
 			engram_step_io_was_given =
 				engram_step_io_was_given ||
 				(is_taken &&
-				 options[index].numbers == &engram_step_io);
+				 scanned[index]->numbers == &engram_step_io);
 			pipeline_steps_was_given =
 				pipeline_steps_was_given ||
 				(is_taken &&
-				 options[index].numbers == &pipeline_steps);
+				 scanned[index]->numbers == &pipeline_steps);
 			draft_policy_was_given =
 				draft_policy_was_given ||
 				(is_taken &&
-				 options[index].numbers ==
+				 scanned[index]->numbers ==
 					 &draft_policy.depth_policy);
 			draft_learning_was_given =
 				draft_learning_was_given ||
-				(is_taken && options[index].numbers ==
+				(is_taken && scanned[index]->numbers ==
 						     &draft_learned_acceptance);
 			draft_base_was_given =
 				draft_base_was_given ||
-				(is_taken && options[index].numbers ==
+				(is_taken && scanned[index]->numbers ==
 						     &draft_policy.base_us);
 			draft_tail_was_given =
 				draft_tail_was_given ||
-				(is_taken && options[index].numbers ==
+				(is_taken && scanned[index]->numbers ==
 						     &draft_policy.tail_us);
 			draft_row_was_given =
 				draft_row_was_given ||
-				(is_taken && options[index].numbers ==
+				(is_taken && scanned[index]->numbers ==
 						     &draft_policy.row_us);
-			batch_core_was_given =
-				batch_core_was_given ||
-				(is_taken &&
-				 options[index].numbers == &batch_core_once);
 			if (is_taken &&
-			    options[index].numbers == batch_step_us) {
+			    scanned[index]->numbers == batch_step_us) {
 				batch_costs_were_given = true;
 				for (uint32_t price = 0; price < given[index];
 				     price++)
@@ -1349,8 +1325,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		if (!is_taken) {
 			uint32_t index = 0;
 			while (index < option_count &&
-			       strncmp(argument, options[index].name,
-				       strlen(options[index].name)) != 0)
+			       strncmp(argument, scanned[index]->name,
+				       strlen(scanned[index]->name)) != 0)
 				index++;
 			/* a second max or auto is given twice, as a second number is */
 			const bool word_again =
@@ -1361,14 +1337,18 @@ bool parse_arguments(int argument_count, char **arguments)
 				 strcmp(argument, ENGRAM_RAM_AUTO_OPTION) == 0);
 			return option_refused(
 				argument,
-				index < option_count ? &options[index] : NULL,
+				index < option_count ? scanned[index] : NULL,
 				command,
 				index < option_count ?
 					given[index] + (word_again ? 1u : 0u) :
 					0);
 		}
 	}
-	if (!weights_placement_matches(placement_was_given))
+	const struct parse_refusal_written placement_refusal[] = {
+		{ !weights_placement_matches(placement_was_given), NULL,
+		  NULL } /* it prints its own message */
+	};
+	if (!none_written(placement_refusal, 1))
 		return false;
 	if (is_draft_given) {
 		if (speculative_was_given && speculative != draft_kind)
@@ -1389,7 +1369,7 @@ bool parse_arguments(int argument_count, char **arguments)
 	for (uint32_t index = 0; index < option_count; index++)
 		engram_ram_percent_was_given =
 			engram_ram_percent_was_given ||
-			(options[index].numbers == &engram_ram_percent &&
+			(scanned[index]->numbers == &engram_ram_percent &&
 			 given[index] != 0);
 	if (engram_ram_percent_was_given && engram_ram_auto_was_given)
 		return parse_refused("--engram_ram_percent",
@@ -1399,7 +1379,7 @@ bool parse_arguments(int argument_count, char **arguments)
 	bool slots_given = false;
 	for (uint32_t index = 0; index < option_count; index++)
 		slots_given = slots_given ||
-			      (options[index].numbers == &session_slots &&
+			      (scanned[index]->numbers == &session_slots &&
 			       given[index] != 0);
 	if (session_slots_max && slots_given)
 		return parse_refused("--session_slots",
@@ -1410,49 +1390,18 @@ bool parse_arguments(int argument_count, char **arguments)
 		session_slots_max = true; /* serve's default: as many as fit */
 		session_slots = SESSION_SLOTS_MAX_PARSED;
 	}
-	/* A BATCH serve runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (the BATCH programs'), named */
-	if (is_serving && (original_batch != 0 || batch_rows[0] != 0) &&
-	    (session_slots_max ||
-	     session_slots != STEP_BATCH_MAXIMUM_SESSIONS)) {
-		if (session_slots_max)
-			(void)fprintf(
-				stderr,
-				"serve: BATCH (--original_batch, --batch_rows) runs exactly %u sessions, and "
-				"--session_slots=max (the default) is the fit: give --session_slots=%u, or serve "
-				"without the BATCH knobs (thin steps) for as many sessions as fit\n",
-				STEP_BATCH_MAXIMUM_SESSIONS,
-				STEP_BATCH_MAXIMUM_SESSIONS);
-		else
-			(void)fprintf(
-				stderr,
-				"serve: BATCH (--original_batch, --batch_rows) runs exactly %u sessions, not "
-				"--session_slots=%" PRIu32
-				": give --session_slots=%u, or serve without the "
-				"BATCH knobs (thin steps) for %" PRIu32
-				" sessions\n",
-				STEP_BATCH_MAXIMUM_SESSIONS, session_slots,
-				STEP_BATCH_MAXIMUM_SESSIONS, session_slots);
+	/* A BATCH serve runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (the BATCH programs'), named: the model's */
+	if (!model_written_none(MODEL_WRITTEN_BATCH_SESSIONS))
 		return false;
-	}
 	/* A context the model refuses at any count is refused here, by name, not as a fit */
-	if (context_tokens % DS41F_CONTEXT_GRANULE != 0u) {
-		const uint32_t below =
-			context_tokens - context_tokens % DS41F_CONTEXT_GRANULE;
-		(void)fprintf(
-			stderr,
-			"--context_tokens=%" PRIu32
-			" is not a multiple of the context's granule, %u tokens: give %" PRIu32
-			"\n",
-			context_tokens, DS41F_CONTEXT_GRANULE,
-			below != 0u ? below : DS41F_CONTEXT_GRANULE);
+	const struct parse_refusal_written granule_refusal[] = {
+		{ context_tokens % descriptor->context_granule != 0u,
+		  context_granule_written, NULL }
+	};
+	if (!none_written(granule_refusal, 1))
 		return false;
-	}
-	if (official_reference != 0 &&
-	    execution_placement == GPU_SPLIT_TP4_EXL3) {
-		(void)fputs("reference arithmetic (EXL3: not official-exact)\n",
-			    stderr);
+	if (!model_written_none(MODEL_WRITTEN_EXL3_REFERENCE))
 		return false;
-	}
 	/* capture: the cases decide what generate's command line gives */
 	const struct parse_refusal capture_refusals[] = {
 		{ (golden_capture_options.given & CAPTURE_REQUIRED) !=
@@ -1472,15 +1421,22 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ reasoning_effort != 0, "--reasoning_effort",
 		  "each case's prompt decides" },
 		{ batch_rows[0] != 0, "--batch_rows",
-		  "BATCH heads are out of capture's scope" },
-		{ original_head_offload != 0, "--original_head_offload",
-		  "the offloaded head is out of capture's scope" },
-		{ dump_draft_ring != NULL, "--dump_draft_ring",
-		  "a diagnostic, out of capture's scope" }
+		  "BATCH heads are out of capture's scope" }
 	};
 	if (is_capturing && !none_refused(capture_refusals,
 					  sizeof(capture_refusals) /
 						  sizeof(capture_refusals[0])))
+		return false;
+	if (is_capturing && !model_refusals_none(MODEL_REFUSALS_CAPTURE))
+		return false;
+	const struct parse_refusal capture_file_refusals[] = {
+		{ dump_draft_ring != NULL, "--dump_draft_ring",
+		  "a diagnostic, out of capture's scope" }
+	};
+	if (is_capturing &&
+	    !none_refused(capture_file_refusals,
+			  sizeof(capture_file_refusals) /
+				  sizeof(capture_file_refusals[0])))
 		return false;
 	generated_token_limit = generated_token_limit != 0 ?
 					generated_token_limit :
@@ -1505,36 +1461,28 @@ bool parse_arguments(int argument_count, char **arguments)
 			     (uint32_t)(argument_count - argument_index) :
 			     0;
 	pack_argument = copy_count != 0 ? copy_paths[0] : NULL;
-	if (model_dir != NULL && copy_count != 0) {
-		(void)fprintf(
-			stderr,
-			"--model_dir replaces the tables and pack arguments: %s is one too many\n",
-			copy_paths[0]);
+	const struct parse_refusal_written copies_refusal[] = {
+		{ model_dir != NULL && copy_count != 0,
+		  model_dir_copies_written, NULL }
+	};
+	if (!none_written(copies_refusal, 1))
 		return false;
-	}
-	if (exl3_map_name != NULL &&
-	    (model_dir == NULL || folder_pack_file() != CLI_MODEL_FILE_EXL3)) {
-		(void)fprintf(
-			stderr,
-			"--exl3_map=%s names the EXL3 map in --model_dir's folder: give it with --model_dir and "
-			"--weights=exl3 or --placement=tp4_exl3\n",
-			exl3_map_name);
+	const struct parse_refusal_written exl3_map_refusal[] = {
+		{ exl3_map_name != NULL &&
+			  (model_dir == NULL ||
+			   folder_pack_file() != CLI_MODEL_FILE_EXL3),
+		  exl3_map_written, NULL }
+	};
+	if (!none_written(exl3_map_refusal, 1))
 		return false;
-	}
-	if (weights_family != WEIGHTS_UNSET && copy_count != 0 &&
-	    (storage_for_path(copy_paths[0]) == &storage_exl3) !=
-		    (weights_family == WEIGHTS_EXL3)) {
-		(void)fprintf(
-			stderr, "--weights=%s needs %s; %s is %s\n",
-			weights_family == WEIGHTS_EXL3 ? "exl3" : "original",
-			weights_family == WEIGHTS_EXL3 ?
-				"an .exl3map pack" :
-				"an original pack, not an .exl3map",
-			copy_paths[0],
-			weights_family == WEIGHTS_EXL3 ? "an original pack" :
-							 "an EXL3 map");
+	const struct parse_refusal_written weights_refusal[] = {
+		{ weights_family != WEIGHTS_UNSET && copy_count != 0 &&
+			  (storage_for_path(copy_paths[0]) == &storage_exl3) !=
+				  (weights_family == WEIGHTS_EXL3),
+		  weights_pack_written, NULL }
+	};
+	if (!none_written(weights_refusal, 1))
 		return false;
-	}
 	if (prompt_token_ids_path != NULL)
 		front_end_paths[MESSAGES_FILE] = prompt_token_ids_path;
 	if (ignore_eos != 0 &&
@@ -1543,35 +1491,23 @@ bool parse_arguments(int argument_count, char **arguments)
 			"--ignore_eos",
 			"non-speculative THIN only (no --speculative, no --batch_rows)");
 	/* --prefill_tail_rows: by default where the tail program applies; 0 the old path */
-	const bool tail_applies = execution_placement == GPU_SPLIT_TP4_EXL3 &&
-				  chunks_in_flight == 1u &&
-				  prefill_fast_plan == 0 && full_steps != 0 &&
-				  wide_rows >= TAIL_LEAST_WIDE_ROWS &&
-				  exl3_tc_moe != 0 && tp_trunk_mma != 0;
-	if (prefill_tail_rows == TAIL_ROWS_AUTO)
-		prefill_tail_rows = !tail_applies ? 0u :
-				    wide_rows >= TAIL_LONG_WIDE_ROWS &&
-						    batch_rows[0] == 0 ?
-						    DS41F_TAIL_WIDEST_ROWS :
-						    DS41F_TAIL_PROGRAM_ROWS;
-	/* Only the measured BATCH recipe gains defaults. THIN, generate, explicit zero and incompatible plans
-	 * retain their old behavior; a user can still select every scheduling component independently. */
-	const bool bounded_batch =
-		is_serving && batch_rows[0] != 0 && tail_applies &&
-		prefill_first != 0 &&
-		wide_rows == PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS &&
-		tp_wire_bf16 != 0 && tp_ring_column_owners != 0 &&
-		batch_thin_bits != 0;
-	if (prefill_decode_rows == PREFILL_SCHEDULING_AUTO)
-		prefill_decode_rows =
-			bounded_batch ? PREFILL_DECODE_DEFAULT_ROWS : 0u;
+	/* the tail programs' and the bounded BATCH scheduling's defaults: the model's measured recipes
+	 * (scheduling_defaults), each written where the run left it unset */
+	const struct engine_option_values recipe_values = engine_values();
+	struct engine_scheduling scheduling = {
+		.prefill_tail_rows = prefill_tail_rows,
+		.prefill_decode_rows = prefill_decode_rows,
+		.prefill_decode_rounds = prefill_decode_rounds,
+		.prefill_decode_waiters = prefill_decode_waiters
+	};
+	model_options()->scheduling_defaults(&recipe_values, &scheduling);
+	prefill_tail_rows = scheduling.prefill_tail_rows;
+	prefill_decode_rows = scheduling.prefill_decode_rows;
+	prefill_decode_rounds = scheduling.prefill_decode_rounds;
+	prefill_decode_waiters = scheduling.prefill_decode_waiters;
+	const bool tail_applies = scheduling.tail_applies,
+		   bounded_batch = scheduling.bounded_batch;
 	const bool bounded_default = bounded_batch && prefill_decode_rows != 0;
-	if (prefill_decode_rounds == PREFILL_SCHEDULING_AUTO)
-		prefill_decode_rounds =
-			bounded_default ? prefill_decode_default_rounds : 1u;
-	if (prefill_decode_waiters == PREFILL_SCHEDULING_AUTO)
-		prefill_decode_waiters =
-			bounded_default ? prefill_decode_default_waiters : 0u;
 	const bool selected_combination =
 		bounded_default &&
 		prefill_decode_rows == PREFILL_DECODE_DEFAULT_ROWS &&
@@ -1592,23 +1528,23 @@ bool parse_arguments(int argument_count, char **arguments)
 		prefill_thin_tail =
 			prefill_tail_rows != 0 && batch_rows[0] == 0 ? 1u : 0u;
 	if (prefill_front_tail == FRONT_TAIL_AUTO)
-		prefill_front_tail = prefill_tail_rows ==
-						     DS41F_TAIL_WIDEST_ROWS ?
-					     FRONT_TAIL_ALL :
-				     prefill_tail_rows != 0 ? 1u :
-							      0u;
+		prefill_front_tail =
+			prefill_tail_rows == 0 ? 0u :
+			prefill_tail_rows == descriptor->exact.tail_most_rows ?
+						 FRONT_TAIL_ALL :
+						 1u;
 	/* --prefill_ladder_fine: by default where the 448-row tail is (THIN, --wide_rows of 2,048 or more); BATCH keeps
 	 * 0 for a 1M slot's memory (rk10: BATCH at 1M boots, 53 MiB free on the 640-column cards, only without it) */
 	if (prefill_ladder_fine == LADDER_FINE_AUTO)
-		prefill_ladder_fine = wide_rows >= TAIL_LONG_WIDE_ROWS &&
-						      batch_rows[0] == 0 ?
-					      1u :
-					      0u;
+		prefill_ladder_fine =
+			wide_rows >= model_options()->prefill_schedule
+							->fine_wide_rows &&
+					batch_rows[0] == 0 ?
+				1u :
+				0u;
 	const char *const single_knob = is_serving ? one_session_knob() : NULL;
 	const char *const unreserved =
-		official_reference != 0 ?
-			"" :
-			" without --prefill_first or --prefill_order";
+		model_options()->one_session_unreserved();
 	if (single_knob != NULL && slots_defaulted) {
 		(void)fprintf(
 			stderr,
@@ -1616,19 +1552,21 @@ bool parse_arguments(int argument_count, char **arguments)
 			single_knob, unreserved);
 		session_slots_max = false;
 		session_slots = 1u;
-	} else if (single_knob != NULL && session_slots_max) {
-		(void)fprintf(
-			stderr,
-			"serve: %s serves one session%s: give --session_slots=1, not max\n",
-			single_knob, unreserved);
-		return false;
-	} else if (single_knob != NULL && session_slots > 1u) {
-		(void)fprintf(
-			stderr,
-			"serve: %s serves one session%s: give --session_slots=1, not %" PRIu32
-			"\n",
-			single_knob, unreserved, session_slots);
-		return false;
+	} else {
+		const struct one_session_knob one_session = { single_knob,
+							      unreserved };
+		const struct parse_refusal_written max_refusal[] = {
+			{ single_knob != NULL && session_slots_max,
+			  one_session_max_written, &one_session }
+		};
+		if (!none_written(max_refusal, 1))
+			return false;
+		const struct parse_refusal_written slots_refusal[] = {
+			{ single_knob != NULL && session_slots > 1u,
+			  one_session_slots_written, &one_session }
+		};
+		if (!none_written(slots_refusal, 1))
+			return false;
 	}
 	/* The original multi-session serving gate qualifies five PP flights. A default never turns a working serve
 	 * into a refusal: serve's slots default to max (several) since U5a, and a TP serve of several slots with the
@@ -1637,31 +1575,24 @@ bool parse_arguments(int argument_count, char **arguments)
 	session_defaults(session_slots);
 	/* Use the measured wide expert pass only where its existing admission allows it.
 	 * Explicit zero retains the slab path, including in generated axis recipes. */
-	if (!original_wide_experts_was_given &&
-	    execution_placement == GPU_SPLIT_TP4_PRO &&
-	    numerics == NUMERICS_EXACT && pro_emulation == 0 &&
-	    cmp_order == CMP_ORDER_REFERENCE &&
-	    linear_order == LINEAR_ORDER_REFERENCE &&
-	    linear_profile == LINEAR_PROFILE_PRECISION &&
-	    wide_rows >= STEP_WIDE_LEAST_ROWS &&
-	    wide_rows <= LINEAR_WIDE_MOST_ROWS && exl3_tc_moe == 0 &&
-	    tp_wire_bf16 == 0 && tp_code_wire == 0 && tp_attention_owner == 0 &&
-	    batch_rows[0] == 0 && exl3_wide_entry == 0 &&
-	    tp_split_overlap == 0 && tp_full_split_overlap == 0 &&
-	    original_chunk_core == 0)
-		original_wide_experts = 1;
+	/* the model's own knobs' defaults, from its rows' given counts (knob_defaults) */
+	const struct engine_option_values knob_values =
+		engine_values(); /* as they stand here */
+	model_options()->knob_defaults(
+		&knob_values, &given[sizeof(options) / sizeof(options[0])]);
 	/* step I/O's default and the hot set's guard wait for the storage profile (engram_settings_resolve) */
 	engram_step_io_default = !engram_step_io_was_given;
-	if (engram_ram_percent == ENGRAM_RAM_PERCENT &&
-	    (engram_cache_mib != 0 || turbo_nvme_engrams != 0 ||
-	     engram_io != 0 || engram_sources_text != NULL)) {
-		(void)fputs(
-			"engram: --engram_cache_mib, --turbo-nvme-engrams, --engram_io and --engram_sources need"
-			" disk tables: give --engram_ram_percent=0..99 with them (auto keeps every table in RAM"
-			" when they fit)\n",
-			stderr);
+	const struct parse_refusal_written engram_refusal[] = {
+		{ engram_ram_percent == ENGRAM_RAM_PERCENT &&
+			  (engram_cache_mib != 0 || turbo_nvme_engrams != 0 ||
+			   engram_io != 0 || engram_sources_text != NULL),
+		  text_written,
+		  "engram: --engram_cache_mib, --turbo-nvme-engrams, --engram_io and --engram_sources need"
+		  " disk tables: give --engram_ram_percent=0..99 with them (auto keeps every table in RAM"
+		  " when they fit)\n" }
+	};
+	if (!none_written(engram_refusal, 1))
 		return false;
-	}
 	if ((engram_hot_set_path == NULL) != (engram_hot_sha256 == NULL))
 		return parse_refused(
 			"--engram_hot_set",
@@ -1673,6 +1604,9 @@ bool parse_arguments(int argument_count, char **arguments)
 			  strcmp(draft_usage, "none") != 0 &&
 			  strcmp(draft_usage, "full") != 0,
 		  "--draft_usage", "takes none, compact or full" },
+		{ model_folder != NULL &&
+			  model_registry_named(model_folder) == NULL,
+		  "--model", "names no model folder of this build" },
 		{ strcmp(calls_parsing, "tolerant") != 0 &&
 			  strcmp(calls_parsing, "reference") != 0,
 		  "--dsml_parsing", "takes tolerant or reference" },
@@ -1698,9 +1632,11 @@ bool parse_arguments(int argument_count, char **arguments)
 		  "--prefill_chunk_rows and --prefill_decode_rows",
 		  "whole full-cone granules up to --wide_rows, with --chunks_in_flight=1 and --prefill_fast_plan=0" },
 		{ prefill_tail_rows != 0 &&
-			  ((prefill_tail_rows != DS41F_TAIL_PROGRAM_ROWS &&
-			    prefill_tail_rows != DS41F_TAIL_LONG_ROWS &&
-			    prefill_tail_rows != DS41F_TAIL_WIDEST_ROWS) ||
+			  ((prefill_tail_rows != descriptor->exact.tail_rows &&
+			    prefill_tail_rows !=
+				    descriptor->exact.tail_long_rows &&
+			    prefill_tail_rows !=
+				    descriptor->exact.tail_most_rows) ||
 			   !tail_applies),
 		  "--prefill_tail_rows",
 		  "0, 128, 320 or 448, on the TP4_EXL3 tail recipe alone (one chunk in flight, the exact plan, full "
@@ -1708,95 +1644,16 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ prefill_front_tail != 0 && prefill_tail_rows == 0,
 		  "--prefill_front_tail", "needs --prefill_tail_rows" },
 		{ prefill_thin_tail != 0 && prefill_tail_rows == 0,
-		  "--prefill_thin_tail", "needs --prefill_tail_rows" },
-		{ dense_staged != 0 &&
-			  (dense_staged < DENSE_STAGED_LEAST_OUTPUTS ||
-			   (dense_staged & (dense_staged - 1u)) != 0),
-		  "--dense_staged",
-		  "0, or a power of two of at least the least staged outputs" },
-		{ original_dense_staged != 0 &&
-			  (original_dense_staged != DENSE_STAGED_OUTPUTS ||
-			   execution_placement != GPU_SPLIT_TP4_PRO),
-		  "--original_dense_staged",
-		  "the staged outputs' count, on TP4_PRO alone" },
-		{ tp_pipeline_overlap != 0 &&
-			  (execution_placement != GPU_SPLIT_TP4_PRO ||
-			   pipeline_steps < OVERLAP_LEAST_PIPELINE_STEPS ||
-			   batch_rows[0] != 0 || numerics != NUMERICS_EXACT ||
-			   pro_emulation != 0 ||
-			   cmp_order != CMP_ORDER_REFERENCE ||
-			   linear_order != LINEAR_ORDER_REFERENCE ||
-			   linear_profile != LINEAR_PROFILE_PRECISION ||
-			   tp_wire_bf16 != 0 || tp_code_wire != 0 ||
-			   tp_attention_owner != 0),
-		  "--tp_pipeline_overlap",
-		  "TP4_PRO's exact reference recipe at two pipeline steps or more, without BATCH or another wire" },
-		{ original_wide_experts != 0 &&
-			  (execution_placement != GPU_SPLIT_TP4_PRO ||
-			   numerics != NUMERICS_EXACT || pro_emulation != 0 ||
-			   cmp_order != CMP_ORDER_REFERENCE ||
-			   linear_order != LINEAR_ORDER_REFERENCE ||
-			   linear_profile != LINEAR_PROFILE_PRECISION ||
-			   wide_rows < STEP_WIDE_LEAST_ROWS ||
-			   tp_wire_bf16 != 0 || tp_code_wire != 0 ||
-			   tp_attention_owner != 0 || batch_rows[0] != 0 ||
-			   exl3_wide_entry != 0 || tp_split_overlap != 0 ||
-			   tp_full_split_overlap != 0),
-		  "--original_wide_experts",
-		  "TP4_PRO's exact reference recipe with wide rows, without BATCH, another wire or the split "
-		  "overlaps" },
-		{ original_batch != 0 &&
-			  (execution_placement != GPU_SPLIT_TP4_PRO ||
-			   pipeline_steps != 1u ||
-			   batch_rows[0] != DS41F_ORIGINAL_BATCH_ROWS ||
-			   batch_rows[1] != 0 ||
-			   batch_verifiers[0] != DS41F_ORIGINAL_BATCH_SESSIONS ||
-			   batch_verifiers[1] != 0 ||
-			   session_slots != DS41F_ORIGINAL_BATCH_SESSIONS ||
-			   wide_rows < STEP_WIDE_LEAST_ROWS ||
-			   speculative < SPECULATIVE_DEVICE ||
-			   draft_block != DS41F_DRAFT_BLOCK ||
-			   draft_positions != DS41F_DRAFT_BLOCK ||
-			   numerics != NUMERICS_EXACT || pro_emulation != 0 ||
-			   linear_profile != LINEAR_PROFILE_PRECISION ||
-			   linear_order != LINEAR_ORDER_REFERENCE ||
-			   cmp_order != CMP_ORDER_REFERENCE ||
-			   tp_wire_bf16 != 0 || tp_code_wire != 0 ||
-			   tp_attention_owner != 0 || tp_head_shards != 0 ||
-			   tp_draft_shards != 0 || tp_draft_layers != 0 ||
-			   tp_head_stream != 0 || tp_head_mma != 0 ||
-			   tp_trunk_mma != 0 || tp_router_mma != 0 ||
-			   batch_wide_head != 0 || batch_draft_rows != 0 ||
-			   batch_context_slabs != 1u || batch_core_once != 0 ||
-			   batch_draft_wide != 0 || draft_bf16_rows != 0 ||
-			   draft_bf16_operands != 0 ||
-			   original_wide_experts != 0 ||
-			   original_dense_staged != 0 || exl3_wide_entry != 0 ||
-			   tp_split_overlap != 0 ||
-			   tp_full_split_overlap != 0 ||
-			   tp_pipeline_overlap != 0),
-		  "--original_batch",
-		  "TP4_PRO's exact BATCH recipe alone: --pipeline_steps=1, one BATCH program of its rows and sessions, "
-		  "the device draft at the draft block, and none of the TP, draft and BATCH form knobs" },
-		{ original_chunk_core != 0 &&
-			  wide_rows % LINEAR_MAXIMUM_ROWS != 0,
-		  "--original_chunk_core",
-		  "needs --wide_rows a multiple of the linear's rows" },
-		{ original_chunk_core != 0 &&
-			  (execution_placement != GPU_SPLIT_TP4_PRO ||
-			   numerics != NUMERICS_EXACT || pro_emulation != 0 ||
-			   linear_profile != LINEAR_PROFILE_PRECISION ||
-			   linear_order != LINEAR_ORDER_REFERENCE ||
-			   cmp_order != CMP_ORDER_REFERENCE ||
-			   wide_rows < STEP_WIDE_LEAST_ROWS ||
-			   wide_rows > LINEAR_WIDE_MOST_ROWS ||
-			   tp_wire_bf16 != 0 || tp_code_wire != 0 ||
-			   tp_attention_owner != 0 || batch_rows[0] != 0 ||
-			   original_wide_experts != 0 || original_batch != 0 ||
-			   tp_split_overlap != 0 || tp_full_split_overlap != 0),
-		  "--original_chunk_core",
-		  "TP4_PRO's exact reference recipe with wide rows in the linear's range, without BATCH, another wire, "
-		  "--original_wide_experts or the split overlaps" },
+		  "--prefill_thin_tail", "needs --prefill_tail_rows" }
+	};
+	if (!none_refused(refusals, sizeof(refusals) / sizeof(refusals[0])))
+		return false;
+	if (!model_refusals_none(MODEL_REFUSALS_STAGING))
+		return false;
+	/* --tp_pipeline_overlap's rule first */
+	if (!model_refusals_none(MODEL_REFUSALS_RECIPE))
+		return false;
+	const struct parse_refusal step_refusals[] = {
 		{ lookup_ngram_min > lookup_ngram_max, "--lookup_ngram_min",
 		  "above --lookup_ngram_max" },
 		{ speculative != SPECULATIVE_OFF && step_rows == 1, "--rows",
@@ -1804,32 +1661,17 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ speculative >= SPECULATIVE_DEVICE && session_slots > 1u &&
 			  pipeline_steps == 1u && batch_rows[0] == 0,
 		  "--pipeline_steps",
-		  "several sessions with the device draft need two pipeline steps or more, or BATCH" },
-		{ batch_rows[0] != 0 &&
-			  ((!original_batch &&
-			    execution_placement != GPU_SPLIT_TP4_EXL3) ||
-			   pipeline_steps != 1u),
-		  "--batch_rows",
-		  "BATCH runs on TP4_EXL3 (or with --original_batch=1) at --pipeline_steps=1" },
-		/* without the batched draft rows each verifier's walk is its own segments: the step driver runs one
-		 * BATCH program beside the chunked ones, not several (ds41f_exl3_program_test) */
-		{ batch_rows[1] != 0 && speculative >= SPECULATIVE_DEVICE &&
-			  batch_draft_rows == 0,
-		  "--batch_rows",
-		  "several BATCH programs with the device draft need --batch_draft_rows=1" },
-		{ batch_row_sets % LINEAR_MAXIMUM_ROWS != 0, "--batch_row_sets",
-		  "a multiple of the linear's rows" },
-		{ tp_core_heads % CORE_HEADS_STEP != 0, "--tp_core_heads",
-		  "a multiple of the attention core's tile of heads" },
-		{ (batch_draft_rows != 0 || batch_wide_head != 0 ||
-		   batch_context_slabs != 0 || batch_step_us[0] != 0 ||
-		   batch_verifiers[0] != 0) &&
-			  batch_rows[0] == 0,
-		  "--batch_draft_rows, --batch_wide_head, --batch_context_slabs, --batch_step_us and --batch_verifiers",
-		  "BATCH's own: give --batch_rows" }
+		  "several sessions with the device draft need two pipeline steps or more, or BATCH" }
 	};
-	if (!none_refused(refusals, sizeof(refusals) / sizeof(refusals[0])))
+	if (!none_refused(step_refusals,
+			  sizeof(step_refusals) / sizeof(step_refusals[0])))
 		return false;
+	/* the --batch_rows rules first, the BATCH forms' last */
+	if (!model_refusals_none(MODEL_REFUSALS_TILE))
+		return false;
+	model_chosen = model_folder != NULL ?
+			       model_registry_named(model_folder) :
+			       model_registry_default();
 	const struct startup_policy_request policy_request = {
 		.numerics = numerics,
 		.placement = execution_placement,
@@ -1847,108 +1689,15 @@ bool parse_arguments(int argument_count, char **arguments)
 		return parse_refused("--layout", "PP5's alone");
 	numerics = policy.numerics;
 	cmp_order = policy.cmp_order;
-	if (original_head_offload != 0 &&
-	    (!is_generating || execution_placement != GPU_SPLIT_PP5 ||
-	     pro_emulation != 0 || official_reference != 0 ||
-	     official_hc_rows != 0)) {
-		(void)fputs(
-			"original_head_offload requires native original PP5 and the ordinary head recipe\n",
-			stderr);
+	/* the head offload's recipe, then the exact reference's */
+	if (!model_written_none(MODEL_WRITTEN_REFERENCE))
 		return false;
-	}
-	if (official_reference != 0 &&
-	    (execution_placement != GPU_SPLIT_PP5 || step_rows != 1u ||
-	     wide_rows != 0 || full_steps != 0 ||
-	     context_tokens > DS41F_OFFICIAL_REFERENCE_CONTEXT_LIMIT ||
-	     session_slots != 1u || speculative != SPECULATIVE_OFF ||
-	     batch_rows[0] != 0 || original_batch != 0 ||
-	     pipeline_steps != 1u || chunks_in_flight != 1u ||
-	     official_hc_rows != 1u || pro_emulation != 0 ||
-	     numerics != NUMERICS_EXACT || cmp_order != CMP_ORDER_REFERENCE ||
-	     linear_profile != LINEAR_PROFILE_PRECISION ||
-	     linear_order != LINEAR_ORDER_REFERENCE ||
-	     tp_pipeline_overlap != 0 || tp_wire_bf16 != 0 ||
-	     tp_code_wire != 0 || tp_attention_owner != 0 ||
-	     original_chunk_core != 0 || original_dense_staged != 0 ||
-	     original_wide_experts != 0 ||
-	     (is_serving && (prefix_reuse != 0 || prefix_reuse_exact != 0 ||
-			     session_fork != 0)))) {
-		(void)fputs(
-			"official_reference requires original PP THIN serial M1, "
-			"reference numerics and no speculation; serve requires "
-			"prefix_reuse=0, prefix_reuse_exact=0 and session_fork=0\n",
-			stderr);
-		return false;
-	}
-	const struct parse_refusal tensor_refusals[] = {
-		{ exl3_expert_parts != EXL3_EXPERT_REFERENCE_PARTS &&
-			  exl3_expert_parts != EXL3_EXPERT_OPTIONAL_PARTS,
-		  "--exl3_expert_parts", "4 (the reference partition) or 8" },
-		{ exl3_expert_parts == EXL3_EXPERT_OPTIONAL_PARTS &&
-			  (execution_placement != GPU_SPLIT_TP4_EXL3 ||
-			   numerics == NUMERICS_EXACT ||
-			   cmp_order != CMP_ORDER_REFERENCE ||
-			   tp_wire_bf16 != 0),
-		  "--exl3_expert_parts",
-		  "8 parts need TP4_EXL3 with relaxed or fast numerics, the reference CMP order and the FP32 wire" },
-		{ execution_placement == GPU_SPLIT_TP4_EXL3 &&
-			  (tp_code_wire != 0 || tp_attention_owner != 0),
-		  "--tp_code_wire and --tp_attention_owner",
-		  "not on TP4_EXL3" },
-		{ (tp_head_shards != 0 || tp_head_stream != 0) &&
-			  execution_placement != GPU_SPLIT_TP4_EXL3,
-		  "--tp_head_shards and --tp_head_stream", "TP4_EXL3's alone" },
-		{ tp_draft_shards != 0 && tp_head_shards == 0,
-		  "--tp_draft_shards", "needs --tp_head_shards=1" },
-		{ tp_decode_round_once != 0 &&
-			  (execution_placement != GPU_SPLIT_TP4_EXL3 ||
-			   tp_wire_bf16 == 0 ||
-			   tp_wide_exchange < DS41F_TP_EXCHANGE_OWNER_SUMS ||
-			   wide_rows <= LINEAR_MAXIMUM_ROWS),
-		  "--tp_decode_round_once",
-		  "needs TP4_EXL3 with the BF16 wire, an owner-sum --tp_wide_exchange and wide rows above the "
-		  "linear's" },
-		{ exl3_expert_rotation != 0 &&
-			  (execution_placement != GPU_SPLIT_TP4_EXL3 ||
-			   tp_wire_bf16 == 0 || exl3_tc_moe == 0 ||
-			   exl3_expert_parts != EXL3_EXPERT_REFERENCE_PARTS),
-		  "--exl3_expert_rotation",
-		  "needs TP4_EXL3 with the BF16 wire, --exl3_tc_moe=1 and the reference expert parts" },
-		{ tp_draft_layers != 0 &&
-			  (tp_draft_shards == 0 || tp_wire_bf16 == 0 ||
-			   execution_placement != GPU_SPLIT_TP4_EXL3 ||
-			   (batch_rows[0] != 0 &&
-			    (batch_draft_rows == 0 || batch_wide_head == 0))),
-		  "--tp_draft_layers",
-		  "needs TP4_EXL3 with the BF16 wire and --tp_draft_shards=1 (BATCH: also --batch_draft_rows=1 and "
-		  "--batch_wide_head=1)" }
-	};
-	if (!none_refused(tensor_refusals,
-			  sizeof(tensor_refusals) / sizeof(tensor_refusals[0])))
+	if (!model_refusals_none(MODEL_REFUSALS_TENSOR))
 		return false;
 	if (session_fork != 0 && cache_scope != SERVER_CACHE_SESSION)
 		return parse_refused("--session_fork", "needs --cache_scope=0");
-	if (prefill_prefix_stable != 0 &&
-	    (execution_placement != GPU_SPLIT_TP4_EXL3 || tp_wire_bf16 == 0 ||
-	     tp_ring_column_owners == 0 ||
-	     tp_wide_exchange != DS41F_TP_EXCHANGE_CE_RINGS ||
-	     tp_gather_balance != 0 ||
-	     (tp_full_split_overlap != 0 &&
-	      tp_full_split_overlap != tp_split_overlap) ||
-	     batch_thin_bits == 0 || full_steps == 0 || prefill_cone == 0 ||
-	     prefill_cone_skip != 1u || chunks_in_flight != 1u ||
-	     prefill_fast_plan != 0 || prefill_chunk_rows != 0 ||
-	     prefill_decode_rows != 0 || session_directory != NULL ||
-	     prefill_margin < SERVING_STABLE_GRANULE - 1u ||
-	     (wide_rows != PREFIX_STABLE_SMALL_ROWS &&
-	      wide_rows != PREFIX_STABLE_LARGE_ROWS) ||
-	     (session_slots > 1u && prefill_first == 0 && prefill_order == 0)))
-		return parse_refused(
-			"--prefill_prefix_stable",
-			"the TP4_EXL3 BF16 column-owner THIN recipe alone: the CE-ring exchange, unweighted "
-			"gathers, thin bits, full steps, the cone at skip 1, one chunk in flight, the exact "
-			"plan, no prefill caps or session directory, a margin of a stable granule, --wide_rows "
-			"of 1024 or 2048, and reserved prefill for several slots");
+	if (!model_refusals_none(MODEL_REFUSALS_PREFIX))
+		return false;
 	if ((prefix_reuse_exact != 0 || session_fork != 0) &&
 	    !prefix_cold_plan_is_qualified())
 		return parse_refused(
@@ -1971,41 +1720,16 @@ bool parse_arguments(int argument_count, char **arguments)
 			draft_policy.tail_us = previous.tail_us;
 		if (!draft_row_was_given)
 			draft_policy.row_us = previous.row_us;
-		if (!batch_core_was_given)
-			batch_core_once = DEFAULT_OTHER_BATCH_CORE_ONCE;
+		model_options()->unmeasured_split_defaults(
+			&given[sizeof(options) / sizeof(options[0])]);
 	} else if (!draft_policy_was_given) {
 		/* Explicit policies keep their no-menu behavior. Unpriced EXL3 shapes keep the rate
 		 * objective (session_defaults) without inventing timings; supplied prices are always retained. */
-		const bool measured_batch =
-			execution_placement == GPU_SPLIT_TP4_EXL3 &&
-			tp_wire_bf16 == ORDERED_PUSH_BF16 &&
-			speculative == SPECULATIVE_DEVICE &&
-			draft_block == DS41F_DRAFT_BLOCK &&
-			draft_positions == DS41F_DRAFT_BLOCK &&
-			pipeline_steps == 1u && exl3_tc_moe == 1u &&
-			tp_trunk_mma == 1u && tp_head_mma == 1u &&
-			tp_head_shards == 1u && tp_head_stream == 1u &&
-			tp_draft_shards == 1u && tp_draft_layers == 1u &&
-			batch_wide_head == 1u && batch_draft_rows == 1u &&
-			batch_thin_bits == 1u &&
-			batch_draft_wide == DEFAULT_BATCH_DRAFT_WIDE &&
-			linear_order == LINEAR_ORDER_REFERENCE &&
-			cmp_order == CMP_ORDER_REFERENCE &&
-			tp_decode_round_once == 0 &&
-			exl3_expert_rotation == 0 &&
-			exl3_tc_product_blocks == 0 &&
-			tp_trunk_mma_fused == 0 && batch_tc_paired == 0 &&
-			batch_row_sets == 0 &&
-			batch_grouped_rows == DEFAULT_BATCH_GROUPED_ROWS &&
-			tp_graph_branches == 1u && tp_launch_trims == 1u &&
-			batch_core_once >= LEAST_MEASURED_BATCH_CORE_ONCE;
-		if (measured_batch && !batch_costs_were_given &&
-		    memcmp(batch_rows, ds41f_default_batch_rows,
-			   sizeof(batch_rows)) == 0 &&
-		    memcmp(batch_verifiers, ds41f_default_batch_verifiers,
-			   sizeof(batch_verifiers)) == 0)
-			memcpy(batch_step_us, ds41f_default_batch_step_us,
-			       sizeof(ds41f_default_batch_step_us));
+		const struct engine_option_values batch_values =
+			engine_values();
+		if (!batch_costs_were_given) /* the model's measured costs, where its recipe was measured */
+			model_options()->batch_cost_defaults(&batch_values,
+							     batch_step_us);
 	}
 	/* generate's messages stay positional under --model_dir (or --prompt_token_ids replaces them) */
 	if (model_dir != NULL && is_generating && !is_serving &&

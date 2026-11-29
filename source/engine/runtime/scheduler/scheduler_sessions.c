@@ -226,7 +226,8 @@ result_status engine_session(struct inference_engine *engine,
 		     command->token_ids == NULL ||
 			     command->token_count >
 				     engine->description.context_token_limit ||
-			     command->token_count % SERVING_KEPT_GRANULE != 0 ||
+			     (command->token_count &
+			      engine_kept_mask(engine)) != 0 ||
 			     command->reach_count < command->token_count ||
 			     command->reach_count >
 				     engine->description.context_token_limit ||
@@ -299,7 +300,7 @@ result_status engine_session_clone(struct inference_engine *engine,
 	    command->source_slot == command->destination_slot ||
 	    command->token_count == 0 ||
 	    command->token_count > engine->description.context_token_limit ||
-	    command->token_count % SERVING_KEPT_GRANULE != 0 ||
+	    (command->token_count & engine_kept_mask(engine)) != 0 ||
 	    command->source_kind > SESSION_CLONE_CHECKPOINT ||
 	    command->reserved_must_be_zero != 0) {
 		return STATUS_INVALID_ARGUMENT;
@@ -338,7 +339,7 @@ result_status engine_session_clone(struct inference_engine *engine,
 				(ordinary ?
 					 donor->reach_count -
 							 command->token_count >
-						 SERVING_KEPT_LAG :
+						 engine->model.kept_lag :
 					 donor->checkpoint_count !=
 						 command->token_count) ?
 					STATUS_INVALID_ARGUMENT :

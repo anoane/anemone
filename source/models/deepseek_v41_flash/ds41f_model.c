@@ -1,13 +1,28 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_model.c: the operations table, the EXL3 descriptor model and the entry (split from model_v41_program.c by
- * whole items).
+ * ds41f_model.c: the operations table, the EXL3 descriptor model and the entry.
+ *
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "ds41f_geometry.h"
+#include "models/deepseek_v41_flash/checkpoints/ds41f_checkpoint_1017.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/plan/ds41f_state_dump.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_plan.h"
+#include "models/model_tensor.h"
+#include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
+#include "models/model_head_offload.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_step.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_processor.h"
+#include "ds41f_model.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
+#include "models/deepseek_v41_flash/options/ds41f_splits.h"
+#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
 #include "models/model_registry.h"
+#include "engine/input/image/image.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -26,9 +41,11 @@
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_draft_share_records.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows.h"
 #include "engine/backend/copy_records.h"
+#include "engine/program/program_records.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "engine/library/exl3/exl3.h"
 #include "engine/library/exl3/exl3_tc.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "engine/library/exl3/exl3_tp.h"
 #include "engine/library/moe/expert_producer.h"
 #include "common/hooks.h"
@@ -51,16 +68,360 @@
 
 #include "models/deepseek_v41_flash/builder/ds41f_builder.h"
 
+/* The table's opaque plan is DeepSeek's (model_program.h): each entry converts it through void * to the model's own
+ * function, which keeps its struct ds41f_plan signature. */
+MUST_CHECK static result_status table_plan_create(
+	const struct pack_record *pack, const struct load_layout *layout,
+	const struct program_limits *limits, struct model_plan **plan_out)
+{
+	struct ds41f_plan *plan = NULL;
+	const result_status status = ds41f_plan_create(
+		pack, layout, limits, plan_out != NULL ? &plan : NULL);
+	if (status == STATUS_OK && plan_out != NULL)
+		*plan_out = (void *)plan;
+	return status;
+}
+
+static void table_plan_destroy(struct model_plan *plan)
+{
+	ds41f_plan_destroy((void *)plan);
+}
+
+MUST_CHECK static result_status
+table_arena_byte_count(const struct model_plan *plan, uint32_t card_index,
+		       uint64_t *byte_count_out)
+{
+	return ds41f_arena_byte_count((const void *)plan, card_index,
+				      byte_count_out);
+}
+
+MUST_CHECK static result_status table_arena_initialise(
+	struct model_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards, uint64_t wait_limit_nanoseconds)
+{
+	return ds41f_arena_initialise((void *)plan, backend, cards,
+				      wait_limit_nanoseconds);
+}
+
+MUST_CHECK static result_status
+table_program_prepare(const struct model_plan *plan,
+		      const struct backend_operations *backend,
+		      struct device_card *const *cards,
+		      const struct card_description_record *descriptions,
+		      enum program_kind kind, uint32_t row_count,
+		      struct execution_program **program_out)
+{
+	return ds41f_program_prepare((const void *)plan, backend, cards,
+				     descriptions, kind, row_count,
+				     program_out);
+}
+
+static uint32_t table_card_count(const struct model_plan *plan)
+{
+	const struct ds41f_plan *const view = (const void *)plan;
+	return view != NULL ? view->card_count : 0u;
+}
+
+static uint32_t table_result_card(const struct model_plan *plan)
+{
+	const struct ds41f_plan *const view = (const void *)plan;
+	return view != NULL ? view->result_card : 0u;
+}
+
+static uint64_t table_card_layers(const struct model_plan *plan, uint32_t card)
+{
+	const struct ds41f_plan *const view = (const void *)plan;
+	return view != NULL && card < view->card_count ?
+		       view->cards[card].layers :
+		       0u;
+}
+
+static const struct program_limits *
+table_limits_of(const struct model_plan *plan)
+{
+	const struct ds41f_plan *const view = (const void *)plan;
+	return view != NULL ? &view->limits : NULL;
+}
+
+MUST_CHECK static result_status table_state_dump(
+	const struct model_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
+	enum model_state_dump what, const char *path, FILE *errors)
+{
+	return ds41f_state_dump((const void *)plan, backend, cards,
+				wait_limit_nanoseconds, what, path, errors);
+}
+
+MUST_CHECK static result_status
+table_image_program_prepare(const struct model_plan *plan,
+			    const struct backend_operations *backend,
+			    struct device_card *const *cards,
+			    const struct card_description_record *descriptions,
+			    enum program_kind kind, uint32_t row_count,
+			    struct execution_program **program_out)
+{
+	return ds41f_image_program_prepare((const void *)plan, backend, cards,
+					   descriptions, kind, row_count,
+					   program_out);
+}
+
 static const struct model_program_operations ds41f_program_operations = {
-	DS41F_MODEL_NAME,	ds41f_describe,	       ds41f_state_byte_count,
-	ds41f_plan_create,	ds41f_plan_destroy,    ds41f_arena_byte_count,
-	ds41f_arena_initialise, ds41f_program_prepare, ds41f_program_destroy
+	.describe = ds41f_describe,
+	.state_byte_count = ds41f_state_byte_count,
+	.plan_create = table_plan_create,
+	.plan_destroy = table_plan_destroy,
+	.arena_byte_count = table_arena_byte_count,
+	.arena_initialise = table_arena_initialise,
+	.program_prepare = table_program_prepare,
+	.program_destroy = ds41f_program_destroy,
+	.card_count = table_card_count,
+	.result_card = table_result_card,
+	.card_layers = table_card_layers,
+	.limits_of = table_limits_of,
+	/* P5a.2 wires limits_identity: step_sessions.c folds DeepSeek's words until then */
+	.limits_identity = NULL,
+	.state_dump = table_state_dump,
+	.stats_head_names = { [MODEL_STATS_LANGUAGE_HEAD] = "head.weight",
+			      [MODEL_STATS_DRAFT_HEAD] =
+				      "mtp.2.markov_head.head.weight",
+			      [MODEL_STATS_CONFIDENCE_HEAD] =
+				      "mtp.2.confidence_head.proj.weight" },
+	.stats_draft_first_layer = DS41F_DRAFT_FIRST_LAYER,
+	.image_program_prepare = table_image_program_prepare,
 };
 
+/* The tensor table's tensor model is DeepSeek's TP model, its canonical plan the model's plan (through void *) */
+MUST_CHECK static result_status
+table_tensor_create(const struct model_tensor_request *request,
+		    uint32_t *unit_homes, struct model_tensor **tensor_out,
+		    struct model_plan **plan_out)
+{
+	struct ds41f_tp2_model *model = NULL;
+	const result_status status =
+		ds41f_tensor_create(request, unit_homes, &model);
+	if (status == STATUS_OK) {
+		*tensor_out = (void *)model;
+		*plan_out = (void *)model->canonical;
+	}
+	return status;
+}
+
+static void table_tensor_destroy(struct model_tensor *tensor)
+{
+	ds41f_tp2_model_destroy((void *)tensor);
+}
+
+MUST_CHECK static result_status
+table_tensor_load(struct model_tensor *tensor,
+		  const struct model_tensor_load_request *request)
+{
+	return ds41f_tensor_load((void *)tensor, request);
+}
+
+static void table_tensor_facts(const struct model_tensor *tensor,
+			       struct model_tensor_facts *facts_out)
+{
+	const struct ds41f_tp2_model *const model = (const void *)tensor;
+	*facts_out = (struct model_tensor_facts){
+		.host_arena = model->host_arena,
+		.host_offsets = model->host_offsets,
+		.host_bytes = model->host_bytes,
+		.recipe_identity = model->recipe_identity,
+		.group_members =
+			model->stages[0] != NULL ?
+				model->stages[0]->description.rank_count :
+				0u
+	};
+}
+
+_Static_assert(sizeof(struct ds41f_tp2_program_description) <=
+		       MODEL_TENSOR_PROGRAMS_MOST_BYTES,
+	       "the engine's bytes hold the TP program description");
+
+MUST_CHECK static result_status
+table_tensor_describe(const struct model_tensor *tensor,
+		      struct model_tensor_programs *programs_out)
+{
+	struct ds41f_tp2_program_description description = { 0 };
+	const result_status status = ds41f_tp2_model_program_description(
+		(const void *)tensor, &description);
+	if (status == STATUS_OK)
+		memcpy(programs_out->bytes, &description, sizeof(description));
+	return status;
+}
+
+MUST_CHECK static result_status
+table_tensor_program_prepare(const struct model_tensor_programs *programs,
+			     const struct backend_operations *backend,
+			     struct device_card *const *cards,
+			     const struct card_description_record *descriptions,
+			     enum program_kind kind, uint32_t row_count,
+			     uint32_t verifiers,
+			     struct execution_program **program_out,
+			     struct step_companion_program *companions_out)
+{
+	struct ds41f_tp2_program_description description;
+	memcpy(&description, programs->bytes, sizeof(description));
+	description.batch_verifiers = verifiers;
+	return kind == PROGRAM_THIN ?
+		       ds41f_tp2_program_prepare(&description, backend, cards,
+						 descriptions, row_count,
+						 program_out, companions_out) :
+		       ds41f_tp_program_prepare(&description, backend, cards,
+						descriptions, kind, row_count,
+						program_out, companions_out);
+}
+
+static const struct model_tensor_operations ds41f_tensor_operations = {
+	.create = table_tensor_create,
+	.destroy = table_tensor_destroy,
+	.load = table_tensor_load,
+	.facts = table_tensor_facts,
+	.describe = table_tensor_describe,
+	.program_prepare = table_tensor_program_prepare,
+};
+
+/* The head-offload table over DeepSeek's original head (head_offload/ds41f_head.h): plan and banks through void * */
+static uint32_t ds41f_head_offload_mode(void)
+{
+	return ds41f_original_head_offload;
+}
+
+static bool ds41f_head_offload_banked(void)
+{
+	return ds41f_original_head_offload == DS41F_HEAD_MODE_BANKED;
+}
+
+MUST_CHECK static result_status
+head_offload_shards_plan(struct model_plan *plan,
+			 const struct card_description_record *descriptions)
+{
+	return ds41f_original_head_plan((void *)plan, descriptions);
+}
+
+MUST_CHECK static result_status head_offload_banks_plan(struct model_plan *plan,
+							uint32_t bank_count)
+{
+	return ds41f_original_head_banks_plan((void *)plan, bank_count);
+}
+
+MUST_CHECK static result_status
+head_offload_initialise(struct model_plan *plan, const struct pack_record *pack,
+			const struct storage_operations_record *storage,
+			const struct storage_reader *reader,
+			const struct backend_operations *backend,
+			struct device_card *const *cards,
+			uint64_t wait_limit_nanoseconds)
+{
+	return ds41f_original_head_initialise((void *)plan, pack, storage,
+					      reader, backend, cards,
+					      wait_limit_nanoseconds);
+}
+
+static void head_offload_started_line(const struct model_plan *model_plan,
+				      FILE *errors)
+{
+	const struct ds41f_plan *const plan = (const void *)model_plan;
+	if (ds41f_original_head_offload == DS41F_HEAD_MODE_LEASED)
+		(void)fprintf(
+			errors,
+			"original target head offload: 4 x %u BF16 rows; CMP dense1/stream148; "
+			"native PRO normalization/sampler/draft; shared planes under PRO visit lease\n",
+			DS41F_HEAD_SHARD_ROWS);
+	if (ds41f_original_head_offload == DS41F_HEAD_MODE_BANKED)
+		(void)fprintf(
+			errors,
+			"original target head offload: %u immutable flight banks; CMP dense1/stream148; "
+			"native PRO normalization/sampler/draft; owner-scoped PRO visit ordering\n",
+			plan->original_head.bank_count);
+}
+
+MUST_CHECK static result_status head_offload_banks_create(
+	const struct model_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct execution_program *const *programs,
+	const struct execution_program *const *image_programs,
+	uint32_t program_count, struct model_head_banks **banks_out)
+{
+	struct ds41f_head_program_banks *banks = NULL;
+	const result_status status = ds41f_original_head_banks_create(
+		(const void *)plan, backend, cards, programs, image_programs,
+		program_count, &banks);
+	if (status == STATUS_OK)
+		*banks_out = (void *)banks;
+	return status;
+}
+
+static struct model_head_bank_memory
+head_offload_memory(const struct model_head_banks *banks)
+{
+	const struct ds41f_head_bank_memory memory =
+		ds41f_original_head_banks_memory((const void *)banks);
+	return (struct model_head_bank_memory){
+		memory.heap_bytes,	   memory.source_launch_bytes,
+		memory.source_lease_count, memory.program_metadata_bytes,
+		memory.thin_programs,	   memory.program_count,
+		memory.bank_count
+	};
+}
+
+static const struct step_flight_programs *
+head_offload_bank_tables(const struct model_head_banks *banks)
+{
+	return ds41f_original_head_bank_tables((const void *)banks);
+}
+
+static const struct visit_lease *
+head_offload_owner_guard(const struct model_head_banks *banks)
+{
+	return ds41f_original_head_owner_guard((const void *)banks);
+}
+
+static void head_offload_banks_destroy(struct model_head_banks *banks)
+{
+	ds41f_original_head_banks_destroy((void *)banks);
+}
+
+static uint32_t head_offload_bank_count(const struct model_plan *plan)
+{
+	return ((const struct ds41f_plan *)plan)->original_head.bank_count;
+}
+
+static bool head_offload_connected(const struct model_plan *plan)
+{
+	return ((const struct ds41f_plan *)plan)->original_head.connected;
+}
+
+static const struct model_head_offload_operations
+	ds41f_head_offload_operations = {
+		.mode = ds41f_head_offload_mode,
+		.banked = ds41f_head_offload_banked,
+		.shards_plan = head_offload_shards_plan,
+		.banks_plan = head_offload_banks_plan,
+		.initialise = head_offload_initialise,
+		.started_line = head_offload_started_line,
+		.banks_create = head_offload_banks_create,
+		.memory = head_offload_memory,
+		.bank_tables = head_offload_bank_tables,
+		.owner_guard = head_offload_owner_guard,
+		.banks_destroy = head_offload_banks_destroy,
+		.bank_count = head_offload_bank_count,
+		.connected = head_offload_connected,
+		.cards = DS41F_HEAD_CARDS,
+	};
+
 /* Its routed experts as EXL3 maps and the tensor-core MoE read them (exl3_descriptor.h), its established packs among
- * them: the registry's entry (model_registry.h) */
-static const struct exl3_established_pack v41_established[] =
-	DS41F_1017_ESTABLISHED_EXL3_PACKS;
+ * them and its instance of the tensor-core MoE's kernels (ds41f_exl3_tc_geometry.h): the registry's entry
+ * (model_registry.h) */
+static const struct exl3_moe_geometry v41_exl3_moe = DS41F_EXL3_MOE_GEOMETRY;
+/* a routed matrix's name in its packs */
+static int v41_expert_tensor_name(char *name, size_t bytes, uint32_t layer,
+				  uint32_t expert, const char *kind)
+{
+	return snprintf(name, bytes,
+			"layers.%" PRIu32 ".ffn.experts.%" PRIu32 ".%s.weight",
+			layer, expert, kind);
+}
 static const struct exl3_descriptor_model v41_exl3 = {
 	.model_type = DS41F_CONFIG_MODEL_TYPE,
 	.layers = DS41F_LAYERS,
@@ -70,11 +431,112 @@ static const struct exl3_descriptor_model v41_exl3 = {
 	.matrices = { { "w1", DS41F_EXPERT_INNER, DS41F_HIDDEN },
 		      { "w2", DS41F_HIDDEN, DS41F_EXPERT_INNER },
 		      { "w3", DS41F_EXPERT_INNER, DS41F_HIDDEN } },
-	.established = v41_established,
-	.established_count =
-		sizeof(v41_established) / sizeof(v41_established[0]),
-	.routes_per_row = DS41F_EXPERTS_PER_ROW,
-	.cone_first_layer = DS41F_DECODER_FIRST_LAYER
+	.expert_tensor_name = v41_expert_tensor_name,
+	.established = ds41f_1017_established_packs,
+	.established_count = DS41F_1017_ESTABLISHED_PACK_COUNT,
+	.moe = &v41_exl3_moe
 };
-const struct model_entry ds41f_model_entry = { &ds41f_program_operations,
-					       &v41_exl3 };
+/* The descriptor's numbers the model's headers do not hold yet (P5a.2 moves the engine's copies of them to read
+ * these): its draft's measured cost priors (runtime/speculation/draft_policy.h; the fixed objective's, cli_options.c)
+ * and the reference's exact plan (scheduler_internal.h, scheduler_flights.c). */
+#define DS41F_FOLDER_NAME "deepseek_v41_flash"
+#define DS41F_DRAFT_BASE_US 12700u
+#define DS41F_DRAFT_TAIL_US 2200u
+#define DS41F_DRAFT_ROW_US 2700u
+#define DS41F_DRAFT_FIXED_BASE_US 14300u
+#define DS41F_DRAFT_FIXED_ROW_US 690u
+#define DS41F_EXACT_TAIL_FROM 512u
+#define DS41F_CONE_LAYER_COUNT \
+	((DS41F_CONE_ROWS - 1u) / DS41F_WINDOW_BEHIND + 1u)
+
+/* --prefill_margin's most (the cli's: its kept lag less 1) is the cone margin before P5a.2 (serving_cursor.h's
+ * SERVING_CONE_MARGIN), the bound the same */
+#define DS41F_PREFILL_MARGIN_MOST_BEFORE 3967u
+_Static_assert(
+	DS41F_KEPT_LAG - 1u == DS41F_PREFILL_MARGIN_MOST_BEFORE,
+	"--prefill_margin's most is the model's kept lag less 1, as before P5a.2");
+
+static const struct model_descriptor ds41f_descriptor = {
+	.folder_name = DS41F_FOLDER_NAME,
+	.pack_model_name = DS41F_MODEL_NAME,
+	.config_model_type = DS41F_CONFIG_MODEL_TYPE,
+	.context_granule = DS41F_CONTEXT_GRANULE,
+	.context_most = DS41F_CONTEXT_MOST,
+	.candidate_context = DS41F_CONTEXT_WITHOUT_CANDIDATES,
+	.kept_granule = DS41F_POOLED_RATIO,
+	.kept_lag = DS41F_KEPT_LAG,
+	.image_token_id = DS41F_IMAGE_TOKEN,
+	.cone = { .layer_count = DS41F_CONE_LAYER_COUNT,
+		  .first_layer = DS41F_DECODER_FIRST_LAYER,
+		  .window_behind = DS41F_WINDOW_BEHIND,
+		  .rows = DS41F_CONE_ROWS },
+	.draft = { .least_positions = DS41F_DRAFT_BLOCK,
+		   .most_positions = STEP_DRAFT_MOST,
+		   .block = DS41F_DRAFT_BLOCK,
+		   .base_us = DS41F_DRAFT_BASE_US,
+		   .tail_us = DS41F_DRAFT_TAIL_US,
+		   .row_us = DS41F_DRAFT_ROW_US,
+		   .fixed_base_us = DS41F_DRAFT_FIXED_BASE_US,
+		   .fixed_row_us = DS41F_DRAFT_FIXED_ROW_US },
+	.exact = { .tail_from = DS41F_EXACT_TAIL_FROM,
+		   .tail_rows = DS41F_TAIL_PROGRAM_ROWS,
+		   .tail_long_rows = DS41F_TAIL_LONG_ROWS,
+		   .tail_most_rows = DS41F_TAIL_WIDEST_ROWS },
+};
+_Static_assert(1u + (DS41F_CONE_LAYER_COUNT - 1u) * DS41F_WINDOW_BEHIND ==
+		       DS41F_CONE_ROWS,
+	       "the cone's rows are those of its layers");
+
+_Static_assert(
+	(DS41F_POOLED_RATIO & (DS41F_POOLED_RATIO - 1u)) == 0,
+	"the kept granule is a power of two (ruling D10): the driver tests it as a mask");
+
+#define DS41F_IDENTITY_OFFICIAL_HC \
+	0x48435F4F464631ull /* HC_OFF1: pinned HC reference shape */
+
+/* The model's limit words in a session snapshot's identity, as the step driver folded them before P5a.2: a pinned HC
+ * reference shape (DS41F_OFFICIAL_HC_ROWS) and the original serial reference arithmetic (DS41F_OFFICIAL_REFERENCE)
+ * each change the state, so snapshots of either never restore into another recipe's; their absence keeps every older
+ * identity. */
+static uint64_t ds41f_limits_identity(const struct program_limits *limits,
+				      uint64_t hash)
+{
+	if (DS41F_OFFICIAL_HC_ROWS(*limits) != 0) {
+		hash = (hash ^ DS41F_IDENTITY_OFFICIAL_HC) *
+		       PROGRAM_IDENTITY_PRIME;
+		hash = (hash ^ DS41F_OFFICIAL_HC_ROWS(*limits)) *
+		       PROGRAM_IDENTITY_PRIME;
+	}
+	if (DS41F_OFFICIAL_REFERENCE(*limits) != 0)
+		hash = (hash ^ UINT32_MAX) * PROGRAM_IDENTITY_PRIME;
+	return hash;
+}
+
+static const struct step_model_numbers ds41f_step_numbers = {
+	.kept_granule = DS41F_POOLED_RATIO,
+	.image_token_id = DS41F_IMAGE_TOKEN,
+	.limits_identity = ds41f_limits_identity,
+};
+
+/* The one checkpoint the code serves (ruling Q2: no selection machinery); its stop set waits (ruling Q17). */
+static const struct model_checkpoint ds41f_checkpoints[] = { {
+	.release = "1017",
+	.display_name = DS41F_MODEL_NAME "-1017",
+	.prompt_format = DS41F_PROMPT_FORMAT_V41_1017,
+	.established = ds41f_1017_established_packs,
+	.established_count = DS41F_1017_ESTABLISHED_PACK_COUNT,
+} };
+
+const struct model_entry ds41f_model_entry = {
+	.descriptor = &ds41f_descriptor,
+	.checkpoints = ds41f_checkpoints,
+	.checkpoint_count =
+		sizeof(ds41f_checkpoints) / sizeof(ds41f_checkpoints[0]),
+	.program = &ds41f_program_operations,
+	.tensor = &ds41f_tensor_operations,
+	.head_offload = &ds41f_head_offload_operations,
+	.encoder = &ds41f_encoder_operations,
+	.options = &ds41f_options_operations,
+	.exl3 = &v41_exl3,
+	.step_numbers = &ds41f_step_numbers,
+};

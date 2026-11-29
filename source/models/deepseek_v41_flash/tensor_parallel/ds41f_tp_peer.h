@@ -8,7 +8,7 @@
  * independent host BF16 wire casts and a +0 then ascending-rank FP32 bit oracle. Wide-capacity shared regions also
  * test increasing first/middle/last layer phases in each model step, a changing active row count, and inactive-output
  * canaries. Every group member submits before any wait. The route planner validates the full row_capacity*HIDDEN
- * count against TP_EXCHANGE_MAXIMUM_ELEMENTS, using only the tested directed capabilities (no measured
+ * count against TP_EXCHANGE_MAXIMUM_ELEMENTS(DS41F_HIDDEN), using only the tested directed capabilities (no measured
  * override or common-root host preference). It must retain every tested direct edge. Generic public route and
  * collective limits remain unchanged.
  *
@@ -28,26 +28,5 @@ MUST_CHECK result_status ds41f_tp2_peer_qualify(
 	const struct backend_operations *backend,
 	struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
 	uint32_t writer_masks_out[DS41F_TP2_PROGRAM_CARDS]);
-
-/* Cold teardown barrier, before closing ANY participant. Attempt launch_wait on every non-NULL card in logical
- * order, even after an earlier error. NULL entries are unopened slots. Any failed/unsupported CMP wait retains
- * both members of its pair; an uncertain PRO retains only itself. Caller closes only cards whose bits are clear
- * and retains all model metadata/mappings while any bit remains. A close attempt is not completion proof.
- *
- * On valid arguments, retained_out is always published, including failure, and the first non-OK wait is returned.
- * An absent launch_wait retains every open participant's group and returns UNSUPPORTED (no open cards: OK).
- * NULL backend/cards/output or zero wait is INVALID_ARGUMENT and leaves output untouched. No allocation occurs.
- */
-MUST_CHECK result_status
-ds41f_tp2_peer_drain(const struct backend_operations *backend,
-		     struct device_card *const cards[DS41F_TP2_PROGRAM_CARDS],
-		     uint64_t wait_limit_nanoseconds, uint32_t *retained_out);
-
-/* Same cold drain, with a fixed CMP group width2 or4. Any uncertain member retains its complete group. */
-MUST_CHECK result_status
-ds41f_tp_group_drain(const struct backend_operations *backend,
-		     struct device_card *const cards[DS41F_TP2_PROGRAM_CARDS],
-		     uint64_t wait_limit_nanoseconds, uint32_t members,
-		     uint32_t *retained_out);
 
 #endif

@@ -7,6 +7,7 @@
 #include "engine/runtime/scheduler/scheduler_internal.h"
 #include "engine/server/server_internal.h"
 #include "engine/runtime/step/step_driver.h"
+#include "support/engine_model_numbers.h"
 
 #define CONTEXT 65536u
 #define MARGIN 127u
@@ -68,14 +69,15 @@ static void fixture(void)
 	driver = (struct step_driver){ .programs = pointers,
 				       .program_count = KINDS * count };
 	engine.driver = &driver;
-	engine.description =
-		(struct engine_description_record){ .context_token_limit =
-							    CONTEXT,
-						    .front_steps = 1,
-						    .chunks_in_flight = 1,
-						    .prefill_margin = MARGIN,
-						    .prefill_tail_rows = TAIL };
-	engine.cone_rows = DS41F_CONE_ROWS;
+	engine.description = (struct engine_description_record){
+		.context_token_limit = CONTEXT,
+		.front_steps = 1,
+		.chunks_in_flight = 1,
+		.prefill_margin = MARGIN,
+		.prefill_tail_rows = TAIL
+	};
+	engine.model = test_engine_model_numbers;
+	engine.cone_rows = TEST_CONE_ROWS;
 	engine.wide_rows = sizes[count - 1u];
 	engine.full_rows = engine.wide_rows;
 }
@@ -91,7 +93,7 @@ static void golden_trace(uint32_t prompt, uint32_t decoder,
 		for (uint32_t index = 0; index < count; index++)
 			if (chunks[index] == maximum)
 				expected = maximum;
-		if (maximum >= thin_from && maximum % SERVING_KEPT_GRANULE == 0)
+		if (maximum >= thin_from && maximum % TEST_KEPT_GRANULE == 0)
 			expected = maximum;
 		const uint32_t actual = boundary(prompt, maximum, decoder);
 		if (actual != expected) {
@@ -114,7 +116,8 @@ static void server_policy(void)
 		.histories = history_tokens,
 		.description = { .context_token_limit = CONTEXT,
 				 .session_slot_count = 1 },
-		.exact_prefix_reuse = SERVER_PREFIX_COLD_PLAN
+		.exact_prefix_reuse = SERVER_PREFIX_COLD_PLAN,
+		.model = test_engine_model_numbers
 	};
 	/* the run's per-slot tables, as a run starts them (server_tables) */
 	if (server_tables(&server) != STATUS_OK) {
@@ -127,12 +130,12 @@ static void server_policy(void)
 					  .reach_count = LONG_PROMPT,
 					  .cold_prompt_count = LONG_PROMPT,
 					  .decoder_from = LONG_DECODER };
-	const uint32_t thin_boundary = LONG_PROMPT - SERVING_KEPT_GRANULE;
+	const uint32_t thin_boundary = LONG_PROMPT - TEST_KEPT_GRANULE;
 	expect(server_prefix_kept(&server, 0, tokens, LONG_PROMPT, no_image) ==
 		       thin_boundary,
 	       "mode 2 actually retains an even prompt's cold THIN tail");
-	history->reach_count = thin_boundary + SERVING_KEPT_LAG + 1u;
-	history->checkpoint_count = thin_boundary - SERVING_KEPT_GRANULE + 1u;
+	history->reach_count = thin_boundary + TEST_KEPT_LAG + 1u;
+	history->checkpoint_count = thin_boundary - TEST_KEPT_GRANULE + 1u;
 	expect(server_prefix_kept(&server, 0, tokens, LONG_PROMPT, no_image) ==
 		       0,
 	       "an odd checkpoint cannot bypass the observed cold boundary");
@@ -146,11 +149,11 @@ static void server_policy(void)
 	       "a matching cold checkpoint remains eligible beyond ring reach");
 	history->reach_count = LONG_PROMPT;
 	history->checkpoint_count = 0;
-	history_tokens[SERVING_KEPT_GRANULE] = MISMATCH_TOKEN;
+	history_tokens[TEST_KEPT_GRANULE] = MISMATCH_TOKEN;
 	expect(server_prefix_kept(&server, 0, tokens, LONG_PROMPT, no_image) ==
 		       0,
 	       "two shared template tokens do not replace a cold chunk boundary");
-	history_tokens[SERVING_KEPT_GRANULE] = 0;
+	history_tokens[TEST_KEPT_GRANULE] = 0;
 	history->cold_prompt_count--;
 	expect(server_prefix_kept(&server, 0, tokens, LONG_PROMPT, no_image) ==
 		       0,
@@ -165,10 +168,12 @@ static void server_policy(void)
 #define STATS_SAMPLED_SECONDS 1.0e9 /* past any sample period */
 static void server_tables_lifecycle(void)
 {
-	struct http_server server = { .engine = &engine,
-				      .description = {
-					      .context_token_limit = CONTEXT,
-					      .session_slot_count = 1 } };
+	struct http_server server = {
+		.engine = &engine,
+		.description = { .context_token_limit = CONTEXT,
+				 .session_slot_count = 1 },
+		.model = test_engine_model_numbers
+	};
 	expect(!server_tables_present(&server),
 	       "a server has no run tables before its run starts");
 	expect(server_tables(&server) == STATUS_OK &&

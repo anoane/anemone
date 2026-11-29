@@ -20,13 +20,12 @@ Require `model: "anemone"`, a positive integer `max_tokens`, and a nonempty
 `messages` array beginning and ending with a user turn. Accept string or
 text-block content, a top-level string/text-block `system`, assistant
 `tool_use` object inputs, and immediately matching user `tool_result` blocks.
-Text precedes calls, except that text blocks may end a turn after its calls: a
-turn cut at `max_tokens` gives its cut call out as text there, and a verbatim
-replay of it reads as the same turn with that text before its calls (the Chat
-form of the answer). A turn whose text lies between two calls (`tool_use`,
-text, `tool_use`: an answer with text between two invokes) is still refused on
-a verbatim replay ("text after tool_use is unsupported"); joining every text
-block ahead of the calls, as Chat does, comes in v0.0.8. Results precede
+Text blocks may lie anywhere among a turn's calls: every text block joins the
+turn's text, in its order, ahead of the calls, as Chat does, so a verbatim
+replay reads as the same turn with its text first (the Chat form of the
+answer). An answer with text between two invokes (`tool_use`, text,
+`tool_use`) replays so, and so does a turn cut at `max_tokens`, which gives its
+cut call out as text after its calls. Results precede
 ordinary user text. Results may contain
 strings or text blocks; `is_error:true` adds `Error: ` to the model-facing
 result. IDs must be unique within a pending turn and 1–128 ASCII letters,
@@ -55,8 +54,8 @@ UTF-8 bytes, use the shared content-only stop matcher.
 
 Thinking supports `disabled`, `enabled` with integer `budget_tokens` (at least
 1024 and below `max_tokens`), and `adaptive` with `output_config.effort`.
-Low maps to DeepSeek effort50; medium/high/xhigh map75; max maps100. These are
-the model's existing native levels. Enabled uses the requested hard cap.
+Each level takes its effort from the model's prompt format: DeepSeek-V4.1-Flash's native
+levels, low 50, medium/high/xhigh 75 and max 100. Enabled uses the requested hard cap.
 Adaptive reserves an answer token and caps reasoning at one quarter of the
 available output at low, three quarters at medium/high/xhigh, and all remaining
 output at max. Available output is the smaller of max_tokens and the actual context room after tokenization. An explicit enabled budget that cannot fit is refused; adaptive is clamped to that room. The model may finish reasoning sooner. The cap includes the
@@ -82,7 +81,7 @@ Responses contain Message thinking/text/tool_use blocks and stop reasons `end_tu
 `max_tokens`, `model_context_window_exceeded`, `tool_use` or `stop_sequence`, with the matched string for the
 last case. Usage reports local rendered prompt and actual generated token
 counts, including EOS and tool delimiters. It omits Anthropic billing/cache
-fields. Malformed generated tool JSON produces `api_error` if no complete call exists. Once a valid call is complete, the rest of its block is read by the tolerant grammar (`--dsml_parsing=tolerant`, the default): an invoke still open at the end token closes there and is a call; an invoke cut by `max_tokens` goes out as a text block after the calls, never as a call (a verbatim replay reads it, as above); text between tags goes out as text. Under `--dsml_parsing=reference` a malformed or trailing suffix is discarded, as before. Completed calls remain replayable and the reason is tool_use at EOS or max_tokens at the output limit. Context exhaustion uses model_context_window_exceeded. These reasons are accepted for both supported versions.
+fields. Malformed generated tool JSON produces `api_error` if no complete call exists. Once a valid call is complete, the rest of its block is read by the tolerant grammar (`--dsml_parsing=tolerant`, the default): an invoke still open at the end token closes there and is a call; an invoke cut by `max_tokens` goes out as a text block after the calls, never as a call (a verbatim replay reads it, as above); text between tags goes out as text, before the next call (a verbatim replay reads it too). Under `--dsml_parsing=reference` a malformed or trailing suffix is discarded, as before. Completed calls remain replayable and the reason is tool_use at EOS or max_tokens at the output limit. Context exhaustion uses model_context_window_exceeded. These reasons are accepted for both supported versions.
 
 SSE uses named message/content-block events, text or JSON deltas, cumulative
 output usage in `message_delta` and terminal `message_stop`; there is no
@@ -101,10 +100,15 @@ documentation on 2026-11-07.
 CPU validation on Linux (the separate sampler_top_k_card_test is a prepared GPU gate and must use normal explicit GPU admission):
 
 ```sh
-make -j4 build/release/server_messages_test
+make -j4 build/release/server_messages_test build/release/ds41f_server_messages_test
 ./build/release/server_messages_test
-python3 tools/serving/messages_contract_test.py build/release/server_messages_test
+./build/release/ds41f_server_messages_test
+python3 tools/serving/messages_contract_test.py build/release/server_messages_test build/release/ds41f_server_messages_test
 ```
+
+The first binary is the generic fixture, which answers on the tests' synthetic prompt format; the second is the
+model's own, which answers in its own tool-call syntax (the cut call, text between calls and invalid arguments run
+there alone; tool turns and budgeted reasoning calls run on both). Without it (a build whose `MODELS` names no model), its tests skip.
 
 The Python suite uses real sockets and the native CPU fixture. If installed
 in that Python environment, the official `anthropic` SDK also checks complete

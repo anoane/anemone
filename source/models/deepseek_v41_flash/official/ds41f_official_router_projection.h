@@ -15,6 +15,7 @@
 #define DS41F_OFFICIAL_ROUTER_PROJECTION_H
 
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "ds41f_official_router_projection_records.h"
 
 struct ds41f_official_router_projection_description {

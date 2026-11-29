@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * scheduler_requests.c: the front end's calls on the server thread: submit, cancel, events, draft statistics (split
- * from scheduler.c by whole items).
+ * scheduler_requests.c: the front end's calls on the server thread: submit, cancel, events, draft statistics.
+ *
  */
 #include "front_end_seam.h"
-#include "engine/library/sampling/sampler_records.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -73,7 +72,7 @@ command_submitted(struct inference_engine *engine,
 	    command->control_reserved_zero != 0 ||
 	    (command->reasoning_budget != 0 &&
 	     command->reasoning_tokenizer == NULL) ||
-	    command->sampler_top_k > SAMPLER_MOST_VOCABULARY ||
+	    command->sampler_top_k > PROGRAM_MOST_VOCABULARY ||
 	    (command->reasoning_budget != 0 &&
 	     (command->reasoning_end_token >=
 		      engine->description.vocabulary_size ||
@@ -93,7 +92,7 @@ command_submitted(struct inference_engine *engine,
 		slot->checkpoint_count == command->kept_token_count &&
 		slot->reach_count >= command->kept_token_count &&
 		slot->reach_count - command->kept_token_count >
-			SERVING_KEPT_LAG;
+			engine->model.kept_lag;
 	bool duplicate_tag = false;
 	for (uint32_t other = 0; other < engine->description.session_slot_count;
 	     other++) {
@@ -117,13 +116,12 @@ command_submitted(struct inference_engine *engine,
 					context - command->kept_token_count ?
 				STATUS_INVALID_ARGUMENT :
 		command->kept_token_count > slot->processed_count ||
-				command->kept_token_count %
-						SERVING_KEPT_GRANULE !=
-					0 ||
+				(command->kept_token_count &
+				 engine_kept_mask(engine)) != 0 ||
 				(command->kept_token_count != 0 &&
 				 !restores_checkpoint &&
 				 slot->reach_count - command->kept_token_count >
-					 SERVING_KEPT_LAG) ?
+					 engine->model.kept_lag) ?
 				STATUS_INVALID_ARGUMENT :
 		engine->description.session_slot_count > 1 &&
 				command->generated_token_limit != 0 &&

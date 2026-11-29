@@ -6,6 +6,8 @@
 
 #include "engine/server/server_internal.h"
 #include "engine/server/api/server_responses.h"
+#include "support/engine_model_numbers.h"
+#include "support/test_prompt_format.h"
 
 #define REQUEST_BYTES 16384u
 #define TEST_TOKEN_COUNT 16u
@@ -58,11 +60,14 @@ static bool identity_read(struct http_server *server,
 	expect(server_head_read(input, (size_t)bytes, &connection->head) &&
 		       connection->head.refusal == 0,
 	       "test head validates");
-	const struct chat_request defaults = { .is_seeded = true,
-					       .top_p = 1.0f,
-					       .max_tokens = 1 };
+	const struct chat_request defaults = {
+		.format = &test_synthetic_prompt_format,
+		.is_seeded = true,
+		.top_p = 1.0f,
+		.max_tokens = 1
+	};
 	struct chat_refusal refusal = { 0 };
-	struct chat_buffer converted = { 0 }, fields = { 0 };
+	struct byte_buffer converted = { 0 }, fields = { 0 };
 	const uint32_t status =
 		responses ? server_responses_read_fields(
 				    body, strlen(body), "model", NULL,
@@ -74,9 +79,9 @@ static bool identity_read(struct http_server *server,
 	const bool valid =
 		status == 0 &&
 		server_cache_namespace_read(server, connection, &refusal) == 0;
-	chat_buffer_free(&converted);
-	chat_buffer_free(&fields);
-	connection->input = (struct chat_buffer){ 0 };
+	byte_buffer_free(&converted);
+	byte_buffer_free(&fields);
+	connection->input = (struct byte_buffer){ 0 };
 	return valid;
 }
 
@@ -625,8 +630,10 @@ int main(void)
 	struct http_server *const server = calloc(1, sizeof(*server));
 	struct connection *const first = calloc(1, sizeof(*first)),
 				 *const second = calloc(1, sizeof(*second));
-	if (server != NULL)
+	if (server != NULL) {
 		server->description.session_slot_count = TEST_SLOTS;
+		server->model = test_engine_model_numbers;
+	}
 	if (server == NULL || first == NULL || second == NULL ||
 	    server_tables(server) != STATUS_OK) {
 		free(server);

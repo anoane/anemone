@@ -2,15 +2,27 @@
 /* The reference VL routing bias follows each typed image row, including delimiters. */
 #include "ds41f_image_routing_records.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.cuh"
+/* the warp top-k (kernel_moe_top_k.cuh) on the model's weights and its picks' reference order (ds41f_router.cuh):
+ * its instance names, for this include alone */
+#define MOE_TOP_K_WEIGHT_EPSILON DS41F_ROUTER_WEIGHT_EPSILON
+#define MOE_TOP_K_ROUTE_SCALE DS41F_ROUTE_SCALE
+#define MOE_TOP_K_REFERENCE_PICKS DS41F_ROUTER_PICKS
+#define MOE_TOP_K_REFERENCE_SUM(picked) DS41F_ROUTER_REFERENCE_SUM(picked)
+#include "engine/library/moe/kernel_moe_top_k.cuh"
+#undef MOE_TOP_K_WEIGHT_EPSILON
+#undef MOE_TOP_K_ROUTE_SCALE
+#undef MOE_TOP_K_REFERENCE_PICKS
+#undef MOE_TOP_K_REFERENCE_SUM
 
 extern "C" __global__ void
 image_router_select(struct ds41f_image_router_arguments record,
 		    unsigned char *arena)
 {
 	const struct ds41f_router_select_arguments arguments = record.base;
-	__shared__ float affinities[LINEAR_MAXIMUM_ROWS * EXPERTS],
-		pair_weights[MOST_PAIRS];
-	__shared__ uint32_t pair_experts[MOST_PAIRS], pair_is_first[MOST_PAIRS];
+	__shared__ float affinities[LINEAR_MAXIMUM_ROWS * DS41F_ROUTER_EXPERTS],
+		pair_weights[DS41F_ROUTER_MOST_PAIRS];
+	__shared__ uint32_t pair_experts[DS41F_ROUTER_MOST_PAIRS],
+		pair_is_first[DS41F_ROUTER_MOST_PAIRS];
 	const struct step_block *const step =
 		(const struct step_block *)(arena + arguments.step_offset);
 	const uint32_t step_rows = step->row_count;
@@ -18,14 +30,15 @@ image_router_select(struct ds41f_image_router_arguments record,
 					   step_rows :
 					   arguments.row_count;
 	const uint32_t warp = threadIdx.x / THREADS_PER_WARP,
-		       pair = threadIdx.x, pair_count = live_rows * PICKS;
+		       pair = threadIdx.x,
+		       pair_count = live_rows * DS41F_ROUTER_PICKS;
 	LINEAR_DEVICE_CHECK(blockDim.x == ROUTER_THREADS &&
 			    arguments.row_count <= LINEAR_MAXIMUM_ROWS &&
 			    step_rows >= 1u &&
 			    step_rows <= arguments.row_count &&
 			    arguments.reference_order <= 1u);
-	for (uint32_t index = threadIdx.x; index < live_rows * EXPERTS;
-	     index += blockDim.x) {
+	for (uint32_t index = threadIdx.x;
+	     index < live_rows * DS41F_ROUTER_EXPERTS; index += blockDim.x) {
 		const float score = ((
 			const float *)(arena + arguments.scores_offset))[index];
 		affinities[index] =
@@ -43,8 +56,8 @@ image_router_select(struct ds41f_image_router_arguments record,
 			record.vision_bias_offset :
 			arguments.bias_offset;
 	DS41F_ROUTER_SELECT_JOBS(arguments,
-				 (const float *)(arena + bias_offset), EXPERTS,
-				 PICKS);
+				 (const float *)(arena + bias_offset),
+				 DS41F_ROUTER_EXPERTS, DS41F_ROUTER_PICKS);
 }
 
 extern "C" __global__ void
@@ -52,9 +65,9 @@ image_router_wide_select(struct ds41f_image_router_wide_arguments record,
 			 unsigned char *arena)
 {
 	const struct router_wide_arguments arguments = record.base;
-	__shared__ float affinities[LINEAR_MAXIMUM_ROWS * EXPERTS],
-		weights[MOST_PAIRS];
-	__shared__ uint32_t experts[MOST_PAIRS];
+	__shared__ float affinities[LINEAR_MAXIMUM_ROWS * DS41F_ROUTER_EXPERTS],
+		weights[DS41F_ROUTER_MOST_PAIRS];
+	__shared__ uint32_t experts[DS41F_ROUTER_MOST_PAIRS];
 	const struct step_block *const step =
 		(const struct step_block *)(arena + arguments.step_offset);
 	const uint32_t step_rows = step->row_count;
@@ -74,19 +87,18 @@ image_router_wide_select(struct ds41f_image_router_wide_arguments record,
 	const uint32_t row_count = live_rows - first_row < LINEAR_MAXIMUM_ROWS ?
 					   live_rows - first_row :
 					   LINEAR_MAXIMUM_ROWS;
-	for (uint32_t index = threadIdx.x; index < row_count * EXPERTS;
-	     index += blockDim.x) {
+	for (uint32_t index = threadIdx.x;
+	     index < row_count * DS41F_ROUTER_EXPERTS; index += blockDim.x) {
 		const float score =
 			((const float *)(arena + arguments.scores_offset))
-				[first_row * EXPERTS + index];
+				[first_row * DS41F_ROUTER_EXPERTS + index];
 		affinities[index] =
 			sqrtf(score > DS41F_ROUTER_SOFTPLUS_THRESHOLD ?
 				      score :
 				      log1pf(expf(score)));
-		((float *)(arena +
-			   arguments.affinities_offset))[first_row * EXPERTS +
-							 index] =
-			affinities[index];
+		((float *)(arena + arguments.affinities_offset))
+			[first_row * DS41F_ROUTER_EXPERTS + index] =
+				affinities[index];
 	}
 	__syncthreads();
 	if (warp < row_count) {
@@ -96,18 +108,20 @@ image_router_wide_select(struct ds41f_image_router_wide_arguments record,
 			(rows[first_row + warp].flags & STEP_ROW_IMAGE) != 0 ?
 				record.vision_bias_offset :
 				arguments.bias_offset;
-		router_row<EXPERTS, PICKS>(affinities + warp * EXPERTS,
-					   (const float *)(arena + bias_offset),
-					   lane, arguments.reference_order,
-					   experts + warp * PICKS,
-					   weights + warp * PICKS);
-		if (lane < PICKS) {
+		router_row<DS41F_ROUTER_EXPERTS, DS41F_ROUTER_PICKS>(
+			affinities + warp * DS41F_ROUTER_EXPERTS,
+			(const float *)(arena + bias_offset), lane,
+			arguments.reference_order,
+			experts + warp * DS41F_ROUTER_PICKS,
+			weights + warp * DS41F_ROUTER_PICKS);
+		if (lane < DS41F_ROUTER_PICKS) {
 			const struct router_pick pick = {
-				experts[warp * PICKS + lane],
-				weights[warp * PICKS + lane]
+				experts[warp * DS41F_ROUTER_PICKS + lane],
+				weights[warp * DS41F_ROUTER_PICKS + lane]
 			};
 			((struct router_pick *)(arena + arguments.picks_offset))
-				[(first_row + warp) * PICKS + lane] = pick;
+				[(first_row + warp) * DS41F_ROUTER_PICKS + lane] =
+					pick;
 		}
 	}
 }

@@ -4,16 +4,19 @@
  *
  * URL validation accepts only PNG/JPEG base64 data URLs with canonical padding, never a path or remote URL.
  * A NULL decoded buffer checks the entire URL and its decoded byte bound without decoding or allocating.
- * Prepare receives a checked template result and the same messages JSON. It decodes and preprocesses only after
+ * Prepare receives a checked template result's image sources and the same messages JSON, and the model's processor
+ * (NULL: a model without one, which refuses a decodable image as unsupported). It decodes and preprocesses only after
  * request_read has checked every image's bytes and the total count. Success transfers all input buffers to the
  * caller; destroy releases them. On failure the output record is untouched and refusal names the image error.
- * Expand replaces each trusted image token by its planned span, all positions retaining token id 129264. Literal
- * payload spellings do not produce that added token. The image spans are in order and token_begin is their first
- * position. It validates all capacity/count bounds before changing either the token array or image metadata.
+ * Expand replaces each trusted image token (the model's, image_token) by its planned span, all positions retaining
+ * it. Literal payload spellings do not produce that added token. The image spans are in order and token_begin is
+ * their first position. It validates all capacity/count bounds before changing either the token array or image
+ * metadata.
  */
 #ifndef REQUEST_IMAGES_H
 #define REQUEST_IMAGES_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -29,8 +32,18 @@
 #define CHAT_IMAGE_ROLE_INVALID "image_role_not_allowed"
 #define CHAT_IMAGE_DATA_INVALID "invalid_image_data"
 
-struct chat_refusal;
-struct model_prompt_spans;
+/* A refusal of a request's images: the server's own failure (internal, with no message or code), or the
+ * request's, with the code and the message its error carries. The front end answers the first as a server
+ * error and the rest as a bad request. */
+struct image_refusal {
+	bool internal;
+	const char *message;
+	const char *code;
+};
+/* One image of a rendered prompt: its data URL's JSON string in the messages (url_begin .. url_end, quotes included) */
+struct chat_image_source {
+	size_t url_begin, url_end;
+};
 
 struct chat_image_input {
 	uint8_t *bytes;
@@ -49,12 +62,16 @@ MUST_CHECK uint32_t chat_image_url_decode(const char *url, size_t url_bytes,
 					  uint8_t *decoded,
 					  size_t decoded_capacity,
 					  size_t *byte_count_out,
-					  struct chat_refusal *refusal_out);
-MUST_CHECK uint32_t chat_images_prepare(
-	const char *messages_json, size_t messages_byte_count,
-	const struct model_prompt_spans *rendered,
-	struct chat_images *images_out, struct chat_refusal *refusal_out);
+					  struct image_refusal *refusal_out);
+MUST_CHECK uint32_t chat_images_prepare(const char *messages_json,
+					size_t messages_byte_count,
+					const struct chat_image_source *sources,
+					uint32_t source_count,
+					const struct image_processor *processor,
+					struct chat_images *images_out,
+					struct image_refusal *refusal_out);
 MUST_CHECK result_status chat_images_expand(struct chat_images *images,
+					    uint32_t image_token,
 					    uint32_t *tokens,
 					    uint32_t token_capacity,
 					    uint32_t *token_count);

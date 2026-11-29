@@ -17,7 +17,8 @@
  *     next multiple of 16. Each lies with the card that polls or reads it (the flag and slot with the receiver, the
  *     credit with the sender): in its arena where peer_attach gave the writer that arena, else in exchange memory.
  *     A launch's error records lie in exchange memory.
- *   - The payload is a hand-off's (model_seam.h) rows of the step or view at step_offset: row_bytes from arena_offset
+ *   - The payload is a hand-off's (model_program.h) rows of the step or view at step_offset: row_bytes from
+ *     arena_offset
  *     + r row_bytes for each row r below its row count, or with an entry_ratio q only the entry of a row at p of
  *     session s that emits one, from arena_offset + s session_stride + (p / q) row_bytes; in row order, packed, at
  *     most slot_bytes (the checked modules trap beyond). A receiver puts it at the same places from its arena_offset.
@@ -49,7 +50,7 @@
  *   - No atomic operation: every word has one writer. A launch of one block stores its line from one thread behind
  *     the block's other work; one of several blocks stores none (block 0 writes a send's trailer), each block fences
  *     at system scope at its end, and a raise behind it on the card stores the line. Grid and block are otherwise
- *     exchange.h's: no byte depends on them. site and sender lie below EXCHANGE_MAXIMUM_SITES, the trailer's
+ *     tp_exchange.h's: no byte depends on them. site and sender lie below EXCHANGE_MAXIMUM_SITES, the trailer's
  *     width, card is the launch's own and a send's sender (checked by whoever prepares a launch; the checked modules
  *     trap). Records have fixed-width members, widest first, no padding: sizes asserted in both languages.
  */

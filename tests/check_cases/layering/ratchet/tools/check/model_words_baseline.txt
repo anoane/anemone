@@ -1,0 +1,4 @@
+# the case baseline of debt D-l5: the held comment, a row that matches no token, and an identifier's row (never held)
+source/alpha/alpha.c	comment	/* alpha: the ratchet case of debt D-l5, a comment that names omega and that the baseline holds */
+source/alpha/alpha.c	string	"omega"
+source/alpha/alpha.c	identifier	omega_count

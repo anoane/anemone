@@ -20,7 +20,8 @@ static_assert(DS41F_DRAFT_SHARE_STEP % SHARE_WORD_BYTES == 0 &&
 			      DS41F_DRAFT_SHARE_PART_BYTES,
 	      "16-byte parts; the step area's copy fits its part");
 
-#define SHARE_MOST_ROWS 64u /* a step's rows: a BATCH step's most (model_seam.h) */
+#define SHARE_MOST_ROWS \
+	64u /* a step's rows: a BATCH step's most (model_program.h) */
 #define SHARE_VALUE_SPACING 2u /* a word's values are odd (ds41f_draft_share_records.h): a fresh area's zero never
                                 * matches */
 

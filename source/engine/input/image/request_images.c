@@ -5,8 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "engine/server/api/chat_completions.h"
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
 #include "common/hooks.h"
 #include "common/json.h"
 
@@ -22,20 +20,23 @@
 static const char base64_alphabet[] =
 	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-static uint32_t image_internal_failure(struct chat_refusal *refusal)
+#define IMAGE_REFUSED \
+	1u /* a return: the request's images are refused (refusal_out says why) */
+#define IMAGE_FAILED 2u /* a return: the server failed (an internal refusal) */
+
+static uint32_t image_internal_failure(struct image_refusal *refusal)
 {
 	if (refusal != NULL) {
-		*refusal = (struct chat_refusal){ .status = HTTP_SERVER_ERROR };
+		*refusal = (struct image_refusal){ .internal = true };
 	}
-	return HTTP_SERVER_ERROR;
+	return IMAGE_FAILED;
 }
 
-static uint32_t image_refuse(struct chat_refusal *refusal, const char *code,
+static uint32_t image_refuse(struct image_refusal *refusal, const char *code,
 			     const char *message)
 {
-	*refusal =
-		(struct chat_refusal){ HTTP_BAD_REQUEST, message, code, 0, 0 };
-	return HTTP_BAD_REQUEST;
+	*refusal = (struct image_refusal){ false, message, code };
+	return IMAGE_REFUSED;
 }
 
 static uint32_t base64_digit(char letter)
@@ -48,7 +49,7 @@ static uint32_t base64_digit(char letter)
 uint32_t chat_image_url_decode(const char *url, size_t url_bytes,
 			       uint8_t *decoded, size_t decoded_capacity,
 			       size_t *byte_count_out,
-			       struct chat_refusal *refusal_out)
+			       struct image_refusal *refusal_out)
 {
 	if (url == NULL || byte_count_out == NULL || refusal_out == NULL) {
 		return image_internal_failure(refusal_out);
@@ -162,12 +163,14 @@ void chat_images_destroy(struct chat_images *images)
 
 uint32_t chat_images_prepare(const char *messages_json,
 			     size_t messages_byte_count,
-			     const struct model_prompt_spans *rendered,
+			     const struct chat_image_source *sources,
+			     uint32_t source_count,
+			     const struct image_processor *processor,
 			     struct chat_images *images_out,
-			     struct chat_refusal *refusal_out)
+			     struct image_refusal *refusal_out)
 {
-	if (messages_json == NULL || rendered == NULL || images_out == NULL ||
-	    refusal_out == NULL || rendered->image_count > IMAGE_MAX_IMAGES) {
+	if (messages_json == NULL || sources == NULL || images_out == NULL ||
+	    refusal_out == NULL || source_count > IMAGE_MAX_IMAGES) {
 		return image_internal_failure(refusal_out);
 	}
 	struct chat_images images = { 0 };
@@ -176,22 +179,20 @@ uint32_t chat_images_prepare(const char *messages_json,
 	struct json_bytes urls[IMAGE_MAX_IMAGES] = { { 0 } };
 	size_t byte_counts[IMAGE_MAX_IMAGES] = { 0 };
 	char *const scratch_bytes =
-		rendered->image_count == 0 ? NULL :
-		FAULT_POINT(chat_memory)   ? NULL :
-					     malloc(messages_byte_count);
-	if (rendered->image_count != 0 && scratch_bytes == NULL) {
+		source_count == 0	 ? NULL :
+		FAULT_POINT(chat_memory) ? NULL :
+					   malloc(messages_byte_count);
+	if (source_count != 0 && scratch_bytes == NULL) {
 		return image_internal_failure(refusal_out);
 	}
 	struct json_scratch scratch = { scratch_bytes, messages_byte_count, 0,
 					false };
-	for (uint32_t index = 0; index < rendered->image_count && result == 0;
-	     index++) {
-		const struct chat_template_image source =
-			rendered->images[index];
+	for (uint32_t index = 0; index < source_count && result == 0; index++) {
+		const struct chat_image_source source = sources[index];
 		if (source.url_begin >= source.url_end ||
 		    source.url_end > messages_byte_count ||
 		    messages_json[source.url_begin] != '"') {
-			result = HTTP_SERVER_ERROR;
+			result = IMAGE_FAILED;
 			break;
 		}
 		urls[index] = json_unescape(
@@ -199,7 +200,7 @@ uint32_t chat_images_prepare(const char *messages_json,
 			(struct json_value){ messages_json, source.url_begin,
 					     source.url_end });
 		if (scratch.is_short) {
-			result = HTTP_SERVER_ERROR;
+			result = IMAGE_FAILED;
 			break;
 		}
 		result = chat_image_url_decode(urls[index].data,
@@ -207,8 +208,7 @@ uint32_t chat_images_prepare(const char *messages_json,
 					       &byte_counts[index],
 					       refusal_out);
 	}
-	for (uint32_t index = 0; index < rendered->image_count && result == 0;
-	     index++) {
+	for (uint32_t index = 0; index < source_count && result == 0; index++) {
 		struct chat_image_input *const input = &images.images[index];
 		images.count++;
 		input->byte_count = byte_counts[index];
@@ -216,7 +216,7 @@ uint32_t chat_images_prepare(const char *messages_json,
 				       NULL :
 				       malloc(input->byte_count);
 		if (input->bytes == NULL) {
-			result = HTTP_SERVER_ERROR;
+			result = IMAGE_FAILED;
 			break;
 		}
 		result = chat_image_url_decode(urls[index].data,
@@ -230,8 +230,10 @@ uint32_t chat_images_prepare(const char *messages_json,
 		result_status status =
 			image_decode(input->bytes, input->byte_count, &rgb);
 		if (status == STATUS_OK) {
-			status = ds41f_image_grid(rgb.width, rgb.height,
-						  &input->plan);
+			status = processor == NULL ?
+					 STATUS_UNSUPPORTED :
+					 processor->plan(rgb.width, rgb.height,
+							 &input->plan);
 		}
 		if (status == STATUS_OK) {
 			input->patches =
@@ -241,14 +243,14 @@ uint32_t chat_images_prepare(const char *messages_json,
 					       sizeof(*input->patches));
 			status = input->patches == NULL ?
 					 STATUS_OUT_OF_MEMORY :
-					 ds41f_image_preprocess(
+					 processor->preprocess(
 						 &rgb, &input->plan,
 						 input->patches,
 						 input->plan.patch_elements);
 		}
 		image_rgb_destroy(&rgb);
 		if (status == STATUS_OUT_OF_MEMORY) {
-			result = HTTP_SERVER_ERROR;
+			result = IMAGE_FAILED;
 		} else if (status != STATUS_OK) {
 			result = image_refuse(
 				refusal_out,
@@ -263,7 +265,7 @@ uint32_t chat_images_prepare(const char *messages_json,
 	free(scratch_bytes);
 	if (result != 0) {
 		chat_images_destroy(&images);
-		return result == HTTP_SERVER_ERROR ?
+		return result == IMAGE_FAILED ?
 			       image_internal_failure(refusal_out) :
 			       result;
 	}
@@ -271,7 +273,8 @@ uint32_t chat_images_prepare(const char *messages_json,
 	return 0;
 }
 
-result_status chat_images_expand(struct chat_images *images, uint32_t *tokens,
+result_status chat_images_expand(struct chat_images *images,
+				 uint32_t image_token, uint32_t *tokens,
 				 uint32_t token_capacity, uint32_t *token_count)
 {
 	if (images == NULL || tokens == NULL || token_count == NULL ||
@@ -281,7 +284,7 @@ result_status chat_images_expand(struct chat_images *images, uint32_t *tokens,
 	uint32_t found = 0, expanded_count = *token_count;
 	uint32_t placeholder_positions[IMAGE_MAX_IMAGES] = { 0 };
 	for (uint32_t index = 0; index < *token_count; index++) {
-		if (tokens[index] == DS41F_IMAGE_TOKEN) {
+		if (tokens[index] == image_token) {
 			if (found >= images->count ||
 			    found >= IMAGE_MAX_IMAGES ||
 			    images->images[found].plan.token_count == 0 ||
@@ -311,7 +314,7 @@ result_status chat_images_expand(struct chat_images *images, uint32_t *tokens,
 			(size_t)trailing * sizeof(*tokens));
 		const uint32_t begin = destination - image->plan.token_count;
 		while (destination > begin) {
-			tokens[--destination] = DS41F_IMAGE_TOKEN;
+			tokens[--destination] = image_token;
 		}
 		image->token_begin = begin;
 		source = position;

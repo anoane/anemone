@@ -58,10 +58,7 @@
 #define DENSE_STEP_ROWS 0x2u
 #define DENSE_CONE_ROWS 0x4u
 #define DENSE_FLAGS (DENSE_ROW_SCALE | DENSE_STEP_ROWS | DENSE_CONE_ROWS)
-#define DS41F_INDEX_WEIGHTS_SCALE \
-	0x1p-6f /* REF:515, 555: 128^-0.5 x 32^-0.5 (CFG:34-35) in float32 */
 #define DENSE_ARGUMENT_BYTES 64u
-#define KERNEL_FILE_DENSE_LINEAR "kernel_dense_linear"
 #define KERNEL_DENSE_LINEAR_STEM "dense_linear_"
 enum dense_type_code {
 	DENSE_BFLOAT16 = 0,

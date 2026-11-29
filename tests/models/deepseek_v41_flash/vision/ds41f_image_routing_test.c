@@ -54,13 +54,12 @@ static void test_router(void)
 		.pairs_per_row = DS41F_EXPERTS_PER_ROW,
 		.job_count = TEST_ROWS * DS41F_EXPERTS_PER_ROW
 	};
-	const struct router_kernels_record base = { TEXT_KERNEL,
-						    TEXT_KERNEL,
-						    TEXT_KERNEL,
-						    TEXT_KERNEL,
-						    TEXT_KERNEL,
-						    TEXT_KERNEL,
-						    0 };
+	const struct ds41f_router_kernels_record base = {
+		TEXT_KERNEL,
+		{ TEXT_KERNEL, TEXT_KERNEL, TEXT_KERNEL, TEXT_KERNEL,
+		  TEXT_KERNEL },
+		0
+	};
 	const struct ds41f_image_routing_kernels kernels = {
 		IMAGE_KERNEL, IMAGE_WIDE_KERNEL, IMAGE_GATE_KERNEL
 	};

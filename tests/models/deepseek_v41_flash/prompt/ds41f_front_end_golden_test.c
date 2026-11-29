@@ -8,9 +8,10 @@
  * The tables file is what tools/convert/front_end_tables.py writes from the checkpoint's tokenizer.json; the golden
  * files' text states their format. Every text must give the reference's ids, and the ids its reference text back,
  * token by token; every conversation the encoder renders must give its prompt byte for byte, and the prompt its ids;
- * every one the encoder or the contract refuses must be refused. Then the longest text is encoded, and the longest
- * conversation rendered and its prompt encoded, TIMED_RUNS times each, and the medians printed. Without arguments,
- * as `make check` runs every test, it says that it compared nothing. The gate, on the workstation:
+ * every one the encoder or the contract refuses must be refused. The tables are kind 0, which the build's list reads
+ * with DeepSeek-V4.1-Flash's pre-tokenizer: every pack's tables before kinds. Then the longest text is encoded, and
+ * the longest conversation rendered and its prompt encoded, TIMED_RUNS times each, and the medians printed. Without
+ * arguments, as `make check` runs every test, it says that it compared nothing. The gate, on the workstation:
  *     front_end_tables.py write <checkpoint>/tokenizer.json <tables>
  *     make_front_end_golden.py --checkpoint <checkpoint> --output-directory <golden> --corrupt --text <files>
  *     build/<each build>/front_end_golden_test <tables> <golden>/tokenizer_golden.bin <golden>/template_golden.bin
@@ -549,6 +550,20 @@ int main(int argument_count, char **arguments)
     }
     const int tokenizer_result = compare_tokenizer_cases(tokenizer, arguments[TOKENIZER_GOLDEN_FILE]);
     const struct tokenizer_tables_header *const header = tables;
+    const struct pretokenizer *read_by = NULL;
+    for (uint32_t index = 0; index < pretokenizer_count; index++) {
+	    read_by = pretokenizer_list[index]->tables_kind ==
+				      header->pretokenizer_kind ?
+			      pretokenizer_list[index] :
+			      read_by;
+    }
+    const bool is_kind_0 = header->pretokenizer_kind ==
+				   ds41f_pretokenizer_kind_0.tables_kind &&
+			   read_by == &ds41f_pretokenizer_kind_0;
+    (void)fprintf(is_kind_0 ? stdout : stderr,
+		  "%stables kind %u, read by %s pre-tokenizer\n",
+		  is_kind_0 ? "" : "FAILED: ", header->pretokenizer_kind,
+		  is_kind_0 ? "the model's kind-0" : "another");
     bool *const added = calloc(header->vocabulary_size, sizeof(bool));
     if (added == NULL) {
 	    tokenizer_close(tokenizer);
@@ -568,8 +583,9 @@ int main(int argument_count, char **arguments)
     free(added);
     tokenizer_close(tokenizer);
     free(tables);
-    if (tokenizer_result != TEST_PASSED || template_result != TEST_PASSED || !markers_passed) {
-        return TEST_FAILED;
+    if (tokenizer_result != TEST_PASSED || template_result != TEST_PASSED ||
+	!markers_passed || !is_kind_0) {
+	    return TEST_FAILED;
     }
     (void)printf("front_end_golden_test passed\n");
     return TEST_PASSED;

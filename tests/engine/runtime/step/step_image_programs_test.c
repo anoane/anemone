@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "engine/backend/fill_records.h"
+#include "support/step_model_numbers.h"
 #include "common/hooks.h"
 #include "engine/runtime/step/step_images.h"
 #include "support/host_memory_backend.h"
@@ -94,7 +95,8 @@ int main(void)
 	struct step_driver *driver = NULL;
 	expect(step_driver_create(&test_host_memory_backend, &card,
 				  text_programs, ONE_PROGRAM, NULL,
-				  WAIT_NANOSECONDS, &driver) == STATUS_OK,
+				  &test_step_model_numbers, WAIT_NANOSECONDS,
+				  &driver) == STATUS_OK,
 	       "create base host driver");
 	if (driver != NULL) {
 		image.row_count = 1;

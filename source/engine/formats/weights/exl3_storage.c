@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * exl3_storage.c: the EXL3 stored layout: a matrix's slices and its stored byte count.
+ */
+#include "exl3_storage.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "common/status.h"
+#include "weight_format_seam.h"
+
+static uint64_t exl3_matrix_bytes(uint32_t inputs, uint32_t outputs,
+				  uint32_t bits_x2)
+{
+	return exl3_code_bytes(inputs, outputs, bits_x2) +
+	       ((uint64_t)inputs + outputs) * EXL3_HALF_BYTES;
+}
+
+result_status exl3_matrix_slice_prepare(const struct exl3_matrix_slice *slice,
+					struct exl3_slice_sizes *sizes_out)
+{
+	if (slice == NULL || sizes_out == NULL || slice->reserved_zero != 0 ||
+	    slice->input_count == 0 || slice->output_count == 0 ||
+	    slice->input_size % EXL3_TRANSFORM != 0 ||
+	    slice->output_size % EXL3_TRANSFORM != 0 ||
+	    slice->input_begin % EXL3_TRANSFORM != 0 ||
+	    slice->input_count % EXL3_TRANSFORM != 0 ||
+	    slice->output_begin % EXL3_TRANSFORM != 0 ||
+	    slice->output_count % EXL3_TRANSFORM != 0 ||
+	    slice->input_begin > slice->input_size ||
+	    slice->input_count > slice->input_size - slice->input_begin ||
+	    slice->output_begin > slice->output_size ||
+	    slice->output_count > slice->output_size - slice->output_begin ||
+	    !exl3_width_supported(slice->bits_per_weight)) {
+		return STATUS_INVALID_ARGUMENT;
+	}
+	const uint32_t bits_x2 = exl3_bits_x2(slice->bits_per_weight);
+	const struct exl3_slice_sizes sizes = {
+		.source_bytes = exl3_matrix_bytes(slice->input_size,
+						  slice->output_size, bits_x2),
+		.packed_bytes = exl3_matrix_bytes(slice->input_count,
+						  slice->output_count, bits_x2)
+	};
+	*sizes_out = sizes;
+	return STATUS_OK;
+}
+
+result_status exl3_matrix_slice_copy(const struct exl3_matrix_slice *slice,
+				     const void *source, size_t source_bytes,
+				     void *destination,
+				     size_t destination_bytes)
+{
+	if (slice == NULL) {
+		return STATUS_INVALID_ARGUMENT;
+	}
+	/* Snapshot metadata before touching a destination that may contain it. */
+	const struct exl3_matrix_slice description = *slice;
+	slice = &description;
+	struct exl3_slice_sizes sizes;
+	if (source == NULL || destination == NULL ||
+	    exl3_matrix_slice_prepare(slice, &sizes) != STATUS_OK ||
+	    sizes.source_bytes > source_bytes ||
+	    sizes.packed_bytes > destination_bytes) {
+		return STATUS_INVALID_ARGUMENT;
+	}
+	const uintptr_t source_address = (uintptr_t)source;
+	const uintptr_t destination_address = (uintptr_t)destination;
+	if (source_bytes > UINTPTR_MAX - source_address ||
+	    destination_bytes > UINTPTR_MAX - destination_address ||
+	    (source_address < destination_address + destination_bytes &&
+	     destination_address < source_address + source_bytes)) {
+		return STATUS_INVALID_ARGUMENT;
+	}
+	const unsigned char *const source_values = source;
+	unsigned char *const destination_values = destination;
+	const uint32_t bits_x2 = exl3_bits_x2(slice->bits_per_weight);
+	const uint64_t source_row_bytes =
+		exl3_code_bytes(EXL3_TILE, slice->output_size, bits_x2);
+	const uint64_t copied_row_bytes =
+		exl3_code_bytes(EXL3_TILE, slice->output_count, bits_x2);
+	const uint64_t first_code_byte =
+		(uint64_t)(slice->input_begin / EXL3_TILE) * source_row_bytes +
+		exl3_code_bytes(EXL3_TILE, slice->output_begin, bits_x2);
+	const uint32_t code_rows = slice->input_count / EXL3_TILE;
+	for (uint32_t row = 0; row < code_rows; row++) {
+		memcpy(destination_values + (uint64_t)row * copied_row_bytes,
+		       source_values + first_code_byte +
+			       (uint64_t)row * source_row_bytes,
+		       (size_t)copied_row_bytes);
+	}
+	const uint64_t source_codes =
+		exl3_code_bytes(slice->input_size, slice->output_size, bits_x2);
+	const uint64_t destination_codes = exl3_code_bytes(
+		slice->input_count, slice->output_count, bits_x2);
+	const size_t input_scale_bytes =
+		(size_t)slice->input_count * EXL3_HALF_BYTES;
+	const size_t output_scale_bytes =
+		(size_t)slice->output_count * EXL3_HALF_BYTES;
+	memcpy(destination_values + destination_codes,
+	       source_values + source_codes +
+		       (uint64_t)slice->input_begin * EXL3_HALF_BYTES,
+	       input_scale_bytes);
+	memcpy(destination_values + destination_codes + input_scale_bytes,
+	       source_values + source_codes +
+		       ((uint64_t)slice->input_size + slice->output_begin) *
+			       EXL3_HALF_BYTES,
+	       output_scale_bytes);
+	return STATUS_OK;
+}
+
+MUST_CHECK result_status exl3_stored_byte_count(
+	const struct matrix_shape_record *shape, uint64_t *byte_count_out)
+{
+	if (shape == NULL || byte_count_out == NULL ||
+	    shape->reserved_must_be_zero != 0 || shape->input_size == 0 ||
+	    shape->output_size == 0 ||
+	    shape->input_size % EXL3_TRANSFORM != 0 ||
+	    shape->output_size % EXL3_TRANSFORM != 0 ||
+	    exl3_bits_x2(shape->bits_per_weight) == 0) {
+		return STATUS_INVALID_ARGUMENT;
+	}
+	if (!exl3_width_supported(shape->bits_per_weight)) {
+		return STATUS_UNSUPPORTED;
+	}
+	/* Divide before multiplying: even the largest uint32 shapes cannot overflow. */
+	const uint64_t codes =
+		exl3_code_bytes(shape->input_size, shape->output_size,
+				exl3_bits_x2(shape->bits_per_weight));
+	const uint64_t vectors =
+		((uint64_t)shape->input_size + shape->output_size) *
+		EXL3_HALF_BYTES;
+	if (codes > UINT64_MAX - vectors) {
+		return STATUS_INVALID_ARGUMENT;
+	}
+	*byte_count_out = codes + vectors;
+	return STATUS_OK;
+}

@@ -53,6 +53,8 @@
 #include "engine/backend/backend_seam.h"
 #include "models/deepseek_v41_flash/draft/ds41f_dspark.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/formats/pack/pack.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
@@ -145,7 +147,7 @@ struct router_case {
 _Static_assert(RUBBISH_BYTES >= MOST_JOBS * EXPERT_JOB_BYTES,
 	       "rubbish fills the largest job table too");
 static uint64_t expert_offsets[TABLE_ENTRIES];
-static struct router_kernels_record router_kernels;
+static struct ds41f_router_kernels_record router_kernels;
 
 /* Whether two stretches hold the same bytes: the bits of floats, not their values. */
 static bool same_bits(const void *first, const void *second, size_t byte_count)
@@ -975,9 +977,9 @@ int main(int argument_count, char **arguments)
 						  WORK_CAPACITY,
 						  WEIGHTS_CAPACITY) &&
 			    test_linear_expect_status(
-				    router_kernels_prepare(&backend_cuda_value,
-							   card.card,
-							   &router_kernels),
+				    ds41f_router_kernels_prepare(
+					    &backend_cuda_value, card.card,
+					    &router_kernels),
 				    STATUS_OK,
 				    "the router's kernel is prepared") &&
 			    test_linear_expect_status(

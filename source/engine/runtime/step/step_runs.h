@@ -7,11 +7,13 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "engine/program/model_seam.h"
+#include "engine/program/program_records.h"
 #include "step.h"
+#include "engine/program/program_attach.h"
 #include "engine/program/step_records.h"
 
-/* Whether a step is a front step (model_seam.h): it samples nothing, whatever its program's segments. Rows checked. */
+/* Whether a step is a front step (model_program.h): it samples nothing, whatever its program's segments. Rows checked.
+ * */
 static inline bool step_is_front(const struct step_row_record *rows,
 				 uint32_t row_count)
 {
@@ -19,7 +21,7 @@ static inline bool step_is_front(const struct step_row_record *rows,
 }
 
 /* Whether a step samples nothing: a front step, or a step of a full program, whose chunks carry no row of logits in
- * this build (model_v41_program.c). Rows checked, program the step's. */
+ * this build (the model's builder). Rows checked, program the step's. */
 static inline bool step_is_headless(const struct execution_program *program,
 				    const struct step_row_record *rows,
 				    uint32_t row_count)
@@ -86,7 +88,7 @@ step_segment_count(const struct execution_program *program,
 }
 
 /* hand_off is the first not yet consumed. Metadata-only hand-offs also split runs: the driver still owns them, and
- * the front's end does (model_seam.h). The step's first run ends with its first layer: a short graph the card starts
+ * the front's end does (model_program.h). The step's first run ends with its first layer: a short graph the card starts
  * while the host still launches the next one (a graph launch costs the host about 1 us a node, on the critical path
  * at the step's start). */
 static inline uint32_t step_run_last(const struct execution_program *program,

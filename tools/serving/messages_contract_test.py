@@ -22,7 +22,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'check'))
 from metrics_vllm_test import parse as parse_metrics, compare as compare_metrics
 from messages_metrics_checks import value as metric_value, check_success, check_refusal, check_engine_error, check_error_terminal
 
-BINARY = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path('build/release/server_messages_test').resolve()
+# GENERIC_BINARY [MODEL_BINARY]: the generic fixture answers on the tests' synthetic format; a model's own fixture
+# answers in its own call syntax, MODEL_MODES' shapes among them. Without a model binary (make MODELS=) the tests of
+# those modes skip themselves.
+GENERIC = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path('build/release/server_messages_test').resolve()
+MODEL = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
+MODEL_MODES = {'invalid_tool', 'invalid_tool_metrics', 'invalid_tool_detached', 'tool_suffix', 'tool_suffix_reference',
+               'text_between', 'text_around'}
+BINARIES = [GENERIC] + ([MODEL] if MODEL is not None else [])  # the contracts both answer: tool turns, reasoning calls
+# Each fixture's native efforts, its format's scale: Messages' default (thinking enabled) and each output_config level;
+# the generic fixture's are the synthetic format's (test_prompt_format.h), the model's its own template's
+EFFORTS = {GENERIC: {'default': 50, 'low': 1, 'medium': 50, 'high': 50, 'xhigh': 50, 'max': 100}}
+if MODEL is not None:
+    EFFORTS[MODEL] = {'default': 75, 'low': 50, 'medium': 75, 'high': 75, 'xhigh': 75, 'max': 100}
 sys.argv = sys.argv[:1]
 KEY = 'alice_' + 'a' * 64
 SECOND_KEY = 'bob_' + 'b' * 64
@@ -31,7 +43,10 @@ TOOL = {'name': 'lookup', 'description': 'Find a city', 'input_schema': {'type':
 CHECKS = 0
 
 @contextlib.contextmanager
-def fixture(mode='text'):
+def fixture(mode='text', binary=None):
+    binary = binary or (MODEL if mode in MODEL_MODES else GENERIC)
+    if binary is None:
+        raise unittest.SkipTest('no model fixture binary for mode ' + mode)
     with tempfile.TemporaryDirectory(prefix='anemone_messages_') as directory:
         key = Path(directory) / 'disposable_keys'
         key.write_text(KEY + '\n' + SECOND_KEY + '\n')
@@ -40,7 +55,7 @@ def fixture(mode='text'):
             probe.bind(('127.0.0.1', 0))
             port = probe.getsockname()[1]
         with (Path(directory) / 'stderr').open('w+') as errors:
-            process = subprocess.Popen([str(BINARY), '--client-fixture', str(port), mode, str(key)],
+            process = subprocess.Popen([str(binary), '--client-fixture', str(port), mode, str(key)],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
             try:
                 deadline = time.monotonic() + 15
@@ -228,7 +243,19 @@ class MessagesContract(unittest.TestCase):
                 response.read(); connection.close()
 
     def test_tool_turns_and_stream_equivalence(self):
-        with fixture('tool') as port:
+        for binary in BINARIES:
+            with self.subTest(binary=binary.name):
+                self.tool_turns(binary)
+        with fixture('invalid_tool') as port:
+            for streamed in (False, True):
+                status, _, wire = request(port, dict(BASE, max_tokens=1024, tools=[TOOL], stream=streamed))
+                self.assertEqual(status, 200 if streamed else 500)
+                self.assertNotIn(b'message_stop', wire)
+                value = events(wire)[-1] if streamed else json.loads(wire)
+                self.assertEqual(value['error']['type'], 'api_error')
+
+    def tool_turns(self, binary):
+        with fixture('tool', binary) as port:
             messages = []
             for streamed in (False, True):
                 status, _, wire = request(port, dict(BASE, max_tokens=1024, tools=[TOOL], stream=streamed))
@@ -238,6 +265,7 @@ class MessagesContract(unittest.TestCase):
                 call = message['content'][0]
                 self.assertEqual((call['type'], call['name'], call['input']), ('tool_use', 'lookup', {'city': 'Rome'}))
                 self.assertNotIn(b'DSML', wire)
+                self.assertNotIn(b'<|call', wire)
                 history = BASE['messages'] + [{'role': 'assistant', 'content': message['content']},
                             {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': call['id'], 'content': 'ok'}]}]
                 self.assertEqual(request(port, dict(BASE, messages=history, max_tokens=1, tools=[TOOL]))[0], 200)
@@ -253,13 +281,6 @@ class MessagesContract(unittest.TestCase):
             for message in messages:
                 message.pop('id'); message['content'][0].pop('id')
             self.assertEqual(*messages)
-        with fixture('invalid_tool') as port:
-            for streamed in (False, True):
-                status, _, wire = request(port, dict(BASE, max_tokens=1024, tools=[TOOL], stream=streamed))
-                self.assertEqual(status, 200 if streamed else 500)
-                self.assertNotIn(b'message_stop', wire)
-                value = events(wire)[-1] if streamed else json.loads(wire)
-                self.assertEqual(value['error']['type'], 'api_error')
 
     def test_default_off(self):
         with fixture('disabled') as port:
@@ -491,6 +512,33 @@ class MessagesContract(unittest.TestCase):
                             self.assertEqual(request(port, dict(BASE, max_tokens=1, messages=history,
                                                                 tools=[TOOL]))[0], 200)
 
+    def test_text_between_calls_stays_replayable(self):
+        """Text between two invokes goes out as text between the calls (tolerant grammar), with text before and after
+        them too in text_around. The turn replays verbatim, as the same turn with its text first (every text block
+        joins the turn's text ahead of its calls, as Chat does), and its calls still need their results."""
+        shapes = {'text_between': ['tool_use', 'text', 'tool_use'],
+                  'text_around': ['text', 'tool_use', 'text', 'tool_use', 'text']}
+        for mode, kinds in shapes.items():
+            with self.subTest(mode=mode), fixture(mode) as port:
+                for streamed in (False, True):
+                    status, _, wire = request(port, dict(BASE, max_tokens=1024, tools=[TOOL], stream=streamed))
+                    self.assertEqual(status, 200)
+                    value = reconstruct(wire) if streamed else json.loads(wire)
+                    self.check_message(value, 'tool_use')
+                    self.assertEqual([item['type'] for item in value['content']], kinds)
+                    self.assertNotIn(b'DSML', wire)
+                    calls = [item for item in value['content'] if item['type'] == 'tool_use']
+                    texts = [item for item in value['content'] if item['type'] == 'text']
+                    self.assertEqual([item['input'] for item in calls], [{'city': 'Rome'}, {'city': 'Paris'}])
+                    self.assertIn('note', [item['text'] for item in texts])
+                    results = [{'type': 'tool_result', 'tool_use_id': item['id'], 'content': 'ok'} for item in calls]
+                    for turn, user, expected in ((value['content'], results, 200), (texts + calls, results, 200),
+                                                 (value['content'], 'next', 400)):
+                        history = BASE['messages'] + [{'role': 'assistant', 'content': turn},
+                                                      {'role': 'user', 'content': user}]
+                        self.assertEqual(request(port, dict(BASE, max_tokens=1, messages=history,
+                                                            tools=[TOOL]))[0], expected)
+
     def test_oversized_input_is_client_error(self):
         with fixture() as port:
             status, _, _ = request(port, dict(BASE, messages=[{'role': 'user', 'content': 'x' * (12 * 1024 * 1024)}]))
@@ -529,14 +577,18 @@ class MessagesContract(unittest.TestCase):
                 self.assertEqual(request(port, dict(BASE, thinking={'type': 'disabled'}))[0], 200)
 
     def test_budgeted_calls_in_reasoning_are_refused(self):
-        with fixture('reasoning_call') as port:
-            for streamed in (False, True):
-                status, _, wire = request(port, dict(BASE, max_tokens=1030, tools=[TOOL], stream=streamed,
-                    thinking={'type': 'enabled', 'budget_tokens': 1024}))
-                self.assertEqual(status, 200 if streamed else 500)
-                value = events(wire)[-1] if streamed else json.loads(wire)
-                self.assertEqual(value['error']['type'], 'api_error')
-                self.assertNotIn(b'"type":"tool_use"', wire)
+        for binary in BINARIES:
+            with self.subTest(binary=binary.name), fixture('reasoning_call', binary) as port:
+                self.budgeted_call_refused(port)
+
+    def budgeted_call_refused(self, port):
+        for streamed in (False, True):
+            status, _, wire = request(port, dict(BASE, max_tokens=1030, tools=[TOOL], stream=streamed,
+                thinking={'type': 'enabled', 'budget_tokens': 1024}))
+            self.assertEqual(status, 200 if streamed else 500)
+            value = events(wire)[-1] if streamed else json.loads(wire)
+            self.assertEqual(value['error']['type'], 'api_error')
+            self.assertNotIn(b'"type":"tool_use"', wire)
 
     def test_concurrency_queue_and_disconnect(self):
         with fixture('slow') as port:
@@ -618,7 +670,12 @@ class MessagesContract(unittest.TestCase):
                 self.assertEqual(value['usage']['output_tokens_details']['thinking_tokens'], 1024)
 
     def test_thinking_budgets_adaptive_and_switch_cache(self):
-        with fixture('reasoning') as port:
+        for binary in BINARIES:
+            with self.subTest(binary=binary.name):
+                self.thinking_budgets(binary, EFFORTS[binary])
+
+    def thinking_budgets(self, binary, efforts):
+        with fixture('reasoning', binary) as port:
             for streamed in (False, True):
                 body = dict(BASE, max_tokens=1028, thinking={'type': 'enabled', 'budget_tokens': 1024}, stream=streamed)
                 status, _, wire = request(port, body)
@@ -627,12 +684,12 @@ class MessagesContract(unittest.TestCase):
                 self.check_message(message)
                 self.assertEqual(message['content'][0]['type'], 'thinking')
                 self.assertEqual(message['content'][0]['thinking'], 'r' * 1023)
-                self.assertEqual(message['content'][0]['signature'], 'anemone-v1-effort-75')
+                self.assertEqual(message['content'][0]['signature'], 'anemone-v1-effort-' + str(efforts['default']))
                 self.assertEqual(message['content'][1], {'type': 'text', 'text': 'A'})
                 self.assertEqual(message['usage']['output_tokens_details']['thinking_tokens'], 1024)
                 self.assertEqual(message['usage']['output_tokens'], 1026)
                 self.assertNotIn(b'</think>', wire)
-            for effort, native in (('low', 50), ('medium', 75), ('high', 75), ('xhigh', 75), ('max', 100)):
+            for effort, native in ((level, efforts[level]) for level in ('low', 'medium', 'high', 'xhigh', 'max')):
                 status, _, wire = request(port, dict(BASE, max_tokens=16, thinking={'type': 'adaptive'}, output_config={'effort': effort}, stream=True))
                 self.assertEqual(status, 200)
                 message = reconstruct(wire)

@@ -3,7 +3,6 @@
 #include <string.h>
 
 #include "engine/backend/copy_records.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "step_driver.h"
 
 #define OK STATUS_OK
@@ -28,7 +27,7 @@ MUST_CHECK static result_status checkpoint_move(struct step_driver *driver,
 	    slot >= driver->programs[0]->limits.session_capacity ||
 	    boundary > driver->programs[0]->limits.context_token_limit ||
 	    boundary > driver->token_counts[slot] ||
-	    boundary % DS41F_POOLED_RATIO != 0 ||
+	    (boundary & (driver->model.kept_granule - 1u)) != 0 ||
 	    !step_pipeline_is_idle(driver)) {
 		return STATUS_INVALID_ARGUMENT;
 	}

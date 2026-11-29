@@ -9,7 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 #include "engine/runtime/scheduler/scheduler_internal.h"
 #include "support/host_memory_backend.h"
 #include "support/serving_fixture.h"
@@ -22,14 +22,14 @@
 #define DESTINATION_SLOT 1u
 #define ORDINARY_PREFIX 512u
 #define CHECKPOINT_EXTRA_ROWS 34u
-#define CHECKPOINT_PROMPT (DS41F_RING_SLOTS + CHECKPOINT_EXTRA_ROWS)
+#define CHECKPOINT_PROMPT (TEST_MODEL_RING_SLOTS + CHECKPOINT_EXTRA_ROWS)
 #define STALE_PROMPT 256u
 #define GENERATED_PAST_WINDOW 5000u
 #define CONTINUATION_ROWS 9u
 #define CONTINUATION_TOKENS 160u
 #define CONTINUATION_EVENTS (CONTINUATION_TOKENS + 1u)
-#define WINDOW_ROWS (DS41F_WINDOW - 1u)
-#define KEPT_LAG (DS41F_RING_SLOTS - DS41F_WINDOW)
+#define WINDOW_ROWS (TEST_MODEL_WINDOW - 1u)
+#define KEPT_LAG (TEST_MODEL_RING_SLOTS - TEST_MODEL_WINDOW)
 #define TOKEN_VALUES 256u
 #define TOKEN_STRIDE 37u
 #define TOKEN_TURN 101u
@@ -163,7 +163,7 @@ static struct inference_engine *opened(uint32_t depth, uint32_t draft,
 	test_serving_set_interleaved(0);
 	test_serving_set_engine(SESSION_SLOTS, depth, TEST_SERVING_MOST_ROWS,
 				draft);
-	test_serving_set_ring(DS41F_RING_SLOTS, DS41F_WINDOW);
+	test_serving_set_ring(TEST_MODEL_RING_SLOTS, TEST_MODEL_WINDOW);
 	test_serving_set_function_model(true, WINDOW_ROWS);
 	test_serving_set_function_end(UINT32_MAX);
 	test_serving_set_device_draft(false, 0);
@@ -224,7 +224,7 @@ static void live_window(unsigned char *bytes, uint32_t slot, uint32_t processed)
 	for (uint32_t index = 0; index < WINDOW_ROWS; index++) {
 		bytes[index] =
 			slot_bytes(slot)[(processed - WINDOW_ROWS + index) %
-					 DS41F_RING_SLOTS];
+					 TEST_MODEL_RING_SLOTS];
 	}
 }
 
@@ -250,8 +250,8 @@ static void test_continuations(uint32_t kind, uint32_t depth, uint32_t draft,
 	const uint32_t prompt_count = checkpoint ? CHECKPOINT_PROMPT :
 						   ORDINARY_PREFIX + 1u;
 	const uint32_t boundary = checkpoint ? (prompt_count - 1u) /
-						       DS41F_POOLED_RATIO *
-						       DS41F_POOLED_RATIO :
+						       TEST_MODEL_POOLED_RATIO *
+						       TEST_MODEL_POOLED_RATIO :
 					       ORDINARY_PREFIX;
 	struct generation_event child_events[CONTINUATION_EVENTS],
 		parent_events[CONTINUATION_EVENTS],
@@ -321,7 +321,7 @@ static void test_continuations(uint32_t kind, uint32_t depth, uint32_t draft,
 	if (checkpoint) {
 		const struct generation_command_record earlier =
 			generation_command(DESTINATION_SLOT, child_tokens,
-					   boundary - DS41F_POOLED_RATIO,
+					   boundary - TEST_MODEL_POOLED_RATIO,
 					   boundary + CONTINUATION_ROWS, 1,
 					   CHILD_TAG);
 		expect(engine_submit(engine, &earlier) ==
@@ -426,12 +426,12 @@ static void test_admission(void)
 	expect(engine_session_clone(engine, &command) ==
 		       STATUS_INVALID_ARGUMENT,
 	       "an unclosed granule is refused");
-	command.token_count = CONTEXT_TOKENS + DS41F_POOLED_RATIO;
+	command.token_count = CONTEXT_TOKENS + TEST_MODEL_POOLED_RATIO;
 	expect(engine_session_clone(engine, &command) ==
 		       STATUS_INVALID_ARGUMENT,
 	       "context bounds are checked");
 	command = valid;
-	command.token_count = ORDINARY_PREFIX + DS41F_POOLED_RATIO;
+	command.token_count = ORDINARY_PREFIX + TEST_MODEL_POOLED_RATIO;
 	expect(engine_session_clone(engine, &command) ==
 		       STATUS_INVALID_ARGUMENT,
 	       "the sampled but unprocessed last token is not reusable state");
@@ -447,7 +447,7 @@ static void test_admission(void)
 	       "reserved field stays reserved");
 	command = valid;
 	command.source_kind = SESSION_CLONE_CHECKPOINT;
-	command.token_count -= DS41F_POOLED_RATIO;
+	command.token_count -= TEST_MODEL_POOLED_RATIO;
 	expect(engine_session_clone(engine, &command) ==
 		       STATUS_INVALID_ARGUMENT,
 	       "checkpoint existence is checked at the exact requested boundary");
@@ -637,7 +637,8 @@ int main(void)
 	for (uint32_t index = 0; index < CONTEXT_TOKENS; index++) {
 		source_tokens[index] =
 			(index * TOKEN_STRIDE +
-			 index / DS41F_RING_SLOTS * TOKEN_TURN + TOKEN_FIRST) %
+			 index / TEST_MODEL_RING_SLOTS * TOKEN_TURN +
+			 TOKEN_FIRST) %
 			TOKEN_VALUES;
 		stale_tokens[index] =
 			(source_tokens[index] + STALE_TOKEN_DELTA) %

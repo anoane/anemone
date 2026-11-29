@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_program_view.h: what a test reads of a model's program (model_seam.h) to run it a segment at a time: the kind
+ * ds41f_program_view.h: what a test reads of a model's program (model_program.h) to run it a segment at a time: the
+ * kind
  * of each segment and, of a layer's segment, where its sites, its n-gram gate and its router lie and what their records
  * hold. First user: the teacher-forced harness (ds41f_teacher_forced.h). Test support: no part of the engine.
  *
@@ -15,7 +16,7 @@
  *     that holds a final collapse is the head's (at most one, on the result card, which has a logits and a result
  *     area); any other is DS41F_TEST_PROGRAM_SEGMENT_OTHER.
  *   - Each layer of layers (bit l) has its segment, which holds in this order: its attention site's mix finish and post
- *     (a layer whose segment the program's front ends, model_seam.h, goes on in the next segment of its card: the
+ *     (a layer whose segment the program's front ends, model_program.h, goes on in the next segment of its card: the
  *     two are read as one, first_segment names the first and segment the second)
  *     (without the combine), its FFN site's mix finish, one router select of one row, its FFN site's post with the
  *     combine; any other launches between them, none an embed or a final collapse. The records of the sites read
@@ -43,7 +44,7 @@
 #include "engine/backend/backend_seam.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
-#include "engine/program/model_seam.h"
+#include "engine/program/program_records.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "common/status.h"
 

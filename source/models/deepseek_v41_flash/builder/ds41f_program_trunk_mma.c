@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_program_trunk_mma.c: the BF16 tensor-core trunk forms, splits and sets (split from
- * model_v41_program.c by
- * whole items).
+ * ds41f_program_trunk_mma.c: the BF16 tensor-core trunk forms, splits and sets.
+ *
+ *
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -458,8 +458,8 @@ ds41f_trunk_mma_wide(struct ds41f_builder *b, struct kernel_launch *launch,
 
 /* --prefill_tail_rows (ds41f_tp_stage.h tail_rows): a tail program, a full (or, --prefill_front_tail, a wide)
  * program of more than 64 rows and at most the stage's tail_rows, no whole multiple of the exact plan's 256 (the
- * ladder's programs above 64 rows all are: commands.c), whose rows take the 64-row chunk's forms a 64-row group, one
- * decode TC MoE call over them and no split halves */
+ * ladder's programs above 64 rows all are: cli_engine_start.c), whose rows take the 64-row chunk's forms a 64-row
+ * group, one decode TC MoE call over them and no split halves */
 bool ds41f_tail_program(const struct ds41f_builder *b)
 {
 	const uint32_t tail = b->tp_description != NULL ?

@@ -5,7 +5,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
-#include "exl3_layout.h"
+#include "engine/formats/exl3/exl3_format.h"
 #include "exl3_tp_records.h"
 
 #define BB_EXL3_PRODUCT_KERNEL_FILE "kernel_exl3_product"
@@ -24,7 +24,7 @@ enum bb_exl3_pass {
 };
 
 struct bb_exl3_pass_description {
-	const struct bb_exl3_output_shard_plan *plan;
+	const struct exl3_output_shard_plan *plan;
 	struct exl3_expert_record record;
 	uint64_t arena_bytes;
 	uint64_t weight_offset;

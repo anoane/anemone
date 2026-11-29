@@ -1,0 +1,2000 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# DeepSeek-V4.1-Flash serving manual
+
+DeepSeek-V4.1-Flash's part of [the user manual](../../USAGE.md): its placements, quick starts, per-split values of the four axes, own knobs (an option row in its options part, or an environment variable only its units read), recipes and the compact serve-flag reference. Chapters and sections keep the user manual's numbers and anchors; the commands, the HTTP API, the axis mechanism, the engine's knobs, monitoring and troubleshooting stay in USAGE.md.
+
+## Table of contents
+
+- [2. Hardware and placement](#2-hardware-and-placement)
+  - [2.2 Placement choices](#22-placement-choices)
+  - [2.3 Native PRO arithmetic policy](#23-native-pro-arithmetic-policy)
+- [5. Quick start for every placement](#5-quick-start-for-every-placement)
+  - [5.1 TP4_EXL3: one request](#51-tp4_exl3-one-request)
+  - [5.2 TP4_PRO: original weights, one request](#52-tp4_pro-original-weights-one-request)
+  - [5.3 PP5: original weights, multiple requests](#53-pp5-original-weights-multiple-requests)
+  - [5.4 TP5: deliberate main refusals](#54-tp5-deliberate-main-refusals)
+- [7. Four-axis configuration](#7-four-axis-configuration)
+  - [7.1 Availability and meanings](#71-availability-and-meanings)
+  - [7.2 Partial selections and explicit overrides](#72-partial-selections-and-explicit-overrides)
+  - [7.3 Pinned tuple map and limits](#73-pinned-tuple-map-and-limits)
+- [8. Every knob, grouped by subsystem](#8-every-knob-grouped-by-subsystem)
+  - [8.3. Prefill and chunk planning](#83-prefill-and-chunk-planning)
+  - [8.4. Decode and scheduling](#84-decode-and-scheduling)
+  - [8.5. Draft and speculative policy](#85-draft-and-speculative-policy)
+  - [8.6. Attention, index and Engram](#86-attention-index-and-engram)
+  - [8.7. MoE and expert products](#87-moe-and-expert-products)
+  - [8.8. Tensor transport, graphs and overlap](#88-tensor-transport-graphs-and-overlap)
+  - [8.9. Precision, exactness, head and dense forms](#89-precision-exactness-head-and-dense-forms)
+  - [8.14. Original weights and PRO arithmetic](#814-original-weights-and-pro-arithmetic)
+  - [8.15. Axes and branch feature boundaries](#815-axes-and-branch-feature-boundaries)
+  - [8.16. Environment variables, debugging and sanitizers](#816-environment-variables-debugging-and-sanitizers)
+- [9. Complete recipes and measured tradeoffs](#9-complete-recipes-and-measured-tradeoffs)
+  - [9.1 C1 code: fixed-depth EXL3 THIN](#91-c1-code-fixed-depth-exl3-thin)
+  - [9.2 C8 mixed serving: BATCH with bounded decode opportunities](#92-c8-mixed-serving-batch-with-bounded-decode-opportunities)
+  - [9.3 Long context and 1M](#93-long-context-and-1m)
+  - [9.4 Fraser-style latency and long-prefill pauses](#94-fraser-style-latency-and-long-prefill-pauses)
+  - [9.5 Opt-in order3 for concurrent short residuals](#95-opt-in-order3-for-concurrent-short-residuals)
+  - [9.6 Original weights: TP4_PRO single and PP5 multiple](#96-original-weights-tp4_pro-single-and-pp5-multiple)
+  - [9.7 The exactness=exact tier: original-weight reference profile](#97-the-exactnessexact-tier-original-weight-reference-profile)
+- [15. Compact serve-flag reference](#15-compact-serve-flag-reference)
+  - [Loader and turbo replicas](#loader-and-turbo-replicas)
+  - [Memory, slots, context and 1M](#memory-slots-context-and-1m)
+  - [Prefill and chunk planning](#prefill-and-chunk-planning)
+  - [Decode and scheduling](#decode-and-scheduling)
+  - [Draft and speculative policy](#draft-and-speculative-policy)
+  - [Attention, index and Engram](#attention-index-and-engram)
+  - [MoE and expert products](#moe-and-expert-products)
+  - [Tensor transport, graphs and overlap](#tensor-transport-graphs-and-overlap)
+  - [Precision, exactness, head and dense forms](#precision-exactness-head-and-dense-forms)
+  - [Cache, prefix reuse and snapshots](#cache-prefix-reuse-and-snapshots)
+  - [HTTP server, authentication and queues](#http-server-authentication-and-queues)
+  - [Sampling, output and template controls](#sampling-output-and-template-controls)
+  - [Logging, profiling and diagnostic dumps](#logging-profiling-and-diagnostic-dumps)
+  - [Original weights and PRO arithmetic](#original-weights-and-pro-arithmetic)
+  - [Axes and branch feature boundaries](#axes-and-branch-feature-boundaries)
+  - [Additional main options in the 6 November 2026 build](#additional-main-options-in-the-6-november-2026-build)
+  - [Retained raw PP5 banked head](#retained-raw-pp5-banked-head)
+  - [Session acceptance preserves the measured route](#session-acceptance-preserves-the-measured-route)
+
+## 2. Hardware and placement
+
+DeepSeek-V4.1-Flash's placements and its PRO arithmetic policy; the machine is in [USAGE.md section 2.1](../../USAGE.md#21-the-five-card-machine).
+
+### 2.2 Placement choices
+
+| Placement | Cards and division | Weight family | Status in main and intended use |
+| --- | --- | --- | --- |
+| `tp4_exl3` / TP4_EXL3 | All 40 target layers across four CMPs; head/draft ownership follows the selected sharding knobs. PRO excluded. | EXL3 experts plus the prepared non-expert weights | In main, experimental TP admission. The principal EXL3 THIN and BATCH serving path. FP32 wire and BF16 wire are different arithmetic recipes. |
+| `tp4_pro` / TP4_PRO | Four-CMP TP prefix, layers 0–28; native PRO tail, layers 29–39, head and DSpark | Original packed FP8/FP4 family | In main. A useful original-weight single-session route. A queue depth above one is serial unless the separately gated overlap flag is enabled. Cold prefill runs at about 940 tok/s, about 5× slower than PP5's at 32K tokens (35.1 s against 7.2 s with the tables in RAM), so long prompts favour PP5. |
+| `pp5` / PP5 | Layer pipeline over the selected five cards; automatic fill or an explicit layout | Original packed FP8/FP4 family | In main, and the no-placement default. Pipeline depth and session slots determine how multiple requests occupy the stages. Qualifying multi-session DSpark serve selects depth5 when omitted; the single-slot/generate raw default stays1 and explicit depths are retained. |
+| `tp5` / TP5 | Experimental heterogeneous tensor geometry including the PRO | Original branch experiments | **Branch, not in main yet.** The main code knows the enum/name internally but refuses this geometry. Host-channel/sidecar experiments have separate gates; no production quick start is claimed. |
+| `tp2_pp2_pro` | Two-rank expert pairs and a PRO tail | Original | Additional main experimental selector. Requires relaxed/fast numerical admission and compatible cards/programs. |
+| `tp2_single_single_pro` | Two-rank prefix plus single-card companion stages and PRO tail | Original | Additional main experimental selector, with its own geometry gates; not interchangeable with TP4_PRO. |
+
+Do not combine an EXL3 map with an original-weight placement. Selecting a placement does not convert weights. The TP paths require generation or serving, DSpark or hybrid speculation, reference local CMP order, native PRO mode, context at least 16,384 and ordinary rows no greater than eight. `load` is not an admitted TP inference command. Context allocation must meet the model's alignment and state gates even where the lexical numeric range is broader.
+
+### 2.3 Native PRO arithmetic policy
+
+**The RTX PRO 6000 uses its native math by default (`--pro_emulation=0`). Outputs therefore depend on which layers it holds.** Moving the PP5 boundary can change arithmetic even with unchanged checkpoint bytes. The opt-in class-80 emulation is **`--pro_emulation=1`**. It retains class-80 summation behavior on applicable PRO paths at a reported 2–4× cost on the affected products. Current TP startup refuses nonzero emulation; use the PP5 path where that experiment is admitted. This is a numerical choice, not a device rename. Sources: `source/engine/cli/cli_options.c`, `source/engine/cli/cli_policy.h`, `Makefile`.
+
+**Not-finite values under `--pro_emulation=1`.** Finite inputs give a CMP's bits. An output fed an infinity or a not-a-number can differ: the emulation of one tensor-core instruction (the attention core, the index scan, and the EXL3 expert products once a placement puts EXL3 layers on the PRO) gives a not-a-number where a CMP gives the IEEE result, for example +infinity for one infinite operand. That not-a-number stays in the outputs the input enters, never another row's or session's. The original pack's expert and trunk products follow IEEE 754 as a CMP does, and the default native path gives the hardware's own IEEE results. Source: `source/engine/library/kernel_class_80.cuh`.
+
+## 5. Quick start for every placement
+
+These are complete argument vectors with explicit source-family paths. They include workload settings, not axis selectors. The original recipes pin an explicit layer placement where needed and retain native PRO arithmetic. Their parser checks passed; model/card/program admission is still performed when you actually launch them. The examples use 65,536-token capacity to match the cited short-window evidence rather than imply a 1M serving fit.
+
+### 5.1 TP4_EXL3: one request
+
+The THIN recipe uses fixed five-proposal DSpark, a single serving slot, 2,048-row prefill, BF16 wire and the canonical sharded head. The fixed policy is explicit: the final-main omitted-policy default can differ with configured concurrency. The example disables prefix reuse for a reproducible cold comparison. Turn reuse on deliberately after reading the cache section.
+
+
+```sh
+anemone serve --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=2048 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=2 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --card_memory_kept_free_mib=0 --draft_policy=0 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 --session_slots=1 --prefix_reuse=0 --context_tokens=65536 tokenizer.bin model.exl3map
+```
+
+Check: `quick_tp4_exl3_serve` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+
+```sh
+anemone generate --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=2048 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=2 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --card_memory_kept_free_mib=0 --draft_policy=0 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 --context_tokens=65536 messages.json tokenizer.bin model.exl3map
+```
+
+Check: `quick_tp4_exl3_generate` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+### 5.2 TP4_PRO: original weights, one request
+
+This is the original-weight serial two-flight recipe with one serving slot. Two queued flights are not evidence of concurrent CMP/PRO execution; `--tp_pipeline_overlap` is separately gated and defaults off. This final-main example selects the compatible wide-expert geometry and omits `--original_wide_experts`, which resolves to1. Explicit0 retains the slab path. Historical serial/slab measurements are not transferred to this changed wide recipe.
+
+
+```sh
+anemone serve --placement=tp4_pro --numerics=exact --cmp_order=reference --linear_profile=0 --linear_order=1 --pro_emulation=0 --card_order=0,1,3,4,2 --rows=8 --wide_rows=1024 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --draft_policy=0 --card_memory_kept_free_mib=0 --pipeline_steps=2 --official_hc_rows=0 --tp_pipeline_overlap=0 --original_chunk_core=0 --original_dense_staged=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --session_slots=1 --prefix_reuse=0 --prefill_order=0 --original_batch=0 --exl3_wide_entry=0 --tp_split_overlap=0 --tp_full_split_overlap=0 --context_tokens=65536 tokenizer.bin original.anemone
+```
+
+Check: `quick_tp4_pro_serve` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+
+```sh
+anemone generate --placement=tp4_pro --numerics=exact --cmp_order=reference --linear_profile=0 --linear_order=1 --pro_emulation=0 --card_order=0,1,3,4,2 --rows=8 --wide_rows=1024 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --draft_policy=0 --card_memory_kept_free_mib=0 --pipeline_steps=2 --official_hc_rows=0 --tp_pipeline_overlap=0 --original_chunk_core=0 --original_dense_staged=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --exl3_wide_entry=0 --tp_split_overlap=0 --tp_full_split_overlap=0 --context_tokens=65536 messages.json tokenizer.bin original.anemone
+```
+
+Check: `quick_tp4_pro_generate` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+### 5.3 PP5: original weights, multiple requests
+
+The serve example uses eight slots and omits pipeline depth, so the qualifying final-main PP5/DSpark default resolves to **five**. Explicit depth8 remains selectable and is used by the shipped original multiple-user decode axis recipe; the raw default and that explicit axis setting are distinct. Its quoted layout is one argv item; do not split it on spaces or semicolons. The generate example uses the corresponding one-slot, depth-two configuration because generate is a single request.
+
+
+```sh
+anemone serve --placement=pp5 --numerics=exact --cmp_order=reference --linear_profile=0 --linear_order=1 --pro_emulation=0 --card_order=0,1,3,4,2 --rows=8 --wide_rows=1024 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --draft_policy=0 --card_memory_kept_free_mib=0 '--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4' --official_hc_rows=0 --tp_pipeline_overlap=0 --original_chunk_core=0 --original_dense_staged=0 --original_wide_experts=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --session_slots=8 --prefix_reuse=0 --prefill_order=0 --original_batch=0 --context_tokens=65536 tokenizer.bin original.anemone
+```
+
+Check: `quick_pp5_serve` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+
+```sh
+anemone generate --placement=pp5 --numerics=exact --cmp_order=reference --linear_profile=0 --linear_order=1 --pro_emulation=0 --card_order=0,1,3,4,2 --rows=8 --wide_rows=1024 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --draft_policy=0 --card_memory_kept_free_mib=0 --pipeline_steps=2 '--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4' --official_hc_rows=0 --tp_pipeline_overlap=0 --original_chunk_core=0 --original_dense_staged=0 --original_wide_experts=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --context_tokens=65536 messages.json tokenizer.bin original.anemone
+```
+
+Check: `quick_pp5_generate` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+### 5.4 TP5: deliberate main refusals
+
+**Branch, not in main yet.** The following two forms are refusal demonstrations, not working TP5 launches. Both are checked against main and rejected before any model/GPU work. The internal text parser recognizing `tp5` does not admit the geometry. The main help intentionally omits it from the supported placement menu.
+
+
+```sh
+anemone serve --placement=tp5 --speculative=2 --rows=8 tokenizer.bin original.anemone
+```
+
+Check: `quick_tp5_serve` — expected refusal of the 6 November 2026 build: usage: anemone load|generate|serve [--card_order=1,0,2] [--numerics=exact|relaxed|fast (default exact; relaxed/fast enable fixed alternate CMP sums)] [--placement=pp5|tp4_pro|tp4_exl3|tp2_pp2_pro|tp2_ Receipt: examples.json.
+
+
+
+```sh
+anemone generate --placement=tp5 --speculative=2 --rows=8 messages.json tokenizer.bin original.anemone
+```
+
+Check: `quick_tp5_generate` — expected refusal of the 6 November 2026 build: usage: anemone load|generate|serve [--card_order=1,0,2] [--numerics=exact|relaxed|fast (default exact; relaxed/fast enable fixed alternate CMP sums)] [--placement=pp5|tp4_pro|tp4_exl3|tp2_pp2_pro|tp2_ Receipt: examples.json.
+
+
+Do not “fix” a TP5 refusal by silently substituting TP4_PRO: that changes placement and arithmetic. Use a specifically qualified Track O branch binary and its own receipt if running that research route.
+
+## 7. Four-axis configuration
+
+DeepSeek-V4.1-Flash's per-split values of the four axes, each part under the number of the USAGE.md section it belongs to; the mechanism (the axes, partial selections, overrides, bounds and help) is in [USAGE.md chapter 7](../../USAGE.md#7-four-axis-configuration).
+
+### 7.1 Availability and meanings
+
+<a id="axes-split-bases"></a>
+
+- PP5 (from original_pp_depth8): `--card_order=0,1,3,4,2 --rows=8 --wide_rows=1024 --prefill_cone=1 --step_graphs=1 --speculative=2 --draft_positions=5` and the 8/7/7/7/11 `--layout`.
+- TP4_PRO (from `original_tp_serial2`): the same knobs without the layout, plus `--draft_policy=0 --pipeline_steps=2 --original_wide_experts=0`.
+- TP4_EXL3 (from `thin_fixed`): THIN without `--draft_policy`, `--batch_core_once` and `--tp_draft_layers` (owned by category, the CLI and focus): relaxed numerics, the BF16 wire, rows 8, wide rows 2048, the cone, pipeline depth 2, step graphs, DSpark 5/5, the TC-MoE, MMA, ordered and shard knobs, zero acceptances, the 12700/2200/2700 draft costs.
+
+<a id="axes-sessions-that-fit"></a>
+
+| Sessions that fit (16 Nov 2026, v0.0.3-alpha) | 1,048,576 | 524,288 | 262,144 | 131,072 |
+|---|---|---|---|---|
+| PP5 (production's argv; the plain default serve gives the same) | 5 | 10 | 16 | 22 |
+| PP5 on v0.0.4-alpha (17 Nov 2026; the plain default serve) | 6 | 10 | 17 | 24 |
+| TP4_PRO | 1 | 3 | 7 | 12 |
+| TP4_EXL3, 2.9 bpw map | 1 | 2 | 4 | 7 |
+
+On v0.0.4-alpha a PP plan sizes its attention-core scratch by a slab and its queries by a span, which leaves 226.25 MiB more for sessions on every PP card (TP plans are unchanged). The engine's placement test at the free memory above gives PP5 6 / 10 / 17 / 24 sessions at 1M / 512K / 256K / 128K; at 256K the 17th session leaves the first card about 7.7 MiB of its budget, so a little less free memory on that card at startup gives 16.
+
+<a id="axes-original-single-user-decode"></a>
+
+For the original weights, single-user decode is fastest on GPU split TP4_PRO (pipeline depth 2, measured at 1 serving slot): pass `--placement=tp4_pro` (on serve also `--session_slots=1`, see the v0.0.8-alpha Limits in RELEASE_NOTES.md). Without `--placement`, single/decode runs on PP5: the base with concurrency=single's 6 rows (r7c g3, the fastest PP5 C1 arm) and focus=decode's arm 1, with category=code's depth 7 clamped to 5 by the 6 rows. An explicit `--placement=tp4_pro` with an exact or multiple tuple refuses.
+
+<a id="axes-route-row-basis"></a>
+
+Stage 3 changes 208 rows against the stage-2 tables. Each names its basis in the route envelope (`tools/models/deepseek_v41_flash/cli/axes_route_baseline.json`, `stage3_basis`): 16 are TP4_EXL3 exact (single or unset), the exact-FP32 arm measured on 8 Nov 2026; 8 equal r7c g3 (PP5 single/decode), 64 have the same parsed configuration as their stage-2 recipe (TP4_PRO and TP4_EXL3 single, proved by the host test that pins each omitted raw default), and 120 are unmeasured: every concurrency=balanced row under the owner's rule. Unbounded sessions then change 192 rows (`unbounded_basis: unbounded_defaults`, their stage-3 values under `stage3`, unmeasured until U6): every concurrency=balanced row (the owner's rule is the raw defaults), PP5 single and multiple (no inserted 8 slots) and TP4_EXL3 multiple (8 slots dropped, BATCH only at exactly 8 on serve); the raw defaults themselves change the geometry of every row that pins neither. The per-split confirmation (each split's balanced serve booted at the fitted N, a 1M fill per slot, C1..CN against the interim and against `--axes=off`) is not yet measured; the stage 3 GPU gate of 9-10 Nov 2026 compared the stage 3 build with the build before it at 65,536 tokens of context (TP4_EXL3 and TP4_PRO also at C1 at 1M).
+
+### 7.2 Partial selections and explicit overrides
+
+<a id="axes-exl3-complete-tuple"></a>
+
+This complete EXL3 code/balanced/single/decode tuple is accepted on main. It inserts the THIN single set, fixed draft prices (category code) and layer drafting (focus decode); this differs from the explicitly pinned quick start:
+
+
+```sh
+anemone serve --placement=tp4_exl3 --speculative=2 --rows=8 --context_tokens=65536 --category=code --exactness=balanced --concurrency=single --focus=decode tokenizer.bin model.exl3map
+```
+
+Check: `axes_c1` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+### 7.3 Pinned tuple map and limits
+
+<a id="axes-tuple-map"></a>
+
+Each non-empty knob set, per GPU split (the generated [AXES.md](../../../tools/models/deepseek_v41_flash/cli/AXES.md) holds every axis value of every split and the complete map). A set taken from a recipe is that recipe without the knobs named after it:
+
+| GPU split / axis value | Knob set and scope | GPU split (`--placement`) | Pipeline depth (`--pipeline_steps`) | Serving slots (`--session_slots`) |
+| --- | --- | --- | --- | --- |
+| PP5 exactness=exact | `original_reference_serial_m1` — the reference recipe is the whole configuration: one session, capacity 512, serial M1; no speculation or batching; concurrency single or unset | PP5 | 1 | 1 |
+| PP5 category=code | `--draft_block=7 --draft_positions=7`: depth 7, code C1/C2/C4/C8 +11.55/+1.43/+5.97/+6.88 % with focus=decode's arm 1 (r4m), +2.21/-1.74/+0.86/-1.62 % alone (r3m, C2 and C8 inside the spread) | PP5 | default | default |
+| PP5 concurrency=multiple | `original_pp_depth8` without `--prefix_reuse` (a measurement-protocol pin) and `--session_slots` (as many as fit, 6 at 1M on v0.0.4-alpha, unmeasured until U6); it yields its draft block, depth, fixed policy 0 and session acceptance to category=code and focus=decode, so its measured values run wherever those sets give none | PP5 | 8 (generate 2) | default |
+| PP5 focus=decode | `--draft_policy=1 --draft_session_acceptance=6`: arm 1, code +4.69/+8.87/+1.74/+2.44 %, prose +3.83/+3.32/+1.72/+1.74 % at C1/C2/C4/C8, structured within spread (r1m) | PP5 | default | default |
+| TP4_PRO category=code | `--draft_block=7 --draft_positions=7`: depth 7, code C1 +4.80 % with TTFT flat (r3s); clamped to 5 under focus=decode's 6 rows | TP4_PRO | default | default |
+| PP5 base (no axis flag, and every row's knobs that no set gives) | the shared knobs of PP5's measured routes, read from original_pp_depth8, less the axis-owned knobs, the protocol pins and the raw-default pins (section 7.1) | PP5 | default | default |
+| PP5 concurrency=single | `--rows=6`: r7c g3 (measured at 8 serving slots, which are no longer inserted), the fastest PP5 C1 decode arm in every genre (+1.5-1.6 % over g1), outputs identical | PP5 | default | default |
+| TP4_PRO base, and concurrency=single (empty) | `original_tp_serial2` without `--prefix_reuse`, `--session_slots` and its raw-default pins (section 7.1); category=code and focus=decode replace its draft and rows knobs where they give them; the fastest original single-user decode | TP4_PRO | 2 | default |
+| TP4_PRO focus=decode | `--draft_policy=1 --draft_session_acceptance=6 --rows=6`: arm 1 with 6 rows, C1 structured/code/prose +3.82/+14.31/+3.54 %, TTFT +12 to +27 ms (r5s) | TP4_PRO | default | default |
+| TP4_EXL3 base, and concurrency=single (empty) | `thin_fixed` without `--draft_policy`, `--batch_core_once`, `--tp_draft_layers` (owned by category, the CLI and focus) and `--session_slots` | TP4_EXL3 | 2 | default |
+| TP4_EXL3 exactness=exact | `exl3_exact_shaping`: exact numerics, the reference order, the FP32 wire, DSpark at 8 rows, one session; exact shaping on quantized weights (not official-exact); concurrency single or unset; NLL/PPL against the relaxed base on the golden corpus pending GPU evidence | TP4_EXL3 | default | 1 |
+| concurrency=balanced on every split | nothing beyond the base: the owner's rule is the raw defaults (1M context, and on serve `--session_slots=max`, the most sessions that fit, no cap, refused when none fits) | PP5 / TP4_PRO / TP4_EXL3 | default | default |
+| TP4_EXL3 concurrency=multiple | `batch_adaptive` without `--draft_policy`, `--batch_core_once`, `--tp_draft_layers`, `--batch_step_us` and `--session_slots`; the CLI gives the rate policy and core 3 on BATCH, and the floor bound keeps `--tp_draft_layers=1`; on serve only at exactly `--session_slots=8` (as measured with `--context_tokens=65536`), otherwise the concurrency=balanced row | TP4_EXL3 | 1 | default |
+| TP4_EXL3 category=code | `--draft_policy=0`: fixed draft prices (the batch_fixed code gain), no BATCH step menu (per-split x3: the menu with fixed prices lost 6.6/6.4 % at C4/C8) | TP4_EXL3 | default | default |
+| TP4_EXL3 category=prose, structured | `--batch_step_us=19500,21500,28600,30000,32000,39000,46000,58000` (generate `--batch_step_us=19500`), only with concurrency=multiple: the BATCH step menu with the rate policy, as before | TP4_EXL3 | default | default |
+| TP4_EXL3 focus=decode | `--tp_draft_layers=1`: layer drafting, +12.0/+2.9/+1.6 % C1 decode for code/prose/structured; acts on every concurrency value | TP4_EXL3 | default | default |
+
+## 8. Every knob, grouped by subsystem
+
+DeepSeek-V4.1-Flash's own knobs: an option row in its options part, or an environment variable only its units read. The admission shorthand (G0, T, B, F, D), the source of the defaults and the engine's knobs are in [USAGE.md chapter 8](../../USAGE.md#8-every-knob-grouped-by-subsystem); [USAGE.md chapter 14](../../USAGE.md#14-alphabetical-knob-index) indexes both.
+
+### 8.3. Prefill and chunk planning
+
+<a id="knob-prefill_tail_overlay"></a>
+
+#### `--prefill_tail_overlay`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Overlay tail TC MoE workspace on prefill workspace.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this when changing the planned chunk/tail path; compare cold-prefill and TTFT receipts and check the additional prepared-memory cost.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: content independent within supported text/vision gates. Exactness: use the entry's same-bits/order qualification. Concurrency: prepared THIN or BATCH geometry. Focus: prefill and TTFT; memory/decoder pauses interact. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** 320-tail workspace -244 MiB/card; same launches/bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-prefill_tail_sets"></a>
+
+#### `--prefill_tail_sets`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Run tail trunk products over their 64-row groups in one launch.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this when changing the planned chunk/tail path; compare cold-prefill and TTFT receipts and check the additional prepared-memory cost.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: content independent within supported text/vision gates. Exactness: use the entry's same-bits/order qualification. Concurrency: prepared THIN or BATCH geometry. Focus: prefill and TTFT; memory/decoder pauses interact. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rk03c 2K prompt -12 ms at320 tail, -15 ms at448; same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-prefill_dead_halves"></a>
+
+#### `--prefill_dead_halves`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0..2. **Default:** 2. **Commands:** generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Trim cone-dead sums; mode two also trims dead copies.
+
+Native help describes the selected path as: `--prefill_dead_halves=0|1|2 (default 2; 1 with the exact plan and the cone: a full program of 256 rows or more leaves the TP sums and gathers of a decoder layer's half whose outputs there the cone never reads (its last row at least 256 less the margin rows before the cone end); 2: and each sum's copies the rows before a half's first such row; the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this when changing the planned chunk/tail path; compare cold-prefill and TTFT receipts and check the additional prepared-memory cost.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: content independent within supported text/vision gates. Exactness: use the entry's same-bits/order qualification. Concurrency: prepared THIN or BATCH geometry. Focus: prefill and TTFT; memory/decoder pauses interact. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri01 mode1 Fraser -76ms,30K -68ms; joint mode7+pool+dead2 Fraser -117ms/30K -276ms; same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+### 8.4. Decode and scheduling
+
+<a id="knob-batch_context_slabs"></a>
+
+#### `--batch_context_slabs`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** generate, serve. **Placement:** EXL3 BATCH or the separately constrained original_batch pilot.
+
+**Mechanics.** Process BATCH draft context in THIN-sized eight-row slabs.
+
+**Use and interactions.** Nonzero requires batch_rows. Admission: G0; T; B; D.
+
+**Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload mix dependent. Exactness: cold-plan/row-form invariance required for a same-bits claim. Concurrency: single or multiple as admitted. Focus: decode, TTFT and prefill tradeoff. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-batch_thin_bits"></a>
+
+#### `--batch_thin_bits`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
+
+**Mechanics.** Use THIN numerical splits in BATCH trunk/head/TC-MoE products.
+
+Native help describes the selected path as: `--batch_thin_bits=0|1 (default 1; a BATCH program's rows the thin steps' bits: trunk_mma thin splits, head split 4, TC MoE short forms)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T; B.
+
+Use this within the named subsystem and retain a startup/result receipt when changing it.
+
+**Precision class:** order-changing. **Four-axis mapping:** Category: workload mix dependent. Exactness: cold-plan/row-form invariance required for a same-bits claim. Concurrency: single or multiple as admitted. Focus: decode, TTFT and prefill tradeoff. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-batch_tc_paired"></a>
+
+#### `--batch_tc_paired`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..64; semantic values: 0..64. **Default:** 0. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
+
+**Mechanics.** Pair TC MoE short forms from this many BATCH rows; zero disables pairing.
+
+Native help describes the selected path as: `--batch_tc_paired=0..64 (default 0; with it, BATCH steps of so many rows or more: the TC MoE's short forms two K slices a warp item, the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T; B.
+
+Use this within the named subsystem and retain a startup/result receipt when changing it.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: workload mix dependent. Exactness: cold-plan/row-form invariance required for a same-bits claim. Concurrency: single or multiple as admitted. Focus: decode, TTFT and prefill tradeoff. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rj01_card all compared forms identical; paired48 I640 +8.2us/call,I512 +18.4us; all tested sizes slower, kept off (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-batch_row_sets"></a>
+
+#### `--batch_row_sets`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..24; semantic values: 0,8,16,24. **Default:** 0. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
+
+**Mechanics.** Use trunk-product row sets above the grouped-row threshold.
+
+Native help describes the selected path as: `--batch_row_sets=0|8|16|24 (default 0; a BATCH step above --batch_grouped_rows: trunk products by the 1-8-row forms in sets of so many rows, the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Must be a multiple of8; used above batch_grouped_rows. Admission: G0; T; B.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: workload mix dependent. Exactness: cold-plan/row-form invariance required for a same-bits claim. Concurrency: single or multiple as admitted. Focus: decode, TTFT and prefill tradeoff. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rj02s same bits; six-shape48-row total r16/r24/r8 284.7/298.0/330.8us versus192.5us _64+reduce; all slower, kept off (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-batch_core_once"></a>
+
+#### `--batch_core_once`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..3; semantic values: 0..3. **Default:** PP5/TP4_PRO and other original placements: 2; TP4_EXL3 THIN: 3. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
+
+**Mechanics.** Compute BATCH attention core once; mode2 adds window writes and mode3 pools/deferred slots.
+
+Native help describes the selected path as: `--batch_core_once=0..3 (default 3 for tp4_exl3, 2 elsewhere; 3: pools and deferred slots; a BATCH step's core and window once over its slabs; 1: the core alone; 0: a slab at a time; the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Accepts0..3. main 39980 omitted EXL3 CLI default3 is active on eligible BATCH; other placements retain2, API description0 is separate. Explicit S code/balanced/multiple/decode selects3; other recorded S BATCH recipes retain2. S10/e4c188e fixed/core3 versus RATE2/core2 full matrix and selected8/256 pass: C8code469.537/432.990, prose382.997/450.231, structured787.722/787.726tok/s. Multiple knobs differ, so these are recipe observations, not an isolated core gain; own CPU compilation overlaps part of decode. Same24 isolated mixed core2/3 text gates pass112cross/96self with code/prose C8task-geometric+0.529%/+1.115%. N actual26 code267.308/298.437/379.376/472.154 is cross-binary. Dedicated reference/safety proofs retain their epochs. See axes.json and R&D logs of 5 Nov 2026. Admission: G0; T; B.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: workload mix dependent. Exactness: cold-plan/row-form invariance required for a same-bits claim. Concurrency: single or multiple as admitted. Focus: decode, TTFT and prefill tradeoff. Shipped resolver writes: `batch_fixed`: `3` (all/generate); `batch_adaptive`: `2` (all/generate); `batch_session`: `2` (all/generate); `thin_fixed`: `2` (all/generate); `batch_compromise`: `2` (all/generate); `thin_full_layers`: `2` (all/generate).
+
+**Measured effect.** rj03p BATCH48 grouped48: 43.63 -> 43.02/42.41 ms at1/2 (-1.4/-2.8%), same bits; gsj06a 84/84 texts, 24..48-row programs -2.1..-4.3% (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-batch_grouped_rows"></a>
+
+#### `--batch_grouped_rows`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..48; semantic values: 0..48. **Default:** 16. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
+
+**Mechanics.** Use grouped THIN trunk forms through this BATCH row count.
+
+Native help describes the selected path as: `--batch_grouped_rows=0..48 (default 16; with it, a BATCH step of 9 to so many rows: trunk products by the 1-8-row forms over its row groups of 8, one launch, the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T; B.
+
+Use this within the named subsystem and retain a startup/result receipt when changing it.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: workload mix dependent. Exactness: cold-plan/row-form invariance required for a same-bits claim. Concurrency: single or multiple as admitted. Focus: decode, TTFT and prefill tradeoff. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rj03p BATCH48 grouped16 38.44 versus grouped48 43.63 ms (-11.9%); same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+### 8.5. Draft and speculative policy
+
+<a id="knob-tp_draft_shards"></a>
+
+#### `--tp_draft_shards`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Shard draft head, Markov projection and sampler with the target head.
+
+**Use and interactions.** Requires tp_head_shards=1. Admission: G0; D.
+
+**Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_draft_layers"></a>
+
+#### `--tp_draft_layers`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Tensor-parallelize the draft model's three layers.
+
+**Use and interactions.** Requires TP4_EXL3, BF16 wire, draft shards and replicated_embedding; BATCH additionally draft_rows and wide_head. Admission: G0; D.
+
+**Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `0` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
+
+**Measured effect.** Measured S06/d71cd05 trueTHIN at65536, changing only layers0->1 with wide2048/pipeline2: code230.959->258.683(+12.0%), prose158.954->163.601(+2.9%), structured330.108->335.422(+1.6%)tok/s; selected8/256 and15MiaAI signatures pass. Cold3909->3904tok/s; Fraser median1379.40->1385.25ms(+5.85), worst1395.10->1390.00ms(-5.10). Strict zero-margin median gate fails; no balanced promotion or1M extrapolation. FreshTHIN mixed112self/96cross signatures pass; native decode during incomplete prefill is not observed. S10 same-source pair scheduled. Earlier probe07 5-10%C4/C8 andengab21 20.54->20.46ms remain different joint epochs (R&D log and the GNmac port's gap analysis, 2 Nov 2026; S evidence/gxf_s06_single_tp_draft_decode_summary_v1.json). S xf18 matched frozenS10/e4c188e trueTHIN2048/pipeline2 at65K: layers0->1 code230.347->258.344tok/s(+12.15%),prose158.591->163.744,structured332.793->338.442; Fraser median/worst1381.35/1390.70->1384.35/1393.90ms, strict no-worse FAIL. Full selected8/256 and15MiaAI signatures per arm pass; minfree3181->823MiB. Only code/balanced/single/decode selects1; balanced focus keeps0. No layer1 1M fit or full-logit/all-width identity inference (evidence/gxf_s10_single_layers0_strict_xf18_v1.json; layers1 counterpart). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-batch_draft_rows"></a>
+
+#### `--batch_draft_rows`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
+
+**Mechanics.** Batch verifier draft rows into the BATCH program.
+
+**Use and interactions.** Nonzero requires batch_rows; with draft_shards it requires draft_layers; device draft layers also need wide_head. Admission: G0; B; D.
+
+**Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `batch_compromise`: `1` (all/generate).
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-batch_wide_head"></a>
+
+#### `--batch_wide_head`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
+
+**Mechanics.** Use the wide target head for BATCH verification.
+
+**Use and interactions.** With tp_head_mma=1 and batch_thin_bits=0, wide and per-slab heads use different split geometry. Nonzero requires BATCH; no isolated speed or quality claim (ds41f_program_head.c). Admission: G0; T; B.
+
+**Precision class:** order-changing; same bits with batch_thin_bits=1 in the retained recipe. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `batch_compromise`: `1` (all/generate).
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-batch_draft_slots_head"></a>
+
+#### `--batch_draft_slots_head`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
+
+**Mechanics.** Run one verifier's draft head across eight slots at each position.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; B; D.
+
+Use this in a controlled proposal/verification experiment; retain a fixed-policy baseline and compare selected target logits as well as acceptance and rate.
+
+**Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-draft_bf16_rows"></a>
+
+#### `--draft_bf16_rows`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** generate/serve with corresponding drafter; all placements where admitted.
+
+**Mechanics.** Use BF16 rows for draft attention products.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; D.
+
+Use this in a controlled proposal/verification experiment; retain a fixed-policy baseline and compare selected target logits as well as acceptance and rate.
+
+**Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** gsj10/12 versus07/08: prose C1 +2.6%, C8 -1.7%; code C1 -0.65%, C2 -2.5%; draft-only, 126/126 texts (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-batch_draft_wide"></a>
+
+#### `--batch_draft_wide`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..3; semantic values: 0..3. **Default:** 3. **Commands:** generate, serve. **Placement:** TP4_EXL3 BATCH.
+
+**Mechanics.** Widen draft work: one sums/posts, two products, three cores.
+
+Native help describes the selected path as: `--batch_draft_wide=0..3 (default 3; a batched draft's sums and posts, 2: and products, over all its rows at once, same bits; 3: and cores, whole blocks, drafts only)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; B; D.
+
+Use this in a controlled proposal/verification experiment; retain a fixed-policy baseline and compare selected target logits as well as acceptance and rate.
+
+**Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** gsl05l3 level3 codeC8 641.6tok/s, proseC2/C4/C8 280.9/437.6/496.4; fixed-target texts retained; level3 became default after rl08 refs/window (R&D log, 4 Nov 2026). Joint epoch; isolated percentage not inferred. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-draft_bf16_operands"></a>
+
+#### `--draft_bf16_operands`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** generate/serve with corresponding drafter; all placements where admitted.
+
+**Mechanics.** Use BF16 operands for class-80 draft quantized products.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; D.
+
+Use this in a controlled proposal/verification experiment; retain a fixed-policy baseline and compare selected target logits as well as acceptance and rate.
+
+**Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** gsl03e serving proseC1 +0.1%, no BATCH win; THIN generate +5.9% in scoped probe, draft-only (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+### 8.6. Attention, index and Engram
+
+<a id="knob-tp_attention_owner"></a>
+
+#### `--tp_attention_owner`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** exact original TP4_PRO, FP32 wire.
+
+**Mechanics.** Keep experimental TP4 attention state on its owning rank.
+
+**Use and interactions.** Nonzero requires original TP4_PRO, numerics=exact and FP32 wire; other placements refuse it at startup. Admission: G0; T.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_exact_dense"></a>
+
+#### `--tp_exact_dense`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use exact output-sharded attention dense products on the FP32 EXL3 recipe.
+
+**Use and interactions.** Active only TP4_EXL3 with FP32 wire; ignored on BF16/other placements. Admission: G0; T.
+
+**Precision class:** same bits (FP32 exact recipe). **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** xdense01: same-bits exact dense shards; isolated whole-workload speed unmeasured (R&D log, 2 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_gather_balance"></a>
+
+#### `--tp_gather_balance`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..3; semantic values: 0 off;1 all chunk gathers;2 wide only;3 weighted by rank width. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Assign chunk index/router work to narrower expert ranks (four policies).
+
+Native help describes the selected path as: `--tp_gather_balance=0..3 (default 0; tp4_exl3: a chunk's index scans and router rows by the 512-column expert ranks alone, the same bits; 2: wide steps' alone; 3: the 640-column ranks 3/16 each, the 512-column ones the rest)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to test the named state/index work reduction; check live positions, row geometry and canonical state equality.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rc04 mode1 Fraser1.857 ->1.914s (+3.1%, slower), IDENTICAL; ri05 mode3 30K8.488 ->8.598s (+110ms), identical (R&D logs, 2-4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_pool_chunk"></a>
+
+#### `--tp_pool_chunk`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Prepare pooled entries/keys before chunk-slab scans.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to test the named state/index work reduction; check live positions, row geometry and canonical state equality.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rc02ab 30K prefill 9.828 -> 9.430 s; same bits (R&D log, 2 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_pool_gather"></a>
+
+#### `--tp_pool_gather`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Partition pooled-source compressor rows over ranks and gather results.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to test the named state/index work reduction; check live positions, row geometry and canonical state equality.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri01 same bits; standalone speed unmeasured (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_router_first_whole"></a>
+
+#### `--tp_router_first_whole`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Compute first-half router rows on every rank without gathering.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to test the named state/index work reduction; check live positions, row geometry and canonical state equality.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri01 with joint/dead/pool:30K +54ms, Fraser neutral; identical, kept off (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_queries_piece"></a>
+
+#### `--tp_queries_piece`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Project wide-program queries by piece alongside wq_b.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to test the named state/index work reduction; check live positions, row geometry and canonical state equality.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri05 30K prompt -77 ms; same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_index_span"></a>
+
+#### `--tp_index_span`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Scan/select a span of chunk index rows per launch.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to test the named state/index work reduction; check live positions, row geometry and canonical state equality.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri05 30K prompt -51 ms; same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_core_compact_halves"></a>
+
+#### `--tp_core_compact_halves`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Write split-half core results into compact wo_a rows.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to test the named state/index work reduction; check live positions, row geometry and canonical state equality.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri06 -9/-11 ms on prompt controls; same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_chunk_core"></a>
+
+#### `--tp_chunk_core`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Run a chunk's attention core over the whole chunk.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to test the named state/index work reduction; check live positions, row geometry and canonical state equality.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** pf16 30K prefill18.93 ->17.80 s; same bits (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_core_heads"></a>
+
+#### `--tp_core_heads`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..64; semantic values: 0,8,..64. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Limit attention-core heads per block; zero uses the measured rule.
+
+Native help describes the selected path as: `--tp_core_heads=0|8|16 (default 0; the attention core's blocks of at most so many heads, the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Must be a multiple of8; zero chooses per-shape policy. Admission: G0; T.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rj03p THIN C1 20.23 -> 20.22 ms at8 (-0.05%, noise), same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+### 8.7. MoE and expert products
+
+<a id="knob-exl3_expert_parts"></a>
+
+#### `--exl3_expert_parts`
+
+**Type/range:** unsigned32 decimal scalar; parser 4..8; semantic values: 4 or8. **Default:** 4. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Choose four reference or eight alternate expert product parts.
+
+Native help describes the selected path as: `--exl3_expert_parts=4|8 (default 4; tp4_exl3 uses four CMPs, exact wire by default; 8 requires relaxed/fast numerics)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Only4 or8;8 requires TP4_EXL3, numerics relaxed/fast, reference CMP order and FP32 wire. Admission: G0; T.
+
+**Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-exl3_fast_products"></a>
+
+#### `--exl3_fast_products`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use wide-kernel EXL3 products instead of the retained chain.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this only in the corresponding product family; compare numerical records and whole-request performance, not only a single kernel timer.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-exl3_wide_entry"></a>
+
+#### `--exl3_wide_entry`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Run each chunk's EXL3 experts once over the full chunk.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this only in the corresponding product family; compare numerical records and whole-request performance, not only a single kernel timer.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-exl3_tc_moe"></a>
+
+#### `--exl3_tc_moe`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use GNmac-style tensor-core EXL3 routed MoE products.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this only in the corresponding product family; compare numerical records and whole-request performance, not only a single kernel timer.
+
+**Precision class:** precision up (hi/lo operands); changed sums. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
+
+**Measured effect.** tcmoe02 matches GNmac/Curtis at6/12/36/43/48/64 rows;48-row I6401490 versus1544us. engab03 joint TC-MoE+head:163.4 versus138.6 tok/s; only11/256 target tokens agree with old recipe (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-exl3_tc_product_blocks"></a>
+
+#### `--exl3_tc_product_blocks`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..592; semantic values: 0..592. **Default:** 0. **Commands:** load, generate, serve. **Placement:** effective EXL3 TC-MoE THIN/BATCH product path; FULL/WIDE unchanged; no extra placement gate.
+
+**Mechanics.** Override the two EXL3 TC-MoE product grids in THIN/BATCH programs.
+
+Native help describes the selected path as: `--exl3_tc_product_blocks=0..592 (default 0: decode TC products use 148 blocks; same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Parser accepts0..592 for load/generate/serve, with no extra placement gate. Zero retains the existing148-block grid; positive values replace only gate/up and down grid[0] in eligible EXL3 TC-MoE THIN/BATCH programs. FULL/WIDE grids and each item's arithmetic/owners/folds remain unchanged; inert outside that prepared path. Same-bits geometry control. Current axes leave0; nonzero is a raw tuning override, not an automatically selected faster form (S main.c:751; model_v41_program.c:2935). Admission: G0; T.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `0` (all/generate); `batch_adaptive`: `0` (all/generate); `batch_session`: `0` (all/generate); `thin_fixed`: `0` (all/generate); `batch_compromise`: `0` (all/generate); `thin_full_layers`: `0` (all/generate).
+
+**Measured effect.** N xd06 fixed5 BATCH8/one-verifier pilot at 150 W: grids148/74/222/296 give structured318.94/279.34/322.29/323.94, code245.93/212.46/245.48/247.53 and prose156.35/134.60/156.36/157.53 tok/s. All400/95/400 selected records agree. This is an inherited pilot, not a native180W/full-serving or fresh S measurement. main 242e6ef merges the selector with default0 (retained148-block grid); no axis selects a nonzero override (packet R&D log, 4 Nov 2026 19:56; source model_v41_program.c:2935). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-exl3_expert_rotation"></a>
+
+#### `--exl3_expert_rotation`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0 fixed chunks;1 four-way rotation;2 three-way rotation. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Rotate per-expert TC chunks across four ranks or three non-head ranks.
+
+Native help describes the selected path as: `--exl3_expert_rotation=0|1|2 (default 0; with --exl3_tc_moe=1: 1 rank r of layer L holds chunk (r + L + e) % 4 of expert e (Morrow's); 2 rank 0 chunk 0, ranks 1-3 three ways: other TP order-changing)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Nonzero requires TP4_EXL3, BF16 wire, TC MoE and four expert parts. Admission: G0; T.
+
+**Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rb02 rotation2 about1%30K gain with changed numerics; rotation1 OOM on old57.9GB/card recipe. Not a current fit guarantee (R&D logs, 2-3 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_router_mma"></a>
+
+#### `--tp_router_mma`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0 dense;1 BATCH router MMA;2 also prefill routers. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use split-K tensor-core BATCH router products (two alternate modes).
+
+Native help describes the selected path as: `--tp_router_mma=0|1|2 (default 0; 2: prefill steps' routers too; tp4_exl3 BF16 recipe: a BATCH step's router (9-64 rows) by split-K BF16 tensor-core MMAs and a fixed-order reduce, GNmac's router class; another order than the dense one)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this only in the corresponding product family; compare numerical records and whole-request performance, not only a single kernel timer.
+
+**Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** dense02 48-row router60.4 ->25.6us, maxscore-relative error6e-7 (other order-changing); rb02 mode2 about1% 30K gain in old joint recipe (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-exl3_tcp_two_blocks"></a>
+
+#### `--exl3_tcp_two_blocks`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Launch prefill TC MoE products at two blocks per multiprocessor.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this only in the corresponding product family; compare numerical records and whole-request performance, not only a single kernel timer.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri03 2048-row product call -15%, Fraser first token -17 ms; same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+### 8.8. Tensor transport, graphs and overlap
+
+<a id="knob-tp_graph_parts"></a>
+
+#### `--tp_graph_parts`
+
+**Type/range:** unsigned32 decimal scalar; parser 1..8; semantic values: 1..8. **Default:** 1. **Commands:** load, generate, serve. **Placement:** all TP placements; PP ignores this tensor control.
+
+**Mechanics.** Partition each card's graph behind the prefill cone.
+
+Native help describes the selected path as: `--tp_graph_parts=1..8 (default 1; TP: a card's step graph behind the prefill cone in this many parts, so that a step begins after a smaller launch; the same launches in the same order, the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri05 parts8:30K8.488 ->8.871s (+383ms, slower), identical (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_ordered_wide"></a>
+
+#### `--tp_ordered_wide`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use ordered-wide attention trunk products for EXL3 prefill.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_graph_branches"></a>
+
+#### `--tp_graph_branches`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0..2. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Branch shared-expert work beside routed experts; mode two includes BATCH.
+
+Native help describes the selected path as: `--tp_graph_branches=0|1|2 (default 1; tp4_exl3 with --exl3_tc_moe=1: a thin layer's shared expert a step-graph branch beside its routed experts, joined by the ring, as GNmac's auxiliary stream, the same bits; 2: BATCH steps' too; 0: one chain)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** engab18 C1 round -0.34 ms; same bits (R&D log, 3 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_piece_rings"></a>
+
+#### `--tp_piece_rings`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Exchange BF16 wide results over 64-row pieces instead of eight-row slabs.
+
+**Use and interactions.** Changes ring ownership/order when tp_ring_column_owners=0; retain column_owners=1 for the same-bits recipe. BF16 TP exchange only; no isolated performance claim. Admission: G0; T.
+
+**Precision class:** order-changing; same bits scoped to column-owner recipe. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_trunk_shape_slices"></a>
+
+#### `--tp_trunk_shape_slices`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use the measured slice count per THIN trunk shard shape; zero forces four.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** trunk01 ordered chains maxdiff0 at1..16 slices; engab02 same tokens,255token2.032 ->1.975s (+2.9% rate). Six-row wkv25.6 ->15.4us (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_bf16_slab_rings"></a>
+
+#### `--tp_bf16_slab_rings`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use BF16 slab-ring attention sums instead of whole-row FP32 accumulation.
+
+**Use and interactions.** BF16 rings only; inert with FP32 wire. BATCH/thin-tail forms already retain slab-ring completion. For wider attention, enabling this changes intermediate rounding versus FP32 whole-row accumulation (ds41f_program_gathers.c). Admission: G0; T.
+
+**Precision class:** lossy (BF16 intermediate sums); order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_wide_exchange"></a>
+
+#### `--tp_wide_exchange`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..5; semantic values: 0 legacy;1 push;2 owner sums;3 owner rings;4 CE owner sums;5 CE rings. **Default:** 5. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Choose wide transport: push, slab rings, owner sums or copy-engine rings.
+
+Native help describes the selected path as: `--tp_wide_exchange=0|1|2|3|4|5 (default 5 with --tp_split_overlap=1: pf19 30K-token prefill 14.80 s against 19.08, identical; 4: the owner sums' bytes moved by copy engines; 5: 4 and the FFN's slab rings as copy-engine owner ring sums; both the same bits; was 2; tp4_exl3 BF16 recipe: a chunked piece's sums: 2 each rank sums its shard of rows, half the push's bytes (pf07: 30K-token prefill 22.05 -> 18.85 s, the same bits); 1 the ordered push by many CTAs; 3: 2 and the FFN's slab rings as one exchange a piece (the same bits, slower: 23.25 s); 0: one CTA)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** pf19 CE owner sums/overlap: 30K prefill19.08 ->14.80 s; joint recipe (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_split_overlap"></a>
+
+#### `--tp_split_overlap`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..7; semantic values: 0 off;1 overlap;2 serial;3 attention;4 FFN;5 pipeline;6 joint;7 joint down. **Default:** 7. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Overlap layer halves and wide exchange with a chosen split schedule.
+
+Native help describes the selected path as: `--tp_split_overlap=0..7 (default 7: 6 with that call's gate/up tiles over both halves and its down GEMM and combine a half each, the first half's FFN sums beside the second's down, same bits; 6: 5 with one expert call a chunk, same bits; 5: pf25 14.54 -> 12.92 s, identical; tp4_exl3 BF16 recipe: a chunked step's layer from wo_a on in two halves of its rows, each half's sums as a graph side run beside the other half's work (Morrow's PREFILL_REDUCE_OVERLAP on step graphs), the same bits; 2: the halves one behind the other; 3: only the attention's sums beside work; 4: only the FFN's; 5: 1 with the attention in halves too, each layer's last sums beside the next layer's first half, the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri01 same bits; earlier mode6 rb02 12.370 ->12.057 s (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_split_least_rows"></a>
+
+#### `--tp_split_least_rows`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..2048; semantic values: 0..2048. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Run chunks below this row count whole instead of split.
+
+Native help describes the selected path as: `--tp_split_least_rows=N (default 0; fewer rows unsplit)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `512` (all/generate); `batch_adaptive`: `512` (all/generate); `batch_session`: `512` (all/generate); `batch_compromise`: `512` (all/generate).
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_launch_trims"></a>
+
+#### `--tp_launch_trims`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Remove redundant ring-input copies and wo_b quantization launches.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rd04-series BATCH12 launches/card2112 ->1906 across retained trim package; reference identity qualified before windows; no isolated percentage inferred (R&D log, 2 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_full_split_overlap"></a>
+
+#### `--tp_full_split_overlap`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..7; semantic values: 0 inherit;1..7 as tp_split_overlap. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Override full-program split overlap; zero inherits tp_split_overlap.
+
+Native help describes the selected path as: `--tp_full_split_overlap=0..7 (default 0: --tp_split_overlap's; the full steps' mode, the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_replicated_embedding"></a>
+
+#### `--tp_replicated_embedding`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Embed input rows on every rank instead of handing off rank zero.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_ring_column_owners"></a>
+
+#### `--tp_ring_column_owners`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Assign BF16 ring ownership by column quarter for batch-independent addition order.
+
+Native help describes the selected path as: `--tp_ring_column_owners=0|1 (default 1; the BF16 ring sums' owners the quarters of each row, so a row's sum does not depend on its place in the step or the step's rows: other bits than 0)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
+
+**Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** mc_check2 refs since7f9c389: 30K41eeb9c16e10, Fraser f49e8badff47; different from old row-owner sums (the R&D pipeline notes, 5 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+### 8.9. Precision, exactness, head and dense forms
+
+<a id="knob-tp_head_shards"></a>
+
+#### `--tp_head_shards`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Shard target head products and sampling over TP4_EXL3 ranks.
+
+**Use and interactions.** Nonzero requires TP4_EXL3; enables tp_draft_shards. Head-MMA activation depends on the combined head strategy. Canonical THIN uses head_shards1/head_stream1/draft_shards1 and draft_layers0. S06 holds these head flags equal and changes only draft_policy0 to1: all8 IDs agree but6 selected F32 logits differ (max about7.63e-5). Policy1 MD5ff1489cffe4194bb52fe36eef08056c9 also equals S04gxf15's older unsharded policy1 file. Neither comparison isolates the head or sharding. N confirms the stored field is the target sampler global_logit; THIN1/THIN8 and small dense-stream/eligible multirow head-MMA dispatch are concrete possible boundaries, not attribution without matching committed-token operands/kernel/arguments. Earlier target widths remain possible causes. This is not a full-vocabulary comparison or an established invariant balanced-runtime form. Current policy1 speed is unmeasured (R&D log, 5 Nov 2026 04:38; R&D log, 5 Nov 2026 05:12; R&D log, 5 Nov 2026 05:19). Admission: G0; T.
+
+**Precision class:** same bits for an unchanged product form; order-changing when a different head form is activated. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_head_stream"></a>
+
+#### `--tp_head_stream`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use the dense-stream target head products.
+
+**Use and interactions.** Nonzero requires TP4_EXL3. Head-MMA activation depends on the combined head strategy. Canonical THIN uses head_shards1/head_stream1/draft_shards1 and draft_layers0. S06 holds these head flags equal and changes only draft_policy0 to1: all8 IDs agree but6 selected F32 logits differ (max about7.63e-5). Policy1 MD5ff1489cffe4194bb52fe36eef08056c9 also equals S04gxf15's older unsharded policy1 file. Neither comparison isolates the head or sharding. N confirms the stored field is the target sampler global_logit; THIN1/THIN8 and small dense-stream/eligible multirow head-MMA dispatch are concrete possible boundaries, not attribution without matching committed-token operands/kernel/arguments. Earlier target widths remain possible causes. This is not a full-vocabulary comparison or an established invariant balanced-runtime form. Current policy1 speed is unmeasured (R&D log, 5 Nov 2026 04:38; R&D log, 5 Nov 2026 05:12; R&D log, 5 Nov 2026 05:19). Admission: G0; T.
+
+**Precision class:** same bits for an unchanged product form; order-changing when a different head form is activated. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_head_mma"></a>
+
+#### `--tp_head_mma`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use tensor-core target-head products on the BF16 recipe.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to compare a specific numerical form against a pinned control. A matching output string is insufficient for an arithmetic-identity claim.
+
+**Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
+
+**Measured effect.** head01/02:48-row443 versus dense_stream4642us, relative difference<=1e-5; split-K head8 284..291us at1/6/8 rows. Changes old target numerics; not a same-bits toggle (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_trunk_mma"></a>
+
+#### `--tp_trunk_mma`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Use tensor-core BF16-row trunk products on the BF16 recipe.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to compare a specific numerical form against a pinned control. A matching output string is insufficient for an arithmetic-identity claim.
+
+**Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
+
+**Measured effect.** relbench02 six-row wq_a16.38 versus reference21.50us; BATCH12 wq_a95.2 ->23.6us. Fixed alternate sums; old-target equality not established (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_trunk_mma_fused"></a>
+
+#### `--tp_trunk_mma_fused`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Sum trunk MMA split partials inside the 64-row kernel.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to compare a specific numerical form against a pinned control. A matching output string is insufficient for an arithmetic-identity claim.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rj03p BATCH48: 38.44 -> 42.98 ms (+11.8%, slower), same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_trunk_mma_thin_splits"></a>
+
+#### `--tp_trunk_mma_thin_splits`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Give 64-row trunk MMA products the THIN split geometry.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to compare a specific numerical form against a pinned control. A matching output string is insufficient for an arithmetic-identity claim.
+
+**Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-dense_skinny_bf16"></a>
+
+#### `--dense_skinny_bf16`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..8; semantic values: 0 retain default;1/4/8 outputs per block (other CLI-range values fail preparation). **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Tile BF16 skinny dense outputs per block above 48 rows; zero retains wide form.
+
+Native help describes the selected path as: `--dense_skinny_bf16=0|4|8 (default 0; tp4_exl3 class 80: the BF16 skinny dense products above 48 rows at so many outputs a block, not 1; the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to compare a specific numerical form against a pinned control. A matching output string is insufficient for an arithmetic-identity claim.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-dense_skinny_f32"></a>
+
+#### `--dense_skinny_f32`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..8; semantic values: 0 retain default;1/4/8 outputs per block (other CLI-range values fail preparation). **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Tile FP32-weight skinny dense outputs per block above 48 rows.
+
+Native help describes the selected path as: `--dense_skinny_f32=0|1|8 (default 0: 4; the float32-weight ones (routers) alike)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to compare a specific numerical form against a pinned control. A matching output string is insufficient for an arithmetic-identity claim.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** ri05 mode1:30K8.488 ->8.694s (+206ms, slower), Fraser1.459s; identical (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-dense_staged"></a>
+
+#### `--dense_staged`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..64; semantic values: 0,8,16,32,64. **Default:** 16. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Stage wide dense-product inputs with a selectable output-block width.
+
+Native help describes the selected path as: `--dense_staged=0|8|16|32|64 (default 16: a wide dense product's 8-row group staged once in shared memory for the selected number of outputs, each output's sums as before: the same bits; 0 the wide forms)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Admits0/8/16/32/64; nonzero must be a supported power of two. M leaves default16; wider standalone wins do not qualify a whole-model promotion. Admission: G0; T.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rk05 2K prompt1.175 ->1.150 s; Fraser1.393 ->1.385 s, 30K equal; same bits (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_front_branch"></a>
+
+#### `--tp_front_branch`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0..2. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Branch THIN attention mix coefficients; mode two also branches FFN coefficients.
+
+Native help describes the selected path as: `--tp_front_branch=0|1|2 (default 0; a thin step's attention mix coefficients a graph branch beside the site; 2: the FFN site's too; the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
+
+Use this to compare a specific numerical form against a pinned control. A matching output string is insufficient for an arithmetic-identity claim.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** rj03p THIN C1 round 20.23 -> 19.94 ms (-1.4%), same bits; level2 20.12 ms (R&D log, 4 Nov 2026). S default remains0. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_decode_round_once"></a>
+
+#### `--tp_decode_round_once`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** TP4_EXL3 THIN/BATCH.
+
+**Mechanics.** Sum published BF16 target partials in ascending-rank FP32 and round the result once.
+
+**Use and interactions.** Nonzero startup requires TP4_EXL3, BF16 wire, tp_wide_exchange>=2 and wide_rows>8. Effective only on non-draft THIN/BATCH target completion, including prompt tails using those forms; draft and FULL/WIDE collectives retain old arithmetic. Preparation requires a BF16 four-rank ring, direct shared channels, BF16 payloads, no parallel publisher/local stub/host incoming routes; otherwise refuses. Enabled completion bypasses the old BF16 ring/CE completion paths, preserves READY/DONE sequencing, adds BF16 rank partials in ascending-rank FP32 and rounds once. Changes target bits; independent references required. Default0/current axes retain old sums; nonzero is a raw research option with no active exact/balanced/fast mapping (S main.c:1236; model_v41_program.c:1858). Admission: G0; T.
+
+**Precision class:** precision up; changed target bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `0` (all/generate); `batch_adaptive`: `0` (all/generate); `batch_session`: `0` (all/generate); `thin_fixed`: `0` (all/generate); `batch_compromise`: `0` (all/generate); `thin_full_layers`: `0` (all/generate).
+
+**Measured effect.** N xd09_v7 same24/core2, RATE2/session0/learn1/costs14300,0,690 three-pass C1/C8 control0/candidate1/repeat0 tests pass each arm's 72 concurrent plus15 C1 text/native-count/finish comparisons per genre and exact control repeat. Candidate prose differs from legacy; code/structured match in these fixtures. Structured rates334.877/782.980 ->269.850/584.648, code241.247/448.561 ->198.730/345.576, prose170.027/469.349 ->139.366/351.201 tok/s (C1/C8). Candidate is about18-19% slower at C1 and23-25% slower at C8. Full-vocabulary deviation/quality capture was deferred. main 242e6ef contains this research implementation, but default0 remains; nonzero has no active axis mapping or default/merge recommendation. Inherited N evidence is not a new S qualification (packet R&D log, 5 Nov 2026 03:28; xd09_v7_budget/precision_serving_fair.json and control_repeat_fair.json). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-tp_wire_bf16"></a>
+
+#### `--tp_wire_bf16`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** all admitted TP placements; nonzero refused on PP5.
+
+**Mechanics.** Round TP transport partials/sums to BF16; zero retains FP32 wire.
+
+**Use and interactions.** Nonzero requires an admitted TP placement and relaxed/fast numerics. PP5 and numerics=exact refuse it at startup, including EXL3. Original exact output shards require FP32 wire. Admission: G0; T.
+
+**Precision class:** lossy. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `1` (all/generate); `batch_adaptive`: `1` (all/generate); `batch_session`: `1` (all/generate); `thin_fixed`: `1` (all/generate); `batch_compromise`: `1` (all/generate); `thin_full_layers`: `1` (all/generate).
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-official_hc_rows"></a>
+
+#### `--official_hc_rows`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..8; semantic values: parser0..8; admitted0/1/3/4/8. **Default:** 0. **Commands:** generate, serve. **Placement:** original PP THIN only for nonzero; TP and EXL3 unsupported.
+
+**Mechanics.** Select pinned HC arithmetic with an explicit reference call shape.
+
+Native help describes the selected path as: `--official_hc_rows=0|1|3|4|8 (default 0; experimental HC only, original thin PP)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Parser accepts0..8; model preparation admits only0/1/3/4/8. Nonzero requires original PP THIN, actual rows1/3/4/8, no allocated draft positions, row_capacity<=8, state16, linear_profile0, linear_order1 and CMP reference. WIDE, vision, TP and EXL3 are unsupported. Static reference shape does not switch prompt8 to cached1 or establish verification invariance; conditional snapshot identity retains legacy domain0. The original exact axis now uses official_reference1 for the bounded serial M1 composite; broader HC shape/state/verification joins remain open (S main.c:964; model_v41.c:186,204; model_v41_program.c:5044). Admission: G0.
+
+**Precision class:** order-changing toward pinned-source HC; the standalone component does not establish full-model identity. The composite original reference profile has the bounded section 9.7 proof. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `0` (all/generate); `batch_adaptive`: `0` (all/generate); `batch_session`: `0` (all/generate); `thin_fixed`: `0` (all/generate); `batch_compromise`: `0` (all/generate); `original_tp_serial2`: `0` (all/generate); `original_pp_depth8`: `0` (all/generate); `original_pp_depth5`: `0` (all/generate); `thin_full_layers`: `0` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `1` for generate and serve, within the one-session capacity-512 profile in section 9.7.
+
+**Measured effect.** Merged default0 through the R HC subset in main75d3d17/S829ac34. Inherited XR04 ordinary preservation343/343 and first-attention HC1/HC8 checks retain their limited runtime scope. XR06 passes64 crossed direct/staged complete HC sites,48 fixed-F HC prefixes and corrected norm/rotation/observer gates. Not complete runtime composition, persisted logical-state, generation or speculation proof. Component CMP R1/F1 projection11.296us versus legacy5.040; stagedR8/F8 22.488us versus direct92.864/legacy12.064. No full S C1/C8 step-cost inference. Those XR06 results were a component dependency; the current original exact profile now selects HC1 under official_reference1, with its bounded composite proof in section 9.7. No nonzero balanced/fast/EXL3 HC axis mapping (R&D log, 5 Nov 2026 02:46; FIXES.md:23-26). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-official_reference"></a>
+
+#### `--official_reference`
+
+**Type/range:** unsigned32, 0 or 1. **Default:** 0 for every raw placement. **Commands:** generate, serve. The original-weight exact axis inserts 1 with the bounded PP THIN serial M1 settings; balanced/no-axis paths retain 0.
+
+**Mechanics and interactions.** Select the prepared original-weight reference compositions, including the qualified HC, norm/rotation, round-trip, window, router/core and head forms. Requires PP5, one ordinary row, no wide/full program, capacity at most 512, one session, one pipeline step and one chunk in flight, no speculation/BATCH, official_hc_rows1, native PRO, exact/reference CMP and linear arithmetic, and no incompatible TP/overlap/original experiment path. Serving additionally requires prefix_reuse0, prefix_reuse_exact0 and session_fork0. The exact axis supplies its pinned layout; conflicting overrides refuse.
+
+**Precision, effects and axes.** Original reference arithmetic within the admitted serial M1 scope; no new balanced arithmetic. Exact F32 logits do not guarantee stochastic ID identity, since the RNG/sampler order differs at T>0. The qualified T=0 fixtures and C1 cost of 9.7375× PP5 are detailed in section 9.7. Axis mapping: original weights, exactness=exact, concurrency=single, category code/prose/structured/balanced and all four focus values, always constrained to this 512-token recipe. EXL3 exact refuses; wider/batched/TP/speculative/vision scopes remain open. Source: source/models/deepseek_v41_flash/options/ds41f_options.c, tools/cli/axes.json and Track R USAGE_REFERENCE_v4.md.
+
+
+### 8.14. Original weights and PRO arithmetic
+
+<a id="knob-tp_code_wire"></a>
+
+#### `--tp_code_wire`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** original TP4_PRO/TP2 variants.
+
+**Mechanics.** Transport original quantized codes/scales losslessly across TP ranks.
+
+**Use and interactions.** Refused for TP4_EXL3. Original-weight TP paths only. Admission: G0; T.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-original_dense_staged"></a>
+
+#### `--original_dense_staged`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..16; semantic values: parser0..16; admitted0 or16. **Default:** 0. **Commands:** load, generate, serve. **Placement:** original TP4_PRO CMP wide dense products.
+
+**Mechanics.** Stage original TP4 BF16/FP32 dense products.
+
+Native help describes the selected path as: `--original_dense_staged=0|16 (default 0; original TP4 CMP BF16 wide dense candidate; 0 retains the old forms)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+
+**Use and interactions.** Parser accepts0..16, but nonzero preparation admits only16 and placement=tp4_pro. There is no additional exact-only numerics gate; eligible BF16 input, BF16/F32 output, size/row-scale and >=64-row dense restrictions remain. Ineligible shapes retain or refuse through the named preparation path (S main.c:1224; dense_linear.c). Admission: G0; T.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `original_tp_serial2`: `0` (all/generate); `original_pp_depth8`: `0` (all/generate); `original_pp_depth5`: `0` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `0` for generate and serve, within the one-session capacity-512 profile in section 9.7.
+
+**Measured effect.** Merged default0. Inherited XO04 eight dense shapes are byte-identical. XO05 selected/digest/canonical-state continuity passes Fraser/2K/30K; strict nine-request cold controls all cached0 give staged967 versus TP965 tok/s. Older962/965 values were cold-HOLD. No material whole-model gain, fresh S speed result or automatic prefill/ttft axis promotion (original_axis_handoff_v2.md:77,101; R&D log of 5 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-original_wide_experts"></a>
+
+#### `--original_wide_experts`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1 only for compatible exact TP4_PRO wide64..1024/reference/native-PRO/FP32-wire recipes with no TC-MoE, BATCH, code/owner path, EXL3 wide entry, split/full-split or original_chunk_core.0 elsewhere; explicit0 retains slabs. **Commands:** load, generate, serve. **Placement:** original exact TP4_PRO CMP wide experts; native PRO retained.
+
+**Mechanics.** Run original TP4 expert jobs over complete chunks with lossless slab gathers.
+
+**Use and interactions.** Nonzero requires TP4_PRO exact, native PRO, precision/reference linear and CMP-reference, FP32 wire, wide64..1024, code_wire0, attention_owner0, no BATCH, exl3_wide_entry0 and split/full-split0. Model additionally requires quad exact-output shards, no EXL3 TC-MoE and compatible state/row geometry. Separate core/overlap combinations need their own gates (S main.c:1236; ds41f_tp_model.c:98). Admission: G0; T.
+
+**Precision class:** same bits in recorded current-recipe fixtures; joins unqualified. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `original_tp_serial2`: `0` (all/generate); `original_pp_depth8`: `0` (all/generate); `original_pp_depth5`: `0` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `0` for generate and serve, within the one-session capacity-512 profile in section 9.7.
+
+**Measured effect.** Measured O source75 raw/alias both-parent gate now passes: cold-prefill median967->1363tok/s(+40.95%); Fraser C1/C4/C8 medianTTFT4417.75/17609.85/35087.25->3197.60/12706.85/25290.30ms(-27.62/-27.84/-27.92%); aggregate end-to-end throughput improves9.63/9.72/9.69%, while C8per-stream rate falls0.48%. All46fullFraser responses plus9fixedAPI outputs/counts/finishes agree; fixed-input GEN00/10 preserve selected records,904960activeF32 logits and canonical state. Cold nonce calls have small prompt-count differences, not identical input IDs. NativeV1windows remain exit1; independent repair-aware whole-proof equality/alias lineage passes, first50sCPUreader attempt failed then unchanged120sallowance passed. Not currentS10/official/overlap+wide/mixed/1M proof. Historical raw default0/no S axis; final main now selects1 only within compatible admission; conditional original/balanced/single-or-multiple/prefill-or-ttft mapping was held at the measurement epoch; current parser default resolution is independently checked here (O REPORT_v3.md; evidence/o3_tp_wide_both_parent_root02.json SHA0da4dae92d6e9a72ad6b1cadc26f5d34a2eec4ea2ea6b337bdc70dcff2a6df38). Historical GEN06 pilot remains in R&D log of 5 Nov 2026. Integration batch selects this default only within existing admission, with chunk_core0; explicit0 retains the slab path. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-original_chunk_core"></a>
+
+#### `--original_chunk_core`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** load, generate, serve. **Placement:** original exact TP4_PRO CMP full-head chunk core; native PRO retained.
+
+**Mechanics.** Use original TP4 full-head attention core on whole eight-row slabs.
+
+**Use and interactions.** Nonzero requires TP4_PRO exact/native PRO/precision/reference/CMP-reference/FP32, wide64..1024 divisible by8, code_wire0, attention_owner0, no BATCH/original_batch/wide experts and split/full-split0. Effective only on eligible CMP original full-head chunks with multiple slabs, one piece, no vision, state16 and the retained prefix topology; other core schedules remain separate (S main.c:1272; model_v41_program.c:6056). Admission: G0; T.
+
+**Precision class:** same bits in recorded current-recipe fixtures; joins unqualified. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `original_tp_serial2`: `0` (all/generate); `original_pp_depth8`: `0` (all/generate); `original_pp_depth5`: `0` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `0` for generate and serve, within the one-session capacity-512 profile in section 9.7.
+
+**Measured effect.** Merged default0. Inherited source8a434dc/GEN03 completes3 Fraser/2K/30K knob0/1 pairs and3 XO05 continuity controls with power restoration. Selected records, prompt IDs, digests, canonical SAVE and active last-target full-vocabulary F32 bits agree. Single-arm CLI prompt+first diagnostics improve about2%, not HTTP TTFT, fresh S serving or a core/query/wide join. No active S axis selects nonzero; no official-reference claim (R&D log, 5 Nov 2026 02:32,02:42). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+<a id="knob-original_batch"></a>
+
+#### `--original_batch`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 0. **Commands:** serve. **Placement:** original exact TP4_PRO BATCH48, eight slots/verifiers, pipeline1.
+
+**Mechanics.** Admit the fixed original TP4 BATCH48/eight-verifier/eight-slot pilot.
+
+**Use and interactions.** Serve-only. Nonzero requires TP4_PRO exact/native PRO/precision/reference/CMP-reference/FP32, exactly one batch_rows48/verifiers8 entry, session_slots8, pipeline1, wide64..1024, DSpark/hybrid block5/positions5. Requires context_slabs1, core_once0, draft_wide0. Refuses code/owner/head/draft shards, draft layers, head streaming/MMA, trunk/router MMA, wide_head, draft_rows, BF16 draft variants, original wide/staged, EXL3 entry, split/full-split and pipeline overlap. Defaults are not rewritten to satisfy this pilot (S main.c:1246; ds41f_tp_model.c:95). Admission: G0; T; B.
+
+**Precision class:** same bits in recorded current-recipe scope; all-step scope unqualified. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `original_tp_serial2`: `0` (serve); `original_pp_depth8`: `0` (serve); `original_pp_depth5`: `0` (serve). The `original_reference_serial_m1` exact strategy additionally inserts `0` for serve, within the one-session capacity-512 profile in section 9.7.
+
+**Measured effect.** Merged default0. Inherited XO08 target/GEN preservation and XO09 source434a895/rndo_05 serving pass. Six eligible architecture windows each have12 cells and141 request/text/native-count comparisons; BATCH code C1/C2/C4/C8=76.97/119.64/214.25/347.99 tok/s. BATCH C8 beats TP overlap304.48 but loses to PP5 at pipeline depth 8 with 8 serving slots at 539.36. Eight concurrent requests are not an all-eight-owner STEP logits/state or mixed-rollback proof. PP5 depth1 remains a preserved rejection; campaign complete=false with independently valid subsets. No active S axis selects the pilot; original balanced-exactness multiple/decode remains the inherited candidate scope (R&D log, 5 Nov 2026 01:25,01:42). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
+### 8.15. Axes and branch feature boundaries
+
+<a id="knob-tp5_expert_csf"></a>
+
+#### `--tp5_expert_csf` — branch, not in main yet
+
+**Type/range:** text/enum; 0 or1. **Default:** 0 **Commands:** load, generate, serve (pending O; unavailable in S). **Placement:** engine_rnd_o_tp5_csf78 / guarded engine_rnd_o_tp5_join only; experimental original TP5.
+
+**Mechanics.** Load losslessly encoded full448 target expert scales from an A20 sidecar.
+
+**Use and interactions.** Original standalone CSF branch; latest guarded engine_rnd_o_tp5_join/11777a6 also applies: TP5 original raw448/512 and all native-PRO/one-session/flight/THIN/reference-linear gates. Nonzero iff tp5_expert_sidecar is supplied; absolute path required, target layers must be complete40 (or default0 resolving40). Full coverage, metadata, code/scale/source-pack and bounds identities are checked before loading. No partial sidecar or fallback. Guarded join11777a6 supports the individual paths but refuses CSF+third together before sidecar I/O or stage planning. Source availability/host factories do not qualify device fit. Admission: Not parsed by this S base; requires owning track merge.
+
+**Precision class:** same bits intended for storage-only codec; runtime unqualified. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Historical source25/8ba73bde full448 program factory FAILED before device load. Corrected27 repairs W1/W3/W2 engine ordering from W1/W2/W3 storage without changing sidecar ordinals. Guarded join794acd4+style11777a6 passes16release/debug host/factory invocations,151actual-parser controls,all90CUDA images literal27 and zero hooks in8host executables/3newCSF modules. Full448 sidecar274651646720bytes/230400entries has source byte/word proof. Actual five-rank device load/numerics/ring/physical fit/C1 speed remain UNMEASURED. Default0; CSF+third composition explicitly refuses before I/O/planning. No active axis, only held original/balanced/single/decode dependency (R&D log, 5 Nov 2026 14:03,14:20). Source: `source/engine/cli/` and shipped knob catalog.
+
+
+<a id="knob-tp5_expert_sidecar"></a>
+
+#### `--tp5_expert_sidecar` — branch, not in main yet
+
+**Type/range:** text/enum; absolute path. **Default:** none **Commands:** load, generate, serve (pending O; unavailable in S). **Placement:** engine_rnd_o_tp5_csf78 / guarded engine_rnd_o_tp5_join only; experimental original TP5.
+
+**Mechanics.** Select the full448 A20 expert sidecar for the explicit CSF target codec.
+
+**Use and interactions.** engine_rnd_o_tp5_csf78 only. Required iff tp5_expert_csf1; refuses relative paths, non-TP5, partial target-layer coverage or inconsistent source/layout/metadata. Does not replace the positional original pack or authorize other experimental joins. Guarded join11777a6 supports the individual paths but refuses CSF+third together before sidecar I/O or stage planning. Source availability/host factories do not qualify device fit. Admission: Not parsed by this S base; requires owning track merge.
+
+**Precision class:** same bits intended for storage-only codec; runtime unqualified. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Absolute full448 A20 path remains paired iff tp5_expert_csf1; guarded join794acd4/11777a6 explicitly refuses CSF plus raw384/768 third-share before sidecar I/O/stage planning. Full448 storage/source proof and corrected host factory pass; historical source25factory failure retained. No device/load/fault/lifetime/physical-fit or isolated path-selection performance claim. Defaults absent/codec0, no active axis (R&D log, 5 Nov 2026 14:20; conditional MERGE_REQUEST_v3.md). Source: `source/engine/cli/` and shipped knob catalog.
+
+
+<a id="knob-tp5_pro_third"></a>
+
+#### `--tp5_pro_third` — branch, not in main yet
+
+**Type/range:** text/enum; 0 or1. **Default:** 0 **Commands:** load, generate, serve (pending O; unavailable in S). **Placement:** engine_rnd_o_tp5_third78 / guarded engine_rnd_o_tp5_join only; experimental original TP5.
+
+**Mechanics.** Use raw384/768 TP5 geometry with target head and enabled drafts on a CMP.
+
+**Use and interactions.** engine_rnd_o_tp5_third78/f388b980 only; nonzero TP5 and exact physical card order0,1,3,4,2. All TP5 original/raw/native-PRO/reference-linear/one-session/flight/THIN/capacity gates remain. Target head and any enabled drafts move to logicalrank3/physicalGPU4/class80; target PRO remains native. Mutually separate from the CSF448 branch, with no inferred composability. Guarded join11777a6 supports the individual paths but refuses CSF+third together before sidecar I/O or stage planning. Source availability/host factories do not qualify device fit. Admission: Not parsed by this S base; requires owning track merge.
+
+**Precision class:** order-changing; new placement arithmetic unqualified. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Guarded join794acd4+style11777a6 passes16release/debug host/factory invocations,151actual-parser cases including127old vectors+24join controls,90literalCUDA images and zero hooks in8release host executables/3newCSF modules. Actual raw384/768 allocation plans pass; no CUDA physical-fit/device/head/draft/ring/generation/rollback/speed proof. CSF+third composition explicitly refuses before I/O/planning. Default0 retains raw448/512/PRO head; no active axis, only held original/balanced/single/decode candidate. Earlier26/f388b980 host proof remains historical (R&D log, 5 Nov 2026 14:03,14:20). Source: `source/engine/cli/` and shipped knob catalog.
+
+
+<a id="knob-tp5_host_channels"></a>
+
+#### `--tp5_host_channels` — branch, not in main yet
+
+**Type/range:** text/enum; 0 or1. **Default:** 0 **Commands:** load, generate, serve (pending O; unavailable in S). **Placement:** engine_rnd_o_tp5_main78 only; experimental original TP5.
+
+**Mechanics.** Exchange TP5 messages through explicitly mapped pinned-host inboxes.
+
+**Use and interactions.** Branch-only TP5. Nonzero refuses every other placement; TP5 requires original raw448/512, native PRO, relaxed numerics, reference precision/order, one session/flight, THIN rows, wide_rows0, context<=65536 and no composed O paths. Explicit mapped-host allocation/backend qualification is required; no automatic fallback. This branch uses all five devices, including the PRO, without changing its device settings. Admission: Not parsed by this S base; requires owning track merge.
+
+**Precision class:** same bits intended; composed device proof pending. **Four-axis mapping:** Candidate original text/category; exactness=balanced; concurrency=single; focus=decode diagnostic. No active tuple; exact/fast/vision/multiple/TTFT held.
+
+**Measured effect.** Current main78 candidate aab1daf (engine_rnd_o_tp5_main78/source/main.c:906,1413,2946), following 5166a00. Source/CPU-only, no GPU transport identity, physical fit, serving speed or official-exact proof. Candidate original text/balanced/single/decode diagnostic only; no active axis. Direct0 retained. Source21/23 has12 focused checks,54 current-main parser controls and unchanged87 CUDA images (R&D log, 5 Nov 2026 09:34,10:17). Source: `source/engine/cli/` and shipped knob catalog. Later branch details retain their named RND epoch.
+
+
+<a id="knob-tp5_original_draft"></a>
+
+#### `--tp5_original_draft` — branch, not in main yet
+
+**Type/range:** text/enum; 0 or1. **Default:** 0 **Commands:** load, generate, serve (pending O; unavailable in S). **Placement:** engine_rnd_o_tp5_main78 only; experimental original TP5.
+
+**Mechanics.** Own the unsharded original DSpark draft tail on native PRO in TP5.
+
+**Use and interactions.** Branch-only TP5; all TP5 geometry/allocation gates apply. Nonzero requires speculative2, block5, positions5, rows8, fixed policy0, learned/session acceptance0. TP5 admits original text, one session/flight, wide_rows0, context<=65536, native PRO, precision/reference linear, relaxed numerics, no official HC or composed O paths. Target-only0 requires speculation off. No fallback to a different placement. Admission: Not parsed by this S base; requires owning track merge.
+
+**Precision class:** draft-only intended; target-bit and rollback proof pending. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+
+**Measured effect.** Source d9388b7/21 and main78 aab1daf/23 (main.c:908,1522,2946) have CPU construction/parser proof only; current54-case parser suite fixes guard ordering after placement defaults. All40 64K DSpark arena plan is77.335GB PRO and60.581/59.257/59.257/58.669GB CMP plus optional918528000 host bytes: an allocation plan, not physical-fit proof. No generation/rollback/speed/official equality, no automatic axis; held original text/balanced/single/decode candidate (R&D log, 5 Nov 2026 09:34,10:17). Source: `source/engine/cli/` and shipped knob catalog.
+
+
+<a id="knob-tp_core_queries"></a>
+
+#### `--tp_core_queries` — branch, not in main yet
+
+**Type/range:** text/enum; 0 or1. **Default:** 0 **Commands:** load, generate, serve (pending N; unavailable in S). **Placement:** archived M25 frozen32 only; removed from live pure37 and absent from S.
+
+**Mechanics.** Fuse eligible true-THIN target query projection into the SCORE load.
+
+**Use and interactions.** Archived M25 dfd803f/frozen32. CLI nonzero requires TP4_EXL3, ordered BF16 wire, code_wire0, attention_owner0, reference linear order, precision linear profile and pro_emulation0. Effective only on SM80 true THIN target non-index SCORE, <=8rows and same-call/alias/overflow eligibility. BATCH, prefill, draft, index, WIDE/FULL and native120 retain baseline paths; these are fallbacks rather than additional CLI refusals. Admission: Not parsed by this S base; requires owning track merge.
+
+**Precision class:** same bits intended; safety/reference campaign incomplete. **Four-axis mapping:** Candidate category=code; exactness=balanced relative to the pinned Anemone family; concurrency=single true-THIN; focus=decode. All other mappings held; no active tuple.
+
+**Measured effect.** Historical M25 prototype dfd803f/frozen32 only; removed from isolated main78 N8dd9dfc/frozen36. Default0/NO MERGE. xd17b passes memcheck/racecheck/synccheck (eight cases each, zero reported errors), then first required fault control fails: generic CUDA launch failure does not prove the intended overflow guard. Later controls, OFF/ON references, native ABA, HTTP and speed remain unrun. Prior loader/LSan failures remain failures. No active axis; proposed code/balanced/single/decode stays held (R&D log, 5 Nov 2026 12:56,13:02,13:29; M25_VERDICT_v4.md). Source: `source/engine/cli/` and shipped knob catalog. Later branch details retain their named RND epoch.
+
+
+<a id="knob-original_queries_piece"></a>
+
+#### `--original_queries_piece` — branch, not in main yet
+
+**Type/range:** text/enum; 0 or1. **Default:** 0 **Commands:** load, generate, serve (pending O; unavailable in S). **Placement:** engine_rnd_o only; see source.
+
+**Mechanics.** Prepare original query projection pieces for TP4 exact attention.
+
+**Use and interactions.** Original exact TP4_PRO, precision/reference/CMP-reference, native PRO, FP32 wire, wide64..1024; no BATCH, wide-expert, code/owner/split-overlap experiments. Admission: Not parsed by this S base; requires owning track merge.
+
+**Precision class:** same bits in recorded current-recipe fixtures; joins unqualified. **Four-axis mapping:** Held original-weight balanced-exactness prefill/TTFT experiment; no S tuple sets a nonzero value. Reference/exact claims require separate proof.
+
+**Measured effect.** Source74b24a5 completes three Fraser/2K/30K knob0/1 pairs and three XO05 baseline controls, including selected records, prompt IDs, digests, canonical SAVE and active last-target full-vocabulary F32 bits; power restoration passes. CLI prompt+first changes -0.09%/-0.06%/+0.16%; no standalone speed win, HTTP TTFT or serving/join qualification. Default0 retained for later composition. Held original balanced-exactness prefill/ttft candidate; no S axis enables it (R&D log, 5 Nov 2026 02:42). Source: `source/engine/cli/` and shipped knob catalog.
+
+
+<a id="knob-original_dense_shards"></a>
+
+#### `--original_dense_shards` — branch, not in main yet
+
+**Type/range:** text/enum; 0 or1. **Default:** 0 **Commands:** load, generate, serve (pending O; unavailable in S). **Placement:** engine_rnd_o only; see source.
+
+**Mechanics.** Shard original full-K attention dense output products and gather losslessly.
+
+**Use and interactions.** Original exact TP4_PRO, precision/reference/CMP-reference, native PRO, FP32 wire; excludes other O pilots, split/owner/code paths, dead-half/tail variants and alternate products. EXL3 admission unchanged. Admission: Not parsed by this S base; requires owning track merge.
+
+**Precision class:** same bits intended; device-unqualified. **Four-axis mapping:** Held original-weight balanced-exactness prefill/TTFT experiment; no S tuple sets a nonzero value. Reference/exact claims require separate proof.
+
+**Measured effect.** O1cb6928/ff91cfe host preparation remains separate from device proof. XO18 dense starts0 of9 planned arms: 197 work seconds remained against a 900-second floor. This is a budget deferral, not a device or numerical failure. Default0; GPU identity/speed and any original balanced-exactness prefill/ttft mapping remain held; no S axis enables it (R&D log, 5 Nov 2026 02:42). Source: `source/engine/cli/` and shipped knob catalog.
+
+
+### 8.16. Environment variables, debugging and sanitizers
+
+<a id="knob-diag_draft_stages"></a>
+
+#### `DIAG_DRAFT_STAGES`
+
+**Type/range/default:** strtoul decimal then uint32 cast; absent means3 stages. **Mechanics/use:** Limit the draft stage loop to the smaller of the parsed count and the three model draft stages.0 executes no draft stage. This is not the strict CLI number parser; malformed strings and overflow do not gain normal CLI validation. **Precision and axes:** Changes draft computation; target-bit invariance across resulting verification forms is required. Raw diagnostic only, no S tuple. **Measured effect:** no isolated timing or whole-workload gain is established. Source: `source/models/deepseek_v41_flash/builder/ds41f_program_head.c`.
+
+
+```sh
+DIAG_DRAFT_STAGES=1 anemone generate --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=2048 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=2 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --card_memory_kept_free_mib=0 --draft_policy=0 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 messages.json tokenizer.bin model.exl3map
+```
+
+Check: `env_DIAG_DRAFT_STAGES` — environment supplied and argv parsed; diagnostic computation was not executed. Receipt: examples.json.
+
+<a id="knob-diag_draft_skip_ffn"></a>
+
+#### `DIAG_DRAFT_SKIP_FFN`
+
+**Type/range/default:** exact string1 enables; absent/other strings disable. **Mechanics/use:** Skip FFN sites in the draft stage probe. This deliberately changes draft computation and is not a production speed recipe. **Precision and axes:** Draft-only conditional/order-changing if target verification forms change. No axis admission. **Measured effect:** no isolated timing or whole-workload gain is established. Source: `source/models/deepseek_v41_flash/builder/ds41f_program_head.c`.
+
+
+```sh
+DIAG_DRAFT_SKIP_FFN=1 anemone generate --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=2048 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=2 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --card_memory_kept_free_mib=0 --draft_policy=0 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 messages.json tokenizer.bin model.exl3map
+```
+
+Check: `env_DIAG_DRAFT_SKIP_FFN` — environment supplied and argv parsed; diagnostic computation was not executed. Receipt: examples.json.
+
+<a id="knob-diag_draft_probe"></a>
+
+#### `DIAG_DRAFT_PROBE`
+
+**Type/range/default:** presence; absent by default. **Mechanics/use:** With the required batch-join kernel, expose stage0 intermediate query/attention/rotation streams in the logits probe layout and omit normal head/following work. It can affect preparation of the joined draft path. Output is diagnostic, not valid ordinary draft logits. **Precision and axes:** Draft diagnostic with altered semantics; no normal exactness or performance claim and no automatic axis mapping. **Measured effect:** no isolated timing or whole-workload gain is established. Source: `source/models/deepseek_v41_flash/builder/ds41f_program_head.c`, `source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program_tensors.c`.
+
+
+```sh
+DIAG_DRAFT_PROBE=1 anemone generate --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=2048 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=2 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --card_memory_kept_free_mib=0 --draft_policy=0 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 messages.json tokenizer.bin model.exl3map
+```
+
+Check: `env_DIAG_DRAFT_PROBE` — environment supplied and argv parsed; diagnostic computation was not executed. Receipt: examples.json.
+
+## 9. Complete recipes and measured tradeoffs
+
+### 9.1 C1 code: fixed-depth EXL3 THIN
+
+Use the TP4_EXL3 quick start for the canonical one-slot fixed-five recipe. Its concrete target-head strategy matters: `tp_head_shards=1`, `tp_head_stream=1`, `tp_draft_shards=1`, `tp_draft_layers=0`. The S06 short window at four CMPs/180 W and 65,536 context measured code **231.0 tok/s**, prose **159.0**, structured **330.1** per stream; cold-prefill median **3,909 tok/s**, Fraser C1 median/worst TTFT **1,379.4 / 1,395.1 ms**, and 15/15 native/text/count/finish matches. These are the pinned S06 joint recipe's measurements, not a rerun of a development build of 5 Nov 2026 or a per-knob gain. Pinned Track S thin_fixed evidence.
+
+
+```sh
+anemone serve --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=2048 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=2 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --card_memory_kept_free_mib=0 --draft_policy=0 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 --session_slots=1 --prefix_reuse=0 tokenizer.bin model.exl3map
+```
+
+Check: `recipe_c1_code` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+Changing only fixed policy 0 to cost policy 1 in the controlled S06 comparison retained eight token IDs but changed six selected F32 logits, maximum about `7.63e-5`. Matching decoded text alone therefore does not establish target-bit invariance. The current head flags were held equal in that pair; the observation does not isolate head sharding as the cause. The omitted-policy default of a development build of 5 Nov 2026 is described separately in the draft entries.
+
+### 9.2 C8 mixed serving: BATCH with bounded decode opportunities
+
+This reproducible baseline prepares eight BATCH forms and eight slots, uses one pipeline step, disables legacy prefix reuse, and gives ready decoders one round between 1,024-row prompt chunks. It is a starting recipe for mixed traffic, not a qualification of the held all-balanced axis tuple. Fixed policy 0 is explicit. To evaluate the **configured-concurrency default inherited by a development build of 5 Nov 2026**, remove the policy and price overrides as a separate experiment; explicitly writing policy 2 does not trigger the same automatic menu insertion.
+
+
+```sh
+anemone serve --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=1024 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=1 --step_graphs=1 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=1 --speculative=2 --draft_block=5 --draft_positions=5 --draft_learned_acceptance=1 --draft_base_us=13000 --draft_tail_us=0 --draft_row_us=1200 --tp_split_least_rows=512 --card_memory_kept_free_mib=0 --batch_rows=8,8,12,12,16,24,32,48 --batch_verifiers=1,2,2,4,4,4,8,8 --batch_wide_head=1 --batch_draft_rows=1 --draft_policy=0 --batch_core_once=3 --draft_session_acceptance=0 --batch_plan_ties=0 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 --session_slots=8 --prefill_first=1 --prefix_reuse=0 --prefill_decode_rows=1024 --prefill_decode_rounds=1 --prefill_decode_waiters=0 --prefill_order=2 tokenizer.bin model.exl3map
+```
+
+Check: `recipe_c8_mixed` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+The following command exercises the actual omitted-policy default of a development build of 5 Nov 2026 on the canonical eight-slot BATCH geometry. It omits policy, learning, prior, core and menu overrides. The parser resolves rate2, learn1,14300/0/690us, core3 and the eight measured prices. Its receipt stores all resolved arrays; this is the command to compare when checking the newly shipped default.
+
+
+```sh
+anemone serve --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=1024 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=1 --step_graphs=1 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=1 --speculative=2 --draft_block=5 --draft_positions=5 --tp_split_least_rows=512 --card_memory_kept_free_mib=0 --batch_rows=8,8,12,12,16,24,32,48 --batch_verifiers=1,2,2,4,4,4,8,8 --batch_wide_head=1 --batch_draft_rows=1 --draft_session_acceptance=0 --batch_plan_ties=0 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 --session_slots=8 --prefill_first=1 --prefix_reuse=0 --prefill_decode_rows=1024 --prefill_decode_rounds=1 --prefill_decode_waiters=0 --prefill_order=2 tokenizer.bin model.exl3map
+```
+
+Check: `recipe_omitted_policy_default` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+S04's older core2 BATCH recipe measured structured aggregate C1/C2/C4/C8 **335.3 / 451.5 / 612.8 / 784.6 tok/s**, code **265.3 / 295.8 / 376.4 / 468.1**, prose **163.6 / 217.5 / 290.6 / 381.8**; 141 comparisons matched. The core3 command above is a later strategy, so those numbers remain historical context. N's scoped code fixed0/menu0/core3 source29 medians were **265.799 / 296.778 / 377.579 / 470.281 tok/s**; the default-policy main integration has its own evidence. A joint recipe change is never an isolated speed claim for core3. Track S batch_fixed, R&D log of 5 Nov 2026.
+
+### 9.3 Long context and 1M
+
+`--context_tokens=1048576` allocates capacity for **prompt plus generation per slot**. It is the default for every session (generate's and each served one's). It does not mean every step processes one million live tokens; serve's default `--session_slots=max` takes as many 1M sessions as the cards hold (6 on PP5 on v0.0.4-alpha, measured 17 Nov 2026; 1 on TP4_PRO and 1 on TP4_EXL3 with the 2.9 bpw map, measured 16 Nov 2026 on v0.0.3-alpha; each by a plain default serve on the reference machine; see [section 7.1](../../USAGE.md#71-availability-and-meanings)). Use the following one-slot THIN form as a syntax-checked capacity recipe:
+
+
+```sh
+anemone serve --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=2 --step_graphs=1 --speculative=2 --draft_block=5 --draft_positions=5 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --card_memory_kept_free_mib=0 --draft_policy=0 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=0 --draft_learned_acceptance=0 --draft_session_acceptance=0 --batch_plan_ties=0 --draft_base_us=12700 --draft_tail_us=2200 --draft_row_us=2700 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 --session_slots=1 --prefix_reuse=0 --context_tokens=1048576 --wide_rows=2048 tokenizer.bin model.exl3map
+```
+
+Check: `recipe_1m_thin` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+For BATCH at 1M, retain 1,024-row wide programs, tail128 and no fine ladder; the exact parser defaults already choose that family of tail settings. The recipe deliberately uses **one active slot** because the historical one-slot fit is not an eight-slot fit:
+
+
+```sh
+anemone serve --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=1024 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=1 --step_graphs=1 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=1 --speculative=2 --draft_block=5 --draft_positions=5 --draft_learned_acceptance=1 --draft_base_us=13000 --draft_tail_us=0 --draft_row_us=1200 --tp_split_least_rows=512 --card_memory_kept_free_mib=0 --batch_rows=8,8,12,12,16,24,32,48 --batch_verifiers=1,2,2,4,4,4,8,8 --batch_wide_head=1 --batch_draft_rows=1 --draft_policy=0 --batch_core_once=3 --draft_session_acceptance=0 --batch_plan_ties=0 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 --prefill_first=1 --prefix_reuse=0 --prefill_decode_rows=1024 --prefill_decode_rounds=1 --prefill_decode_waiters=0 --prefill_order=2 --context_tokens=1048576 --session_slots=1 tokenizer.bin model.exl3map
+```
+
+Check: `recipe_1m_batch` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+Earlier one-slot (equivalent to a development build of 4 Nov 2026) boots left only **15 MiB THIN / 53 MiB BATCH** on the tight cards. Those are fragile, source-scoped allocation observations, not available-memory promises for this build, a different graph set, stable-prefix branch or a client workload. Do not extrapolate the 65,536-context rates to 1M. Two 1M slots, eight 1M slots and a larger program ladder require their own allocation and runtime evidence. COMPARISON_MATRIX.md P2, the R&D pipeline notes of 5 Nov 2026.
+
+### 9.4 Fraser-style latency and long-prefill pauses
+
+This BATCH variant keeps 1,024-row chunks but permits four decoder rounds per interval. It trades prompt-first-token work and aggregate rate for faster completion of already-started short replies:
+
+
+```sh
+anemone serve --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=1024 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=1 --step_graphs=1 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=1 --speculative=2 --draft_block=5 --draft_positions=5 --draft_learned_acceptance=1 --draft_base_us=13000 --draft_tail_us=0 --draft_row_us=1200 --tp_split_least_rows=512 --card_memory_kept_free_mib=0 --batch_rows=8,8,12,12,16,24,32,48 --batch_verifiers=1,2,2,4,4,4,8,8 --batch_wide_head=1 --batch_draft_rows=1 --draft_policy=0 --batch_core_once=3 --draft_session_acceptance=0 --batch_plan_ties=0 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 --session_slots=8 --prefill_first=1 --prefix_reuse=0 --prefill_decode_rows=1024 --prefill_decode_waiters=0 --prefill_order=2 --prefill_decode_rounds=4 tokenizer.bin model.exl3map
+```
+
+Check: `recipe_fraser` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+The engine's own scheduling help reports the following four-CMP BATCH/order2/prefix-off workload: one 30K prompt plus four short streams, temperature zero, maximum 64 generated tokens; one short stream ends at EOS50. Completion is measured after first token; pause is the largest SSE content gap. Fraser replies are 2,048 tokens. These are measured pilots, not service-level bounds.
+
+| Policy | Short median TTFT s | Short completion s | Largest pause s | Long TTFT s | Fraser C4/C8 median TTFT s | C4/C8 aggregate tok/s |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Old order2 | 3.75 | 11.53 | 5.45 | 14.29 | 3.94 / 7.13 | 321 / 384 |
+| 512/1 | 4.10 | 5.70 | 0.29 | 16.16 | 4.40 / 8.38 | 312 / 358 |
+| 1024/4 | 4.36 | 2.82 | 0.46 | 15.99 | 4.61 / 9.25 | 316 / 356 |
+| 256/8 | 5.08 | 1.27 | 0.21 | 17.34 | 7.93 / 18.77 | 266 / 274 |
+| Waiter512/4 | 3.92 | 3.84 | 0.47 | 15.32 | 4.08 / 7.61 | 316 / 368 |
+| Default1024/1 | 3.92 | 7.77 | 0.48 | 15.38 | 4.10 / 7.64 | 322 / 373 |
+
+Old and 512/1 have three Fraser batches; 1024/4 and 256/8 are one-batch pilots. Waiter512/4 and final1024/1 each have one Fraser batch per concurrency in the help's reported scope. Mixed texts equal solo controls. A smaller chunk cap and larger decode burst can reduce pauses while making new requests wait longer. Always retain the original final-tail plan. Captured native scheduling help.
+
+### 9.5 Opt-in order3 for concurrent short residuals
+
+Order3 extends shortest-first scheduling to let eligible short no-chunk residuals share a THIN turn in the measured row-independent EXL3 BATCH family. It preserves long-chunk/decode-due exclusions and order2 fairness. It is an explicit opt-in: qualified BATCH still defaults to2 and other raw routes retain0.
+
+
+```sh
+anemone serve --placement=tp4_exl3 --numerics=relaxed --cmp_order=reference --tp_wire_bf16=1 --rows=8 --wide_rows=1024 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --pipeline_steps=1 --step_graphs=1 --exl3_tc_moe=1 --tp_head_mma=1 --tp_trunk_mma=1 --tp_ordered_wide=1 --tp_head_shards=1 --tp_head_stream=1 --tp_draft_shards=1 --tp_draft_layers=1 --speculative=2 --draft_block=5 --draft_positions=5 --draft_learned_acceptance=1 --draft_base_us=13000 --draft_tail_us=0 --draft_row_us=1200 --tp_split_least_rows=512 --card_memory_kept_free_mib=0 --batch_rows=8,8,12,12,16,24,32,48 --batch_verifiers=1,2,2,4,4,4,8,8 --batch_wide_head=1 --batch_draft_rows=1 --draft_policy=0 --batch_core_once=3 --draft_session_acceptance=0 --batch_plan_ties=0 --exl3_tc_product_blocks=0 --tp_decode_round_once=0 --official_hc_rows=0 --session_slots=8 --prefill_first=1 --prefix_reuse=0 --prefill_decode_rows=1024 --prefill_decode_rounds=1 --prefill_decode_waiters=0 --prefill_order=3 tokenizer.bin model.exl3map
+```
+
+Check: `order3` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+
+Startup requires the bounded BATCH1024/BF16/column-owner/THIN-bit/exact-plan geometry. Combining3 with `prefix_reuse_exact=1|2`, `prefill_prefix_stable=1` or `session_fork=1` is refused even if another cache control is0. These joins lack the required cold-plan qualification. The refusal checks are in examples.json; defaults were not weakened to admit them. The shipped knob entry retains Track N's paired workload results with their own source epoch; this documentation refresh ran no GPU timing.
+
+### 9.6 Original weights: TP4_PRO single and PP5 multiple
+
+The original-weight quick starts are complete commands for both final-main routes: compatible TP4_PRO now resolves wide experts1, and the multi-session PP5 raw depth resolves5. The following S07 numbers are historical explicit slab/depth8 measurements, not measurements of those refreshed commands. An explicit depth8 remains available and is pinned by the original multiple-user decode axis tuple. Their fixed draft policy and numerical choices are pinned rather than inherited from EXL3. S07's TP4_PRO one-slot window measured code **207.49**, prose **150.90**, structured **288.00 tok/s** at 65,536 capacity, with selected8/256 and 15/15 request/text/count/finish agreement. PP5/depth8/eight slots measured aggregate C8 code **406.60**, prose **408.89**, structured **782.59 tok/s**, with 141/141 request comparisons and both selected-record references. Cold prefill, Fraser TTFT, long-prefill pauses and 1M work were not measured in those S07 windows. Pinned original strategy evidence.
+
+Pipeline depth eight beat depth five in all twelve same-epoch homogeneous cells, but this does not imply every mixed workload or latency metric improved. Native PRO remains enabled. Depth5 is now the raw default for qualifying multi-session serve; the separately pinned axis still chooses8. The explicit PP5 layer boundaries are part of the numerical recipe; moving them changes which arithmetic executes those layers.
+
+### 9.7 The exactness=exact tier: original-weight reference profile
+
+`--exactness=exact` selects the ordinary engine's **original-weight PP THIN serial M1 reference arithmetic**. It uses one session and a **512-token capacity including prompt and completion**. The pinned placement maps logical cards 0–4 to backend ordinals `0,1,3,4,2`; the native PRO holds target layers 29–39 and the head. Prepared release kernels, scratch, arenas and graphs are created before serving. This is an opt-in profile; `--official_reference` defaults to 0 outside it, and balanced arithmetic is unchanged.
+
+A normal messages prompt is rendered and processed one token at a time:
+
+```sh
+anemone generate --exactness=exact --generated_tokens=256 messages.json tokenizer.bin original.anemone
+```
+
+Check: `reference_generate` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+Every ordinary valid temperature, top_p and seed is accepted without changing model arithmetic. For production sampling, set **T=1 / top_p=1** explicitly:
+
+```sh
+anemone serve --exactness=exact --temperature=1 --top_p=1 tokenizer.bin original.anemone
+```
+
+Check: `reference_serve` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+The 6 November 2026 parser retains the ordinary omitted-temperature default of 0; selecting the exact axis alone does not insert temperature=1. The explicit production command above avoids relying on a different sampler default. CLI temperature is finite and nonnegative; HTTP retains its ordinary 0–2 bound.
+
+**Exact model logits are distinct from stochastic token identity.** The ordinary sampler consumes the official-exact F32 logit words; the profile adds no alternate rounding or sampler reduction. Drawn IDs match the pinned source on the admitted **T=0** fixtures. At T>0, Anemone's token/position hash, exponential race and existing top_p cutoff differ from the source's Torch exponential draws after softmax. The RNG and sampler order do not match, so stochastic token identity is not claimed. A valid T=1 run is not evidence of source-identical stochastic output.
+
+The complete raw generate setting is available for inspecting the composite profile:
+
+```sh
+anemone generate --placement=pp5 --numerics=exact --cmp_order=reference --linear_profile=0 --linear_order=1 --pro_emulation=0 --official_hc_rows=1 --official_reference=1 --card_order=0,1,3,4,2 --rows=1 --context_tokens=512 --wide_rows=0 --full_steps=0 --chunks_in_flight=1 --pipeline_steps=1 --step_graphs=1 --speculative=0 --tp_pipeline_overlap=0 --original_chunk_core=0 --original_dense_staged=0 --original_wide_experts=0 --card_memory_kept_free_mib=0 '--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4' --temperature=1 --top_p=1 --generated_tokens=256 messages.json tokenizer.bin original.anemone
+```
+
+Check: `reference_generate_explicit` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+For the exact eight-ID source fixture, use the public prompt-token ingestion route instead of a messages filename. Tokenization and assistant-prefix insertion are bypassed; the file supplies prompt IDs only, never generated tokens or activations:
+
+```sh
+anemone generate --exactness=exact --temperature=0 --top_p=1 --seed=0 --generated_tokens=256 --ignore_eos=1 --prompt_token_ids=serial_m1_ids.json tokenizer.bin original.anemone
+```
+
+Check: `reference_source_ids` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+The public `serial_m1_ids.json` file contains:
+
+```json
+[0,128803,19417,566,345,11592,17437,16]
+```
+
+`--ignore_eos=0` is the ordinary default. The explicit value 1 above permits the fixed 256-draw comparison after the source EOS at draw 135. Normal serving retains EOS stopping. The ID array must be nonempty, contain only unsigned decimal vocabulary IDs, and leave at least one context token for generation; this route accepts exactly one weight source. Serve does not accept `--prompt_token_ids`.
+
+The server profile also selects `--session_slots=1 --prefix_reuse=0 --prefix_reuse_exact=0 --session_fork=0 --prefill_order=0 --original_batch=0`. Incompatible arithmetic/placement overrides, speculation and batching refuse admission. Images are unsupported. **EXL3 refuses exact** with the scope label **reference arithmetic (EXL3: not official-exact)**:
+
+```sh
+anemone serve --placement=tp4_exl3 --exactness=exact tokenizer.bin model.exl3map
+```
+
+Check: `reference_exl3_refusal` — expected refusal of the 6 November 2026 build: axes category=unset exactness=exact concurrency=unset focus=unset weight_family=exl3 axes refused: reference arithmetic (EXL3: not official-exact) axes: invalid selection; see anemone help axes Receipt: examples.json.
+
+Qualified scope and cost are inherited from Track R's `USAGE_REFERENCE_v4.md`, `COSTS.md`, `REPORT_v4.md` and final merge receipts. XR62 passes both autonomous 256-draw public-axis CLI/source-ID and selected-F32 comparisons, the 263-full-head prelude and all 40 block/carry endpoints at positions 0–7 (40,555,520 represented F32 values, zero differing bits). XR63 preserves the canonical default hashes at both widths. XR66 supersedes the earlier temperature refusal: all 16 T=0 HTTP IDs/text/native counts/finish reasons match the CLI; T=1 returns HTTP 200, completes 16 tokens and finishes with length. These are the recorded source/operator/state/fixture scopes; this docs refresh reran parser checks only.
+
+The full-step C1 source fixture costs **124.392 ms exact versus 12.7745 ms PP5 control: 9.7375×, approximately 9.7×**. Four CMPs were at 180 W and the PRO was unchanged, with R builds/tests idle and empty compiler snapshots. The separate ordinary Fraser default-off/pristine-a4 medians were 13.000 ms each. C8 and new per-operation CMP shares were not measured. Native PRO packed FP8 is selected only for the measured C1 WQB/WoB shapes; none of these observations is a general profile speed promise.
+
+**Open scope:** standard batched-prompt prefill, prefill/decode shape switching, the physical 4,096-position ring wrap, rollback/speculation, TP placements, image execution, contexts above 512 and stochastic RNG identity. The bounded all-visible index form selects chronologically; unused raw index scores are omitted. Matching the reference stochastic sampler is a possible follow-up, not a claim of this release. The raw EXL3 FP32-wire `--numerics=exact` experiment elsewhere in this manual remains separate from original-weight `--exactness=exact`.
+
+## 15. Compact serve-flag reference
+
+**On main `69d4d967880fb39c9ed3f82bf646f95149374d04`, the 6 November 2026 build.** This is the compact companion to the sections above. It lists every flag the final-main serve parser accepts; it does not import the older production tree's transport/scheduler switches.
+
+Defaults are stated for PP5, TP4_PRO and TP4_EXL3 wherever they differ. Unqualified numeric defaults apply to all three. A conditional default is part of a recipe: omitted pipeline depth becomes5 only for qualifying PP5 multi-session DSpark serve; compatible TP4_PRO wide experts become1; explicit values retain precedence. Four unset axes insert nothing. PRO uses class120 native/sm_120a math by default; `pro_emulation=1` is the opt-in class80 emulation and is refused by current TP startup.
+
+All 170 flag lines have a successful native-parser receipt in serve_flags.json and examples.json, including their full argv. Each line names its check ID; it is a reference entry, not a standalone shell command. Parsing stops before model/socket/backend use. Resource, model, arithmetic, producer capability and runtime gates still apply.
+
+Every option precedes tokenizer tables and the weight source, uses exact `--name=value` spelling except the dedicated help flag, and is unique by spelling. The two depth aliases share a value but separate occurrence counters: if both are given, the later wins. `help axes` and `help knobs [prefix]` are additional main help commands, documented in the manual.
+
+Copy32, snapshot v5, TP5/M25 and pending O query/dense-shard controls are branch-only and are excluded from this main serve list. Reference component APIs being shipped does not enable them in serving; official_hc_rows defaults0.
+
+### Loader and turbo replicas
+
+- [`--card_order`](../../USAGE.md#knob-card_order) — **Default:** Automatic backend enumeration/fill; TP4_EXL3 auto-selects four CMPs. The table's zero is array storage, not a request for card0 only. **Meaning:** Choose backend card ordinals in stage-fill order. Check: `knob_card_order` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--reader_threads_per_copy`](../../USAGE.md#knob-reader_threads_per_copy) — **Default:** 4. **Meaning:** Allocate this many asynchronous readers per pack copy. Check: `knob_reader_threads_per_copy` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_load_threads`](../../USAGE.md#knob-tp_load_threads) — **Default:** 32. **Meaning:** Load TP card weights concurrently; zero keeps the serial loader. Check: `knob_tp_load_threads` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--turbo_load`](../../USAGE.md#knob-turbo_load) — **Default:** 1. **Meaning:** Discover and read receipted replicas beside the given copies, on drives holding none of them; 0: exactly the given copies. Check: `knob_turbo_load` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--map_reads`](../../USAGE.md#knob-map_reads) — **Default:** 4 auto:3 when receipted replicas are found, otherwise1. **Meaning:** Choose buffered/direct EXL3-map reads and page-cache eviction policy. Check: `knob_map_reads` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_load_host_threads`](../../USAGE.md#knob-tp_load_host_threads) — **Default:** 16; explicit0 inherits tp_load_threads. **Meaning:** Load the host arena with this many workers; zero follows TP load threads. Check: `knob_tp_load_host_threads` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_load_copy_split`](../../USAGE.md#knob-tp_load_copy_split) — **Default:** 2. **Meaning:** Choose each TP load read's copy: roles with stealing (2), fixed roles (1) or soonest (0). Check: `knob_tp_load_copy_split` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_load_reads_per_copy`](../../USAGE.md#knob-tp_load_reads_per_copy) — **Default:** 0. **Meaning:** Limit TP in-flight reads per copy; zero is unlimited. Check: `knob_tp_load_reads_per_copy` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Memory, slots, context and 1M
+
+- [`--card_memory_kept_free_mib`](../../USAGE.md#knob-card_memory_kept_free_mib) — **Default:** 0. **Meaning:** Subtract this many MiB from each card's placement budget. Check: `knob_card_memory_kept_free_mib` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--session_slots`](../../USAGE.md#knob-session_slots) — **Default:** 1. **Meaning:** Allocate this many independent active session slots. Check: `knob_session_slots` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--wide_rows`](../../USAGE.md#knob-wide_rows) — **Default:** 0. **Meaning:** Prepare a wide prefill program of this many rows; zero disables it. Check: `knob_wide_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--rows`](../../USAGE.md#knob-rows) — **Default:** 1 on every raw placement; the usable speculative TP recipes explicitly select8. **Meaning:** Set ordinary THIN step row capacity (and proposal capacity minus one). Check: `knob_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--context_tokens`](../../USAGE.md#knob-context_tokens) — **Default:** 16384 per slot for every raw placement; larger capacities are explicit. **Meaning:** Allocate the maximum prompt-plus-generation context per slot. Check: `knob_context_tokens` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--layout`](../../USAGE.md#knob-layout) — **Default:** automatic fill **Meaning:** Override PP5 unit placement. Check: `knob_layout` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Prefill and chunk planning
+
+- [`--full_steps`](../../USAGE.md#knob-full_steps) — **Default:** 1. **Meaning:** Use full programs behind the prefill front. Check: `knob_full_steps` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--chunks_in_flight`](../../USAGE.md#knob-chunks_in_flight) — **Default:** 1. **Meaning:** Bound chunk steps in flight; one uses the exact cone planner. Check: `knob_chunks_in_flight` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_margin`](../../USAGE.md#knob-prefill_margin) — **Default:** 127. **Meaning:** Keep this many full rows beyond the prefill cone. Check: `knob_prefill_margin` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_fast_plan`](../../USAGE.md#knob-prefill_fast_plan) — **Default:** 0. **Meaning:** Choose the largest fitting prefill program instead of the exact plan. Check: `knob_prefill_fast_plan` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_chunk_rows`](../../USAGE.md#knob-prefill_chunk_rows) — **Default:** 0. **Meaning:** Cap all exact-plan prefill chunks. Check: `knob_prefill_chunk_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_cone_skip`](../../USAGE.md#knob-prefill_cone_skip) — **Default:** 1. **Meaning:** Skip dead cone work; modes two/three extend the retained optimization. Check: `knob_prefill_cone_skip` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_tail_rows`](../../USAGE.md#knob-prefill_tail_rows) — **Default:** 0 when ineligible;128 with eligible wide1024 or BATCH;448 with eligible wide2048+ THIN. BATCH retains128. **Meaning:** Prepare 128/320/448-row full tail programs; zero disables them. Check: `knob_prefill_tail_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_ladder_1024`](../../USAGE.md#knob-prefill_ladder_1024) — **Default:** 1. **Meaning:** Add 1024-row programs below larger wide programs. Check: `knob_prefill_ladder_1024` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_ladder_1536`](../../USAGE.md#knob-prefill_ladder_1536) — **Default:** 1. **Meaning:** Add 1536-row programs below larger wide programs. Check: `knob_prefill_ladder_1536` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_ladder_fine`](../../USAGE.md#knob-prefill_ladder_fine) — **Default:** 1 for wide2048+ THIN;0 for BATCH or smaller wide programs. **Meaning:** Add 1792/1280/768-row exact-plan programs. Check: `knob_prefill_ladder_fine` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_front_tail`](../../USAGE.md#knob-prefill_front_tail) — **Default:** 0 without tail;1 with other tails;2 with tail448. **Meaning:** Use tail programs for the front region; two also uses the longer full tails. Check: `knob_prefill_front_tail` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_tail_overlay`](#knob-prefill_tail_overlay) — **Default:** 1. **Meaning:** Overlay tail TC MoE workspace on prefill workspace. Check: `knob_prefill_tail_overlay` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_tail_sets`](#knob-prefill_tail_sets) — **Default:** 1. **Meaning:** Run tail trunk products over their 64-row groups in one launch. Check: `knob_prefill_tail_sets` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_thin_tail`](../../USAGE.md#knob-prefill_thin_tail) — **Default:** 1 with a tail and no BATCH;0 otherwise. **Meaning:** Use 16..56-row programs for rows below a 64-row tail. Check: `knob_prefill_thin_tail` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_dead_halves`](#knob-prefill_dead_halves) — **Default:** 2. **Meaning:** Trim cone-dead sums; mode two also trims dead copies. Check: `knob_prefill_dead_halves` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_cone`](../../USAGE.md#knob-prefill_cone) — **Default:** 0. **Meaning:** Use a bounded front region with a prepared prefill cone. Check: `knob_prefill_cone` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_prefix_stable`](../../USAGE.md#knob-prefill_prefix_stable) — **Default:** 0. **Meaning:** Use fixed-capacity prefill forms with closed eight-row prefixes. Check: `stable_prefix` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Decode and scheduling
+
+- [`--batch_rows`](../../USAGE.md#knob-batch_rows) — **Default:** No BATCH list (zero-filled internal array); THIN programs are prepared. **Meaning:** Prepare BATCH programs at these row capacities instead of THIN programs. Check: `knob_batch_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_context_slabs`](#knob-batch_context_slabs) — **Default:** 0. **Meaning:** Process BATCH draft context in THIN-sized eight-row slabs. Check: `knob_batch_context_slabs` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_thin_bits`](#knob-batch_thin_bits) — **Default:** 1. **Meaning:** Use THIN numerical splits in BATCH trunk/head/TC-MoE products. Check: `knob_batch_thin_bits` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_tc_paired`](#knob-batch_tc_paired) — **Default:** 0. **Meaning:** Pair TC MoE short forms from this many BATCH rows; zero disables pairing. Check: `knob_batch_tc_paired` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_row_sets`](#knob-batch_row_sets) — **Default:** 0. **Meaning:** Use trunk-product row sets above the grouped-row threshold. Check: `knob_batch_row_sets` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_core_once`](#knob-batch_core_once) — **Default:** PP5/TP4_PRO and other original placements: 2; TP4_EXL3 THIN: 3. **Meaning:** Compute BATCH attention core once; mode2 adds window writes and mode3 pools/deferred slots. Check: `knob_batch_core_once` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_grouped_rows`](#knob-batch_grouped_rows) — **Default:** 16. **Meaning:** Use grouped THIN trunk forms through this BATCH row count. Check: `knob_batch_grouped_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_step_us`](../../USAGE.md#knob-batch_step_us) — **Default:** No raw prices. Eligible omitted-policy measured EXL3 BATCH receives19500,21500,28600,30000,32000,39000,46000,58000us. Explicit policy or costs preserve their former behavior. **Meaning:** Supply per-program measured costs for the BATCH expected-token planner. Check: `knob_batch_step_us` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_verifiers`](../../USAGE.md#knob-batch_verifiers) — **Default:** Unset/derived with the BATCH geometry; not a literal single verifier0. **Meaning:** Supply each BATCH program's drafting-session capacity. Check: `knob_batch_verifiers` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_first`](../../USAGE.md#knob-prefill_first) — **Default:** 0. **Meaning:** Prefer another session's wide/full prefill chunk before ordinary steps. Check: `knob_prefill_first` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_order`](../../USAGE.md#knob-prefill_order) — **Default:** 2 only for the qualified default BATCH1024 cap/round/waiter combination;0 otherwise. **Meaning:** Choose round-robin chunks, command arrival order, shortest remaining prompt or opt-in shared short residuals. Check: `knob_prefill_order` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_order_wait`](../../USAGE.md#knob-prefill_order_wait) — **Default:** 16. **Meaning:** Bound shortest-order waiting in serving scheduler ticks. Check: `knob_prefill_order_wait` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_decode_every`](../../USAGE.md#knob-prefill_decode_every) — **Default:** 0. **Meaning:** Insert one decode round after this many head chunks; zero disables it. Check: `knob_prefill_decode_every` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_decode_waiters`](../../USAGE.md#knob-prefill_decode_waiters) — **Default:** 0 on every no-axis route. **Meaning:** Keep whole chunks/one round while multiple prompts wait. Check: `knob_prefill_decode_waiters` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_decode_rounds`](../../USAGE.md#knob-prefill_decode_rounds) — **Default:** 1 (including qualified BATCH), unless explicitly overridden. **Meaning:** Run this many ordinary decode rounds between capped chunks. Check: `knob_prefill_decode_rounds` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefill_decode_rows`](../../USAGE.md#knob-prefill_decode_rows) — **Default:** Serve qualified BATCH1024:1024; THIN/generate/other:0. Explicit0 opts out. **Meaning:** Cap prefill chunks while decoders are active. Check: `knob_prefill_decode_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Draft and speculative policy
+
+- [`--tp_draft_shards`](#knob-tp_draft_shards) — **Default:** 0. **Meaning:** Shard draft head, Markov projection and sampler with the target head. Check: `knob_tp_draft_shards` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_draft_layers`](#knob-tp_draft_layers) — **Default:** 0. **Meaning:** Tensor-parallelize the draft model's three layers. Check: `knob_tp_draft_layers` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_draft_rows`](#knob-batch_draft_rows) — **Default:** 0. **Meaning:** Batch verifier draft rows into the BATCH program. Check: `knob_batch_draft_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_wide_head`](#knob-batch_wide_head) — **Default:** 0. **Meaning:** Use the wide target head for BATCH verification. Check: `knob_batch_wide_head` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_draft_slots_head`](#knob-batch_draft_slots_head) — **Default:** 0. **Meaning:** Run one verifier's draft head across eight slots at each position. Check: `knob_batch_draft_slots_head` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_bf16_rows`](#knob-draft_bf16_rows) — **Default:** 0. **Meaning:** Use BF16 rows for draft attention products. Check: `knob_draft_bf16_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_draft_wide`](#knob-batch_draft_wide) — **Default:** 3. **Meaning:** Widen draft work: one sums/posts, two products, three cores. Check: `knob_batch_draft_wide` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_bf16_operands`](#knob-draft_bf16_operands) — **Default:** 0. **Meaning:** Use BF16 operands for class-80 draft quantized products. Check: `knob_draft_bf16_operands` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_learned_acceptance`](../../USAGE.md#knob-draft_learned_acceptance) — **Default:** PP5/TP4_PRO and other original placements: 0; TP4_EXL3 THIN: 1. **Meaning:** Update the draft policy's shared confidence table from outcomes. Check: `knob_draft_learned_acceptance` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_session_acceptance`](../../USAGE.md#knob-draft_session_acceptance) — **Default:** 0. **Meaning:** Scale proposal acceptance by the current session's measured outcomes. Check: `knob_draft_session_acceptance` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--batch_plan_ties`](../../USAGE.md#knob-batch_plan_ties) — **Default:** 0. **Meaning:** Cut planned drafts only between unequal predicted reach. Check: `knob_batch_plan_ties` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_start_economic`](../../USAGE.md#knob-draft_start_economic) — **Default:** 1. **Meaning:** Start DSpark at policy depth instead of a single-proposal probe. Check: `knob_draft_start_economic` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--speculative`](../../USAGE.md#knob-speculative) — **Default:** PP5/TP4_PRO and other original placements: 0; TP4_EXL3 THIN: 2. **Meaning:** Choose off, n-gram lookup, checkpoint DSpark or hybrid proposals. Check: `knob_speculative` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_policy`](../../USAGE.md#knob-draft_policy) — **Default:** PP5/TP4_PRO: cost1. EXL3 single-slot THIN: fixed0; BATCH or multiple slots: rate2. **Meaning:** Choose fixed, cost, rate or adaptive proposal-depth selection. Check: `knob_draft_policy` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_threshold`](../../USAGE.md#knob-draft_threshold) — **Default:** 100. **Meaning:** Set the minimum draft confidence in thousandths. Check: `knob_draft_threshold` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_base_us`](../../USAGE.md#knob-draft_base_us) — **Default:** PP5/TP4_PRO and other original placements: 12700; TP4_EXL3 THIN: 14300. **Meaning:** Estimate the base verification-step cost in microseconds. Check: `knob_draft_base_us` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_tail_us`](../../USAGE.md#knob-draft_tail_us) — **Default:** PP5/TP4_PRO and other original placements: 2200; TP4_EXL3 THIN: 0. **Meaning:** Estimate fixed tail cost in microseconds. Check: `knob_draft_tail_us` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_row_us`](../../USAGE.md#knob-draft_row_us) — **Default:** PP5/TP4_PRO and other original placements: 2700; TP4_EXL3 THIN: 690. **Meaning:** Estimate each additional verification row's cost in microseconds. Check: `knob_draft_row_us` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_probe_rounds`](../../USAGE.md#knob-draft_probe_rounds) — **Default:** 8. **Meaning:** Probe full draft depth after this many policy rounds. Check: `knob_draft_probe_rounds` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--hybrid_lookup_prior`](../../USAGE.md#knob-hybrid_lookup_prior) — **Default:** 500. **Meaning:** Set lookup acceptance prior in thousandths. Check: `knob_hybrid_lookup_prior` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--hybrid_lookup_min`](../../USAGE.md#knob-hybrid_lookup_min) — **Default:** 3. **Meaning:** Use lookup in hybrid mode only from this n-gram length. Check: `knob_hybrid_lookup_min` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_block`](../../USAGE.md#knob-draft_block) — **Default:** 5. **Meaning:** Set the device draft block capacity. Check: `knob_draft_block` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_positions`](../../USAGE.md#knob-draft_positions) — **Default:** Raw cap7; DSpark/hybrid with default block5 clips an omitted cap to5. An explicit cap above the allocated block refuses. **Meaning:** Bound proposals verified per round. Check: `knob_draft_positions` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--speculative_depth`](../../USAGE.md#knob-speculative_depth) — **Default:** Same destination as draft_positions: raw7, default DSpark clip5. Each spelling is unique, but supplying both distinct aliases is accepted on main and the later value wins. Prefer one spelling. **Meaning:** Alias of draft_positions. Check: `knob_speculative_depth` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--lookup_ngram_max`](../../USAGE.md#knob-lookup_ngram_max) — **Default:** 4. **Meaning:** Set the longest lookup suffix searched. Check: `knob_lookup_ngram_max` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--lookup_ngram_min`](../../USAGE.md#knob-lookup_ngram_min) — **Default:** 2. **Meaning:** Set the shortest lookup suffix searched. Check: `knob_lookup_ngram_min` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_calibration`](../../USAGE.md#knob-draft_calibration) — **Default:** none **Meaning:** Override draft acceptance priors in mode/position/bin order. Check: `knob_draft_calibration` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft`](../../USAGE.md#knob-draft) — **Default:** off **Meaning:** Select speculative proposal source by name. Check: `knob_draft` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Attention, index and Engram
+
+- [`--tp_attention_owner`](#knob-tp_attention_owner) — **Default:** 0. **Meaning:** Keep experimental TP4 attention state on its owning rank. Check: `knob_tp_attention_owner` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_exact_dense`](#knob-tp_exact_dense) — **Default:** 1. **Meaning:** Use exact output-sharded attention dense products on the FP32 EXL3 recipe. Check: `knob_tp_exact_dense` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_gather_balance`](#knob-tp_gather_balance) — **Default:** 0. **Meaning:** Assign chunk index/router work to narrower expert ranks (four policies). Check: `knob_tp_gather_balance` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_pool_chunk`](#knob-tp_pool_chunk) — **Default:** 1. **Meaning:** Prepare pooled entries/keys before chunk-slab scans. Check: `knob_tp_pool_chunk` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_pool_gather`](#knob-tp_pool_gather) — **Default:** 1. **Meaning:** Partition pooled-source compressor rows over ranks and gather results. Check: `knob_tp_pool_gather` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_router_first_whole`](#knob-tp_router_first_whole) — **Default:** 0. **Meaning:** Compute first-half router rows on every rank without gathering. Check: `knob_tp_router_first_whole` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_queries_piece`](#knob-tp_queries_piece) — **Default:** 1. **Meaning:** Project wide-program queries by piece alongside wq_b. Check: `knob_tp_queries_piece` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_index_span`](#knob-tp_index_span) — **Default:** 1. **Meaning:** Scan/select a span of chunk index rows per launch. Check: `knob_tp_index_span` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_core_compact_halves`](#knob-tp_core_compact_halves) — **Default:** 1. **Meaning:** Write split-half core results into compact wo_a rows. Check: `knob_tp_core_compact_halves` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_chunk_core`](#knob-tp_chunk_core) — **Default:** 1. **Meaning:** Run a chunk's attention core over the whole chunk. Check: `knob_tp_chunk_core` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_core_heads`](#knob-tp_core_heads) — **Default:** 0. **Meaning:** Limit attention-core heads per block; zero uses the measured rule. Check: `knob_tp_core_heads` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--engram_shared`](../../USAGE.md#knob-engram_shared) — **Default:** 0. **Meaning:** Gather identical TP Engram inputs once into a shared pinned block. Check: `knob_engram_shared` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### MoE and expert products
+
+- [`--exl3_expert_parts`](#knob-exl3_expert_parts) — **Default:** 4. **Meaning:** Choose four reference or eight alternate expert product parts. Check: `knob_exl3_expert_parts` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--exl3_fast_products`](#knob-exl3_fast_products) — **Default:** 1. **Meaning:** Use wide-kernel EXL3 products instead of the retained chain. Check: `knob_exl3_fast_products` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--exl3_wide_entry`](#knob-exl3_wide_entry) — **Default:** 1. **Meaning:** Run each chunk's EXL3 experts once over the full chunk. Check: `knob_exl3_wide_entry` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--exl3_tc_moe`](#knob-exl3_tc_moe) — **Default:** 0. **Meaning:** Use GNmac-style tensor-core EXL3 routed MoE products. Check: `knob_exl3_tc_moe` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--exl3_tc_product_blocks`](#knob-exl3_tc_product_blocks) — **Default:** 0. **Meaning:** Override the two EXL3 TC-MoE product grids in THIN/BATCH programs. Check: `knob_exl3_tc_product_blocks` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--exl3_expert_rotation`](#knob-exl3_expert_rotation) — **Default:** 0. **Meaning:** Rotate per-expert TC chunks across four ranks or three non-head ranks. Check: `knob_exl3_expert_rotation` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_router_mma`](#knob-tp_router_mma) — **Default:** 0. **Meaning:** Use split-K tensor-core BATCH router products (two alternate modes). Check: `knob_tp_router_mma` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--exl3_tcp_two_blocks`](#knob-exl3_tcp_two_blocks) — **Default:** 1. **Meaning:** Launch prefill TC MoE products at two blocks per multiprocessor. Check: `knob_exl3_tcp_two_blocks` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Tensor transport, graphs and overlap
+
+- [`--tp_parallel_launch`](../../USAGE.md#knob-tp_parallel_launch) — **Default:** 0. **Meaning:** Launch each TP card's graph groups from a separate host thread. Check: `knob_tp_parallel_launch` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_graph_parts`](#knob-tp_graph_parts) — **Default:** 1. **Meaning:** Partition each card's graph behind the prefill cone. Check: `knob_tp_graph_parts` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_ordered_wide`](#knob-tp_ordered_wide) — **Default:** 0. **Meaning:** Use ordered-wide attention trunk products for EXL3 prefill. Check: `knob_tp_ordered_wide` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_graph_branches`](#knob-tp_graph_branches) — **Default:** 1. **Meaning:** Branch shared-expert work beside routed experts; mode two includes BATCH. Check: `knob_tp_graph_branches` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_piece_rings`](#knob-tp_piece_rings) — **Default:** 0. **Meaning:** Exchange BF16 wide results over 64-row pieces instead of eight-row slabs. Check: `knob_tp_piece_rings` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_trunk_shape_slices`](#knob-tp_trunk_shape_slices) — **Default:** 1. **Meaning:** Use the measured slice count per THIN trunk shard shape; zero forces four. Check: `knob_tp_trunk_shape_slices` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_bf16_slab_rings`](#knob-tp_bf16_slab_rings) — **Default:** 0. **Meaning:** Use BF16 slab-ring attention sums instead of whole-row FP32 accumulation. Check: `knob_tp_bf16_slab_rings` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_wide_exchange`](#knob-tp_wide_exchange) — **Default:** 5. **Meaning:** Choose wide transport: push, slab rings, owner sums or copy-engine rings. Check: `knob_tp_wide_exchange` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_split_overlap`](#knob-tp_split_overlap) — **Default:** 7. **Meaning:** Overlap layer halves and wide exchange with a chosen split schedule. Check: `knob_tp_split_overlap` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_split_least_rows`](#knob-tp_split_least_rows) — **Default:** 0. **Meaning:** Run chunks below this row count whole instead of split. Check: `knob_tp_split_least_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_launch_trims`](#knob-tp_launch_trims) — **Default:** 1. **Meaning:** Remove redundant ring-input copies and wo_b quantization launches. Check: `knob_tp_launch_trims` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_full_split_overlap`](#knob-tp_full_split_overlap) — **Default:** 0. **Meaning:** Override full-program split overlap; zero inherits tp_split_overlap. Check: `knob_tp_full_split_overlap` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_replicated_embedding`](#knob-tp_replicated_embedding) — **Default:** 1. **Meaning:** Embed input rows on every rank instead of handing off rank zero. Check: `knob_tp_replicated_embedding` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_ring_column_owners`](#knob-tp_ring_column_owners) — **Default:** 1. **Meaning:** Assign BF16 ring ownership by column quarter for batch-independent addition order. Check: `knob_tp_ring_column_owners` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--step_graphs`](../../USAGE.md#knob-step_graphs) — **Default:** 0. **Meaning:** Capture/replay prepared CUDA step graphs instead of eager launches. Check: `knob_step_graphs` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--pipeline_steps`](../../USAGE.md#knob-pipeline_steps) — **Default:** Raw default1 on all placements. Qualifying original PP5 serve with session_slots>1, no BATCH and DSpark/speculative2 resolves omitted depth to5. Explicit depth is retained; the shipped original multiple-user decode axis explicitly selects8. Generate and single-slot raw defaults stay1. **Meaning:** Bound ordinary step pipeline depth. Check: `knob_pipeline_steps` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Precision, exactness, head and dense forms
+
+- [`--tp_head_shards`](#knob-tp_head_shards) — **Default:** 0. **Meaning:** Shard target head products and sampling over TP4_EXL3 ranks. Check: `knob_tp_head_shards` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_head_stream`](#knob-tp_head_stream) — **Default:** 0. **Meaning:** Use the dense-stream target head products. Check: `knob_tp_head_stream` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_head_mma`](#knob-tp_head_mma) — **Default:** 0. **Meaning:** Use tensor-core target-head products on the BF16 recipe. Check: `knob_tp_head_mma` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_trunk_mma`](#knob-tp_trunk_mma) — **Default:** 0. **Meaning:** Use tensor-core BF16-row trunk products on the BF16 recipe. Check: `knob_tp_trunk_mma` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_trunk_mma_fused`](#knob-tp_trunk_mma_fused) — **Default:** 0. **Meaning:** Sum trunk MMA split partials inside the 64-row kernel. Check: `knob_tp_trunk_mma_fused` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_trunk_mma_thin_splits`](#knob-tp_trunk_mma_thin_splits) — **Default:** 0. **Meaning:** Give 64-row trunk MMA products the THIN split geometry. Check: `knob_tp_trunk_mma_thin_splits` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--dense_skinny_bf16`](#knob-dense_skinny_bf16) — **Default:** 0. **Meaning:** Tile BF16 skinny dense outputs per block above 48 rows; zero retains wide form. Check: `knob_dense_skinny_bf16` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--dense_skinny_f32`](#knob-dense_skinny_f32) — **Default:** 0. **Meaning:** Tile FP32-weight skinny dense outputs per block above 48 rows. Check: `knob_dense_skinny_f32` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--dense_staged`](#knob-dense_staged) — **Default:** 16. **Meaning:** Stage wide dense-product inputs with a selectable output-block width. Check: `knob_dense_staged` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_front_branch`](#knob-tp_front_branch) — **Default:** 0. **Meaning:** Branch THIN attention mix coefficients; mode two also branches FFN coefficients. Check: `knob_tp_front_branch` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_decode_round_once`](#knob-tp_decode_round_once) — **Default:** 0. **Meaning:** Sum published BF16 target partials in ascending-rank FP32 and round the result once. Check: `knob_tp_decode_round_once` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_wire_bf16`](#knob-tp_wire_bf16) — **Default:** 0. **Meaning:** Round TP transport partials/sums to BF16; zero retains FP32 wire. Check: `knob_tp_wire_bf16` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--linear_profile`](../../USAGE.md#knob-linear_profile) — **Default:** 0. **Meaning:** Choose precision or speed linear-product preparation. Check: `knob_linear_profile` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--linear_order`](../../USAGE.md#knob-linear_order) — **Default:** 1. **Meaning:** Choose fixed (zero) or source reference (one) product accumulation order. Check: `knob_linear_order` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--official_hc_rows`](#knob-official_hc_rows) — **Default:** 0. **Meaning:** Select pinned HC arithmetic with an explicit reference call shape. Check: `knob_official_hc_rows` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--numerics`](../../USAGE.md#knob-numerics) — **Default:** exact **Meaning:** Choose admitted startup numerical policy. Check: `knob_numerics` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--placement`](../../USAGE.md#knob-placement) — **Default:** pp5 **Meaning:** Choose prepared weight/state placement. Check: `knob_placement` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--cmp_order`](../../USAGE.md#knob-cmp_order) — **Default:** reference **Meaning:** Choose CMP trunk/expert sum order. Check: `knob_cmp_order` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Cache, prefix reuse and snapshots
+
+- [`--prefix_reuse`](../../USAGE.md#knob-prefix_reuse) — **Default:** 1. **Meaning:** Reuse eligible cached prompt prefixes instead of prefilling cold. Check: `knob_prefix_reuse` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--prefix_reuse_exact`](../../USAGE.md#knob-prefix_reuse_exact) — **Default:** 0. **Meaning:** Admit same-length cold-provenance prompt prefixes through repeat or cold-plan boundaries. Check: `knob_prefix_reuse_exact` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--cache_scope`](../../USAGE.md#knob-cache_scope) — **Default:** 0. **Meaning:** Choose the namespace used for tokenizer, slot and snapshot reuse. Check: `knob_cache_scope` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--session_grace_seconds`](../../USAGE.md#knob-session_grace_seconds) — **Default:** 30. **Meaning:** Prefer retaining a recently finished namespace when choosing an idle slot. Check: `knob_session_grace_seconds` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--session_save_tokens`](../../USAGE.md#knob-session_save_tokens) — **Default:** 1024 when omitted; explicit CLI0 is refused (server API zero-initialization is a separate convention). **Meaning:** Require this many processed tokens absent from a snapshot before saving. Check: `knob_session_save_tokens` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--session_load_tokens`](../../USAGE.md#knob-session_load_tokens) — **Default:** 256 when omitted; explicit CLI0 is refused. **Meaning:** Require this much reusable-token gain before loading a snapshot. Check: `knob_session_load_tokens` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--session_idle_save_seconds`](../../USAGE.md#knob-session_idle_save_seconds) — **Default:** 120 when omitted; explicit CLI0 is refused. **Meaning:** Wait this long without work before starting an eligible idle snapshot save. Check: `knob_session_idle_save_seconds` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--session_directory`](../../USAGE.md#knob-session_directory) — **Default:** none **Meaning:** Persist eligible session snapshots in this directory (requires prefix_reuse=1). Check: `knob_session_directory` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--session_fork`](../../USAGE.md#knob-session_fork) — **Default:** 0. **Meaning:** Copy an eligible same-owner prefix into an independent child session slot. Check: `fork` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### HTTP server, authentication and queues
+
+- [`--queue_depth`](../../USAGE.md#knob-queue_depth) — **Default:** 16. **Meaning:** Bound all waiting server requests. Check: `knob_queue_depth` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--user_queue_depth`](../../USAGE.md#knob-user_queue_depth) — **Default:** Omitted: automatic max(1,queue_depth/2), represented internally by0. Explicit CLI0 is refused; accepted explicit values are1..queue_depth. **Meaning:** Bound waiting requests per API user. Check: `knob_user_queue_depth` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--port`](../../USAGE.md#knob-port) — **Default:** 8321. **Meaning:** Listen on this TCP port. Check: `knob_port` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--bind_address`](../../USAGE.md#knob-bind_address) — **Default:** 127.0.0.1 **Meaning:** Bind the server listener. Check: `knob_bind_address` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--key_file`](../../USAGE.md#knob-key_file) — **Default:** none **Meaning:** Read API-user authentication records at startup. Check: `knob_key_file` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--stats_users`](../../USAGE.md#knob-stats_users) — **Default:** all authenticated users; open stats when auth disabled **Meaning:** Authorize named users to access the statistics endpoint. Check: `knob_stats_users` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--model_alias`](../../USAGE.md#knob-model_alias) — **Default:** none **Meaning:** Add a request/listing model alias. Check: `knob_model_alias` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Sampling, output and template controls
+
+- [`--generated_tokens`](../../USAGE.md#knob-generated_tokens) — **Default:** Generate64; serve4294967295 (effective context still bounds it). **Meaning:** Cap generate output; supply the omitted-request output default in serve. Explicit request output limits replace this default within context capacity. Check: `knob_generated_tokens` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--seed`](../../USAGE.md#knob-seed) — **Default:** Generate0; serve draws a request seed when neither request nor server explicitly seeds. CLI value0 explicitly seeds, not random. **Meaning:** Set sampler seed; omitted serving requests draw a seed. Check: `knob_seed` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--reasoning_effort`](../../USAGE.md#knob-reasoning_effort) — **Default:** 0. **Meaning:** Set template reasoning effort from zero (off) through 100. Check: `knob_reasoning_effort` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--temperature`](../../USAGE.md#knob-temperature) — **Default:** 0 **Meaning:** Set sampling temperature; zero is greedy. Check: `knob_temperature` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--top_p`](../../USAGE.md#knob-top_p) — **Default:** 1 **Meaning:** Set nucleus probability cutoff. Check: `knob_top_p` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_usage`](../../USAGE.md#knob-draft_usage) — **Default:** compact **Meaning:** Choose draft statistics detail in responses. Check: `knob_draft_usage` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--dsml_parsing`](../../USAGE.md#knob-dsml_parsing) — **Default:** tolerant **Meaning:** Read tool-call DSML by the tolerant grammar, or by the v0.0.5 reference rule alone. Check: `knob_dsml_parsing` — tests/models/deepseek_v41_flash/prompt/ds41f_chat_tool_calls_test.c; generation unchanged.
+### Logging, profiling and diagnostic dumps
+
+- [`--live_stats`](../../USAGE.md#knob-live_stats) — **Default:** 0. **Meaning:** Print server counters at this interval in milliseconds; zero disables them. Check: `knob_live_stats` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--draft_trace`](../../USAGE.md#knob-draft_trace) — **Default:** 0. **Meaning:** Print per-round draft anchors and proposals for diagnostics. Check: `knob_draft_trace` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--dump_draft_ring`](../../USAGE.md#knob-dump_draft_ring) — **Default:** none **Meaning:** Shared parser accepts the path; serve performs no dump (generate-only effect). Check: `serve_flag_dump_draft_ring` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--live_stats_format`](../../USAGE.md#knob-live_stats_format) — **Default:** text **Meaning:** Choose live server statistics format. Check: `knob_live_stats_format` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--help-scheduling`](../../USAGE.md#knob-help-scheduling) — **Default:** not requested **Meaning:** Print scheduling examples and measured pause/TTFT tradeoffs without opening a model. Check: `scheduling` — the 6 November 2026 build's help printed; no model/backend opened. Receipt: examples.json.
+### Original weights and PRO arithmetic
+
+- [`--pro_emulation`](../../USAGE.md#knob-pro_emulation) — **Default:** 0. **Meaning:** Emulate class-80 sums on the PRO; zero uses class-120 native arithmetic. Check: `knob_pro_emulation` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_code_wire`](#knob-tp_code_wire) — **Default:** 0. **Meaning:** Transport original quantized codes/scales losslessly across TP ranks. Check: `knob_tp_code_wire` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--original_dense_staged`](#knob-original_dense_staged) — **Default:** 0. **Meaning:** Stage original TP4 BF16/FP32 dense products. Check: `knob_original_dense_staged` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--original_wide_experts`](#knob-original_wide_experts) — **Default:** 1 only for compatible exact TP4_PRO wide64..1024/reference/native-PRO/FP32-wire recipes with no TC-MoE, BATCH, code/owner path, EXL3 wide entry, split/full-split or original_chunk_core.0 elsewhere; explicit0 retains slabs. **Meaning:** Run original TP4 expert jobs over complete chunks with lossless slab gathers. Check: `knob_original_wide_experts` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--original_chunk_core`](#knob-original_chunk_core) — **Default:** 0. **Meaning:** Use original TP4 full-head attention core on whole eight-row slabs. Check: `knob_original_chunk_core` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--original_batch`](#knob-original_batch) — **Default:** 0. **Meaning:** Admit the fixed original TP4 BATCH48/eight-verifier/eight-slot pilot. Check: `knob_original_batch` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_pipeline_overlap`](../../USAGE.md#knob-tp_pipeline_overlap) — **Default:** 0. **Meaning:** Run the CMP prefix and native PRO tail on disjoint workers. Check: `knob_tp_pipeline_overlap` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+### Axes and branch feature boundaries
+
+- [`--category`](../../USAGE.md#knob-category) — **Default:** unset; no axis default selected **Meaning:** Choose the workload objective; EXL3 balanced requires its scoped mixed-user benchmark; Original balanced/single/decode is qualified on the per-genre C1 decode wins of TP4_PRO at pipeline depth 2 with 1 serving slot. Check: `axes_c1` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--exactness`](../../USAGE.md#knob-exactness) — **Default:** unset; no axis default selected **Meaning:** Choose reference arithmetic, current reproducible arithmetic, or qualified bounded-loss arithmetic. Check: `axes_c1` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--concurrency`](../../USAGE.md#knob-concurrency) — **Default:** unset; no axis default selected **Meaning:** Choose a C1 recipe, a C2-C8 recipe, or a measured compromise. Check: `axes_c1` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--focus`](../../USAGE.md#knob-focus) — **Default:** unset; no axis default selected **Meaning:** Choose the optimization objective within the selected numerical tier. Check: `axes_c1` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+Original exact is limited to the capacity-512 serial M1 recipe; EXL3 exact is the one-session exact-shaping set (not official-exact). Additional lossy fast, vision and full mixed-envelope holds still apply. Order3 is opt-in and refuses exact-prefix modes1/2, stable1 and fork1. Forking additionally needs authenticated hard-owner equality, stable1 donor provenance, independent slots and immutable cold-plan capability; stable0 follows the legacy cold fallback. Snapshot format remains v4; main has no v5 format-selection flag.
+
+### Additional main options in the 6 November 2026 build
+
+- [`--prefill_prompt_chunks`](../../USAGE.md#knob-prefill_prompt_chunks) — **Default:** 0 on all placements. **Meaning:** Keep chunk-ready prompt owners out of decode BATCH; the measured first0/order0 guard trades code C8 aggregate −1.76% for the recorded mixed-output identity. Check: `knob_prefill_prompt_chunks` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--official_reference`](#knob-official_reference) — **Default:** 0 on raw placements; original exact inserts1. **Meaning:** Enable the bounded PP THIN serial M1 reference runtime, one session and capacity512; production T=1/top_p=1 is explicit, stochastic source ID identity is not claimed. Check: `knob_official_reference` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--ignore_eos`](../../USAGE.md#knob-ignore_eos) — **Default:** 0 on all placements. **Meaning:** Continue after EOS in non-speculative THIN fixed-horizon checks; ordinary serving retains stopping. Check: `knob_ignore_eos` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+
+`--prompt_token_ids` is generate-only and therefore does not appear as a serve flag.
+
+### Retained raw PP5 banked head
+
+No axis selects the banked head after the same-binary decode comparison.
+TP4_PRO at pipeline depth 2 with 1 serving slot (session0) wins structured/code/prose C1 at284.74/203.40/148.02
+tok/s versus250.51/193.00/131.28 for bankedPP5/session6, with identical outputs.
+GPU split TP4_PRO's concurrency=single set is therefore that recipe, including fast compatibility.
+The banked recipe retains much lower TTFT (about14.5–18ms versus75–103ms), but
+this does not admit a held TTFT or joint tuple.
+
+The generated original_pp_banked_single declaration retains the complete raw
+PP5 recipe: original_head_offload2, draft=dspark, pipeline5,8allocated slots,
+65536context, native PRO and measured layer layout, COST1 prices and session6.
+Both architecture head modules must be embedded. Set the complete recipe for
+one active workload; setting head2 on the selected TP route is incompatible.
+Raw head0 restores the PRO head within PP5. Defaults stay0. C2/prefill/vision,
+strict original exactness and arbitrary full-context state remain unqualified.
+Generate's retained PP5 recipe uses1slot/pipeline1 without a speed claim.
+
+### Session acceptance preserves the measured route
+
+A session policy modifies its measured placement and schedule. It does not
+replace a faster measured route or admit a held tuple. GPU split TP4_PRO's single set
+keeps TP4_PRO at pipeline depth 2 with 1 serving slot; PP5's multiple set keeps PP5 at pipeline depth 8 with 8 serving slots.
+Both retain session0 until route-local session6 comparisons pass. Structured
+retains0. Banked6 is raw-only. Exact, EXL3 and raw no-axis defaults are unchanged.
+Explicit low-level overrides still win.
+
+The PP5 depth5 session0/6/10 confirmation preserved all C1/C4 outputs. Session6
+structured C1 lost0.23% beyond0.007% spread; its measured control is0. Code/prose
+gained decode throughput with6, but proseC4 TTFTp90 off/6/10 was112.5/138.3/112.6ms:
+about26ms of p90 cost for6. Session10 preserves that measured PP5 TTFT tail.
+These component results remain unselected metadata and do not qualify6 on PP5 at pipeline depth 8 with 8 serving slots
+or TP4_PRO, a new joint/TTFT tuple, full context, vision or strict exactness.
+
+The banked+6 C1 route gained in all three genres; captures78/42/42/42/42 plus144
+shared reuses preserved all outputs. The direct comparison made TP4_PRO at pipeline depth 2 with 1 serving slot the
+single set of its own split (`--placement=tp4_pro`) while retaining banked as a raw latency alternative. Eight allocated PP5 slots describe capacity, not a
+qualification for multiple active banked workloads. Generate keeps its measured
+route and command-specific slot/pipeline settings, without a new speed claim.

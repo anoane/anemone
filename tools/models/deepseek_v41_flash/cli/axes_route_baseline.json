@@ -2,7 +2,7 @@
   "SPDX_License_Identifier": "AGPL-3.0-or-later",
   "schema": 2,
   "source_commit": "5ea26e720c79f85f0d78d8c62a6a3324243756d5",
-  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: per-split request 5). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them.",
+  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: the per-split run of 9 Nov 2026). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them.",
   "rows": [
     {
       "split": "pp5",
@@ -12337,8 +12337,8 @@
   ],
   "route_arms": {
     "r1m": {
-      "id": "gq_route_multiple_policy1_s6_tcb88_v1",
-      "phase": "gq_route_multiple_policy1_s6_tcb88_v1/PHASE_COMPLETE.json",
+      "id": "the route multiple policy1 s6 run of 8 Nov 2026",
+      "phase": "the route multiple policy1 s6 run of 8 Nov 2026 phase record",
       "evidence_sha256": "499b1fce2c1acf579f53ea00767b67cbbcfb0c5a5dfa83dda2f3fe5def6c886a",
       "control_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
       "candidate_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
@@ -12352,8 +12352,8 @@
       "scope": "Same-binary ABBA off/on/on/off, structured, code, prose at C1/C2/C4/C8, donor protocol; off arm = the tuple code/balanced/<concurrency>/decode, on arm = the tuple plus the knobs."
     },
     "r3m": {
-      "id": "gq_route_multiple_depth7_tcb88_v1",
-      "phase": "gq_route_multiple_depth7_tcb88_v1/PHASE_COMPLETE.json",
+      "id": "the route multiple depth7 run of 8 Nov 2026",
+      "phase": "the route multiple depth7 run of 8 Nov 2026 phase record",
       "evidence_sha256": "1d775f5cbb19a21c4fa2a19840a90b8913e3dd1c321ab0c83fc9c7e871205372",
       "control_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
       "candidate_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
@@ -12367,8 +12367,8 @@
       "scope": "Same-binary ABBA off/on/on/off, code at C1/C2/C4/C8, donor protocol; off arm = the tuple code/balanced/<concurrency>/decode, on arm = the tuple plus the knobs."
     },
     "r4m": {
-      "id": "gq_route_multiple_depth7_policy1_s6_tcb88_v1",
-      "phase": "gq_route_multiple_depth7_policy1_s6_tcb88_v1/PHASE_COMPLETE.json",
+      "id": "the route multiple depth7 policy1 s6 run of 8 Nov 2026",
+      "phase": "the route multiple depth7 policy1 s6 run of 8 Nov 2026 phase record",
       "evidence_sha256": "2d80f8fbbaeb51f061c07d8b880706263dd0232bda3bf502bd48b8838856bdf7",
       "control_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
       "candidate_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
@@ -12384,8 +12384,8 @@
       "scope": "Same-binary ABBA off/on/on/off, code at C1/C2/C4/C8, donor protocol; off arm = the tuple code/balanced/<concurrency>/decode, on arm = the tuple plus the knobs."
     },
     "r3s": {
-      "id": "gq_route_single_depth7_tcb88_v1",
-      "phase": "gq_route_single_depth7_tcb88_v1/PHASE_COMPLETE.json",
+      "id": "the route single depth7 run of 8 Nov 2026",
+      "phase": "the route single depth7 run of 8 Nov 2026 phase record",
       "evidence_sha256": "39b150ec2b0e99a4877ac1f6140639cb35af49e2c0aa16f9c7e83e0ac1095d55",
       "control_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
       "candidate_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
@@ -12399,8 +12399,8 @@
       "scope": "Same-binary ABBA off/on/on/off, code at C1, donor protocol; off arm = the tuple code/balanced/<concurrency>/decode, on arm = the tuple plus the knobs."
     },
     "r4s": {
-      "id": "gq_route_single_depth7_policy1_s6_tcb88_v1",
-      "phase": "gq_route_single_depth7_policy1_s6_tcb88_v1/PHASE_COMPLETE.json",
+      "id": "the route single depth7 policy1 s6 run of 8 Nov 2026",
+      "phase": "the route single depth7 policy1 s6 run of 8 Nov 2026 phase record",
       "evidence_sha256": "59eec72ce3175f17247a35e6a89214ff8782d2a4a3fe1ceabae7211b12a92429",
       "control_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
       "candidate_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
@@ -12416,8 +12416,8 @@
       "scope": "Same-binary ABBA off/on/on/off, code at C1, donor protocol; off arm = the tuple code/balanced/<concurrency>/decode, on arm = the tuple plus the knobs."
     },
     "r5s": {
-      "id": "gq_route_single_rows6_policy1_s6_tcb88_v1",
-      "phase": "gq_route_single_rows6_policy1_s6_tcb88_v1/PHASE_COMPLETE.json",
+      "id": "the route single rows6 policy1 s6 run of 8 Nov 2026",
+      "phase": "the route single rows6 policy1 s6 run of 8 Nov 2026 phase record",
       "evidence_sha256": "0731035fe0cc73998293ee117319aa0d334b383806c0ee07b8df4182964f727c",
       "control_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",
       "candidate_binary_sha256": "10ae1aba4f0f43de506d6e731e32940e62944caf5f68dea2543b20b4ababa15b",

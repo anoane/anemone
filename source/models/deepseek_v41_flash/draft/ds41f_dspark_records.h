@@ -47,6 +47,7 @@
 #include <stdint.h>
 
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "engine/library/product_records.h"
 #include "engine/program/step_records.h"
 
 #define DS41F_MODULE_DSPARK "ds41f_dspark"
@@ -65,7 +66,7 @@
 	512u /* bfloat16 [256]: a row of W1 or W2, of the Markov rows */
 #define DS41F_DRAFT_CONFIDENCE_THREADS 256u
 #define DS41F_DRAFT_COLLAPSE_ROW_BYTES DS41F_HIDDEN_ROW_BYTES
-/* The flags of a BATCH program's draft walk of one verifier (model_seam.h; tp4_v3_b), 0 for a thin step's:
+/* The flags of a BATCH program's draft walk of one verifier (model_program.h; tp4_v3_b), 0 for a thin step's:
  *   ROUND_TABLE: the round of the verifier's session slot s at round_offset + s STEP_ROUND_BYTES (a table of
  *     round_capacity rounds); a verifier without a DRAFTS row writes no round, and its draft's step area and views
  *     hold no row, so no launch of its draft writes state and the confidence writes nothing.
@@ -95,7 +96,8 @@
 #define DS41F_DRAFT_SLAB_ROWS 8u
 #define DS41F_DRAFT_SLAB_RESULT_BYTES \
 	(STEP_RESULT_BYTES + DS41F_DRAFT_SLAB_ROWS * STEP_ROW_RESULT_BYTES)
-#define DS41F_DRAFT_BATCH_MOST_ROWS 64u /* a BATCH step's rows (model_seam.h) */
+#define DS41F_DRAFT_BATCH_MOST_ROWS \
+	64u /* a BATCH step's rows (model_program.h) */
 #define DS41F_DRAFT_BATCH_SLOTS \
 	DS41F_DRAFT_SLAB_ROWS /* BATCHED: a position's verifier slots, the most verifiers */
 

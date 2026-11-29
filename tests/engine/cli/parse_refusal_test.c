@@ -2,7 +2,7 @@
 /* Every refusal of the command line names the refused option and why, in one line before the usage: a case for each
  * kind of refusal (no command, the option scan's four, the parser's own checks and each refusal table, capture's each
  * refusal and option value; generate takes no capture option), each through the real parser in a fresh child, so
- * every case starts from commands.c's defaults. Then an explicit BATCH on the
+ * every case starts from the cli's defaults. Then an explicit BATCH on the
  * TP4_EXL3 base (the documented EXL3 serve without its --pipeline_steps=1): the axes' inserted --pipeline_steps=2
  * yields to it, the parse runs one pipeline step and says so, and an explicit --pipeline_steps=2 is still refused. */
 #include <stdlib.h>
@@ -10,7 +10,9 @@
 #include <sys/wait.h>
 
 #include "engine/cli/cli_axes.h"
-#include "engine/cli/commands.h"
+#include "engine/cli/cli_state.h"
+#include "engine/cli/cli.h"
+#include "support/test_no_model.h"
 
 #define TEST_WORDS 64u
 #define TEST_LOG_BYTES 16384u
@@ -108,6 +110,8 @@ static bool child_case(const struct refusal_case *test)
 
 int main(void)
 {
+	if (test_no_model()) /* make no_models: its one refusal (P8b.2d) */
+		return test_no_model_refused() ? 0 : 1;
 	static const struct refusal_case tests[] = {
 		{ { NULL }, "refused: the command: none given\n", false, false },
 		{ { "frobnicate", "tables", "pack.anemone" },

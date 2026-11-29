@@ -6,21 +6,12 @@
 #ifndef DS41F_OPTION_TEXTS_H
 #define DS41F_OPTION_TEXTS_H
 
+#include "models/model_options.h"
+
 /* help knobs' T, B and F paragraphs, after the engine's G0 lines (cli_knobs.c) */
 extern const char ds41f_knob_help_preface[];
 
-/* The usage text's model lines, by the first knob of each: cli_run.c prints each among the engine's lines */
-enum ds41f_usage_line {
-	DS41F_USAGE_EXL3_EXPERT_PARTS,
-	DS41F_USAGE_TP_QUERIES_PIECE,
-	DS41F_USAGE_TP_GRAPH_PARTS,
-	DS41F_USAGE_ORIGINAL_BATCH,
-	DS41F_USAGE_EXL3_TC_PRODUCT_BLOCKS,
-	DS41F_USAGE_OFFICIAL_HC_ROWS,
-	DS41F_USAGE_PREFILL_TAIL_OVERLAY,
-	DS41F_USAGE_DENSE_STAGED,
-	DS41F_USAGE_LINES
-};
-extern const char *const ds41f_usage_lines[DS41F_USAGE_LINES];
+/* The usage text's pieces of its knobs, a place each (cli_usage.c prints each among the engine's) */
+extern const char *const ds41f_usage_lines[MODEL_USAGE_PLACES];
 
 #endif

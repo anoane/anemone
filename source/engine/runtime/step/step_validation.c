@@ -5,6 +5,7 @@
 
 #include "engine/program/step_records.h"
 #include "step_validation.h"
+#include "engine/program/arena_range.h"
 #include "step_runs.h"
 
 #define NOWHERE PROGRAM_NOWHERE
@@ -165,7 +166,7 @@ static const char *pauses_problem(const struct execution_program *program,
 		       "the expert pauses do not name every host expert";
 }
 
-/* The hand-offs of a program behind its first segment_count segments, which come first: of its front (model_seam.h)
+/* The hand-offs of a program behind its first segment_count segments, which come first: of its front (model_program.h)
  * with front_segment_count; of all but its head with one segment fewer than it has, where without_head leaves out
  * those of no entry ratio behind the last of them: rows of the step that only the head reads. */
 static uint32_t hand_offs_before(const struct execution_program *program,
@@ -198,11 +199,11 @@ static bool head_segments_only(const struct execution_program *first,
 	return from < first->draft_segment_first;
 }
 
-/* What breaks create's rules in a program's views (model_seam.h), or NULL. A thin program has none. Each card of a
+/* What breaks create's rules in a program's views (model_program.h), or NULL. A thin program has none. Each card of a
  * wide program that runs launches has the same views as every other: slabs one after another from row 0 that hold its
  * rows, each of 1 to 8 rows and beginning on one, their blocks one behind the other inside the card's arena; a wide
  * or full program may hold its rows again behind them, in views of up to LINEAR_WIDE_MOST_ROWS rows (a chunk's
- * halves, ds41f_tp_stage.h's split_overlap). A full program's cards are a wide one's. */
+ * halves, the model's split_overlap). A full program's cards are a wide one's. */
 static const char *views_problem(const struct execution_program *program)
 {
 	const bool is_wide = program->kind == PROGRAM_WIDE ||
@@ -277,7 +278,8 @@ static const char *views_problem(const struct execution_program *program)
 
 /* What breaks create's rules in a program, measured against the first, or NULL. A thin program has the first's
  * segments, in card, stage, layer and pause, and front (the pipeline runs every program by the first's visits), and
- * its hand-offs, byte for byte. A wide program is the front of the first, a thin one (model_seam.h): its segments, in
+ * its hand-offs, byte for byte. A wide program is the front of the first, a thin one (model_program.h): its segments,
+ * in
  * card, stage and layer, and its hand-offs, byte for byte. A full program is all of the first but its last segment,
  * the head (this build's full programs have none): those segments, the same front, and the hand-offs behind them,
  * byte for byte, but those of rows behind its last segment, which only the head reads. */

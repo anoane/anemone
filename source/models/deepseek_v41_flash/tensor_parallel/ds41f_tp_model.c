@@ -116,10 +116,10 @@ description_fits(const struct ds41f_tp2_model_description *description)
 						   0u :
 						   ORDERED_PUSH_BF16) ||
 	      (!description->exact_output_shards &&
-	       description->exl3_product_order != BB_EXL3_REFERENCE_ORDER))) ||
-	    (description->exl3_product_order != BB_EXL3_REFERENCE_ORDER &&
+	       description->exl3_product_order != EXL3_REFERENCE_ORDER))) ||
+	    (description->exl3_product_order != EXL3_REFERENCE_ORDER &&
 	     (description->tensor_layout != DS41F_TP_LAYOUT_QUAD_ALL ||
-	      description->exl3_product_order != BB_EXL3_EIGHT_PART_ORDER)) ||
+	      description->exl3_product_order != EXL3_EIGHT_PART_ORDER)) ||
 	    (description->head_shards &&
 	     description->tensor_layout != DS41F_TP_LAYOUT_QUAD_ALL) ||
 	    (description->exact_dense &&

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * step_expert_pause_test: the step driver's expert pauses (step.c, step.h, model_seam.h) on the backend in
+ * step_expert_pause_test: the step driver's expert pauses (step.c, step.h, model_program.h) on the backend in
  * host memory, whose fill kernel a stand-in turns into the two layers of one card:
  *     a router writes the job table its script gives, a card expert by its offsets, a host expert by its tag;
  *     the experts copy the bytes of each live job's three matrices out of the arena, where the test reads them;
@@ -31,6 +31,8 @@
 #include "support/log_expectation.h"
 #include "common/hooks.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "engine/library/block_scaled_linear/linear_records.h"
 #include "support/host_memory_backend.h"
 #include "engine/library/prepare_checks.h"
 
@@ -472,7 +474,8 @@ static struct step_driver *driver_of(const struct fixture *fixture,
 	struct step_driver *driver = NULL;
 	expect_status(step_driver_create(&holding_backend, &card,
 					 fixture->pointers, PROGRAMS, NULL,
-					 WAIT_LIMIT, &driver),
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OK, "the driver is made");
 	if (is_attached) {
 		expect_status(step_host_experts_attach(driver, host_arena,
@@ -619,7 +622,8 @@ static void expect_refused(const struct fixture *fixture, const char *what)
 	capture_begin();
 	expect_status(step_driver_create(&holding_backend, &card,
 					 fixture->pointers, PROGRAMS, NULL,
-					 WAIT_LIMIT, &driver),
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_INVALID_ARGUMENT, what);
 	capture_end_expecting("step driver: refused");
 	expect(driver == (void *)&failures &&

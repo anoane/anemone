@@ -11,6 +11,7 @@
 #define DS41F_OFFICIAL_ROUNDTRIP_H
 
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "ds41f_official_roundtrip_records.h"
 
 struct ds41f_official_roundtrip_description {

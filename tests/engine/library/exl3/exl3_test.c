@@ -5,7 +5,7 @@
 #include <string.h>
 #include "engine/library/exl3/exl3.h"
 #include "exl3_reference.h"
-#include "models/deepseek_v41_flash/attention/ds41f_attention_state_reference.h"
+#include "support/test_numerics.h"
 
 #define WIDTH 128u
 #define WIDE_INPUT 5120u
@@ -39,7 +39,7 @@ int main(void)
 {
 	bool passed = true;
 	const struct weight_format_operations *const format =
-		&exl3_weight_operations;
+		weight_format_operations_of(WEIGHT_FORMAT_EXL3);
 	struct matrix_shape_record shape = { INNER, WIDE_INPUT, K2, 0 };
 	uint64_t count = SENTINEL;
 	passed =
@@ -80,14 +80,12 @@ int main(void)
 		 passed;
 	for (uint32_t state = 0; state < CODEBOOK_STATES; state++) {
 		const double decoded =
-			test_attention_half_value(test_exl3_codebook(state));
-		const double low =
-			BASE_VALUE * test_attention_half_value(SCALE_BITS) +
-			test_attention_half_value(BIAS_BITS);
-		const double high =
-			(BASE_VALUE + MAXIMUM_BYTE_SUM) *
-				test_attention_half_value(SCALE_BITS) +
-			test_attention_half_value(BIAS_BITS);
+			test_half_value(test_exl3_codebook(state));
+		const double low = BASE_VALUE * test_half_value(SCALE_BITS) +
+				   test_half_value(BIAS_BITS);
+		const double high = (BASE_VALUE + MAXIMUM_BYTE_SUM) *
+					    test_half_value(SCALE_BITS) +
+				    test_half_value(BIAS_BITS);
 		passed = expect(decoded >= low && decoded <= high,
 				"codebook finite range") &&
 			 passed;

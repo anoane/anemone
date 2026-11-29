@@ -8,8 +8,8 @@
  * On every card:
  *   - 1 to 8 rows; the attention site (today: the mix project, the mix finish and the quantization of its input; fused:
  *     the site front) and the FFN site (today: those and the router's dense product and select, between the finish and
- *     the quantization, as model_v41_program.c launches them; fused: the FFN front), with live rows all and one fewer
- *     and in both orders: today's launches, then the fused one from the same image. Every byte of post, comb, the
+ *     the quantization, as ds41f_program_experts.c launches them; fused: the FFN front), with live rows all and one
+ *     fewer and in both orders: today's launches, then the fused one from the same image. Every byte of post, comb, the
  *     carried pre, hidden, codes, exponents, operands, scores, affinities and the job table equal (all of each range,
  *     rubbish where neither writes), and today's mixes array the fused launch's scratch mixes; the scratch's counters
  *     zero again; the guards and the ranges only read untouched.
@@ -40,8 +40,11 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/bf16_linear/dense_linear.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h"
@@ -163,7 +166,7 @@ struct case_launches {
 struct card_kernels {
 	struct ds41f_hyper_kernels_record hyper;
 	struct dense_linear_kernels dense;
-	struct router_kernels_record router;
+	struct ds41f_router_kernels_record router;
 	struct ds41f_site_front_kernels front;
 };
 
@@ -428,7 +431,7 @@ static bool launches_prepare(const struct test_linear_card *card, const struct c
 						  DENSE_ROW_SCALE,
 						  1.0f,
 						  DS41F_NORM_EPSILON,
-						  0 };
+						  0, 0, 0 };
     const struct ds41f_hyper_site_description finish = { layout->streams,
 						   layout->carried,
 						   layout->mixes,
@@ -454,7 +457,7 @@ static bool launches_prepare(const struct test_linear_card *card, const struct c
 						     0,
 						     1.0f,
 						     0.0f,
-						     0 };
+						     0, 0, 0 };
     const struct linear_quantize_description quantize = {
 	    layout->hidden,   layout->codes, layout->exponents,
 	    layout->operands, HIDDEN,	     row_count
@@ -927,19 +930,20 @@ static void card_run(uint32_t card_index)
 					     CHECK_WEIGHTS_CAPACITY) &&
 	    test_linear_expect_status(
 		    ds41f_hyper_kernels_prepare(&backend_cuda_value, card.card,
-					  &kernels.hyper),
+						&kernels.hyper),
 		    STATUS_OK, "the hyper kernels are prepared") &&
 	    test_linear_expect_status(
 		    dense_linear_kernels_prepare(&backend_cuda_value, card.card,
+						 DS41F_MODULE_DENSE_LINEAR,
 						 &kernels.dense),
 		    STATUS_OK, "the dense kernels are prepared") &&
 	    test_linear_expect_status(
-		    router_kernels_prepare(&backend_cuda_value, card.card,
-					   &kernels.router),
+		    ds41f_router_kernels_prepare(&backend_cuda_value, card.card,
+						 &kernels.router),
 		    STATUS_OK, "the router kernels are prepared") &&
 	    test_linear_expect_status(
-		    ds41f_site_front_kernels_prepare(&backend_cuda_value, card.card,
-					       &kernels.front),
+		    ds41f_site_front_kernels_prepare(&backend_cuda_value,
+						     card.card, &kernels.front),
 		    STATUS_OK, "the site front kernels are prepared") &&
 	    layout_make(&card, &layout, 1u, 1u);
     for (uint32_t row_count = 1; is_passed && row_count <= ROWS; row_count++) {

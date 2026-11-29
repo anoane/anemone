@@ -1,29 +1,229 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* model_registry.c: the entries of model_registry.h, their lookup by a pack's model name, and a run's instance. */
+/* model_registry.c: the build's models and prompt formats (model_list.c), their lookup by a pack's model name, a
+ * folder's or a format's name, their check, and a run's instance. */
 #include "model_registry.h"
 
 #include <stdio.h>
 #include <string.h>
-
-static const struct model_entry *const entries[] = { &ds41f_model_entry };
 
 const struct model_entry *model_registry_find(const char *model_name)
 {
 	if (model_name == NULL ||
 	    memchr(model_name, '\0', PACK_MODEL_NAME_CAPACITY) == NULL)
 		return NULL;
-	for (size_t index = 0; index < sizeof(entries) / sizeof(entries[0]);
-	     index++)
-		if (strcmp(model_name, entries[index]->operations->name) == 0)
-			return entries[index];
+	for (uint32_t index = 0; index < model_list_count; index++)
+		if (strcmp(model_name,
+			   model_list[index]->descriptor->pack_model_name) == 0)
+			return model_list[index];
 	return NULL;
 }
 
+const struct model_entry *model_registry_named(const char *folder_name)
+{
+	if (folder_name == NULL)
+		return NULL;
+	for (uint32_t index = 0; index < model_list_count; index++)
+		if (strcmp(folder_name,
+			   model_list[index]->descriptor->folder_name) == 0)
+			return model_list[index];
+	return NULL;
+}
+
+const struct model_entry *model_registry_default(void)
+{
+	return model_list_count != 0 ? model_list[0] : NULL;
+}
+
+const struct model_prompt_format *
+model_registry_format(const struct model_entry *entry)
+{
+	return entry != NULL && entry->checkpoint_count != 0 ?
+		       model_prompt_format_named(
+			       entry->checkpoints[0].prompt_format) :
+		       NULL;
+}
+
+static bool name_is_valid(const char *name)
+{
+	return name != NULL && name[0] != '\0' &&
+	       strlen(name) < PACK_MODEL_NAME_CAPACITY;
+}
+
+result_status
+model_registry_check_list(const struct model_entry *const *entries,
+			  uint32_t count)
+{
+	for (uint32_t index = 0; index < count; index++) {
+		const struct model_entry *const entry = entries[index];
+		bool valid = entry != NULL && entry->descriptor != NULL &&
+			     entry->program != NULL &&
+			     name_is_valid(entry->descriptor->folder_name) &&
+			     name_is_valid(entry->descriptor->pack_model_name);
+		for (uint32_t other = 0; valid && other < index; other++)
+			valid = strcmp(entries[other]->descriptor->folder_name,
+				       entry->descriptor->folder_name) != 0 &&
+				strcmp(entries[other]
+					       ->descriptor->pack_model_name,
+				       entry->descriptor->pack_model_name) != 0;
+		if (!valid) {
+			(void)fprintf(
+				stderr,
+				"model registry: entry %u of %u has no descriptor or table, or an empty, too long or "
+				"repeated folder or pack model name\n",
+				index, count);
+			return STATUS_INVALID_ARGUMENT;
+		}
+	}
+	return STATUS_OK;
+}
+
+const struct model_prompt_format *model_prompt_format_named(const char *name)
+{
+	for (uint32_t index = 0;
+	     name != NULL && index < model_prompt_format_count; index++)
+		if (strcmp(name, model_prompt_format_list[index]->name) == 0)
+			return model_prompt_format_list[index];
+	return NULL;
+}
+
+/* A format's tool calls: every reader, its reference beginning, and at most MODEL_PROMPT_MOST_REPAIR_KINDS named
+ * repair kinds, the two the server counts among them */
+static bool calls_are_valid(const struct model_tool_calls *calls)
+{
+	bool valid = calls->reference_begin != NULL &&
+		     calls->reference_begin_bytes != 0 &&
+		     calls->reference_begin_bytes ==
+			     strlen(calls->reference_begin) &&
+		     calls->opening_found != NULL && calls->text_end != NULL &&
+		     calls->call_read != NULL && calls->block_read != NULL &&
+		     calls->block_repairs != NULL &&
+		     calls->repair_names != NULL &&
+		     calls->repair_count <= MODEL_PROMPT_MOST_REPAIR_KINDS &&
+		     calls->repair_stray < calls->repair_count &&
+		     calls->repair_as_text < calls->repair_count;
+	for (uint32_t kind = 0; valid && kind < calls->repair_count; kind++)
+		valid = calls->repair_names[kind] != NULL;
+	return valid;
+}
+
+static bool format_is_valid(const struct model_prompt_format *format)
+{
+	bool valid = format != NULL && format->name != NULL &&
+		     format->name[0] != '\0' && format->render_spans != NULL &&
+		     format->reasoning_end != NULL &&
+		     format->reasoning_end_bytes ==
+			     strlen(format->reasoning_end) &&
+		     format->reasoning_end_bytes != 0 &&
+		     format->effort_lowest != 0 &&
+		     format->effort_lowest <= format->effort_default &&
+		     format->effort_default <= format->effort_highest &&
+		     format->effort_highest <= MODEL_PROMPT_MOST_EFFORT;
+	for (uint32_t level = 0; valid && level < MODEL_PROMPT_EFFORT_LEVELS;
+	     level++)
+		valid = format->effort_of_level[level] <=
+			format->effort_highest;
+	return valid &&
+	       (format->calls == NULL || calls_are_valid(format->calls));
+}
+
+result_status model_registry_check_formats(
+	const struct model_entry *const *entries, uint32_t count,
+	const struct model_prompt_format *const *formats, uint32_t format_count)
+{
+	for (uint32_t index = 0; index < format_count; index++) {
+		bool valid = format_is_valid(formats[index]);
+		for (uint32_t other = 0; valid && other < index; other++)
+			valid = strcmp(formats[other]->name,
+				       formats[index]->name) != 0;
+		if (!valid) {
+			(void)fprintf(
+				stderr,
+				"model registry: prompt format %u of %u has no name, render or end of reasoning, a "
+				"repeated name, efforts out of order or above %u, or tool calls with a reader or "
+				"repair name missing or more than %u repair kinds\n",
+				index, format_count, MODEL_PROMPT_MOST_EFFORT,
+				MODEL_PROMPT_MOST_REPAIR_KINDS);
+			return STATUS_INVALID_ARGUMENT;
+		}
+	}
+	for (uint32_t index = 0; index < count; index++)
+		for (uint32_t checkpoint = 0;
+		     checkpoint < entries[index]->checkpoint_count;
+		     checkpoint++) {
+			const char *const name =
+				entries[index]
+					->checkpoints[checkpoint]
+					.prompt_format;
+			bool listed = false;
+			for (uint32_t format = 0;
+			     name != NULL && !listed && format < format_count;
+			     format++)
+				listed = strcmp(name, formats[format]->name) ==
+					 0;
+			if (!listed) {
+				(void)fprintf(
+					stderr,
+					"model registry: checkpoint %u of %s names no prompt format of the build\n",
+					checkpoint,
+					entries[index]->descriptor->folder_name);
+				return STATUS_INVALID_ARGUMENT;
+			}
+		}
+	return STATUS_OK;
+}
+
+result_status model_registry_check_pretokenizers(
+	const struct pretokenizer *const *pretokenizers, uint32_t count)
+{
+	for (uint32_t index = 0; index < count; index++) {
+		const struct pretokenizer *const pretokenizer =
+			pretokenizers[index];
+		bool valid = pretokenizer != NULL &&
+			     pretokenizer->tables_check != NULL &&
+			     pretokenizer->segment_encode != NULL &&
+			     (pretokenizer->kind_classes &
+			      (uint32_t)TOKENIZER_CLASS_GENERIC) == 0;
+		for (uint32_t other = 0; valid && other < index; other++)
+			valid = pretokenizers[other]->tables_kind !=
+				pretokenizer->tables_kind;
+		if (!valid) {
+			(void)fprintf(
+				stderr,
+				"model registry: pre-tokenizer %u of %u has no check or encoder, a generic class bit "
+				"of its own, or a repeated tables kind\n",
+				index, count);
+			return STATUS_INVALID_ARGUMENT;
+		}
+	}
+	return STATUS_OK;
+}
+
+result_status model_registry_check(void)
+{
+	result_status status =
+		model_registry_check_list(model_list, model_list_count);
+	status = status != STATUS_OK ? status :
+				       model_registry_check_formats(
+					       model_list, model_list_count,
+					       model_prompt_format_list,
+					       model_prompt_format_count);
+	return status != STATUS_OK ?
+		       status :
+		       model_registry_check_pretokenizers(pretokenizer_list,
+							  pretokenizer_count);
+}
+
 const struct model_program_operations *
-model_operations_of(const char *model_name)
+model_registry_program(const char *model_name)
 {
 	const struct model_entry *const entry = model_registry_find(model_name);
-	return entry != NULL ? entry->operations : NULL;
+	return entry != NULL ? entry->program : NULL;
+}
+
+const struct step_model_numbers *
+model_step_numbers(const struct model_entry *entry)
+{
+	return entry != NULL ? entry->step_numbers : NULL;
 }
 
 void model_instance_bind(const struct pack_record *pack, const char *map_path,
@@ -37,6 +237,50 @@ void model_instance_bind(const struct pack_record *pack, const char *map_path,
 		.operations = NULL,
 		.map_path = map_path
 	};
+}
+
+result_status model_registry_select(const struct model_entry *chosen,
+				    const struct model_instance *instance,
+				    const struct pack_record *pack)
+{
+	if (instance == NULL || pack == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	if (chosen == NULL || instance->model == NULL)
+		return STATUS_OK;
+	if (instance->model == chosen)
+		return model_registry_checkpoint_check(chosen, instance->model,
+						       0u);
+	(void)fprintf(
+		stderr,
+		"model: the pack holds \"%s\", and --model chose \"%s\" (%s)\n",
+		pack_header_of(pack)->model_name,
+		chosen->descriptor->pack_model_name,
+		chosen->descriptor->folder_name);
+	return STATUS_INVALID_ARGUMENT;
+}
+
+result_status model_registry_checkpoint_check(const struct model_entry *chosen,
+					      const struct model_entry *model,
+					      uint32_t checkpoint)
+{
+	if (chosen == NULL || model == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	const struct model_prompt_format *const format =
+		model_registry_format(chosen);
+	const char *const name =
+		checkpoint < model->checkpoint_count ?
+			model->checkpoints[checkpoint].prompt_format :
+			NULL;
+	if (format != NULL && name != NULL &&
+	    model_prompt_format_named(name) == format)
+		return STATUS_OK;
+	(void)fprintf(
+		stderr,
+		"model: checkpoint %u of %s names the prompt format \"%s\", and the run took \"%s\"\n",
+		checkpoint, model->descriptor->folder_name,
+		name != NULL ? name : "(none)",
+		format != NULL ? format->name : "(none)");
+	return STATUS_INVALID_ARGUMENT;
 }
 
 result_status model_instance_map_check(const struct model_instance *instance,
@@ -63,6 +307,6 @@ result_status model_instance_map_check(const struct model_instance *instance,
 	return status != STATUS_OK || tc_ranks == 0 ?
 		       status :
 		       exl3_descriptor_tc_check(
-			       instance->model->operations->name,
+			       instance->model->descriptor->pack_model_name,
 			       instance->model->exl3, tc_ranks, rotation);
 }

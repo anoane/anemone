@@ -10,6 +10,7 @@
 #define DS41F_OFFICIAL_ROPE_H
 
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "ds41f_official_rope_records.h"
 
 struct ds41f_official_rope_description {

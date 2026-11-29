@@ -1,13 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* TP-only local conversions and strided canonical placement. Contract: tp_join.h. */
 #include "tp_join.h"
+#include "engine/library/product_records.h"
 
 #include "common/hooks.h"
 #include "engine/library/prepare_checks.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
 
 #define JOIN_MOST_RANGES 6u
-#define JOIN_MAXIMUM_WIDTH (DS41F_HEADS_VALUE * DS41F_HEAD_DIMS)
 
 _Static_assert(TP2_JOIN_ARGUMENT_BYTES <= LAUNCH_ARGUMENT_BYTES,
 	       "the TP join record fits a launch");
@@ -64,7 +63,7 @@ result_status tp2_join_prepare(const struct tp2_join_description *description,
 	const bool has_routed = description->routed_sums.byte_count != 0;
 	const bool has_step = description->source_slot_stride != 0 ||
 			      description->output_slot_stride != 0;
-	if (width == 0 || width > JOIN_MAXIMUM_WIDTH || rows == 0 ||
+	if (width == 0 || width > TP_JOIN_MOST_WIDTH || rows == 0 ||
 	    rows > LINEAR_WIDE_MOST_ROWS ||
 	    description->operation >= TP2_JOIN_OPERATION_COUNT ||
 	    description->source_row_stride < width ||

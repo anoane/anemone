@@ -22,15 +22,41 @@ exempt from the lint and the analysers; the rules apply to it by review.
   `.h`, `.cu` or `.cuh`; nothing else lies beside them. A basename is the tree's once: a kernel module and a test
   program are named by it, and an include is spelled from its root (`engine/runtime/step/step.h`, from
   `source/`; `support/step_fixture.h`, from `tests/`), or bare beside its includer.
-- `source/main.c` holds only the program's `main()`; every other source file, `commands.c` (the commands)
-  among them, is linked into the program and into every test. A test is
-  `<name>_test.c` below `tests/`; one that needs the cards is `<name>_card_test.c`, built with the others and run by
-  `make card_tests`. What tests share (`tests/support/<name>.c`, `.h`) is prefixed `test_` in its names.
+- `source/main.c` holds only the program's `main()`; every other source file of the engine and of the build's
+  models (`MODELS`), `source/engine/cli/` (the commands) among them, is linked into the program and into every
+  test. A test is `<name>_test.c` below `tests/`; one that needs the cards is `<name>_card_test.c`, built with the
+  others and run by `make card_tests`. What tests share (`tests/support/<name>.c`, `.h`) is prefixed `test_` in its
+  names.
 - No escape hatch: `NOLINT`, `cppcheck-suppress`, `#pragma GCC diagnostic`, `system_header` or `optimize`, the
   `optimize` and `no_sanitize` attributes, `<assert.h>`, `fast-math`, `use_fast_math` and `FP_CONTRACT` are
   forbidden text, in comments too. cppcheck takes no suppression from a source file.
-- One way to do each thing. No option without a measurement behind it. No abstraction beyond the five seams
-  (`*_seam.h`) until it has two users. (by review)
+- One way to do each thing. No option without a measurement behind it. An interface (a `*_seam.h`, or a
+  `models/model_*.h` table) exists only where generic code would otherwise name a model: it replaces the calls it
+  stands for, and it has a second user, another model, the test function model or the second-model stub. (by
+  review)
+
+## The layers: what may reach what
+The engine (`source/common/`, `source/engine/`) knows no model; a model (`source/models/<model>/`) reaches the
+engine only through its interfaces. `make lint` (`tools/check/layering_lint.py --includes`,
+`tools/check/model_words_lint.py`, `tools/check/layout_lint.py`), `make layering` (from what the compiler read and
+the symbols it left), the compile-time firewall and `make no_models` / `make second_model` hold these, with no list
+of accepted findings but two named debts, each a table that only shrinks: L4's `L4_TEST_READERS` (D-L4) and L5's
+baseline (D-l5):
+- L1: a file includes its own module or one its `module.mk` names in `<module>_REQUIRES`; `source/main.c`, in no
+  module, includes `engine/cli` only (`PROGRAM_REQUIRES` in `tools/check/layering_lint.py`).
+- L2: nothing outside a model's folders (`source/`, `tests/`, `tools/`, `generated/` `models/<model>/`) reaches
+  its files, and no model reaches another's.
+- L3: no generic object uses a model's symbol; a model's object (below `source/models/`) uses none of
+  `engine/runtime`, `engine/server` or `engine/cli`; a model's tests (below `tests/models/`) drive the engine.
+- L4: a `<what>_internal.h` is included from its own folder only (a test in its subject's mirror folder too).
+- L5: outside a model's folders no identifier, string or comment holds its words or its tensor names, but the
+  public interfaces of `tools/check/model_words_allowed.txt` and, as debt D-l5 (a ratchet: it only shrinks), the
+  comments and strings of `tools/check/model_words_baseline.txt`.
+- L6: every name a model's header declares starts with the model's prefix.
+- L7: a basename is the tree's once; a model's file starts with its prefix; no folder is deeper than three below
+  `source/`; `.inc` files lie only below `generated/`.
+- L8: a generic kernel module includes no model's `.cuh`.
+- L9: a generic constant that restates a model's fact is reported (`model_words_lint.py --facts`), never refused.
 
 ## What every function does
 - It checks every input, size, bound and return value: bad input is a `result_status`, never a crash. (by
@@ -78,7 +104,7 @@ marked (by review) until `make analysis` runs a MISRA checker. Kernels follow th
   it) in this section. (by review)
 
 ### Retained frontend storage deviation
-The shared HTTP/Chat frontend predates this bar and retains bounded dynamic `chat_buffer` storage for input,
+The shared HTTP/Chat frontend predates this bar and retains bounded dynamic common/byte_buffer.h storage for input,
 normalized JSON, DSML arguments and pending output, plus the existing Chat/template reader workspaces. It may grow
 those buffers during admission or formatting; this is a scoped deviation from the load-only frontend allocation
 rule, not permission for token-worker or device allocation. Input and normalized bodies are limited to32MiB and

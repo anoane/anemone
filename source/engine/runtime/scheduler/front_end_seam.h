@@ -13,15 +13,15 @@
  *     the front end decides what matches, the engine truncates and continues. A kept count at the slot's prompt
  *     checkpoint may exceed the ordinary lag: the engine first restores its window rows (step.h).
  *   - With a description's front_steps set, a prompt's rows before its last cone rows (the driver's programs',
- *     step_cone_rows) and SERVING_CONE_MARGIN
- *     run as front steps (model_seam.h): the same answers, sooner. A command that keeps fewer tokens than its
- *     session's decoder state needs (after a snapshot's load or a cut-short prompt) and brings too few new ones for
- *     a cone of its own first reads the session's own tokens again from where one fits (serving_cursor.h).
+ *     step_cone_rows) and the cone margin (the model's kept lag less 1) run as front steps (model_program.h): the
+ *     same answers, sooner. A command that keeps fewer tokens than its session's decoder state needs (after a
+ *     snapshot's load or a cut-short prompt) and brings too few new ones for a cone of its own first reads the
+ *     session's own tokens again from where one fits (serving_cursor.h).
  *   - With a description's speculative_depth set, the engine decodes speculatively. The driver selects its device
  *     draft where it has one, otherwise prompt lookup. Device proposals use their round's next anchor and a
  *     confidence-table prefix maximizing estimated saved time, using the latest returned scores before the next
- *     tail is scheduled. Periodic depth-one probes refresh skipped tails and bound lookup takeover; DSpark has no
- *     rejection cooldown. Lookup alone retains adaptive depth and its cooldown. A command's row that draws (its
+ *     tail is scheduled. Periodic depth-one probes refresh skipped tails and bound lookup takeover; the device draft
+ *     has no rejection cooldown. Lookup alone retains adaptive depth and its cooldown. A command's row that draws (its
  *     prompt's last, then the token it drew last: the anchor) goes in one step with up to speculative_depth tokens
  *     that its drafter proposes for the positions behind it (prompt lookup: what followed the latest earlier
  *     occurrence of the longest suffix of lookup_ngram_most down to lookup_ngram_least of the session's tokens), each
@@ -30,7 +30,7 @@
  *     holds: the events, and the tokens kept, are those of steps of one drawing row for every seed. The limit, the
  *     context's end fall between a round's tokens; cancellation is checked between rounds. Rejected rows leave state
  *     past what the session holds, which the next rows write again before any reads it; a later command keeps a
- *     prefix at most SERVING_KEPT_LAG behind its slot's reach (serving_cursor.h), which leaves room for them.
+ *     prefix at most the model's kept lag behind its slot's reach (serving_cursor.h), which leaves room for them.
  *   - The sampler settings are data in the command: nothing is prepared ahead. engine_submit copies the
  *     record. The token ids and optional image records are borrowed: they stay valid and unchanged until the
  *     final event of the command has been taken.
@@ -47,7 +47,7 @@
  *   - A slot takes one command at a time: a submit before the final event of the previous one has been taken
  *     fails with STATUS_BUSY_VALUE. So submit knows what the session holds, and it refuses
  *     (STATUS_INVALID_ARGUMENT) a kept_token_count above what the cards ran of that, off the kept granule or
- *     more than SERVING_KEPT_LAG behind the slot's reach without a checkpoint at that count
+ *     more than the kept lag behind the slot's reach without a checkpoint at that count
  *     (serving_cursor.h), a slot the engine does not
  *     have, a command with no new token, kept and new tokens beyond the context limit, a temperature that is
  *     negative or not finite, a top_p outside (0, 1], and a reserved field that is not zero. A token id at or above
@@ -76,6 +76,7 @@
 
 #include "common/status.h"
 #include "engine/runtime/speculation/draft_policy.h"
+#include "engine/program/program_records.h"
 
 #define GENERATION_COMMAND_BYTES 80
 #define GENERATION_EVENT_BYTES 24
@@ -197,8 +198,30 @@ struct session_state {
 
 #define PREFILL_DECODE_MOST_ROUNDS 64u
 
+/* A model's numbers the engine reads (DESIGN_v2 section 4.9, ruling P5a2-b: engine_create takes them as one record,
+ * the description stays as it was), made by the cli from the model's descriptor (models/model_entry.h), checked and
+ * copied at create: commands, checkpoints and plans read them, never a row; the server takes them once at its start
+ * (engine_model_numbers_of). */
+struct engine_model_numbers {
+	uint32_t kept_granule; /* a kept prefix ends on a multiple of it: a power of two (ruling D10) */
+	uint32_t kept_lag; /* and at most so many rows behind its slot's reach: 1 or more */
+	uint32_t cone_layer_count; /* the prefill cone's decoder layers, at most STEP_ROW_CONE_MASK; 0: no cone */
+	uint32_t cone_window_behind; /* rows before its own a cone layer's row reads: 1 or more with a cone */
+	uint32_t cone_rows; /* 1 + (cone_layer_count - 1) cone_window_behind, at most STEP_WIDE_MOST_ROWS */
+	/* the exact plan: fewer full rows the reference halves into 64-row chunks alone, the tail program every plan
+	 * takes, the one beside the longest, and a tail program's rows at most */
+	uint32_t exact_tail_from, exact_tail_rows, exact_tail_long_rows,
+		exact_tail_most_rows;
+};
+
+/* The cone table create builds (one byte a row): for each behind below model->cone_rows, the cone's decoder layers
+ * whose output of a prompt row behind rows before one that needs them all is read, cone_layer_count less
+ * ceil(behind / cone_window_behind) (DESIGN_v2 section 4.9); numbers create admits. */
+void engine_cone_layers_fill(const struct engine_model_numbers *model,
+			     uint8_t *layers_out);
+
 struct engine_description_record {
-	const char *model_name; /* the model's one name (model_seam.h) */
+	const char *model_name; /* the model's one name (model_program.h) */
 	const void *
 		front_end_tables; /* the pack's tokenizer and template tables, digest checked at load */
 	uint64_t front_end_table_byte_count;
@@ -206,7 +229,7 @@ struct engine_description_record {
 	uint32_t context_token_limit;
 	uint32_t vocabulary_size;
 	uint32_t end_token_id;
-	uint32_t front_steps; /* 1: a prompt's rows before its cone are front steps (model_seam.h); 0: none */
+	uint32_t front_steps; /* 1: a prompt's rows before its cone are front steps (model_program.h); 0: none */
 	uint32_t wide_rows; /* 0, or the driver's wide program's rows: front rows run in wide steps of that many */
 	uint32_t chunks_in_flight; /* a prompt's chunked rows in about so many chunks at least (scheduler.c); 0: 1 */
 	uint32_t prefill_margin; /* chunks_in_flight 1: full rows beyond a prompt's cone (scheduler.c); 0: the
@@ -257,7 +280,8 @@ struct engine_description_record {
 	uint32_t lookup_ngram_least; /* and its shortest, at least 1 */
 	uint64_t snapshot_identity; /* given: what else a snapshot's bits follow (0: none); create mixes in its own */
 	uint64_t image_math_identity; /* immutable encoder arithmetic identity, mixed only into nonempty image keys */
-	uint32_t hybrid_lookup_min; /* 0: device only; else minimum suffix match; lookup must also beat DSpark's gain */
+	uint32_t hybrid_lookup_min; /* 0: device only; else minimum suffix match; lookup must also beat the device
+				       draft's gain */
 	uint32_t draft_trace; /* 1: each device round's session, anchor and proposals to stderr (diagnostics); 0:
 				 none */
 	const struct draft_policy_record *
@@ -271,9 +295,9 @@ struct engine_description_record {
 	uint32_t prefill_first;
 	/* Reserve runnable prompt chunks from ordinary BATCH packing without reserving the decode turns. */
 	uint32_t prefill_prompt_chunks;
-	/* 1: the DSpark acceptance table the draft policy and the BATCH step plan read (by sampling mode, position and
-	 * confidence bin) follows this server's own outcomes: each cell's matched over reached drafts, the policy's
-	 * table the prior (scheduler.c, ACCEPTANCE_PRIOR_REACHED outcomes of weight), halved past
+	/* 1: the device-draft acceptance table the draft policy and the BATCH step plan read (by sampling mode,
+	 * position and confidence bin) follows this server's own outcomes: each cell's matched over reached drafts, the
+	 * policy's table the prior (scheduler.c, ACCEPTANCE_PRIOR_REACHED outcomes of weight), halved past
 	 * ACCEPTANCE_HALVED_REACHED, so it follows the running text; 0: the policy's table as given. Drafts only: the
 	 * verified tokens are the target's */
 	uint32_t draft_learned_acceptance;
@@ -296,7 +320,7 @@ struct engine_description_record {
 	/* 11: residual probabilities with observed successful pure-decode row/tail shape costs; one-owner RATE
 	 * uses request-local whole-round depth costs after warmup, with bounded full-depth recovery probes. */
 	uint32_t draft_session_acceptance;
-	/* 1: a command's first DSpark round takes the policy's depth from the drafts' confidences (as every later
+	/* 1: a command's first device-draft round takes the policy's depth from the drafts' confidences (as every later
 	 * round); 0: it is a forced probe of one draft (rounds_since_device_draft starts at the probe interval).
 	 * Drafts only */
 	uint32_t draft_start_economic;
@@ -318,7 +342,8 @@ struct step_driver;
 /* The program's side. The driver's programs read up to most_rows rows a step (1 to LINEAR_MAXIMUM_ROWS), its
  * host experts attached; the description's pointers outlive the engine, which copies the record. The driver is the
  * engine's until destroy returns. A NULL argument, a slot count of 0, a context limit or vocabulary of 0, an end
- * token outside the vocabulary, front_steps other than 0 or 1 or set where the driver's programs carry no cone
+ * token outside the vocabulary, model numbers (copied) outside their bounds (struct engine_model_numbers),
+ * front_steps other than 0 or 1 or set where the driver's programs carry no cone
  * (step_cone_rows), wide_rows other than 0 or the rows of the driver's wide program
  * (step_wide_rows, which needs front steps), and speculative_depth not below most_rows or above a thin step's
  * rows less one, or above the driver's nonzero draft block size; that block must fit the five calibration positions.
@@ -328,21 +353,11 @@ struct step_driver;
  * STATUS_INVALID_ARGUMENT; memory, the descriptor or the thread refused
  * STATUS_OUT_OF_MEMORY (fault point engine_resources). destroy ends the command that runs at its next step
  * boundary, with no final event, and joins the thread; it accepts NULL. */
-/* prefill_dead_halves: with the exact plan and the cone (chunks_in_flight 1, no fast plan, prefill_cone_skip), the
- * least rows between the last row of a full chunk of whole STEP_FULL_GRANULE_ROWS-row granules (no tail
- * program's) and its prompt's cone end's last row (scheduler.c); 0: no such bound (another plan, no cone). A program
- * built for the bound may leave a decoder layer's sums of a half none of whose rows' outputs there the cone reads
- * (ds41f_geometry.h's DS41F_CONE_LAYERS of the half's last row's least distance). */
-uint32_t engine_full_cone_behind(uint32_t front_steps,
-				 uint32_t chunks_in_flight,
-				 uint32_t prefill_fast_plan,
-				 uint32_t prefill_margin,
-				 uint32_t prefill_cone_skip);
-
 MUST_CHECK result_status
 engine_create(struct step_driver *driver,
 	      const struct engine_description_record *description,
-	      uint32_t most_rows, struct inference_engine **engine_out);
+	      const struct engine_model_numbers *model, uint32_t most_rows,
+	      struct inference_engine **engine_out);
 void engine_destroy(struct inference_engine *engine);
 
 /* Release usage data. Last completed generation command in this slot, and engine lifetime completed-command totals.
@@ -353,6 +368,10 @@ MUST_CHECK result_status
 engine_draft_statistics(struct inference_engine *engine, uint32_t session_slot,
 			struct draft_statistics *command_out,
 			struct draft_statistics *total_out);
+
+/* The model numbers create copied (the server's kept granule and lag); NULL for a NULL engine. */
+const struct engine_model_numbers *
+engine_model_numbers_of(const struct inference_engine *engine);
 
 /* First user: the server at start (its tokenizer, the model list, the refusal of a prompt that is too long). */
 MUST_CHECK result_status

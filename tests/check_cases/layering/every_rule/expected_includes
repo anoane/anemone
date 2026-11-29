@@ -1,0 +1,10 @@
+source/main.c:3: L1: includes source/beta/beta.h, of beta, which PROGRAM_REQUIRES does not name
+source/alpha/alpha.c:4: L1: includes source/beta/beta.h, of beta, which alpha's module.mk does not require
+source/alpha/alpha.c:5: L2: includes source/models/omega/om_numbers.h, a file of the model omega
+source/alpha/alpha.c:5: L1: includes source/models/omega/om_numbers.h, of models/omega, which alpha's module.mk does not require
+source/alpha/alpha.c:6: L4: includes source/gamma/gamma_internal.h, private to source/gamma/
+source/alpha/alpha.c:6: L1: includes source/gamma/gamma_internal.h, of gamma, which alpha's module.mk does not require
+source/alpha/kernel_alpha.cu:2: L2: includes source/models/omega/om_body.cuh, a file of the model omega
+source/alpha/kernel_alpha.cu:2: L8: a generic module includes the model's source/models/omega/om_body.cuh
+source/alpha/kernel_alpha.cu:2: L1: includes source/models/omega/om_body.cuh, of models/omega, which alpha's module.mk does not require
+tests/alpha/alpha_test.c:2: L4: includes source/gamma/gamma_internal.h, private to source/gamma/

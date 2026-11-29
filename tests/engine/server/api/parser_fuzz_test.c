@@ -8,9 +8,9 @@
 #include <string.h>
 
 #include "engine/server/api/chat_completions.h"
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
 #include "engine/server/server.h"
 #include "common/json.h"
+#include "support/test_prompt_format.h"
 #include "parser_fuzz_cases.h"
 #include "engine/server/api/server_messages.h"
 
@@ -42,7 +42,8 @@ static void test_http(const char *bytes, size_t count)
 
 static void test_chat(const char *bytes, size_t count)
 {
-	const struct chat_request defaults = { .is_seeded = true,
+	const struct chat_request defaults = { .format = test_prompt_format(),
+					       .is_seeded = true,
 					       .max_tokens = 1,
 					       .top_p = 1.0f };
 	struct chat_request request = { 0 };
@@ -57,7 +58,9 @@ static void test_chat(const char *bytes, size_t count)
 	}
 }
 
-static void test_template(const char *bytes, size_t count)
+/* One format's render of the input: its spans inside what it wrote */
+static void template_rendered(const struct model_prompt_format *format,
+			      const char *bytes, size_t count)
 {
 	char output[FUZZ_OUTPUT_BYTES];
 	struct model_prompt_spans spans = { 0 };
@@ -75,7 +78,7 @@ static void test_template(const char *bytes, size_t count)
 	const char *const tools = separator != NULL ? separator + 1 : NULL;
 	const size_t tools_count =
 		separator != NULL ? count - messages_count - 1u : 0;
-	const result_status status = ds41f_chat_template_render_spans(
+	const result_status status = format->render_spans(
 		bytes, messages_count, tools, tools_count, &options, output,
 		sizeof(output), &written, &spans);
 	if (status == STATUS_OK) {
@@ -92,6 +95,15 @@ static void test_template(const char *bytes, size_t count)
 	free(spans.spans);
 }
 
+/* The template: the synthetic format's, and the build's default model's when it has one */
+static void test_template(const char *bytes, size_t count)
+{
+	template_rendered(&test_synthetic_prompt_format, bytes, count);
+	if (test_prompt_format() != NULL) {
+		template_rendered(test_prompt_format(), bytes, count);
+	}
+}
+
 /* The Messages body parser: its normalized Chat body's ranges stay inside it, and it is always freed. */
 static void test_messages(const char *bytes, size_t count)
 {
@@ -99,11 +111,12 @@ static void test_messages(const char *bytes, size_t count)
 				    FUZZ_SCRATCH_SLACK];
 	struct json_scratch workspace = { .bytes = workspace_bytes,
 					  .capacity = sizeof(workspace_bytes) };
-	const struct chat_request defaults = { .is_seeded = true,
+	const struct chat_request defaults = { .format = test_prompt_format(),
+					       .is_seeded = true,
 					       .max_tokens = 1,
 					       .top_p = 1.0f };
 	struct chat_request request = { 0 };
-	struct chat_buffer converted = { 0 };
+	struct byte_buffer converted = { 0 };
 	struct chat_refusal refusal = { 0 };
 	const uint32_t status = server_messages_read(
 		bytes, count, (count & 1u) != 0, &defaults, &request,
@@ -112,7 +125,7 @@ static void test_messages(const char *bytes, size_t count)
 			    request.messages_end <= converted.count &&
 			    request.tools_begin <= request.tools_end &&
 			    request.tools_end <= converted.count;
-	chat_buffer_free(&converted);
+	byte_buffer_free(&converted);
 	if (status == 0 && !inside) {
 		abort();
 	}

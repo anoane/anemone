@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_program_test: the programs of DeepSeek-V4.1-Flash (model_v41_program.c), from plans of the model's
+ * ds41f_program_test: the programs of DeepSeek-V4.1-Flash (ds41f_program_walk.c), from plans of the model's
  * pack held as tables only (ds41f_test_pack.h), on the backend in host memory with cards of both classes.
  *
  *   - On the five cards of first_token_plan.md 1.3 (cards 0 to 3 of class 80, card 4 of class 120), at 1 and 8 rows
@@ -58,6 +58,7 @@
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state_records.h"
 #include "engine/backend/fill_records.h"
 #include "engine/library/bf16_linear/dense_linear.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "engine/library/bf16_linear/dense_linear_records.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows_records.h"
 #include "common/hooks.h"
@@ -69,7 +70,10 @@
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "engine/library/moe/expert_producer_records.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_expert_join_records.h"
+#include "engine/library/block_scaled_linear/expert_quantize_records.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 #include "engine/library/sampling/sampler_records.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
@@ -77,12 +81,16 @@
 #include "engine/library/sampling/sampler.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
 #include "support/engram_pack.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/support/ds41f_program_view.h"
+#include "models/model_registry.h"
 
 #define CARDS DS41F_TEST_MODEL_V41_CARDS
 #define LAYERS DS41F_LAYERS
@@ -439,7 +447,7 @@ static const struct data_flow data_flows[] = {
 
 /* The segments: a card's step segment, the embedding's, a layer's, the head's; those outside the layers by name. */
 enum segment_kind { STEP_SEGMENT, EMBEDDING_SEGMENT, LAYER_SEGMENT, HEAD_SEGMENT };
-/* What of its layer a layer's segment runs: all of it, or layer 20's front (model_seam.h) and then the rest. */
+/* What of its layer a layer's segment runs: all of it, or layer 20's front (model_program.h) and then the rest. */
 enum layer_part { WHOLE_LAYER, FRONT_PART, LATER_PART };
 static const char *const outside_sequences[][HEAD_LAUNCHES] = {
 	[STEP_SEGMENT] = { DS41F_KERNEL_ATTENTION_ROTATION },
@@ -717,7 +725,7 @@ static void expect_record(const struct program_case *made, uint32_t card_index,
 		static struct ds41f_engram_values_arguments values;
 		memcpy(&values, launch->argument, sizeof(values));
 		uint64_t below =
-			0; /* the card's tables before this one (model_seam.h) */
+			0; /* the card's tables before this one (model_program.h) */
 		for (uint32_t earlier = 0; earlier < layer; earlier++) {
 			below +=
 				(kinds_of(earlier) & ENGRAM) != 0 &&
@@ -730,7 +738,7 @@ static void expect_record(const struct program_case *made, uint32_t card_index,
 			       program_card->engram_rows_offset +
 				       below * made->plan->limits.row_capacity *
 					       TOKEN_ROWS_BYTES,
-		       "an n-gram layer reads its table's rows where model_seam.h lays them");
+		       "an n-gram layer reads its table's rows where model_program.h lays them");
 	}
 }
 
@@ -1686,15 +1694,14 @@ static struct ds41f_plan *plan_of(const struct pack_record *pack,
     struct load_layout *layout = NULL;
     struct ds41f_plan *plan = NULL;
     const struct program_limits limits = { CONTEXT,
-					 row_capacity,
-					 SESSIONS,
-					 STATE_WIDTH_16,
-					 LINEAR_PROFILE_PRECISION,
-					 order,
-					 CMP_ORDER_REFERENCE,
-					 0,
-					 0,
-					 0 };
+					   row_capacity,
+					   SESSIONS,
+					   STATE_WIDTH_16,
+					   LINEAR_PROFILE_PRECISION,
+					   order,
+					   CMP_ORDER_REFERENCE,
+					   0,
+					   { { 0, 0 } } };
     ds41f_test_model_v41_five_cards(card_of_unit, 0, placement->embedding_card);
     card_of_unit[DS41F_TEST_MODEL_V41_HEAD_UNIT] = placement->head_card;
     for (uint32_t layer = placement->moved_first; layer < placement->moved_first + placement->moved_count; layer++) {
@@ -1731,11 +1738,12 @@ static void test_programs(const struct model_program_operations *model,
 	context_text = placement->what;
         cards_open(cards, descriptions);
         for (uint32_t row_index = 0; plan != NULL && row_index < COUNT_OF(row_counts); row_index++) {
-		expect_status(model->program_prepare(
-				      plan, &test_host_memory_backend, cards,
-				      descriptions, PROGRAM_THIN,
-				      row_counts[row_index],
-				      &programs[row_index]),
+		expect_status(model->program_prepare((const void *)plan,
+						     &test_host_memory_backend,
+						     cards, descriptions,
+						     PROGRAM_THIN,
+						     row_counts[row_index],
+						     &programs[row_index]),
 			      STATUS_OK, "the program is made");
 		const struct execution_program *const program =
 			programs[row_index];
@@ -1757,7 +1765,7 @@ static void test_programs(const struct model_program_operations *model,
         for (uint32_t row_index = 0; row_index < COUNT_OF(row_counts); row_index++) {
             model->program_destroy(programs[row_index]);
         }
-        model->plan_destroy(plan);
+	model->plan_destroy((void *)plan);
     }
 }
 
@@ -1778,8 +1786,8 @@ static uint32_t first_segment_of(const struct execution_program *program,
     return NO_SEGMENT;
 }
 
-/* A chunk's layer (model_v41_program.c's chunk_walk) in order: a step of the sequence taken over each slab of 8 rows in
- * turn (OVER_SLABS), over each span of SPAN_SLABS slabs (OVER_SPANS: in a run of slabs, ahead of the span's first
+/* A chunk's layer (ds41f_program_walk.c's chunk_walk) in order: a step of the sequence taken over each slab of 8 rows
+ * in turn (OVER_SLABS), over each span of SPAN_SLABS slabs (OVER_SPANS: in a run of slabs, ahead of the span's first
  * slab's), over each piece of at most PIECE_ROWS rows (OVER_PIECES: its launches over the chunk) or once over the
  * chunk (ONCE); a run of entries of one scope repeats for each slab or piece; NEW_RUN starts a run of the same scope;
  * layer 20's front ends at FRONT_END. NOT_LAYER_20's steps are every other layer's, LAYER_20_REST's layer 20's alone,
@@ -1838,7 +1846,7 @@ static bool is_carried_trunk(uint32_t card, uint32_t step,
     return reference_sequence[step].naming ==
 		   FAMILY + LINEAR_FAMILY_TRUNK_QUANTIZED &&
 	   test_host_memory_backend_kernel_of(card, launch->kernel, &kernel) &&
-	   strcmp(kernel.kernel_file_name, KERNEL_FILE_TRUNK_RELAXED) == 0;
+	   strcmp(kernel.kernel_file_name, DS41F_MODULE_TRUNK_RELAXED) == 0;
 }
 
 static bool is_wide_expert(uint32_t card, uint32_t step,
@@ -2727,9 +2735,10 @@ static void test_wide_programs(const struct model_program_operations *model,
 	cards_open(cards, descriptions);
 	expect_status(plan == NULL ?
 			      STATUS_INVALID_ARGUMENT :
-			      model->program_prepare(
-				      plan, &test_host_memory_backend, cards,
-				      descriptions, PROGRAM_THIN, ROWS, &thin),
+			      model->program_prepare((const void *)plan,
+						     &test_host_memory_backend,
+						     cards, descriptions,
+						     PROGRAM_THIN, ROWS, &thin),
 		      STATUS_OK, "a thin program of a wide plan is made");
 	for (uint32_t index = 0; index < COUNT_OF(wide_rows) && thin != NULL;
 	     index++) {
@@ -2737,9 +2746,10 @@ static void test_wide_programs(const struct model_program_operations *model,
 			       slabs = (rows + ROWS - 1u) / ROWS;
 		struct execution_program *wide = NULL;
 		uint32_t wrong_views = 0;
-		expect_status(model->program_prepare(
-				      plan, &test_host_memory_backend, cards,
-				      descriptions, PROGRAM_WIDE, rows, &wide),
+		expect_status(model->program_prepare((const void *)plan,
+						     &test_host_memory_backend,
+						     cards, descriptions,
+						     PROGRAM_WIDE, rows, &wide),
 			      STATUS_OK, "a wide program is made");
 		if (wide == NULL) {
 			continue;
@@ -2820,11 +2830,11 @@ static void test_wide_programs(const struct model_program_operations *model,
 		model->program_destroy(wide);
 	}
     model->program_destroy(thin);
-    model->plan_destroy(plan);
+    model->plan_destroy((void *)plan);
 }
 
-/* What a full program's records read across layers (model_v41.h): the candidates of the source (layer 20's rest, its
- * candidates launch) and of every reader (its scan), at the slab's rows of the chunk's CANDIDATES, a launch each
+/* What a full program's records read across layers (ds41f_geometry.h): the candidates of the source (layer 20's rest,
+ * its candidates launch) and of every reader (its scan), at the slab's rows of the chunk's CANDIDATES, a launch each
  * slab. */
 static bool candidates_flow_holds(const struct ds41f_plan *plan,
 				  const struct execution_program *full,
@@ -2907,15 +2917,16 @@ static void test_full_programs(const struct model_program_operations *model,
 				index == 0 ?
 					descriptions[PRO_CARD].arithmetic_class :
 					ARITHMETIC_CLASS_SM_120_NATIVE;
-			expect_status(
-				plan == NULL ?
-					STATUS_INVALID_ARGUMENT :
-					model->program_prepare(
-						plan, &test_host_memory_backend,
-						cards, descriptions,
-						PROGRAM_THIN, ROWS, &first),
-				STATUS_OK,
-				"a thin program of a wide plan is made");
+			expect_status(plan == NULL ?
+					      STATUS_INVALID_ARGUMENT :
+					      model->program_prepare(
+						      (const void *)plan,
+						      &test_host_memory_backend,
+						      cards, descriptions,
+						      PROGRAM_THIN, ROWS,
+						      &first),
+				      STATUS_OK,
+				      "a thin program of a wide plan is made");
 		}
 		if (first == NULL) {
 			break;
@@ -2924,9 +2935,10 @@ static void test_full_programs(const struct model_program_operations *model,
 		uint32_t wrong_views = 0, wrong_segments = 0,
 			 wrong_candidates = 0, wrong_hand_offs = 0,
 			 kept_hand_offs = 0;
-		expect_status(model->program_prepare(
-				      plan, &test_host_memory_backend, cards,
-				      descriptions, PROGRAM_FULL, rows, &full),
+		expect_status(model->program_prepare((const void *)plan,
+						     &test_host_memory_backend,
+						     cards, descriptions,
+						     PROGRAM_FULL, rows, &full),
 			      STATUS_OK, "a full program is made");
 		if (full == NULL) {
 			continue;
@@ -3017,7 +3029,7 @@ static void test_full_programs(const struct model_program_operations *model,
 		model->program_destroy(full);
 	}
     model->program_destroy(first);
-    model->plan_destroy(plan);
+    model->plan_destroy((void *)plan);
 }
 
 /* Relaxed thin products unfold projection/shared joins; subthreshold chunks add each small expert tile. */
@@ -3328,7 +3340,7 @@ expect_relaxed_program(const struct execution_program *reference,
 					     KERNEL_RELAXED_WIDE_BFLOAT16_SMALL :
 					     KERNEL_RELAXED_DECODE_BFLOAT16);
 		    expect(strcmp(new_kernel.kernel_file_name,
-				  KERNEL_FILE_TRUNK_RELAXED) == 0 &&
+				  DS41F_MODULE_TRUNK_RELAXED) == 0 &&
 				   strcmp(new_kernel.function_name,
 					  expected_name) == 0,
 			   "every CMP trunk product site selects the relaxed form");
@@ -3458,17 +3470,19 @@ static void test_relaxed_programs(const struct model_program_operations *model,
 		}
 		struct execution_program *reference = NULL, *relaxed = NULL;
 		plan->limits.cmp_order = CMP_ORDER_REFERENCE;
-		expect_status(model->program_prepare(
-				      plan, &test_host_memory_backend, cards,
-				      descriptions, (enum program_kind)kind,
-				      rows, &reference),
+		expect_status(model->program_prepare((const void *)plan,
+						     &test_host_memory_backend,
+						     cards, descriptions,
+						     (enum program_kind)kind,
+						     rows, &reference),
 			      STATUS_OK,
 			      "the reference comparison program is prepared");
 		plan->limits.cmp_order = CMP_ORDER_RELAXED;
-		expect_status(model->program_prepare(
-				      plan, &test_host_memory_backend, cards,
-				      descriptions, (enum program_kind)kind,
-				      rows, &relaxed),
+		expect_status(model->program_prepare((const void *)plan,
+						     &test_host_memory_backend,
+						     cards, descriptions,
+						     (enum program_kind)kind,
+						     rows, &relaxed),
 			      STATUS_OK,
 			      "the relaxed comparison program is prepared");
 		if (reference != NULL && relaxed != NULL) {
@@ -3479,7 +3493,7 @@ static void test_relaxed_programs(const struct model_program_operations *model,
             model->program_destroy(relaxed);
         }
     }
-    model->plan_destroy(plan);
+    model->plan_destroy((void *)plan);
 }
 
 /* ---- interleaved layouts ---- */
@@ -3528,15 +3542,14 @@ interleaved_plan_of(const struct pack_record *pack,
     struct load_layout *layout = NULL;
     struct ds41f_plan *plan = NULL;
     const struct program_limits limits = { context_limit,
-					 row_capacity,
-					 SESSIONS,
-					 STATE_WIDTH_16,
-					 LINEAR_PROFILE_PRECISION,
-					 LINEAR_ORDER_FIXED,
-					 CMP_ORDER_REFERENCE,
-					 0,
-					 0,
-					 0 };
+					   row_capacity,
+					   SESSIONS,
+					   STATE_WIDTH_16,
+					   LINEAR_PROFILE_PRECISION,
+					   LINEAR_ORDER_FIXED,
+					   CMP_ORDER_REFERENCE,
+					   0,
+					   { { 0, 0 } } };
     ds41f_test_model_v41_five_cards(card_of_unit, UNIT_COUNT, 0);
     card_of_unit[DS41F_TEST_MODEL_V41_HEAD_UNIT] = placed->head_card;
     for (uint32_t layer = 0; layer < LAYERS; layer++) {
@@ -3555,7 +3568,7 @@ interleaved_plan_of(const struct pack_record *pack,
     return plan;
 }
 
-/* Whether each visit of the program (model_seam.h) that holds a layer begins with its step segment, a rotation step,
+/* Whether each visit of the program (model_program.h) that holds a layer begins with its step segment, a rotation step,
  * and no other segment is one. */
 static bool visits_begin_with_rotation(const struct execution_program *program)
 {
@@ -3599,7 +3612,7 @@ static bool visits_begin_with_rotation(const struct execution_program *program)
     return holds;
 }
 
-/* Whether two segments of a program lie in one visit (model_seam.h): every segment from the one to the other on one
+/* Whether two segments of a program lie in one visit (model_program.h): every segment from the one to the other on one
  * card. */
 static bool is_one_visit(const struct execution_program *program,
 			 uint32_t segment, uint32_t other)
@@ -3654,11 +3667,12 @@ test_interleaved_programs(const struct model_program_operations *model,
         context_text = placed->what;
         cards_open(cards, descriptions);
         for (uint32_t made = 0; made < COUNT_OF(made_programs) && plan != NULL; made++) {
-		expect_status(model->program_prepare(
-				      plan, &test_host_memory_backend, cards,
-				      descriptions, made_programs[made].kind,
-				      made_programs[made].rows,
-				      &programs[made]),
+		expect_status(model->program_prepare((const void *)plan,
+						     &test_host_memory_backend,
+						     cards, descriptions,
+						     made_programs[made].kind,
+						     made_programs[made].rows,
+						     &programs[made]),
 			      STATUS_OK, "the program is made");
 		const struct execution_program *const program = programs[made];
 		is_made = is_made && program != NULL;
@@ -3716,14 +3730,15 @@ test_interleaved_programs(const struct model_program_operations *model,
 				      (const struct execution_program *const *)
 					      programs,
 				      COUNT_OF(made_programs), engram,
-				      WAIT_LIMIT, &driver),
+				      &test_step_model_numbers, WAIT_LIMIT,
+				      &driver),
 		      STATUS_OK,
 		      "a step driver takes the thin, wide and full programs");
 	step_driver_destroy(driver);
 	for (uint32_t made = 0; made < COUNT_OF(made_programs); made++) {
             model->program_destroy(programs[made]);
         }
-        model->plan_destroy(plan);
+	model->plan_destroy((void *)plan);
     }
 }
 
@@ -3736,15 +3751,14 @@ static struct ds41f_plan *deep_plan_of(const struct pack_record *pack,
     struct load_layout *layout = NULL;
     struct ds41f_plan *plan = NULL;
     const struct program_limits limits = { DS41F_CONTEXT_MOST,
-					 STEP_WIDE_MOST_ROWS,
-					 SESSIONS,
-					 STATE_WIDTH_16,
-					 LINEAR_PROFILE_PRECISION,
-					 LINEAR_ORDER_REFERENCE,
-					 CMP_ORDER_REFERENCE,
-					 0,
-					 0,
-					 0 };
+					   STEP_WIDE_MOST_ROWS,
+					   SESSIONS,
+					   STATE_WIDTH_16,
+					   LINEAR_PROFILE_PRECISION,
+					   LINEAR_ORDER_REFERENCE,
+					   CMP_ORDER_REFERENCE,
+					   0,
+					   { { 0, 0 } } };
     ds41f_test_model_v41_five_cards(card_of_unit, 0, 0);
     card_of_unit[DS41F_TEST_MODEL_V41_HEAD_UNIT] = 0;
     for (uint32_t layer = 0; layer < LAYERS; layer++) {
@@ -3910,7 +3924,8 @@ test_deep_split_programs(const struct model_program_operations *model,
 				rows <= ROWS ? PROGRAM_THIN : PROGRAM_FULL;
 			expect_status(
 				model->program_prepare(
-					plan, &test_host_memory_backend, cards,
+					(const void *)plan,
+					&test_host_memory_backend, cards,
 					descriptions, kind, rows, &program),
 				STATUS_OK,
 				"the deep thin or largest full program fits every card's launch capacity");
@@ -3919,7 +3934,7 @@ test_deep_split_programs(const struct model_program_operations *model,
 			}
 			model->program_destroy(program);
 		}
-		model->plan_destroy(plan);
+		model->plan_destroy((void *)plan);
 	}
 }
 
@@ -3952,16 +3967,15 @@ test_draft_full_programs(const struct model_program_operations *model,
     for (uint32_t order = 0; model != NULL && layout != NULL && order < ORDERS; order++) {
 	    struct ds41f_plan *plan = NULL;
 	    const struct program_limits limits = { CONTEXT,
-						 FULL_CAPACITY,
-						 SESSIONS,
-						 STATE_WIDTH_16,
-						 LINEAR_PROFILE_PRECISION,
-						 (enum linear_order_code)order,
-						 CMP_ORDER_REFERENCE,
-						 DS41F_DRAFT_BLOCK,
-						 0,
-						 0 };
-	    expect_status(model->plan_create(pack, layout, &limits, &plan),
+						   FULL_CAPACITY,
+						   SESSIONS,
+						   STATE_WIDTH_16,
+						   LINEAR_PROFILE_PRECISION,
+						   (enum linear_order_code)order,
+						   CMP_ORDER_REFERENCE,
+						   DS41F_DRAFT_BLOCK,
+						   { { 0, 0 } } };
+	    expect_status(ds41f_plan_create(pack, layout, &limits, &plan),
 			  STATUS_OK,
 			  "the combined draft and wide plan is made");
 	    for (uint32_t class_index = 0;
@@ -3979,13 +3993,14 @@ test_draft_full_programs(const struct model_program_operations *model,
 		    for (uint32_t row_index = 0; row_index < COUNT_OF(rows);
 			 row_index++) {
 			    struct execution_program *full = NULL;
-			    expect_status(
-				    model->program_prepare(
-					    plan, &test_host_memory_backend,
-					    cards, descriptions, PROGRAM_FULL,
-					    rows[row_index], &full),
-				    STATUS_OK,
-				    "the combined full program is made");
+			    expect_status(model->program_prepare(
+						  (const void *)plan,
+						  &test_host_memory_backend,
+						  cards, descriptions,
+						  PROGRAM_FULL, rows[row_index],
+						  &full),
+					  STATUS_OK,
+					  "the combined full program is made");
 			    if (full != NULL) {
 				    const struct program_case made = {
 					    plan, full, descriptions,
@@ -4000,7 +4015,7 @@ test_draft_full_programs(const struct model_program_operations *model,
 			    model->program_destroy(full);
 		    }
         }
-        model->plan_destroy(plan);
+	model->plan_destroy((void *)plan);
     }
     load_layout_destroy(layout);
     pack_close(pack);
@@ -4018,12 +4033,12 @@ static void test_official_hc(const struct model_program_operations *model,
 		plan_of(pack, &placements[0], LINEAR_ORDER_REFERENCE, ROWS);
 	if (plan == NULL)
 		return;
-	plan->limits.official_hc_rows = ROWS;
+	DS41F_OFFICIAL_HC_ROWS(plan->limits) = ROWS;
 	cards_open(cards, descriptions);
 	struct execution_program *program = NULL;
-	const result_status status =
-		model->program_prepare(plan, &test_host_memory_backend, cards,
-				       descriptions, PROGRAM_THIN, 1, &program);
+	const result_status status = model->program_prepare(
+		(const void *)plan, &test_host_memory_backend, cards,
+		descriptions, PROGRAM_THIN, 1, &program);
 	expect_status(
 		status, STATUS_OK,
 		"serial program targets the eight-row reference HC order");
@@ -4058,7 +4073,7 @@ static void test_official_hc(const struct model_program_operations *model,
 	expect(routers == DS41F_LAYERS,
 	       "each FFN retains explicit router selection");
 	model->program_destroy(program);
-	model->plan_destroy(plan);
+	model->plan_destroy((void *)plan);
 }
 
 /* Exercise preparation with the real table-only pack: no adapter or sidecar can supply arithmetic. */
@@ -4089,7 +4104,7 @@ test_official_reference(const struct model_program_operations *model,
 		      STATUS_OK, "reference layout is made");
 	if (layout == NULL)
 		return;
-	expect_status(model->plan_create(pack, layout, &limits, &plan),
+	expect_status(ds41f_plan_create(pack, layout, &limits, &plan),
 		      STATUS_OK, "reference plan owns its arena annex");
 	load_layout_destroy(layout);
 	if (plan == NULL)
@@ -4098,9 +4113,9 @@ test_official_reference(const struct model_program_operations *model,
 	descriptions[PRO_CARD].arithmetic_class =
 		ARITHMETIC_CLASS_SM_120_NATIVE;
 	struct execution_program *program = NULL;
-	expect_status(model->program_prepare(plan, &test_host_memory_backend,
-					     cards, descriptions, PROGRAM_THIN,
-					     1, &program),
+	expect_status(model->program_prepare(
+			      (const void *)plan, &test_host_memory_backend,
+			      cards, descriptions, PROGRAM_THIN, 1, &program),
 		      STATUS_OK, "reference program is prepared");
 	struct ds41f_test_program_view *view = NULL;
 	if (program != NULL)
@@ -4221,7 +4236,7 @@ test_official_reference(const struct model_program_operations *model,
 		       heads == 1,
 	       "Engram and head use source shapes");
 	model->program_destroy(program);
-	model->plan_destroy(plan);
+	model->plan_destroy((void *)plan);
 }
 
 /* A candidate reader's fixed 16K score extent must fit beside its candidates even when the
@@ -4268,10 +4283,9 @@ test_short_context_programs(const struct model_program_operations *model,
 				.linear_order = LINEAR_ORDER_REFERENCE,
 				.cmp_order = CMP_ORDER_REFERENCE
 			};
-			expect_status(model->plan_create(pack, layout, &limits,
-							 &plan),
-				      STATUS_OK,
-				      "the short-context plan is made");
+			expect_status(
+				ds41f_plan_create(pack, layout, &limits, &plan),
+				STATUS_OK, "the short-context plan is made");
 			for (uint32_t card = 0; plan != NULL && card < CARDS;
 			     card++) {
 				const struct ds41f_card *const planned =
@@ -4306,7 +4320,8 @@ test_short_context_programs(const struct model_program_operations *model,
 				struct execution_program *program = NULL;
 				expect_status(
 					model->program_prepare(
-						plan, &test_host_memory_backend,
+						(const void *)plan,
+						&test_host_memory_backend,
 						cards, descriptions,
 						cases[entry].kind,
 						cases[entry].rows, &program),
@@ -4314,7 +4329,7 @@ test_short_context_programs(const struct model_program_operations *model,
 					"each short-context thin, wide and full program is admitted");
 				model->program_destroy(program);
 			}
-			model->plan_destroy(plan);
+			model->plan_destroy((void *)plan);
 		}
 	}
 	load_layout_destroy(layout);
@@ -4328,7 +4343,7 @@ int main(void)
 	struct engram_record *engram = NULL;
 	unsigned char *engram_pack = NULL;
 	const struct model_program_operations *const model =
-		model_operations_of(DS41F_MODEL_NAME);
+		model_registry_program(DS41F_MODEL_NAME);
 	context_text = "the model's pack and the cards";
 	expect(model != NULL, "the model's name finds its table");
 	expect_status(ds41f_test_model_v41_pack_open(

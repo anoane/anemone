@@ -7,16 +7,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 #include "support/host_memory_backend.h"
 #include "engine/runtime/step/step_driver.h"
+#include "support/step_model_numbers.h"
 #include "support/byte_identity.h"
 
 #define CARDS 2u
 #define SESSIONS 2u
 #define SOURCE_SLOT 0u
 #define DESTINATION_SLOT 1u
-#define CLONE_TOKENS (DS41F_POOLED_RATIO * 2u)
+#define CLONE_TOKENS (TEST_MODEL_POOLED_RATIO * 2u)
 #define CONTEXT_TOKENS (CLONE_TOKENS * 4u)
 #define ARENA_BYTES 1024u
 #define WAIT_LIMIT_NS 1000000ull
@@ -34,10 +35,10 @@
 #define COMPRESSOR_UNITS 5u
 #define COMPRESSOR_BYTES (COMPRESSOR_UNIT_BYTES * COMPRESSOR_UNITS)
 #define CHECKPOINT_OFFSET 512u
-#define CHECKPOINT_ROWS (CLONE_TOKENS + DS41F_POOLED_RATIO)
+#define CHECKPOINT_ROWS (CLONE_TOKENS + TEST_MODEL_POOLED_RATIO)
 #define CHECKPOINT_ROW_BYTES 1u
 #define CHECKPOINT_STRIDE (CHECKPOINT_ROWS * CHECKPOINT_ROW_BYTES)
-#define SATURATED_CLONE_TOKENS (CHECKPOINT_ROWS + DS41F_POOLED_RATIO)
+#define SATURATED_CLONE_TOKENS (CHECKPOINT_ROWS + TEST_MODEL_POOLED_RATIO)
 #define SAMPLER_OFFSET 640u
 #define DEVICE_ROUND_OFFSET 704u
 #define SAMPLER_SOURCE_PATTERN 23u
@@ -161,6 +162,7 @@ static bool opened(struct fixture *fixture)
 	};
 	fixture->programs[0] = &fixture->program;
 	fixture->driver.backend = &fixture->backend;
+	fixture->driver.model = test_step_model_numbers;
 	fixture->driver.programs = fixture->programs;
 	fixture->driver.program_count = 1;
 	fixture->driver.histories = fixture->histories;
@@ -467,7 +469,7 @@ static void refusals(void)
 	refused_clone(&fixture, SOURCE_SLOT, DESTINATION_SLOT,
 		      CLONE_TOKENS + 1u, false, true, STATUS_INVALID_ARGUMENT);
 	refused_clone(&fixture, SOURCE_SLOT, DESTINATION_SLOT,
-		      CONTEXT_TOKENS + DS41F_POOLED_RATIO, false, true,
+		      CONTEXT_TOKENS + TEST_MODEL_POOLED_RATIO, false, true,
 		      STATUS_INVALID_ARGUMENT);
 	refused_clone(&fixture, SOURCE_SLOT, DESTINATION_SLOT, CLONE_TOKENS,
 		      false, false, STATUS_INVALID_ARGUMENT);

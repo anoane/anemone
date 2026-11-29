@@ -12,9 +12,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "engine/library/exl3/exl3_layout.h"
-#include "engine/library/exl3/exl3_records.h"
-#include "engine/library/exl3/exl3_tc.h"
+#include "exl3_format.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "common/hooks.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "common/json.h"
@@ -413,17 +412,15 @@ static bool counts_equal(struct reading *reading, const char *field,
 
 /* The pack's routed matrices of one layer and kind, by bits_x2: each must be an EXL3 matrix of the kind's shape */
 static bool pack_widths(struct reading *reading, const struct pack_record *pack,
+			const struct exl3_descriptor_model *model,
 			const struct exl3_descriptor_matrix *matrix,
-			uint32_t layer, uint32_t experts,
-			uint64_t counts[WIDTH_SLOTS])
+			uint32_t layer, uint64_t counts[WIDTH_SLOTS])
 {
 	const struct pack_tensor *const tensors = pack_tensors_of(pack);
-	for (uint32_t expert = 0; expert < experts; expert++) {
+	for (uint32_t expert = 0; expert < model->experts_per_layer; expert++) {
 		char name[NAME_BYTES];
-		const int length = snprintf(
-			name, sizeof(name),
-			"layers.%" PRIu32 ".ffn.experts.%" PRIu32 ".%s.weight",
-			layer, expert, matrix->kind);
+		const int length = model->expert_tensor_name(
+			name, sizeof(name), layer, expert, matrix->kind);
 		const uint32_t found =
 			length > 0 && (size_t)length < sizeof(name) ?
 				pack_find_tensor(pack, name, (uint32_t)length) :
@@ -493,9 +490,9 @@ static bool widths_hold(struct reading *reading, struct json_value widths,
 				 held[WIDTH_SLOTS] = { 0 };
 			if (!width_counts(reading, counted[kind], kind_field,
 					  given) ||
-			    !pack_widths(reading, pack, &model->matrices[kind],
-					 (uint32_t)layer,
-					 model->experts_per_layer, held) ||
+			    !pack_widths(reading, pack, model,
+					 &model->matrices[kind],
+					 (uint32_t)layer, held) ||
 			    !counts_equal(reading, kind_field, given, held,
 					  "the pack holds"))
 				return false;
@@ -905,8 +902,8 @@ result_status exl3_descriptor_check(const char *map_path,
 				    bool admits_unrated)
 {
 	if (map_path == NULL || pack == NULL || model == NULL ||
-	    model->model_type == NULL || model->layers == 0 ||
-	    model->experts_per_layer == 0 ||
+	    model->model_type == NULL || model->expert_tensor_name == NULL ||
+	    model->layers == 0 || model->experts_per_layer == 0 ||
 	    (model->established == NULL && model->established_count != 0) ||
 	    (tables == NULL && table_byte_count != 0))
 		return STATUS_INVALID_ARGUMENT;
@@ -962,18 +959,22 @@ exl3_descriptor_tc_check(const char *model_name,
 {
 	if (model_name == NULL || model == NULL || ranks == 0)
 		return STATUS_INVALID_ARGUMENT;
+	const struct exl3_moe_geometry *const built = model->moe;
+	if (built == NULL) {
+		(void)fprintf(
+			stderr,
+			TC_REFUSAL
+			"routed experts have no instance of the tensor-core MoE's kernels (exl3_tc.h)\n",
+			model_name);
+		return STATUS_UNSUPPORTED;
+	}
 	const struct {
 		const char *field;
 		uint32_t value, built;
-	} fields[] = { { "experts.hidden", model->hidden,
-			 DS41F_EXL3_TC_HIDDEN },
-		       { "routes_per_row", model->routes_per_row,
-			 DS41F_EXL3_TC_PAIRS_PER_ROW },
+	} fields[] = { { "experts.hidden", model->hidden, built->hidden },
 		       { "experts.experts_per_layer", model->experts_per_layer,
-			 DS41F_EXL3_TCP_EXPERTS },
-		       { "experts.layers", model->layers, EXL3_TC_CONE_LAYERS },
-		       { "cone_first_layer", model->cone_first_layer,
-			 EXL3_TC_CONE_FIRST_LAYER } };
+			 built->experts },
+		       { "experts.layers", model->layers, built->layers } };
 	for (size_t index = 0; index < sizeof(fields) / sizeof(fields[0]);
 	     index++) {
 		if (fields[index].value != fields[index].built) {
@@ -987,25 +988,24 @@ exl3_descriptor_tc_check(const char *model_name,
 			return STATUS_UNSUPPORTED;
 		}
 	}
-	/* each rank's gate/up columns as the plan splits them (exl3_layout.h): chunk c, rank c's unrotated */
+	/* each rank's gate/up columns as the plan splits them (exl3_format.h): chunk c, rank c's unrotated */
 	for (uint32_t rank = 0; rank < ranks; rank++) {
-		struct bb_exl3_output_shard_plan plan;
-		if (bb_exl3_output_shard_prepare(
+		struct exl3_output_shard_plan plan;
+		if (exl3_output_shard_prepare(
 			    model->hidden, model->intermediate, TC_SPLIT_WIDTH,
-			    ranks, rank, BB_EXL3_REFERENCE_ORDER,
+			    ranks, rank, EXL3_REFERENCE_ORDER,
 			    &plan) != STATUS_OK) {
 			(void)fprintf(stderr,
 				      TC_REFUSAL "experts.intermediate %" PRIu32
 						 " has no split at %" PRIu32
-						 " ranks (exl3_layout.h)\n",
+						 " ranks (exl3_format.h)\n",
 				      model_name, model->intermediate, ranks);
 			return STATUS_UNSUPPORTED;
 		}
 		const uint32_t columns = plan.gate_up.output_count;
 		const bool narrow = (rank & 1u) == 0u;
-		const uint32_t mixed = narrow ? DS41F_EXL3_TC_MIXED_WIDTH -
-							DS41F_EXL3_TC_NARROWER :
-						DS41F_EXL3_TC_MIXED_WIDTH;
+		const uint32_t mixed = narrow ? built->narrow_slice :
+						built->wide_slice;
 		if (rotation == 0 && columns != EXL3_TC_WIDE_INTERMEDIATE &&
 		    columns != EXL3_TC_NARROW_INTERMEDIATE) {
 			(void)fprintf(

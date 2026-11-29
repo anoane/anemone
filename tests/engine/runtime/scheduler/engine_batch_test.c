@@ -14,6 +14,7 @@
 #include "engine/runtime/step/step_driver.h"
 #include "engine/runtime/step/step_validation.h"
 #include "support/byte_identity.h"
+#include "support/engine_model_numbers.h"
 
 #define OWNERS 8u
 #define DRAFTS 5u
@@ -268,6 +269,7 @@ static void driver_admission(void)
 	driver->program_count = retained_count;
 	struct inference_engine *unchanged = engine;
 	REQUIRE(engine_create(driver, &engine->description,
+			      &test_engine_model_numbers,
 			      STEP_BATCH_MAXIMUM_ROWS + 1u,
 			      &unchanged) == STATUS_INVALID_ARGUMENT &&
 		unchanged == engine);

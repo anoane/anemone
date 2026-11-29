@@ -4,8 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
 #include "engine/runtime/step/step.h"
+#include "engine/program/program_attach.h"
 
 #define TEST_PROGRAMS 3u
 #define TEST_BANKS 5u

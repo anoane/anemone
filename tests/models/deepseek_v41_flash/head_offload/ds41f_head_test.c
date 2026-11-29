@@ -5,8 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
 #include "support/byte_identity.h"
+#include "engine/topology/machine_topology.h"
 
 #define TEST_ARENA_BYTES (16ull << 20u)
 #define TEST_WAIT 1000u
@@ -207,13 +210,13 @@ int main(void)
 		      offsetof(struct ds41f_plan, original_head)) == 0,
 	       "every original tensor, array, layer and state field stays unchanged");
 	*plan = *before;
-	plan->limits.official_reference = 1;
+	DS41F_OFFICIAL_REFERENCE(plan->limits) = 1;
 	*before = *plan;
 	expect(ds41f_original_head_plan(plan, descriptions) ==
 			       STATUS_UNSUPPORTED &&
 		       bytes_identical(plan, before, sizeof(*plan)),
 	       "official recipe is refused without changing any plan byte");
-	plan->limits.official_reference = 0;
+	DS41F_OFFICIAL_REFERENCE(plan->limits) = 0;
 	plan->layer_card[TEST_PLACED_LAYER] = TEST_OTHER_CARD;
 	*before = *plan;
 	expect(ds41f_original_head_plan(plan, descriptions) ==
@@ -274,29 +277,32 @@ int main(void)
 		       plan->original_head.connected,
 	       "a connected plan refuses reattachment before any new work");
 	uint32_t retained = UINT32_MAX;
-	expect(ds41f_original_head_drain(&backend, cards, TEST_WAIT,
-					 &retained) == STATUS_OK &&
+	expect(card_group_drain(&backend, cards, DS41F_HEAD_CARDS, 0,
+				MACHINE_NO_CARD, TEST_WAIT,
+				&retained) == STATUS_OK &&
 		       retained == 0 &&
 		       waited_mask == (1u << DS41F_HEAD_CARDS) - 1u,
 	       "success proves completion of every open peer arena");
 	for (uint32_t failed = 0; failed < DS41F_HEAD_CARDS; failed++) {
 		waited_mask = 0;
 		failed_mask = 1u << failed;
-		expect(ds41f_original_head_drain(&backend, cards, TEST_WAIT,
-						 &retained) ==
-				       STATUS_DEVICE_ERROR &&
+		expect(card_group_drain(&backend, cards, DS41F_HEAD_CARDS, 0,
+					MACHINE_NO_CARD, TEST_WAIT,
+					&retained) == STATUS_DEVICE_ERROR &&
 			       retained == (1u << DS41F_HEAD_CARDS) - 1u &&
 			       waited_mask == retained,
 		       "one failed wait retains the complete group and still waits every other owner");
 	}
 	backend.launch_wait = NULL;
-	expect(ds41f_original_head_drain(&backend, cards, TEST_WAIT,
-					 &retained) == STATUS_UNSUPPORTED &&
+	expect(card_group_drain(&backend, cards, DS41F_HEAD_CARDS, 0,
+				MACHINE_NO_CARD, TEST_WAIT,
+				&retained) == STATUS_UNSUPPORTED &&
 		       retained == (1u << DS41F_HEAD_CARDS) - 1u,
 	       "missing completion primitive retains every open member");
 	retained = TEST_RETAINED_MARK;
-	expect(ds41f_original_head_drain(NULL, cards, TEST_WAIT, &retained) ==
-			       STATUS_INVALID_ARGUMENT &&
+	expect(card_group_drain(NULL, cards, DS41F_HEAD_CARDS, 0,
+				MACHINE_NO_CARD, TEST_WAIT,
+				&retained) == STATUS_INVALID_ARGUMENT &&
 		       retained == TEST_RETAINED_MARK,
 	       "invalid drain leaves the ownership result unchanged");
 	free(before);

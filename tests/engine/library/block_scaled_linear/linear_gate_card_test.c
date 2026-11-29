@@ -50,7 +50,10 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/program/step_records.h"
+#include "engine/library/product_records.h"
 #include "engine/formats/pack/pack.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "common/status.h"

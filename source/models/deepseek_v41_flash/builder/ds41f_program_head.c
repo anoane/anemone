@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_program_head.c: head cut, sampler shards, draft cut, wide head, BATCH heads, verifiers and drafts (split from
- * model_v41_program.c by whole items).
+ * ds41f_program_head.c: head cut, sampler shards, draft cut, wide head, BATCH heads, verifiers and drafts.
+ *
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -98,10 +101,12 @@ MUST_CHECK static result_status head_product(struct ds41f_builder *b,
 		DENSE_STEP_ROWS,
 		1.0f,
 		0.0f,
+		0,
+		0,
 		0
 	};
 	struct kernel_launch *const launch = ds41f_slots(b, 1);
-	if (b->plan->limits.official_reference != 0) {
+	if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 		const struct ds41f_official_head_description source = {
 			description.weights, rows, output, outputs, 1
 		};
@@ -424,7 +429,7 @@ MUST_CHECK result_status ds41f_head_launches(struct ds41f_builder *b)
 {
 	const uint64_t sessions = b->plan->limits.session_capacity;
 	const struct linear_range collapse =
-		b->plan->limits.official_reference != 0 ?
+		DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0 ?
 			(struct linear_range){
 				b->plan->cards[b->card].official_scratch_offset,
 				DS41F_HIDDEN_ROW_BYTES
@@ -453,7 +458,7 @@ MUST_CHECK result_status ds41f_head_launches(struct ds41f_builder *b)
 	};
 	result_status status = ds41f_hyper_final_prepare(
 		&final, b->arena, &b->hyper, ds41f_slots(b, 1));
-	if (b->plan->limits.official_reference != 0)
+	if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0)
 		status = DS41F_THEN(
 			ds41f_official_norm(b, collapse, final.norm_weight,
 					    DS41F_ARRAY(HIDDEN), DS41F_HIDDEN));
@@ -710,9 +715,10 @@ _Static_assert(
 		PROGRAM_BATCH_MOST_ROWS / LINEAR_MAXIMUM_ROWS +
 				DS41F_DRAFT_SHARE_VERIFIERS * STEP_DRAFT_MOST <=
 			SAMPLER_SHARD_CALLS,
-	"draft_records.h's BATCH figures are model_seam.h's; a sampler use for every slab and draft position");
+	"ds41f_dspark_records.h's BATCH figures are program_records.h's; a sampler use for every slab and draft "
+	"position");
 
-/* A BATCH program's verifiers (model_seam.h): a DRAFTS row and its proposals a session (or the description's
+/* A BATCH program's verifiers (model_program.h): a DRAFTS row and its proposals a session (or the description's
  * batch_verifiers, a step's drafting sessions apart from its rows), at most the sessions and
  * DS41F_DRAFT_SHARE_VERIFIERS (8, the C8 cell). */
 uint32_t
@@ -843,7 +849,7 @@ MUST_CHECK result_status ds41f_draft_walk(struct ds41f_builder *b)
 	status = DS41F_THEN(ds41f_step_launches(b, false));
 	status = DS41F_THEN(ds41f_step_launches(b, true));
 	uint32_t layer_first = b->made->cards[b->card].launch_count;
-	/* diagnostics (gnmac_port, the BATCH drafts): DIAG_DRAFT_STAGES walks only so many stages, and
+	/* diagnostics (the GNmac port, BATCH drafts): DIAG_DRAFT_STAGES walks only so many stages, and
      * DIAG_DRAFT_SKIP_FFN=1 leaves out their FFN sites, so that the collapse rows hold that point's streams */
 	const char *const stages_text = getenv("DIAG_DRAFT_STAGES");
 	const char *const skip_text = getenv("DIAG_DRAFT_SKIP_FFN");

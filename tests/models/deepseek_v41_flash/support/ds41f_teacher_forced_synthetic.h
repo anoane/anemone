@@ -41,9 +41,10 @@
 #include "engine/library/moe/expert_producer.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "engine/program/model_seam.h"
+#include "engine/program/program_records.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_expert_join.h"
 
 #define DS41F_TEST_SYNTHETIC_CARDS 2u
 #define DS41F_TEST_SYNTHETIC_LAYERS 4u
@@ -82,11 +83,11 @@ struct ds41f_test_synthetic_layer {
 
 struct ds41f_test_synthetic_kernels {
 	struct ds41f_hyper_kernels_record hyper;
-	struct router_kernels_record router;
+	struct ds41f_router_kernels_record router;
 	struct ds41f_engram_rows_kernels engram;
 	struct ds41f_site_front_kernels fronts;
 	struct ds41f_attention_output_kernels outputs;
-	struct expert_fused_kernels joins;
+	struct ds41f_expert_join_kernels joins;
 	uint32_t fill;
 	uint32_t sampler;
 };

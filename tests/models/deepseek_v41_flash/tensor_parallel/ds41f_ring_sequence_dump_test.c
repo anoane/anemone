@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* ds41f_ring_sequence_dump_test (gnmac_port diagnostics, track A): every card's exact-ring launches (the cut-through
+/* ds41f_ring_sequence_dump_test (GNmac port diagnostics, track A): every card's exact-ring launches (the cut-through
  * rings whose per-block generation counters live in a bank of a site's channel, one bank a row count) of the programs
  * one driver takes, for the THIN recipe (thin 6 and 8, wide, full) and the BATCH recipe (BATCH 12 and 8, wide, full) at
  * 64 and 1,024-row chunks, in the order each card runs them, by segment range (front steps run the front, drafting
@@ -22,6 +22,7 @@
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
 #include "engine/library/sampling/sampler_shard_records.h"
 #include "engine/runtime/step/step.h"
+#include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
@@ -465,7 +466,7 @@ static uint64_t chunk_digests[CHUNK_PROGRAMS];
 
 /* --tp_trunk_mma_thin_splits: of every card's _64 trunk_mma launches (the record of
  * trunk_relaxed_bfloat16_arguments), how many split the input groups as the 1-8-row form of the shape does
- * (trunk_mma_form_of in model_v41_program.c); with the knob all of them must. */
+ * (trunk_mma_form_of in ds41f_program_trunk_mma.c); with the knob all of them must. */
 static void thin_splits_report(const char *title,
 			       const struct execution_program *program,
 			       uint32_t rows)
@@ -955,10 +956,15 @@ static void recipe_report(const char *name, bool batch, uint32_t wide_rows)
 		return;
 	}
 	struct ds41f_tp2_model_description description = {
-		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES, wide_rows,
-			    DUMP_SESSIONS, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED,
-			    CMP_ORDER_REFERENCE, DS41F_DRAFT_BLOCK, 0, 0 },
+		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+			    wide_rows,
+			    DUMP_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.wire_format = ORDERED_PUSH_BF16,
 		.head_shards = true,

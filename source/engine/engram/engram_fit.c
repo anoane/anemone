@@ -8,8 +8,7 @@
 #include "engram_disk.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "engine/program/model_seam.h"
-#include "engine/runtime/step/step.h"
+#include "engine/formats/pack/pack.h"
 #include "engine/storage/load/tp_load.h"
 
 #define MEMINFO_PATH "/proc/meminfo"
@@ -33,7 +32,8 @@ static uint64_t product(uint64_t left, uint64_t right)
 
 result_status engram_fit_needs_of_pack(const struct pack_record *pack,
 				       const struct engram_description *tables,
-				       bool tensor, uint32_t staging_cards,
+				       bool tensor, uint64_t pinned_expert_most,
+				       uint32_t staging_cards,
 				       uint64_t piece_bytes,
 				       uint32_t load_threads,
 				       struct engram_fit_needs *needs_out)
@@ -77,11 +77,11 @@ result_status engram_fit_needs_of_pack(const struct pack_record *pack,
 	}
 	needs.other_host_bytes = host_bytes - table_bytes;
 	/* a TP program pins copies of the host experts it keeps, which lie in those units (step_experts.c) */
-	needs.pinned_expert_bytes =
-		!tensor ? 0 :
-		needs.other_host_bytes < STEP_MOST_PINNED_EXPERT_BYTES ?
-			  needs.other_host_bytes :
-			  STEP_MOST_PINNED_EXPERT_BYTES;
+	needs.pinned_expert_bytes = !tensor ? 0 :
+				    needs.other_host_bytes <
+						    pinned_expert_most ?
+					      needs.other_host_bytes :
+					      pinned_expert_most;
 	/* PP: the loader's staging slots (loader.c); TP: its workspaces of the largest card extent and each
 	 * worker's slots (tp_load.c) */
 	needs.staging_bytes =

@@ -6,14 +6,17 @@
  * stand-in search and storage): the search beside two given copies (on by default) with the one line naming each copy
  * given or found, --turbo_load=0 keeping exactly the given copies and naming them, one given copy printing as before,
  * and a tuned load's copies (the profile's) neither searched beside nor printed. Each parse runs in a fresh child, so
- * every case starts from commands.c's defaults. */
+ * every case starts from the cli's defaults. */
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include "engine/storage/io/storage_exl3.h"
-#include "engine/cli/commands.h"
+#include "engine/cli/cli_state.h"
+#include "engine/cli/cli.h"
+#include "engine/cli/cli_policy.h"
+#include "support/test_no_model.h"
 
 #define TEST_PATH_BYTES 512u
 #define TEST_WORDS 8u
@@ -456,6 +459,71 @@ static bool parse_cases(void)
 	return passed;
 }
 
+/* model_chosen_resolve against parse_arguments, each in a fresh child: the pre-pass model is the parse's final model
+ * wherever the parse takes the line, and the lines it refuses are refused (P21) */
+static bool model_chosen_cases(void)
+{
+	static const struct {
+		const char *words[TEST_WORDS];
+		bool parse_expected;
+	} tests[] = {
+		{ { "load", "tables", "pack" }, true },
+		{ { "load", "--model=deepseek_v41_flash", "tables", "pack" },
+		  true },
+		{ { "load", "--card_order=0,1,2,3,4",
+		    "--model=deepseek_v41_flash", "tables", "pack" },
+		  true },
+		{ { "load", "--model=no_such_model", "tables", "pack" },
+		  false }, /* refused: names no model folder of this build */
+		{ { "load", "tables", "--model=no_such_model", "pack" },
+		  true }, /* past the options: a file */
+		{ { "load", "--model=", "tables", "pack" }, false },
+		{ { "load", "--model", "deepseek_v41_flash", "tables", "pack" },
+		  false },
+		{ { "load", "--model=deepseek_v41_flash",
+		    "--model=deepseek_v41_flash", "tables", "pack" },
+		  false },
+		{ { "load", "--model=no_such_model",
+		    "--model=deepseek_v41_flash", "tables", "pack" },
+		  false },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(tests) / sizeof(tests[0]);
+	     index++) {
+		cases_run++;
+		const pid_t child = fork();
+		if (child == 0) {
+			char program[] = "anemone";
+			char *arguments[TEST_WORDS + 1u] = { program };
+			int count = 1;
+			for (size_t word = 0; word < TEST_WORDS &&
+					      tests[index].words[word] != NULL;
+			     word++)
+				arguments[count++] =
+					strdup(tests[index].words[word]);
+			model_chosen_resolve(count, arguments);
+			const struct model_entry *const resolved = model_chosen;
+			if (freopen("/dev/null", "w", stderr) == NULL)
+				_exit(EXIT_FAILURE);
+			const bool parsed = parse_arguments(count, arguments);
+			_exit(parsed == tests[index].parse_expected &&
+					      (!parsed ||
+					       model_chosen == resolved) ?
+				      0 :
+				      1);
+		}
+		int status = 0;
+		const bool accepted =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!accepted)
+			(void)fprintf(stderr, "failed model resolve case %zu\n",
+				      index);
+		passed = accepted && passed;
+	}
+	return passed;
+}
+
 /* The folder's pack as a reader opened it: another device or inode than the resolved one refuses. */
 MUST_CHECK static result_status
 other_describe(const struct storage_reader *opened,
@@ -713,6 +781,8 @@ static bool fifo_tables_case(void)
 
 int main(void)
 {
+	if (test_no_model()) /* make no_models: its one refusal (P8b.2d) */
+		return test_no_model_refused() ? 0 : 1;
 	bool passed = fixture();
 	if (!passed)
 		(void)fputs("failed model source fixture\n", stderr);
@@ -723,6 +793,7 @@ int main(void)
 	passed = turbo_identity_case() && passed;
 	passed = fifo_tables_case() && passed;
 	passed = reader_choice_case() && passed;
+	passed = model_chosen_cases() && passed;
 	fixture_remove();
 	(void)printf(
 		"model source: %s (%u parser cases, folder resolution, swapped files)\n",

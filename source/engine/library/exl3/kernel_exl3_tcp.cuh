@@ -114,7 +114,7 @@ __host__ __device__ static inline int64_t tcp_tile_capacity(int64_t pairs, int64
 /* The route table: [0] routed count, [1] tile count, [2] the first half's tiles and [3] its routed count (halves; else
  * [1] and [0]); sorted[pairs]; tiles[tile capacity] int4 {route expert (an expert, the second half's plus the experts),
  * first sorted position, rows, 0} (16-byte aligned); position[pairs] (the pair's sorted position, -1: not local). Int32
- * words; the layout's experts are DS41F_EXL3_TCP_ROUTE_EXPERTS whatever a route's. */
+ * words; the layout's experts are EXL3_TC_MOE_ROUTE_EXPERTS whatever a route's. */
 __host__ __device__ static inline int64_t tcp_tiles_offset(int64_t pairs)
 {
 	return TCP_TABLE_COUNTS + (pairs + TCP_ALIGNED_WORDS - 1) / TCP_ALIGNED_WORDS * TCP_ALIGNED_WORDS;
@@ -219,8 +219,8 @@ __device__ __forceinline__ void tcp_route(int64_t pairs, int experts, int halves
 				  0);
 	}
 	int32_t *sorted = table + TCP_TABLE_COUNTS,
-		*position = table +
-			    tcp_position_offset(pairs, DS41F_EXL3_TCP_ROUTE_EXPERTS);
+		*position = table + tcp_position_offset(
+					    pairs, EXL3_TC_MOE_ROUTE_EXPERTS);
 	for (int64_t pair = threadIdx.x; pair < pairs; pair += blockDim.x) {
 		const int expert = expert_of(pair);
 		int at = -1;
@@ -244,8 +244,8 @@ __device__ __forceinline__ void tcp_route(int64_t pairs, int experts, int halves
 template <bool retile, typename expert_of_type>
 __device__ __forceinline__ void tcp_route_paired(int64_t pairs, expert_of_type expert_of, int32_t *table)
 {
-	constexpr int routes = DS41F_EXL3_TCP_ROUTE_EXPERTS,
-		      experts = DS41F_EXL3_TCP_EXPERTS;
+	constexpr int routes = EXL3_TC_MOE_ROUTE_EXPERTS,
+		      experts = EXL3_TC_MOE_EXPERTS;
 	constexpr int routes_a_unit = retile ? 1 : TCP_HALVES, units = routes / routes_a_unit;
 	extern __shared__ int tcp_route_shared[];
 	int *cursor = tcp_route_shared, *route_begin = cursor + routes, *tile_begin = route_begin + routes + 1;

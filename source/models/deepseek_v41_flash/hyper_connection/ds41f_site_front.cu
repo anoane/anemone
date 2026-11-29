@@ -37,8 +37,20 @@
  *   - Every thread of a block passes every barrier: a block's part and its being last are the same for all.
  */
 #include "engine/library/block_scaled_linear/kernel_activation_quantize.cuh"
+#include "engine/program/arena_range.h"
 #include "ds41f_hyper_connection.cuh"
 #include "models/deepseek_v41_flash/moe/ds41f_router.cuh"
+/* the warp top-k (kernel_moe_top_k.cuh) on the model's weights and its picks' reference order (ds41f_router.cuh):
+ * its instance names, for this include alone */
+#define MOE_TOP_K_WEIGHT_EPSILON DS41F_ROUTER_WEIGHT_EPSILON
+#define MOE_TOP_K_ROUTE_SCALE DS41F_ROUTE_SCALE
+#define MOE_TOP_K_REFERENCE_PICKS DS41F_ROUTER_PICKS
+#define MOE_TOP_K_REFERENCE_SUM(picked) DS41F_ROUTER_REFERENCE_SUM(picked)
+#include "engine/library/moe/kernel_moe_top_k.cuh"
+#undef MOE_TOP_K_WEIGHT_EPSILON
+#undef MOE_TOP_K_ROUTE_SCALE
+#undef MOE_TOP_K_REFERENCE_PICKS
+#undef MOE_TOP_K_REFERENCE_SUM
 
 #include "ds41f_site_front_records.h"
 
@@ -423,10 +435,12 @@ front_scores(const struct ds41f_site_front_arguments *arguments, unsigned char *
 {
     constexpr bool is_own_input = row_capacity == 1u;
     __shared__ float warp_sums[DENSE_WARPS][SCORE_EXPERTS * row_capacity];
-    __shared__ float affinities[MOST_ROWS * EXPERTS], pair_weights[MOST_PAIRS], bias[EXPERTS];
+    __shared__ float affinities[MOST_ROWS * DS41F_ROUTER_EXPERTS],
+	    pair_weights[DS41F_ROUTER_MOST_PAIRS], bias[DS41F_ROUTER_EXPERTS];
     __shared__ float pre[DS41F_HYPER_STREAMS], row_sums[ROW_WARPS];
     __shared__ uint4 inputs[is_own_input ? STREAM_CHUNKS : 1u];
-    __shared__ uint32_t pair_experts[MOST_PAIRS], pair_is_first[MOST_PAIRS], is_last;
+    __shared__ uint32_t pair_experts[DS41F_ROUTER_MOST_PAIRS],
+	    pair_is_first[DS41F_ROUTER_MOST_PAIRS], is_last;
     const struct ds41f_router_select_arguments *const select = &arguments->select;
     const uint32_t thread = threadIdx.x, lane = thread % THREADS_PER_WARP, row_count = select->row_count;
     const uint32_t step_rows =
@@ -452,8 +466,10 @@ front_scores(const struct ds41f_site_front_arguments *arguments, unsigned char *
             }
         }
     }
-    for (uint32_t expert = thread; expert < EXPERTS; expert += FRONT_THREADS) {   /* for the select, if last */
-        bias[expert] = ((const float *)(arena + select->bias_offset))[expert];
+    for (uint32_t expert = thread; expert < DS41F_ROUTER_EXPERTS;
+	 expert += FRONT_THREADS) { /* for the select, if last */
+	    bias[expert] =
+		    ((const float *)(arena + select->bias_offset))[expert];
     }
     for (uint32_t line = thread; line < TABLE_LINES; line += FRONT_THREADS) {
         asm volatile("prefetch.global.L2 [%0];" ::"l"(arena + select->expert_offsets_offset + line * LINE_BYTES));
@@ -506,8 +522,11 @@ front_scores(const struct ds41f_site_front_arguments *arguments, unsigned char *
     for (uint32_t distance = FIRST_DISTANCE; distance != 0; distance >>= 1u) {
         for (uint32_t row = 0; row < row_capacity; row++) {
             for (uint32_t expert = 0; expert < SCORE_EXPERTS; expert++) {
-                sums[expert][row] = sums[expert][row] + __shfl_xor_sync(ALL_BITS, sums[expert][row], (int)distance);
-            }
+		    sums[expert][row] = sums[expert][row] +
+					__shfl_xor_sync(DS41F_ROUTER_ALL_BITS,
+							sums[expert][row],
+							(int)distance);
+	    }
         }
     }
     for (uint32_t row = 0; lane == 0 && row < row_capacity; row++) {
@@ -522,14 +541,15 @@ front_scores(const struct ds41f_site_front_arguments *arguments, unsigned char *
         for (uint32_t warp = 0; warp < DENSE_WARPS; warp++) {
             score = score + warp_sums[warp][thread];
         }
-        ((float *)(arena + select->scores_offset))[(size_t)row * EXPERTS + expert] = score;
-        if (row < live_rows) {
-		((float *)(arena +
-			   select->affinities_offset))[(size_t)row * EXPERTS +
-						       expert] =
-			sqrtf(score > DS41F_ROUTER_SOFTPLUS_THRESHOLD ?
-				      score :
-				      log1pf(expf(score)));
+	((float *)(arena +
+		   select->scores_offset))[(size_t)row * DS41F_ROUTER_EXPERTS +
+					   expert] = score;
+	if (row < live_rows) {
+		((float *)(arena + select->affinities_offset))
+			[(size_t)row * DS41F_ROUTER_EXPERTS + expert] =
+				sqrtf(score > DS41F_ROUTER_SOFTPLUS_THRESHOLD ?
+					      score :
+					      log1pf(expf(score)));
 	}
         __threadfence();
     }
@@ -540,13 +560,17 @@ front_scores(const struct ds41f_site_front_arguments *arguments, unsigned char *
         return;
     }
     __threadfence();
-    for (uint32_t index = thread; index < live_rows * EXPERTS; index += FRONT_THREADS) {
-        affinities[index] = __ldcg((const float *)(arena + select->affinities_offset) + index);
+    for (uint32_t index = thread; index < live_rows * DS41F_ROUTER_EXPERTS;
+	 index += FRONT_THREADS) {
+	    affinities[index] = __ldcg(
+		    (const float *)(arena + select->affinities_offset) + index);
     }
     __syncthreads();
     {                                           /* the select's own statements, with their names */
-        const uint32_t warp = thread / THREADS_PER_WARP, pair = thread, pair_count = live_rows * PICKS;
-        DS41F_ROUTER_SELECT_JOBS((*select), bias, EXPERTS, PICKS);
+	    const uint32_t warp = thread / THREADS_PER_WARP, pair = thread,
+			   pair_count = live_rows * DS41F_ROUTER_PICKS;
+	    DS41F_ROUTER_SELECT_JOBS((*select), bias, DS41F_ROUTER_EXPERTS,
+				     DS41F_ROUTER_PICKS);
     }
     if (is_own_input) {
         front_quantize_share(arguments, arena, inputs, score_block);

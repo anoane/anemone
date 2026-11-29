@@ -41,30 +41,38 @@ python_tests:
 	$(PYTHON) $(CASES)/quality/structural_test.py
 	$(PYTHON) $(CASES)/quality/slot_width_test.py
 
-# Failure-injection fixtures include the implementation under test. Omit that implementation's ordinary object
-# and link every other object with the address/undefined-behaviour sanitizer build, including test support.
-QUALITY_CASE_NAMES := snapshot_size snapshot_paths tp_load_null tp_load_callback exl3_allocation \
-                      engine_descriptor router_failure replica_receipt_binding replica_lag_choice
-QUALITY_CASE_PROGRAMS := $(addprefix build/debug/check_cases/quality/,$(QUALITY_CASE_NAMES))
+# A failure-injection fixture that includes the implementation under test omits that implementation's ordinary
+# object (QUALITY_OMIT_<case>; snapshot_paths fakes through server_sessions.h's checking seam instead); every case
+# links every other object with the address/undefined-behaviour sanitizer build, including test support.
+QUALITY_CASE_NAMES := snapshot_size snapshot_paths tp_load_null tp_load_callback engine_descriptor \
+                      replica_receipt_binding replica_lag_choice
+# the generic cases, then each model's of MODELS (MODEL_QUALITY_CASES_<model>): a case is its source's path, its
+# program build/debug/check_cases/quality/<its name>, a model's without its model's prefix (the names they had here)
+QUALITY_CASE_SOURCES := $(patsubst %,$(CASES)/quality/%.c,$(QUALITY_CASE_NAMES)) $(MODEL_QUALITY_CASES)
+quality_case_name = $(basename $(notdir $(foreach model,$(MODELS),$(patsubst \
+    $(dir $(1))$(MODEL_PREFIX_$(model))_%,%,$(filter $(MODEL_QUALITY_CASES_$(model)),$(1))))$(filter $(CASES)/%,$(1))))
+QUALITY_CASE_PROGRAMS := $(foreach source,$(QUALITY_CASE_SOURCES),\
+    build/debug/check_cases/quality/$(call quality_case_name,$(source)))
 QUALITY_OMIT_snapshot_size := build/debug/source/engine/server/server_sessions.o
-QUALITY_OMIT_snapshot_paths := build/debug/source/engine/server/server_sessions.o
 QUALITY_OMIT_tp_load_null := build/debug/source/engine/storage/load/tp_load.o
 QUALITY_OMIT_tp_load_callback := build/debug/source/engine/storage/load/tp_load.o
 QUALITY_OMIT_replica_receipt_binding := build/debug/source/engine/storage/replicas/replica_prepare.o
 QUALITY_OMIT_replica_lag_choice := build/debug/source/engine/storage/replicas/replica_prepare.o
 define QUALITY_CASE_RULE
-build/debug/check_cases/quality/$(1): $(CASES)/quality/$(1).c \
-    $$(filter-out $$(QUALITY_OMIT_$(1)),$$(ENGINE_OBJECTS_debug)) $$(TEST_SUPPORT_OBJECTS_debug) \
+build/debug/check_cases/quality/$(call quality_case_name,$(1)): $(1) \
+    $$(filter-out $$(QUALITY_OMIT_$(call quality_case_name,$(1))),$$(ENGINE_OBJECTS_debug)) \
+    $$(TEST_SUPPORT_OBJECTS_debug) \
     Makefile tools/development.mk
 	@mkdir -p $$(dir $$@)
-	$$(CC) $$(COMMON_FLAGS) -Itests $$(COMPILE_debug) $$(DEPENDENCY_FLAGS) \
-	    -MF $$@.d $$< $$(filter %.o,$$^) $$(LIBRARIES) -o $$@
+	$$(CC) $$(COMMON_FLAGS) -Itests $$(COMPILE_debug) $$(UNIT_FLAGS) $$(DEPENDENCY_FLAGS) \
+	    -MF $$(dir $$@)$(notdir $(1)).d $$< $$(filter %.o,$$^) $$(LIBRARIES) -o $$@
 endef
-$(foreach quality_case,$(QUALITY_CASE_NAMES),$(eval $(call QUALITY_CASE_RULE,$(quality_case))))
--include $(addsuffix .d,$(QUALITY_CASE_PROGRAMS))
+$(foreach quality_case,$(QUALITY_CASE_SOURCES),$(eval $(call QUALITY_CASE_RULE,$(quality_case))))
+# a case's dependencies are named after its source, so a case that moves leaves its old ones unread
+-include $(foreach source,$(QUALITY_CASE_SOURCES),build/debug/check_cases/quality/$(notdir $(source)).d)
 .PHONY: quality_regressions
 quality_regressions: $(QUALITY_CASE_PROGRAMS)
-	$(PYTHON) $(CASES)/quality/regressions_test.py
+	$(PYTHON) $(CASES)/quality/regressions_test.py $(notdir $(QUALITY_CASE_PROGRAMS))
 python_tests: quality_regressions
 
 host_tests_all: $(BUILD_TYPES) host_test_fixtures quality_regressions
@@ -82,10 +90,17 @@ release_audit: release
 	$(RELEASE_KERNELS_HAVE_NO_HOOKS) $(REQUIRED_TRAP_ARGUMENTS) $(call KERNEL_MODULES_OF,kernels)
 
 LAYOUT_LINT := $(PYTHON) tools/check/layout_lint.py
+LAYERING_LINT := $(PYTHON) tools/check/layering_lint.py
+MODEL_WORDS_LINT := $(PYTHON) tools/check/model_words_lint.py
 LITERAL_LINT := $(PYTHON) tools/check/literal_lint.py
 RELEASE_HAS_NO_HOOKS := $(PYTHON) tools/check/release_has_no_hooks.py
 RELEASE_KERNELS_HAVE_NO_HOOKS := $(PYTHON) tools/check/release_kernels_have_no_hooks.py
-ANALYSED_FILES := $(HEADERS) $(HOST_SOURCES) $(PROGRAM_SOURCE) $(TEST_PROGRAM_SOURCES) $(TEST_SUPPORT_SOURCES)
+ANALYSED_FILES := $(HEADERS) $(HOST_SOURCES) $(PROGRAM_SOURCE) $(TEST_PROGRAM_SOURCES) $(TEST_SUPPORT_SOURCES) \
+    $(MODEL_QUALITY_CASES)
+# a model's quality case is a case of the checking hooks (its #error without them): analysed where they are on, as it
+# is built (debug), and left out of the combinations that compile them out
+analysed_files = $(if $(findstring CHECKING_HOOKS_ENABLED=1,$(HOOKS_$(1))),$(ANALYSED_FILES),\
+    $(filter-out $(MODEL_QUALITY_CASES),$(ANALYSED_FILES)))
 HEADER_ALONE := $(CC) $(COMMON_FLAGS) $(TEST_INCLUDE_FLAGS) -fsyntax-only -x c
 # cppcheck is not given the CUDA header: it analyses the engine's code, and what it cannot resolve it leaves alone.
 # It analyses every branch (--check-level=exhaustive): at the normal level it limits them and says so in an
@@ -94,9 +109,9 @@ HEADER_ALONE := $(CC) $(COMMON_FLAGS) $(TEST_INCLUDE_FLAGS) -fsyntax-only -x c
 # make -j3 analysis runs side by side (exhaustive, one process took 24 min a combination on the reference workstation).
 CPPCHECK_JOBS ?= $(shell expr $$(nproc) / $(words $(SWITCH_COMBINATIONS)) + 1)
 CPPCHECK_C := $(CPPCHECK) --quiet --language=c --std=c11 --enable=warning,performance,portability \
-              --check-level=exhaustive --error-exitcode=1 -j $(CPPCHECK_JOBS) $(SYSTEM_LEVEL) \
+              --check-level=exhaustive --error-exitcode=1 -j $(CPPCHECK_JOBS) $(SYSTEM_LEVEL) $(MODEL_UNIT_DEFINES) \
               -Isource -Igenerated -Itests
-CLANG_TIDY_FLAGS := -x c -std=c11 $(SYSTEM_LEVEL) $(INCLUDE_FLAGS) $(TEST_INCLUDE_FLAGS)
+CLANG_TIDY_FLAGS := -x c -std=c11 $(SYSTEM_LEVEL) $(INCLUDE_FLAGS) $(TEST_INCLUDE_FLAGS) $(MODEL_UNIT_DEFINES)
 # clang-tidy runs CLANG_TIDY_JOBS processes side by side, a file each (by default as many as cppcheck's); their
 # output keeps no order across files, so a finding is judged by its line.
 CLANG_TIDY_JOBS ?= $(CPPCHECK_JOBS)
@@ -109,6 +124,39 @@ lint:
 	$(PYTHON) tools/cli/generate_axes.py --check
 	$(LAYOUT_LINT) .
 	$(LITERAL_LINT) source tests
+	$(LAYERING_LINT) --includes .
+	$(MODEL_WORDS_LINT) .
+
+# layering proves, from what the compiler did, that no generic object reached a model's file (the .d files of the
+# debug objects and the checked kernels) and that no generic object uses a model's symbol, nor a model's object the
+# runtime's, the server's or the cli's (nm of the debug objects, which have no LTO)
+.PHONY: layering
+layering: debug kernels
+	$(LAYERING_LINT) --built . build/debug build/kernels_checked
+
+# second_model proves that a second model needs no change of generic code (DESIGN_v2 section 9): the stub of
+# SECOND_MODEL_DIRECTORY built beside the build's first model into build/second_model (the cubins are shared); the
+# layering (its includes, and what the debug objects reached) and the model words with the stub read as a model
+# folder; and second_model_check.py: the first model's dry runs byte-identical on both programs, the stub's knob rows
+# after the engine's in its help, a pack of the first model refused under the stub's --model (its toy pack needs
+# NumPy, as python_tests do); and the stub's own test, of a TP split's serve programs (no tail program, none of 0 rows)
+SECOND_MODEL := tst2m
+SECOND_MODEL_DIRECTORY := $(CASES)/second_model/$(SECOND_MODEL)
+SECOND_MODEL_BUILD := build/second_model
+SECOND_MODEL_TEST := $(SECOND_MODEL_BUILD)/debug/$(SECOND_MODEL)_serve_programs_test
+.PHONY: second_model
+second_model: $(BUILD)/release/anemone
+	$(MAKE) MODELS="$(firstword $(MODELS)) $(SECOND_MODEL)" \
+	    MODEL_DIRECTORY_$(SECOND_MODEL)=$(SECOND_MODEL_DIRECTORY) \
+	    MODEL_TEST_DIRECTORY_$(SECOND_MODEL)=$(SECOND_MODEL_DIRECTORY)_tests BUILD=$(SECOND_MODEL_BUILD) \
+	    $(SECOND_MODEL_BUILD)/release/anemone $(SECOND_MODEL_BUILD)/debug/anemone $(SECOND_MODEL_TEST)
+	$(SECOND_MODEL_TEST)
+	$(LAYERING_LINT) --model-folder $(SECOND_MODEL_DIRECTORY) --includes .
+	$(LAYERING_LINT) --model-folder $(SECOND_MODEL_DIRECTORY) --built . $(SECOND_MODEL_BUILD)/debug \
+	    build/kernels_checked
+	$(MODEL_WORDS_LINT) --model-folder $(SECOND_MODEL_DIRECTORY) .
+	$(PYTHON) tools/check/second_model_check.py $(BUILD)/release/anemone $(SECOND_MODEL_BUILD)/release/anemone \
+	    --first $(firstword $(MODELS)) --second $(SECOND_MODEL) --knob=--$(SECOND_MODEL)_depth --knob=--tp_code_wire
 
 # analysis proves that cppcheck (which takes no suppression from a source file) and clang-tidy (.clang-tidy: names,
 # magic numbers, bug patterns, the analyzer; diagnostics inside headers are kept) find nothing in any header,
@@ -122,8 +170,8 @@ analysis: $(ANALYSIS_TARGETS)
 CPPCHECK_WORK_FOLDER = build/cppcheck_$*
 $(ANALYSIS_TARGETS): analysis_%:
 	rm -rf -- '$(CPPCHECK_WORK_FOLDER)' && mkdir -p -- '$(CPPCHECK_WORK_FOLDER)'
-	$(CPPCHECK_C) --cppcheck-build-dir='$(CPPCHECK_WORK_FOLDER)' $(HOOKS_$*) $(ANALYSED_FILES)
-	printf '%s\n' $(ANALYSED_FILES) | \
+	$(CPPCHECK_C) --cppcheck-build-dir='$(CPPCHECK_WORK_FOLDER)' $(HOOKS_$*) $(call analysed_files,$*)
+	printf '%s\n' $(call analysed_files,$*) | \
 	    xargs -P $(CLANG_TIDY_JOBS) -I {} $(CLANG_TIDY) --quiet {} -- $(CLANG_TIDY_FLAGS) $(HOOKS_$*)
 
 TRAP_INSTRUCTION := BPT.TRAP
@@ -172,6 +220,19 @@ self_test: $(BUILD_TYPES) $(CANARY_debug) $(CANARY_thread)
 	$(call reports_exactly,$(CASES)/literal_lint.expected,$(LITERAL_LINT) $(CASES)/literal_lint)
 	$(call shown_failing,neither a file nor a directory,$(LITERAL_LINT) $(CASES)/no_such_directory)
 	$(call shown_failing,no file to lint,$(LITERAL_LINT) $(CASES)/layout/empty)
+# the layering and model-word lints: a tree that breaks every rule once (a test in its mirror folder included)
+	$(call reports_exactly,$(CASES)/layering/every_rule/expected_includes,$(LAYERING_LINT) --includes \
+	    $(CASES)/layering/every_rule)
+	$(call reports_exactly,$(CASES)/layering/every_rule/expected_words,$(MODEL_WORDS_LINT) $(CASES)/layering/every_rule)
+# the model words' ratchet (debt D-l5): a comment its baseline holds passes; a word added to a generic comment, an
+# identifier (never held) and the rows that match no token fail
+	$(call reports_exactly,$(CASES)/layering/ratchet/expected_words,$(MODEL_WORDS_LINT) $(CASES)/layering/ratchet)
+# the layering's symbols (--built): a model's object that uses engine/cli's symbol refused, its model's test not (L3)
+	@mkdir -p $(addprefix $(SELF_TEST_DIRECTORY)/built_rule/,source/engine/cli source/models/omega tests/models/omega)
+	$(foreach case,source/engine/cli/cli_case source/models/omega/omega_case tests/models/omega/omega_case_test,\
+	    $(CC) -std=c11 -c $(CASES)/layering/built_rule/$(case).c -o $(SELF_TEST_DIRECTORY)/built_rule/$(case).o &&) :
+	$(call reports_exactly,$(CASES)/layering/built_rule/expected_built,$(LAYERING_LINT) --built \
+	    $(CASES)/layering/built_rule $(SELF_TEST_DIRECTORY)/built_rule)
 # the layout lint: a tree that breaks every rule once, and a tree with no engine file
 	$(call layout_case,every_rule)
 	$(call layout_case,empty)
@@ -183,6 +244,14 @@ self_test: $(BUILD_TYPES) $(CANARY_debug) $(CANARY_thread)
 	$(call shown_failing,unused-result,$(call compile_case,ignored_status_direct.c))
 	$(call shown_failing,unused-result,$(call compile_case,ignored_status_through_a_table.c))
 	$(call shown_failing,unused-result,$(call compile_case,ignored_status_cast_to_void.c))
+# the second model's layering: a planted second model whose file includes a header of the first model (L2)
+	$(call shown_failing,tst2p_reach.c,$(LAYERING_LINT) --model-folder $(CASES)/second_model/tst2p --includes .)
+# the firewall's guest list: a planted guest row (an existing file) refused by guests_empty
+	$(call shown_failing,still names,$(MAKE) -s --no-print-directory guests_empty \
+	    MODEL_UNIT_GUESTS_$(firstword $(MODELS))=Makefile)
+# the firewall: a generic unit that includes a model's numbers, refused by the release compile
+	$(call shown_failing,for the model units only,$(CC) $(COMMON_FLAGS) $(COMPILE_release) \
+	    -c $(CASES)/firewall/generic_unit.c -o $(SELF_TEST_DIRECTORY)/firewall.o)
 # -ffp-contract=off: with the flags of release nothing is fused; with the flag turned round the case sees it
 # (-fno-lto there, so that no merging of options at link time decides which of the two flags holds)
 	$(FUSING_CASE) -o $(SELF_TEST_DIRECTORY)/not_fused
@@ -224,5 +293,14 @@ self_test: $(BUILD_TYPES) $(CANARY_debug) $(CANARY_thread)
 	$(REGISTERS_CASE) > $(REGISTERS_REPORT) 2>&1
 	$(call shown_failing,expert_gate_up_16 takes,$(call registers_fit,$(REGISTERS_REPORT)))
 
-check: lint header_check analysis host_tests_all python_tests release_audit self_test
+# guests_empty proves that the firewall holds with no exception left: every model's MODEL_UNIT_GUESTS_<model> (its
+# module.mk) is empty, so no generic unit reaches a model's numbers
+guests_left = $(strip $(foreach model,$(MODELS),$(if $(MODEL_UNIT_GUESTS_$(model)),\
+    $(model)'s MODEL_UNIT_GUESTS_$(model) still names $(MODEL_UNIT_GUESTS_$(model));)))
+.PHONY: guests_empty
+guests_empty:
+	@$(if $(guests_left),echo "$(guests_left)" >&2; exit 1,echo "guests_empty: $(words $(MODELS)) models, no guest left")
+
+check: lint header_check analysis layering no_models second_model guests_empty host_tests_all \
+    python_tests release_audit self_test
 	@echo "check passed"

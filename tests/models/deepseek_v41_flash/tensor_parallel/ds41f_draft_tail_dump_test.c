@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* ds41f_draft_tail_dump_test (gnmac_port diagnostics): the draft tail of a THIN program and of a BATCH program of 12
+/* ds41f_draft_tail_dump_test (GNmac port diagnostics): the draft tail of a THIN program and of a BATCH program of 12
  * rows (per-verifier draft walks, no draft shards) prepared from one EXL3 TP4 plan on the host memory backend, the BF16
  * recipe of the probes (head shards, TC MoE, trunk and head MMA, BF16 wire), printed launch by launch on the result
  * card: function, grid, block, shared bytes and the argument record in hex. The two programs share the plan's arrays,
@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "engine/runtime/step/step.h"
+#include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
@@ -61,10 +62,14 @@ int main(void)
 	}
 	struct ds41f_tp2_model_description description = {
 		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
-			    STEP_WIDE_LEAST_ROWS, DUMP_SESSIONS,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE,
-			    DS41F_DRAFT_BLOCK, 0, 0 },
+			    STEP_WIDE_LEAST_ROWS,
+			    DUMP_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.wire_format = ORDERED_PUSH_BF16,
 		.head_shards = true,

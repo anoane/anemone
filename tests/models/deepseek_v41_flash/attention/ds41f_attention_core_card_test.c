@@ -633,7 +633,7 @@ static void block_cases(struct test_card *cards, uint32_t card_count)
 		struct test_card *const card = &cards[card_index];
 		struct ds41f_hyper_kernels_record
 			hyper_kernels; /* the families ds41f_dspark.h fills beside the core's */
-		struct router_kernels_record router_kernels;
+		struct ds41f_router_kernels_record router_kernels;
 		struct ds41f_attention_state_kernels state_kernels;
 		struct ds41f_draft_kernels_record draft_kernels;
 		const bool is_class_120 = card->card.arithmetic_class ==

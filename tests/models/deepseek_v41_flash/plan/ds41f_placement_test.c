@@ -10,16 +10,16 @@
  *         [--draft_positions=0] [--layout=<layout text>] <pack copy> [<pack copy> ...]
  *
  *   - --card_free_mib: each card's free memory as the CUDA backend finds it, in MiB, in the order the stages fill
- *     them (commands.c's --card_order); the last card is the RTX PRO 6000 (sm_120), every other a CMP 170HX (sm_80), as
- *     the batches order them. --card_memory_kept_free_mib, --rows, --wide_rows, --context_tokens, --session_slots and
- *     --linear_order are commands.c's (the kept free memory also the teacher-forced card test's, which holds its
- *     state); --draft_positions is the plan's draft (model_seam.h: DS41F_DRAFT_BLOCK, or 0 for none).
- *   - As commands.c places: a card's budget is its free memory less the backend's reserve and what is kept free, then
+ *     them (cli_options.c's --card_order); the last card is the RTX PRO 6000 (sm_120), every other a CMP 170HX (sm_80),
+ *     as the batches order them. --card_memory_kept_free_mib, --rows, --wide_rows, --context_tokens, --session_slots
+ *     and --linear_order are cli_options.c's (the kept free memory also the teacher-forced card test's, which holds its
+ *     state); --draft_positions is the plan's draft (model_program.h: DS41F_DRAFT_BLOCK, or 0 for none).
+ *   - As cli_run.c places: a card's budget is its free memory less the backend's reserve and what is kept free, then
  *     the passes of placement_fill_in_order, each in the budgets less the state the pass before gives each
- *     card, for commands.c's limits (the context, the rows of the wider of --rows and --wide_rows, the sessions, 16-bit
+ *     card, for cli_fit.c's limits (the context, the rows of the wider of --rows and --wide_rows, the sessions, 16-bit
  *     state, the precision profile, the order, the draft). The reserve and the count of passes are the constants
- *     backend_cuda.c and commands.c use
- *     (BACKEND_CUDA_MEMORY_RESERVED_BYTES, PLACEMENT_STATE_PASSES); the loop is commands.c's, copied.
+ *     backend_cuda.c and cli_run.c use
+ *     (BACKEND_CUDA_MEMORY_RESERVED_BYTES, PLACEMENT_STATE_PASSES); the loop is cli_run.c's, copied.
  *     The teacher-forced placement is the card test's: every layer, each card's room its free memory less the
  *     reserve, its budget the room less what is kept free.
  *   - --layout: the placement a layout text states (placement.h) in place of the fill, its budgets checked by the same
@@ -35,7 +35,7 @@
  *     bytes, no layer of the plan with experts in host memory, no expert pause or paused segment in either program,
  *     every arena within its budget) and the teacher-forced placement of every layer fits; with --layout, where the
  *     text's placement, its plan and both programs are made, every arena is within its budget and at most
- *     STEP_MOST_PINNED_EXPERT_BYTES of routed experts stay in host memory, as commands.c refuses more. Else 1,
+ *     STEP_MOST_PINNED_EXPERT_BYTES of routed experts stay in host memory, as step_experts.c refuses more. Else 1,
  *     and 2 with the usage for a command line it does not describe.
  *   - Without arguments, as `make check` runs every test, the same on the pack of the model's tables
  *     (ds41f_test_pack.h) with five cards of the free memory batch p2p_gate measured (2026-10-18): every expert on a
@@ -75,10 +75,14 @@
 #include "engine/storage/storage_seam.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
 #include "models/deepseek_v41_flash/support/ds41f_subset_placement.h"
+#include "models/model_registry.h"
 
 #define DEFAULT_KEPT_FREE_MIB 1024u                 /* first_token_plan.md 1.3, as the batches keep */
 #define MOST_MIB 1048576u                           /* a TiB: above any card */
@@ -99,7 +103,7 @@
 #define LAYOUT_EMBEDDING_CARD 0u                    /* of L5 and L4 alike */
 #define LAYOUT_RESULT_CARD 3u
 #define PRODUCTION_CMP_FREE_MIB 64512u              /* a CMP 170HX's free memory: production's budget 62.75 GiB */
-#define PRODUCTION_PRO_FREE_MIB 96608u              /* the PRO's: 94.09 GiB (PLAN_0.2_ALPHA.md, 01:15) */
+#define PRODUCTION_PRO_FREE_MIB 96608u              /* the PRO's: 94.09 GiB (the 0.2 plan of 26 Oct 2026, 01:15) */
 #define PRODUCTION_ROWS 8u                          /* --rows */
 #define PRODUCTION_WIDE_ROWS 1024u                  /* --wide_rows */
 #define PRODUCTION_SESSIONS 4u
@@ -152,7 +156,7 @@ static const char *const l4_none_kept_text = "embedding: card 0; layers 0..3, 24
 static const char *const fill_text = "embedding: card 0; layers 0..7: card 0; layers 8..15: card 1; "
                                      "layers 16..23: card 2; layers 24..31: card 3; layers 32..39: card 4; "
                                      "head: card 4";
-/* Production's layout D (PLAN_0.2_ALPHA.md, 01:26) without vision, which the pack of the tables lacks. */
+/* Production's layout D (the 0.2 plan of 26 Oct 2026, 01:26) without vision, which the pack of the tables lacks. */
 static const char *const layout_d_text = "embedding: card 0; layers 0..5: card 0; draft head: card 0; layers 6..11: "
                                          "card 1; layers 12..23: card 2; layers 24..31: card 3; layers 32..39: "
                                          "card 4; head: card 4";
@@ -375,7 +379,7 @@ static void overfilled_find(const struct pack_record *pack,
 		}
 }
 
-/* commands.c's placement, or the layout text's: the budgets less what each card's state takes under the placement of
+/* cli_run.c's placement, or the layout text's: the budgets less what each card's state takes under the placement of
  * the pass before. */
 MUST_CHECK static result_status default_place(const struct pack_record *pack,
 					      const struct program_limits *limits,
@@ -457,15 +461,15 @@ static void units_count(const struct pack_record *pack,
 	}
 }
 
-/* The programs of one row and, above one, of --rows rows (as commands.c makes them) on the backend in host memory:
- * their expert pauses and paused segments, and with is_printing their lines. */
+/* The programs of one row and, above one, of --rows rows (as cli_engine_start.c makes them) on the backend in host
+ * memory: their expert pauses and paused segments, and with is_printing their lines. */
 MUST_CHECK static result_status
 programs_check(const struct ds41f_plan *plan,
 	       const struct options *options, bool is_printing,
 	       struct findings *found)
 {
 	const struct model_program_operations *const model =
-		model_operations_of(DS41F_MODEL_NAME);
+		model_registry_program(DS41F_MODEL_NAME);
 	const uint32_t row_counts[PROGRAMS] = { 1, options->rows };
 	const uint32_t program_count = options->rows > 1 ? PROGRAMS : 1;
 	struct device_card *cards[BACKEND_MAXIMUM_CARDS] = { NULL };
@@ -488,7 +492,8 @@ programs_check(const struct ds41f_plan *plan,
 	for (uint32_t index = 0; index < program_count && status == STATUS_OK;
 	     index++) {
 		struct execution_program *program = NULL;
-		status = model->program_prepare(plan, &test_host_memory_backend,
+		status = model->program_prepare((const void *)plan,
+						&test_host_memory_backend,
 						cards, descriptions,
 						PROGRAM_THIN, row_counts[index],
 						&program);
@@ -566,15 +571,14 @@ teacher_forced_check(const struct pack_record *pack,
 		     struct findings *found)
 {
 	const struct program_limits limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
-					     1,
-					     1,
-					     STATE_WIDTH_16,
-					     LINEAR_PROFILE_PRECISION,
-					     LINEAR_ORDER_FIXED,
-					     CMP_ORDER_REFERENCE,
-					     0,
-					     0,
-					     0 };
+					       1,
+					       1,
+					       STATE_WIDTH_16,
+					       LINEAR_PROFILE_PRECISION,
+					       LINEAR_ORDER_FIXED,
+					       CMP_ORDER_REFERENCE,
+					       0,
+					       { { 0, 0 } } };
 	struct ds41f_test_subset_placement subset = { .card_of_unit = NULL };
 	struct load_layout *layout = NULL;
 	struct ds41f_plan *plan = NULL;
@@ -731,7 +735,7 @@ static bool teacher_forced_fits(const struct findings *found)
     return found->is_teacher_forced_placed && found->teacher_forced_over_room == 0;
 }
 
-/* A layout text's placement as generate takes it: made, in budget, and no more host experts than commands.c may
+/* A layout text's placement as generate takes it: made, in budget, and no more host experts than step_experts.c may
  * lock. */
 static bool layout_fits(const struct findings *found)
 {
@@ -921,15 +925,14 @@ static void test_layout_texts(const struct pack_record *pack)
     const uint32_t unit_count = pack_header_of(pack)->unit_count;
     uint32_t *const filled = calloc(unit_count, sizeof(*filled)), *const stated = calloc(unit_count, sizeof(*stated));
     const struct program_limits limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
-					 options.rows,
-					 1,
-					 STATE_WIDTH_16,
-					 LINEAR_PROFILE_PRECISION,
-					 LINEAR_ORDER_FIXED,
-					 CMP_ORDER_REFERENCE,
-					 0,
-					 0,
-					 0 };
+					   options.rows,
+					   1,
+					   STATE_WIDTH_16,
+					   LINEAR_PROFILE_PRECISION,
+					   LINEAR_ORDER_FIXED,
+					   CMP_ORDER_REFERENCE,
+					   0,
+					   { { 0, 0 } } };
     options.layout = NULL;
     result_status status =
 	    filled == NULL || stated == NULL ?
@@ -976,7 +979,7 @@ static void test_layout_texts(const struct pack_record *pack)
 
 /* Production's budgets and limits on five cards in stage order, the PRO at pro_card: a CMP 170HX's free memory and
  * the PRO's, no memory kept free, --rows 8 and --wide_rows 1,024, four sessions of the most context, the reference
- * order (commands.c's default), the draft and the layout text given. */
+ * order (cli_options.c's default), the draft and the layout text given. */
 static struct options production_options(uint32_t pro_card, uint32_t draft_positions, const char *layout)
 {
     struct options options = options_default();
@@ -1081,7 +1084,8 @@ static void test_session_fit(const struct pack_record *pack)
 		.draft_positions = options.draft_positions
 	};
 	const struct session_fit_cards cards = {
-		.model = model_operations_of(pack_header_of(pack)->model_name),
+		.model = model_registry_program(
+			pack_header_of(pack)->model_name),
 		.pack = pack,
 		.layout_text = NULL,
 		.budget_bytes_of_card = budget,
@@ -1170,9 +1174,9 @@ static const struct card_description_record head_cards[FIVE_CARDS] = {
 	  .arithmetic_class = ARITHMETIC_CLASS_SM_120_NATIVE }
 };
 
-MUST_CHECK static result_status
-head_offload_grown(struct ds41f_plan *plan)
+MUST_CHECK static result_status head_offload_grown(struct model_plan *grown)
 {
+	struct ds41f_plan *const plan = (void *)grown;
 	const result_status status = ds41f_original_head_plan(plan, head_cards);
 	return status == STATUS_OK ?
 		       ds41f_original_head_banks_plan(plan, HEAD_FIT_BANKS) :
@@ -1208,7 +1212,8 @@ static void test_session_fit_head_offload(const struct pack_record *pack)
 		.draft_positions = options.draft_positions
 	};
 	struct session_fit_cards cards = {
-		.model = model_operations_of(pack_header_of(pack)->model_name),
+		.model = model_registry_program(
+			pack_header_of(pack)->model_name),
 		.pack = pack,
 		.layout_text = head_layout_text,
 		.budget_bytes_of_card = budget,

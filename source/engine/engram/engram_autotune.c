@@ -11,7 +11,7 @@
  * beside it, each admitted by its medium and its physical device as serving admits it. The store opens as serving's
  * does, with no RAM share and no cache, so every block is read from a drive: the worst case, whose per-read path a
  * store with a RAM share runs for fewer reads. Each point opens a flight of serving's shape (engram_steps_start:
- * 1 + STEP_PIPELINE_MOST steps of ENGRAM_STEP_SLOTS, the read limit within CARD_WAIT_LIMIT_NANOSECONDS) and replays
+ * the autotune context's steps of ENGRAM_STEP_SLOTS, the read limit within its card wait) and replays
  * real prompts (--tokens) at seven levels (level_names): decode streams of ENGRAM_TUNE_DECODE_ROWS consecutive tokens a
  * step, prefill streams of chunks of ENGRAM_TUNE_PREFILL_ROWS, and decode beside a prefill. Every stream replays the
  * trace once from its own first case; a level stops at ENGRAM_TUNE_LEVEL_SECONDS_MOST. A step records the time to its
@@ -36,10 +36,12 @@
  * copies and the shape it names.
  */
 #include "engine/storage/autotune/storage_autotune.h"
+#include "engram_profile.h"
+#include "engram_autotune.h"
+#include "engram.h"
 #include "engram_disk.h"
 #include "common/hooks.h"
 #include "engine/storage/replicas/replicas.h"
-#include "engine/runtime/step/step.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engram_step.h"
 #include <errno.h>
@@ -53,8 +55,10 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#include "engine/cli/commands.h"
 
+_Static_assert(
+	AUTOTUNE_TOKENS_MOST <= AUTOTUNE_ENGRAM_TRACES_MOST,
+	"every --tokens file the run without --stage passes is one of the stage's traces");
 #define ENGRAM_TUNE_STATE_SCHEMA 1u
 #define ENGRAM_TUNE_TOKENS_MOST \
 	(1u << 18u) /* every --tokens file together: 1 MiB of ids */
@@ -343,7 +347,7 @@ result_status autotune_engram_trace_open(const char *const *paths,
 	trace->references_per_token =
 		description->table_count * description->rows_per_token;
 	uint32_t *cases[AUTOTUNE_ENGRAM_TRACES_MOST] = { NULL };
-	char hashes[AUTOTUNE_ENGRAM_TRACES_MOST][STORAGE_PROFILE_KEY_BYTES];
+	char hashes[AUTOTUNE_ENGRAM_TRACES_MOST][SHA256_HEX_BYTES];
 	memset(hashes, 0, sizeof(hashes));
 	result_status status = STATUS_OK;
 	for (uint32_t index = 0; status == STATUS_OK && index < count;
@@ -748,10 +752,11 @@ identity_check(struct engram_steps *steps, struct engram_disk *disk,
 
 result_status autotune_engram_point_measure(
 	struct engram_disk *disk, const struct autotune_engram_trace *trace,
-	uint32_t rotation, bool check, struct autotune_engram_point *point)
+	const struct storage_autotune_context *autotune, uint32_t rotation,
+	bool check, struct autotune_engram_point *point)
 {
-	if (disk == NULL || trace == NULL || point == NULL ||
-	    trace->tokens == 0)
+	if (disk == NULL || trace == NULL || autotune == NULL ||
+	    point == NULL || trace->tokens == 0)
 		return STATUS_INVALID_ARGUMENT;
 	/* at most STORAGE_MAXIMUM_COPIES by the store's construction; bounded here so that every per-copy array's index
 	 * is seen in range (gcc 14 at -O3 -flto: stringop-overflow on verified[] otherwise) */
@@ -761,13 +766,13 @@ result_status autotune_engram_point_measure(
 					STORAGE_MAXIMUM_COPIES;
 	struct engram_steps_options options = {
 		.threads_per_copy = point->arm.threads_per_copy,
-		.steps = 1u + STEP_PIPELINE_MOST,
+		.steps = autotune->flight_steps,
 		.slots_per_step = ENGRAM_STEP_SLOTS,
 		.rows_most = ENGRAM_TUNE_PREFILL_ROWS,
 		.spin_nanoseconds = (uint64_t)point->arm.spin_us *
 				    (uint64_t)NANOSECONDS_PER_MICROSECOND,
 		.read_limit_nanoseconds = engram_steps_read_limit_within(
-			CARD_WAIT_LIMIT_NANOSECONDS, copies)
+			autotune->card_wait_limit_nanoseconds, copies)
 	};
 	const struct storage_reader *const copies_reader =
 		engram_disk_reader(disk);
@@ -1103,6 +1108,7 @@ struct engram_context {
 	char replica_paths[REPLICAS_MOST][REPLICA_PATH_CAPACITY];
 	char filesystems[STORAGE_MAXIMUM_COPIES][LOCAL_DEVICE_FILESYSTEM_BYTES];
 	uint64_t scan_bytes, scan_ns;
+	const struct storage_autotune_context *autotune; /* serving's shape */
 };
 
 /* The source, then the receipted replicas that open beside it (one line names each one left out), each admitted as
@@ -1311,7 +1317,7 @@ points_run(struct engram_context *context,
 			autotune_engram_arm_of(default_arm(), &warmup->arm);
 			warmup->arm_index = default_arm();
 			status = autotune_engram_point_measure(
-				context->disk, trace,
+				context->disk, trace, context->autotune,
 				AUTOTUNE_ENGRAM_POINTS_MOST + side, false,
 				warmup);
 			point_line(warmup, 0, status);
@@ -1326,8 +1332,10 @@ points_run(struct engram_context *context,
 		autotune_engram_arm_of(arm_index, &point->arm);
 		point->arm_index = arm_index;
 		point->phase = phase;
-		status = autotune_engram_point_measure(
-			context->disk, trace, state->point_count, true, point);
+		status = autotune_engram_point_measure(context->disk, trace,
+						       context->autotune,
+						       state->point_count, true,
+						       point);
 		point_line(point, state->point_count + 1u, status);
 		if (status == STATUS_OK) {
 			state->point_count++;
@@ -1438,7 +1446,8 @@ static void section_json(FILE *output, const struct engram_context *context,
 		      "\"prefill_rows\":%u,\"levels\":[",
 		      state->steps, state->slots,
 		      engram_steps_read_limit_within(
-			      CARD_WAIT_LIMIT_NANOSECONDS, state->copy_count),
+			      context->autotune->card_wait_limit_nanoseconds,
+			      state->copy_count),
 		      ENGRAM_TUNE_DECODE_ROWS, ENGRAM_TUNE_PREFILL_ROWS);
 	for (uint32_t level = 0; level < AUTOTUNE_ENGRAM_LEVELS; level++)
 		(void)fprintf(output, "%s\"%s\"", level == 0 ? "" : ",",
@@ -1547,7 +1556,7 @@ section_publish(const struct engram_context *context,
 		return STATUS_OUT_OF_MEMORY;
 	}
 	const result_status status = storage_stage_section_write(
-		profile, real_source, STORAGE_ENGRAM_SECTION_NAME, text, length,
+		profile, real_source, &storage_engram_member, text, length,
 		&refusal);
 	free(text);
 	if (refusal != NULL)
@@ -1601,22 +1610,23 @@ section_qualify(const struct engram_context *context,
 	if (!storage_engram_section_read(profile, &section, reason) ||
 	    !storage_engram_section_matches(
 		    &section, pack_header_of(context->pack),
-		    (const char (*)[STORAGE_PROFILE_KEY_BYTES])state->keys,
+		    (const char (*)[SHA256_HEX_BYTES])state->keys,
 		    state->copy_count, state->steps, state->slots, reason)) {
 		(void)autotune_refused(reason, profile);
 		return STATUS_INVALID_ARGUMENT;
 	}
 	const char *refusal = NULL;
 	const result_status status = storage_stage_section_qualify(
-		profile, real_source, STORAGE_ENGRAM_SECTION_NAME, &refusal);
+		profile, real_source, &storage_engram_member, &refusal);
 	if (refusal != NULL)
 		(void)autotune_refused(refusal, profile);
 	return status;
 }
 
-bool storage_autotune_engram_current(const char *source, const char *profile,
-				     bool external,
-				     char reason[STORAGE_PROFILE_REASON_BYTES])
+bool storage_autotune_engram_current(
+	const char *source, const char *profile, bool external,
+	const struct storage_autotune_context *autotune,
+	char reason[STORAGE_PROFILE_REASON_BYTES])
 {
 	struct storage_engram_section section;
 	if (!storage_engram_section_read(profile, &section, reason))
@@ -1626,12 +1636,12 @@ bool storage_autotune_engram_current(const char *source, const char *profile,
 	struct engram_context *const context = calloc(1, sizeof(*context));
 	struct autotune_engram_state *const state = calloc(1, sizeof(*state));
 	const bool current =
-		context != NULL && state != NULL &&
+		context != NULL && state != NULL && autotune != NULL &&
 		context_open(context, source, external, state) == STATUS_OK &&
 		storage_engram_section_matches(
 			&section, pack_header_of(context->pack),
-			(const char (*)[STORAGE_PROFILE_KEY_BYTES])state->keys,
-			state->copy_count, 1u + STEP_PIPELINE_MOST,
+			(const char (*)[SHA256_HEX_BYTES])state->keys,
+			state->copy_count, autotune->flight_steps,
 			ENGRAM_STEP_SLOTS, reason);
 	if (context != NULL)
 		context_close(context);
@@ -1656,13 +1666,15 @@ static const char *const foreign_options[] = {
 };
 #define FOREIGN_OPTIONS (sizeof(foreign_options) / sizeof(foreign_options[0]))
 
-int storage_autotune_engram_cli(int count, char **arguments)
+int storage_autotune_engram_cli(int count, char **arguments,
+				const struct storage_autotune_context *autotune)
 {
 	const char *source = NULL, *profile = NULL;
 	const char *tokens[AUTOTUNE_ENGRAM_TRACES_MOST];
 	uint32_t seconds = AUTOTUNE_ENGRAM_SECONDS_MOST, points_per_run = 0,
 		 external = 0, token_files = 0;
-	bool valid = true, help = false, plan_only = false, qualify = false;
+	bool valid = autotune != NULL, help = false, plan_only = false,
+	     qualify = false;
 	for (int index = AUTOTUNE_FIRST_OPTION; valid && index < count;
 	     index++) {
 		const char *const argument = arguments[index];
@@ -1790,6 +1802,8 @@ int storage_autotune_engram_cli(int count, char **arguments)
 	result_status status = context != NULL && state != NULL ?
 				       STATUS_OK :
 				       STATUS_OUT_OF_MEMORY;
+	if (status == STATUS_OK)
+		context->autotune = autotune;
 	/* before any copy is described: a profile the publish would refuse (the combined tuning's schema 2, another
 	 * source's) */
 	const char *refusal = NULL;
@@ -1806,7 +1820,7 @@ int storage_autotune_engram_cli(int count, char **arguments)
 	}
 	if (status == STATUS_OK) {
 		state->schema = ENGRAM_TUNE_STATE_SCHEMA;
-		state->steps = 1u + STEP_PIPELINE_MOST;
+		state->steps = autotune->flight_steps;
 		state->slots = ENGRAM_STEP_SLOTS;
 		status = context_open(context, real_source, external != 0,
 				      state);

@@ -1,0 +1,285 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * cli_usage.c: the usage text a refused command line prints (run_program's usage branch, cut by its anchors; DESIGN_v2
+ * section 7): the engine's pieces, and the model's at their places among them through its options part.
+ */
+#include <stdio.h>
+
+#include "cli_state.h"
+#include "cli_policy.h"
+#include "engine/program/step_records.h"
+#include "engine/runtime/scheduler/serving_cursor.h"
+#include "engine/runtime/speculation/draft_lookup.h"
+#include "engine/runtime/step/step.h"
+#include "engine/server/server.h"
+#include "engine/storage/load/loader.h"
+#include "engine/storage/load/tp_load.h"
+#include "models/model_entry.h"
+#include "models/model_prompt.h"
+#include "models/model_options.h"
+
+/* the model's usage piece at place, when it has one */
+static void model_usage_piece(enum model_usage_place place)
+{
+	const char *const piece = model_options()->usage_pieces[place];
+	if (piece != NULL)
+		(void)fputs(piece, stderr);
+}
+
+void wrong_usage(void)
+{
+	if (is_capturing)
+		(void)fputs(
+			"usage: anemone capture [generate's options and axis flags] --capture_golden=ROOT"
+			" --capture_cases=KEYS --capture_out=OUT [--capture_rows=1..8 (default"
+			" speculative_depth + 1)] [--capture_positions=N (default all)] [--capture_free=0|1]"
+			" TABLES PACK | --model_dir=FOLDER\n",
+			stderr);
+	/* Separate usage strings stay within ISO C99's 4095-byte literal limit. */
+	(void)fputs(
+		"usage: anemone load|generate|serve [--model=FOLDER (default the build's first model)]"
+		" [--card_order=1,0,2]"
+		" [--numerics=exact|relaxed|fast (default exact; relaxed/fast enable fixed alternate CMP sums)]"
+		" [--placement=pp5|tp4_pro|tp4_exl3|tp2_pp2_pro|tp2_single_single_pro"
+		" (default pp5; TP experimental)]",
+		stderr);
+	model_usage_piece(MODEL_USAGE_AFTER_PLACEMENT);
+	(void)fputs(
+		" [--weights=original|exl3 (default: what --placement and the pack imply; alone, exl3 selects"
+		" tp4_exl3; a conflicting --placement or pack refuses)]"
+		" [--model_dir=FOLDER (tokenizer.bin and original.anemone or NAME.exl3map (--exl3_map)"
+		" from FOLDER, in place of the tables and pack arguments; links are followed to regular files)]"
+		" [--exl3_map=NAME (with --model_dir and the EXL3 map: NAME.exl3map in FOLDER, default model;"
+		" one folder holds several maps of one model)]"
+		" [--exl3_unrated_map=0|1 (default 0; 1: an EXL3 map whose descriptor records no quality"
+		" (quality none), or with no descriptor and a pack the model does not list as established, is"
+		" served with no quality claim; refused otherwise)]",
+		stderr);
+	model_usage_piece(MODEL_USAGE_AFTER_UNRATED_MAP);
+	(void)fputs(
+		" [--tp_parallel_launch=0|1 (default 0; TP: the cards' graphs of"
+		" a step's group launched from a thread a card, not in turn; the same launches a card, the same"
+		" bits)]",
+		stderr);
+	model_usage_piece(MODEL_USAGE_AFTER_PARALLEL_LAUNCH);
+	(void)fputs(
+		" [--batch_rows=R[,R..] (1..64 each; tp4_exl3 with --pipeline_steps=1: BATCH programs of those"
+		" rows in place of the thin ones, several sessions' rounds a step; 8 rows or fewer walk as thin"
+		" programs)]",
+		stderr);
+	model_usage_piece(MODEL_USAGE_AFTER_BATCH_ROWS);
+	(void)fputs(
+		" [--batch_verifiers=V[,V..] --batch_step_us=0|US[,US..] (0: off; qualified BF16/DSpark5 menu"
+		" defaults for rows 8,8,12,12,16,24,32,48 / verifiers 1,2,2,4,4,4,8,8 when policy is omitted)]"
+		" [--batch_plan_ties=0|1 (default 0; 1: the plan verifies drafts of equal reach all or none;"
+		" drafts only)]",
+		stderr);
+	model_usage_piece(MODEL_USAGE_AFTER_PLAN_TIES);
+	(void)fputs(
+		" [--prefill_ladder_1536=0|1 (default 1; with --wide_rows above 1536:"
+		" programs of 1536 rows in the ladder too, the exact plan's same bits in fewer steps)]"
+		" [--prefill_ladder_fine=0|1 (default 1 with --wide_rows=2048 and no BATCH; 1792, 1280 and 768"
+		" rows alike)]",
+		stderr);
+	/* the load's options: a literal of their own (each at most 4095 bytes, ISO C99) */
+	(void)fprintf(
+		stderr,
+		" [--tp_load_threads=0..%u (default %u; TP placements: the cards' load on N workers beside the"
+		" host arena's, the same bytes; 0: the serial loads)]"
+		" [--tp_load_reads_per_copy=0..%u (default %u; reads in flight a copy at most, 0: no limit)]"
+		" [--tp_load_host_threads=0..%u (default %u; the host arena's threads; 0: as many as"
+		" --tp_load_threads)] [--tp_load_copy_split=0..2 (default 2: the host arena's chunks prefer"
+		" copy 0, the cards' extents the last copy, and a role that has claimed its last read leaves"
+		" its copy to the other; 1: each role only its preferred copy; 0: each read from the copy"
+		" soonest to finish it)]"
+		" [--storage_profile=PATH|off (default auto reload; never auto tune)]"
+		" [--replica_external=0|1 (default 0; networks never qualify)]"
+		" [--replica_floor_percent=0..99 (default 20)]"
+		" [--engram_ram_percent=auto|0..100 (default auto: 100 when the tables fit MemAvailable,"
+		" else the largest whole share that fits, else 0; immutable tables only)]"
+		" [--engram_fit_only=0|1 (generate: print the Engram fit and stop before any card)]"
+		" [--engram_sources=PACK[,PACK...] (optional independent table sources)]"
+		" [--engram_io=0|1 (default 0; 1: prepared io_uring batches)]"
+		" [--engram_cache_mib=0..32768 (default 0; bounded disk block cache)]"
+		" [--turbo-nvme-engrams=0|1 (default 0; interleave admitted full replicas)]"
+		" [--engram_step_io=0|1 (default 1 serving PP5 or TP4_PRO from disk tables, else 0; 1: a step's"
+		" blocks read at once on I/O threads per copy)]"
+		" [--engram_io_threads=1..4 (default 2)] [--engram_spin_us=0..100000 (default 200)]"
+		" [--engram_io_pin=0|1 (default 1)]"
+		" [--engram_scan_threads=0..4 (default 2: the startup digest scan reads every copy at once"
+		" with two readers a copy; 0: one reader, copy by copy)]"
+		" [--engram_hot_set=FILE --engram_hot_sha256=HEX (a static hot set of table blocks, from"
+		" `engram_io_bench hot_build`, held in RAM and served like the RAM prefix; default none)]"
+		" [--engram_hot_mib=1..65536 (default 512: the most RAM the hot set may hold)]"
+		" [--turbo_load=0|1 (default 1: the source's receipted replicas, from `anemone replicate`,"
+		" on drives that hold none of the given copies are read beside them; 0: exactly the given"
+		" copies)]"
+		" [--load_tuned_weights=0|1 (default 0: with a storage profile the readers steal pieces;"
+		" 1: its weights pick each piece's copy)]"
+		" [--map_reads=0..4 (default 4: 3 with replicas, else 1; 3: an EXL3 map's aligned pieces"
+		" O_DIRECT, the rest buffered then dropped from the page cache; 0: all buffered and kept; 1:"
+		" all buffered then dropped; 2: aligned O_DIRECT, rest kept)]",
+		TP_LOAD_MAXIMUM_WORKERS, DEFAULT_TP_LOAD_THREADS,
+		TP_LOAD_MAXIMUM_WORKERS, DEFAULT_TP_LOAD_READS_PER_COPY,
+		TP_LOAD_MAXIMUM_WORKERS, DEFAULT_TP_LOAD_HOST_THREADS);
+	(void)fprintf(
+		stderr,
+		" [--reader_threads_per_copy=1..%d (default %d: the PP loader's readers a copy)]"
+		" [--card_memory_kept_free_mib=N]"
+		" [--load_piece_mib=0..64 (default 0: 16 MiB; both loaders' read: the PP piece and slot, the TP"
+		" host chunk; the knob wins over a profile, a profile over the default)]"
+		" [--pro_emulation=0|1 (default 0: the PRO's own arithmetic, bits depend on the placement)]"
+		" [generate and serve: --rows=1..%u"
+		" --context_tokens=1..%u (default %u: 1M a session, a multiple of 16)"
+		" --generated_tokens=N --seed=N --temperature=X --top_p=X"
+		" --reasoning_effort=0..%u --linear_profile=0|1 --linear_order=0|1",
+		LOADER_MAXIMUM_READER_THREADS_PER_COPY,
+		LOADER_DEFAULT_READER_THREADS_PER_COPY, LINEAR_MAXIMUM_ROWS,
+		model_descriptor()->context_most,
+		model_descriptor()->context_most, MODEL_PROMPT_MOST_EFFORT);
+	model_usage_piece(MODEL_USAGE_AFTER_LINEAR_ORDER);
+	(void)fprintf(
+		stderr,
+		" [--cmp_order=reference|relaxed (default reference;"
+		" relaxed changes CMP trunk/expert sums and state bits)]"
+		" --step_graphs=0|1 (default 0/eager) --pipeline_steps=1..%u"
+		" (default 5 for PP5 multi-session device THIN serving, 1 elsewhere)"
+		" [--tp_pipeline_overlap=0|1 (default 0; 1: original TP4_PRO prefix and native tail on"
+		" disjoint workers, depth>=2; per-flight downloads retire before prefix scratch reuse)]"
+		" --prefill_cone=0|1"
+		" --wide_rows=0|64..%u (default 0; with --prefill_cone=1) --full_steps=0|1 (default 1)"
+		" [--prefill_margin=1..3967 (default 127; 3967 the reference's; with --chunks_in_flight=1,"
+		" the exact plan"
+		" (64-row chunks only where 1,024-row chunks, two in flight, take them): full rows beyond"
+		" a prompt's cone; fewer: more front rows, the same bits, a kept prefix there runs a cone"
+		" again)] [--prefill_fast_plan=0|1 (default 0; 1 with --chunks_in_flight=1: the largest"
+		" chunk that fits, the reference tail's rows in larger chunks too: other bits)]"
+		" [--prefill_order=0|1|2|3 (bounded BATCH default 2, else 0; 3: shortest with"
+		" concurrent short tails;"
+		" 2: prompts one at a time,"
+		" the one with the fewest rows left first; 1: in their commands' order, each first token behind"
+		" its own prompt; 0: the turns, a chunk each; the same chunks)] [--prefill_order_wait=0..1024"
+		" (default 16; with 2: after N"
+		" steps of shorter prompts in a row, a step of the oldest; 0: none)]"
+		" [--prefill_cone_skip=0..3 (default 1: a full step's rows past the cone skip the decoder"
+		" layers' cores, routed experts and wide trunks, the same bits; a later prompt keeping"
+		" --prefill_margin tokens fewer or more runs no cone again; 2: the last row's cone, one fewer;"
+		" 3: 1 with every trunk; 0: none skip)]"
+		" --chunks_in_flight=1..%u (default 1, the exact plan; 2 the reference plan)"
+		" [--prefill_first=0|1] [--draft_learned_acceptance=0|1 (default 1 for tp4_exl3, 0 elsewhere)]"
+		" [--draft_session_acceptance=0..11 (default 0)]"
+		" [--draft_start_economic=0|1 (default 1; 1: a"
+		" command's first DSpark round at the policy's depth, not a probe of one draft)]"
+		" --speculative=0|1|2|3 (default 0; with --rows=2 or more) --draft=lookup|dspark|hybrid"
+		" --draft_block=5..7 (default 5)"
+		" --draft_positions=1..%u (default %u, at most --rows less 1)"
+		" --speculative_depth=N (alias; device draft at most --draft_block;"
+		" multi-session needs pipeline)"
+		" --draft_policy=0..3 (fixed|cost|rate|adaptive; tp4_exl3 default 0 single-slot THIN, 2"
+		" BATCH/multiple; elsewhere 1) --draft_threshold=0..1000 (default 100)"
+		" --draft_base_us=1..1000000000 (tp4_exl3 default 14300, elsewhere 12700)"
+		" --draft_tail_us=0..1000000000 (tp4_exl3 default 0, elsewhere 2200)"
+		" --draft_row_us=1..1000000000 (tp4_exl3 default 690, elsewhere 2700)"
+		" --draft_probe_rounds=1..1048576 (default 8)"
+		" --hybrid_lookup_prior=0..1000 (default 500, weight two reached outcomes)"
+		" --draft_calibration=FILE (112 probabilities per thousand: mode/position/bin)"
+		" --hybrid_lookup_min=1..16 (default 3; suffix match, at most --lookup_ngram_max)"
+		" --lookup_ngram_max=1..%u (default %u) --lookup_ngram_min=1..max (default %u)]"
+		" [--layout=<placement text (placement.h), in place of the fill>]",
+		STEP_PIPELINE_MOST, STEP_WIDE_MOST_ROWS, STEP_PIPELINE_MOST,
+		SERVING_DRAFT_MOST, SERVING_DRAFT_MOST, DRAFT_LOOKUP_MOST_NGRAM,
+		DEFAULT_LOOKUP_NGRAM_MOST, DEFAULT_LOOKUP_NGRAM_LEAST);
+	(void)fprintf(
+		stderr,
+		" [serve: --session_slots=1..%u|max (default max: as many sessions as fit at the"
+		" context, no cap)"
+		" --queue_depth=1..%u (default %u)"
+		" --user_queue_depth=1..queue_depth (default half queue_depth, at least 1)"
+		" --draft_usage=none|compact|full (default compact)"
+		" --dsml_parsing=tolerant|reference (default tolerant)"
+		" --bind_address=%s --port=1..%u --key_file=<file> --model_alias=<name>"
+		" --session_directory=<snapshots of sessions>"
+		" --prefix_reuse=0|1 (default 1; 0 disables GPU prefix reuse and refuses session_directory)"
+		" --prefix_reuse_exact=0|1|2 (default 0; 1 final-row repeat; 2 cold boundaries;"
+		" fixed exact plan; prefill_chunk_rows=prefill_decode_rows=0;"
+		" multiple slots require prefill_first=1 or prefill_order; no snapshots)"
+		" --metrics=0|1 --live_stats=0|100..60000 --live_stats_format=text|json|table"
+		" --stats_users=<names>] [generate: <messages file>]"
+		" [generate and serve: <front-end tables file>] <pack copy> [... up to %d copies]\n",
+		SERVING_SLOTS_MOST, SERVER_MOST_WAITING,
+		SERVER_DEFAULT_QUEUE_DEPTH, SERVER_DEFAULT_ADDRESS,
+		SERVER_MOST_PORT, STORAGE_MAXIMUM_COPIES);
+	(void)fputs(
+		"       anemone stats [--host=127.0.0.1] --port=N [--key_file=F]"
+		" [--interval_ms=1000] [--format=text|json|table] [--once]\n"
+		"       anemone keygen --user=<username>\n",
+		stderr);
+	/* the tail programs' options: a literal of their own (each at most 4095 bytes, ISO C99) */
+	(void)fputs(
+		"       serve caches: [--cache_scope=0|1|2 (default 0: API user plus session/cache signals;"
+		" 1: API user; 2: global)] [--session_grace_seconds=0..3600"
+		" (default 30; 0 disables affinity grace)]"
+		" [--anthropic_messages=0|1 (default 0; bounded Messages API)]"
+		" [--session_fork=0|1 (default 0; exact same-owner independent slot clone, cache_scope=0)]"
+		" [--session_save_tokens=N (default 1024)] [--session_load_tokens=N (default 256)]"
+		" [--session_idle_save_seconds=1..86400 (default 120)]\n",
+		stderr);
+	(void)fputs(
+		"       generate and serve, the exact plan's tail: [--prefill_tail_rows=0|128|320|448"
+		" (default 128, 448 with --wide_rows=2048 and no BATCH, where it"
+		" applies: tp4_exl3, --chunks_in_flight=1, --wide_rows of 1024 or more, --exl3_tc_moe=1,"
+		" --tp_trunk_mma=1: the exact plan's 64-row tail chunks two (320: five, 448: seven or five,"
+		" else two) a step, each in the 64-row chunk's forms; 0 one a step)]"
+		" [--prefill_ladder_1024=0|1 (default 1; 1 with --wide_rows above 1024: programs of 1024 rows"
+		" in the ladder too, the exact plan's same bits in fewer steps)]"
+		" [--prefill_front_tail=0|1|2 (default 1 where the tail program applies, 2 with the 448-row"
+		" tail: a wide one for the front region's tail too, its bits; 2: its 320- and 448-row ones and"
+		" the thin-tail ones too)]",
+		stderr);
+	model_usage_piece(MODEL_USAGE_AFTER_FRONT_TAIL);
+	(void)fputs(
+		" [--prefill_thin_tail=0|1 (default 1 with the tail program and no BATCH: full programs of 16"
+		" to 56 rows take the tail's"
+		" rows short of a 64-row chunk in one step, each row in a thin step's forms)]",
+		stderr);
+	model_usage_piece(MODEL_USAGE_AFTER_THIN_TAIL);
+	(void)fputs(
+		" [serve, with --prefill_order=1|2|3: --prefill_decode_every=0..64 (default 0; N: after N chunk"
+		" steps of the head prompt in a row, a step of the decoding sessions first; 0: the turns"
+		" alone)]\n",
+		stderr);
+	(void)fputs(
+		"       TP n-gram gathers: [--engram_shared=0|1 (default 0;"
+		" identical table masks share host rows)]\n"
+		"       exact prefill plan: [--prefill_chunk_rows=0|256..2048 (whole 256-row granules;"
+		" default 0; cap chunks before the original tail)] [serve: --prefill_decode_rows=0|256..2048"
+		" (BATCH recipe default 1024, other recipes 0; cap while a decoder is ready;"
+		" --prefill_decode_every=N overrides the interval)]"
+		" [--prefill_decode_rounds=1..64 (ordinary decode rounds per interval;"
+		" see --help-scheduling for defaults)]"
+		" [--prefill_decode_waiters=0|1 (BATCH default 0, others 0; 1: original chunks and one decode"
+		" round while"
+		" multiple prompts remain)]\n",
+		stderr);
+	(void)fputs(
+		"       scheduling examples and measured tradeoffs: anemone serve --help-scheduling\n",
+		stderr);
+	(void)fputs("       prefix-stable prefill: "
+		    "[--prefill_prefix_stable=0|1 (default 0; "
+		    "experimental TP4 BF16"
+		    " fixed-capacity plan at wide_rows 1024/2048; new "
+		    "cold references; one chunk, caps 0,"
+		    " reserved prefill; no images or snapshots)]\n",
+		    stderr);
+	(void)fputs(
+		"       generate explicit tokens: anemone generate [OPTIONS] --prompt_token_ids=IDS_JSON"
+		" TABLES WEIGHTS (one pack; replaces MESSAGES; JSON uint32 array, no chat formatting).\n"
+		"       generate/serve: --ignore_eos=0|1 (default 0; non-speculative THIN only;"
+		" 1 continues after end-token draws to the token/context limit).\n",
+		stderr);
+	(void)fputs(
+		"       anemone replicate [--rate_mib=N] [--floor_gib=N] [--prune=0|1] SOURCE [DIRECTORY ...]"
+		" (turbo load's replicas: replicas.h)\n",
+		stderr);
+	(void)fputs("       anemone --version\n", stderr);
+}

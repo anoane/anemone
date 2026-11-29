@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "ep_filter.h"
 #include "engine/library/prepare_checks.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include <stddef.h>
+#include <stdint.h>
 
 #define FILTER_RANGES 3u
 
@@ -33,12 +33,15 @@ result_status ep_filter_prepare(const struct ep_filter_description *description,
 		return STATUS_INVALID_ARGUMENT;
 	const uint32_t rows = description->row_count;
 	if (rows == 0 || rows > LINEAR_MAXIMUM_ROWS ||
+	    description->experts_per_row == 0 ||
+	    description->experts_per_row > UINT32_MAX / LINEAR_MAXIMUM_ROWS ||
+	    description->output_width == 0 ||
 	    description->unowned_gate_offset % LINEAR_OFFSET_ALIGNMENT_BYTES !=
 		    0 ||
 	    description->unowned_gate_offset >= arena_byte_count ||
 	    !prepare_kernel_is_prepared(what, kernel, KERNEL_EP_FILTER))
 		return STATUS_INVALID_ARGUMENT;
-	const uint32_t pairs = rows * DS41F_EXPERTS_PER_ROW;
+	const uint32_t pairs = rows * description->experts_per_row;
 	const struct checked_range ranges[FILTER_RANGES] = {
 		{ "the jobs", &description->jobs, linear_jobs_byte_count(pairs),
 		  false },
@@ -46,7 +49,8 @@ result_status ep_filter_prepare(const struct ep_filter_description *description,
 		  linear_values_byte_count(pairs, EP_FILTER_HIDDEN_WIDTH),
 		  false },
 		{ "the output pairs", &description->output,
-		  linear_values_byte_count(pairs, DS41F_HIDDEN), false }
+		  linear_values_byte_count(pairs, description->output_width),
+		  false }
 	};
 	if (!prepare_ranges_are_valid(what, ranges, FILTER_RANGES,
 				      arena_byte_count))
@@ -59,7 +63,7 @@ result_status ep_filter_prepare(const struct ep_filter_description *description,
 		pairs,
 		pairs,
 		EP_FILTER_HIDDEN_WIDTH,
-		DS41F_HIDDEN
+		description->output_width
 	};
 	prepare_launch_fill(launch_out, kernel, EP_FILTER_BLOCKS, 1u,
 			    EP_FILTER_THREADS, 0, &arguments,

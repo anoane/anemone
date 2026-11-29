@@ -110,7 +110,7 @@
 #define FRONT_REFUSALS \
 	3u /* rows of both kinds, a front row with logits, programs with no front */
 #define FRONT_DEPTH 2u /* the pipeline of the front steps' test */
-#define REFUSALS_OF_ARGUMENTS 7u /* create's without a program to blame */
+#define REFUSALS_OF_ARGUMENTS 10u /* create's without a program to blame */
 #define FAULT_REACHES \
 	2u /* step_driver_memory: the driver, then its histories */
 #define STEP_REFUSALS_BESIDE_THE_TABLES \

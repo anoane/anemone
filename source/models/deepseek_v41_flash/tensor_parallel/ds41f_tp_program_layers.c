@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_tp_program_layers.c: split and half selection, chunk cores, index spans and gathers, layer steps, owner layers
- * (split from model_v41_program.c by whole items).
+ * ds41f_tp_program_layers.c: split and half selection, chunk cores, index spans and gathers, layer steps, owner layers.
+ *
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -46,6 +47,7 @@
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/wire_codecs/quantized_wire_records.h"
 #include "engine/library/tensor_parallel/tp_exchange.h"
+#include "ds41f_tp_exchange_phases.h"
 #include "engine/library/collectives/ordered_push_parallel.h"
 #include "engine/library/prepare_checks.h"
 

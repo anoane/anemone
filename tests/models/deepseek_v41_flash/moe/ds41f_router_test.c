@@ -10,7 +10,7 @@
  *     affinities; a not-a-number above all; the lower expert first among equals; +0 above -0. A row whose two orders
  *     of the sum are one place apart (bits computed in float32 apart from this code). A job table of three rows
  *     that share experts, by hand, and what ds41f_test_router_jobs_differ counts.
- *   - router_kernels_prepare: what it asks of a table (the six kernels in order), its refusals, the status
+ *   - ds41f_router_kernels_prepare: what it asks of a table (the six kernels in order), its refusals, the status
  *     of a table that fails at each kernel with that kernel named and the handles untouched; on a card in host memory
  *     of class 0 UNSUPPORTED, of class 80 the handles.
  *   - ds41f_router_select_prepare: for 1 to 8 rows and both orders the launch of an accepted description, every
@@ -39,6 +39,8 @@
 #include "engine/backend/backend_seam.h"
 #include "support/log_expectation.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
@@ -378,7 +380,7 @@ static void test_reference_jobs(void)
 
 /* ---- the kernels of a card ---- */
 
-/* The kernels in the order the table is asked for them, the order of struct router_kernels_record. */
+/* The kernels in the order the table is asked for them, the order of struct ds41f_router_kernels_record. */
 enum asked_kernel { SELECT_KERNEL, WIDE_SELECT_KERNEL, WIDE_COUNT_KERNEL, WIDE_PLACE_KERNEL, WIDE_JOBS_KERNEL,
                     WIDE_SMALL_KERNEL, KERNEL_COUNT };
 static const struct {
@@ -417,12 +419,12 @@ static void test_kernels_prepare(void)
 	static const struct backend_operations backend_without_kernels = {
 		.name = "no kernels"
 	};
-	struct router_kernels_record kernels;
+	struct ds41f_router_kernels_record kernels;
 	struct device_card *card = NULL;
 	char logged[CAPTURE_CAPACITY];
 	context_text = "the kernels of the router";
 	memset(&kernels, UNTOUCHED_BYTE, sizeof(kernels));
-	const struct router_kernels_record untouched = kernels;
+	const struct ds41f_router_kernels_record untouched = kernels;
 	test_host_memory_backend_reset(1, CARD_MEMORY_BYTES);
 	expect(test_host_memory_backend.card_open(0, CARD_MEMORY_BYTES,
 						  &card) == STATUS_OK,
@@ -430,14 +432,14 @@ static void test_kernels_prepare(void)
 	const struct {
 		const struct backend_operations *backend;
 		struct device_card *card;
-		struct router_kernels_record *kernels;
+		struct ds41f_router_kernels_record *kernels;
 	} missing[] = { { NULL, card, &kernels },
 			{ &backend_without_kernels, card, &kernels },
 			{ &recording_backend, NULL, &kernels },
 			{ &recording_backend, card, NULL } };
     for (size_t index = 0; index < COUNT_OF(missing); index++) {
         capture_begin();
-	expect(router_kernels_prepare(
+	expect(ds41f_router_kernels_prepare(
 		       missing[index].backend, missing[index].card,
 		       missing[index].kernels) == STATUS_INVALID_ARGUMENT,
 	       "a missing table, kernel_prepare, card or place for the handle is refused");
@@ -448,28 +450,33 @@ static void test_kernels_prepare(void)
     for (failing_kernel = 0; failing_kernel < KERNEL_COUNT; failing_kernel++) {
         asked_count = 0;
         capture_begin();
-	expect(router_kernels_prepare(&recording_backend, card, &kernels) ==
-			       STATUS_DEVICE_ERROR &&
+	expect(ds41f_router_kernels_prepare(&recording_backend, card,
+					    &kernels) == STATUS_DEVICE_ERROR &&
 		       asked_count == failing_kernel + 1u,
 	       "the status of a table that fails comes back as it is, and no kernel after it is asked for");
 	capture_end(logged, sizeof(logged));
         expect_one_error_line_with(logged, asked_kernels[failing_kernel].name, "the kernel that fails is named");
     }
     capture_begin();
-    expect(router_kernels_prepare(&test_host_memory_backend, card, &kernels) ==
-		   STATUS_UNSUPPORTED,
+    expect(ds41f_router_kernels_prepare(&test_host_memory_backend, card,
+					&kernels) == STATUS_UNSUPPORTED,
 	   "a card without a build of the kernels");
     capture_end(logged, sizeof(logged));
     expect(memcmp(&kernels, &untouched, sizeof(kernels)) == 0, "the handles are untouched");
     asked_count = 0;
-    expect(router_kernels_prepare(&recording_backend, card, &kernels) ==
+    expect(ds41f_router_kernels_prepare(&recording_backend, card, &kernels) ==
 			   STATUS_OK &&
 		   kernels.select == MADE_UP_HANDLE + SELECT_KERNEL &&
-		   kernels.wide_select == MADE_UP_HANDLE + WIDE_SELECT_KERNEL &&
-		   kernels.wide_count == MADE_UP_HANDLE + WIDE_COUNT_KERNEL &&
-		   kernels.wide_place == MADE_UP_HANDLE + WIDE_PLACE_KERNEL &&
-		   kernels.wide_jobs == MADE_UP_HANDLE + WIDE_JOBS_KERNEL &&
-		   kernels.wide_small == MADE_UP_HANDLE + WIDE_SMALL_KERNEL &&
+		   kernels.dispatch.wide_select ==
+			   MADE_UP_HANDLE + WIDE_SELECT_KERNEL &&
+		   kernels.dispatch.wide_count ==
+			   MADE_UP_HANDLE + WIDE_COUNT_KERNEL &&
+		   kernels.dispatch.wide_place ==
+			   MADE_UP_HANDLE + WIDE_PLACE_KERNEL &&
+		   kernels.dispatch.wide_jobs ==
+			   MADE_UP_HANDLE + WIDE_JOBS_KERNEL &&
+		   kernels.dispatch.wide_small ==
+			   MADE_UP_HANDLE + WIDE_SMALL_KERNEL &&
 		   asked_count == KERNEL_COUNT &&
 		   kernels.select_draft == BACKEND_NO_KERNEL,
 	   "the table's handles, in the order of the kernels; the draft's left unprepared");
@@ -478,14 +485,14 @@ static void test_kernels_prepare(void)
     test_host_memory_backend_set_arithmetic_class(0, ARITHMETIC_CLASS_SM_80);
     expect(test_host_memory_backend.card_open(0, CARD_MEMORY_BYTES, &card) ==
 			   STATUS_OK &&
-		   router_kernels_prepare(&test_host_memory_backend, card,
-					  &kernels) == STATUS_OK &&
+		   ds41f_router_kernels_prepare(&test_host_memory_backend, card,
+						&kernels) == STATUS_OK &&
 		   kernels.select != BACKEND_NO_KERNEL &&
-		   kernels.wide_select != BACKEND_NO_KERNEL &&
-		   kernels.wide_count != BACKEND_NO_KERNEL &&
-		   kernels.wide_place != BACKEND_NO_KERNEL &&
-		   kernels.wide_jobs != BACKEND_NO_KERNEL &&
-		   kernels.wide_small != BACKEND_NO_KERNEL,
+		   kernels.dispatch.wide_select != BACKEND_NO_KERNEL &&
+		   kernels.dispatch.wide_count != BACKEND_NO_KERNEL &&
+		   kernels.dispatch.wide_place != BACKEND_NO_KERNEL &&
+		   kernels.dispatch.wide_jobs != BACKEND_NO_KERNEL &&
+		   kernels.dispatch.wide_small != BACKEND_NO_KERNEL,
 	   "a card of class 80 in host memory prepares the kernels the program's modules hold");
     test_host_memory_backend.card_close(card, 0);
 }
@@ -498,7 +505,7 @@ static void test_kernels_prepare(void)
 struct test_case {
 	struct linear_routed_experts_description experts;
 	struct ds41f_router_description description;
-	struct router_kernels_record kernels;
+	struct ds41f_router_kernels_record kernels;
 	uint64_t offsets[TABLE_ENTRIES];
 	uint64_t arena_byte_count;
 };

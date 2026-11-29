@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_model_source.c: the model source: its folder, its pack, the pack's storage and family, the descriptor check
- * (split from commands.c by whole items).
+ * cli_model_source.c: the model source: its folder, its pack, the pack's storage and family, the descriptor check.
+ *
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -16,11 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/model_prompt.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
@@ -33,6 +31,7 @@
 #include "engine/runtime/placement/session_fit.h"
 #include "cli_stats_client.h"
 #include "cli_policy.h"
+#include "engine/topology/gpu_splits.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
@@ -47,13 +46,10 @@
 #include "common/json.h"
 #include "engine/engram/engram_step.h"
 #include "engine/engram/engram_hot.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
-#include "commands.h"
+#include "cli.h"
 #include "cli_golden_capture.h"
 
-#include "cli_internal.h"
+#include "cli_state.h"
 
 static char exl3_map_file[CLI_MODEL_FOLDER_NAME_BYTES] =
 	CLI_MODEL_FOLDER_DEFAULT_MAP
@@ -90,12 +86,14 @@ bool take_model_source(const char *argument)
 	return false;
 }
 
-/* The folder's pack: the EXL3 map for --weights=exl3 or GPU split TP4_EXL3, otherwise the original pack. */
+/* The folder's pack: the EXL3 map for --weights=exl3 or a GPU split of the EXL3 family (TP4_EXL3), otherwise the
+ * original pack. */
 enum model_file folder_pack_file(void)
 {
 	return weights_family == WEIGHTS_EXL3 ||
 			       (weights_family == WEIGHTS_UNSET &&
-				execution_placement == GPU_SPLIT_TP4_EXL3) ?
+				gpu_splits[execution_placement].weights_family ==
+					WEIGHTS_EXL3) ?
 		       CLI_MODEL_FILE_EXL3 :
 		       CLI_MODEL_FILE_ORIGINAL;
 }
@@ -201,12 +199,11 @@ pack_family_status(const struct pack_record *opened_pack)
 	return STATUS_UNSUPPORTED;
 }
 
-/* --exl3_tc_moe=1 takes effect: TP4_EXL3 with the BF16 wire (the exact recipe ignores it), in the plan and in the
- * descriptor's check alike */
+/* The model's tensor-core MoE takes effect, in the plan and in the descriptor's check alike (models/model_options.h) */
 bool tc_moe_selected(void)
 {
-	return execution_placement == GPU_SPLIT_TP4_EXL3 && tp_wire_bf16 != 0 &&
-	       exl3_tc_moe != 0;
+	const struct engine_option_values values = engine_values();
+	return model_options()->tensor_core_moe_selected(&values);
 }
 
 /* A pack of EXL3 matrices against its map's descriptor and its model (model_registry.h), beside the folder's map or
@@ -217,8 +214,9 @@ MUST_CHECK result_status map_descriptor_check(const char *tables,
 {
 	return model_instance_map_check(
 		&instance, pack, tables, table_byte_count,
-		exl3_unrated_map != 0, tc_moe_selected() ? DS41F_TP4_RANKS : 0u,
-		exl3_expert_rotation);
+		exl3_unrated_map != 0,
+		tc_moe_selected() ? model_options()->tensor_core_moe_ranks : 0u,
+		model_options()->expert_rotation());
 }
 
 /* A whole file; with expected (a --model_dir file), only the resolved file itself. */

@@ -12,12 +12,12 @@ CUDA_PROBES="four_bit_expert_probe eight_bit_trunk_probe shared_rows_expert_prob
 for probe in $CUDA_PROBES; do
     libraries=""
     if [ "$probe" = wide_expert_probe ]; then libraries="-lcublas"; fi      # its bar is the library's product
-    "$NVCC" -O3 -std=c++17 -Werror all-warnings -Xcompiler -Wall -Xcompiler -Wextra -Xcompiler -Werror -Xcompiler -pthread $ARCHITECTURES -o "$MEASURE_DIRECTORY/build/$probe" "$MEASURE_DIRECTORY/$probe.cu" $libraries
+    "$NVCC" -O3 -std=c++17 -DDS41F_UNIT -Werror all-warnings -Xcompiler -Wall -Xcompiler -Wextra -Xcompiler -Werror -Xcompiler -pthread $ARCHITECTURES -o "$MEASURE_DIRECTORY/build/$probe" "$MEASURE_DIRECTORY/$probe.cu" $libraries
     echo "built $probe"
 done
 # Host probes: plain C for this machine's processor.
 HOST_CC=${HOST_CC:-gcc}
 for probe in cpu_expert_probe; do
-    "$HOST_CC" -O3 -march=native -fopenmp -std=gnu11 -Wall -Wextra -Werror -o "$MEASURE_DIRECTORY/build/$probe" "$MEASURE_DIRECTORY/$probe.c" -lm
+    "$HOST_CC" -O3 -march=native -DDS41F_UNIT -fopenmp -std=gnu11 -Wall -Wextra -Werror -o "$MEASURE_DIRECTORY/build/$probe" "$MEASURE_DIRECTORY/$probe.c" -lm
     echo "built $probe"
 done

@@ -7,7 +7,7 @@
  * written as <name>.partial and renamed once whole. At run the store reads the head and tokens of every snapshot that
  * fits the engine in its version's subdirectory; other versions' directories and files are untouched. The policy,
  * one session command at a time:
- *   - before a request takes a slot whose session it would lose (it keeps less than SERVING_KEPT_LAG behind
+ *   - before a request takes a slot whose session it would lose (it keeps less than the model's kept lag behind
  *     what the slot ran), that session is saved if at least session_save_tokens of it are in no snapshot;
  *   - a snapshot that keeps session_load_tokens more of the request than its slot does is loaded into the slot first;
  *   - after session_idle_save_seconds with no command, unsaved sessions are saved one by one; at the end, all of them.
@@ -29,57 +29,13 @@
 
 #include "common/hooks.h"
 #include "server_internal.h"
+#include "server_sessions.h"
 
 #define OK STATUS_OK
 #define END_SAVE_SECONDS 600.0                      /* every session saved at the end, at most */
-#define MOST_SNAPSHOTS 64u
-#define NAME_CAPACITY 64u
-#define PATH_CAPACITY 4096u
-#define SNAPSHOT_MAGIC "anemone snapshot"
-#define SNAPSHOT_MAGIC_BYTES 16u
-#define SNAPSHOT_VERSION 4u
-#define SNAPSHOT_SUBDIRECTORY "v4"
-#define SNAPSHOT_SUFFIX ".snapshot"
-#define PARTIAL_SUFFIX ".partial"
-#define DIRECTORY_MODE 0700
-#define FILE_MODE 0600
 #define HASH_OFFSET 0xCBF29CE484222325ull           /* FNV-1a, 64 bits */
 #define HASH_PRIME 0x100000001B3ull
 #define MILLISECONDS_PER_SECOND 1000.0
-
-struct snapshot_head {
-    char magic[SNAPSHOT_MAGIC_BYTES];
-    uint64_t identity;
-    uint64_t payload_bytes;                         /* 0 until the payload is whole */
-    uint32_t version;
-    uint32_t token_count;
-    uint32_t reach_count;                           /* the saving slot's (front_end_seam.h) */
-    uint32_t decoder_from;                          /* may exceed token_count after a cancelled FRONT prefill */
-    uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
-    struct cache_namespace cache_namespace;
-};
-
-struct snapshot {
-    char name[NAME_CAPACITY];                       /* in the directory */
-    uint32_t *token_ids;
-    uint32_t token_count, reach_count, decoder_from;
-    uint64_t file_bytes;
-    uint64_t last_used;
-    uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
-    struct cache_namespace cache_namespace;
-};
-
-struct session_store {
-    char directory[PATH_CAPACITY];
-    uint64_t identity, byte_budget, uses;
-    uint32_t context_limit, snapshot_count;
-    struct snapshot snapshots[MOST_SNAPSHOTS];
-    char saving[NAME_CAPACITY];                     /* the snapshot a save writes, with its tokens */
-    uint32_t *saving_token_ids;
-    uint32_t saving_token_count, saving_reach_count, saving_decoder_from;
-    uint8_t saving_image_identity[SERVER_IMAGE_IDENTITY_BYTES];
-    struct cache_namespace saving_namespace;
-};
 
 static uint64_t hash_of(uint64_t hash, const void *bytes, size_t byte_count)
 {
@@ -89,14 +45,15 @@ static uint64_t hash_of(uint64_t hash, const void *bytes, size_t byte_count)
     return hash;
 }
 
-static bool path_of(const struct session_store *store, const char *name, const char *suffix, char path[PATH_CAPACITY])
+SESSIONS_STATIC bool path_of(const struct session_store *store, const char *name, const char *suffix,
+			     char path[PATH_CAPACITY])
 {
     const int length = snprintf(path, PATH_CAPACITY, "%s/%s%s", store->directory, name, suffix);
     return length > 0 && (size_t)length < PATH_CAPACITY;
 }
 
 /* Whole reads and writes at an offset of a file; false for less. */
-static bool bytes_moved(int descriptor, void *bytes, size_t byte_count, off_t offset, bool is_write)
+SESSIONS_STATIC bool bytes_moved(int descriptor, void *bytes, size_t byte_count, off_t offset, bool is_write)
 {
     while (byte_count != 0) {
         const ssize_t moved = is_write ? pwrite(descriptor, bytes, byte_count, offset)
@@ -112,8 +69,10 @@ static bool bytes_moved(int descriptor, void *bytes, size_t byte_count, off_t of
 }
 
 /* The tokens a request keeps of a session of these tokens and reach, as kept_tokens keeps of a slot that ran them. */
-static uint32_t snapshot_kept(const uint32_t *held, uint32_t held_count, uint32_t reach_count,
-                              const uint32_t *token_ids, uint32_t token_count)
+static uint32_t snapshot_kept(const struct session_store *store,
+			      const uint32_t *held, uint32_t held_count,
+			      uint32_t reach_count, const uint32_t *token_ids,
+			      uint32_t token_count)
 {
     const uint32_t most = held_count < token_count ? held_count : token_count;
     uint32_t common = 0;
@@ -121,8 +80,8 @@ static uint32_t snapshot_kept(const uint32_t *held, uint32_t held_count, uint32_
         common++;
     }
     uint32_t kept = common < token_count ? common : token_count - 1u;
-    kept -= kept % SERVING_KEPT_GRANULE;
-    return reach_count - kept <= SERVING_KEPT_LAG ? kept : 0u;
+    kept &= ~(store->kept_granule - 1u); /* a power of two */
+    return reach_count - kept <= store->kept_lag ? kept : 0u;
 }
 
 static void snapshot_forgotten(struct session_store *store, uint32_t index)
@@ -141,7 +100,7 @@ static void snapshot_removed(struct session_store *store, uint32_t index)
 }
 
 /* A snapshot file's head and tokens, if it fits the store and is whole; invalid files of this version are removed. */
-static void snapshot_read(struct session_store *store, const char *file_name)
+SESSIONS_STATIC void snapshot_read(struct session_store *store, const char *file_name)
 {
     char path[PATH_CAPACITY];
     struct snapshot_head head = { 0 };
@@ -157,7 +116,7 @@ static void snapshot_read(struct session_store *store, const char *file_name)
     const int descriptor =
 	    open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
     const bool has_head =
-	    descriptor >= 0 && fstat(descriptor, &status) == 0 &&
+	    descriptor >= 0 && SESSIONS_CALL(descriptor_status, fstat)(descriptor, &status) == 0 &&
 	    S_ISREG(status.st_mode) &&
 	    bytes_moved(descriptor, &head, sizeof(head), 0, false);
     const bool other_version =
@@ -214,7 +173,7 @@ static bool private_directory(const char *path)
 {
 	struct stat status;
 	return (mkdir(path, DIRECTORY_MODE) == 0 || errno == EEXIST) &&
-	       lstat(path, &status) == 0 && S_ISDIR(status.st_mode) &&
+	       SESSIONS_CALL(path_status, lstat)(path, &status) == 0 && S_ISDIR(status.st_mode) &&
 	       status.st_uid == geteuid() &&
 	       (status.st_mode & (S_IWGRP | S_IWOTH)) == 0;
 }
@@ -248,6 +207,8 @@ result_status server_sessions_open(struct http_server *server)
 			server->description.front_end_table_byte_count);
 	store->byte_budget = server->session_directory_bytes;
 	store->context_limit = server->description.context_token_limit;
+	store->kept_granule = server->model.kept_granule;
+	store->kept_lag = server->model.kept_lag;
 	for (const struct dirent *entry = readdir(directory); entry != NULL;
 	     entry = readdir(directory)) {
 		const size_t length = strlen(entry->d_name);
@@ -286,14 +247,14 @@ void server_sessions_close(struct http_server *server)
 
 /* Bind the opened inode to its indexed identity and tokens. A filename can outlive that binding after another
  * process replaces a cache file; such a file is a miss, not permission to load or delete its replacement. */
-static bool snapshot_matches(int descriptor, const struct session_store *store,
-			     const struct snapshot *snapshot,
-			     uint32_t *token_ids, size_t token_bytes)
+SESSIONS_STATIC bool snapshot_matches(int descriptor, const struct session_store *store,
+				      const struct snapshot *snapshot,
+				      uint32_t *token_ids, size_t token_bytes)
 {
 	struct snapshot_head head;
 	struct stat status;
 	const uint64_t front_bytes = sizeof(head) + (uint64_t)token_bytes;
-	return fstat(descriptor, &status) == 0 && S_ISREG(status.st_mode) &&
+	return SESSIONS_CALL(descriptor_status, fstat)(descriptor, &status) == 0 && S_ISREG(status.st_mode) &&
 	       (uint64_t)status.st_size == snapshot->file_bytes &&
 	       snapshot->file_bytes > front_bytes &&
 	       bytes_moved(descriptor, &head, sizeof(head), 0, false) &&
@@ -317,20 +278,20 @@ static bool snapshot_matches(int descriptor, const struct session_store *store,
 
 /* A session command for the slot: a save of what it ran (to the kept granule), or a load of snapshot `snapshot`. False
  * if none began: a save then counts as done, a snapshot that cannot be loaded goes. */
-static bool session_started(struct http_server *server, uint32_t session_slot,
-			    uint32_t operation, uint32_t snapshot)
+SESSIONS_STATIC bool session_started(struct http_server *server, uint32_t session_slot,
+				     uint32_t operation, uint32_t snapshot)
 {
     ASSERT(server_tables_present(server));
     struct session_store *const store = server->store;
     struct slot_history *const history = &server->slot_histories[session_slot];
     const bool is_save = operation == SESSION_SAVE;
     const uint32_t token_count =
-	    is_save ? history->processed_count -
-			      history->processed_count % SERVING_KEPT_GRANULE :
+	    is_save ? history->processed_count &
+			      ~(server->model.kept_granule - 1u) :
 		      store->snapshots[snapshot].token_count;
     struct session_state state = { 0 };
     if (is_save &&
-	engine_session_state(server->engine, session_slot, &state) != OK) {
+	SESSIONS_CALL(session_state, engine_session_state)(server->engine, session_slot, &state) != OK) {
 	    history->saved_count = history->processed_count;
 	    return false;
     }
@@ -410,7 +371,7 @@ static bool session_started(struct http_server *server, uint32_t session_slot,
 	    .reach_count = is_save ? 0 : reach_count,
 	    .decoder_from = is_save ? 0 : decoder_from
     };
-    if (descriptor < 0 || engine_session(server->engine, &command) != OK) {
+    if (descriptor < 0 || SESSIONS_CALL(session, engine_session)(server->engine, &command) != OK) {
 	    LOG_ERROR("server: a session could not be %s",
 		      is_save ? "saved" : "loaded");
 	    if (descriptor >= 0) {
@@ -486,7 +447,7 @@ static bool session_before(struct http_server *server, uint32_t session_slot,
 				       image_identity,
 				       sizeof(candidate->image_identity)) != 0 ?
 			0 :
-			snapshot_kept(candidate->token_ids,
+			snapshot_kept(store, candidate->token_ids,
 				      candidate->token_count,
 				      candidate->reach_count, token_ids,
 				      token_count);
@@ -530,13 +491,14 @@ bool server_session_before(struct http_server *server, uint32_t session_slot,
 }
 
 /* The first positive reusable granule. Together with token_count it bounds every prefix a snapshot serves. */
-static uint32_t first_kept(uint32_t reach_count)
+static uint32_t first_kept(const struct session_store *store,
+			   uint32_t reach_count)
 {
-	const uint32_t first = reach_count > SERVING_KEPT_LAG ?
-				       reach_count - SERVING_KEPT_LAG :
+	const uint32_t first = reach_count > store->kept_lag ?
+				       reach_count - store->kept_lag :
 				       1u;
-	return (first + SERVING_KEPT_GRANULE - 1u) / SERVING_KEPT_GRANULE *
-	       SERVING_KEPT_GRANULE;
+	return (first + store->kept_granule - 1u) &
+	       ~(store->kept_granule - 1u); /* a power of two */
 }
 
 static bool saving_covers(const struct session_store *store, const struct snapshot *older)
@@ -546,8 +508,8 @@ static bool saving_covers(const struct session_store *store, const struct snapsh
 	       memcmp(older->image_identity, store->saving_image_identity,
 		      sizeof(older->image_identity)) == 0 &&
 	       older->token_count <= store->saving_token_count &&
-	       first_kept(store->saving_reach_count) <=
-		       first_kept(older->reach_count) &&
+	       first_kept(store, store->saving_reach_count) <=
+		       first_kept(store, older->reach_count) &&
 	       memcmp(older->token_ids, store->saving_token_ids,
 		      (size_t)older->token_count * sizeof(uint32_t)) == 0;
 }
@@ -761,3 +723,12 @@ void server_sessions_kept_at_end(struct http_server *server,
 	}
     }
 }
+
+#if CHECKING_HOOKS_ENABLED
+struct server_sessions_calls server_sessions_calls = {
+	.path_status = lstat,
+	.descriptor_status = fstat,
+	.session = engine_session,
+	.session_state = engine_session_state
+};
+#endif

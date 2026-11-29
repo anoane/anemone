@@ -55,8 +55,12 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "engine/program/step_records.h"
+#include "engine/library/product_records.h"
+#include "support/test_geometry.h"
 #include "common/status.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "linear_card_fixture.h"
@@ -1106,8 +1110,8 @@ static uint64_t test_card(uint32_t card_index, bool draft_native)
 					    ARITHMETIC_CLASS_SM_80 :
 					    ARITHMETIC_CLASS_SM_120_NATIVE;
 	    struct trunk_case trunk_case = { "the draft's native main_proj",
-					     DS41F_HIDDEN, DS41F_DRAFT_FEATURES,
-					     0, 0 };
+					     TEST_HIDDEN_WIDTH,
+					     TEST_DRAFT_FEATURES_WIDTH, 0, 0 };
 	    const struct matrix_shape_record shape = { trunk_case.output_size,
 						       trunk_case.input_size,
 						       E4M3_BITS_PER_WEIGHT,

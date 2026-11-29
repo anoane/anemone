@@ -40,6 +40,8 @@
 #include "engine/backend/backend_seam.h"
 #include "expert_relaxed_records.h"
 #include "linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "common/status.h"
 
 /* The first measured chunk size that benefits from the ordered tile chain. */

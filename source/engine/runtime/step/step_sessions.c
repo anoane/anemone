@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * step_sessions.c: step.h's snapshots of a session, and its mirror syncs. A snapshot is the program's session ranges
- * (model_seam.h) for a session's first tokens, each identity once from its first range, in identity order, moved
+ * (model_program.h) for a session's first tokens, each identity once from its first range, in identity order, moved
  * through a staging block of the driver's own (the session block, taken at the first snapshot, or at create where
  * front steps defer hand-offs) in pieces: a save takes a piece down, waits for its card and hands it to the caller; a
  * load takes it from the caller, puts it into every range of its identity and waits for those cards, so the block is
@@ -16,7 +16,6 @@
 
 #include "engine/backend/copy_records.h"
 #include "common/hooks.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "step_driver.h"
 
 #define OK STATUS_OK
@@ -25,11 +24,9 @@
 		 status : \
 		 (call)) /* the next call while every one before passed */
 #define IDENTITY_OFFSET 0xCBF29CE484222325ull /* FNV-1a, 64 bits */
-#define IDENTITY_PRIME 0x100000001B3ull
+#define IDENTITY_PRIME PROGRAM_IDENTITY_PRIME
 #define IDENTITY_RELAXED_EXPERTS \
 	0x4558505F52454C31ull /* EXP_REL1: routed experts now relax with the trunk */
-#define IDENTITY_OFFICIAL_HC \
-	0x48435F4F464631ull /* HC_OFF1: pinned HC reference shape */
 
 /* The units of a range for token_count tokens. */
 static uint64_t range_units(const struct session_range *range,
@@ -184,7 +181,7 @@ result_status step_mirror_sync(struct step_driver *driver,
 		if (!is_first) {
 			continue;
 		}
-		/* positions p .. q emit the entries from p / ratio up to (q + 1) / ratio (model_seam.h) */
+		/* positions p .. q emit the entries from p / ratio up to (q + 1) / ratio (model_program.h) */
 		const uint64_t piece =
 			STEP_SESSION_STAGING_BYTES / own->byte_count;
 		const uint64_t end = to / own->entry_ratio;
@@ -364,7 +361,7 @@ result_status step_session_clone(struct step_driver *driver,
 	    destination_slot >= driver->programs[0]->limits.session_capacity ||
 	    token_count > driver->programs[0]->limits.context_token_limit ||
 	    token_count > driver->token_counts[source_slot] ||
-	    token_count % DS41F_POOLED_RATIO != 0 ||
+	    (token_count & (driver->model.kept_granule - 1u)) != 0 ||
 	    !step_pipeline_is_idle(driver) ||
 	    (checkpoint && !step_checkpoint_supported(driver))) {
 		return STATUS_INVALID_ARGUMENT;
@@ -474,14 +471,9 @@ uint64_t step_session_identity(const struct step_driver *driver)
 		       IDENTITY_PRIME;
 		hash = (hash ^ program->limits.row_capacity) * IDENTITY_PRIME;
 	}
-	/* Preserve every default0 identity; source HC shapes cannot reuse another recipe's state. */
-	if (program->limits.official_hc_rows != 0) {
-		hash = (hash ^ IDENTITY_OFFICIAL_HC) * IDENTITY_PRIME;
-		hash = (hash ^ program->limits.official_hc_rows) *
-		       IDENTITY_PRIME;
-	}
-	if (program->limits.official_reference != 0)
-		hash = (hash ^ UINT32_MAX) * IDENTITY_PRIME;
+	/* the model's limit words (their fold keeps every identity a snapshot saved before) */
+	if (driver->model.limits_identity != NULL)
+		hash = driver->model.limits_identity(&program->limits, hash);
 	for (uint32_t index = 0; index < program->session_range_count;
 	     index++) {
 		const struct session_range *const range =

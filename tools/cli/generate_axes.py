@@ -12,15 +12,28 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-REGISTRY = ROOT / "tools/cli/axes.json"
-HEADER = ROOT / "generated/engine/cli/cli_axes.inc"
-DOCUMENT = ROOT / "tools/cli/AXES.md"
+REGISTRY = ROOT / "tools/cli/axes.json"  # the engine's sections
+MODEL_REGISTRY = ROOT / "tools/models/deepseek_v41_flash/cli/axes.json"  # the model's
+ENGINE_SECTIONS = ("schema_version", "axes", "weight_families", "tiers", "holds")
+MODEL_SECTIONS = ("schema_version", "source_epoch", "strategies", "quality_budget", "notes", "performance_envelope",
+                  "rejected_strategies", "current_main_control", "retained_routes", "splits", "cross_axis_bounds",
+                  "tier_error_classes")
+REGISTRY_ORDER = ("schema_version", "source_epoch", "axes", "weight_families", "tiers", "holds", "strategies",
+                  "quality_budget", "notes", "performance_envelope", "rejected_strategies", "current_main_control",
+                  "retained_routes", "splits", "cross_axis_bounds")  # the merged registry's sections, in order
+HEADER = ROOT / "generated/engine/cli/cli_axes.inc"  # the four generic axis domains
+MODEL_HEADER = ROOT / "generated/models/deepseek_v41_flash/options/ds41f_axes.inc"  # the model's profiles
+DOCUMENT = ROOT / "tools/cli/AXES.md"  # the engine's part: the four axes
+MODEL_DOCUMENT = ROOT / "tools/models/deepseek_v41_flash/cli/AXES.md"  # the model's: its splits, routes, evidence
 CATALOG = ROOT / "tools/cli/KNOBS.md"
-INVENTORY = ROOT / "tools/cli/inventory.json"  # commands.c's option table: each knob's parser range
+# the option tables' inventories, each knob's parser range: the engine's, then the model's
+INVENTORIES = (ROOT / "tools/cli/inventory.json", ROOT / "tools/models/deepseek_v41_flash/cli/inventory.json")
+DESCRIPTOR_SOURCE = ROOT / "source/models/deepseek_v41_flash/ds41f_model.c"  # the first model's descriptor (P5d2-O.8)
+DESCRIPTOR_START = "static const struct model_descriptor ds41f_descriptor = {"
 AXIS_MARKER = "<!-- generated-axis-table -->"
 AXIS_NAMES = ("category", "exactness", "concurrency", "focus")
 STRATEGY_FIELDS = ("settings", "serve_settings", "generate_settings")
-SPLITS = ("pp5", "tp4_pro", "tp4_exl3")
+SPLITS = tuple(json.loads(MODEL_REGISTRY.read_text())["splits"])  # the model's splits with a table, its default first
 SET_CLASSES = ("same_bits", "draft_only", "lossy")
 EXACT_SESSION_HOLD = ("The exact reference serves one session: use --concurrency=single or leave concurrency "
                       "unset.")
@@ -542,13 +555,32 @@ def validate_bounds(registry):
         raise ValueError("a knob two caps bound")
 
 
+def descriptor_member(path):
+    """A member of the build's first model's descriptor initializer as it is written there (P5d2-O.8):
+    descriptor->draft.block is its .draft's .block."""
+    text = DESCRIPTOR_SOURCE.read_text()
+    body = text.split(DESCRIPTOR_START, 1)[1].split("\n};", 1)[0]
+    *outer, last = path.split(".")
+    for name in outer:
+        found = re.search(rf"\.{name}\s*=\s*\{{([^{{}}]*)\}}", body)
+        if found is None:
+            raise ValueError(f"the descriptor has no {name}")
+        body = found.group(1)
+    found = re.search(rf"\.{last}\s*=\s*([^,}}\n]+)", body)
+    if found is None:
+        raise ValueError(f"the descriptor has no {path}")
+    return found.group(1).strip()
+
+
 def parser_least(key):
     """The least value commands.c's parser takes for a knob (inventory.json), as a number: a named constant is read from
     its #define in a header below source/ (the inventory spells it with the ANEMONE_ prefix)."""
-    entry = next((entry for entry in json.loads(INVENTORY.read_text()) if entry["name"] == key[len("--"):]), None)
+    entry = next((entry for entry in [entry for path in INVENTORIES for entry in json.loads(path.read_text())] if entry["name"] == key[len("--"):]), None)
     if entry is None:
         raise ValueError(f"a bounded knob the parser does not take: {key}")
     least = entry["least"]
+    if least.startswith("descriptor->"):  # P5d2-O.8: the run's model's descriptor (the build's first model's)
+        least = descriptor_member(least[len("descriptor->"):])
     if least.isdigit():
         return int(least)
     name = least.removeprefix("ANEMONE_")
@@ -710,8 +742,25 @@ def validate_registry(registry, allow_synthetic=False):
     return registry
 
 
+def registry_data():
+    """The registry: the engine's file and the model's merged, each refusing a section it does not own, in
+    REGISTRY_ORDER, each tier with its error-class text from the model's file."""
+    engine, model = json.loads(REGISTRY.read_text()), json.loads(MODEL_REGISTRY.read_text())
+    for name, data, owned in (("engine", engine, ENGINE_SECTIONS), ("model", model, MODEL_SECTIONS)):
+        if set(data) != set(owned):
+            raise ValueError(f"{name} axis registry: sections {sorted(set(data) ^ set(owned))} not its own or missing")
+    if engine["schema_version"] != model["schema_version"]:
+        raise ValueError("the engine's and the model's axis registries differ in schema_version")
+    tiers = [{"name": tier["name"], "error_class": model["tier_error_classes"][tier["name"]], "hold": tier["hold"]}
+             for tier in engine["tiers"]]
+    if set(model["tier_error_classes"]) != {tier["name"] for tier in tiers}:
+        raise ValueError("the model's tier_error_classes name other tiers than the engine's")
+    merged = {**engine, **model, "tiers": tiers}
+    return {section: merged[section] for section in REGISTRY_ORDER}
+
+
 def read_registry():
-    return validate_registry(json.loads(REGISTRY.read_text()))
+    return validate_registry(registry_data())
 
 
 def bucket_targets(exactness, concurrency, focus):
@@ -922,6 +971,7 @@ def c_literal_lines(text):
 
 
 def header_text(registry, choices, registry_sha256):
+    """The generated C: the engine's axis domains (cli_axes.inc), then the model's profiles (ds41f_axes.inc)."""
     strings = {}
 
     def intern(text):
@@ -948,12 +998,15 @@ def header_text(registry, choices, registry_sha256):
                      "sources", "generate_sources", "clamps", "generate_clamps")]
         choice_rows.append((choice, pointers))
     # REUSE-IgnoreStart: the tag below is the generated file's, not this program's
-    lines = ["/* SPDX-License-Identifier: AGPL-3.0-or-later */",
-             # REUSE-IgnoreEnd
-             "/* Generated by tools/cli/generate_axes.py; do not edit.",
-             f" * Registry SHA256: {registry_sha256} */",
-             "#ifndef CLI_AXES_INC", "#define CLI_AXES_INC", "",
-             '#include "engine/cli/cli_axes.h"', "#include <stddef.h>", ""]
+    def preamble(guard, include):
+        return ["/* SPDX-License-Identifier: AGPL-3.0-or-later */",
+                # REUSE-IgnoreEnd
+                "/* Generated by tools/cli/generate_axes.py; do not edit.",
+                f" * Registry SHA256: {registry_sha256[0]} (engine),",
+                f" *   {registry_sha256[1]} (model) */",
+                f"#ifndef {guard}", f"#define {guard}", "", f'#include "{include}"', "#include <stddef.h>", ""]
+
+    lines = preamble("CLI_AXES_INC", "engine/cli/cli_axes.h")
     for axis in registry["axes"]:
         lines.append(f"static const char *const axis_{axis['name']}_values[] = {{")
         lines.append("\t" + ", ".join(json.dumps(value) for value in axis["values"]) + "")
@@ -967,7 +1020,8 @@ def header_text(registry, choices, registry_sha256):
         name = axis["name"]
         lines += [f'\t{{ "{name}", "--{name}=", axis_{name}_meaning, axis_{name}_values,',
                   f"\t  sizeof(axis_{name}_values) / sizeof(axis_{name}_values[0]) }},"]
-    lines += ["};", ""]
+    lines += ["};", "", "#endif", ""]
+    engine, lines = lines, preamble("DS41F_AXES_INC", "models/model_options.h")
     for text, identifier in strings.items():
         lines.append(f"static const char {identifier}[] =")
         literals = c_literal_lines(text)
@@ -1023,9 +1077,9 @@ def header_text(registry, choices, registry_sha256):
             lines += literals
         lines.append("\t},")
     lines += ["};", "", "#endif", ""]
-    if any(len(line.expandtabs(8)) > 120 for line in lines):
+    if any(len(line.expandtabs(8)) > 120 for line in engine + lines):
         raise ValueError("generated axis header exceeds the source line width")
-    return "\n".join(lines)
+    return "\n".join(engine), "\n".join(lines)
 
 
 def split_tables(registry):
@@ -1091,12 +1145,16 @@ def split_tables(registry):
 
 
 def markdown_text(registry, choices, registry_sha256):
-    lines = ["# Axis table", "", "Generated from `tools/cli/axes.json` by `tools/cli/generate_axes.py`.",
-             f"Registry SHA256: `{registry_sha256}`.", "",
+    """The axis document's two parts, the engine's (its head and the axes' domains) and the model's (the rest);
+    joined by a newline they are KNOBS.md's generated axis table."""
+    lines = ["# Axis table", "", "Generated from `tools/cli/axes.json` (the engine's sections) and "
+             "`tools/models/deepseek_v41_flash/cli/axes.json` (the model's) by `tools/cli/generate_axes.py`.",
+             f"Registry SHA256: `{registry_sha256[0]}` (engine), `{registry_sha256[1]}` (model).", "",
              "The four selectors apply to generate and serve. There are no selectable names or aliases.", "",
              "| Axis | Values | Meaning |", "| --- | --- | --- |"]
     for axis in registry["axes"]:
         lines.append(f"| `--{axis['name']}` | " + " / ".join(axis["values"]) + f" | {axis['meaning']} |")
+    engine, lines = lines, []
     lines += ["", "| Exactness tier | Error class | Current admission |", "| --- | --- | --- |"]
     for tier in registry["tiers"]:
         admission = tier['hold'] or ("; ".join(
@@ -1232,7 +1290,7 @@ def markdown_text(registry, choices, registry_sha256):
     for name, hold in registry["holds"].items():
         lines.append(f"- {name}: {hold}")
     lines.append("")
-    return "\n".join(lines)
+    return "\n".join(engine), "\n".join(lines)
 
 
 def c_content(source):
@@ -1248,12 +1306,21 @@ def main():
     args = parser.parse_args()
     registry = read_registry()
     choices = make_choices(registry)
-    registry_sha256 = hashlib.sha256(REGISTRY.read_bytes()).hexdigest()
-    document = markdown_text(registry, choices, registry_sha256)
+    registry_sha256 = tuple(hashlib.sha256(path.read_bytes()).hexdigest() for path in (REGISTRY, MODEL_REGISTRY))
+    engine_document, model_document = markdown_text(registry, choices, registry_sha256)
+    document = engine_document + "\n" + model_document
+    head = engine_document.split("\n\nThe four selectors", 1)[0]
     catalog_prefix = CATALOG.read_text().split(AXIS_MARKER, 1)[0].rstrip()
-    outputs = {HEADER: header_text(registry, choices, registry_sha256),
+    engine_header, model_header = header_text(registry, choices, registry_sha256)
+    outputs = {HEADER: engine_header, MODEL_HEADER: model_header,
                # REUSE-IgnoreStart: the tag below is the generated file's, not this program's
-               DOCUMENT: "<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n" + document,
+               DOCUMENT: "<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n" + engine_document + "\n\n"
+               "Each model's GPU splits, their knob sets and routes, the tiers' error classes and the evidence: "
+               "[DeepSeek-V4.1-Flash](../models/deepseek_v41_flash/cli/AXES.md).\n",
+               MODEL_DOCUMENT: "<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n" +
+               head.replace("# Axis table", "# Axis table: DeepSeek-V4.1-Flash", 1) + "\n\n"
+               "The four axes and their domains are the engine's: [tools/cli/AXES.md](../../../cli/AXES.md).\n" +
+               model_document,
                # REUSE-IgnoreEnd
                CATALOG: catalog_prefix + "\n\n" + AXIS_MARKER + "\n" + document}
     for path, generated in outputs.items():

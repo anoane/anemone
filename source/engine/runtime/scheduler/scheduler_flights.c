@@ -2,10 +2,9 @@
 /*
  * scheduler_flights.c: the stepping thread and every function a step reaches: commands, drafts and acceptance, the
  * cone and the exact plan, chunks, wide, full and BATCH flights, prompt order, rounds and landing; and engine_create,
- * which starts the stepping thread (split from scheduler.c by whole items).
+ * which starts the stepping thread.
  */
 #include "front_end_seam.h"
-#include "engine/library/sampling/sampler_records.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -244,7 +243,7 @@ static bool checkpoint_due(const struct inference_engine *engine,
 {
 	return cursor->generated == 0 &&
 	       cursor->command.generated_token_limit != 0 &&
-	       command_end(&cursor->command) > SERVING_KEPT_GRANULE &&
+	       command_end(&cursor->command) > engine->model.kept_granule &&
 	       processed >= command_end(&cursor->command) &&
 	       step_checkpoint_supported(engine->driver);
 }
@@ -255,12 +254,11 @@ MUST_CHECK static result_status
 prompt_checkpoint(struct inference_engine *engine,
 		  const struct command_cursor *cursor)
 {
-	const uint32_t granule = engine->description.prefill_prefix_stable !=
-						 0 ?
-					 SERVING_STABLE_GRANULE :
-					 SERVING_KEPT_GRANULE;
-	const uint32_t boundary =
-		(command_end(&cursor->command) - 1u) / granule * granule;
+	const uint32_t mask =
+		engine->description.prefill_prefix_stable != 0 ?
+			SERVING_STABLE_GRANULE - 1u :
+			engine_kept_mask(engine); /* both powers of two */
+	const uint32_t boundary = (command_end(&cursor->command) - 1u) & ~mask;
 	const result_status status = step_checkpoint_save(
 		engine->driver, cursor->command.session_slot, boundary);
 	(void)pthread_mutex_lock(&engine->lock);
@@ -933,14 +931,6 @@ static uint32_t proposals_taken(struct inference_engine *engine,
 	return count;
 }
 
-#define PREFILL_CONE_TIGHT \
-	2u /* prefill_cone_skip: the prompt's last row's cone alone (cone_end_of) */
-#define EXACT_PLAN_TAIL_FROM \
-	512u /* fewer rows the reference plan halves into 64-row chunks alone */
-#define EXACT_PLAN_TAIL_MOST_ROWS \
-	448u /* prefill_tail_rows: a tail program's rows at most (seven 64-row chunks) */
-#define EXACT_PLAN_TAIL_LONG_ROWS \
-	320u /* prefill_tail_rows=448: the tail program beside it (five 64-row chunks) */
 /* prefill_margin (the exact plan, chunks_in_flight 1): the rows a prompt's full region gives up to its front, the
  * first whole multiples of EXACT_PLAN_GRANULE of the reference plan's full rows before that region's tail
  * (scheduler.c's exact plan below), as far as cone + prefill_margin rows stay full rows. Each row keeps its form (a
@@ -960,7 +950,7 @@ static uint32_t exact_front_moved(const struct inference_engine *engine,
 					   end - 1u :
 					   end;
 	if (engine->description.chunks_in_flight != 1u || margin == 0 ||
-	    margin >= SERVING_CONE_MARGIN || plain_end <= front ||
+	    margin >= engine_cone_margin(engine) || plain_end <= front ||
 	    end <= cone + margin || end - cone - margin <= front)
 		return 0;
 	if (engine->description.prefill_fast_plan != 0)
@@ -968,7 +958,7 @@ static uint32_t exact_front_moved(const struct inference_engine *engine,
 		       front; /* the fast plan: no tail to keep */
 	const uint32_t full = plain_end - front;
 	const uint32_t tail =
-		full < EXACT_PLAN_TAIL_FROM ?
+		full < engine->model.exact_tail_from ?
 			full :
 			EXACT_PLAN_GRANULE + full % EXACT_PLAN_GRANULE;
 	const uint32_t most = end - cone - margin - front;
@@ -984,36 +974,18 @@ static uint32_t cone_end_of(const struct inference_engine *engine, uint32_t end)
 {
 	const uint32_t margin = engine->description.prefill_margin;
 	const uint32_t kept =
-		engine->description.prefill_cone_skip == PREFILL_CONE_TIGHT ?
+		engine->description.prefill_cone_skip ==
+				PROGRAM_CONE_SKIP_TIGHT ?
 			0u :
 		engine->description.chunks_in_flight == 1u && margin != 0 &&
-				margin < SERVING_CONE_MARGIN ?
+				margin < engine_cone_margin(engine) ?
 			margin :
-			SERVING_CONE_MARGIN;
+			engine_cone_margin(engine);
 	return engine->description.prefill_cone_skip == 0 ||
 			       engine->cone_rows == 0 ||
 			       engine->full_rows == 0 || end <= kept ?
 		       0u :
 		       end - kept;
-}
-uint32_t engine_full_cone_behind(uint32_t front_steps,
-				 uint32_t chunks_in_flight,
-				 uint32_t prefill_fast_plan,
-				 uint32_t prefill_margin,
-				 uint32_t prefill_cone_skip)
-{
-	const bool margin_kept = chunks_in_flight == 1u &&
-				 prefill_margin != 0 &&
-				 prefill_margin < SERVING_CONE_MARGIN;
-	const uint32_t kept = prefill_cone_skip == PREFILL_CONE_TIGHT ? 0u :
-			      margin_kept ? prefill_margin :
-					    SERVING_CONE_MARGIN;
-	return front_steps == 0 || prefill_cone_skip == 0 ||
-			       chunks_in_flight != 1u ||
-			       prefill_fast_plan != 0 ||
-			       kept >= EXACT_PLAN_GRANULE ?
-		       0u :
-		       EXACT_PLAN_GRANULE - kept;
 }
 
 /* Stable chunks start in the same owner phase. FULL and WIDE share the frontend
@@ -1030,8 +1002,8 @@ static uint32_t stable_front_end(const struct inference_engine *engine,
 	return front > start ? front : start;
 }
 
-/* A generation command's first position and front end (model_seam.h's front steps), with the lock held: its prompt
- * rows before the last cone rows and SERVING_CONE_MARGIN more are front rows. Where it keeps fewer tokens than
+/* A generation command's first position and front end (model_program.h's front steps), with the lock held: its prompt
+ * rows before the last cone rows and the cone margin more are front rows. Where it keeps fewer tokens than
  * the session's decoder state needs and brings too few new ones for a cone of its own, it first runs the session's
  * history again from where a cone fits, or from 0 where the windows no longer reach that far back. */
 static void cone_planned(struct inference_engine *engine,
@@ -1049,12 +1021,12 @@ static void cone_planned(struct inference_engine *engine,
 	const bool runs_cone = start < slot->decoder_from && end - start < cone;
 	if (runs_cone) {
 		const uint32_t fits =
-			end > cone ? (end - cone) / SERVING_KEPT_GRANULE *
-					     SERVING_KEPT_GRANULE :
+			end > cone ? (end - cone) & ~engine_kept_mask(engine) :
 				     0;
+		const uint32_t lag = engine->model.kept_lag;
 		const uint32_t oldest =
-			slot->reach_count > SERVING_KEPT_LAG ?
-				slot->reach_count - SERVING_KEPT_LAG :
+			slot->reach_count > lag ?
+				slot->reach_count - lag :
 				0; /* the ring still holds the window of a row there */
 		start = fits >= oldest ? fits : 0;
 		if (engine->description.prefill_prefix_stable != 0) {
@@ -1063,7 +1035,7 @@ static void cone_planned(struct inference_engine *engine,
 				start = 0;
 		}
 	}
-	const uint32_t whole = cone + SERVING_CONE_MARGIN;
+	const uint32_t whole = cone + engine_cone_margin(engine);
 	cursor->position = start;
 	cursor->front_end = end > whole && end - whole > start ? end - whole :
 								 start;
@@ -1348,16 +1320,17 @@ uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
 {
 	const uint32_t tail =
 		!has_tail ? 0 :
-		rows < EXACT_PLAN_TAIL_FROM ?
+		rows < engine->model.exact_tail_from ?
 			    rows :
 			    EXACT_PLAN_GRANULE + rows % EXACT_PLAN_GRANULE;
 	const uint32_t whole = rows - tail;
 	/* prefill_tail_rows: a tail program of the kind (full; wide: --prefill_front_tail) takes 64-row chunks of the
-	 * tail a step, each in its forms: the largest of tail_rows', EXACT_PLAN_TAIL_LONG_ROWS' (below tail_rows) and
-	 * EXACT_PLAN_TAIL_ROWS' whose program the driver has and whose rows are left, else one 64-row chunk */
+	 * tail a step, each in its forms: the largest of tail_rows', the model's long tail's (below tail_rows) and
+	 * its tail's whose program the driver has and whose rows are left, else one 64-row chunk */
 	const uint32_t tail_rows = engine->description.prefill_tail_rows;
-	const uint32_t tail_programs[] = { tail_rows, EXACT_PLAN_TAIL_LONG_ROWS,
-					   EXACT_PLAN_TAIL_ROWS };
+	const uint32_t tail_programs[] = { tail_rows,
+					   engine->model.exact_tail_long_rows,
+					   engine->model.exact_tail_rows };
 	uint32_t tail_chunk = STEP_WIDE_LEAST_ROWS;
 	for (uint32_t index = 0;
 	     index < sizeof(tail_programs) / sizeof(tail_programs[0]);
@@ -1387,7 +1360,7 @@ uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
 	if (chunk == 0 && whole != 0)
 		chunk = step_chunk_rows(engine->driver, kind, whole);
 	/* prefill_thin_tail: a full (wide) step of fewer rows than the least chunk (the tail's rows short of a 64-row
-	 * chunk, a prompt's row of logits not among them) takes the largest such program of them (commands.c's
+	 * chunk, a prompt's row of logits not among them) takes the largest such program of them (cli_engine_start.c's
 	 * thin-tail programs, their rows in a thin step's forms: no other has fewer than 64 rows); else they go in thin
 	 * steps */
 	if (chunk > rows && rows < STEP_WIDE_LEAST_ROWS) {
@@ -1426,7 +1399,7 @@ static uint32_t chunk_rows_of(const struct inference_engine *engine,
 	return chunk <= rows ? chunk : 0;
 }
 
-/* A wide step (model_seam.h) for the owner at first_slot, the one whose turn it is: its next rows, as many as
+/* A wide step (model_program.h) for the owner at first_slot, the one whose turn it is: its next rows, as many as
  * chunk_rows_of gives, when it is ready and they are all front rows of its prompt, into flight. false, and nothing
  * changed but the owner's sampler settings, when it has no such rows. */
 static bool wide_flight_taken(struct inference_engine *engine,
@@ -1475,19 +1448,33 @@ static bool wide_flight_taken(struct inference_engine *engine,
 	return true;
 }
 
+void engine_cone_layers_fill(const struct engine_model_numbers *model,
+			     uint8_t *layers_out)
+{
+	for (uint32_t behind = 0; behind < model->cone_rows; behind++)
+		layers_out[behind] =
+			(uint8_t)(model->cone_layer_count -
+				  (behind + model->cone_window_behind - 1u) /
+					  model->cone_window_behind);
+}
+
 /* prefill_cone_skip: the flags of a full step's prompt row at position for the cone of a prompt ending at end
  * (cone_end_of; its last row, end - 1, draws): the cone's count of decoder layers whose output of the row is read
- * (ds41f_geometry.h: layer 20 + j reads the window of its 127 rows before, so the last row needs layer 39, a row 1..127
- * before it layers to 38, and so on); a row at end - 1 or later all of them. trunks: CONE_TRUNKS too. */
-static uint32_t cone_flags_of(uint32_t position, uint32_t end, bool trunks)
+ * (cone_layers_of_behind: a cone layer reads the window of its cone_window_behind rows before, so the last row needs
+ * every cone layer, a row 1 to cone_window_behind before it one fewer, and so on); a row at end - 1 or later all of
+ * them. trunks: CONE_TRUNKS too. */
+static uint32_t cone_flags_of(const struct inference_engine *engine,
+			      uint32_t position, uint32_t end, bool trunks)
 {
 	const uint32_t behind = position + 1u < end ? end - 1u - position : 0u;
-	const uint32_t layers = DS41F_CONE_LAYERS(behind);
+	const uint32_t layers = behind < engine->model.cone_rows ?
+					engine->cone_layers_of_behind[behind] :
+					0u;
 	const uint32_t trunk_flag = trunks ? STEP_ROW_CONE_TRUNKS : 0u;
 	return STEP_ROW_CONE | trunk_flag | layers << STEP_ROW_CONE_SHIFT;
 }
 
-/* A full step (model_seam.h) for the owner at first_slot, the one whose turn it is: its next rows, as many as
+/* A full step (model_program.h) for the owner at first_slot, the one whose turn it is: its next rows, as many as
  * chunk_rows_of gives, when it is ready and they are all rows of its prompt that are neither front rows nor rows
  * of logits (a full program has no head: the prompt's last row, which draws the first token, goes in a thin step).
  * false, and nothing changed but the owner's sampler settings, when it has no such rows. */
@@ -1528,7 +1515,8 @@ static bool full_flight_taken(struct inference_engine *engine,
 	const uint32_t least_behind =
 		engine->description.prefill_prefix_stable != 0 ?
 			0u :
-			engine_full_cone_behind(
+			program_full_cone_behind(
+				engine_cone_margin(engine),
 				engine->description.front_steps,
 				engine->description.chunks_in_flight,
 				engine->description.prefill_fast_plan,
@@ -1554,8 +1542,8 @@ static bool full_flight_taken(struct inference_engine *engine,
 					 STEP_ROW_PADDED :
 					 0u) |
 				(cone_end != 0 ?
-					 cone_flags_of(position + row, cone_end,
-						       trunks) :
+					 cone_flags_of(engine, position + row,
+						       cone_end, trunks) :
 					 0u)
 		};
 	}
@@ -2096,7 +2084,7 @@ static void prefix_fronts_planned(const struct inference_engine *engine,
 		cursor->front_tail_end = cursor->front_end;
 		return;
 	}
-	const uint32_t whole = engine->cone_rows + SERVING_CONE_MARGIN;
+	const uint32_t whole = engine->cone_rows + engine_cone_margin(engine);
 	cursor->front_end = end > whole && end - whole > start ? end - whole :
 								 start;
 	cursor->front_tail_end = cursor->front_end;
@@ -2145,7 +2133,7 @@ result_status engine_prefix_boundary(const struct inference_engine *engine,
 		prefix_fronts_planned(engine, &cold);
 		while (cold.position <= maximum) {
 			const uint32_t position = cold.position;
-			if (position % SERVING_KEPT_GRANULE == 0 &&
+			if ((position & engine_kept_mask(engine)) == 0 &&
 			    !(position < decoder_from &&
 			      prompt_tokens - position < engine->cone_rows)) {
 				struct command_cursor warm = {
@@ -2185,7 +2173,7 @@ result_status engine_prefix_boundary(const struct inference_engine *engine,
  * a row gets one, round robin from first_slot (an owner whose next row needs the
  * token of a row in flight takes none, and with a pipeline at most DRAWING_ROWS owners that draw take one); the rows
  * left go to owners still in their prompt, as many consecutive prompt rows as each has. A step's rows are all front
- * rows or none (model_seam.h): the first owner's row decides. An owner's rows lie together
+ * rows or none (model_program.h): the first owner's row decides. An owner's rows lie together
  * in ascending positions, as the hand-offs of new pool entries read them. With speculation, the first owner in turn
  * whose rows end with its row that draws once every owner's prompt rows are counted takes its proposals from the rows
  * left (proposals_taken), behind that row: at most one owner of a step verifies. An owner that failed or was cancelled
@@ -2667,7 +2655,7 @@ static void batch_rows_reached(struct inference_engine *engine,
 	}
 }
 
-/* draft_learned_acceptance: a reached DSpark draft's outcome joins its cell (sampling mode, position, confidence bin),
+/* draft_learned_acceptance: a reached device draft's outcome joins its cell (sampling mode, position, confidence bin),
  * whose acceptance becomes (matched + the prior's of ACCEPTANCE_PRIOR_REACHED outcomes) / (reached + those), per
  * thousand, rounded; a cell holding ACCEPTANCE_HALVED_REACHED reached drafts halves its counts (it follows the
  * text). */
@@ -3367,6 +3355,7 @@ static bool chunk_limit_supported(const struct step_driver *driver,
 
 result_status engine_create(struct step_driver *driver,
 			    const struct engine_description_record *description,
+			    const struct engine_model_numbers *model,
 			    uint32_t most_rows,
 			    struct inference_engine **engine_out)
 {
@@ -3386,7 +3375,20 @@ result_status engine_create(struct step_driver *driver,
 		driver != NULL && is_batch ?
 			step_chunk_rows(driver, PROGRAM_BATCH, UINT32_MAX) :
 			LINEAR_MAXIMUM_ROWS;
-	if (driver == NULL || description == NULL || engine_out == NULL ||
+	if (driver == NULL || description == NULL || model == NULL ||
+	    engine_out == NULL || model->kept_granule == 0 ||
+	    (model->kept_granule & (model->kept_granule - 1u)) != 0 ||
+	    model->kept_lag == 0 ||
+	    model->kept_lag > UINT32_MAX - STEP_WIDE_MOST_ROWS ||
+	    model->cone_layer_count > STEP_ROW_CONE_MASK ||
+	    model->cone_rows > STEP_WIDE_MOST_ROWS ||
+	    (model->cone_layer_count == 0 ?
+		     model->cone_rows != 0 :
+		     model->cone_window_behind == 0 ||
+			     model->cone_rows !=
+				     1u + (uint64_t)(model->cone_layer_count -
+						     1u) *
+						     model->cone_window_behind) ||
 	    most_rows == 0 || most_rows > decode_capacity ||
 	    (is_batch &&
 	     (most_rows > STEP_BATCH_MAXIMUM_ROWS ||
@@ -3443,8 +3445,8 @@ result_status engine_create(struct step_driver *driver,
 	    (description->prefill_tail_rows != 0 &&
 	     (description->prefill_tail_rows % STEP_WIDE_LEAST_ROWS != 0 ||
 	      description->prefill_tail_rows % EXACT_PLAN_GRANULE == 0 ||
-	      description->prefill_tail_rows < EXACT_PLAN_TAIL_ROWS ||
-	      description->prefill_tail_rows > EXACT_PLAN_TAIL_MOST_ROWS ||
+	      description->prefill_tail_rows < model->exact_tail_rows ||
+	      description->prefill_tail_rows > model->exact_tail_most_rows ||
 	      description->chunks_in_flight != 1u ||
 	      description->prefill_fast_plan != 0)) ||
 	    (cost_count != 0 && cost_count != batch_count) ||
@@ -3477,10 +3479,10 @@ result_status engine_create(struct step_driver *driver,
 			       description->lookup_ngram_most >
 				       DRAFT_LOOKUP_MOST_NGRAM)))) {
 		LOG_ERROR(
-			"engine: refused: no driver, description or output, rows out of range, or a description "
-			"without slots, context or an end token inside its vocabulary, or with a cone or wide "
-			"rows not its programs', or draft positions or n-gram lengths out of range, or BATCH step costs"
-			" not one a BATCH program");
+			"engine: refused: no driver, description or output, model numbers out of bounds, rows "
+			"out of range, or a description without slots, context or an end token inside its "
+			"vocabulary, or with a cone or wide rows not its programs', or draft positions or n-gram "
+			"lengths out of range, or BATCH step costs not one a BATCH program");
 		return STATUS_INVALID_ARGUMENT;
 	}
 	if (is_batch) {
@@ -3556,6 +3558,8 @@ result_status engine_create(struct step_driver *driver,
 	engine->draft_positions =
 		description->speculative_depth != 0 ? device_positions : 0;
 	engine->description = *description;
+	engine->model = *model;
+	engine_cone_layers_fill(model, engine->cone_layers_of_behind);
 	engine->live.started_ns = engine_now_ns();
 	engine->live.speculation_mode =
 		description->speculative_depth == 0 ? STATS_SPECULATION_OFF :

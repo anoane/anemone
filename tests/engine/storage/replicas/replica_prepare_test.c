@@ -6,6 +6,7 @@
 #include "engine/formats/pack/pack.h"
 #include "engine/storage/replicas/replicas.h"
 #include "engine/storage/profile/storage_profile.h"
+#include "engine/storage/replicas/storage_prepare.h"
 #include "support/engram_pack.h"
 #include "common/json.h"
 #include "support/log_expectation.h"
@@ -83,9 +84,9 @@
 	33u /* the --copy_workers value the refusal case names: one above the most */
 #define STAGE_COPY_WORKERS 2u /* the stage case's --copy_workers=2 */
 #define STAGE_COMMAND_WORDS 3u /* anemone autotune PACK */
-#define STAGE_TOKENS_ABOVE_MOST        \
-	(AUTOTUNE_ENGRAM_TRACES_MOST + \
-	 1u) /* one --tokens file more than the Engram stage takes */
+#define STAGE_TOKENS_ABOVE_MOST \
+	(AUTOTUNE_TOKENS_MOST + \
+	 1u) /* one --tokens file more than the run without --stage passes */
 #define SUFFIX_ROOM \
 	32u /* a path buffer's room for the longest receipt or state suffix */
 #define DECIMAL_BASE 10
@@ -436,7 +437,7 @@ static void pure_cases(void)
 			       STATUS_INVALID_ARGUMENT &&
 		       alignment == 1,
 	       "invalid alignment output remains untouched");
-	char hash[STORAGE_PROFILE_KEY_BYTES];
+	char hash[SHA256_HEX_BYTES];
 	expect(prepare_hash("abc", strlen("abc"), hash) == STATUS_OK &&
 		       strcmp(hash,
 			      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") ==
@@ -531,8 +532,10 @@ static bool autotune_says(int count, char **arguments, int expected_status,
 			(void)close(saved);
 		return false;
 	}
-	const int status = storage_autotune_cli(
-		count, arguments, cli_autotune_stages, CLI_AUTOTUNE_STAGES);
+	const int status = storage_autotune_cli(count, arguments,
+						cli_autotune_stages,
+						CLI_AUTOTUNE_STAGES,
+						&cli_autotune_context);
 	(void)fflush(stderr);
 	const bool restored = dup2(saved, STDERR_FILENO) == STDERR_FILENO;
 	(void)close(saved);
@@ -562,7 +565,8 @@ static int autotune_captured(int count, char **arguments,
 	    dup2(capture, STDERR_FILENO) == STDERR_FILENO) {
 		status = storage_autotune_cli(count, arguments,
 					      cli_autotune_stages,
-					      CLI_AUTOTUNE_STAGES);
+					      CLI_AUTOTUNE_STAGES,
+					      &cli_autotune_context);
 		(void)fflush(stderr);
 		if (dup2(saved, STDERR_FILENO) != STDERR_FILENO ||
 		    test_log_capture_read(capture, text, capacity) < 0)
@@ -1065,7 +1069,7 @@ static void receipt_binding_cases(struct prepare_copy_options *options,
 		       decision_says(target, "\"receipt_trusted_bytes\":",
 				     bytes - chunk_bytes),
 	       "the decision record gives a spot-checked final's receipt-trusted bytes beside its read ones");
-	char saved[STORAGE_PROFILE_KEY_BYTES];
+	char saved[SHA256_HEX_BYTES];
 	memcpy(saved, target->key, sizeof(saved));
 	hex_edit(target->key);
 	options->deadline_ns = deadline();
@@ -1457,7 +1461,7 @@ static void search_receipt_case(const struct prepare_copy_options *options,
 			append_path(directory, sizeof(directory), point,
 				    SEARCH_DIRECTORY) &&
 			mkdir(directory, S_IRWXU) == 0;
-	char name[STORAGE_PROFILE_KEY_BYTES + FIELD_TEXT_BYTES];
+	char name[SHA256_HEX_BYTES + FIELD_TEXT_BYTES];
 	length = snprintf(name, sizeof(name), "/%s.anemone",
 			  options->manifest->pack_identity);
 	prepared = prepared && length > 0 && (size_t)length < sizeof(name) &&
@@ -1755,7 +1759,7 @@ int main(void)
 		/* ...and kept for an identity refusal, which may be transient. */
 		expect(engine_checkpoint(&options, partial, journal),
 		       "engine checkpoint before an identity refusal");
-		char key[STORAGE_PROFILE_KEY_BYTES];
+		char key[SHA256_HEX_BYTES];
 		memcpy(key, targets[0].key, sizeof(key));
 		targets[0].key[0] = targets[0].key[0] == '0' ? '1' : '0';
 		options.deadline_ns = deadline();

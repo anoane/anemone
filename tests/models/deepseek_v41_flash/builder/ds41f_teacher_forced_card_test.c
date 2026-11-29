@@ -46,17 +46,21 @@
 #include "engine/engram/engram.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "engine/program/model_seam.h"
+#include "models/model_program.h"
+#include "engine/program/program_records.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/formats/pack/pack.h"
 #include "engine/runtime/placement/placement.h"
 #include "common/status.h"
 #include "engine/storage/storage_seam.h"
 #include "engine/cli/cli_policy.h"
+#include "engine/program/numerics.h"
 #include "support/capture_reader.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_subset_placement.h"
 #include "models/deepseek_v41_flash/support/ds41f_teacher_forced.h"
+#include "models/model_registry.h"
 
 #define TEST_TIME_LIMIT_SECONDS 14400                  /* four hours: the 2,048 positions of 40 layers take minutes */
 #define WAIT_LIMIT_NANOSECONDS 120000000000ull         /* two minutes for any one wait */
@@ -351,8 +355,8 @@ MUST_CHECK static result_status cards_open(struct load *load,
 	for (uint32_t card = 0;
 	     status == STATUS_OK && card < options->card_count; card++) {
 		uint64_t arena = 0;
-		status =
-			load->model->arena_byte_count(load->plan, card, &arena);
+		status = load->model->arena_byte_count((const void *)load->plan,
+						       card, &arena);
 		if (status == STATUS_OK && arena > load->room[card]) {
 			LOG_ERROR(
 				"card %" PRIu32
@@ -487,7 +491,7 @@ static void load_release(struct load *load)
 				    load->layout->host_byte_count);
     }
     if (load->model != NULL && load->plan != NULL) {
-        load->model->plan_destroy(load->plan);
+	    load->model->plan_destroy((void *)load->plan);
     }
     ds41f_test_subset_placement_release(&load->placement);
     load_layout_destroy(load->layout);
@@ -525,7 +529,7 @@ load_run(struct load *load, struct options *options, uint64_t layers,
 			 pack_open_entry(&storage_direct, load->reader,
 					 &load->pack);
 	load->model = status == STATUS_OK ?
-			      model_operations_of(
+			      model_registry_program(
 				      pack_header_of(load->pack)->model_name) :
 			      NULL;
 	status = status != STATUS_OK || load->model != NULL ?
@@ -565,9 +569,9 @@ load_run(struct load *load, struct options *options, uint64_t layers,
 						 &load->placement);
 	status = status != STATUS_OK ?
 			 status :
-			 load->model->plan_create(load->pack,
-						  &load->placement.plan_layout,
-						  &limits, &load->plan);
+			 ds41f_plan_create(load->pack,
+					   &load->placement.plan_layout,
+					   &limits, &load->plan);
 	if (status == STATUS_OK) {
 		status = cards_open(load, options);
 		*does_not_fit_out = status == STATUS_OUT_OF_MEMORY;
@@ -597,15 +601,16 @@ load_run(struct load *load, struct options *options, uint64_t layers,
 	status = status != STATUS_OK ? status : engram_attach(load, run);
 	status = status != STATUS_OK ?
 			 status :
-			 load->model->arena_initialise(load->plan,
+			 load->model->arena_initialise((void *)load->plan,
 						       &backend_cuda_value,
 						       load->cards,
 						       WAIT_LIMIT_NANOSECONDS);
-	status = status != STATUS_OK ? status :
-				       load->model->program_prepare(
-					       load->plan, &backend_cuda_value,
-					       load->cards, load->descriptions,
-					       PROGRAM_THIN, 1, &load->program);
+	status = status != STATUS_OK ?
+			 status :
+			 load->model->program_prepare(
+				 (const void *)load->plan, &backend_cuda_value,
+				 load->cards, load->descriptions, PROGRAM_THIN,
+				 1, &load->program);
 	(void)printf(
 		"model_v41_teacher_forced_card_test: loaded in %.1f s, state set, program of %" PRIu32
 		" segments: "

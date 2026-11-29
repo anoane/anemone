@@ -1271,7 +1271,7 @@ static void card_run(uint32_t card_index, const struct replay_sources *sources)
     static struct test_linear_card card;
     static struct layout layout;
     struct ds41f_hyper_kernels_record kernels;
-    struct router_kernels_record
+    struct ds41f_router_kernels_record
 	    router_kernels; /* the families ds41f_dspark.h fills beside the hyper connection's */
     struct ds41f_attention_state_kernels state_kernels;
     struct ds41f_attention_core_kernels core_kernels;

@@ -1,12 +1,25 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* The EXL3 map descriptor (exl3_descriptor.h) against the model's EXL3 pack (ds41f_test_pack.h: layers 18 to 22 K2, the
- * others K3, as the 2.9 bpw map), written as the converter writes it beside a map file in a fresh folder: it holds with
- * each quality (none only with the opt-in), through a link to the map, with the tables or without them; each rule's
- * refusal is seen with its status and its line; with nothing beside the map, a pack the model lists as established is
- * served and any other only on the opt-in, whatever path opened it, while a descriptor beside it decides (none
- * refused, established served with its own reference, as model_data.sh writes it); and a pack with one
- * matrix of another width in a layer (a synthetic mixed pack) is described as such and refused by the uniform
- * descriptor. */
+/*
+ * exl3_descriptor_test: the EXL3 map descriptor (exl3_descriptor.h) and the run's map check (model_instance_map_check,
+ * model_registry.h) on the tests' function model (test_function_model.h), with no model of the build needed. Its
+ * pack's routed matrices are EXL3 of TEST_WIDTH, and the descriptor is written as the converter writes it beside a map
+ * file in a fresh folder, against the entry's EXL3 map model:
+ *   - each rule's refusal is seen with its status and its line, the binding to the open pack (its size, its header
+ *     digest, the tables' digest where they were read) included, and a model of a layer less;
+ *   - it holds with each quality (none only with the opt-in), through a link to the map, with the tables or without;
+ *   - what lies at the sidecar's place: a map path too long for it, a link to nothing, a folder, an empty file, one too
+ *     large, bytes that are not JSON;
+ *   - with nothing beside the map, a pack the model lists as established (its digest and its size together) is served
+ *     and any other only on the opt-in, whatever path opened it, while a descriptor beside it decides;
+ *   - the outside world failing through the fault points of the checking builds;
+ *   - a pack with one matrix of another width in a layer (the mixed pack) is described as such and refused by the
+ *     uniform descriptor; a pack of no EXL3 matrix is refused, naming the first routed matrix by the test model's
+ *     name (test_function_model_matrix_name);
+ *   - an instance: of the test model (not listed, then opted in), of an entry of no EXL3 map, bound to a pack of a
+ *     model the build does not carry, and of nothing.
+ * The tensor-core MoE's geometry, the registry's entries and a model's established packs are each model's tests'.
+ * A failure is one line on the standard error: the case, the status and the line expected.
+ */
 #include <inttypes.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -16,24 +29,25 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "engine/library/exl3/exl3_records.h"
-#include "engine/library/exl3/exl3_tc_records.h"
 #include "common/hooks.h"
-#include "engine/formats/exl3/exl3_descriptor.h"
-#include "models/model_registry.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
-#include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "common/sha256.h"
+#include "engine/formats/exl3/exl3_descriptor.h"
+#include "engine/formats/exl3/exl3_format.h"
+#include "models/model_registry.h"
+#include "support/test_function_model.h"
 
-#define TEST_TEXT_BYTES 262144u
+#define TEST_TEXT_BYTES 65536u
 #define TEST_LOG_BYTES 8192u
 #define TEST_PATH_BYTES 1024u
-#define K2_LAYERS \
-	UINT64_C( \
-		0x7C0000) /* ds41f_test_pack.c's: layers 18 to 22 hold K2, the others K3 */
-#define MIXED_LAYER 0u /* the mixed pack's: one w2 matrix K2 */
-#define NO_MIXED_LAYER DS41F_LAYERS
+/* the pack's routed matrices, and the mixed pack's one matrix of another width */
+#define TEST_EXPERT_BITS 3u
+#define TEST_WIDTH "K3"
+#define OTHER_EXPERT_BITS 2u
+#define OTHER_WIDTH "K2"
+#define MIXED_LAYER 0u /* the mixed pack's one matrix: layer 0's first w2 */
+#define MIXED_EXPERT 0u
+#define MIXED_KIND 1u
+#define NO_MIXED_LAYER TEST_FUNCTION_MODEL_LAYERS
 #define SOME_DIGEST \
 	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 #define HEX_PER_BYTE 2u
@@ -50,48 +64,32 @@
 #define PUT_FORMAT_PARAMETER 2
 #define PUT_VALUES_PARAMETER 3
 #define TABLES "the front end's tables"
-/* the tensor-core MoE's check: one field of the model's another value each, and its line */
-#define TC_LINE \
-	"exl3 descriptor: --exl3_tc_moe=1: the model " DS41F_MODEL_NAME "'s "
-#define TC_OTHER_HIDDEN 4096u
-#define TC_OTHER_ROUTES 8u
-#define TC_OTHER_EXPERTS 256u
-#define TC_OTHER_LAYERS 61u
-#define TC_OTHER_CONE_FIRST 3u
-#define TC_NARROW_CHUNKS 1536u /* 12 blocks of 128: 384 columns a rank */
-#define TC_WIDE_CHUNKS \
-	2560u /* 20 blocks: 640 columns at every rank, the i640 form, not the mixed alternation */
-#define TC_THREE_WIDE_CHUNKS 2432u /* 19 blocks: 512, 640, 640, 640 */
-#define TC_OFF_GRID 2300u /* no whole 128-column block split */
-#define ESTABLISHED                                                                 \
-	"{\"status\": \"established\", \"reference\": \"TP4_EXL3's default route, " \
-	"qualified by identity\"}"
-/* the reference model_data.sh gives the 2.9 bpw map's descriptor, the map the model lists as established */
-#define MODEL_DATA_REFERENCE                                                                                     \
-	"LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw @ 0be63c33, TP4_EXL3's default map: qualified by the " \
-	"release gates' TP4_EXL3 identity checks (RELEASE_NOTES.md) and its golden metrics "                     \
-	"(docs/results/GOLDEN_METRICS.md)"
+#define ARCHITECTURES "[\"TestFunctionModel\"]"
+#define REFERENCE "the test function model's map, qualified by this test"
+#define ESTABLISHED \
+	"{\"status\": \"established\", \"reference\": \"" REFERENCE "\"}"
+/* a descriptor's own reference beside a listed pack: it goes on the line, not the list's name */
+#define OWN_REFERENCE "a listed pack's descriptor, by its own reference"
+
+/* The refusals below spell the test model's numbers and the converter's multiplier */
+#define SPELLED_LAYERS 2u
+#define SPELLED_EXPERTS 4u
+#define SPELLED_HIDDEN 256u
+#define SPELLED_INTERMEDIATE 128u
+#define SPELLED_MULTIPLIER 0x83DCD12Du
+_Static_assert(TEST_FUNCTION_MODEL_LAYERS == SPELLED_LAYERS &&
+		       TEST_FUNCTION_MODEL_EXPERTS == SPELLED_EXPERTS &&
+		       TEST_FUNCTION_MODEL_HIDDEN == SPELLED_HIDDEN &&
+		       TEST_FUNCTION_MODEL_EXPERT_INNER == SPELLED_INTERMEDIATE,
+	       "the refusals' numbers are the test function model's");
+_Static_assert(EXL3_MUL1_MULTIPLIER == SPELLED_MULTIPLIER,
+	       "the refusals' multiplier is the converter's");
 
 struct text {
 	char bytes[TEST_TEXT_BYTES];
 	size_t used;
 	bool is_short;
 };
-
-static const struct exl3_descriptor_model model = {
-	.model_type = DS41F_CONFIG_MODEL_TYPE,
-	.layers = DS41F_LAYERS,
-	.experts_per_layer = DS41F_EXPERTS,
-	.hidden = DS41F_HIDDEN,
-	.intermediate = DS41F_EXPERT_INNER,
-	.matrices = { { "w1", DS41F_EXPERT_INNER, DS41F_HIDDEN },
-		      { "w2", DS41F_HIDDEN, DS41F_EXPERT_INNER },
-		      { "w3", DS41F_EXPERT_INNER, DS41F_HIDDEN } },
-	.routes_per_row = DS41F_EXPERTS_PER_ROW,
-	.cone_first_layer = DS41F_DECODER_FIRST_LAYER
-};
-static const char *const kinds[EXL3_DESCRIPTOR_MATRIX_KINDS] = { "w1", "w2",
-								 "w3" };
 
 /* The first old_text of the descriptor written as the converter writes it becomes new_text: one rule broken */
 struct refusal_case {
@@ -116,56 +114,61 @@ static const struct refusal_case refusals[] = {
 	  STATUS_INVALID_ARGUMENT, "quantiser has no source" },
 	{ "\"source\": \"test @ 0\"", "\"source\": \" \\t\"",
 	  STATUS_INVALID_ARGUMENT, "quantiser.source is \" \\t\", not a text" },
-	{ "\"model_type\": \"deepseek_v41\"", "\"model_type\": \"deepseek_v4\"",
-	  STATUS_UNSUPPORTED,
-	  "architecture.model_type is \"deepseek_v4\", the model's \"deepseek_v41\"" },
-	{ "\"model_type\": \"deepseek_v41\"", "\"model_type\": null",
-	  STATUS_UNSUPPORTED, "architecture.model_type is null" },
+	{ "\"model_type\": \"" TEST_FUNCTION_MODEL_FOLDER "\"",
+	  "\"model_type\": \"other_model\"", STATUS_UNSUPPORTED,
+	  "architecture.model_type is \"other_model\", the model's \"" TEST_FUNCTION_MODEL_FOLDER
+	  "\"" },
+	{ "\"model_type\": \"" TEST_FUNCTION_MODEL_FOLDER "\"",
+	  "\"model_type\": null", STATUS_UNSUPPORTED,
+	  "architecture.model_type is null" },
 	{ "\"0x83DCD12D\"", "\"0x83DCD12E\"", STATUS_UNSUPPORTED,
 	  "codebook.mul1_multiplier is \"0x83DCD12E\": this build decodes \"0x83DCD12D\"" },
-	{ "\"layers\": 40", "\"layers\": 41", STATUS_INVALID_ARGUMENT,
-	  "experts.layers is 41, the model's 40" },
-	{ "\"layers\": 40", "\"layers\": \"40\"", STATUS_INVALID_ARGUMENT,
-	  "experts.layers is \"40\", not a whole number" },
-	{ "\"experts_per_layer\": 384", "\"experts_per_layer\": 256",
+	{ "\"layers\": 2", "\"layers\": 3", STATUS_INVALID_ARGUMENT,
+	  "experts.layers is 3, the model's 2" },
+	{ "\"layers\": 2", "\"layers\": \"2\"", STATUS_INVALID_ARGUMENT,
+	  "experts.layers is \"2\", not a whole number" },
+	{ "\"experts_per_layer\": 4", "\"experts_per_layer\": 8",
 	  STATUS_INVALID_ARGUMENT,
-	  "experts.experts_per_layer is 256, the model's 384" },
-	{ "\"hidden\": 5120", "\"hidden\": 4096", STATUS_INVALID_ARGUMENT,
-	  "experts.hidden is 4096, the model's 5120" },
-	{ "\"intermediate\": 2304", "\"intermediate\": 2048",
+	  "experts.experts_per_layer is 8, the model's 4" },
+	{ "\"hidden\": 256", "\"hidden\": 512", STATUS_INVALID_ARGUMENT,
+	  "experts.hidden is 512, the model's 256" },
+	{ "\"intermediate\": 128", "\"intermediate\": 64",
 	  STATUS_INVALID_ARGUMENT,
-	  "experts.intermediate is 2048, the model's 2304" },
-	{ "\"w2\": [5120, 2304]", "\"w2\": [2304, 5120]",
-	  STATUS_INVALID_ARGUMENT,
-	  "experts.matrices.w2 is 2304, the model's 5120" },
-	{ "\"w2\": [5120, 2304]", "\"w2\": [5120, 2304, 1]",
+	  "experts.intermediate is 64, the model's 128" },
+	{ "\"w2\": [256, 128]", "\"w2\": [128, 256]", STATUS_INVALID_ARGUMENT,
+	  "experts.matrices.w2 is 128, the model's 256" },
+	{ "\"w2\": [256, 128]", "\"w2\": [256, 128, 1]",
 	  STATUS_INVALID_ARGUMENT,
 	  "experts.matrices.w2 is not [outputs, inputs]" },
-	{ "\"w2\": [5120, 2304]", "\"w2\": [5120]", STATUS_INVALID_ARGUMENT,
+	{ "\"w2\": [256, 128]", "\"w2\": [256]", STATUS_INVALID_ARGUMENT,
 	  "experts.matrices.w2 is not [outputs, inputs]" },
-	{ "\"0\": {\"w1\": {\"K3\": 384}", "\"0\": {\"w1\": {\"K3\": 383}",
+	{ "\"w2\": [256, 128]", "\"w2\": 256", STATUS_INVALID_ARGUMENT,
+	  "experts.matrices.w2 is not [outputs, inputs]" },
+	{ "\"0\": {\"w1\": {\"K3\": 4}", "\"0\": {\"w1\": {\"K3\": 3}",
 	  STATUS_INVALID_ARGUMENT,
-	  "widths.0.w1 gives 383 of K3, the pack holds 384" },
-	{ "\"0\": {\"w1\": {\"K3\": 384}", "\"0\": {\"w1\": {\"K2\": 384}",
+	  "widths.0.w1 gives 3 of K3, the pack holds 4" },
+	{ "\"0\": {\"w1\": {\"K3\": 4}", "\"0\": {\"w1\": {\"K2\": 4}",
 	  STATUS_INVALID_ARGUMENT,
-	  "widths.0.w1 gives 384 of K2, the pack holds 0" },
-	{ "\"0\": {\"w1\": {\"K3\": 384}", "\"0\": {\"w1\": {\"K9\": 384}",
+	  "widths.0.w1 gives 4 of K2, the pack holds 0" },
+	{ "\"0\": {\"w1\": {\"K3\": 4}", "\"0\": {\"w1\": {\"K9\": 4}",
 	  STATUS_INVALID_ARGUMENT, "widths.0.w1: \"K9\" names no EXL3 width" },
-	{ "\"0\": {\"w1\": {\"K3\": 384}", "\"0\": {\"w1\": {\"K3\": 0}",
+	{ "\"0\": {\"w1\": {\"K3\": 4}", "\"0\": {\"w1\": {\"K3\": 0}",
 	  STATUS_INVALID_ARGUMENT, "widths.0.w1.K3 is 0" },
+	{ "{\"w1\": {\"K3\": 4}", "{\"w1\": 4", STATUS_INVALID_ARGUMENT,
+	  "widths.0.w1 is 4, not an object" },
 	{ "\"0\": {", "\"00\": {", STATUS_INVALID_ARGUMENT,
-	  "widths holds the layer \"00\": the model's are 0 to 39" },
-	{ "\"39\": {", "\"40\": {", STATUS_INVALID_ARGUMENT,
-	  "widths holds the layer \"40\": the model's are 0 to 39" },
+	  "widths holds the layer \"00\": the model's are 0 to 1" },
+	{ "\"1\": {", "\"2\": {", STATUS_INVALID_ARGUMENT,
+	  "widths holds the layer \"2\": the model's are 0 to 1" },
 	{ "\"w2\": {\"K3\"", "\"w4\": {\"K3\"", STATUS_INVALID_ARGUMENT,
 	  "widths.0 holds \"w4\", which it does not define" },
-	{ "\"matrices\": {\"K2\": 5760", "\"matrices\": {\"K2\": 5761",
+	{ "\"matrices\": {\"K3\": 24", "\"matrices\": {\"K3\": 25",
 	  STATUS_INVALID_ARGUMENT,
-	  "widths_summary.matrices gives 5761 of K2, widths 5760" },
-	{ "\"matrices\": {\"K2\"", "\"matrices\": {\"mixed\": 1, \"K2\"",
+	  "widths_summary.matrices gives 25 of K3, widths 24" },
+	{ "\"matrices\": {\"K3\"", "\"matrices\": {\"mixed\": 1, \"K3\"",
 	  STATUS_INVALID_ARGUMENT,
 	  "widths_summary.matrices gives 1 of mixed, widths 0" },
-	{ "\"layers\": {\"K2\": 5", "\"layers\": {\"K2\": 5, \"mixed\": 1",
+	{ "\"layers\": {\"K3\": 2", "\"layers\": {\"K3\": 2, \"mixed\": 1",
 	  STATUS_INVALID_ARGUMENT,
 	  "widths_summary.layers gives 1 of mixed, widths 0" },
 	{ "\"codebook\": {\"mul1_multiplier\": \"0x83DCD12D\"}",
@@ -174,20 +177,26 @@ static const struct refusal_case refusals[] = {
 	{ "\"format_version\": 1,", "\"format_version\": 1, \"extra\": 1,",
 	  STATUS_INVALID_ARGUMENT,
 	  "the descriptor holds \"extra\", which it does not define" },
-	{ "{\"w1\": {\"K3\": 384}", "{\"w1\": 384", STATUS_INVALID_ARGUMENT,
-	  "widths.0.w1 is 384, not an object" },
-	{ "\"w2\": [5120, 2304]", "\"w2\": 5120", STATUS_INVALID_ARGUMENT,
-	  "experts.matrices.w2 is not [outputs, inputs]" },
 	{ "\"status\": \"established\"", "\"status\": \"measured\"",
 	  STATUS_UNSUPPORTED,
 	  "quality.status is \"measured\": this build serves none, established and recorded" },
 	{ "\"quality\": {\"status\": \"established\", ", "\"quality\": {",
 	  STATUS_INVALID_ARGUMENT, "quality has no status" },
-	{ "\"reference\": \"TP4_EXL3",
-	  "\"reference\": \"\", \"was\": \"TP4_EXL3", STATUS_INVALID_ARGUMENT,
+	{ "\"reference\": \"the test",
+	  "\"reference\": \"\", \"was\": \"the test", STATUS_INVALID_ARGUMENT,
 	  "quality holds \"was\", which it does not define" },
 };
 
+/* another naming of the routed matrices than the model's */
+static int other_tensor_name(char *name, size_t bytes, uint32_t layer,
+			     uint32_t expert, const char *kind)
+{
+	return snprintf(name, bytes, "experts.%" PRIu32 ".%" PRIu32 ".%s",
+			layer, expert, kind);
+}
+
+/* The entry's EXL3 map model (test_function_model_entry.exl3), set before any case */
+static const struct exl3_descriptor_model *model;
 static char folder[TEST_PATH_BYTES], map[TEST_PATH_BYTES],
 	sidecar[TEST_PATH_BYTES], linked_map[TEST_PATH_BYTES],
 	capture[TEST_PATH_BYTES];
@@ -226,21 +235,15 @@ static void digest_text(const void *bytes, size_t count,
 	text[DIGEST_DIGITS] = '\0';
 }
 
-static const char *layer_width(uint32_t layer)
-{
-	return (K2_LAYERS >> layer & 1u) != 0 ? "K2" : "K3";
-}
-
-/* The descriptor of the model's EXL3 pack as the converter writes it, its members in the converter's order: its first
- * layers (all but for one case), and mixed_layer's w2 with one K2 matrix (none at NO_MIXED_LAYER); widths, when not
- * NULL, in place of the widths object */
+/* The descriptor of the test model's pack as the converter writes it, its members in the converter's order: its first
+ * layers (all but for one case), each matrix of TEST_WIDTH but mixed_layer's first w2 of OTHER_WIDTH (none at
+ * NO_MIXED_LAYER); widths, when not NULL, in place of the widths object */
 static void descriptor_write_widths(struct text *text,
 				    const struct pack_header *header,
 				    uint32_t layers, uint32_t mixed_layer,
 				    const char *tables_digest,
 				    const char *quality, const char *widths)
 {
-	uint64_t k2_matrices = 0, k2_layers = 0, k3_layers = 0;
 	text->used = 0;
 	text->is_short = false;
 	put(text,
@@ -251,52 +254,55 @@ static void descriptor_write_widths(struct text *text,
 	    SOME_DIGEST, header->tables_byte_count, header->file_byte_count,
 	    header->header_digest, header->tables_digest);
 	put(text,
-	    " \"architecture\": {\"model_type\": \"deepseek_v41\", \"architectures\": [\"DeepseekV41ForCausalLM\"], "
-	    "\"config_sha256\": \"%s\"},\n \"quantiser\": {\"source\": \"test @ 0\", \"index_sha256\": \"%s\", "
-	    "\"quantization_config_sha256\": \"%s\"},\n \"codebook\": {\"mul1_multiplier\": \"0x83DCD12D\"},\n"
+	    " \"architecture\": {\"model_type\": \"%s\", \"architectures\": " ARCHITECTURES
+	    ", \"config_sha256\": \"%s\"},\n \"quantiser\": {\"source\": \"test @ 0\", \"index_sha256\": \"%s\", "
+	    "\"quantization_config_sha256\": \"%s\"},\n \"codebook\": {\"mul1_multiplier\": \"0x%08X\"},\n"
 	    " \"front_end_tables_sha256\": %s,\n",
-	    SOME_DIGEST, SOME_DIGEST, SOME_DIGEST, tables_digest);
+	    model->model_type, SOME_DIGEST, SOME_DIGEST, SOME_DIGEST,
+	    (unsigned)EXL3_MUL1_MULTIPLIER, tables_digest);
 	put(text,
 	    " \"experts\": {\"layers\": %" PRIu32
-	    ", \"experts_per_layer\": %u, \"hidden\": %u, \"intermediate\": %u, "
-	    "\"matrices\": {\"w1\": [%u, %u], \"w2\": [%u, %u], \"w3\": [%u, %u]}},\n \"widths\": %s",
-	    layers, DS41F_EXPERTS, DS41F_HIDDEN, DS41F_EXPERT_INNER,
-	    DS41F_EXPERT_INNER, DS41F_HIDDEN, DS41F_HIDDEN, DS41F_EXPERT_INNER,
-	    DS41F_EXPERT_INNER, DS41F_HIDDEN, widths != NULL ? widths : "{");
-	for (uint32_t layer = 0; layer < layers; layer++) {
-		if (widths == NULL)
-			put(text, "%s\"%" PRIu32 "\": {",
-			    layer != 0 ? ", " : "", layer);
-		for (uint32_t kind = 0;
-		     widths == NULL && kind < EXL3_DESCRIPTOR_MATRIX_KINDS;
+	    ", \"experts_per_layer\": %" PRIu32 ", \"hidden\": %" PRIu32
+	    ", \"intermediate\": %" PRIu32 ", \"matrices\": {",
+	    layers, model->experts_per_layer, model->hidden,
+	    model->intermediate);
+	for (uint32_t kind = 0; kind < EXL3_DESCRIPTOR_MATRIX_KINDS; kind++)
+		put(text, "%s\"%s\": [%" PRIu32 ", %" PRIu32 "]",
+		    kind != 0 ? ", " : "", model->matrices[kind].kind,
+		    model->matrices[kind].outputs,
+		    model->matrices[kind].inputs);
+	put(text, "}},\n \"widths\": %s", widths != NULL ? widths : "{");
+	for (uint32_t layer = 0; widths == NULL && layer < layers; layer++) {
+		put(text, "%s\"%" PRIu32 "\": {", layer != 0 ? ", " : "",
+		    layer);
+		for (uint32_t kind = 0; kind < EXL3_DESCRIPTOR_MATRIX_KINDS;
 		     kind++)
-			if (layer == mixed_layer && kind == 1u)
-				put(text, ", \"%s\": {\"%s\": %u, \"K2\": 1}",
-				    kinds[kind], layer_width(layer),
-				    DS41F_EXPERTS - 1u);
+			if (layer == mixed_layer && kind == MIXED_KIND)
+				put(text,
+				    "%s\"%s\": {\"" TEST_WIDTH "\": %" PRIu32
+				    ", \"" OTHER_WIDTH "\": 1}",
+				    kind != 0 ? ", " : "",
+				    model->matrices[kind].kind,
+				    model->experts_per_layer - 1u);
 			else
-				put(text, "%s\"%s\": {\"%s\": %u}",
-				    kind != 0 ? ", " : "", kinds[kind],
-				    layer_width(layer), DS41F_EXPERTS);
-		if (widths == NULL)
-			put(text, "}");
-		const bool is_k2 = (K2_LAYERS >> layer & 1u) != 0;
-		k2_matrices += is_k2 ? (uint64_t)DS41F_EXPERTS *
-					       EXL3_DESCRIPTOR_MATRIX_KINDS :
-				       0u;
-		k2_layers += is_k2 ? 1u : 0u;
-		k3_layers += !is_k2 && layer != mixed_layer ? 1u : 0u;
+				put(text,
+				    "%s\"%s\": {\"" TEST_WIDTH "\": %" PRIu32
+				    "}",
+				    kind != 0 ? ", " : "",
+				    model->matrices[kind].kind,
+				    model->experts_per_layer);
+		put(text, "}");
 	}
 	const uint64_t mixed = mixed_layer < layers ? 1u : 0u;
-	const uint64_t k3_matrices = (uint64_t)layers * DS41F_EXPERTS *
-					     EXL3_DESCRIPTOR_MATRIX_KINDS -
-				     k2_matrices - mixed;
+	const uint64_t matrices = (uint64_t)layers * model->experts_per_layer *
+				  EXL3_DESCRIPTOR_MATRIX_KINDS;
 	put(text,
-	    "%s,\n \"widths_summary\": {\"matrices\": {\"K2\": %" PRIu64
-	    ", \"K3\": %" PRIu64 "}, \"layers\": {\"K2\": %" PRIu64
-	    ", \"K3\": %" PRIu64 "%s}},\n \"quality\": %s\n}\n",
-	    widths != NULL ? "" : "}", k2_matrices + mixed, k3_matrices,
-	    k2_layers, k3_layers, mixed != 0 ? ", \"mixed\": 1" : "", quality);
+	    "%s,\n \"widths_summary\": {\"matrices\": {%s\"" TEST_WIDTH
+	    "\": %" PRIu64 "}, \"layers\": {\"" TEST_WIDTH "\": %" PRIu64
+	    "%s}},\n \"quality\": %s\n}\n",
+	    widths != NULL ? "" : "}",
+	    mixed != 0 ? "\"" OTHER_WIDTH "\": 1, " : "", matrices - mixed,
+	    layers - mixed, mixed != 0 ? ", \"mixed\": 1" : "", quality);
 }
 
 static void descriptor_write(struct text *text,
@@ -428,7 +434,7 @@ static void refusal_cases(const struct pack_record *pack)
 	(void)snprintf(tables_digest, sizeof(tables_digest), "\"%s\"", tables);
 	for (size_t index = 0; index < sizeof(refusals) / sizeof(refusals[0]);
 	     index++) {
-		descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER,
+		descriptor_write(text, header, model->layers, NO_MIXED_LAYER,
 				 tables_digest, ESTABLISHED);
 		if (!replaced(text, refusals[index].old_text,
 			      refusals[index].new_text)) {
@@ -439,11 +445,11 @@ static void refusal_cases(const struct pack_record *pack)
 			failures++;
 			continue;
 		}
-		expect(refusals[index].line, text, map, pack, &model, true,
+		expect(refusals[index].line, text, map, pack, model, true,
 		       false, refusals[index].status, refusals[index].line);
 	}
 	/* the binding to the open pack: its size and header digest */
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER,
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER,
 			 tables_digest, ESTABLISHED);
 	(void)snprintf(old_text, sizeof(old_text),
 		       "\"logical_bytes\": %" PRIu64, header->file_byte_count);
@@ -452,9 +458,9 @@ static void refusal_cases(const struct pack_record *pack)
 		       header->file_byte_count + PACK_BLOCK_BYTES);
 	if (!replaced(text, old_text, new_text))
 		failures++;
-	expect("another size", text, map, pack, &model, true, false,
+	expect("another size", text, map, pack, model, true, false,
 	       STATUS_INVALID_ARGUMENT, "map.logical_bytes is");
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER,
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER,
 			 tables_digest, ESTABLISHED);
 	(void)snprintf(old_text, sizeof(old_text),
 		       "\"pack_header_digest\": %" PRIu64,
@@ -464,38 +470,38 @@ static void refusal_cases(const struct pack_record *pack)
 		       header->header_digest ^ 1u);
 	if (!replaced(text, old_text, new_text))
 		failures++;
-	expect("another pack", text, map, pack, &model, true, false,
+	expect("another pack", text, map, pack, model, true, false,
 	       STATUS_INVALID_ARGUMENT, "map.pack_header_digest is");
 	/* the tables: another digest is refused where the tables were read, and not checked where they were not */
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER,
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER,
 			 "\"" SOME_DIGEST "\"", ESTABLISHED);
-	expect("other tables", text, map, pack, &model, true, false,
+	expect("other tables", text, map, pack, model, true, false,
 	       STATUS_INVALID_ARGUMENT,
 	       "front_end_tables_sha256 is \"" SOME_DIGEST "\", the tables'");
-	expect("other tables, not read", text, map, pack, &model, false, false,
+	expect("other tables, not read", text, map, pack, model, false, false,
 	       STATUS_OK, "quality established");
 	/* a layer short */
-	descriptor_write(text, header, DS41F_LAYERS - 1u, NO_MIXED_LAYER,
+	descriptor_write(text, header, model->layers - 1u, NO_MIXED_LAYER,
 			 tables_digest, ESTABLISHED);
-	(void)snprintf(old_text, sizeof(old_text), "\"layers\": %u",
-		       DS41F_LAYERS - 1u);
-	(void)snprintf(new_text, sizeof(new_text), "\"layers\": %u",
-		       DS41F_LAYERS);
+	(void)snprintf(old_text, sizeof(old_text), "\"layers\": %" PRIu32,
+		       model->layers - 1u);
+	(void)snprintf(new_text, sizeof(new_text), "\"layers\": %" PRIu32,
+		       model->layers);
 	if (!replaced(text, old_text, new_text))
 		failures++;
-	expect("a layer short", text, map, pack, &model, true, false,
-	       STATUS_INVALID_ARGUMENT, "widths gives 39 layers, the model 40");
+	expect("a layer short", text, map, pack, model, true, false,
+	       STATUS_INVALID_ARGUMENT, "widths gives 1 layers, the model 2");
 	/* the model of one layer less: the pack's last layer holds EXL3 matrices no routed expert of it has */
-	struct exl3_descriptor_model shorter = model;
-	shorter.layers = DS41F_LAYERS - 1u;
-	descriptor_write(text, header, DS41F_LAYERS - 1u, NO_MIXED_LAYER,
+	struct exl3_descriptor_model shorter = *model;
+	shorter.layers = model->layers - 1u;
+	descriptor_write(text, header, model->layers - 1u, NO_MIXED_LAYER,
 			 tables_digest, ESTABLISHED);
 	expect("EXL3 matrices beyond the model's", text, map, pack, &shorter,
 	       true, false, STATUS_INVALID_ARGUMENT,
-	       "the pack holds 46080 EXL3 matrices, the model's routed experts 44928");
-	descriptor_write_widths(text, header, DS41F_LAYERS, NO_MIXED_LAYER,
+	       "the pack holds 24 EXL3 matrices, the model's routed experts 12");
+	descriptor_write_widths(text, header, model->layers, NO_MIXED_LAYER,
 				tables_digest, ESTABLISHED, "[]");
-	expect("widths not an object", text, map, pack, &model, true, false,
+	expect("widths not an object", text, map, pack, model, true, false,
 	       STATUS_INVALID_ARGUMENT, "widths is not an object");
 	free(text);
 }
@@ -514,99 +520,110 @@ static void quality_cases(const struct pack_record *pack)
 		return;
 	}
 	digest_text(capture_bytes, strlen(capture_bytes), digest);
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 ESTABLISHED);
-	expect("established", text, map, pack, &model, true, false, STATUS_OK,
-	       "widths K2 5760, K3 40320, quality established (TP4_EXL3's default route");
-	expect("established, through a link", NULL, linked_map, pack, &model,
+	expect("established", text, map, pack, model, true, false, STATUS_OK,
+	       "widths " TEST_WIDTH " 24, quality established (" REFERENCE
+	       ")\n");
+	expect("established, through a link", NULL, linked_map, pack, model,
 	       true, false, STATUS_OK, "quality established");
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	/* the model's names of its routed matrices are the ones read: another naming finds none, and none is refused */
+	struct exl3_descriptor_model renamed = *model;
+	renamed.expert_tensor_name = other_tensor_name;
+	expect("routed matrices of another name", text, map, pack, &renamed,
+	       true, false, STATUS_INVALID_ARGUMENT,
+	       "the pack holds no EXL3 matrix experts.0.0.w1 of (");
+	renamed.expert_tensor_name = NULL;
+	expect("no names of the routed matrices", text, map, pack, &renamed,
+	       true, false, STATUS_INVALID_ARGUMENT, "");
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 "{\"status\": \"none\"}");
-	expect("none", text, map, pack, &model, true, false, STATUS_UNSUPPORTED,
+	expect("none", text, map, pack, model, true, false, STATUS_UNSUPPORTED,
 	       "quality none: no NLL/PPL capture or qualification covers the map");
-	expect("none, opted in", text, map, pack, &model, true, true, STATUS_OK,
+	expect("none, opted in", text, map, pack, model, true, true, STATUS_OK,
 	       "quality none (" EXL3_DESCRIPTOR_OPT_IN ": no quality claim)");
-	expect("none, opted in, the whole line's end", text, map, pack, &model,
+	expect("none, opted in, the whole line's end", text, map, pack, model,
 	       false, true, STATUS_OK,
-	       ": deepseek_v41, test @ 0, widths K2 5760, K3 40320, quality none (" EXL3_DESCRIPTOR_OPT_IN
+	       ": " TEST_FUNCTION_MODEL_FOLDER ", test @ 0, widths " TEST_WIDTH
+	       " 24, quality none (" EXL3_DESCRIPTOR_OPT_IN
 	       ": no quality claim)\n");
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 "{\"status\": \"none\", \"reference\": \"x\"}");
-	expect("none with a reference", text, map, pack, &model, true, true,
+	expect("none with a reference", text, map, pack, model, true, true,
 	       STATUS_INVALID_ARGUMENT,
 	       "quality holds \"reference\", which it does not define");
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 "{\"status\": \"established\", \"reference\": \"\"}");
-	expect("established without a reference", text, map, pack, &model, true,
+	expect("established without a reference", text, map, pack, model, true,
 	       false, STATUS_INVALID_ARGUMENT,
 	       "quality.reference is \"\", not a text");
 	descriptor_write(
-		text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+		text, header, model->layers, NO_MIXED_LAYER, "null",
 		"{\"status\": \"established\", \"reference\": \" \\n \"}");
-	expect("established by a reference of spaces", text, map, pack, &model,
+	expect("established by a reference of spaces", text, map, pack, model,
 	       true, false, STATUS_INVALID_ARGUMENT,
 	       "quality.reference is \" \\n \", not a text");
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 "\"none\"");
-	expect("quality not an object", text, map, pack, &model, true, true,
+	expect("quality not an object", text, map, pack, model, true, true,
 	       STATUS_INVALID_ARGUMENT, "quality is \"none\", not an object");
 	(void)snprintf(
 		quality, sizeof(quality),
 		"{\"status\": \"recorded\", \"record\": \"%s\", \"sha256\": \"%s\"}",
 		capture, digest);
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 quality);
-	expect("recorded", text, map, pack, &model, true, false, STATUS_OK,
+	expect("recorded", text, map, pack, model, true, false, STATUS_OK,
 	       "quality recorded (");
 	(void)snprintf(
 		quality, sizeof(quality),
 		"{\"status\": \"recorded\", \"record\": \"%s\", \"sha256\": \"" SOME_DIGEST
 		"\"}",
 		capture);
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 quality);
-	expect("recorded, another capture", text, map, pack, &model, true,
-	       false, STATUS_INVALID_ARGUMENT,
+	expect("recorded, another capture", text, map, pack, model, true, false,
+	       STATUS_INVALID_ARGUMENT,
 	       "quality.sha256 is \"" SOME_DIGEST "\", the record's");
 	(void)snprintf(
 		quality, sizeof(quality),
 		"{\"status\": \"recorded\", \"record\": \"%s.missing\", \"sha256\": \"%s\"}",
 		capture, digest);
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 quality);
-	expect("recorded, no capture", text, map, pack, &model, true, false,
+	expect("recorded, no capture", text, map, pack, model, true, false,
 	       STATUS_INPUT_OUTPUT_ERROR,
 	       ".missing cannot be opened: No such file or directory");
 	(void)snprintf(
 		quality, sizeof(quality),
 		"{\"status\": \"recorded\", \"record\": \"%s\", \"sha256\": \"xyz\"}",
 		capture);
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 quality);
-	expect("recorded, no SHA-256", text, map, pack, &model, true, false,
+	expect("recorded, no SHA-256", text, map, pack, model, true, false,
 	       STATUS_INVALID_ARGUMENT,
 	       "quality.sha256 is \"xyz\", the record's");
 	(void)snprintf(quality, sizeof(quality),
 		       "{\"status\": \"recorded\", \"record\": \"%s\"}",
 		       capture);
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 quality);
-	expect("recorded without its sha256", text, map, pack, &model, true,
+	expect("recorded without its sha256", text, map, pack, model, true,
 	       false, STATUS_INVALID_ARGUMENT, "quality has no sha256");
 	(void)snprintf(
 		quality, sizeof(quality),
 		"{\"status\": \"recorded\", \"record\": \"capture.json\", \"sha256\": \"%s\"}",
 		digest);
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 quality);
-	expect("recorded, a relative path", text, map, pack, &model, true,
-	       false, STATUS_INVALID_ARGUMENT,
+	expect("recorded, a relative path", text, map, pack, model, true, false,
+	       STATUS_INVALID_ARGUMENT,
 	       "quality.record is \"capture.json\", not an absolute path");
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 ESTABLISHED);
-	if (!replaced(text, "[\"DeepseekV41ForCausalLM\"]", "null"))
+	if (!replaced(text, ARCHITECTURES, "null"))
 		failures++;
-	expect("no architectures", text, map, pack, &model, false, false,
+	expect("no architectures", text, map, pack, model, false, false,
 	       STATUS_OK, "quality established");
 	(void)unlink(capture);
 	free(text);
@@ -624,7 +641,7 @@ static void file_cases(const struct pack_record *pack)
 		long_map[0] = '/';
 		long_map[PATH_MAX - strlen(EXL3_DESCRIPTOR_SUFFIX)] = '\0';
 		expect("a map path too long for its sidecar", NULL, long_map,
-		       pack, &model, true, false, STATUS_INVALID_ARGUMENT,
+		       pack, model, true, false, STATUS_INVALID_ARGUMENT,
 		       "is too long for its sidecar");
 	} else
 		failures++;
@@ -633,29 +650,29 @@ static void file_cases(const struct pack_record *pack)
 	(void)snprintf(missing, sizeof(missing), "%s/missing", folder);
 	if (symlink(missing, sidecar) != 0)
 		failures++;
-	expect("a link to nothing", NULL, map, pack, &model, true, false,
+	expect("a link to nothing", NULL, map, pack, model, true, false,
 	       STATUS_INPUT_OUTPUT_ERROR,
 	       "the file cannot be opened: No such file or directory");
 	(void)unlink(sidecar);
 	if (mkdir(sidecar, S_IRWXU) != 0)
 		failures++;
-	expect("a folder", NULL, map, pack, &model, true, false,
+	expect("a folder", NULL, map, pack, model, true, false,
 	       STATUS_INVALID_ARGUMENT,
 	       "the file is not a regular file of at most 1048576 bytes");
 	(void)rmdir(sidecar);
 	if (!file_put(sidecar, "", 0u))
 		failures++;
-	expect("empty", NULL, map, pack, &model, true, false,
+	expect("empty", NULL, map, pack, model, true, false,
 	       STATUS_INVALID_ARGUMENT, "not one JSON object");
 	if (large == NULL ||
 	    !file_put(sidecar, large, EXL3_DESCRIPTOR_MOST_BYTES + 1u))
 		failures++;
-	expect("too large", NULL, map, pack, &model, true, false,
+	expect("too large", NULL, map, pack, model, true, false,
 	       STATUS_INVALID_ARGUMENT,
 	       "the file is not a regular file of at most 1048576 bytes");
 	if (large == NULL || !file_put(sidecar, large, PACK_BLOCK_BYTES))
 		failures++;
-	expect("not JSON", NULL, map, pack, &model, true, false,
+	expect("not JSON", NULL, map, pack, model, true, false,
 	       STATUS_INVALID_ARGUMENT, "not one JSON object");
 	(void)unlink(sidecar);
 	free(large);
@@ -668,10 +685,10 @@ static void absent_at(const char *path, const struct pack_record *pack,
 	expect("absent, listed", NULL, path, pack, listed, true, false,
 	       STATUS_OK,
 	       ".descriptor.json: the established pack test (header digest");
-	expect("absent, not listed", NULL, path, pack, &model, true, false,
+	expect("absent, not listed", NULL, path, pack, model, true, false,
 	       STATUS_UNSUPPORTED,
 	       ".descriptor.json: none here, and the pack (header digest");
-	expect("absent, not listed, opted in", NULL, path, pack, &model, true,
+	expect("absent, not listed, opted in", NULL, path, pack, model, true,
 	       true, STATUS_OK, "not list as established (header digest");
 }
 
@@ -690,7 +707,7 @@ static void absent_cases(const struct pack_record *pack)
 		{ "another digest", header->header_digest ^ 1u,
 		  header->file_byte_count }
 	};
-	struct exl3_descriptor_model listed = model, mismatched = model;
+	struct exl3_descriptor_model listed = *model, mismatched = *model;
 	listed.established = packs;
 	listed.established_count = 1u;
 	mismatched.established = &packs[1];
@@ -732,23 +749,23 @@ static void absent_cases(const struct pack_record *pack)
 	expect("absent, listed by its digest or its size alone", NULL, map,
 	       pack, &mismatched, true, false, STATUS_UNSUPPORTED,
 	       "is not listed as established");
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 "{\"status\": \"none\"}");
 	expect("none beside a listed pack", text, map, pack, &listed, true,
 	       false, STATUS_UNSUPPORTED, "quality none: no NLL/PPL capture");
-	descriptor_write(text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
+	descriptor_write(text, header, model->layers, NO_MIXED_LAYER, "null",
 			 ESTABLISHED);
-	expect("established beside a pack not listed", text, map, pack, &model,
+	expect("established beside a pack not listed", text, map, pack, model,
 	       true, false, STATUS_OK, "quality established");
-	/* the descriptor model_data.sh writes, beside a pack the model lists: the sidecar is read and its own
-	 * quality and reference go on the line, not the list's name */
+	/* a descriptor beside a pack the model lists: the sidecar is read and its own quality and reference go on the
+	 * line, not the list's name */
 	descriptor_write(
-		text, header, DS41F_LAYERS, NO_MIXED_LAYER, "null",
-		"{\"status\": \"established\", \"reference\": \"" MODEL_DATA_REFERENCE
+		text, header, model->layers, NO_MIXED_LAYER, "null",
+		"{\"status\": \"established\", \"reference\": \"" OWN_REFERENCE
 		"\"}");
 	expect("established beside a listed pack", text, map, pack, &listed,
 	       true, false, STATUS_OK,
-	       "quality established (" MODEL_DATA_REFERENCE ")\n");
+	       "quality established (" OWN_REFERENCE ")\n");
 	(void)unlink(sidecar);
 	(void)unlink(replica);
 	for (uint32_t index = 0; index < TEST_EDGE_NAMES; index++)
@@ -802,13 +819,13 @@ static void fault_cases(const struct pack_record *pack)
 		capture, digest);
 	for (size_t index = 0; index < sizeof(faults) / sizeof(faults[0]);
 	     index++) {
-		descriptor_write(text, pack_header_of(pack), DS41F_LAYERS,
+		descriptor_write(text, pack_header_of(pack), model->layers,
 				 NO_MIXED_LAYER, "null",
 				 faults[index].recorded ? quality :
 							  ESTABLISHED);
 		if (!fault_arm(faults[index].name, faults[index].call))
 			failures++;
-		expect(faults[index].line, text, map, pack, &model, true, false,
+		expect(faults[index].line, text, map, pack, model, true, false,
 		       faults[index].status, faults[index].line);
 		if (fault_disarm() < faults[index].call) {
 			(void)fprintf(
@@ -826,54 +843,59 @@ static void fault_cases(const struct pack_record *pack)
 #endif
 }
 
-/* The synthetic mixed pack: layer 0's first w2 matrix K2 in a K3 layer. Its own descriptor holds, with a mixed layer;
- * the uniform one is refused at that layer and kind. */
+/* The mixed pack: layer 0's first w2 matrix of OTHER_WIDTH in a layer of TEST_WIDTH. Its own descriptor holds, with
+ * a mixed layer; the uniform one is refused at that layer and kind. */
 static void mixed_cases(void)
 {
+	static const struct test_function_model_matrix mixed = { MIXED_LAYER,
+								 MIXED_EXPERT,
+								 MIXED_KIND };
 	struct pack_record *pack = NULL;
 	struct text *const text = malloc(sizeof(*text));
-	const struct ds41f_test_model_v41_change change = {
-		DS41F_TEST_MODEL_V41_CHANGE_EXL3,
-		"layers.0.ffn.experts.0.w2.weight", EXL3_K2
-	};
-	if (text == NULL ||
-	    ds41f_test_model_v41_pack_open(change, &pack) != STATUS_OK) {
+	if (text == NULL || test_function_model_mixed_pack_open(
+				    TEST_EXPERT_BITS, mixed, OTHER_EXPERT_BITS,
+				    &pack) != STATUS_OK) {
 		failures++;
 		free(text);
 		return;
 	}
-	descriptor_write(text, pack_header_of(pack), DS41F_LAYERS, MIXED_LAYER,
+	descriptor_write(text, pack_header_of(pack), model->layers, MIXED_LAYER,
 			 "null", ESTABLISHED);
-	expect("the mixed pack", text, map, pack, &model, true, false,
-	       STATUS_OK, "widths K2 5761, K3 40319");
-	descriptor_write(text, pack_header_of(pack), DS41F_LAYERS,
+	expect("the mixed pack", text, map, pack, model, true, false, STATUS_OK,
+	       "widths " OTHER_WIDTH " 1, " TEST_WIDTH " 23");
+	descriptor_write(text, pack_header_of(pack), model->layers,
 			 NO_MIXED_LAYER, "null", ESTABLISHED);
-	expect("the mixed pack, uniformly described", text, map, pack, &model,
+	expect("the mixed pack, uniformly described", text, map, pack, model,
 	       true, false, STATUS_INVALID_ARGUMENT,
-	       "widths.0.w2 gives 0 of K2, the pack holds 1");
+	       "widths.0.w2 gives 0 of " OTHER_WIDTH ", the pack holds 1");
 	pack_close(pack);
 	free(text);
 }
 
-/* A routed matrix that is no EXL3 matrix: the pack of the original weights */
+/* A routed matrix that is no EXL3 matrix: the pack of bfloat16 experts */
 static void original_case(void)
 {
+	static const struct test_function_model_matrix first = { 0, 0, 0 };
+	char name[TEST_FUNCTION_MODEL_MATRIX_NAME_BYTES], line[TEST_PATH_BYTES];
 	struct pack_record *pack = NULL;
 	struct text *const text = malloc(sizeof(*text));
-	const struct ds41f_test_model_v41_change change = {
-		DS41F_TEST_MODEL_V41_CHANGE_NONE, NULL, 0
-	};
 	if (text == NULL ||
-	    ds41f_test_model_v41_pack_open(change, &pack) != STATUS_OK) {
+	    !test_function_model_matrix_name(first, name, sizeof(name)) ||
+	    test_function_model_pack_open(0, false, &pack) != STATUS_OK) {
 		failures++;
 		free(text);
 		return;
 	}
-	descriptor_write(text, pack_header_of(pack), DS41F_LAYERS,
+	/* the first routed matrix the check reads, of w1's shape */
+	(void)snprintf(line, sizeof(line),
+		       "the pack holds no EXL3 matrix %s of (%" PRIu32
+		       ", %" PRIu32 ")",
+		       name, model->matrices[0].outputs,
+		       model->matrices[0].inputs);
+	descriptor_write(text, pack_header_of(pack), model->layers,
 			 NO_MIXED_LAYER, "null", ESTABLISHED);
-	expect("an original pack", text, map, pack, &model, true, false,
-	       STATUS_INVALID_ARGUMENT,
-	       "the pack holds no EXL3 matrix layers.0.ffn.experts.0.w1.weight of (2304, 5120)");
+	expect("a pack of no EXL3 matrix", text, map, pack, model, true, false,
+	       STATUS_INVALID_ARGUMENT, line);
 	pack_close(pack);
 	free(text);
 }
@@ -896,188 +918,10 @@ static bool fixture(void)
 	       file_put(map, "x", 1u) && symlink(map, linked_map) == 0;
 }
 
-/* The model against the tensor-core MoE's kernels at TP4 (rotation: --exl3_expert_rotation's): the status, and its
- * line, or no line at all for a pass */
-static void tc_expect(const char *label,
-		      const struct exl3_descriptor_model *checked_model,
-		      uint32_t ranks, uint32_t rotation, result_status status,
-		      const char *line)
-{
-	char log[TEST_LOG_BYTES];
-	struct stderr_capture redirect;
-	cases_run++;
-	result_status found = STATUS_INPUT_OUTPUT_ERROR;
-	if (capture_start(&redirect, log)) {
-		found = exl3_descriptor_tc_check(
-			DS41F_MODEL_NAME, checked_model, ranks, rotation);
-		capture_end(&redirect, log);
-	}
-	if (found != status ||
-	    (line != NULL ? strstr(log, line) == NULL : log[0] != '\0')) {
-		(void)fprintf(
-			stderr,
-			"EXL3 descriptor failure (%s): status %d, expected %d; wanted \"%s\" in: %s\n",
-			label, (int)found, (int)status,
-			line != NULL ? line : "no line", log);
-		failures++;
-	}
-}
-
-static void tc_cases(void)
-{
-	tc_expect("the tensor-core MoE, the model's", &model, DS41F_TP4_RANKS,
-		  0, STATUS_OK, NULL);
-	tc_expect("the tensor-core MoE, the model's, four-way rotation", &model,
-		  DS41F_TP4_RANKS, DS41F_EXL3_TC_ROTATION_FOUR_WAY, STATUS_OK,
-		  NULL);
-	tc_expect("the tensor-core MoE, the model's, three-way rotation",
-		  &model, DS41F_TP4_RANKS, DS41F_EXL3_TC_ROTATION_THREE_WAY,
-		  STATUS_OK, NULL);
-	struct exl3_descriptor_model other = model;
-	other.hidden = TC_OTHER_HIDDEN;
-	tc_expect(
-		"the tensor-core MoE, another hidden", &other, DS41F_TP4_RANKS,
-		0, STATUS_UNSUPPORTED,
-		TC_LINE
-		"experts.hidden is 4096, the tensor-core MoE's kernels 5120 (exl3_tc.h)\n");
-	other = model;
-	other.routes_per_row = TC_OTHER_ROUTES;
-	tc_expect(
-		"the tensor-core MoE, other routes", &other, DS41F_TP4_RANKS, 0,
-		STATUS_UNSUPPORTED,
-		TC_LINE
-		"routes_per_row is 8, the tensor-core MoE's kernels 6 (exl3_tc.h)\n");
-	other = model;
-	other.experts_per_layer = TC_OTHER_EXPERTS;
-	tc_expect(
-		"the tensor-core MoE, other experts", &other, DS41F_TP4_RANKS,
-		0, STATUS_UNSUPPORTED,
-		TC_LINE
-		"experts.experts_per_layer is 256, the tensor-core MoE's kernels 384 (exl3_tc.h)\n");
-	other = model;
-	other.layers = TC_OTHER_LAYERS;
-	tc_expect(
-		"the tensor-core MoE, other layers", &other, DS41F_TP4_RANKS, 0,
-		STATUS_UNSUPPORTED,
-		TC_LINE
-		"experts.layers is 61, the tensor-core MoE's kernels 40 (exl3_tc.h)\n");
-	other = model;
-	other.cone_first_layer = TC_OTHER_CONE_FIRST;
-	tc_expect(
-		"the tensor-core MoE, another cone", &other, DS41F_TP4_RANKS, 0,
-		STATUS_UNSUPPORTED,
-		TC_LINE
-		"cone_first_layer is 3, the tensor-core MoE's kernels 20 (exl3_tc.h)\n");
-	other = model;
-	other.intermediate = TC_NARROW_CHUNKS;
-	tc_expect(
-		"the tensor-core MoE, narrower chunks", &other, DS41F_TP4_RANKS,
-		0, STATUS_UNSUPPORTED,
-		TC_LINE
-		"experts.intermediate 1536 at 4 ranks gives rank 0 384 columns, the tensor-core MoE's "
-		"kernels 640 or 512 (exl3_tc.h)\n");
-	other.intermediate = TC_OFF_GRID;
-	tc_expect(
-		"the tensor-core MoE, no split", &other, DS41F_TP4_RANKS, 0,
-		STATUS_UNSUPPORTED,
-		TC_LINE
-		"experts.intermediate 2300 has no split at 4 ranks (exl3_layout.h)\n");
-	other.intermediate = TC_WIDE_CHUNKS;
-	tc_expect("the tensor-core MoE, every chunk wide", &other,
-		  DS41F_TP4_RANKS, 0, STATUS_OK, NULL);
-	tc_expect(
-		"the tensor-core MoE, every chunk wide, rotated", &other,
-		DS41F_TP4_RANKS, DS41F_EXL3_TC_ROTATION_FOUR_WAY,
-		STATUS_UNSUPPORTED,
-		TC_LINE
-		"experts.intermediate 2560 at 4 ranks gives chunk 0 (rank 0's unrotated) 640 columns, "
-		"the tensor-core MoE's mixed forms 512 at an even chunk (--exl3_expert_rotation=1, "
-		"exl3_tc_records.h)\n");
-	other.intermediate = TC_THREE_WIDE_CHUNKS;
-	tc_expect("the tensor-core MoE, three wide chunks", &other,
-		  DS41F_TP4_RANKS, 0, STATUS_OK, NULL);
-	tc_expect(
-		"the tensor-core MoE, three wide chunks, rotated", &other,
-		DS41F_TP4_RANKS, DS41F_EXL3_TC_ROTATION_THREE_WAY,
-		STATUS_UNSUPPORTED,
-		TC_LINE
-		"experts.intermediate 2432 at 4 ranks gives chunk 2 (rank 2's unrotated) 640 columns, "
-		"the tensor-core MoE's mixed forms 512 at an even chunk (--exl3_expert_rotation=2, "
-		"exl3_tc_records.h)\n");
-	tc_expect("the tensor-core MoE, no ranks", &model, 0, 0,
-		  STATUS_INVALID_ARGUMENT, NULL);
-	cases_run++;
-	if (exl3_descriptor_tc_check(NULL, &model, DS41F_TP4_RANKS, 0) !=
-		    STATUS_INVALID_ARGUMENT ||
-	    exl3_descriptor_tc_check(DS41F_MODEL_NAME, NULL, DS41F_TP4_RANKS,
-				     0) != STATUS_INVALID_ARGUMENT) {
-		(void)fputs(
-			"EXL3 descriptor failure (the tensor-core MoE, no model)\n",
-			stderr);
-		failures++;
-	}
-}
-
-/* The registry's one entry: the model's table and its EXL3 descriptor, which is the model's (the literal above, its
- * established packs DS41F_1017_ESTABLISHED_EXL3_PACKS); no other name finds it */
-static void registry_cases(void)
-{
-	static const struct exl3_established_pack established[] =
-		DS41F_1017_ESTABLISHED_EXL3_PACKS;
-	const struct model_entry *const entry =
-		model_registry_find(DS41F_MODEL_NAME);
-	const struct exl3_descriptor_model *const exl3 =
-		entry != NULL ? entry->exl3 : NULL;
-	cases_run++;
-	bool held = entry == &ds41f_model_entry && exl3 != NULL &&
-		    entry->operations != NULL &&
-		    entry->operations ==
-			    model_operations_of(DS41F_MODEL_NAME) &&
-		    strcmp(entry->operations->name, DS41F_MODEL_NAME) == 0 &&
-		    strcmp(exl3->model_type, model.model_type) == 0 &&
-		    exl3->layers == model.layers &&
-		    exl3->experts_per_layer == model.experts_per_layer &&
-		    exl3->hidden == model.hidden &&
-		    exl3->intermediate == model.intermediate &&
-		    exl3->routes_per_row == model.routes_per_row &&
-		    exl3->cone_first_layer == model.cone_first_layer &&
-		    exl3->established_count ==
-			    sizeof(established) / sizeof(established[0]);
-	for (uint32_t kind = 0; held && kind < EXL3_DESCRIPTOR_MATRIX_KINDS;
-	     kind++)
-		held = strcmp(exl3->matrices[kind].kind,
-			      model.matrices[kind].kind) == 0 &&
-		       exl3->matrices[kind].outputs ==
-			       model.matrices[kind].outputs &&
-		       exl3->matrices[kind].inputs ==
-			       model.matrices[kind].inputs;
-	for (uint32_t index = 0; held && index < exl3->established_count;
-	     index++)
-		held = strcmp(exl3->established[index].name,
-			      established[index].name) == 0 &&
-		       exl3->established[index].header_digest ==
-			       established[index].header_digest &&
-		       exl3->established[index].file_byte_count ==
-			       established[index].file_byte_count;
-	char unterminated[PACK_MODEL_NAME_CAPACITY];
-	memset(unterminated, 'D', sizeof(unterminated));
-	held = held && model_registry_find(NULL) == NULL &&
-	       model_registry_find(DS41F_MODEL_NAME "-Lite") == NULL &&
-	       model_registry_find("DeepSeek-V4.1") == NULL &&
-	       model_registry_find(unterminated) == NULL &&
-	       model_operations_of("DeepSeek-V4.1") == NULL;
-	if (!held) {
-		(void)fputs("EXL3 descriptor failure (the registry's entry)\n",
-			    stderr);
-		failures++;
-	}
-}
-
-/* The step's check of an instance (rotation: --exl3_expert_rotation's): the status and a line in the log */
+/* The run's check of an instance, the tensor-core MoE not selected: the status and a line in the log */
 static void instance_expect(const char *label,
 			    const struct model_instance *checked_instance,
 			    const struct pack_record *pack, bool admits_unrated,
-			    uint32_t tc_ranks, uint32_t rotation,
 			    result_status status, const char *line)
 {
 	char log[TEST_LOG_BYTES];
@@ -1087,7 +931,7 @@ static void instance_expect(const char *label,
 	if (capture_start(&redirect, log)) {
 		found = model_instance_map_check(checked_instance, pack, TABLES,
 						 strlen(TABLES), admits_unrated,
-						 tc_ranks, rotation);
+						 0, 0);
 		capture_end(&redirect, log);
 	}
 	if (found != status || strstr(log, line) == NULL) {
@@ -1099,77 +943,55 @@ static void instance_expect(const char *label,
 	}
 }
 
-/* An instance bound to the model's EXL3 pack (nothing beside the map: not listed as established), to a pack naming
- * another model, to an entry of no EXL3 map and to one the tensor-core MoE does not fit */
+/* An instance of the test model's entry (nothing beside the map: not listed as established), of an entry of no EXL3
+ * map, bound to a pack of a model the build does not carry (the test model's own and one naming another), and of
+ * nothing */
 static void instance_cases(const struct pack_record *pack)
 {
-	struct model_instance instance = { NULL, NULL, NULL };
 	struct pack_record *other = NULL;
-	const struct ds41f_test_model_v41_change change = {
-		DS41F_TEST_MODEL_V41_CHANGE_MODEL, NULL, 0
+	struct model_entry no_exl3 = test_function_model_entry;
+	no_exl3.exl3 = NULL;
+	const struct model_instance instance = {
+		.model = &test_function_model_entry,
+		.operations = NULL,
+		.map_path = map
 	};
+	struct model_instance changed = instance;
 	(void)unlink(sidecar);
-	model_instance_bind(pack, map, &instance);
+	instance_expect(
+		"an instance, not listed", &instance, pack, false,
+		STATUS_UNSUPPORTED,
+		"is not listed as established: it is served only on " EXL3_DESCRIPTOR_OPT_IN);
+	instance_expect("an instance, opted in", &instance, pack, true,
+			STATUS_OK,
+			"a pack the model does not list as established");
+	changed.model = &no_exl3;
+	instance_expect("an instance of no EXL3 map", &changed, pack, true,
+			STATUS_UNSUPPORTED,
+			"the pack names the model \"" TEST_FUNCTION_MODEL_NAME
+			"\", of which this build serves no EXL3 map\n");
+	model_instance_bind(pack, map, &changed);
 	cases_run++;
-	if (instance.model != &ds41f_model_entry ||
-	    instance.operations != NULL || instance.map_path != map ||
-	    ds41f_test_model_v41_pack_open(change, &other) != STATUS_OK) {
-		(void)fputs("EXL3 descriptor failure (an instance bound)\n",
-			    stderr);
+	if (changed.model != NULL || changed.operations != NULL ||
+	    changed.map_path != map ||
+	    test_function_model_pack_open(TEST_EXPERT_BITS, true, &other) !=
+		    STATUS_OK) {
+		(void)fputs(
+			"EXL3 descriptor failure (an instance bound to a model the build does not carry)\n",
+			stderr);
 		failures++;
 		return;
 	}
-	instance_expect(
-		"an instance, not listed", &instance, pack, false, 0, 0,
-		STATUS_UNSUPPORTED,
-		"is not listed as established: it is served only on --exl3_unrated_map=1");
-	instance_expect("an instance, opted in, the tensor-core MoE", &instance,
-			pack, true, DS41F_TP4_RANKS, 0, STATUS_OK,
-			"a pack the model does not list as established");
-	struct exl3_descriptor_model unfit = *ds41f_model_entry.exl3,
-				     wide_chunks = *ds41f_model_entry.exl3;
-	unfit.hidden = TC_OTHER_HIDDEN;
-	wide_chunks.intermediate = TC_WIDE_CHUNKS;
-	const struct model_entry unfit_entry = { ds41f_model_entry.operations,
-						 &unfit },
-				 wide_entry = { ds41f_model_entry.operations,
-						&wide_chunks },
-				 no_exl3 = { ds41f_model_entry.operations,
-					     NULL };
-	struct model_instance changed = instance;
-	changed.model = &unfit_entry;
-	instance_expect(
-		"an instance the tensor-core MoE does not fit", &changed, pack,
-		true, DS41F_TP4_RANKS, 0, STATUS_UNSUPPORTED,
-		TC_LINE
-		"experts.hidden is 4096, the tensor-core MoE's kernels 5120 (exl3_tc.h)\n");
-	instance_expect(
-		"an instance the tensor-core MoE does not fit, unselected",
-		&changed, pack, true, 0, 0, STATUS_OK,
-		"a pack the model does not list as established");
-	/* the rotation reaches the tensor-core MoE's check: every chunk wide passes only unrotated */
-	changed.model = &wide_entry;
-	instance_expect("an instance of wide chunks", &changed, pack, true,
-			DS41F_TP4_RANKS, 0, STATUS_OK,
-			"a pack the model does not list as established");
-	instance_expect(
-		"an instance of wide chunks, rotated", &changed, pack, true,
-		DS41F_TP4_RANKS, DS41F_EXL3_TC_ROTATION_FOUR_WAY,
-		STATUS_UNSUPPORTED,
-		TC_LINE
-		"experts.intermediate 2560 at 4 ranks gives chunk 0 (rank 0's unrotated) 640 columns, "
-		"the tensor-core MoE's mixed forms 512 at an even chunk (--exl3_expert_rotation=1, "
-		"exl3_tc_records.h)\n");
-	changed.model = &no_exl3;
-	instance_expect("an instance of no EXL3 map", &changed, pack, true, 0,
-			0, STATUS_UNSUPPORTED,
-			"the pack names the model \"" DS41F_MODEL_NAME
+	instance_expect("an instance of a model the build does not carry",
+			&changed, pack, true, STATUS_UNSUPPORTED,
+			"the pack names the model \"" TEST_FUNCTION_MODEL_NAME
 			"\", of which this build serves no EXL3 map\n");
 	model_instance_bind(other, map, &changed);
 	instance_expect(
-		"a pack naming another model", &changed, other, true, 0, 0,
+		"a pack naming another model", &changed, other, true,
 		STATUS_UNSUPPORTED,
-		"the pack names the model \"DeepSeek-V4.1-Lite\", of which this build serves no EXL3 map\n");
+		"the pack names the model \"" TEST_FUNCTION_MODEL_OTHER_NAME
+		"\", of which this build serves no EXL3 map\n");
 	model_instance_bind(NULL, map, &changed);
 	changed.map_path = NULL;
 	cases_run++;
@@ -1191,11 +1013,10 @@ static void instance_cases(const struct pack_record *pack)
 int main(void)
 {
 	struct pack_record *pack = NULL;
-	const struct ds41f_test_model_v41_change change = {
-		DS41F_TEST_MODEL_V41_CHANGE_EXL3, NULL, 0
-	};
-	if (!fixture() ||
-	    ds41f_test_model_v41_pack_open(change, &pack) != STATUS_OK) {
+	model = test_function_model_entry.exl3;
+	if (model == NULL || !fixture() ||
+	    test_function_model_pack_open(TEST_EXPERT_BITS, false, &pack) !=
+		    STATUS_OK) {
 		(void)fputs("EXL3 descriptor: FAIL (fixture)\n", stderr);
 		return EXIT_FAILURE;
 	}
@@ -1208,15 +1029,13 @@ int main(void)
 	pack_close(pack);
 	mixed_cases();
 	original_case();
-	tc_cases();
-	registry_cases();
 	(void)unlink(sidecar);
 	(void)unlink(linked_map);
 	(void)unlink(map);
 	(void)rmdir(folder);
 	(void)printf(
-		"EXL3 descriptor %s: %u cases (each quality, the link rule, each refusal, the synthetic mixed pack, "
-		"the tensor-core MoE's geometry, the registry, an instance)\n",
+		"EXL3 descriptor %s: %u cases on the test function model (each refusal, each quality, the sidecar's "
+		"place, the absent rule, the faults, the mixed pack, an instance)\n",
 		failures == 0 ? "PASS" : "FAIL", cases_run);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

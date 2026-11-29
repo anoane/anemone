@@ -1,121 +1,41 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * ds41f_router.cuh: what the router's kernels (ds41f_router.cu) share with the FFN front (ds41f_site_front.cu):
- * the key of an expert, the six experts of one row by one warp, and the select's tail, the picks of the live rows and
- * their job table. Device code only. Contract: ds41f_router_records.h (router_select_entry).
+ * the reference order of the warp top-k (the key of an expert and the six experts of one row by one warp: the
+ * library's kernel_moe_top_k.cuh, which each includer instances after this header), and the select's tail, the
+ * picks of the live rows and their job table. Device code only. Contract: ds41f_router_records.h (router_select_entry).
  */
 #ifndef DS41F_ROUTER_CUH
 #define DS41F_ROUTER_CUH
 
 #include "engine/library/kernel_mma_common.cuh"
+#include "engine/program/arena_range.h"
 
 #include "ds41f_router_records.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 
-#define EXPERTS DS41F_EXPERTS
-#define PICKS DS41F_EXPERTS_PER_ROW
-#define EXPERTS_PER_LANE (EXPERTS / THREADS_PER_WARP)
-#define MOST_PAIRS (LINEAR_MAXIMUM_ROWS * PICKS)
-#define JOB_WORDS (EXPERT_JOB_BYTES / sizeof(uint32_t))
-#define ALL_BITS \
+#define DS41F_ROUTER_EXPERTS DS41F_EXPERTS
+#define DS41F_ROUTER_PICKS DS41F_EXPERTS_PER_ROW
+#define DS41F_ROUTER_MOST_PAIRS (LINEAR_MAXIMUM_ROWS * DS41F_ROUTER_PICKS)
+#define DS41F_ROUTER_JOB_WORDS (EXPERT_JOB_BYTES / sizeof(uint32_t))
+#define DS41F_ROUTER_ALL_BITS \
 	0xFFFFFFFFu /* every lane of a warp; the key of a not-a-number */
-#define SIGN_BIT 0x80000000u
-#define KEY_SHIFT 32u
-#define TAKEN \
-	0ull /* below every key: an ordered float32 is at least 0x007FFFFF */
 
-enum router_place {
-	FIRST,
-	SECOND,
-	THIRD,
-	FOURTH,
-	FIFTH,
-	SIXTH
+enum ds41f_router_place {
+	DS41F_ROUTER_FIRST,
+	DS41F_ROUTER_SECOND,
+	DS41F_ROUTER_THIRD,
+	DS41F_ROUTER_FOURTH,
+	DS41F_ROUTER_FIFTH,
+	DS41F_ROUTER_SIXTH
 }; /* of the six in the order of the top-k */
 
-__device__ static __forceinline__ uint64_t router_key(float biased,
-						      uint32_t expert)
-{
-	const uint32_t bits = __float_as_uint(biased);
-	const uint32_t ordered =
-		biased != biased ?
-			ALL_BITS :
-			bits ^ ((bits & SIGN_BIT) != 0 ? ALL_BITS : SIGN_BIT);
-	return (uint64_t)ordered << KEY_SHIFT | (uint64_t)(uint32_t)~expert;
-}
-
-/* One row of `experts` experts, by one warp: its `picks` experts by slot, and their weights. The reference order's
- * sum exists for the model's six picks alone. */
-template <uint32_t experts, uint32_t picks>
-__device__ static __forceinline__ void
-router_row(const float *affinities, const float *bias, uint32_t lane,
-	   uint32_t reference_order, uint32_t *chosen, float *weights)
-{
-	uint64_t keys[experts / THREADS_PER_WARP];
-	uint32_t picked_experts[picks];
-	float picked[picks], sum = 0.0f;
-#pragma unroll
-	for (uint32_t place = 0, expert = lane;
-	     place < experts / THREADS_PER_WARP;
-	     place++, expert += THREADS_PER_WARP) {
-		keys[place] =
-			router_key(affinities[expert] + bias[expert], expert);
-	}
-#pragma unroll
-	for (uint32_t pick = 0; pick < picks; pick++) {
-		uint64_t best = TAKEN;
-#pragma unroll
-		for (uint32_t place = 0; place < experts / THREADS_PER_WARP;
-		     place++) {
-			best = keys[place] > best ? keys[place] : best;
-		}
-		for (uint32_t distance = THREADS_PER_WARP >> 1u; distance != 0;
-		     distance >>= 1u) {
-			const uint64_t other =
-				__shfl_xor_sync(ALL_BITS, best, (int)distance);
-			best = other > best ? other : best;
-		}
-#pragma unroll
-		for (uint32_t place = 0; place < experts / THREADS_PER_WARP;
-		     place++) {
-			keys[place] = keys[place] == best ? TAKEN : keys[place];
-		}
-		picked_experts[pick] = ~(uint32_t)best;
-		picked[pick] = affinities[picked_experts[pick]];
-	}
-#pragma unroll
-	for (uint32_t pick = 0; pick < picks; pick++) {
-		uint32_t slot = 0;
-#pragma unroll
-		for (uint32_t other = 0; other < picks; other++) {
-			slot += picked_experts[other] < picked_experts[pick] ?
-					1u :
-					0u;
-		}
-		if (lane == 0) {
-			chosen[slot] = picked_experts[pick];
-			weights[slot] = picked[pick];
-		}
-	}
-	__syncwarp();
-#pragma unroll
-	for (uint32_t slot = 0; slot < picks; slot++) {
-		sum += weights[slot];
-	}
-	if constexpr (picks == PICKS) {
-		if (reference_order != 0) {
-			sum = ((picked[FIRST] + picked[FIFTH]) +
-			       picked[THIRD]) +
-			      ((picked[SECOND] + picked[SIXTH]) +
-			       picked[FOURTH]);
-		}
-	}
-	__syncwarp();
-	if (lane < picks) {
-		weights[lane] = weights[lane] /
-				(sum + DS41F_ROUTER_WEIGHT_EPSILON) *
-				DS41F_ROUTE_SCALE;
-	}
-}
+/* The sum of the six picks in the reference order, the warp top-k's (kernel_moe_top_k.cuh) on the model's weights. */
+#define DS41F_ROUTER_REFERENCE_SUM(picked)                                 \
+	((((picked)[DS41F_ROUTER_FIRST] + (picked)[DS41F_ROUTER_FIFTH]) +  \
+	  (picked)[DS41F_ROUTER_THIRD]) +                                  \
+	 (((picked)[DS41F_ROUTER_SECOND] + (picked)[DS41F_ROUTER_SIXTH]) + \
+	  (picked)[DS41F_ROUTER_FOURTH]))
 
 /* The select behind the affinities of the live rows in shared memory (affinities: [row][384]): each live row's six
  * experts by its warp, then the job table (ds41f_router_records.h): router_select_entry's own statements, a macro so
@@ -196,7 +116,7 @@ router_row(const float *affinities, const float *bias, uint32_t lane,
 		uint32_t *const empty_words = (uint32_t *)(jobs + used_jobs);  \
 		for (size_t word = threadIdx.x;                                \
 		     word < (arguments.row_count * pick_count - used_jobs) *   \
-				    JOB_WORDS;                                 \
+				    DS41F_ROUTER_JOB_WORDS;                    \
 		     word += blockDim.x) {                                     \
 			empty_words[word] = 0;                                 \
 		}                                                              \

@@ -211,7 +211,7 @@ static void test_kernels_prepare(void)
 		  DS41F_DRAFT_CONFIDENCE_ARGUMENT_BYTES }
 	};
 	struct ds41f_hyper_kernels_record hyper;
-	struct router_kernels_record router;
+	struct ds41f_router_kernels_record router;
 	struct ds41f_attention_state_kernels state;
 	struct ds41f_attention_core_kernels core;
 	struct ds41f_draft_kernels_record draft;

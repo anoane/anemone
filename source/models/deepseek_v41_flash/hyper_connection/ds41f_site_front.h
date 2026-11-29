@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * ds41f_site_front.h: the fused fronts of a block's sites on the cards (ds41f_site_front_records.h): the site front,
- * one launch in place of a site's mix project, mix finish and the quantization behind it (model_v41_program.c:
+ * one launch in place of a site's mix project, mix finish and the quantization behind it (ds41f_program_launches.c:
  * site_begin, then quantize: the attention site's ahead of attn.wq_a with attn.wkv), and the FFN front, one launch in
  * place of the FFN site's mix project, mix finish, router scores, router select and quantization (ffn_launches up to
  * the routed experts). The site front may also be cut in two launches, the input front and then the coefficient front,
@@ -26,6 +26,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "ds41f_site_front_records.h"
 #include "common/status.h"
@@ -68,11 +69,11 @@ struct ds41f_site_front_description {
 	uint32_t row_count;
 	uint32_t reserved_zero;
 };
-MUST_CHECK result_status
-ds41f_site_front_prepare(const struct ds41f_site_front_description *description,
-			 uint64_t arena_byte_count,
-			 const struct router_kernels_record *router_kernels,
-			 const struct ds41f_site_front_kernels *kernels,
-			 struct kernel_launch *launch_out);
+MUST_CHECK result_status ds41f_site_front_prepare(
+	const struct ds41f_site_front_description *description,
+	uint64_t arena_byte_count,
+	const struct ds41f_router_kernels_record *router_kernels,
+	const struct ds41f_site_front_kernels *kernels,
+	struct kernel_launch *launch_out);
 
 #endif

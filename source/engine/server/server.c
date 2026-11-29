@@ -33,9 +33,12 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/model_prompt.h"
 #include "common/hooks.h"
 #include "engine/input/image/request_images.h"
+
+_Static_assert(MODEL_PROMPT_MOST_IMAGES == IMAGE_MAX_IMAGES,
+	       "a prompt's images are the request's");
 #include "engine/formats/pack/pack.h"
 #include "server_internal.h"
 #include "engine/server/api/server_responses.h"
@@ -52,7 +55,7 @@
 #define NANOSECONDS_PER_SECOND 1e9
 #define IDENTIFIER_CAPACITY 48u
 #define CONNECTION_MOST_BYTES \
-	27232u /* v0.0.5-alpha's: every place of the connection table is one */
+	27248u /* v0.0.5-alpha's 27232 and two requests' formats (P5c.1): every place of the connection table is one */
 #define CACHE_LEAST_SHARED_BYTES 256u              /* common template markers alone do not identify a conversation */
 #define CACHE_SHARED_FRACTION 2u                  /* a shared system prompt must cover at least half the request */
 #define STOP_POLL 0u                                /* the places of the poll array before the connections */
@@ -96,7 +99,7 @@ uint32_t server_prefix_kept_mode(
 				common :
 				history->processed_count;
 	kept = kept < token_count ? kept : token_count - 1u;
-	kept -= kept % SERVING_KEPT_GRANULE;
+	kept &= ~(server->model.kept_granule - 1u); /* a power of two */
 	const bool stable = server->description.prefill_prefix_stable != 0;
 	/* Induction: earlier admitted histories ran cold or retained the same cold prefix. Same length pins all
 	 * cold seams/forms. Mode 1 leaves the final THIN row; mode 2 observes resumable cold boundaries. Closed pairs
@@ -129,7 +132,7 @@ uint32_t server_prefix_kept_mode(
 			return 0;
 		}
 	}
-	if (history->reach_count - kept <= SERVING_KEPT_LAG) {
+	if (history->reach_count - kept <= server->model.kept_lag) {
 		return kept;
 	}
 	const uint32_t checkpoint = history->checkpoint_count;
@@ -297,7 +300,7 @@ static void converted_erased(struct connection *connection)
 		explicit_bzero(connection->responses_input.bytes,
 			       connection->responses_input.count);
 	}
-	chat_buffer_free(&connection->responses_input);
+	byte_buffer_free(&connection->responses_input);
 }
 
 static void connection_close(struct http_server *server, uint32_t index)
@@ -340,8 +343,8 @@ static void connection_close(struct http_server *server, uint32_t index)
 	    explicit_bzero(connection->responses_fields.bytes,
 			   connection->responses_fields.count);
     }
-    chat_buffer_free(&connection->responses_fields);
-    chat_buffer_free(&connection->input);
+    byte_buffer_free(&connection->responses_fields);
+    byte_buffer_free(&connection->input);
     chat_answer_free(&connection->answer);
     memset(connection, 0, sizeof(*connection));
     connection->descriptor = -1;
@@ -352,7 +355,7 @@ static void connection_close(struct http_server *server, uint32_t index)
 static bool output_sent(struct http_server *server,
 			struct connection *connection, double now)
 {
-	struct chat_buffer *const output = &connection->answer.output;
+	struct byte_buffer *const output = &connection->answer.output;
 	if (server->metrics.enabled)
 		server_metrics_http_output(connection);
 	if (output->is_short) {
@@ -791,13 +794,13 @@ static bool chat_answered(struct http_server *server,
 			.reasoning_effort =
 				request->reasoning_effort != 0 ?
 					request->reasoning_effort :
-					DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT,
+					request->format->effort_highest,
 			.is_thinking = request->reasoning_effort != 0,
 			.drops_thinking = !request->is_messages,
 			.stable_turns = request->is_messages
 		};
 		struct model_prompt_spans trusted = { 0 };
-		const result_status rendered = ds41f_chat_template_render_spans(
+		const result_status rendered = request->format->render_spans(
 			body + request->messages_begin,
 			request->messages_end - request->messages_begin,
 			request->tools_end > request->tools_begin ?
@@ -831,18 +834,41 @@ static bool chat_answered(struct http_server *server,
 			if (connection->images == NULL) {
 				refusal.status = HTTP_SERVER_ERROR;
 			} else {
+				struct image_refusal image_refusal = { 0 };
+				struct chat_image_source
+					sources[IMAGE_MAX_IMAGES] = { { 0 } };
+				for (uint32_t image = 0;
+				     image < trusted.image_count &&
+				     image < IMAGE_MAX_IMAGES;
+				     image++)
+					sources[image] =
+						(struct chat_image_source){
+							trusted.images[image]
+								.url_begin,
+							trusted.images[image]
+								.url_end
+						};
 				const uint32_t image_status =
 					chat_images_prepare(
 						body + request->messages_begin,
 						request->messages_end -
 							request->messages_begin,
-						&trusted, connection->images,
-						&refusal);
+						sources, trusted.image_count,
+						server->image_processor,
+						connection->images,
+						&image_refusal);
 				if (image_status != 0) {
-					refusal.status = image_status;
+					refusal = (struct chat_refusal){
+						image_refusal.internal ?
+							HTTP_SERVER_ERROR :
+							HTTP_BAD_REQUEST,
+						image_refusal.message,
+						image_refusal.code, 0, 0
+					};
 				} else {
 					encoded = chat_images_expand(
 						connection->images,
+						server->image_token_id,
 						server->encoded, context,
 						&token_count);
 					if (encoded == OK) {
@@ -927,7 +953,7 @@ static bool chat_answered(struct http_server *server,
     connection->token_count = token_count;
     /* Generation settings own their strings; Responses echoes have separate connection-owned storage. */
     /* The body goes; the answer resolves its calls' names against the declared ones. */
-    struct chat_buffer names = { 0 };
+    struct byte_buffer names = { 0 };
     if (!request->is_calls_reference &&
 	request->tools_end > request->tools_begin) {
 	    chat_tool_names_kept(body + request->tools_begin,
@@ -937,8 +963,8 @@ static bool chat_answered(struct http_server *server,
     explicit_bzero(connection->input.bytes, connection->input.count);
     converted_erased(connection);
     connection->responses_input = names;
-    chat_buffer_free(&connection->input);
-    chat_buffer_free(&connection->answer.output);
+    byte_buffer_free(&connection->input);
+    byte_buffer_free(&connection->answer.output);
     connection->phase = PHASE_WAITING;
     connection->waiting_snapshot_slot = NO_WAITING_SNAPSHOT;
     connection->fork_attempted = false;
@@ -956,7 +982,7 @@ static bool head_answered(struct http_server *server,
 			  struct connection *connection, double now)
 {
 	const struct server_head *const head = &connection->head;
-	struct chat_buffer *const output = &connection->answer.output;
+	struct byte_buffer *const output = &connection->answer.output;
 	struct chat_refusal refusal = { head->refusal, NULL, NULL, 0, 0 };
 	if (server->metrics.enabled)
 		server_metrics_http_head(connection,
@@ -1013,7 +1039,7 @@ static bool head_answered(struct http_server *server,
 	head->route == CHAT_ROUTE_MESSAGES) {
 	    const bool is_early = connection->input.count <
 				  head->head_byte_count + head->body_byte_count;
-	    chat_buffer_write(output, CONTINUE_RESPONSE,
+	    byte_buffer_write(output, CONTINUE_RESPONSE,
 			      head->expects_continue && is_early ?
 				      strlen(CONTINUE_RESPONSE) :
 				      0);
@@ -1021,10 +1047,10 @@ static bool head_answered(struct http_server *server,
 		   !connection->is_writing; /* the 100 goes at once, or never */
     }
     if (head->route == CHAT_ROUTE_STATS || head->route == CHAT_ROUTE_METRICS) {
-	    struct chat_buffer json = { 0 };
+	    struct byte_buffer json = { 0 };
 	    const bool metrics = head->route == CHAT_ROUTE_METRICS;
 	    if (metrics)
-		    json = (struct chat_buffer){ .bytes = server->metrics.text,
+		    json = (struct byte_buffer){ .bytes = server->metrics.text,
 						 .capacity =
 							 METRICS_TEXT_BYTES };
 	    const result_status counted =
@@ -1041,14 +1067,14 @@ static bool head_answered(struct http_server *server,
 				    "application/json",
 			    json.count);
 		    if (length > 0 && (size_t)length < sizeof(header)) {
-			    chat_buffer_write(output, header, (size_t)length);
-			    chat_buffer_write(output, json.bytes, json.count);
+			    byte_buffer_write(output, header, (size_t)length);
+			    byte_buffer_write(output, json.bytes, json.count);
 		    } else {
 			    output->is_short = true;
 		    }
 	    }
 	    if (!metrics)
-		    chat_buffer_free(&json);
+		    byte_buffer_free(&json);
 	    if (counted != OK) {
 		    const struct chat_refusal failed = { HTTP_SERVER_ERROR,
 							 NULL, NULL, 0, 0 };
@@ -1068,7 +1094,7 @@ static bool request_bytes_read(struct http_server *server,
 			       struct connection *connection, uint32_t index,
 			       double now)
 {
-	struct chat_buffer *const input = &connection->input;
+	struct byte_buffer *const input = &connection->input;
 	const size_t wanted =
 		connection->is_head_read ?
 			connection->head.head_byte_count +
@@ -1078,7 +1104,7 @@ static bool request_bytes_read(struct http_server *server,
 			     wanted - input->count < READ_PIECE_BYTES ?
 						      wanted - input->count :
 						      READ_PIECE_BYTES;
-	char *const room = piece != 0 ? chat_buffer_room(input, piece) : NULL;
+	char *const room = piece != 0 ? byte_buffer_room(input, piece) : NULL;
 	const ssize_t received =
 		room != NULL ? recv(connection->descriptor, room, piece, 0) : 0;
 	if (room == NULL || received == 0) {
@@ -1432,7 +1458,7 @@ static void deadlines_kept(struct http_server *server, double now)
 			   connection->phase == PHASE_GENERATING &&
 			   connection->request.is_streamed &&
 			   now >= connection->keep_alive_deadline) {
-			chat_buffer_write(
+			byte_buffer_write(
 				&connection->answer.output, SERVER_KEEP_ALIVE,
 				strlen(SERVER_KEEP_ALIVE)); /* a long prefill: no proxy times out */
 			connection->keep_alive_deadline =
@@ -1539,6 +1565,22 @@ result_status server_open(const struct server_options *options,
 		      options->bind_address);
 	    return STATUS_INVALID_ARGUMENT;
     }
+    if (options->defaults.format == NULL) {
+	    LOG_ERROR("server: refused: no prompt format");
+	    return STATUS_INVALID_ARGUMENT;
+    }
+    /* The format's tool calls: a held head and the spaces before it leave a stop string's room, and the given tail
+     * leaves held room to give text out */
+    const struct model_tool_calls *const calls =
+	    options->defaults.format->calls;
+    if (calls == NULL || calls->head_most_bytes > calls->held_tail_bytes ||
+	calls->held_tail_bytes > CHAT_MOST_STOP_BYTES ||
+	calls->held_tail_bytes + CHAT_UTF8_MOST_BYTES >= CHAT_HELD_CAPACITY ||
+	calls->repair_count > MODEL_PROMPT_MOST_REPAIR_KINDS) {
+	    LOG_ERROR(
+		    "server: refused: the prompt format reads no tool calls, or holds more than its held room");
+	    return STATUS_INVALID_ARGUMENT;
+    }
     address_4.sin_port = address_6.sin6_port = htons((uint16_t)options->port);
     struct http_server *const server =
 	    FAULT_POINT(server_memory) ? NULL : calloc(1, sizeof(*server));
@@ -1562,6 +1604,8 @@ result_status server_open(const struct server_options *options,
     server->disable_prefix_reuse = options->disable_prefix_reuse;
     server->exact_prefix_reuse = options->exact_prefix_reuse;
     server->session_fork = options->session_fork;
+    server->image_processor = options->image_processor;
+    server->image_token_id = options->image_token_id;
     server->cache_scope = options->cache_scope;
     server->session_grace_seconds = options->session_grace_seconds;
     server->session_save_tokens = options->session_save_tokens != 0 ?
@@ -1793,6 +1837,10 @@ result_status server_run(struct http_server *server,
 		server == NULL || tokenizer == NULL || stop_descriptor < 0 ?
 			STATUS_INVALID_ARGUMENT :
 			engine_describe(engine, &server->description);
+	const struct engine_model_numbers *const model =
+		status == OK ? engine_model_numbers_of(engine) : NULL;
+	if (model != NULL) /* the kept granule and lag, once */
+		server->model = *model;
 	status = status != OK ?
 			 status :
 			 engine_event_descriptor(engine, &event_descriptor);
@@ -1854,11 +1902,15 @@ result_status server_run(struct http_server *server,
     server->tokenizer = tokenizer;
     server->reasoning_end_token = server->description.vocabulary_size;
     if (server->anthropic_messages) {
-	    static const char closing[] = "</think>";
-	    const struct tokenizer_span trusted = { 0, sizeof(closing) - 1u };
+	    const struct model_prompt_format *const format =
+		    server->defaults.format;
+	    const struct tokenizer_span trusted = {
+		    0, format->reasoning_end_bytes
+	    };
 	    uint32_t token = 0, count = 0;
-	    if (tokenizer_encode_spans(tokenizer, closing, sizeof(closing) - 1u,
-				       &trusted, 1, &token, 1, &count) == OK &&
+	    if (tokenizer_encode_spans(tokenizer, format->reasoning_end,
+				       format->reasoning_end_bytes, &trusted, 1,
+				       &token, 1, &count) == OK &&
 		count == 1)
 		    server->reasoning_end_token = token;
     }

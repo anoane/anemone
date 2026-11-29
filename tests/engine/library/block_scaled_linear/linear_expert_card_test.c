@@ -53,7 +53,10 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/program/step_records.h"
+#include "engine/library/product_records.h"
 #include "common/status.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "linear_card_fixture.h"

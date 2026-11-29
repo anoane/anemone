@@ -4,7 +4,7 @@
 # port that serves today. The port's kernel-tuning files are copied once to a private folder, so the serving copy
 # is never written. VISIBLE_CARDS orders the cards by PCI bus index (0 = RTX PRO 6000, 1 = CMP 170HX, 2 = RTX 4090).
 set -u
-PORT_RELEASE_DIRECTORY=$HOME/rnd/release/all
+PORT_RELEASE_DIRECTORY=${PORT_RELEASE_DIRECTORY:-$HOME/anemone/port_release}
 PORT_COMMIT=803aad57b4c4
 MEASURE_DIRECTORY=$(cd "$(dirname "$0")" && pwd)
 PRIVATE_TUNING_DIRECTORY=$HOME/anemone/port_tuning_copy_$PORT_COMMIT

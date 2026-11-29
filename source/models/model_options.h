@@ -1,0 +1,294 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * model_options.h: what the engine and a model share about the model's knobs: the engine's parsed values that a
+ * model's refusals read, as one read-only record the cli fills after its scan (DESIGN_v2 section 4.8; map_options
+ * lists the engine knobs a model row reads). The model's option table grows here range by range (P5d2-O).
+ */
+#ifndef MODEL_OPTIONS_H
+#define MODEL_OPTIONS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "common/option_table.h"
+#include "engine/program/numerics.h"
+#include "engine/program/program_records.h"
+#include "engine/topology/gpu_splits.h"
+
+/* --speculative: no draft, the lookup drafter, the device draft or both */
+enum speculative_mode {
+	SPECULATIVE_OFF,
+	SPECULATIVE_LOOKUP,
+	SPECULATIVE_DEVICE,
+	SPECULATIVE_HYBRID
+};
+
+struct engine_option_values {
+	enum gpu_split_code split; /* --placement */
+	enum numerics_code numerics;
+	uint32_t pro_emulation;
+	enum cmp_order_code cmp_order;
+	enum linear_order_code linear_order;
+	enum linear_profile_code linear_profile;
+	uint32_t wide_rows, pipeline_steps, session_slots, speculative,
+		draft_block, draft_positions;
+	uint32_t tp_pipeline_overlap;
+	bool numerics_was_given, is_generating;
+	uint32_t context_tokens, step_rows, full_steps;
+	bool is_serving;
+	uint32_t chunks_in_flight, prefill_fast_plan, prefill_chunk_rows,
+		prefill_decode_rows, prefill_first, prefill_order;
+	/* --batch_rows and --batch_verifiers: 0 past the given programs */
+	uint32_t batch_rows[PROGRAM_BATCH_COSTS],
+		batch_verifiers[PROGRAM_BATCH_COSTS];
+	/* the prefill plan's values a TP split's plan reads (the cone, its margin and skip, the stable prefix, the
+	 * exact plan's tail rows and thin tail) */
+	uint32_t prefill_cone, prefill_margin, prefill_cone_skip,
+		prefill_prefix_stable, prefill_tail_rows, prefill_thin_tail;
+	/* what the serve's cross-owner rules read (P5d2-O.10): --session_slots=max, a --session_directory, the prefix
+	 * reuses and the session fork, and --batch_step_us (0 past the given programs) */
+	bool session_slots_max, session_directory_given;
+	uint32_t prefix_reuse, prefix_reuse_exact, session_fork;
+	uint32_t batch_step_us[PROGRAM_BATCH_COSTS];
+	/* the engine's number a model's rule compares with: the scheduler's prefix-stable slab phase
+	 * (SERVING_STABLE_GRANULE) */
+	uint32_t prefix_stable_granule;
+};
+
+/* A group of a model's refusals of its own knobs: written to refusals_out (room for capacity rows) from its option
+ * state and values, in their order, their count returned (0 for a missing argument, or too little room); the cli
+ * evaluates each group where its rows stood among the engine's, so every refusal is printed as before */
+#define MODEL_GROUP_MOST_REFUSALS 8u /* the most rows of one group */
+typedef uint32_t (*model_refusals)(const struct engine_option_values *values,
+				   struct parse_refusal *refusals_out,
+				   uint32_t capacity);
+/* And a group whose rows write their own messages (struct parse_refusal_written), the same way */
+typedef uint32_t (*model_written_refusals)(
+	const struct engine_option_values *values,
+	struct parse_refusal_written *refusals_out, uint32_t capacity);
+
+/* The axis rows (DESIGN_v2 section 4.8): the cli's axis machinery reads a model's */
+enum {
+	AXIS_CATEGORY_VALUE,
+	AXIS_EXACTNESS_VALUE,
+	AXIS_CONCURRENCY_VALUE,
+	AXIS_FOCUS_VALUE,
+	AXIS_COUNT
+};
+
+struct axis_tier {
+	const char *name, *error_class, *hold;
+};
+
+/* One row of a GPU split's table (gpu_split is the --placement text). */
+struct axis_choice {
+	const char *value[AXIS_COUNT];
+	const char *weight_family, *gpu_split;
+	/* Trusted generated argv: one complete --key=value token per newline.
+	 * Tokens contain no NUL/newline; spaces in values are preserved. */
+	const char *settings, *serve_settings, *generate_settings;
+	const char *buckets, *error_class, *evidence, *hold;
+	/* Per command, one line per inserting axis value (or the split's
+	 * baseline): "axis=value: --key --key", optionally followed by
+	 * " (inactive: no DSpark on this route)". */
+	const char *sources, *generate_sources;
+	/* Per command, one line per knob a declared cross-axis bound changed
+	 * at composition: "new old bounding source verb" (verb: bounded by a
+	 * cap, required by a floor). Startup evaluates every bound again on the
+	 * final values, explicit ones included (old is the set value). */
+	const char *clamps, *generate_clamps;
+	/* On serve the row applies only where the final --session_slots is exactly this count (BATCH's 8); elsewhere
+	 * its concurrency=balanced row runs (thin steps for as many sessions as fit). 0: at any count. */
+	unsigned serve_slots_exactly;
+};
+
+/* One declared cross-axis bound (axes.json cross_axis_bounds). A cap holds
+ * each bounded knob at most the bounding knob's value less offset, and never
+ * below least, the knob's parser least (one entry per bounded knob); a floor
+ * raises each to at least least where the bounding knob holds value and the
+ * under knob is not 0. bounded: the keys, space separated. */
+struct axis_bound {
+	bool floor;
+	const char *bound, *value, *under, *bounded;
+	unsigned offset, least;
+};
+
+/* A GPU split's base (stage 3): its route's knobs over the raw engine defaults, one --key=value per line, and the
+ * route's pins equal to a raw default, omitted (the host test pins each and expects no parsed change). */
+struct axis_base {
+	const char *gpu_split, *route, *settings, *raw_defaults;
+};
+
+/* Proposals have no executable settings and cannot participate in resolution. */
+struct axis_retained_route {
+	const char *name, *weight_family, *proposed_axes;
+	const char *knob, *fallback, *constraints, *hold;
+};
+
+/* A model's axis profiles (generated/models/<m>/options/<prefix>_axes.inc, from tools/cli/axes.json): its GPU
+ * splits' tables and their bases, the cross-axis bounds, the exactness tiers, the retained route proposals, the
+ * quality budget text, its default split and its EXL3 weights' split, and the splits with a table */
+struct model_axis_profiles {
+	const struct axis_choice *choices;
+	size_t choice_count;
+	const struct axis_base *bases;
+	size_t base_count;
+	const struct axis_bound *bounds;
+	size_t bound_count;
+	const struct axis_tier *tiers;
+	size_t tier_count;
+	const struct axis_retained_route *retained_routes;
+	size_t retained_route_count;
+	const char *quality_budget_text;
+	const char *default_split, *exl3_split, *split_names;
+};
+
+/* One row of `help knobs`: a knob's name and its catalogue lines (generated from tools/cli/KNOBS.md) */
+struct knob_help {
+	const char *name, *detail;
+};
+
+/* The places in the engine's usage text where a model's usage pieces stand, each after the engine piece it names,
+ * in the text's order: the usage is printed as before (as the refusal groups) */
+enum model_usage_place {
+	MODEL_USAGE_AFTER_PLACEMENT, /* after --placement */
+	MODEL_USAGE_AFTER_UNRATED_MAP, /* after --exl3_unrated_map */
+	MODEL_USAGE_AFTER_PARALLEL_LAUNCH, /* after --tp_parallel_launch */
+	MODEL_USAGE_AFTER_BATCH_ROWS, /* after --batch_rows */
+	MODEL_USAGE_AFTER_PLAN_TIES, /* after --batch_plan_ties */
+	MODEL_USAGE_AFTER_LINEAR_ORDER, /* after --linear_order */
+	MODEL_USAGE_AFTER_FRONT_TAIL, /* after --prefill_front_tail */
+	MODEL_USAGE_AFTER_THIN_TAIL, /* after --prefill_thin_tail */
+	MODEL_USAGE_PLACES
+};
+
+/* The places of parse_arguments where a model's refusal groups stand among the engine's rows, in parse order
+ * (ruling O5a: each evaluated there, so every refusal is printed as before) */
+enum model_refusal_place {
+	MODEL_REFUSALS_CAPTURE,
+	MODEL_REFUSALS_STAGING,
+	MODEL_REFUSALS_RECIPE,
+	MODEL_REFUSALS_TILE,
+	MODEL_REFUSALS_TENSOR,
+	MODEL_REFUSALS_PREFIX, /* --prefill_prefix_stable's recipe */
+	MODEL_REFUSAL_PLACES
+};
+/* The places of its written groups: a BATCH serve's sessions, the EXL3 reference, and the head offload's and the exact
+ * reference's recipes */
+enum model_written_place {
+	MODEL_WRITTEN_BATCH_SESSIONS,
+	MODEL_WRITTEN_EXL3_REFERENCE,
+	MODEL_WRITTEN_REFERENCE,
+	MODEL_WRITTEN_PLACES
+};
+#define MODEL_NUMBER_OPTIONS_MOST 96u /* a model's rows of the scan at most */
+
+/* The bounded BATCH scheduling's values, where a model's recipe takes it (scheduling_defaults) */
+#define PREFILL_DECODE_DEFAULT_ROWS 1024u
+/* the bounded defaults, names rather than macros: each equals its unbounded fallback, which the conditional keeps */
+static const unsigned int prefill_decode_default_rounds = 1u;
+static const unsigned int prefill_decode_default_waiters = 0u;
+#define MODEL_DEFAULT_AUTO UINT32_MAX /* a default the run left unset */
+
+/* The defaults a model's measured recipes set on the engine's scheduling: in, the run's values (MODEL_DEFAULT_AUTO
+ * where unset); out, each unset one written, and whether the tail programs and the bounded BATCH scheduling apply */
+struct engine_scheduling {
+	uint32_t prefill_tail_rows, prefill_decode_rows, prefill_decode_rounds,
+		prefill_decode_waiters;
+	bool tail_applies, bounded_batch;
+};
+
+/* A GPU split as a model runs it: its policy there (startup_policy_prepare and _admit) and the defaults the engine
+ * takes on it */
+struct model_split_support {
+	bool admitted; /* admitted at either CMP order (PP5) */
+	bool admitted_at_reference; /* admitted at the reference CMP order (the TP splits) */
+	bool admits_exact; /* NUMERICS_EXACT is served here */
+	enum cmp_order_code
+		cmp_order_default; /* without --cmp_order, unless the numerics are exact (then reference) */
+	/* a serve's depth with several sessions and the device draft, without BATCH, --pipeline_steps unset; 0: one */
+	uint32_t pipeline_steps_several;
+	bool draft_rate_when_several; /* the rate objective for BATCH or several sessions, --draft_policy unset */
+	bool engram_step_io_default; /* Engram step I/O by default (measured there), --engram_step_io unset */
+};
+
+#define MODEL_LADDER_FINE_MOST \
+	3u /* --prefill_ladder_fine's sizes a model gives at most */
+
+/* A model's measured prefill programs, which a serve's start adds to its chunk ladder of wide_rows, a quarter of it,
+ * ...: above ladder_top the ladder halves (wide_rows, then ladder_top / 2 and its halves); --prefill_ladder_1024 adds
+ * ladder_top's own programs and --prefill_ladder_1536 those of ladder_1536_rows behind wide_rows', and
+ * --prefill_ladder_fine those of ladder_fine_rows, in the ladder's order (the tail programs' rows are its
+ * descriptor's exact plan) */
+struct model_prefill_schedule {
+	uint32_t ladder_top, ladder_1536_rows;
+	const uint32_t *ladder_fine_rows;
+	uint32_t ladder_fine_count; /* at most MODEL_LADDER_FINE_MOST */
+	uint32_t fine_wide_rows; /* --prefill_ladder_fine by default from these --wide_rows, without BATCH */
+};
+
+/* A model's knobs as the engine reads them (its entry's options part): its rows of the option scan, after the
+ * engine's, and what the engine asks of its knobs' values (from its option state and the engine's values) */
+struct model_options_operations {
+	const struct number_option *options;
+	uint32_t option_count;
+	const struct model_split_support *
+		splits; /* a row per split code (GPU_SPLITS), in the codes' order */
+	/* whether its tensor-core MoE takes effect, in the plan and in the descriptor's check alike */
+	bool (*tensor_core_moe_selected)(
+		const struct engine_option_values *values);
+	/* whether the exact cold-boundary plan is its recipe's capability (several sessions: their prompts reserved) */
+	bool (*cold_prefix_qualified)(const struct engine_option_values *values);
+	/* whether its BATCH recipe is selected, which runs BATCH's sessions as --batch_rows does */
+	bool (*batch_selected)(const struct engine_option_values *values);
+	/* its knob given that serves one session, ahead of the engine's (--prompts reserved or not), or NULL */
+	const char *(*one_session_knob)(
+		const struct engine_option_values *values);
+	/* its startup lines on an admitted split (out) and its refusals there (errors): false when one refuses */
+	bool (*startup_status)(const struct engine_option_values *values,
+			       FILE *out, FILE *errors);
+	/* its measured recipes, which parse_arguments' defaults take where it writes them: the tail programs, the
+	 * bounded BATCH scheduling, the wide expert pass, and the BATCH recipe its default costs were measured on */
+	bool (*tail_program_applies)(const struct engine_option_values *values);
+	bool (*bounded_batch_recipe)(const struct engine_option_values *values);
+	bool (*wide_experts_recipe)(const struct engine_option_values *values);
+	bool (*measured_batch_recipe)(const struct engine_option_values *values);
+	/* its defaults, each written where the cli wrote it: the scheduling's, its own knobs' (from its rows' given
+	 * counts, in its table's order) and the BATCH step costs it measured (when the costs were not given) */
+	void (*scheduling_defaults)(const struct engine_option_values *values,
+				    struct engine_scheduling *scheduling);
+	void (*knob_defaults)(const struct engine_option_values *values,
+			      const uint32_t *given_counts);
+	void (*batch_cost_defaults)(const struct engine_option_values *values,
+				    uint32_t batch_step_us[PROGRAM_BATCH_COSTS]);
+	/* its pieces of the usage text, one a place (MODEL_USAGE_PLACES; NULL: none there) */
+	const char *const *usage_pieces;
+	/* its `help knobs` texts: the preface after the engine's lines, and its rows after the engine's */
+	const char *knob_help_preface;
+	const struct knob_help *knob_help;
+	uint32_t knob_help_count;
+	/* its axis profiles: the tables the axis flags select from */
+	const struct model_axis_profiles *axis_profiles;
+	/* run_program's place and plan steps with its device draft (--speculative=2 or 3), named as it states them */
+	const char *device_draft_place_step, *device_draft_plan_step;
+	/* its refusal groups, one a place (NULL: none there) */
+	model_refusals refusal_groups[MODEL_REFUSAL_PLACES];
+	/* its measured prefill programs, which a serve's start adds to the chunk ladder */
+	const struct model_prefill_schedule *prefill_schedule;
+	/* the ranks its tensor-core MoE spans (the map check's kernels), where tensor_core_moe_selected */
+	uint32_t tensor_core_moe_ranks;
+	/* its knobs' defaults on a split its defaults were not measured on (the engine's then: not TP4_EXL3), from its
+	 * rows' given counts */
+	void (*unmeasured_split_defaults)(const uint32_t *given_counts);
+	/* its written refusal groups, one a place (NULL: none there) */
+	model_written_refusals written_groups[MODEL_WRITTEN_PLACES];
+	/* the one-session text's tail on serve (" without --prefill_first or --prefill_order", or none), its words of
+	 * the program limits, and the expert rotation its map check holds its kernels to */
+	const char *(*one_session_unreserved)(void);
+	void (*limits_words)(struct program_limits *limits);
+	uint32_t (*expert_rotation)(void);
+};
+
+#endif

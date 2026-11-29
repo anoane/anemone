@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_plan_test: DeepSeek-V4.1-Flash behind the model seam (model_v41.h): description, tensors, plan, arena
+ * ds41f_plan_test: DeepSeek-V4.1-Flash behind the model seam (ds41f_plan.h): description, tensors, plan, arena
  * and frequency words, on packs of the model's names and shapes held as tables only, on a backend in host memory,
  * and, given its path, on the real pack's tables.
  *
- *   - The model pack is written here from the reference (REF and CFG as ds41f_geometry.h), not from model_v41.c: the
- *     embedding, then each layer as a stage unit of its tensors followed by 384 on-demand units of one routed expert,
- *     then the head; one extent a unit. Only block 0 and the tables exist: memory_storage.h holds them, and the pack
- *     opens at its whole size (about 278 GiB) without one extent byte.
+ *   - The model pack is written here from the reference (REF and CFG as ds41f_geometry.h), not from ds41f_tensors.c:
+ *     the embedding, then each layer as a stage unit of its tensors followed by 384 on-demand units of one routed
+ *     expert, then the head; one extent a unit. Only block 0 and the tables exist: memory_storage.h holds them, and the
+ *     pack opens at its whole size (about 278 GiB) without one extent byte.
  *   - Its plan on the five cards of first_token_plan.md 1.3 (layers 0-7, 8-15, 16-23, 24-31, 32-39; the embedding
  *     on the first, the head on the last): each tensor where the layout puts it, the expert tables and the frequency
  *     words of each image, every array inside its card's state, aligned and apart from every other, and the pools,
@@ -66,9 +66,12 @@
 #include "engine/formats/weights/weight_format_seam.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
+#include "models/model_registry.h"
 
 #define BLOCK PACK_BLOCK_BYTES
 #define NAME_CAPACITY 64
@@ -136,7 +139,7 @@
 #define TAP_CARD (CARDS - 2u)                                    /* of the five: one that holds no tap layer */
 #define DRAFT_CARDS (CARDS + 1u)                                 /* the five, and one for the draft head alone */
 #define DRAFT_HOST_EXPERT 5u                                     /* a draft expert put in host memory */
-#define SESSION_KINDS 4u                    /* a layer's session ranges (model_v41_program.c): identity 4 l + kind */
+#define SESSION_KINDS 4u                    /* a layer's session ranges (ds41f_program_views.c): identity 4 l + kind */
 #define HOST_CARD_BYTES 4096u                                    /* an arena no launch reads: programs name offsets */
 #define COPY_CARDS 2u                                            /* the embedding card, the result card */
 #define COPY_FULL_PIECES 2u
@@ -208,15 +211,14 @@ static void capture_end_expecting(const char *words, const char *what)
 enum { SOURCE = DS41F_TEST_MODEL_V41_SOURCE, POOLED = DS41F_TEST_MODEL_V41_POOLED };
 
 static const struct program_limits limits_of_m1 = { CONTEXT,
-						  ROWS,
-						  SESSIONS,
-						  STATE_WIDTH_16,
-						  LINEAR_PROFILE_PRECISION,
-						  LINEAR_ORDER_FIXED,
-						  CMP_ORDER_REFERENCE,
-						  0,
-						  0,
-						  0 };
+						    ROWS,
+						    SESSIONS,
+						    STATE_WIDTH_16,
+						    LINEAR_PROFILE_PRECISION,
+						    LINEAR_ORDER_FIXED,
+						    CMP_ORDER_REFERENCE,
+						    0,
+						    { { 0, 0 } } };
 /* Chunks of wide steps: two slabs, the last of one row; the first qualification's; the most. */
 static const uint32_t chunk_capacities[] = { ROWS + 1u, WIDE_ROWS,
 					     STEP_WIDE_MOST_ROWS };
@@ -319,9 +321,9 @@ static bool is_wide_only(uint32_t array)
 }
 
 /* Every region of a card inside its state, aligned, each where the one before it ends (so none is larger than its
- * size); the sizes of what model_v41.h fixes: a chunk's rows, a span's (at most 64) or a slab's (at most 8), the wide
- * select's arrays and the views only where a chunk holds more than one slab, the compressor's kv product a bfloat16
- * row on a card without a 2-to-1 source. */
+ * size); the sizes of what ds41f_tensors.h fixes: a chunk's rows, a span's (at most 64) or a slab's (at most 8), the
+ * wide select's arrays and the views only where a chunk holds more than one slab, the compressor's kv product a
+ * bfloat16 row on a card without a 2-to-1 source. */
 static void expect_card_regions(const struct ds41f_plan *plan,
 				uint32_t card_index, uint64_t index_entries,
 				uint32_t engram_tables)
@@ -347,7 +349,8 @@ static void expect_card_regions(const struct ds41f_plan *plan,
 	expect(!plan->chunk_attention_arrays,
 	       "a PP plan holds a slab's core scratch and a span's queries, no chunk of either");
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
-		/* a PP plan's core scratch is a slab's and its queries a span's (model_v41.h; a TP plan's a chunk's) */
+		/* a PP plan's core scratch is a slab's and its queries a span's (ds41f_tensors.h; a TP plan's a
+		   chunk's) */
 		const uint32_t kind =
 			array == DS41F_ARRAY_ATTENTION_SCORES ?
 				DS41F_ROWS_SLAB :
@@ -673,7 +676,7 @@ static void test_five_cards(const struct pack_record *pack)
     load_layout_destroy(layout);
 }
 
-/* Plans whose row capacity is a wide step's chunk, on the same placement: every array where model_v41.h puts it and
+/* Plans whose row capacity is a wide step's chunk, on the same placement: every array where ds41f_tensors.h puts it and
  * of its size for a chunk's rows or a slab's; the state of each card printed against the plan of 8 rows. */
 static void test_chunk_plans(const struct pack_record *pack)
 {
@@ -1070,7 +1073,7 @@ static void expect_draft_ranges(const struct ds41f_plan *off,
 				const struct ds41f_plan *on)
 {
 	const struct model_program_operations *const model =
-		model_operations_of(DS41F_MODEL_NAME);
+		model_registry_program(DS41F_MODEL_NAME);
 	const struct ds41f_plan *const plans[PLAN_PAIR] = { off, on };
 	struct execution_program *programs[PLAN_PAIR] = { NULL, NULL };
 	struct device_card *cards[CARDS] = { NULL };
@@ -1088,10 +1091,11 @@ static void expect_draft_ranges(const struct ds41f_plan *off,
 		       "a card of the backend in host memory opens");
 	}
     for (uint32_t index = 0; model != NULL && index < PLAN_PAIR; index++) {
-	    expect_status(model->program_prepare(
-				  plans[index], &test_host_memory_backend,
-				  cards, descriptions, PROGRAM_THIN, 1,
-				  &programs[index]),
+	    expect_status(model->program_prepare((const void *)plans[index],
+						 &test_host_memory_backend,
+						 cards, descriptions,
+						 PROGRAM_THIN, 1,
+						 &programs[index]),
 			  STATUS_OK, "the thin program of one row is made");
     }
     const struct execution_program *const plain = programs[PLAN_OFF],
@@ -1341,29 +1345,96 @@ static void test_draft_refusals(void)
 /* Limits the model has none of, then limits beyond this build. */
 #define INVALID_LIMIT_CASES 9u
 static const struct program_limits limit_cases[] = {
-	{ 0, ROWS, SESSIONS, STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-	  LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE, 0, 0, 0 },
-	{ CONTEXT, STEP_WIDE_MOST_ROWS + 1u, SESSIONS, STATE_WIDTH_16,
-	  LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE, 0,
-	  0, 0 },
-	{ CONTEXT + 1u, ROWS, SESSIONS, STATE_WIDTH_16,
-	  LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE, 0,
-	  0, 0 },
-	{ 2097152, ROWS, SESSIONS, STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-	  LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE, 0, 0, 0 },
-	{ CONTEXT, 0, SESSIONS, STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-	  LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE, 0, 0, 0 },
-	{ CONTEXT, ROWS, 0, STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-	  LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE, 0, 0, 0 },
-	{ CONTEXT, ROWS, SESSIONS, (enum state_width_code)17,
-	  LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE, 0,
-	  0, 0 },
-	{ CONTEXT, ROWS, SESSIONS, STATE_WIDTH_16, (enum linear_profile_code)2,
-	  LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE, 0, 0, 0 },
-	{ CONTEXT, ROWS, SESSIONS, STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-	  LINEAR_ORDER_FIXED, (enum cmp_order_code)2, 0, 0, 0 },
-	{ CONTEXT, ROWS, SESSIONS, STATE_WIDTH_8, LINEAR_PROFILE_PRECISION,
-	  LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE, 0, 0, 0 },
+	{ 0,
+	  ROWS,
+	  SESSIONS,
+	  STATE_WIDTH_16,
+	  LINEAR_PROFILE_PRECISION,
+	  LINEAR_ORDER_FIXED,
+	  CMP_ORDER_REFERENCE,
+	  0,
+	  { { 0, 0 } } },
+	{ CONTEXT,
+	  STEP_WIDE_MOST_ROWS + 1u,
+	  SESSIONS,
+	  STATE_WIDTH_16,
+	  LINEAR_PROFILE_PRECISION,
+	  LINEAR_ORDER_FIXED,
+	  CMP_ORDER_REFERENCE,
+	  0,
+	  { { 0, 0 } } },
+	{ CONTEXT + 1u,
+	  ROWS,
+	  SESSIONS,
+	  STATE_WIDTH_16,
+	  LINEAR_PROFILE_PRECISION,
+	  LINEAR_ORDER_FIXED,
+	  CMP_ORDER_REFERENCE,
+	  0,
+	  { { 0, 0 } } },
+	{ 2097152,
+	  ROWS,
+	  SESSIONS,
+	  STATE_WIDTH_16,
+	  LINEAR_PROFILE_PRECISION,
+	  LINEAR_ORDER_FIXED,
+	  CMP_ORDER_REFERENCE,
+	  0,
+	  { { 0, 0 } } },
+	{ CONTEXT,
+	  0,
+	  SESSIONS,
+	  STATE_WIDTH_16,
+	  LINEAR_PROFILE_PRECISION,
+	  LINEAR_ORDER_FIXED,
+	  CMP_ORDER_REFERENCE,
+	  0,
+	  { { 0, 0 } } },
+	{ CONTEXT,
+	  ROWS,
+	  0,
+	  STATE_WIDTH_16,
+	  LINEAR_PROFILE_PRECISION,
+	  LINEAR_ORDER_FIXED,
+	  CMP_ORDER_REFERENCE,
+	  0,
+	  { { 0, 0 } } },
+	{ CONTEXT,
+	  ROWS,
+	  SESSIONS,
+	  (enum state_width_code)17,
+	  LINEAR_PROFILE_PRECISION,
+	  LINEAR_ORDER_FIXED,
+	  CMP_ORDER_REFERENCE,
+	  0,
+	  { { 0, 0 } } },
+	{ CONTEXT,
+	  ROWS,
+	  SESSIONS,
+	  STATE_WIDTH_16,
+	  (enum linear_profile_code)2,
+	  LINEAR_ORDER_FIXED,
+	  CMP_ORDER_REFERENCE,
+	  0,
+	  { { 0, 0 } } },
+	{ CONTEXT,
+	  ROWS,
+	  SESSIONS,
+	  STATE_WIDTH_16,
+	  LINEAR_PROFILE_PRECISION,
+	  LINEAR_ORDER_FIXED,
+	  (enum cmp_order_code)2,
+	  0,
+	  { { 0, 0 } } },
+	{ CONTEXT,
+	  ROWS,
+	  SESSIONS,
+	  STATE_WIDTH_8,
+	  LINEAR_PROFILE_PRECISION,
+	  LINEAR_ORDER_FIXED,
+	  CMP_ORDER_REFERENCE,
+	  0,
+	  { { 0, 0 } } },
 };
 
 static void test_refusals(const struct pack_record *pack)
@@ -2066,7 +2137,7 @@ static const struct copy_case copy_cases[] = {
 			 TINY_ZERO_BYTES + BLOCK },
 };
 
-/* The draft's copy of embed.weight (model_v41.h): behind both cards' state, three pieces, each downloaded from the
+/* The draft's copy of embed.weight (ds41f_tensors.h): behind both cards' state, three pieces, each downloaded from the
  * embedding card and uploaded into DRAFT_EMBEDDING, then the digests of both ranges; the copy holds the bytes. Then
  * each fault and refusal, the staging left where the contract says. */
 static void test_embedding_copy(void)
@@ -2472,15 +2543,15 @@ static void test_official_hc_limits(const struct pack_record *pack)
 	     index++) {
 		struct program_limits limits = limits_of_m1;
 		limits.linear_order = LINEAR_ORDER_REFERENCE;
-		limits.official_hc_rows = reference_rows[index];
+		DS41F_OFFICIAL_HC_ROWS(limits) = reference_rows[index];
 		uint64_t bytes = UINT64_MAX;
 		const bool admitted =
-			limits.official_hc_rows == 0 ||
-			limits.official_hc_rows == 1 ||
-			limits.official_hc_rows ==
+			DS41F_OFFICIAL_HC_ROWS(limits) == 0 ||
+			DS41F_OFFICIAL_HC_ROWS(limits) == 1 ||
+			DS41F_OFFICIAL_HC_ROWS(limits) ==
 				DS41F_OFFICIAL_HC_ODD_PROMPT_ROWS ||
-			limits.official_hc_rows == DS41F_STREAMS ||
-			limits.official_hc_rows == LINEAR_MAXIMUM_ROWS;
+			DS41F_OFFICIAL_HC_ROWS(limits) == DS41F_STREAMS ||
+			DS41F_OFFICIAL_HC_ROWS(limits) == LINEAR_MAXIMUM_ROWS;
 		expect_status(ds41f_state_byte_count(pack, &placement, &limits, 0,
 						   &bytes),
 			      admitted ? STATUS_OK : STATUS_INVALID_ARGUMENT,
@@ -2499,7 +2570,7 @@ static void test_official_hc_limits(const struct pack_record *pack)
 	for (uint32_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
 	     index++) {
 		struct program_limits *const limits = &cases[index];
-		limits->official_hc_rows = LINEAR_MAXIMUM_ROWS;
+		DS41F_OFFICIAL_HC_ROWS(*limits) = LINEAR_MAXIMUM_ROWS;
 		if (index + 1u < sizeof(cases) / sizeof(cases[0]))
 			limits->linear_order = LINEAR_ORDER_REFERENCE;
 		uint64_t bytes = UINT64_MAX;

@@ -22,9 +22,11 @@
 #include "engine/backend/backend_seam.h"
 #include "dense_linear_records.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "common/status.h"
 
-/* The handles of the functions of kernel_dense_linear on one card: the products, in the order of
+/* The handles of the functions of a dense module (an instance of kernel_dense_linear.cuh) on one card: the products,
+ * in the order of
  * DENSE_EVERY_INSTANCE, and of each weight type (enum dense_type_code) its wide form and that form's outputs
  * a block. kernels_prepare prepares the products and leaves the wide forms BACKEND_NO_KERNEL and 0 outputs.
  * wide_kernels_prepare, on a card that runs chunks, then prepares behind every other kernel, so that a thin program's
@@ -54,12 +56,14 @@ struct dense_linear_kernels {
 	uint32_t staged_products[DENSE_TYPE_COUNT];
 	uint32_t staged_block_outputs;
 };
+/* Each prepare takes its kernels from module, the name of a model's instance of kernel_dense_linear.cuh. */
 MUST_CHECK result_status dense_linear_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	struct dense_linear_kernels *kernels_out);
+	const char *module, struct dense_linear_kernels *kernels_out);
 MUST_CHECK result_status dense_linear_wide_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t arithmetic_class, struct dense_linear_kernels *kernels);
+	const char *module, uint32_t arithmetic_class,
+	struct dense_linear_kernels *kernels);
 /* Behind dense_linear_wide_kernels_prepare on class 80: a weight type's skinny form above
  * DENSE_SKINNY_MANY_ROWS rows at another stamped wide form's outputs a block (the same bits); 0 changes
  * nothing. Fails as kernels_prepare does, and refuses outputs no wide form of the type has. */
@@ -67,10 +71,11 @@ MUST_CHECK result_status dense_linear_wide_kernels_prepare(
  * wide form; 0 changes nothing. Fails as kernels_prepare does. */
 MUST_CHECK result_status dense_linear_staged_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t staged, struct dense_linear_kernels *kernels);
+	const char *module, uint32_t staged,
+	struct dense_linear_kernels *kernels);
 MUST_CHECK result_status dense_linear_skinny_kernel_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t type, uint32_t block_outputs,
+	const char *module, uint32_t type, uint32_t block_outputs,
 	struct dense_linear_kernels *kernels);
 
 struct dense_linear_description {
@@ -90,7 +95,11 @@ struct dense_linear_description {
 	uint32_t flags; /* DENSE_* */
 	float output_scale; /* 1 for none */
 	float epsilon; /* of DENSE_ROW_SCALE */
-	uint32_t cone_layer; /* DENSE_CONE_ROWS: a decoder layer; else 0 */
+	uint32_t cone_layer; /* DENSE_CONE_ROWS: a layer of the cone; else 0 */
+	/* DENSE_CONE_ROWS: the cone's layers, its first (the module's DENSE_LINEAR_CONE_FIRST_LAYER, at least 1) and
+	 * their count */
+	uint32_t cone_first_layer;
+	uint32_t cone_layer_count;
 };
 MUST_CHECK result_status dense_linear_prepare(
 	const struct dense_linear_description *description,

@@ -8,9 +8,12 @@
 #include <string.h>
 
 #include "common/hooks.h"
-#include "engine/program/model_seam.h"
+#include "engine/program/program_records.h"
 #include "sampler_shard_records.h"
 #include "engine/library/prepare_checks.h"
+
+_Static_assert(SAMPLER_MOST_VOCABULARY >= PROGRAM_MOST_VOCABULARY,
+	       "the sampler takes every vocabulary a program samples");
 
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 

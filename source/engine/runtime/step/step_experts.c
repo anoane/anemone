@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * step_experts.c: the step driver's host experts (step.h): their copies in page-locked memory, and a step's expert
- * pauses, which put the experts its jobs name into the cards' slots (model_seam.h). At an expert pause the job table
+ * pauses, which put the experts its jobs name into the cards' slots (model_program.h). At an expert pause the job table
  * comes back into its own region of the block and goes up again from there, its experts from the second staging block,
  * which holds every host expert once; each slot remembers the expert it holds and the pause that took it last, and the
  * next slot to take on a card goes round them in turn.
  */
 #include "step.h"
+#include "engine/program/step_records.h"
+#include "engine/program/arena_range.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -35,7 +37,7 @@ static uint32_t slot_holding(const uint64_t *slots, uint32_t slot_count,
 	return slot;
 }
 
-/* An expert pause (model_seam.h): the step's jobs come back; a first pass marks each slot that holds an expert a tag
+/* An expert pause (model_program.h): the step's jobs come back; a first pass marks each slot that holds an expert a tag
  * names, the second gives each job of a tag that slot or else the next in turn that no job of the pause marked, into
  * which its expert goes up, and points the job there; then the jobs go up again. A job of a tag marks one slot at
  * most and there are no more jobs than slots, so an unmarked one is always left. */

@@ -448,6 +448,7 @@ struct stage_run {
 	const struct storage_autotune_stage
 		*stages; /* the composition root's, in their order */
 	size_t stage_count;
+	const struct storage_autotune_context *context; /* the root's too */
 };
 
 /* The --retune series (storage_autotune.h): whether <profile>.retune-series, a regular file of this user's alone,
@@ -514,7 +515,7 @@ static int stages_after_copy(const struct stage_run *run)
 				      series_finished(run->series, stage->name);
 		if ((!run->retune || finished) &&
 		    stage->current(run->source, run->profile, run->external,
-				   reason)) {
+				   run->context, reason)) {
 			(void)fprintf(
 				stderr,
 				"storage: autotune stage=%s skipped: %s\n",
@@ -570,8 +571,7 @@ static int stages_after_copy(const struct stage_run *run)
 		(void)snprintf(external, sizeof(external),
 			       "--replica_external=%u",
 			       run->external ? 1u : 0u);
-		char *arguments[STAGE_FIXED_ARGUMENTS +
-				AUTOTUNE_ENGRAM_TRACES_MOST] = {
+		char *arguments[STAGE_FIXED_ARGUMENTS + AUTOTUNE_TOKENS_MOST] = {
 			program, command, source,  option,
 			profile, seconds, external
 		};
@@ -584,7 +584,8 @@ static int stages_after_copy(const struct stage_run *run)
 		    option_length <= 0 ||
 		    (size_t)option_length >= sizeof(option))
 			return EXIT_FAILURE;
-		const int exited = stage->run((int)count, arguments);
+		const int exited =
+			stage->run((int)count, arguments, run->context);
 		if (exited != EXIT_SUCCESS)
 			return exited;
 		if (run->retune)
@@ -595,7 +596,8 @@ static int stages_after_copy(const struct stage_run *run)
 
 int storage_autotune_cli(int count, char **arguments,
 			 const struct storage_autotune_stage *stages,
-			 size_t stage_count)
+			 size_t stage_count,
+			 const struct storage_autotune_context *context)
 {
 	/* the stages after the copy have their own options, mechanism, state and section: the composition root's
 	 * table, in its order */
@@ -603,7 +605,8 @@ int storage_autotune_cli(int count, char **arguments,
 		for (size_t listed = 0; listed < stage_count; listed++)
 			if (strcmp(arguments[index], stages[listed].option) ==
 			    0)
-				return stages[listed].run(count, arguments);
+				return stages[listed].run(count, arguments,
+							  context);
 	struct prepare_target *const decisions =
 		calloc(LOCAL_DEVICE_CANDIDATES_MOST, sizeof(*decisions));
 	struct prepare_manifest *const manifest = calloc(1, sizeof(*manifest));
@@ -617,7 +620,7 @@ int storage_autotune_cli(int count, char **arguments,
 		 floor_percent = LOCAL_DEVICE_DEFAULT_FLOOR_PERCENT,
 		 token_count = 0;
 	/* the Engram stage's --tokens arguments, as given, for the run without --stage */
-	char *tokens[AUTOTUNE_ENGRAM_TRACES_MOST];
+	char *tokens[AUTOTUNE_TOKENS_MOST];
 	const char *source_path = NULL, *manifest_path = NULL,
 		   *profile_path = NULL;
 	const char *destinations[PREPARE_TARGETS_MOST];
@@ -671,7 +674,7 @@ int storage_autotune_cli(int count, char **arguments,
 				argument + strlen("--target=");
 		else if (strncmp(argument, TOKENS_OPTION,
 				 strlen(TOKENS_OPTION)) == 0 &&
-			 token_count < AUTOTUNE_ENGRAM_TRACES_MOST)
+			 token_count < AUTOTUNE_TOKENS_MOST)
 			tokens[token_count++] = arguments[index];
 		else if (strncmp(argument, TOKENS_OPTION,
 				 strlen(TOKENS_OPTION)) == 0)
@@ -876,7 +879,7 @@ int storage_autotune_cli(int count, char **arguments,
 	const struct pack_header header = *pack_header_of(pack);
 	pack_close(pack);
 	storage_direct.reader_close(reader);
-	char pack_identity[STORAGE_PROFILE_KEY_BYTES];
+	char pack_identity[SHA256_HEX_BYTES];
 	(void)snprintf(pack_identity, sizeof(pack_identity), "%016" PRIx64,
 		       header.header_digest);
 	struct stat manifest_file;
@@ -1049,6 +1052,7 @@ int storage_autotune_cli(int count, char **arguments,
 	struct stage_run run = { .source = real_source,
 				 .stages = stages,
 				 .stage_count = stage_count,
+				 .context = context,
 				 .profile = profile_path,
 				 .series = series,
 				 .tokens = tokens,

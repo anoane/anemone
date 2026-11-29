@@ -30,6 +30,7 @@
 #include "ds41f_attention_state_records.h"
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "common/status.h"
 
 /* The handles of the kernels of ds41f_attention_state_records.h on one card, in the order of the members. */

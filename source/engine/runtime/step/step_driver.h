@@ -7,7 +7,7 @@
 #include <stdatomic.h>
 #include <time.h>
 #include "step.h"
-#include "engine/runtime/scheduler/scheduler_stats.h"
+#include "step_stats.h"
 #include "step_rounds.h"
 
 struct engram_step;
@@ -109,6 +109,8 @@ struct step_driver {
 	atomic_ullong live_wait_sequence[BACKEND_MAXIMUM_CARDS];
 	atomic_ullong live_wait_completed_ns[BACKEND_MAXIMUM_CARDS];
 	atomic_ullong live_wait_started_ns[BACKEND_MAXIMUM_CARDS];
+	/* the model's numbers (program_records.h), copied at create; appended, it moves no member */
+	struct step_model_numbers model;
 };
 
 /* step_launchers_start's threads stopped and joined (step_companions.c); nothing without them. */
@@ -220,7 +222,7 @@ MUST_CHECK result_status step_engram_issue(const struct step_driver *driver,
 					   uint32_t row_count);
 void step_block_write(unsigned char *block, uint64_t sequence,
 		      const struct step_row_record *rows, uint32_t row_count);
-/* A wide program's views of the step (model_seam.h) into block at the driver's view staging: the same views on every
+/* A wide program's views of the step (model_program.h) into block at the driver's view staging: the same views on every
  * card that has any, so written once a step. */
 void step_views_write(const struct step_driver *driver,
 		      const struct execution_program *program,
@@ -237,10 +239,10 @@ MUST_CHECK result_status step_result_take(struct step_driver *driver,
 					  const struct step_row_record *rows,
 					  uint32_t row_count,
 					  struct step_row_result *results_out);
-/* step_experts.c's: expert pause index of the step's row_count rows (model_seam.h). */
+/* step_experts.c's: expert pause index of the step's row_count rows (model_program.h). */
 MUST_CHECK result_status step_experts_pause(struct step_driver *driver,
 					    uint32_t index, uint32_t row_count);
-/* A front step's results (model_seam.h): no token and +0 for each row. */
+/* A front step's results (model_program.h): no token and +0 for each row. */
 void step_front_results(uint32_t row_count,
 			struct step_row_result *results_out);
 /* step.h's refusal of a step's arguments, logged; OK when it is accepted. */

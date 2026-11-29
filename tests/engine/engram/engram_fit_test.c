@@ -14,9 +14,10 @@
 
 #include "engine/engram/engram_disk.h"
 #include "engine/engram/engram_fit.h"
+#include "engine/runtime/step/step.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "engine/program/model_seam.h"
+#include "models/model_program.h"
 #include "engine/formats/pack/pack.h"
 #include "engine/storage/load/tp_load.h"
 #include "support/engram_pack.h"
@@ -224,18 +225,22 @@ static void pack_needs(void)
 		struct engram_fit_needs pipeline = { 0 }, tensor = { 0 };
 		struct engram_fit_needs pieces = { 0 }, uncounted = { 0 };
 		expect(engram_fit_needs_of_pack(pack, tables, false,
+						STEP_MOST_PINNED_EXPERT_BYTES,
 						STAGING_CARDS, 0, 0,
 						&pipeline) == STATUS_OK &&
-			       engram_fit_needs_of_pack(pack, tables, true, 0,
-							0, LOAD_THREADS,
-							&tensor) == STATUS_OK &&
-			       engram_fit_needs_of_pack(pack, tables, false,
-							STAGING_CARDS,
-							LARGE_PIECE_BYTES, 0,
-							&pieces) == STATUS_OK &&
-			       engram_fit_needs_of_pack(pack, tables, false, 0,
-							0, 0, &uncounted) ==
-				       STATUS_OK,
+			       engram_fit_needs_of_pack(
+				       pack, tables, true,
+				       STEP_MOST_PINNED_EXPERT_BYTES, 0, 0,
+				       LOAD_THREADS, &tensor) == STATUS_OK &&
+			       engram_fit_needs_of_pack(
+				       pack, tables, false,
+				       STEP_MOST_PINNED_EXPERT_BYTES,
+				       STAGING_CARDS, LARGE_PIECE_BYTES, 0,
+				       &pieces) == STATUS_OK &&
+			       engram_fit_needs_of_pack(
+				       pack, tables, false,
+				       STEP_MOST_PINNED_EXPERT_BYTES, 0, 0, 0,
+				       &uncounted) == STATUS_OK,
 		       "the synthetic pack's needs");
 		expect(pieces.staging_bytes ==
 				       (uint64_t)STAGING_CARDS *
@@ -295,8 +300,9 @@ static void pack_needs(void)
 		       "TP: the host experts bound, its workspaces and slots");
 		struct engram_description none = *tables;
 		none.table_count = 0;
-		expect(engram_fit_needs_of_pack(pack, &none, false, 1, 0, 0,
-						&pipeline) ==
+		expect(engram_fit_needs_of_pack(pack, &none, false,
+						STEP_MOST_PINNED_EXPERT_BYTES,
+						1, 0, 0, &pipeline) ==
 			       STATUS_INVALID_ARGUMENT,
 		       "no table is refused");
 	}

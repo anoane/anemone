@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_tp_program_internal.h: what the TP program units share (split from model_v41_program.c by whole items).
+ * ds41f_tp_program_internal.h: what the TP program units share.
  */
 #ifndef DS41F_TP_PROGRAM_INTERNAL_H
 #define DS41F_TP_PROGRAM_INTERNAL_H
 
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_program.h"
 #include "models/model_registry.h"

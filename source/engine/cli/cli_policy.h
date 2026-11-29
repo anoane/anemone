@@ -29,23 +29,10 @@
 #define CLI_POLICY_H
 
 #include <stdbool.h>
-#include <stdint.h>
 
-#include "engine/library/block_scaled_linear/linear.h"
 #include "common/status.h"
-
-#define MACHINE_MOST_CARDS 5u
-#define MACHINE_CMP_CARDS 4u
-
-enum numerics_code { NUMERICS_EXACT, NUMERICS_RELAXED, NUMERICS_FAST };
-enum gpu_split_code {
-	GPU_SPLIT_PP5,
-	GPU_SPLIT_TP5,
-	GPU_SPLIT_TP4_PRO,
-	GPU_SPLIT_TP2_PP2_PRO,
-	GPU_SPLIT_TP2_SINGLE_SINGLE_PRO,
-	GPU_SPLIT_TP4_EXL3
-};
+#include "engine/program/numerics.h"
+#include "engine/topology/gpu_splits.h"
 
 struct startup_policy_request {
 	enum numerics_code numerics;
@@ -61,22 +48,27 @@ struct startup_policy {
 	enum cmp_order_code cmp_order;
 };
 
-struct ds41f_tensor_shard_geometry {
-	uint32_t card;
-	uint32_t hidden_begin, hidden_count;
-	uint32_t attention_head_begin, attention_head_count;
-	uint32_t expert_intermediate_begin, expert_intermediate_count;
-};
-
-struct ds41f_tensor_placement_design {
-	struct ds41f_tensor_shard_geometry ranks[MACHINE_MOST_CARDS];
-	uint32_t rank_count;
-	uint32_t pro_card; /* target head and original DSpark draft */
-	uint32_t tensor_layer_count; /* prefix layers; the remaining target layers run wholly on the PRO */
-	uint32_t target_layer_count;
-	uint32_t reductions_per_layer; /* attention/down and MoE/down; replicated norms, mHC and router */
-	bool kernel_aligned; /* discrete shape check only; does not establish runtime admission */
-};
+struct model_options_operations;
+/* The run's model's options (cli_options.c): its split support among them */
+const struct model_options_operations *model_options(void);
+struct model_descriptor;
+/* The run's model's descriptor (cli_options.c) */
+const struct model_descriptor *model_descriptor(void);
+/* The run's model as parse_arguments takes it, first, so the axis expansion reads its tables: the first --model=
+ * with a value among the options before the first positional argument names it (NULL for an unknown name), else
+ * the build's first */
+void model_chosen_resolve(int count, char **values);
+struct model_tensor_operations;
+/* The run's model's tensor table (cli_options.c; NULL: pipeline splits only) */
+const struct model_tensor_operations *model_tensor(void);
+struct model_head_offload_operations;
+/* The run's model's head-offload table (NULL: none), its mode (0: none) and whether it banks (cli_options.c) */
+const struct model_head_offload_operations *model_head_offload(void);
+uint32_t head_offload_mode(void);
+bool head_offload_banked(void);
+struct model_encoder_operations;
+/* The run's model's encoder table (cli_options.c; NULL: text only) */
+const struct model_encoder_operations *model_encoder(void);
 
 MUST_CHECK result_status numerics_from_text(const char *text,
 					    enum numerics_code *numerics_out);
@@ -87,17 +79,5 @@ startup_policy_prepare(const struct startup_policy_request *request,
 		       struct startup_policy *policy_out);
 MUST_CHECK result_status
 startup_policy_admit(const struct startup_policy *policy);
-
-/* Requires exactly four class-80 cards and one class-120/native card, in any order. Ranks are CMPs in their
- * input order, then PRO for TP5. TP4 has four CMP ranks. Only relaxed/fast tensor designs are provided; the
- * modeled exact tensor counterfactual never earns runtime equivalence and returns UNSUPPORTED here too.
- * TP4_EXL3 accepts four-card arguments here but returns UNSUPPORTED without inventing a design.
- * The pair placements return UNSUPPORTED rather than masquerading as a single four-rank group.
- * Shards cover hidden5120, attention64 and expert2304 exactly. Small low-rank state, norms, router and mHC
- * are replicated by the design; that replication still needs an allocator/state implementation and fit proof.
- */
-MUST_CHECK result_status ds41f_tensor_placement_design_prepare(
-	const struct startup_policy *policy, const uint32_t *arithmetic_classes,
-	uint32_t card_count, struct ds41f_tensor_placement_design *design_out);
 
 #endif

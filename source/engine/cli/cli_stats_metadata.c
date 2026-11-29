@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_stats_metadata.c: the stats metadata bound (split from commands.c by whole items).
+ * cli_stats_metadata.c: the stats metadata bound.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -15,11 +15,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/model_prompt.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
@@ -46,13 +44,10 @@
 #include "common/json.h"
 #include "engine/engram/engram_step.h"
 #include "engine/engram/engram_hot.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
-#include "commands.h"
+#include "cli.h"
 #include "cli_golden_capture.h"
 
-#include "cli_internal.h"
+#include "cli_state.h"
 
 #define STATS_LAYER_MASK_BITS 64u
 #define STATS_HEAD_LANGUAGE 1ull
@@ -65,12 +60,11 @@ MUST_CHECK result_status stats_metadata_bound(const uint32_t *card_of_unit)
 	struct engine_card_stats metadata[BACKEND_MAXIMUM_CARDS] = { 0 };
 	const struct pack_unit_record_2 *const units = pack_units_of(pack);
 	const uint32_t unit_count = pack_header_of(pack)->unit_count;
-	const char *const head_names[] = {
-		"head.weight", "mtp.2.markov_head.head.weight",
-		"mtp.2.confidence_head.proj.weight"
-	};
-	const uint64_t head_bits[] = { STATS_HEAD_LANGUAGE, STATS_HEAD_DRAFT,
-				       STATS_HEAD_CONFIDENCE };
+	const char *const *const head_names =
+		instance.operations->stats_head_names;
+	const uint64_t head_bits[MODEL_STATS_HEADS] = { STATS_HEAD_LANGUAGE,
+							STATS_HEAD_DRAFT,
+							STATS_HEAD_CONFIDENCE };
 	size_t order_bytes = 0, placement_bytes = 0;
 	for (uint32_t card = 0; card < card_count; card++) {
 		metadata[card].engine_index = card;
@@ -90,15 +84,18 @@ MUST_CHECK result_status stats_metadata_bound(const uint32_t *card_of_unit)
 				metadata[card].holds_draft =
 					metadata[card].holds_draft ||
 					units[unit].layer_index >=
-						DS41F_DRAFT_FIRST_LAYER;
+						instance.operations
+							->stats_draft_first_layer;
 			}
 		}
-		for (uint32_t head = 0;
-		     head < sizeof(head_names) / sizeof(head_names[0]);
-		     head++) {
-			const uint32_t tensor_index = pack_find_tensor(
-				pack, head_names[head],
-				(uint32_t)strlen(head_names[head]));
+		for (uint32_t head = 0; head < MODEL_STATS_HEADS; head++) {
+			const uint32_t tensor_index =
+				head_names[head] == NULL ?
+					PACK_NOT_FOUND :
+					pack_find_tensor(
+						pack, head_names[head],
+						(uint32_t)strlen(
+							head_names[head]));
 			if (tensor_index != PACK_NOT_FOUND) {
 				const struct pack_tensor *const tensor =
 					pack_tensors_of(pack) + tensor_index;
@@ -116,7 +113,8 @@ MUST_CHECK result_status stats_metadata_bound(const uint32_t *card_of_unit)
 			}
 		}
 		if (tensor_model != NULL) {
-			metadata[card].layer_mask = plan->cards[card].layers;
+			metadata[card].layer_mask =
+				instance.operations->card_layers(plan, card);
 		}
 		const int order_written = snprintf(
 			stats_card_order + order_bytes,

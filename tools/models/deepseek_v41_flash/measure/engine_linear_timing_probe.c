@@ -58,6 +58,9 @@
 
 #include "../../../measure/probe_harness.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/library/product_records.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "../../../../tests/engine/library/block_scaled_linear/linear_reference.h"
 
 enum {

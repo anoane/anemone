@@ -8,16 +8,12 @@
 #include "reasoning.h"
 #include "front_end_seam.h"
 #include "scheduler_stats.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "engine/program/model_seam.h"
+#include "engine/program/program_records.h"
 #include "engine/program/step_records.h"
 
 #define SERVING_STABLE_GRANULE 8u /* fixed-capacity prefill slab phase */
 
 #define SERVING_PAIR_ROWS 2u
-/* The most session slots a server takes: a bound on slot index arithmetic and allocation sizes, not a serving cap
- * (the fit or --session_slots gives the count). */
-#define SERVING_SLOTS_MOST 1024u
 /* The most owners one flight carries: one row each at most, so a step's most rows (thin, wide or BATCH). Per-turn
  * tables are this wide whatever the slot count. */
 #define FLIGHT_MOST_OWNERS STEP_BATCH_MAXIMUM_ROWS
@@ -31,18 +27,15 @@ _Static_assert(FLIGHT_MOST_OWNERS >= LINEAR_MAXIMUM_ROWS,
 _Static_assert(
 	SERVING_DRAFT_MOST <= DRAFT_STAT_POSITIONS,
 	"draft statistics must cover the complete verification row budget");
-/* A command may keep the first tokens of its session's earlier ones (prefix reuse): where no 2-to-1 group of a pool
- * is open, and no further back than the window ring still holds the 127 rows before them. The lag counts back from the
- * slot's reach, the most tokens its cards ran since a command last kept none (a load's: its snapshot's), not from what
- * the session holds now: an earlier, longer command's rows linger in the ring, and a speculative round wrote rows up
- * past its session's end. Rejected rows and the device draft's positions count in the reach too. One that keeps none
- * starts anew, whatever its slot
- * held. */
-#define SERVING_KEPT_GRANULE DS41F_POOLED_RATIO
-#define SERVING_KEPT_LAG (DS41F_RING_SLOTS - DS41F_WINDOW)
-/* A command's prompt rows before its last cone rows (model_seam.h) and this many more run as front steps: the margin
- * leaves the decoder's state whole for every prefix a later command may keep. */
-#define SERVING_CONE_MARGIN (SERVING_KEPT_LAG - 1u)
+/* A command may keep the first tokens of its session's earlier ones (prefix reuse): on a multiple of the model's kept
+ * granule (struct engine_model_numbers: where no group of a pool is open), and no more than its kept lag behind (where
+ * the window ring still holds the rows a window reads before them). The lag counts back from the slot's reach, the
+ * most tokens its cards ran since a command last kept none (a load's: its snapshot's), not from what the session holds
+ * now: an earlier, longer command's rows linger in the ring, and a speculative round wrote rows up past its session's
+ * end. Rejected rows and the device draft's positions count in the reach too. One that keeps none starts anew,
+ * whatever its slot held. A command's prompt rows before its last cone rows (model_program.h) and the kept lag less 1
+ * more (the cone margin) run as front steps: the margin leaves the decoder's state whole for every prefix a later
+ * command may keep. */
 /* Lookup alone: a poorly accepted round is followed by ordinary drawing rows, then a probe at depth one. */
 #define SERVING_DRAFT_COOLDOWN 15u
 #define SERVING_SESSION_COST_TAIL_COUNTS 2u
@@ -53,7 +46,7 @@ struct command_cursor {
 	struct session_clone_command clone;
 	uint64_t clone_submitted_ns;
 	uint64_t admitted; /* the command's turn in the order commands came (scheduler.c's prompt_head) */
-	/* draft_session_acceptance: this command's reached DSpark drafts, matched and expected by the table, decayed;
+	/* draft_session_acceptance: this command's reached device drafts, matched and expected by the table, decayed;
 	 * and their decayed count */
 	double session_hits, session_expected, session_reached;
 	/* Levels 6 to 9: conditional counts by position, including the first cut draft's hindsight label. */
@@ -73,7 +66,7 @@ struct command_cursor {
 	uint64_t live_probes, live_device_draft_tails;
 	uint32_t position, generated, token_id;
 	struct reasoning_state reasoning;
-	uint32_t front_end; /* its rows below it are front rows (model_seam.h) */
+	uint32_t front_end; /* its rows below it are front rows (model_program.h) */
 	uint32_t front_tail_end; /* the reference plan's front end (scheduler.c's exact plan): front_end or below */
 	uint32_t in_flight; /* rows of steps in flight (a pipeline's) */
 	uint32_t rounds, proposals,

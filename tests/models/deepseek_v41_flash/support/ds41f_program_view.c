@@ -17,9 +17,12 @@
 
 #include "models/deepseek_v41_flash/attention/ds41f_attention_output.h"
 #include "engine/library/moe/expert_producer.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_expert_join_records.h"
 #include "common/hooks.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_expert_join.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 
 #define NONE DS41F_TEST_PROGRAM_VIEW_NONE
 #define ATTENTION DS41F_TEST_PROGRAM_ATTENTION_SITE
@@ -33,11 +36,11 @@ struct reading {
 	const struct execution_program *program;
 	struct ds41f_test_program_view *view;
 	struct ds41f_hyper_kernels_record hyper[BACKEND_MAXIMUM_CARDS];
-	struct router_kernels_record router[BACKEND_MAXIMUM_CARDS];
+	struct ds41f_router_kernels_record router[BACKEND_MAXIMUM_CARDS];
 	struct ds41f_engram_rows_kernels engram[BACKEND_MAXIMUM_CARDS];
 	struct ds41f_site_front_kernels fronts[BACKEND_MAXIMUM_CARDS];
 	struct ds41f_attention_output_kernels outputs[BACKEND_MAXIMUM_CARDS];
-	struct expert_fused_kernels joins[BACKEND_MAXIMUM_CARDS];
+	struct ds41f_expert_join_kernels joins[BACKEND_MAXIMUM_CARDS];
 	uint32_t layer_count;
 	uint64_t layers;
 };
@@ -150,7 +153,8 @@ fused_post_read(const struct reading *reading, uint32_t card,
 		const struct kernel_launch *launch,
 		struct ds41f_hyper_post_arguments *post_out)
 {
-	const struct expert_fused_kernels *const joins = &reading->joins[card];
+	const struct ds41f_expert_join_kernels *const joins =
+		&reading->joins[card];
 	result_status status = STATUS_OK;
 	if (is_one_of(reading->outputs[card].projection, LINEAR_SLICE_INSTANCES,
 		      launch->kernel)) {
@@ -224,7 +228,7 @@ MUST_CHECK static result_status layer_read(const struct reading *reading,
 	uint32_t gates = 0;
 	struct ds41f_engram_gate_arguments gate = { 0 };
 	result_status status = STATUS_OK;
-	const struct expert_fused_kernels *const joins =
+	const struct ds41f_expert_join_kernels *const joins =
 		&reading->joins[segment->card];
 	for (uint32_t index = segment->first_launch;
 	     index < segment->first_launch + segment->launch_count; index++) {
@@ -483,10 +487,11 @@ result_status ds41f_test_program_view_create(
 			     status :
 			     ds41f_hyper_kernels_prepare(backend, cards[card],
 						   &reading.hyper[card]);
-	    status = status != STATUS_OK || cards[card] == NULL ?
-			     status :
-			     router_kernels_prepare(backend, cards[card],
-						    &reading.router[card]);
+	    status =
+		    status != STATUS_OK || cards[card] == NULL ?
+			    status :
+			    ds41f_router_kernels_prepare(backend, cards[card],
+							 &reading.router[card]);
 	    status = status != STATUS_OK || cards[card] == NULL ?
 			     status :
 			     ds41f_engram_rows_kernels_prepare(backend, cards[card],
@@ -502,11 +507,11 @@ result_status ds41f_test_program_view_create(
 				     &reading.outputs[card]);
 	    status = status != STATUS_OK || cards[card] == NULL ?
 			     status :
-			     expert_fused_kernels_prepare(backend, cards[card],
-							  arithmetic_class,
-							  &reading.joins[card]);
+			     ds41f_expert_join_kernels_prepare(
+				     backend, cards[card], arithmetic_class,
+				     &reading.joins[card]);
 	    if (status == STATUS_OK && cards[card] != NULL &&
-		program->limits.official_reference != 0) {
+		DS41F_OFFICIAL_REFERENCE(program->limits) != 0) {
 		    struct ds41f_official_reference_kernels official;
 		    status = ds41f_official_reference_kernels_prepare(
 			    backend, cards[card], arithmetic_class, &official);

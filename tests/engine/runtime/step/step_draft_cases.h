@@ -4,7 +4,7 @@
 #include <stddef.h>
 #ifdef TEST_STEP_FIXTURE_IMPLEMENTATION
 
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 
 #define DEVICE_DRAFT_OPERATION 5u
 #define DEVICE_DRAFT_ROUND_OFFSET (RESULT_OFFSET + 256u)
@@ -41,7 +41,7 @@ static bool device_draft_stand_in(const struct kernel_launch *launch,
 	struct step_round round = { .sequence = block.sequence,
 				    .session_slot = STEP_NO_SESSION,
 				    .emitted_count = DEVICE_DRAFT_EMITTED,
-				    .proposal_count = DS41F_DRAFT_BLOCK };
+				    .proposal_count = TEST_MODEL_DRAFT_BLOCK };
 	for (uint32_t row = 0; row < block.row_count; row++) {
 		struct step_row_record input;
 		memcpy(&input,
@@ -63,7 +63,8 @@ static bool device_draft_stand_in(const struct kernel_launch *launch,
 			round.anchor_token = result.token_id;
 		}
 	}
-	for (uint32_t position = 0; position < DS41F_DRAFT_BLOCK; position++) {
+	for (uint32_t position = 0; position < TEST_MODEL_DRAFT_BLOCK;
+	     position++) {
 		round.proposals[position] = (int32_t)position + 1;
 		round.confidence_logits[position] = (float)position;
 	}
@@ -136,7 +137,7 @@ device_fixture_build(struct fixture *fixture,
 		fixture->programs[program].segments = segments[program];
 		fixture->programs[program].segment_count = SEGMENTS + 1u;
 		fixture->programs[program].limits.draft_positions =
-			DS41F_DRAFT_BLOCK;
+			TEST_MODEL_DRAFT_BLOCK;
 	}
 }
 

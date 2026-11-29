@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * ds41f_program_experts.c: layer 20's front ends, expert pauses, routed and shared launches, the EXL3 FFN, exact
- * routed (split from model_v41_program.c by whole items).
+ * routed.
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -29,14 +31,17 @@
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "engine/library/exl3/exl3.h"
 #include "engine/library/exl3/exl3_tc.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "engine/library/exl3/exl3_tp.h"
 #include "engine/library/moe/expert_producer.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_expert_join.h"
 #include "common/hooks.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/tensor_parallel/peer_row_copy.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
 #include "models/deepseek_v41_flash/vision/ds41f_image_routing.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
+#include "engine/library/moe/moe_dispatch.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
 #include "engine/library/sampling/sampler.h"
 #include "engine/library/sampling/sampler_shard_records.h"
@@ -53,6 +58,10 @@
 #include "engine/library/bf16_linear/trunk_mma_records.h"
 #include "ds41f_builder.h"
 #include "ds41f_program_internal.h"
+
+/* the model's EXL3 tensor-core MoE modules (ds41f_exl3_tc_geometry.h) */
+static const struct exl3_moe_geometry exl3_moe_geometry =
+	DS41F_EXL3_MOE_GEOMETRY;
 
 #define FRONT_BRANCH_BOTH \
 	2u /* front_branch: the FFN site's coefficient front a side run too */
@@ -74,7 +83,7 @@ static const struct matrix_shape_record expert_shapes[] = {
  * more than a quarter's product saves; 1,024-row halves -1.1%) */
 #define ROUTER_GATHER_LEAST_ROWS 1024u
 
-/* Layer 20's front ends (model_seam.h): its segment from *first_launch, then its pool's and keys' copies. */
+/* Layer 20's front ends (model_program.h): its segment from *first_launch, then its pool's and keys' copies. */
 void ds41f_front_end(struct ds41f_builder *b, uint32_t layer,
 		     uint32_t *first_launch)
 {
@@ -85,7 +94,7 @@ void ds41f_front_end(struct ds41f_builder *b, uint32_t layer,
 }
 
 /* Where the layer keeps routed experts in host memory, its segment from first_launch to its router ends with an
- * expert pause (model_seam.h) for them, in the card's slots. */
+ * expert pause (model_program.h) for them, in the card's slots. */
 MUST_CHECK static result_status
 expert_pause_add(struct ds41f_builder *b, uint32_t layer, uint32_t first_launch)
 {
@@ -129,7 +138,7 @@ expert_pause_add(struct ds41f_builder *b, uint32_t layer, uint32_t first_launch)
 	return DS41F_OK;
 }
 
-/* The expert table of layer in the card's image, which is what arena_initialise put into its arena (model_v41.h):
+/* The expert table of layer in the card's image, which is what arena_initialise put into its arena (ds41f_plan.h):
  * whole uint64 words inside the image. NULL, behind an error line, where it is not. */
 static const void *expert_table_of(const struct ds41f_builder *b,
 				   uint32_t layer)
@@ -305,7 +314,7 @@ MUST_CHECK static result_status shared_launches(struct ds41f_builder *b,
 	status = DS41F_THEN(linear_shared_expert_select_prepare(
 		&shared, b->arena, &b->linear, &b->relaxed, b->arithmetic_class,
 		b->plan->limits.cmp_order, folds, launches));
-	if (b->plan->limits.official_reference != 0) {
+	if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 		status = DS41F_THEN(linear_shared_expert_prepare(
 			&shared, b->arena, &b->linear, launches));
 		status = DS41F_THEN(ds41f_trunk_of(
@@ -500,7 +509,7 @@ exl3_hidden_gather(struct ds41f_builder *b, struct linear_range input,
 	    (uint64_t)(slab + 1u) * pairs > total_pairs)
 		return STATUS_INVALID_ARGUMENT;
 	/* the slab's parts: rank r's at (total - pairs) begin_r + slab pairs own_r halves past the input's base */
-	const struct bb_exl3_output_shard_plan *const own = tensor->exl3_shard;
+	const struct exl3_output_shard_plan *const own = tensor->exl3_shard;
 	input.byte_offset +=
 		((uint64_t)(total_pairs - pairs) * own->gate_up.output_begin +
 		 (uint64_t)slab * pairs * own->gate_up.output_count) *
@@ -541,8 +550,8 @@ exl3_hidden_gather(struct ds41f_builder *b, struct linear_range input,
 	};
 	uint32_t prefix = 0;
 	for (uint32_t rank = 0; rank < DS41F_TP4_RANKS; rank++) {
-		struct bb_exl3_output_shard_plan shard;
-		const result_status status = bb_exl3_output_shard_prepare(
+		struct exl3_output_shard_plan shard;
+		const result_status status = exl3_output_shard_prepare(
 			DS41F_HIDDEN, DS41F_EXPERT_INNER,
 			tensor->exl3_shard->gate_up.bits_per_weight,
 			DS41F_TP4_RANKS, rank, tensor->exl3_shard->order,
@@ -674,7 +683,8 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 				workspace.byte_count < exl3_tc_workspace_bytes(
 							       (uint64_t)b->rows *
 								       DS41F_EXL3_TC_PAIRS_PER_ROW,
-							       tc.intermediate) ||
+							       tc.intermediate,
+							       DS41F_EXL3_TC_HIDDEN) ||
 						experts->pairs_per_row !=
 							DS41F_EXL3_TC_PAIRS_PER_ROW ?
 					STATUS_INVALID_ARGUMENT :
@@ -683,20 +693,21 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 						b->rows >= b->batch_tc_paired ?
 					/* the short forms' partials, two slices an item */
 					exl3_tc_prepare_paired(
-						&tc, b->arena, b->backend,
+						&tc, &exl3_moe_geometry,
+						b->arena, b->backend,
 						b->cards[b->card],
 						tc_launches) :
 					ds41f_batch_thin_bits_of(
 						b) ? /* the short forms at every row count: each row the thin steps'
 						      * sums */
 						exl3_tc_prepare_short(
-							&tc, b->arena,
-							b->backend,
+							&tc, &exl3_moe_geometry,
+							b->arena, b->backend,
 							b->cards[b->card],
 							tc_launches) :
 						exl3_tc_prepare(
-							&tc, b->arena,
-							b->backend,
+							&tc, &exl3_moe_geometry,
+							b->arena, b->backend,
 							b->cards[b->card],
 							tc_launches);
 			/* A persistent warp owns complete product items: the grid changes their assignment, never their
@@ -775,10 +786,14 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 				b->tensor_layer->exl3_tcp_workspace.byte_count <
 						exl3_tcp_workspace_bytes(
 							b->rows,
-							tcp.intermediate) ?
+							tcp.intermediate,
+							DS41F_EXL3_TC_HIDDEN,
+							DS41F_EXL3_TC_PAIRS_PER_ROW,
+							DS41F_EXL3_TCP_ROUTE_EXPERTS) ?
 					STATUS_INVALID_ARGUMENT :
-					exl3_tcp_prepare(&tcp, b->arena,
-							 b->backend,
+					exl3_tcp_prepare(&tcp,
+							 &exl3_moe_geometry,
+							 b->arena, b->backend,
 							 b->cards[b->card],
 							 tcp_launches,
 							 &tcp_count);
@@ -852,8 +867,7 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 		return DS41F_THEN(ds41f_put(b, &launch));
 	}
 	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
-	const struct bb_exl3_output_shard_plan *const shard =
-		tensor->exl3_shard;
+	const struct exl3_output_shard_plan *const shard = tensor->exl3_shard;
 	/* exl3_wide_entry: a chunk of more than 8 rows in one call; its gathers a slab of 8 rows at a time */
 	const bool wide = b->rows > LINEAR_MAXIMUM_ROWS;
 	if (shard == NULL || !tensor->exact_output_shards ||
@@ -1149,7 +1163,7 @@ routed_launches(struct ds41f_builder *b, uint32_t layer,
 		const struct linear_routed_experts_description *experts,
 		bool is_wide)
 {
-	if (b->plan->limits.official_reference != 0) {
+	if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 		struct linear_routed_experts_description source = *experts;
 		struct linear_kernels_record kernels = b->linear;
 		source.gate_up_slice_count = source.down_slice_count = 1;
@@ -1193,8 +1207,8 @@ routed_launches(struct ds41f_builder *b, uint32_t layer,
 				LINEAR_VALUES_PER_BLOCK * sizeof(uint32_t)
 		};
 		status = DS41F_THEN(expert_producer_prepare(
-			experts, arrivals, b->arena, &b->linear, &b->fused,
-			ds41f_slots(b, 1)));
+			experts, arrivals, b->arena, &b->linear,
+			&b->fused.producer, ds41f_slots(b, 1)));
 		first = LINEAR_ROUTED_EXPERTS_DOWN;
 	}
 	/* The thin join consumes pair outputs after the shared expert, and stores the exact gate's row sums. */
@@ -1225,7 +1239,7 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 	struct linear_routed_experts_description router_experts = experts;
 	if (b->tensor_layer != NULL && b->tensor_layer->exact_output_shards) {
 		if (b->plan->exl3_bits[layer] != 0) {
-			const struct bb_exl3_output_shard_plan *const shard =
+			const struct exl3_output_shard_plan *const shard =
 				b->tensor_layer->exl3_shard;
 			if (shard == NULL)
 				return STATUS_UNSUPPORTED;
@@ -1256,7 +1270,7 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 		picks
 	};
 	struct kernel_launch official_site[DS41F_HYPER_SITE_LAUNCH_COUNT];
-	const bool official_hc = b->plan->limits.official_hc_rows != 0;
+	const bool official_hc = DS41F_OFFICIAL_HC_ROWS(b->plan->limits) != 0;
 	const bool separate_router = is_draft || b->vision_active ||
 				     official_hc;
 	const bool exact_shards = b->tensor_layer != NULL &&
@@ -1295,7 +1309,7 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 						   DS41F_HIDDEN)) :
 			 status;
 	if (separate_router || ffn_branch) {
-		if (b->plan->limits.official_reference != 0) {
+		if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 			const struct ds41f_official_router_projection_description
 				projection = { DS41F_WEIGHTS(ROUTER)->stored,
 					       DS41F_ARRAY(HIDDEN),
@@ -1321,7 +1335,7 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 				DS41F_THEN(ds41f_router_select_prepare(
 					&router, b->arena, &b->router,
 					ds41f_slots(b, 1)));
-		if (b->plan->limits.official_reference != 0)
+		if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0)
 			status = DS41F_THEN(ds41f_official_router_order_prepare(
 				&router, b->arena, b->official.router_order,
 				ds41f_slots(b, 1)));
@@ -1332,9 +1346,13 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 	}
 	if (b->tensor_layer != NULL && b->tensor_layer->experts_partitioned) {
 		const struct ep_filter_description filter = {
-			DS41F_ARRAY(JOBS), DS41F_ARRAY(PAIR_HIDDEN),
+			DS41F_ARRAY(JOBS),
+			DS41F_ARRAY(PAIR_HIDDEN),
 			DS41F_ARRAY(PAIR_OUTPUT),
-			b->tensor_layer->unowned_gate_offset, b->rows
+			b->tensor_layer->unowned_gate_offset,
+			b->rows,
+			DS41F_EXPERTS_PER_ROW,
+			DS41F_HIDDEN
 		};
 		status = DS41F_THEN(ep_filter_prepare(
 			&filter, b->arena, b->tensor_ep_filter_kernel,
@@ -1665,7 +1683,7 @@ MUST_CHECK result_status ds41f_wide_ffn_launches(struct ds41f_builder *b,
 				 b->arena, &b->router, &b->image_routing,
 				 ds41f_slots(b, ROUTER_WIDE_LAUNCH_COUNT))) :
 			 DS41F_THEN(router_wide_prepare(
-				 &select, b->arena, &b->router,
+				 &select, b->arena, &b->router.dispatch,
 				 ds41f_slots(b, ROUTER_WIDE_LAUNCH_COUNT)));
 	status = DS41F_THEN(
 		ds41f_quantize(b, DS41F_ARRAY(HIDDEN), DS41F_HIDDEN));
@@ -1896,7 +1914,7 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 	struct matrix_shape_record gate_up_shape = experts.gate_up_shape,
 				   down_shape = experts.down_shape;
 	if (b->tensor_layer->exact_output_shards) {
-		const struct bb_exl3_output_shard_plan *const shard =
+		const struct exl3_output_shard_plan *const shard =
 			b->tensor_layer->exl3_shard;
 		if (shard == NULL)
 			return STATUS_UNSUPPORTED;
@@ -1949,10 +1967,10 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 		struct kernel_launch router_launches[ROUTER_WIDE_LAUNCH_COUNT];
 		status = DS41F_THEN(
 			small ? router_wide_small_prepare(&select, b->arena,
-							  &b->router,
+							  &b->router.dispatch,
 							  router_launches) :
 				router_wide_prepare(&select, b->arena,
-						    &b->router,
+						    &b->router.dispatch,
 						    router_launches));
 		const uint32_t router_count =
 			picks_only ? 1u :
@@ -2114,9 +2132,9 @@ MUST_CHECK static result_status exl3_wide_ffn_launches(struct ds41f_builder *b,
 	return ds41f_exl3_wide_ffn_phases(b, layer, FFN_PHASES);
 }
 
-/* The card's step segment, its rotation step where it runs a layer (model_seam.h); or the embedding (REF:1253). */
+/* The card's step segment, its rotation step where it runs a layer (model_program.h); or the embedding (REF:1253). */
 /* The site fronts' scratch zeroed (their counters start at zero): a thin step's first launch. In a plan of wide rows
- * the scratch lies in the router picks (model_v41.c), which a chunked step's wide FFN writes, so a BATCH program's
+ * the scratch lies in the router picks (ds41f_plan.c), which a chunked step's wide FFN writes, so a BATCH program's
  * draft walks, thin walks behind a wide target, zero it again before their fronts. */
 MUST_CHECK static result_status front_scratch_fill(struct ds41f_builder *b)
 {

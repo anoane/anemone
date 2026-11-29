@@ -178,6 +178,10 @@ struct server_options {
 	uint32_t session_save_tokens; /* zero selects DEFAULT_SAVE_TOKENS; otherwise the minimum unsaved tokens */
 	uint32_t session_load_tokens; /* zero selects DEFAULT_LOAD_TOKENS; otherwise minimum reusable-token gain */
 	uint32_t session_idle_save_seconds; /* zero selects DEFAULT_IDLE_SAVE_SECONDS */
+	/* the token an image's positions take in the prompt, and the model's image processor (its encoder's; NULL:
+	 * none, which refuses a request's decodable image as unsupported) */
+	uint32_t image_token_id;
+	const struct image_processor *image_processor;
 };
 
 struct http_server;
@@ -194,7 +198,7 @@ MUST_CHECK result_status server_storage_info(struct http_server *server,
 					     const char *text, size_t bytes);
 void server_close(struct http_server *server); /* accepts NULL */
 /* The engine's description gives the model's name and context. The nonblocking stop descriptor carries signal bytes:
- * SIGHUP reloads keys transactionally; any other byte/EOF stops. The caller (serve, commands.c) installs the
+ * SIGHUP reloads keys transactionally; any other byte/EOF stops. The caller (serve, cli_serve.c) installs the
  * signal handlers: SIGINT, SIGTERM and SIGHUP write their number into it. At most 64 distinct usernames are retained
  * over this server's lifetime, including removed users' totals; a reload exceeding that bound fails with the old set
  * intact. Requests retain their authenticated username. Exact prefix modes refuse multiple slots without prefill_first

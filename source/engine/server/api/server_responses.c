@@ -22,8 +22,8 @@
 enum item_kind { ITEM_NONE, ITEM_MESSAGE, ITEM_REASONING };
 
 struct server_responses_output {
-	struct chat_buffer items;
-	const struct chat_buffer *
+	struct byte_buffer items;
+	const struct byte_buffer *
 		fields; /* connection-owned; never copied into request telemetry */
 	char *model;
 	uint64_t created, sequence, index;
@@ -32,19 +32,19 @@ struct server_responses_output {
 	char item_id[ITEM_ID_BYTES];
 };
 
-static void text(struct chat_buffer *buffer, const char *value)
+static void text(struct byte_buffer *buffer, const char *value)
 {
-	chat_buffer_write(buffer, value, strlen(value));
+	byte_buffer_write(buffer, value, strlen(value));
 }
 
-static void number(struct chat_buffer *buffer, uint64_t value)
+static void number(struct byte_buffer *buffer, uint64_t value)
 {
 	char digits[NUMBER_BYTES];
 	const int count = snprintf(digits, sizeof(digits), "%" PRIu64, value);
-	chat_buffer_write(buffer, digits, count > 0 ? (size_t)count : 0);
+	byte_buffer_write(buffer, digits, count > 0 ? (size_t)count : 0);
 }
 
-static void real(struct chat_buffer *buffer, float value)
+static void real(struct byte_buffer *buffer, float value)
 {
 	if (!isfinite(value)) {
 		text(buffer, "null");
@@ -53,14 +53,14 @@ static void real(struct chat_buffer *buffer, float value)
 	char digits[NUMBER_BYTES];
 	const int count =
 		snprintf(digits, sizeof(digits), "%.9g", (double)value);
-	chat_buffer_write(buffer, digits, count > 0 ? (size_t)count : 0);
+	byte_buffer_write(buffer, digits, count > 0 ? (size_t)count : 0);
 }
 
-static void string(struct chat_buffer *buffer, const char *bytes, size_t count)
+static void string(struct byte_buffer *buffer, const char *bytes, size_t count)
 {
 	const size_t bound = count * ESCAPE_FACTOR + QUOTES;
 	char *const room = count <= CHAT_MOST_OUTPUT_BYTES / ESCAPE_FACTOR ?
-				   chat_buffer_room(buffer, bound) :
+				   byte_buffer_room(buffer, bound) :
 				   NULL;
 	if (room == NULL) {
 		buffer->is_short = true;
@@ -71,14 +71,14 @@ static void string(struct chat_buffer *buffer, const char *bytes, size_t count)
 	}
 }
 
-static void quoted(struct chat_buffer *buffer, const char *value)
+static void quoted(struct byte_buffer *buffer, const char *value)
 {
 	string(buffer, value, strlen(value));
 }
 
 static void event_begin(struct chat_answer *answer, const char *type)
 {
-	struct chat_buffer *const output = &answer->output;
+	struct byte_buffer *const output = &answer->output;
 	text(output, "event: ");
 	text(output, type);
 	text(output, "\ndata: {\"type\":");
@@ -105,7 +105,7 @@ static void event_item_id(struct chat_answer *answer)
 	quoted(&answer->output, answer->responses->item_id);
 }
 
-static void part_write(struct chat_buffer *target, bool reasoning,
+static void part_write(struct byte_buffer *target, bool reasoning,
 		       const char *bytes, size_t count)
 {
 	text(target, reasoning ? "{\"type\":\"summary_text\",\"text\":" :
@@ -114,12 +114,12 @@ static void part_write(struct chat_buffer *target, bool reasoning,
 	text(target, reasoning ? "}" : ",\"annotations\":[],\"logprobs\":[]}");
 }
 
-static void item_write(struct chat_answer *answer, struct chat_buffer *target,
+static void item_write(struct chat_answer *answer, struct byte_buffer *target,
 		       bool done, const char *status)
 {
 	struct server_responses_output *const state = answer->responses;
 	const bool reasoning = state->kind == ITEM_REASONING;
-	const struct chat_buffer *const source =
+	const struct byte_buffer *const source =
 		reasoning ? &answer->reasoning : &answer->content;
 	text(target, "{\"id\":");
 	quoted(target, state->item_id);
@@ -139,11 +139,11 @@ static void item_write(struct chat_answer *answer, struct chat_buffer *target,
 	text(target, "]}");
 }
 
-static void append_item(struct chat_answer *answer, struct chat_buffer *item)
+static void append_item(struct chat_answer *answer, struct byte_buffer *item)
 {
 	struct server_responses_output *const state = answer->responses;
 	text(&state->items, state->index == 0 ? "" : ",");
-	chat_buffer_write(&state->items, item->bytes, item->count);
+	byte_buffer_write(&state->items, item->bytes, item->count);
 	answer->output.is_short = answer->output.is_short || item->is_short ||
 				  state->items.is_short;
 	state->index++;
@@ -156,7 +156,7 @@ static void item_close(struct chat_answer *answer, const char *status)
 		return;
 	}
 	const bool reasoning = state->kind == ITEM_REASONING;
-	const struct chat_buffer *const source =
+	const struct byte_buffer *const source =
 		reasoning ? &answer->reasoning : &answer->content;
 	const char *const bytes =
 		source->bytes != NULL ? source->bytes + state->text_begin : "";
@@ -184,17 +184,17 @@ static void item_close(struct chat_answer *answer, const char *status)
 		part_write(&answer->output, reasoning, bytes, count);
 		event_end(answer);
 	}
-	struct chat_buffer item = { 0 };
+	struct byte_buffer item = { 0 };
 	item_write(answer, &item, true, status);
 	if (answer->request->is_streamed) {
 		event_begin(answer, "response.output_item.done");
 		event_index(answer);
 		text(&answer->output, ",\"item\":");
-		chat_buffer_write(&answer->output, item.bytes, item.count);
+		byte_buffer_write(&answer->output, item.bytes, item.count);
 		event_end(answer);
 	}
 	append_item(answer, &item);
-	chat_buffer_free(&item);
+	byte_buffer_free(&item);
 	state->kind = ITEM_NONE;
 }
 
@@ -232,7 +232,7 @@ static void item_open(struct chat_answer *answer, bool reasoning)
 }
 
 static void response_write(struct chat_answer *answer,
-			   struct chat_buffer *target, const char *status,
+			   struct byte_buffer *target, const char *status,
 			   bool done)
 {
 	struct server_responses_output *const state = answer->responses;
@@ -255,12 +255,12 @@ static void response_write(struct chat_answer *answer,
 	text(target, ",\"model\":");
 	quoted(target, state->model);
 	text(target, ",\"output\":[");
-	chat_buffer_write(target, state->items.bytes, state->items.count);
+	byte_buffer_write(target, state->items.bytes, state->items.count);
 	text(target,
 	     "],\"store\":false,\"previous_response_id\":null,\"parallel_tool_calls\":true");
-	const struct chat_buffer *const fields = state->fields;
+	const struct byte_buffer *const fields = state->fields;
 	if (fields != NULL && fields->count != 0) {
-		chat_buffer_write(target, fields->bytes, fields->count);
+		byte_buffer_write(target, fields->bytes, fields->count);
 		target->is_short = target->is_short || fields->is_short;
 	} else {
 		text(target,
@@ -297,7 +297,7 @@ static void response_write(struct chat_answer *answer,
 void server_responses_begin(struct chat_answer *answer, const char *model,
 			    int64_t created)
 {
-	const struct chat_buffer *const fields =
+	const struct byte_buffer *const fields =
 		answer->pending_responses_fields;
 	answer->pending_responses_fields = NULL;
 	server_responses_free(answer);
@@ -335,9 +335,9 @@ void server_responses_text(struct chat_answer *answer, const char *bytes,
 		return;
 	}
 	item_open(answer, answer->is_reasoning);
-	struct chat_buffer *const target =
+	struct byte_buffer *const target =
 		answer->is_reasoning ? &answer->reasoning : &answer->content;
-	chat_buffer_write(target, bytes, count);
+	byte_buffer_write(target, bytes, count);
 	answer->output.is_short = answer->output.is_short || target->is_short;
 	if (answer->request->is_streamed) {
 		event_begin(answer,
@@ -356,9 +356,9 @@ void server_responses_text(struct chat_answer *answer, const char *bytes,
 	}
 }
 
-static void call_write(struct chat_answer *answer, struct chat_buffer *target,
+static void call_write(struct chat_answer *answer, struct byte_buffer *target,
 		       struct json_bytes name,
-		       const struct chat_buffer *arguments, bool done)
+		       const struct byte_buffer *arguments, bool done)
 {
 	char call_id[ITEM_ID_BYTES];
 	const char *const separator =
@@ -387,7 +387,7 @@ static void call_write(struct chat_answer *answer, struct chat_buffer *target,
 }
 
 void server_responses_call(struct chat_answer *answer, struct json_bytes name,
-			   const struct chat_buffer *arguments)
+			   const struct byte_buffer *arguments)
 {
 	if (answer->responses == NULL || answer->output.is_short) {
 		return;
@@ -413,17 +413,17 @@ void server_responses_call(struct chat_answer *answer, struct json_bytes name,
 		string(&answer->output, arguments->bytes, arguments->count);
 		event_end(answer);
 	}
-	struct chat_buffer item = { 0 };
+	struct byte_buffer item = { 0 };
 	call_write(answer, &item, name, arguments, true);
 	if (answer->request->is_streamed) {
 		event_begin(answer, "response.output_item.done");
 		event_index(answer);
 		text(&answer->output, ",\"item\":");
-		chat_buffer_write(&answer->output, item.bytes, item.count);
+		byte_buffer_write(&answer->output, item.bytes, item.count);
 		event_end(answer);
 	}
 	append_item(answer, &item);
-	chat_buffer_free(&item);
+	byte_buffer_free(&item);
 }
 
 void server_responses_finish(struct chat_answer *answer, const char *reason)
@@ -449,7 +449,7 @@ void server_responses_finish(struct chat_answer *answer, const char *reason)
 		response_write(answer, &answer->output, status, true);
 		event_end(answer);
 	} else {
-		struct chat_buffer body = { 0 };
+		struct byte_buffer body = { 0 };
 		response_write(answer, &body, status, true);
 		char head[HEADER_BYTES];
 		const int count = snprintf(
@@ -457,15 +457,15 @@ void server_responses_finish(struct chat_answer *answer, const char *reason)
 			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnectio"
 			"n: close\r\n\r\n",
 			body.count);
-		chat_buffer_write(&answer->output, head,
+		byte_buffer_write(&answer->output, head,
 				  count > 0 && (size_t)count < sizeof(head) ?
 					  (size_t)count :
 					  0);
-		chat_buffer_write(&answer->output, body.bytes, body.count);
+		byte_buffer_write(&answer->output, body.bytes, body.count);
 		answer->output.is_short = answer->output.is_short ||
 					  body.is_short || count <= 0 ||
 					  (size_t)count >= sizeof(head);
-		chat_buffer_free(&body);
+		byte_buffer_free(&body);
 	}
 }
 
@@ -486,7 +486,7 @@ void server_responses_fail(struct chat_answer *answer)
 void server_responses_free(struct chat_answer *answer)
 {
 	if (answer->responses != NULL) {
-		chat_buffer_free(&answer->responses->items);
+		byte_buffer_free(&answer->responses->items);
 		free(answer->responses->model);
 		free(answer->responses);
 		answer->responses = NULL;

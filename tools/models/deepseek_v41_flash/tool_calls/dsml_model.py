@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The DSML tool-call grammar of source/engine/server/api/chat_completions.c, as a model of the whole text (no dependencies).
+"""The DSML tool-call grammar of source/models/deepseek_v41_flash/prompt/ds41f_tool_calls.c, as a model of the whole text (no dependencies).
 
     answer(stream, tools=[b"name", ...], thinking=False, stops=(), mode="tolerant", finish="stop") -> dict
 
@@ -13,7 +13,7 @@ structure or dropped, once; the content and reasoning are their parts; only whit
 stop stopped is dropped).
 mode "reference" is v0.0.5-alpha's rule, fed in one piece.
 
-The tolerant grammar (chat_completions.h's Calls):
+The tolerant grammar (ds41f_tool_calls.h's contract):
   - A head is "<" WS ["/" WS] bar WS "DSML" WS bar WS keyword: WS a run of at most SPACE_MAX spaces, tabs, CRs or
     LFs, bar U+FF5C or "|", "DSML" and the keyword in any case; a closing head may leave its "<" out; calls, function_calls and tool_calls open or close
     the block, invoke a call, parameter an argument. A tag runs from its head to its ">", or to the next head or
@@ -35,7 +35,8 @@ The tolerant grammar (chat_completions.h's Calls):
     is when it is JSON (a number, true,
     false, null, an object or an array) and as a string else. Text between tags is content, given out before the
     next call or at the end; a head it forms with the content before it is counted stray. A closed block stops
-    generation; a block with no named call goes out as text.
+    generation; a closing only the end decides (its tag's quote open past its first ">") stopped nothing, and the
+    bytes after it are text between tags, to the end; a block with no named call goes out as text.
 """
 import json
 import re
@@ -615,7 +616,11 @@ def tolerant_unit(text, at, end, is_last, declared, opening, limited=False):
         unit.tag_counted(marker, tag, b">")
         unit.spans.append((marker.begin, tag.end))
         if marker.kind == BLOCK and marker.closing:
-            unit.kind, unit.next = "closed", tag.end
+            # a closing only the end decides (its tag's quote open past its first ">") stopped nothing: the bytes
+            # after it are text in the block, to the end (G2)
+            if is_last:
+                unit.text_between(text, tag.end, end)
+            unit.kind, unit.next = "closed", end if is_last else tag.end
             return unit
         if marker.begin != opening:
             unit.repairs["marker_stray"] += 1

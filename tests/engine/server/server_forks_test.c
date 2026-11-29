@@ -11,8 +11,10 @@
 #include "support/host_memory_backend.h"
 #include "engine/server/server_internal.h"
 #include "support/serving_fixture.h"
+#include "support/test_prompt_format.h"
 #include "engine/runtime/step/step_driver.h"
 #include "support/byte_identity.h"
+#include "support/engine_model_numbers.h"
 
 #define CONTEXT 16384u
 #define SLOTS 4u
@@ -92,9 +94,12 @@ static bool identity(struct connection *connection, const char *user,
 	connection->authenticated_user = authenticated;
 	(void)snprintf(connection->live.user, sizeof(connection->live.user),
 		       "%s", user);
-	const struct chat_request defaults = { .is_seeded = true,
-					       .top_p = 1.0f,
-					       .max_tokens = 1 };
+	const struct chat_request defaults = {
+		.format = &test_synthetic_prompt_format,
+		.is_seeded = true,
+		.top_p = 1.0f,
+		.max_tokens = 1
+	};
 	struct chat_refusal refusal = { 0 };
 	const bool valid =
 		server_head_read(input, (size_t)bytes, &connection->head) &&
@@ -102,7 +107,7 @@ static bool identity(struct connection *connection, const char *user,
 		chat_request_read(body, strlen(body), "model", NULL, &defaults,
 				  &connection->request, &refusal) == 0 &&
 		server_cache_namespace_read(server, connection, &refusal) == 0;
-	connection->input = (struct chat_buffer){ 0 };
+	connection->input = (struct byte_buffer){ 0 };
 	return valid;
 }
 
@@ -116,6 +121,7 @@ static void reset_server(struct inference_engine *engine, uint32_t count)
 	server->session_fork = 1;
 	server->cache_scope = SERVER_CACHE_SESSION;
 	server->description.context_token_limit = CONTEXT;
+	server->model = test_engine_model_numbers;
 	server->description.session_slot_count = count;
 	server->description.prefix_cold_plan_qualified = 1;
 	server->description.prefill_prefix_stable = 1;
@@ -465,7 +471,7 @@ static void donor_guards(void)
 	expect(prefix != 0,
 	       "ordinary selection fixture has a genuine planner boundary");
 	server->slot_histories[0].reach_count =
-		prefix + SERVING_KEPT_LAG + SERVING_KEPT_GRANULE;
+		prefix + TEST_KEPT_LAG + TEST_KEPT_GRANULE;
 	server->slot_histories[0].checkpoint_count = prefix;
 	expect(server_prefix_kept_mode(server, 0, request_tokens, PROMPT,
 				       server->connections[0].image_identity,
@@ -663,7 +669,7 @@ static void completion_policy(enum completion_case which)
 	history->decoder_from = source_state.decoder_from;
 	history->checkpoint_count = source_state.checkpoint_count;
 	history->cold_prompt_count = HOST_PROMPT;
-	history->saved_count = SERVING_KEPT_GRANULE;
+	history->saved_count = TEST_KEPT_GRANULE;
 	const struct slot_history donor_before = *history;
 	unsigned char source_before[CONTEXT];
 	const unsigned char *const donor_state = test_serving_state();
@@ -785,6 +791,7 @@ int main(void)
 	planner_driver = (struct step_driver){ .programs = pointers,
 					       .program_count = count };
 	planner.driver = &planner_driver;
+	planner.model = test_engine_model_numbers;
 	planner.description = (struct engine_description_record){
 		.context_token_limit = CONTEXT,
 		.session_slot_count = SLOTS,

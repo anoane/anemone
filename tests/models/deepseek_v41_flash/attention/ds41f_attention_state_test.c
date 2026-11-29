@@ -955,29 +955,29 @@ static void test_reference(void)
     uint16_t halves[INDEX_HALVES], placed[INDEX_HALVES], key[KEY_HALVES], placed_key[KEY_HALVES];
     bool seen[INDEX_HALVES];
     context_text = "the reference";
-    expect(test_attention_square_root(FOUR) == FOUR / DS41F_PAIR_VALUES &&
-		   test_attention_square_root((double)DS41F_PAIR_VALUES) -
+    expect(test_square_root(FOUR) == FOUR / DS41F_PAIR_VALUES &&
+		   test_square_root((double)DS41F_PAIR_VALUES) -
 				   SQUARE_ROOT_OF_TWO <
 			   DOUBLE_TOLERANCE &&
-		   SQUARE_ROOT_OF_TWO - test_attention_square_root(
+		   SQUARE_ROOT_OF_TWO - test_square_root(
 						(double)DS41F_PAIR_VALUES) <
 			   DOUBLE_TOLERANCE,
 	   "square roots");
-    expect(test_attention_exponential(0.0) == 1.0 && test_attention_exponential(1.0) / EULER - 1.0 < DOUBLE_TOLERANCE &&
-               1.0 - test_attention_exponential(1.0) / EULER < DOUBLE_TOLERANCE &&
-               test_attention_exponential(-(double)CARD_ARENA_BYTES) == 0.0,
+    expect(test_exponential(0.0) == 1.0 && test_exponential(1.0) / EULER - 1.0 < DOUBLE_TOLERANCE &&
+               1.0 - test_exponential(1.0) / EULER < DOUBLE_TOLERANCE &&
+               test_exponential(-(double)CARD_ARENA_BYTES) == 0.0,
            "the exponential");
-    test_attention_cosine_sine(0.0, &cosine, &sine);
+    test_cosine_sine(0.0, &cosine, &sine);
     expect(cosine == 1.0 && sine == 0.0, "cosine and sine of 0");
-    test_attention_cosine_sine(HALF_PI, &cosine, &sine);
+    test_cosine_sine(HALF_PI, &cosine, &sine);
     expect(cosine < DOUBLE_TOLERANCE && cosine > -DOUBLE_TOLERANCE && 1.0 - sine < DOUBLE_TOLERANCE,
            "cosine and sine of pi / 2");
     for (uint32_t index = 0; index < IDENTITY_ANGLES; index++) {
-        test_attention_cosine_sine(IDENTITY_STEP * index, &cosine, &sine);
+        test_cosine_sine(IDENTITY_STEP * index, &cosine, &sine);
         const double one = cosine * cosine + sine * sine;
         expect(one - 1.0 < DOUBLE_TOLERANCE && 1.0 - one < DOUBLE_TOLERANCE, "cosine squared and sine squared");
     }
-    test_attention_cosine_sine(LARGEST_ANGLE, &cosine, &sine);
+    test_cosine_sine(LARGEST_ANGLE, &cosine, &sine);
     expect(cosine - COSINE_OF_IT < DOUBLE_TOLERANCE && COSINE_OF_IT - cosine < DOUBLE_TOLERANCE &&
                sine - SINE_OF_IT < DOUBLE_TOLERANCE && SINE_OF_IT - sine < DOUBLE_TOLERANCE,
            "cosine and sine of 2^20 - 1 radians");
@@ -993,36 +993,36 @@ static void test_reference(void)
                                      DS41F_TEST_ATTENTION_HALF_BITS, DS41F_TEST_ATTENTION_HALF_LOWEST),
            "the card tests take the nearest FP16 value, either at a tie, and refuse one cut toward zero");
     for (size_t index = 0; index < COUNT_OF(half_cases); index++) {
-        expect(test_attention_half_nearest(half_cases[index].value) == half_cases[index].bits, "FP16 rounding");
+        expect(test_half_nearest(half_cases[index].value) == half_cases[index].bits, "FP16 rounding");
     }
-    expect(test_attention_half_value(HALF_ONE) == 1.0 && test_attention_half_nearest(-0.0) == HALF_MINUS_ZERO &&
-               test_attention_half_ordinal(HALF_MINUS_SMALLEST) == -1 &&
-               test_attention_half_ordinal(HALF_MINUS_ZERO) == 0,
+    expect(test_half_value(HALF_ONE) == 1.0 && test_half_nearest(-0.0) == HALF_MINUS_ZERO &&
+               test_half_ordinal(HALF_MINUS_SMALLEST) == -1 &&
+               test_half_ordinal(HALF_MINUS_ZERO) == 0,
            "FP16 values and ordinals");
     for (uint32_t index = 0; index < INDEX_HALVES; index++) {
         halves[index] = (uint16_t)index;
         seen[index] = false;
     }
-    test_attention_layout_index_queries(halves, placed);
+    ds41f_test_attention_layout_index_queries(halves, placed);
     for (uint32_t index = 0; index < INDEX_HALVES; index++) {
         expect(!seen[placed[index]], "the index queries' placement is a bijection");
         seen[placed[index]] = true;
     }
     for (size_t index = 0; index < COUNT_OF(query_places); index++) {
         expect(placed[query_places[index].half] == query_places[index].head * KEY_HALVES + query_places[index].dim,
-               "a value of the index queries where model_layout.h places it");
+               "a value of the index queries where ds41f_geometry.h places it");
     }
     for (uint32_t index = 0; index < KEY_HALVES; index++) {
         key[index] = (uint16_t)index;
         seen[index] = false;
     }
-    test_attention_layout_key(key, placed_key);
+    ds41f_test_attention_layout_key(key, placed_key);
     for (uint32_t index = 0; index < KEY_HALVES; index++) {
         expect(!seen[placed_key[index]], "a key's placement is a bijection");
         seen[placed_key[index]] = true;
     }
     for (size_t index = 0; index < COUNT_OF(key_places); index++) {
-        expect(placed_key[key_places[index].half] == key_places[index].dim, "a key's dim where model_layout.h says");
+        expect(placed_key[key_places[index].half] == key_places[index].dim, "a key's dim where ds41f_geometry.h says");
     }
 }
 
@@ -1152,8 +1152,8 @@ static void test_window(void)
 	    angles[word] = 1.0f; /* (cos, sin) = (1, 0): no turn */
 	    angles[word + 1u] = 0.0f;
     }
-    const float operand = test_attention_window_operand(ones);
-    test_attention_window_row(ones, ones, 1.0f, angles, ring_row);
+    const float operand = ds41f_test_attention_window_operand(ones);
+    ds41f_test_attention_window_row(ones, ones, 1.0f, angles, ring_row);
     bool holds = operand == 1.0f + (float)DS41F_NORM_EPSILON;
     for (uint32_t dim = 0; dim < WINDOW_DIMS; dim++) {
         holds = holds && ring_row[dim] == HALF_OF_ONE;

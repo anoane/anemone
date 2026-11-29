@@ -16,8 +16,8 @@
 struct reader {
 	struct json_scratch scratch;
 	struct chat_refusal *refusal;
-	struct chat_buffer *body;
-	struct chat_buffer text, reasoning, calls;
+	struct byte_buffer *body;
+	struct byte_buffer text, reasoning, calls;
 	struct json_value metadata, tool_choice;
 	bool assistant, has_message;
 };
@@ -51,26 +51,26 @@ static struct json_value member(struct reader *reader, struct json_value object,
 	return (struct json_value){ 0 };
 }
 
-static void text(struct chat_buffer *buffer, const char *bytes)
+static void text(struct byte_buffer *buffer, const char *bytes)
 {
-	chat_buffer_write(buffer, bytes, strlen(bytes));
+	byte_buffer_write(buffer, bytes, strlen(bytes));
 }
 
-static void raw(struct chat_buffer *buffer, struct json_value value)
+static void raw(struct byte_buffer *buffer, struct json_value value)
 {
 	if (value.text != NULL) {
-		chat_buffer_write(buffer, value.text + value.begin,
+		byte_buffer_write(buffer, value.text + value.begin,
 				  value.end - value.begin);
 	} else {
 		text(buffer, "null");
 	}
 }
 
-static void string(struct chat_buffer *buffer, const char *bytes, size_t count)
+static void string(struct byte_buffer *buffer, const char *bytes, size_t count)
 {
 	const size_t bound = count * ESCAPE_FACTOR + QUOTES;
 	char *const room = count <= CHAT_MOST_OUTPUT_BYTES / ESCAPE_FACTOR ?
-				   chat_buffer_room(buffer, bound) :
+				   byte_buffer_room(buffer, bound) :
 				   NULL;
 	if (room == NULL) {
 		buffer->is_short = true;
@@ -89,7 +89,7 @@ static void refuse(struct reader *reader, const char *message)
 	}
 }
 
-static void unescaped(struct reader *reader, struct chat_buffer *target,
+static void unescaped(struct reader *reader, struct byte_buffer *target,
 		      struct json_value value)
 {
 	if (!kind(value, '"')) {
@@ -99,12 +99,12 @@ static void unescaped(struct reader *reader, struct chat_buffer *target,
 	}
 	const size_t saved = reader->scratch.used;
 	const struct json_bytes bytes = json_unescape(&reader->scratch, value);
-	chat_buffer_write(target, bytes.data, bytes.count);
+	byte_buffer_write(target, bytes.data, bytes.count);
 	reader->scratch.used = saved;
 }
 
 /* Content parts retain Chat's blank-line separators. Images and hosted tool items require a separate adapter. */
-static void content(struct reader *reader, struct chat_buffer *target,
+static void content(struct reader *reader, struct byte_buffer *target,
 		    struct json_value value, const char *part_type)
 {
 	if (kind(value, '"')) {
@@ -143,11 +143,11 @@ static void input_content_json(struct reader *reader, struct json_value value)
 		raw(reader->body, value);
 		return;
 	}
-	struct chat_buffer flattened = { 0 };
+	struct byte_buffer flattened = { 0 };
 	content(reader, &flattened, value, "input_text");
 	string(reader->body, flattened.bytes, flattened.count);
 	reader->body->is_short = reader->body->is_short || flattened.is_short;
-	chat_buffer_free(&flattened);
+	byte_buffer_free(&flattened);
 }
 
 static void message_start(struct reader *reader)
@@ -171,7 +171,7 @@ static void assistant_flush(struct reader *reader)
 	}
 	if (reader->calls.count != 0) {
 		text(reader->body, ",\"tool_calls\":[");
-		chat_buffer_write(reader->body, reader->calls.bytes,
+		byte_buffer_write(reader->body, reader->calls.bytes,
 				  reader->calls.count);
 		text(reader->body, "]");
 	}
@@ -180,10 +180,10 @@ static void assistant_flush(struct reader *reader)
 	reader->assistant = false;
 }
 
-static void qualified_name(struct reader *reader, struct chat_buffer *target,
+static void qualified_name(struct reader *reader, struct byte_buffer *target,
 			   struct json_value name, struct json_value space)
 {
-	struct chat_buffer qualified = { 0 };
+	struct byte_buffer qualified = { 0 };
 	if (space.text != NULL && !kind(space, 'n')) {
 		unescaped(reader, &qualified, space);
 		if (qualified.count == 0) {
@@ -194,7 +194,7 @@ static void qualified_name(struct reader *reader, struct chat_buffer *target,
 	unescaped(reader, &qualified, name);
 	string(target, qualified.bytes, qualified.count);
 	target->is_short = target->is_short || qualified.is_short;
-	chat_buffer_free(&qualified);
+	byte_buffer_free(&qualified);
 }
 
 static void input_item(struct reader *reader, struct json_value item)
@@ -560,8 +560,8 @@ uint32_t server_responses_read_fields(const char *body, size_t count,
 				      const char *model, const char *alias,
 				      const struct chat_request *defaults,
 				      struct chat_request *request,
-				      struct chat_buffer *chat_body,
-				      struct chat_buffer *fields,
+				      struct byte_buffer *chat_body,
+				      struct byte_buffer *fields,
 				      struct chat_refusal *refusal)
 {
 	struct json_value root = { 0 };
@@ -713,9 +713,9 @@ uint32_t server_responses_read_fields(const char *body, size_t count,
 		}
 		request->is_responses = status == 0;
 	}
-	chat_buffer_free(&reader.text);
-	chat_buffer_free(&reader.reasoning);
-	chat_buffer_free(&reader.calls);
+	byte_buffer_free(&reader.text);
+	byte_buffer_free(&reader.reasoning);
+	byte_buffer_free(&reader.calls);
 	explicit_bzero(reader.scratch.bytes, reader.scratch.capacity);
 	free(reader.scratch.bytes);
 	return refusal->status;
@@ -725,7 +725,7 @@ uint32_t server_responses_read(const char *body, size_t count,
 			       const char *model, const char *alias,
 			       const struct chat_request *defaults,
 			       struct chat_request *request,
-			       struct chat_buffer *chat_body,
+			       struct byte_buffer *chat_body,
 			       struct chat_refusal *refusal)
 {
 	return server_responses_read_fields(body, count, model, alias, defaults,

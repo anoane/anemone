@@ -8,7 +8,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include "engine/runtime/step/step_driver.h"
-#include "engine/cli/commands.h"
+#include "engine/cli/cli_state.h"
+#include "engine/cli/cli.h"
+#include "support/test_no_model.h"
 
 #define TEST_FUZZ_INPUT_BYTES 4096u
 #define TEST_FUZZ_ARGUMENTS 32u
@@ -112,6 +114,8 @@ int knob_fuzz_one_input(const uint8_t *data, size_t size)
 #ifndef PARSER_FUZZING
 int main(int argument_count, char **arguments)
 {
+	if (test_no_model()) /* make no_models: its one refusal (P8b.2d) */
+		return test_no_model_refused() ? 0 : 1;
 	static const char *const seeds[] = {
 		"--rows=0,1,4294967295",
 		"--temperature=0.5",

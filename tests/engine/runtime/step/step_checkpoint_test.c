@@ -7,6 +7,7 @@
 
 #include "engine/backend/fill_records.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
 #include "support/host_memory_backend.h"
 #include "engine/library/prepare_checks.h"
 
@@ -107,7 +108,8 @@ int main(void)
 	};
 	const struct execution_program *const pointer = &program;
 	expect(step_driver_create(&test_host_memory_backend, &card, &pointer, 1,
-				  NULL, WAIT_LIMIT, &driver) == STATUS_OK,
+				  NULL, &test_step_model_numbers, WAIT_LIMIT,
+				  &driver) == STATUS_OK,
 	       "driver prepares");
 	if (driver != NULL) {
 		expect(step_checkpoint_supported(driver),
@@ -187,18 +189,18 @@ int main(void)
 	driver = NULL;
 	range.checkpoint_offset = RING_OFFSET;
 	expect(step_driver_create(&test_host_memory_backend, &card, &pointer, 1,
-				  NULL, WAIT_LIMIT,
+				  NULL, &test_step_model_numbers, WAIT_LIMIT,
 				  &driver) == STATUS_INVALID_ARGUMENT,
 	       "overlapping checkpoint refused");
 	expect(driver == NULL, "refusal leaves output untouched");
 	range.checkpoint_offset = ARENA_BYTES;
 	expect(step_driver_create(&test_host_memory_backend, &card, &pointer, 1,
-				  NULL, WAIT_LIMIT,
+				  NULL, &test_step_model_numbers, WAIT_LIMIT,
 				  &driver) == STATUS_INVALID_ARGUMENT,
 	       "out of arena checkpoint refused");
 	range.checkpoint_offset = RESULT_OFFSET;
 	expect(step_driver_create(&test_host_memory_backend, &card, &pointer, 1,
-				  NULL, WAIT_LIMIT,
+				  NULL, &test_step_model_numbers, WAIT_LIMIT,
 				  &driver) == STATUS_INVALID_ARGUMENT,
 	       "checkpoint overlapping results refused");
 	range.checkpoint_offset = CHECKPOINT_OFFSET;
@@ -208,7 +210,7 @@ int main(void)
 	program.checkpoints = ranges;
 	program.checkpoint_count = CHECKPOINT_RANGES;
 	expect(step_driver_create(&test_host_memory_backend, &card, &pointer, 1,
-				  NULL, WAIT_LIMIT,
+				  NULL, &test_step_model_numbers, WAIT_LIMIT,
 				  &driver) == STATUS_INVALID_ARGUMENT,
 	       "checkpoint overlapping another range's ring refused");
 	test_host_memory_backend.card_close(card, WAIT_LIMIT);

@@ -10,7 +10,7 @@
  *     step and the prepare of a layer of theta 0 (rotation use 0) and of theta 1 (use 1), then again through the
  *     rotation step and attention_window of the same rows and use: the ring byte for byte the prepare's.
  *   - CHUNK: CHUNK_ROWS rows of one session in one window launch, their positions across the ring's wrap, angles laid
- *     out by the host: every ring row bit for bit the reference's (test_attention_window_row) for a factor within
+ *     out by the host: every ring row bit for bit the reference's (ds41f_test_attention_window_row) for a factor within
  *     RSQRT_PLACES float32 places of the reciprocal root of its operand (rsqrtf is approximate), every other slot
  *     untouched; the launch of the first 8 rows alone gives their rows the same bits.
  * Shown failing (--break, the test then passes only if that check alone failed): window, one word of one row's wkv
@@ -165,17 +165,18 @@ static uint32_t factor_places(const uint16_t *input, const float *row_angles,
 {
 	const uint32_t root_bits = bits_of(
 		(float)(1.0 /
-			test_attention_square_root(
-				(double)test_attention_window_operand(input))));
+			test_square_root(
+				(double)ds41f_test_attention_window_operand(
+					input))));
 	for (uint32_t step = 0; step <= RSQRT_PLACES + RSQRT_PLACES; step++) {
 		const uint32_t places =
 			(step + 1u) >>
 			1u; /* 0, then 1 above, 1 below, 2 above, ... */
-		test_attention_window_row(input, kv_norm,
-					  float_of((step & 1u) != 0 ?
-							   root_bits + places :
-							   root_bits - places),
-					  row_angles, expected_row);
+		ds41f_test_attention_window_row(
+			input, kv_norm,
+			float_of((step & 1u) != 0 ? root_bits + places :
+						    root_bits - places),
+			row_angles, expected_row);
 		if (memcmp(expected_row, ring_row, sizeof(expected_row)) == 0) {
 			return places;
 		}
@@ -500,7 +501,7 @@ static bool kernels_prepare(struct test_linear_card *card,
 {
 	struct ds41f_hyper_kernels_record
 		hyper_kernels; /* the families ds41f_dspark.h fills beside the attention state's */
-	struct router_kernels_record router_kernels;
+	struct ds41f_router_kernels_record router_kernels;
 	struct ds41f_attention_core_kernels core_kernels;
 	struct ds41f_draft_kernels_record draft_kernels;
 	return test_linear_expect_status(

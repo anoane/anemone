@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_serve.c: the serve loop's stop, request failures and scheduling usage (split from commands.c by whole items).
+ * cli_serve.c: the serve loop's stop, request failures and scheduling usage.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -15,11 +15,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/model_prompt.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
@@ -46,13 +44,10 @@
 #include "common/json.h"
 #include "engine/engram/engram_step.h"
 #include "engine/engram/engram_hot.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
-#include "commands.h"
+#include "cli.h"
 #include "cli_golden_capture.h"
 
-#include "cli_internal.h"
+#include "cli_state.h"
 
 #define PIPE_ENDS 2 /* of a pipe: read, write */
 #define STOP_SIGNALS 3 /* of serve: SIGINT, SIGTERM, SIGHUP */
@@ -173,6 +168,6 @@ void scheduling_usage(FILE *output)
 		" solo.\n"
 		"Shorter caps and larger bursts reduce pauses/completion time but add first-token work and can lower\n"
 		"aggregate throughput. These are workload measurements, not latency bounds.\n"
-		"See the RND_M evidence log.\n",
+		"Measured on 5 Nov 2026 (R&D log).\n",
 		output);
 }

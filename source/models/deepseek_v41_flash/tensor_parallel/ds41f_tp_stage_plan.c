@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_tp_stage_plan.c: the TP2 stage plans (split from model_v41.c by whole items).
+ * ds41f_tp_stage_plan.c: the TP2 stage plans.
  */
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_stage.h"
-#include "engine/library/exl3/exl3_tc_records.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/exl3/exl3.h"
 #include "models/deepseek_v41_flash/draft/ds41f_dspark_records.h"
@@ -30,6 +30,7 @@
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "ds41f_tp_plan_internal.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
 
 /* Cold stage inventory: intentionally separate from the PP and executable layer-zero entry points above. */
 struct tp2_stage_pending {
@@ -314,7 +315,7 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 	}
 	if (description->exact_dense) {
 		/* the thin gathers' owner-major slots, then a piece's own outputs [rows][widest own]
-		 * (model_v41_program.c) */
+		 * (ds41f_program_gathers.c) */
 		const uint64_t dense_input_bytes =
 			(uint64_t)LINEAR_MAXIMUM_ROWS * DS41F_WIDEST_ROW *
 				sizeof(uint16_t) +
@@ -608,7 +609,7 @@ tp2_stage_sampler_entry(struct ds41f_tp2_stage_plan *stage)
 
 /* exl3_tc_moe: the tensor-core MoE workspace (exl3_tc_records.h) of the calls it takes (at most 64 rows, a tail
  * program's tail_rows: ds41f_tp_stage.h) at the larger intermediate, then the prefill form's, behind everything
- * else; with tail_overlay a tail program's calls take theirs from the first over the second (stage.h). */
+ * else; with tail_overlay a tail program's calls take theirs from the first over the second (ds41f_tp_stage.h). */
 MUST_CHECK static result_status
 tp2_stage_exl3_tc_workspace(struct ds41f_tp2_stage_plan *stage)
 {
@@ -629,17 +630,21 @@ tp2_stage_exl3_tc_workspace(struct ds41f_tp2_stage_plan *stage)
 				       EXL3_TC_MOST_ROWS;
 	const uint64_t rows = capacity < calls ? capacity : calls;
 	const uint64_t bytes = exl3_tc_workspace_bytes(
-		rows * DS41F_EXL3_TC_PAIRS_PER_ROW, TC_WIDEST_INTERMEDIATE);
+		rows * DS41F_EXL3_TC_PAIRS_PER_ROW, TC_WIDEST_INTERMEDIATE,
+		DS41F_EXL3_TC_HIDDEN);
 	stage->exl3_tc_workspace =
 		(struct linear_range){ ds41f_take(&next, bytes), bytes };
 	const uint64_t tail_bytes =
-		overlay ? exl3_tc_workspace_bytes(
-				  tail_rows * DS41F_EXL3_TC_PAIRS_PER_ROW,
-				  TC_WIDEST_INTERMEDIATE) :
-			  0u;
+		overlay ?
+			exl3_tc_workspace_bytes(
+				tail_rows * DS41F_EXL3_TC_PAIRS_PER_ROW,
+				TC_WIDEST_INTERMEDIATE, DS41F_EXL3_TC_HIDDEN) :
+			0u;
 	if (prefill_rows > EXL3_TC_MOST_ROWS) {
 		const uint64_t prefill_bytes = exl3_tcp_workspace_bytes(
-			prefill_rows, TC_WIDEST_INTERMEDIATE);
+			prefill_rows, TC_WIDEST_INTERMEDIATE,
+			DS41F_EXL3_TC_HIDDEN, DS41F_EXL3_TC_PAIRS_PER_ROW,
+			DS41F_EXL3_TCP_ROUTE_EXPERTS);
 		const uint64_t behind =
 			tail_bytes > bytes ?
 				tail_bytes - bytes :
@@ -705,7 +710,7 @@ tp2_stage_trunk_mma_partials(struct ds41f_tp2_stage_plan *stage)
 	return STATUS_OK;
 }
 
-/* batch: one result area a slab of a BATCH program (model_seam.h) on a card that samples, behind everything else. */
+/* batch: one result area a slab of a BATCH program (model_program.h) on a card that samples, behind everything else. */
 MUST_CHECK static result_status
 tp2_stage_batch_results(struct ds41f_tp2_stage_plan *stage)
 {
@@ -827,12 +832,12 @@ result_status ds41f_tp2_stage_plan_create(
 						   ORDERED_PUSH_BF16) ||
 	      description->attention_owner ||
 	      (!description->exact_output_shards &&
-	       description->exl3_product_order != BB_EXL3_REFERENCE_ORDER) ||
+	       description->exl3_product_order != EXL3_REFERENCE_ORDER) ||
 	      (description->include_head_and_draft &&
 	       description->rank != 0))) ||
-	    (description->exl3_product_order != BB_EXL3_REFERENCE_ORDER &&
+	    (description->exl3_product_order != EXL3_REFERENCE_ORDER &&
 	     (!description->exl3_all_targets ||
-	      description->exl3_product_order != BB_EXL3_EIGHT_PART_ORDER)) ||
+	      description->exl3_product_order != EXL3_EIGHT_PART_ORDER)) ||
 	    (description->head_shards && !description->exl3_all_targets) ||
 	    (description->exact_dense && (!description->exl3_all_targets ||
 					  !description->exact_output_shards)) ||
@@ -1022,7 +1027,7 @@ result_status ds41f_tp2_stage_plan_create(
 			if (status == STATUS_OK &&
 			    model->exl3_bits[layer] != 0 &&
 			    description->exact_output_shards)
-				status = bb_exl3_output_shard_prepare(
+				status = exl3_output_shard_prepare(
 					DS41F_HIDDEN, DS41F_EXPERT_INNER,
 					model->exl3_bits[layer],
 					description->rank_count,

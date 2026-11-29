@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_split_program_dump_test: the programs each GPU split prepares, through commands.c's own parse, card choice,
+ * ds41f_split_program_dump_test: the programs each GPU split prepares, through the cli's own parse, card choice,
  * TP plan, PP5 plan growth, program list and per-program dispatch, as canonical digests, so that two source epochs can
  * be shown to prepare the same programs.
  * It extends ds41f_program_dump_test (the PP thin, wide and full programs of a fixed placement) to every split, TP
@@ -13,17 +13,17 @@
  *   the row applies only there; then the knob cases below, which no axis row reaches (among them the prefill caps
  *   between a ladder's rungs, so the list's cap insertion is dumped). Every row that is not held must parse, or the
  *   run fails. A case whose programs equal an earlier case's byte for byte is dumped as that case's.
- * - A case runs in a child of its own (pristine commands.c state): its serve's options axis-expanded and parsed as
- *   commands.c does, on the model's tables (ds41f_test_pack.h, with the draft; an EXL3 row's in their EXL3 form). Its
+ * - A case runs in a child of its own (pristine cli state): its serve's options axis-expanded and parsed as
+ *   the cli does, on the model's tables (ds41f_test_pack.h, with the draft; an EXL3 row's in their EXL3 form). Its
  *   cards are the workstation's as serve_cards_describe takes them from a stand-in backend (four CMP 170HX at
  *   ordinals 0, 1, 3 and 4, the PRO 6000 at 2) with serve_cards_arithmetic's classes, described with roomy memory so
  *   that no plan is refused for memory; host-memory cards hold the programs.
  * - Its plan: on PP5 run_program's placement steps made here (the layout text or the fill, on roomy budgets, the
  *   layout, plan_create), the tower behind card 0's text arena (as ds41f_vision_program_test registers it; the pack
- *   holds one, so every PP5 case but pp5_text), then commands.c's plan_grown (the head offload's shards and banks, as
+ *   holds one, so every PP5 case but pp5_text), then cli_fit.c's plan_grown (the head offload's shards and banks, as
  *   the open grows the plan); with relaxed CMP order the folds as load refuses them all, or in an *_admitted case as
  *   load admits them (synthetic: ds41f_program_dump_test's trunk folds on the E4M3-scaled tensors, and every
- *   layer's routed experts the eligibility of expert_folds_prepare). On the TP splits ds41f_tensor_plan_prepare and the
+ *   layer's routed experts the eligibility of expert_folds_prepare). On the TP splits tensor_plan_prepare and the
  *   TP program description. Of the serve's --session_slots, or DUMP_SESSIONS for max (which the cards' fit resolves;
  *   a max that resolves to one session, which takes one session's defaults, is not a case).
  * - Its programs: serve_programs_choose's list, in its order, each of which must prepare; on a grid case also THIN of
@@ -44,9 +44,9 @@
  * - Not dumped: the tower as plan_create places it from a pack (registered here), the image encoder's per-image
  *   launches (ds41f_vision_prepare), the step graphs' grouping, the driver's attachments (BATCH verifiers, TP groups
  *   and launchers, flight programs and image programs), a TP stage's description (its input; its plan is dumped),
- *   run_program's own placement steps (made here as it makes them) and its own named copy of plan_grown's two
- *   growths, and the steps around each prepare in engine_failed_to_start (its loops, checks and messages; the list's
- *   order is serve_programs_choose's).
+ *   run_program's own placement steps (made here as it makes them; its two head growths are plan_grown's own), and
+ *   the steps around each prepare in engine_failed_to_start (its loops, checks and messages; the list's order is
+ *   serve_programs_choose's).
  */
 #include <inttypes.h>
 #include <stdbool.h>
@@ -62,12 +62,17 @@
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 #include "common/sha256.h"
-#include "engine/cli/commands.h"
+#include "engine/cli/cli_state.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
+#include "engine/cli/cli.h"
 
 #define DUMP_SESSIONS \
 	2u /* more than one, so that every per-session stride is in the records */
@@ -629,12 +634,12 @@ static void program_dump(const char *label, enum program_kind kind,
 		(size_t)companions->pair_count * sizeof(*companions->pairs));
 }
 
-static void kernels_dump(struct device_card *const *cards)
+static void kernels_dump(struct device_card *const *stand_in_cards)
 {
 	for (uint32_t card = 0; is_dumped && card < card_count; card++) {
 		struct test_host_memory_backend_kernel kernel;
 		for (uint32_t handle = 0;
-		     cards[card] != NULL &&
+		     stand_in_cards[card] != NULL &&
 		     test_host_memory_backend_kernel_of(card, handle, &kernel);
 		     handle++)
 			(void)printf("kernel %" PRIu32 " %" PRIu32
@@ -671,22 +676,31 @@ machine_card_describe(uint32_t ordinal,
 	return STATUS_OK;
 }
 
+/* The cli's plan (PP5's, or a TP split's canonical) as DeepSeek's, whose fields the dump reads and sets */
+static struct ds41f_plan *cli_plan(void)
+{
+	return (void *)plan;
+}
+
 /* The tower registered on the plan as ds41f_vision_program_test registers it, behind the text arena of card 0; its
  * router biases are dummy ranges of another F32 tensor (no model extent is read). */
 MUST_CHECK static result_status vision_register(void)
 {
-	const uint64_t text_arena = plan->cards[0].arena_byte_count;
+	struct ds41f_plan *const made_plan = cli_plan();
+	const uint64_t text_arena = made_plan->cards[0].arena_byte_count;
 	uint64_t arena_end = 0;
-	plan->vision.enabled = true;
+	made_plan->vision.enabled = true;
 	const result_status status = ds41f_model_vision_arena(
-		&plan->vision, plan->limits.session_capacity, text_arena,
-		&arena_end);
-	plan->cards[0].arena_byte_count = arena_end;
+		&made_plan->vision, made_plan->limits.session_capacity,
+		text_arena, &arena_end);
+	made_plan->cards[0].arena_byte_count = arena_end;
 	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
 		const uint64_t offset =
-			plan->layer_tensors[layer][DS41F_TENSOR_ATTENTION_MIX]
+			made_plan
+				->layer_tensors[layer]
+					       [DS41F_TENSOR_ATTENTION_MIX]
 				.stored.byte_offset;
-		plan->vision.router_bias[layer] = (struct linear_range){
+		made_plan->vision.router_bias[layer] = (struct linear_range){
 			(offset + DS41F_VISION_ALIGNMENT - 1u) /
 				DS41F_VISION_ALIGNMENT * DS41F_VISION_ALIGNMENT,
 			DS41F_ROUTER_ROW_BYTES
@@ -699,19 +713,20 @@ MUST_CHECK static result_status vision_register(void)
  * fold (ds41f_program_dump_test's), every layer's routed experts where expert_folds_prepare checks them */
 static void folds_admit(void)
 {
+	struct ds41f_plan *const made_plan = cli_plan();
 	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
 		for (uint32_t index = 0; index < DS41F_TENSOR_LAYER_COUNT;
 		     index++)
-			if (plan->layer_tensors[layer][index].weight_format ==
-			    WEIGHT_FORMAT_E4M3_SCALED)
-				plan->layer_tensors[layer][index]
+			if (made_plan->layer_tensors[layer][index]
+				    .weight_format == WEIGHT_FORMAT_E4M3_SCALED)
+				made_plan->layer_tensors[layer][index]
 					.fold_reference =
 					RELAXED_FOLD_REFERENCE;
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++)
-		plan->expert_folds_admitted[layer] =
-			plan->exl3_bits[layer] == 0 &&
-			plan->experts[layer].byte_count != 0 &&
-			plan->host_expert_count[layer] == 0;
+		made_plan->expert_folds_admitted[layer] =
+			made_plan->exl3_bits[layer] == 0 &&
+			made_plan->experts[layer].byte_count != 0 &&
+			made_plan->host_expert_count[layer] == 0;
 }
 
 /* PP5's plan as run_program makes it: the layout text (or the fill), the plan (with the tower behind card 0's text
@@ -727,7 +742,7 @@ pipeline_plan(const struct model_program_operations *model,
 	uint32_t *const card_of_unit =
 		calloc(unit_count, sizeof(*card_of_unit));
 	uint32_t on_demand_units = 0;
-	struct load_layout *layout = NULL;
+	struct load_layout *plan_layout = NULL;
 	const char *const text =
 		layout_text != NULL &&
 				strncmp(layout_text, vision_statement,
@@ -746,14 +761,17 @@ pipeline_plan(const struct model_program_operations *model,
 						&on_demand_units);
 	if (status == STATUS_OK)
 		status = load_layout_create(pack, card_of_unit, unit_count,
-					    card_count, &layout);
+					    card_count, &plan_layout);
+	struct model_plan *made = NULL;
 	if (status == STATUS_OK)
-		status = model->plan_create(pack, layout, limits, &plan);
+		status = model->plan_create(pack, plan_layout, limits, &made);
+	if (status == STATUS_OK)
+		plan = made;
 	if (status == STATUS_OK && tower)
 		status = vision_register();
 	if (status == STATUS_OK)
 		status = plan_grown(plan);
-	load_layout_destroy(layout);
+	load_layout_destroy(plan_layout);
 	free(card_of_unit);
 	return status;
 }
@@ -783,7 +801,7 @@ static void program_add(struct prepared *made,
 		serve_program_prepare(target, own, program, companions);
 	program_dump(own->rule == SERVE_PROGRAM_RULES ? "grid" : "text",
 		     own->kind, own->rows, own->verifiers, status, *program,
-		     target->tensor_description != NULL ? companions : NULL);
+		     target->tensor_programs != NULL ? companions : NULL);
 	made->count += status == STATUS_OK ? 1u : 0u;
 	if (status != STATUS_OK && must)
 		failed("a program every serve of its split prepares", status);
@@ -837,15 +855,16 @@ static void banks_dump(const struct prepared *made,
 {
 	if (plan == NULL)
 		return;
-	struct ds41f_head_program_banks *banks = NULL;
+	struct model_head_banks *made_banks = NULL;
 	const result_status status = serve_head_banks_create(
 		target, (const struct execution_program *const *)made->programs,
 		images ? (const struct execution_program *const *)made->images :
 			 NULL,
-		made->count, &banks);
+		made->count, &made_banks);
+	struct ds41f_head_program_banks *const banks = (void *)made_banks;
 	if (is_dumped)
 		(void)printf("banks %" PRIu32 " programs %" PRIu32 ": %s\n",
-			     plan->original_head.bank_count, made->count,
+			     cli_plan()->original_head.bank_count, made->count,
 			     status_text(status));
 	if (status != STATUS_OK) {
 		failed("the head's flight banks", status);
@@ -857,7 +876,8 @@ static void banks_dump(const struct prepared *made,
 		ds41f_original_head_owner_guard(banks);
 	section("owner_guard", DUMP_NO_CARD, guard,
 		guard != NULL ? sizeof(*guard) : 0u);
-	for (uint32_t bank = 0; bank < plan->original_head.bank_count; bank++) {
+	for (uint32_t bank = 0; bank < cli_plan()->original_head.bank_count;
+	     bank++) {
 		for (uint32_t index = 0; index < made->count; index++) {
 			const struct execution_program *const own =
 				tables[bank].programs[index];
@@ -881,7 +901,7 @@ static void banks_dump(const struct prepared *made,
 
 /* The cards the serve takes (serve_cards_describe on the stand-in machine, serve_cards_arithmetic's classes), opened
  * in host memory of their classes */
-MUST_CHECK static result_status cards_open(struct device_card **cards)
+MUST_CHECK static result_status cards_open(struct device_card **opened)
 {
 	result_status status = serve_cards_describe(&machine);
 	if (status != STATUS_OK)
@@ -902,7 +922,7 @@ MUST_CHECK static result_status cards_open(struct device_card **cards)
 				      ARITHMETIC_CLASS_SM_80 :
 				      ARITHMETIC_CLASS_SM_120);
 		status = test_host_memory_backend.card_open(
-			card, DUMP_HOST_CARD_BYTES, &cards[card]);
+			card, DUMP_HOST_CARD_BYTES, &opened[card]);
 	}
 	return status;
 }
@@ -911,16 +931,18 @@ MUST_CHECK static result_status cards_open(struct device_card **cards)
  * load jobs, in the canonical's card order */
 static void tensor_dump(struct canonical *own)
 {
-	plan_dump("canonical", 0, tensor_model->canonical, own);
-	const uint32_t cards = tensor_model->canonical->card_count;
-	for (uint32_t card = 0; card < cards; card++)
-		plan_dump("view", card, tensor_model->views[card], own);
-	for (uint32_t card = 0; card < cards; card++)
-		stage_dump(card, tensor_model->stages[card], own);
+	const struct ds41f_tp2_model *const split_model =
+		(const void *)tensor_model;
+	plan_dump("canonical", 0, split_model->canonical, own);
+	const uint32_t card_total = split_model->canonical->card_count;
+	for (uint32_t card = 0; card < card_total; card++)
+		plan_dump("view", card, split_model->views[card], own);
+	for (uint32_t card = 0; card < card_total; card++)
+		stage_dump(card, split_model->stages[card], own);
 	uint32_t jobs = 0;
-	for (uint32_t card = 0; card < cards; card++)
-		jobs += tensor_model->stages[card]->job_count;
-	jobs_put(own, tensor_model->jobs, jobs);
+	for (uint32_t card = 0; card < card_total; card++)
+		jobs += split_model->stages[card]->job_count;
+	jobs_put(own, split_model->jobs, jobs);
 	canonical_section(own, "load_jobs", DUMP_NO_CARD);
 }
 
@@ -936,7 +958,7 @@ static void serve_dump(const struct serve_programs *chosen, bool images)
 		chosen->count, chosen->first_count, chosen->most_rows,
 		chosen->batch ? 1 : 0, chosen->rows_repeat ? 1 : 0,
 		chosen->verifiers_given ? 1 : 0, images ? 1 : 0,
-		original_head_offload == DS41F_HEAD_MODE_BANKED ? 1 : 0);
+		ds41f_original_head_offload == DS41F_HEAD_MODE_BANKED ? 1 : 0);
 	for (uint32_t index = 0; index < chosen->count; index++)
 		(void)printf("  serve kind %u rows %" PRIu32
 			     " verifiers %" PRIu32 " rule %u\n",
@@ -989,26 +1011,26 @@ static bool case_run(const struct dump_case *own_case)
 		ds41f_test_model_v41_draft_pack_open(change, &pack);
 	if (status != STATUS_OK)
 		failed("open the model's tables", status);
-	struct device_card *cards[BACKEND_MAXIMUM_CARDS] = { NULL };
+	struct device_card *stand_in_cards[BACKEND_MAXIMUM_CARDS] = { NULL };
 	if (status == STATUS_OK) {
-		status = cards_open(cards);
+		status = cards_open(stand_in_cards);
 		if (status != STATUS_OK)
 			failed("describe and open the cards", status);
 	}
 	const bool tensor = execution_placement != GPU_SPLIT_PP5;
 	const struct model_program_operations *const model =
-		model_operations_of(DS41F_MODEL_NAME);
+		model_registry_program(DS41F_MODEL_NAME);
 	struct program_limits limits = options_limits();
 	limits.session_capacity = session_slots;
 	uint32_t *const unit_homes =
 		status == STATUS_OK ? calloc(pack_header_of(pack)->unit_count,
 					     sizeof(*unit_homes)) :
 				      NULL;
-	struct ds41f_tp2_program_description build = { 0 };
+	struct model_tensor_programs build = { 0 };
 	if (status == STATUS_OK) {
 		status = model == NULL || unit_homes == NULL ?
 				 STATUS_OUT_OF_MEMORY :
-			 tensor ? ds41f_tensor_plan_prepare(
+			 tensor ? tensor_plan_prepare(
 					  &limits,
 					  (uint64_t)card_memory_kept_free_mib *
 						  BYTES_PER_MIB,
@@ -1020,11 +1042,10 @@ static bool case_run(const struct dump_case *own_case)
 	}
 	if (status == STATUS_OK && !tensor &&
 	    own_case->folds == DUMP_FOLDS_ADMITTED &&
-	    plan->limits.cmp_order == CMP_ORDER_RELAXED)
+	    cli_plan()->limits.cmp_order == CMP_ORDER_RELAXED)
 		folds_admit();
 	if (status == STATUS_OK && tensor) {
-		status = ds41f_tp2_model_program_description(tensor_model,
-							     &build);
+		status = model_tensor()->describe(tensor_model, &build);
 		if (status != STATUS_OK)
 			failed("describe the TP programs", status);
 	}
@@ -1032,20 +1053,20 @@ static bool case_run(const struct dump_case *own_case)
 		.model = model,
 		.plan = plan,
 		.backend = &test_host_memory_backend,
-		.cards = cards,
+		.cards = stand_in_cards,
 		.descriptions = descriptions,
-		.tensor_description = tensor ? &build : NULL
+		.tensor_programs = tensor ? &build : NULL
 	};
 	struct canonical canon = { 0 };
 	if (status == STATUS_OK && tensor)
 		tensor_dump(&canon);
 	else if (status == STATUS_OK)
-		plan_dump("pipeline", 0, plan, &canon);
+		plan_dump("pipeline", 0, cli_plan(), &canon);
 	free(canon.bytes);
 	static struct prepared made;
 	struct serve_programs chosen = { 0 };
 	const bool images = status == STATUS_OK && !tensor &&
-			    model_images_are_enabled(plan);
+			    model_images_are_enabled(model, plan);
 	if (status == STATUS_OK) {
 		serve_programs_choose(tensor, &chosen);
 		serve_dump(&chosen, images);
@@ -1066,9 +1087,9 @@ static bool case_run(const struct dump_case *own_case)
 			failed("an image program", registered);
 	}
 	if (status == STATUS_OK && !tensor &&
-	    original_head_offload == DS41F_HEAD_MODE_BANKED)
+	    ds41f_original_head_offload == DS41F_HEAD_MODE_BANKED)
 		banks_dump(&made, &target, images);
-	kernels_dump(cards);
+	kernels_dump(stand_in_cards);
 	for (uint32_t index = 0; index < made.count; index++) {
 		if (model != NULL) {
 			model->program_destroy(made.images[index]);
@@ -1076,7 +1097,7 @@ static bool case_run(const struct dump_case *own_case)
 		}
 	}
 	if (tensor) {
-		ds41f_tp2_model_destroy(tensor_model);
+		model_tensor()->destroy(tensor_model);
 		tensor_model = NULL;
 		plan = NULL;
 	} else if (model != NULL) {
@@ -1084,9 +1105,9 @@ static bool case_run(const struct dump_case *own_case)
 		plan = NULL;
 	}
 	for (uint32_t card = 0; card < card_count; card++)
-		if (cards[card] != NULL)
+		if (stand_in_cards[card] != NULL)
 			test_host_memory_backend.card_close(
-				cards[card], DUMP_WAIT_NANOSECONDS);
+				stand_in_cards[card], DUMP_WAIT_NANOSECONDS);
 	free(unit_homes);
 	pack_close(pack);
 	pack = NULL;

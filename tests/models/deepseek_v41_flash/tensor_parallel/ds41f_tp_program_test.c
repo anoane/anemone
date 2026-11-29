@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "support/host_memory_backend.h"
+#include "support/step_model_numbers.h"
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
@@ -355,15 +356,14 @@ static bool fixture_create(const struct pack_record *pack,
 			   struct fixture *fixture)
 {
 	const struct program_limits limits = { CONTEXT_TOKENS,
-					     TEST_MAX_ROWS,
-					     1u,
-					     STATE_WIDTH_16,
-					     LINEAR_PROFILE_PRECISION,
-					     LINEAR_ORDER_FIXED,
-					     CMP_ORDER_REFERENCE,
-					     STEP_DRAFT_MOST,
-					     0,
-					     0 };
+					       TEST_MAX_ROWS,
+					       1u,
+					       STATE_WIDTH_16,
+					       LINEAR_PROFILE_PRECISION,
+					       LINEAR_ORDER_FIXED,
+					       CMP_ORDER_REFERENCE,
+					       STEP_DRAFT_MOST,
+					       { { 0, 0 } } };
 	static const uint32_t first[CARDS] = { 0u, 0u, 14u, 14u, 29u };
 	static const uint32_t count[CARDS] = { 14u, 14u, 15u, 15u, 11u };
 	for (uint32_t card = 0; card < CARDS; card++) {
@@ -1055,10 +1055,15 @@ static void check_mixed_driver(const struct pack_record *pack, uint32_t layout,
 	const struct execution_program *programs[COUNT_OF(cases)] = { 0 };
 	struct step_companion_program groups[COUNT_OF(cases)] = { 0 };
 	struct ds41f_tp2_model_description description = {
-		.limits = { CONTEXT_TOKENS, LINEAR_WIDE_MOST_ROWS, 1u,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE,
-			    STEP_DRAFT_MOST, 0, 0 },
+		.limits = { CONTEXT_TOKENS,
+			    LINEAR_WIDE_MOST_ROWS,
+			    1u,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    STEP_DRAFT_MOST,
+			    { { 0, 0 } } },
 		.tensor_layout = layout,
 		.exact_output_shards = exact_shards,
 		.original_code_wire = exact_shards &&
@@ -1219,6 +1224,7 @@ static void check_mixed_driver(const struct pack_record *pack, uint32_t layout,
 		status = step_driver_create(&test_host_memory_backend,
 					    fixture.cards, programs,
 					    COUNT_OF(programs), fixture.engram,
+					    &test_step_model_numbers,
 					    DRIVER_WAIT_NANOSECONDS, &driver);
 		expect(status == STATUS_OK && driver != NULL,
 		       "actual driver admits nine mixed programs with parsed full Engram geometry");
@@ -1234,6 +1240,7 @@ static void check_mixed_driver(const struct pack_record *pack, uint32_t layout,
 		status = step_driver_create(&test_host_memory_backend,
 					    fixture.cards, programs,
 					    COUNT_OF(programs), NULL,
+					    &test_step_model_numbers,
 					    DRIVER_WAIT_NANOSECONDS, &driver);
 		expect(status == STATUS_INVALID_ARGUMENT && driver == NULL,
 		       "missing required Engram metadata still refuses without publishing a driver");
@@ -1427,10 +1434,15 @@ static void check_original_wide_records(const struct execution_program *program,
 static void check_original_wide_experts(const struct pack_record *pack)
 {
 	struct ds41f_tp2_model_description description = {
-		.limits = { CONTEXT_TOKENS, TEST_ORIGINAL_WIDE_ROWS, 1u,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_REFERENCE, CMP_ORDER_REFERENCE,
-			    STEP_DRAFT_MOST, 0, 0 },
+		.limits = { CONTEXT_TOKENS,
+			    TEST_ORIGINAL_WIDE_ROWS,
+			    1u,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_REFERENCE,
+			    CMP_ORDER_REFERENCE,
+			    STEP_DRAFT_MOST,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD,
 		.exact_output_shards = true,
 		.original_wide_experts = true
@@ -1924,10 +1936,15 @@ static void original_core_flag_set(struct ds41f_tp2_model *model, bool enabled)
 static void check_original_chunk_core(const struct pack_record *pack)
 {
 	struct ds41f_tp2_model_description description = {
-		.limits = { CONTEXT_TOKENS, LINEAR_WIDE_MOST_ROWS, 1u,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_REFERENCE, CMP_ORDER_REFERENCE,
-			    DS41F_DRAFT_BLOCK, 0, 0 },
+		.limits = { CONTEXT_TOKENS,
+			    LINEAR_WIDE_MOST_ROWS,
+			    1u,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_REFERENCE,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD,
 		.exact_output_shards = true
 	};
@@ -2064,11 +2081,15 @@ static void check_original_core_exclusions(const struct pack_record *pack,
 					   bool batch)
 {
 	struct ds41f_tp2_model_description description = {
-		.limits = { CONTEXT_TOKENS, STEP_WIDE_LEAST_ROWS,
+		.limits = { CONTEXT_TOKENS,
+			    STEP_WIDE_LEAST_ROWS,
 			    batch ? DS41F_ORIGINAL_BATCH_SESSIONS : 1u,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_REFERENCE, CMP_ORDER_REFERENCE,
-			    DS41F_DRAFT_BLOCK, 0, 0 },
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_REFERENCE,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD,
 		.exact_output_shards = true,
 		.original_batch = batch,
@@ -2407,10 +2428,15 @@ check_original_batch_records(const struct execution_program *program,
 static void check_original_batch(const struct pack_record *pack)
 {
 	struct ds41f_tp2_model_description description = {
-		.limits = { CONTEXT_TOKENS, STEP_WIDE_LEAST_ROWS,
-			    DS41F_ORIGINAL_BATCH_SESSIONS, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_REFERENCE,
-			    CMP_ORDER_REFERENCE, DS41F_DRAFT_BLOCK, 0, 0 },
+		.limits = { CONTEXT_TOKENS,
+			    STEP_WIDE_LEAST_ROWS,
+			    DS41F_ORIGINAL_BATCH_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_REFERENCE,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD,
 		.exact_output_shards = true,
 		.original_batch = true,
@@ -2538,6 +2564,7 @@ static void check_original_batch(const struct pack_record *pack)
 			result_status status = step_driver_create(
 				&test_host_memory_backend, fixture.cards,
 				programs, COUNT_OF(programs), fixture.engram,
+				&test_step_model_numbers,
 				DRIVER_WAIT_NANOSECONDS, &driver);
 			expect(status == STATUS_OK && driver != NULL,
 			       "the actual driver admits original BATCH48 with WIDE/FULL and parsed Engram ranges");
@@ -2651,18 +2678,23 @@ static void check_original_batch_nonoriginal_pack(void)
 	     role++) {
 		const bool tail = role != 0;
 		struct ds41f_tp2_stage_description description = {
-			.limits = { CONTEXT_TOKENS, STEP_WIDE_LEAST_ROWS,
+			.limits = { CONTEXT_TOKENS,
+				    STEP_WIDE_LEAST_ROWS,
 				    DS41F_ORIGINAL_BATCH_SESSIONS,
-				    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-				    LINEAR_ORDER_REFERENCE, CMP_ORDER_REFERENCE,
-				    tail ? DS41F_DRAFT_BLOCK : 0u, 0, 0 },
+				    STATE_WIDTH_16,
+				    LINEAR_PROFILE_PRECISION,
+				    LINEAR_ORDER_REFERENCE,
+				    CMP_ORDER_REFERENCE,
+				    tail ? DS41F_DRAFT_BLOCK : 0u,
+				    { { 0, 0 } } },
 			.card = tail ? PRO_CARD : 0u,
 			.rank = 0u,
 			.rank_count = tail ? 1u : DS41F_TP4_RANKS,
-			.first_target_layer = tail ? DS41F_TP4_ATTENTION_PREFIX_END :
-						     0u,
+			.first_target_layer =
+				tail ? DS41F_TP4_ATTENTION_PREFIX_END : 0u,
 			.target_layer_count =
-				tail ? DS41F_LAYERS - DS41F_TP4_ATTENTION_PREFIX_END :
+				tail ? DS41F_LAYERS -
+						DS41F_TP4_ATTENTION_PREFIX_END :
 				       DS41F_TP4_ATTENTION_PREFIX_END,
 			.include_embedding = !tail,
 			.include_head_and_draft = tail,
@@ -2724,6 +2756,7 @@ int main(void)
 			result_status status = step_driver_create(
 				&test_host_memory_backend, fixture.cards,
 				programs, COUNT_OF(programs), fixture.engram,
+				&test_step_model_numbers,
 				DRIVER_WAIT_NANOSECONDS, &driver);
 			expect(status == STATUS_OK && driver != NULL,
 			       "actual step driver admits all real program offsets/ranges/checkpoints"

@@ -8,6 +8,8 @@
 
 #include "engine/backend/fill_records.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "engine/library/prepare_checks.h"
 
@@ -316,9 +318,10 @@ static bool fixture_open(struct fixture *fixture, uint32_t front_segments,
 		.draft_segment_first = TEST_SEGMENTS
 	};
 	const struct execution_program *const program = &fixture->program;
-	const result_status status = step_driver_create(
-		&fixture->backend, fixture->cards, &program, 1, NULL,
-		TEST_WAIT_NANOSECONDS, &fixture->driver);
+	const result_status status =
+		step_driver_create(&fixture->backend, fixture->cards, &program,
+				   1, NULL, &test_step_model_numbers,
+				   TEST_WAIT_NANOSECONDS, &fixture->driver);
 	if (status != STATUS_OK)
 		(void)fprintf(stderr, "companion fixture driver create: %s\n",
 			      status_text(status));

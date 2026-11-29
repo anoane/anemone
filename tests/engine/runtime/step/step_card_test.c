@@ -26,9 +26,10 @@
 #include <time.h>
 
 #include "engine/backend/fill_records.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 #include "engine/library/sampling/sampler.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
 #include "engine/library/prepare_checks.h"
 
 #define ARENA_BYTES 67108864ull                          /* 64 MiB */
@@ -41,8 +42,9 @@
 #define WEIGHTS_OFFSET 8388608ull
 #define ROWS 8u
 #define PROGRAMS 2u
-#define STREAM_ROW_BYTES (DS41F_STREAMS_ROW_BYTES + DS41F_SITE_ROW_BYTES)
-#define VOCABULARY DS41F_VOCABULARY_VALUE
+#define STREAM_ROW_BYTES \
+	(TEST_MODEL_STREAMS_ROW_BYTES + TEST_MODEL_SITE_ROW_BYTES)
+#define VOCABULARY TEST_MODEL_VOCABULARY_VALUE
 #define MARK 1000u
 #define ONE_BITS 0x3F800000u                             /* 1.0f */
 #define TWO_BITS 0x40000000u                             /* 2.0f */
@@ -204,7 +206,7 @@ MUST_CHECK static result_status program_build(struct card_program *made,
         .cards = made->cards,
         .segments = made->segments,
         .hand_offs = made->hand_offs,
-        .limits = { .context_token_limit = DS41F_CONTEXT_WITHOUT_CANDIDATES, .row_capacity = ROWS,
+        .limits = { .context_token_limit = TEST_MODEL_CONTEXT_WITHOUT_CANDIDATES, .row_capacity = ROWS,
                     .session_capacity = 1, .state_width = STATE_WIDTH_16 },
         .card_count = card_count,
         .segment_count = card_count,
@@ -324,12 +326,15 @@ int main(int argument_count, char **arguments)
     status = status != STATUS_OK ?
 		     status :
 		     step_driver_create(&backend_cuda_value, cards, pointers,
-					PROGRAMS, NULL, WAIT_LIMIT, &driver);
+					PROGRAMS, NULL,
+					&test_step_model_numbers, WAIT_LIMIT,
+					&driver);
     for (uint32_t step = 0, position = 0;
 	 step < step_count && status == STATUS_OK; step++) {
 	    const uint32_t program = step % PROGRAMS,
 			   row_count = program == 0 ? 1u : ROWS;
-	    position = position + row_count > DS41F_CONTEXT_WITHOUT_CANDIDATES ?
+	    position = position + row_count >
+				       TEST_MODEL_CONTEXT_WITHOUT_CANDIDATES ?
 			       0 :
 			       position; /* begun again */
 	    for (uint32_t row = 0; row < row_count; row++) {

@@ -162,7 +162,7 @@ uint32_t draft_hybrid_depth(const struct draft_policy_record *policy,
 				   device_draft_tokens(policy, confidence,
 						 device_draft_depth, sampled),
 				   device_draft_depth);
-	/* A fixed DSpark prefix can lose money; lookup must still beat ordinary decode. */
+	/* A fixed device-draft prefix can lose money; lookup must still beat ordinary decode. */
 	const double ordinary_gain = gain_at(policy, 0.0, 0);
 	best_gain = best_gain > ordinary_gain ? best_gain : ordinary_gain;
 	double survival = 1.0, extra_tokens = 0.0;

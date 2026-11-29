@@ -22,7 +22,7 @@ BIT_READ = re.compile(r'>>\s*\(?\s*([\w.\->\[\]]+)\s*\)?\s*\)?\s*&\s*(?:1|1u|1U|
 KINDS = {
     'card': ('card', 'card_count', 'segment->card', 'hand_off->to_card', 'start->card', 'pause->card', 'first->card',
              'first->card_count', 'first->segments[member].card', 'PREFIX_CARDS'),
-    'rank or collective member': ('rank', 'ranks', 'members', 'source', 'arguments->rank', 'arguments->rank_count',
+    'rank or collective member': ('rank', 'ranks', 'group_ranks', 'members', 'source', 'arguments->rank', 'arguments->rank_count',
                                   'row->rank_count', 'stage->rank_count'),
     'storage copy': ('copy', 'copies', 'copies[miss]', 'context->copies', 'read->copy'),
     # a replica layout of one mount (replicas.c's stale receipts, a bit each): below REPLICA_LAYOUTS (3)

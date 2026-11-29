@@ -216,264 +216,8 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
-    "name": "tp_code_wire",
-    "variable": "&tp_code_wire",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "exl3_expert_parts",
-    "variable": "&exl3_expert_parts",
-    "least": "EXL3_EXPERT_REFERENCE_PARTS",
-    "most": "EXL3_EXPERT_OPTIONAL_PARTS",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_attention_owner",
-    "variable": "&tp_attention_owner",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_head_shards",
-    "variable": "&tp_head_shards",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_exact_dense",
-    "variable": "&tp_exact_dense",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_draft_shards",
-    "variable": "&tp_draft_shards",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_draft_layers",
-    "variable": "&tp_draft_layers",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_head_stream",
-    "variable": "&tp_head_stream",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "exl3_fast_products",
-    "variable": "&exl3_fast_products",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "exl3_wide_entry",
-    "variable": "&exl3_wide_entry",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "exl3_tc_moe",
-    "variable": "&exl3_tc_moe",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "exl3_tc_product_blocks",
-    "variable": "&exl3_tc_product_blocks",
-    "least": "0",
-    "most": "TC_PRODUCT_BLOCKS_MOST",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "exl3_expert_rotation",
-    "variable": "&exl3_expert_rotation",
-    "least": "0",
-    "most": "ANEMONE_EXL3_TC_ROTATION_THREE_WAY",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
     "name": "exl3_unrated_map",
     "variable": "&exl3_unrated_map",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_head_mma",
-    "variable": "&tp_head_mma",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_trunk_mma",
-    "variable": "&tp_trunk_mma",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_trunk_mma_fused",
-    "variable": "&tp_trunk_mma_fused",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_trunk_mma_thin_splits",
-    "variable": "&tp_trunk_mma_thin_splits",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_router_mma",
-    "variable": "&tp_router_mma",
-    "least": "0",
-    "most": "2",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_gather_balance",
-    "variable": "&tp_gather_balance",
-    "least": "0",
-    "most": "ANEMONE_V41_GATHER_BALANCE_WEIGHTED",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_pool_chunk",
-    "variable": "&tp_pool_chunk",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_pool_gather",
-    "variable": "&tp_pool_gather",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_router_first_whole",
-    "variable": "&tp_router_first_whole",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "exl3_tcp_two_blocks",
-    "variable": "&exl3_tcp_two_blocks",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_queries_piece",
-    "variable": "&tp_queries_piece",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_index_span",
-    "variable": "&tp_index_span",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_core_compact_halves",
-    "variable": "&tp_core_compact_halves",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "dense_skinny_bf16",
-    "variable": "&dense_skinny_bf16",
-    "least": "0",
-    "most": "DENSE_SKINNY_MOST_OUTPUTS",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "dense_skinny_f32",
-    "variable": "&dense_skinny_f32",
-    "least": "0",
-    "most": "DENSE_SKINNY_MOST_OUTPUTS",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "dense_staged",
-    "variable": "&dense_staged",
-    "least": "0",
-    "most": "ANEMONE_DENSE_STAGED_MOST_OUTPUTS",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "original_dense_staged",
-    "variable": "&original_dense_staged",
-    "least": "0",
-    "most": "ANEMONE_DENSE_STAGED_OUTPUTS",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "original_head_offload",
-    "variable": "&original_head_offload",
-    "least": "0",
-    "most": "DS41F_HEAD_MODE_BANKED",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "original_wide_experts",
-    "variable": "&original_wide_experts",
     "least": "0",
     "most": "1",
     "count": "1",
@@ -488,260 +232,12 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
-    "name": "tp_graph_parts",
-    "variable": "&tp_graph_parts",
-    "least": "1",
-    "most": "ANEMONE_TP_MOST_GRAPH_PARTS",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_ordered_wide",
-    "variable": "&tp_ordered_wide",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_graph_branches",
-    "variable": "&tp_graph_branches",
-    "least": "0",
-    "most": "2",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_piece_rings",
-    "variable": "&tp_piece_rings",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_trunk_shape_slices",
-    "variable": "&tp_trunk_shape_slices",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_bf16_slab_rings",
-    "variable": "&tp_bf16_slab_rings",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_wide_exchange",
-    "variable": "&tp_wide_exchange",
-    "least": "0",
-    "most": "ANEMONE_V41_TP_EXCHANGE_CE_RINGS",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_split_overlap",
-    "variable": "&tp_split_overlap",
-    "least": "0",
-    "most": "ANEMONE_V41_SPLIT_JOINT_DOWN",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_split_least_rows",
-    "variable": "&tp_split_least_rows",
-    "least": "0",
-    "most": "ANEMONE_V41_TP_SPLIT_MOST_ROWS",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_launch_trims",
-    "variable": "&tp_launch_trims",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_full_split_overlap",
-    "variable": "&tp_full_split_overlap",
-    "least": "0",
-    "most": "ANEMONE_V41_SPLIT_JOINT_DOWN",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_chunk_core",
-    "variable": "&tp_chunk_core",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "original_chunk_core",
-    "variable": "&original_chunk_core",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "original_batch",
-    "variable": "&original_batch",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_SERVE"
-  },
-  {
-    "name": "tp_replicated_embedding",
-    "variable": "&tp_replicated_embedding",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
     "name": "batch_rows",
     "variable": "batch_rows",
     "least": "1",
     "most": "ANEMONE_PROGRAM_BATCH_MOST_ROWS",
-    "count": "MOST_BATCH_PROGRAMS",
+    "count": "PROGRAM_BATCH_COSTS",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "batch_draft_rows",
-    "variable": "&batch_draft_rows",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "batch_wide_head",
-    "variable": "&batch_wide_head",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "batch_context_slabs",
-    "variable": "&batch_context_slabs",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "batch_thin_bits",
-    "variable": "&batch_thin_bits",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "batch_tc_paired",
-    "variable": "&batch_tc_paired",
-    "least": "0",
-    "most": "ANEMONE_PROGRAM_BATCH_MOST_ROWS",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "batch_draft_slots_head",
-    "variable": "&batch_draft_slots_head",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "batch_row_sets",
-    "variable": "&batch_row_sets",
-    "least": "0",
-    "most": "MOST_BATCH_ROW_SETS",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "batch_core_once",
-    "variable": "&batch_core_once",
-    "least": "0",
-    "most": "3",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "tp_front_branch",
-    "variable": "&tp_front_branch",
-    "least": "0",
-    "most": "2",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_core_heads",
-    "variable": "&tp_core_heads",
-    "least": "0",
-    "most": "MOST_CORE_HEADS",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "tp_decode_round_once",
-    "variable": "&tp_decode_round_once",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "draft_bf16_rows",
-    "variable": "&draft_bf16_rows",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "batch_draft_wide",
-    "variable": "&batch_draft_wide",
-    "least": "0",
-    "most": "3",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "draft_bf16_operands",
-    "variable": "&draft_bf16_operands",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
-  },
-  {
-    "name": "batch_grouped_rows",
-    "variable": "&batch_grouped_rows",
-    "least": "0",
-    "most": "MOST_BATCH_GROUPED_ROWS",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "tp_ring_column_owners",
-    "variable": "&tp_ring_column_owners",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
   },
   {
     "name": "batch_step_us",
@@ -756,16 +252,8 @@
     "variable": "batch_verifiers",
     "least": "1",
     "most": "ANEMONE_STEP_BATCH_MAXIMUM_SESSIONS",
-    "count": "MOST_BATCH_PROGRAMS",
+    "count": "PROGRAM_BATCH_COSTS",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "tp_wire_bf16",
-    "variable": "&tp_wire_bf16",
-    "least": "ANEMONE_ORDERED_PUSH_FP32",
-    "most": "ANEMONE_ORDERED_PUSH_BF16",
-    "count": "1",
-    "commands": "TAKEN_BY_ALL"
   },
   {
     "name": "full_steps",
@@ -803,7 +291,7 @@
     "name": "draft_session_acceptance",
     "variable": "&draft_session_acceptance",
     "least": "0",
-    "most": "11",
+    "most": "DRAFT_SESSION_ACCEPTANCE_MOST",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -835,7 +323,7 @@
     "name": "prefill_margin",
     "variable": "&prefill_margin",
     "least": "1",
-    "most": "ANEMONE_SERVING_CONE_MARGIN",
+    "most": "descriptor->kept_lag - 1u",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -915,7 +403,7 @@
     "name": "prefill_cone_skip",
     "variable": "&prefill_cone_skip",
     "least": "0",
-    "most": "3",
+    "most": "PREFILL_CONE_SKIP_MOST",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -923,7 +411,7 @@
     "name": "prefill_tail_rows",
     "variable": "&prefill_tail_rows",
     "least": "0",
-    "most": "TAIL_WIDEST_ROWS",
+    "most": "descriptor->exact.tail_most_rows",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -960,34 +448,10 @@
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
-    "name": "prefill_tail_overlay",
-    "variable": "&prefill_tail_overlay",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "prefill_tail_sets",
-    "variable": "&prefill_tail_sets",
-    "least": "0",
-    "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
     "name": "prefill_thin_tail",
     "variable": "&prefill_thin_tail",
     "least": "0",
     "most": "1",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "prefill_dead_halves",
-    "variable": "&prefill_dead_halves",
-    "least": "0",
-    "most": "DEAD_ROWS_TRIMMED",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -1043,7 +507,7 @@
     "name": "session_save_tokens",
     "variable": "&session_save_tokens",
     "least": "1",
-    "most": "ANEMONE_MODEL_CONTEXT_MOST",
+    "most": "descriptor->context_most",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },
@@ -1051,7 +515,7 @@
     "name": "session_load_tokens",
     "variable": "&session_load_tokens",
     "least": "1",
-    "most": "ANEMONE_MODEL_CONTEXT_MOST",
+    "most": "descriptor->context_most",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },
@@ -1147,7 +611,7 @@
     "name": "context_tokens",
     "variable": "&context_tokens",
     "least": "1",
-    "most": "ANEMONE_MODEL_CONTEXT_MOST",
+    "most": "descriptor->context_most",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -1171,7 +635,7 @@
     "name": "reasoning_effort",
     "variable": "&reasoning_effort",
     "least": "0",
-    "most": "ANEMONE_CHAT_TEMPLATE_HIGHEST_EFFORT",
+    "most": "MODEL_PROMPT_MOST_EFFORT",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -1188,22 +652,6 @@
     "variable": "&linear_order",
     "least": "0",
     "most": "ANEMONE_LINEAR_ORDER_REFERENCE",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "official_hc_rows",
-    "variable": "&official_hc_rows",
-    "least": "0",
-    "most": "ANEMONE_LINEAR_MAXIMUM_ROWS",
-    "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
-  },
-  {
-    "name": "official_reference",
-    "variable": "&official_reference",
-    "least": "0",
-    "most": "1",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -1306,7 +754,7 @@
   {
     "name": "draft_block",
     "variable": "&draft_block",
-    "least": "ANEMONE_DS41F_DRAFT_BLOCK",
+    "least": "descriptor->draft.block",
     "most": "ANEMONE_STEP_DRAFT_MOST",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"

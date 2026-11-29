@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_program_internal.h: the builder record every unit fills, shared helpers and prototypes (split from
- * model_v41_program.c by whole items).
+ * ds41f_program_internal.h: the builder record every unit fills, shared helpers and prototypes.
+ *
  */
 #ifndef DS41F_PROGRAM_INTERNAL_H
 #define DS41F_PROGRAM_INTERNAL_H
 
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -62,22 +63,21 @@
 #define DS41F_ELEMENT_F32 DENSE_FLOAT32
 #define DS41F_TRUNK LINEAR_FAMILY_TRUNK_QUANTIZED
 
-/* An array's bytes a row and besides, and its kind of rows (enum ds41f_rows). */
-#define DS41F_BYTES_OF(array, row_bytes, fixed_bytes, holder, rows) \
-	[DS41F_ARRAY_##array] = { (uint64_t)(row_bytes),            \
-				  (uint64_t)(fixed_bytes), rows },
-static const struct ds41f_array_bytes {
+/* An array's bytes a row and besides, and its kind of rows (enum ds41f_rows): ds41f_program_views.c's table. */
+struct ds41f_array_bytes {
 	uint64_t row_bytes, fixed_bytes;
 	uint32_t rows;
-} ds41f_array_bytes[DS41F_ARRAY_COUNT] = { DS41F_ARRAYS(DS41F_BYTES_OF) };
+};
+extern const struct ds41f_array_bytes ds41f_array_bytes[DS41F_ARRAY_COUNT];
 
 /* Public handle arrays use the record header's slice-stamp order. */
-#define LINEAR_SLICE_STAMP(count) EXL3_ATTENTION_SLICE_INSTANCE_##count,
-enum exl3_attention_slice_instance {
-	LINEAR_EVERY_SLICE_COUNT EXL3_ATTENTION_SLICE_INSTANCE_COUNT
+#define LINEAR_SLICE_STAMP(count) DS41F_EXL3_ATTENTION_SLICE_INSTANCE_##count,
+enum ds41f_exl3_attention_slice_instance {
+	LINEAR_EVERY_SLICE_COUNT DS41F_EXL3_ATTENTION_SLICE_INSTANCE_COUNT
 };
 #undef LINEAR_SLICE_STAMP
-_Static_assert(EXL3_ATTENTION_SLICE_INSTANCE_COUNT == LINEAR_SLICE_INSTANCES,
+_Static_assert(DS41F_EXL3_ATTENTION_SLICE_INSTANCE_COUNT ==
+		       LINEAR_SLICE_INSTANCES,
 	       "EXL3 attention uses the public linear-handle ordering");
 extern const struct linear_range ds41f_no_range;
 bool ds41f_card_has_exl3(const struct ds41f_plan *plan, uint32_t card);

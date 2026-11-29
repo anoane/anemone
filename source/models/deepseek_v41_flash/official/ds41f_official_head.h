@@ -17,6 +17,7 @@
 #define DS41F_OFFICIAL_HEAD_H
 
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "ds41f_official_head_records.h"
 
 struct ds41f_official_head_description {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #define TEST_STEP_FIXTURE_IMPLEMENTATION
 #include "support/step_graph_backend.h"
+#include "support/step_model_numbers.h"
 #include "step_draft_cases.h"
 #include "engine/runtime/step/step_driver.h"
 
@@ -37,7 +38,7 @@ static void test_graph_device_round(void)
 	expect(round.session_slot == 0 &&
 		       round.emitted_count == DEVICE_DRAFT_EMITTED &&
 		       round.anchor_token == results[1].token_id &&
-		       round.proposal_count == DS41F_DRAFT_BLOCK,
+		       round.proposal_count == TEST_MODEL_DRAFT_BLOCK,
 	       "target results and the draft round survive replay together");
 	const uint32_t replays = test_graph_replays;
 	expect(replays == LAUNCH_RUNS + 1u,
@@ -133,7 +134,9 @@ static void test_graph_refusals(void)
 		backend.graph_run = missing != 0 ? NULL : backend.graph_run;
 		expect_status(step_driver_create(&backend, cards,
 						 fixture.pointers, PROGRAMS,
-						 engram, WAIT_LIMIT, &driver),
+						 engram,
+						 &test_step_model_numbers,
+						 WAIT_LIMIT, &driver),
 			      STATUS_OK, "eager backend still admitted");
 		expect_status(step_graphs_prepare(driver), STATUS_UNSUPPORTED,
 			      "missing graph entry");

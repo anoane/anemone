@@ -19,6 +19,8 @@
  */
 #include <cuda_fp16.h>
 #include "exl3_records.h"
+#include "engine/formats/weights/exl3_storage.h"
+#include "engine/formats/exl3/exl3_format.h"
 #include "kernel_exl3_ring.cuh"
 #include "engine/library/block_scaled_linear/linear_records.h"
 #include "kernel_exl3_mma.cuh"

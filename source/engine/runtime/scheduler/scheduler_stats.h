@@ -7,8 +7,8 @@
 #ifndef SCHEDULER_STATS_H
 #define SCHEDULER_STATS_H
 
-#include "engine/backend/backend_seam.h"
 #include "front_end_seam.h"
+#include "engine/runtime/step/step_stats.h"
 
 #define STATS_TOKEN_RING 64u
 #define STATS_STEP_RING 64u
@@ -56,15 +56,6 @@ struct engine_slot_stats {
 	uint32_t finish_kind, last_error;
 };
 
-struct engine_card_stats {
-	uint32_t engine_index, backend_index;
-	struct card_description_record description;
-	uint64_t layer_mask, head_mask, arena_bytes;
-	bool holds_draft, free_memory_available, busy_available;
-	uint64_t steps, visits, busy_ns;
-	uint64_t busy_observed_ns; /* coherent busy counter's own refresh time; zero while publication contends */
-};
-
 struct stats_step_sample {
 	uint64_t landed_ns, latency_ns;
 };
@@ -91,7 +82,7 @@ struct engine_stats {
 	uint64_t now_ns, started_ns;
 	uint32_t slots_total, slots_busy, queued_commands, event_queue_depth,
 		flights;
-	uint32_t speculation_mode; /* 0 off, 1 lookup, 2 DSpark, 3 hybrid */
+	uint32_t speculation_mode; /* 0 off, 1 lookup, 2 device draft, 3 hybrid */
 	uint64_t prompt_tokens, cached_tokens, generated_tokens, prefill_tokens;
 	uint64_t served, failed, cancelled, backpressure_stalls;
 	uint64_t steps_landed, steps[STATS_STEP_KINDS];

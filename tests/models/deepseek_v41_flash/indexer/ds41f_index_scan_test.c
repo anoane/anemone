@@ -945,7 +945,7 @@ static void test_layouts_and_hand_cases(void)
     expect(is_hand, "the lane orders place every value once");
     expect(is_placed_by_hand(placed, queries_by_hand, COUNT_OF(queries_by_hand)) &&
                is_placed_by_hand(tile, keys_by_hand, COUNT_OF(keys_by_hand)),
-           "values lie at the bytes model_layout.h's formulas give them");
+           "values lie at the bytes ds41f_geometry.h's formulas give them");
     memset(query, 0, sizeof(query));
     key[0] = ds41f_test_index_half_nearest(HAND_KEY_VALUE);
     query[(size_t)HAND_PLAIN * DIMS] = HALF_ONE;

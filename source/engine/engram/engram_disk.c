@@ -14,6 +14,7 @@
 #include "engine/formats/digest/pack_digest.h"
 #include "common/hooks.h"
 #include "engine/storage/io/storage_batch.h"
+#include "engine/storage/io/storage_direct.h"
 #include "engram_step.h"
 #include "engram_hot.h"
 
@@ -893,4 +894,95 @@ uint64_t engram_disk_copy_verified(const struct engram_disk *disk,
 		       atomic_load_explicit(&disk->verified_reads[copy],
 					    memory_order_relaxed) :
 		       0;
+}
+
+_Static_assert((uint32_t)ENGRAM_MAXIMUM_TABLES <= STORAGE_DIRECT_MOST_TABLES,
+	       "a disk store's sources map each of its tables");
+
+result_status engram_disk_sources_open(const char *const *paths, uint32_t count,
+				       const struct pack_record *logical_pack,
+				       const struct engram_record *engram,
+				       struct storage_reader **reader_out)
+{
+	const struct engram_description *description =
+		engram_description_of(engram);
+	if (paths == NULL || count == 0 || count > STORAGE_MAXIMUM_COPIES ||
+	    logical_pack == NULL || description == NULL || reader_out == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	for (uint32_t copy = 0; copy < count; copy++)
+		if (paths[copy] == NULL)
+			return STATUS_INVALID_ARGUMENT;
+	struct storage_direct_tables tables = {
+		.byte_count = pack_header_of(logical_pack)->file_byte_count,
+		.table_count = description->table_count
+	};
+	result_status status = STATUS_OK;
+	for (uint32_t table = 0; table < description->table_count; table++) {
+		const uint32_t unit = description->table_unit_index[table];
+		if (unit >= pack_header_of(logical_pack)->unit_count ||
+		    pack_units_of(logical_pack)[unit].unit_kind !=
+			    PLACEMENT_UNIT_HOST_ONLY ||
+		    pack_units_of(logical_pack)[unit].extent_count != 1)
+			return STATUS_INVALID_ARGUMENT;
+		const struct pack_extent *extent =
+			&pack_extents_of(logical_pack)
+				[pack_units_of(logical_pack)
+					 [description->table_unit_index[table]]
+						 .first_extent_index];
+		tables.logical_starts[table] = extent->byte_offset;
+		tables.table_bytes[table] = extent->byte_count;
+	}
+	struct storage_reader *singles[STORAGE_MAXIMUM_COPIES] = { NULL };
+	for (uint32_t copy = 0; status == STATUS_OK && copy < count; copy++) {
+		struct pack_record *source_pack = NULL;
+		struct engram_record *source_engram = NULL;
+		status = storage_direct.reader_open(&paths[copy], 1,
+						    &singles[copy]);
+		struct storage_reader *const single = singles[copy];
+		if (status == STATUS_OK)
+			status = pack_open_entry(&storage_direct, single,
+						 &source_pack);
+		if (status == STATUS_OK)
+			status = engram_open(&storage_direct, single,
+					     source_pack, &source_engram);
+		if (status == STATUS_OK &&
+		    !engram_hashing_equal(engram, source_engram))
+			status = STATUS_CORRUPT_PACK;
+		const struct engram_description *source_description =
+			engram_description_of(source_engram);
+		for (uint32_t table = 0;
+		     status == STATUS_OK && table < description->table_count;
+		     table++) {
+			if (source_description == NULL) {
+				status = STATUS_CORRUPT_PACK;
+				break;
+			}
+			const struct pack_extent *source = &pack_extents_of(
+				source_pack)[pack_units_of(source_pack)
+						     [source_description
+							      ->table_unit_index
+								      [table]]
+							     .first_extent_index];
+			const struct pack_extent *logical =
+				&pack_extents_of(logical_pack)
+					[pack_units_of(logical_pack)
+						 [description->table_unit_index
+							  [table]]
+							 .first_extent_index];
+			if (source->byte_count != logical->byte_count ||
+			    source->digest != logical->digest)
+				status = STATUS_CORRUPT_PACK;
+			tables.physical_starts[copy][table] =
+				source->byte_offset;
+		}
+		engram_close(source_engram);
+		pack_close(source_pack);
+	}
+	/* the singles' descriptors go to the table-mapped reader, which closes them */
+	if (status == STATUS_OK)
+		status = storage_direct_tables_join(singles, count, &tables,
+						    reader_out);
+	for (uint32_t copy = 0; copy < count; copy++)
+		storage_direct.reader_close(singles[copy]);
+	return status;
 }

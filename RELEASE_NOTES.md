@@ -1,6 +1,84 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.8-alpha
+
+Anemone v0.0.8-alpha completes the reorganisation of the code that separates the engine from the model. The engine reaches the model
+only through tables: its geometry, checkpoint, plan, options, tensors, encoder and image processor live under
+`source/models/deepseek_v41_flash/`, the build lists the models it carries, a run names the model it serves, and the engine
+builds and runs its own tests with no model at all. The shipped program's hot paths were compared instruction by
+instruction with v0.0.7-alpha's, and every difference is classified in the release's validation record.
+
+### Changes
+- **`--model=FOLDER`** chooses the model a run serves, by its folder name (default: the build's first model). A folder
+  the build does not carry is refused at parse; a pack of another model the build carries is refused at its open,
+  with one line naming both. The usage line and `help knobs` list it.
+- **`help knobs`** prints the engine's rows, then the model's. The knob catalogue (`tools/cli/KNOBS.md`) gains an
+  Owner column; the axis registry and its document are split the same way (`tools/cli/` for the engine,
+  `tools/models/deepseek_v41_flash/cli/` for the model).
+- **A build with no model.** `make no_models` builds the engine alone, in its own folder `build/no_models/`, and runs
+  its host tests; such a build refuses a command line with "this build carries no model". A plain `make MODELS=` builds
+  into `build/` and runs no test, and the build does not track a change of `MODELS` in a folder: run `make clean` after
+  one.
+- **More than one model.** A build carries the models `MODELS` lists. A model without a tail program plans none, so a
+  model shaped differently from DeepSeek-V4.1-Flash gets only the programs it describes.
+- The model's part of the user manual is `docs/models/deepseek_v41_flash/SERVING.md`.
+- Every other resolver dry run, help, axis and usage text is as before; no exit status changes.
+
+### Fixes
+- **Tool calls at a stream's end.** When a tool-call block's closing head is decided only at the end of the stream (its
+  tag's quote opened before its first `>` and never closed), the bytes after that `>` now reach the client as content
+  after the calls, and the finish reason is unchanged. As in v0.0.7-alpha, the bytes after a malformed closing are
+  still dropped when its tag's quote closes later in the stream or a later tag head decides it.
+- **Anthropic Messages replay.** Text blocks anywhere among an assistant turn's tool_use blocks join the turn's text,
+  in their order, ahead of its calls, as the Chat format carries the same answer.
+
+### For developers
+- `make lint` adds the layering and model-word checks: generic engine code names no model. `make check` adds the
+  no-model build and a check that no model unit is compiled into a generic one.
+- The tests that are the model's own live under `tests/models/deepseek_v41_flash/`; the generic tests run on the tests'
+  own prompt format, tokenizer tables and function model. [docs/STYLE.md](docs/STYLE.md) and
+  [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) describe the layout.
+
+### Upgrade from v0.0.7-alpha
+Replace the executable. The model data, the EXL3 maps and their descriptors, the storage profiles and the serve
+commands of v0.0.7-alpha are unchanged; `--model` may be left out.
+
+### Limits
+- Alpha software. The exact profile stays bounded to one session of 512 tokens. Vision is experimental. The comparison
+  tables in the README keep their 6 November measurements, within the v0.0.2-alpha [measured scope](#measured-scope).
+- The 2.68 bpw EXL3 map serves only on `--exl3_unrated_map=1`; its golden numbers are recorded, not a quality claim.
+- The tensor-parallel splits (`--placement=tp4_pro` and `--placement=tp4_exl3`) with the default `--session_slots=max`
+  count only the session arenas, not the step graphs: on cards with room for a second 1M session (on TP4_EXL3, for
+  example with the 2.68 bpw map) the step graphs can run out of memory and serve exits at startup with a device error,
+  as in v0.0.7-alpha. Pass `--session_slots=1` until the next release counts them.
+- Known gaps: 162 comments and strings in generic files, mostly engine help text, still name the model. They are
+  listed, and `make lint` refuses any new one; they move to the model's side in the next release. 18 static-analysis
+  findings remain in 6 quality-check programs under `tests/check_cases/quality/`, a folder the analysis does not yet
+  cover. The engine's CUDA-graph backend is card-tested only on the model's own kernel.
+
+### Release check
+The release executable ([VALIDATION.md](docs/VALIDATION.md)) was checked on the reference machine before the tag, on
+29 Nov 2026.
+- **CPU:** the full build in release, debug, thread and profile; the lints, cppcheck, clang-tidy and `make analysis`
+  clean; every host suite in the four builds, the header check, the python tests and the release audit; the release
+  objects equal the previous build's but for the two version texts; every resolver dry run equal but for the version,
+  2,048 (1,614 sweep, 90 text, 344 option scan) runs.
+- **Card tests:** every card test program of the release tree, the tool-call parsing check and the image chat request
+  on each split that serves images, each run alone on the cards: 62 of 62 passed.
+- **Identity:** on PP5, TP4_PRO and TP4_EXL3 (the 2.9 bpw map), one user and 15 streams a route, with each serve's
+  given copies kept (`--turbo_load=0`), its outputs matched v0.0.7-alpha (source `440bba1`): PP5 15/15,
+  TP4_PRO 15/15, TP4_EXL3 15/15.
+- **1M sessions:** on a PP5 serve with `--session_slots=max`, `--context_tokens=1048576`, `--generated_tokens=1048576`,
+  `--temperature=1` and `--top_p=1` (the requests at T=0), the startup fit admitted 6 session slots of
+  1,048,576 tokens each. Served: one fresh 1M-token session, HTTP 200, the needle found, prefill 3083 tok/s (1,022,969 prompt tokens in 331.8 s), decode 12.8 ms/token; four at once,
+  HTTP 200 for all 8 requests, all 4 needles found, prefill about 774 tok/s each (1320.0 to 1323.4 s), decode 241.4 tok/s in all (4.14 ms/token).
+- **Fraser:** the same serve with `--context_tokens=524288` and `--generated_tokens=524288`, T=0, thinking off, 2,048
+  tokens, 1 user, 10 repetitions: median 174.8 tok/s
+  (5.72 ms/token), best 185.5 tok/s (5.39 ms/token).
+  v0.0.7-alpha in the same window, with the CPU quiet: median 172.0 tok/s
+  (5.81 ms/token); v0.0.8-alpha runs at 1.02 times its speed.
+
 ## v0.0.7-alpha
 
 Anemone v0.0.7-alpha lets an Anthropic Messages client replay a turn that a token limit cut, and continues the

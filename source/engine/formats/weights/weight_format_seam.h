@@ -19,7 +19,7 @@
  *     appended.
  * A new format is a new entry here, its kernels in every backend, and its reference decode among the tests.
  *
- * The two formats of DeepSeek's checkpoints, as the kernels read them. Both are in LANE ORDER: the 32 lanes of a
+ * The two formats of the model's checkpoints, as the kernels read them. Both are in LANE ORDER: the 32 lanes of a
  * warp read 512 consecutive bytes and hold, with no bit moved across lanes, the 16-by-16 weight operand of the
  * tensor-core instruction m16n8k16. Below, lane = 4 g + t with g = 0..7 and t = 0..3; a scale is an E8M0 byte c
  * that stands for 2^(c - 127); every count is of the matrix W[output][input].
@@ -60,7 +60,7 @@ enum weight_format_code {
 		0, /* no matrix of a format: a pack's tensor of plain elements */
 	WEIGHT_FORMAT_FLOAT16 = 1, /* unquantized */
 	WEIGHT_FORMAT_EXL3 =
-		2, /* mul1 trellis, a whole or half K bits per weight; exl3_records.h */
+		2, /* mul1 trellis, a whole or half K bits per weight; exl3_storage.h */
 	WEIGHT_FORMAT_E2M1_SCALED =
 		3, /* sign and 3-bit float, one power-of-two scale per 32 weights */
 	WEIGHT_FORMAT_INT4_SCALED =

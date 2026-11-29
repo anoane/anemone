@@ -76,13 +76,6 @@ static const struct histogram_definition definitions[METRICS_LATENCY_COUNT] = {
 	  "Histogram of new KV tokens computed during prefill (excluding cached tokens).",
 	  6 },
 };
-/* By enum chat_calls_repair: the label values of anemone_dsml_repairs_total. */
-static const char *const calls_repair_kinds[CHAT_CALLS_REPAIR_KINDS] = {
-	"block_start",	   "marker_spelling", "attribute",
-	"closing_implied", "marker_stray",    "parameter_repeated",
-	"name_folded",	   "name_unknown",    "invoke_unnamed",
-	"text_in_block",   "block_as_text",   "cut_at_limit"
-};
 static const char *const finish_reasons[METRICS_FINISH_COUNT] = {
 	"stop", "length", "tool_calls", "error", "cancelled"
 };
@@ -267,10 +260,10 @@ void server_metrics_finished(struct http_server *server,
 void server_metrics_calls(struct http_server *server,
 			  const struct chat_answer *answer, bool is_limited)
 {
-	uint32_t repairs[CHAT_CALLS_REPAIR_KINDS] = { 0 };
+	uint32_t repairs[MODEL_PROMPT_MOST_REPAIR_KINDS] = { 0 };
 	if (server->metrics.enabled)
 		chat_answer_repairs(answer, is_limited, repairs);
-	for (uint32_t kind = 0; kind < CHAT_CALLS_REPAIR_KINDS; kind++)
+	for (uint32_t kind = 0; kind < MODEL_PROMPT_MOST_REPAIR_KINDS; kind++)
 		server->metrics.calls_repairs[kind] += repairs[kind];
 }
 
@@ -288,10 +281,10 @@ void server_metrics_refused(struct http_server *server, uint32_t route,
 }
 
 /* Formatting is scrape-only. A fixed maximum line also bounds escaped startup labels. */
-static void append(struct chat_buffer *output, const char *format, ...)
+static void append(struct byte_buffer *output, const char *format, ...)
 	__attribute__((format(printf, METRICS_FORMAT_PARAMETER,
 			      METRICS_FORMAT_VALUES)));
-static void append(struct chat_buffer *output, const char *format, ...)
+static void append(struct byte_buffer *output, const char *format, ...)
 {
 	char line[METRICS_LINE_BYTES];
 	va_list arguments;
@@ -305,7 +298,7 @@ static void append(struct chat_buffer *output, const char *format, ...)
 		    (size_t)count > output->capacity - output->count) {
 			output->is_short = true;
 		} else {
-			chat_buffer_write(output, line, (size_t)count);
+			byte_buffer_write(output, line, (size_t)count);
 		}
 	}
 }
@@ -349,7 +342,7 @@ bool server_metrics_model_valid(const char *model)
 	       escaped(model, PACK_MODEL_NAME_CAPACITY, encoded);
 }
 
-static void scalar(const struct http_server *server, struct chat_buffer *output,
+static void scalar(const struct http_server *server, struct byte_buffer *output,
 		   const char *name, const char *type, const char *help,
 		   const char *labels, double value)
 {
@@ -387,7 +380,7 @@ static bool bound_text(double value, char text[METRICS_BOUND_TEXT_BYTES])
 }
 
 static void histogram(const struct http_server *server,
-		      struct chat_buffer *output, const char *name,
+		      struct byte_buffer *output, const char *name,
 		      const char *help, const char *labels,
 		      const double *bounds, uint32_t count,
 		      const uint64_t *buckets, double sum)
@@ -515,7 +508,7 @@ void server_metrics_http_head(struct connection *connection,
 
 void server_metrics_http_output(struct connection *connection)
 {
-	const struct chat_buffer *const output = &connection->answer.output;
+	const struct byte_buffer *const output = &connection->answer.output;
 	if (connection->metrics_status != 0 || output->sent > output->count ||
 	    output->count - output->sent <
 		    METRICS_HTTP_STATUS_OFFSET + METRICS_HTTP_STATUS_DIGITS)
@@ -638,7 +631,7 @@ void server_metrics_http_done(struct http_server *server,
 }
 
 static void server_metrics_http_render(const struct http_server *server,
-				       struct chat_buffer *output)
+				       struct byte_buffer *output)
 {
 	append(output,
 	       "# HELP http_requests_total Total number of requests by method, status and handler.\n# TYPE "
@@ -814,7 +807,7 @@ static void server_metrics_http_render(const struct http_server *server,
 
 result_status server_metrics_render(const struct http_server *server,
 				    const struct engine_stats *engine,
-				    struct chat_buffer *output)
+				    struct byte_buffer *output)
 {
 	if (server == NULL || engine == NULL || output == NULL ||
 	    engine->slots_total > engine->slot_room ||
@@ -1030,10 +1023,16 @@ result_status server_metrics_render(const struct http_server *server,
 	append(output,
 	       "# HELP anemone_dsml_repairs_total Tool-call DSML the tolerant reading repaired, by kind.\n# TYPE "
 	       "anemone_dsml_repairs_total counter\n");
-	for (uint32_t kind = 0; kind < CHAT_CALLS_REPAIR_KINDS; kind++)
+	/* by the format's kinds: the label values of anemone_dsml_repairs_total */
+	const struct model_tool_calls *const calls =
+		server->defaults.format != NULL ?
+			server->defaults.format->calls :
+			NULL;
+	for (uint32_t kind = 0; calls != NULL && kind < calls->repair_count;
+	     kind++)
 		append(output,
 		       "anemone_dsml_repairs_total{%s,kind=\"%s\"} %.17g\n",
-		       labels, calls_repair_kinds[kind],
+		       labels, calls->repair_names[kind],
 		       (double)server->metrics.calls_repairs[kind]);
 	scalar(server, output, "anemone_cache_context_tokens", "gauge",
 	       "Committed context positions retained across active and idle sessions; not physical KV bytes.",
@@ -1117,13 +1116,13 @@ result_status server_metrics_render(const struct http_server *server,
 	server_metrics_http_render(server, output);
 	if (server->storage_replica_info != NULL &&
 	    server->storage_replica_info_bytes != 0)
-		chat_buffer_write(output, server->storage_replica_info,
+		byte_buffer_write(output, server->storage_replica_info,
 				  server->storage_replica_info_bytes);
 	return output->is_short ? STATUS_OUT_OF_MEMORY : STATUS_OK;
 }
 
 result_status server_metrics_text(struct http_server *server,
-				  struct chat_buffer *output)
+				  struct byte_buffer *output)
 {
 	if (server == NULL || output == NULL || !server->metrics.enabled)
 		return STATUS_INVALID_ARGUMENT;

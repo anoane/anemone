@@ -12,7 +12,6 @@
 #include <string.h>
 
 #include "common/hooks.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/program/step_records.h"
 #include "engine/library/prepare_checks.h"
 
@@ -67,11 +66,12 @@ static const uint32_t decode_slice_counts[] = { LINEAR_EVERY_SLICE_COUNT };
 
 result_status relaxed_linear_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t arithmetic_class, struct relaxed_linear_kernels *kernels_out)
+	const char *module, uint32_t arithmetic_class,
+	struct relaxed_linear_kernels *kernels_out)
 {
 	uint32_t handles[KERNEL_COUNT] = { 0 };
 	if (backend == NULL || backend->kernel_prepare == NULL ||
-	    card == NULL || kernels_out == NULL) {
+	    card == NULL || module == NULL || kernels_out == NULL) {
 		LOG_ERROR("the relaxed kernels: a missing argument");
 		return STATUS_INVALID_ARGUMENT;
 	}
@@ -84,7 +84,7 @@ result_status relaxed_linear_kernels_prepare(
 	for (uint32_t index = 0; index < KERNEL_COUNT; index++) {
 		handles[index] = BACKEND_NO_KERNEL;
 		const result_status status = backend->kernel_prepare(
-			card, KERNEL_FILE_TRUNK_RELAXED,
+			card, module,
 			relaxed_kernels[index].function_name,
 			relaxed_kernels[index].argument_byte_count,
 			&handles[index]);
@@ -258,7 +258,7 @@ static void product_launches_fill(
 		return;
 	}
 	/* tiles of 64 rows, three blocks a multiprocessor: faster than tiles of 128 at every row count measured
-	 * (trunk_relaxed_card_test, 26 October); the instance of 128 rows stays for the measurements */
+	 * (the model's relaxed trunk card test, 26 October); the instance of 128 rows stays for the measurements */
 	const uint32_t tile_rows = RELAXED_WIDE_ROWS_SMALL;
 	const uint32_t threads = tile_rows / RELAXED_WIDE_WARP_ROWS *
 				 RELAXED_WIDE_WARPS_ALONG_OUTPUTS *
@@ -539,6 +539,7 @@ result_status relaxed_trunk_bfloat16_prepare(
 result_status
 relaxed_trunk_cone_set(const struct relaxed_linear_kernels *kernels,
 		       struct linear_range step, uint32_t cone_layer,
+		       uint32_t cone_first_layer, uint32_t cone_layer_count,
 		       uint64_t arena_byte_count, struct kernel_launch *launch)
 {
 	const char *const what = "the relaxed trunk's cone";
@@ -568,8 +569,9 @@ relaxed_trunk_cone_set(const struct relaxed_linear_kernels *kernels,
 	const uint32_t row_count = is_quantized ? quantized.row_count : bfloat16.row_count;
 	const uint64_t step_bytes = STEP_BLOCK_BYTES_VALUE +
 				    (uint64_t)row_count * STEP_ROW_BYTES_VALUE;
-	if (cone_layer < DS41F_DECODER_FIRST_LAYER ||
-	    cone_layer >= DS41F_LAYERS || step.byte_count < step_bytes ||
+	if (cone_first_layer == 0 || cone_layer < cone_first_layer ||
+	    cone_layer - cone_first_layer >= cone_layer_count ||
+	    step.byte_count < step_bytes ||
 	    step.byte_offset > arena_byte_count ||
 	    step.byte_count > arena_byte_count - step.byte_offset) {
 		LOG_ERROR("%s: layer %" PRIu32

@@ -25,7 +25,7 @@
  *     Split shapes require a scratch annex immediately AFTER the declared scores range, of
  *     row_count * DS41F_INDEX_SPLIT_ROW_BYTES. The scores range itself names only the payload (possibly padded).
  *     The annex is checked against the arena and every other range, and is reused by ordinary and candidate
- *     selection in stream order. No other launch may use it concurrently. model_v41.c reserves it at load.
+ *     selection in stream order. No other launch may use it concurrently. ds41f_plan.c reserves it at load.
  *     A missing split handle, annex overflow, truncation or overlap is refused before publishing any output.
  */
 #ifndef DS41F_INDEX_SCAN_H
@@ -36,6 +36,7 @@
 #include "engine/backend/backend_seam.h"
 #include "ds41f_index_scan_records.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "common/status.h"
 
 #define DS41F_INDEX_SPLIT_MIN_ENTRIES 32768u

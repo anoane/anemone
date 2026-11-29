@@ -4,7 +4,7 @@
 
     check_pack_linears.py <pack file> <capture folder>
 
-The capture folder is one that tools/models/deepseek_v41_flash/oracle/reference_oracle.py --mode linears wrote:
+The capture folder is one that tools/models/<model>/oracle/reference_oracle.py --mode linears wrote:
 manifest.json and tensors.bin,
 which hold for every recorded call of the reference's quantized linear (model.py:181) the input as the reference
 quantized it (E4M3 bytes), the scales of that input (E8M0 bytes, one for every 32 inputs of a row) and what the
@@ -67,7 +67,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.p
 import kernel_layouts                                      # the inverse of the conversion
 import make_pack                                           # the reader of a pack's tables
 
-# ---- The capture folder: the format of tools/models/deepseek_v41_flash/oracle/reference_oracle.py -------------------
+# ---- The capture folder: the format of tools/models/<model>/oracle/reference_oracle.py ------------------------------
 MANIFEST_FILE_NAME = "manifest.json"
 TENSORS_FILE_NAME = "tensors.bin"
 CAPTURE_KIND = "linears"                                   # conditions.capture of the manifest

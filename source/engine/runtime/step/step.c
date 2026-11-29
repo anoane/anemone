@@ -18,7 +18,6 @@
 #include <string.h>
 
 #include "step_images.h"
-#include "engine/input/image/image.h"
 #include "common/hooks.h"
 #include "step_driver.h"
 #include "engine/engram/engram_step.h"
@@ -253,7 +252,8 @@ static uint32_t first_wrong_row(struct step_driver *driver,
 		    (((step_row->flags & STEP_ROW_IMAGE) != 0) !=
 		     step_image_position(driver, slot, position)) ||
 		    ((step_row->flags & STEP_ROW_IMAGE) != 0 &&
-		     (uint32_t)step_row->token_id != DS41F_IMAGE_TOKEN) ||
+		     (uint32_t)step_row->token_id !=
+			     driver->model.image_token_id) ||
 		    (step_row->flags & STEP_ROW_FRONT) != front ||
 		    (step_row->flags & STEP_ROW_PADDED) != padded ||
 		    (padded != 0 &&
@@ -614,9 +614,9 @@ step_begin(struct step_driver *driver, const struct execution_program *program,
 	return status;
 }
 
-/* The program's segments in order (a front step's: its front's, model_seam.h), each run of one card's that no
+/* The program's segments in order (a front step's: its front's, model_program.h), each run of one card's that no
  * hand-off or expert pause divides as one launch_run, the hand-offs and the pauses; then the result area of the card
- * that samples, taken only if it answers this step (a front step's rows: no token, model_seam.h). */
+ * that samples, taken only if it answers this step (a front step's rows: no token, model_program.h). */
 MUST_CHECK static result_status
 segments_run(struct step_driver *driver,
 	     const struct execution_program *program,
@@ -902,6 +902,7 @@ step_driver_create(const struct backend_operations *backend,
 		   struct device_card *const *cards,
 		   const struct execution_program *const *programs,
 		   uint32_t program_count, const struct engram_record *engram,
+		   const struct step_model_numbers *model,
 		   uint64_t wait_limit_nanoseconds,
 		   struct step_driver **driver_out)
 {
@@ -915,8 +916,11 @@ step_driver_create(const struct backend_operations *backend,
 				backend->launch_wait == NULL || cards == NULL ||
 				programs == NULL || program_count == 0 ||
 				wait_limit_nanoseconds == 0 ||
-				driver_out == NULL ?
-			"a missing argument or function of the backend, no program or no wait" :
+				driver_out == NULL || model == NULL ?
+			"a missing argument or function of the backend, no program, no model numbers or no wait" :
+		model->kept_granule == 0 || (model->kept_granule &
+					     (model->kept_granule - 1u)) != 0 ?
+			"a kept granule that is no power of two" :
 			NULL;
 	bool is_unsupported = false;
 	uint32_t largest = 0;
@@ -1013,6 +1017,7 @@ step_driver_create(const struct backend_operations *backend,
 	*driver = (struct step_driver){
 		.backend = backend,
 		.engram = engram,
+		.model = *model,
 		.programs = (const struct execution_program **)calloc(
 			program_count, sizeof(*driver->programs)),
 		.histories = FAULT_POINT(step_driver_memory) ?

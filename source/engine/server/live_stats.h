@@ -129,7 +129,7 @@ void live_snapshot_tables_free(struct live_snapshot *snapshot);
 MUST_CHECK result_status live_snapshot_copy(struct live_snapshot *output,
 					    const struct live_snapshot *input);
 MUST_CHECK result_status live_stats_json_entry(
-	const struct live_snapshot *snapshot, struct chat_buffer *output);
+	const struct live_snapshot *snapshot, struct byte_buffer *output);
 /* The running executable's GNU ELF build id in lowercase hexadecimal, or "unavailable" if absent. */
 MUST_CHECK result_status
 live_stats_build_id(char output[LIVE_STATS_BUILD_BYTES]);
@@ -146,10 +146,10 @@ live_stats_build_id(char output[LIVE_STATS_BUILD_BYTES]);
  * Values remain JSON escaped, so model aliases, request ids and stop strings cannot inject terminal controls. */
 MUST_CHECK result_status live_stats_text(const char *json, size_t byte_count,
 					 uint32_t columns, bool is_tty,
-					 struct chat_buffer *output);
+					 struct byte_buffer *output);
 MUST_CHECK result_status live_stats_table_entry(const char *json,
 						size_t byte_count,
 						uint32_t columns, bool is_tty,
-						struct chat_buffer *output);
+						struct byte_buffer *output);
 
 #endif

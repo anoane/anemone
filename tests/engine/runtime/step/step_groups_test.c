@@ -8,6 +8,8 @@
 
 #include "engine/backend/fill_records.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "support/engram_pack.h"
 #include "engine/library/prepare_checks.h"
@@ -231,7 +233,8 @@ static void run_case(bool fail_first, bool pipeline, bool shares)
 	const struct execution_program *const pointer = &program;
 	if (status == STATUS_OK)
 		status = step_driver_create(&backend, opened, &pointer, 1,
-					    engram, GROUP_WAIT_NS, &driver);
+					    engram, &test_step_model_numbers,
+					    GROUP_WAIT_NS, &driver);
 	expect(status == STATUS_OK, "four-card driver opens");
 	expect(step_engram_share(driver) == STATUS_INVALID_ARGUMENT,
 	       "shared rows require serialized TP groups");

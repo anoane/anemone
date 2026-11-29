@@ -22,7 +22,7 @@
 #include "engine/library/sampling/sampler.h"
 #include "engine/runtime/step/step.h"
 #include "engine/program/step_records.h"
-#include "commands.h"
+#include "cli_state.h"
 #include "engine/formats/exl3/exl3_descriptor.h"
 #include "common/json.h"
 #include "common/sha256.h"
@@ -603,7 +603,7 @@ rows_landed(void *context, const struct step_row_record *rows,
 		const uint32_t k = sink->landed;
 		const struct step_row_record *const step_row =
 			&rows[first_row + row];
-		const struct step_row_result *const result =
+		const struct step_row_result *const row_result =
 			&results[first_row + row];
 		const float *const logits =
 			sink->rows + (size_t)row * vocabulary;
@@ -614,8 +614,8 @@ rows_landed(void *context, const struct step_row_record *rows,
 			argmax = logits[column] > logits[argmax] ? column :
 								   argmax;
 		}
-		const uint32_t drawn = (uint32_t)result->token_id;
-		memcpy(&drawn_bits, &result->logit, sizeof(drawn_bits));
+		const uint32_t drawn = (uint32_t)row_result->token_id;
+		memcpy(&drawn_bits, &row_result->logit, sizeof(drawn_bits));
 		if (drawn < vocabulary)
 			memcpy(&bits, &logits[drawn], sizeof(bits));
 		failure =
@@ -695,13 +695,13 @@ static bool disk_free_bytes(void *context, const char *path,
 }
 
 /* The events of the command just submitted until its final; FINISHED_AT_LIMIT after count TOKEN events is OK. */
-MUST_CHECK static result_status command_events(struct inference_engine *engine,
-					       uint32_t count,
-					       uint32_t *tokens_out,
-					       uint32_t *logit_bits_out)
+MUST_CHECK static result_status
+command_events(struct inference_engine *command_engine, uint32_t count,
+	       uint32_t *tokens_out, uint32_t *logit_bits_out)
 {
 	int descriptor = -1;
-	result_status status = engine_event_descriptor(engine, &descriptor);
+	result_status status =
+		engine_event_descriptor(command_engine, &descriptor);
 	struct generation_event event = { .event_kind =
 						  GENERATION_EVENT_TOKEN };
 	uint32_t taken = 0;
@@ -710,7 +710,7 @@ MUST_CHECK static result_status command_events(struct inference_engine *engine,
 		bool is_available = false;
 		status = poll(&entry, 1, -1) < 0 && errno != EINTR ?
 				 STATUS_INPUT_OUTPUT_ERROR :
-				 engine_next_event(engine, &event,
+				 engine_next_event(command_engine, &event,
 						   &is_available);
 		if (status != OK || !is_available ||
 		    event.event_kind != GENERATION_EVENT_TOKEN)

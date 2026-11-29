@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_tp_program_tensors.c: tensor fill, kernels, select, hand-offs, copies, pairs, rotations, boundaries (split
- * from model_v41_program.c by whole items).
+ * ds41f_tp_program_tensors.c: tensor fill, kernels, select, hand-offs, copies, pairs, rotations, boundaries.
+ *
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -46,6 +47,7 @@
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/wire_codecs/quantized_wire_records.h"
 #include "engine/library/tensor_parallel/tp_exchange.h"
+#include "ds41f_tp_exchange_phases.h"
 #include "engine/library/collectives/ordered_push_parallel.h"
 #include "engine/library/prepare_checks.h"
 
@@ -342,6 +344,7 @@ ds41f_tp2_program_tensor_kernels(struct ds41f_builder *build, uint32_t card,
 	status = tensor->shared_channels ?
 			 DS41F_THEN(tp_exchange_kernel_prepare(
 				 build->backend, build->cards[card],
+				 DS41F_MODULE_TP_EXCHANGE,
 				 &build->tensor_push_kernel)) :
 			 DS41F_THEN(ordered_push_kernel_prepare(
 				 build->backend, build->cards[card],
@@ -349,29 +352,33 @@ ds41f_tp2_program_tensor_kernels(struct ds41f_builder *build, uint32_t card,
 	if (tensor->shared_channels && tensor->wide_exchange != 0)
 		status = DS41F_THEN(tp_exchange_wide_kernels_prepare(
 			build->backend, build->cards[card],
-			TP_EXCHANGE_FORM_PUSH, build->tensor_exchange_kernels));
+			DS41F_MODULE_TP_EXCHANGE, TP_EXCHANGE_FORM_PUSH,
+			build->tensor_exchange_kernels));
 	if (tensor->shared_channels &&
 	    tensor->wide_exchange >= DS41F_TP_EXCHANGE_OWNER_SUMS)
 		status = DS41F_THEN(tp_exchange_wide_kernels_prepare(
 			build->backend, build->cards[card],
-			TP_EXCHANGE_FORM_OWNER_SUMS,
+			DS41F_MODULE_TP_EXCHANGE, TP_EXCHANGE_FORM_OWNER_SUMS,
 			build->tensor_owner_kernels));
 	if (tensor->shared_channels &&
 	    tensor->wide_exchange >= DS41F_TP_EXCHANGE_CE_OWNER_SUMS)
 		status = DS41F_THEN(tp_exchange_wide_kernels_prepare(
 			build->backend, build->cards[card],
+			DS41F_MODULE_TP_EXCHANGE,
 			TP_EXCHANGE_FORM_CE_OWNER_SUMS,
 			build->tensor_ce_kernels));
 	if (tensor->shared_channels &&
 	    tensor->wide_exchange == DS41F_TP_EXCHANGE_CE_RINGS)
 		status = DS41F_THEN(tp_exchange_wide_kernels_prepare(
 			build->backend, build->cards[card],
+			DS41F_MODULE_TP_EXCHANGE,
 			TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS,
 			build->tensor_ce_ring_kernels));
 	if (tensor->shared_channels &&
 	    tensor->wide_exchange == DS41F_TP_EXCHANGE_OWNER_RINGS)
 		status = DS41F_THEN(tp_exchange_wide_kernels_prepare(
 			build->backend, build->cards[card],
+			DS41F_MODULE_TP_EXCHANGE,
 			TP_EXCHANGE_FORM_OWNER_RING_SUMS,
 			build->tensor_ring_kernels));
 	return status;

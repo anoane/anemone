@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_plan.c: describe, plan create and destroy, the cards' layout (split from model_v41.c by whole items).
+ * ds41f_plan.c: describe, plan create and destroy, the cards' layout.
  */
-#include "model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
@@ -29,6 +29,9 @@
 
 #include "ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
+#include "engine/engram/engram.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_tower.h"
 
 #define ARRAY(array, row_bytes, fixed_bytes, holder, rows) \
 	[DS41F_ARRAY_##array] = { (uint64_t)(row_bytes),   \
@@ -94,12 +97,12 @@ MUST_CHECK result_status ds41f_limits_check(const struct program_limits *limits)
 		(uint32_t)limits->linear_profile <= LINEAR_PROFILE_SPEED &&
 		(uint32_t)limits->linear_order <= LINEAR_ORDER_REFERENCE &&
 		(uint32_t)limits->cmp_order <= CMP_ORDER_RELAXED &&
-		(limits->official_hc_rows == 0 ||
-		 limits->official_hc_rows == 1 ||
-		 limits->official_hc_rows ==
+		(DS41F_OFFICIAL_HC_ROWS(*limits) == 0 ||
+		 DS41F_OFFICIAL_HC_ROWS(*limits) == 1 ||
+		 DS41F_OFFICIAL_HC_ROWS(*limits) ==
 			 DS41F_OFFICIAL_HC_ODD_PROMPT_ROWS ||
-		 limits->official_hc_rows == DS41F_STREAMS ||
-		 limits->official_hc_rows == LINEAR_MAXIMUM_ROWS) &&
+		 DS41F_OFFICIAL_HC_ROWS(*limits) == DS41F_STREAMS ||
+		 DS41F_OFFICIAL_HC_ROWS(*limits) == LINEAR_MAXIMUM_ROWS) &&
 		(draft == 0 ||
 		 (draft >= DS41F_DRAFT_BLOCK && draft <= STEP_DRAFT_MOST &&
 		  draft <= ds41f_slab_rows(limits->row_capacity)));
@@ -117,14 +120,14 @@ MUST_CHECK result_status ds41f_limits_check(const struct program_limits *limits)
 			  (uint32_t)limits->cmp_order, draft);
 		return valid ? STATUS_UNSUPPORTED : STATUS_INVALID_ARGUMENT;
 	}
-	if (limits->official_reference > 1u ||
-	    (limits->official_reference != 0 &&
+	if (DS41F_OFFICIAL_REFERENCE(*limits) > 1u ||
+	    (DS41F_OFFICIAL_REFERENCE(*limits) != 0 &&
 	     (limits->row_capacity != 1u || limits->session_capacity != 1u ||
-	      limits->official_hc_rows != 1u || draft != 0 ||
+	      DS41F_OFFICIAL_HC_ROWS(*limits) != 1u || draft != 0 ||
 	      limits->context_token_limit >
 		      DS41F_OFFICIAL_REFERENCE_CONTEXT_LIMIT)))
 		return STATUS_UNSUPPORTED;
-	if (limits->official_hc_rows != 0 &&
+	if (DS41F_OFFICIAL_HC_ROWS(*limits) != 0 &&
 	    (draft != 0 || limits->row_capacity > LINEAR_MAXIMUM_ROWS ||
 	     limits->linear_profile != LINEAR_PROFILE_PRECISION ||
 	     limits->linear_order != LINEAR_ORDER_REFERENCE ||
@@ -205,8 +208,8 @@ uint64_t ds41f_take(uint64_t *next, uint64_t byte_count)
 	return byte_count == 0 ? PROGRAM_NOWHERE : offset;
 }
 
-/* The bytes of an array (model_v41.h) on a card of those holders: its kind of rows, but those sized apart. A chunk of
- * one slab runs no wide select and needs no views: their arrays take none. */
+/* The bytes of an array (ds41f_tensors.h) on a card of those holders: its kind of rows, but those sized apart. A chunk
+ * of one slab runs no wide select and needs no views: their arrays take none. */
 static uint64_t array_bytes_of(const struct program_limits *limits,
 			       bool chunk_attention_arrays, uint32_t array,
 			       uint64_t index_entries, uint64_t engram_tables,
@@ -243,7 +246,8 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 				     STEP_SESSION_BYTES);
 	case DS41F_ARRAY_INDEX_SCORES:
 		/* Candidate readers scan a fixed score extent even when their source keys have a shorter context. */
-		if ((limits->official_reference != 0 || reads_candidates) &&
+		if ((DS41F_OFFICIAL_REFERENCE(*limits) != 0 ||
+		     reads_candidates) &&
 		    index_entries < DS41F_CONTEXT_WITHOUT_CANDIDATES)
 			index_entries = DS41F_CONTEXT_WITHOUT_CANDIDATES;
 		/* Each prepared index description names its score payload. Split selection uses the annex immediately
@@ -285,7 +289,7 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 	}
 }
 
-/* Lays out a card's state from state_offset on (model_v41.h); false when it does not fit 64 bits. A draft stage reads
+/* Lays out a card's state from state_offset on (ds41f_plan.h); false when it does not fit 64 bits. A draft stage reads
  * no pool, selection or keys and has no n-gram table: it takes its table, ring and prompt-checkpoint window. */
 bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				  struct ds41f_card *card,
@@ -347,7 +351,7 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				card->image_byte_count;
 	}
 	card->official_scratch_offset =
-		plan->limits.official_reference != 0 ?
+		DS41F_OFFICIAL_REFERENCE(plan->limits) != 0 ?
 			ds41f_take(&next, DS41F_OFFICIAL_SCRATCH_BYTES) :
 			PROGRAM_NOWHERE;
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
@@ -599,7 +603,7 @@ static void apart_note(struct apart_tensor *apart, const char *prefix,
 	}
 }
 
-/* The plan of a layout (model_v41.h): plan->limits is set, every other member zero. */
+/* The plan of a layout (ds41f_plan.h): plan->limits is set, every other member zero. */
 MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 					   const struct load_layout *layout,
 					   struct ds41f_plan *plan)

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_rope_frequencies.c: the rope frequency words (split from model_v41.c by whole items).
+ * ds41f_rope_frequencies.c: the rope frequency words.
  */
-#include "model_v41.h"
+#include "ds41f_plan.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"

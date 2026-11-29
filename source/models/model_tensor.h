@@ -1,0 +1,116 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * model_tensor.h: what the engine shares with a model's tensor-parallel splits (DESIGN_v2 section 4.4): the request a
+ * TP split's plan is made from, and the model's tensor model, opaque to the engine, with its canonical plan, what
+ * the engine reads of it and its programs.
+ */
+#ifndef MODEL_TENSOR_H
+#define MODEL_TENSOR_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "common/status.h"
+#include "engine/program/program_records.h"
+#include "engine/storage/storage_seam.h"
+#include "models/model_options.h"
+
+struct pack_record;
+struct card_description_record;
+struct model_plan;
+struct model_tensor; /* the model's tensor model */
+struct backend_operations;
+struct device_card;
+struct storage_operations_record;
+struct storage_reader;
+struct execution_program;
+struct step_companion_program;
+
+/* What a TP split's plan is made for: the pack, the cards' descriptions (card_count of them), the limits, the bytes
+ * each card keeps free and the engine's parsed values */
+struct model_tensor_request {
+	const struct pack_record *pack;
+	const struct card_description_record *descriptions;
+	uint32_t card_count;
+	const struct program_limits *limits;
+	uint64_t kept_free_bytes;
+	const struct engine_option_values *values;
+};
+
+/* What a TP split's load is given: the backend and the cards it opens (card c the backend's card_order[c], its arena
+ * the plan's), the storage, its reader and its copies, the host extents an external source holds, the wait, the TP
+ * load's settings (tp_load.h), the tuned copy weights (NULL: none), the front-end tables the pack must match, and the
+ * stream of its load report */
+struct model_tensor_load_request {
+	const struct backend_operations *backend;
+	struct device_card **cards;
+	const uint32_t *card_order;
+	uint32_t card_count, copy_count;
+	const struct storage_operations_record *storage;
+	const struct storage_reader *reader;
+	const uint8_t *external_host_extents;
+	uint64_t wait_limit_nanoseconds;
+	uint32_t load_threads, load_reads_per_copy, load_host_reads_per_copy,
+		load_host_threads, load_copy_split;
+	uint64_t load_piece_bytes;
+	const uint32_t *load_copy_weights; /* STORAGE_MAXIMUM_COPIES of them */
+	const void *tables;
+	uint64_t table_bytes;
+	FILE *out;
+};
+
+/* What the engine reads of a tensor model: its host arena and each pack extent's offset in it (NULL until it is
+ * loaded), the arena's bytes, the identity of its recipe (a snapshot's salt) and its TP groups' members */
+struct model_tensor_facts {
+	const void *host_arena;
+	const uint64_t *host_offsets;
+	uint64_t host_bytes;
+	uint64_t recipe_identity;
+	uint32_t group_members;
+};
+
+#define MODEL_TENSOR_PROGRAMS_MOST_BYTES \
+	128u /* a model's program description at most */
+
+/* A tensor model's program description, kept by the engine for the model (describe writes it) */
+struct model_tensor_programs {
+	_Alignas(max_align_t) unsigned char bytes
+		[MODEL_TENSOR_PROGRAMS_MOST_BYTES];
+};
+
+struct model_tensor_operations {
+	/* The tensor model of request's split and its canonical plan, each pack unit's canonical home in unit_homes
+	 * (identity and statistics only: the model's jobs load every replica and shard); STATUS_UNSUPPORTED on a card
+	 * count the split does not take. Nothing is written on a refusal. */
+	MUST_CHECK result_status (*create)(
+		const struct model_tensor_request *request,
+		uint32_t *unit_homes, struct model_tensor **tensor_out,
+		struct model_plan **plan_out);
+	void (*destroy)(struct model_tensor *tensor); /* accepts NULL */
+	/* Opens request's cards, loads and qualifies the tensor model's weights on them and in the host arena, checks
+	 * the front-end tables and writes the load report to request's out */
+	MUST_CHECK result_status (*load)(
+		struct model_tensor *tensor,
+		const struct model_tensor_load_request *request);
+	/* What the engine reads of tensor now (model_tensor_facts) */
+	void (*facts)(const struct model_tensor *tensor,
+		      struct model_tensor_facts *facts_out);
+	/* The description its programs are prepared from (nothing is written on a refusal) */
+	MUST_CHECK result_status (*describe)(
+		const struct model_tensor *tensor,
+		struct model_tensor_programs *programs_out);
+	/* A program of kind and row_count on the split's cards, THIN by the TP2 composition and any other kind by the
+	 * TP form, a BATCH one with verifiers (its draft walks; 0: rows / (draft positions + 1)), and the companions
+	 * its steps take */
+	MUST_CHECK result_status (*program_prepare)(
+		const struct model_tensor_programs *programs,
+		const struct backend_operations *backend,
+		struct device_card *const *cards,
+		const struct card_description_record *descriptions,
+		enum program_kind kind, uint32_t row_count, uint32_t verifiers,
+		struct execution_program **program_out,
+		struct step_companion_program *companions_out);
+};
+
+#endif

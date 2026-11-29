@@ -116,15 +116,14 @@ struct copy_state {
 	uint32_t schema, chunks;
 	/* adopted: the proven prefix bytes of a foreign partial the engine adopted (never removed); 0: created by it */
 	uint64_t bytes, chunk_bytes, inode, adopted;
-	char key[STORAGE_PROFILE_KEY_BYTES], pack[STORAGE_PROFILE_KEY_BYTES];
+	char key[SHA256_HEX_BYTES], pack[SHA256_HEX_BYTES];
 	unsigned char bitmap[COPY_BITMAP_BYTES];
 };
 /* journal_valid compares the fields before the bitmap as bytes: no padding among them */
 _Static_assert(offsetof(struct copy_state, bitmap) ==
 		       COPY_STATE_WORDS * sizeof(uint32_t) +
 			       COPY_STATE_COUNTS * sizeof(uint64_t) +
-			       (size_t)(COPY_STATE_NAMES *
-					STORAGE_PROFILE_KEY_BYTES),
+			       (size_t)(COPY_STATE_NAMES * SHA256_HEX_BYTES),
 	       "copy_state has padding before its bitmap");
 struct copy_target {
 	/* copier_lock: the Python copier's .<target>.copy.lock, held for every target not yet final from just after
@@ -759,7 +758,7 @@ static uint32_t adoption_proof(int directory, const char *name,
 				break;
 			done += (size_t)got;
 		}
-		char digest[STORAGE_PROFILE_KEY_BYTES];
+		char digest[SHA256_HEX_BYTES];
 		if (done != length ||
 		    prepare_hash(buffer, length, digest) != STATUS_OK ||
 		    strcmp(digest, manifest->hashes[chunks]) != 0)
@@ -790,7 +789,7 @@ static const char *target_room(const struct prepare_copy_options *options,
 			       uint32_t index, uint64_t needed, uint64_t credit)
 {
 	struct prepare_target *const target = &options->targets[index];
-	char parent[PATH_MAX], key[STORAGE_PROFILE_KEY_BYTES];
+	char parent[PATH_MAX], key[SHA256_HEX_BYTES];
 	(void)snprintf(parent, sizeof(parent), "%s", target->path);
 	char *const slash = strrchr(parent, '/');
 	if (slash == NULL)
@@ -856,7 +855,7 @@ static bool receipt_text(const struct stat *file,
 			 const struct prepare_manifest *manifest,
 			 const char *key, char *output, size_t capacity)
 {
-	char digest[STORAGE_PROFILE_KEY_BYTES];
+	char digest[SHA256_HEX_BYTES];
 	if (manifest->known != manifest->chunks ||
 	    prepare_hash(manifest->hashes,
 			 (size_t)manifest->chunks * sizeof(manifest->hashes[0]),
@@ -1681,10 +1680,10 @@ static bool timed_transfer(struct copy_worker *worker, enum copy_stage stage,
 	stage_add(worker->shared, stage, started, (uint64_t)bytes * count);
 	return done;
 }
-MUST_CHECK static result_status
-timed_hash(struct copy_shared *shared, enum copy_stage stage,
-	   const void *buffer, size_t bytes,
-	   char digest[STORAGE_PROFILE_KEY_BYTES])
+MUST_CHECK static result_status timed_hash(struct copy_shared *shared,
+					   enum copy_stage stage,
+					   const void *buffer, size_t bytes,
+					   char digest[SHA256_HEX_BYTES])
 {
 	const uint64_t started = copy_now();
 	const result_status status = prepare_hash(buffer, bytes, digest);
@@ -1711,7 +1710,7 @@ static bool timed_compare(struct copy_shared *shared, const void *readback,
 static bool timed_digest_is(struct copy_shared *shared, const void *buffer,
 			    size_t bytes, const char *manifest_digest)
 {
-	char digest[STORAGE_PROFILE_KEY_BYTES];
+	char digest[SHA256_HEX_BYTES];
 	return timed_hash(shared, STAGE_READBACK_HASH, buffer, bytes, digest) ==
 		       STATUS_OK &&
 	       strcmp(digest, manifest_digest) == 0;
@@ -1729,8 +1728,7 @@ static bool source_mismatch_fault(struct copy_shared *shared)
 /* A source chunk's digest (expected) against the manifest's when it has one; recorded in the manifest when it has
  * none. False on a mismatch: a bad source read. */
 static bool source_recorded(struct copy_shared *shared, uint32_t chunk,
-			    size_t bytes,
-			    const char expected[STORAGE_PROFILE_KEY_BYTES])
+			    size_t bytes, const char expected[SHA256_HEX_BYTES])
 {
 	struct prepare_manifest *const manifest = shared->options->manifest;
 	if (manifest->hashes[chunk][0] != '\0' &&
@@ -1739,8 +1737,7 @@ static bool source_recorded(struct copy_shared *shared, uint32_t chunk,
 	(void)pthread_mutex_lock(&shared->mutex);
 	shared->source_bytes += bytes;
 	if (manifest->hashes[chunk][0] == '\0') {
-		memcpy(manifest->hashes[chunk], expected,
-		       STORAGE_PROFILE_KEY_BYTES);
+		memcpy(manifest->hashes[chunk], expected, SHA256_HEX_BYTES);
 		shared->manifest_changed = true;
 	}
 	while (manifest->known < manifest->chunks &&
@@ -1753,7 +1750,7 @@ static bool source_recorded(struct copy_shared *shared, uint32_t chunk,
  * mismatch: a bad source read. */
 static bool source_verified(struct copy_shared *shared, uint32_t chunk,
 			    size_t bytes, const void *buffer,
-			    char expected[STORAGE_PROFILE_KEY_BYTES])
+			    char expected[SHA256_HEX_BYTES])
 {
 	return !source_mismatch_fault(shared) &&
 	       timed_hash(shared, STAGE_SOURCE_HASH, buffer, bytes, expected) ==
@@ -1768,8 +1765,8 @@ static void sources_verified_two(struct copy_shared *shared,
 				 const struct retained_chunk *second,
 				 bool *first_valid, bool *second_valid)
 {
-	char first_expected[STORAGE_PROFILE_KEY_BYTES],
-		second_expected[STORAGE_PROFILE_KEY_BYTES];
+	char first_expected[SHA256_HEX_BYTES],
+		second_expected[SHA256_HEX_BYTES];
 	const bool first_fault = source_mismatch_fault(shared),
 		   second_fault = source_mismatch_fault(shared);
 	const uint64_t started = copy_now();
@@ -1889,7 +1886,7 @@ static bool chunk_write(struct copy_worker *worker, uint32_t chunk,
 		}
 		if (!needs[index]) {
 			bool failed = false;
-			char digest[STORAGE_PROFILE_KEY_BYTES];
+			char digest[SHA256_HEX_BYTES];
 			valid = timed_transfer(worker, STAGE_TARGET_READ,
 					       &target->descriptor, 1,
 					       worker->verify_buffer, bytes,
@@ -1943,7 +1940,7 @@ static bool chunk_write(struct copy_worker *worker, uint32_t chunk,
 			 (needs[index] && shared->targets[index].finalized);
 	}
 	const bool hash_after = writes && !finals;
-	char expected[STORAGE_PROFILE_KEY_BYTES];
+	char expected[SHA256_HEX_BYTES];
 	if (valid && source_needed) {
 		bool failed = false;
 		valid = timed_transfer(worker, STAGE_SOURCE_READ,
@@ -1960,7 +1957,7 @@ static bool chunk_write(struct copy_worker *worker, uint32_t chunk,
 		if (!needs[index] || !target->finalized)
 			continue;
 		bool failed = false;
-		char digest[STORAGE_PROFILE_KEY_BYTES];
+		char digest[SHA256_HEX_BYTES];
 		valid = timed_transfer(worker, STAGE_TARGET_READ,
 				       &target->descriptor, 1,
 				       worker->verify_buffer, bytes, offset,
@@ -2109,7 +2106,7 @@ static bool pending_flush(struct copy_worker *worker,
 	if (!worker->has_pending)
 		return true;
 	worker->has_pending = false;
-	char expected[STORAGE_PROFILE_KEY_BYTES];
+	char expected[SHA256_HEX_BYTES];
 	const bool valid = source_verified(worker->shared,
 					   worker->pending.chunk,
 					   worker->pending.bytes,
@@ -2134,7 +2131,7 @@ static bool chunk_verify(struct copy_worker *worker,
 		return false;
 	}
 	if (!kept->hash_after || !shared->options->pair_source_hashes) {
-		char expected[STORAGE_PROFILE_KEY_BYTES];
+		char expected[SHA256_HEX_BYTES];
 		const bool valid = !kept->hash_after ||
 				   source_verified(shared, kept->chunk,
 						   kept->bytes, kept->buffer,

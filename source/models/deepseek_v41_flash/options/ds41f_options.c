@@ -1,0 +1,1023 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * ds41f_options.c: DeepSeek-V4.1-Flash's option state: the values of its own knobs, as the cli's scan sets them.
+ */
+#include <inttypes.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "engine/library/bf16_linear/dense_linear_records.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
+#include "ds41f_option_texts.h"
+#include "ds41f_options.h"
+#include "ds41f_profiles.h"
+#include "ds41f_splits.h"
+#include "engine/topology/gpu_splits.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
+#include "engine/library/collectives/ordered_push_records.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
+#include "engine/program/program_records.h"
+#include "engine/program/step_records.h"
+#include "models/model_options.h"
+#include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
+#include "models/deepseek_v41_flash/options/ds41f_knobs.inc"
+
+uint32_t ds41f_tp_code_wire;
+uint32_t ds41f_tp_attention_owner;
+uint32_t ds41f_tp_head_shards;
+uint32_t ds41f_tp_exact_dense =
+	1; /* tp4_exl3 exact recipe: attention output shards (xdense01: same bits) */
+uint32_t ds41f_tp_draft_shards;
+uint32_t ds41f_tp_draft_layers; /* tp4_exl3 BF16 recipe, thin: the draft's layers tensor-parallel (GNmac's DSpark) */
+uint32_t ds41f_tp_head_stream;
+uint32_t ds41f_exl3_fast_products =
+	1; /* kernel_exl3_wide's products (identical words); 0 the retained chain */
+uint32_t ds41f_exl3_wide_entry =
+	1; /* chunked steps run an EXL3 layer's experts once over the chunk (fast01/02) */
+uint32_t ds41f_exl3_tc_moe; /* tp4_exl3 BF16 recipe: GNmac's tensor-core EXL3 MoE (exl3_tc.h; GNmac numerics) */
+uint32_t ds41f_exl3_tc_product_blocks; /* decode product grid override; 0 keeps the measured 148-block grid */
+uint32_t ds41f_exl3_expert_rotation; /* with exl3_tc_moe: per-expert chunk rotation 1 or 2 (ds41f_exl3_tc_geometry.h) */
+uint32_t ds41f_tp_head_mma; /* tp4_exl3 BF16 recipe: the head products on the tensor cores (kernel_head_mma) */
+uint32_t ds41f_tp_trunk_mma; /* tp4_exl3 BF16 recipe: thin BF16-row trunk products on the tensor cores (GNmac) */
+uint32_t ds41f_tp_trunk_mma_fused; /* trunk_mma's _64 form adds its own splits (same bits; relbench03: 1-5 us slower) */
+uint32_t ds41f_tp_trunk_mma_thin_splits; /* trunk_mma's _64 form splits as the thin form: the thin steps' bits */
+uint32_t ds41f_tp_router_mma; /* tp4_exl3 BF16 recipe: a BATCH step's router by split-K tensor-core MMAs (GNmac's) */
+uint32_t ds41f_tp_gather_balance; /* tp4_exl3: a chunk's index scans and router rows on the narrower expert ranks */
+uint32_t ds41f_tp_pool_chunk =
+	1; /* tp4_exl3: a chunk's pool entries and keys ahead of its slabs' scans (same bits;
+				       rc02ab 30K prompt 9.828 -> 9.430 s); 0: in the slabs' order */
+uint32_t ds41f_tp_pool_gather =
+	1; /* tp4_exl3: a pooled source layer's compressor products a quarter of a half's
+				       rows a rank, gathered (the same bits; ri01); 0: every row on every rank */
+uint32_t ds41f_tp_router_first_whole; /* tp4_exl3: the first half's router over its rows on every rank, no gather */
+uint32_t ds41f_exl3_tcp_two_blocks =
+	1; /* the prefill TC MoE's GEMMs at two blocks a multiprocessor (the same bits;
+					    ri03: a 2,048-row call -15%, Fraser first token -17 ms); 0: one block */
+uint32_t ds41f_tp_queries_piece =
+	1; /* tp4_exl3: a wide program's queries over each piece with wq_b (the same bits;
+					 ri05 30K -77 ms); 0: a span at a time from the heads copied into the full
+					 rows */
+uint32_t ds41f_tp_index_span =
+	1; /* tp4_exl3: a chunk's index scans and selections a span of rows a launch (same
+				      bits; ri05 30K -51 ms); 0: a slab of 8 rows a launch */
+uint32_t ds41f_tp_core_compact_halves =
+	1; /* tp4_exl3: a split half's core into wo_a's compact rows (same bits;
+					       ri06: -9 / -11 ms); 0: the full rows and a copy */
+uint32_t ds41f_dense_skinny_bf16; /* tp4_exl3 class 80: BF16 skinny dense products' outputs a block above 48 rows */
+uint32_t ds41f_dense_skinny_f32; /* tp4_exl3 class 80: float32-weight skinny products' outputs a block above 48 rows */
+/* tp4_exl3 class 80: the wide dense products of 64 rows or more staged, 16 outputs a block (the same bits; rk05:
+ * IDENTICAL, the 2K cell prompt 1.175 -> 1.150 s, Fraser 1.393 -> 1.385, 30K equal) */
+uint32_t ds41f_dense_staged = DENSE_STAGED_OUTPUTS;
+/* Original TP4 CMP prefill: opt in to the existing guarded BF16 staged dense form. */
+uint32_t ds41f_original_dense_staged;
+uint32_t ds41f_original_head_offload; /* experimental target-only four-CMP head; default keeps native PRO */
+uint32_t ds41f_original_wide_experts; /* compatible TP4_PRO recipes default to one wide expert pass */
+uint32_t ds41f_tp_graph_parts =
+	1; /* TP: a card's step graph behind the prefill cone in this many parts */
+uint32_t ds41f_tp_ordered_wide; /* TP EXL3: wide attention trunk products by the ordered wide form (same bits) */
+uint32_t ds41f_tp_graph_branches =
+	1; /* TP EXL3 TC MoE: the shared expert a graph branch beside the routed (same bits,
+					  engab18 -0.34 ms a C1 round); 2: BATCH steps too; 0: one chain */
+uint32_t ds41f_tp_piece_rings; /* TP BF16 recipe: wide steps' BF16 rings over 64-row pieces, not 8-row slabs */
+uint32_t ds41f_tp_trunk_shape_slices =
+	1; /* tp4_exl3: thin trunk products at the slice count measured for their
+					       shard shape (trunk01; ordered chains: the same bits at any count); 0:
+					       4 */
+uint32_t ds41f_tp_bf16_slab_rings; /* 1: BF16 recipe chunked attention summed a slab at a time by the ring */
+/* BF16 recipe chunked steps' sums: copy-engine owner sums and owner ring sums with the layer's halves overlapped (the
+ * push's and the slab rings' bits; pf19: 30K-token prefill 19.08 -> 14.80 s) */
+uint32_t ds41f_tp_wide_exchange = DS41F_TP_EXCHANGE_CE_RINGS;
+uint32_t ds41f_tp_split_overlap =
+	DS41F_SPLIT_JOINT_DOWN; /* ri01: identical (6: rb02 12.370 -> 12.057 s) */
+uint32_t ds41f_tp_split_least_rows; /* split_overlap: chunks of fewer rows run whole (0: halves of more than 64 rows) */
+uint32_t ds41f_tp_launch_trims =
+	1; /* 0: the launches as before 3 Nov (ring input copies, wo_b's quantization) */
+uint32_t ds41f_tp_full_split_overlap; /* the full programs' split_overlap mode (0: --tp_split_overlap's) */
+uint32_t ds41f_tp_chunk_core =
+	1; /* chunked steps' attention core over the chunk (same bits; pf16: 18.93 -> 17.80 s) */
+uint32_t ds41f_original_chunk_core; /* default 0: exact original attention retains its eight-row cores */
+uint32_t ds41f_tp_replicated_embedding =
+	1; /* tp4_exl3: every rank embeds its rows (same bits); 0: card 0 hands off */
+uint32_t ds41f_batch_draft_rows, ds41f_batch_wide_head;
+uint32_t ds41f_original_batch; /* default 0: original TP4_PRO keeps THIN; 1: fixed native-tail BATCH48 */
+uint32_t ds41f_batch_context_slabs; /* BATCH: a step's draft context in slabs of 8 rows (the thin steps' forms) */
+/* BATCH: a BATCH program's rows the thin steps' bits (trunk_mma's _64 form at the thin splits, the target head at
+ * the thin split, the TC MoE's short forms at every row count): a session's tokens independent of the batch */
+uint32_t ds41f_batch_thin_bits = 1;
+/* BATCH, with batch_thin_bits: a step of 9 to this many rows (at most 48) runs its trunk products by the grouped forms
+ * (the 1-8-row forms over its row groups of 8: the thin bits in one launch, no partials); 0: trunk_mma's _64 form */
+uint32_t ds41f_batch_grouped_rows = DS41F_DEFAULT_BATCH_GROUPED_ROWS;
+uint32_t ds41f_batch_tc_paired; /* with batch_thin_bits: the TC MoE's short forms paired from so many rows */
+uint32_t ds41f_batch_draft_slots_head; /* with --batch_wide_head: one verifier's draft head over 8 slots a position */
+uint32_t ds41f_batch_row_sets; /* with batch_thin_bits: trunk products in row sets above --batch_grouped_rows */
+/* A BATCH program's core, window and pools once over its slabs; retain compressor slots after the pools read them.
+ * Level 3 preserves both reference widths and mixed-user outputs; level 2 remains selectable. */
+uint32_t ds41f_batch_core_once = DS41F_DEFAULT_BATCH_CORE_ONCE;
+uint32_t ds41f_tp_front_branch; /* thin coefficient fronts as side branches: 1 attention, 2 both (same bits) */
+uint32_t ds41f_tp_core_heads; /* the attention core's most heads a block, 0 the measured rule (same bits) */
+uint32_t ds41f_tp_decode_round_once; /* BF16 decode partials summed in FP32 at their owners, rounded once */
+uint32_t ds41f_draft_bf16_rows; /* the draft layers' attention products of BF16 rows (drafts only) */
+uint32_t ds41f_batch_draft_wide =
+	DS41F_DEFAULT_BATCH_DRAFT_WIDE; /* 1 sums; 2 products; 3 cores over whole blocks */
+uint32_t ds41f_draft_bf16_operands; /* class 80: the draft's quantized products of its rows' BF16 values (drafts) */
+/* the BF16 ring sums with column owners: a row's order of additions independent of its place in the step, so a
+ * T=0 stream's bits do not depend on the batch or the schedule (default since 3 Nov, owner: new references 30K
+ * 41eeb9c16e10, Fraser f49e8badff47); 0: row-quarter owners, the old reference order */
+uint32_t ds41f_tp_ring_column_owners = 1;
+uint32_t ds41f_exl3_expert_parts = DS41F_EXL3_EXPERT_REFERENCE_PARTS;
+uint32_t ds41f_prefill_dead_halves =
+	DS41F_DEAD_ROWS_TRIMMED; /* full programs leave the sums of a decoder layer's half
+							     the cone never reads; 2: and every sum's copies the rows
+							     before a half's first one it reads (ri01); 0: none */
+uint32_t ds41f_prefill_tail_overlay =
+	1; /* the tail programs' TC MoE workspace over the prefill form's (the same
+					     launches and bits; 320-row tail: 244 MiB a card less) */
+/* a tail program's trunk products one launch over its 64-row groups (the same bits; rk03c: the 2K prompt -12 ms with
+ * the 320-row tail, -15 ms with the 448-row one, identical) */
+uint32_t ds41f_prefill_tail_sets = 1;
+uint32_t ds41f_official_hc_rows; /* 0 retains existing arithmetic; else pinned HC reference call shape. */
+uint32_t ds41f_official_reference; /* 0: existing forms; 1: original PP THIN serial M1 reference recipe. */
+uint32_t ds41f_tp_wire_bf16; /* TP-only explicit wire cast; PP retains its original numerical contract. */
+
+/* Its knobs' rows of the cli's option scan, scanned after the engine's: each its name with the "=", its variable
+ * above, its range, how many values it takes and the commands that take it (common/option_table.h) */
+const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
+	{ "--tp_code_wire=", &ds41f_tp_code_wire, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--exl3_expert_parts=", &ds41f_exl3_expert_parts,
+	  DS41F_EXL3_EXPERT_REFERENCE_PARTS, DS41F_EXL3_EXPERT_OPTIONAL_PARTS,
+	  1, TAKEN_BY_ALL },
+	{ "--tp_attention_owner=", &ds41f_tp_attention_owner, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_head_shards=", &ds41f_tp_head_shards, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_exact_dense=", &ds41f_tp_exact_dense, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_draft_shards=", &ds41f_tp_draft_shards, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_draft_layers=", &ds41f_tp_draft_layers, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_head_stream=", &ds41f_tp_head_stream, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--exl3_fast_products=", &ds41f_exl3_fast_products, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--exl3_wide_entry=", &ds41f_exl3_wide_entry, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--exl3_tc_moe=", &ds41f_exl3_tc_moe, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--exl3_tc_product_blocks=", &ds41f_exl3_tc_product_blocks, 0,
+	  DS41F_TC_PRODUCT_BLOCKS_MOST, 1, TAKEN_BY_ALL },
+	{ "--exl3_expert_rotation=", &ds41f_exl3_expert_rotation, 0,
+	  DS41F_EXL3_TC_ROTATION_THREE_WAY, 1, TAKEN_BY_ALL },
+	{ "--tp_head_mma=", &ds41f_tp_head_mma, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_trunk_mma=", &ds41f_tp_trunk_mma, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_trunk_mma_fused=", &ds41f_tp_trunk_mma_fused, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_trunk_mma_thin_splits=", &ds41f_tp_trunk_mma_thin_splits, 0, 1,
+	  1, TAKEN_BY_ALL },
+	{ "--tp_router_mma=", &ds41f_tp_router_mma, 0, 2, 1, TAKEN_BY_ALL },
+	{ "--tp_gather_balance=", &ds41f_tp_gather_balance, 0,
+	  DS41F_GATHER_BALANCE_WEIGHTED, 1, TAKEN_BY_ALL },
+	{ "--tp_pool_chunk=", &ds41f_tp_pool_chunk, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_pool_gather=", &ds41f_tp_pool_gather, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_router_first_whole=", &ds41f_tp_router_first_whole, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--exl3_tcp_two_blocks=", &ds41f_exl3_tcp_two_blocks, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_queries_piece=", &ds41f_tp_queries_piece, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_index_span=", &ds41f_tp_index_span, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_core_compact_halves=", &ds41f_tp_core_compact_halves, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--dense_skinny_bf16=", &ds41f_dense_skinny_bf16, 0,
+	  DS41F_DENSE_SKINNY_MOST_OUTPUTS, 1, TAKEN_BY_ALL },
+	{ "--dense_skinny_f32=", &ds41f_dense_skinny_f32, 0,
+	  DS41F_DENSE_SKINNY_MOST_OUTPUTS, 1, TAKEN_BY_ALL },
+	{ "--dense_staged=", &ds41f_dense_staged, 0, DENSE_STAGED_MOST_OUTPUTS,
+	  1, TAKEN_BY_ALL },
+	{ "--original_dense_staged=", &ds41f_original_dense_staged, 0,
+	  DENSE_STAGED_OUTPUTS, 1, TAKEN_BY_ALL },
+	{ "--original_head_offload=", &ds41f_original_head_offload, 0,
+	  DS41F_HEAD_MODE_BANKED, 1, TAKEN_BY_ALL },
+	{ "--original_wide_experts=", &ds41f_original_wide_experts, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_graph_parts=", &ds41f_tp_graph_parts, 1,
+	  DS41F_TP_MOST_GRAPH_PARTS, 1, TAKEN_BY_ALL },
+	{ "--tp_ordered_wide=", &ds41f_tp_ordered_wide, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_graph_branches=", &ds41f_tp_graph_branches, 0, 2, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_piece_rings=", &ds41f_tp_piece_rings, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_trunk_shape_slices=", &ds41f_tp_trunk_shape_slices, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_bf16_slab_rings=", &ds41f_tp_bf16_slab_rings, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_wide_exchange=", &ds41f_tp_wide_exchange, 0,
+	  DS41F_TP_EXCHANGE_CE_RINGS, 1, TAKEN_BY_ALL },
+	{ "--tp_split_overlap=", &ds41f_tp_split_overlap, 0,
+	  DS41F_SPLIT_JOINT_DOWN, 1, TAKEN_BY_ALL },
+	{ "--tp_split_least_rows=", &ds41f_tp_split_least_rows, 0,
+	  DS41F_TP_SPLIT_MOST_ROWS, 1, TAKEN_BY_ALL },
+	{ "--tp_launch_trims=", &ds41f_tp_launch_trims, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_full_split_overlap=", &ds41f_tp_full_split_overlap, 0,
+	  DS41F_SPLIT_JOINT_DOWN, 1, TAKEN_BY_ALL },
+	{ "--tp_chunk_core=", &ds41f_tp_chunk_core, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--original_chunk_core=", &ds41f_original_chunk_core, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--original_batch=", &ds41f_original_batch, 0, 1, 1, TAKEN_BY_SERVE },
+	{ "--tp_replicated_embedding=", &ds41f_tp_replicated_embedding, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--batch_draft_rows=", &ds41f_batch_draft_rows, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--batch_wide_head=", &ds41f_batch_wide_head, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--batch_context_slabs=", &ds41f_batch_context_slabs, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--batch_thin_bits=", &ds41f_batch_thin_bits, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--batch_tc_paired=", &ds41f_batch_tc_paired, 0,
+	  PROGRAM_BATCH_MOST_ROWS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--batch_draft_slots_head=", &ds41f_batch_draft_slots_head, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--batch_row_sets=", &ds41f_batch_row_sets, 0,
+	  DS41F_MOST_BATCH_ROW_SETS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--batch_core_once=", &ds41f_batch_core_once, 0, 3, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--tp_front_branch=", &ds41f_tp_front_branch, 0, 2, 1, TAKEN_BY_ALL },
+	{ "--tp_core_heads=", &ds41f_tp_core_heads, 0, DS41F_MOST_CORE_HEADS, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_decode_round_once=", &ds41f_tp_decode_round_once, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--draft_bf16_rows=", &ds41f_draft_bf16_rows, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--batch_draft_wide=", &ds41f_batch_draft_wide, 0, 3, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--draft_bf16_operands=", &ds41f_draft_bf16_operands, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--batch_grouped_rows=", &ds41f_batch_grouped_rows, 0,
+	  DS41F_MOST_BATCH_GROUPED_ROWS, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--tp_ring_column_owners=", &ds41f_tp_ring_column_owners, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--tp_wire_bf16=", &ds41f_tp_wire_bf16, ORDERED_PUSH_FP32,
+	  ORDERED_PUSH_BF16, 1, TAKEN_BY_ALL },
+	{ "--prefill_tail_overlay=", &ds41f_prefill_tail_overlay, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--prefill_tail_sets=", &ds41f_prefill_tail_sets, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--prefill_dead_halves=", &ds41f_prefill_dead_halves, 0,
+	  DS41F_DEAD_ROWS_TRIMMED, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--official_hc_rows=", &ds41f_official_hc_rows, 0,
+	  LINEAR_MAXIMUM_ROWS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--official_reference=", &ds41f_official_reference, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE }
+};
+
+/* The rows of a group written out: its count, or 0 when refusals_out has no room for them */
+static uint32_t refusals_written(const struct parse_refusal *refusals,
+				 size_t count,
+				 struct parse_refusal *refusals_out,
+				 uint32_t capacity)
+{
+	if (refusals_out == NULL || count > capacity)
+		return 0;
+	(void)memcpy(refusals_out, refusals, count * sizeof(refusals[0]));
+	return (uint32_t)count;
+}
+
+#define OVERLAP_LEAST_PIPELINE_STEPS \
+	2u /* --tp_pipeline_overlap: a step beside the next */
+#define PREFIX_STABLE_SMALL_ROWS \
+	1024u /* --prefill_prefix_stable's --wide_rows */
+#define PREFIX_STABLE_LARGE_ROWS 2048u
+
+/* The rows of a written group written out: its count, or 0 when refusals_out has no room for them */
+static uint32_t written_rows(const struct parse_refusal_written *refusals,
+			     size_t count,
+			     struct parse_refusal_written *refusals_out,
+			     uint32_t capacity)
+{
+	if (refusals_out == NULL || count > capacity)
+		return 0;
+	(void)memcpy(refusals_out, refusals, count * sizeof(refusals[0]));
+	return (uint32_t)count;
+}
+
+static void text_written(const void *state)
+{
+	(void)fputs(state, stderr);
+}
+
+/* A BATCH serve runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (the BATCH programs'), named; state: the values */
+static void batch_sessions_written(const void *state)
+{
+	const struct engine_option_values *const values = state;
+	if (values->session_slots_max)
+		(void)fprintf(
+			stderr,
+			"serve: BATCH (--original_batch, --batch_rows) runs exactly %u sessions, and "
+			"--session_slots=max (the default) is the fit: give --session_slots=%u, or serve "
+			"without the BATCH knobs (thin steps) for as many sessions as fit\n",
+			STEP_BATCH_MAXIMUM_SESSIONS,
+			STEP_BATCH_MAXIMUM_SESSIONS);
+	else
+		(void)fprintf(
+			stderr,
+			"serve: BATCH (--original_batch, --batch_rows) runs exactly %u sessions, not "
+			"--session_slots=%" PRIu32
+			": give --session_slots=%u, or serve without the "
+			"BATCH knobs (thin steps) for %" PRIu32 " sessions\n",
+			STEP_BATCH_MAXIMUM_SESSIONS, values->session_slots,
+			STEP_BATCH_MAXIMUM_SESSIONS, values->session_slots);
+}
+
+/* A BATCH serve's sessions: a written group of its own, evaluated where it stood (ds41f_options.h) */
+uint32_t
+ds41f_batch_sessions_refusals(const struct engine_option_values *values,
+			      struct parse_refusal_written *refusals_out,
+			      uint32_t capacity)
+{
+	if (values == NULL)
+		return 0;
+	const struct parse_refusal_written refusals[] = {
+		{ values->is_serving &&
+			  (ds41f_original_batch != 0 ||
+			   values->batch_rows[0] != 0) &&
+			  (values->session_slots_max ||
+			   values->session_slots != STEP_BATCH_MAXIMUM_SESSIONS),
+		  batch_sessions_written, values }
+	};
+	return written_rows(refusals, sizeof(refusals) / sizeof(refusals[0]),
+			    refusals_out, capacity);
+}
+
+/* The exact reference on TP4_EXL3: a written group of its own, evaluated where it stood (ds41f_options.h) */
+uint32_t
+ds41f_exl3_reference_refusals(const struct engine_option_values *values,
+			      struct parse_refusal_written *refusals_out,
+			      uint32_t capacity)
+{
+	if (values == NULL)
+		return 0;
+	const struct parse_refusal_written refusals[] = {
+		{ ds41f_official_reference != 0 &&
+			  values->split == GPU_SPLIT_TP4_EXL3,
+		  text_written,
+		  "reference arithmetic (EXL3: not official-exact)\n" }
+	};
+	return written_rows(refusals, sizeof(refusals) / sizeof(refusals[0]),
+			    refusals_out, capacity);
+}
+
+/* The head offload's recipe, then the exact reference's: a written group of its own, evaluated where they stood
+ * (ds41f_options.h) */
+uint32_t ds41f_reference_refusals(const struct engine_option_values *values,
+				  struct parse_refusal_written *refusals_out,
+				  uint32_t capacity)
+{
+	if (values == NULL)
+		return 0;
+	const struct parse_refusal_written refusals[] = {
+		{ ds41f_original_head_offload != 0 &&
+			  (!values->is_generating ||
+			   values->split != GPU_SPLIT_PP5 ||
+			   values->pro_emulation != 0 ||
+			   ds41f_official_reference != 0 ||
+			   ds41f_official_hc_rows != 0),
+		  text_written,
+		  "original_head_offload requires native original PP5 and the ordinary head recipe\n" },
+		{ ds41f_official_reference != 0 &&
+			  (values->split != GPU_SPLIT_PP5 ||
+			   values->step_rows != 1u || values->wide_rows != 0 ||
+			   values->full_steps != 0 ||
+			   values->context_tokens >
+				   DS41F_OFFICIAL_REFERENCE_CONTEXT_LIMIT ||
+			   values->session_slots != 1u ||
+			   values->speculative != SPECULATIVE_OFF ||
+			   values->batch_rows[0] != 0 ||
+			   ds41f_original_batch != 0 ||
+			   values->pipeline_steps != 1u ||
+			   values->chunks_in_flight != 1u ||
+			   ds41f_official_hc_rows != 1u ||
+			   values->pro_emulation != 0 ||
+			   values->numerics != NUMERICS_EXACT ||
+			   values->cmp_order != CMP_ORDER_REFERENCE ||
+			   values->linear_profile != LINEAR_PROFILE_PRECISION ||
+			   values->linear_order != LINEAR_ORDER_REFERENCE ||
+			   values->tp_pipeline_overlap != 0 ||
+			   ds41f_tp_wire_bf16 != 0 || ds41f_tp_code_wire != 0 ||
+			   ds41f_tp_attention_owner != 0 ||
+			   ds41f_original_chunk_core != 0 ||
+			   ds41f_original_dense_staged != 0 ||
+			   ds41f_original_wide_experts != 0 ||
+			   (values->is_serving &&
+			    (values->prefix_reuse != 0 ||
+			     values->prefix_reuse_exact != 0 ||
+			     values->session_fork != 0))),
+		  text_written,
+		  "official_reference requires original PP THIN serial M1, "
+		  "reference numerics and no speculation; serve requires "
+		  "prefix_reuse=0, prefix_reuse_exact=0 and session_fork=0\n" }
+	};
+	return written_rows(refusals, sizeof(refusals) / sizeof(refusals[0]),
+			    refusals_out, capacity);
+}
+
+/* --prefill_prefix_stable's recipe: a refusal group of its own, evaluated where it stood (ds41f_options.h) */
+uint32_t ds41f_prefix_refusals(const struct engine_option_values *values,
+			       struct parse_refusal *refusals_out,
+			       uint32_t capacity)
+{
+	if (values == NULL)
+		return 0;
+	const struct parse_refusal refusals[] = {
+		{ values->prefill_prefix_stable != 0 &&
+			  (values->split != GPU_SPLIT_TP4_EXL3 ||
+			   ds41f_tp_wire_bf16 == 0 ||
+			   ds41f_tp_ring_column_owners == 0 ||
+			   ds41f_tp_wide_exchange !=
+				   DS41F_TP_EXCHANGE_CE_RINGS ||
+			   ds41f_tp_gather_balance != 0 ||
+			   (ds41f_tp_full_split_overlap != 0 &&
+			    ds41f_tp_full_split_overlap !=
+				    ds41f_tp_split_overlap) ||
+			   ds41f_batch_thin_bits == 0 ||
+			   values->full_steps == 0 ||
+			   values->prefill_cone == 0 ||
+			   values->prefill_cone_skip != 1u ||
+			   values->chunks_in_flight != 1u ||
+			   values->prefill_fast_plan != 0 ||
+			   values->prefill_chunk_rows != 0 ||
+			   values->prefill_decode_rows != 0 ||
+			   values->session_directory_given ||
+			   values->prefill_margin <
+				   values->prefix_stable_granule - 1u ||
+			   (values->wide_rows != PREFIX_STABLE_SMALL_ROWS &&
+			    values->wide_rows != PREFIX_STABLE_LARGE_ROWS) ||
+			   (values->session_slots > 1u &&
+			    values->prefill_first == 0 &&
+			    values->prefill_order == 0)),
+		  "--prefill_prefix_stable",
+		  "the TP4_EXL3 BF16 column-owner THIN recipe alone: the CE-ring exchange, unweighted "
+		  "gathers, thin bits, full steps, the cone at skip 1, one chunk in flight, the exact "
+		  "plan, no prefill caps or session directory, a margin of a stable granule, --wide_rows "
+		  "of 1024 or 2048, and reserved prefill for several slots" }
+	};
+	return refusals_written(refusals,
+				sizeof(refusals) / sizeof(refusals[0]),
+				refusals_out, capacity);
+}
+
+/* Its dense staging: a refusal group of its own, evaluated where it stood (ds41f_options.h) */
+uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
+				struct parse_refusal *refusals_out,
+				uint32_t capacity)
+{
+	if (values == NULL)
+		return 0;
+	const struct parse_refusal refusals[] = {
+		{ ds41f_dense_staged != 0 &&
+			  (ds41f_dense_staged < DENSE_STAGED_LEAST_OUTPUTS ||
+			   (ds41f_dense_staged & (ds41f_dense_staged - 1u)) !=
+				   0),
+		  "--dense_staged",
+		  "0, or a power of two of at least the least staged outputs" },
+		{ ds41f_original_dense_staged != 0 &&
+			  (ds41f_original_dense_staged != DENSE_STAGED_OUTPUTS ||
+			   values->split != GPU_SPLIT_TP4_PRO),
+		  "--original_dense_staged",
+		  "the staged outputs' count, on TP4_PRO alone" }
+	};
+	return refusals_written(refusals,
+				sizeof(refusals) / sizeof(refusals[0]),
+				refusals_out, capacity);
+}
+
+/* Its original TP4_PRO recipes: a refusal group of its own, evaluated where it stood (ds41f_options.h) */
+uint32_t ds41f_recipe_refusals(const struct engine_option_values *values,
+			       struct parse_refusal *refusals_out,
+			       uint32_t capacity)
+{
+	if (values == NULL)
+		return 0;
+	const struct parse_refusal refusals[] = {
+		{ values->tp_pipeline_overlap != 0 &&
+			  (values->split != GPU_SPLIT_TP4_PRO ||
+			   values->pipeline_steps <
+				   OVERLAP_LEAST_PIPELINE_STEPS ||
+			   values->batch_rows[0] != 0 ||
+			   values->numerics != NUMERICS_EXACT ||
+			   values->pro_emulation != 0 ||
+			   values->cmp_order != CMP_ORDER_REFERENCE ||
+			   values->linear_order != LINEAR_ORDER_REFERENCE ||
+			   values->linear_profile != LINEAR_PROFILE_PRECISION ||
+			   ds41f_tp_wire_bf16 != 0 || ds41f_tp_code_wire != 0 ||
+			   ds41f_tp_attention_owner != 0),
+		  "--tp_pipeline_overlap",
+		  "TP4_PRO's exact reference recipe at two pipeline steps or more, without BATCH or another wire" },
+		{ ds41f_original_wide_experts != 0 &&
+			  (values->split != GPU_SPLIT_TP4_PRO ||
+			   values->numerics != NUMERICS_EXACT ||
+			   values->pro_emulation != 0 ||
+			   values->cmp_order != CMP_ORDER_REFERENCE ||
+			   values->linear_order != LINEAR_ORDER_REFERENCE ||
+			   values->linear_profile != LINEAR_PROFILE_PRECISION ||
+			   values->wide_rows < STEP_WIDE_LEAST_ROWS ||
+			   ds41f_tp_wire_bf16 != 0 || ds41f_tp_code_wire != 0 ||
+			   ds41f_tp_attention_owner != 0 ||
+			   values->batch_rows[0] != 0 ||
+			   ds41f_exl3_wide_entry != 0 ||
+			   ds41f_tp_split_overlap != 0 ||
+			   ds41f_tp_full_split_overlap != 0),
+		  "--original_wide_experts",
+		  "TP4_PRO's exact reference recipe with wide rows, without BATCH, another wire or the split "
+		  "overlaps" },
+		{ ds41f_original_batch != 0 &&
+			  (values->split != GPU_SPLIT_TP4_PRO ||
+			   values->pipeline_steps != 1u ||
+			   values->batch_rows[0] != DS41F_ORIGINAL_BATCH_ROWS ||
+			   values->batch_rows[1] != 0 ||
+			   values->batch_verifiers[0] !=
+				   DS41F_ORIGINAL_BATCH_SESSIONS ||
+			   values->batch_verifiers[1] != 0 ||
+			   values->session_slots !=
+				   DS41F_ORIGINAL_BATCH_SESSIONS ||
+			   values->wide_rows < STEP_WIDE_LEAST_ROWS ||
+			   values->speculative < SPECULATIVE_DEVICE ||
+			   values->draft_block != DS41F_DRAFT_BLOCK ||
+			   values->draft_positions != DS41F_DRAFT_BLOCK ||
+			   values->numerics != NUMERICS_EXACT ||
+			   values->pro_emulation != 0 ||
+			   values->linear_profile != LINEAR_PROFILE_PRECISION ||
+			   values->linear_order != LINEAR_ORDER_REFERENCE ||
+			   values->cmp_order != CMP_ORDER_REFERENCE ||
+			   ds41f_tp_wire_bf16 != 0 || ds41f_tp_code_wire != 0 ||
+			   ds41f_tp_attention_owner != 0 ||
+			   ds41f_tp_head_shards != 0 ||
+			   ds41f_tp_draft_shards != 0 ||
+			   ds41f_tp_draft_layers != 0 ||
+			   ds41f_tp_head_stream != 0 ||
+			   ds41f_tp_head_mma != 0 || ds41f_tp_trunk_mma != 0 ||
+			   ds41f_tp_router_mma != 0 ||
+			   ds41f_batch_wide_head != 0 ||
+			   ds41f_batch_draft_rows != 0 ||
+			   ds41f_batch_context_slabs != 1u ||
+			   ds41f_batch_core_once != 0 ||
+			   ds41f_batch_draft_wide != 0 ||
+			   ds41f_draft_bf16_rows != 0 ||
+			   ds41f_draft_bf16_operands != 0 ||
+			   ds41f_original_wide_experts != 0 ||
+			   ds41f_original_dense_staged != 0 ||
+			   ds41f_exl3_wide_entry != 0 ||
+			   ds41f_tp_split_overlap != 0 ||
+			   ds41f_tp_full_split_overlap != 0 ||
+			   values->tp_pipeline_overlap != 0),
+		  "--original_batch",
+		  "TP4_PRO's exact BATCH recipe alone: --pipeline_steps=1, one BATCH program of its rows and sessions, "
+		  "the device draft at the draft block, and none of the TP, draft and BATCH form knobs" },
+		{ ds41f_original_chunk_core != 0 &&
+			  values->wide_rows % LINEAR_MAXIMUM_ROWS != 0,
+		  "--original_chunk_core",
+		  "needs --wide_rows a multiple of the linear's rows" },
+		{ ds41f_original_chunk_core != 0 &&
+			  (values->split != GPU_SPLIT_TP4_PRO ||
+			   values->numerics != NUMERICS_EXACT ||
+			   values->pro_emulation != 0 ||
+			   values->linear_profile != LINEAR_PROFILE_PRECISION ||
+			   values->linear_order != LINEAR_ORDER_REFERENCE ||
+			   values->cmp_order != CMP_ORDER_REFERENCE ||
+			   values->wide_rows < STEP_WIDE_LEAST_ROWS ||
+			   values->wide_rows > LINEAR_WIDE_MOST_ROWS ||
+			   ds41f_tp_wire_bf16 != 0 || ds41f_tp_code_wire != 0 ||
+			   ds41f_tp_attention_owner != 0 ||
+			   values->batch_rows[0] != 0 ||
+			   ds41f_original_wide_experts != 0 ||
+			   ds41f_original_batch != 0 ||
+			   ds41f_tp_split_overlap != 0 ||
+			   ds41f_tp_full_split_overlap != 0),
+		  "--original_chunk_core",
+		  "TP4_PRO's exact reference recipe with wide rows in the linear's range, without BATCH, another wire, "
+		  "--original_wide_experts or the split overlaps" }
+	};
+	return refusals_written(refusals,
+				sizeof(refusals) / sizeof(refusals[0]),
+				refusals_out, capacity);
+}
+
+/* Its BATCH row sets and core tile: a refusal group of its own, evaluated where it stood (ds41f_options.h) */
+uint32_t ds41f_tile_refusals(const struct engine_option_values *values,
+			     struct parse_refusal *refusals_out,
+			     uint32_t capacity)
+{
+	if (values == NULL)
+		return 0;
+	const struct parse_refusal refusals[] = {
+		{ values->batch_rows[0] != 0 &&
+			  ((!ds41f_original_batch &&
+			    values->split != GPU_SPLIT_TP4_EXL3) ||
+			   values->pipeline_steps != 1u),
+		  "--batch_rows",
+		  "BATCH runs on TP4_EXL3 (or with --original_batch=1) at --pipeline_steps=1" },
+		/* without the batched draft rows each verifier's walk is its own segments: the step driver runs one
+		 * BATCH program beside the chunked ones, not several (ds41f_exl3_program_test) */
+		{ values->batch_rows[1] != 0 &&
+			  values->speculative >= SPECULATIVE_DEVICE &&
+			  ds41f_batch_draft_rows == 0,
+		  "--batch_rows",
+		  "several BATCH programs with the device draft need --batch_draft_rows=1" },
+		{ ds41f_batch_row_sets % LINEAR_MAXIMUM_ROWS != 0,
+		  "--batch_row_sets", "a multiple of the linear's rows" },
+		{ ds41f_tp_core_heads % DS41F_CORE_HEADS_STEP != 0,
+		  "--tp_core_heads",
+		  "a multiple of the attention core's tile of heads" },
+		{ (ds41f_batch_draft_rows != 0 || ds41f_batch_wide_head != 0 ||
+		   ds41f_batch_context_slabs != 0 ||
+		   values->batch_step_us[0] != 0 ||
+		   values->batch_verifiers[0] != 0) &&
+			  values->batch_rows[0] == 0,
+		  "--batch_draft_rows, --batch_wide_head, --batch_context_slabs, --batch_step_us and --batch_verifiers",
+		  "BATCH's own: give --batch_rows" }
+	};
+	return refusals_written(refusals,
+				sizeof(refusals) / sizeof(refusals[0]),
+				refusals_out, capacity);
+}
+
+/* Its TP and EXL3 recipes: a refusal group of its own, evaluated where it stood (ds41f_options.h) */
+uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
+			       struct parse_refusal *refusals_out,
+			       uint32_t capacity)
+{
+	if (values == NULL)
+		return 0;
+	const struct parse_refusal refusals[] = {
+		{ ds41f_exl3_expert_parts !=
+				  DS41F_EXL3_EXPERT_REFERENCE_PARTS &&
+			  ds41f_exl3_expert_parts !=
+				  DS41F_EXL3_EXPERT_OPTIONAL_PARTS,
+		  "--exl3_expert_parts", "4 (the reference partition) or 8" },
+		{ ds41f_exl3_expert_parts == DS41F_EXL3_EXPERT_OPTIONAL_PARTS &&
+			  (values->split != GPU_SPLIT_TP4_EXL3 ||
+			   values->numerics == NUMERICS_EXACT ||
+			   values->cmp_order != CMP_ORDER_REFERENCE ||
+			   ds41f_tp_wire_bf16 != 0),
+		  "--exl3_expert_parts",
+		  "8 parts need TP4_EXL3 with relaxed or fast numerics, the reference CMP order and the FP32 wire" },
+		{ values->split == GPU_SPLIT_TP4_EXL3 &&
+			  (ds41f_tp_code_wire != 0 ||
+			   ds41f_tp_attention_owner != 0),
+		  "--tp_code_wire and --tp_attention_owner",
+		  "not on TP4_EXL3" },
+		{ (ds41f_tp_head_shards != 0 || ds41f_tp_head_stream != 0) &&
+			  values->split != GPU_SPLIT_TP4_EXL3,
+		  "--tp_head_shards and --tp_head_stream", "TP4_EXL3's alone" },
+		{ ds41f_tp_draft_shards != 0 && ds41f_tp_head_shards == 0,
+		  "--tp_draft_shards", "needs --tp_head_shards=1" },
+		{ ds41f_tp_decode_round_once != 0 &&
+			  (values->split != GPU_SPLIT_TP4_EXL3 ||
+			   ds41f_tp_wire_bf16 == 0 ||
+			   ds41f_tp_wide_exchange <
+				   DS41F_TP_EXCHANGE_OWNER_SUMS ||
+			   values->wide_rows <= LINEAR_MAXIMUM_ROWS),
+		  "--tp_decode_round_once",
+		  "needs TP4_EXL3 with the BF16 wire, an owner-sum --tp_wide_exchange and wide rows above the "
+		  "linear's" },
+		{ ds41f_exl3_expert_rotation != 0 &&
+			  (values->split != GPU_SPLIT_TP4_EXL3 ||
+			   ds41f_tp_wire_bf16 == 0 || ds41f_exl3_tc_moe == 0 ||
+			   ds41f_exl3_expert_parts !=
+				   DS41F_EXL3_EXPERT_REFERENCE_PARTS),
+		  "--exl3_expert_rotation",
+		  "needs TP4_EXL3 with the BF16 wire, --exl3_tc_moe=1 and the reference expert parts" },
+		{ ds41f_tp_draft_layers != 0 &&
+			  (ds41f_tp_draft_shards == 0 ||
+			   ds41f_tp_wire_bf16 == 0 ||
+			   values->split != GPU_SPLIT_TP4_EXL3 ||
+			   (values->batch_rows[0] != 0 &&
+			    (ds41f_batch_draft_rows == 0 ||
+			     ds41f_batch_wide_head == 0))),
+		  "--tp_draft_layers",
+		  "needs TP4_EXL3 with the BF16 wire and --tp_draft_shards=1 (BATCH: also --batch_draft_rows=1 and "
+		  "--batch_wide_head=1)" }
+	};
+	return refusals_written(refusals,
+				sizeof(refusals) / sizeof(refusals[0]),
+				refusals_out, capacity);
+}
+
+/* Capture's scope of its knobs: a refusal group of its own, evaluated where it stood (ds41f_options.h) */
+uint32_t ds41f_capture_refusals(const struct engine_option_values *values,
+				struct parse_refusal *refusals_out,
+				uint32_t capacity)
+{
+	if (values == NULL)
+		return 0;
+	const struct parse_refusal refusals[] = {
+		{ ds41f_original_head_offload != 0, "--original_head_offload",
+		  "the offloaded head is out of capture's scope" }
+	};
+	return refusals_written(refusals,
+				sizeof(refusals) / sizeof(refusals[0]),
+				refusals_out, capacity);
+}
+
+/* --exl3_tc_moe=1 takes effect: TP4_EXL3 with the BF16 wire (the exact recipe ignores it) */
+static bool tensor_core_moe_selected(const struct engine_option_values *values)
+{
+	return values->split == GPU_SPLIT_TP4_EXL3 && ds41f_tp_wire_bf16 != 0 &&
+	       ds41f_exl3_tc_moe != 0;
+}
+
+/* Exact cold-boundary eligibility is an actual recipe capability, independent of the selected same-session policy:
+ * several sessions need their prompts reserved (--prefill_first or --prefill_order). */
+static bool cold_prefix_qualified(const struct engine_option_values *values)
+{
+	return values->split == GPU_SPLIT_TP4_EXL3 &&
+	       ds41f_tp_ring_column_owners != 0 && ds41f_batch_thin_bits != 0 &&
+	       values->chunks_in_flight == 1u &&
+	       values->prefill_fast_plan == 0 &&
+	       values->prefill_chunk_rows == 0 &&
+	       values->prefill_decode_rows == 0 &&
+	       (values->session_slots <= 1u || values->prefill_first != 0 ||
+		values->prefill_order != 0);
+}
+
+static bool batch_selected(const struct engine_option_values *values)
+{
+	(void)values;
+	return ds41f_original_batch != 0;
+}
+
+/* --official_reference always serves one session */
+static const char *one_session_knob(const struct engine_option_values *values)
+{
+	(void)values;
+	return ds41f_official_reference != 0 ? "--official_reference" : NULL;
+}
+
+/* startup_placement_status's lines past the split's admission: its TP4_EXL3 line, its numerics lines to out, and
+ * its attention-owner, BF16-wire and TP requirements to errors; false when one of them refuses */
+static bool startup_status(const struct engine_option_values *values, FILE *out,
+			   FILE *errors)
+{
+	const struct gpu_split *const split = &gpu_splits[values->split];
+	const bool is_tensor = split->shape == GPU_SPLIT_TENSOR &&
+			       split->group_ranks != 0;
+	if (values->split == GPU_SPLIT_TP4_EXL3) {
+		(void)fprintf(
+			out, "TP4 EXL3: four CMP cards; expert parts %u; %s\n",
+			ds41f_exl3_expert_parts,
+			ds41f_tp_wire_bf16 != 0 ?
+				"local-K partial products and BF16 ring; approximate" :
+				"full-K products and lossless FP16/FP32 transport");
+	} else if (values->numerics_was_given &&
+		   values->numerics != NUMERICS_EXACT) {
+		if (is_tensor) {
+			(void)fprintf(
+				out,
+				"TP numerics: original packed weights and state; reference local CMP products;"
+				" BF16 partial outputs; %s\n",
+				ds41f_tp_wire_bf16 != 0 ?
+					"thin BF16 ring hop sums, wide ordered BF16 wire" :
+					"FP32 wire, fixed rank-order FP32 sums and BF16 completion");
+		} else {
+			(void)fprintf(
+				out,
+				"numerics %s: %s CMP trunk/expert order; original weight/cache/head formats;"
+				" fast currently adds no further PP5 approximation\n",
+				values->numerics == NUMERICS_FAST ? "fast" :
+								    "relaxed",
+				values->cmp_order == CMP_ORDER_RELAXED ?
+					"relaxed" :
+					"reference");
+		}
+	}
+	if (ds41f_tp_attention_owner != 0 &&
+	    (values->split != GPU_SPLIT_TP4_PRO ||
+	     values->numerics != NUMERICS_EXACT || ds41f_tp_wire_bf16 != 0)) {
+		(void)fprintf(
+			errors,
+			"attention ownership requires exact TP4 placement\n");
+		return false;
+	}
+	if (ds41f_tp_wire_bf16 != 0 &&
+	    (!is_tensor || values->numerics == NUMERICS_EXACT)) {
+		(void)fprintf(
+			errors,
+			"BF16 wire requires an explicit relaxed TP placement\n");
+		return false;
+	}
+	if (is_tensor &&
+	    (!values->is_generating || values->pro_emulation != 0 ||
+	     values->cmp_order != CMP_ORDER_REFERENCE ||
+	     values->context_tokens < DS41F_CONTEXT_WITHOUT_CANDIDATES ||
+	     values->step_rows > LINEAR_MAXIMUM_ROWS ||
+	     values->speculative < SPECULATIVE_DEVICE)) {
+		(void)fprintf(
+			errors,
+			values->split == GPU_SPLIT_TP4_EXL3 ?
+				"TP4 EXL3 requires reference CMP products, context>=16384,"
+				" decode rows<=8 and DSpark\n" :
+				"TP requires native PRO, reference local CMP products, context>=16384,"
+				" decode rows<=8 and DSpark\n");
+		return false;
+	}
+	return true;
+}
+
+/* --prefill_tail_rows' default applies: TP4_EXL3's tail programs, with one chunk in flight, the exact plan, full
+ * steps, wide rows of at least the tail's, the tensor-core MoE and the trunk MMA */
+static bool tail_program_applies(const struct engine_option_values *values)
+{
+	return values->split == GPU_SPLIT_TP4_EXL3 &&
+	       values->chunks_in_flight == 1u &&
+	       values->prefill_fast_plan == 0 && values->full_steps != 0 &&
+	       values->wide_rows >= DS41F_TAIL_LEAST_WIDE_ROWS &&
+	       ds41f_exl3_tc_moe != 0 && ds41f_tp_trunk_mma != 0;
+}
+
+/* the bounded BATCH scheduling's recipe: the BF16 wire, the column owners and the thin bits */
+static bool bounded_batch_recipe(const struct engine_option_values *values)
+{
+	(void)values;
+	return ds41f_tp_wire_bf16 != 0 && ds41f_tp_ring_column_owners != 0 &&
+	       ds41f_batch_thin_bits != 0;
+}
+
+/* the measured wide expert pass, where its admission allows it: TP4_PRO's exact reference recipe with wide rows */
+static bool wide_experts_recipe(const struct engine_option_values *values)
+{
+	return values->split == GPU_SPLIT_TP4_PRO &&
+	       values->numerics == NUMERICS_EXACT &&
+	       values->pro_emulation == 0 &&
+	       values->cmp_order == CMP_ORDER_REFERENCE &&
+	       values->linear_order == LINEAR_ORDER_REFERENCE &&
+	       values->linear_profile == LINEAR_PROFILE_PRECISION &&
+	       values->wide_rows >= STEP_WIDE_LEAST_ROWS &&
+	       values->wide_rows <= LINEAR_WIDE_MOST_ROWS &&
+	       ds41f_exl3_tc_moe == 0 && ds41f_tp_wire_bf16 == 0 &&
+	       ds41f_tp_code_wire == 0 && ds41f_tp_attention_owner == 0 &&
+	       values->batch_rows[0] == 0 && ds41f_exl3_wide_entry == 0 &&
+	       ds41f_tp_split_overlap == 0 &&
+	       ds41f_tp_full_split_overlap == 0 &&
+	       ds41f_original_chunk_core == 0;
+}
+
+/* the measured BATCH recipe whose costs are the default ones (ds41f_default_batch_*) */
+static bool measured_batch_recipe(const struct engine_option_values *values)
+{
+	return values->split == GPU_SPLIT_TP4_EXL3 &&
+	       ds41f_tp_wire_bf16 == ORDERED_PUSH_BF16 &&
+	       values->speculative == SPECULATIVE_DEVICE &&
+	       values->draft_block == DS41F_DRAFT_BLOCK &&
+	       values->draft_positions == DS41F_DRAFT_BLOCK &&
+	       values->pipeline_steps == 1u && ds41f_exl3_tc_moe == 1u &&
+	       ds41f_tp_trunk_mma == 1u && ds41f_tp_head_mma == 1u &&
+	       ds41f_tp_head_shards == 1u && ds41f_tp_head_stream == 1u &&
+	       ds41f_tp_draft_shards == 1u && ds41f_tp_draft_layers == 1u &&
+	       ds41f_batch_wide_head == 1u && ds41f_batch_draft_rows == 1u &&
+	       ds41f_batch_thin_bits == 1u &&
+	       ds41f_batch_draft_wide == DS41F_DEFAULT_BATCH_DRAFT_WIDE &&
+	       values->linear_order == LINEAR_ORDER_REFERENCE &&
+	       values->cmp_order == CMP_ORDER_REFERENCE &&
+	       ds41f_tp_decode_round_once == 0 &&
+	       ds41f_exl3_expert_rotation == 0 &&
+	       ds41f_exl3_tc_product_blocks == 0 &&
+	       ds41f_tp_trunk_mma_fused == 0 && ds41f_batch_tc_paired == 0 &&
+	       ds41f_batch_row_sets == 0 &&
+	       ds41f_batch_grouped_rows == DS41F_DEFAULT_BATCH_GROUPED_ROWS &&
+	       ds41f_tp_graph_branches == 1u && ds41f_tp_launch_trims == 1u &&
+	       ds41f_batch_core_once >= DS41F_LEAST_MEASURED_BATCH_CORE_ONCE;
+}
+
+/* --prefill_tail_rows: by default where the tail program applies (the widest tail at long wide rows without BATCH);
+ * the bounded BATCH scheduling's prefill_decode_* defaults, only on the measured BATCH serve recipe: THIN, generate,
+ * explicit zero and incompatible plans keep their old values, and every component stays selectable on its own */
+static void scheduling_defaults(const struct engine_option_values *values,
+				struct engine_scheduling *scheduling)
+{
+	scheduling->tail_applies = tail_program_applies(values);
+	if (scheduling->prefill_tail_rows == MODEL_DEFAULT_AUTO)
+		scheduling->prefill_tail_rows =
+			!scheduling->tail_applies ? 0u :
+			values->wide_rows >= DS41F_TAIL_LONG_WIDE_ROWS &&
+					values->batch_rows[0] == 0 ?
+						    DS41F_TAIL_WIDEST_ROWS :
+						    DS41F_TAIL_PROGRAM_ROWS;
+	scheduling->bounded_batch =
+		values->is_serving && values->batch_rows[0] != 0 &&
+		scheduling->tail_applies && values->prefill_first != 0 &&
+		values->wide_rows ==
+			DS41F_PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS &&
+		bounded_batch_recipe(values);
+	if (scheduling->prefill_decode_rows == MODEL_DEFAULT_AUTO)
+		scheduling->prefill_decode_rows =
+			scheduling->bounded_batch ?
+				PREFILL_DECODE_DEFAULT_ROWS :
+				0u;
+	const bool bounded_default = scheduling->bounded_batch &&
+				     scheduling->prefill_decode_rows != 0;
+	if (scheduling->prefill_decode_rounds == MODEL_DEFAULT_AUTO)
+		scheduling->prefill_decode_rounds =
+			bounded_default ? prefill_decode_default_rounds : 1u;
+	if (scheduling->prefill_decode_waiters == MODEL_DEFAULT_AUTO)
+		scheduling->prefill_decode_waiters =
+			bounded_default ? prefill_decode_default_waiters : 0u;
+}
+
+/* --original_wide_experts: the measured wide expert pass, by default only where its admission allows it; an
+ * explicit zero keeps the slab path (generated axis recipes too) */
+static void knob_defaults(const struct engine_option_values *values,
+			  const uint32_t *given_counts)
+{
+	for (uint32_t row = 0; row < DS41F_NUMBER_OPTIONS; row++)
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_original_wide_experts &&
+		    given_counts[row] == 0 && wide_experts_recipe(values))
+			ds41f_original_wide_experts = 1;
+}
+
+/* Off TP4_EXL3, where its defaults were measured: --batch_core_once's earlier default unless given */
+static void unmeasured_split_defaults(const uint32_t *given_counts)
+{
+	for (uint32_t row = 0; row < DS41F_NUMBER_OPTIONS; row++)
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_batch_core_once &&
+		    given_counts[row] == 0)
+			ds41f_batch_core_once =
+				DS41F_DEFAULT_OTHER_BATCH_CORE_ONCE;
+}
+
+/* serve's one-session text: the exact reference reserves no prefill */
+static const char *one_session_unreserved(void)
+{
+	return ds41f_official_reference != 0 ?
+		       "" :
+		       " without --prefill_first or --prefill_order";
+}
+
+/* its words of the program limits: the exact reference's head rows and recipe */
+static void limits_words(struct program_limits *limits)
+{
+	limits->official_hc_rows = ds41f_official_hc_rows;
+	limits->official_reference = ds41f_official_reference;
+}
+
+static uint32_t expert_rotation(void)
+{
+	return ds41f_exl3_expert_rotation;
+}
+
+/* BATCH's step costs: the measured ones, on the recipe and the BATCH programs they were measured on */
+static void batch_cost_defaults(const struct engine_option_values *values,
+				uint32_t batch_step_us[PROGRAM_BATCH_COSTS])
+{
+	if (measured_batch_recipe(values) &&
+	    memcmp(values->batch_rows, ds41f_default_batch_rows,
+		   sizeof(values->batch_rows)) == 0 &&
+	    memcmp(values->batch_verifiers, ds41f_default_batch_verifiers,
+		   sizeof(values->batch_verifiers)) == 0)
+		(void)memcpy(batch_step_us, ds41f_default_batch_step_us,
+			     sizeof(ds41f_default_batch_step_us));
+}
+
+_Static_assert(DS41F_NUMBER_OPTIONS <= MODEL_NUMBER_OPTIONS_MOST,
+	       "its rows fit the cli's scan");
+
+const struct model_options_operations ds41f_options_operations = {
+	.options = ds41f_number_options,
+	.option_count = DS41F_NUMBER_OPTIONS,
+	.splits = ds41f_splits,
+	.tensor_core_moe_selected = tensor_core_moe_selected,
+	.cold_prefix_qualified = cold_prefix_qualified,
+	.batch_selected = batch_selected,
+	.one_session_knob = one_session_knob,
+	.startup_status = startup_status,
+	.tail_program_applies = tail_program_applies,
+	.bounded_batch_recipe = bounded_batch_recipe,
+	.wide_experts_recipe = wide_experts_recipe,
+	.measured_batch_recipe = measured_batch_recipe,
+	.scheduling_defaults = scheduling_defaults,
+	.knob_defaults = knob_defaults,
+	.batch_cost_defaults = batch_cost_defaults,
+	.usage_pieces = ds41f_usage_lines,
+	.knob_help_preface = ds41f_knob_help_preface,
+	.knob_help = ds41f_knobs,
+	.knob_help_count = sizeof(ds41f_knobs) / sizeof(ds41f_knobs[0]),
+	.axis_profiles = &ds41f_axis_profiles,
+	.device_draft_place_step =
+		"place DSpark (layers 37-39, head and draft need one card: --layout / --card_order)",
+	.refusal_groups = { [MODEL_REFUSALS_CAPTURE] = ds41f_capture_refusals,
+			    [MODEL_REFUSALS_STAGING] = ds41f_staging_refusals,
+			    [MODEL_REFUSALS_RECIPE] = ds41f_recipe_refusals,
+			    [MODEL_REFUSALS_TILE] = ds41f_tile_refusals,
+			    [MODEL_REFUSALS_TENSOR] = ds41f_tensor_refusals,
+			    [MODEL_REFUSALS_PREFIX] = ds41f_prefix_refusals },
+	.device_draft_plan_step =
+		"plan DSpark (layers 37-39, head and draft need one card: --layout / --card_order)",
+	.prefill_schedule = &ds41f_prefill_schedule,
+	.tensor_core_moe_ranks = DS41F_TP4_RANKS,
+	.unmeasured_split_defaults = unmeasured_split_defaults,
+	.written_groups = { [MODEL_WRITTEN_BATCH_SESSIONS] =
+				    ds41f_batch_sessions_refusals,
+			    [MODEL_WRITTEN_EXL3_REFERENCE] =
+				    ds41f_exl3_reference_refusals,
+			    [MODEL_WRITTEN_REFERENCE] =
+				    ds41f_reference_refusals },
+	.one_session_unreserved = one_session_unreserved,
+	.limits_words = limits_words,
+	.expert_rotation = expert_rotation,
+};

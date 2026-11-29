@@ -8,6 +8,7 @@
 | [Server profiles](models/deepseek_v41_flash/SERVER_PROFILES.md) | Original exact, original balanced and EXL3 balanced; all 169 serve option spellings. |
 | [Prometheus metrics](METRICS.md) | Optional endpoint, authentication policy, metric families and label keys. |
 | [User manual](USAGE.md) | Commands, HTTP API, sampling, sessions, advanced knobs and client templates. |
+| [Serving manual](models/deepseek_v41_flash/SERVING.md) | DeepSeek-V4.1-Flash's placements, quick starts, per-split axis values, own knobs, recipes and compact serve-flag reference. |
 | [Model data](models/deepseek_v41_flash/MODEL_DATA.md) | Hugging Face revisions, input manifests, tokenizer, pack and EXL3-map preparation. |
 | [Full comparison matrix](models/deepseek_v41_flash/results/COMPARISON_MATRIX.md) | All component/benchmark/profile rows and dated comparisons. |
 | [Benchmark methods](models/deepseek_v41_flash/results/BENCHMARKS.md) | Rates, sample counts, qualification limits and implementation citations. |

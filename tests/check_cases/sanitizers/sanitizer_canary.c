@@ -17,15 +17,16 @@
 static int racing_total = 0;
 
 /* Address sanitizer. The pointer is read back through a volatile, so the compiler does not know the size of what
- * it points at and only the address sanitizer can see the write. */
+ * it points at, and the write goes through a pointer to volatile, so it is never dropped as dead before the free (gcc
+ * 14 at -O1 dropped it): only the address sanitizer can see the write. */
 static void heap_overflow(void)
 {
     volatile size_t first_byte_past_the_block = BLOCK_BYTE_COUNT;
     char *volatile block = malloc(BLOCK_BYTE_COUNT);
-    char *first_byte = block;
+    volatile char *first_byte = block;
     if (first_byte != NULL) {
         first_byte[first_byte_past_the_block] = '\0';
-        free(first_byte);
+        free(block);
     }
 }
 

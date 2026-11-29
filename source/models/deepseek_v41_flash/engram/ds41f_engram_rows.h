@@ -19,6 +19,7 @@
 #include "engine/backend/backend_seam.h"
 #include "ds41f_engram_rows_records.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "common/status.h"
 
 struct ds41f_engram_rows_kernels {

@@ -24,7 +24,7 @@
  *     view, a fused program whose join stores no row sums, positions beyond the capture's, a free run with a layer
  *     left out, a break of layer 0; a writer's record given twice, a slab put before the one ahead of it, again, or
  *     beyond a record.
- *   - The model's own program (model_v41_program.c) for the five cards of first_token_plan.md 1.3, from the tables of
+ *   - The model's own program (ds41f_program_walk.c) for the five cards of first_token_plan.md 1.3, from the tables of
  *     its pack (ds41f_test_pack.h) on cards in host memory: the view reads it whole (each layer's sites around its
  *     router on its card's streams and carried pre, the n-gram gates of layers 1 and 14 before them; the embedding on
  *     its card, the head on the result card, their records on the streams their cards hand on) and its hand-offs fit
@@ -43,11 +43,13 @@
 #include "support/capture_writer.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/support/ds41f_program_view.h"
 #include "models/deepseek_v41_flash/support/ds41f_teacher_forced.h"
 #include "models/deepseek_v41_flash/support/ds41f_teacher_forced_synthetic.h"
+#include "models/deepseek_v41_flash/hyper_connection/ds41f_expert_join_records.h"
+#include "models/model_registry.h"
 
 #define CARDS DS41F_TEST_SYNTHETIC_CARDS
 #define LAYERS DS41F_TEST_SYNTHETIC_LAYERS
@@ -329,17 +331,16 @@ static void test_model_program(uint32_t result_class)
 {
     static uint32_t card_of_unit[DS41F_TEST_MODEL_V41_UNIT_COUNT];
     const struct program_limits limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
-					 1,
-					 1,
-					 STATE_WIDTH_16,
-					 LINEAR_PROFILE_PRECISION,
-					 LINEAR_ORDER_FIXED,
-					 CMP_ORDER_REFERENCE,
-					 0,
-					 0,
-					 0 };
+					   1,
+					   1,
+					   STATE_WIDTH_16,
+					   LINEAR_PROFILE_PRECISION,
+					   LINEAR_ORDER_FIXED,
+					   CMP_ORDER_REFERENCE,
+					   0,
+					   { { 0, 0 } } };
     const struct model_program_operations *const model =
-	    model_operations_of(DS41F_MODEL_NAME);
+	    model_registry_program(DS41F_MODEL_NAME);
     struct device_card *cards[DS41F_TEST_CARDS] = { NULL };
     struct card_description_record descriptions[DS41F_TEST_CARDS];
     struct pack_record *pack = NULL;
@@ -373,14 +374,17 @@ static void test_model_program(uint32_t result_class)
         ds41f_test_model_v41_five_cards(card_of_unit, 0, 0);
     }
     held = held &&
-	   load_layout_create(pack, card_of_unit, DS41F_TEST_MODEL_V41_UNIT_COUNT,
-			      DS41F_TEST_CARDS, &layout) == STATUS_OK &&
-	   model->plan_create(pack, layout, &limits, &plan) == STATUS_OK &&
-	   model->program_prepare(plan, backend, cards, descriptions,
-				  PROGRAM_THIN, 1, &program) == STATUS_OK &&
+	   load_layout_create(pack, card_of_unit,
+			      DS41F_TEST_MODEL_V41_UNIT_COUNT, DS41F_TEST_CARDS,
+			      &layout) == STATUS_OK &&
+	   ds41f_plan_create(pack, layout, &limits, &plan) == STATUS_OK &&
+	   model->program_prepare((const void *)plan, backend, cards,
+				  descriptions, PROGRAM_THIN, 1,
+				  &program) == STATUS_OK &&
 	   ds41f_test_program_view_create(backend, cards, descriptions, program,
-				    DS41F_LAYERS, (1ull << DS41F_LAYERS) - 1u,
-				    &view) == STATUS_OK;
+					  DS41F_LAYERS,
+					  (1ull << DS41F_LAYERS) - 1u,
+					  &view) == STATUS_OK;
     expect(held, "the model's program for the five cards is made and the view reads it");
     if (held) {
 	    const struct program_card_record *const first =
@@ -413,7 +417,7 @@ static void test_model_program(uint32_t result_class)
         model->program_destroy(program);
     }
     if (plan != NULL) {
-        model->plan_destroy(plan);
+	    model->plan_destroy((void *)plan);
     }
     load_layout_destroy(layout);
     for (uint32_t card = 0; card < DS41F_TEST_CARDS; card++) {

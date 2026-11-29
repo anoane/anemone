@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_host_experts_test: DeepSeek-V4.1-Flash with routed experts in host memory (model_v41.h,
- * model_v41_program.c, model_seam.h's expert pauses), on packs of the model's names and shapes held as tables only
- * (ds41f_test_pack.h) and the backend in host memory, against the same placement with every expert on the cards.
+ * ds41f_host_experts_test: DeepSeek-V4.1-Flash with routed experts in host memory (ds41f_plan.h,
+ * ds41f_program_experts.c, model_program.h's expert pauses), on packs of the model's names and shapes held as tables
+ * only (ds41f_test_pack.h) and the backend in host memory, against the same placement with every expert on the cards.
  *
  *   - The five cards of first_token_plan.md 1.3, with the last HOST_EXPERTS experts of layer HOST_LAYER (card 0) and
  *     every expert of layer ALL_HOST_LAYER (the last card) in host memory: those two cards begin their state with
@@ -34,11 +34,15 @@
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
 #include "support/engram_pack.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
+#include "models/model_registry.h"
 
 #define CARDS DS41F_TEST_MODEL_V41_CARDS
 #define PRO_CARD (CARDS - 1u)
@@ -69,15 +73,14 @@ static const uint32_t paused_layers[PAUSED_LAYERS] = {HOST_LAYER, ALL_HOST_LAYER
 static const uint32_t first_host_expert[PAUSED_LAYERS] = {EXPERTS - HOST_EXPERTS, 0};
 static const char *const matrix_names[MATRICES] = {"w1.weight", "w3.weight", "w2.weight"};   /* gate, up, down */
 static const struct program_limits limits = { CONTEXT,
-					    ROWS,
-					    SESSIONS,
-					    STATE_WIDTH_16,
-					    LINEAR_PROFILE_PRECISION,
-					    LINEAR_ORDER_FIXED,
-					    CMP_ORDER_REFERENCE,
-					    0,
-					    0,
-					    0 };
+					      ROWS,
+					      SESSIONS,
+					      STATE_WIDTH_16,
+					      LINEAR_PROFILE_PRECISION,
+					      LINEAR_ORDER_FIXED,
+					      CMP_ORDER_REFERENCE,
+					      0,
+					      { { 0, 0 } } };
 /* What a refusal case changes in the layout: nothing; the extent of the last expert's down and up moved to end where
  * its gate (moved into the extent before) begins; that extent moved behind the host arena. */
 enum layout_change { LAYOUT_SAME, LAYOUT_REORDERED, LAYOUT_BEYOND };
@@ -510,8 +513,9 @@ static void expect_slots_apart(const struct ds41f_plan *plan,
 				  STATUS_INVALID_ARGUMENT :
 				  step_driver_create(&test_host_memory_backend,
 						     cards, pointers, PROGRAMS,
-						     engram, WAIT_LIMIT,
-						     &driver),
+						     engram,
+						     &test_step_model_numbers,
+						     WAIT_LIMIT, &driver),
 			  STATUS_INVALID_ARGUMENT,
 			  "the step driver refuses the programs");
 	    capture_end_expecting("step driver: refused");
@@ -530,7 +534,7 @@ static void test_programs(const struct pack_record *pack,
     static const uint32_t row_counts[] = {1u, ROWS};
     struct load_layout *layout = NULL, *base_layout = NULL;
     const struct model_program_operations *const model =
-	    model_operations_of(DS41F_MODEL_NAME);
+	    model_registry_program(DS41F_MODEL_NAME);
     struct execution_program *programs[COUNT_OF(row_counts)] = { NULL },
 			     *base_programs[COUNT_OF(row_counts)] = { NULL };
     context_text = "the programs";
@@ -538,15 +542,15 @@ static void test_programs(const struct pack_record *pack,
     struct ds41f_plan *const base = plan_of(pack, false, &base_layout);
     cards_open(cards, descriptions);
     for (uint32_t index = 0; model != NULL && plan != NULL && base != NULL && index < COUNT_OF(row_counts); index++) {
-	    expect_status(
-		    model->program_prepare(plan, &test_host_memory_backend,
-					   cards, descriptions, PROGRAM_THIN,
-					   row_counts[index], &programs[index]),
-		    STATUS_OK, "the program is made");
 	    expect_status(model->program_prepare(
-				  base, &test_host_memory_backend, cards,
-				  descriptions, PROGRAM_THIN, row_counts[index],
-				  &base_programs[index]),
+				  (const void *)plan, &test_host_memory_backend,
+				  cards, descriptions, PROGRAM_THIN,
+				  row_counts[index], &programs[index]),
+			  STATUS_OK, "the program is made");
+	    expect_status(model->program_prepare(
+				  (const void *)base, &test_host_memory_backend,
+				  cards, descriptions, PROGRAM_THIN,
+				  row_counts[index], &base_programs[index]),
 			  STATUS_OK,
 			  "the program without host experts is made");
 	    const struct execution_program *const program = programs[index],
@@ -579,7 +583,8 @@ static void test_programs(const struct pack_record *pack,
 		    step_driver_create(
 			    &test_host_memory_backend, cards,
 			    (const struct execution_program *const *)programs,
-			    COUNT_OF(row_counts), engram, WAIT_LIMIT, &driver),
+			    COUNT_OF(row_counts), engram,
+			    &test_step_model_numbers, WAIT_LIMIT, &driver),
 	    STATUS_OK, "the step driver takes the programs");
     step_driver_destroy(driver);
     if (programs[0] != NULL && programs[1] != NULL && plan != NULL) {

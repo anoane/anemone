@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * step.h: the step driver, which runs a model's programs (model_seam.h) one step at a time and knows no model.
+ * step.h: the step driver, which runs a model's programs (model_program.h) one step at a time and knows no model.
  *
  * Contract:
  *   - create takes thin programs that program_prepare made from one plan, for distinct row counts (a step runs the
  *     one of the fewest rows that holds it), each with the first's segments (but for their launches) and hand-offs;
- *     wide ones (model_seam.h): each the front of the first program, a thin one, in segments and hand-offs, run by a
+ *     wide ones (model_program.h): each the front of the first program, a thin one, in segments and hand-offs, run by a
  *     front step of exactly its rows; and full ones: all of it but its head, less the hand-offs of no entry ratio
  *     behind their last segment, which only the head reads (cone programs are STATUS_UNSUPPORTED until the
  *     device-driven driver of wide_prefill.md). It checks them against one
@@ -39,9 +39,9 @@
  *   - Every slot starts at seed 0, temperature 0 and top_p 1; these, and settings set later, reach the card that
  *     samples with the next step (with a pipeline: the next step that samples).
  *   - Deferred mirrors. A front step leaves to a mirror sync each hand-off of an entry ratio behind a segment of its
- *     front that goes to a card running a segment of the front before it and none behind it there (DeepSeek-V4.1-
- *     Flash: layer 20's pool entries and keys going back to the cards of earlier front layers in an interleaved
- *     layout), where all of them leave one card behind one segment; state flows forward (model_seam.h), so nothing a
+ *     front that goes to a card running a segment of the front before it and none behind it there (for
+ *     example: layer 20's pool entries and keys going back to the cards of earlier front layers in an interleaved
+ *     layout), where all of them leave one card behind one segment; state flows forward (model_program.h), so nothing a
  *     front step runs reads them. Each session keeps the range of positions its front steps wrote since its last
  *     sync. A step of other rows first syncs the range of each of its sessions behind which its own rows lie (once:
  *     the range is then empty), from the card they leave to each card they go to, in pieces through the session block
@@ -49,7 +49,7 @@
  *     leaving card's visit that those hand-offs follow, the cards they go to standing still. A snapshot's save syncs
  *     its session first; a load leaves its session synced. A layout whose hand-offs back go to no such card defers
  *     nothing.
- *   - Expert pauses (model_seam.h): create holds each to its segment, card and arena, a card's slots to be the same
+ *   - Expert pauses (model_program.h): create holds each to its segment, card and arena, a card's slots to be the same
  *     in all its pauses, at least jobs_per_row times the program's rows and apart from every area and copy above on
  *     that card, the pauses to name the host experts in order, each once, and every program's pauses and host
  *     experts to be the first's. step_host_experts_attach copies every host expert they name out of the host
@@ -75,9 +75,10 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/engram/engram.h"
-#include "engine/program/model_seam.h"
+#include "engine/program/program_records.h"
 #include "common/status.h"
 #include "engine/program/step_records.h"
+#include "engine/program/program_attach.h"
 
 #define STEP_MOST_PINNED_EXPERT_BYTES \
 	(64ull << 30u) /* page-locked host experts: a 64 GiB card's worth */
@@ -86,12 +87,14 @@
 struct step_driver;
 
 /* programs: program_count of 1 or more; cards: their card_count entries, numbered as theirs. engram: NULL for
- * programs that read no n-gram rows. On failure driver_out is untouched and nothing is left allocated. */
+ * programs that read no n-gram rows. model: the model's numbers, copied (a kept granule that is no power of two is
+ * STATUS_INVALID_ARGUMENT). On failure driver_out is untouched and nothing is left allocated. */
 MUST_CHECK result_status step_driver_create(
 	const struct backend_operations *backend,
 	struct device_card *const *cards,
 	const struct execution_program *const *programs, uint32_t program_count,
-	const struct engram_record *engram, uint64_t wait_limit_nanoseconds,
+	const struct engram_record *engram,
+	const struct step_model_numbers *model, uint64_t wait_limit_nanoseconds,
 	struct step_driver **driver_out);
 void step_driver_destroy(struct step_driver *driver); /* accepts NULL */
 
@@ -104,10 +107,6 @@ void step_driver_destroy(struct step_driver *driver); /* accepts NULL */
  * any session, including headless prompt rows. Distinct owners retain ordinary readiness. This supplements all
  * original visit leases; it does not permit a bank's slot to be reused until every card and finish retire it.
  * Refusal publishes nothing, queues no work, and leaves the driver unchanged. */
-struct step_flight_programs {
-	const struct execution_program *const *programs;
-	const struct execution_program *const *image_programs;
-};
 MUST_CHECK result_status step_flight_programs_attach(
 	struct step_driver *driver, const struct step_flight_programs *banks,
 	uint32_t bank_count, uint32_t program_count,
@@ -125,18 +124,6 @@ MUST_CHECK result_status step_flight_programs_attach(
  * Queue depth is host admission capacity; this mode promises no GPU overlap.
  * Missing/malformed/late attachment is INVALID_ARGUMENT. A failed driver answers its failure. No work is queued.
  */
-#define STEP_NO_COMPANION UINT32_MAX
-struct step_companion_pair {
-	uint32_t first_segment;
-	uint32_t second_segment;
-};
-struct step_companion_program {
-	const struct execution_program *program;
-	const struct step_companion_pair *pairs;
-	uint32_t pair_count;
-	uint32_t reserved_zero;
-	uint64_t arithmetic_identity;
-};
 MUST_CHECK result_status step_companions_attach(
 	struct step_driver *driver,
 	const struct step_companion_program *programs, uint32_t program_count);
@@ -166,7 +153,7 @@ MUST_CHECK result_status step_launchers_start(struct step_driver *driver);
 MUST_CHECK result_status step_engram_share(struct step_driver *driver);
 
 /* Before the first step, a BATCH driver: verifiers[program] (program_count, the driver's) the drafting sessions a step
- * of that BATCH program may hold, as its draft walks were prepared (ds41f_tp_program.h batch_verifiers); a step
+ * of that BATCH program may hold, as its draft walks were prepared (the model's batch_verifiers); a step
  * that draws then takes the fewest-row BATCH program holding its rows and its drafting sessions. 0 for a program not
  * BATCH. A second attach, a driver not BATCH or a count above the sessions is STATUS_INVALID_ARGUMENT. */
 MUST_CHECK result_status step_batch_verifiers_attach(struct step_driver *driver,
@@ -215,7 +202,8 @@ MUST_CHECK result_status step_graphs_prepare(struct step_driver *driver);
  * Optional, once before any step and after graphs. Companion groups use one coordinator and serial whole flights
  * (above); ordinary programs use the per-card workers described here. Up to depth
  * (2 to STEP_PIPELINE_MOST) of them at once: each takes its card's next ready task, a step's visit of the card
- * (model_seam.h), of the oldest step, so a card visited twice a step runs a later step's first visit while an earlier
+ * (model_program.h), of the oldest step, so a card visited twice a step runs a later step's first visit while an
+ * earlier
  * step's second waits for its inputs (step_pipeline.c: the order, the leases and why it cannot deadlock). A hand-off
  * goes down by its source's worker behind the run that writes it and up by its destination's before the visit that
  * reads it, behind the source's mark, through the staging of the step's slot. Steps may end out of order; a finish
@@ -261,7 +249,7 @@ MUST_CHECK result_status step_round_take_for_session(
 /* The admitted device draft block's positions; 0 without a device drafter or with a NULL driver. */
 uint32_t step_draft_positions(const struct step_driver *driver);
 
-/* Snapshots of a session (model_seam.h's session ranges), for the front end to keep and give back: the bytes of
+/* Snapshots of a session (model_program.h's session ranges), for the front end to keep and give back: the bytes of
  * the first token_count tokens, each identity once in identity order. A save writes them through write in pieces, a
  * load reads them through read into every range of each identity; the slot then holds token_ids as its committed
  * tokens (a failed load: none). A function that answers false fails the call with STATUS_INPUT_OUTPUT_ERROR.
@@ -310,7 +298,7 @@ MUST_CHECK result_status step_session_discard(struct step_driver *driver,
 					      uint32_t session_slot);
 /* What a snapshot fits: the arithmetic of the limits and every identity's units, not the cards they lie on. */
 uint64_t step_session_identity(const struct step_driver *driver);
-/* Transient prompt-end windows (model_seam.h). No allocation, only same-card copies, with no step in flight.
+/* Transient prompt-end windows (model_program.h). No allocation, only same-card copies, with no step in flight.
  * Every submitted step, including other slots' visits, must be finished. Copies and their waits complete before
  * returning, while no worker owns a card; a later submit may then visit any card again.
  * Save copies the min(boundary, window_rows) rows before boundary; restore copies them back into their ring slots.
@@ -324,13 +312,13 @@ MUST_CHECK result_status step_checkpoint_save(struct step_driver *driver,
 MUST_CHECK result_status step_checkpoint_restore(struct step_driver *driver,
 						 uint32_t session_slot,
 						 uint32_t boundary);
-/* The rows at a prompt's end its programs run whole while front steps carry the others (model_seam.h); 0: none. */
+/* The rows at a prompt's end its programs run whole while front steps carry the others (model_program.h); 0: none. */
 uint32_t step_cone_rows(const struct step_driver *driver);
-/* The rows of its largest wide program (model_seam.h): a front step of exactly that many runs it; 0: none. */
+/* The rows of its largest wide program (model_program.h): a front step of exactly that many runs it; 0: none. */
 uint32_t step_wide_rows(const struct step_driver *driver);
 /* The rows of its largest program of kind (wide, full or explicit batch) of at most most_rows; 0: none. A front step of
  * exactly a wide program's rows runs it; a step of exactly a full program's rows, none a front row and none with
- * logits, runs that and answers no token (a full program has no head, model_v41_program.c). */
+ * logits, runs that and answers no token (a full program has no head, the model's builder). */
 uint32_t step_chunk_rows(const struct step_driver *driver,
 			 enum program_kind kind, uint32_t most_rows);
 /* The committed token at position of a session, for its submitter's thread (a cone run again, front_end_seam.h);

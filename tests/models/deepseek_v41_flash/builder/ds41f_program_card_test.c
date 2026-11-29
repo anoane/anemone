@@ -8,9 +8,9 @@
  *   - Words: with a capture folder of stepwise_capture.py --frequencies, its records
  *     frequencies.theta_10000.words and frequencies.theta_160000.words (the tensor torch.outer receives, formed on
  *     the card as the reference builds its model) must be ds41f_frequency_words bit for bit; a word that
- *     differs is printed with both bits and FAILS the test (model_v41.c holds the captured words as a table: the
- *     host's expression was a place off in two). Without a folder, as `make card_tests` runs every card test, it
- *     says no words were compared.
+ *     differs is printed with both bits and FAILS the test (ds41f_rope_frequencies.c holds the captured words as a
+ *     table: the host's expression was a place off in two). Without a folder, as `make card_tests` runs every card
+ *     test, it says no words were compared.
  *   - State: on every card, arena_initialise of a plan of one card, behind 64 KiB that stand for weights: 40 MiB of
  *     state over bytes the card held before, its zeros written by the fill kernel on the card and its image (a
  *     pattern) uploaded; the card's digest of the whole state must be the host's, and the state downloaded back the
@@ -34,7 +34,7 @@
 #include "common/hooks.h"
 #include "common/status.h"
 #include "support/capture_reader.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 
 #define TEST_TIME_LIMIT_SECONDS 900             /* the alarm ends the test here, whatever the driver does */
 #define WAIT_LIMIT_NANOSECONDS 120000000000ull  /* two minutes: far above 40 MiB over any link */

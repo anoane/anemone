@@ -15,15 +15,11 @@
  */
 #include "dense_linear_records.h"
 #include "engine/program/step_records.h"
+#include "head_mma_records.h"
 
 #include <cuda_bf16.h>
 #include <stdint.h>
 
-#define HEAD_MMA_THREADS 256
-#define HEAD_MMA_WARPS (HEAD_MMA_THREADS / 32)
-#define HEAD_MMA_TILE_OUTPUTS 16
-#define HEAD_MMA_BLOCK_OUTPUTS (HEAD_MMA_WARPS * HEAD_MMA_TILE_OUTPUTS)
-#define HEAD_MMA_STEP_INPUTS 32
 #define HEAD_MMA_DEPTH 4
 #define HEAD_MMA_MOST_GROUPS 8 /* 64 rows: 8 n8 groups */
 /* the m16n8k16 instruction's lanes: lane = 4 g + t (g its column, t its quad), d0, d1 of output g and rows 2 t, 2 t + 1
@@ -332,8 +328,6 @@ HEAD_MMA_FORM(head_mma_64_s4, TWO_ROW_GROUPS, HEAD_MMA_MOST_GROUPS,
 /* --tp_router_mma: the router of 9 to 64 rows by split-K (dense_linear_records.h's router_mma_arguments). A
  * warp owns one (tile of 16 outputs, split of the 32-input steps) item, ROUTER_MMA_WARPS a block, head_mma's sums over
  * its steps, its FP32 partials [split][row][output]; the reduce adds the splits from +0 in ascending order. */
-#define ROUTER_MMA_WARPS 4
-#define ROUTER_MMA_REDUCE_THREADS 256
 
 /* split_rows: the rows of a split's partials (the launch's); first_row: dense's rows' first among them. */
 template <int groups>

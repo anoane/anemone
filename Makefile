@@ -48,13 +48,38 @@ SM_80_ONLY_KERNEL_SOURCES :=
 NATIVE_ONLY_KERNEL_SOURCES :=
 REGISTER_CHECKED_INSTANCES :=
 WIDE_SLICE_INSTANCES :=
-include $(call find_files,source,%/module.mk)
-HEADERS := $(call by_name,$(call find_files,source,%.h) $(filter-out $(CASES)/%,$(call find_files,tests,%.h)))
+# The build's models: MODELS, by default every model folder below source/models (a module.mk beside it) in their names'
+# order, the first the default model; `make MODELS=` builds none (no_models). A model folder not in MODELS, and its
+# tests, are neither compiled, linked nor tested: in_build leaves them out of every list, its module.mk included.
+MODEL_FOLDERS := $(sort $(patsubst %/module.mk,%,$(wildcard source/models/*/module.mk)))
+MODELS ?= $(notdir $(MODEL_FOLDERS))
+OTHER_MODELS := $(filter-out $(addprefix source/models/,$(MODELS)),$(MODEL_FOLDERS))
+in_build = $(filter-out $(foreach model,$(OTHER_MODELS),$(model)/% $(patsubst source/%,tests/%,$(model))/%),$(1))
+# A model folder outside source/models (make second_model's stub, below tests/check_cases/): MODEL_DIRECTORY_<model>,
+# read only when MODELS names the model; its module.mk, headers and sources join the build's as a model folder's do.
+MODEL_DIRECTORIES := $(foreach model,$(MODELS),$(MODEL_DIRECTORY_$(model)))
+# Its tests, outside tests/models: MODEL_TEST_DIRECTORY_<model>, read only when MODELS names the model; each
+# <name>_test.c there a test program, as below tests/.
+MODEL_TEST_DIRECTORIES := $(foreach model,$(MODELS),$(MODEL_TEST_DIRECTORY_$(model)))
+model_directory_files = $(foreach folder,$(MODEL_DIRECTORIES),$(call find_files,$(folder),$(1)))
+include $(call in_build,$(call find_files,source,%/module.mk)) $(addsuffix /module.mk,$(MODEL_DIRECTORIES))
+HEADERS := $(call by_name,$(call in_build,$(call find_files,source,%.h) \
+    $(filter-out $(CASES)/%,$(call find_files,tests,%.h))) $(call model_directory_files,%.h))
 PROGRAM_SOURCE := source/main.c
-HOST_SOURCES := $(call by_name,$(filter-out $(PROGRAM_SOURCE),$(call find_files,source,%.c)))
-TEST_PROGRAM_SOURCES := $(call by_name,$(filter-out $(CASES)/%,$(call find_files,tests,%_test.c)))
-TEST_SUPPORT_SOURCES := $(call by_name,$(filter-out $(TEST_PROGRAM_SOURCES) $(CASES)/%,$(call find_files,tests,%.c)))
-KERNEL_SOURCES := $(call by_name,$(call find_files,source,%.cu))
+HOST_SOURCES := $(call by_name,$(filter-out $(PROGRAM_SOURCE),$(call in_build,$(call find_files,source,%.c))) \
+    $(call model_directory_files,%.c))
+MODEL_QUALITY_CASES := $(foreach model,$(MODELS),$(MODEL_QUALITY_CASES_$(model)))
+TEST_PROGRAM_SOURCES := $(call by_name,$(call in_build,$(filter-out $(CASES)/%,$(call find_files,tests,%_test.c))) \
+    $(foreach folder,$(MODEL_TEST_DIRECTORIES),$(call find_files,$(folder),%_test.c)))
+TEST_SUPPORT_SOURCES := $(call by_name,$(call in_build,$(filter-out $(TEST_PROGRAM_SOURCES) $(CASES)/% \
+    $(MODEL_QUALITY_CASES),\
+    $(call find_files,tests,%.c))))
+KERNEL_SOURCES := $(call by_name,$(call in_build,$(call find_files,source,%.cu)))
+# The models of MODELS as one C list (tools/build/write_model_list.sh: <prefix>_model_entry each, in MODELS' order),
+# and their PROMPT_FORMATS and PRETOKENIZERS as two more, linked into every program as the kernel table is:
+# models/model_registry.h, models/model_prompt.h and engine/input/tokenizer/tokenizer.h read them. One file for the
+# four builds.
+MODEL_LIST := $(BUILD)/model_list.c
 # The kernel modules as one C table (tools/build/embed_kernel_images.c), linked into every program: the release set
 # into profile and release, the checked set into debug and thread (see Kernels).
 KERNEL_SET_debug := kernels_checked
@@ -84,6 +109,12 @@ TEST_INCLUDE_FLAGS := -iquote tests
 COMMON_FLAGS := -std=c11 $(SYSTEM_LEVEL) $(INCLUDE_FLAGS) -march=$(HOST_ARCHITECTURE) -ffp-contract=off -pthread \
                 $(WARNINGS)
 DEPENDENCY_FLAGS := -MMD -MP
+# The compile-time firewall (DESIGN_v2 section 1.4): a model's numbers header refuses a unit without the model's unit
+# macro (its module.mk's MODEL_UNIT_DEFINE_<model>), which only the model's own objects and kernel modules define,
+# and its module.mk's MODEL_UNIT_GUESTS_<model> (the generic units and headers that still reach them). UNIT_FLAGS is
+# the object and kernel recipes', recursively expanded: the pattern-specific rules of the firewall section set it.
+UNIT_FLAGS =
+MODEL_UNIT_DEFINES := $(foreach model,$(MODELS),$(if $(MODEL_UNIT_DEFINE_$(model)),-D$(MODEL_UNIT_DEFINE_$(model))))
 # The CUDA driver library: part of the driver, not of the toolkit.
 LIBRARIES := -lcuda -lm
 
@@ -108,7 +139,7 @@ HARDENED_LINK := -pie -Wl,-z,relro,-z,now,-z,noexecstack
 # -fno-tree-vectorize: gcc 15.2's vectorizer (-O3 -flto -march=znver4) miscompiled host loops of the program builder
 # on 25 October 2026: a release build dropped QUERY_NORMED's chunk offset in rows_select (every slab of a full program
 # read slab 0's normed queries; seen under gdb), where -O1, the profile build and this flag computed it right
-# (PLAN_0.2_ALPHA.md section 9). The host code is control, not arithmetic: no loop of it needs the vectorizer, and a
+# (the 0.2 plan of 25-26 Oct 2026, section 9). The host code is control, not arithmetic: no loop of it needs the vectorizer, and a
 # silent wrong answer costs more than any of them saves. The kernels are nvcc's.
 OPTIMISED := -O3 -fno-tree-vectorize -flto=auto -fno-plt -DNDEBUG $(HARDENING)
 
@@ -138,7 +169,8 @@ all: release
 # An object depends on its source, on every header it included (the .d file the compiler writes beside it) and on
 # this Makefile: a changed flag rebuilds everything, and no check passes on objects of the flags before.
 define BUILD_RULES
-ENGINE_OBJECTS_$(1) := $$(patsubst %.c,$(BUILD)/$(1)/%.o,$$(HOST_SOURCES) $(BUILD)/$$(KERNEL_SET_$(1))/kernel_images.c)
+ENGINE_OBJECTS_$(1) := $$(patsubst %.c,$(BUILD)/$(1)/%.o,$$(HOST_SOURCES) $(BUILD)/$$(KERNEL_SET_$(1))/kernel_images.c \
+    $(MODEL_LIST))
 TEST_SUPPORT_OBJECTS_$(1) := $$(patsubst %.c,$(BUILD)/$(1)/%.o,$$(TEST_SUPPORT_SOURCES))
 TEST_PROGRAMS_$(1) := $$(foreach test,$$(TEST_PROGRAM_SOURCES),$(BUILD)/$(1)/$$(basename $$(notdir $$(test))))
 PROGRAM_$(1) := $(BUILD)/$(1)/anemone
@@ -146,10 +178,10 @@ $(1): $$(TEST_PROGRAMS_$(1)) $$(PROGRAM_$(1))
 $(BUILD)/$(1)/source/engine/cli/cli_axes.o: generated/engine/cli/cli_axes.inc
 $(BUILD)/$(1)/%.o: %.c Makefile
 	@mkdir -p $$(dir $$@)
-	$$(CC) $$(COMMON_FLAGS) $$(COMPILE_$(1)) $$(DEPENDENCY_FLAGS) -c $$< -o $$@
+	$$(CC) $$(COMMON_FLAGS) $$(COMPILE_$(1)) $$(UNIT_FLAGS) $$(DEPENDENCY_FLAGS) -c $$< -o $$@
 $(BUILD)/$(1)/tests/%.o: tests/%.c Makefile
 	@mkdir -p $$(dir $$@)
-	$$(CC) $$(COMMON_FLAGS) $$(TEST_INCLUDE_FLAGS) $$(COMPILE_$(1)) $$(DEPENDENCY_FLAGS) -c $$< -o $$@
+	$$(CC) $$(COMMON_FLAGS) $$(TEST_INCLUDE_FLAGS) $$(COMPILE_$(1)) $$(UNIT_FLAGS) $$(DEPENDENCY_FLAGS) -c $$< -o $$@
 $$(PROGRAM_$(1)): $(BUILD)/$(1)/$$(PROGRAM_SOURCE:.c=.o) $$(ENGINE_OBJECTS_$(1)) Makefile
 	$$(CC) $$(COMMON_FLAGS) $$(COMPILE_$(1)) $$(LINK_$(1)) $$(filter %.o,$$^) $$(LIBRARIES) -o $$@
 $(BUILD)/$(1)/check_cases/sanitizer_canary: $(BUILD)/$(1)/$$(CANARY_SOURCE:.c=.o) Makefile
@@ -167,7 +199,8 @@ $(foreach build_type,$(BUILD_TYPES),$(foreach test,$(TEST_PROGRAM_SOURCES),\
     $(eval $(call TEST_PROGRAM_RULE,$(build_type),$(test)))))
 TEST_PROGRAMS := $(foreach build_type,$(BUILD_TYPES),$(TEST_PROGRAMS_$(build_type)))
 -include $(foreach build_type,$(BUILD_TYPES),$(patsubst %.c,$(BUILD)/$(build_type)/%.d,\
-    $(HOST_SOURCES) $(PROGRAM_SOURCE) $(BUILD)/$(KERNEL_SET_$(build_type))/kernel_images.c $(TEST_PROGRAM_SOURCES) \
+    $(HOST_SOURCES) $(PROGRAM_SOURCE) $(BUILD)/$(KERNEL_SET_$(build_type))/kernel_images.c $(MODEL_LIST) \
+    $(TEST_PROGRAM_SOURCES) \
     $(TEST_SUPPORT_SOURCES) $(CANARY_SOURCE)))
 
 # ---- Kernels ---------------------------------------------------------------------------------------------------
@@ -229,7 +262,8 @@ registers_fit = awk '/Function properties for/ { name = $$NF } /Used [0-9]+ regi
 define KERNEL_RULES
 build/$(1)/$(2)/%.cubin: %.cu Makefile
 	@mkdir -p $$(dir $$@)
-	$$(NVCC) $$(NVCC_FLAGS) $$(KERNEL_HOOKS_$(1)) -arch=$(2) -cubin -MMD -MP -MF $$(@:.cubin=.cubin.d) $$< -o $$@ \
+	$$(NVCC) $$(NVCC_FLAGS) $$(KERNEL_HOOKS_$(1)) $$(UNIT_FLAGS) -arch=$(2) -cubin \
+	    -MMD -MP -MF $$(@:.cubin=.cubin.d) $$< -o $$@ \
 	    > $$(@:.cubin=.report) 2>&1 || { cat $$(@:.cubin=.report); exit 1; }
 	@$$(call registers_fit,$$(@:.cubin=.report))
 endef
@@ -242,18 +276,25 @@ $(foreach kernel_set,$(KERNEL_SETS),$(foreach architecture,$(KERNEL_ARCHITECTURE
 define NATIVE_KERNEL_RULES
 build/$(1)/sm_120a/%_native.cubin: %.cu Makefile
 	@mkdir -p $$(dir $$@)
-	$$(NVCC) $$(NVCC_FLAGS) $$(KERNEL_HOOKS_$(1)) -DLINEAR_CLASS_FORMS -arch=sm_120a -cubin \
+	$$(NVCC) $$(NVCC_FLAGS) $$(KERNEL_HOOKS_$(1)) $$(UNIT_FLAGS) -DLINEAR_CLASS_FORMS -arch=sm_120a -cubin \
 	    -MMD -MP -MF $$(@:.cubin=.cubin.d) $$< -o $$@ \
 	    > $$(@:.cubin=.report) 2>&1 || { cat $$(@:.cubin=.report); exit 1; }
 	@$$(call registers_fit,$$(@:.cubin=.report))
 endef
 $(foreach kernel_set,$(KERNEL_SETS),$(eval $(call NATIVE_KERNEL_RULES,$(kernel_set))))
 EMBED_KERNEL_IMAGES := build/tools/embed_kernel_images
+$(MODEL_LIST): tools/build/write_model_list.sh Makefile $(call find_files,source,%/module.mk) \
+    $(addsuffix /module.mk,$(MODEL_DIRECTORIES))
+	@mkdir -p $(dir $@)
+	sh tools/build/write_model_list.sh $@ $(foreach model,$(MODELS),$(model):$(MODEL_PREFIX_$(model)) \
+	    $(addprefix format=,$(PROMPT_FORMATS_$(model))) \
+	    $(addprefix pretokenizer=,$(PRETOKENIZERS_$(model))))
 $(EMBED_KERNEL_IMAGES): tools/build/embed_kernel_images.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $< -o $@
 define KERNEL_IMAGES_RULE
 $(BUILD)/$(1)/kernel_images.c: $(call KERNEL_MODULES_OF,$(1)) $(EMBED_KERNEL_IMAGES) Makefile
+	@mkdir -p $$(dir $$@)
 	$(EMBED_KERNEL_IMAGES) $$@ $(call KERNEL_MODULES_OF,$(1))
 endef
 $(foreach kernel_set,$(KERNEL_SETS),$(eval $(call KERNEL_IMAGES_RULE,$(kernel_set))))
@@ -262,17 +303,55 @@ kernels: $(KERNEL_MODULES)
 # wrote names sources that moved, and is never read.
 -include $(KERNEL_MODULES:=.d)
 
+# ---- The compile-time firewall ------------------------------------------------------------------------------
+# A model's objects (host, test and tool, below its folders) and its kernel modules (named by its prefix) define its
+# unit macro; so do its guests' objects, modules and quality case programs. Private: a guest program's prerequisites
+# (the engine's objects) do not inherit it.
+model_unit_targets = $(foreach build_type,$(BUILD_TYPES),$(BUILD)/$(build_type)/source/models/$(1)/%.o \
+    $(BUILD)/$(build_type)/tests/models/$(1)/%.o $(BUILD)/$(build_type)/tools/models/$(1)/%.o) \
+    $(patsubst $(MODEL_PREFIX_$(1))_%.c,build/debug/check_cases/quality/%,$(notdir $(MODEL_QUALITY_CASES_$(1)))) \
+    $(foreach kernel_set,$(KERNEL_SETS),$(foreach architecture,$(KERNEL_ARCHITECTURES),\
+    build/$(kernel_set)/$(architecture)/$(MODEL_PREFIX_$(1))_%.cubin))
+model_unit_guest_targets = $(foreach build_type,$(BUILD_TYPES),$(patsubst %.c,$(BUILD)/$(build_type)/%.o,\
+    $(filter %.c,$(MODEL_UNIT_GUESTS_$(1))))) $(foreach kernel_set,$(KERNEL_SETS),$(foreach architecture,\
+    $(KERNEL_ARCHITECTURES),$(patsubst %.cu,build/$(kernel_set)/$(architecture)/%.cubin,\
+    $(notdir $(filter %.cu,$(MODEL_UNIT_GUESTS_$(1))))))) \
+    $(patsubst $(CASES)/quality/%.c,build/debug/check_cases/quality/%,\
+    $(filter $(CASES)/quality/%.c,$(MODEL_UNIT_GUESTS_$(1))))
+# a guest row whose file does not exist is refused: the file left, so its row leaves too
+$(foreach model,$(MODELS),$(foreach guest,$(MODEL_UNIT_GUESTS_$(model)),$(if $(wildcard $(guest)),,\
+    $(error $(model)'s module.mk: MODEL_UNIT_GUESTS_$(model) names $(guest), which does not exist))))
+$(foreach model,$(MODELS),$(if $(MODEL_UNIT_DEFINE_$(model)),\
+    $(eval $(call model_unit_targets,$(model)): private UNIT_FLAGS += -D$(MODEL_UNIT_DEFINE_$(model)))))
+$(foreach model,$(MODELS),$(if $(filter %.c %.cu,$(MODEL_UNIT_GUESTS_$(model))),\
+    $(eval $(call model_unit_guest_targets,$(model)): private UNIT_FLAGS += -D$(MODEL_UNIT_DEFINE_$(model)))))
+# header_check's: a model's headers and its guest headers take its unit macro (a shell case of the header's path)
+close := )
+UNIT_HEADER_CASES := $(foreach model,$(MODELS),$(if $(MODEL_UNIT_DEFINE_$(model)),source/models/$(model)/* | \
+    tests/models/$(model)/*$(foreach guest,$(filter %.h,$(MODEL_UNIT_GUESTS_$(model))), | $(guest))$(close) \
+    unit=-D$(MODEL_UNIT_DEFINE_$(model)) ;;))
+
 # ---- Snapshot checks ---------------------------------------------------------
 TEST_BUILD ?= release
 HEADER_ALONE := $(CC) $(COMMON_FLAGS) $(TEST_INCLUDE_FLAGS) -fsyntax-only -x c
-HOST_FIXTURE_WRITER := build/tools/write_host_fixtures
-.PHONY: host_tests host_test_fixtures lint analysis self_test check
-$(HOST_FIXTURE_WRITER): tools/models/deepseek_v41_flash/vision/write_host_fixtures.c Makefile
-	@mkdir -p $(dir $@)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $< -o $@
-host_test_fixtures: $(HOST_FIXTURE_WRITER)
-	@mkdir -p tools/models/deepseek_v41_flash/vision/fixtures
-	$(HOST_FIXTURE_WRITER)
+.PHONY: host_tests host_test_fixtures no_models lint analysis self_test check
+# A model's host test fixtures: its module.mk's HOST_TEST_FIXTURE_WRITER_<model> (a C program, built here) writes them
+# into HOST_TEST_FIXTURE_FOLDER_<model>; host_test_fixtures runs each model of MODELS's.
+BUILD_TOOLS := build/tools
+define HOST_TEST_FIXTURE_RULES
+$(BUILD_TOOLS)/write_host_fixtures_$(1): $(HOST_TEST_FIXTURE_WRITER_$(1)) Makefile
+	@mkdir -p $$(dir $$@)
+	$$(CC) -std=c11 -O2 -Wall -Wextra -Werror $$< -o $$@
+host_test_fixtures_$(1): $(BUILD_TOOLS)/write_host_fixtures_$(1)
+	@mkdir -p $(HOST_TEST_FIXTURE_FOLDER_$(1))
+	$(BUILD_TOOLS)/write_host_fixtures_$(1)
+endef
+$(foreach model,$(MODELS),$(if $(HOST_TEST_FIXTURE_WRITER_$(model)),$(eval $(call HOST_TEST_FIXTURE_RULES,$(model)))))
+host_test_fixtures: $(foreach model,$(MODELS),$(if $(HOST_TEST_FIXTURE_WRITER_$(model)),host_test_fixtures_$(model)))
+# no_models: the engine with no model at all, in its own build folder (the cubins are shared): the program links with
+# the empty lists, and every host test passes (a part of make check)
+no_models:
+	$(MAKE) MODELS= BUILD=build/no_models release host_tests
 host_tests: $(TEST_BUILD) host_test_fixtures
 	@set -e; for test_program in $(filter-out %_card_test,$(TEST_PROGRAMS_$(TEST_BUILD))); do \
 	    echo "HOST_TEST $$test_program"; $$test_program; done
@@ -283,7 +362,8 @@ HEADER_CHECK_TARGETS := $(addprefix header_check_,$(SWITCH_COMBINATIONS))
 header_check: $(HEADER_CHECK_TARGETS)
 $(HEADER_CHECK_TARGETS): header_check_%:
 	@echo "header_check ($*): $(words $(HEADERS)) headers, each compiled alone"
-	@set -e; for header in $(HEADERS); do $(HEADER_ALONE) $(HOOKS_$*) $$header; done
+	@set -e; for header in $(HEADERS); do unit=; case $$header in $(UNIT_HEADER_CASES) esac; \
+	    $(HEADER_ALONE) $(HOOKS_$*) $$unit $$header; done
 
 tests: host_tests
 

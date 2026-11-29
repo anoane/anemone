@@ -1,0 +1,8 @@
+source/alpha/alpha.c:1: L5: omega's word omega in a comment: /* L1 (beta is not required), L2 (the model's numbers), L4 (gamma's private header); L5 in an identifier, a string, a * 
+source/alpha/alpha.c:8: L5: omega's word omega in an identifier: omega_count
+source/alpha/alpha.c:9: L5: omega's word omega in an identifier: omega_count
+source/alpha/alpha.c:11: L5: omega's word omega in a string: "omega"
+source/alpha/alpha.c:12: L5: omega's tensor name pattern in a string: "layers.3.wing"
+source/alpha/alpha.c:13: D7: the identifier offload_count: offload names the head or the expert one
+source/alpha/alpha.c:14: D7: the identifier offload_count: offload names the head or the expert one
+source/models/omega/om_numbers.h:3: L6: the macro WINGS_TOO lacks omega's prefix om

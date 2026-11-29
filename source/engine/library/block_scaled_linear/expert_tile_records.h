@@ -25,7 +25,7 @@
  *     (wide_prefill.md 8, B3: profile 1). Chained forms (profile 2) come with their arithmetic where Q1 or Q2 shows
  *     10% or more (wide_prefill.md 3.1).
  *   - The trunk computes the rows below the row count of the step block at step_offset (the step area or a view,
- *     model_seam.h), at most row_count: a block whose rows all lie beyond it reads and writes nothing, another may
+ *     model_program.h), at most row_count: a block whose rows all lie beyond it reads and writes nothing, another may
  *     compute stale rows (step_records.h). The experts take the pairs of the first tile_count tiles; an empty tile
  *     does nothing. Their record's pair_count is the pairs the arrays hold (row capacity times pairs_per_row), which
  *     sizes every array by pair: the indices of each tile's pairs and each pair's pair_index lie below it, else the
@@ -35,7 +35,7 @@
  *     expert_gate_up_<S> computes (linear_records.h): codes, exponents, operands, not the values (the producer
  *     quantizes). The down product writes a pair's output at its pair_index: expert_row_sum_entry adds a row's six.
  *   - Launches: grid[1] covers the row count's tiles of rows (trunk) or tile_count (experts), grid[0] the outputs;
- *     the rows a block takes, its threads and its shared memory are fixed per function by wide_linear.h.
+ *     the rows a block takes, its threads and its shared memory are fixed per function by linear_records.h.
  *   - Records: fixed-width members, widest first, no padding, sizes asserted in both languages.
  */
 #ifndef EXPERT_TILE_RECORDS_H

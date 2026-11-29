@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "cli_axes.h"
 #include "engine/cli/cli_axes.inc"
+#include "cli_policy.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -21,28 +22,32 @@ enum {
 enum axis_index { AXIS_CATEGORY, AXIS_EXACTNESS, AXIS_CONCURRENCY, AXIS_FOCUS };
 #define AXIS_PLACEMENT_OPTION "--placement="
 #define AXIS_WEIGHTS_OPTION "--weights="
-#define AXIS_EXL3_SPLIT "tp4_exl3" /* --weights=exl3's default GPU split */
 
 _Static_assert(sizeof(axis_domains) / sizeof(axis_domains[0]) == AXIS_COUNT,
 	       "axis registry and parser must have the same dimensions");
 
+/* The selected model's axis profiles (its options part) */
+static const struct model_axis_profiles *profiles(void)
+{
+	return model_options()->axis_profiles;
+}
+
 const struct axis_choice *axis_choices_entry(size_t *count_out)
 {
-	*count_out = sizeof(axis_choices) / sizeof(axis_choices[0]);
-	return axis_choices;
+	*count_out = profiles()->choice_count;
+	return profiles()->choices;
 }
 
 const struct axis_base *axis_bases_entry(size_t *count_out)
 {
-	*count_out = sizeof(axis_bases) / sizeof(axis_bases[0]);
-	return axis_bases;
+	*count_out = profiles()->base_count;
+	return profiles()->bases;
 }
 
 const struct axis_retained_route *axis_retained_routes_entry(size_t *count_out)
 {
-	*count_out =
-		sizeof(axis_retained_routes) / sizeof(axis_retained_routes[0]);
-	return axis_retained_routes;
+	*count_out = profiles()->retained_route_count;
+	return profiles()->retained_routes;
 }
 
 /* Existing low-level aliases retain their CLI destination and conflict rules. */
@@ -221,9 +226,9 @@ static const char *bounding_final_value(const char *option,
 	const char *key;
 	const size_t key_bytes = option_key(option, &key);
 	const unsigned long set = strtoul(composed, NULL, AXIS_DECIMAL_BASE);
-	for (size_t index = 0;
-	     index < sizeof(axis_bounds) / sizeof(axis_bounds[0]); index++) {
-		const struct axis_bound *const bound = &axis_bounds[index];
+	for (size_t index = 0; index < profiles()->bound_count; index++) {
+		const struct axis_bound *const bound =
+			&profiles()->bounds[index];
 		if (!key_listed(bound->bounded, key, key_bytes))
 			continue;
 		bool ignored = false;
@@ -281,10 +286,9 @@ static bool bound_setting(const struct axis_choice *choice, bool serving,
 	out->value = out->set;
 	bool named = false;
 	for (size_t index = 0;
-	     out->bound == NULL &&
-	     index < sizeof(axis_bounds) / sizeof(axis_bounds[0]);
-	     index++) {
-		const struct axis_bound *const bound = &axis_bounds[index];
+	     out->bound == NULL && index < profiles()->bound_count; index++) {
+		const struct axis_bound *const bound =
+			&profiles()->bounds[index];
 		if (!key_listed(bound->bounded, key, key_bytes))
 			continue;
 		named = true;
@@ -503,9 +507,8 @@ split_row(const struct axis_arguments_record *arguments, const char *split)
 				      arguments->selected[axis] :
 			      exact && axis == AXIS_CONCURRENCY ? "single" :
 								  "balanced";
-	for (size_t entry = 0;
-	     entry < sizeof(axis_choices) / sizeof(axis_choices[0]); entry++) {
-		const struct axis_choice *choice = &axis_choices[entry];
+	for (size_t entry = 0; entry < profiles()->choice_count; entry++) {
+		const struct axis_choice *choice = &profiles()->choices[entry];
 		bool matches = strcmp(choice->gpu_split, split) == 0;
 		for (unsigned axis = 0; matches && axis < AXIS_COUNT; axis++)
 			matches = strcmp(choice->value[axis], value[axis]) == 0;
@@ -519,9 +522,9 @@ split_row(const struct axis_arguments_record *arguments, const char *split)
  * the row a serve at any other count runs (the generator keeps it unheld). NULL: none. */
 static const struct axis_choice *balanced_row(const struct axis_choice *choice)
 {
-	for (size_t entry = 0;
-	     entry < sizeof(axis_choices) / sizeof(axis_choices[0]); entry++) {
-		const struct axis_choice *candidate = &axis_choices[entry];
+	for (size_t entry = 0; entry < profiles()->choice_count; entry++) {
+		const struct axis_choice *candidate =
+			&profiles()->choices[entry];
 		bool matches =
 			strcmp(candidate->gpu_split, choice->gpu_split) == 0 &&
 			strcmp(candidate->value[AXIS_CONCURRENCY],
@@ -611,6 +614,8 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 {
 	if (result == NULL || count < 1 || values == NULL)
 		return false;
+	/* the run's model, before any of its tables is read */
+	model_chosen_resolve(count, values);
 	*result = (struct axis_arguments_record){ .count = count,
 						  .values = values,
 						  .explicit_count = count,
@@ -697,8 +702,8 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 	}
 	if (split == NULL)
 		split = weights != NULL && strcmp(weights, "exl3") == 0 ?
-				AXIS_EXL3_SPLIT :
-				axis_default_split;
+				profiles()->exl3_split :
+				profiles()->default_split;
 	const bool serving = strcmp(values[1], "serve") == 0;
 	result->choice = split_row(result, split);
 	if (result->choice == NULL && result->selected_count == 0)
@@ -708,7 +713,7 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		(void)fprintf(
 			stderr,
 			"axes refused: GPU split %s has no axis table; the tables are %s.\n",
-			split, axis_split_names);
+			split, profiles()->split_names);
 		return false;
 	}
 	if (weights != NULL &&
@@ -879,23 +884,21 @@ static bool same_help(const struct axis_choice *left,
 
 static void choices_help(FILE *stream, bool available)
 {
-	for (size_t entry = 0;
-	     entry < sizeof(axis_choices) / sizeof(axis_choices[0]); entry++) {
-		const struct axis_choice *choice = &axis_choices[entry];
+	for (size_t entry = 0; entry < profiles()->choice_count; entry++) {
+		const struct axis_choice *choice = &profiles()->choices[entry];
 		if ((choice->hold[0] == '\0') != available)
 			continue;
 		bool shown = false;
 		for (size_t prior = 0; !shown && prior < entry; prior++)
-			shown = same_help(choice, &axis_choices[prior]);
+			shown = same_help(choice, &profiles()->choices[prior]);
 		if (shown)
 			continue;
 		(void)fprintf(stream, "\ngpu_split=%s weight_family=%s\n",
 			      choice->gpu_split, choice->weight_family);
-		for (size_t other = entry;
-		     other < sizeof(axis_choices) / sizeof(axis_choices[0]);
+		for (size_t other = entry; other < profiles()->choice_count;
 		     other++) {
 			const struct axis_choice *candidate =
-				&axis_choices[other];
+				&profiles()->choices[other];
 			if (same_help(choice, candidate))
 				(void)fprintf(
 					stream, "  %s / %s / %s / %s [%s]\n",
@@ -959,15 +962,15 @@ int help_axes(FILE *stream)
 				      axis_domains[axis].values[value]);
 		(void)fprintf(stream, "\n    %s\n", axis_domains[axis].meaning);
 	}
-	for (size_t tier = 0; tier < sizeof(axis_tiers) / sizeof(axis_tiers[0]);
-	     tier++)
-		(void)fprintf(stream, "\nexactness=%s: %s\n%s%s\n",
-			      axis_tiers[tier].name,
-			      axis_tiers[tier].error_class,
-			      axis_tiers[tier].hold[0] != '\0' ? "HOLD: " : "",
-			      axis_tiers[tier].hold);
+	for (size_t tier = 0; tier < profiles()->tier_count; tier++)
+		(void)fprintf(
+			stream, "\nexactness=%s: %s\n%s%s\n",
+			profiles()->tiers[tier].name,
+			profiles()->tiers[tier].error_class,
+			profiles()->tiers[tier].hold[0] != '\0' ? "HOLD: " : "",
+			profiles()->tiers[tier].hold);
 	(void)fputs("\nFast error-budget proposal:\n", stream);
-	(void)fputs(axis_quality_budget_text, stream);
+	(void)fputs(profiles()->quality_budget_text, stream);
 	(void)fputs(
 		"\nAll-balanced is the intended general-purpose recommendation; its admission and\n"
 		"mixed-user/C1-C8 qualification are stated below. A run without an axis flag is\n"
@@ -978,9 +981,8 @@ int help_axes(FILE *stream)
 	(void)fputs(
 		"\nEach split's base (no axis flag, or a knob no set gives):\n",
 		stream);
-	for (size_t entry = 0;
-	     entry < sizeof(axis_bases) / sizeof(axis_bases[0]); entry++) {
-		const struct axis_base *const base = &axis_bases[entry];
+	for (size_t entry = 0; entry < profiles()->base_count; entry++) {
+		const struct axis_base *const base = &profiles()->bases[entry];
 		(void)fprintf(
 			stream,
 			"\n%s, from %s:\n%s\n  over the raw defaults: %s\n",
@@ -994,11 +996,10 @@ int help_axes(FILE *stream)
 	(void)fputs(
 		"\nRetained route proposals (held metadata; never inserted settings):\n",
 		stream);
-	for (size_t entry = 0; entry < sizeof(axis_retained_routes) /
-					       sizeof(axis_retained_routes[0]);
+	for (size_t entry = 0; entry < profiles()->retained_route_count;
 	     entry++) {
 		const struct axis_retained_route *route =
-			&axis_retained_routes[entry];
+			&profiles()->retained_routes[entry];
 		(void)fprintf(stream,
 			      "\n%s weight_family=%s\n  proposed: %s\n"
 			      "  branch control: %s\n  old fallback: %s\n"

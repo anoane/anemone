@@ -1,20 +1,22 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * trunk_mma_records.h: the BF16 trunk MMA kernel's geometry, forms and launches as the program
- * reads them (split from
- * model_v41_program.c by whole items).
+ * reads them.
+ *
  */
 #ifndef TRUNK_MMA_RECORDS_H
 #define TRUNK_MMA_RECORDS_H
 
 #include "engine/library/block_scaled_linear/linear_records.h" /* LINEAR_MAXIMUM_ROWS */
+#include "engine/program/step_records.h"
 
 #define TRUNK_MMA_KERNEL_FILE \
 	"kernel_trunk_mma" /* trunk_mma (kernel_trunk_mma.cu): forms t<T>_s<S>, geometry */
 #define TRUNK_MMA_FORMS 11u /* trunk_mma_forms below */
-#define TRUNK_MMA_THREADS 256u
-#define TRUNK_MMA_TILE_OUTPUTS 16u
-#define TRUNK_MMA_GROUP_INPUTS 32u
+/* The kernel's geometry, in kernel_trunk_mma.cu's spelling: its one definition, which the kernel includes */
+#define TRUNK_MMA_THREADS 256
+#define TRUNK_MMA_TILE_OUTPUTS 16
+#define TRUNK_MMA_GROUP_INPUTS 32
 #define TRUNK_MMA_WIDE_KERNEL "trunk_mma_64"
 #define TRUNK_MMA_THIN_STEM \
 	"trunk_mma_8_" /* the 1-8-row forms' names: this, then t<T>_s<S>[_w16] */
@@ -32,7 +34,7 @@
 	"trunk_mma_64_fused" /* its splits added by the last of them */
 #define TRUNK_MMA_WIDE_TILES \
 	8u /* tiles of 16 outputs a block of the _64 form */
-#define TRUNK_MMA_WIDE_MOST_ROWS 64u
+#define TRUNK_MMA_WIDE_MOST_ROWS 64
 #define TRUNK_MMA_WIDE_BLOCKS \
 	140u /* the _64 form: splits until the launch has about this many blocks */
 #define TRUNK_MMA_MOST_SPLITS 16u

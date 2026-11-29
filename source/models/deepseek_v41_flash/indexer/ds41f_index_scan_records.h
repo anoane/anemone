@@ -169,4 +169,7 @@ RECORD_HAS(ds41f_index_candidates_arguments,
 RECORD_HAS(ds41f_index_split_arguments, DS41F_INDEX_SPLIT_ARGUMENT_BYTES);
 RECORD_HAS(ds41f_index_split_scratch, DS41F_INDEX_SPLIT_ROW_BYTES);
 
+#define DS41F_INDEX_WEIGHTS_SCALE \
+	0x1p-6f /* REF:515, 555: 128^-0.5 x 32^-0.5 (CFG:34-35) in float32 */
+
 #endif

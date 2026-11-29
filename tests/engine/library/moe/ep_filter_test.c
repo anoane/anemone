@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "engine/library/moe/ep_filter.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 
 #define TEST_ROWS 6u
 #define TEST_ARENA (4ull << 20u)
@@ -38,15 +38,17 @@ static void refused(const struct ep_filter_description *description,
 
 int main(void)
 {
-	const uint32_t pairs = TEST_ROWS * DS41F_EXPERTS_PER_ROW;
+	const uint32_t pairs = TEST_ROWS * TEST_MODEL_EXPERTS_PER_ROW;
 	const struct ep_filter_description valid = {
 		{ 0, linear_jobs_byte_count(pairs) },
 		{ TEST_HIDDEN_OFFSET,
 		  linear_values_byte_count(pairs, EP_FILTER_HIDDEN_WIDTH) },
 		{ TEST_OUTPUT_OFFSET,
-		  linear_values_byte_count(pairs, DS41F_HIDDEN) },
+		  linear_values_byte_count(pairs, TEST_HIDDEN_WIDTH) },
 		TEST_DUMMY_OFFSET,
-		TEST_ROWS
+		TEST_ROWS,
+		TEST_MODEL_EXPERTS_PER_ROW,
+		TEST_HIDDEN_WIDTH
 	};
 	struct kernel_launch launch;
 	struct ep_filter_arguments arguments;
@@ -59,7 +61,7 @@ int main(void)
 			       arguments.pair_count == pairs &&
 			       arguments.hidden_width ==
 				       EP_FILTER_HIDDEN_WIDTH &&
-			       arguments.output_width == DS41F_HIDDEN &&
+			       arguments.output_width == TEST_HIDDEN_WIDTH &&
 			       arguments.unowned_gate_offset ==
 				       TEST_DUMMY_OFFSET,
 		       "the filter uses full BF16 pair geometry");
@@ -77,6 +79,14 @@ int main(void)
 	changed.row_count = 0;
 	refused(&changed, TEST_ARENA, TEST_HANDLE);
 	changed.row_count = LINEAR_MAXIMUM_ROWS + 1u;
+	refused(&changed, TEST_ARENA, TEST_HANDLE);
+	changed = valid;
+	changed.experts_per_row = 0;
+	refused(&changed, TEST_ARENA, TEST_HANDLE);
+	changed.experts_per_row = UINT32_MAX;
+	refused(&changed, TEST_ARENA, TEST_HANDLE);
+	changed = valid;
+	changed.output_width = 0;
 	refused(&changed, TEST_ARENA, TEST_HANDLE);
 	changed = valid;
 	changed.unowned_gate_offset = TEST_ARENA;

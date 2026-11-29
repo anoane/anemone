@@ -31,8 +31,10 @@
  *     j), from the values both blocks stored. The blocks of its last grid row quantize the pairs of no job alike.
  */
 #include "kernel_activation_quantize.cuh"
+#include "linear_records.h"
+#include "engine/program/arena_range.h"
 
-#include "engine/library/moe/expert_producer_records.h"
+#include "expert_quantize_records.h"
 
 #define GATE_UP_MATRICES EXPERT_GATE_UP_MATRICES
 #define PRODUCER_TILES EXPERT_PRODUCER_TILES

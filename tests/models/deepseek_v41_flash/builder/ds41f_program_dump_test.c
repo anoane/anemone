@@ -18,8 +18,11 @@
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
+#include "models/model_registry.h"
 
 #define CARDS DS41F_TEST_MODEL_V41_CARDS
 #define UNIT_COUNT DS41F_TEST_MODEL_V41_UNIT_COUNT
@@ -234,7 +237,7 @@ static void case_run(const struct model_program_operations *model,
 		   succeeded(load_layout_create(pack, card_of_unit, units,
 						CARDS, &layout),
 			     "create the placement") &&
-		   succeeded(model->plan_create(pack, layout, &limits, &plan),
+		   succeeded(ds41f_plan_create(pack, layout, &limits, &plan),
 			     "create the plan");
 	uint64_t text_arena = 0;
 	if (is_ready && text_with_vision) {
@@ -255,9 +258,10 @@ static void case_run(const struct model_program_operations *model,
 		}
 	}
 	is_ready = is_ready &&
-		   succeeded(model->program_prepare(
-				     plan, &test_host_memory_backend, cards,
-				     descriptions, kind, rows, &program),
+		   succeeded(model->program_prepare((const void *)plan,
+						    &test_host_memory_backend,
+						    cards, descriptions, kind,
+						    rows, &program),
 			     "prepare a program");
 	if (is_ready && text_with_vision) {
 		/* Serialize the logical text arena; the physical allocation also holds private image scratch. */
@@ -316,7 +320,7 @@ static void case_run(const struct model_program_operations *model,
 		program_dump(program);
 	}
 	model->program_destroy(program);
-	model->plan_destroy(plan);
+	model->plan_destroy((void *)plan);
 	load_layout_destroy(layout);
 	for (uint32_t card = 0; card < CARDS; card++) {
 		test_host_memory_backend.card_close(cards[card], 0);
@@ -353,7 +357,7 @@ int main(int argument_count, char **arguments)
 	}
 	struct pack_record *pack = NULL;
 	const struct model_program_operations *const model =
-		model_operations_of(DS41F_MODEL_NAME);
+		model_registry_program(DS41F_MODEL_NAME);
 	const struct ds41f_test_model_v41_change unchanged = { DS41F_TEST_MODEL_V41_CHANGE_NONE, NULL, 0 };
 	if (model == NULL ||
 	    !succeeded(has_draft ? ds41f_test_model_v41_draft_pack_open(unchanged, &pack) :

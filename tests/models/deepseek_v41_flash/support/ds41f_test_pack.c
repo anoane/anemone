@@ -12,12 +12,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/storage/storage_seam.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 
 #define BLOCK PACK_BLOCK_BYTES
 #define NAME_CAPACITY 64

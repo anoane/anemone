@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_program_attention.c: a layer's attention and Engram launches (split from model_v41_program.c by whole items).
+ * ds41f_program_attention.c: a layer's attention and Engram launches.
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -71,7 +73,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 	 * only) */
 	const bool bf16_rows = is_exl3 || (is_draft && b->draft_bf16_rows);
 	const bool fused_projection =
-		b->plan->limits.official_reference == 0 && is_thin &&
+		DS41F_OFFICIAL_REFERENCE(b->plan->limits) == 0 && is_thin &&
 		!bf16_rows && b->tensor_layer == NULL &&
 		!ds41f_trunk_is_relaxed(b, DS41F_WEIGHTS(OUTPUT));
 
@@ -96,7 +98,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 	const struct linear_range ring = {
 		card->ring_offset[layer], sessions * DS41F_RING_SESSION_BYTES
 	};
-	/* wkv's product, packed at its row: float32 at ratio 2, bfloat16 at 1 (model_v41.h) */
+	/* wkv's product, packed at its row: float32 at ratio 2, bfloat16 at 1 (ds41f_tensors.h) */
 	const uint64_t kv_row_bytes =
 		(uint64_t)DS41F_HEAD_DIMS *
 		(ratio == DS41F_POOLED_RATIO ? DS41F_F32 : DS41F_BF16);
@@ -236,7 +238,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
      * comb and the next pre, which the input front read before it) beside the products, the core and the sum,
      * joined at the post: the same launches' bits (ds41f_site_front_records.h), the mix project off the chain */
 	const bool front_branch =
-		b->plan->limits.official_hc_rows == 0 && is_thin &&
+		DS41F_OFFICIAL_HC_ROWS(b->plan->limits) == 0 && is_thin &&
 		b->front_branch != 0 && b->tensor_layer != NULL &&
 		!fused_projection &&
 		(steps & (DS41F_SITE_MIX | DS41F_SITE_POST)) ==
@@ -255,7 +257,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 	status = front_branch ?
 			 status :
 		 (steps & DS41F_SITE_MIX) != 0 ?
-			 (is_thin && b->plan->limits.official_hc_rows == 0 ?
+			 (is_thin && DS41F_OFFICIAL_HC_ROWS(b->plan->limits) ==
+						  0 ?
 				  ds41f_site_front(b, weights, false, NULL) :
 				  ds41f_site_begin(b, weights, false, site))
 
@@ -284,7 +287,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
          * in a chunked or BATCH step (an n-gram layer quantizes its own values; launches_untrimmed: as before) */
 		const bool unread = is_exl3 && b->tensor_layer != NULL &&
 				    !b->tensor_layer->launches_untrimmed;
-		status = (is_thin && b->plan->limits.official_hc_rows == 0) ||
+		status = (is_thin &&
+			  DS41F_OFFICIAL_HC_ROWS(b->plan->limits) == 0) ||
 					 unread ?
 				 status :
 				 DS41F_THEN(ds41f_quantize(
@@ -306,7 +310,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 				DS41F_ARRAY(WINDOW_INPUT)));
 		}
 	}
-	if (status == DS41F_OK && b->plan->limits.official_reference != 0) {
+	if (status == DS41F_OK &&
+	    DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 		state[DS41F_ATTENTION_STATE_PREPARE].kernel =
 			b->official.window;
 		state[DS41F_ATTENTION_STATE_PREPARE].grid[0] =
@@ -322,7 +327,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			DS41F_OFFICIAL_STATE_THREADS;
 	}
 	if ((steps & DS41F_STATE_WRITES) != 0) {
-		if (b->plan->limits.official_reference != 0)
+		if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0)
 			status = DS41F_THEN(ds41f_official_norm(
 				b, DS41F_ARRAY(QUERY_RANK),
 				DS41F_WEIGHTS(QUERY_NORM)->stored,
@@ -427,7 +432,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			ds41f_put(b, &state[DS41F_ATTENTION_STATE_KEY]));
 	}
 	if ((steps & DS41F_QUERY_NORM) != 0) {
-		status = b->plan->limits.official_reference != 0 ?
+		status = DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0 ?
 				 DS41F_THEN(ds41f_official_norm(
 					 b, DS41F_ARRAY(QUERY_RANK),
 					 DS41F_WEIGHTS(QUERY_NORM)->stored,
@@ -534,7 +539,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 					ds41f_no_range;
 			read.heads_compact = 1;
 		}
-		if (b->plan->limits.official_reference != 0) {
+		if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 			const struct ds41f_official_rope_description rotated = {
 				DS41F_ARRAY(HEADS),
 				{ DS41F_ARRAY(ROTATION).byte_offset +
@@ -572,7 +577,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 	if ((steps & (DS41F_CORE | DS41F_SCAN | DS41F_CORE_ALONE)) !=
 	    0) { /* the scan, the core (chunk_core: either alone) */
 		if (has_index && (steps & DS41F_CORE_ALONE) == 0 &&
-		    b->plan->limits.official_reference != 0) {
+		    DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 			status = DS41F_THEN(ds41f_official_index_prepare(
 				&scan, b->arena, b->official.index,
 				&index_launches[0]));
@@ -643,7 +648,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			written.output_compact = 1;
 		}
 		if ((steps & DS41F_SCAN) == 0 &&
-		    b->plan->limits.official_reference != 0) {
+		    DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 			status = DS41F_THEN(ds41f_official_attention_prepare(
 				&written,
 				DS41F_OFFICIAL_ATTENTION_QUERY_BFLOAT16 |
@@ -667,7 +672,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		}
 	}
 	if ((steps & DS41F_OUTPUT_PRODUCTS) != 0) {
-		if (b->plan->limits.official_reference != 0)
+		if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0)
 			status = DS41F_THEN(ds41f_official_roundtrip(
 				b, DS41F_ARRAY(ATTENTION_OUTPUT),
 				DS41F_HEADS_VALUE * DS41F_HEAD_DIMS));
@@ -743,7 +748,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 				       ds41f_dense_gather(
 					       b, 1, owned,
 					       DS41F_ARRAY(SUBLAYER_OUTPUT)));
-		} else if (b->plan->limits.official_reference == 0 && is_thin &&
+		} else if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) == 0 &&
+			   is_thin &&
 			   b->arithmetic_class ==
 				   ARITHMETIC_CLASS_SM_120_NATIVE) {
 			const struct ds41f_attention_groups_description

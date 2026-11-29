@@ -14,6 +14,8 @@ HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("axis_generator", HERE / "generate_axes.py")
 GENERATOR = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GENERATOR)
+ROUTE_BASELINE = GENERATOR.MODEL_REGISTRY.parent / "axes_route_baseline.json"  # beside the model's axes.json
+MODEL_DOCUMENTS = Path("docs/models") / GENERATOR.MODEL_REGISTRY.parents[1].name  # the model's documents, from the root
 KNOB = "--synthetic_loss=1"
 
 
@@ -22,7 +24,7 @@ def digest(label):
 
 
 def registry():
-    return json.loads((HERE / "axes.json").read_text())
+    return GENERATOR.registry_data()  # the engine's and the model's axes.json merged
 
 
 def startup_bounds(data):
@@ -646,7 +648,7 @@ class AxisNumericalContractTest(unittest.TestCase):
                 for field in ('settings', 'generate_settings')]
 
     def assert_route_envelope(self, rows):
-        baseline = json.loads((HERE.parent / 'models/deepseek_v41_flash/cli/axes_route_baseline.json').read_text())
+        baseline = json.loads(ROUTE_BASELINE.read_text())
         previous = {(row['split'], tuple(row['values'])): row for row in baseline['rows']}
         self.assertEqual(len(rows), len(previous))
         for row in rows:
@@ -685,7 +687,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         """Stage 2 re-recorded the envelope: each row it changed keeps its stage-1 values and names a route arm (same
         binary, identical outputs) or unmeasured (covered by the GPU confirmation set). The recipes yield their draft
         knobs, so no recipe row changes without a stage-2 set."""
-        baseline = json.loads((HERE.parent / 'models/deepseek_v41_flash/cli/axes_route_baseline.json').read_text())
+        baseline = json.loads(ROUTE_BASELINE.read_text())
         arms = baseline['route_arms']
         for arm in arms.values():
             self.assertTrue(arm['outputs_identical'] and arm['scope'] and arm['knobs'])
@@ -712,10 +714,10 @@ class AxisNumericalContractTest(unittest.TestCase):
         """Stage 3 re-recorded the envelope: each row it changed keeps its stage-2 values and names its basis: q4 on
         (TP4_EXL3's exact-shaping set, the measured exact-FP32 arm), r7c g3
         (PP5 single with focus=decode), the same parsed configuration (TP4_EXL3's single rows, whose base parses as
-        the measured recipe did, cli_axes_test's raw_default_cases, and whose serve at 1M fits one session and
+        the measured recipe did, the model's axes test's raw_default_cases, and whose serve at 1M fits one session and
         takes --session_slots=1's defaults, single_session_cases), or unmeasured (the owner's balanced rule, PP5's
         other single rows and TP4_PRO's single rows, which serve the most sessions that fit; U6)."""
-        baseline = json.loads((HERE.parent / 'models/deepseek_v41_flash/cli/axes_route_baseline.json').read_text())
+        baseline = json.loads(ROUTE_BASELINE.read_text())
         changed = [row for row in baseline['rows'] if 'stage2' in row]
         self.assertTrue(all('stage3_basis' not in row for row in baseline['rows'] if 'stage2' not in row))
         counts = {}
@@ -740,7 +742,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         concurrency=balanced rows (the owner's rule is the raw defaults), PP5 single and multiple (no inserted 8 slots)
         and TP4_EXL3 multiple (8 slots dropped; BATCH only at exactly 8 on serve) changed. Each keeps its stage-3 values
         and names unbounded_defaults, unmeasured until U6; exact and held rows did not change."""
-        baseline = json.loads((HERE.parent / 'models/deepseek_v41_flash/cli/axes_route_baseline.json').read_text())
+        baseline = json.loads(ROUTE_BASELINE.read_text())
         changed = [row for row in baseline['rows'] if 'stage3' in row]
         self.assertTrue(all('unbounded_basis' not in row for row in baseline['rows'] if 'stage3' not in row))
         counts = {}
@@ -1063,7 +1065,7 @@ class AxisNumericalContractTest(unittest.TestCase):
 
     def test_numeric_settings_respect_command_admission(self):
         inventory = {entry["name"]: entry["commands"]
-                     for entry in json.loads((HERE / "inventory.json").read_text())}
+                     for path in GENERATOR.INVENTORIES for entry in json.loads(path.read_text())}
         for name, strategy in registry()["strategies"].items():
             for command in ("generate", "serve"):
                 base = strategy.get("generate_settings") if command == "generate" else None
@@ -1117,8 +1119,9 @@ def keep_owned_yields(data, split):
 
 
 FOLDED_LABEL = re.compile(r"(?<![A-Za-z0-9_])(PP8|serial2)(?![A-Za-z0-9_])")
-ROUTE_TABLES = ("tools/cli/AXES.md", "tools/cli/KNOBS.md", "docs/USAGE.md",
-                "docs/models/deepseek_v41_flash/SERVER_PROFILES.md")
+ROUTE_TABLES = (str(GENERATOR.MODEL_DOCUMENT.relative_to(ROOT)), "tools/cli/KNOBS.md",
+                str(MODEL_DOCUMENTS / "SERVING.md"), str(MODEL_DOCUMENTS / "SERVER_PROFILES.md"))
+ROUTE_TEXTS = ROUTE_TABLES + ("docs/USAGE.md",)  # the generic manual names routes too, in no route table
 
 
 def last_value(arguments, key):
@@ -1177,7 +1180,7 @@ class RouteParameterTest(unittest.TestCase):
         all-balanced row would insert (9 Nov: pinned, not --axes=off)."""
         rows = {(row['split'], row['values']): row for row in
                 GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
-        text = (ROOT / 'docs/models/deepseek_v41_flash/SERVER_PROFILES.md').read_text()
+        text = (ROOT / MODEL_DOCUMENTS / 'SERVER_PROFILES.md').read_text()
         recipes = [block for block in re.findall(r'```sh\n(.*?)```', text, re.S) if 'anemone serve' in block]
         checked = 0
         for block in recipes:
@@ -1196,7 +1199,7 @@ class RouteParameterTest(unittest.TestCase):
 
     def test_no_route_is_described_by_a_folded_depth_or_slot_label(self):
         texts = {"tools/cli/axes.json": json.dumps(registry())}
-        texts.update({document: (ROOT / document).read_text() for document in ROUTE_TABLES})
+        texts.update({document: (ROOT / document).read_text() for document in ROUTE_TEXTS})
         for document, text in texts.items():
             self.assertEqual(FOLDED_LABEL.findall(text), [], document)
 

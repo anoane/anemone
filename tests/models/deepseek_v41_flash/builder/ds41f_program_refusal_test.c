@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_program_refusal_test: what the programs of DeepSeek-V4.1-Flash (model_v41_program.c) refuse, and
+ * ds41f_program_refusal_test: what the programs of DeepSeek-V4.1-Flash (ds41f_program_walk.c) refuse, and
  * the model's table of the seam, from the plan of first_token_plan.md 1.3 made from the model's pack held as tables
  * only (ds41f_test_pack.h), on the backend in host memory (ds41f_program_test makes the programs).
  *
@@ -26,8 +26,10 @@
 #include "engine/storage/load/loader.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
+#include "models/model_registry.h"
 
 #define CARDS DS41F_TEST_MODEL_V41_CARDS
 #define CONTEXT 16384u
@@ -104,15 +106,14 @@ static struct ds41f_plan *plan_of_1_3(const struct pack_record *pack)
     struct load_layout *layout = NULL;
     struct ds41f_plan *plan = NULL;
     const struct program_limits limits = { CONTEXT,
-					 ROWS,
-					 SESSIONS,
-					 STATE_WIDTH_16,
-					 LINEAR_PROFILE_PRECISION,
-					 LINEAR_ORDER_FIXED,
-					 CMP_ORDER_REFERENCE,
-					 0,
-					 0,
-					 0 };
+					   ROWS,
+					   SESSIONS,
+					   STATE_WIDTH_16,
+					   LINEAR_PROFILE_PRECISION,
+					   LINEAR_ORDER_FIXED,
+					   CMP_ORDER_REFERENCE,
+					   0,
+					   { { 0, 0 } } };
     ds41f_test_model_v41_five_cards(card_of_unit, 0, 0);
     expect_status(load_layout_create(pack, card_of_unit,
 				     DS41F_TEST_MODEL_V41_UNIT_COUNT, CARDS, &layout),
@@ -139,9 +140,9 @@ expect_kind_refused(const struct model_program_operations *model,
 	struct execution_program *program = untouched;
 	context_text = what;
 	capture_begin();
-	expect_status(model->program_prepare(plan, &test_host_memory_backend,
-					     cards, descriptions, kind,
-					     row_count, &program),
+	expect_status(model->program_prepare(
+			      (const void *)plan, &test_host_memory_backend,
+			      cards, descriptions, kind, row_count, &program),
 		      expected, "refused");
 	capture_end_expecting(words, "one error line");
 	expect(program == untouched,
@@ -181,26 +182,44 @@ static void test_refusals(const struct model_program_operations *model,
 	if (plan == NULL || broken == NULL) {
 		expect(false, "a plan and its copy are made");
 		free(broken);
-		model->plan_destroy(plan);
+		model->plan_destroy((void *)plan);
 		return;
 	}
-    context_text = "a missing argument";
-    for (uint32_t missing = 0; missing < MISSING_ARGUMENTS; missing++) {
-	    struct execution_program *program = NULL;
-	    capture_begin();
-	    expect_status(
-		    model->program_prepare(
-			    missing == NO_PLAN ? NULL : plan,
-			    missing == NO_BACKEND ? NULL :
-						    &test_host_memory_backend,
-			    missing == NO_CARDS ? NULL : cards,
-			    missing == NO_DESCRIPTIONS ? NULL : descriptions,
-			    PROGRAM_THIN, 1,
-			    missing == NO_OUTPUT ? NULL : &program),
-		    STATUS_INVALID_ARGUMENT, "refused");
-	    capture_end_expecting("a missing argument", "one error line");
-	    expect(program == NULL, "no program from a refusal");
-    }
+	context_text = "the table's plan accessors";
+	expect(model->card_count((const void *)plan) == plan->card_count &&
+		       model->result_card((const void *)plan) ==
+			       plan->result_card &&
+		       model->card_layers((const void *)plan, 0) ==
+			       plan->cards[0].layers &&
+		       model->card_layers((const void *)plan,
+					  plan->card_count - 1u) ==
+			       plan->cards[plan->card_count - 1u].layers &&
+		       model->card_layers((const void *)plan,
+					  plan->card_count) == 0 &&
+		       model->limits_of((const void *)plan) == &plan->limits &&
+		       model->card_count(NULL) == 0 &&
+		       model->card_layers(NULL, 0) == 0 &&
+		       model->limits_of(NULL) == NULL,
+	       "the table reads the plan's cards, result card, layers and limits; no plan reads none");
+	context_text = "a missing argument";
+	for (uint32_t missing = 0; missing < MISSING_ARGUMENTS; missing++) {
+		struct execution_program *program = NULL;
+		capture_begin();
+		expect_status(model->program_prepare(
+				      missing == NO_PLAN ? NULL :
+							   (const void *)plan,
+				      missing == NO_BACKEND ?
+					      NULL :
+					      &test_host_memory_backend,
+				      missing == NO_CARDS ? NULL : cards,
+				      missing == NO_DESCRIPTIONS ? NULL :
+								   descriptions,
+				      PROGRAM_THIN, 1,
+				      missing == NO_OUTPUT ? NULL : &program),
+			      STATUS_INVALID_ARGUMENT, "refused");
+		capture_end_expecting("a missing argument", "one error line");
+		expect(program == NULL, "no program from a refusal");
+	}
     expect_refused(model, plan, cards, descriptions, 0, STATUS_INVALID_ARGUMENT,
 		   "0 rows", "no rows");
     expect_refused(model, plan, cards, descriptions, ROWS + 1u,
@@ -305,7 +324,7 @@ static void test_refusals(const struct model_program_operations *model,
 #endif
     model->program_destroy(NULL);
     free(broken);                                 /* its images are the plan's */
-    model->plan_destroy(plan);
+    model->plan_destroy((void *)plan);
 }
 
 static void test_table(void)
@@ -313,26 +332,30 @@ static void test_table(void)
     static const char other[] = "DeepSeek-V4.1-Lite", longer[] = "DeepSeek-V4.1-FlashX";
     char *const unterminated = malloc(PACK_MODEL_NAME_CAPACITY);
     const struct model_program_operations *const model =
-	    model_operations_of(DS41F_MODEL_NAME);
+	    model_registry_program(DS41F_MODEL_NAME);
     context_text = "the table of the seam";
-    expect(model != NULL && strcmp(model->name, DS41F_MODEL_NAME) == 0 &&
+    expect(model != NULL &&
+		   strcmp(model_registry_find(DS41F_MODEL_NAME)
+				  ->descriptor->pack_model_name,
+			  DS41F_MODEL_NAME) == 0 &&
 		   model->describe == ds41f_describe &&
 		   model->state_byte_count == ds41f_state_byte_count &&
-		   model->plan_create == ds41f_plan_create &&
-		   model->plan_destroy == ds41f_plan_destroy &&
-		   model->arena_byte_count == ds41f_arena_byte_count &&
-		   model->arena_initialise == ds41f_arena_initialise &&
+		   model->plan_create != NULL && model->plan_destroy != NULL &&
+		   model->arena_byte_count != NULL &&
+		   model->arena_initialise != NULL &&
+		   model->card_count != NULL && model->result_card != NULL &&
+		   model->card_layers != NULL && model->limits_of != NULL &&
 		   model->program_prepare != NULL &&
 		   model->program_destroy != NULL,
-	   "the model's name finds its table, of model_v41.h's functions and the programs'");
+	   "the model's name finds its table, of the model's functions, its plan's conversions and the programs'");
     if (unterminated != NULL) {
 	    memset(unterminated, 'D', PACK_MODEL_NAME_CAPACITY);
     }
-    expect(model_operations_of(NULL) == NULL &&
-		   model_operations_of(other) == NULL &&
-		   model_operations_of(longer) == NULL &&
+    expect(model_registry_program(NULL) == NULL &&
+		   model_registry_program(other) == NULL &&
+		   model_registry_program(longer) == NULL &&
 		   (unterminated == NULL ||
-		    model_operations_of(unterminated) == NULL),
+		    model_registry_program(unterminated) == NULL),
 	   "no name, another name, a longer one and one without its NUL in 64 bytes find no table");
     free(unterminated);
 }
@@ -356,7 +379,7 @@ int main(void)
     }
     test_table();
     const struct model_program_operations *const model =
-	    model_operations_of(DS41F_MODEL_NAME);
+	    model_registry_program(DS41F_MODEL_NAME);
     context_text = "the model's pack and the cards";
     expect_status(ds41f_test_model_v41_pack_open(
 			  (struct ds41f_test_model_v41_change){

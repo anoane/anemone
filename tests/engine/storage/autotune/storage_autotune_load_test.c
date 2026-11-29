@@ -20,6 +20,7 @@
  *     wait) and the selection, and matches only this pack and these copies.
  */
 #include "engine/storage/autotune/storage_autotune.h"
+#include "engine/storage/autotune/storage_autotune_load.h"
 #include "engine/cli/cli_autotune.h"
 #include "engine/engram/engram.h"
 #include "common/hooks.h"
@@ -27,6 +28,7 @@
 #include "engine/storage/replicas/replicas.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/storage/profile/storage_profile.h"
+#include "engine/storage/replicas/storage_prepare.h"
 #include "engine/storage/load/tp_load.h"
 #include "support/engram_pack.h"
 #include "support/log_expectation.h"
@@ -182,7 +184,8 @@ static int autotune_captured(int count, char **arguments,
 	    dup2(capture, STDERR_FILENO) == STDERR_FILENO) {
 		status = storage_autotune_cli(count, arguments,
 					      cli_autotune_stages,
-					      CLI_AUTOTUNE_STAGES);
+					      CLI_AUTOTUNE_STAGES,
+					      &cli_autotune_context);
 		(void)fflush(stderr);
 		if (dup2(saved, STDERR_FILENO) != STDERR_FILENO ||
 		    test_log_capture_read(capture, text, capacity) < 0)

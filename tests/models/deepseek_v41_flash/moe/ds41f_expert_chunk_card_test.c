@@ -35,10 +35,15 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/library/product_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
+#include "engine/library/moe/moe_dispatch.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 #include "common/status.h"
 #include "engine/program/step_records.h"
 #include "engine/library/block_scaled_linear/expert_tile_records.h"
@@ -148,7 +153,7 @@ static const struct matrix_shape_record gate_up_shape = {
 static const struct matrix_shape_record down_shape = { HIDDEN_SIZE, INNER_SIZE,
 						       E2M1_BITS_PER_WEIGHT,
 						       0 };
-static struct router_kernels_record router_kernels;
+static struct ds41f_router_kernels_record router_kernels;
 static uint64_t expert_offsets[EXPERTS * MATRICES];
 static float bias_given[EXPERTS];
 static struct linear_range bias_range, offsets_range, thin_step_range;
@@ -370,7 +375,7 @@ static bool chunk_lay_out(struct test_linear_card *card, struct chunk *chunk, ui
 		    STATUS_OK, "the quantization of the chunk is prepared") &&
 	    test_linear_expect_status(
 		    router_wide_prepare(&wide, card->arena_byte_count,
-					&router_kernels,
+					&router_kernels.dispatch,
 					first + WIDE_SELECT_FIRST),
 		    STATUS_OK, "the wide select is prepared") &&
 	    test_linear_expect_status(
@@ -609,9 +614,9 @@ int main(int argument_count, char **arguments)
 		    if (test_linear_card_open(&card, card_index, WORK_CAPACITY,
 					      WEIGHTS_CAPACITY) &&
 			test_linear_expect_status(
-				router_kernels_prepare(&backend_cuda_value,
-						       card.card,
-						       &router_kernels),
+				ds41f_router_kernels_prepare(
+					&backend_cuda_value, card.card,
+					&router_kernels),
 				STATUS_OK,
 				"the router's kernels are prepared")) {
 			    card_run(&card, is_timed);

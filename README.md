@@ -1,4 +1,4 @@
-# Anemone v0.0.7-alpha
+# Anemone v0.0.8-alpha
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -34,7 +34,7 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   fit serves as many sessions as the cards hold ([below](#sessions-and-context)).
 - **Exactness by choice.** The exact profile reproduces the pinned original serial reference: over 263 positions all
   34,000,640 full-vocabulary F32 logits match (XR57, the exact recipe's qualification,
-  [original_reference_serial_m1](tools/cli/AXES.md#original_reference_serial_m1)). It is the reference the golden
+  [original_reference_serial_m1](tools/models/deepseek_v41_flash/cli/AXES.md#original_reference_serial_m1)). It is the reference the golden
   scores compare against: over all 435 golden cases (66,409 positions) the default routes reach 98.01 % (PP5),
   98.01 % (TP4_PRO) and 96.20 % (TP4_EXL3) top-1 agreement with it ([GOLDEN_METRICS.md](docs/models/deepseek_v41_flash/results/GOLDEN_METRICS.md)). Four profile axes
   (category, exactness, concurrency, focus) pick the rest.

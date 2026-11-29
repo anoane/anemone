@@ -6,6 +6,7 @@
 
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
+#include "engine/topology/machine_topology.h"
 
 #define PEER_TEST_CARDS 5u
 #define PEER_TEST_CMP_CARDS 4u
@@ -259,8 +260,9 @@ static void drain_cases(struct backend_operations *backend)
 {
 	backend->launch_wait = drain_wait;
 	uint32_t retained = PEER_TEST_UNCHANGED;
-	result_status status = ds41f_tp2_peer_drain(backend, context.cards,
-						    PEER_TEST_WAIT, &retained);
+	result_status status = card_group_drain(
+		backend, context.cards, DS41F_TP2_PROGRAM_CARDS,
+		DS41F_TP2_RANKS, DS41F_TP2_PRO_CARD, PEER_TEST_WAIT, &retained);
 	expect(status == STATUS_OK && retained == 0 &&
 		       drain_attempted == PEER_TEST_ALL_MASK,
 	       "successful teardown attempts every participant before permitting any close");
@@ -268,8 +270,10 @@ static void drain_cases(struct backend_operations *backend)
 	drain_status[0] = STATUS_TIMED_OUT;
 	drain_status[PEER_TEST_PAIR_B_LAST] = STATUS_DEVICE_ERROR;
 	drain_status[DS41F_TP2_PRO_CARD] = STATUS_UNSUPPORTED;
-	status = ds41f_tp2_peer_drain(backend, context.cards, PEER_TEST_WAIT,
-				      &retained);
+	status = card_group_drain(backend, context.cards,
+				  DS41F_TP2_PROGRAM_CARDS, DS41F_TP2_RANKS,
+				  DS41F_TP2_PRO_CARD, PEER_TEST_WAIT,
+				  &retained);
 	expect(status == STATUS_TIMED_OUT && retained == PEER_TEST_ALL_MASK &&
 		       drain_attempted == PEER_TEST_ALL_MASK,
 	       "first failure survives later errors and uncertain completion retains both CMP pairs and PRO");
@@ -277,8 +281,10 @@ static void drain_cases(struct backend_operations *backend)
 	drain_attempted = 0;
 	drain_status[1] = STATUS_DEVICE_ERROR;
 	drain_status[PEER_TEST_PAIR_B_FIRST] = STATUS_TIMED_OUT;
-	status = ds41f_tp2_peer_drain(backend, context.cards, PEER_TEST_WAIT,
-				      &retained);
+	status = card_group_drain(backend, context.cards,
+				  DS41F_TP2_PROGRAM_CARDS, DS41F_TP2_RANKS,
+				  DS41F_TP2_PRO_CARD, PEER_TEST_WAIT,
+				  &retained);
 	expect(status == STATUS_DEVICE_ERROR &&
 		       retained == PEER_TEST_CMP_MASK &&
 		       drain_attempted == PEER_TEST_ALL_MASK,
@@ -286,8 +292,10 @@ static void drain_cases(struct backend_operations *backend)
 	(void)memset(drain_status, 0, sizeof(drain_status));
 	drain_attempted = 0;
 	drain_status[DS41F_TP2_PRO_CARD] = STATUS_TIMED_OUT;
-	status = ds41f_tp2_peer_drain(backend, context.cards, PEER_TEST_WAIT,
-				      &retained);
+	status = card_group_drain(backend, context.cards,
+				  DS41F_TP2_PROGRAM_CARDS, DS41F_TP2_RANKS,
+				  DS41F_TP2_PRO_CARD, PEER_TEST_WAIT,
+				  &retained);
 	expect(status == STATUS_TIMED_OUT && retained == PEER_TEST_PRO_MASK &&
 		       drain_attempted == PEER_TEST_ALL_MASK,
 	       "PRO uncertainty retains only PRO after attempting all cards");
@@ -295,31 +303,41 @@ static void drain_cases(struct backend_operations *backend)
 							 NULL, NULL, NULL };
 	drain_status[1] = STATUS_TIMED_OUT;
 	drain_attempted = 0;
-	status = ds41f_tp2_peer_drain(backend, partial, PEER_TEST_WAIT,
-				      &retained);
+	status = card_group_drain(backend, partial, DS41F_TP2_PROGRAM_CARDS,
+				  DS41F_TP2_RANKS, DS41F_TP2_PRO_CARD,
+				  PEER_TEST_WAIT, &retained);
 	expect(status == STATUS_TIMED_OUT && retained == PEER_TEST_PAIR_MASK &&
 		       drain_attempted == (1u << 1u),
 	       "partial-open cleanup skips absent cards and expands an uncertain CMP to its pair");
 	backend->launch_wait = NULL;
-	status = ds41f_tp2_peer_drain(backend, context.cards, PEER_TEST_WAIT,
-				      &retained);
+	status = card_group_drain(backend, context.cards,
+				  DS41F_TP2_PROGRAM_CARDS, DS41F_TP2_RANKS,
+				  DS41F_TP2_PRO_CARD, PEER_TEST_WAIT,
+				  &retained);
 	expect(status == STATUS_UNSUPPORTED && retained == PEER_TEST_ALL_MASK,
 	       "missing drain support retains every open group");
 	retained = PEER_TEST_UNCHANGED;
-	expect(ds41f_tp2_peer_drain(NULL, context.cards, PEER_TEST_WAIT,
-				    &retained) == STATUS_INVALID_ARGUMENT &&
+	expect(card_group_drain(NULL, context.cards, DS41F_TP2_PROGRAM_CARDS,
+				DS41F_TP2_RANKS, DS41F_TP2_PRO_CARD,
+				PEER_TEST_WAIT,
+				&retained) == STATUS_INVALID_ARGUMENT &&
 		       retained == PEER_TEST_UNCHANGED,
 	       "NULL backend leaves output untouched");
-	expect(ds41f_tp2_peer_drain(backend, NULL, PEER_TEST_WAIT, &retained) ==
-			       STATUS_INVALID_ARGUMENT &&
+	expect(card_group_drain(backend, NULL, DS41F_TP2_PROGRAM_CARDS,
+				DS41F_TP2_RANKS, DS41F_TP2_PRO_CARD,
+				PEER_TEST_WAIT,
+				&retained) == STATUS_INVALID_ARGUMENT &&
 		       retained == PEER_TEST_UNCHANGED,
 	       "NULL cards leave output untouched");
-	expect(ds41f_tp2_peer_drain(backend, context.cards, 0, &retained) ==
-			       STATUS_INVALID_ARGUMENT &&
+	expect(card_group_drain(backend, context.cards, DS41F_TP2_PROGRAM_CARDS,
+				DS41F_TP2_RANKS, DS41F_TP2_PRO_CARD, 0,
+				&retained) == STATUS_INVALID_ARGUMENT &&
 		       retained == PEER_TEST_UNCHANGED,
 	       "zero drain limit leaves output untouched");
-	expect(ds41f_tp2_peer_drain(backend, context.cards, PEER_TEST_WAIT,
-				    NULL) == STATUS_INVALID_ARGUMENT,
+	expect(card_group_drain(backend, context.cards, DS41F_TP2_PROGRAM_CARDS,
+				DS41F_TP2_RANKS, DS41F_TP2_PRO_CARD,
+				PEER_TEST_WAIT,
+				NULL) == STATUS_INVALID_ARGUMENT,
 	       "NULL drain output refused");
 	backend->launch_wait = wait_card;
 }
@@ -328,16 +346,18 @@ static void quad_drain_cases(struct backend_operations *backend)
 {
 	backend->launch_wait = drain_wait;
 	uint32_t retained = PEER_TEST_UNCHANGED;
-	result_status status = ds41f_tp_group_drain(backend, context.cards,
-						    PEER_TEST_WAIT,
-						    DS41F_TP4_RANKS, &retained);
+	result_status status = card_group_drain(
+		backend, context.cards, DS41F_TP2_PROGRAM_CARDS,
+		DS41F_TP4_RANKS, DS41F_TP2_PRO_CARD, PEER_TEST_WAIT, &retained);
 	expect(status == STATUS_OK && retained == 0 &&
 		       drain_attempted == PEER_TEST_CMP_MASK,
 	       "quad teardown attempts only four opened participants, ignoring the NULL fifth slot");
 	drain_attempted = 0;
 	drain_status[PEER_TEST_PAIR_B_FIRST] = STATUS_TIMED_OUT;
-	status = ds41f_tp_group_drain(backend, context.cards, PEER_TEST_WAIT,
-				      DS41F_TP4_RANKS, &retained);
+	status = card_group_drain(backend, context.cards,
+				  DS41F_TP2_PROGRAM_CARDS, DS41F_TP4_RANKS,
+				  DS41F_TP2_PRO_CARD, PEER_TEST_WAIT,
+				  &retained);
 	expect(status == STATUS_TIMED_OUT && retained == PEER_TEST_CMP_MASK &&
 		       drain_attempted == PEER_TEST_CMP_MASK,
 	       "one uncertain quad participant retains all four actual peers");
@@ -346,14 +366,17 @@ static void quad_drain_cases(struct backend_operations *backend)
 							 NULL, NULL, NULL };
 	drain_status[1] = STATUS_TIMED_OUT;
 	drain_attempted = 0;
-	status = ds41f_tp_group_drain(backend, partial, PEER_TEST_WAIT,
-				      DS41F_TP4_RANKS, &retained);
+	status = card_group_drain(backend, partial, DS41F_TP2_PROGRAM_CARDS,
+				  DS41F_TP4_RANKS, DS41F_TP2_PRO_CARD,
+				  PEER_TEST_WAIT, &retained);
 	expect(status == STATUS_TIMED_OUT && retained == PEER_TEST_CMP_MASK &&
 		       drain_attempted == (1u << 1u),
 	       "partial quad drain retains the complete group while touching only its opened member");
 	backend->launch_wait = NULL;
-	status = ds41f_tp_group_drain(backend, context.cards, PEER_TEST_WAIT,
-				      DS41F_TP4_RANKS, &retained);
+	status = card_group_drain(backend, context.cards,
+				  DS41F_TP2_PROGRAM_CARDS, DS41F_TP4_RANKS,
+				  DS41F_TP2_PRO_CARD, PEER_TEST_WAIT,
+				  &retained);
 	expect(status == STATUS_UNSUPPORTED && retained == PEER_TEST_CMP_MASK,
 	       "missing quad drain callback retains four active cards and no inactive fifth bit");
 	(void)memset(drain_status, 0, sizeof(drain_status));
@@ -587,8 +610,10 @@ static void run_fixture(uint32_t ranks, uint32_t active_cards)
 	else
 		quad_drain_cases(&backend);
 	uint32_t retained = PEER_TEST_UNCHANGED;
-	status = ds41f_tp_group_drain(&backend, context.cards, PEER_TEST_WAIT,
-				      ranks, &retained);
+	status = card_group_drain(&backend, context.cards,
+				  DS41F_TP2_PROGRAM_CARDS, ranks,
+				  DS41F_TP2_PRO_CARD, PEER_TEST_WAIT,
+				  &retained);
 	expect(status == STATUS_OK && retained == 0,
 	       "fixture drains all cards before any actual close");
 	expect(context.inactive_callbacks == 0,

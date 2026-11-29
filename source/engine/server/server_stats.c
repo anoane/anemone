@@ -115,7 +115,7 @@ static void *output_worker(void *argument)
 {
 	struct live_output *const output = argument;
 	struct live_snapshot *const snapshot = &output->rendering;
-	struct chat_buffer json = { 0 }, text = { 0 };
+	struct byte_buffer json = { 0 }, text = { 0 };
 	bool stopped = false;
 	sigset_t blocked;
 	if (sigemptyset(&blocked) != 0 || sigaddset(&blocked, SIGPIPE) != 0 ||
@@ -151,9 +151,9 @@ static void *output_worker(void *argument)
 		json.count = json.sent = text.count = text.sent = 0;
 		json.is_short = text.is_short = false;
 		result_status status = live_stats_json_entry(snapshot, &json);
-		struct chat_buffer *rendered = &json;
+		struct byte_buffer *rendered = &json;
 		if (status == OK && output->is_json) {
-			chat_buffer_write(&json, "\n", 1);
+			byte_buffer_write(&json, "\n", 1);
 		}
 		if (status == OK && !output->is_json) {
 			struct winsize size = { 0 };
@@ -189,8 +189,8 @@ static void *output_worker(void *argument)
 			}
 		}
 	}
-	chat_buffer_free(&json);
-	chat_buffer_free(&text);
+	byte_buffer_free(&json);
+	byte_buffer_free(&text);
 	if (!stopped) {
 		return NULL; /* a lock failure cannot invalidate the poller's mailbox */
 	}
@@ -400,7 +400,7 @@ MUST_CHECK static result_status snapshot_taken(struct http_server *server,
 }
 
 result_status server_stats_json(struct http_server *server, double now,
-				struct chat_buffer *output)
+				struct byte_buffer *output)
 {
 	ASSERT(server_tables_present(server));
 	struct live_snapshot *const snapshot = calloc(1, sizeof(*snapshot));
@@ -495,7 +495,8 @@ void server_stats_started(struct http_server *server,
 		history->checkpoint_count != 0 &&
 				history->checkpoint_count == kept &&
 				history->reach_count >= kept &&
-				history->reach_count - kept > SERVING_KEPT_LAG ?
+				history->reach_count - kept >
+					server->model.kept_lag ?
 			kept :
 			0;
 	request->reused_slot_tokens =

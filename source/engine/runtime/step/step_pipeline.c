@@ -3,7 +3,7 @@
  * step_pipeline.c: step.h's pipeline: a worker thread a card, each taking the next work of its card that is ready, a
  * step's visit of the card at a time.
  *
- * Visits and tasks. A visit is a card's segments between other cards' (model_seam.h), taken from the first program,
+ * Visits and tasks. A visit is a card's segments between other cards' (model_program.h), taken from the first program,
  * whose segments and hand-offs every program of the driver shares as far as it reaches (step_validation.c); the
  * hand-offs a card takes in between two of its visits go up before the second, and a closing visit of no segment
  * behind a card's last takes those behind it. A step's tasks on a card are the visits it reaches (a front step and a
@@ -11,7 +11,7 @@
  * that. A card runs a task whole: on the card the deferred hand-offs leave, the step's mirror syncs before the visit
  * they follow (below); the settings where it samples (the card's last task of a step with a head); the step area, the
  * n-gram rows and the views again unless its last task was of the same step (another step's visit may have run in
- * between: model_seam.h); the hand-offs in (each behind the mark of the run that sent it, or the bytes in the block
+ * between: model_program.h); the hand-offs in (each behind the mark of the run that sent it, or the bytes in the block
  * where the sender waited for its card past a slot's marks); its runs as step.c runs them, each behind it its
  * hand-offs down (a front step leaves the deferred ones), then its mark or its card's wait, and the hand-offs marked
  * sent; the result where it samples; and behind the card's last task of the step a wait for the card, so that the

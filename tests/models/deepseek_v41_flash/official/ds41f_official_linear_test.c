@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "models/deepseek_v41_flash/official/ds41f_official_linear.h"
+#include "engine/library/product_records.h"
 
 #define TEST_INPUTS 128u
 #define TEST_OUTPUTS 64u

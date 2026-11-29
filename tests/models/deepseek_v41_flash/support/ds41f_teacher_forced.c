@@ -29,6 +29,7 @@
 #include "engine/program/step_records.h"
 #include "support/capture_writer.h"
 #include "ds41f_program_view.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 
 #define NONE DS41F_TEST_PROGRAM_VIEW_NONE
 #define NO_POSITION TEST_CAPTURE_WRITER_NO_POSITION

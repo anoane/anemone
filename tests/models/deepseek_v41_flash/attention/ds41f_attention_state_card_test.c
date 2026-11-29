@@ -239,8 +239,8 @@ static bool point_half(uint32_t layer, uint32_t position, const char *part, uint
         return false;
     }
     for (uint64_t index = 0; index < count; index++) {
-        out[index] = test_attention_half_nearest(floats[index]);
-        if (test_attention_half_value(out[index]) != (double)floats[index]) {
+        out[index] = test_half_nearest(floats[index]);
+        if (test_half_value(out[index]) != (double)floats[index]) {
             test_linear_fail("layer %" PRIu32 " position %" PRIu32 " %s: value %" PRIu64 " is no FP16 value", layer,
                              position, part, index);
             return false;
@@ -334,11 +334,11 @@ static bool frequencies_read(void)
     for (uint32_t index = 0; index < INDEX_VALUES; index++) {
         identity[index] = (uint16_t)index;
     }
-    test_attention_layout_index_queries(identity, placed);
+    ds41f_test_attention_layout_index_queries(identity, placed);
     for (uint32_t index = 0; index < INDEX_VALUES; index++) {
         index_source_of[index] = placed[index];
     }
-    test_attention_layout_key(identity, placed);
+    ds41f_test_attention_layout_key(identity, placed);
     for (uint32_t index = 0; index < INDEX_DIMS; index++) {
         key_source_of[index] = placed[index];
     }
@@ -473,13 +473,13 @@ static void rotation_replay(struct test_linear_card *card,
 				     expected != NULL && value < PAIR_FLOATS;
 				     value++) {
 					const int32_t distance =
-						test_attention_float_ordinal(
+						test_float_ordinal(
 							ds41f_test_attention_float_at(
 								card,
 								rotation.rotation,
 								first_value +
 									value)) -
-						test_attention_float_ordinal(
+						test_float_ordinal(
 							expected[value]);
 					ds41f_test_attention_tally(
 						tallies,
@@ -565,8 +565,8 @@ static void halves_check(const struct test_linear_card *card,
     for (uint32_t index = 0; index < count; index++) {
         const uint16_t bits = ds41f_test_attention_half_at(card, range, first + index);
         const uint16_t reference_bits = expected[source_of == NULL ? index : source_of[index]];
-        const int32_t distance = test_attention_half_ordinal(bits) -
-                                 expected_ordinal(test_attention_half_ordinal(reference_bits));
+        const int32_t distance = test_half_ordinal(bits) -
+                                 expected_ordinal(test_half_ordinal(reference_bits));
         ds41f_test_attention_tally(tallies, check, distance == 0, distance >= -1 && distance <= 1, what, index);
     }
 }
@@ -677,7 +677,7 @@ static void point_replay(struct test_linear_card *card, const struct ds41f_test_
     if (point_bfloat16(point.layer, position, "attn.q", HEAD_VALUES, halves)) {
         for (uint32_t index = 0; index < HEAD_VALUES; index++) {
             const double expected = test_linear_bfloat16_value(halves[index]);
-            const double card_value = test_attention_half_value(ds41f_test_attention_half_at(card, layer->queries,
+            const double card_value = test_half_value(ds41f_test_attention_half_at(card, layer->queries,
                                                                                              index));
             const double magnitude = expected < 0.0 ? -expected : expected;
             const double error = card_value > expected ? card_value - expected : expected - card_value;

@@ -9,9 +9,12 @@
 #ifndef DS41F_TP_LAYER_H
 #define DS41F_TP_LAYER_H
 
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "engine/library/collectives/ordered_push.h"
 #include "engine/storage/load/tp_load.h"
+#include "engine/formats/exl3/exl3_format.h"
 
 #define DS41F_TP2_RANKS 2u
 #define DS41F_TP4_RANKS 4u
@@ -29,7 +32,7 @@
 #define DS41F_TP2_DEFAULT_SLICES 4u
 #define DS41F_TP2_DEADLINE_CYCLES 5000000000ull
 
-struct bb_exl3_output_shard_plan;
+struct exl3_output_shard_plan;
 
 struct ds41f_tp2_layer_plan {
 	struct ds41f_plan *model;
@@ -88,7 +91,7 @@ struct ds41f_tp2_layer_plan {
 	bool attention_replicated; /* one reduction: full attention, TP2 routed/shared experts */
 	bool experts_partitioned; /* component-only EP2, full owned experts and TP2 shared expert */
 	uint64_t unowned_gate_offset; /* aliases all unowned table entries to one resident dummy expert */
-	const struct bb_exl3_output_shard_plan *
+	const struct exl3_output_shard_plan *
 		exl3_shard; /* immutable stage-owned target metadata; NULL for native */
 };
 

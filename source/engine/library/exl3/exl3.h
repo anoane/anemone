@@ -8,8 +8,6 @@
 #include "exl3_records.h"
 #include "engine/formats/weights/weight_format_seam.h"
 
-extern const struct weight_format_operations exl3_weight_operations;
-
 /* The kernel entries' width part ("k2", "k2_5", "k3", "k4") of a bits_x2, NULL for a width without entries. */
 const char *exl3_width_name(uint32_t bits_x2);
 

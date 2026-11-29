@@ -76,6 +76,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "common/status.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "linear_reference.h"

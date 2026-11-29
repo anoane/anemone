@@ -63,7 +63,7 @@ static struct fork_donor donor_chosen(const struct http_server *server,
 		/* The first server path copies ordinary state only. The engine's separate checkpoint-copy contract
 		 * does not make checkpoint-only donor eligibility part of this policy. */
 		if (kept == 0 || history->reach_count < kept ||
-		    history->reach_count - kept > SERVING_KEPT_LAG)
+		    history->reach_count - kept > server->model.kept_lag)
 			continue;
 		const bool hinted = server_cache_fork_hint_matches(
 			&connection->fork_parent, &history->cache_namespace);
@@ -155,7 +155,7 @@ bool server_fork_before(struct http_server *server, uint32_t destination,
 	    source.decoder_from != history->decoder_from ||
 	    source.checkpoint_count != history->checkpoint_count ||
 	    source.reach_count < donor.kept ||
-	    source.reach_count - donor.kept > SERVING_KEPT_LAG) {
+	    source.reach_count - donor.kept > server->model.kept_lag) {
 		return false;
 	}
 	const size_t bytes = (size_t)donor.kept * sizeof(uint32_t);
@@ -241,7 +241,7 @@ bool server_fork_final(struct http_server *server, uint32_t destination,
 		prepared = source.reach_count >= active->prompt_token_count &&
 			   target.reach_count == source.reach_count &&
 			   source.reach_count - active->prompt_token_count <=
-				   SERVING_KEPT_LAG &&
+				   server->model.kept_lag &&
 			   target.decoder_from == source.decoder_from &&
 			   target.checkpoint_count == 0 &&
 			   server_cache_owner_equal(&donor->cache_namespace,

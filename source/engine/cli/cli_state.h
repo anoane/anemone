@@ -1,0 +1,440 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * cli_state.h: the cli's state and what its units share.
+ */
+#ifndef CLI_STATE_H
+#define CLI_STATE_H
+
+#include <errno.h>
+#include <fcntl.h>
+#include <float.h>
+#include <inttypes.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "models/model_prompt.h"
+#include "models/model_options.h"
+#include "common/hooks.h"
+#include "engine/storage/load/loader.h"
+#include "engine/formats/digest/pack_digest.h"
+#include "engine/runtime/placement/placement.h"
+#include "engine/storage/replicas/replicas.h"
+#include "engine/engram/engram_disk.h"
+#include "engine/engram/engram_fit.h"
+#include "engine/storage/io/local_device.h"
+#include "engine/storage/profile/storage_profile.h"
+#include "engine/storage/autotune/storage_autotune.h"
+#include "engine/server/server.h"
+#include "engine/runtime/placement/session_fit.h"
+#include "cli_stats_client.h"
+#include "cli_policy.h"
+#include "engine/storage/io/storage_exl3.h"
+#include "engine/library/exl3/exl3_tc_records.h"
+#include "cli_model_folder.h"
+#include "models/model_registry.h"
+#include "models/model_tensor.h"
+#include "engine/runtime/scheduler/serving_cursor.h"
+#include "cli_axes.h"
+#include "engine/runtime/step/step.h"
+#include "engine/runtime/step/step_images.h"
+#include "engine/input/tokenizer/tokenizer.h"
+#include "engine/runtime/speculation/draft_lookup.h"
+#include "engine/formats/pack/tokenizer_tables_pack.h"
+#include "common/json.h"
+#include "engine/engram/engram_step.h"
+#include "engine/engram/engram_hot.h"
+#include "cli.h"
+#include "cli_golden_capture.h"
+#include "engine/program/program_records.h"
+
+#define BYTES_PER_MIB 1048576ull
+#define ARGUMENTS_BEFORE_THE_OPTIONS 2 /* the program's name and the command */
+#define FRONT_END_FILES \
+	2 /* of generate: the messages, the tokenizer's tables */
+/* serve's --session_slots=max (owner, 8 Nov), serve's default since 9 Nov ("as many as 1M context can fit"): the most
+ * sessions of the context that fit the cards' memory, no cap, resolved at the placement step; parsing, its defaults and
+ * admission meanwhile see SESSION_SLOTS_MAX_PARSED sessions (several), and a max that resolves to one session takes
+ * the defaults of one (session_defaults) */
+#define SESSION_SLOTS_MAX_OPTION "--session_slots=max"
+#define SESSION_SLOTS_MAX_PARSED 8u
+enum front_end_file { MESSAGES_FILE, TABLES_FILE };
+/* What a session count's fit is tried on: the pipeline's cards (session_fit), or the TP plan's budgets. */
+struct slot_fit {
+	const struct session_fit_cards *cards;
+	uint64_t kept_free_bytes;
+	uint32_t *unit_homes;
+};
+extern const char *front_end_paths[FRONT_END_FILES];
+extern enum weights_family weights_family;
+extern const char *model_dir;
+extern struct model_file_record model_files[CLI_MODEL_FILES];
+extern const struct model_file_record *model_pack;
+extern bool is_generating;
+extern uint32_t card_order[BACKEND_MAXIMUM_CARDS];
+extern uint32_t card_count;
+extern uint32_t reader_threads_per_copy;
+extern uint32_t engram_ram_percent;
+extern uint32_t engram_cache_mib;
+extern uint32_t engram_io;
+extern uint32_t turbo_nvme_engrams;
+extern uint32_t engram_step_io;
+extern bool engram_step_io_default;
+extern uint32_t engram_io_threads;
+extern uint32_t engram_io_pin;
+extern const char *engram_sources_text;
+extern uint32_t card_memory_kept_free_mib;
+extern bool pipeline_steps_defaulted;
+extern uint32_t session_slots, step_graphs, pipeline_steps, prefill_cone;
+extern bool session_slots_max;
+extern uint32_t tp_pipeline_overlap;
+extern uint32_t pro_emulation;
+extern enum cmp_order_code cmp_order;
+extern enum numerics_code numerics;
+extern uint32_t batch_rows[PROGRAM_BATCH_COSTS];
+extern uint32_t batch_step_us[SERVING_BATCH_COSTS];
+extern uint32_t batch_verifiers[PROGRAM_BATCH_COSTS];
+extern enum gpu_split_code execution_placement;
+extern uint32_t prefix_reuse;
+extern uint32_t full_steps;
+extern uint32_t chunks_in_flight;
+extern uint32_t prefill_prefix_stable;
+extern uint32_t prefill_order;
+extern uint32_t prefill_decode_rows;
+extern uint32_t prefill_decode_rounds;
+extern uint32_t prefill_decode_waiters;
+extern uint32_t prefill_first;
+extern uint32_t prefill_prompt_chunks;
+extern uint32_t draft_learned_acceptance;
+extern uint32_t draft_session_acceptance;
+extern uint32_t batch_plan_ties;
+extern uint32_t wide_rows;
+extern uint32_t step_rows;
+extern uint32_t draft_block;
+extern uint32_t speculative, draft_positions;
+extern bool is_draft_given;
+extern struct draft_policy_record draft_policy;
+extern const char *prompt_token_ids_path;
+extern uint32_t ignore_eos;
+extern uint32_t context_tokens;
+extern bool is_seed_given;
+extern float temperature, top_p;
+extern const char *layout_text;
+extern uint32_t metrics;
+extern const struct storage_operations_record *storage_operations;
+extern struct card_description_record descriptions[BACKEND_MAXIMUM_CARDS];
+extern struct model_plan *plan;
+extern struct model_tensor *tensor_model;
+
+/* The steps the tests drive, then the command main.c runs. */
+bool take_option(const char *argument, const char *name, uint32_t least,
+		 uint32_t most, uint32_t most_numbers, bool repeats,
+		 uint32_t *numbers_out, uint32_t *number_count_out);
+bool take_fraction(const char *argument, const char *name, float least,
+		   float most, float *value_out, uint32_t *given_count);
+MUST_CHECK result_status model_folder_files(bool reads_tables);
+bool prefix_cold_plan_is_qualified(void);
+MUST_CHECK result_status
+model_pack_opened(const struct storage_operations_record *storage,
+		  const struct storage_reader *opened_reader,
+		  const struct pack_header *header);
+const struct storage_operations_record *pack_storage(void);
+char *file_read(const char *path, const struct model_file_record *expected,
+		uint64_t *byte_count_out);
+MUST_CHECK result_status prompt_token_ids_parse(const char *text,
+						size_t byte_count,
+						uint32_t vocabulary_size,
+						uint32_t *token_ids_out,
+						uint32_t token_capacity,
+						uint32_t *token_count_out);
+uint32_t effective_row_capacity(void);
+/* The TP split's tensor model and canonical plan through the model's tensor table (tensor_model and plan) */
+MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits,
+					     uint64_t kept_free_bytes,
+					     uint32_t *unit_homes);
+/* What the engine reads of the TP split's tensor model now (zeros and NULLs without one) */
+struct model_tensor_facts tensor_facts(void);
+struct program_limits options_limits(void);
+bool batch_serving(void);
+uint32_t slots_most(const struct slot_fit *fit,
+		    const struct program_limits *limits,
+		    result_status *refusal_out);
+MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
+					 uint64_t kept_free_bytes,
+					 uint32_t *unit_homes);
+MUST_CHECK result_status replicas_found_add(
+	const char (*found_paths)[REPLICA_PATH_CAPACITY], uint32_t found);
+/* Whether turbo load's search runs beside the copies serve was given (one or more since 17 Nov 2026): unless
+ * --turbo_load=0, a storage profile's tuned load chose the copies, or they are already the most a load reads. */
+bool turbo_load_searches(void);
+/* A storage profile's tuned load chose the copies (storage_profile_apply). */
+extern bool tuned_load_active;
+/* Turbo load's search: replicas_find_policy (replicas.h), or a test's stand-in. */
+extern uint32_t (*turbo_load_search)(const char *const *copies,
+				     uint32_t copy_count,
+				     const struct pack_header *header,
+				     char (*paths)[REPLICA_PATH_CAPACITY],
+				     uint32_t capacity, bool external);
+/* Serve's copies before its load: turbo load's search beside the given copies when turbo_load_searches() (with its
+ * "find the replicas" step line), then, for a load given more than one copy, the one `turbo load: the load reads N
+ * copies:` line naming each copy and whether it was given or found by the search (none for a tuned load: the profile's
+ * copies, which its storage load: line names). False when the search's step failed (its line names the failure). */
+MUST_CHECK bool turbo_load_copies(const struct pack_header *header);
+MUST_CHECK bool engram_settings_resolve(void);
+MUST_CHECK result_status engram_steps_start(void);
+MUST_CHECK result_status engram_steps_start_or_fall_back(void);
+int startup_placement_status(void);
+const char *single_session_defaults(const struct slot_fit *fit,
+				    const struct program_limits *limits);
+void sessions_fit_report(uint32_t most, const struct program_limits *limits,
+			 const struct axis_choice *slots_unmet);
+bool sessions_refused(const struct slot_fit *fit,
+		      const struct program_limits *limits,
+		      const uint64_t *budget_bytes_of_card);
+
+/* The programs a serve's start prepares, in that order (the step driver's), each with the rule that chose it;
+ * serve_programs_choose reads the parsed options alone (tensor: a TP split), so a test lists what a serve prepares. The
+ * image programs mirror the list where model_images_are_enabled, and --original_head_offload=2's flight banks hold
+ * it. */
+#define MOST_THIN_PROGRAMS \
+	3 /* four-owner capacity4: programs1/2/4; single-session retains1/max */
+#define MOST_CHUNK_PROGRAMS \
+	4 /* of each kind: 1,024, 256 and 64 rows; 2,048, 512, 128 and 64 */
+#define EXTRA_CHUNK_PROGRAMS \
+	26u /* --prefill_ladder_1024's two, --prefill_ladder_1536's two, --prefill_ladder_fine's
+	       six, --prefill_front_tail's three, the two long tails' and --prefill_thin_tail's six
+	       and twelve past the slack */
+#define MOST_PROGRAMS                                                         \
+	(MOST_THIN_PROGRAMS + PROGRAM_BATCH_COSTS + 2 * MOST_CHUNK_PROGRAMS + \
+	 EXTRA_CHUNK_PROGRAMS) /* and wide and full ones, the knobs' */
+enum serve_program_rule {
+	SERVE_BATCH_ROWS, /* --batch_rows on a TP split, in place of the thin ones */
+	SERVE_THIN_ROWS, /* 1, 2 and the most rows a step */
+	SERVE_CHUNK_LADDER, /* wide_rows down to the least wide rows and the ladder knobs' sizes: WIDE, FULL too
+			       with --full_steps */
+	SERVE_TAIL, /* a TP split's --prefill_tail_rows and --prefill_front_tail */
+	SERVE_THIN_TAIL, /* a TP split's --prefill_thin_tail */
+	SERVE_PROGRAM_RULES
+};
+struct serve_program {
+	enum program_kind kind;
+	uint32_t rows;
+	uint32_t verifiers; /* a BATCH program's, else 0 */
+	enum serve_program_rule rule;
+};
+struct serve_programs {
+	struct serve_program programs[MOST_PROGRAMS];
+	uint32_t count;
+	uint32_t first_count; /* the BATCH or THIN ones, first */
+	uint32_t most_rows; /* the engine's most rows a step: the THIN ones' or the BATCH ones' */
+	bool batch;
+	bool rows_repeat; /* a BATCH row count given twice: it needs --batch_verifiers */
+	bool verifiers_given; /* --batch_verifiers, each BATCH program's not 0 */
+};
+void serve_programs_choose(bool tensor, struct serve_programs *chosen);
+bool model_images_are_enabled(const struct model_program_operations *model,
+			      const struct model_plan *model_plan);
+/* The cards a serve takes, numbered and described by backend, and their arithmetic (run_program's card step) */
+MUST_CHECK result_status
+serve_cards_describe(const struct backend_operations *backend);
+void serve_cards_arithmetic(void);
+/* What the serve start prepares programs on: the model and its plan (a TP split's canonical), a backend's cards and
+ * their descriptions, and a TP split's program description (the tensor table's; NULL for PP5).
+ * engine_failed_to_start's is the run's; the model's split program dump test's its stand-in cards, so the dump takes
+ * the serve's own dispatch. */
+struct step_companion_program;
+struct model_head_banks;
+struct serve_program_target {
+	const struct model_program_operations *model;
+	const struct model_plan *plan;
+	const struct backend_operations *backend;
+	struct device_card *const *cards;
+	const struct card_description_record *descriptions;
+	const struct model_tensor_programs *tensor_programs;
+};
+/* A program of the serve's list (or of the kind and rows own names), as the serve's start prepares it: on a TP split
+ * THIN by the TP2 composition and the others by the TP form, with own's verifiers and the companions; else the
+ * model's */
+MUST_CHECK result_status serve_program_prepare(
+	const struct serve_program_target *target,
+	const struct serve_program *own, struct execution_program **program_out,
+	struct step_companion_program *companions_out);
+MUST_CHECK result_status
+serve_image_program_prepare(const struct serve_program_target *target,
+			    const struct execution_program *text,
+			    struct execution_program **image_out);
+MUST_CHECK result_status
+serve_head_banks_create(const struct serve_program_target *target,
+			const struct execution_program *const *texts,
+			const struct execution_program *const *images,
+			uint32_t count, struct model_head_banks **banks_out);
+MUST_CHECK result_status plan_made(const struct pack_record *made_pack,
+				   const struct load_layout *made_layout,
+				   const struct program_limits *made_limits);
+MUST_CHECK result_status head_shards_grown(struct model_plan *grown);
+MUST_CHECK result_status head_banks_grown(struct model_plan *grown);
+MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
+
+/* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
+#define PROGRAM_ATTRIBUTION_NOTICE                                                               \
+	"Anemone v0.0.8-alpha\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
+#define NANOSECONDS_PER_SECOND 1e9
+#define DECIMAL_BASE 10
+#define DEFAULT_TP_LOAD_THREADS \
+	32u /* the TP load's workers for the cards (rh04, 4 Nov: 31.1 s against 33.9 at 16) */
+#define DEFAULT_TP_LOAD_HOST_THREADS \
+	TP_LOAD_HOST_THREADS_DEFAULT /* and the host arena's threads beside them */
+#define DEFAULT_TP_LOAD_READS_PER_COPY TP_LOAD_READS_PER_COPY_DEFAULT
+#define MAP_READS_AUTO \
+	EXL3_READ_MODES /* --map_reads beyond the storage's modes: chosen by the copies found */
+#define FRONT_TAIL_ALL \
+	2u /* --prefill_front_tail=2: the front region's tail takes the full region's tail programs */
+#define DEFAULT_LOOKUP_NGRAM_MOST \
+	4u /* the lookup drafter's longest suffix, in tokens */
+#define DEFAULT_LOOKUP_NGRAM_LEAST 2u
+#define ENGRAM_RAM_AUTO_OPTION "--engram_ram_percent=auto"
+extern const char *pack_argument;
+extern const char *exl3_map_name;
+extern const char *placement_text;
+extern bool is_serving;
+extern bool is_capturing;
+extern uint32_t tp_load_threads;
+extern uint32_t tp_load_reads_per_copy;
+extern uint32_t tp_load_host_reads_per_copy;
+extern uint32_t tp_load_host_threads;
+extern uint32_t tp_load_copy_split;
+extern uint32_t load_piece_mib;
+extern uint64_t tp_load_piece_bytes;
+extern char storage_profile_resolved[REPLICA_PATH_CAPACITY];
+extern uint32_t turbo_load;
+extern uint32_t load_tuned_weights;
+extern enum engram_ram_source engram_ram_source;
+extern uint32_t engram_fit_only;
+extern uint32_t replica_external;
+extern uint32_t replica_floor_percent;
+extern uint32_t engram_spin_us;
+extern bool explicit_engram_threads;
+extern bool explicit_engram_spin;
+extern bool explicit_engram_pin;
+extern uint32_t engram_scan_threads;
+extern const char *storage_profile_path;
+extern const char *engram_hot_set_path;
+extern const char *engram_hot_sha256;
+extern uint32_t engram_hot_mib;
+extern struct engram_hot *engram_hot;
+extern struct storage_profile tuned_storage;
+extern char storage_replica_info[STORAGE_PROFILE_METRICS_BYTES];
+extern size_t storage_replica_info_bytes;
+extern bool tuned_engram_active;
+extern bool storage_profile_is_valid;
+extern bool storage_profile_is_off;
+extern uint32_t tuned_load_weights[STORAGE_MAXIMUM_COPIES];
+extern struct storage_reader *engram_source_reader;
+extern uint32_t map_reads;
+extern uint32_t exl3_unrated_map;
+extern uint32_t tp_parallel_launch;
+extern bool numerics_was_given;
+extern uint32_t prefix_reuse_exact;
+extern uint32_t cache_scope;
+extern uint32_t anthropic_messages;
+extern uint32_t session_fork;
+extern uint32_t session_grace_seconds;
+extern uint32_t session_save_tokens;
+extern uint32_t session_load_tokens;
+extern uint32_t session_idle_save_seconds;
+extern uint32_t prefill_margin;
+extern uint32_t prefill_fast_plan;
+extern uint32_t prefill_order_wait;
+extern uint32_t prefill_decode_every;
+extern uint32_t prefill_chunk_rows;
+extern uint32_t engram_shared;
+extern uint32_t prefill_cone_skip;
+extern uint32_t prefill_tail_rows;
+extern uint32_t prefill_ladder_1024;
+extern uint32_t prefill_ladder_fine;
+extern uint32_t prefill_ladder_1536;
+extern uint32_t prefill_front_tail;
+extern uint32_t prefill_thin_tail;
+extern uint32_t draft_start_economic;
+extern uint32_t generated_token_limit;
+extern uint32_t lookup_ngram_max;
+extern uint32_t lookup_ngram_min;
+extern uint32_t hybrid_lookup_min;
+extern uint32_t draft_trace;
+extern uint32_t reasoning_effort;
+extern const char *bind_address;
+extern const char *key_file;
+extern const char *model_alias;
+extern const char *model_folder;
+extern const struct model_entry *model_chosen;
+extern const char *session_directory;
+extern uint32_t port;
+extern uint32_t queue_depth;
+extern uint32_t user_queue_depth;
+extern const char *draft_usage;
+extern const char *calls_parsing;
+extern const char *dump_draft_ring;
+extern uint32_t live_stats_interval_ms;
+extern const char *live_stats_format;
+extern const char *stats_users;
+extern char stats_card_order[LIVE_STATS_CARD_ORDER_BYTES];
+extern char stats_placement[LIVE_STATS_PLACEMENT_BYTES];
+extern struct load_layout *layout;
+extern struct device_card *cards[BACKEND_MAXIMUM_CARDS];
+extern struct load_result result;
+extern struct model_instance instance;
+extern struct execution_program *programs[MOST_PROGRAMS];
+extern struct execution_program *image_programs[MOST_PROGRAMS];
+extern struct model_head_banks *head_program_banks;
+extern uint32_t program_count;
+extern struct step_driver *driver;
+extern struct inference_engine *engine;
+extern struct http_server *server;
+MUST_CHECK result_status stats_metadata_bound(const uint32_t *card_of_unit);
+double monotonic_seconds(void);
+bool step_failed(const char *step_name, result_status status);
+bool take_engram_ram_auto(const char *argument, bool *given);
+bool take_model_source(const char *argument);
+enum model_file folder_pack_file(void);
+bool weights_placement_matches(bool placement_was_given);
+void session_defaults(uint32_t sessions);
+bool pack_holds_exl3(const struct pack_record *opened_pack);
+MUST_CHECK result_status
+pack_family_status(const struct pack_record *opened_pack);
+bool tc_moe_selected(void);
+MUST_CHECK result_status map_descriptor_check(const char *tables,
+					      uint64_t table_byte_count);
+bool tensor_placement_selected(void);
+/* the engine's values a model's options read, as they stand; the run's model's options */
+struct engine_option_values engine_values(void);
+uint32_t tensor_cards_drain(void);
+void load_section_apply(void);
+void storage_profile_apply(int argument_count, char **arguments);
+MUST_CHECK result_status storage_metrics_prepare(void);
+MUST_CHECK result_status engram_hot_start(void);
+MUST_CHECK result_status engram_ram_fit(void);
+void engram_steps_report(void);
+MUST_CHECK result_status engram_sources_prepare(void);
+MUST_CHECK bool
+engine_failed_to_start(const struct engine_description_record *description);
+MUST_CHECK bool prompt_failed_to_generate(const uint32_t *token_ids,
+					  uint32_t token_count);
+MUST_CHECK bool capture_failed(int argument_count, char **arguments);
+MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer);
+void scheduling_usage(FILE *output);
+/* The usage a refused command line prints to stderr (cli_usage.c): capture's line while capturing, then every
+ * command's, the model's pieces at their places */
+void wrong_usage(void);
+void tp_queue_depth_report(void);
+void sessions_max_report(const struct program_limits *limits,
+			 const uint64_t *budget_bytes_of_card,
+			 const char *kept);
+bool sessions_max_refused(const struct program_limits *limits);
+
+#endif

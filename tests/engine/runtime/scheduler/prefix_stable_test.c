@@ -8,6 +8,7 @@
 #include "engine/runtime/scheduler/scheduler_internal.h"
 #include "engine/server/server_internal.h"
 #include "engine/runtime/step/step_driver.h"
+#include "support/engine_model_numbers.h"
 
 #define CONTEXT 65536u
 #define CAPACITY 1024u
@@ -153,10 +154,11 @@ static void growing_provenance(void)
 				 .front_steps = 1,
 				 .wide_rows = CAPACITY,
 				 .prefill_cone_skip = 1,
-				 .prefill_margin = DS41F_WINDOW - 1u },
-		.cone_rows = DS41F_CONE_ROWS,
+				 .prefill_margin = TEST_CONE_WINDOW_BEHIND },
+		.cone_rows = TEST_CONE_ROWS,
 		.wide_rows = CAPACITY,
-		.full_rows = CAPACITY
+		.full_rows = CAPACITY,
+		.model = test_engine_model_numbers
 	};
 	struct http_server server = {
 		.engine = &engine,
@@ -164,7 +166,8 @@ static void growing_provenance(void)
 		.description = { .context_token_limit = CONTEXT,
 				 .session_slot_count = 1,
 				 .prefill_prefix_stable = 1 },
-		.exact_prefix_reuse = SERVER_PREFIX_COLD_PLAN
+		.exact_prefix_reuse = SERVER_PREFIX_COLD_PLAN,
+		.model = test_engine_model_numbers
 	};
 	/* the run's per-slot tables, as a run starts them (server_tables) */
 	if (server_tables(&server) != STATUS_OK) {

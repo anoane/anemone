@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Anthropic wire output from shared decoded boundaries, with no inference ownership. */
 #include "server_messages.h"
+#include "models/model_prompt.h"
 #include <inttypes.h>
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,24 +14,24 @@
 #define STREAM_HEAD \
 	"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
 
-static void text(struct chat_buffer *buffer, const char *value)
+static void text(struct byte_buffer *buffer, const char *value)
 {
-	chat_buffer_write(buffer, value, strlen(value));
+	byte_buffer_write(buffer, value, strlen(value));
 }
-static void number(struct chat_buffer *buffer, uint64_t value)
+static void number(struct byte_buffer *buffer, uint64_t value)
 {
 	char digits[NUMBER_BYTES];
 	const int count = snprintf(digits, sizeof(digits), "%" PRIu64, value);
 	if (count <= 0 || (size_t)count >= sizeof(digits))
 		buffer->is_short = true;
 	else
-		chat_buffer_write(buffer, digits, (size_t)count);
+		byte_buffer_write(buffer, digits, (size_t)count);
 }
-static void string(struct chat_buffer *buffer, const char *bytes, size_t count)
+static void string(struct byte_buffer *buffer, const char *bytes, size_t count)
 {
 	const size_t bound = count * ESCAPE_FACTOR + QUOTE_BYTES;
 	char *const room = count <= CHAT_MOST_OUTPUT_BYTES / ESCAPE_FACTOR ?
-				   chat_buffer_room(buffer, bound) :
+				   byte_buffer_room(buffer, bound) :
 				   NULL;
 	if (room == NULL) {
 		buffer->is_short = true;
@@ -41,11 +41,11 @@ static void string(struct chat_buffer *buffer, const char *bytes, size_t count)
 	json_write_string(&writer, (struct json_bytes){ bytes, count });
 	buffer->count += writer.length;
 }
-static void quoted(struct chat_buffer *buffer, const char *value)
+static void quoted(struct byte_buffer *buffer, const char *value)
 {
 	string(buffer, value, strlen(value));
 }
-void server_messages_refuse(struct chat_buffer *output,
+void server_messages_refuse(struct byte_buffer *output,
 			    const struct chat_refusal *refusal)
 {
 	const uint32_t status = refusal->status;
@@ -87,7 +87,7 @@ static void end_event(struct chat_answer *answer)
 {
 	text(&answer->output, "}\n\n");
 }
-static void usage(struct chat_answer *answer, struct chat_buffer *target,
+static void usage(struct chat_answer *answer, struct byte_buffer *target,
 		  bool initial)
 {
 	text(target, "{\"input_tokens\":");
@@ -98,7 +98,7 @@ static void usage(struct chat_answer *answer, struct chat_buffer *target,
 	number(target, initial ? 0 : answer->reasoning_token_count);
 	text(target, "}}");
 }
-static void message(struct chat_answer *answer, struct chat_buffer *target,
+static void message(struct chat_answer *answer, struct byte_buffer *target,
 		    const char *reason)
 {
 	text(target, "{\"id\":");
@@ -106,7 +106,7 @@ static void message(struct chat_answer *answer, struct chat_buffer *target,
 	text(target,
 	     ",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"anemone\",\"content\":[");
 	if (reason != NULL)
-		chat_buffer_write(target, answer->content.bytes,
+		byte_buffer_write(target, answer->content.bytes,
 				  answer->content.count);
 	text(target, "],\"stop_reason\":");
 	if (reason != NULL)
@@ -123,11 +123,11 @@ static void message(struct chat_answer *answer, struct chat_buffer *target,
 	usage(answer, target, reason == NULL);
 	text(target, "}");
 }
-static void signature(struct chat_answer *answer, struct chat_buffer *target)
+static void signature(struct chat_answer *answer, struct byte_buffer *target)
 {
 	char value[TOOL_ID_BYTES];
 	const int count = snprintf(value, sizeof(value),
-				   SERVER_SIGNATURE_PREFIX "%u",
+				   MODEL_PROMPT_SIGNATURE_PREFIX "%u",
 				   answer->request->reasoning_effort);
 	if (count <= 0 || (size_t)count >= sizeof(value))
 		target->is_short = true;
@@ -152,7 +152,7 @@ static void close_text(struct chat_answer *answer)
 		end_event(answer);
 		state->index++;
 	} else {
-		struct chat_buffer *const block = &answer->content;
+		struct byte_buffer *const block = &answer->content;
 		text(block, state->index == 0 ? "" : ",");
 		text(block, state->reasoning ?
 				    "{\"type\":\"thinking\",\"thinking\":" :
@@ -217,7 +217,7 @@ void server_messages_text(struct chat_answer *answer, const char *bytes,
 			end_event(answer);
 		}
 	} else {
-		chat_buffer_write(&answer->reasoning, bytes, count);
+		byte_buffer_write(&answer->reasoning, bytes, count);
 		answer->output.is_short = answer->output.is_short ||
 					  answer->reasoning.is_short;
 	}
@@ -225,7 +225,7 @@ void server_messages_text(struct chat_answer *answer, const char *bytes,
 /* Generated arguments must also meet JSON's contract; DSML can contain arbitrary scalar spellings. */
 
 void server_messages_call(struct chat_answer *answer, struct json_bytes name,
-			  const struct chat_buffer *arguments)
+			  const struct byte_buffer *arguments)
 {
 	struct server_messages_output *const state = &answer->messages;
 	if (!state->active || state->failed)
@@ -268,7 +268,7 @@ void server_messages_call(struct chat_answer *answer, struct json_bytes name,
 		answer->output.is_short = true;
 		return;
 	}
-	struct chat_buffer *const block = answer->request->is_streamed ?
+	struct byte_buffer *const block = answer->request->is_streamed ?
 						  &answer->output :
 						  &answer->content;
 	if (answer->request->is_streamed) {
@@ -284,7 +284,7 @@ void server_messages_call(struct chat_answer *answer, struct json_bytes name,
 	if (answer->request->is_streamed)
 		text(block, "{}");
 	else
-		chat_buffer_write(block, arguments->bytes, arguments->count);
+		byte_buffer_write(block, arguments->bytes, arguments->count);
 	text(block, "}");
 	if (answer->request->is_streamed) {
 		end_event(answer);

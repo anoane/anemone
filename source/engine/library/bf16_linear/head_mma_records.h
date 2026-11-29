@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * head_mma_records.h: the BF16 head and router MMA kernels' geometry, forms and launches as the program
- * reads them
- * (split from model_v41_program.c by whole items).
+ * reads them.
+ *
  */
 #ifndef HEAD_MMA_RECORDS_H
 #define HEAD_MMA_RECORDS_H
@@ -21,16 +21,24 @@
 #define HEAD_MMA_WIDE_S1_MOST_ROWS 24u
 #define HEAD_MMA_WIDE_S2_MOST_ROWS 48u
 #define HEAD_MMA_WIDE_S4_FORM 2u
+#ifdef __cplusplus
+static_assert((1u << HEAD_MMA_WIDE_THIN_FORM) == HEAD_MMA_SPLIT_8,
+	      "the thin wide head splits as the 8-row form");
+#else
 _Static_assert((1u << HEAD_MMA_WIDE_THIN_FORM) == HEAD_MMA_SPLIT_8,
 	       "the thin wide head splits as the 8-row form");
-#define HEAD_MMA_THREADS 256u
+#endif
+/* The kernels' geometry, in kernel_head_mma.cu's spelling: its one definition, which the kernel includes */
+#define HEAD_MMA_THREADS 256
+#define HEAD_MMA_WARPS (HEAD_MMA_THREADS / 32)
+#define HEAD_MMA_TILE_OUTPUTS 16 /* a warp's outputs */
 #define HEAD_MMA_BLOCK_OUTPUTS \
-	128u /* of a split of 1: the _sN forms take 128 / N */
-#define HEAD_MMA_STEP_INPUTS 32u
+	(HEAD_MMA_WARPS *      \
+	 HEAD_MMA_TILE_OUTPUTS) /* of a split of 1: the _sN forms take it / N */
+#define HEAD_MMA_STEP_INPUTS 32
 #define HEAD_MMA_MOST_ROWS 64u
-#define HEAD_MMA_TILE_OUTPUTS 16u /* a warp's outputs */
-#define ROUTER_MMA_WARPS 4u /* router_mma: kernel_head_mma.cu's geometry */
-#define ROUTER_MMA_REDUCE_THREADS 256u
+#define ROUTER_MMA_WARPS 4 /* router_mma */
+#define ROUTER_MMA_REDUCE_THREADS 256
 /* router_scores' product and its reduce */
 #define ROUTER_MMA_LAUNCHES 2u
 

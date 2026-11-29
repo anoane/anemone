@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "engine/input/tokenizer/tokenizer.h"
+#include "common/utf8.h"
 
 #define SPACES " \t\n\r"
 #define WORD_ENDS ",]} \t\r\n"                    /* what follows a number or a word inside an array or object */

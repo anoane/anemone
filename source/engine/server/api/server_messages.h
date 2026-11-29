@@ -15,16 +15,16 @@ MUST_CHECK uint32_t server_messages_read(const char *body, size_t count,
 					 bool legacy_sampling,
 					 const struct chat_request *defaults,
 					 struct chat_request *request,
-					 struct chat_buffer *converted,
+					 struct byte_buffer *converted,
 					 struct json_scratch *workspace,
 					 struct chat_refusal *refusal);
-void server_messages_refuse(struct chat_buffer *output,
+void server_messages_refuse(struct byte_buffer *output,
 			    const struct chat_refusal *refusal);
 void server_messages_begin(struct chat_answer *answer);
 void server_messages_text(struct chat_answer *answer, const char *bytes,
 			  size_t count);
 void server_messages_call(struct chat_answer *answer, struct json_bytes name,
-			  const struct chat_buffer *arguments);
+			  const struct byte_buffer *arguments);
 void server_messages_finish(struct chat_answer *answer, const char *reason);
 void server_messages_fail(struct chat_answer *answer);
 void server_messages_free(struct chat_answer *answer);

@@ -3,6 +3,8 @@
  * and for sm_120a native (kernel_exl3_native): only the products' sums differ (kernel_exl3_mma.cuh). */
 #include <cuda_fp16.h>
 #include "exl3_records.h"
+#include "engine/formats/weights/exl3_storage.h"
+#include "engine/formats/exl3/exl3_format.h"
 #include "kernel_exl3_mma.cuh"
 #include "kernel_exl3_ring.cuh"
 

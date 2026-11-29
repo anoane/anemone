@@ -83,7 +83,9 @@ int main(void)
 {
 	struct ds41f_router_description description = description_of();
 	struct kernel_launch launch, original;
-	const struct router_kernels_record kernels = { .select = TEST_HANDLE };
+	const struct ds41f_router_kernels_record kernels = {
+		.select = TEST_HANDLE
+	};
 	const result_status original_status = ds41f_router_select_prepare(
 		&description, TEST_ARENA_BYTES, &kernels, &original);
 	const result_status status = ds41f_official_router_order_prepare(

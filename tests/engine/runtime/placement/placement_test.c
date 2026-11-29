@@ -21,7 +21,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "support/log_expectation.h"
-#include "engine/program/model_seam.h"
+#include "models/model_program.h"
 #include "engine/formats/pack/pack.h"
 #include "engine/runtime/placement/placement.h"
 #include "common/status.h"

@@ -61,83 +61,8 @@
 #include <stdint.h>
 
 #include "engine/library/block_scaled_linear/linear_records.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-
-#define EXPERT_PRODUCER_TILES \
-	2u /* tiles of 16 outputs: one block of 32 values of the quantization */
-/* a step's pairs */
-#define EXPERT_PRODUCER_MOST_PAIRS \
-	((uint32_t)(LINEAR_MAXIMUM_ROWS * EXPERT_MOST_ROUTES_PER_ROW))
-#define DS41F_EXPERT_JOIN_VALUES \
-	8u /* values of a row a thread of a join takes: one 16-byte load */
-#define DS41F_EXPERT_JOIN_NO_ROW_SUMS \
-	UINT64_MAX /* in place of row_sums_offset: the sums are not stored */
+#include "engine/program/step_records.h"
+#include "engine/library/product_records.h"
 #define KERNEL_EXPERT_GATE_UP_QUANTIZE_STEM "expert_gate_up_quantize_"
-#define DS41F_KERNEL_EXPERT_SHARED_JOIN_STEM "expert_shared_join_"
-#define DS41F_KERNEL_EXPERT_JOIN "expert_join"
-#define EXPERT_GATE_UP_QUANTIZE_ARGUMENT_BYTES 96u
-#define DS41F_EXPERT_JOIN_ARGUMENT_BYTES 56u
-#define DS41F_EXPERT_SHARED_JOIN_ARGUMENT_BYTES 96u
-
-/* The separate expert_gate_up_wire_1 entry uses this 96-byte layout with reserved_zero naming
- * a prepared wire byte pitch. That entry keeps the original code lane order and writes [pair][pitch]:
- * output_size code bytes, output_size/32 exponent bytes, then caller-initialized zero padding. Its
- * hidden_exponents_offset is unused. The original entries still require reserved_zero=0.
- * Host preparation must prove the complete wire extent, full input/output extents and zeroed arrivals. */
-struct expert_gate_up_quantize_arguments {
-	uint64_t jobs_offset;
-	uint64_t codes_offset; /* the rows' quantized input: as expert_gate_up_arguments */
-	uint64_t exponents_offset;
-	uint64_t operands_offset;
-	uint64_t hidden_offset; /* written, and read by the second block of a pair */
-	uint64_t hidden_codes_offset; /* written */
-	uint64_t hidden_exponents_offset; /* written */
-	uint64_t hidden_operands_offset; /* written */
-	uint64_t arrivals_offset; /* read and written */
-	uint32_t output_size;
-	uint32_t input_size;
-	uint32_t pair_count;
-	uint32_t pairs_per_row;
-	float activation_limit;
-	uint32_t reserved_zero;
-};
-
-struct ds41f_expert_join_arguments {
-	uint64_t pair_output_offset;
-	uint64_t shared_output_offset;
-	uint64_t streams_offset; /* read and written */
-	uint64_t post_offset;
-	uint64_t comb_offset;
-	uint64_t row_sums_offset; /* written, or DS41F_EXPERT_JOIN_NO_ROW_SUMS */
-	uint32_t pairs_per_row;
-	uint32_t reserved_zero;
-};
-
-struct ds41f_expert_shared_join_arguments {
-	uint64_t weights_offset; /* the shared expert's down */
-	uint64_t codes_offset; /* its quantized input: as trunk_linear_quantized_arguments */
-	uint64_t exponents_offset;
-	uint64_t operands_offset;
-	uint64_t output_offset; /* written: the shared expert's output */
-	uint64_t pair_output_offset; /* the join's, as ds41f_expert_join_arguments */
-	uint64_t streams_offset;
-	uint64_t post_offset;
-	uint64_t comb_offset;
-	uint64_t row_sums_offset;
-	uint32_t input_size;
-	uint32_t row_count;
-	uint32_t pairs_per_row;
-	uint32_t reserved_zero;
-};
-
-RECORD_HAS(expert_gate_up_quantize_arguments,
-	   EXPERT_GATE_UP_QUANTIZE_ARGUMENT_BYTES);
-RECORD_HAS(ds41f_expert_join_arguments, DS41F_EXPERT_JOIN_ARGUMENT_BYTES);
-RECORD_HAS(ds41f_expert_shared_join_arguments,
-	   DS41F_EXPERT_SHARED_JOIN_ARGUMENT_BYTES);
-RECORD_HOLDS(LINEAR_OUTPUTS_PER_TILE % DS41F_EXPERT_JOIN_VALUES == 0 &&
-	     LINEAR_OUTPUTS_PER_TILE / DS41F_EXPERT_JOIN_VALUES *
-			     LINEAR_MAXIMUM_ROWS <=
-		     LINEAR_THREADS_PER_WARP);
 
 #endif

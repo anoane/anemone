@@ -3,12 +3,13 @@
 """The tokenizer's tables of Anemone's front end, from a checkpoint's tokenizer.json: what tokenizer.h
 reads, and the step of make_pack.py's convert that puts them into the pack.
 
-    front_end_tables.py write <tokenizer.json> <output file> [--overwrite]
+    front_end_tables.py write <tokenizer.json> <output file> [--overwrite] [--model FOLDER]
 
 write converts the one form of tokenizer.json this file knows and refuses any other, naming what differs: a byte-
 level BPE model without dropout, unknown token, prefixes or suffixes, byte fallback or ignored merges; no normalizer
-(an empty sequence); the pre-tokenizer that the engine's third split rewrites by hand, compared whole; byte-level
-decoding. It then proves, before a byte is written:
+(an empty sequence); the pre-tokenizer of the model's kind, compared whole (its part of this tool, pretokenizer.py:
+tools/models/FOLDER/convert/ of the folder --model names, else of the one model folder that holds such a file,
+model_parts.py); byte-level decoding. It then proves, before a byte is written:
   - every id below the vocabulary size has a token: an added token's content, or the model vocabulary's string;
     a token's bytes are what the reference's ByteLevel decoder makes of it alone (its characters mapped back to
     bytes when all of them are of the byte alphabet, else its UTF-8), at least one and at most 1,024 of them;
@@ -19,15 +20,16 @@ decoding. It then proves, before a byte is written:
     tokenizer.h's 1 MiB; the reference finds the raw added tokens first and then, in the text between them, the
     normalized ones: that one leftmost-longest look over all of them finds the same, because no raw token lies
     inside a normalized one and no end of a normalized token is the start of a raw one;
-  - no code point is a number and of the second split's range at once.
+  - nothing of the classes the kind refuses (kind 0: no code point is a number and of the second split's range).
 The classes of every code point come from the reference's own regular expression engine: the tokenizers library
 splits a text of all code points (surrogates left out: UTF-8 cannot hold them) on a pattern of each class, its
-matches removed, and what is left are the code points outside the class. The patterns of the first two splits are
-read from tokenizer.json itself; the others are the third split's \\p{L}, \\p{M}, [\\p{P}\\p{S}] and \\s.
+matches removed, and what is left are the code points outside the class. The generic classes are tokenizer.h's
+\\p{L}, \\p{M}, \\p{N}, [\\p{P}\\p{S}] and \\s; the kind's own bits are its part's (kind 0: the second split's range,
+its pattern read from tokenizer.json itself).
 
-The file is the header and the arrays of tokenizer.h, little-endian. In a pack it is the plain tensor
-"front_end.tables" (U8, one dimension) of a host-only unit of its own: with_tables() below is convert's step, beside
-engram_tables.with_tables (make_pack.py calls it before that one, so that the n-gram constants stay last).
+The file is the header, which names the kind, and the arrays of tokenizer.h, little-endian. In a pack it is the
+plain tensor "front_end.tables" (U8, one dimension) of a host-only unit of its own: with_tables() below is convert's
+step, beside engram_tables.with_tables (make_pack.py calls it before that one, so that the n-gram constants stay last).
 
 Needs Python 3.9 and the tokenizers library (the oracle's environment). Exit status 0, 1 after any failure, 2 for a
 command line it cannot read. Convert tool: not part of the engine.
@@ -38,9 +40,11 @@ import os
 import struct
 import sys
 
+import model_parts
+
 MAGIC = b"ANEMTOKN"
 FORMAT_VERSION = 1
-HEADER = struct.Struct("<8sIIIIII8x")                      # struct anemone_tokenizer_tables_header, reserved zero
+HEADER = struct.Struct("<8sIIIIIII4x")                     # struct tokenizer_tables_header, its kind, reserved zero
 BYTE_VALUES = 256
 CODE_POINTS = 0x110000
 CLASS_BLOCK_CODE_POINTS = 256
@@ -51,31 +55,20 @@ MAXIMUM_ADDED_TOKEN_BYTES = 2 ** 20
 TENSOR_NAME = "front_end.tables"
 UNIT_LABEL = "front-end tables"
 EXIT_STATUS_FAILURE, EXIT_STATUS_USAGE = 1, 2
+MODEL_PART_FILE_NAME = "pretokenizer.py"                   # a model's part of this tool, in its folder's convert/
 
-# enum anemone_tokenizer_class
-LETTER, MARK, NUMBER, SYMBOL, WHITESPACE, SECOND_SPLIT = (1 << bit for bit in range(6))
-THIRD_SPLIT_CLASSES = ((LETTER, r"\p{L}"), (MARK, r"\p{M}"), (SYMBOL, r"[\p{P}\p{S}]"), (WHITESPACE, r"\s"))
+# enum tokenizer_class: the generic classes, and from CLASS_KIND_FIRST on the bits a pre-tokenizer kind defines
+LETTER, MARK, NUMBER, SYMBOL, WHITESPACE, CLASS_KIND_FIRST = (1 << bit for bit in range(6))
+GENERIC_CLASSES = ((LETTER, r"\p{L}"), (MARK, r"\p{M}"), (NUMBER, r"\p{N}"), (SYMBOL, r"[\p{P}\p{S}]"),
+                   (WHITESPACE, r"\s"))
 
-# The one form this file converts. The third split is rewritten by hand in tokenizer.c; the patterns of the
-# first two are read from here, the first must group at most three of its matches as tokenizer.c does.
-THIRD_SPLIT_PATTERN = ("[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~][A-Za-z]+|"
-                       "[^\r\n\\p{L}\\p{P}\\p{S}]?[\\p{L}\\p{M}]+|"
-                       " ?[\\p{P}\\p{S}]+[\r\n]*|\\s*[\r\n]+|\\s+(?!\\S)|\\s+")
-FIRST_SPLIT_PATTERN = "\\p{N}{1,3}"
-
-
-def split(pattern):
-    return {"type": "Split", "pattern": {"Regex": pattern}, "behavior": "Isolated", "invert": False}
-
-
+# The one form this file converts but the pre-tokenizer, which is the kind's (its model part).
 EXPECTED = {
     "normalizer": {"type": "Sequence", "normalizers": []},
     "decoder": {"type": "ByteLevel", "add_prefix_space": True, "trim_offsets": True, "use_regex": True},
     "model": {"type": "BPE", "dropout": None, "unk_token": None, "continuing_subword_prefix": None,
               "end_of_word_suffix": None, "fuse_unk": False, "byte_fallback": False},
 }
-SECOND_SPLIT_INDEX = 1
-BYTE_LEVEL_STEP = {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False}
 
 
 class TablesError(Exception):
@@ -96,7 +89,8 @@ def byte_alphabet():
     return characters
 
 
-def check_form(tokenizer):
+def check_form(tokenizer, pretokenizer):
+    """The kind's class patterns, after every part of the form is checked: the pre-tokenizer last, by its kind."""
     for key, expected in EXPECTED.items():
         found = tokenizer.get(key)
         if key == "model":
@@ -105,14 +99,11 @@ def check_form(tokenizer):
             raise TablesError(f"{key} is {json.dumps(found)}; this converter knows {json.dumps(expected)}")
     if tokenizer["model"].get("ignore_merges"):
         raise TablesError("the model ignores merges: this converter knows BPE that merges every piece")
-    steps = (tokenizer.get("pre_tokenizer") or {}).get("pretokenizers") or []
-    second = steps[SECOND_SPLIT_INDEX]["pattern"].get("Regex", "") if len(steps) > SECOND_SPLIT_INDEX else ""
-    expected_steps = [split(FIRST_SPLIT_PATTERN), split(second), split(THIRD_SPLIT_PATTERN), BYTE_LEVEL_STEP]
-    if tokenizer.get("pre_tokenizer", {}).get("type") != "Sequence" or steps != expected_steps or \
-            not (second.startswith("[") and second.endswith("]+") and "]" not in second[1:-2]):
+    kind_patterns = pretokenizer.kind_classes(tokenizer.get("pre_tokenizer", {}))
+    if kind_patterns is None:
         raise TablesError(f"the pre-tokenizer is {json.dumps(tokenizer.get('pre_tokenizer'), ensure_ascii = False)}; "
-                          "this converter knows the three splits it compares whole, the second one character class")
-    return second
+                          f"this converter knows {pretokenizer.FORM}")
+    return kind_patterns
 
 
 def token_bytes_of(string, alphabet_bytes):
@@ -122,21 +113,22 @@ def token_bytes_of(string, alphabet_bytes):
     return string.encode("utf-8")
 
 
-def code_point_classes(second_split_pattern):
-    """The classes of every code point, as the reference's regular expression engine reads its patterns."""
+def code_point_classes(kind_patterns, pretokenizer):
+    """The classes of every code point, as the reference's regular expression engine reads its patterns: the
+    generic ones and the kind's."""
     from tokenizers import Regex, pre_tokenizers           # the reference's library: imported only here
     code_points = [code_point for code_point in range(CODE_POINTS) if code_point not in SURROGATES]
     text = "".join(map(chr, code_points))
     classes = bytearray(CODE_POINTS)
-    patterns = ((NUMBER, FIRST_SPLIT_PATTERN), (SECOND_SPLIT, second_split_pattern)) + THIRD_SPLIT_CLASSES
-    for bit, pattern in patterns:
+    for bit, pattern in GENERIC_CLASSES + kind_patterns:
         splitter = pre_tokenizers.Split(Regex(pattern), behavior = "removed")
         left = {ord(character) for piece, _ in splitter.pre_tokenize_str(text) for character in piece}
         for code_point in code_points:
             if code_point not in left:
                 classes[code_point] |= bit
-    if any(value & NUMBER and value & SECOND_SPLIT for value in classes):
-        raise TablesError("a code point is a number and of the second split's range: tokenizer.c cannot split it")
+    refusal = pretokenizer.classes_refusal(classes)
+    if refusal:
+        raise TablesError(refusal)
     return classes
 
 
@@ -161,9 +153,13 @@ def check_added_tokens(added, token_bytes):
 
 def tables_of(tokenizer_path):
     """The bytes of the tables, and a line that says what they hold."""
+    try:
+        pretokenizer = model_parts.model_part(MODEL_PART_FILE_NAME)
+    except model_parts.ModelPartError as failure:
+        raise TablesError(str(failure)) from failure
     with open(tokenizer_path, encoding = "utf8") as handle:
         tokenizer = json.load(handle)
-    second_split_pattern = check_form(tokenizer)
+    kind_patterns = check_form(tokenizer, pretokenizer)
     model, added = tokenizer["model"], tokenizer.get("added_tokens") or []
     strings = {token_id: string for string, token_id in model["vocab"].items()}
     strings.update({token["id"]: token["content"] for token in added})
@@ -191,7 +187,7 @@ def tables_of(tokenizer_path):
         pairs.add(triple[:2])
         merges.append(triple)
     check_added_tokens(added, token_bytes)
-    classes = code_point_classes(second_split_pattern)
+    classes = code_point_classes(kind_patterns, pretokenizer)
     blocks, block_of = {}, []
     for first in range(0, CODE_POINTS, CLASS_BLOCK_CODE_POINTS):
         block = bytes(classes[first:first + CLASS_BLOCK_CODE_POINTS])
@@ -201,7 +197,8 @@ def tables_of(tokenizer_path):
         total += len(value)
         ends.append(total)
     added_ids = sorted(token["id"] for token in added)
-    parts = [HEADER.pack(MAGIC, FORMAT_VERSION, vocabulary_size, len(merges), len(added_ids), len(blocks), total),
+    parts = [HEADER.pack(MAGIC, FORMAT_VERSION, vocabulary_size, len(merges), len(added_ids), len(blocks), total,
+                         pretokenizer.KIND),
              struct.pack(f"<{vocabulary_size}I", *ends),
              struct.pack(f"<{3 * len(merges)}I", *(word for triple in merges for word in triple)),
              struct.pack(f"<{len(added_ids)}I", *added_ids), struct.pack(f"<{BYTE_VALUES}I", *byte_token_ids),
@@ -239,7 +236,10 @@ def main():
     write.add_argument("tokenizer_json")
     write.add_argument("output")
     write.add_argument("--overwrite", action = "store_true")
+    write.add_argument("--model", metavar = "FOLDER",
+                       help = "the model's folder under tools/models/ (default: the one there)")
     arguments = parser.parse_args()
+    model_parts.run_model_folder = arguments.model
     try:
         if os.path.lexists(arguments.output) and not arguments.overwrite:
             raise TablesError(f"{arguments.output} exists: --overwrite replaces it")
@@ -258,4 +258,5 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import front_end_tables                                # ONE copy of this file serves it and its model parts
+    sys.exit(front_end_tables.main())

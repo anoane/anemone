@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_program_gathers.c: dense slots, exchange phases, gathers, cone bounds, pool gathers, TP completion
- * (split from
- * model_v41_program.c by whole items).
+ * ds41f_program_gathers.c: dense slots, exchange phases, gathers, cone bounds, pool gathers, TP completion.
+ *
+ *
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -47,11 +48,13 @@
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/wire_codecs/quantized_wire_records.h"
 #include "engine/library/tensor_parallel/tp_exchange.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_exchange_phases.h"
 #include "engine/library/collectives/ordered_push_parallel.h"
 #include "engine/library/prepare_checks.h"
 
 #include "ds41f_builder.h"
 #include "ds41f_program_internal.h"
+#include "engine/engram/engram.h"
 
 /* exact_dense: rank r's owner-major slot of the gather input, rows of `width` bfloat16 values. */
 struct linear_range ds41f_dense_slot(const struct ds41f_builder *b,
@@ -233,8 +236,8 @@ ds41f_rows_gather(struct ds41f_builder *b, uint32_t site, uint32_t phase,
 	arguments->step_offset = DS41F_ARRAY(STEP).byte_offset;
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
 	result_status status = tp_exchange_wide_prepare(
-		&collective, phase, TP_EXCHANGE_PHASES, b->tensor_ce_kernels,
-		TP_EXCHANGE_FORM_CE_OWNER_SUMS, wide);
+		&collective, phase, DS41F_TP_EXCHANGE_PHASES, DS41F_HIDDEN,
+		b->tensor_ce_kernels, TP_EXCHANGE_FORM_CE_OWNER_SUMS, wide);
 	const uint64_t word_of_rank =
 		arguments->peer_table_offset +
 		offsetof(struct ordered_collective_peer, arena_address);
@@ -392,8 +395,9 @@ MUST_CHECK static result_status tensor_complete_ce(struct ds41f_builder *b,
 		offsetof(struct ordered_collective_peer, arena_address);
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
 	result_status status = tp_exchange_wide_prepare(
-		&collective, exchange_phase(b), TP_EXCHANGE_PHASES,
-		b->tensor_ce_kernels, TP_EXCHANGE_FORM_CE_OWNER_SUMS, wide);
+		&collective, exchange_phase(b), DS41F_TP_EXCHANGE_PHASES,
+		DS41F_HIDDEN, b->tensor_ce_kernels,
+		TP_EXCHANGE_FORM_CE_OWNER_SUMS, wide);
 	/* dead_rows_trimmed: each quarter's rows from the half's first live one (live_first_row: a quarter of none
      * copies nothing; the side runs over the copies that remain) */
 	const uint32_t live = live_first_row(b),
@@ -500,9 +504,9 @@ MUST_CHECK result_status ds41f_tensor_complete_ce_rings(
 		offsetof(struct ordered_collective_peer, arena_address);
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
 	result_status status = tp_exchange_wide_prepare(
-		&collective, exchange_phase(b), TP_EXCHANGE_PHASES,
-		b->tensor_ce_ring_kernels, TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS,
-		wide);
+		&collective, exchange_phase(b), DS41F_TP_EXCHANGE_PHASES,
+		DS41F_HIDDEN, b->tensor_ce_ring_kernels,
+		TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS, wide);
 	const struct tp2_join_description pack = {
 		.source = values,
 		.routed_sums = routed,
@@ -714,7 +718,8 @@ MUST_CHECK result_status ds41f_tensor_complete(struct ds41f_builder *b,
 						 DS41F_ARRAY(STEP).byte_offset :
 						 arguments->step_offset;
 		status = DS41F_THEN(tp_exchange_wide_prepare(
-			&collective, exchange_phase(b), TP_EXCHANGE_PHASES,
+			&collective, exchange_phase(b),
+			DS41F_TP_EXCHANGE_PHASES, DS41F_HIDDEN,
 			owner_sums ? b->tensor_owner_kernels :
 				     b->tensor_exchange_kernels,
 			owner_sums ? TP_EXCHANGE_FORM_OWNER_SUMS :
@@ -724,7 +729,7 @@ MUST_CHECK result_status ds41f_tensor_complete(struct ds41f_builder *b,
 		status = b->tensor_layer->shared_channels ?
 				 DS41F_THEN(tp_exchange_prepare(
 					 &collective, exchange_phase(b),
-					 TP_EXCHANGE_PHASES,
+					 DS41F_TP_EXCHANGE_PHASES, DS41F_HIDDEN,
 					 b->tensor_push_kernel,
 					 ds41f_slots(b, 1))) :
 				 DS41F_THEN(ordered_push_prepare(
@@ -788,8 +793,9 @@ MUST_CHECK result_status ds41f_tensor_complete_owner_rings(
 						b->tensor_join_kernel,
 						ds41f_slots(b, 1));
 	status = DS41F_THEN(tp_exchange_wide_prepare(
-		&collective, exchange_phase(b), TP_EXCHANGE_PHASES,
-		b->tensor_ring_kernels, TP_EXCHANGE_FORM_OWNER_RING_SUMS,
+		&collective, exchange_phase(b), DS41F_TP_EXCHANGE_PHASES,
+		DS41F_HIDDEN, b->tensor_ring_kernels,
+		TP_EXCHANGE_FORM_OWNER_RING_SUMS,
 		ds41f_slots(b, TP_EXCHANGE_WIDE_LAUNCHES)));
 	description = (struct tp2_join_description){
 		.source = output,
@@ -849,7 +855,7 @@ MUST_CHECK result_status ds41f_tensor_complete_slabs(struct ds41f_builder *b,
 	return status;
 }
 
-/* The n-gram steps of layer, in the card's rows of its table (model_seam.h). */
+/* The n-gram steps of layer, in the card's rows of its table (model_program.h). */
 MUST_CHECK result_status ds41f_engram_launches(struct ds41f_builder *b,
 					       uint32_t layer, uint32_t steps)
 {
@@ -884,7 +890,8 @@ MUST_CHECK result_status ds41f_engram_launches(struct ds41f_builder *b,
 				&b->engram, &b->image_routing, launches) :
 			ds41f_engram_rows_prepare(&description, b->arena,
 						  &b->engram, launches);
-	if (status == DS41F_OK && b->plan->limits.official_reference != 0) {
+	if (status == DS41F_OK &&
+	    DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 		launches[DS41F_ENGRAM_ROWS_GATE_LAUNCH].kernel =
 			b->official.engram;
 		launches[DS41F_ENGRAM_ROWS_GATE_LAUNCH].block[0] =

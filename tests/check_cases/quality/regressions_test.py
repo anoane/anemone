@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Run the isolated sanitizer fixtures, including both allocation failures and hostile snapshot paths."""
+"""Run the isolated sanitizer fixtures, including both allocation failures and hostile snapshot paths: those the
+build made, named as arguments (quality_regressions names every case of its MODELS), else every one."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 PROGRAMS = Path('build/debug/check_cases/quality')
@@ -13,6 +15,7 @@ PATH_CASES = ('fifo_read', 'fifo_load', 'symlink_read', 'symlink_load',
               'directory_symlink', 'directory_version_group', 'directory_version_other',
               'directory_version_owner', 'directory_version_symlink')
 TIMEOUT_SECONDS = 30
+BUILT = set(sys.argv[1:]) or set(CASES) | {'snapshot_paths'}
 
 
 def run(name, *arguments):
@@ -21,8 +24,10 @@ def run(name, *arguments):
 
 
 for case in CASES:
-    run(case)
-run('exl3_allocation', '2')
-for case in PATH_CASES:
+    if case in BUILT:
+        run(case)
+if 'exl3_allocation' in BUILT:
+    run('exl3_allocation', '2')
+for case in PATH_CASES if 'snapshot_paths' in BUILT else ():
     with tempfile.TemporaryDirectory(prefix='anemone_snapshot_paths_') as directory:
         run('snapshot_paths', case, directory)

@@ -62,7 +62,7 @@ result_status session_fit(const struct session_fit_cards *cards,
 		status =
 			STATUS_OUT_OF_MEMORY; /* a routed expert in host memory */
 	struct load_layout *probe_layout = NULL;
-	struct ds41f_plan *probe_plan = NULL;
+	struct model_plan *probe_plan = NULL;
 	if (status == STATUS_OK)
 		status = load_layout_create(cards->pack, cards->card_of_unit,
 					    cards->unit_count,

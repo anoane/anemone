@@ -38,6 +38,7 @@
 #include "engine/storage/profile/storage_profile.h"
 #include "engine/storage/load/tp_load.h"
 #include "engine/storage/autotune/storage_autotune.h"
+#include "engine/storage/autotune/storage_autotune_load.h"
 #include "engine/storage/replicas/storage_prepare.h"
 
 #define ARMS_MOST 8u

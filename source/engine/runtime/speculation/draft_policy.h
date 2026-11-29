@@ -8,7 +8,7 @@
  * the fixed draft tail and each extra verified row. The engine retains the last returned scores across skipped
  * tails and probes initially and periodically, including during lookup runs. Rate policy maximizes expected
  * tokens per microsecond, including the ordinary draw. Adaptive policy restores doubling, the confidence-sign
- * prefix gate, reset to one below half acceptance and a 15-opportunity cooldown. Other DSpark policies have
+ * prefix gate, reset to one below half acceptance and a 15-opportunity cooldown. Other device-draft policies have
  * no cooldown.
  * All records are fixed-size. Statistics add in constant space; uint64_t counters wrap modulo 2^64.
  */
@@ -47,7 +47,7 @@ struct draft_policy_record {
 	uint32_t threshold; /* conditional acceptance floor, per thousand */
 	uint32_t base_us, tail_us,
 		row_us; /* base and row positive; tail may be zero; at most MOST_COST_US */
-	uint32_t probe_rounds; /* 1..MOST_PROBE_ROUNDS: DSpark opportunities between forced probes */
+	uint32_t probe_rounds; /* 1..MOST_PROBE_ROUNDS: device-draft opportunities between forced probes */
 	uint32_t lookup_prior; /* conditional lookup acceptance prior, per thousand; weight two reached outcomes */
 	uint32_t acceptance[DRAFT_SAMPLING_MODES][DRAFT_CALIBRATION_POSITIONS]
 			   [DRAFT_CONFIDENCE_BINS]; /* per thousand */
@@ -85,15 +85,15 @@ uint32_t draft_confidence_bin(float score);
  * the engine additionally applies its retained depth and cooldown. */
 uint32_t draft_depth(const struct draft_policy_record *policy,
 		     const float *confidence, uint32_t most, bool sampled);
-/* Saturating age in eligible drawing opportunities since the last verified DSpark round. The engine refreshes
+/* Saturating age in eligible drawing opportunities since the last verified device-draft round. The engine refreshes
  * a skipped tail one opportunity before this deadline; after the cold tail, verification is at least every N
  * opportunities when rows and draft context capacity permit. Initial probe is separate. */
 bool draft_probe_due(const struct draft_policy_record *policy,
 		     uint32_t rounds_since_device_draft);
-/* Prepared policy and DSpark choice (0..most), most <= 7. Lookup already passed the suffix-token check.
+/* Prepared policy and device-draft choice (0..most), most <= 7. Lookup already passed the suffix-token check.
  * Its conditional estimate uses only reached/accepted outcomes plus two prior observations; censored rows do not
  * count as failures. Both sources pay the fused tail. Returns a lookup depth only for strictly greater gain.
- * A due DSpark probe always wins, even over profitable lookup, bounding DSpark starvation. */
+ * A due device-draft probe always wins, even over profitable lookup, bounding device-draft starvation. */
 uint32_t draft_hybrid_depth(const struct draft_policy_record *policy,
 			    const float *confidence, uint32_t most,
 			    bool sampled, uint32_t device_draft_depth,

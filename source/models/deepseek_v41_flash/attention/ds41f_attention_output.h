@@ -26,6 +26,7 @@
 #include "ds41f_attention_output_records.h"
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "common/status.h"
 
 /* The handles of the two kernels on one card, one per instance in the order of LINEAR_EVERY_SLICE_COUNT, and

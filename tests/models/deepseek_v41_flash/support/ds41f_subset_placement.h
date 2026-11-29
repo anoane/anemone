@@ -6,8 +6,8 @@
  *
  * Contract:
  *   - ds41f_test_subset_layers_with_sources: the layers asked, with the source and the index layer each reads
- *     (model_v41.h: the latest of DS41F_SOURCE_LAYERS and of DS41F_INDEX_LAYERS at or before it), until nothing more is
- *     added; bits at or above DS41F_LAYERS are left as they are.
+ *     (ds41f_geometry.h: the latest of DS41F_SOURCE_LAYERS and of DS41F_INDEX_LAYERS at or before it), until nothing
+ *     more is added; bits at or above DS41F_LAYERS are left as they are.
  *   - ds41f_test_subset_place, on a placement all zero or released: a layer is the stage unit that holds
  *     layers.<l>.attn_norm.weight. Stage units go to the cards in the pack's order as placement_fill_in_order
  *     puts them (a card takes units until the next does not fit in what is left of its budget; none returns to an

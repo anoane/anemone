@@ -2,6 +2,7 @@
 #include "ds41f_tp_peer.h"
 #include "engine/library/collectives/ordered_push_validation.h"
 #include "engine/library/tensor_parallel/tp_exchange.h"
+#include "ds41f_tp_exchange_phases.h"
 
 #include <float.h>
 #include <stddef.h>
@@ -189,7 +190,8 @@ static bool peer_arguments_valid(const struct ds41f_tp2_model *model,
 					DS41F_TP_EXCHANGE_LAYER_PHASES *
 						stage->description
 							.first_target_layer,
-					TP_EXCHANGE_PHASES, 0, &unused) :
+					DS41F_TP_EXCHANGE_PHASES, DS41F_HIDDEN,
+					0, &unused) :
 				ordered_push_prepare(channel, 0, &unused);
 		if (args->rank_count != ranks ||
 		    args->rank != stage->description.rank ||
@@ -323,8 +325,8 @@ peer_round(const struct ds41f_tp2_model *model,
 			status = tp_exchange_prepare(
 				description,
 				DS41F_TP_EXCHANGE_LAYER_PHASES * layer,
-				TP_EXCHANGE_PHASES, kernels[rank],
-				&launches[rank]);
+				DS41F_TP_EXCHANGE_PHASES, DS41F_HIDDEN,
+				kernels[rank], &launches[rank]);
 		} else {
 			description->arguments.element_count = count;
 			status = ordered_push_prepare(
@@ -476,6 +478,7 @@ ds41f_tp2_peer_qualify(const struct ds41f_tp2_model *model,
 						 LINEAR_MAXIMUM_ROWS ?
 					 tp_exchange_kernel_prepare(
 						 backend, cards[first + rank],
+						 DS41F_MODULE_TP_EXCHANGE,
 						 &kernels[rank]) :
 					 ordered_push_kernel_prepare(
 						 backend, cards[first + rank],
@@ -535,7 +538,9 @@ ds41f_tp2_peer_qualify(const struct ds41f_tp2_model *model,
 					  .element_count = counts[1],
 					  .operation = ORDERED_ALL_REDUCE };
 			status = ordered_push_routes_prepare_capacity(
-				&route, TP_EXCHANGE_MAXIMUM_ELEMENTS, host);
+				&route,
+				TP_EXCHANGE_MAXIMUM_ELEMENTS(DS41F_HIDDEN),
+				host);
 			for (uint32_t rank = 0;
 			     rank < ranks && status == STATUS_OK; rank++) {
 				if (host[rank] != 0)
@@ -553,46 +558,4 @@ ds41f_tp2_peer_qualify(const struct ds41f_tp2_model *model,
 	if (status == STATUS_OK)
 		(void)memcpy(writer_masks_out, masks, sizeof(masks));
 	return status;
-}
-
-result_status
-ds41f_tp_group_drain(const struct backend_operations *backend,
-		     struct device_card *const cards[DS41F_TP2_PROGRAM_CARDS],
-		     uint64_t wait_limit_nanoseconds, uint32_t members,
-		     uint32_t *retained_out)
-{
-	if (backend == NULL || cards == NULL || retained_out == NULL ||
-	    wait_limit_nanoseconds == 0 ||
-	    (members != DS41F_TP2_RANKS && members != DS41F_TP4_RANKS))
-		return STATUS_INVALID_ARGUMENT;
-	uint32_t retained = 0;
-	result_status first_failure = STATUS_OK;
-	for (uint32_t card = 0; card < DS41F_TP2_PROGRAM_CARDS; card++) {
-		if (cards[card] == NULL)
-			continue;
-		const result_status status =
-			backend->launch_wait == NULL ?
-				STATUS_UNSUPPORTED :
-				backend->launch_wait(cards[card],
-						     wait_limit_nanoseconds);
-		if (status == STATUS_OK)
-			continue;
-		if (first_failure == STATUS_OK)
-			first_failure = status;
-		retained |= card == DS41F_TP2_PRO_CARD ?
-				    1u << card :
-				    ((1u << members) - 1u)
-					    << (card / members * members);
-	}
-	*retained_out = retained;
-	return first_failure;
-}
-
-result_status
-ds41f_tp2_peer_drain(const struct backend_operations *backend,
-		     struct device_card *const cards[DS41F_TP2_PROGRAM_CARDS],
-		     uint64_t wait_limit_nanoseconds, uint32_t *retained_out)
-{
-	return ds41f_tp_group_drain(backend, cards, wait_limit_nanoseconds,
-				    DS41F_TP2_RANKS, retained_out);
 }

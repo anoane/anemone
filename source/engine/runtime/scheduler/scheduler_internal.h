@@ -33,7 +33,7 @@ struct slot {
 	bool is_cancelled;
 	uint32_t request_tag; /* live until final TAKEN */
 	uint32_t processed_count; /* of token_count, those the cards ran: a command may keep them */
-	uint32_t decoder_from; /* a command keeping fewer tokens runs a cone first (model_seam.h) */
+	uint32_t decoder_from; /* a command keeping fewer tokens runs a cone first (model_program.h) */
 	uint32_t reach_count; /* the kept lag counts from it (serving_cursor.h) */
 	uint32_t checkpoint_count; /* prompt checkpoint's kept boundary; 0: none */
 	struct draft_statistics
@@ -73,7 +73,7 @@ struct flight {
 
 /* A speculating owner's proposals for the positions behind its anchor at anchor_position, whose token the cursor
  * knows: at most most of them, their count. The drafter seam: scheduler.c's lookup drafter, the checkpoint's own draft
- * (DSpark, stage 2) behind it next, and a test's scripted drafter in its place before any command. */
+ * (the device draft, stage 2) behind it next, and a test's scripted drafter in its place before any command. */
 typedef uint32_t (*engine_draft_function)(struct inference_engine *engine,
 					  const struct command_cursor *cursor,
 					  uint32_t anchor_position,
@@ -94,7 +94,7 @@ struct inference_engine {
 	pthread_t thread;
 	struct draft_policy_record
 		draft_policy; /* pinned at create (draft_learned_acceptance: its table learned) */
-	/* draft_learned_acceptance: the given table (the prior) and the outcomes of reached DSpark drafts a cell */
+	/* draft_learned_acceptance: the given table (the prior) and the outcomes of reached device drafts a cell */
 	uint32_t acceptance_prior[DRAFT_SAMPLING_MODES]
 				 [DRAFT_CALIBRATION_POSITIONS]
 				 [DRAFT_CONFIDENCE_BINS];
@@ -167,6 +167,11 @@ struct inference_engine {
 	unsigned char forced_apart[ENGINE_LINE_APART_BYTES];
 	const struct engine_forced_continuation *forced;
 	unsigned char forced_apart_after[ENGINE_LINE_APART_BYTES];
+	/* [behind]: the cone's decoder layers whose output of a row behind rows before one that needs them all is read
+	 * (engine_cone_layers_fill), below the model's cone rows; 0 beyond. Appended, it moves no member. */
+	uint8_t cone_layers_of_behind[STEP_WIDE_MOST_ROWS];
+	struct engine_model_numbers
+		model; /* create's (ruling P5a2-b), copied; appended, it moves no member */
 };
 
 /* Product timestamps; zero if the monotonic clock fails. No optional timing hooks. */
@@ -202,12 +207,21 @@ void engine_session_advanced(struct inference_engine *engine,
 			     struct command_cursor *cursor);
 
 #define OK STATUS_OK
+
+/* The model's kept granule less 1 (create's numbers; a power of two: the mask of a kept count's remainder) */
+static inline uint32_t engine_kept_mask(const struct inference_engine *engine)
+{
+	return engine->model.kept_granule - 1u;
+}
+/* Its kept lag less 1, the cone margin: a prompt's rows past its last cone rows that are no front rows */
+static inline uint32_t engine_cone_margin(const struct inference_engine *engine)
+{
+	return engine->model.kept_lag - 1u;
+}
 #define PREFILL_CONE_UNTRIMMED \
 	3u /* prefill_cone_skip: 1's cone, the wide trunk products every row (51cd081's 1) */
 #define EXACT_PLAN_GRANULE \
 	256u /* the exact plan (exact_chunk_rows_of): the reference ladder's middle program */
-#define EXACT_PLAN_TAIL_ROWS \
-	128u /* prefill_tail_rows: the tail program every one takes (two 64-row chunks) */
 
 /* prefill_dead_halves (front_end_seam.h): the exact plan's full chunks of whole STEP_FULL_GRANULE_ROWS-row
  * granules (a 320-row tail program's are not) lie before a tail of at least EXACT_PLAN_GRANULE rows, so each one's

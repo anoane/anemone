@@ -19,7 +19,7 @@
 #include <stdint.h>
 
 #include "engine/backend/backend_seam.h"
-#include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 
 /* One range of a description as it is checked. */
 struct checked_range {

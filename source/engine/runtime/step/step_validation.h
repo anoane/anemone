@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #include "engine/engram/engram.h"
-#include "engine/program/model_seam.h"
+#include "engine/program/program_records.h"
 
 /* offset and count units of unit_byte_count bytes lie inside byte_count bytes. */
 static inline bool step_range_fits(uint64_t offset, uint64_t count,

@@ -7,7 +7,7 @@
  *   - Each number is the reference's: CFG is its inference/config.json, REF its inference/model.py, KER its
  *     kernel.py, a number after a colon a line. "Ours" marks the engine's own choice.
  *   - An array is little-endian, its rows one after another from its offset (the program names the offsets:
- *     model_seam.h); FP16 is IEEE binary16. A state array ([session]...) keeps session s's part at its offset plus
+ *     model_program.h); FP16 is IEEE binary16. A state array ([session]...) keeps session s's part at its offset plus
  *     s times the bytes of one session's part, nothing between: its records carry that stride.
  *       streams       bfloat16 [row][4][5,120]: the residual's four copies between sites (REF:966 type_as)
  *       pre, post     float32 [row][4]; comb float32 [row][4][4]: comb[j][k] weighs stream j in output k (REF:965)
@@ -54,7 +54,7 @@
  *   - Wide steps (wide_prefill.md 2.2, 3): a thin step carries at most LINEAR_MAXIMUM_ROWS rows, a wide one
  *     (a chunk) STEP_WIDE_LEAST_ROWS or more. Of a wide step the attention middle (wq_b, the queries, the
  *     core) runs in slabs of MODEL_ATTENTION_SLAB_ROWS rows and the index scan with its selection in slabs of
- *     MODEL_SCAN_SLAB_ROWS: slab k is the view of the step's rows k S .. k S + S - 1 (model_seam.h), and a
+ *     MODEL_SCAN_SLAB_ROWS: slab k is the view of the step's rows k S .. k S + S - 1 (model_program.h), and a
  *     slab's arrays hold S rows, reused by every slab.
  *   - The cone (wide_prefill.md 2.1, 4): layer DS41F_DECODER_FIRST_LAYER + j computes a prompt's last 1 +
  *     (19 - j) 127 rows, DS41F_CONE_ROWS for j = 0; for j > 0 its window prepare takes the 127 rows before
@@ -67,6 +67,7 @@
 
 #include "common/record_layout.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/library/block_scaled_linear/expert_quantize_records.h"
 #include "engine/program/step_records.h"
 
 #define DS41F_LAYERS 40u /* CFG:5 n_layers */
@@ -91,6 +92,8 @@
 #define DS41F_WINDOW 128u /* CFG:26 window_size */
 #define DS41F_RING_SLOTS \
 	4096u /* ours: a prefix may be kept 3,968 rows behind the reach */
+/* the rows a kept prefix may end behind its slot's reach: the ring's less a window (the descriptor's kept lag) */
+#define DS41F_KEPT_LAG (DS41F_RING_SLOTS - DS41F_WINDOW)
 #define DS41F_DECODER_FIRST_LAYER \
 	20u /* the first of ratio 1 (CFG:52): every later layer reads its pool */
 #define DS41F_CONE_ROWS 2414u /* 1 + 19 x 127: wide_prefill.md 2.1 */
@@ -220,5 +223,40 @@ RECORD_HOLDS(DS41F_DRAFT_CONFIDENCE_INPUTS ==
 	     DS41F_DRAFT_BLOCK < LINEAR_MAXIMUM_ROWS);
 /* a row's routes fit the expert producer's (linear_records.h) */
 RECORD_HOLDS(DS41F_EXPERTS_PER_ROW <= EXPERT_MOST_ROUTES_PER_ROW);
+
+#define DS41F_MODEL_NAME "DeepSeek-V4.1-Flash"
+#define DS41F_CONFIG_MODEL_TYPE \
+	"deepseek_v41" /* config.json's model_type: an EXL3 map descriptor's architecture */
+#define DS41F_END_TOKEN 1u /* CKPT:9 eos_token_id (GEN:157) */
+#define DS41F_EXPERT_INNER 2304u /* CFG:4 moe_inter_dim */
+#define DS41F_ENGRAM_ROWS_PER_TOKEN \
+	24u /* (CFG:46 - 1) times CFG:63: a token's rows of a table */
+#define DS41F_SOURCE_LAYERS \
+	0x104104ull /* bit l for layer l: CFG:27 kv_source_layers 2, 8, 14, 20 */
+#define DS41F_POOLED_LAYERS \
+	0x4104ull /* the sources of ratio 2 (CFG:52): 2, 8, 14 */
+#define DS41F_INDEX_LAYERS \
+	0x1111104104ull /* CFG:28 index_source_layers 2, 8, .. 36 */
+#define DS41F_CANDIDATE_READERS \
+	0x1111000000ull /* index layers after CFG:37: 24, 28, 32, 36 */
+#define DS41F_ENGRAM_LAYERS \
+	0x4002ull /* CFG:43 engram_layer_ids 1, 14: tables 0 and 1 */
+#define DS41F_WIDEST_ROW \
+	8192u /* quantized rows of a layer: wo_a's output, CFG:24 x CFG:25 */
+#define DS41F_PAIR_WIDTH \
+	(DS41F_EXPERTS_PER_ROW * DS41F_EXPERT_INNER) /* a row's hiddens */
+#define DS41F_WALK_LAYERS \
+	43u /* the 40 layers and the draft's stages, layers 40 to 42 */
+#define DS41F_DRAFT_LAYERS \
+	0x70000000000ull /* bit l for each draft stage l (REF:1213-1214) */
+#define DS41F_DRAFT_TAP_LAYERS \
+	0xE000000000ull /* layers 37 to 39, whose inputs the draft taps (CFG:9) */
+
+/* The compile-time firewall: the model's numbers are its own units' (the root Makefile defines DS41F_UNIT for them,
+ * and for the generic guests its module.mk lists until none is left); a generic unit reaches the model through its
+ * interface. */
+#ifndef DS41F_UNIT
+#error "ds41f_geometry.h: DeepSeek-V4.1-Flash numbers, for the model units only"
+#endif
 
 #endif

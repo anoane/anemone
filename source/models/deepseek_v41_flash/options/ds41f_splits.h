@@ -9,7 +9,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "engine/cli/cli_policy.h"
+#include "engine/program/numerics.h"
+#include "engine/topology/gpu_splits.h"
+#include "models/model_options.h"
+#include "engine/program/program_records.h"
 
 /* The engine-start ladder's and the tail programs' measured rows (the options' bounds and the cli's array sizes) */
 #define DS41F_CHUNK_LADDER_TOP \
@@ -26,20 +29,19 @@
 #define DS41F_LADDER_FINE_COUNT \
 	3u /* --prefill_ladder_fine: 1,792, 1,280 and 768 rows (7, 5 and 3 whole granules) */
 
-/* A split's policy (startup_policy_prepare and startup_policy_admit): the row of its code in ds41f_splits[] */
-struct ds41f_split_support {
-	bool admitted; /* admitted at either CMP order (PP5) */
-	bool admitted_at_reference; /* admitted at the reference CMP order (the TP splits) */
-	bool admits_exact; /* NUMERICS_EXACT is served here */
-	enum cmp_order_code
-		cmp_order_default; /* without --cmp_order, unless the numerics are exact (then reference) */
-};
+/* A serve's depth with several sessions and the device draft, without BATCH (model_split_support's
+ * pipeline_steps_several): PP5's flights, and the TP bases' 2 (one flight is refused there without BATCH) */
+#define DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS 5u
+#define DS41F_TP_MULTI_PIPELINE_STEPS 2u
 
-#define DS41F_SPLITS          \
-	(GPU_SPLIT_TP4_EXL3 + \
-	 1) /* a row for each split code, in the codes' order */
-extern const struct ds41f_split_support ds41f_splits[DS41F_SPLITS];
-/* --prefill_ladder_fine's programs, in the ladder's order */
-extern const uint32_t ds41f_ladder_fine_rows[DS41F_LADDER_FINE_COUNT];
+extern const struct model_split_support
+	ds41f_splits[GPU_SPLITS]; /* its options part's splits */
+/* the serve's measured prefill programs: the ladder's and --prefill_ladder_fine's (in the ladder's order) */
+extern const struct model_prefill_schedule ds41f_prefill_schedule;
+
+/* Measured TP4 BF16 programs, sorted by rows then verifiers. Other layouts need explicit prices. */
+extern const uint32_t ds41f_default_batch_rows[PROGRAM_BATCH_COSTS];
+extern const uint32_t ds41f_default_batch_verifiers[PROGRAM_BATCH_COSTS];
+extern const uint32_t ds41f_default_batch_step_us[PROGRAM_BATCH_COSTS];
 
 #endif

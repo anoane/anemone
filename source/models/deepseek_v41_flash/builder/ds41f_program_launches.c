@@ -2,10 +2,12 @@
 /*
  * ds41f_program_launches.c: segments, hand-offs, copies, slices, dense shards, quantise, trunk, groups
  * product, site
- * front (split from model_v41_program.c by whole items).
+ * front.
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -18,6 +20,7 @@
 #include "models/deepseek_v41_flash/attention/ds41f_attention_core.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_output.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "engine/backend/fill_records.h"
 #include "engine/library/bf16_linear/dense_linear.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
@@ -77,7 +80,7 @@ void ds41f_segment_add(struct ds41f_builder *b, uint32_t layer,
 	}
 }
 
-/* A hand-off from the builder's card to card to, behind the last segment (model_seam.h). */
+/* A hand-off from the builder's card to card to, behind the last segment (model_program.h). */
 void ds41f_hand_off(struct ds41f_builder *b, uint32_t to,
 		    uint64_t source_offset, uint64_t destination_offset,
 		    uint32_t byte_count, uint32_t entry_ratio,
@@ -149,7 +152,7 @@ void ds41f_copies_hand_off(struct ds41f_builder *b, uint32_t layer,
 
 /* trunk_shape_slices: a thin step's trunk product on a CMP at the slice count measured fastest for its TP4 shard
  * shape
- * (trunk01, gnmac_port: cold weights, 1-8 rows); the exact profile's ordered chains give every output the reference
+ * (trunk01, the GNmac port: cold weights, 1-8 rows); the exact profile's ordered chains give every output the reference
  * chain at any count, so only the time changes. Other shapes, wide steps and cards keep `fallback`. */
 struct tp_shape_slice {
 	uint32_t output_size, input_size, slice_count;
@@ -355,12 +358,15 @@ MUST_CHECK result_status ds41f_dense_cone(struct ds41f_builder *b,
 		flags | (cone ? DENSE_CONE_ROWS : 0u),
 		output_scale,
 		(flags & DENSE_ROW_SCALE) != 0 ? DS41F_NORM_EPSILON : 0.0f,
-		cone ? cone_layer : 0u
+		cone ? cone_layer : 0u,
+		DS41F_CONE_FIRST_LAYER,
+		DS41F_CONE_LAYER_COUNT
 	};
 	struct kernel_launch *const launch = ds41f_slots(b, 1);
 	const result_status status =
 		dense_linear_prepare(&description, b->arena, &b->dense, launch);
-	if (status == DS41F_OK && b->plan->limits.official_reference != 0 &&
+	if (status == DS41F_OK &&
+	    DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0 &&
 	    shape->input_size == DS41F_HIDDEN &&
 	    shape->output_size == DS41F_HEAD_DIMS && flags == 0) {
 		launch->kernel = is_float32 ? b->official.projection_float32 :
@@ -424,7 +430,9 @@ MUST_CHECK result_status ds41f_trunk_cone_at(struct ds41f_builder *b,
 			       !cone_step_of(b, &step) ?
 		       DS41F_OK :
 		       relaxed_trunk_cone_set(&b->relaxed, step, cone_layer,
-					      b->arena, launch);
+					      DS41F_CONE_FIRST_LAYER,
+					      DS41F_CONE_LAYER_COUNT, b->arena,
+					      launch);
 }
 
 MUST_CHECK static result_status trunk_cone(struct ds41f_builder *b,
@@ -459,7 +467,7 @@ MUST_CHECK result_status ds41f_trunk_of(
 		second == NULL ? 0 : second->fold_reference
 	};
 	struct kernel_launch *const launch = ds41f_slots(b, 1);
-	if (b->plan->limits.official_reference != 0) {
+	if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 		const bool native =
 			b->arithmetic_class == ARITHMETIC_CLASS_SM_120_NATIVE &&
 			second == NULL &&
@@ -537,7 +545,7 @@ ds41f_groups_product(struct ds41f_builder *b,
 		     int32_t fold_reference)
 {
 	struct kernel_launch *const launch = ds41f_slots(b, 1);
-	if (b->plan->limits.official_reference != 0)
+	if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0)
 		return ds41f_official_linear_woa_prepare(
 			groups, b->arena, &b->official.linear, launch);
 	const result_status status = linear_trunk_bfloat16_select_prepare(
@@ -582,7 +590,8 @@ MUST_CHECK result_status ds41f_site_prepare(struct ds41f_builder *b,
 	};
 	const result_status status = ds41f_hyper_site_prepare(
 		&description, b->arena, &b->hyper, launches);
-	if (status == DS41F_OK && b->plan->limits.official_reference != 0) {
+	if (status == DS41F_OK &&
+	    DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 		launches[DS41F_HYPER_SITE_MIX_FINISH].kernel = b->official.site;
 		launches[DS41F_HYPER_SITE_MIX_FINISH].block[0] =
 			DS41F_OFFICIAL_SITE_THREADS_VALUE;
@@ -601,7 +610,7 @@ MUST_CHECK result_status ds41f_site_begin(struct ds41f_builder *b,
 	/* a full program's decoder layer: the attention site's mix feeds the layer's window rows (the trunks' cone),
      * the FFN site's only the layer's output (the layer's own) */
 	result_status status;
-	if (b->plan->limits.official_hc_rows != 0) {
+	if (DS41F_OFFICIAL_HC_ROWS(b->plan->limits) != 0) {
 		const struct dense_linear_description description = {
 			mix->stored,
 			DS41F_ARRAY(STREAMS),
@@ -615,10 +624,12 @@ MUST_CHECK result_status ds41f_site_begin(struct ds41f_builder *b,
 			DENSE_ROW_SCALE,
 			1.0f,
 			DS41F_NORM_EPSILON,
+			0,
+			0,
 			0
 		};
 		status = ds41f_official_hc_shape_prepare(
-			&description, b->plan->limits.official_hc_rows,
+			&description, DS41F_OFFICIAL_HC_ROWS(b->plan->limits),
 			b->arena, &b->dense, &b->official_hc,
 			ds41f_slots(b, 1));
 	} else {

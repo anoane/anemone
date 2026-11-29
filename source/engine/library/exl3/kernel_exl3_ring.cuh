@@ -6,6 +6,7 @@
 #define KERNEL_EXL3_RING_CUH
 
 #include "exl3_records.h"
+#include "engine/formats/weights/exl3_storage.h"
 
 #define EXL3_LANE_SYMBOLS 8u
 #define EXL3_LANE_LOAD_BITS 64u /* the two words a lane loads */

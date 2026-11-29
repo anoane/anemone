@@ -19,8 +19,8 @@ const char ds41f_knob_help_preface[] =
 	"Measured epochs and joint recipes remain scoped; unmeasured cells are "
 	"explicit.\n";
 
-const char *const ds41f_usage_lines[DS41F_USAGE_LINES] = {
-	[DS41F_USAGE_EXL3_EXPERT_PARTS] =
+const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
+	[MODEL_USAGE_AFTER_PLACEMENT] =
 		" [--exl3_expert_parts=4|8 (default 4; tp4_exl3 uses four CMPs, exact wire by default;"
 		" 8 requires relaxed/fast numerics)]"
 		" [--tp_code_wire=0|1 (default 0; exact original code/scale transport)]"
@@ -67,7 +67,7 @@ const char *const ds41f_usage_lines[DS41F_USAGE_LINES] = {
 		" BATCH step's router (9-64 rows) by split-K"
 		" BF16 tensor-core MMAs and a fixed-order reduce, GNmac's router class; another order than the"
 		" dense one)]",
-	[DS41F_USAGE_TP_QUERIES_PIECE] =
+	[MODEL_USAGE_AFTER_UNRATED_MAP] =
 		" [--tp_queries_piece=0|1 (default 1; tp4_exl3: a wide program's queries over each piece with"
 		" wq_b, from its compact heads, not a span at a time; the same bits)]"
 		" [--tp_index_span=0|1 (default 1; tp4_exl3: a chunk's index scans and selections up to 64 rows"
@@ -80,7 +80,7 @@ const char *const ds41f_usage_lines[DS41F_USAGE_LINES] = {
 		" [--tp_trunk_mma=0|1 (default 0; tp4_exl3 BF16 recipe: the trunk products of BF16 rows in"
 		" steps of 1-8 rows by GNmac's FP8 gemv arithmetic (E4M3 weights made exact BF16, BF16"
 		" tensor-core MMAs, FP32 sums))]",
-	[DS41F_USAGE_TP_GRAPH_PARTS] =
+	[MODEL_USAGE_AFTER_PARALLEL_LAUNCH] =
 		" [--tp_graph_parts=1..8 (default 1; TP: a card's step graph behind the prefill cone in"
 		" this many parts, so that a step begins after a smaller launch; the same launches in the same"
 		" order, the same bits)] [--tp_graph_branches=0|1|2 (default 1; tp4_exl3 with --exl3_tc_moe=1:"
@@ -116,7 +116,7 @@ const char *const ds41f_usage_lines[DS41F_USAGE_LINES] = {
 		" 3: 2 and the FFN's slab rings as one exchange a piece (the same bits, slower: 23.25 s); 0:"
 		" one CTA)] [--tp_replicated_embedding=0|1 (default 1; tp4_exl3: every rank embeds its own"
 		" rows, the same bits; 0: card 0 embeds and hands the streams off through the host)]",
-	[DS41F_USAGE_ORIGINAL_BATCH] =
+	[MODEL_USAGE_AFTER_BATCH_ROWS] =
 		" [serve: --original_batch=0|1 (default 0; original exact TP4_PRO BATCH48 pilot:"
 		" eight slots/verifiers, depth1, DSpark5, context_slabs1, core_once0, draft_wide0,"
 		" exl3_wide_entry0, split_overlap0; native per-verifier draft walks, wide head/draft rows off)]"
@@ -146,7 +146,7 @@ const char *const ds41f_usage_lines[DS41F_USAGE_LINES] = {
 		" [--tp_ring_column_owners=0|1 (default 1; the BF16 ring sums' owners the quarters of each row,"
 		" so a row's sum does not depend on its place in the step or the step's rows: other bits"
 		" than 0)]",
-	[DS41F_USAGE_EXL3_TC_PRODUCT_BLOCKS] =
+	[MODEL_USAGE_AFTER_PLAN_TIES] =
 		" [--exl3_tc_product_blocks=0..592 (default 0: decode TC products use 148 blocks; same bits)]"
 		" [--tp_decode_round_once=0|1 (default 0; BF16 decode partials summed in FP32 and rounded once;"
 		" higher precision, new references)]"
@@ -156,15 +156,15 @@ const char *const ds41f_usage_lines[DS41F_USAGE_LINES] = {
 		" tensor-parallel, GNmac's DSpark, each rank its vocabulary cut of the draft; drafts only, the"
 		" verified tokens unchanged)] [--tp_wire_bf16=0|1 (default 0; experimental relaxed TP wire"
 		" cast, FP32 sums)]",
-	[DS41F_USAGE_OFFICIAL_HC_ROWS] =
+	[MODEL_USAGE_AFTER_LINEAR_ORDER] =
 		" [--official_hc_rows=0|1|3|4|8 (default 0; experimental HC only, original thin PP)]"
 		" [--official_reference=0|1 (default 0; original PP THIN serial M1 reference arithmetic)]",
-	[DS41F_USAGE_PREFILL_TAIL_OVERLAY] =
+	[MODEL_USAGE_AFTER_FRONT_TAIL] =
 		" [--prefill_tail_overlay=0|1 (default 1: the tail programs'"
 		" TC MoE workspace over the prefill MoE's, the same bits; 0 its own)] [--prefill_tail_sets=0|1"
 		" (default 1: a tail program's trunk products one launch over its 64-row groups, each group's"
 		" bits; 0 a launch a group)]",
-	[DS41F_USAGE_DENSE_STAGED] =
+	[MODEL_USAGE_AFTER_THIN_TAIL] =
 		" [--dense_staged=0|8|16|32|64 (default 16: a wide dense product's 8-row group"
 		" staged once in shared memory for the selected number of outputs, each output's sums as"
 		" before: the same bits; 0 the wide forms)]"

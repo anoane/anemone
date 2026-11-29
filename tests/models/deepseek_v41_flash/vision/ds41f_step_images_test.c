@@ -10,12 +10,15 @@
 #include <string.h>
 
 #include "engine/input/image/request_images.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_processor.h"
 #include "engine/runtime/step/step_images.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_step.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision.h"
 #include "support/host_memory_backend.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
 #include "engine/runtime/step/step_driver.h"
+#include "support/step_model_numbers.h"
 
 #define TEST_SESSIONS 2u
 #define TEST_WIDE_SESSIONS \
@@ -368,11 +371,48 @@ static void image_runtime_run(struct step_driver *driver,
 					      ended_work,
 			      "finished advancement has no work");
 }
+/* VALUE EQUIVALENCE (P24): the encoder's device record of a session's spans, byte for byte the record step_images_begin
+ * uploaded before P5b.2f-s8 (struct ds41f_vision_session: the count, zeroed words, each span with its embedding row
+ * index * DS41F_IMAGE_MAX_TOKENS, the rest zero), for every image count and assorted spans */
+#define TEST_SPAN_SPACING \
+	3u /* an image's span this many images' tokens after the last's */
+#define TEST_SPAN_GROWTH 77u /* tokens each later image adds */
+static void session_record_cases(void)
+{
+	for (uint32_t count = 0; count <= IMAGE_MAX_IMAGES; count++) {
+		struct model_image_session session = { .image_count = count };
+		struct ds41f_vision_session before = { .image_count = count };
+		for (uint32_t index = 0; index < count; index++) {
+			const uint32_t begin = index * TEST_SPAN_SPACING *
+						       DS41F_IMAGE_MAX_TOKENS +
+					       count,
+				       tokens = 1u + index * TEST_SPAN_GROWTH +
+						count;
+			session.spans[index] =
+				(struct model_image_span){ begin, tokens };
+			before.spans[index] = (struct ds41f_vision_span){
+				.token_begin = begin,
+				.token_count = tokens,
+				.embedding_row = index * DS41F_IMAGE_MAX_TOKENS
+			};
+		}
+		unsigned char
+			expected[DS41F_VISION_SESSION_METADATA_BYTES] = { 0 },
+			written[MODEL_IMAGE_SESSION_MOST_BYTES] = { 0 };
+		memcpy(expected, &before, sizeof(before));
+		ds41f_encoder_operations.session_write(&session, written);
+		image_runtime_require(
+			memcmp(expected, written, sizeof(expected)) == 0,
+			"the session record equals the vision session record");
+	}
+}
+
 int main(void)
 {
 	struct ds41f_plan *const plan = calloc(1, sizeof(*plan));
 	if (plan == NULL)
 		return EXIT_FAILURE;
+	session_record_cases();
 	struct execution_program program = {
 		.limits = { .session_capacity = TEST_SESSIONS,
 			    .context_token_limit = TEST_CONTEXT,
@@ -382,11 +422,13 @@ int main(void)
 	};
 	const struct execution_program *programs[] = { &program };
 	struct step_driver driver = { .backend = &test_host_memory_backend,
+				      .model = test_step_model_numbers,
 				      .programs = programs,
 				      .wait_limit_nanoseconds = TEST_WAIT_NS };
 	bool finished = false;
 	result_status status =
-		step_images_attach(&driver, plan, ARITHMETIC_CLASS_SM_80);
+		step_images_attach(&driver, &ds41f_encoder_operations,
+				   (const void *)plan, ARITHMETIC_CLASS_SM_80);
 	image_runtime_require(status == STATUS_OK &&
 				      !step_images_supported(&driver),
 			      "absent tower attach no-op");
@@ -421,24 +463,28 @@ int main(void)
 		return EXIT_FAILURE;
 	}
 	test_host_memory_backend_fail_staging_allocation(1);
-	status = step_images_attach(&driver, plan, ARITHMETIC_CLASS_SM_80);
+	status = step_images_attach(&driver, &ds41f_encoder_operations,
+				    (const void *)plan, ARITHMETIC_CLASS_SM_80);
 	image_runtime_require(
 		status == STATUS_OUT_OF_MEMORY &&
 			!step_images_supported(&driver) &&
 			test_host_memory_backend_staging_block_count() == 0,
 		"failed attach owns no staging");
-	status = step_images_attach(&driver, plan, ARITHMETIC_CLASS_SM_80);
+	status = step_images_attach(&driver, &ds41f_encoder_operations,
+				    (const void *)plan, ARITHMETIC_CLASS_SM_80);
 	image_runtime_require(status == STATUS_OK &&
 				      step_images_supported(&driver),
 			      "attach official tower");
 	if (status != STATUS_OK)
 		goto cleanup;
-	status = step_images_attach(&driver, plan, ARITHMETIC_CLASS_SM_80);
+	status = step_images_attach(&driver, &ds41f_encoder_operations,
+				    (const void *)plan, ARITHMETIC_CLASS_SM_80);
 	image_runtime_require(status == STATUS_INVALID_ARGUMENT,
 			      "duplicate attach refused");
 	step_images_free(&driver, false);
 	plan->limits.session_capacity = TEST_WIDE_SESSIONS;
-	status = step_images_attach(&driver, plan, ARITHMETIC_CLASS_SM_80);
+	status = step_images_attach(&driver, &ds41f_encoder_operations,
+				    (const void *)plan, ARITHMETIC_CLASS_SM_80);
 	step_images_cancel(&driver, TEST_WIDE_SESSIONS - 1u);
 	step_images_cancel(&driver, TEST_WIDE_SESSIONS);
 	image_runtime_require(
@@ -450,12 +496,15 @@ int main(void)
 		"a plan of 64 slots attaches with its own slot table");
 	step_images_free(&driver, false);
 	plan->limits.session_capacity = SERVING_SLOTS_MOST + 1u;
-	image_runtime_require(step_images_attach(&driver, plan,
+	image_runtime_require(step_images_attach(&driver,
+						 &ds41f_encoder_operations,
+						 (const void *)plan,
 						 ARITHMETIC_CLASS_SM_80) ==
 				      STATUS_INVALID_ARGUMENT,
 			      "more slots than SERVING_SLOTS_MOST refused");
 	plan->limits.session_capacity = TEST_SESSIONS;
-	status = step_images_attach(&driver, plan, ARITHMETIC_CLASS_SM_80);
+	status = step_images_attach(&driver, &ds41f_encoder_operations,
+				    (const void *)plan, ARITHMETIC_CLASS_SM_80);
 	image_runtime_require(status == STATUS_OK, "attach again at 2 slots");
 	status = step_images_begin(&driver, 0, &inputs);
 	image_runtime_require(status == STATUS_OK, "begin first image request");

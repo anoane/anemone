@@ -33,7 +33,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "support/log_expectation.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 #include "engine/library/sampling/sampler.h"
 #include "engine/library/sampling/sampler_records.h"
 #include "common/status.h"
@@ -345,7 +345,7 @@ static void test_launches(struct device_card *card,
 {
 	static const uint32_t vocabularies[] = { SAMPLER_TOKENS_PER_LOAD_VALUE,
 						 SOME_TOKENS,
-						 DS41F_VOCABULARY_VALUE,
+						 TEST_MODEL_VOCABULARY_VALUE,
 						 SAMPLER_MOST_VOCABULARY };
 	static const uint32_t session_capacities[] = { 1, MANY_SESSIONS };
 	struct sampler_description description;
@@ -550,7 +550,7 @@ static void test_reference(void)
     expect((double)SAMPLER_MASS_SCALE == TWO_TO_THE_32 &&
 		   (double)SAMPLER_MOST_VOCABULARY * TWO_TO_THE_32 <=
 			   TWO_TO_THE_53 &&
-		   DS41F_VOCABULARY_VALUE <= SAMPLER_MOST_VOCABULARY &&
+		   TEST_MODEL_VOCABULARY_VALUE <= SAMPLER_MOST_VOCABULARY &&
 		   (double)SAMPLER_UNIFORM_SCALE == TWO_TO_THE_MINUS_23 &&
 		   SAMPLER_UNIFORM_SHIFT == WORD_BITS - UNIFORM_BITS &&
 		   SAMPLER_POSITION_SHIFT == HALF_WORD_BITS &&

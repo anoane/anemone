@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_state_dump.c: the draft ring and state digest dumps (split from commands.c by whole items).
+ * ds41f_state_dump.c: the draft ring and state digest dumps.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -8,52 +8,23 @@
 #include <inttypes.h>
 #include <poll.h>
 #include <signal.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
 #include "common/hooks.h"
-#include "engine/storage/load/loader.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "ds41f_plan.h"
 #include "engine/formats/digest/pack_digest.h"
-#include "engine/runtime/placement/placement.h"
-#include "engine/storage/replicas/replicas.h"
-#include "engine/engram/engram_disk.h"
-#include "engine/engram/engram_fit.h"
-#include "engine/storage/io/local_device.h"
-#include "engine/storage/profile/storage_profile.h"
-#include "engine/storage/autotune/storage_autotune.h"
-#include "engine/server/server.h"
-#include "engine/runtime/placement/session_fit.h"
-#include "engine/cli/cli_stats_client.h"
-#include "engine/cli/cli_policy.h"
-#include "engine/storage/io/storage_exl3.h"
-#include "engine/library/exl3/exl3_tc_records.h"
-#include "engine/cli/cli_model_folder.h"
-#include "models/model_registry.h"
-#include "engine/runtime/scheduler/serving_cursor.h"
-#include "engine/cli/cli_axes.h"
-#include "engine/runtime/step/step.h"
-#include "engine/runtime/step/step_images.h"
-#include "engine/input/tokenizer/tokenizer.h"
-#include "engine/runtime/speculation/draft_lookup.h"
-#include "engine/formats/pack/tokenizer_tables_pack.h"
-#include "common/json.h"
-#include "engine/engram/engram_step.h"
-#include "engine/engram/engram_hot.h"
-#include "model_v41.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
-#include "engine/cli/commands.h"
-#include "engine/cli/cli_golden_capture.h"
-
-#include "engine/cli/cli_internal.h"
+#include "models/model_program.h"
 #include "ds41f_state_dump.h"
+#include "engine/program/step_records.h"
+#include "common/status.h"
+#include "engine/program/program_records.h"
+#include "engine/backend/backend_seam.h"
+#include "engine/program/arena_range.h"
 
 #define DRAFT_RING_DUMP_ROWS \
 	512u /* the dump's window rows of session 0, positions 0 .. 511, a draft stage */
@@ -69,10 +40,29 @@ enum draft_logits_piece {
 	DRAFT_LOGITS_FOURTH
 };
 
+/* The digest of the words that hold range on card (the backend digests whole words). */
+MUST_CHECK static result_status
+aligned_digest(const struct backend_operations *backend,
+	       struct device_card *card, uint64_t wait_limit_nanoseconds,
+	       struct linear_range range, uint64_t *digest_out)
+{
+	const uint64_t word = PACK_DIGEST_WORD_BYTES,
+		       first = range.byte_offset / word * word;
+	const uint64_t end =
+		(range.byte_offset + range.byte_count + word - 1u) / word *
+		word;
+	return backend->digest(card, first, end - first, wait_limit_nanoseconds,
+			       digest_out);
+}
+
 /* generate diagnostics (--dump_draft_ring): on the result card, session 0's window rows 0 .. DRAFT_RING_DUMP_ROWS - 1
  * of each draft stage's ring, stage by stage, then the last draft's rotations (8 rows), step area, collapse rows,
- * result areas, normed rows (HIDDEN, 8 rows) and Markov rows, to path, behind the generation. True when it failed. */
-MUST_CHECK bool ds41f_draft_ring_dump_failed(const char *path)
+ * result areas, normed rows (HIDDEN, 8 rows) and Markov rows, to path, behind the generation. */
+MUST_CHECK static result_status
+draft_ring_dump(const struct ds41f_plan *plan,
+		const struct backend_operations *backend,
+		struct device_card *const *cards,
+		uint64_t wait_limit_nanoseconds, const char *path, FILE *errors)
 {
 	const uint32_t card = plan->result_card;
 	const uint64_t bytes =
@@ -109,8 +99,7 @@ MUST_CHECK bool ds41f_draft_ring_dump_failed(const char *path)
 		  bytes },
 	};
 	void *staging = NULL;
-	result_status status =
-		backend_cuda_value.staging_allocate(bytes, &staging);
+	result_status status = backend->staging_allocate(bytes, &staging);
 	FILE *const file = status == STATUS_OK ? fopen(path, "wb") : NULL;
 	status = status == STATUS_OK && file == NULL ?
 			 STATUS_INPUT_OUTPUT_ERROR :
@@ -122,13 +111,12 @@ MUST_CHECK bool ds41f_draft_ring_dump_failed(const char *path)
 		const uint64_t range_bytes = ranges[range].byte_count;
 		status = range_bytes > bytes ?
 				 STATUS_INVALID_ARGUMENT :
-				 backend_cuda_value.download_begin(
+				 backend->download_begin(
 					 cards[card], ranges[range].byte_offset,
 					 staging, range_bytes, &ticket);
 		status = status == STATUS_OK ?
-				 backend_cuda_value.upload_wait(
-					 cards[card], ticket,
-					 CARD_WAIT_LIMIT_NANOSECONDS) :
+				 backend->upload_wait(cards[card], ticket,
+						      wait_limit_nanoseconds) :
 				 status;
 		status = status == STATUS_OK && fwrite(staging, 1, range_bytes,
 						       file) != range_bytes ?
@@ -139,7 +127,7 @@ MUST_CHECK bool ds41f_draft_ring_dump_failed(const char *path)
 			 STATUS_INPUT_OUTPUT_ERROR :
 			 status;
 	if (staging != NULL)
-		backend_cuda_value.staging_free(staging);
+		backend->staging_free(staging);
 	/* the weights the result card holds, digested (memory a step might overwrite): each walk layer's tensors mixed
 	 * into one line (the draft stages' one a tensor too), the globals and the draft's globals one a line */
 	for (uint32_t layer = 0;
@@ -154,17 +142,19 @@ MUST_CHECK bool ds41f_draft_ring_dump_failed(const char *path)
 			if (tensor->stored.byte_count == 0 ||
 			    tensor->card != card)
 				continue;
-			status = aligned_digest(card, tensor->stored, &digest);
+			status = aligned_digest(backend, cards[card],
+						wait_limit_nanoseconds,
+						tensor->stored, &digest);
 			mixed = (mixed ^ digest) * DIGEST_MIX_PRIME;
 			if (layer >= DS41F_DRAFT_FIRST_LAYER)
-				(void)fprintf(stderr,
+				(void)fprintf(errors,
 					      "weights draft stage %" PRIu32
 					      " tensor %" PRIu32
 					      " digest %016" PRIx64 "\n",
 					      layer - DS41F_DRAFT_FIRST_LAYER,
 					      index, digest);
 		}
-		(void)fprintf(stderr,
+		(void)fprintf(errors,
 			      "weights layer %" PRIu32 " digest %016" PRIx64
 			      "\n",
 			      layer, mixed);
@@ -181,22 +171,28 @@ MUST_CHECK bool ds41f_draft_ring_dump_failed(const char *path)
 		uint64_t digest = 0;
 		if (tensor->stored.byte_count == 0 || tensor->card != card)
 			continue;
-		status = aligned_digest(card, tensor->stored, &digest);
-		(void)fprintf(stderr,
+		status = aligned_digest(backend, cards[card],
+					wait_limit_nanoseconds, tensor->stored,
+					&digest);
+		(void)fprintf(errors,
 			      "weights global %" PRIu32 " digest %016" PRIx64
 			      "\n",
 			      index, digest);
 	}
-	return step_failed("dump the draft rings", status);
+	return status;
 }
 
 /* generate diagnostics (DIAG_STATE_DIGESTS in the environment): behind the generation, the digest of every
  * STATE_DIGEST_BLOCK_BYTES block of session 0's state on each card, a line each on stderr: per walk layer the card
  * holds, its ring, compressor, pool and key tiles (two runs' lines name the first layer, kind and block they differ
- * in: which rows' arithmetic depends on the chunking). True when it failed. */
+ * in: which rows' arithmetic depends on the chunking). */
 #define STATE_DIGEST_BLOCK_BYTES 65536ull
 #define STATE_DIGEST_KINDS 4u
-MUST_CHECK bool ds41f_state_digests_failed(void)
+MUST_CHECK static result_status
+state_digests(const struct ds41f_plan *plan,
+	      const struct backend_operations *backend,
+	      struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
+	      FILE *errors)
 {
 	static const char *const kind_names[STATE_DIGEST_KINDS] = {
 		"ring", "compressor", "pool", "keys"
@@ -242,9 +238,11 @@ MUST_CHECK bool ds41f_state_digests_failed(void)
 							STATE_DIGEST_BLOCK_BYTES
 					};
 					uint64_t digest = 0;
-					status = aligned_digest(card, part,
-								&digest);
-					(void)fprintf(stderr,
+					status = aligned_digest(
+						backend, cards[card],
+						wait_limit_nanoseconds, part,
+						&digest);
+					(void)fprintf(errors,
 						      "state card %" PRIu32
 						      " layer %" PRIu32
 						      " %s block %" PRIu64
@@ -257,5 +255,17 @@ MUST_CHECK bool ds41f_state_digests_failed(void)
 			}
 		}
 	}
-	return step_failed("digest the state", status);
+	return status;
+}
+
+MUST_CHECK result_status ds41f_state_dump(
+	const struct ds41f_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
+	enum model_state_dump what, const char *path, FILE *errors)
+{
+	return what == MODEL_DUMP_DRAFT_RING ?
+		       draft_ring_dump(plan, backend, cards,
+				       wait_limit_nanoseconds, path, errors) :
+		       state_digests(plan, backend, cards,
+				     wait_limit_nanoseconds, errors);
 }

@@ -2,6 +2,7 @@
 #ifndef REPLICA_PREPARE_H
 #define REPLICA_PREPARE_H
 #include "storage_prepare.h"
+#include "engine/storage/storage_seam.h"
 #include <signal.h>
 #define PREPARE_TARGETS_MOST (STORAGE_MAXIMUM_COPIES - 1u)
 /* The copy's worker threads, one pool shared by all targets: each takes one chunk at a time, reads and hashes it once
@@ -41,7 +42,7 @@ struct prepare_target {
 	struct prepare_extent_map extents;
 	struct local_device_description device;
 	bool included, complete, resumable;
-	char key[STORAGE_PROFILE_KEY_BYTES], path[PATH_MAX];
+	char key[SHA256_HEX_BYTES], path[PATH_MAX];
 };
 struct prepare_copy_options {
 	const char *manifest_path;

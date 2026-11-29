@@ -10,6 +10,8 @@
 
 #include "engine/backend/fill_records.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "engine/library/prepare_checks.h"
 
@@ -505,8 +507,9 @@ fixture_open(struct fixture *fixture, enum fixture_form form, bool groups)
 	const struct execution_program *const program = &fixture->program;
 	if (status == STATUS_OK)
 		status = step_driver_create(&fixture->backend, fixture->cards,
-					    &program, 1, NULL, OVERLAP_WAIT_NS,
-					    &fixture->driver);
+					    &program, 1, NULL,
+					    &test_step_model_numbers,
+					    OVERLAP_WAIT_NS, &fixture->driver);
 	const uint32_t first_member = fixture->embedding ? 1u : 0u;
 	const struct step_companion_pair pair = {
 		first_member, first_member + OVERLAP_PREFIX_CARDS - 1u

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "engine/input/image/image.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_processor.h"
 #include "engine/program/step_records.h"
 #include "ds41f_vision_reference.h"
 

@@ -11,7 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 #include "support/serving_fixture.h"
 
 #define CONTEXT 16384u
@@ -25,9 +25,9 @@
 #define PROMPT_FIRST 11u
 #define TAG 71u
 #define WAIT_MILLISECONDS 10000
-#define GRANULE DS41F_POOLED_RATIO
-#define WINDOW_ROWS (DS41F_WINDOW - 1u)
-#define LAG (DS41F_RING_SLOTS - DS41F_WINDOW)
+#define GRANULE TEST_MODEL_POOLED_RATIO
+#define WINDOW_ROWS (TEST_MODEL_WINDOW - 1u)
+#define LAG (TEST_MODEL_RING_SLOTS - TEST_MODEL_WINDOW)
 #define PIPELINE 6u
 #define CONE 2u
 #define DRAFT 7u
@@ -110,7 +110,7 @@ static struct inference_engine *opened(uint32_t slots, uint32_t depth,
 {
 	struct inference_engine *engine = NULL;
 	test_serving_set_engine(slots, depth, TEST_SERVING_MOST_ROWS, draft);
-	test_serving_set_ring(DS41F_RING_SLOTS, DS41F_WINDOW);
+	test_serving_set_ring(TEST_MODEL_RING_SLOTS, TEST_MODEL_WINDOW);
 	test_serving_set_function_model(true, WINDOW_ROWS);
 	test_serving_set_cone(cone);
 	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
@@ -150,7 +150,7 @@ static void test_reuse(uint32_t prompt_rows, uint32_t slots, uint32_t depth,
 	const unsigned char *const bytes = test_serving_state();
 	for (uint32_t back = 0; back < WINDOW_ROWS; back++) {
 		window[back] = bytes[(processed - WINDOW_ROWS + back) %
-				     DS41F_RING_SLOTS];
+				     TEST_MODEL_RING_SLOTS];
 	}
 	const struct generation_command_record earlier = {
 		.new_token_ids = prompt + boundary - GRANULE,
@@ -176,7 +176,7 @@ static void test_reuse(uint32_t prompt_rows, uint32_t slots, uint32_t depth,
 	for (uint32_t back = 0; back < WINDOW_ROWS; back++) {
 		expect(window[back] ==
 			       fresh_bytes[(processed - WINDOW_ROWS + back) %
-					   DS41F_RING_SLOTS],
+					   TEST_MODEL_RING_SLOTS],
 		       "every live window byte equals a fresh prefill");
 	}
 	test_serving_close();
@@ -188,7 +188,7 @@ static void test_load_discards_checkpoint(void)
 	if (engine == NULL) {
 		return;
 	}
-	const uint32_t prompt_rows = DS41F_RING_SLOTS + CONTINUED + 1u;
+	const uint32_t prompt_rows = TEST_MODEL_RING_SLOTS + CONTINUED + 1u;
 	const uint32_t boundary = prompt_rows - 1u;
 	(void)run_command(engine, 0, prompt_rows, GENERATED, NULL);
 	struct session_state state = { 0 };
@@ -242,7 +242,7 @@ int main(void)
 			 { TEST_SERVING_MOST_SLOTS, PIPELINE, DRAFT, 0, PIPELINE } };
 	for (uint32_t index = 0; index < PROMPT_CAPACITY; index++) {
 		prompt[index] = (index * PROMPT_STRIDE +
-				 index / DS41F_RING_SLOTS * PROMPT_TURN +
+				 index / TEST_MODEL_RING_SLOTS * PROMPT_TURN +
 				 PROMPT_FIRST) %
 				BYTE_VALUES;
 	}

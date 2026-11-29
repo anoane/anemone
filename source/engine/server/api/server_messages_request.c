@@ -3,8 +3,8 @@
 #include "server_messages.h"
 #include <math.h>
 #include <stdio.h>
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
-#include "engine/library/sampling/sampler_records.h"
+#include "models/model_prompt.h"
+#include "engine/runtime/scheduler/front_end_seam.h"
 #include <stdlib.h>
 #include <string.h>
 #define SCRATCH_FACTOR 4u
@@ -14,17 +14,25 @@
 #define NUMBER_BYTES 64u
 #define DECIMAL_BASE 10
 #define MIN_THINKING_BUDGET 1024u
-#define LOW_EFFORT 50u
 #define ADAPTIVE_DIVISOR 4u
 #define ADAPTIVE_HIGH_SHARE 3u
 struct reader {
 	struct json_scratch scratch;
-	struct chat_buffer *body;
+	struct byte_buffer *body;
 	struct chat_refusal *refusal;
 	struct json_value pending[MESSAGES_MOST_TOOLS];
 	uint32_t pending_count;
 	bool has_message;
 	uint32_t effort, budget, adaptive_share;
+	const struct model_prompt_format *format;
+};
+/* output_config.effort's words, the levels of the format's effort_of_level[] they name */
+static const char *const effort_words[MODEL_PROMPT_EFFORT_LEVELS] = {
+	[MODEL_PROMPT_EFFORT_LOW] = "low",
+	[MODEL_PROMPT_EFFORT_MEDIUM] = "medium",
+	[MODEL_PROMPT_EFFORT_HIGH] = "high",
+	[MODEL_PROMPT_EFFORT_XHIGH] = "xhigh",
+	[MODEL_PROMPT_EFFORT_MAX] = "max"
 };
 static bool kind(struct json_value value, char opening)
 {
@@ -85,7 +93,7 @@ static void fields(struct reader *reader, struct json_value object,
 	}
 }
 
-static void text(struct reader *reader, struct chat_buffer *target,
+static void text(struct reader *reader, struct byte_buffer *target,
 		 const char *value)
 {
 	const size_t count = strlen(value);
@@ -94,9 +102,9 @@ static void text(struct reader *reader, struct chat_buffer *target,
 		reader->refusal->status = HTTP_CONTENT_TOO_LARGE;
 		return;
 	}
-	chat_buffer_write(target, value, count);
+	byte_buffer_write(target, value, count);
 }
-static void raw(struct reader *reader, struct chat_buffer *target,
+static void raw(struct reader *reader, struct byte_buffer *target,
 		struct json_value value)
 {
 	if (value.text != NULL) {
@@ -106,10 +114,10 @@ static void raw(struct reader *reader, struct chat_buffer *target,
 			reader->refusal->status = HTTP_CONTENT_TOO_LARGE;
 			return;
 		}
-		chat_buffer_write(target, value.text + value.begin, count);
+		byte_buffer_write(target, value.text + value.begin, count);
 	}
 }
-static void string(struct reader *reader, struct chat_buffer *target,
+static void string(struct reader *reader, struct byte_buffer *target,
 		   const char *bytes, size_t count)
 {
 	struct json_writer measured = { 0 };
@@ -120,7 +128,7 @@ static void string(struct reader *reader, struct chat_buffer *target,
 		reader->refusal->status = HTTP_CONTENT_TOO_LARGE;
 		return;
 	}
-	char *const room = chat_buffer_room(target, bound);
+	char *const room = byte_buffer_room(target, bound);
 	if (room == NULL) {
 		target->is_short = true;
 		return;
@@ -160,7 +168,7 @@ static bool equal(struct reader *reader, struct json_value first,
 	reader->scratch.used = saved;
 	return matches;
 }
-static void append_string(struct reader *reader, struct chat_buffer *target,
+static void append_string(struct reader *reader, struct byte_buffer *target,
 			  struct json_value value)
 {
 	if (!kind(value, '"')) {
@@ -170,7 +178,7 @@ static void append_string(struct reader *reader, struct chat_buffer *target,
 	const size_t saved = reader->scratch.used;
 	const struct json_bytes bytes = json_unescape(&reader->scratch, value);
 	if (bytes.count != 0)
-		chat_buffer_write(target, bytes.data, bytes.count);
+		byte_buffer_write(target, bytes.data, bytes.count);
 	reader->scratch.used = saved;
 }
 static bool empty_array(struct json_value value)
@@ -180,7 +188,7 @@ static bool empty_array(struct json_value value)
 	return kind(value, '[') && !json_next(value, &cursor, NULL, &element);
 }
 
-static void plain_content(struct reader *reader, struct chat_buffer *target,
+static void plain_content(struct reader *reader, struct byte_buffer *target,
 			  struct json_value content)
 {
 	if (kind(content, '"')) {
@@ -212,18 +220,6 @@ static void plain_content(struct reader *reader, struct chat_buffer *target,
 	if (count == 0)
 		refuse(reader, "content arrays must be nonempty");
 }
-/* Whether only text blocks, within the block limit, follow cursor in a turn: the text a turn cut at a request limit
- * gives out after its calls (its cut call, as text), which a verbatim replay sends back. */
-static bool only_text_follows(struct reader *reader, struct json_value content,
-			      size_t cursor, uint32_t blocks)
-{
-	struct json_value block = { 0 };
-	bool only_text = true;
-	while (only_text && json_next(content, &cursor, NULL, &block))
-		only_text = ++blocks <= CHAT_MOST_MESSAGES &&
-			    word(reader, member(reader, block, "type"), "text");
-	return only_text;
-}
 static void start_message(struct reader *reader)
 {
 	text(reader, reader->body, reader->has_message ? "," : "");
@@ -247,7 +243,7 @@ static void tool_result(struct reader *reader, struct json_value block)
 	reader->pending[match].text = NULL;
 	if (error.text != NULL && !kind(error, 't') && !kind(error, 'f'))
 		refuse(reader, "is_error must be boolean");
-	struct chat_buffer result = { 0 };
+	struct byte_buffer result = { 0 };
 	if (kind(error, 't'))
 		text(reader, &result, "Error: ");
 	const struct json_value content = member(reader, block, "content");
@@ -260,7 +256,7 @@ static void tool_result(struct reader *reader, struct json_value block)
 	string(reader, reader->body, result.bytes, result.count);
 	text(reader, reader->body, "}");
 	reader->body->is_short = reader->body->is_short || result.is_short;
-	chat_buffer_free(&result);
+	byte_buffer_free(&result);
 }
 static void message(struct reader *reader, struct json_value item,
 		    bool *assistant_out)
@@ -274,11 +270,11 @@ static void message(struct reader *reader, struct json_value item,
 	if (assistant && (!reader->has_message || reader->pending_count != 0))
 		refuse(reader,
 		       "history must begin with user and resolve pending tools immediately");
-	struct chat_buffer flattened = { 0 }, calls = { 0 }, reasoning = { 0 };
+	struct byte_buffer flattened = { 0 }, calls = { 0 }, reasoning = { 0 };
 	struct json_value signature = { 0 };
 	bool has_thinking = false;
 	uint32_t blocks = 0, results = 0, call_count = 0;
-	bool has_text = false, is_tail_text = false;
+	bool has_text = false;
 	if (kind(content, '"')) {
 		append_string(reader, &flattened, content);
 		has_text = true;
@@ -302,17 +298,8 @@ static void message(struct reader *reader, struct json_value item,
 				    !empty_array(citations))
 					refuse(reader,
 					       "citations are unsupported");
-				/* text after the calls joins the turn's text, before them, as Chat carries
-				 * the answer; any other block after it is refused, at this text */
-				is_tail_text =
-					is_tail_text ||
-					(call_count != 0 &&
-					 reader->refusal->status == 0 &&
-					 only_text_follows(reader, content,
-							   cursor, blocks));
-				if (call_count != 0 && !is_tail_text)
-					refuse(reader,
-					       "text after tool_use is unsupported");
+				/* every text block, wherever it lies among the calls, joins the turn's
+				 * text, ahead of them, as Chat carries the answer */
 				append_string(reader, &flattened,
 					      member(reader, block, "text"));
 				has_text = true;
@@ -417,7 +404,7 @@ static void message(struct reader *reader, struct json_value item,
 		}
 		if (call_count != 0) {
 			text(reader, reader->body, ",\"tool_calls\":[");
-			chat_buffer_write(reader->body, calls.bytes,
+			byte_buffer_write(reader->body, calls.bytes,
 					  calls.count);
 			text(reader, reader->body, "]");
 		}
@@ -425,9 +412,9 @@ static void message(struct reader *reader, struct json_value item,
 	}
 	reader->body->is_short = reader->body->is_short || flattened.is_short ||
 				 calls.is_short || reasoning.is_short;
-	chat_buffer_free(&flattened);
-	chat_buffer_free(&calls);
-	chat_buffer_free(&reasoning);
+	byte_buffer_free(&flattened);
+	byte_buffer_free(&calls);
+	byte_buffer_free(&reasoning);
 	*assistant_out = assistant;
 }
 static void tools(struct reader *reader, struct json_value array)
@@ -504,22 +491,25 @@ static uint32_t integer_value(struct json_value value)
 static void thinking_settings(struct reader *reader, struct json_value thinking,
 			      struct json_value output, uint32_t maximum)
 {
-	uint32_t effort = DS41F_CHAT_TEMPLATE_DEFAULT_EFFORT;
+	/* None named: the format's default effort */
+	uint32_t level = MODEL_PROMPT_EFFORT_LEVELS;
 	if (output.text != NULL) {
 		fields(reader, output, "effort");
-		const struct json_value level =
+		const struct json_value value =
 			member(reader, output, "effort");
-		if (word(reader, level, "low"))
-			effort = LOW_EFFORT;
-		else if (word(reader, level, "medium") ||
-			 word(reader, level, "high") ||
-			 word(reader, level, "xhigh"))
-			effort = DS41F_CHAT_TEMPLATE_DEFAULT_EFFORT;
-		else if (word(reader, level, "max"))
-			effort = DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT;
-		else
+		for (uint32_t index = MODEL_PROMPT_EFFORT_LOW;
+		     level == MODEL_PROMPT_EFFORT_LEVELS &&
+		     index < MODEL_PROMPT_EFFORT_LEVELS;
+		     index++)
+			level = word(reader, value, effort_words[index]) ?
+					index :
+					level;
+		if (level == MODEL_PROMPT_EFFORT_LEVELS)
 			refuse(reader, "unsupported output_config.effort");
 	}
+	const uint32_t effort = level < MODEL_PROMPT_EFFORT_LEVELS ?
+					reader->format->effort_of_level[level] :
+					reader->format->effort_default;
 	if (thinking.text == NULL) {
 		if (output.text != NULL)
 			refuse(reader,
@@ -548,10 +538,9 @@ static void thinking_settings(struct reader *reader, struct json_value thinking,
 			refuse(reader,
 			       "adaptive thinking needs at least four output tokens");
 		const uint32_t share =
-			effort == LOW_EFFORT ? 1u :
-			effort == DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT ?
-					       ADAPTIVE_DIVISOR :
-					       ADAPTIVE_HIGH_SHARE;
+			level == MODEL_PROMPT_EFFORT_LOW ? 1u :
+			level == MODEL_PROMPT_EFFORT_MAX ? ADAPTIVE_DIVISOR :
+							   ADAPTIVE_HIGH_SHARE;
 		reader->adaptive_share = share;
 		reader->effort = effort;
 	} else
@@ -563,7 +552,7 @@ static void thinking_settings(struct reader *reader, struct json_value thinking,
 					   ",\"reasoning_effort\":%u",
 					   reader->effort);
 		if (count > 0 && (size_t)count < sizeof(digits))
-			chat_buffer_write(reader->body, digits, (size_t)count);
+			byte_buffer_write(reader->body, digits, (size_t)count);
 		else
 			reader->body->is_short = true;
 	}
@@ -573,12 +562,12 @@ uint32_t server_messages_read(const char *body, size_t count,
 			      bool legacy_sampling,
 			      const struct chat_request *defaults,
 			      struct chat_request *request,
-			      struct chat_buffer *converted,
+			      struct byte_buffer *converted,
 			      struct json_scratch *workspace,
 			      struct chat_refusal *refusal)
 {
-	if (body == NULL || defaults == NULL || request == NULL ||
-	    converted == NULL || refusal == NULL)
+	if (body == NULL || defaults == NULL || defaults->format == NULL ||
+	    request == NULL || converted == NULL || refusal == NULL)
 		return HTTP_SERVER_ERROR;
 	if (workspace == NULL || workspace->bytes == NULL)
 		return HTTP_SERVER_ERROR;
@@ -587,7 +576,9 @@ uint32_t server_messages_read(const char *body, size_t count,
 		refusal->status = HTTP_CONTENT_TOO_LARGE;
 		return refusal->status;
 	}
-	struct reader reader = { .body = converted, .refusal = refusal };
+	struct reader reader = { .body = converted,
+				 .refusal = refusal,
+				 .format = defaults->format };
 	reader.scratch =
 		(struct json_scratch){ .bytes = workspace->bytes,
 				       .capacity = workspace->capacity };
@@ -630,7 +621,7 @@ uint32_t server_messages_read(const char *body, size_t count,
 		const struct json_value system =
 			member(&reader, document, "system");
 		if (system.text != NULL) {
-			struct chat_buffer flattened = { 0 };
+			struct byte_buffer flattened = { 0 };
 			plain_content(&reader, &flattened, system);
 			text(&reader, converted,
 			     "{\"role\":\"system\",\"content\":");
@@ -639,7 +630,7 @@ uint32_t server_messages_read(const char *body, size_t count,
 			text(&reader, converted, "}");
 			converted->is_short = converted->is_short ||
 					      flattened.is_short;
-			chat_buffer_free(&flattened);
+			byte_buffer_free(&flattened);
 		}
 		struct json_value item = { 0 };
 		uint32_t message_count = 0;
@@ -690,7 +681,7 @@ uint32_t server_messages_read(const char *body, size_t count,
 			if (temperature || top_p || top_k) {
 				if (!legacy_sampling ||
 				    !(top_k ? number_in(value, 0,
-							SAMPLER_MOST_VOCABULARY,
+							PROGRAM_MOST_VOCABULARY,
 							true) :
 					      number_in(value, 0, 1, false)) ||
 				    (top_p && number_in(value, 0, 0, false)))

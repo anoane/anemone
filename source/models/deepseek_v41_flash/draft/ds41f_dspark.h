@@ -30,6 +30,7 @@
 #include "ds41f_dspark_records.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
 #include "common/status.h"
 
@@ -42,7 +43,7 @@ struct ds41f_draft_kernels_record {
 MUST_CHECK result_status ds41f_draft_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	uint32_t arithmetic_class, struct ds41f_hyper_kernels_record *hyper,
-	struct router_kernels_record *router,
+	struct ds41f_router_kernels_record *router,
 	struct ds41f_attention_state_kernels *state,
 	struct ds41f_attention_core_kernels *core,
 	struct ds41f_draft_kernels_record *kernels_out);

@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * ds41f_test_pack.h: packs of DeepSeek-V4.1-Flash's names and shapes, written as tables only, for the tests of the
- * model (model_v41.h) and of its programs. Test support: no part of the engine.
+ * model (ds41f_plan.h) and of its programs. Test support: no part of the engine.
  *
  * Contract:
- *   - The tensors are the reference's (REF and CFG as ds41f_geometry.h), stated here and not taken from model_v41.c:
- *     the tables below, each tensor with the enumerator of model_v41.h it stands for (DS41F_LAYERS for one no
- *     program reads) and the kind of layers that have it.
+ *   - The tensors are the reference's (REF and CFG as ds41f_geometry.h), stated here and not taken from
+ *     ds41f_tensors.c: the tables below, each tensor with the enumerator of ds41f_tensors.h it stands for (DS41F_LAYERS
+ *     for one no program reads) and the kind of layers that have it.
  *   - Units: unit 0 the embedding; layer l a stage unit at DS41F_TEST_MODEL_V41_LAYER_UNIT(l), then its 384 experts,
  *     each an on-demand unit; the head last (norm.weight, head.weight). One extent a unit: its tensors in the order of
  *     their names, each on a multiple of 64 bytes, at least one byte behind the last, whole blocks.
@@ -60,7 +60,7 @@ enum ds41f_test_model_v41_layers { DS41F_TEST_MODEL_V41_EVERY, DS41F_TEST_MODEL_
                                  DS41F_TEST_MODEL_V41_LAYER_KINDS };
 
 struct ds41f_test_model_v41_tensor {
-    uint32_t place;                             /* its enumerator of model_v41.h */
+    uint32_t place;                             /* its enumerator of ds41f_tensors.h */
     const char *name;                           /* behind "layers.<l>." or "layers.<l>.ffn.experts.<e>." */
     uint32_t element_type;
     uint32_t dimensions[DS41F_TEST_MODEL_V41_DIMENSIONS];   /* outputs, inputs; 0 inputs for a vector */

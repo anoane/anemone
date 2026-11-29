@@ -3,10 +3,13 @@
 #define STORAGE_PROFILE_H
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdint.h>
 #include "engine/storage/storage_seam.h"
 #include "engine/storage/replicas/replicas.h"
 #include "engine/storage/io/local_device.h"
-#define STORAGE_PROFILE_KEY_BYTES 65u
+#include "common/sha256.h"
+#include "engine/storage/replicas/storage_prepare.h"
+#include "common/json.h"
 #define STORAGE_PROFILE_REASON_BYTES 128u
 #define STORAGE_PROFILE_OBSERVATIONS 64u
 struct storage_replica_observation {
@@ -19,9 +22,9 @@ struct storage_replica_observation {
 	bool included, load_active, lookup_active;
 };
 struct storage_profile {
-	char identity[STORAGE_PROFILE_KEY_BYTES];
+	char identity[SHA256_HEX_BYTES];
 	char source[REPLICA_PATH_CAPACITY];
-	char pack_identity[STORAGE_PROFILE_KEY_BYTES];
+	char pack_identity[SHA256_HEX_BYTES];
 	uint64_t source_bytes;
 	bool source_unavailable;
 	struct storage_replica_observation
@@ -29,10 +32,10 @@ struct storage_profile {
 	uint32_t observation_count;
 	char paths[STORAGE_MAXIMUM_COPIES][REPLICA_PATH_CAPACITY];
 	uint32_t load_weights[STORAGE_MAXIMUM_COPIES];
-	uint32_t engram_weights[STORAGE_MAXIMUM_COPIES];
-	uint32_t count, excluded, load_enabled, engram_enabled;
+	uint32_t lookup_weights[STORAGE_MAXIMUM_COPIES];
+	uint32_t count, excluded, load_enabled, lookup_enabled;
 	uint32_t replica_external, replica_floor_percent;
-	uint32_t load_threads, ram_percent, cache_mib, engram_io;
+	uint32_t load_threads;
 	uint64_t created_unix;
 };
 /* The load stage's section of a schema 3 profile (anemone autotune PACK --stage=load; docs/user/STORAGE_PROFILE.md).
@@ -51,8 +54,8 @@ struct storage_profile {
 	16u /* every stage section's header digest, in hexadecimal */
 struct storage_load_section {
 	char source[REPLICA_PATH_CAPACITY];
-	char pack_identity[STORAGE_PROFILE_KEY_BYTES];
-	char keys[STORAGE_MAXIMUM_COPIES][STORAGE_PROFILE_KEY_BYTES];
+	char pack_identity[SHA256_HEX_BYTES];
+	char keys[STORAGE_MAXIMUM_COPIES][SHA256_HEX_BYTES];
 	uint64_t file_byte_count, tp_piece_bytes;
 	uint32_t copy_count, enabled, tp_readers_per_copy, tp_host_threads,
 		tp_split;
@@ -84,80 +87,37 @@ struct storage_load_choice {
 void storage_load_choose(const struct storage_load_section *section,
 			 bool explicit_readers, bool explicit_piece,
 			 struct storage_load_choice *choice);
-/* The Engram stage's section of a schema 3 profile (anemone autotune PACK --stage=engram;
- * docs/user/STORAGE_PROFILE.md), its own schema: its identity as the load section's (the pack, the copies' device keys
- * in order), the flight shape it was measured in (interface STORAGE_ENGRAM_INTERFACE, steps of slots) and its step I/O
- * selection (threads a copy, spin, pin), enabled 0 for a candidate. storage_engram_section_read: false with reason
- * missing, not_a_stage_profile, no_engram_section or engram_section_malformed. storage_engram_section_matches: whether
- * it names this pack and exactly these copies, by their device keys (storage_device_key_for; an empty key matches
- * none) in order, and this shape (false:
- * engram_section_stale_pack, _stale_copies or _stale_shape). It never holds a RAM share: the tables' place is the RAM
- * fit's. */
-#define STORAGE_ENGRAM_SECTION_SCHEMA 1u
-#define STORAGE_ENGRAM_INTERFACE "uring_step"
-struct storage_engram_section {
-	char source[REPLICA_PATH_CAPACITY];
-	char pack_identity[STORAGE_PROFILE_KEY_BYTES];
-	char keys[STORAGE_MAXIMUM_COPIES][STORAGE_PROFILE_KEY_BYTES];
-	uint64_t file_byte_count;
-	uint32_t copy_count, enabled, steps, slots, threads_per_copy, spin_us,
-		pin;
+/* The schema 3 container, a stage's member by the stage's own record (struct storage_stage_member: the member's name, a
+ * JSON key that needs no escape, and the refusal when it holds no candidate; the load stage's is storage_load_member,
+ * every other stage defines its own; none is STATUS_INVALID_ARGUMENT): file plumbing only, so every stage's parameters,
+ * state and decision stay its own. storage_stage_section_write writes section (length bytes of JSON) as that member of
+ * the profile at path, atomically: a new schema 3 profile when there is none, else the member replaced or added with
+ * every other byte kept. A file that is no schema 3 profile of real_source is refused, its reason in *refusal, so a
+ * stage never replaces another tuning's profile. storage_stage_section_qualify turns that member's candidate (enabled
+ * 0) into a qualified one (enabled 1), alone. storage_stage_section_writable is read-only, before a stage measures:
+ * STATUS_OK when a write could write path (no file, or a schema 3 profile of real_source), else its refusal in
+ * *refusal; the write's own check stays authoritative. The storage_load_section_* calls are these for the load stage's
+ * member. A stage that a schema 2 profile also holds registers its legacy reader there (legacy; NULL: none):
+ * storage_profile_read dispatches that profile's member (legacy->name, beside the profile's own turbo_load) to read,
+ * which checks it, fills the stage's own record (state; NULL: check only) and *enabled, false when it is malformed;
+ * legacy->weight names the decision manifest's per-copy share of the stage's role (lookup). */
+struct storage_legacy_member {
+	const char *name, *weight;
+	bool (*read)(struct prepare_document *profile, struct json_value member,
+		     uint32_t *enabled, void *state);
 };
-bool storage_engram_section_read(const char *path,
-				 struct storage_engram_section *output,
-				 char reason[STORAGE_PROFILE_REASON_BYTES]);
-bool storage_engram_section_matches(
-	const struct storage_engram_section *section,
-	const struct pack_header *header,
-	const char (*copy_keys)[STORAGE_PROFILE_KEY_BYTES], uint32_t copy_count,
-	uint32_t steps, uint32_t slots,
-	char reason[STORAGE_PROFILE_REASON_BYTES]);
-/* Knob over profile over default, a parameter at a time, as storage_load_choose: choice holds the knob's or the
- * default's values on entry; an applicable section (NULL: none) replaces each one no knob gave, and says so, only while
- * the tables are read from disk (ram_percent below ENGRAM_RAM_PERCENT): with every table in RAM no step I/O starts and
- * the section is not applied. */
-struct storage_engram_choice {
-	uint32_t threads_per_copy, spin_us, pin;
-	bool threads_from_profile, spin_from_profile, pin_from_profile;
+struct storage_stage_member {
+	const char *name, *no_candidate;
+	const struct storage_legacy_member *legacy;
 };
-void storage_engram_choose(const struct storage_engram_section *section,
-			   uint32_t ram_percent, bool explicit_threads,
-			   bool explicit_spin, bool explicit_pin,
-			   struct storage_engram_choice *choice);
-/* Serving's application of the profile's engram section where step I/O starts (commands.c's engram_steps_start), its
- * test seam: with the tables on disk (ram_percent below ENGRAM_RAM_PERCENT) the section of the profile at profile
- * (NULL or empty: none) is read, and applied through storage_engram_choose when it is enabled and names this pack
- * (header), exactly the disk store's admitted copies by their device keys in order (copy_keys; an empty key matches
- * none) and serving's flight shape (steps of slots); each knob given (explicit_*) keeps choice's value. reason gets
- * why it is not applied (profile_off, tables_in_ram, the read's or the match's reason, engram_section_candidate),
- * empty when it is. With every table in RAM nothing is read. The RAM share is an input only: it stays the RAM fit's. */
-struct storage_engram_serving {
-	const char *profile;
-	const struct pack_header *header;
-	const char (*copy_keys)[STORAGE_PROFILE_KEY_BYTES];
-	uint32_t copy_count, steps, slots, ram_percent;
-	bool explicit_threads, explicit_spin, explicit_pin;
-};
-void storage_engram_section_apply(const struct storage_engram_serving *serving,
-				  struct storage_engram_choice *choice,
-				  char reason[STORAGE_PROFILE_REASON_BYTES]);
-/* The schema 3 container, a stage's member by name (STORAGE_LOAD_SECTION_NAME or STORAGE_ENGRAM_SECTION_NAME; any
- * other is STATUS_INVALID_ARGUMENT): file plumbing only, so every stage's parameters, state and decision stay its own.
- * storage_stage_section_write writes section (length bytes of JSON) as that member of the profile at path, atomically:
- * a new schema 3 profile when there is none, else the member replaced or added with every other byte kept. A file that
- * is no schema 3 profile of real_source is refused, its reason in *refusal, so a stage never replaces another tuning's
- * profile. storage_stage_section_qualify turns that member's candidate (enabled 0) into a qualified one (enabled 1),
- * alone. storage_stage_section_writable is read-only, before a stage measures: STATUS_OK when a write could write path
- * (no file, or a schema 3 profile of real_source), else its refusal in *refusal; the write's own check stays
- * authoritative. The storage_load_section_* calls are these for the load stage's member. */
-#define STORAGE_ENGRAM_SECTION_NAME "engram"
+extern const struct storage_stage_member storage_load_member;
 MUST_CHECK result_status storage_stage_section_write(
-	const char *path, const char *real_source, const char *member_name,
-	const char *section, size_t length, const char **refusal);
-MUST_CHECK result_status storage_stage_section_qualify(const char *path,
-						       const char *real_source,
-						       const char *member_name,
-						       const char **refusal);
+	const char *path, const char *real_source,
+	const struct storage_stage_member *member, const char *section,
+	size_t length, const char **refusal);
+MUST_CHECK result_status storage_stage_section_qualify(
+	const char *path, const char *real_source,
+	const struct storage_stage_member *member, const char **refusal);
 MUST_CHECK result_status storage_stage_section_writable(const char *path,
 							const char *real_source,
 							const char **refusal);
@@ -176,15 +136,15 @@ MUST_CHECK result_status storage_load_section_writable(const char *path,
  * Every admitted full-pack replica matches every SHA256 chunk in the referenced source manifest.
  * A stale or identity-mismatched replica is excluded independently; no remaining replica or invalid
  * profile-wide configuration gives false and reason.
- * Missing/invalid profiles leave output untouched. Caller chooses its unchanged defaults on false. */
-bool storage_profile_read(const char *path, struct storage_profile *output,
+ * Missing/invalid profiles leave output and lookup_state untouched. Caller chooses its unchanged defaults on false.
+ * lookup is the lookup role's stage (its legacy member and weight); lookup_state its record (NULL: none). */
+bool storage_profile_read(const char *path,
+			  const struct storage_stage_member *lookup,
+			  void *lookup_state, struct storage_profile *output,
 			  char reason[STORAGE_PROFILE_REASON_BYTES]);
 MUST_CHECK result_status storage_device_key(const char *path,
-					    char key[STORAGE_PROFILE_KEY_BYTES],
+					    char key[SHA256_HEX_BYTES],
 					    uint64_t *physical_out);
-MUST_CHECK result_status storage_device_key_for(
-	const char *path, bool external, char key[STORAGE_PROFILE_KEY_BYTES],
-	struct local_device_description *description);
 enum storage_replica_role { STORAGE_REPLICA_LOAD, STORAGE_REPLICA_LOOKUP };
 /* Startup-only observation updates; never called by the HTTP poller or token path. A full table drops a new
  * mount's entry (STATUS_OK): diagnostics never fail startup. */
@@ -206,23 +166,36 @@ uint32_t storage_profile_load_list(const struct storage_profile *profile,
 MUST_CHECK bool storage_pack_header_read(const char *path,
 					 struct pack_header *header_out,
 					 uint64_t *bytes_out);
-/* The profile's disk lookup sources as an --engram_sources list (paths joined by commas) into output: every verified
- * device but an EXL3 map, which the disk store cannot open (it reads packs: the map's flat copies hold its tables);
- * *count_out: how many. False when they do not fit in capacity: output then holds an empty list. */
-MUST_CHECK bool
-storage_profile_engram_sources(const struct storage_profile *profile,
-			       char *output, size_t capacity,
-			       uint32_t *count_out);
 /* An untuned startup's copy, which the loader reads whatever its media: an included line and note, and a media
  * refusal as one advisory line. */
 MUST_CHECK result_status storage_profile_note_loaded(
 	FILE *output, const struct local_device_description *device,
 	const char *refusal, uint32_t floor_percent);
-/* Whether a command-line argument sets the disk lookup (Engram storage) family, which overrides its profile:
- * --engram_io, --engram_ram_percent, --engram_cache_mib, --engram_sources, --turbo-nvme-engrams. */
-bool storage_profile_engram_argument(const char *argument);
 #define STORAGE_PROFILE_METRICS_BYTES (2u << 20u)
 MUST_CHECK result_status storage_profile_metrics(
 	FILE *output, const struct storage_profile *profile, bool enabled);
-int storage_profile_cli(int count, char **arguments);
+/* anemone storage-*: lookup is the lookup role's stage, as storage_profile_read. */
+int storage_profile_cli(int count, char **arguments,
+			const struct storage_stage_member *lookup);
+
+bool storage_profile_reason_set(char *reason, const char *text);
+bool storage_stage_section_open(const char *path, const char *member_name,
+				struct prepare_document *profile,
+				struct json_value *section,
+				char source[REPLICA_PATH_CAPACITY],
+				char reason[STORAGE_PROFILE_REASON_BYTES]);
+bool storage_stage_section_identity(struct prepare_document *profile,
+				    struct json_value section,
+				    uint32_t member_schema, uint32_t *enabled,
+				    char pack_identity[SHA256_HEX_BYTES],
+				    uint64_t *file_byte_count,
+				    char (*keys)[SHA256_HEX_BYTES],
+				    uint32_t *copy_count);
+bool storage_stage_section_names(
+	const char *member_name, const char *pack_identity,
+	uint64_t file_byte_count, const char (*keys)[SHA256_HEX_BYTES],
+	uint32_t key_count, const struct pack_header *header,
+	const char (*copy_keys)[SHA256_HEX_BYTES], uint32_t copy_count,
+	char reason[STORAGE_PROFILE_REASON_BYTES]);
+
 #endif

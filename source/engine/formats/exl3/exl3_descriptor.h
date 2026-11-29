@@ -25,8 +25,8 @@
  *       [outputs, inputs];
  *       widths: for each layer (its decimal, 0 to layers - 1, once each) and each kind, the count of matrices of each
  *       width ("K3", "K2.5": the converter's names), equal to what the pack's records give: every routed matrix
- *       layers.<layer>.ffn.experts.<expert>.<kind>.weight is an EXL3 matrix of its kind's shape, and the pack holds no
- *       other EXL3 matrix. Every width is one the build decodes, as the pack's open has checked (pack.h);
+ *       (the model's expert_tensor_name of its layer, expert and kind) is an EXL3 matrix of its kind's shape, and the
+ *       pack holds no other EXL3 matrix. Every width is one the build decodes, as the pack's open has checked (pack.h);
  *       widths_summary: those counts summed by width ("matrices"), and the layers by their one width, "mixed" for a
  *       layer of more than one ("layers");
  *       quality: {"status": "none"}, only with admits_unrated, refused otherwise, naming the map; {"status":
@@ -39,6 +39,7 @@
 #define EXL3_DESCRIPTOR_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "engine/formats/pack/pack.h"
@@ -51,7 +52,7 @@
 	3u /* a routed expert's matrices: gate, up, down (the converter's EXPERT_MATRICES) */
 #define EXL3_DESCRIPTOR_OPT_IN "--exl3_unrated_map=1"
 
-/* A routed expert's matrix of one kind: its name's part, layers.<layer>.ffn.experts.<expert>.<kind>.weight */
+/* A routed expert's matrix of one kind: its name's part (expert_tensor_name's kind) */
 struct exl3_descriptor_matrix {
 	const char *kind;
 	uint32_t outputs, inputs;
@@ -63,15 +64,38 @@ struct exl3_established_pack {
 	uint64_t header_digest, file_byte_count;
 };
 
-/* What the model requires of a map: config.json's model_type, its routed experts' geometry, its established packs;
- * and, for the tensor-core MoE alone (exl3_descriptor_tc_check), its routes a row and its decoder's first layer */
+/* The forms the tensor-core MoE's bodies (exl3_tc.h) are built in: a rank's intermediate slice of the i640 or the
+ * i512 forms. */
+#define EXL3_TC_WIDE_INTERMEDIATE 640u
+#define EXL3_TC_NARROW_INTERMEDIATE 512u
+
+/* A model's instance of the bodies the prepares launch, which its routed experts must fit (exl3_descriptor_tc_check):
+ * the module of its decode form (kernel_exl3_tc_moe.cuh) and of its prefill form (kernel_exl3_tcp_moe.cuh), each
+ * built by the model's own unit from the numbers here (its EXL3_TC_MOE_ macros): the hidden width, routes a row, the
+ * routed pairs of one decode call at most, the experts and the prefill route's (an expert a half), the mixed forms'
+ * widths (a rotated record's experts at wide_slice or narrow_slice, its rotation 1 to most_rotation), and the layers,
+ * the prefill form's cone layers from cone_first_layer (its kernels skip a row's cone relative to it) to layers - 1. */
+struct exl3_moe_geometry {
+	const char *tc_module;
+	const char *tcp_module;
+	uint32_t hidden, routes_per_row, most_pairs, experts, route_experts;
+	uint32_t wide_slice, narrow_slice, most_rotation;
+	uint32_t cone_first_layer, layers;
+};
+
+/* What the model requires of a map: config.json's model_type, its routed experts' geometry and their matrices' names
+ * in its packs (expert_tensor_name: layer `layer`'s expert `expert`'s matrix of kind `kind` written into name, of
+ * `bytes` bytes, snprintf's count returned), its established packs; and, for the tensor-core MoE alone
+ * (exl3_descriptor_tc_check), the model's instance of its kernels (NULL: none) */
 struct exl3_descriptor_model {
 	const char *model_type;
 	uint32_t layers, experts_per_layer, hidden, intermediate;
 	struct exl3_descriptor_matrix matrices[EXL3_DESCRIPTOR_MATRIX_KINDS];
+	int (*expert_tensor_name)(char *name, size_t bytes, uint32_t layer,
+				  uint32_t expert, const char *kind);
 	const struct exl3_established_pack *established;
 	uint32_t established_count;
-	uint32_t routes_per_row, cone_first_layer;
+	const struct exl3_moe_geometry *moe;
 };
 
 /* map_path: the map as the run names it; tables: the front end's tables when the command read them, else NULL. */
@@ -80,11 +104,11 @@ MUST_CHECK result_status exl3_descriptor_check(
 	const struct exl3_descriptor_model *model, const char *tables,
 	uint64_t table_byte_count, bool admits_unrated);
 
-/* --exl3_tc_moe=1: the model named model_name against the geometry the tensor-core MoE's kernels are built for
- * (exl3_tc.h) at ranks TP ranks (rotation: --exl3_expert_rotation's value): experts.hidden, routes_per_row,
- * experts.experts_per_layer, experts.layers and cone_first_layer each the kernels' value, and every rank's chunk of
- * experts.intermediate (exl3_layout's split, which must take the shape) of the i640 or i512 forms; with a rotation,
- * chunk c the narrow form for an even c and the wide one for an odd c, as the mixed forms read them. Else
+/* --exl3_tc_moe=1: the model named model_name against the geometry its instance of the tensor-core MoE's kernels is
+ * built for (model->moe, exl3_tc.h) at ranks TP ranks (rotation: --exl3_expert_rotation's value): an instance, then
+ * experts.hidden, experts.experts_per_layer and experts.layers each the kernels' value, and every rank's chunk of
+ * experts.intermediate (exl3_format.h's split, which must take the shape) of the i640 or i512 forms; with a rotation,
+ * chunk c the narrow slice for an even c and the wide one for an odd c, as the mixed forms read them. Else
  * STATUS_UNSUPPORTED with one line naming the model and the first field that differs. Nothing is printed on success. */
 MUST_CHECK result_status exl3_descriptor_tc_check(
 	const char *model_name, const struct exl3_descriptor_model *model,

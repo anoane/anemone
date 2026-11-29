@@ -1,40 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* EXL3 format sizes and independent reconstruction launch preparation. */
 #include "exl3.h"
+#include "engine/formats/exl3/exl3_format.h"
 
 #include <stddef.h>
 #include <string.h>
 
 #define RECONSTRUCT_THREADS 256u
-
-MUST_CHECK static result_status
-exl3_stored_byte_count(const struct matrix_shape_record *shape,
-		       uint64_t *byte_count_out)
-{
-	if (shape == NULL || byte_count_out == NULL ||
-	    shape->reserved_must_be_zero != 0 || shape->input_size == 0 ||
-	    shape->output_size == 0 ||
-	    shape->input_size % EXL3_TRANSFORM != 0 ||
-	    shape->output_size % EXL3_TRANSFORM != 0 ||
-	    exl3_bits_x2(shape->bits_per_weight) == 0) {
-		return STATUS_INVALID_ARGUMENT;
-	}
-	if (!exl3_width_supported(shape->bits_per_weight)) {
-		return STATUS_UNSUPPORTED;
-	}
-	/* Divide before multiplying: even the largest uint32 shapes cannot overflow. */
-	const uint64_t codes =
-		exl3_code_bytes(shape->input_size, shape->output_size,
-				exl3_bits_x2(shape->bits_per_weight));
-	const uint64_t vectors =
-		((uint64_t)shape->input_size + shape->output_size) *
-		EXL3_HALF_BYTES;
-	if (codes > UINT64_MAX - vectors) {
-		return STATUS_INVALID_ARGUMENT;
-	}
-	*byte_count_out = codes + vectors;
-	return STATUS_OK;
-}
 
 /* A case of the switch below for each row of EXL3_WIDTHS: its bits_x2 gives its width part */
 #define EXL3_WIDTH_NAME_CASE(width, bits_x2, ...) \
@@ -49,11 +21,6 @@ const char *exl3_width_name(uint32_t bits_x2)
 	}
 }
 #undef EXL3_WIDTH_NAME_CASE
-
-const struct weight_format_operations exl3_weight_operations = {
-	.name = "exl3_mul1",
-	.stored_byte_count = exl3_stored_byte_count
-};
 
 result_status
 exl3_reconstruct_prepare(const struct exl3_reconstruct_record *record,
@@ -101,6 +68,9 @@ exl3_reconstruct_prepare(const struct exl3_reconstruct_record *record,
 #include <math.h>
 #include <stdio.h>
 #include "engine/library/prepare_checks.h"
+#include "engine/program/step_records.h"
+#include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/formats/weights/exl3_storage.h"
 
 #define EXL3_OPERAND_BYTES_PER_INPUT 4u
 #define EXL3_PRODUCT_BYTES_PER_INPUT 8u

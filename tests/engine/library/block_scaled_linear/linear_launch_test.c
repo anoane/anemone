@@ -45,8 +45,12 @@
 #include "engine/backend/backend_seam.h"
 #include "support/log_expectation.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "engine/program/step_records.h"
+#include "engine/library/product_records.h"
+#include "support/test_geometry.h"
 #include "common/status.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "support/host_memory_backend.h"
@@ -965,8 +969,9 @@ static void test_draft_main_projection(void)
 		{ ARITHMETIC_CLASS_SM_80, 4, 1, INTERLEAVED_CHUNKS },
 		{ ARITHMETIC_CLASS_SM_120_NATIVE, 16, 16, GROUPS }
 	};
-	const struct matrix_shape_record shape = { DS41F_HIDDEN,
-						   DS41F_DRAFT_FEATURES, 0, 0 };
+	const struct matrix_shape_record shape = { TEST_HIDDEN_WIDTH,
+						   TEST_DRAFT_FEATURES_WIDTH, 0,
+						   0 };
 	context_text = "the draft's main_proj";
 	for (uint32_t index = 0; index < COUNT_OF(draft_rows) * PROFILE_COUNT;
 	     index++) {

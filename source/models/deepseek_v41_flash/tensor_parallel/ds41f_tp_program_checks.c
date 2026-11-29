@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_tp_program_checks.c: the TP2 program macros, TP program limits, layer masks, tensor and view validity (split
- * from model_v41_program.c by whole items).
+ * ds41f_tp_program_checks.c: the TP2 program macros, TP program limits, layer masks, tensor and view validity.
+ *
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "ds41f_tp_layer.h"
 #include "ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -63,8 +65,10 @@ static bool tp2_program_limits_equal(const struct program_limits *left,
 	       left->linear_order == right->linear_order &&
 	       left->cmp_order == right->cmp_order &&
 	       left->draft_positions == right->draft_positions &&
-	       left->official_hc_rows == right->official_hc_rows &&
-	       left->official_reference == right->official_reference;
+	       DS41F_OFFICIAL_HC_ROWS(*left) ==
+		       DS41F_OFFICIAL_HC_ROWS(*right) &&
+	       DS41F_OFFICIAL_REFERENCE(*left) ==
+		       DS41F_OFFICIAL_REFERENCE(*right);
 }
 
 uint32_t ds41f_tp2_program_layer_card(
@@ -110,23 +114,23 @@ static bool tp2_program_exl3_layer_is_valid(
 		description->stages[card];
 	const struct ds41f_plan *const canonical = description->canonical,
 				       *const view = description->views[card];
-	struct bb_exl3_output_shard_plan expected;
+	struct exl3_output_shard_plan expected;
 	const uint32_t bits = canonical->exl3_bits[layer];
 	if (bits == 0 || bits != view->exl3_bits[layer] ||
 	    bits != stage->model->exl3_bits[layer])
 		return false;
 	if (!stage->description.exact_output_shards) {
-		const struct bb_exl3_output_shard_plan empty = { 0 };
+		const struct exl3_output_shard_plan empty = { 0 };
 		return stage->description.wire_format == ORDERED_PUSH_BF16 &&
 		       stage->description.exl3_product_order ==
-			       BB_EXL3_REFERENCE_ORDER &&
+			       EXL3_REFERENCE_ORDER &&
 		       memcmp(&empty, &stage->exl3_shards[layer],
 			      sizeof(empty)) == 0;
 	}
-	if (bb_exl3_output_shard_prepare(DS41F_HIDDEN, DS41F_EXPERT_INNER, bits,
-					 DS41F_TP4_RANKS, card,
-					 stage->description.exl3_product_order,
-					 &expected) != DS41F_OK ||
+	if (exl3_output_shard_prepare(DS41F_HIDDEN, DS41F_EXPERT_INNER, bits,
+				      DS41F_TP4_RANKS, card,
+				      stage->description.exl3_product_order,
+				      &expected) != DS41F_OK ||
 	    memcmp(&expected, &stage->exl3_shards[layer], sizeof(expected)) !=
 		    0)
 		return false;
@@ -207,10 +211,10 @@ static bool tp2_program_view_is_valid(
 		       primary = card - stage->description.rank;
 	const bool tensor = ranks > 1u;
 	const bool exl3_all = ds41f_tp2_program_exl3_all(description);
-	const bool original_batch =
+	const bool ds41f_original_batch =
 		description->stages[0]->description.original_batch;
-	if (stage->description.original_batch != original_batch ||
-	    (original_batch &&
+	if (stage->description.original_batch != ds41f_original_batch ||
+	    (ds41f_original_batch &&
 	     (!ds41f_original_batch_stage_is_valid(&stage->description) ||
 	      !tp2_program_original_batch_areas_are_valid(stage))))
 		return false;
@@ -256,8 +260,7 @@ static bool tp2_program_view_is_valid(
 			       0u :
 			       ORDERED_PUSH_BF16) ||
 	      (!stage->description.exact_output_shards &&
-	       stage->description.exl3_product_order !=
-		       BB_EXL3_REFERENCE_ORDER) ||
+	       stage->description.exl3_product_order != EXL3_REFERENCE_ORDER) ||
 	      stage->description.exl3_product_order !=
 		      description->stages[0]->description.exl3_product_order)))
 		return false;
@@ -384,7 +387,7 @@ static bool tp2_program_view_is_valid(
 	for (uint32_t layer = first; layer < first + count; layer++) {
 		const struct ds41f_tensor *const tensors =
 			view->layer_tensors[layer];
-		if ((original_wide || original_batch) &&
+		if ((original_wide || ds41f_original_batch) &&
 		    (canonical->exl3_bits[layer] != 0 ||
 		     view->exl3_bits[layer] != 0 ||
 		     stage->model->exl3_bits[layer] != 0))
@@ -512,12 +515,12 @@ bool ds41f_tp2_program_is_valid(
 	const bool chunked = kind == PROGRAM_WIDE || kind == PROGRAM_FULL ||
 			     batch;
 	const bool exl3_all = ds41f_tp2_program_exl3_all(description);
-	const bool original_batch =
+	const bool ds41f_original_batch =
 		description->stages[0] != NULL &&
 		description->stages[0]->description.original_batch;
-	if ((batch && ((!exl3_all && !original_batch) ||
+	if ((batch && ((!exl3_all && !ds41f_original_batch) ||
 		       !description->stages[0]->description.batch)) ||
-	    (original_batch &&
+	    (ds41f_original_batch &&
 	     (limits->linear_profile != LINEAR_PROFILE_PRECISION ||
 	      limits->linear_order != LINEAR_ORDER_REFERENCE ||
 	      limits->cmp_order != CMP_ORDER_REFERENCE ||
@@ -555,7 +558,7 @@ bool ds41f_tp2_program_is_valid(
 	    limits->context_token_limit < DS41F_CONTEXT_WITHOUT_CANDIDATES ||
 	    limits->context_token_limit > DS41F_CONTEXT_MOST ||
 	    limits->context_token_limit % DS41F_CONTEXT_GRANULE != 0 ||
-	    limits->official_hc_rows != 0 ||
+	    DS41F_OFFICIAL_HC_ROWS(*limits) != 0 ||
 	    limits->state_width != STATE_WIDTH_16 ||
 	    limits->cmp_order != CMP_ORDER_REFERENCE ||
 	    (limits->linear_profile != LINEAR_PROFILE_PRECISION &&
@@ -584,7 +587,7 @@ bool ds41f_tp2_program_is_valid(
 		const uint32_t arithmetic =
 			card_descriptions[card].arithmetic_class;
 		if (cards[card] == NULL ||
-		    (original_batch && card == DS41F_TP2_PRO_CARD &&
+		    (ds41f_original_batch && card == DS41F_TP2_PRO_CARD &&
 		     arithmetic != ARITHMETIC_CLASS_SM_120_NATIVE) ||
 		    (exl3_all || card < DS41F_TP2_PRO_CARD ?
 			     arithmetic != ARITHMETIC_CLASS_SM_80 :

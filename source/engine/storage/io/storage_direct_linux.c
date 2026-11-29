@@ -12,7 +12,7 @@
  *   - Readers share no state and a reader never changes after open, so reads take no lock.
  */
 #include "engine/storage/storage_seam.h"
-#include "engine/engram/engram_disk.h"
+#include "storage_direct.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -55,9 +55,10 @@ struct storage_reader {
 		description; /* copy_count: during open, the copies that are open so far */
 	int descriptors[STORAGE_MAXIMUM_COPIES];
 	uint32_t table_count; /* zero: a normal full-pack reader; otherwise independent Engram-only sources */
-	uint64_t logical_starts[ENGRAM_MAXIMUM_TABLES];
-	uint64_t table_bytes[ENGRAM_MAXIMUM_TABLES];
-	uint64_t physical_starts[STORAGE_MAXIMUM_COPIES][ENGRAM_MAXIMUM_TABLES];
+	uint64_t logical_starts[STORAGE_DIRECT_MOST_TABLES];
+	uint64_t table_bytes[STORAGE_DIRECT_MOST_TABLES];
+	uint64_t physical_starts[STORAGE_MAXIMUM_COPIES]
+				[STORAGE_DIRECT_MOST_TABLES];
 };
 
 /* The figure in a file of sysfs (digits and a line end, at most 32 bits), or SYSFS_NO_FIGURE where there is none. */
@@ -387,102 +388,43 @@ const struct storage_operations_record storage_direct = {
 	.reader_read = direct_reader_read,
 };
 
-result_status engram_disk_sources_open(const char *const *paths, uint32_t count,
-				       const struct pack_record *logical_pack,
-				       const struct engram_record *engram,
-				       struct storage_reader **reader_out)
+result_status
+storage_direct_tables_join(struct storage_reader *const *singles,
+			   uint32_t count,
+			   const struct storage_direct_tables *tables,
+			   struct storage_reader **reader_out)
 {
-	const struct engram_description *description =
-		engram_description_of(engram);
-	if (paths == NULL || count == 0 || count > STORAGE_MAXIMUM_COPIES ||
-	    logical_pack == NULL || description == NULL || reader_out == NULL)
+	if (singles == NULL || count == 0 || count > STORAGE_MAXIMUM_COPIES ||
+	    tables == NULL || tables->table_count == 0 ||
+	    tables->table_count > STORAGE_DIRECT_MOST_TABLES ||
+	    reader_out == NULL)
 		return STATUS_INVALID_ARGUMENT;
 	for (uint32_t copy = 0; copy < count; copy++)
-		if (paths[copy] == NULL)
+		if (singles[copy] == NULL ||
+		    singles[copy]->description.copy_count != 1u ||
+		    singles[copy]->table_count != 0)
 			return STATUS_INVALID_ARGUMENT;
 	struct storage_reader *mapped = calloc(1, sizeof(*mapped));
 	if (mapped == NULL)
 		return STATUS_OUT_OF_MEMORY;
-	mapped->table_count = description->table_count;
-	mapped->description.byte_count =
-		pack_header_of(logical_pack)->file_byte_count;
-	result_status status = STATUS_OK;
-	for (uint32_t table = 0; table < description->table_count; table++) {
-		const uint32_t unit = description->table_unit_index[table];
-		if (unit >= pack_header_of(logical_pack)->unit_count ||
-		    pack_units_of(logical_pack)[unit].unit_kind !=
-			    PLACEMENT_UNIT_HOST_ONLY ||
-		    pack_units_of(logical_pack)[unit].extent_count != 1) {
-			direct_reader_close(mapped);
-			return STATUS_INVALID_ARGUMENT;
-		}
-		const struct pack_extent *extent =
-			&pack_extents_of(logical_pack)
-				[pack_units_of(logical_pack)
-					 [description->table_unit_index[table]]
-						 .first_extent_index];
-		mapped->logical_starts[table] = extent->byte_offset;
-		mapped->table_bytes[table] = extent->byte_count;
-	}
-	for (uint32_t copy = 0; status == STATUS_OK && copy < count; copy++) {
-		struct storage_reader *single = NULL;
-		struct pack_record *source_pack = NULL;
-		struct engram_record *source_engram = NULL;
-		status = direct_reader_open(&paths[copy], 1, &single);
-		if (status == STATUS_OK)
-			status = pack_open_entry(&storage_direct, single,
-						 &source_pack);
-		if (status == STATUS_OK)
-			status = engram_open(&storage_direct, single,
-					     source_pack, &source_engram);
-		if (status == STATUS_OK &&
-		    !engram_hashing_equal(engram, source_engram))
-			status = STATUS_CORRUPT_PACK;
-		const struct engram_description *source_description =
-			engram_description_of(source_engram);
-		for (uint32_t table = 0;
-		     status == STATUS_OK && table < description->table_count;
-		     table++) {
-			if (source_description == NULL) {
-				status = STATUS_CORRUPT_PACK;
-				break;
-			}
-			const struct pack_extent *source = &pack_extents_of(
-				source_pack)[pack_units_of(source_pack)
-						     [source_description
-							      ->table_unit_index
-								      [table]]
-							     .first_extent_index];
-			const struct pack_extent *logical =
-				&pack_extents_of(logical_pack)
-					[pack_units_of(logical_pack)
-						 [description->table_unit_index
-							  [table]]
-							 .first_extent_index];
-			if (source->byte_count != logical->byte_count ||
-			    source->digest != logical->digest)
-				status = STATUS_CORRUPT_PACK;
-			mapped->physical_starts[copy][table] =
-				source->byte_offset;
-		}
-		if (status == STATUS_OK) {
-			mapped->descriptors[copy] = single->descriptors[0];
-			mapped->description.copy_count++;
-			if (single->description.block_alignment_bytes >
-			    mapped->description.block_alignment_bytes)
-				mapped->description.block_alignment_bytes =
-					single->description
-						.block_alignment_bytes;
-			single->description.copy_count =
-				0; /* descriptor ownership transferred */
-		}
-		engram_close(source_engram);
-		pack_close(source_pack);
-		direct_reader_close(single);
-	}
-	if (status != STATUS_OK) {
-		direct_reader_close(mapped);
-		return status;
+	mapped->table_count = tables->table_count;
+	mapped->description.byte_count = tables->byte_count;
+	memcpy(mapped->logical_starts, tables->logical_starts,
+	       sizeof(mapped->logical_starts));
+	memcpy(mapped->table_bytes, tables->table_bytes,
+	       sizeof(mapped->table_bytes));
+	memcpy(mapped->physical_starts, tables->physical_starts,
+	       sizeof(mapped->physical_starts));
+	for (uint32_t copy = 0; copy < count; copy++) {
+		struct storage_reader *const single = singles[copy];
+		mapped->descriptors[copy] = single->descriptors[0];
+		mapped->description.copy_count++;
+		if (single->description.block_alignment_bytes >
+		    mapped->description.block_alignment_bytes)
+			mapped->description.block_alignment_bytes =
+				single->description.block_alignment_bytes;
+		single->description.copy_count =
+			0; /* descriptor ownership transferred */
 	}
 	*reader_out = mapped;
 	return STATUS_OK;

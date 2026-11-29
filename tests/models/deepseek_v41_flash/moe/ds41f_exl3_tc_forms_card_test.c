@@ -25,12 +25,17 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/exl3/exl3_tc.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "support/card_timing.h"
 #include "engine/library/block_scaled_linear/linear_card_fixture.h"
 #include "support/byte_identity.h"
+
+/* the model's EXL3 tensor-core MoE modules (ds41f_exl3_tc_geometry.h) */
+static const struct exl3_moe_geometry exl3_moe_geometry =
+	DS41F_EXL3_MOE_GEOMETRY;
 
 #define HIDDEN DS41F_EXL3_TC_HIDDEN
 #define EXPERTS DS41F_EXL3_TCP_EXPERTS
@@ -209,7 +214,7 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
     for (uint32_t slab = 0; slab < slabs; slab++)
         slab_job_ranges[slab] = test_linear_card_work(card, sizeof(*slab_jobs) * slab_capacity);
     const struct linear_range workspace = test_linear_card_work(
-	    card, exl3_tc_workspace_bytes(capacity, test->inner));
+	    card, exl3_tc_workspace_bytes(capacity, test->inner, HIDDEN));
     struct linear_range output_ranges[FORMS + 1u];
     for (uint32_t form = 0; form <= FORMS; form++)
         output_ranges[form] = test_linear_card_work(card, (uint64_t)test->rows * HIDDEN * FLOAT_BYTES);
@@ -241,7 +246,8 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 	    };
 	    struct kernel_launch launches[EXL3_TC_LAUNCHES];
 	    passed = test_linear_expect_status(
-			     exl3_tc_prepare(&thin, card->arena_byte_count,
+			     exl3_tc_prepare(&thin, &exl3_moe_geometry,
+					     card->arena_byte_count,
 					     &backend_cuda_value, card->card,
 					     launches),
 			     STATUS_OK, "a slab's thin call prepares") &&
@@ -261,22 +267,23 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 		    .activation_limit = ACTIVATION_LIMIT
 	    };
 	    const uint64_t bytes = card->arena_byte_count;
-	    passed = test_linear_expect_status(
-			     form == SHORT_FORM ?
-				     exl3_tc_prepare_short(&record, bytes,
-							   &backend_cuda_value,
-							   card->card,
-							   whole[form]) :
-			     form == PAIRED_FORM ?
-				     exl3_tc_prepare_paired(&record, bytes,
-							    &backend_cuda_value,
-							    card->card,
-							    whole[form]) :
-				     exl3_tc_prepare(&record, bytes,
-						     &backend_cuda_value,
-						     card->card, whole[form]),
-			     STATUS_OK, "a whole-row call prepares") &&
-		     test_linear_card_run(card, whole[form], EXL3_TC_LAUNCHES);
+	    passed =
+		    test_linear_expect_status(
+			    form == SHORT_FORM ?
+				    exl3_tc_prepare_short(
+					    &record, &exl3_moe_geometry, bytes,
+					    &backend_cuda_value, card->card,
+					    whole[form]) :
+			    form == PAIRED_FORM ?
+				    exl3_tc_prepare_paired(
+					    &record, &exl3_moe_geometry, bytes,
+					    &backend_cuda_value, card->card,
+					    whole[form]) :
+				    exl3_tc_prepare(&record, &exl3_moe_geometry,
+						    bytes, &backend_cuda_value,
+						    card->card, whole[form]),
+			    STATUS_OK, "a whole-row call prepares") &&
+		    test_linear_card_run(card, whole[form], EXL3_TC_LAUNCHES);
     }
     passed = passed && test_linear_card_fetch(card);
     for (uint32_t form = 0; form <= FORMS && passed; form++)

@@ -49,4 +49,6 @@ sha256_of_two(const void *first, const void *second, size_t count,
 /* Whether the x86-64 SHA extensions do the rounds (for reports and tests); false on any other processor. */
 bool sha256_uses_extensions(void);
 
+#define SHA256_HEX_BYTES 65u
+
 #endif

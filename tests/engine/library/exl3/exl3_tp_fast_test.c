@@ -80,10 +80,10 @@ int main(void)
 					WIDEST_ROWS_CASE },
 		       tiles_cases[] = { 0, FOUR_TILES, EIGHT_TILES };
 	for (uint32_t rank = 0; rank < RANKS; rank++) {
-		struct bb_exl3_output_shard_plan plan;
-		if (bb_exl3_output_shard_prepare(
-			    OUTER_SIZE, INNER_SIZE, BITS, RANKS, rank,
-			    BB_EXL3_REFERENCE_ORDER, &plan) != STATUS_OK) {
+		struct exl3_output_shard_plan plan;
+		if (exl3_output_shard_prepare(OUTER_SIZE, INNER_SIZE, BITS,
+					      RANKS, rank, EXL3_REFERENCE_ORDER,
+					      &plan) != STATUS_OK) {
 			printf("FAIL plan rank %u\n", rank);
 			return 1;
 		}

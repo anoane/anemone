@@ -12,28 +12,30 @@ _Static_assert(TP_EXCHANGE_ARGUMENT_BYTES <= LAUNCH_ARGUMENT_BYTES,
 
 result_status
 tp_exchange_kernel_prepare(const struct backend_operations *backend,
-			   struct device_card *card, uint32_t *kernel_out)
+			   struct device_card *card, const char *module,
+			   uint32_t *kernel_out)
 {
 	if (backend == NULL || backend->kernel_prepare == NULL ||
-	    card == NULL || kernel_out == NULL)
+	    card == NULL || module == NULL || kernel_out == NULL)
 		return STATUS_INVALID_ARGUMENT;
-	return backend->kernel_prepare(card, KERNEL_FILE_TP_EXCHANGE,
-				       KERNEL_TP_EXCHANGE,
+	return backend->kernel_prepare(card, module, KERNEL_TP_EXCHANGE,
 				       TP_EXCHANGE_ARGUMENT_BYTES, kernel_out);
 }
 
 result_status
 tp_exchange_prepare(const struct ordered_push_description *description,
-		    uint32_t layer, uint32_t layer_count, uint32_t kernel,
-		    struct kernel_launch *launch_out)
+		    uint32_t layer, uint32_t layer_count, uint32_t row_elements,
+		    uint32_t kernel, struct kernel_launch *launch_out)
 {
 	if (description == NULL || launch_out == NULL || layer_count == 0 ||
-	    layer_count > TP_EXCHANGE_PHASES || layer >= layer_count ||
-	    description->arguments.element_count % DS41F_HIDDEN != 0)
+	    layer_count > TP_EXCHANGE_MOST_PHASES || layer >= layer_count ||
+	    row_elements == 0 ||
+	    description->arguments.element_count % row_elements != 0)
 		return STATUS_INVALID_ARGUMENT;
 	struct kernel_launch checked;
 	const result_status status = ordered_push_prepare_capacity(
-		description, kernel, TP_EXCHANGE_MAXIMUM_ELEMENTS, &checked);
+		description, kernel, TP_EXCHANGE_MAXIMUM_ELEMENTS(row_elements),
+		&checked);
 	if (status != STATUS_OK)
 		return status;
 	const struct tp_exchange_arguments arguments = { description->arguments,
@@ -47,7 +49,8 @@ tp_exchange_prepare(const struct ordered_push_description *description,
 
 result_status tp_exchange_wide_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t form, uint32_t kernels_out[TP_EXCHANGE_WIDE_LAUNCHES])
+	const char *module, uint32_t form,
+	uint32_t kernels_out[TP_EXCHANGE_WIDE_LAUNCHES])
 {
 	/* the copy-engine form runs no PUBLISH: READY stands in its place */
 	static const char *const publishes[] = {
@@ -62,7 +65,7 @@ result_status tp_exchange_wide_kernels_prepare(
 		KERNEL_TP_EXCHANGE_CE_OWNER_RING_SUM
 	};
 	if (backend == NULL || backend->kernel_prepare == NULL ||
-	    card == NULL || kernels_out == NULL ||
+	    card == NULL || module == NULL || kernels_out == NULL ||
 	    form > TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS)
 		return STATUS_INVALID_ARGUMENT;
 	const char *const names[TP_EXCHANGE_WIDE_LAUNCHES] = {
@@ -73,8 +76,7 @@ result_status tp_exchange_wide_kernels_prepare(
 	result_status status = STATUS_OK;
 	for (uint32_t index = 0;
 	     index < TP_EXCHANGE_WIDE_LAUNCHES && status == STATUS_OK; index++)
-		status = backend->kernel_prepare(card, KERNEL_FILE_TP_EXCHANGE,
-						 names[index],
+		status = backend->kernel_prepare(card, module, names[index],
 						 TP_EXCHANGE_ARGUMENT_BYTES,
 						 &kernels[index]);
 	if (status == STATUS_OK)
@@ -86,8 +88,8 @@ result_status tp_exchange_wide_kernels_prepare(
 
 result_status tp_exchange_wide_prepare(
 	const struct ordered_push_description *description, uint32_t layer,
-	uint32_t layer_count, const uint32_t kernels[TP_EXCHANGE_WIDE_LAUNCHES],
-	uint32_t form,
+	uint32_t layer_count, uint32_t row_elements,
+	const uint32_t kernels[TP_EXCHANGE_WIDE_LAUNCHES], uint32_t form,
 	struct kernel_launch launches_out[TP_EXCHANGE_WIDE_LAUNCHES])
 {
 	static const uint32_t blocks[TP_EXCHANGE_WIDE_LAUNCHES] = {
@@ -102,9 +104,9 @@ result_status tp_exchange_wide_prepare(
 	if (form > TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS ||
 	    (form == TP_EXCHANGE_FORM_CE_OWNER_SUMS &&
 	     (arguments->payload_format != ORDERED_PUSH_BF16 ||
-	      arguments->rank_count == 0 ||
+	      arguments->rank_count == 0 || row_elements == 0 ||
 	      arguments->element_count %
-			      (arguments->rank_count * DS41F_HIDDEN) !=
+			      (arguments->rank_count * row_elements) !=
 		      0)) ||
 	    ((form == TP_EXCHANGE_FORM_OWNER_RING_SUMS ||
 	      form == TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS) &&
@@ -124,7 +126,8 @@ result_status tp_exchange_wide_prepare(
 	     index < TP_EXCHANGE_WIDE_LAUNCHES && status == STATUS_OK;
 	     index++) {
 		status = tp_exchange_prepare(description, layer, layer_count,
-					     kernels[index], &launches[index]);
+					     row_elements, kernels[index],
+					     &launches[index]);
 		if (status == STATUS_OK)
 			launches[index].grid[0] = blocks[index];
 	}

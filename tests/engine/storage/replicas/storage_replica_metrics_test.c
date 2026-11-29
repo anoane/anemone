@@ -11,7 +11,7 @@ static bool canonical_case(void)
 {
 	static struct storage_profile profile;
 	profile.load_enabled = 1;
-	profile.engram_enabled = 1;
+	profile.lookup_enabled = 1;
 	profile.observation_count = OBSERVATIONS;
 	profile.observations[0] = (struct storage_replica_observation){
 		.mount = "/mnt/test",
@@ -66,7 +66,7 @@ static bool disabled_lookup_case(void)
 {
 	static struct storage_profile profile;
 	profile.load_enabled = 1;
-	profile.engram_enabled = 0;
+	profile.lookup_enabled = 0;
 	profile.observation_count = 1;
 	profile.observations[0] =
 		(struct storage_replica_observation){ .mount = "/mnt/test",

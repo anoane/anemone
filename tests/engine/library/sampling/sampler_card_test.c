@@ -44,7 +44,8 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/block_scaled_linear/linear.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "engine/program/arena_range.h"
+#include "support/test_geometry.h"
 #include "engine/library/sampling/sampler.h"
 #include "engine/library/sampling/sampler_records.h"
 #include "common/status.h"
@@ -55,7 +56,7 @@
 
 #define TEST_TIME_LIMIT_SECONDS 7200            /* the alarm ends the test here, whatever the driver does */
 #define WORK_CAPACITY (16ull << 20u)
-#define VOCABULARY DS41F_VOCABULARY_VALUE
+#define VOCABULARY TEST_MODEL_VOCABULARY_VALUE
 #define ROWS LINEAR_MAXIMUM_ROWS
 #define STEP_ROWS 7u                            /* the eighth row lies beyond the step */
 #define SESSIONS 4u

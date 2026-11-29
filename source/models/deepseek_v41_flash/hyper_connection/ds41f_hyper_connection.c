@@ -4,6 +4,7 @@
  * kernels: ds41f_hyper_connection_records.h.
  */
 #include "ds41f_hyper_connection.h"
+#include "engine/library/product_records.h"
 
 #include <inttypes.h>
 #include <string.h>

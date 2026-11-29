@@ -59,9 +59,12 @@
 #include "engine/backend/fill_records.h"
 #include "engine/backend/backend_seam.h"
 #include "engine/library/bf16_linear/dense_linear.h"
+#include "models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "common/status.h"
 #include "engine/program/step_records.h"
@@ -119,7 +122,7 @@
 #define EXPONENT_SHIFT 16u
 #define ANGLE_SHIFT 40u                         /* an angle of a hash: its top 24 bits, in units of 2^-20 radians */
 #define ANGLE_UNIT 0x1p-20
-#define ENGRAM_ROWS_PER_TOKEN 24u               /* model_v41.h: (4 - 1) n-gram sizes of 8 heads */
+#define ENGRAM_ROWS_PER_TOKEN 24u               /* ds41f_geometry.h: (4 - 1) n-gram sizes of 8 heads */
 #define ENGRAM_VALUE_BYTES (DS41F_ENGRAM_ROWS_VALUES * sizeof(uint16_t))
 #define BF16 DENSE_BFLOAT16
 #define F32 DENSE_FLOAT32
@@ -211,7 +214,7 @@ _Static_assert(SITE_ARRAYS == MOST_ARRAYS, "a site has the most arrays");
 #define SUMS_LEAST (-4)
 #define SUMS_SPREAD 6u
 
-/* The wide forms of kernel_dense_linear, in the order of DENSE_EVERY_WIDE_INSTANCE. */
+/* The wide forms of ds41f_dense_linear, in the order of DENSE_EVERY_WIDE_INSTANCE. */
 #define DENSE_WIDE_STAMP(name, type, outputs, blocks) \
 	{ type, outputs, #name "_wide_" #outputs },
 static const struct wide_form {
@@ -549,7 +552,7 @@ launch_prepare(const struct test_linear_card *card,
 							    item->flags,
 							    item->output_scale,
 							    item->epsilon,
-							    0 };
+							    0, 0, 0 };
 	    return dense_linear_prepare(&dense, arena, &kernels->dense,
 					launch_out);
     }
@@ -972,7 +975,7 @@ static bool kernels_prepare(struct test_linear_card *card, uint32_t arithmetic_c
 			       KERNEL_DENSE_LINEAR_STEM, wide_forms[form].name);
 		is_prepared = test_linear_expect_status(
 			backend->kernel_prepare(card->card,
-						KERNEL_FILE_DENSE_LINEAR, name,
+						DS41F_MODULE_DENSE_LINEAR, name,
 						DENSE_ARGUMENT_BYTES,
 						&kernels->wide_forms[form]),
 			STATUS_OK,
@@ -987,11 +990,11 @@ static bool kernels_prepare(struct test_linear_card *card, uint32_t arithmetic_c
 			STATUS_OK,
 			"the kernels of class 120 native are prepared")) &&
 	       test_linear_expect_status(
-		       dense_linear_kernels_prepare(backend, card->card,
+		       dense_linear_kernels_prepare(backend, card->card, DS41F_MODULE_DENSE_LINEAR,
 						    &kernels->dense),
 		       STATUS_OK, "the dense products' kernels are prepared") &&
 	       test_linear_expect_status(
-		       dense_linear_wide_kernels_prepare(backend, card->card,
+		       dense_linear_wide_kernels_prepare(backend, card->card, DS41F_MODULE_DENSE_LINEAR,
 							 arithmetic_class,
 							 &kernels->dense),
 		       STATUS_OK, "the wide forms of the class are prepared") &&

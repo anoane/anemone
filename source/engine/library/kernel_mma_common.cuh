@@ -55,7 +55,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/program/step_records.h"
+#include "product_records.h"
 
 #if !defined(CHECKING_HOOKS_ENABLED)
 #error "the build sets ANEMONE_CHECKING_HOOKS_ENABLED: 1 for the checked kernel modules, 0 for the release modules"

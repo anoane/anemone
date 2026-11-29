@@ -73,7 +73,7 @@ static bool step_rows_fit(struct linear_range step, uint32_t rows)
 result_status ds41f_image_router_select_prepare(
 	const struct ds41f_router_description *description,
 	struct linear_range vision_bias, uint64_t arena_byte_count,
-	const struct router_kernels_record *base_kernels,
+	const struct ds41f_router_kernels_record *base_kernels,
 	const struct ds41f_image_routing_kernels *kernels,
 	struct kernel_launch *launch_out)
 {
@@ -120,7 +120,7 @@ result_status ds41f_image_router_select_prepare(
 result_status ds41f_image_router_wide_prepare(
 	const struct router_wide_description *description,
 	struct linear_range vision_bias, uint64_t arena_byte_count,
-	const struct router_kernels_record *base_kernels,
+	const struct ds41f_router_kernels_record *base_kernels,
 	const struct ds41f_image_routing_kernels *kernels,
 	struct kernel_launch *launches_out)
 {
@@ -130,8 +130,9 @@ result_status ds41f_image_router_wide_prepare(
 					DS41F_KERNEL_IMAGE_ROUTER_WIDE_SELECT)) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	const result_status status = router_wide_prepare(
-		description, arena_byte_count, base_kernels, launches);
+	const result_status status =
+		router_wide_prepare(description, arena_byte_count,
+				    &base_kernels->dispatch, launches);
 	if (status != STATUS_OK) {
 		return status;
 	}

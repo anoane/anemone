@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* The program builder and immutable banks share these target-head descriptions. Startup only. */
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "ds41f_head.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "engine/library/bf16_linear/dense_linear.h"
 #include "engine/library/bf16_linear/dense_stream_records.h"
 #include "engine/library/tensor_parallel/peer_row_copy.h"
 #include "engine/library/sampling/sampler.h"
-#include "engine/runtime/step/step.h"
 #define OK STATUS_OK
 #define THEN(call) (status != OK ? status : (call))
 
@@ -101,11 +102,13 @@ dense_launch(const struct ds41f_plan *plan,
 		DENSE_STEP_ROWS,
 		1.0f,
 		0.0f,
+		0,
+		0,
 		0
 	};
 	struct dense_linear_kernels kernels;
-	result_status status =
-		dense_linear_kernels_prepare(backend, cards[rank], &kernels);
+	result_status status = dense_linear_kernels_prepare(
+		backend, cards[rank], DS41F_MODULE_DENSE_LINEAR, &kernels);
 	status = THEN(dense_linear_prepare(&product,
 					   plan->cards[rank].arena_byte_count,
 					   &kernels, launch));

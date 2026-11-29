@@ -51,10 +51,11 @@ headers and uses the native C kernel embedder, with no Python prerequisite.
 See [the tools index](../tools/README.md) for source and optional dependencies.
 
 Additional checks are available through `make python_tests`, `make release_audit`,
-`make lint`, `make analysis` and `make self_test`. Some require NumPy, PyTorch,
-clang-tidy or cppcheck. `make check` aggregates these broader checks and must
+`make lint`, `make analysis`, `make layering`, `make no_models`, `make second_model`
+and `make self_test` (the layering rules: [STYLE.md](STYLE.md)). Some require NumPy,
+PyTorch, clang-tidy or cppcheck. `make check` aggregates these broader checks and must
 pass clean: the lints and both analysers report nothing, with no suppression and
-no list of accepted findings ([CONTRIBUTING.md](../CONTRIBUTING.md)). Release
+no list of accepted findings but the two named debts of [STYLE.md](STYLE.md) (D-L4, D-l5) ([CONTRIBUTING.md](../CONTRIBUTING.md)). Release
 builds and native test results have their own measured scope.
 
 `make -j3 analysis` runs its three hook combinations side by side. In each,

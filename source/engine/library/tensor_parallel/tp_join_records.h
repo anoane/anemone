@@ -26,6 +26,8 @@
 #define TP_GROUP_MOST_RANKS 4u
 #define TP2_JOIN_RING_SLAB_ROWS 8u
 #define TP2_JOIN_OPERATION_COUNT 7u
+#define TP_JOIN_MOST_WIDTH \
+	32768u /* values a row: the widest join a model asks (its static assert) */
 
 struct tp2_join_arguments {
 	uint64_t source_offset;

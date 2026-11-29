@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Default-off original PP5 target-head storage, checked load and real-allocation peer qualification.
  * Decoder weights/state retain their offsets. All five arenas stay alive through a proven group drain. */
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "ds41f_head.h"
 
 #include <string.h>
 
 #include "engine/library/tensor_parallel/peer_row_copy.h"
 #include "common/hooks.h"
 #include "engine/storage/load/tp_load.h"
+#include "engine/topology/machine_topology.h"
 
 #define HEAD_PEER_BYTES 64u
 #define HEAD_PILOT_BYTES 64u
@@ -45,8 +48,9 @@ ds41f_original_head_plan(struct ds41f_plan *plan,
 	if (plan->original_head.enabled ||
 	    plan->card_count != DS41F_HEAD_CARDS ||
 	    plan->result_card != DS41F_HEAD_RANKS ||
-	    plan->embedding_card != 0 || plan->limits.official_reference != 0 ||
-	    plan->limits.official_hc_rows != 0)
+	    plan->embedding_card != 0 ||
+	    DS41F_OFFICIAL_REFERENCE(plan->limits) != 0 ||
+	    DS41F_OFFICIAL_HC_ROWS(plan->limits) != 0)
 		return STATUS_UNSUPPORTED;
 	static const uint32_t last_layer[DS41F_HEAD_CARDS] = { 8, 15, 22, 29,
 							       40 };
@@ -197,32 +201,6 @@ ds41f_original_head_connect(struct ds41f_plan *plan,
 				.peer_words[0]
 				.byte_offset));
 	}
-	return status;
-}
-
-result_status
-ds41f_original_head_drain(const struct backend_operations *backend,
-			  struct device_card *const *cards,
-			  uint64_t wait_limit_nanoseconds,
-			  uint32_t *retained_out)
-{
-	if (backend == NULL || cards == NULL || retained_out == NULL ||
-	    wait_limit_nanoseconds == 0)
-		return STATUS_INVALID_ARGUMENT;
-	uint32_t opened = 0;
-	result_status status = OK;
-	for (uint32_t card = 0; card < DS41F_HEAD_CARDS; card++) {
-		if (cards[card] == NULL)
-			continue;
-		opened |= 1u << card;
-		const result_status waited =
-			backend->launch_wait == NULL ?
-				STATUS_UNSUPPORTED :
-				backend->launch_wait(cards[card],
-						     wait_limit_nanoseconds);
-		status = status == OK ? waited : status;
-	}
-	*retained_out = status == OK ? 0 : opened;
 	return status;
 }
 
@@ -419,7 +397,8 @@ ds41f_original_head_initialise(struct ds41f_plan *plan,
 	status = THEN(pilot(plan, backend, cards, source, wait));
 	uint32_t retained = 0;
 	const result_status drained =
-		ds41f_original_head_drain(backend, cards, wait, &retained);
+		card_group_drain(backend, cards, DS41F_HEAD_CARDS, 0,
+				 MACHINE_NO_CARD, wait, &retained);
 	status = status == OK ? drained : status;
 	if (retained == 0) {
 		if (source != NULL)

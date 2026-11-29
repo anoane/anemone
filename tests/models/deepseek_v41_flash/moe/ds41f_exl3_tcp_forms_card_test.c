@@ -22,14 +22,22 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/exl3/exl3_records.h"
+#include "engine/formats/weights/exl3_storage.h"
+#include "engine/formats/exl3/exl3_format.h"
 #include "engine/library/exl3/exl3_tc.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 #include "support/card_timing.h"
 #include "engine/library/block_scaled_linear/linear_card_fixture.h"
 #include "support/byte_identity.h"
+
+/* the model's EXL3 tensor-core MoE modules (ds41f_exl3_tc_geometry.h) */
+static const struct exl3_moe_geometry exl3_moe_geometry =
+	DS41F_EXL3_MOE_GEOMETRY;
 
 #define HIDDEN DS41F_EXL3_TC_HIDDEN
 #define EXPERTS DS41F_EXL3_TCP_EXPERTS
@@ -180,7 +188,9 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 	const struct linear_range hidden = test_linear_card_work(
 		card, (uint64_t)test->rows * HIDDEN * HALF_BYTES);
 	const struct linear_range workspace = test_linear_card_work(
-		card, exl3_tcp_workspace_bytes(test->rows, WIDTH));
+		card, exl3_tcp_workspace_bytes(test->rows, WIDTH, HIDDEN,
+					       DS41F_EXL3_TC_PAIRS_PER_ROW,
+					       DS41F_EXL3_TCP_ROUTE_EXPERTS));
 	struct linear_range output_ranges[FORMS];
 	for (uint32_t form = 0; form < FORMS; form++)
 		output_ranges[form] = test_linear_card_work(card, (uint64_t)test->rows * HIDDEN * FLOAT_BYTES);
@@ -211,16 +221,19 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 			test_linear_expect_status(
 				form == 0 ?
 					exl3_tcp_prepare_base(
-						&tcp, card->arena_byte_count,
+						&tcp, &exl3_moe_geometry,
+						card->arena_byte_count,
 						&backend_cuda_value, card->card,
 						launches[form], &counts[form]) :
 				form == 1 ?
 					exl3_tcp_prepare_hybrid(
-						&tcp, card->arena_byte_count,
+						&tcp, &exl3_moe_geometry,
+						card->arena_byte_count,
 						&backend_cuda_value, card->card,
 						launches[form], &counts[form]) :
 					exl3_tcp_prepare(
-						&tcp, card->arena_byte_count,
+						&tcp, &exl3_moe_geometry,
+						card->arena_byte_count,
 						&backend_cuda_value, card->card,
 						launches[form], &counts[form]),
 				STATUS_OK,

@@ -6,7 +6,7 @@
  * Call only with no pipeline flights; BUSY means another slot owns scratch and changes no state.
  * All driver waits retain its deadline and poison/quarantine rules. No allocation on advancement.
  * Attach receives logical card zero's selected arithmetic class, after the caller's native/emulation choice.
- * An absent tower is a no-op and performs no numerical-policy or device queries.
+ * An absent tower (or a model without an encoder) is a no-op and performs no numerical-policy or device queries.
  */
 #ifndef STEP_IMAGES_H
 #define STEP_IMAGES_H
@@ -16,11 +16,13 @@
 
 struct step_driver;
 struct execution_program;
-struct ds41f_plan;
+struct model_plan;
+struct model_encoder_operations;
 struct chat_images;
-MUST_CHECK result_status step_images_attach(struct step_driver *driver,
-					    const struct ds41f_plan *plan,
-					    uint32_t arithmetic_class);
+MUST_CHECK result_status
+step_images_attach(struct step_driver *driver,
+		   const struct model_encoder_operations *encoder,
+		   const struct model_plan *plan, uint32_t arithmetic_class);
 bool step_images_supported(const struct step_driver *driver);
 MUST_CHECK result_status step_images_begin(struct step_driver *driver,
 					   uint32_t slot,

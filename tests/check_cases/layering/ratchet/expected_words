@@ -1,0 +1,4 @@
+source/alpha/alpha.c:2: L5: omega's word omega in a comment: /* a word of omega added to a generic comment after the release: no row holds it, so it fails */
+source/alpha/alpha.c:3: L5: omega's word omega in an identifier: omega_count
+tools/check/model_words_baseline.txt: L5: debt D-l5's row of source/alpha/alpha.c (an identifier) matches no token now (remove it): omega_count
+tools/check/model_words_baseline.txt: L5: debt D-l5's row of source/alpha/alpha.c (a string) matches no token now (remove it): "omega"

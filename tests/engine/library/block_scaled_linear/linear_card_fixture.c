@@ -13,6 +13,7 @@
  *     of that value, which is exact for the values asked for here.
  */
 #include "linear_card_fixture.h"
+#include "engine/library/product_records.h"
 
 #include <inttypes.h>
 #include <stdarg.h>

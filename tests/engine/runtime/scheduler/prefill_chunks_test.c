@@ -8,6 +8,7 @@
 
 #include "engine/runtime/scheduler/scheduler_internal.h"
 #include "engine/runtime/step/step_driver.h"
+#include "support/engine_model_numbers.h"
 
 #define GRANULE STEP_FULL_GRANULE_ROWS
 #define MOST_ROWS 8192u
@@ -78,7 +79,8 @@ int main(void)
 	struct execution_program programs[MOST_PROGRAMS] = { 0 };
 	const struct execution_program *pointers[MOST_PROGRAMS];
 	struct step_driver driver = { .programs = pointers };
-	struct inference_engine engine = { .driver = &driver };
+	struct inference_engine engine = { .driver = &driver,
+					   .model = test_engine_model_numbers };
 	for (uint32_t index = 0; index < sizeof(sizes) / sizeof(sizes[0]);
 	     index++) {
 		programs[index].kind = PROGRAM_FULL;

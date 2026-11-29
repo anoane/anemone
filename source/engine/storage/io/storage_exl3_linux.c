@@ -375,7 +375,7 @@ MUST_CHECK static result_status map_read(const struct storage_reader *reader,
 			segment->source_offset + begin - segment->byte_offset;
 		unsigned char *const piece = bytes + (begin - offset);
 		const uint64_t alignment = reader->direct_alignment[source];
-		/* the mode now, not at open: the engine may leave DIRECT_DROPPED for DROPPED after it (commands.c) */
+		/* the mode now, not at open: the engine may leave DIRECT_DROPPED for DROPPED after it (cli_run.c) */
 		const bool direct =
 			(read_mode == EXL3_READS_DIRECT ||
 			 read_mode == EXL3_READS_DIRECT_DROPPED) &&

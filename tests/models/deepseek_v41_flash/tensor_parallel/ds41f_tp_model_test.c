@@ -44,9 +44,14 @@ static struct ds41f_tp2_model_description description_make(void)
 {
 	struct ds41f_tp2_model_description description = {
 		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
-			    LINEAR_MAXIMUM_ROWS, 1, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED,
-			    CMP_ORDER_REFERENCE, STEP_DRAFT_MOST, 0, 0 },
+			    LINEAR_MAXIMUM_ROWS,
+			    1,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    STEP_DRAFT_MOST,
+			    { { 0, 0 } } },
 		.kept_free_bytes = TEST_KEPT_BYTES
 	};
 	for (uint32_t card = 0; card < TEST_CARDS; card++) {

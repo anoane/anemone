@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_engram.c: Engram's settings, RAM fit, sources and step start (split from commands.c by whole items).
+ * cli_engram.c: Engram's settings, RAM fit, sources and step start.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -15,11 +15,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/model_prompt.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
@@ -27,11 +25,14 @@
 #include "engine/engram/engram_fit.h"
 #include "engine/storage/io/local_device.h"
 #include "engine/storage/profile/storage_profile.h"
+#include "engine/engram/engram_profile.h"
+#include "engine/storage/replicas/storage_prepare.h"
 #include "engine/storage/autotune/storage_autotune.h"
 #include "engine/server/server.h"
 #include "engine/runtime/placement/session_fit.h"
 #include "cli_stats_client.h"
 #include "cli_policy.h"
+#include "engine/topology/gpu_splits.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
@@ -46,13 +47,10 @@
 #include "common/json.h"
 #include "engine/engram/engram_step.h"
 #include "engine/engram/engram_hot.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
-#include "commands.h"
+#include "cli.h"
 #include "cli_golden_capture.h"
 
-#include "cli_internal.h"
+#include "cli_state.h"
 
 #define NANOSECONDS_PER_MICROSECOND 1000ull
 #define NANOSECONDS_PER_MILLISECOND 1000000ull
@@ -114,8 +112,7 @@ static void engram_step_io_default_apply(void)
 {
 	if (engram_step_io_default && is_serving &&
 	    engram_ram_percent < ENGRAM_RAM_PERCENT &&
-	    (execution_placement == GPU_SPLIT_PP5 ||
-	     execution_placement == GPU_SPLIT_TP4_PRO))
+	    model_options()->splits[execution_placement].engram_step_io_default)
 		engram_step_io = 1;
 }
 
@@ -149,7 +146,8 @@ MUST_CHECK result_status engram_ram_fit(void)
 	status = status == STATUS_OK ?
 			 engram_fit_needs_of_pack(
 				 pack, engram_description_of(engram),
-				 tensor_placement_selected(), card_count,
+				 tensor_placement_selected(),
+				 STEP_MOST_PINNED_EXPERT_BYTES, card_count,
 				 (uint64_t)load_piece_mib * BYTES_PER_MIB,
 				 tp_load_threads, &needs) :
 			 status;
@@ -190,7 +188,7 @@ static void engram_section_apply(char reason[STORAGE_PROFILE_REASON_BYTES],
 				 struct storage_engram_choice *choice)
 {
 	/* the admitted copies' device keys, read only with a profile (a copy without one matches none) */
-	char keys[STORAGE_MAXIMUM_COPIES][STORAGE_PROFILE_KEY_BYTES] = { { 0 } };
+	char keys[STORAGE_MAXIMUM_COPIES][SHA256_HEX_BYTES] = { { 0 } };
 	for (uint32_t copy = 0;
 	     storage_profile_resolved[0] != '\0' && copy < engram_copy_count;
 	     copy++) {
@@ -203,7 +201,7 @@ static void engram_section_apply(char reason[STORAGE_PROFILE_REASON_BYTES],
 	const struct storage_engram_serving serving = {
 		.profile = storage_profile_resolved,
 		.header = pack_header_of(pack),
-		.copy_keys = (const char (*)[STORAGE_PROFILE_KEY_BYTES])keys,
+		.copy_keys = (const char (*)[SHA256_HEX_BYTES])keys,
 		.copy_count = engram_copy_count,
 		.steps = 1u + STEP_PIPELINE_MOST,
 		.slots = ENGRAM_STEP_SLOTS,
@@ -414,7 +412,7 @@ MUST_CHECK result_status engram_sources_prepare(void)
 					   tuned_storage.load_weights[copy] :
 					   0,
 				   tuned_engram_active ?
-					   tuned_storage.engram_weights[copy] :
+					   tuned_storage.lookup_weights[copy] :
 					   0);
 		if (!tuned_engram_active) {
 			const result_status noted = storage_profile_note(
@@ -453,7 +451,7 @@ MUST_CHECK result_status engram_sources_prepare(void)
 			turbo_nvme_engrams, engram_io, &engram_disk);
 	if (status == STATUS_OK && tuned_engram_active)
 		status = engram_disk_weights(engram_disk,
-					     tuned_storage.engram_weights,
+					     tuned_storage.lookup_weights,
 					     tuned_storage.count);
 	free(text);
 	return status;

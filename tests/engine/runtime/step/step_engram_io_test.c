@@ -8,6 +8,7 @@
  * without a pipeline, and with one (a pipeline slot's record, issued through the checking-only slot hook). */
 #define TEST_STEP_FIXTURE_IMPLEMENTATION
 #include "support/step_fixture.h"
+#include "support/step_model_numbers.h"
 #include "support/step_programs.h"
 
 #include <fcntl.h>
@@ -203,7 +204,7 @@ static bool disk_open(struct disk_fixture *disk, uint32_t pack_copies,
 
 static void disk_close(struct disk_fixture *disk)
 {
-	engram_close(disk->engram); /* commands.c's order */
+	engram_close(disk->engram); /* cli_run.c's order */
 	engram_steps_close(disk->steps);
 	engram_disk_close(disk->disk);
 	pack_close(disk->pack);
@@ -225,7 +226,8 @@ static void teardown_case(struct disk_fixture *disk, uint32_t depth,
 	struct step_driver *driver = NULL;
 	fixture_build(&fixture, cards_open());
 	expect_status(step_driver_create(&watched, cards, fixture.pointers,
-					 PROGRAMS, disk->engram, WAIT_LIMIT,
+					 PROGRAMS, disk->engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
 					 &driver),
 		      STATUS_OK, "the driver with step I/O is made");
 	expect(engram_steps_live(disk->steps) != 0,
@@ -276,7 +278,8 @@ static void pipeline_hold_case(struct disk_fixture *disk)
 	/* the host backend itself, as step_test's pipeline cases: the checked one keeps unlocked records */
 	expect_status(step_driver_create(&test_host_memory_backend, cards,
 					 fixture.pointers, PROGRAMS,
-					 disk->engram, WAIT_LIMIT, &driver),
+					 disk->engram, &test_step_model_numbers,
+					 WAIT_LIMIT, &driver),
 		      STATUS_OK, "the driver with step I/O is made");
 	expect_status(step_pipeline_start(driver, PIPELINE_DEPTH), STATUS_OK,
 		      "its pipeline starts");
@@ -348,7 +351,8 @@ static void kept_staging_case(struct disk_fixture *disk)
 	teardown_failing = false;
 	teardown_failures = 0;
 	expect_status(step_driver_create(&watched, cards, fixture.pointers,
-					 PROGRAMS, disk->engram, WAIT_LIMIT,
+					 PROGRAMS, disk->engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
 					 &driver),
 		      STATUS_OK, "the driver with step I/O is made");
 	held_rows(rows);
@@ -418,7 +422,8 @@ static void pipeline_kept_case(struct disk_fixture *disk, bool staging_is_read)
 	fixture_build(&fixture, cards_open());
 	const uint32_t held_before = recorded_count;
 	expect_status(step_driver_create(&watched, cards, fixture.pointers,
-					 PROGRAMS, disk->engram, WAIT_LIMIT,
+					 PROGRAMS, disk->engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
 					 &driver),
 		      STATUS_OK, "the driver with step I/O is made");
 	expect_status(step_pipeline_start(driver, PIPELINE_DEPTH), STATUS_OK,

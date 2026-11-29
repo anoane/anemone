@@ -36,14 +36,12 @@
  */
 #include "engine/library/block_scaled_linear/linear_records.h"
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
+#include "trunk_mma_records.h"
 
 #include <cuda_bf16.h>
 #include <stdint.h>
 
-#define TRUNK_MMA_THREADS 256
 #define TRUNK_MMA_WARPS (TRUNK_MMA_THREADS / 32)
-#define TRUNK_MMA_TILE_OUTPUTS 16
-#define TRUNK_MMA_GROUP_INPUTS 32
 #define TRUNK_MMA_SCALE_TILES 2 /* a scale block of 32 outputs */
 #define TRUNK_MMA_DEPTH 4
 #define TRUNK_MMA_MOST_ROWS 8
@@ -432,7 +430,7 @@ TRUNK_MMA_FORM(trunk_mma_8_t1_s16, ONE_TILE, SIXTEEN_WAY_SPLIT, SIXTEEN_WARPS)
 TRUNK_MMA_FORM(trunk_mma_8_t1_s8_w16, ONE_TILE, EIGHT_WAY_SPLIT, SIXTEEN_WARPS)
 TRUNK_MMA_FORM(trunk_mma_8_t1_s4_w16, ONE_TILE, FOUR_WAY_SPLIT, SIXTEEN_WARPS)
 /* the grouped forms: the 1-8-row forms' geometry over 2 to 6 row groups (9 to 48 rows; batch_thin_bits) */
-#define TRUNK_MMA_GROUPED_FORMS(name, row_groups)                          \
+#define TRUNK_MMA_ROW_GROUP_FORMS(name, row_groups)                        \
 	TRUNK_MMA_ROWS_FORM(name##_t1_s1, ONE_TILE, UNSPLIT, EIGHT_WARPS,  \
 			    row_groups)                                    \
 	TRUNK_MMA_ROWS_FORM(name##_t1_s2, ONE_TILE, TWO_WAY_SPLIT,         \
@@ -455,15 +453,15 @@ TRUNK_MMA_FORM(trunk_mma_8_t1_s4_w16, ONE_TILE, FOUR_WAY_SPLIT, SIXTEEN_WARPS)
 			    SIXTEEN_WARPS, row_groups)                     \
 	TRUNK_MMA_ROWS_FORM(name##_t1_s4_w16, ONE_TILE, FOUR_WAY_SPLIT,    \
 			    SIXTEEN_WARPS, row_groups)
-TRUNK_MMA_GROUPED_FORMS(trunk_mma_16, TWO_ROW_GROUPS)
-TRUNK_MMA_GROUPED_FORMS(trunk_mma_24, THREE_ROW_GROUPS)
-TRUNK_MMA_GROUPED_FORMS(trunk_mma_32, FOUR_ROW_GROUPS)
-TRUNK_MMA_GROUPED_FORMS(trunk_mma_40, FIVE_ROW_GROUPS)
-TRUNK_MMA_GROUPED_FORMS(trunk_mma_48, SIX_ROW_GROUPS)
+TRUNK_MMA_ROW_GROUP_FORMS(trunk_mma_16, TWO_ROW_GROUPS)
+TRUNK_MMA_ROW_GROUP_FORMS(trunk_mma_24, THREE_ROW_GROUPS)
+TRUNK_MMA_ROW_GROUP_FORMS(trunk_mma_32, FOUR_ROW_GROUPS)
+TRUNK_MMA_ROW_GROUP_FORMS(trunk_mma_40, FIVE_ROW_GROUPS)
+TRUNK_MMA_ROW_GROUP_FORMS(trunk_mma_48, SIX_ROW_GROUPS)
 /* The pair forms (--tp_launch_trims): two products of a form in one launch, trunk_mma_pair_arguments (a
  * layer's wq_a and wkv, its shared expert's gate and up): a block runs its product's record as that product's own
  * launch runs its block (the record's fields selected one by one, so no local copy) */
-#define TRUNK_MMA_PAIR_FORM(name, tiles, split, warps, row_groups)                                    \
+#define TRUNK_MMA_PAIR_KERNEL(name, tiles, split, warps, row_groups)                                  \
 	extern "C" __global__ void __launch_bounds__(TRUNK_MMA_LANES *(warps))                        \
 		name(const struct trunk_mma_pair_arguments arguments,                                 \
 		     unsigned char *arena)                                                            \
@@ -498,17 +496,17 @@ TRUNK_MMA_GROUPED_FORMS(trunk_mma_48, SIX_ROW_GROUPS)
 				 blockIdx.x,                                                          \
 			first_row);                                                                   \
 	}
-TRUNK_MMA_PAIR_FORM(trunk_mma_8_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
+TRUNK_MMA_PAIR_KERNEL(trunk_mma_8_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
 		    SIXTEEN_WARPS, ONE_ROW_GROUP)
-TRUNK_MMA_PAIR_FORM(trunk_mma_16_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
+TRUNK_MMA_PAIR_KERNEL(trunk_mma_16_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
 		    SIXTEEN_WARPS, TWO_ROW_GROUPS)
-TRUNK_MMA_PAIR_FORM(trunk_mma_24_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
+TRUNK_MMA_PAIR_KERNEL(trunk_mma_24_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
 		    SIXTEEN_WARPS, THREE_ROW_GROUPS)
-TRUNK_MMA_PAIR_FORM(trunk_mma_32_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
+TRUNK_MMA_PAIR_KERNEL(trunk_mma_32_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
 		    SIXTEEN_WARPS, FOUR_ROW_GROUPS)
-TRUNK_MMA_PAIR_FORM(trunk_mma_40_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
+TRUNK_MMA_PAIR_KERNEL(trunk_mma_40_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
 		    SIXTEEN_WARPS, FIVE_ROW_GROUPS)
-TRUNK_MMA_PAIR_FORM(trunk_mma_48_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
+TRUNK_MMA_PAIR_KERNEL(trunk_mma_48_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
 		    SIXTEEN_WARPS, SIX_ROW_GROUPS)
 
 /* ------------------------------------------------------------------------------------------- 9 to 64 rows (_64) */
@@ -518,7 +516,6 @@ TRUNK_MMA_PAIR_FORM(trunk_mma_48_t1_s16_pair, ONE_TILE, SIXTEEN_WAY_SPLIT,
 #define TRUNK_MMA_PITCH         \
 	(TRUNK_MMA_PHASE * 16 + \
 	 4) /* 32-bit words a staged row: rows g fall on banks 4 g + t */
-#define TRUNK_MMA_WIDE_MOST_ROWS 64
 #define TRUNK_MMA_STAGE_WORDS (2 * TRUNK_MMA_WIDE_MOST_ROWS * TRUNK_MMA_PITCH)
 #define TRUNK_MMA_ROUNDING_BIAS 0x7FFFu
 #define TRUNK_MMA_MAGNITUDE_MASK 0x7FFFFFFFu

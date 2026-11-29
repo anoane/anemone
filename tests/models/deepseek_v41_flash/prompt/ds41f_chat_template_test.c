@@ -597,11 +597,11 @@ static void test_arguments_and_limits(void)
 		   !renders_format("", '7', JSON_MOST_INTEGER_DIGITS + 1, "") &&
 		   renders_format("0.", '7', JSON_MOST_INTEGER_DIGITS + 1, ""),
 	   "an integer of as many digits as Python's int() reads and one more, and a float of more");
-    expect(renders_many(true, MODEL_PROMPT_MOST_TOOL_CALLS) &&
-		   !renders_many(true, MODEL_PROMPT_MOST_TOOL_CALLS + 1),
+    expect(renders_many(true, DS41F_PROMPT_MOST_TOOL_CALLS) &&
+		   !renders_many(true, DS41F_PROMPT_MOST_TOOL_CALLS + 1),
 	   "as many calls as the limit, and one more");
-    expect(renders_many(false, MODEL_PROMPT_MOST_TOOL_CALLS) &&
-		   !renders_many(false, MODEL_PROMPT_MOST_TOOL_CALLS + 1),
+    expect(renders_many(false, DS41F_PROMPT_MOST_TOOL_CALLS) &&
+		   !renders_many(false, DS41F_PROMPT_MOST_TOOL_CALLS + 1),
 	   "as many tool results in a merged user message as the limit, and one more");
 #if CHECKING_HOOKS_ENABLED
     expect(fault_arm("chat_template_memory", FAULT_ON_FIRST_CALL),

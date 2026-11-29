@@ -16,6 +16,7 @@
  *   - Nothing but the values of the vectors is read; nothing but their codes, exponents and operands is written.
  */
 #include "kernel_activation_quantize.cuh"
+#include "linear_records.h"
 
 #define EVERY_LANE 0xFFFFFFFFu
 #define ACTIVATION_CARRY_SCALE 0x1p100f /* the operands' 2^100 (linear_records.h) */

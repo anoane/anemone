@@ -43,7 +43,7 @@
 #define DS41F_TP_STAGE_H
 
 #include "ds41f_tp_layer.h"
-#include "engine/library/exl3/exl3_layout.h"
+#include "engine/formats/exl3/exl3_format.h"
 
 #define DS41F_TP4_ATTENTION_SECOND_FIRST 8u
 #define DS41F_TP_MOST_GRAPH_PARTS 8u /* --tp_graph_parts */
@@ -114,7 +114,7 @@ struct ds41f_tp2_stage_description {
 	uint32_t rank_count;
 	uint32_t first_target_layer;
 	uint32_t target_layer_count;
-	enum bb_exl3_product_order exl3_product_order;
+	enum exl3_product_order_code exl3_product_order;
 	uint32_t batch_grouped_rows; /* with batch_thin_bits: a BATCH step of 9 to this many rows (at most 48) takes
 					its trunk products by kernel_trunk_mma's grouped forms (the 1-8-row forms over
 					its row groups of 8: the thin bits, one launch, no partials); 0: the _64 form */
@@ -137,8 +137,8 @@ struct ds41f_tp2_stage_description {
 				  the site's post (ds41f_site_front_records.h: the same bits); 2, also the FFN site's
 				  (input front, the separate router, the coefficient front a side run beside the shared
 				  expert's) */
-	uint32_t batch_core_once; /* default 0 (commands.c: 3): 1, a BATCH program of several slabs runs each layer's
-				     attention core once over all its rows (the slabs' state writes, queries and
+	uint32_t batch_core_once; /* default 0 (ds41f_options.c: 3): 1, a BATCH program of several slabs runs each
+				     layer's attention core once over all its rows (the slabs' state writes, queries and
 				     scans first): the same bits, a core launch (two in the reference order) a layer
 				     instead of one a slab; 2, also its window writes (the prepare's window part) once
 				     over the rows, qr the chunk's QUERY_NORM (the prepare's qr bits), the slabs' pool
@@ -166,26 +166,27 @@ struct ds41f_tp2_stage_description {
 				  5,120 inputs (no row scale) by the staged form, the group's rows read once for
 				  that many outputs (dense_linear_records.h: each (output, row)'s chain the same: the
 				  same bits) */
-	uint32_t graph_parts; /* a card's step graph behind the cone in this many parts (1: one; model_v41_program.c) */
-	uint32_t graph_branches; /* exl3_tc_moe: 1 (commands.c's default) a thin layer's shared expert a branch of the
-				    step graph beside its routed experts, the ring their join (backend_seam.h's
+	uint32_t graph_parts; /* a card's step graph behind the cone in this many parts (1: one;
+				 ds41f_tp_program_walk.c) */
+	uint32_t graph_branches; /* exl3_tc_moe: 1 (ds41f_options.c's default) a thin layer's shared expert a branch of
+				    the step graph beside its routed experts, the ring their join (backend_seam.h's
 				    LAUNCH_*; same launches); 2 a BATCH step's too; 0 one chain */
 	uint32_t exl3_tc_product_blocks; /* decode TC product grid: 0 keeps the measured geometry */
 	uint32_t exl3_expert_rotation; /* default 0, with exl3_tc_moe: each target layer's rank holds an expert's chunk
-					  by ds41f_exl3_tc_chunk_of (1 four-way, 2 three-way; exl3_tc_records.h) */
+					  by ds41f_exl3_tc_chunk_of (1 four-way, 2 three-way; the moe geometry) */
 	uint32_t wide_exchange; /* the BF16 recipe's ordered push of a piece of more than 8 rows by tp_exchange.h's wide
 				   form (DS41F_TP_EXCHANGE_PUSH: four launches, the payload and sums by many CTAs;
 				   _OWNER_SUMS: each rank sums its shard, half the bytes; _OWNER_RINGS: also the FFN
 				   site's slab rings in one exchange a piece; all the same bits); 0: one CTA */
 	uint32_t split_overlap; /* default 0, the BF16 recipe's EXL3 tensor layers in chunked steps: from wo_a on, the
-			       layer in two halves of the chunk's rows (each through a half view, model_seam.h), each
+			       layer in two halves of the chunk's rows (each through a half view, model_program.h), each
 			       half's attention and FFN sums a graph side run beside the other half's products (Morrow's
 			       PREFILL_REDUCE_OVERLAP); every row's operations unchanged, the same bits */
 	/* 0, or (--prefill_tail_rows) a full program of more than 64 rows and at most these takes each 64-row group of
 	 * its rows in the 64-row chunk's forms: the decode TC MoE over its rows, trunk_mma's _64 form a group (each row
 	 * the bits of the exact plan's 64-row tail chunks: every other launch is the same at any row count above 8) */
 	uint32_t tail_rows;
-	/* 0, or (--prefill_dead_halves, front_end_seam.h's engine_full_cone_behind) the least rows between a
+	/* 0, or (--prefill_dead_halves, program_records.h's program_full_cone_behind) the least rows between a
 	 * full program's last row and its prompt's cone end's last row where the program has
 	 * STEP_FULL_GRANULE_ROWS rows or more: a split decoder layer leaves the sums and gathers of a half
 	 * whose last row's cone count (ds41f_geometry.h's DS41F_CONE_LAYERS at that bound) reads none of the
@@ -277,7 +278,7 @@ struct ds41f_tp2_stage_description {
 			     wgate) of a half's rows a quarter a rank (gather_balance's share), gathered by copy
 			     engines (each row's by the product every rank runs: the same bits), not every row on every
 			     rank */
-	/* default off, exl3_tc_moe: the prefill TC MoE's GEMM launches take kernel_exl3_tcp.cu's _b2 forms (two blocks
+	/* default off, exl3_tc_moe: the prefill TC MoE's GEMM launches take ds41f_exl3_tcp.cu's _b2 forms (two blocks
 	 * a multiprocessor, 128 registers, the k16 steps not unrolled): every output's MMA and add order the same, the
 	 * same bits */
 	bool tcp_two_blocks;
@@ -300,7 +301,7 @@ struct ds41f_tp2_stage_description {
 	bool ordered_wide; /* EXL3 attention trunk products of more than 8 rows by the ordered wide form (same bits) */
 	bool piece_rings; /* steps of more than 8 rows: BF16 rings over pieces of 64 rows, not slabs (same bits) */
 	bool trunk_shape_slices; /* thin trunk products at the slice count measured for their shard shape
-				    (model_v41_program.c tp_shape_slices; ordered chains: the same bits) */
+				    (ds41f_program_launches.c tp_shape_slices; ordered chains: the same bits) */
 	bool decode_round_once; /* target THIN/BATCH sums by BF16 owner exchange, FP32 adds and one BF16 rounding */
 	bool exl3_tc_moe; /* default off, the BF16 recipe's EXL3 tensor layers: GNmac's tensor-core routed experts
 			     (exl3_tc.h), their workspace exl3_tc_workspace */
@@ -312,8 +313,8 @@ struct ds41f_tp2_stage_description {
 				 piece of more than 8 rows a slab at a time by the BF16 ring (the thin steps' sums,
 				 about a fifth of the bytes) instead of one FP32 ordered push over the piece (another
 				 rounding) */
-	/* default off (commands.c --tp_launch_trims=1), the BF16 recipe, every trim the same bits: a BF16 ring sum of
-	 * at most ring_rows rows reads its values and writes the sum over them (the ring reads a pack's every owner
+	/* default off (ds41f_options.c --tp_launch_trims=1), the BF16 recipe, every trim the same bits: a BF16 ring sum
+	 * of at most ring_rows rows reads its values and writes the sum over them (the ring reads a pack's every owner
 	 * before it writes it): the attention site's values as they are (a bfloat16 rounded again is itself), a TC-MoE
 	 * FFN site's whose shared expert is a graph branch after the combine added the routed sums to the shared rows
 	 * (exl3_tc_records.h shared_sum, tp2_join's arithmetic); and an EXL3 layer's wo_b, which reads the groups' BF16
@@ -330,16 +331,17 @@ struct ds41f_tp2_stage_description {
 	 * its rows, their partials in trunk_mma_set_partials; off: a launch (and a reduce) a group */
 	bool tail_sets;
 	/* with tail_rows (--prefill_thin_tail): a full program of 9 to 63 rows (no ladder or tail program has such
-	 * rows: commands.c) takes the rows the exact plan's tail leaves short of a 64-row chunk but its row of logits,
-	 * each row in a thin step's forms as a BATCH program's (batch_thin_bits: trunk_mma's thin splits or grouped
-	 * forms, the TC MoE's short forms, the shared expert's _64 form from the BF16 rows): one step for what took one
-	 * a 8 rows */
+	 * rows: cli_engine_start.c) takes the rows the exact plan's tail leaves short of a 64-row chunk but its row of
+	 * logits, each row in a thin step's forms as a BATCH program's (batch_thin_bits: trunk_mma's thin splits or
+	 * grouped forms, the TC MoE's short forms, the shared expert's _64 form from the BF16 rows): one step for what
+	 * took one a 8 rows */
 	bool thin_tail;
 	/* with full_cone_behind: each sum of a split decoder layer's half copies only its rows from the first one whose
 	 * output there the cone may read (the owner sums' quarters and the owner rings' slabs: the dead rows lead each
 	 * segment); the sums of the rows before it, never read, keep stale rows */
 	bool dead_rows_trimmed;
-	bool chunk_core; /* default on (commands.c), chunked steps: every slab's state writes and index scan in slab
+	bool chunk_core; /* default on (ds41f_options.c), chunked steps: every slab's state writes and index scan in
+			    slab
 			    order, then the attention core in one launch over the chunk's rows (8-row launches' blocks,
 			    a row each) in place of a core a slab: the window (128) and the chunk (at most 1,024) fit
 			    the ring (4,096), so no later slab overwrites what an earlier row reads; the same bits */
@@ -466,7 +468,7 @@ struct ds41f_tp2_stage_plan {
 							       DS41F_TRUNK_MMA_PARTIAL_VALUES a row */
 	struct linear_range
 		router_partials; /* router_mma: [splits][64 rows, router_mma_wide 1,024][384] float32 */
-	struct bb_exl3_output_shard_plan exl3_shards[DS41F_LAYERS];
+	struct exl3_output_shard_plan exl3_shards[DS41F_LAYERS];
 	uint64_t tensor_payload_byte_count;
 	uint64_t aligned_weight_byte_count;
 	uint64_t base_state_byte_count;
@@ -486,7 +488,7 @@ struct ds41f_tp2_stage_plan {
 		sampler_entry; /* 512-byte optional barrier, appended after every inherited stage area */
 };
 
-/* A BATCH verifier's draft area (model_seam.h's BATCH; positions P): its draft step area, views, results, Markov
+/* A BATCH verifier's draft area (model_program.h's BATCH; positions P): its draft step area, views, results, Markov
  * rows, collapse rows and logits, each from a multiple of 256 bytes. */
 #define DS41F_BATCH_DRAFT_ALIGN 256u
 static inline uint64_t ds41f_batch_aligned(uint64_t bytes)

@@ -38,6 +38,7 @@
 #include <stdint.h>
 
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "engine/library/product_records.h"
 
 #define DS41F_MODULE_HYPER_CONNECTION "ds41f_hyper_connection"
 #define DS41F_KERNEL_HYPER_MIX_FINISH "hyper_mix_finish"

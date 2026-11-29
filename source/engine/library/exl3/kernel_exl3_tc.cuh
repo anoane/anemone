@@ -3,9 +3,9 @@
  * kernel_exl3_tc.cuh: the device arithmetic of the routed experts of one DeepSeek-V4.1-Flash EXL3 layer on the tensor
  * cores, one TP rank's intermediate slice: a native rewrite of GNmac's MoE (Morrowmake's `moe_out_v2_try`, a0c57b5,
  * served by GNmac's variant dsv41_moe_v2try for every call of 1 to 64 rows; its arithmetic is Curtis's tc-moe
- * `moe_out_v2`, 88eb6e1), bitwise the original's (gnmac_port/kernels: tcmoe01/02). Two kernel sets include it: the
- * engine's (kernel_exl3_tc.cu, from the router's job table, exl3_tc_records.h) and the original-API harness's
- * (gnmac_port/kernels/kernel_exl3_tc_moe.cuh, which also routes).
+ * `moe_out_v2`, 88eb6e1), bitwise the original's (GNmac port runs tcmoe01/02). Two kernel sets include it: the
+ * engine's (kernel_exl3_tc_moe.cuh, from the router's job table, exl3_tc_records.h) and the original-API harness's
+ * (GNmac's kernel_exl3_tc_moe.cuh, which also routes).
  *
  * Shapes: hidden 5,120; rank intermediate 640 or 512 (the 640/640/512/512 split of 2,304); K2, K2.5, K3 or K4
  * (bits_x2 4, 5, 6, 8; a half K's ring as exl3_records.h); the mul1 codebook. A matrix is EXL3: tiles

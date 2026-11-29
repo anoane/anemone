@@ -80,7 +80,7 @@
 static int failures;
 
 static void write_example(const char *directory, const char *name,
-			  const struct chat_buffer *buffer);
+			  const struct byte_buffer *buffer);
 
 static void expect(bool condition, const char *message)
 {
@@ -90,7 +90,7 @@ static void expect(bool condition, const char *message)
 	}
 }
 
-static bool contains(const struct chat_buffer *buffer, const char *text)
+static bool contains(const struct byte_buffer *buffer, const char *text)
 {
 	return memmem(buffer->bytes, buffer->count, text, strlen(text)) != NULL;
 }
@@ -287,7 +287,7 @@ static void fixture(struct live_snapshot *snapshot)
 }
 
 static void test_sessions(struct live_snapshot *snapshot,
-			  struct chat_buffer *json)
+			  struct byte_buffer *json)
 {
 	struct json_value root = { 0 };
 	expect(json_read_document(json->bytes, json->count, &root) ==
@@ -413,7 +413,7 @@ static void test_sessions(struct live_snapshot *snapshot,
 	       "restore session fixture");
 }
 
-static void test_json(struct live_snapshot *snapshot, struct chat_buffer *json)
+static void test_json(struct live_snapshot *snapshot, struct byte_buffer *json)
 {
 	expect(live_stats_json_entry(snapshot, json) == STATUS_OK,
 	       "snapshot serializes");
@@ -581,7 +581,7 @@ static void test_json(struct live_snapshot *snapshot, struct chat_buffer *json)
 	}
 }
 
-static void expect_width(const struct chat_buffer *text, uint32_t columns)
+static void expect_width(const struct byte_buffer *text, uint32_t columns)
 {
 	size_t line_bytes = 0;
 	for (size_t index = 0; index < text->count; index++) {
@@ -599,7 +599,7 @@ static void expect_width(const struct chat_buffer *text, uint32_t columns)
 
 /* The step plan's BATCH programs: none without a plan (the fields above), each program's counts with one. */
 static void test_batch_programs(struct live_snapshot *snapshot,
-				struct chat_buffer *json)
+				struct byte_buffer *json)
 {
 	expect(!contains(json, "batch_programs"),
 	       "no step plan: no batch_programs");
@@ -627,9 +627,9 @@ static void test_batch_programs(struct live_snapshot *snapshot,
 	       "the snapshot serializes again without the plan");
 }
 
-static void test_text(const struct chat_buffer *json)
+static void test_text(const struct byte_buffer *json)
 {
-	struct chat_buffer text = { 0 };
+	struct byte_buffer text = { 0 };
 	expect(live_stats_text(json->bytes, json->count,
 			       LIVE_STATS_DEFAULT_COLUMNS, false,
 			       &text) == STATUS_OK,
@@ -663,14 +663,14 @@ static void test_text(const struct chat_buffer *json)
 	expect(live_stats_text(json->bytes, json->count, SAMPLE_BAD_COLUMNS,
 			       false, &text) == STATUS_INVALID_ARGUMENT,
 	       "invalid text width refused");
-	chat_buffer_free(&text);
+	byte_buffer_free(&text);
 }
 
-static void test_table(struct live_snapshot *snapshot, struct chat_buffer *json)
+static void test_table(struct live_snapshot *snapshot, struct byte_buffer *json)
 {
 	static const uint32_t widths[] = { LIVE_STATS_DEFAULT_COLUMNS,
 					   SAMPLE_COLUMNS_WIDE };
-	struct chat_buffer table = { 0 }, text = { 0 };
+	struct byte_buffer table = { 0 }, text = { 0 };
 	for (size_t index = 0; index < sizeof(widths) / sizeof(widths[0]);
 	     index++) {
 		const uint32_t columns = widths[index];
@@ -773,12 +773,12 @@ static void test_table(struct live_snapshot *snapshot, struct chat_buffer *json)
 	snapshot->requests[0] = saved;
 	expect(live_stats_json_entry(snapshot, json) == STATUS_OK,
 	       "restore fixture JSON");
-	chat_buffer_free(&table);
-	chat_buffer_free(&text);
+	byte_buffer_free(&table);
+	byte_buffer_free(&text);
 }
 
 static void test_table_users(struct live_snapshot *snapshot,
-			     struct chat_buffer *json)
+			     struct byte_buffer *json)
 {
 	static const char *const names[TABLE_USER_PAGES][TABLE_FOUR_USERS] = {
 		{ "a", "alice", "1234567890123456", SAMPLE_USER },
@@ -792,7 +792,7 @@ static void test_table_users(struct live_snapshot *snapshot,
 			{ "users_short80.txt", "users_short160.txt" }
 		};
 	const struct live_request_record saved = snapshot->requests[0];
-	struct chat_buffer table = { 0 }, text = { 0 };
+	struct byte_buffer table = { 0 }, text = { 0 };
 	snapshot->request_count = TABLE_FOUR_USERS;
 	for (size_t page = 0; page < TABLE_USER_PAGES; page++) {
 		for (size_t index = 0; index < TABLE_FOUR_USERS; index++) {
@@ -885,12 +885,12 @@ static void test_table_users(struct live_snapshot *snapshot,
 	fixture(snapshot);
 	expect(live_stats_json_entry(snapshot, json) == STATUS_OK,
 	       "restore one-user JSON");
-	chat_buffer_free(&table);
-	chat_buffer_free(&text);
+	byte_buffer_free(&table);
+	byte_buffer_free(&text);
 }
 
 static void test_ring_wrap(struct live_snapshot *snapshot,
-			   struct chat_buffer *json)
+			   struct byte_buffer *json)
 {
 	struct engine_slot_stats *const slot = &snapshot->requests[0].engine;
 	slot->token_ring_count = STATS_TOKEN_RING;
@@ -910,7 +910,7 @@ static void test_ring_wrap(struct live_snapshot *snapshot,
 }
 
 static void test_queue_times(struct live_snapshot *snapshot,
-			     struct chat_buffer *json)
+			     struct byte_buffer *json)
 {
 	const struct live_request_record saved = snapshot->requests[0];
 	struct live_request_record *const request = &snapshot->requests[0];
@@ -938,7 +938,7 @@ static void test_queue_times(struct live_snapshot *snapshot,
 }
 
 static void test_card_busy_windows(struct live_snapshot *snapshot,
-				   struct chat_buffer *json)
+				   struct byte_buffer *json)
 {
 	struct engine_card_stats *const current = &snapshot->engine.cards[0];
 	struct live_measurement *const busy =
@@ -973,7 +973,7 @@ static void test_card_busy_windows(struct live_snapshot *snapshot,
 }
 
 static void write_example(const char *directory, const char *name,
-			  const struct chat_buffer *buffer)
+			  const struct byte_buffer *buffer)
 {
 	char path[EXAMPLE_PATH_CAPACITY];
 	const int count =
@@ -993,14 +993,14 @@ static void write_example(const char *directory, const char *name,
 	expect(closed == 0, "example output closes");
 }
 
-static void examples(const struct chat_buffer *json)
+static void examples(const struct byte_buffer *json)
 {
 	const char *const directory = getenv(EXAMPLE_DIRECTORY_VARIABLE);
 	if (directory == NULL || directory[0] == '\0') {
 		return;
 	}
 	write_example(directory, "fixture.json", json);
-	struct chat_buffer text = { 0 };
+	struct byte_buffer text = { 0 };
 	if (live_stats_text(json->bytes, json->count,
 			    LIVE_STATS_DEFAULT_COLUMNS, false,
 			    &text) == STATUS_OK) {
@@ -1014,7 +1014,7 @@ static void examples(const struct chat_buffer *json)
 	} else {
 		expect(false, "160-column example renders");
 	}
-	chat_buffer_free(&text);
+	byte_buffer_free(&text);
 }
 
 int main(void)
@@ -1023,7 +1023,7 @@ int main(void)
 	if (snapshot == NULL) {
 		return 1;
 	}
-	struct chat_buffer json = { 0 };
+	struct byte_buffer json = { 0 };
 	fixture(snapshot);
 	test_json(snapshot, &json);
 	test_batch_programs(snapshot, &json);
@@ -1040,7 +1040,7 @@ int main(void)
 	char build[LIVE_STATS_BUILD_BYTES] = { 0 };
 	expect(live_stats_build_id(build) == STATUS_OK && build[0] != '\0',
 	       "running executable build identity is available");
-	chat_buffer_free(&json);
+	byte_buffer_free(&json);
 	free(snapshot);
 	(void)printf(
 		"live statistics record bytes: engine_slot=%zu engine=%zu request=%zu snapshot=%zu\n",

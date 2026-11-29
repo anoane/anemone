@@ -1,0 +1,554 @@
+[
+  {
+    "name": "tp_code_wire",
+    "variable": "&ds41f_tp_code_wire",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "exl3_expert_parts",
+    "variable": "&ds41f_exl3_expert_parts",
+    "least": "DS41F_EXL3_EXPERT_REFERENCE_PARTS",
+    "most": "DS41F_EXL3_EXPERT_OPTIONAL_PARTS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_attention_owner",
+    "variable": "&ds41f_tp_attention_owner",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_head_shards",
+    "variable": "&ds41f_tp_head_shards",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_exact_dense",
+    "variable": "&ds41f_tp_exact_dense",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_draft_shards",
+    "variable": "&ds41f_tp_draft_shards",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_draft_layers",
+    "variable": "&ds41f_tp_draft_layers",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_head_stream",
+    "variable": "&ds41f_tp_head_stream",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "exl3_fast_products",
+    "variable": "&ds41f_exl3_fast_products",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "exl3_wide_entry",
+    "variable": "&ds41f_exl3_wide_entry",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "exl3_tc_moe",
+    "variable": "&ds41f_exl3_tc_moe",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "exl3_tc_product_blocks",
+    "variable": "&ds41f_exl3_tc_product_blocks",
+    "least": "0",
+    "most": "DS41F_TC_PRODUCT_BLOCKS_MOST",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "exl3_expert_rotation",
+    "variable": "&ds41f_exl3_expert_rotation",
+    "least": "0",
+    "most": "ANEMONE_EXL3_TC_ROTATION_THREE_WAY",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_head_mma",
+    "variable": "&ds41f_tp_head_mma",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_trunk_mma",
+    "variable": "&ds41f_tp_trunk_mma",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_trunk_mma_fused",
+    "variable": "&ds41f_tp_trunk_mma_fused",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_trunk_mma_thin_splits",
+    "variable": "&ds41f_tp_trunk_mma_thin_splits",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_router_mma",
+    "variable": "&ds41f_tp_router_mma",
+    "least": "0",
+    "most": "2",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_gather_balance",
+    "variable": "&ds41f_tp_gather_balance",
+    "least": "0",
+    "most": "ANEMONE_V41_GATHER_BALANCE_WEIGHTED",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_pool_chunk",
+    "variable": "&ds41f_tp_pool_chunk",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_pool_gather",
+    "variable": "&ds41f_tp_pool_gather",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_router_first_whole",
+    "variable": "&ds41f_tp_router_first_whole",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "exl3_tcp_two_blocks",
+    "variable": "&ds41f_exl3_tcp_two_blocks",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_queries_piece",
+    "variable": "&ds41f_tp_queries_piece",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_index_span",
+    "variable": "&ds41f_tp_index_span",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_core_compact_halves",
+    "variable": "&ds41f_tp_core_compact_halves",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "dense_skinny_bf16",
+    "variable": "&ds41f_dense_skinny_bf16",
+    "least": "0",
+    "most": "DS41F_DENSE_SKINNY_MOST_OUTPUTS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "dense_skinny_f32",
+    "variable": "&ds41f_dense_skinny_f32",
+    "least": "0",
+    "most": "DS41F_DENSE_SKINNY_MOST_OUTPUTS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "dense_staged",
+    "variable": "&ds41f_dense_staged",
+    "least": "0",
+    "most": "ANEMONE_DENSE_STAGED_MOST_OUTPUTS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "original_dense_staged",
+    "variable": "&ds41f_original_dense_staged",
+    "least": "0",
+    "most": "ANEMONE_DENSE_STAGED_OUTPUTS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "original_head_offload",
+    "variable": "&ds41f_original_head_offload",
+    "least": "0",
+    "most": "DS41F_HEAD_MODE_BANKED",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "original_wide_experts",
+    "variable": "&ds41f_original_wide_experts",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_graph_parts",
+    "variable": "&ds41f_tp_graph_parts",
+    "least": "1",
+    "most": "ANEMONE_TP_MOST_GRAPH_PARTS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_ordered_wide",
+    "variable": "&ds41f_tp_ordered_wide",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_graph_branches",
+    "variable": "&ds41f_tp_graph_branches",
+    "least": "0",
+    "most": "2",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_piece_rings",
+    "variable": "&ds41f_tp_piece_rings",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_trunk_shape_slices",
+    "variable": "&ds41f_tp_trunk_shape_slices",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_bf16_slab_rings",
+    "variable": "&ds41f_tp_bf16_slab_rings",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_wide_exchange",
+    "variable": "&ds41f_tp_wide_exchange",
+    "least": "0",
+    "most": "ANEMONE_V41_TP_EXCHANGE_CE_RINGS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_split_overlap",
+    "variable": "&ds41f_tp_split_overlap",
+    "least": "0",
+    "most": "ANEMONE_V41_SPLIT_JOINT_DOWN",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_split_least_rows",
+    "variable": "&ds41f_tp_split_least_rows",
+    "least": "0",
+    "most": "ANEMONE_V41_TP_SPLIT_MOST_ROWS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_launch_trims",
+    "variable": "&ds41f_tp_launch_trims",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_full_split_overlap",
+    "variable": "&ds41f_tp_full_split_overlap",
+    "least": "0",
+    "most": "ANEMONE_V41_SPLIT_JOINT_DOWN",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_chunk_core",
+    "variable": "&ds41f_tp_chunk_core",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "original_chunk_core",
+    "variable": "&ds41f_original_chunk_core",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "original_batch",
+    "variable": "&ds41f_original_batch",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "tp_replicated_embedding",
+    "variable": "&ds41f_tp_replicated_embedding",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "batch_draft_rows",
+    "variable": "&ds41f_batch_draft_rows",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "batch_wide_head",
+    "variable": "&ds41f_batch_wide_head",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "batch_context_slabs",
+    "variable": "&ds41f_batch_context_slabs",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "batch_thin_bits",
+    "variable": "&ds41f_batch_thin_bits",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "batch_tc_paired",
+    "variable": "&ds41f_batch_tc_paired",
+    "least": "0",
+    "most": "ANEMONE_PROGRAM_BATCH_MOST_ROWS",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "batch_draft_slots_head",
+    "variable": "&ds41f_batch_draft_slots_head",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "batch_row_sets",
+    "variable": "&ds41f_batch_row_sets",
+    "least": "0",
+    "most": "DS41F_MOST_BATCH_ROW_SETS",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "batch_core_once",
+    "variable": "&ds41f_batch_core_once",
+    "least": "0",
+    "most": "3",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "tp_front_branch",
+    "variable": "&ds41f_tp_front_branch",
+    "least": "0",
+    "most": "2",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_core_heads",
+    "variable": "&ds41f_tp_core_heads",
+    "least": "0",
+    "most": "DS41F_MOST_CORE_HEADS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_decode_round_once",
+    "variable": "&ds41f_tp_decode_round_once",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "draft_bf16_rows",
+    "variable": "&ds41f_draft_bf16_rows",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "batch_draft_wide",
+    "variable": "&ds41f_batch_draft_wide",
+    "least": "0",
+    "most": "3",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "draft_bf16_operands",
+    "variable": "&ds41f_draft_bf16_operands",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "batch_grouped_rows",
+    "variable": "&ds41f_batch_grouped_rows",
+    "least": "0",
+    "most": "DS41F_MOST_BATCH_GROUPED_ROWS",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "tp_ring_column_owners",
+    "variable": "&ds41f_tp_ring_column_owners",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_wire_bf16",
+    "variable": "&ds41f_tp_wire_bf16",
+    "least": "ANEMONE_ORDERED_PUSH_FP32",
+    "most": "ANEMONE_ORDERED_PUSH_BF16",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "prefill_tail_overlay",
+    "variable": "&ds41f_prefill_tail_overlay",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "prefill_tail_sets",
+    "variable": "&ds41f_prefill_tail_sets",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "prefill_dead_halves",
+    "variable": "&ds41f_prefill_dead_halves",
+    "least": "0",
+    "most": "DS41F_DEAD_ROWS_TRIMMED",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "official_hc_rows",
+    "variable": "&ds41f_official_hc_rows",
+    "least": "0",
+    "most": "ANEMONE_LINEAR_MAXIMUM_ROWS",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "official_reference",
+    "variable": "&ds41f_official_reference",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  }
+]

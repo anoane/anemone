@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_program_views.c: plan validity, session ranges and checkpoints; row, slab, span, chunk, BATCH and draft views
- * (split from model_v41_program.c by whole items).
+ * ds41f_program_views.c: plan validity, session ranges and checkpoints; row, slab, span, chunk, BATCH and draft views.
+ *
  */
 #include "common/checked_size.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/model_registry.h"
@@ -17,6 +19,7 @@
 #include "models/deepseek_v41_flash/attention/ds41f_attention_core.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_output.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "engine/backend/fill_records.h"
 #include "engine/library/bf16_linear/dense_linear.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
@@ -51,14 +54,26 @@
 
 #include "ds41f_builder.h"
 #include "ds41f_program_internal.h"
+#include "engine/engram/engram.h"
+
+#define DS41F_BYTES_OF(array, row_bytes, fixed_bytes, holder, rows) \
+	[DS41F_ARRAY_##array] = { (uint64_t)(row_bytes),            \
+				  (uint64_t)(fixed_bytes), rows },
+const struct ds41f_array_bytes ds41f_array_bytes[DS41F_ARRAY_COUNT] = {
+	DS41F_ARRAYS(DS41F_BYTES_OF)
+};
+#undef DS41F_BYTES_OF
 
 _Static_assert(EP_FILTER_HIDDEN_WIDTH == DS41F_EXPERT_INNER,
 	       "EP2 uses full routed width");
+_Static_assert(
+	DS41F_HEADS_VALUE *DS41F_HEAD_DIMS <= TP_JOIN_MOST_WIDTH,
+	"the attention output's TP join, the model's widest, fits a join row");
 /* half views count from 1 behind the slabs': the second behind the first's block and rows */
 #define SECOND_HALF_VIEW 2u
 _Static_assert(
 	DS41F_COMPRESSOR_SESSION_BYTES == DS41F_ATTENTION_SLOTS_SESSION_BYTES,
-	"model_v41.h sizes the compressor's slots as attention_state_records.h lays them out");
+	"ds41f_tensors.h sizes the compressor's slots as ds41f_attention_state_records.h lays them out");
 _Static_assert(DS41F_ARRAY_DRAFT_WINDOW_2 + 1u - DS41F_ARRAY_DRAFT_WINDOW_0 ==
 		       DS41F_DRAFT_STAGES,
 	       "the context windows follow the draft stages in order");
@@ -76,7 +91,8 @@ bool ds41f_card_has_exl3(const struct ds41f_plan *plan, uint32_t card)
 	return false;
 }
 
-/* What a session keeps on the cards (model_seam.h): of each walk layer, on every card that holds them, its window ring,
+/* What a session keeps on the cards (model_program.h): of each walk layer, on every card that holds them, its window
+ * ring,
  * its compressor slots, its pool's entries and its key tiles (a mirror's too), identity SESSION_KINDS *
  * layer + kind;
  * a draft stage has its ring alone (160, 164, 168), so a plan without the draft keeps its identities. */
@@ -200,8 +216,8 @@ bool ds41f_plan_is_valid(const struct ds41f_plan *plan)
 }
 
 /* The rows the next launches take: rows from first_row on, read through view (0: the step area; 1 + s: slab s's,
- * model_seam.h). A chunk's array lies first_row rows in, a span's as many rows into the span (which begins on a
- * multiple of DS41F_SPAN_ROWS), a slab's from its start (model_v41.h); a view's launches read its block and
+ * model_program.h). A chunk's array lies first_row rows in, a span's as many rows into the span (which begins on a
+ * multiple of DS41F_SPAN_ROWS), a slab's from its start (ds41f_tensors.h); a view's launches read its block and
  * rows in place of the step area's, which the plan lays out a slab of 8 rows apart. */
 void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 		       uint32_t first_row, uint32_t rows)
@@ -268,7 +284,7 @@ void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 }
 
 /* The rows the next launches take of a chunk's array whose product packs them at row_bytes, not at the array's row
- * (model_v41.h). */
+ * (ds41f_tensors.h). */
 struct linear_range ds41f_packed_rows(const struct ds41f_builder *b,
 				      enum ds41f_array array,
 				      uint64_t row_bytes)
@@ -388,10 +404,10 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		b->backend, opened, arithmetic_class, &b->linear);
 	status = DS41F_THEN(
 		ds41f_hyper_kernels_prepare(b->backend, opened, &b->hyper));
+	status = DS41F_THEN(dense_linear_kernels_prepare(
+		b->backend, opened, DS41F_MODULE_DENSE_LINEAR, &b->dense));
 	status = DS41F_THEN(
-		dense_linear_kernels_prepare(b->backend, opened, &b->dense));
-	status = DS41F_THEN(
-		router_kernels_prepare(b->backend, opened, &b->router));
+		ds41f_router_kernels_prepare(b->backend, opened, &b->router));
 	status = DS41F_THEN(ds41f_attention_state_kernels_prepare(
 		b->backend, opened, &b->state));
 	/* chunk_core's window writes: the window kernel (the draft's, ds41f_dspark.h) on every card of a chunked
@@ -428,7 +444,8 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 			b->plan->limits.linear_order, arithmetic_class,
 			&b->linear));
 		status = DS41F_THEN(dense_linear_wide_kernels_prepare(
-			b->backend, opened, arithmetic_class, &b->dense));
+			b->backend, opened, DS41F_MODULE_DENSE_LINEAR,
+			arithmetic_class, &b->dense));
 		/* dense_skinny_bf16 / _f32 (ds41f_tp_stage.h): the skinny products above 48 rows, their outputs a
 	     * block */
 		const struct ds41f_tp2_stage_plan *const stage =
@@ -438,18 +455,20 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 				NULL :
 				b->tp_description->stages[card];
 		status = DS41F_THEN(dense_linear_skinny_kernel_prepare(
-			b->backend, opened, DENSE_BFLOAT16,
+			b->backend, opened, DS41F_MODULE_DENSE_LINEAR,
+			DENSE_BFLOAT16,
 			stage == NULL ? 0u :
 					stage->description.dense_skinny_bf16,
 			&b->dense));
 		status = DS41F_THEN(dense_linear_skinny_kernel_prepare(
-			b->backend, opened, DENSE_FLOAT32,
+			b->backend, opened, DS41F_MODULE_DENSE_LINEAR,
+			DENSE_FLOAT32,
 			stage == NULL ? 0u :
 					stage->description.dense_skinny_f32,
 			&b->dense));
 		/* dense_staged (ds41f_tp_stage.h): the staged wide form of both types */
 		status = DS41F_THEN(dense_linear_staged_kernels_prepare(
-			b->backend, opened,
+			b->backend, opened, DS41F_MODULE_DENSE_LINEAR,
 			stage == NULL ? 0u : stage->description.dense_staged,
 			&b->dense));
 		if (b->tensor_layer != NULL || b->draft_wide_kernels)
@@ -467,7 +486,7 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 			KERNEL_TRUNK_LINEAR_BFLOAT16_WIDE_STEM "4",
 			TRUNK_LINEAR_BFLOAT16_ARGUMENT_BYTES,
 			&b->linear.trunk_linear_bfloat16_wide
-				 [EXL3_ATTENTION_SLICE_INSTANCE_4]));
+				 [DS41F_EXL3_ATTENTION_SLICE_INSTANCE_4]));
 	}
 	/* Retain the ordered/relaxed CMP handles after the ordinary and wide tables. */
 	status = arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
@@ -476,8 +495,8 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 				  b->plan->limits.cmp_order ==
 					  CMP_ORDER_RELAXED) ?
 			 DS41F_THEN(relaxed_linear_kernels_prepare(
-				 b->backend, opened, arithmetic_class,
-				 &b->relaxed)) :
+				 b->backend, opened, DS41F_MODULE_TRUNK_RELAXED,
+				 arithmetic_class, &b->relaxed)) :
 			 status;
 	status =
 		arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
@@ -531,7 +550,7 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 					   &b->draft_carry_kernel)) :
 				   status;
 	}
-	if (b->plan->limits.official_hc_rows != 0 &&
+	if (DS41F_OFFICIAL_HC_ROWS(b->plan->limits) != 0 &&
 	    b->plan->cards[card].layers != 0)
 		status = DS41F_THEN(ds41f_official_hc_kernels_prepare(
 			b->backend, opened, &b->official_hc));
@@ -552,7 +571,7 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		}
 		status = DS41F_THEN(ds41f_attention_output_kernels_prepare(
 			b->backend, opened, arithmetic_class, &b->output));
-		status = DS41F_THEN(expert_fused_kernels_prepare(
+		status = DS41F_THEN(ds41f_expert_join_kernels_prepare(
 			b->backend, opened, arithmetic_class, &b->fused));
 		b->draft_output = b->output;
 		b->draft_fused = b->fused;
@@ -564,13 +583,13 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 					b->backend, opened,
 					ARITHMETIC_CLASS_SM_120_NATIVE,
 					&b->draft_output));
-			status = DS41F_THEN(expert_fused_kernels_prepare(
+			status = DS41F_THEN(ds41f_expert_join_kernels_prepare(
 				b->backend, opened,
 				ARITHMETIC_CLASS_SM_120_NATIVE,
 				&b->draft_fused));
 		}
 	}
-	if (b->plan->limits.official_reference != 0) {
+	if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {
 		status = DS41F_THEN(ds41f_official_reference_kernels_prepare(
 			b->backend, opened, arithmetic_class, &b->official));
 		if (status == DS41F_OK)
@@ -585,7 +604,7 @@ void ds41f_draft_swap(struct ds41f_builder *b, bool begins)
 	const struct linear_kernels_record linear = b->linear;
 	const struct ds41f_attention_core_kernels core = b->core;
 	const struct ds41f_attention_output_kernels output = b->output;
-	const struct expert_fused_kernels fused = b->fused;
+	const struct ds41f_expert_join_kernels fused = b->fused;
 	b->output = b->draft_output;
 	b->fused = b->draft_fused;
 	b->draft_output = output;

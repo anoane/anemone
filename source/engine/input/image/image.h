@@ -1,13 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Bounded image decoding and reference BF16 patch preparation. Host C11 only.
+/* Bounded image decoding and the generic resize; a model's processor (struct image_processor) plans and
+ * prepares its patches. Host C11 only.
  * Decode accepts PNG (all standard depths/types, Adam7) and 8-bit baseline JPEG.
  * No I/O, external libraries, metadata execution or implicit orientation is performed.
  * Decode owns a fresh RGB8 allocation; destroy releases it. Failed calls leave scalar
  * outputs untouched. Buffers being filled are unspecified after failure. PNG CRC,
  * zlib checksums and all entropy/dimension bounds are checked before success.
- * Grid is the reference min_pixels/max_n_token plan with max_wh_ratio=None.
- * Preprocess uses centered RGB(127) padding, Pillow-compatible bicubic filtering,
- * uint8 rounding after each resize axis, float32 normalization and BF16 ties-to-even.
  */
 #ifndef IMAGE_H
 #define IMAGE_H
@@ -20,14 +18,6 @@
 #define IMAGE_MAX_DIMENSION 32768u
 #define IMAGE_MAX_PIXELS 16777216u /* 16 Mi pixels */
 #define IMAGE_MAX_DECOMPRESSED_BYTES 134217728u /* 128 MiB */
-#define DS41F_IMAGE_PATCH_SIZE 14u
-#define DS41F_IMAGE_CHANNELS 3u
-#define DS41F_IMAGE_DOWNSAMPLE 3u
-#define DS41F_IMAGE_MIN_PIXELS 295936u
-#define DS41F_IMAGE_MAX_TOKENS 1024u
-#define DS41F_IMAGE_TOKEN 129264u
-#define DS41F_IMAGE_PATCH_ELEMENTS 588u /* 3 channels of 14 by 14 pixels */
-#define DS41F_IMAGE_MAX_PATCHES 9216u /* 1024 cells of 3 by 3 patches */
 
 struct image_rgb {
 	uint8_t *pixels;
@@ -47,10 +37,34 @@ struct image_plan {
 MUST_CHECK result_status image_decode(const void *bytes, size_t byte_count,
 				      struct image_rgb *image_out);
 void image_rgb_destroy(struct image_rgb *image);
-MUST_CHECK result_status ds41f_image_grid(uint32_t width, uint32_t height,
-					  struct image_plan *plan_out);
-MUST_CHECK result_status ds41f_image_preprocess(const struct image_rgb *image,
-						const struct image_plan *plan,
-						uint16_t *patches_out,
-						size_t patch_capacity);
+/* A model's image processor, which a request's preparation calls on the server thread: a decoded image's plan (its
+ * grids, patch elements and tokens; STATUS_INVALID_ARGUMENT past the model's bounds) and its patches */
+struct image_processor {
+	MUST_CHECK result_status (*plan)(uint32_t width, uint32_t height,
+					 struct image_plan *plan_out);
+	MUST_CHECK result_status (*preprocess)(const struct image_rgb *image,
+					       const struct image_plan *plan,
+					       uint16_t *patches_out,
+					       size_t patch_capacity);
+};
+
+#define RESIZE_PAIR 2u
+#define RESIZE_HALF 0.5
+#define RESIZE_COEFFICIENT_BITS 22u
+#define RESIZE_COEFFICIENT_SCALE (1u << RESIZE_COEFFICIENT_BITS)
+
+struct resize_axis {
+	int32_t *coefficients;
+	uint32_t *starts;
+	uint32_t *counts;
+	uint32_t kernel;
+};
+void resize_axis_destroy(struct resize_axis *axis);
+MUST_CHECK result_status resize_axis_prepare(uint32_t source_size,
+					     uint32_t target_size,
+					     struct resize_axis *axis_out);
+uint8_t resize_finish(int64_t sum);
+uint32_t resize_round_even(double value);
+uint16_t resize_bfloat16(float value);
+
 #endif

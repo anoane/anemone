@@ -90,6 +90,8 @@
 #include "linear_records.h"
 #include "common/status.h"
 #include "engine/formats/weights/weight_format_seam.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 
 /* The handles of the kernels of the linear on one card; of a product kernel, one per instance, in the order of
  * LINEAR_EVERY_SLICE_COUNT. The wide trunk instances (more than LINEAR_MAXIMUM_ROWS rows) come last,
@@ -117,18 +119,6 @@ struct linear_kernels_record {
 MUST_CHECK result_status linear_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	uint32_t arithmetic_class, struct linear_kernels_record *kernels_out);
-
-/* The two precision profiles (most precise; fastest without losing quality), the order of the additions of a
- * product (the profile's fixed order, or the reference's), and the kernel family of a product. */
-enum linear_profile_code {
-	LINEAR_PROFILE_PRECISION = 0,
-	LINEAR_PROFILE_SPEED = 1
-};
-enum linear_order_code { LINEAR_ORDER_FIXED = 0, LINEAR_ORDER_REFERENCE = 1 };
-
-/* The CMP trunk order is pinned at startup. Reference keeps thin launches through 8 rows and takes the ordered
- * wide instance above them; relaxed takes the measured decode/wide forms where the load proved the scale fold. */
-enum cmp_order_code { CMP_ORDER_REFERENCE = 0, CMP_ORDER_RELAXED = 1 };
 struct relaxed_linear_kernels;
 
 /* First user: the model's load, on a card that runs a wide step's trunk launches. Prepares the wide trunk instances
@@ -140,6 +130,7 @@ MUST_CHECK result_status linear_wide_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	enum linear_profile_code profile, enum linear_order_code order,
 	uint32_t arithmetic_class, struct linear_kernels_record *kernels);
+/* The kernel family of a product. */
 enum linear_family_code {
 	LINEAR_FAMILY_EXPERT_GATE_UP =
 		0, /* gate and up of a routed expert: of either */
@@ -188,12 +179,6 @@ MUST_CHECK result_status linear_default_wide_form(
 	enum linear_family_code family, const struct matrix_shape_record *shape,
 	uint32_t arithmetic_class, uint32_t *slice_count_out,
 	enum linear_wide_form *form_out);
-
-/* Bytes of the arena set aside for one array. */
-struct linear_range {
-	uint64_t byte_offset;
-	uint64_t byte_count;
-};
 
 /* A matrix where it lies in the arena, as the index of a pack gives it, the slices its products are cut into and the
  * form of its launches of more than LINEAR_MAXIMUM_ROWS rows (enum linear_wide_form). */

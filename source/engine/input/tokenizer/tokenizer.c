@@ -4,22 +4,14 @@
  *
  * Open checks the tables once and builds one hash table of 64-bit keys for the two things encode looks up: a merge
  * by its pair of tokens, and an edge of the trie of the added tokens by its node and byte. Encode then reads the
- * tables without a bound check of its own. The third split is the reference's regular expression run by its
- * engine, which tries the alternatives in order at a position and takes the first that matches, greedy and with
- * backtracking, on a piece whose end is the end of its text:
- *   A  [ASCII punctuation or symbol][A-Za-z]+
- *   B  [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+
- *   C   ?[\p{P}\p{S}]+[\r\n]*
- *   D  \s*[\r\n]+          after backtracking: the run of whitespace up to its last line break
- *   E  \s+(?!\S)           the run of whitespace, less its last character unless the piece ends with it
- *   F  \s+
- * B takes its optional character only when letters or marks follow it, and a mark there is the same as the run of
- * letters and marks from the position; so B is that run when the first character is a letter or a mark, else the
- * optional character and the run after it. The BPE is the reference's: a heap of (rank, position) with stale
+ * tables without a bound check of its own. A segment, the text between two added tokens, goes to the tables'
+ * pre-tokenizer once (the model's, by the tables' kind word), which cuts it into pieces and hands each back to
+ * tokenizer_piece_encode. The BPE is the reference's: a heap of (rank, position) with stale
  * entries skipped when they come up, a pair being stale when its left symbol was merged away or the pair now
  * there is another (a merge only makes the bytes of a position longer, so a pair never comes back).
  */
 #include "tokenizer.h"
+#include "tokenizer_classes.h"
 
 #include <stdbool.h>
 #include <stdlib.h>
@@ -40,32 +32,9 @@
 #define HEAP_ARITY 2
 #define WORKSPACE_GROWTH 2                        /* the piece bytes the workspace holds at least double */
 #define HEAP_ENTRIES_PER_BYTE 3                   /* a piece's pairs, then two for each merge */
-#define DIGITS_PER_GROUP 3                        /* \p{N}{1,3} */
-#define CODE_POINT_BLOCK_SHIFT 8
-#define CODE_POINT_IN_BLOCK_MASK 0xFFu
 #define REPLACEMENT_CHARACTER "\xEF\xBF\xBD"      /* U+FFFD */
 #define REPLACEMENT_CHARACTER_BYTES 3
 #define PREFIX_COMPARE_BYTES 256u
-
-/* UTF-8 as Unicode's table 3-7 has it: after E0 the second byte is from A0, after F0 from 90 (no longer form of a
- * shorter sequence), after ED up to 9F (no surrogate), after F4 up to 8F (nothing above U+10FFFF). */
-enum utf8_byte {
-    ASCII_END = 0x80, CONTINUATION_FIRST = 0x80, CONTINUATION_LAST = 0xBF, CONTINUATION_PAYLOAD = 0x3F,
-    CONTINUATION_PAYLOAD_BITS = 6, TWO_BYTE_LEAD_FIRST = 0xC2, THREE_BYTE_LEAD_FIRST = 0xE0,
-    THREE_BYTE_SECOND_FIRST = 0xA0, SURROGATE_LEAD = 0xED, SURROGATE_LEAD_SECOND_LAST = 0x9F,
-    FOUR_BYTE_LEAD_FIRST = 0xF0, FOUR_BYTE_SECOND_FIRST = 0x90, LAST_LEAD = 0xF4, LAST_LEAD_SECOND_LAST = 0x8F,
-    LEAD_END = 0xF5
-};
-enum sequence_bytes { TWO_BYTES = 2, THREE_BYTES, FOUR_BYTES };
-static const unsigned char lead_payload_mask[] = {0, 0x7F, 0x1F, 0x0F, 0x07};   /* by the bytes of a sequence */
-
-/* Short names for the classes. */
-#define LETTER TOKENIZER_CLASS_LETTER
-#define LETTER_OR_MARK (TOKENIZER_CLASS_LETTER | TOKENIZER_CLASS_MARK)
-#define NUMBER TOKENIZER_CLASS_NUMBER
-#define SYMBOL TOKENIZER_CLASS_PUNCTUATION_OR_SYMBOL
-#define WHITESPACE TOKENIZER_CLASS_WHITESPACE
-#define SECOND_SPLIT TOKENIZER_CLASS_SECOND_SPLIT
 
 struct slot {
     uint64_t key;                                 /* EMPTY_KEY, a pair or an edge */
@@ -86,12 +55,9 @@ struct text_tokenizer {
 	uint64_t slot_mask;
 	bool may_start_added_token[TOKENIZER_BYTE_VALUES];
 	const uint8_t *ascii_classes; /* the classes of code points below 128 */
+	/* The tables' kind's, appended: the members before it keep their places */
+	const struct pretokenizer *pretokenizer;
 	struct slot slots[];
-};
-
-struct character {
-    uint32_t byte_count;                          /* 0 at the end of a piece */
-    uint32_t classes;
 };
 
 struct symbol {
@@ -115,7 +81,7 @@ struct tokenizer_cache {
 	struct cached_segment segments[];
 };
 
-struct encoder {
+struct tokenizer_encoder {
 	const struct text_tokenizer *tokenizer;
 	const unsigned char *text;
 	uint32_t *token_ids;
@@ -126,115 +92,6 @@ struct encoder {
 	struct tokenizer_cache *cache;
 	uint32_t common_bytes, segment_count;
 };
-
-/* The bytes of the UTF-8 sequence at position, and whether it is one; an ill-formed one is its maximal subpart. */
-static size_t sequence_length(const unsigned char *text, size_t position, size_t end, bool *is_valid_out)
-{
-    const unsigned lead = text[position];
-    const size_t length = lead < TWO_BYTE_LEAD_FIRST || lead >= LEAD_END ? 1
-                        : lead < THREE_BYTE_LEAD_FIRST ? TWO_BYTES
-                        : lead < FOUR_BYTE_LEAD_FIRST ? THREE_BYTES : FOUR_BYTES;
-    unsigned low = lead == THREE_BYTE_LEAD_FIRST ? THREE_BYTE_SECOND_FIRST
-                 : lead == FOUR_BYTE_LEAD_FIRST ? FOUR_BYTE_SECOND_FIRST : CONTINUATION_FIRST;
-    unsigned high = lead == SURROGATE_LEAD ? SURROGATE_LEAD_SECOND_LAST
-                  : lead == LAST_LEAD ? LAST_LEAD_SECOND_LAST : CONTINUATION_LAST;
-    *is_valid_out = lead < ASCII_END || length > 1;
-    for (size_t index = 1; index < length; index++) {
-        if (position + index >= end || text[position + index] < low || text[position + index] > high) {
-            *is_valid_out = false;
-            return index;
-        }
-        low = CONTINUATION_FIRST;
-        high = CONTINUATION_LAST;
-    }
-    return length;
-}
-
-uint32_t tokenizer_utf8_sequence_bytes(const char *text, size_t position,
-				       size_t end, bool *is_valid_out)
-{
-    bool is_valid = false;
-    const size_t length = text == NULL || position >= end ? 0
-                        : sequence_length((const unsigned char *)text, position, end, &is_valid);
-    if (is_valid_out != NULL) {
-        *is_valid_out = is_valid;
-    }
-    return is_valid_out != NULL ? (uint32_t)length : 0;
-}
-
-/* The character at position of text that is UTF-8, with its classes; nothing at the end. */
-static struct character character_at(const struct text_tokenizer *tokenizer,
-				     const unsigned char *text, size_t position,
-				     size_t end)
-{
-    bool is_valid = false;
-    if (position >= end) {
-        return (struct character){0, 0};
-    }
-    if (text[position] < ASCII_END) {                                   /* the most of most text */
-        return (struct character){1, tokenizer->ascii_classes[text[position]]};
-    }
-    const size_t length = sequence_length(text, position, end, &is_valid);
-    uint32_t code_point = text[position] & lead_payload_mask[length];
-    for (size_t index = 1; index < length; index++) {
-        code_point = code_point << CONTINUATION_PAYLOAD_BITS | (text[position + index] & CONTINUATION_PAYLOAD);
-    }
-    const size_t block = tokenizer->class_block_of[code_point >> CODE_POINT_BLOCK_SHIFT];
-    const size_t place = block * TOKENIZER_CLASS_BLOCK_CODE_POINTS +
-			 (code_point & CODE_POINT_IN_BLOCK_MASK);
-    return (struct character){(uint32_t)length, tokenizer->class_blocks[place]};
-}
-
-static bool is_line_break(unsigned char byte) { return byte == '\r' || byte == '\n'; }
-
-/* Where the run of characters with any of the classes ends, ASCII ones only if asked. */
-static size_t run_end(const struct text_tokenizer *tokenizer,
-		      const unsigned char *text, size_t position, size_t end,
-		      uint32_t classes, bool is_ascii_only)
-{
-    for (struct character character = character_at(tokenizer, text, position, end);
-         (character.classes & classes) != 0 && (!is_ascii_only || text[position] < ASCII_END);
-         character = character_at(tokenizer, text, position, end)) {
-        position += character.byte_count;
-    }
-    return position;
-}
-
-/* Where the third split's match at position ends: position itself when no alternative matches there. */
-static size_t match_end(const struct text_tokenizer *tokenizer,
-			const unsigned char *text, size_t position, size_t end)
-{
-    const struct character first = character_at(tokenizer, text, position, end);
-    const size_t second_position = position + first.byte_count;
-    const struct character second = character_at(tokenizer, text, second_position, end);
-    if (text[position] < ASCII_END && (first.classes & SYMBOL) != 0 && (second.classes & LETTER) != 0 &&
-        text[second_position] < ASCII_END) {
-        return run_end(tokenizer, text, second_position, end, LETTER, true);                           /* A */
-    }
-    if ((first.classes & LETTER_OR_MARK) != 0) {
-        return run_end(tokenizer, text, position, end, LETTER_OR_MARK, false);                         /* B */
-    }
-    if ((first.classes & SYMBOL) == 0 && !is_line_break(text[position]) && (second.classes & LETTER_OR_MARK) != 0) {
-        return run_end(tokenizer, text, second_position, end, LETTER_OR_MARK, false);                  /* B */
-    }
-    const size_t symbols_begin = text[position] == ' ' && (second.classes & SYMBOL) != 0 ? second_position : position;
-    size_t match = run_end(tokenizer, text, symbols_begin, end, SYMBOL, false);                         /* C */
-    if (match > symbols_begin) {
-        while (match < end && is_line_break(text[match])) {
-            match++;
-        }
-        return match;
-    }
-    size_t space_end = position, last_character = position, last_line_break_end = position;
-    for (struct character character = first; (character.classes & WHITESPACE) != 0;
-         character = character_at(tokenizer, text, space_end, end)) {
-        last_character = space_end;
-        space_end += character.byte_count;
-        last_line_break_end = is_line_break(text[last_character]) ? space_end : last_line_break_end;
-    }
-    return last_line_break_end > position ? last_line_break_end                                         /* D */
-         : space_end == end || last_character == position ? space_end : last_character;                /* E, F */
-}
 
 static size_t slot_index(const struct text_tokenizer *tokenizer, uint64_t key)
 {
@@ -272,7 +129,8 @@ static size_t added_token_at(const struct text_tokenizer *tokenizer,
     return matched;
 }
 
-static MUST_CHECK result_status emit(struct encoder *encoder, uint32_t token_id)
+static MUST_CHECK result_status emit(struct tokenizer_encoder *encoder,
+				     uint32_t token_id)
 {
     if (encoder->token_count == encoder->token_id_capacity) {
 	    return STATUS_INVALID_ARGUMENT;
@@ -318,9 +176,8 @@ static void push_pair(const struct text_tokenizer *tokenizer,
     }
 }
 
-/* The BPE of one piece, its tokens emitted in order. */
-static MUST_CHECK result_status encode_piece(struct encoder *encoder,
-					     size_t begin, size_t end)
+result_status tokenizer_piece_encode(struct tokenizer_encoder *encoder,
+				     size_t begin, size_t end)
 {
 	const struct text_tokenizer *const tokenizer = encoder->tokenizer;
 	const size_t byte_count = end - begin;
@@ -385,80 +242,14 @@ static MUST_CHECK result_status encode_piece(struct encoder *encoder,
     return status;
 }
 
-/* The third split of a piece of the second: its matches, and the text between them, each through BPE. */
-static MUST_CHECK result_status encode_third_split(struct encoder *encoder,
-						   size_t position, size_t end)
-{
-	result_status status = STATUS_OK;
-	size_t gap_begin = position;
-	while (status == STATUS_OK && position < end) {
-		const size_t piece_end = match_end(
-			encoder->tokenizer, encoder->text, position, end);
-		if (piece_end == position) {
-			position += character_at(encoder->tokenizer,
-						 encoder->text, position, end)
-					    .byte_count;
-			continue;
-		}
-		status = gap_begin < position ?
-				 encode_piece(encoder, gap_begin, position) :
-				 STATUS_OK;
-		status = status == STATUS_OK ?
-				 encode_piece(encoder, position, piece_end) :
-				 status;
-		position = gap_begin = piece_end;
-	}
-	return status == STATUS_OK && gap_begin < end ?
-		       encode_piece(encoder, gap_begin, end) :
-		       status;
-}
-
-/* Text between two added tokens: the first split's groups of numbers, the second's runs, the third inside both. */
-static MUST_CHECK result_status encode_segment(struct encoder *encoder,
-					       size_t position, size_t end)
-{
-	const struct text_tokenizer *const tokenizer = encoder->tokenizer;
-	result_status status = STATUS_OK;
-	while (status == STATUS_OK && position < end) {
-		const struct character first =
-			character_at(tokenizer, encoder->text, position, end);
-		size_t piece_end = position + first.byte_count;
-		struct character next =
-			character_at(tokenizer, encoder->text, piece_end, end);
-		if ((first.classes & NUMBER) != 0) {
-			for (unsigned digits = 1; digits < DIGITS_PER_GROUP &&
-						  (next.classes & NUMBER) != 0;
-			     digits++) {
-				piece_end += next.byte_count;
-				next = character_at(tokenizer, encoder->text,
-						    piece_end, end);
-			}
-			status = encode_piece(encoder, position, piece_end);
-		} else {
-			while (next.byte_count > 0 &&
-			       (next.classes & NUMBER) == 0 &&
-			       (next.classes & SECOND_SPLIT) ==
-				       (first.classes & SECOND_SPLIT)) {
-				piece_end += next.byte_count;
-				next = character_at(tokenizer, encoder->text,
-						    piece_end, end);
-			}
-			status = encode_third_split(encoder, position,
-						    piece_end);
-		}
-		position = piece_end;
-	}
-    return status;
-}
-
 /* Added-token recognition scans the NEW text, choosing each boundary before this shortcut. Both endpoints agree with
  * the old segment, and every byte through its end must match. The three pre-splits depend only on this complete
  * segment (including their end/whitespace lookahead); BPE depends only on each resulting piece. Thus its ids are
  * identical. No ordinary word boundary, byte offset or guessed lookbehind is treated as a safe restart point.
  * If a changed suffix completes/lengthens an earlier added token, the new scan changes the segment endpoints
  * and this check misses. Rewriting records in order is safe: a record is read before it is replaced. */
-static MUST_CHECK result_status encode_cached_segment(struct encoder *encoder,
-						      size_t begin, size_t end)
+static MUST_CHECK result_status encode_cached_segment(
+	struct tokenizer_encoder *encoder, size_t begin, size_t end)
 {
 	struct tokenizer_cache *const cache = encoder->cache;
 	const uint32_t index = encoder->segment_count++;
@@ -483,7 +274,14 @@ static MUST_CHECK result_status encode_cached_segment(struct encoder *encoder,
 			encoder->token_count += count;
 		}
     } else {
-        status = encode_segment(encoder, begin, end);
+	    const struct text_tokenizer *const tokenizer = encoder->tokenizer;
+	    const struct tokenizer_class_view classes = {
+		    tokenizer->ascii_classes, tokenizer->class_block_of,
+		    tokenizer->class_blocks
+	    };
+	    const struct tokenizer_segment segment = { encoder->text, begin,
+						       end, &classes };
+	    status = tokenizer->pretokenizer->segment_encode(encoder, &segment);
     }
     if (recorded) {
         cache->segments[index] = (struct cached_segment){(uint32_t)begin, (uint32_t)end,
@@ -492,7 +290,7 @@ static MUST_CHECK result_status encode_cached_segment(struct encoder *encoder,
     return status;
 }
 
-static void cache_refresh(struct encoder *encoder, size_t length)
+static void cache_refresh(struct tokenizer_encoder *encoder, size_t length)
 {
 	struct tokenizer_cache *const cache = encoder->cache;
 	if (cache == NULL) {
@@ -547,18 +345,23 @@ encode_text(const struct text_tokenizer *tokenizer, const char *text,
 	}
         previous_end = trusted[index].end;
     }
-    struct encoder encoder = { .tokenizer = tokenizer,
-			       .text = (const unsigned char *)text,
-			       .token_ids = token_ids_out,
-			       .token_id_capacity = token_id_capacity,
-			       .cache = cache,
-			       .common_bytes = tokenizer_cache_common_prefix(
-				       cache, text, text_byte_count) };
+    struct tokenizer_encoder encoder = {
+	    .tokenizer = tokenizer,
+	    .text = (const unsigned char *)text,
+	    .token_ids = token_ids_out,
+	    .token_id_capacity = token_id_capacity,
+	    .cache = cache,
+	    .common_bytes =
+		    tokenizer_cache_common_prefix(cache, text, text_byte_count)
+    };
     size_t length = (size_t)text_byte_count, position = 0;
     bool is_valid = true;
     while (is_valid && position < length) {
-        position += encoder.text[position] < ASCII_END ? 1
-                  : sequence_length(encoder.text, position, length, &is_valid);
+	    position += encoder.text[position] < TOKENIZER_ASCII_END ?
+				1 :
+				tokenizer_sequence_length(encoder.text,
+							  position, length,
+							  &is_valid);
     }
     /* Chat rendering already validates UTF-8. Keeping its byte offsets exact avoids interpreting sanitized
      * replacement bytes as template output. Raw-prompt encoding retains its established replacement behavior. */
@@ -585,16 +388,21 @@ encode_text(const struct text_tokenizer *tokenizer, const char *text,
     if (!is_valid && sanitized == NULL) {
 	    return STATUS_OUT_OF_MEMORY;
     }
-    if (sanitized != NULL) {                                            /* every ill-formed subpart as U+FFFD */
-        size_t written = 0;
-        for (size_t source = 0, sequence = 0; source < length; source += sequence) {
-            sequence = sequence_length(encoder.text, source, length, &is_valid);
-            memcpy(sanitized + written, is_valid ? (const void *)(encoder.text + source) : REPLACEMENT_CHARACTER,
-                   is_valid ? sequence : REPLACEMENT_CHARACTER_BYTES);
-            written += is_valid ? sequence : REPLACEMENT_CHARACTER_BYTES;
-        }
-        encoder.text = sanitized;
-        length = written;
+    if (sanitized != NULL) { /* every ill-formed subpart as U+FFFD */
+	    size_t written = 0;
+	    for (size_t source = 0, sequence = 0; source < length;
+		 source += sequence) {
+		    sequence = tokenizer_sequence_length(encoder.text, source,
+							 length, &is_valid);
+		    memcpy(sanitized + written,
+			   is_valid ? (const void *)(encoder.text + source) :
+				      REPLACEMENT_CHARACTER,
+			   is_valid ? sequence : REPLACEMENT_CHARACTER_BYTES);
+		    written += is_valid ? sequence :
+					  REPLACEMENT_CHARACTER_BYTES;
+	    }
+	    encoder.text = sanitized;
+	    length = written;
     }
     result_status status = STATUS_OK;
     size_t segment_begin = 0;
@@ -864,20 +672,25 @@ static const char *fill_and_check(struct text_tokenizer *tokenizer,
     }
     const size_t class_count = (size_t)header->class_block_count *
 			       TOKENIZER_CLASS_BLOCK_CODE_POINTS;
+    const unsigned known = TOKENIZER_CLASS_GENERIC |
+			   tokenizer->pretokenizer->kind_classes;
     for (size_t index = 0; index < class_count; index++) {
-        const unsigned classes = tokenizer->class_blocks[index];
-	if ((classes & ~(unsigned)TOKENIZER_CLASS_ALL) != 0 ||
-	    ((classes & NUMBER) != 0 && (classes & SECOND_SPLIT) != 0)) {
-		return "a code point has known classes, never a number of the second split's range";
-	}
+	    if ((tokenizer->class_blocks[index] & ~known) != 0) {
+		    return "a code point has known classes";
+	    }
     }
-    return NULL;
+    return tokenizer->pretokenizer->tables_check(tokenizer->class_blocks,
+						 class_count);
 }
 
-result_status tokenizer_open(const void *tables, uint64_t table_byte_count,
+result_status
+tokenizer_open_pretokenizers(const void *tables, uint64_t table_byte_count,
+			     const struct pretokenizer *const *pretokenizers,
+			     uint32_t kind_count,
 			     struct text_tokenizer **tokenizer_out)
 {
 	if (tables == NULL || tokenizer_out == NULL ||
+	    (pretokenizers == NULL && kind_count != 0) ||
 	    (uintptr_t)tables % TOKENIZER_TABLES_ALIGNMENT != 0) {
 		return STATUS_INVALID_ARGUMENT;
 	}
@@ -891,6 +704,18 @@ result_status tokenizer_open(const void *tables, uint64_t table_byte_count,
 			       "the reserved words are zero" :
 			       NULL;
 	}
+	const struct pretokenizer *pretokenizer = NULL;
+	for (uint32_t index = 0;
+	     rule == NULL && pretokenizer == NULL && index < kind_count;
+	     index++) {
+		pretokenizer = pretokenizers[index]->tables_kind ==
+					       header->pretokenizer_kind ?
+				       pretokenizers[index] :
+				       NULL;
+	}
+	rule = rule != NULL || pretokenizer != NULL ?
+		       rule :
+		       "the pre-tokenizer kind is one this build reads";
 	rule = rule != NULL ? rule :
 	       header->format_version != TOKENIZER_TABLES_FORMAT_VERSION ||
 			       memcmp(header->magic, TOKENIZER_TABLES_MAGIC,
@@ -986,7 +811,8 @@ result_status tokenizer_open(const void *tables, uint64_t table_byte_count,
 		    .vocabulary_size = header->vocabulary_size,
 		    .longest_token_bytes = longest_token_bytes,
 		    .slot_shift = KEY_BITS - slot_bits,
-		    .slot_mask = ((uint64_t)1 << slot_bits) - 1
+		    .slot_mask = ((uint64_t)1 << slot_bits) - 1,
+		    .pretokenizer = pretokenizer
 	    };
 	    memset(tokenizer->slots, UINT8_MAX,
 		   ((size_t)1 << slot_bits) *
@@ -1007,4 +833,12 @@ result_status tokenizer_open(const void *tables, uint64_t table_byte_count,
 		    TOKENIZER_CLASS_BLOCK_CODE_POINTS;
     *tokenizer_out = tokenizer;
     return STATUS_OK;
+}
+
+result_status tokenizer_open(const void *tables, uint64_t table_byte_count,
+			     struct text_tokenizer **tokenizer_out)
+{
+	return tokenizer_open_pretokenizers(tables, table_byte_count,
+					    pretokenizer_list,
+					    pretokenizer_count, tokenizer_out);
 }

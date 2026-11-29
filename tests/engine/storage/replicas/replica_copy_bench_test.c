@@ -12,6 +12,7 @@
  * environment of the copy tests (ANEMONE_NATIVE_COPY_TEST_FIRST and _SECOND, the source in TMPDIR), it checks itself
  * (self_check) in folders of its own, which it removes. */
 #include "engine/storage/replicas/replica_prepare.h"
+#include "engine/storage/replicas/replicas.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -115,7 +116,7 @@ static bool target_gone(const char *folder)
 /* One bench: a source of bytes in source_folder, copied by workers to target_folders (':'-separated) twice. */
 static bool bench(uint64_t bytes, uint32_t workers, const char *source_folder,
 		  const char *target_folders, bool keep_source, bool pairs,
-		  char manifest_digest[STORAGE_PROFILE_KEY_BYTES])
+		  char manifest_digest[SHA256_HEX_BYTES])
 {
 	struct prepare_manifest *const manifest = calloc(1, sizeof(*manifest));
 	struct prepare_target targets[PREPARE_TARGETS_MOST];
@@ -250,8 +251,7 @@ static bool self_check(const char *first_parent, const char *second_parent)
 			 second_parent) < (int)sizeof(second);
 	const bool made = named && mkdtemp(source) != NULL &&
 			  mkdtemp(first) != NULL && mkdtemp(second) != NULL;
-	char single[STORAGE_PROFILE_KEY_BYTES],
-		paired[STORAGE_PROFILE_KEY_BYTES];
+	char single[SHA256_HEX_BYTES], paired[SHA256_HEX_BYTES];
 	const bool passed =
 		made &&
 		snprintf(folders, sizeof(folders), "%s:%s", first, second) <
@@ -280,7 +280,7 @@ int main(void)
 		*const second_parent =
 			getenv("ANEMONE_NATIVE_COPY_TEST_SECOND");
 	bool passed = true;
-	char digest[STORAGE_PROFILE_KEY_BYTES];
+	char digest[SHA256_HEX_BYTES];
 	if (size != NULL && source_folder != NULL && target_folders != NULL)
 		passed = bench(strtoull(size, NULL, BENCH_DECIMAL_BASE),
 			       workers_text != NULL ?

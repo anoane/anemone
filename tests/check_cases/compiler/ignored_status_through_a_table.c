@@ -1,5 +1,5 @@
 /* Must not compile: the status of a call through a table member is dropped. This is how every seam is called. */
-#include "anemone/status.h"
+#include "common/status.h"
 
 struct canary_operations {
 	MUST_CHECK result_status (*operation)(void);

@@ -16,18 +16,18 @@
  *       uint8  class_blocks[class_block_count][256]      the classes of a code point: enum tokenizer_class
  *       uint8  token_bytes[token_byte_count]
  *     tokenizer_open refuses with STATUS_CORRUPT_PACK, and one error line that names the rule,
- *     tables whose magic, version, reserved words or byte count are not the header's; a count of zero or above its
+ *     tables whose magic, version, reserved words or byte count are not the header's; a pre-tokenizer kind no
+ *     pre-tokenizer of the build reads; a count of zero or above its
  *     limit, the added tokens' bytes together among them (the trie that open builds has an edge for each byte); a
  *     token of no byte or of more than TOKENIZER_MAXIMUM_TOKEN_BYTES; a byte's token that is not
  *     that one byte; a merge of a token id out of range, whose result is not its two tokens one after the other,
  *     or whose pair comes twice; an added token out of range or listed twice; a class block out of range, a class
- *     bit it does not know, a code point that is a number and of the second split's range at once.
+ *     bit neither generic nor its kind's; then what its kind's tables_check refuses.
  *   - Encoding does what the reference does, step by step. The added tokens are found first, leftmost and then
  *     longest. (The reference looks twice, for its raw and its normalized added tokens; the converter proves that
  *     one look finds the same with this vocabulary, and the normalizer changes nothing.) The text between two of
- *     them is cut by the three splits of the pre-tokenizer, each applied to every piece of the one before: numbers
- *     in groups of up to three; runs of the second split's range; the third split's pattern, whose alternatives
- *     are rewritten by hand in tokenizer.c. A match and the text between two matches are pieces alike. Each piece
+ *     them, a segment, is cut into pieces by the tables' pre-tokenizer (struct pretokenizer below; the model's,
+ *     registered by the tables' kind word). Each piece
  *     is then byte-level BPE: of the pairs of neighbours that a merge joins, the one of lowest rank, the leftmost
  *     among equals, is merged, until none is left.
  *   - Text is UTF-8. A maximal subpart of a sequence that is not counts as one U+FFFD, as Python's
@@ -49,6 +49,7 @@
 #include <stdint.h>
 
 #include "common/status.h"
+#include "common/utf8.h" /* tokenizer_utf8_sequence_bytes */
 
 #define TOKENIZER_TABLES_MAGIC \
 	"ANEMTOKN" /* eight letters, no terminating zero */
@@ -56,7 +57,7 @@
 #define TOKENIZER_TABLES_FORMAT_VERSION 1
 #define TOKENIZER_TABLES_HEADER_BYTES 40
 #define TOKENIZER_TABLES_ALIGNMENT 8
-#define TOKENIZER_TABLES_RESERVED_WORDS 2
+#define TOKENIZER_TABLES_RESERVED_WORDS 1
 #define TOKENIZER_BYTE_VALUES 256
 #define TOKENIZER_CLASS_BLOCK_CODE_POINTS 256
 #define TOKENIZER_CLASS_BLOCK_COUNT \
@@ -77,16 +78,17 @@ enum tokenizer_merge_word {
 	TOKENIZER_MERGE_WORDS
 };
 
-/* The classes of a code point, as the pre-tokenizer's patterns read them; a code point has any number of them. */
+/* The classes of a code point, one byte each in the tables (the converter writes them); a code point has any number
+ * of them: the generic Unicode classes, and from TOKENIZER_CLASS_KIND_FIRST on bits whose meaning the tables'
+ * pre-tokenizer kind defines. */
 enum tokenizer_class {
 	TOKENIZER_CLASS_LETTER = 1, /* \p{L} */
 	TOKENIZER_CLASS_MARK = 2, /* \p{M} */
-	TOKENIZER_CLASS_NUMBER = 4, /* what the first split groups */
+	TOKENIZER_CLASS_NUMBER = 4, /* \p{N} */
 	TOKENIZER_CLASS_PUNCTUATION_OR_SYMBOL = 8, /* \p{P} or \p{S} */
 	TOKENIZER_CLASS_WHITESPACE = 16, /* \s */
-	TOKENIZER_CLASS_SECOND_SPLIT =
-		32, /* what the second split gathers into runs */
-	TOKENIZER_CLASS_ALL = 63
+	TOKENIZER_CLASS_KIND_FIRST = 32,
+	TOKENIZER_CLASS_GENERIC = 31
 };
 
 struct tokenizer_tables_header {
@@ -97,6 +99,7 @@ struct tokenizer_tables_header {
 	uint32_t added_token_count;
 	uint32_t class_block_count;
 	uint32_t token_byte_count;
+	uint32_t pretokenizer_kind; /* reserved word 0 before kinds: every older pack's tables are kind 0 */
 	uint32_t reserved_zero[TOKENIZER_TABLES_RESERVED_WORDS];
 };
 _Static_assert(sizeof(struct tokenizer_tables_header) ==
@@ -105,6 +108,39 @@ _Static_assert(sizeof(struct tokenizer_tables_header) ==
 
 struct text_tokenizer;
 struct tokenizer_cache;
+
+/* The pre-tokenizer contract. The tables' class view, filled once at open; tokenizer_classes.h holds the inline
+ * per-character helpers over it. */
+struct tokenizer_class_view {
+	const uint8_t *ascii_classes; /* the classes of code points below 128 */
+	const uint16_t *class_block_of;
+	const uint8_t *class_blocks;
+};
+/* One segment, text between two added tokens, handed to the pre-tokenizer once: text[position, end) */
+struct tokenizer_segment {
+	const unsigned char *text;
+	size_t position, end;
+	const struct tokenizer_class_view *classes;
+};
+struct tokenizer_encoder; /* the encode in progress */
+/* The BPE of one piece, text[begin, end) of the segment's text, its tokens emitted in order: the pre-tokenizer calls it
+ * for each piece it cuts, in order */
+MUST_CHECK result_status tokenizer_piece_encode(
+	struct tokenizer_encoder *encoder, size_t begin, size_t end);
+struct pretokenizer {
+	uint32_t tables_kind; /* the tables header's kind word it reads */
+	uint32_t kind_classes; /* the class bits it defines, from TOKENIZER_CLASS_KIND_FIRST on */
+	/* Once at tokenizer_open, after the generic checks: the rule tables of this kind break, or NULL */
+	const char *(*tables_check)(const uint8_t *class_blocks,
+				    size_t class_count);
+	/* The segment's pieces, each through tokenizer_piece_encode */
+	MUST_CHECK result_status (*segment_encode)(
+		struct tokenizer_encoder *encoder,
+		const struct tokenizer_segment *segment);
+};
+/* The build's pre-tokenizers, each model's in its PRETOKENIZERS order (model_list.c); their kinds are unique */
+extern const struct pretokenizer *const pretokenizer_list[];
+extern const uint32_t pretokenizer_count;
 
 /* Half-open byte range in the original UTF-8 text. Only a match wholly inside one trusted span may emit an
  * added-token id. Sorted, nonempty spans may touch but never overlap; touching spans remain distinct. */
@@ -161,6 +197,13 @@ MUST_CHECK result_status tokenizer_encode_cached_spans(
 MUST_CHECK result_status tokenizer_open(const void *tables,
 					uint64_t table_byte_count,
 					struct text_tokenizer **tokenizer_out);
+/* tokenizer_open against the kind_count pre-tokenizers given in place of the build's pretokenizer_list (the tests'
+ * own kinds, as model_registry_check_pretokenizers takes a list): the tables' kind must be one of them. NULL
+ * pretokenizers with a kind_count is STATUS_INVALID_ARGUMENT. */
+MUST_CHECK result_status tokenizer_open_pretokenizers(
+	const void *tables, uint64_t table_byte_count,
+	const struct pretokenizer *const *pretokenizers, uint32_t kind_count,
+	struct text_tokenizer **tokenizer_out);
 void tokenizer_close(struct text_tokenizer *tokenizer); /* accepts NULL */
 uint32_t tokenizer_vocabulary_size(
 	const struct text_tokenizer *tokenizer); /* 0 for NULL */
@@ -184,11 +227,5 @@ tokenizer_token_bytes(const struct text_tokenizer *tokenizer, uint32_t token_id,
 MUST_CHECK result_status
 tokenizer_byte_token(const struct text_tokenizer *tokenizer, uint32_t byte,
 		     uint32_t *token_out);
-
-/* The bytes of the UTF-8 sequence at text[position], and whether it is one; when it is not, the bytes of its maximal
- * subpart, which one U+FFFD stands for. 0, not one, for a position at or past end or a NULL argument. First users:
- * encode, and the chat template's check of the strings of its JSON. */
-uint32_t tokenizer_utf8_sequence_bytes(const char *text, size_t position,
-				       size_t end, bool *is_valid_out);
 
 #endif

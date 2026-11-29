@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "engine/library/bf16_linear/dense_linear.h"
+#include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_router_projection.h"
 #include "support/capture_reader.h"
 #include "support/capture_writer.h"
@@ -131,11 +132,11 @@ int main(int argument_count, char **arguments)
 				&backend_cuda_value, self.card.card,
 				&self.kernel),
 			STATUS_OK, "prepare M1 router kernel") &&
-		test_linear_expect_status(dense_linear_kernels_prepare(
-						  &backend_cuda_value,
-						  self.card.card, &self.dense),
-					  STATUS_OK,
-					  "prepare old dense control") &&
+		test_linear_expect_status(
+			dense_linear_kernels_prepare(
+				&backend_cuda_value, self.card.card,
+				DS41F_MODULE_DENSE_LINEAR, &self.dense),
+			STATUS_OK, "prepare old dense control") &&
 		test_linear_expect_status(
 			test_capture_writer_create(
 				TEST_CARD_TIMING_FORMS * CASES, &self.writer),

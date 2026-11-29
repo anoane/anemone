@@ -3,6 +3,7 @@
 #define TEST_STEP_PROGRAMS_H
 #include <stddef.h>
 #ifdef TEST_STEP_FIXTURE_IMPLEMENTATION
+#include "support/step_model_numbers.h"
 static void fixture_link(struct fixture *fixture)
 {
 	for (uint32_t program = 0; program < PROGRAMS; program++) {
@@ -205,7 +206,8 @@ static struct step_driver *driver_of(const struct fixture *fixture,
 	struct step_driver *driver = NULL;
 	expect_status(step_driver_create(&checked_backend, cards,
 					 fixture->pointers, program_count,
-					 engram, WAIT_LIMIT, &driver),
+					 engram, &test_step_model_numbers,
+					 WAIT_LIMIT, &driver),
 		      STATUS_OK, "the driver is made");
 	if (test_step_use_graphs) {
 		expect_status(step_graphs_prepare(driver), STATUS_OK,

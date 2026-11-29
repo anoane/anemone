@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #define TEST_STEP_FIXTURE_IMPLEMENTATION
 #include "support/step_fixture.h"
+#include "support/step_model_numbers.h"
 #include "support/step_programs.h"
 #include "support/step_interleaved.h"
 #include "engine/runtime/step/step_runs.h"
@@ -8,13 +9,15 @@
 
 #include <time.h>
 
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 #include "engine/runtime/step/step_driver.h"
 
 #define PIPELINE_DEPTH 3u
 #define PIPELINE_ROWS 2u
 #define PIPELINE_TOKEN_STRIDE 7u
 #define PIPELINE_REFUSALS 3u
+#define GRANULE_NOT_A_POWER_OF_TWO \
+	3u /* D10: a kept granule is a power of two */
 #define PIPELINE_LATE_REFUSALS 2u
 #define SNAPSHOT_ROWS 4u
 #define SNAPSHOT_CAPACITY 4096u
@@ -76,7 +79,8 @@ static void expect_refused(const struct fixture *fixture,
 	capture_begin();
 	expect_status(step_driver_create(&checked_backend, cards,
 					 fixture->pointers, PROGRAMS, engram,
-					 WAIT_LIMIT, &driver),
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      expected, what);
 	expect(capture_end() == TEST_LOG_EXPECTED_LINES(1u),
 	       "diagnostic error count or release silence");
@@ -96,7 +100,8 @@ static void expect_accepted(const struct fixture *fixture, const char *what)
 		test_host_memory_backend_staging_block_count();
 	expect_status(step_driver_create(&checked_backend, cards,
 					 fixture->pointers, PROGRAMS, engram,
-					 WAIT_LIMIT, &driver),
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OK, what);
 	step_driver_destroy(driver);
 	expect(test_host_memory_backend_work_count() == work_before &&
@@ -316,35 +321,61 @@ static void test_create_refusals(void)
 	cards[1] = second_card;
 	capture_begin();
 	expect_status(step_driver_create(NULL, cards, base.pointers, PROGRAMS,
-					 engram, WAIT_LIMIT, &driver),
+					 engram, &test_step_model_numbers,
+					 WAIT_LIMIT, &driver),
 		      STATUS_INVALID_ARGUMENT, "no backend");
 	expect_status(step_driver_create(&checked_backend, NULL, base.pointers,
-					 PROGRAMS, engram, WAIT_LIMIT, &driver),
+					 PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_INVALID_ARGUMENT, "no cards");
 	expect_status(step_driver_create(&checked_backend, cards, base.pointers,
-					 0, engram, WAIT_LIMIT, &driver),
+					 0, engram, &test_step_model_numbers,
+					 WAIT_LIMIT, &driver),
 		      STATUS_INVALID_ARGUMENT, "no program");
 	expect_status(step_driver_create(&checked_backend, cards, base.pointers,
-					 PROGRAMS, engram, 0, &driver),
+					 PROGRAMS, engram,
+					 &test_step_model_numbers, 0, &driver),
 		      STATUS_INVALID_ARGUMENT, "no wait");
+	expect_status(
+		step_driver_create(&checked_backend, cards, base.pointers,
+				   PROGRAMS, NULL, &test_step_model_numbers,
+				   WAIT_LIMIT, &driver),
+		STATUS_INVALID_ARGUMENT, "n-gram tables and no n-gram object");
 	expect_status(step_driver_create(&checked_backend, cards, base.pointers,
-					 PROGRAMS, NULL, WAIT_LIMIT, &driver),
-		      STATUS_INVALID_ARGUMENT,
-		      "n-gram tables and no n-gram object");
-	expect_status(step_driver_create(&checked_backend, cards, base.pointers,
-					 PROGRAMS, engram, WAIT_LIMIT, NULL),
+					 PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 NULL),
 		      STATUS_INVALID_ARGUMENT, "nowhere to answer");
 	struct backend_operations lacking = checked_backend;
 	lacking.download_begin = NULL;
-	expect_status(step_driver_create(&lacking, cards, base.pointers,
-					 PROGRAMS, engram, WAIT_LIMIT, &driver),
+	expect_status(step_driver_create(
+			      &lacking, cards, base.pointers, PROGRAMS, engram,
+			      &test_step_model_numbers, WAIT_LIMIT, &driver),
 		      STATUS_INVALID_ARGUMENT, "a backend without downloads");
+	expect_status(step_driver_create(&checked_backend, cards, base.pointers,
+					 PROGRAMS, engram, NULL, WAIT_LIMIT,
+					 &driver),
+		      STATUS_INVALID_ARGUMENT, "no model numbers");
+	for (uint32_t granule = 0; granule <= GRANULE_NOT_A_POWER_OF_TWO;
+	     granule += GRANULE_NOT_A_POWER_OF_TWO) {
+		struct step_model_numbers numbers = test_step_model_numbers;
+		numbers.kept_granule = granule;
+		expect_status(step_driver_create(&checked_backend, cards,
+						 base.pointers, PROGRAMS,
+						 engram, &numbers, WAIT_LIMIT,
+						 &driver),
+			      STATUS_INVALID_ARGUMENT,
+			      "a kept granule that is no power of two");
+	}
 	expect(capture_end() == TEST_LOG_EXPECTED_LINES(REFUSALS_OF_ARGUMENTS),
 	       "diagnostic error count or release silence");
 	expect(driver == NULL, "nothing is given");
 	test_host_memory_backend_fail_staging_allocation(1);
 	expect_status(step_driver_create(&checked_backend, cards, base.pointers,
-					 PROGRAMS, engram, WAIT_LIMIT, &driver),
+					 PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OUT_OF_MEMORY, "no staging memory");
 #if CHECKING_HOOKS_ENABLED
 	for (uint64_t reach = 1; reach <= FAULT_REACHES; reach++) {
@@ -352,7 +383,9 @@ static void test_create_refusals(void)
 		       "the fault is armed");
 		expect_status(step_driver_create(&checked_backend, cards,
 						 base.pointers, PROGRAMS,
-						 engram, WAIT_LIMIT, &driver),
+						 engram,
+						 &test_step_model_numbers,
+						 WAIT_LIMIT, &driver),
 			      STATUS_OUT_OF_MEMORY, "no host memory");
 		expect(fault_disarm() == reach,
 		       "the fault point was reached that often");
@@ -564,7 +597,8 @@ static void test_failures(void)
 				      &checked_backend, cards, fixture.pointers,
 				      answer->program_count,
 				      answer->has_engram ? engram : NULL,
-				      WAIT_LIMIT, &broken),
+				      &test_step_model_numbers, WAIT_LIMIT,
+				      &broken),
 			      STATUS_OK, answer->what);
 		failing_step(broken, STATUS_DEVICE_ERROR, false, answer->flags,
 			     answer->what);
@@ -575,6 +609,7 @@ static void test_failures(void)
 	struct step_driver *driver = NULL;
 	expect_status(step_driver_create(&checked_backend, cards,
 					 fixture.pointers, PROGRAMS, engram,
+					 &test_step_model_numbers,
 					 SHORT_WAIT_LIMIT, &driver),
 		      STATUS_OK, "a driver of short waits");
 	failing_step(driver, STATUS_TIMED_OUT, false, STEP_ROW_LOGITS,
@@ -677,7 +712,8 @@ static void test_pipeline(void)
 	fixture_build(&fixture, cards_open());
 	expect_status(step_driver_create(&test_host_memory_backend, cards,
 					 fixture.pointers, PROGRAMS, engram,
-					 WAIT_LIMIT, &driver),
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OK, "the driver is made");
 	capture_begin();
 	expect_status(step_pipeline_start(driver, 1), STATUS_INVALID_ARGUMENT,
@@ -737,7 +773,9 @@ static void test_pipeline(void)
 	unmarked.mark_follow = NULL;
 	driver = NULL;
 	expect_status(step_driver_create(&unmarked, cards, fixture.pointers,
-					 PROGRAMS, engram, WAIT_LIMIT, &driver),
+					 PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OK, "a driver on a backend without marks");
 	expect_status(step_pipeline_start(driver, PIPELINE_DEPTH), STATUS_OK,
 		      "its pipeline starts");
@@ -826,7 +864,9 @@ static void test_pipeline_early_areas(void)
 	context_text = "the step areas of a contiguous pipeline";
 	fixture_build(&fixture, cards_open());
 	expect_status(step_driver_create(&noting, cards, fixture.pointers,
-					 PROGRAMS, engram, WAIT_LIMIT, &driver),
+					 PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OK, "the driver is made");
 	expect_status(step_pipeline_start(driver, PIPELINE_DEPTH), STATUS_OK,
 		      "a pipeline starts");
@@ -893,7 +933,7 @@ static bool results_are_front(const struct step_row_result *results,
 	return is_front;
 }
 
-/* Front steps (model_seam.h), the programs' front their first two segments: a run of front rows has card 0's
+/* Front steps (model_program.h), the programs' front their first two segments: a run of front rows has card 0's
  * launches and card 1's first, the hand-offs behind them (the pool's entries go up to the last card), no result
  * (no token for a row); a step of whole rows behind it the model's results; the same in a pipeline. Refused: rows of
  * both kinds, a front row with logits, front rows where the programs have no front. */
@@ -961,7 +1001,8 @@ static void test_front_steps(void)
 	expect_status(
 		step_driver_create(&test_host_memory_backend, cards,
 				   fixture.pointers, PROGRAMS, engram,
-				   WAIT_LIMIT, &driver),
+				   &test_step_model_numbers, WAIT_LIMIT,
+				   &driver),
 		STATUS_OK,
 		"a driver on the backend itself: the pipeline's workers copy at once");
 	expect_status(step_pipeline_start(driver, FRONT_DEPTH), STATUS_OK,
@@ -992,7 +1033,8 @@ static void test_front_steps(void)
 	cards_close();
 }
 
-/* The wide program of the fixture (model_seam.h): the front of the thin program of 4 rows (its first two segments and
+/* The wide program of the fixture (model_program.h): the front of the thin program of 4 rows (its first two segments
+ * and
  * the hand-offs behind them) for front steps of WIDE_ROWS rows, a view on each of the two cards that run the front. */
 static void wide_program_build(const struct fixture *fixture,
 			       struct execution_program *wide,
@@ -1059,7 +1101,8 @@ static void test_wide_steps(void)
 	memcpy(expected, &header, sizeof(header));
 	memcpy(expected + STEP_BLOCK_BYTES_VALUE, rows, sizeof(rows));
 	expect_status(step_driver_create(&checked_backend, cards, programs,
-					 PROGRAMS + 1u, engram, WAIT_LIMIT,
+					 PROGRAMS + 1u, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
 					 &driver),
 		      STATUS_OK, "a driver takes the wide program");
 	const uint64_t work_before = test_host_memory_backend_work_count();
@@ -1098,7 +1141,8 @@ static void test_wide_steps(void)
 	step_driver_destroy(driver);
 	expect_status(step_driver_create(&test_host_memory_backend, cards,
 					 programs, PROGRAMS + 1u, engram,
-					 WAIT_LIMIT, &driver),
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OK, "a driver for a pipeline");
 	expect_status(step_pipeline_start(driver, FRONT_DEPTH), STATUS_OK,
 		      "a pipeline starts");
@@ -1112,13 +1156,15 @@ static void test_wide_steps(void)
 	wide_cards[1].views = NULL;
 	wide_cards[1].view_count = 0;
 	expect_status(step_driver_create(&checked_backend, cards, programs,
-					 PROGRAMS + 1u, engram, WAIT_LIMIT,
+					 PROGRAMS + 1u, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
 					 &driver),
 		      STATUS_INVALID_ARGUMENT,
 		      "a card of the front without its view");
 	wide_program_build(&fixture, &wide, wide_cards, &short_view);
 	expect_status(step_driver_create(&checked_backend, cards, programs,
-					 PROGRAMS + 1u, engram, WAIT_LIMIT,
+					 PROGRAMS + 1u, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
 					 &driver),
 		      STATUS_INVALID_ARGUMENT,
 		      "a view that holds fewer rows than the wide program's");
@@ -1130,7 +1176,7 @@ static void test_wide_steps(void)
 
 /* A full program beside the thin ones: all of the larger thin program but its last segment (the sampling card's) and
  * the hand-offs of rows behind its own last, which only that segment would read (step.h), of WIDE_ROWS rows, a view
- * on each card that runs launches (model_seam.h's FULL, without a head in this build). */
+ * on each card that runs launches (model_program.h's FULL, without a head in this build). */
 static void full_program_build(const struct fixture *fixture,
 			       struct execution_program *full,
 			       struct program_card_record *full_cards,
@@ -1184,7 +1230,8 @@ static void test_full_steps(void)
 	}
 	logits[WIDE_ROWS - 1u].flags = STEP_ROW_LOGITS;
 	expect_status(step_driver_create(&checked_backend, cards, programs,
-					 PROGRAMS + 1u, engram, WAIT_LIMIT,
+					 PROGRAMS + 1u, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
 					 &driver),
 		      STATUS_OK, "a driver takes the full program");
 	expect(step_chunk_rows(driver, PROGRAM_FULL, UINT32_MAX) == WIDE_ROWS &&
@@ -1222,7 +1269,8 @@ static void test_full_steps(void)
 	step_driver_destroy(driver);
 	expect_status(step_driver_create(&test_host_memory_backend, cards,
 					 programs, PROGRAMS + 1u, engram,
-					 WAIT_LIMIT, &driver),
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OK, "a driver for a pipeline");
 	expect_status(step_pipeline_start(driver, FRONT_DEPTH), STATUS_OK,
 		      "a pipeline starts");
@@ -1351,7 +1399,8 @@ static void test_rounds(bool is_interleaved)
 		fixture_build(&fixture, kernel);
 	}
 	expect_status(step_driver_create(&test_host_memory_backend, cards,
-					 programs, PROGRAMS, engram, WAIT_LIMIT,
+					 programs, PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
 					 &driver),
 		      STATUS_OK, "a driver for eager rounds");
 	rounds_run(driver, true, is_interleaved, eager);
@@ -1368,7 +1417,8 @@ static void test_rounds(bool is_interleaved)
 	}
 	driver = NULL;
 	expect_status(step_driver_create(&test_host_memory_backend, cards,
-					 programs, PROGRAMS, engram, WAIT_LIMIT,
+					 programs, PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
 					 &driver),
 		      STATUS_OK, "a driver for a pipeline");
 	expect_status(step_pipeline_start(driver, PIPELINE_DEPTH), STATUS_OK,
@@ -1598,7 +1648,7 @@ static void test_interleaved_pipeline(void)
 }
 
 /* The interleaved plan in a pipeline whose programs lease card 0's rows from its first visit to its second
- * (model_seam.h), on the gated backend with a short gate: card 0 embeds no later step before every earlier step of
+ * (model_program.h), on the gated backend with a short gate: card 0 embeds no later step before every earlier step of
  * other rows ran its second visit, though card 1 holds GATED_STEP back until it does (so the gate runs out), and each
  * step's results are the model's. A pipeline that ignored the lease would open the gate at once. */
 static void test_interleaved_lease(void)
@@ -1657,7 +1707,8 @@ static void test_pipeline_deadline(void)
 		test_host_memory_backend_staging_block_count();
 	interleaved_build(&made, cards_open());
 	expect_status(step_driver_create(&gated, cards, made.pointers, PROGRAMS,
-					 engram, SHORT_PIPELINE_WAIT, &driver),
+					 engram, &test_step_model_numbers,
+					 SHORT_PIPELINE_WAIT, &driver),
 		      STATUS_OK, "a driver of short waits");
 	expect_status(step_pipeline_start(driver, INTERLEAVED_DEPTH), STATUS_OK,
 		      "a pipeline starts");
@@ -1694,8 +1745,9 @@ static void test_interleaved_steps(void)
 	context_text = "a mirror sync that times out";
 	interleaved_build(&made, cards_open());
 	expect_status(step_driver_create(&checked_backend, cards, made.pointers,
-					 PROGRAMS, engram, SHORT_WAIT_LIMIT,
-					 &driver),
+					 PROGRAMS, engram,
+					 &test_step_model_numbers,
+					 SHORT_WAIT_LIMIT, &driver),
 		      STATUS_OK, "a driver of short waits");
 	for (uint32_t step = 0; step < INTERLEAVED_SYNC_STEP; step++) {
 		const uint32_t row_count =
@@ -1933,7 +1985,8 @@ static void test_arena_read(void)
 	expect_status(
 		step_driver_create(&test_host_memory_backend, cards,
 				   fixture.pointers, PROGRAMS, engram,
-				   WAIT_LIMIT, &driver),
+				   &test_step_model_numbers, WAIT_LIMIT,
+				   &driver),
 		STATUS_OK,
 		"a driver on the backend itself: the pipeline's workers copy at once");
 	expect_status(step_pipeline_start(driver, FRONT_DEPTH), STATUS_OK,
@@ -1958,7 +2011,9 @@ static void test_arena_read(void)
 	failing.download_begin = failing_download_begin;
 	driver = NULL;
 	expect_status(step_driver_create(&failing, cards, fixture.pointers,
-					 PROGRAMS, engram, WAIT_LIMIT, &driver),
+					 PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OK, "a driver whose downloads fail");
 	expect_status(step_arena_read(driver, 0, 0, 1, bytes),
 		      STATUS_DEVICE_ERROR, "a card's error fails the read");
@@ -2027,7 +2082,8 @@ static void test_arena_read_pieces(void)
 	expect(pattern != NULL && bytes != NULL, "the test's memory");
 	expect_status(step_driver_create(&test_host_memory_backend, cards,
 					 fixture.pointers, PROGRAMS, engram,
-					 WAIT_LIMIT, &driver),
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
 		      STATUS_OK, "a driver with card 0 not opened");
 	if (pattern != NULL && bytes != NULL && driver != NULL) {
 		expect_status(test_host_memory_backend.upload_begin(
@@ -2122,7 +2178,8 @@ static void test_device_rounds(void)
 			expect_status(step_driver_create(
 					      &test_host_memory_backend, cards,
 					      fixture.pointers, PROGRAMS,
-					      engram, WAIT_LIMIT, &driver),
+					      engram, &test_step_model_numbers,
+					      WAIT_LIMIT, &driver),
 				      STATUS_OK,
 				      "a driver with the device tail");
 			struct step_round round = { .sequence = UINT64_MAX };
@@ -2132,7 +2189,7 @@ static void test_device_rounds(void)
 			expect(round.sequence == UINT64_MAX,
 			       "the round output stays untouched on refusal");
 			expect(step_draft_positions(driver) ==
-					       DS41F_DRAFT_BLOCK &&
+					       TEST_MODEL_DRAFT_BLOCK &&
 				       step_draft_positions(NULL) == 0,
 			       "the device block's admitted size");
 			expect(step_run_last(fixture.pointers[0],
@@ -2206,7 +2263,7 @@ static void test_device_rounds(void)
 						       (int32_t)
 							       DEVICE_DRAFT_EMITTED &&
 					       round.proposal_count ==
-						       DS41F_DRAFT_BLOCK,
+						       TEST_MODEL_DRAFT_BLOCK,
 				       "the card's complete record returned");
 				uint32_t downloads = 0;
 				for (uint64_t work = before;

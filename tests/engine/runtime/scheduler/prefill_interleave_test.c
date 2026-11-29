@@ -13,6 +13,8 @@
 #include "engine/backend/fill_records.h"
 #include "engine/program/step_records.h"
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "support/engine_model_numbers.h"
 #include "support/host_memory_backend.h"
 #include "engine/library/prepare_checks.h"
 
@@ -305,7 +307,8 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		fixture->pointers[index] = &fixture->programs[index];
 	}
 	REQUIRE(step_driver_create(&test_host_memory_backend, &fixture->card,
-				   fixture->pointers, PROGRAMS, NULL, WAIT_NS,
+				   fixture->pointers, PROGRAMS, NULL,
+				   &test_step_model_numbers, WAIT_NS,
 				   &fixture->driver) == STATUS_OK);
 	if (depth > 1u)
 		REQUIRE(step_pipeline_start(fixture->driver, depth) ==
@@ -326,7 +329,8 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.prefill_decode_rounds = rounds,
 		.prefill_decode_waiters = waiters
 	};
-	REQUIRE(engine_create(fixture->driver, &description, THIN_ROWS,
+	REQUIRE(engine_create(fixture->driver, &description,
+			      &test_engine_model_numbers, THIN_ROWS,
 			      &fixture->engine) == STATUS_OK);
 }
 

@@ -50,6 +50,8 @@
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows_records.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/formats/pack/pack.h"
 #include "common/status.h"

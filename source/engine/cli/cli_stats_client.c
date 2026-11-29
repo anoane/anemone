@@ -241,7 +241,7 @@ static bool request_sent(int descriptor, const char *request, size_t length,
 }
 
 /* HTTP is bounded before parsing. This endpoint supplies Content-Length and never Transfer-Encoding. */
-static bool response_body(struct chat_buffer *response, size_t *body_begin_out,
+static bool response_body(struct byte_buffer *response, size_t *body_begin_out,
 			  size_t *body_length_out)
 {
 	char *const head_end = strstr(response->bytes, "\r\n\r\n");
@@ -306,7 +306,7 @@ static bool response_body(struct chat_buffer *response, size_t *body_begin_out,
 }
 
 result_status stats_client_fetch(const struct stats_client_options *options,
-				 struct chat_buffer *output)
+				 struct byte_buffer *output)
 {
 	if (options == NULL || output == NULL || !numeric_host(options->host) ||
 	    options->port == 0 || options->port > SERVER_MOST_PORT) {
@@ -343,7 +343,7 @@ result_status stats_client_fetch(const struct stats_client_options *options,
 				 STATUS_INPUT_OUTPUT_ERROR;
 	}
 	explicit_bzero(request, sizeof(request));
-	struct chat_buffer response = { 0 };
+	struct byte_buffer response = { 0 };
 	size_t body_begin = 0, body_length = 0;
 	while (status == STATUS_OK &&
 	       (body_begin == 0 || response.count < body_begin + body_length)) {
@@ -353,7 +353,7 @@ result_status stats_client_fetch(const struct stats_client_options *options,
 			status = STATUS_INPUT_OUTPUT_ERROR;
 			break;
 		}
-		char *const room = chat_buffer_room(
+		char *const room = byte_buffer_room(
 			&response, STATS_CLIENT_RECEIVE_BYTES + 1u);
 		if (room == NULL) {
 			status = STATUS_OUT_OF_MEMORY;
@@ -373,7 +373,7 @@ result_status stats_client_fetch(const struct stats_client_options *options,
 			break;
 		}
 		response.count += (size_t)received;
-		char *const terminator = chat_buffer_room(&response, 1);
+		char *const terminator = byte_buffer_room(&response, 1);
 		if (terminator == NULL) {
 			status = STATUS_OUT_OF_MEMORY;
 			break;
@@ -400,10 +400,10 @@ result_status stats_client_fetch(const struct stats_client_options *options,
 			document.end - document.begin);
 		response.count = document.end - document.begin;
 		response.bytes[response.count] = '\0';
-		chat_buffer_free(output);
+		byte_buffer_free(output);
 		*output = response;
 	} else {
-		chat_buffer_free(&response);
+		byte_buffer_free(&response);
 	}
 	return status;
 }
@@ -421,7 +421,7 @@ int stats_client_cli(int argument_count, char *const *arguments)
 	const bool is_tty = isatty(STDOUT_FILENO) != 0;
 	result_status status = STATUS_OK;
 	do {
-		struct chat_buffer json = { 0 }, text = { 0 };
+		struct byte_buffer json = { 0 }, text = { 0 };
 		status = stats_client_fetch(&options, &json);
 		uint32_t columns = LIVE_STATS_DEFAULT_COLUMNS;
 		struct winsize terminal = { 0 };
@@ -438,7 +438,7 @@ int stats_client_cli(int argument_count, char *const *arguments)
 						     live_stats_text)(
 				json.bytes, json.count, columns, is_tty, &text);
 		}
-		const struct chat_buffer *const view = options.is_json ? &json :
+		const struct byte_buffer *const view = options.is_json ? &json :
 									 &text;
 		if (status == STATUS_OK &&
 		    (fwrite(view->bytes, 1, view->count, stdout) !=
@@ -447,8 +447,8 @@ int stats_client_cli(int argument_count, char *const *arguments)
 		     fflush(stdout) != 0)) {
 			status = STATUS_INPUT_OUTPUT_ERROR;
 		}
-		chat_buffer_free(&json);
-		chat_buffer_free(&text);
+		byte_buffer_free(&json);
+		byte_buffer_free(&text);
 		if (!options.once && status == STATUS_OK &&
 		    poll(NULL, 0, (int)options.interval_ms) < 0 &&
 		    errno != EINTR) {

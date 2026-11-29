@@ -750,7 +750,7 @@ enum reader_replica {
 	READER_REPLICAS
 };
 
-/* Turbo load's reader (commands.c replicas_add): the source and, greedily, each replica that opens with those kept. */
+/* Turbo load's reader (cli_load.c replicas_add): the source and, greedily, each replica that opens with those kept. */
 static void reader_cases(void)
 {
 	char root[] = "/var/tmp/anemone-replica-search-reader-XXXXXX";

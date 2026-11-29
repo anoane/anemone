@@ -1,0 +1,6 @@
+# The engine's public interfaces that hold a model's word (DESIGN_v2 section 1.3 L5; ruling Q5), one a line:
+# <path> <text the token holds> <reason>
+source/engine/server/live_stats.c dspark the stats wire names dspark and dspark_tails_run and the modes[] words: a schema
+source/engine/cli/cli_options.c --draft=dspark the public knob value --draft=dspark
+source/engine/cli/cli_usage.c lookup|dspark|hybrid the usage line of the public knob value --draft=dspark
+generated/engine/cli/cli_knobs.inc dspark the knob catalogue's values of --draft (its help word)

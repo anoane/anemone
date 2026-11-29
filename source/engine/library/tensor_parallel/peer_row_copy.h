@@ -12,6 +12,7 @@
 #define PEER_ROW_COPY_H
 
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/arena_range.h"
 #include "peer_row_copy_records.h"
 
 struct head_offload_description {

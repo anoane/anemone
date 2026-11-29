@@ -29,13 +29,14 @@
 
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "common/hooks.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 #include "engine/runtime/speculation/draft_lookup.h"
 #include "engine/runtime/scheduler/scheduler_internal.h" /* the scripted drafter goes in the lookup drafter's place */
 #include "support/host_memory_backend.h"
 #include "support/serving_fixture.h"
 #include "support/stats_tables.h"
 #include "engine/runtime/step/step_driver.h"
+#include "support/engine_model_numbers.h"
 
 #define END TEST_SERVING_END_TOKEN
 #define CONTEXT 1024u                                 /* room for every token of every case */
@@ -108,7 +109,7 @@
 #define PIPELINE_DEPTH 6u
 #define SESSION_LIMIT 120u
 #define DEVICE_CONFIDENCE_POSITION 2u
-#define DEVICE_REJECTION_MASK ((1u << DS41F_DRAFT_BLOCK) - 1u)
+#define DEVICE_REJECTION_MASK ((1u << TEST_MODEL_DRAFT_BLOCK) - 1u)
 #define DEVICE_FULL_DEPTH_ANCHOR 30u             /* copy prompt20, k0/k1/k2/k4 rounds advance to anchor30 */
 #define SLOT_PROMPT_STRIDE 7u                           /* where a slot's prompt begins in the prompt */
 #define COPY_PERIOD 5u
@@ -499,8 +500,8 @@ static void test_refusals(struct inference_engine *engine)
     struct inference_engine *created = NULL;
     struct engine_description_record described = { 0 };
     context_text = "refusals";
-    expect(engine_create(NULL, &description, 1, &created) ==
-		   STATUS_INVALID_ARGUMENT,
+    expect(engine_create(NULL, &description, &test_engine_model_numbers, 1,
+			 &created) == STATUS_INVALID_ARGUMENT,
 	   "no driver");
     expect(engine_describe(engine, &described) == STATUS_OK &&
 		   strcmp(described.model_name, TEST_SERVING_MODEL) == 0 &&
@@ -508,6 +509,50 @@ static void test_refusals(struct inference_engine *engine)
 	   "the description given at create");
     expect(engine_describe(NULL, &described) == STATUS_INVALID_ARGUMENT,
 	   "describe without engine");
+    /* the model's numbers outside their bounds (struct engine_model_numbers), each alone, on the engine's driver */
+    static const struct engine_model_numbers wrong_numbers[] = {
+	    { .kept_granule = 3u, .kept_lag = 1u },
+	    { .kept_granule = 0, .kept_lag = 1u },
+	    { .kept_granule = 1u, .kept_lag = 0 },
+	    { .kept_granule = 1u, .kept_lag = UINT32_MAX },
+	    { .kept_granule = 1u,
+	      .kept_lag = 1u,
+	      .cone_layer_count = 0,
+	      .cone_rows = 1u },
+	    { .kept_granule = 1u,
+	      .kept_lag = 1u,
+	      .cone_layer_count = 2u,
+	      .cone_window_behind = 0,
+	      .cone_rows = 1u },
+	    { .kept_granule = 1u,
+	      .kept_lag = 1u,
+	      .cone_layer_count = 2u,
+	      .cone_window_behind = 3u,
+	      .cone_rows = 5u },
+	    { .kept_granule = 1u,
+	      .kept_lag = 1u,
+	      .cone_layer_count = STEP_ROW_CONE_MASK + 1u,
+	      .cone_window_behind = 1u,
+	      .cone_rows = STEP_ROW_CONE_MASK + 1u },
+	    { .kept_granule = 1u,
+	      .kept_lag = 1u,
+	      .cone_layer_count = STEP_ROW_CONE_MASK,
+	      .cone_window_behind = STEP_WIDE_MOST_ROWS,
+	      .cone_rows =
+		      1u + (STEP_ROW_CONE_MASK - 1u) * STEP_WIDE_MOST_ROWS },
+    };
+    for (size_t index = 0;
+	 index < sizeof(wrong_numbers) / sizeof(wrong_numbers[0]); index++) {
+	    expect(engine_create(engine->driver, &engine->description,
+				 &wrong_numbers[index], 1,
+				 &created) == STATUS_INVALID_ARGUMENT &&
+			   created == NULL,
+		   "model numbers outside their bounds");
+    }
+    expect(engine_create(engine->driver, &engine->description, NULL, 1,
+			 &created) == STATUS_INVALID_ARGUMENT &&
+		   created == NULL,
+	   "no model numbers");
     const struct generation_command_record sound =
 	    command_of(PROMPT_TOKENS, 1, 0);
     struct generation_command_record wrong[WRONG_COMMANDS];
@@ -886,7 +931,7 @@ static void test_sessions(void)
     test_serving_close();
 }
 
-/* The cone (model_seam.h's front steps), the fixture's of CONE rows: a prompt's rows before its last CONE and the
+/* The cone (model_program.h's front steps), the fixture's of CONE rows: a prompt's rows before its last CONE and the
  * margin run the front alone (the model's launch reads none of them, its state there untouched) and the tokens drawn
  * are the script's; a snapshot preserves its actual decoder boundary, so a continuation that keeps more than that
  * boundary reads its new token alone after loading and again after the next command. */
@@ -1506,10 +1551,10 @@ static void test_speculative_cancel(bool device)
 	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 	const uint32_t reference_count = command_events(
 		SPECULATIVE_CONTEXT, &command, NULL, reference, NULL);
-	test_serving_set_device_draft(device, DS41F_DRAFT_BLOCK);
-	test_serving_set_engine(1, device ? PIPELINE_DEPTH : 1u,
-				SPECULATIVE_ROWS,
-				device ? DS41F_DRAFT_BLOCK : DRAFT_POSITIONS);
+	test_serving_set_device_draft(device, TEST_MODEL_DRAFT_BLOCK);
+	test_serving_set_engine(
+		1, device ? PIPELINE_DEPTH : 1u, SPECULATIVE_ROWS,
+		device ? TEST_MODEL_DRAFT_BLOCK : DRAFT_POSITIONS);
 	struct inference_engine *const engine =
 		drafting_engine(SPECULATIVE_CONTEXT, NULL);
 	if (engine == NULL) {
@@ -1546,7 +1591,7 @@ static void test_speculative_cancel(bool device)
 	   "a command keeps what the session ran");
     count = events_until_final(engine, events);
     test_serving_close();
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
     next.new_token_ids = tokens;
     next.new_token_count = kept + NEW_TOKENS;
     next.kept_token_count = 0;
@@ -1590,9 +1635,9 @@ static void test_speculative_snapshot(bool device)
     next.new_token_ids = tokens + kept;
     next.new_token_count = NEW_TOKENS;
     next.kept_token_count = kept;
-    test_serving_set_device_draft(device, device ? 0 : DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(device, device ? 0 : TEST_MODEL_DRAFT_BLOCK);
     test_serving_set_engine(1, 1, SPECULATIVE_ROWS,
-			    device ? DS41F_DRAFT_BLOCK : DRAFT_POSITIONS);
+			    device ? TEST_MODEL_DRAFT_BLOCK : DRAFT_POSITIONS);
     drafted.pattern = DRAFT_WRONG_CYCLE;
     drafted.first_count = ROUND_INDICES;
     struct inference_engine *engine = drafting_engine(
@@ -1629,7 +1674,7 @@ static void test_speculative_snapshot(bool device)
 				anew, anew_count),
 	   "the continued command's events those of a command that reads all its tokens anew");
     test_serving_close();
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
     (void)close(descriptor);
 }
 
@@ -2086,7 +2131,7 @@ static void test_ring_exact_boundary(void)
 	static const uint32_t *const end_scripts[] = { end_script };
 	context_text = "the exact window-ring reuse boundary";
 	test_serving_set_function_model(false, 0);
-	test_serving_set_ring(DS41F_RING_SLOTS, DS41F_WINDOW);
+	test_serving_set_ring(TEST_MODEL_RING_SLOTS, TEST_MODEL_WINDOW);
 	for (uint32_t pipelined = 0; pipelined < TWO; pipelined++) {
 		for (uint32_t rejects = 0; rejects < TWO; rejects++) {
 			for (uint32_t past = 0; past < TWO; past++) {
@@ -2125,7 +2170,7 @@ static void test_ring_exact_boundary(void)
 				const uint32_t kept =
 					saved.reach_count - KEPT_LAG - past;
 				uint32_t drawn = NEVER_DRAWN;
-				expect(kept % SERVING_KEPT_GRANULE == 0 &&
+				expect(kept % TEST_KEPT_GRANULE == 0 &&
 					       kept_drawn(engine, kept,
 							  &drawn) ==
 						       (past != 0 ?
@@ -2192,7 +2237,7 @@ static void test_ring_lineage(void)
 		return;
 	}
     test_serving_set_function_model(true, 0);
-    test_serving_set_ring(DS41F_RING_SLOTS, DS41F_WINDOW);
+    test_serving_set_ring(TEST_MODEL_RING_SLOTS, TEST_MODEL_WINDOW);
     memcpy(ring_tokens, ring_prompt, LINEAGE_KEPT * sizeof(uint32_t));
     ring_tokens[LINEAGE_KEPT] = RING_TOKEN;
     const uint32_t fresh = fresh_drawn(ring_tokens, LINEAGE_KEPT + 1u);
@@ -2260,7 +2305,7 @@ static void test_ring_rejected(void)
 	struct session_state saved = { 0 };
 	context_text = "the window ring behind rejected rows";
 	test_serving_set_function_model(true, 0);
-	test_serving_set_ring(DS41F_RING_SLOTS, DS41F_WINDOW);
+	test_serving_set_ring(TEST_MODEL_RING_SLOTS, TEST_MODEL_WINDOW);
 	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, DRAFT_POSITIONS);
 	struct inference_engine *const engine =
 		drafting_engine(RING_CONTEXT, never_drawn_draft);
@@ -2279,17 +2324,16 @@ static void test_ring_rejected(void)
 	const bool is_whole = final.event_kind ==
 				      GENERATION_EVENT_FINISHED_AT_END_TOKEN &&
 			      drafted.last_count != 0 &&
-			      ran > SERVING_KEPT_LAG + SERVING_KEPT_GRANULE &&
-			      ran - SERVING_KEPT_LAG < BOUNDARY_PROMPT;
+			      ran > TEST_KEPT_LAG + TEST_KEPT_GRANULE &&
+			      ran - TEST_KEPT_LAG < BOUNDARY_PROMPT;
 	const uint32_t oldest =
-		is_whole ?
-			(ran - SERVING_KEPT_LAG + SERVING_KEPT_GRANULE - 1u) /
-				SERVING_KEPT_GRANULE * SERVING_KEPT_GRANULE :
-			SERVING_KEPT_GRANULE;
+		is_whole ? (ran - TEST_KEPT_LAG + TEST_KEPT_GRANULE - 1u) /
+				   TEST_KEPT_GRANULE * TEST_KEPT_GRANULE :
+			   TEST_KEPT_GRANULE;
 	expect(is_whole,
 	       "the end token drawn after rounds with rejected proposals");
 	for (uint32_t again = 0; again < TWO; again++) {
-		expect(kept_drawn(engine, oldest - SERVING_KEPT_GRANULE,
+		expect(kept_drawn(engine, oldest - TEST_KEPT_GRANULE,
 				  &refused) == STATUS_INVALID_ARGUMENT,
 		       again == 0 ?
 			       "a prefix a granule older than the lag allows is refused" :
@@ -2457,7 +2501,7 @@ static void test_device_rounds(bool fixed_depth, uint32_t block)
 					    (1u << expected_depth) - 1u),
 	       "device proposals rejected at every verified position; fixed policy covers all five");
 	test_serving_set_device_draft(false, block);
-	test_serving_set_device_block(DS41F_DRAFT_BLOCK);
+	test_serving_set_device_block(TEST_MODEL_DRAFT_BLOCK);
 }
 
 static void test_policy_event_identity(uint32_t mode)
@@ -2472,12 +2516,12 @@ static void test_policy_event_identity(uint32_t mode)
 		const struct generation_command_record command =
 			function_command(0, seed_case, SPECULATIVE_PROMPT,
 					 SPECULATIVE_LIMIT);
-		test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+		test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 		test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 		const uint32_t reference_count = command_events(
 			SPECULATIVE_CONTEXT, &command, NULL, reference, NULL);
 		test_serving_set_draft_policy(&policy, 0);
-		for (uint32_t block = DS41F_DRAFT_BLOCK;
+		for (uint32_t block = TEST_MODEL_DRAFT_BLOCK;
 		     block <= STEP_DRAFT_MOST; block++) {
 			test_serving_set_device_block(block);
 			test_serving_set_device_draft(true, block);
@@ -2492,8 +2536,8 @@ static void test_policy_event_identity(uint32_t mode)
 		}
 		test_serving_set_draft_policy(NULL, 0);
 	}
-	test_serving_set_device_block(DS41F_DRAFT_BLOCK);
-	test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+	test_serving_set_device_block(TEST_MODEL_DRAFT_BLOCK);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 /* Limits leave the final correction inside the command and context; draft writes are suppressed when five further
@@ -2510,14 +2554,14 @@ static void test_device_limits_and_sessions(void)
 			function_command(0, limit % SEED_CASES,
 					 SHORT_SPECULATIVE_PROMPT, limit);
 		context_text = "device draft: command and context limits";
-		test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+		test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 		test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 		const uint32_t reference_count =
 			command_events(SHORT_SPECULATIVE_CONTEXT, &command,
 				       NULL, reference[0], NULL);
-		test_serving_set_device_draft(true, DS41F_DRAFT_BLOCK);
+		test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
 		test_serving_set_engine(1, PIPELINE_DEPTH, SPECULATIVE_ROWS,
-					DS41F_DRAFT_BLOCK);
+					TEST_MODEL_DRAFT_BLOCK);
 		const uint32_t count = command_events(SHORT_SPECULATIVE_CONTEXT,
 						      &command, NULL, events[0],
 						      NULL);
@@ -2533,19 +2577,19 @@ static void test_device_limits_and_sessions(void)
                                               SESSION_LIMIT);
         }
         context_text = "device draft: four sessions";
-	test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 	test_serving_set_engine(SESSIONS, PIPELINE_DEPTH, SPECULATIVE_ROWS, 0);
         (void)sessions_run(context, commands, NULL, reference, reference_counts);
         test_serving_set_device_draft(true, DEVICE_CONFIDENCE_POSITION);
 	test_serving_set_engine(SESSIONS, PIPELINE_DEPTH, SPECULATIVE_ROWS,
-				DS41F_DRAFT_BLOCK);
+				TEST_MODEL_DRAFT_BLOCK);
 	(void)sessions_run(context, commands, NULL, events, counts);
         for (uint32_t slot = 0; slot < SESSIONS; slot++) {
             expect(events_match(events[slot], counts[slot], reference[slot], reference_counts[slot]),
                    "each device-drafting session preserves its entire event stream");
         }
     }
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 /* The copy model has no accidental end token. Put it at every token of a full-depth round, including its bonus draw,
@@ -2558,16 +2602,16 @@ static void test_device_end_positions(void)
 		function_command(0, 0, COPY_PROMPT, COPY_LIMIT);
 	command.new_token_ids = copy_prompt;
 	test_serving_set_function_model(true, COPY_PERIOD);
-	for (uint32_t index = 0; index <= DS41F_DRAFT_BLOCK; index++) {
+	for (uint32_t index = 0; index <= TEST_MODEL_DRAFT_BLOCK; index++) {
 		context_text = "device draft: end token within a round";
 		test_serving_set_function_end(DEVICE_FULL_DEPTH_ANCHOR + index);
-		test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+		test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 		test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 		const uint32_t reference_count = command_events(
 			SPECULATIVE_CONTEXT, &command, NULL, reference, NULL);
-		test_serving_set_device_draft(true, DS41F_DRAFT_BLOCK);
+		test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
 		test_serving_set_engine(1, PIPELINE_DEPTH, SPECULATIVE_ROWS,
-					DS41F_DRAFT_BLOCK);
+					TEST_MODEL_DRAFT_BLOCK);
 		const uint32_t count = command_events(
 			SPECULATIVE_CONTEXT, &command, NULL, events, NULL);
 		expect(events_match(events, count, reference,
@@ -2578,7 +2622,7 @@ static void test_device_end_positions(void)
 		       "end token at every round position preserves the complete event stream");
 	}
     test_serving_set_function_end(UINT32_MAX);
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 /* Confidence limits only proposal work; actual draft positions contribute to reach. A structurally valid wrong
@@ -2594,9 +2638,9 @@ static void test_device_policy_and_refusals(void)
 	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 	const uint32_t reference_count = command_events(
 		SPECULATIVE_CONTEXT, &command, NULL, reference, NULL);
-	test_serving_set_device_draft(true, DS41F_DRAFT_BLOCK);
+	test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
 	test_serving_set_device_confidence(DEVICE_CONFIDENCE_POSITION);
-	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, DS41F_DRAFT_BLOCK);
+	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, TEST_MODEL_DRAFT_BLOCK);
 	context_text = "device draft: confidence and reach";
 	struct inference_engine *engine =
 		drafting_engine(SPECULATIVE_CONTEXT, NULL);
@@ -2608,12 +2652,14 @@ static void test_device_policy_and_refusals(void)
 		struct session_state state;
 		expect(events_match(events, count, reference, reference_count),
 		       "confidence changes no emitted event");
-		const float scores[DS41F_DRAFT_BLOCK] = { 1.0f, 1.0f, -1.0f,
-							  1.0f, 1.0f };
-		const uint32_t selected = draft_depth(&engine->draft_policy,
-						      scores, DS41F_DRAFT_BLOCK,
-						      false);
-		expect(selected < DS41F_DRAFT_BLOCK && cursor->rounds > 1u &&
+		const float scores[TEST_MODEL_DRAFT_BLOCK] = { 1.0f, 1.0f,
+							       -1.0f, 1.0f,
+							       1.0f };
+		const uint32_t selected =
+			draft_depth(&engine->draft_policy, scores,
+				    TEST_MODEL_DRAFT_BLOCK, false);
+		expect(selected < TEST_MODEL_DRAFT_BLOCK &&
+			       cursor->rounds > 1u &&
 			       cursor->proposals <= cursor->rounds * selected,
 		       "confidence-derived expected cost bounds verified depth");
 		expect(engine_session_state(engine, 0, &state) == STATUS_OK &&
@@ -2638,18 +2684,18 @@ static void test_device_policy_and_refusals(void)
     }
     test_serving_close();
     context_text = "device draft: admission";
-    test_serving_set_device_draft(true, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
     test_serving_set_engine(1, 1, SPECULATIVE_ROWS, DRAFT_POSITIONS);
     expect(test_serving_open(SPECULATIVE_CONTEXT, scripts,
 			     sizeof(scripts) / sizeof(scripts[0]),
 			     &engine) == STATUS_INVALID_ARGUMENT,
 	   "depth above the trained block is refused");
-    test_serving_set_engine(SESSIONS, 1, SPECULATIVE_ROWS, DS41F_DRAFT_BLOCK);
+    test_serving_set_engine(SESSIONS, 1, SPECULATIVE_ROWS, TEST_MODEL_DRAFT_BLOCK);
     expect(test_serving_open(SPECULATIVE_CONTEXT, scripts,
 			     sizeof(scripts) / sizeof(scripts[0]),
 			     &engine) == STATUS_INVALID_ARGUMENT,
 	   "several device-drafting sessions need a pipeline");
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 /* Policies, hybrid switching and release statistics run through real flights and the keyed fixture drafter.
@@ -2667,7 +2713,7 @@ static void test_policy_statistics(void)
 			function_command(0, seed_case, SPECULATIVE_PROMPT,
 					 COPY_LIMIT);
 		test_serving_set_draft_policy(NULL, 0);
-		test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+		test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 		test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 		const uint32_t reference_count = command_events(
 			SPECULATIVE_CONTEXT, &command, NULL, reference, NULL);
@@ -2697,10 +2743,10 @@ static void test_policy_statistics(void)
 					hybrid != 0 ? DRAFT_DEFAULT_LOOKUP_MIN :
 						      0);
 				test_serving_set_device_draft(
-					true, DS41F_DRAFT_BLOCK);
+					true, TEST_MODEL_DRAFT_BLOCK);
 				test_serving_set_engine(1, PIPELINE_DEPTH,
 							SPECULATIVE_ROWS,
-							DS41F_DRAFT_BLOCK);
+							TEST_MODEL_DRAFT_BLOCK);
 				struct inference_engine *const engine =
 					drafting_engine(SPECULATIVE_CONTEXT,
 							NULL);
@@ -2856,7 +2902,7 @@ static void test_policy_statistics(void)
 					const uint32_t sampling_mode =
 						seed_case != 0 ? 1u : 0u;
 					for (uint32_t position = 0;
-					     position < DS41F_DRAFT_BLOCK;
+					     position < TEST_MODEL_DRAFT_BLOCK;
 					     position++) {
 						uint64_t verified = 0,
 							 reached = 0,
@@ -2904,7 +2950,7 @@ static void test_policy_statistics(void)
 						       "confidence outcomes equal the source counters");
 					}
 					expect(produced != 0 &&
-						       produced % DS41F_DRAFT_BLOCK ==
+						       produced % TEST_MODEL_DRAFT_BLOCK ==
 							       0,
 					       "all five produced scores counted, including unused tails");
 				}
@@ -2917,7 +2963,7 @@ static void test_policy_statistics(void)
 		}
     }
     test_serving_set_draft_policy(NULL, 0);
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 static engine_draft_function observed_device_draft;
@@ -3014,7 +3060,7 @@ static void test_learned_acceptance(void)
 		test_serving_close();
 	}
     test_serving_set_learned_acceptance(false);
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 /* draft_session_acceptance: the same command (device drafts missing at DEVICE_CONFIDENCE_POSITION) under the default
@@ -3030,12 +3076,12 @@ static void test_session_acceptance(void)
 	test_serving_set_draft_policy(NULL, 0);
 	const struct generation_command_record command =
 		function_command(0, 0, SPECULATIVE_PROMPT, COPY_LIMIT);
-	test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 	const uint32_t reference_count = command_events(
 		SPECULATIVE_CONTEXT, &command, NULL, reference, NULL);
 	test_serving_set_engine(1, PIPELINE_DEPTH, SPECULATIVE_ROWS,
-				DS41F_DRAFT_BLOCK);
+				TEST_MODEL_DRAFT_BLOCK);
 	for (uint32_t session = 0; session <= SESSION_ACCEPTANCE_LEVELS;
 	     session++) {
 		context_text = "session acceptance";
@@ -3115,7 +3161,7 @@ static void test_session_acceptance(void)
 		test_serving_close();
 	}
     test_serving_set_session_acceptance(0);
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 /* A misleading shared confidence table must not keep an always-correct request shallow. A following request on
@@ -3127,7 +3173,7 @@ static void test_session_position_policy(void)
 	const struct generation_command_record command =
 		function_command(0, 0, SPECULATIVE_PROMPT, SPECULATIVE_LIMIT);
 	test_serving_set_function_model(true, COPY_PERIOD);
-	test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 	const uint32_t reference_count = command_events(
 		SPECULATIVE_CONTEXT, &command, NULL, reference, NULL);
@@ -3141,12 +3187,12 @@ static void test_session_position_policy(void)
 			     bin++)
 				policy.acceptance[mode][position][bin] =
 					POSITION_POLICY_PROBABILITY;
-	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, DS41F_DRAFT_BLOCK);
+	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, TEST_MODEL_DRAFT_BLOCK);
 	test_serving_set_draft_policy(&policy, 0);
 	for (uint32_t session = SESSION_POSITION_LEVEL;
 	     session <= SESSION_COST_LEVEL; session++) {
 		test_serving_set_session_acceptance(session);
-		test_serving_set_device_draft(true, DS41F_DRAFT_BLOCK);
+		test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
 		struct inference_engine *const engine =
 			drafting_engine(SPECULATIVE_CONTEXT, NULL);
 		if (engine != NULL) {
@@ -3157,12 +3203,12 @@ static void test_session_position_policy(void)
 					    reference_count),
 			       "position learning preserves target events");
 			expect(engine->cursors[0].statistics.depth_rounds
-					       [DS41F_DRAFT_BLOCK] != 0,
+					       [TEST_MODEL_DRAFT_BLOCK] != 0,
 			       "a consistently correct request learns to verify the complete draft block");
 			if (session >= SESSION_SECOND_LEVEL &&
 			    session != SESSION_COST_LEVEL)
 				expect(engine->cursors[0].statistics.depth_rounds
-							       [DS41F_DRAFT_BLOCK] +
+							       [TEST_MODEL_DRAFT_BLOCK] +
 						       (session == SESSION_NATURAL_LEVEL ?
 								SESSION_NATURAL_EDGE_ROUNDS :
 								SESSION_DEPTH_EDGE_ROUNDS) >=
@@ -3199,7 +3245,7 @@ static void test_session_position_policy(void)
 				expect(!cursor->session_full_depth &&
 					       source->rounds >
 						       cursor->statistics.depth_rounds
-								       [DS41F_DRAFT_BLOCK] +
+								       [TEST_MODEL_DRAFT_BLOCK] +
 							       1u,
 				       "a request with poor middle drafts returns to the existing adaptive policy");
 			}
@@ -3214,7 +3260,7 @@ static void test_session_position_policy(void)
 						    reference_count),
 				       "natural second-position selection preserves target events");
 				expect(cursor->statistics.depth_rounds
-							       [DS41F_DRAFT_BLOCK] ==
+							       [TEST_MODEL_DRAFT_BLOCK] ==
 						       0 &&
 					       cursor->session_position_hits
 							       [SECOND_DRAFT_POSITION] ==
@@ -3230,7 +3276,7 @@ static void test_session_position_policy(void)
 	}
 	test_serving_set_session_acceptance(0);
 	test_serving_set_draft_policy(NULL, 0);
-	test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 /* --draft_start_economic: a command's first DSpark round at the policy's depth, not a forced probe of one draft; the
@@ -3246,15 +3292,15 @@ static void test_start_economic(void)
 	test_serving_set_draft_policy(&fixed, 0);
 	const struct generation_command_record command =
 		function_command(0, 0, SPECULATIVE_PROMPT, COPY_LIMIT);
-	test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 	const uint32_t reference_count = command_events(
 		SPECULATIVE_CONTEXT, &command, NULL, reference, NULL);
-	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, DS41F_DRAFT_BLOCK);
+	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, TEST_MODEL_DRAFT_BLOCK);
 	for (uint32_t economic = 0; economic < TWO; economic++) {
 		context_text = "start economic";
 		test_serving_set_start_economic(economic != 0);
-		test_serving_set_device_draft(true, DS41F_DRAFT_BLOCK);
+		test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
 		struct inference_engine *const engine =
 			drafting_engine(SPECULATIVE_CONTEXT, NULL);
 		if (engine == NULL) {
@@ -3273,7 +3319,7 @@ static void test_start_economic(void)
 	}
     test_serving_set_start_economic(false);
     test_serving_set_draft_policy(NULL, 0);
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 static void test_device_draft_probe_intervals(void)
@@ -3285,7 +3331,7 @@ static void test_device_draft_probe_intervals(void)
 	const struct generation_command_record command =
 		function_command(0, 1, SPECULATIVE_PROMPT, SPECULATIVE_LIMIT);
 	test_serving_set_function_model(true, COPY_PERIOD);
-	test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
 	const uint32_t reference_count = command_events(
 		SPECULATIVE_CONTEXT, &command, NULL, reference, NULL);
@@ -3299,10 +3345,11 @@ static void test_device_draft_probe_intervals(void)
 			test_serving_set_draft_policy(
 				&policy,
 				hybrid != 0 ? DRAFT_DEFAULT_LOOKUP_MIN : 0);
-			test_serving_set_device_draft(true, DS41F_DRAFT_BLOCK);
+			test_serving_set_device_draft(true,
+						      TEST_MODEL_DRAFT_BLOCK);
 			test_serving_set_engine(1, PIPELINE_DEPTH,
 						SPECULATIVE_ROWS,
-						DS41F_DRAFT_BLOCK);
+						TEST_MODEL_DRAFT_BLOCK);
 			context_text =
 				"bounded DSpark probes with and without continuous lookup";
 			struct inference_engine *const engine =
@@ -3342,7 +3389,7 @@ static void test_device_draft_probe_intervals(void)
 		}
     }
     test_serving_set_draft_policy(NULL, 0);
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 static void test_hybrid_match_length(void)
@@ -3356,12 +3403,12 @@ static void test_hybrid_match_length(void)
 		0, 0, sizeof(tokens) / sizeof(tokens[0]), TWO + 1u);
 	command.new_token_ids = tokens;
 	test_serving_set_function_model(true, 1);
-	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, DS41F_DRAFT_BLOCK);
+	test_serving_set_engine(1, 1, SPECULATIVE_ROWS, TEST_MODEL_DRAFT_BLOCK);
 	for (uint32_t minimum = NGRAM_LEAST;
 	     minimum <= DRAFT_DEFAULT_LOOKUP_MIN; minimum++) {
 		context_text = "hybrid requires the configured suffix length";
 		test_serving_set_draft_policy(NULL, minimum);
-		test_serving_set_device_draft(true, DS41F_DRAFT_BLOCK);
+		test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
 		struct inference_engine *const engine =
 			drafting_engine(SPECULATIVE_CONTEXT, NULL);
 		if (engine != NULL) {
@@ -3431,7 +3478,7 @@ static void test_hybrid_match_length(void)
 		   "an observed rejection never installs a blind cooldown when confidence still predicts gain");
     }
     test_serving_close();
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
     context_text = "calibration still gates a one-proposal budget after a successful probe";
     test_serving_set_engine(1, 1, TWO, 0);
     command = function_command(0, 1, SPECULATIVE_PROMPT, COPY_LIMIT);
@@ -3440,7 +3487,7 @@ static void test_hybrid_match_length(void)
     draft_policy_default(&policy);
     policy.threshold = DRAFT_PROBABILITY_SCALE;
     test_serving_set_draft_policy(&policy, 0);
-    test_serving_set_device_draft(true, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
     test_serving_set_engine(1, 1, TWO, 1);
     struct inference_engine *const narrow_engine =
 	    drafting_engine(SPECULATIVE_CONTEXT, NULL);
@@ -3467,7 +3514,7 @@ static void test_hybrid_match_length(void)
     }
     test_serving_close();
     test_serving_set_draft_policy(NULL, 0);
-    test_serving_set_device_draft(false, DS41F_DRAFT_BLOCK);
+    test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
 struct live_wait_fixture {
@@ -3770,10 +3817,11 @@ static void run_engine_cases(bool metrics_enabled)
         copy_prompt[index] = index % COPY_PERIOD + 1u;
     }
     for (uint32_t index = 0; index < RING_CONTEXT; index++) {
-	    ring_prompt[index] = (index * RING_PROMPT_STRIDE +
-				  index / DS41F_RING_SLOTS * RING_PROMPT_TURN +
-				  RING_PROMPT_FIRST) %
-				 BYTE_VALUES;
+	    ring_prompt[index] =
+		    (index * RING_PROMPT_STRIDE +
+		     index / TEST_MODEL_RING_SLOTS * RING_PROMPT_TURN +
+		     RING_PROMPT_FIRST) %
+		    BYTE_VALUES;
     }
     for (uint32_t index = 0; index < DECOY_PROMPT; index++) {
         decoy_prompt[index] = decoy_block[index % DECOY_PERIOD];
@@ -3814,7 +3862,7 @@ static void run_engine_cases(bool metrics_enabled)
     test_ring_exact_boundary();
     test_ring_lineage();
     test_ring_rejected();
-    for (uint32_t block = DS41F_DRAFT_BLOCK; block <= STEP_DRAFT_MOST;
+    for (uint32_t block = TEST_MODEL_DRAFT_BLOCK; block <= STEP_DRAFT_MOST;
 	 block++) {
 	    test_device_rounds(false, block);
     }
@@ -3833,7 +3881,7 @@ static void run_engine_cases(bool metrics_enabled)
     fixed_policy.depth_policy = DRAFT_DEPTH_FIXED;
     test_serving_set_draft_policy(&fixed_policy, 0);
     test_speculative_rounds();
-    for (uint32_t block = DS41F_DRAFT_BLOCK; block <= STEP_DRAFT_MOST;
+    for (uint32_t block = TEST_MODEL_DRAFT_BLOCK; block <= STEP_DRAFT_MOST;
 	 block++) {
 	    test_device_rounds(true, block);
     }

@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * ds41f_options.h: DeepSeek-V4.1-Flash's option state: the values of its own knobs (map_options' model rows), which
+ * the cli's scan sets and the model's units read.
+ */
+#ifndef DS41F_OPTIONS_H
+#define DS41F_OPTIONS_H
+
+#include <stdint.h>
+
+#include "common/option_table.h"
+#include "models/model_options.h"
+
+#define DS41F_DEFAULT_BATCH_GROUPED_ROWS 16u /* --batch_grouped_rows */
+#define DS41F_DEFAULT_OTHER_BATCH_CORE_ONCE \
+	2u /* --batch_core_once off TP4_EXL3 */
+#define DS41F_DEFAULT_BATCH_CORE_ONCE \
+	3u /* step-wide pools, then deferred compressor slot retention */
+#define DS41F_DEFAULT_BATCH_DRAFT_WIDE \
+	3u /* target-independent draft walk over complete verifier blocks */
+#define DS41F_EXL3_EXPERT_REFERENCE_PARTS 4u
+extern uint32_t ds41f_tp_code_wire;
+extern uint32_t ds41f_tp_attention_owner;
+extern uint32_t ds41f_tp_head_shards;
+extern uint32_t ds41f_tp_draft_shards;
+extern uint32_t ds41f_tp_draft_layers;
+extern uint32_t ds41f_tp_head_stream;
+extern uint32_t ds41f_original_dense_staged;
+extern uint32_t ds41f_original_head_offload;
+extern uint32_t ds41f_original_wide_experts;
+extern uint32_t ds41f_original_chunk_core;
+extern uint32_t ds41f_original_batch;
+extern uint32_t ds41f_batch_core_once;
+extern uint32_t ds41f_official_hc_rows;
+extern uint32_t ds41f_official_reference;
+extern uint32_t ds41f_tp_wire_bf16;
+#define DS41F_DEAD_ROWS_TRIMMED \
+	2u /* --prefill_dead_halves: the sums' copies of the rows the cone reads alone too */
+extern uint32_t ds41f_tp_exact_dense;
+extern uint32_t ds41f_exl3_fast_products;
+extern uint32_t ds41f_exl3_wide_entry;
+extern uint32_t ds41f_exl3_tc_moe;
+extern uint32_t ds41f_exl3_tc_product_blocks;
+extern uint32_t ds41f_exl3_expert_rotation;
+extern uint32_t ds41f_tp_head_mma;
+extern uint32_t ds41f_tp_trunk_mma;
+extern uint32_t ds41f_tp_trunk_mma_fused;
+extern uint32_t ds41f_tp_trunk_mma_thin_splits;
+extern uint32_t ds41f_tp_router_mma;
+extern uint32_t ds41f_tp_gather_balance;
+extern uint32_t ds41f_tp_pool_chunk;
+extern uint32_t ds41f_tp_pool_gather;
+extern uint32_t ds41f_tp_router_first_whole;
+extern uint32_t ds41f_exl3_tcp_two_blocks;
+extern uint32_t ds41f_tp_queries_piece;
+extern uint32_t ds41f_tp_index_span;
+extern uint32_t ds41f_tp_core_compact_halves;
+extern uint32_t ds41f_dense_skinny_bf16;
+extern uint32_t ds41f_dense_skinny_f32;
+extern uint32_t ds41f_dense_staged;
+extern uint32_t ds41f_tp_graph_parts;
+extern uint32_t ds41f_tp_ordered_wide;
+extern uint32_t ds41f_tp_graph_branches;
+extern uint32_t ds41f_tp_piece_rings;
+extern uint32_t ds41f_tp_trunk_shape_slices;
+extern uint32_t ds41f_tp_bf16_slab_rings;
+extern uint32_t ds41f_tp_wide_exchange;
+extern uint32_t ds41f_tp_split_overlap;
+extern uint32_t ds41f_tp_split_least_rows;
+extern uint32_t ds41f_tp_launch_trims;
+extern uint32_t ds41f_tp_full_split_overlap;
+extern uint32_t ds41f_tp_chunk_core;
+extern uint32_t ds41f_tp_replicated_embedding;
+extern uint32_t ds41f_batch_draft_rows;
+extern uint32_t ds41f_batch_wide_head;
+extern uint32_t ds41f_batch_context_slabs;
+extern uint32_t ds41f_batch_thin_bits;
+extern uint32_t ds41f_batch_grouped_rows;
+extern uint32_t ds41f_batch_tc_paired;
+extern uint32_t ds41f_batch_draft_slots_head;
+extern uint32_t ds41f_batch_row_sets;
+extern uint32_t ds41f_tp_front_branch;
+extern uint32_t ds41f_tp_core_heads;
+extern uint32_t ds41f_tp_decode_round_once;
+extern uint32_t ds41f_draft_bf16_rows;
+extern uint32_t ds41f_batch_draft_wide;
+extern uint32_t ds41f_draft_bf16_operands;
+extern uint32_t ds41f_tp_ring_column_owners;
+extern uint32_t ds41f_exl3_expert_parts;
+extern uint32_t ds41f_prefill_dead_halves;
+extern uint32_t ds41f_prefill_tail_overlay;
+extern uint32_t ds41f_prefill_tail_sets;
+
+#define DS41F_MOST_BATCH_GROUPED_ROWS 48u
+#define DS41F_TC_PRODUCT_BLOCKS_MOST \
+	592u /* eight product blocks per CMP multiprocessor */
+#define DS41F_DENSE_SKINNY_MOST_OUTPUTS \
+	8u /* --dense_skinny_bf16: the widest stamped wide form (dense_linear.h) */
+#define DS41F_MOST_CORE_HEADS 64u
+#define DS41F_MOST_BATCH_ROW_SETS 24u
+#define DS41F_EXL3_EXPERT_OPTIONAL_PARTS 8u
+
+#define DS41F_LEAST_MEASURED_BATCH_CORE_ONCE \
+	2u /* measured menu: step-wide window and core, with optional pools */
+#define DS41F_TAIL_LONG_WIDE_ROWS \
+	2048u /* --prefill_tail_rows=320's default (ri03), 448's (gsk01: identical, the 2K cell
+				     1,696 -> 1,722 tok/s, cold prefill 3,798 -> 3,818) with 2,048-row chunks */
+#define DS41F_PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS 1024u
+#define DS41F_TAIL_LEAST_WIDE_ROWS \
+	1024u /* the tail programs' least wide rows */
+#define DS41F_NUMBER_OPTIONS 69u /* its rows of the cli's number options */
+extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
+#define DS41F_CORE_HEADS_STEP \
+	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */
+/* Its refusal groups (model_options.h's model_refusals), each evaluated by parse_arguments where its rows stood among
+ * the engine's: its dense staging, its original TP4_PRO recipes, its BATCH row sets and core tile, its TP and EXL3
+ * recipes, and capture's scope */
+uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
+				struct parse_refusal *refusals_out,
+				uint32_t capacity);
+uint32_t ds41f_recipe_refusals(const struct engine_option_values *values,
+			       struct parse_refusal *refusals_out,
+			       uint32_t capacity);
+uint32_t ds41f_tile_refusals(const struct engine_option_values *values,
+			     struct parse_refusal *refusals_out,
+			     uint32_t capacity);
+uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
+			       struct parse_refusal *refusals_out,
+			       uint32_t capacity);
+uint32_t ds41f_capture_refusals(const struct engine_option_values *values,
+				struct parse_refusal *refusals_out,
+				uint32_t capacity);
+/* and --prefill_prefix_stable's recipe; its written groups (model_written_refusals): a BATCH serve's sessions, the
+ * exact reference on TP4_EXL3, and the head offload's and the exact reference's recipes */
+uint32_t ds41f_prefix_refusals(const struct engine_option_values *values,
+			       struct parse_refusal *refusals_out,
+			       uint32_t capacity);
+uint32_t
+ds41f_batch_sessions_refusals(const struct engine_option_values *values,
+			      struct parse_refusal_written *refusals_out,
+			      uint32_t capacity);
+uint32_t
+ds41f_exl3_reference_refusals(const struct engine_option_values *values,
+			      struct parse_refusal_written *refusals_out,
+			      uint32_t capacity);
+uint32_t ds41f_reference_refusals(const struct engine_option_values *values,
+				  struct parse_refusal_written *refusals_out,
+				  uint32_t capacity);
+
+/* Its entry's options part (models/model_options.h) */
+extern const struct model_options_operations ds41f_options_operations;
+
+#endif

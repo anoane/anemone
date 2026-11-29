@@ -22,7 +22,7 @@
  *       is above 0), the position and the state's bytes at the row's position and the TEST_BATCH_WINDOW - 1 (or
  *       test_batch_set_ring's window - 1) before it (0 before position 0), which is the end token one time in
  *       TEST_BATCH_END_ODDS, else a byte.
- *   - test_batch_set_cone, before an open: its programs carry a front (model_seam.h) of one launch before the
+ *   - test_batch_set_cone, before an open: its programs carry a front (model_program.h) of one launch before the
  *     model's, which follows the rows' positions for the scripts and computes nothing, and a cone of cone_rows rows,
  *     which the engine's description names (0, the default: no front). test_batch_rows_seen counts the rows the
  *     model's launch read since the open.
@@ -31,7 +31,8 @@
  *     TEST_BATCH_END_TOKEN "<END>" and TEST_BATCH_REASONING_BEGIN_TOKEN "<think>": no merge, one block of no
  *     class. The caller frees them.
  *   - test_batch_set_interleaved, before an open: with a depth (2 to STEP_PIPELINE_MOST) the programs run
- *     on two cards, card 0 visited twice a step (model_seam.h's visits) in a pipeline of that depth: card 0 puts each
+ *     on two cards, card 0 visited twice a step (model_program.h's visits) in a pipeline of that depth: card 0 puts
+ *     each
  *     row's token plus position down, card 1 holds them to its own rows and adds one, card 0's model holds what comes
  *     back to its rows of the step (a visit that read another step's rows faults); no front. 0, the default: the one
  *     card. test_batch_set_fault_position: the model faults on a row at that position (UINT32_MAX: none; an open

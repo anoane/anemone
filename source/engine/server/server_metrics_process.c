@@ -212,7 +212,7 @@ static bool process_stat(uint64_t values[PROCESS_STAT_LAST_FIELD + 1u])
 	return true;
 }
 
-result_status server_metrics_process(struct chat_buffer *output)
+result_status server_metrics_process(struct byte_buffer *output)
 {
 	if (output == NULL)
 		return STATUS_INVALID_ARGUMENT;
@@ -274,7 +274,7 @@ result_status server_metrics_process(struct chat_buffer *output)
 		if (output->capacity != 0 &&
 		    (size_t)count > output->capacity - output->count)
 			return STATUS_OUT_OF_MEMORY;
-		chat_buffer_write(output, line, (size_t)count);
+		byte_buffer_write(output, line, (size_t)count);
 	}
 	return output->is_short ? STATUS_OUT_OF_MEMORY : STATUS_OK;
 }

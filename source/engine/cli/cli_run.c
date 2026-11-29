@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_run.c: run_program and its step helpers (split from commands.c by whole items).
+ * cli_run.c: run_program and its step helpers.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -15,11 +15,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/model_prompt.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
@@ -28,10 +26,14 @@
 #include "engine/storage/io/local_device.h"
 #include "engine/storage/profile/storage_profile.h"
 #include "engine/storage/autotune/storage_autotune.h"
+#include "engine/storage/autotune/storage_autotune_load.h"
+#include "engine/engram/engram_autotune.h"
+#include "engine/engram/engram_profile.h"
 #include "engine/server/server.h"
 #include "engine/runtime/placement/session_fit.h"
 #include "cli_stats_client.h"
 #include "cli_policy.h"
+#include "engine/topology/gpu_splits.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
@@ -47,16 +49,14 @@
 #include "common/json.h"
 #include "engine/engram/engram_step.h"
 #include "engine/engram/engram_hot.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
-#include "commands.h"
+#include "cli.h"
 #include "cli_golden_capture.h"
 
-#include "cli_internal.h"
-#include "models/deepseek_v41_flash/options/ds41f_option_texts.h"
-#include "models/deepseek_v41_flash/plan/ds41f_state_dump.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_plan.h"
+#include "cli_state.h"
+#include "models/model_tensor.h"
+#include "models/model_head_offload.h"
+#include "models/model_encoder.h"
+#include "engine/topology/machine_topology.h"
 
 #define BYTES_PER_GIB 1073741824.0
 #define SALT_OFFSET \
@@ -96,36 +96,10 @@ bool step_failed(const char *step_name, result_status status)
 	return status != STATUS_OK;
 }
 
-/* Select descriptions only: a PRO is skipped without opening its CUDA arena. */
-MUST_CHECK static result_status
-exl3_card_order_prepare(const struct backend_operations *backend,
-			uint32_t found)
-{
-	uint32_t selected[DS41F_TP4_RANKS], count = 0;
-	for (uint32_t ordinal = 0; ordinal < found; ordinal++) {
-		struct card_description_record description = { 0 };
-		const result_status status =
-			backend->card_describe(ordinal, &description);
-		if (status != STATUS_OK)
-			return status;
-		if (description.arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
-		    strstr(description.name, "CMP") == NULL)
-			continue;
-		if (count == DS41F_TP4_RANKS)
-			return STATUS_UNSUPPORTED;
-		selected[count++] = ordinal;
-	}
-	if (count != DS41F_TP4_RANKS)
-		return STATUS_UNSUPPORTED;
-	(void)memcpy(card_order, selected, sizeof(selected));
-	card_count = count;
-	return STATUS_OK;
-}
-
 /* The cards a serve takes, as backend numbers and describes them (run_program's backend_cuda_value; a test's
- * stand-in of the workstation): with no --card_order every card in the backend's order, TP4_EXL3 its four CMPs
- * (exl3_card_order_prepare), each described into descriptions; refused for no card, more than BACKEND_MAXIMUM_CARDS or
- * a --card_order card the backend does not have. */
+ * stand-in of the workstation): with no --card_order the split's cards (gpu_split_cards_select: every card in the
+ * backend's order, TP4_EXL3 its four CMPs), each described into descriptions; refused for no card, more than
+ * BACKEND_MAXIMUM_CARDS or a --card_order card the backend does not have. */
 MUST_CHECK result_status
 serve_cards_describe(const struct backend_operations *backend)
 {
@@ -137,15 +111,10 @@ serve_cards_describe(const struct backend_operations *backend)
 		/* No card to load onto, or more cards than these arrays hold. */
 		status = STATUS_UNSUPPORTED;
 	}
-	if (status == STATUS_OK && every_card_is_taken &&
-	    execution_placement == GPU_SPLIT_TP4_EXL3)
-		status = exl3_card_order_prepare(backend, cards_found);
-	for (; status == STATUS_OK && every_card_is_taken &&
-	       execution_placement != GPU_SPLIT_TP4_EXL3 &&
-	       card_count < cards_found;
-	     card_count++) {
-		card_order[card_count] = card_count;
-	}
+	if (status == STATUS_OK && every_card_is_taken)
+		status = gpu_split_cards_select(
+			&gpu_splits[execution_placement], backend, cards_found,
+			card_order, &card_count);
 	for (uint32_t card = 0; card < card_count && status == STATUS_OK;
 	     card++) {
 		status = card_order[card] >= cards_found ?
@@ -196,6 +165,54 @@ const struct storage_autotune_stage cli_autotune_stages[CLI_AUTOTUNE_STAGES] = {
 	  storage_autotune_engram_current, storage_autotune_engram_cli,
 	  AUTOTUNE_ENGRAM_SECONDS_MOST, true }
 };
+const struct storage_autotune_context cli_autotune_context = {
+	CARD_WAIT_LIMIT_NANOSECONDS, 1u + STEP_PIPELINE_MOST
+};
+
+/* The TP split's cards opened and its weights loaded through the model's tensor table, the load's section applied
+ * first */
+MUST_CHECK static result_status tensor_cards_load(const void *tables,
+						  uint64_t table_bytes)
+{
+	load_section_apply();
+	const struct model_tensor_load_request request = {
+		.backend = &backend_cuda_value,
+		.cards = cards,
+		.card_order = card_order,
+		.card_count = card_count,
+		.copy_count = copy_count,
+		.storage = storage_operations,
+		.reader = reader,
+		.external_host_extents =
+			engram_disk_external_extents(engram_disk),
+		.wait_limit_nanoseconds = CARD_WAIT_LIMIT_NANOSECONDS,
+		.load_threads = tp_load_threads,
+		.load_reads_per_copy = tp_load_reads_per_copy,
+		.load_host_reads_per_copy = tp_load_host_reads_per_copy,
+		.load_host_threads = tp_load_host_threads,
+		.load_copy_split = tp_load_copy_split,
+		.load_piece_bytes = tp_load_piece_bytes,
+		.load_copy_weights = tuned_load_active &&
+						     load_tuned_weights != 0 ?
+					     tuned_load_weights :
+					     NULL,
+		.tables = tables,
+		.table_bytes = table_bytes,
+		.out = stdout
+	};
+	return model_tensor()->load(tensor_model, &request);
+}
+
+/* The model's dump what behind a generate (its program table's state_dump; STATUS_UNSUPPORTED without one) */
+MUST_CHECK static result_status state_dump(enum model_state_dump what,
+					   const char *path)
+{
+	return instance.operations->state_dump == NULL ?
+		       STATUS_UNSUPPORTED :
+		       instance.operations->state_dump(
+			       plan, &backend_cuda_value, cards,
+			       CARD_WAIT_LIMIT_NANOSECONDS, what, path, stderr);
+}
 
 int run_program(int argument_count, char **arguments,
 		const struct axis_arguments_record *axis_arguments)
@@ -230,6 +247,9 @@ int run_program(int argument_count, char **arguments,
 	}
 	(void)setvbuf(stdout, NULL, _IOLBF,
 		      0); /* a step's line appears when the step is done */
+	/* the build's model list, once at start */
+	if (model_registry_check() != STATUS_OK)
+		return PROGRAM_FAILED;
 	if (argument_count == ARGUMENTS_BEFORE_THE_OPTIONS &&
 	    strcmp(arguments[1], "--version") == 0)
 		return fputs(PROGRAM_ATTRIBUTION_NOTICE, stdout) == EOF ?
@@ -247,11 +267,13 @@ int run_program(int argument_count, char **arguments,
 	     strcmp(arguments[1], "storage-room") == 0 ||
 	     strcmp(arguments[1], "storage-report") == 0 ||
 	     strcmp(arguments[1], "storage-scan") == 0))
-		return storage_profile_cli(argument_count, arguments);
+		return storage_profile_cli(argument_count, arguments,
+					   &storage_engram_member);
 	if (argument_count > 1 && strcmp(arguments[1], "autotune") == 0)
 		return storage_autotune_cli(argument_count, arguments,
 					    cli_autotune_stages,
-					    CLI_AUTOTUNE_STAGES);
+					    CLI_AUTOTUNE_STAGES,
+					    &cli_autotune_context);
 	if (argument_count > 1 && strcmp(arguments[1], "replicate") == 0) {
 		return replicate_cli(argument_count, arguments);
 	}
@@ -265,269 +287,7 @@ int run_program(int argument_count, char **arguments,
 	if (!parse_arguments(argument_count, arguments)) {
 		/* The axis lines first, so a refused knob is traced to the axis value that inserted it. */
 		axis_log(axis_arguments, stderr);
-		if (is_capturing)
-			(void)fputs(
-				"usage: anemone capture [generate's options and axis flags] --capture_golden=ROOT"
-				" --capture_cases=KEYS --capture_out=OUT [--capture_rows=1..8 (default"
-				" speculative_depth + 1)] [--capture_positions=N (default all)] [--capture_free=0|1]"
-				" TABLES PACK | --model_dir=FOLDER\n",
-				stderr);
-		/* Separate usage strings stay within ISO C99's 4095-byte literal limit. */
-		(void)fputs(
-			"usage: anemone load|generate|serve [--card_order=1,0,2]"
-			" [--numerics=exact|relaxed|fast (default exact; relaxed/fast enable fixed alternate CMP sums)]"
-			" [--placement=pp5|tp4_pro|tp4_exl3|tp2_pp2_pro|tp2_single_single_pro"
-			" (default pp5; TP experimental)]",
-			stderr);
-		(void)fputs(ds41f_usage_lines[DS41F_USAGE_EXL3_EXPERT_PARTS],
-			    stderr);
-		(void)fputs(
-			" [--weights=original|exl3 (default: what --placement and the pack imply; alone, exl3 selects"
-			" tp4_exl3; a conflicting --placement or pack refuses)]"
-			" [--model_dir=FOLDER (tokenizer.bin and original.anemone or NAME.exl3map (--exl3_map)"
-			" from FOLDER, in place of the tables and pack arguments; links are followed to regular files)]"
-			" [--exl3_map=NAME (with --model_dir and the EXL3 map: NAME.exl3map in FOLDER, default model;"
-			" one folder holds several maps of one model)]"
-			" [--exl3_unrated_map=0|1 (default 0; 1: an EXL3 map whose descriptor records no quality"
-			" (quality none), or with no descriptor and a pack the model does not list as established, is"
-			" served with no quality claim; refused otherwise)]",
-			stderr);
-		(void)fputs(ds41f_usage_lines[DS41F_USAGE_TP_QUERIES_PIECE],
-			    stderr);
-		(void)fputs(
-			" [--tp_parallel_launch=0|1 (default 0; TP: the cards' graphs of"
-			" a step's group launched from a thread a card, not in turn; the same launches a card, the same"
-			" bits)]",
-			stderr);
-		(void)fputs(ds41f_usage_lines[DS41F_USAGE_TP_GRAPH_PARTS],
-			    stderr);
-		(void)fputs(
-			" [--batch_rows=R[,R..] (1..64 each; tp4_exl3 with --pipeline_steps=1: BATCH programs of those"
-			" rows in place of the thin ones, several sessions' rounds a step; 8 rows or fewer walk as thin"
-			" programs)]",
-			stderr);
-		(void)fputs(ds41f_usage_lines[DS41F_USAGE_ORIGINAL_BATCH],
-			    stderr);
-		(void)fputs(
-			" [--batch_verifiers=V[,V..] --batch_step_us=0|US[,US..] (0: off; qualified BF16/DSpark5 menu"
-			" defaults for rows 8,8,12,12,16,24,32,48 / verifiers 1,2,2,4,4,4,8,8 when policy is omitted)]"
-			" [--batch_plan_ties=0|1 (default 0; 1: the plan verifies drafts of equal reach all or none;"
-			" drafts only)]",
-			stderr);
-		(void)fputs(
-			ds41f_usage_lines[DS41F_USAGE_EXL3_TC_PRODUCT_BLOCKS],
-			stderr);
-		(void)fputs(
-			" [--prefill_ladder_1536=0|1 (default 1; with --wide_rows above 1536:"
-			" programs of 1536 rows in the ladder too, the exact plan's same bits in fewer steps)]"
-			" [--prefill_ladder_fine=0|1 (default 1 with --wide_rows=2048 and no BATCH; 1792, 1280 and 768"
-			" rows alike)]",
-			stderr);
-		/* the load's options: a literal of their own (each at most 4095 bytes, ISO C99) */
-		(void)fprintf(
-			stderr,
-			" [--tp_load_threads=0..%u (default %u; TP placements: the cards' load on N workers beside the"
-			" host arena's, the same bytes; 0: the serial loads)]"
-			" [--tp_load_reads_per_copy=0..%u (default %u; reads in flight a copy at most, 0: no limit)]"
-			" [--tp_load_host_threads=0..%u (default %u; the host arena's threads; 0: as many as"
-			" --tp_load_threads)] [--tp_load_copy_split=0..2 (default 2: the host arena's chunks prefer"
-			" copy 0, the cards' extents the last copy, and a role that has claimed its last read leaves"
-			" its copy to the other; 1: each role only its preferred copy; 0: each read from the copy"
-			" soonest to finish it)]"
-			" [--storage_profile=PATH|off (default auto reload; never auto tune)]"
-			" [--replica_external=0|1 (default 0; networks never qualify)]"
-			" [--replica_floor_percent=0..99 (default 20)]"
-			" [--engram_ram_percent=auto|0..100 (default auto: 100 when the tables fit MemAvailable,"
-			" else the largest whole share that fits, else 0; immutable tables only)]"
-			" [--engram_fit_only=0|1 (generate: print the Engram fit and stop before any card)]"
-			" [--engram_sources=PACK[,PACK...] (optional independent table sources)]"
-			" [--engram_io=0|1 (default 0; 1: prepared io_uring batches)]"
-			" [--engram_cache_mib=0..32768 (default 0; bounded disk block cache)]"
-			" [--turbo-nvme-engrams=0|1 (default 0; interleave admitted full replicas)]"
-			" [--engram_step_io=0|1 (default 1 serving PP5 or TP4_PRO from disk tables, else 0; 1: a step's"
-			" blocks read at once on I/O threads per copy)]"
-			" [--engram_io_threads=1..4 (default 2)] [--engram_spin_us=0..100000 (default 200)]"
-			" [--engram_io_pin=0|1 (default 1)]"
-			" [--engram_scan_threads=0..4 (default 2: the startup digest scan reads every copy at once"
-			" with two readers a copy; 0: one reader, copy by copy)]"
-			" [--engram_hot_set=FILE --engram_hot_sha256=HEX (a static hot set of table blocks, from"
-			" `engram_io_bench hot_build`, held in RAM and served like the RAM prefix; default none)]"
-			" [--engram_hot_mib=1..65536 (default 512: the most RAM the hot set may hold)]"
-			" [--turbo_load=0|1 (default 1: the source's receipted replicas, from `anemone replicate`,"
-			" on drives that hold none of the given copies are read beside them; 0: exactly the given"
-			" copies)]"
-			" [--load_tuned_weights=0|1 (default 0: with a storage profile the readers steal pieces;"
-			" 1: its weights pick each piece's copy)]"
-			" [--map_reads=0..4 (default 4: 3 with replicas, else 1; 3: an EXL3 map's aligned pieces"
-			" O_DIRECT, the rest buffered then dropped from the page cache; 0: all buffered and kept; 1:"
-			" all buffered then dropped; 2: aligned O_DIRECT, rest kept)]",
-			TP_LOAD_MAXIMUM_WORKERS, DEFAULT_TP_LOAD_THREADS,
-			TP_LOAD_MAXIMUM_WORKERS, DEFAULT_TP_LOAD_READS_PER_COPY,
-			TP_LOAD_MAXIMUM_WORKERS, DEFAULT_TP_LOAD_HOST_THREADS);
-		(void)fprintf(
-			stderr,
-			" [--reader_threads_per_copy=1..%d (default %d: the PP loader's readers a copy)]"
-			" [--card_memory_kept_free_mib=N]"
-			" [--load_piece_mib=0..64 (default 0: 16 MiB; both loaders' read: the PP piece and slot, the TP"
-			" host chunk; the knob wins over a profile, a profile over the default)]"
-			" [--pro_emulation=0|1 (default 0: the PRO's own arithmetic, bits depend on the placement)]"
-			" [generate and serve: --rows=1..%u"
-			" --context_tokens=1..%u (default %u: 1M a session, a multiple of 16)"
-			" --generated_tokens=N --seed=N --temperature=X --top_p=X"
-			" --reasoning_effort=0..%d --linear_profile=0|1 --linear_order=0|1",
-			LOADER_MAXIMUM_READER_THREADS_PER_COPY,
-			LOADER_DEFAULT_READER_THREADS_PER_COPY,
-			LINEAR_MAXIMUM_ROWS, DS41F_CONTEXT_MOST,
-			DS41F_CONTEXT_MOST, DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT);
-		(void)fputs(ds41f_usage_lines[DS41F_USAGE_OFFICIAL_HC_ROWS],
-			    stderr);
-		(void)fprintf(
-			stderr,
-			" [--cmp_order=reference|relaxed (default reference;"
-			" relaxed changes CMP trunk/expert sums and state bits)]"
-			" --step_graphs=0|1 (default 0/eager) --pipeline_steps=1..%u"
-			" (default 5 for PP5 multi-session device THIN serving, 1 elsewhere)"
-			" [--tp_pipeline_overlap=0|1 (default 0; 1: original TP4_PRO prefix and native tail on"
-			" disjoint workers, depth>=2; per-flight downloads retire before prefix scratch reuse)]"
-			" --prefill_cone=0|1"
-			" --wide_rows=0|64..%u (default 0; with --prefill_cone=1) --full_steps=0|1 (default 1)"
-			" [--prefill_margin=1..3967 (default 127; 3967 the reference's; with --chunks_in_flight=1,"
-			" the exact plan"
-			" (64-row chunks only where 1,024-row chunks, two in flight, take them): full rows beyond"
-			" a prompt's cone; fewer: more front rows, the same bits, a kept prefix there runs a cone"
-			" again)] [--prefill_fast_plan=0|1 (default 0; 1 with --chunks_in_flight=1: the largest"
-			" chunk that fits, the reference tail's rows in larger chunks too: other bits)]"
-			" [--prefill_order=0|1|2|3 (bounded BATCH default 2, else 0; 3: shortest with"
-			" concurrent short tails;"
-			" 2: prompts one at a time,"
-			" the one with the fewest rows left first; 1: in their commands' order, each first token behind"
-			" its own prompt; 0: the turns, a chunk each; the same chunks)] [--prefill_order_wait=0..1024"
-			" (default 16; with 2: after N"
-			" steps of shorter prompts in a row, a step of the oldest; 0: none)]"
-			" [--prefill_cone_skip=0..3 (default 1: a full step's rows past the cone skip the decoder"
-			" layers' cores, routed experts and wide trunks, the same bits; a later prompt keeping"
-			" --prefill_margin tokens fewer or more runs no cone again; 2: the last row's cone, one fewer;"
-			" 3: 1 with every trunk; 0: none skip)]"
-			" --chunks_in_flight=1..%u (default 1, the exact plan; 2 the reference plan)"
-			" [--prefill_first=0|1] [--draft_learned_acceptance=0|1 (default 1 for tp4_exl3, 0 elsewhere)]"
-			" [--draft_session_acceptance=0..11 (default 0)]"
-			" [--draft_start_economic=0|1 (default 1; 1: a"
-			" command's first DSpark round at the policy's depth, not a probe of one draft)]"
-			" --speculative=0|1|2|3 (default 0; with --rows=2 or more) --draft=lookup|dspark|hybrid"
-			" --draft_block=5..7 (default 5)"
-			" --draft_positions=1..%u (default %u, at most --rows less 1)"
-			" --speculative_depth=N (alias; device draft at most --draft_block;"
-			" multi-session needs pipeline)"
-			" --draft_policy=0..3 (fixed|cost|rate|adaptive; tp4_exl3 default 0 single-slot THIN, 2"
-			" BATCH/multiple; elsewhere 1) --draft_threshold=0..1000 (default 100)"
-			" --draft_base_us=1..1000000000 (tp4_exl3 default 14300, elsewhere 12700)"
-			" --draft_tail_us=0..1000000000 (tp4_exl3 default 0, elsewhere 2200)"
-			" --draft_row_us=1..1000000000 (tp4_exl3 default 690, elsewhere 2700)"
-			" --draft_probe_rounds=1..1048576 (default 8)"
-			" --hybrid_lookup_prior=0..1000 (default 500, weight two reached outcomes)"
-			" --draft_calibration=FILE (112 probabilities per thousand: mode/position/bin)"
-			" --hybrid_lookup_min=1..16 (default 3; suffix match, at most --lookup_ngram_max)"
-			" --lookup_ngram_max=1..%u (default %u) --lookup_ngram_min=1..max (default %u)]"
-			" [--layout=<placement text (placement.h), in place of the fill>]",
-			STEP_PIPELINE_MOST, STEP_WIDE_MOST_ROWS,
-			STEP_PIPELINE_MOST, SERVING_DRAFT_MOST,
-			SERVING_DRAFT_MOST, DRAFT_LOOKUP_MOST_NGRAM,
-			DEFAULT_LOOKUP_NGRAM_MOST, DEFAULT_LOOKUP_NGRAM_LEAST);
-		(void)fprintf(
-			stderr,
-			" [serve: --session_slots=1..%u|max (default max: as many sessions as fit at the"
-			" context, no cap)"
-			" --queue_depth=1..%u (default %u)"
-			" --user_queue_depth=1..queue_depth (default half queue_depth, at least 1)"
-			" --draft_usage=none|compact|full (default compact)"
-			" --dsml_parsing=tolerant|reference (default tolerant)"
-			" --bind_address=%s --port=1..%u --key_file=<file> --model_alias=<name>"
-			" --session_directory=<snapshots of sessions>"
-			" --prefix_reuse=0|1 (default 1; 0 disables GPU prefix reuse and refuses session_directory)"
-			" --prefix_reuse_exact=0|1|2 (default 0; 1 final-row repeat; 2 cold boundaries;"
-			" fixed exact plan; prefill_chunk_rows=prefill_decode_rows=0;"
-			" multiple slots require prefill_first=1 or prefill_order; no snapshots)"
-			" --metrics=0|1 --live_stats=0|100..60000 --live_stats_format=text|json|table"
-			" --stats_users=<names>] [generate: <messages file>]"
-			" [generate and serve: <front-end tables file>] <pack copy> [... up to %d copies]\n",
-			SERVING_SLOTS_MOST, SERVER_MOST_WAITING,
-			SERVER_DEFAULT_QUEUE_DEPTH, SERVER_DEFAULT_ADDRESS,
-			SERVER_MOST_PORT, STORAGE_MAXIMUM_COPIES);
-		(void)fputs(
-			"       anemone stats [--host=127.0.0.1] --port=N [--key_file=F]"
-			" [--interval_ms=1000] [--format=text|json|table] [--once]\n"
-			"       anemone keygen --user=<username>\n",
-			stderr);
-		/* the tail programs' options: a literal of their own (each at most 4095 bytes, ISO C99) */
-		(void)fputs(
-			"       serve caches: [--cache_scope=0|1|2 (default 0: API user plus session/cache signals;"
-			" 1: API user; 2: global)] [--session_grace_seconds=0..3600"
-			" (default 30; 0 disables affinity grace)]"
-			" [--anthropic_messages=0|1 (default 0; bounded Messages API)]"
-			" [--session_fork=0|1 (default 0; exact same-owner independent slot clone, cache_scope=0)]"
-			" [--session_save_tokens=N (default 1024)] [--session_load_tokens=N (default 256)]"
-			" [--session_idle_save_seconds=1..86400 (default 120)]\n",
-			stderr);
-		(void)fputs(
-			"       generate and serve, the exact plan's tail: [--prefill_tail_rows=0|128|320|448"
-			" (default 128, 448 with --wide_rows=2048 and no BATCH, where it"
-			" applies: tp4_exl3, --chunks_in_flight=1, --wide_rows of 1024 or more, --exl3_tc_moe=1,"
-			" --tp_trunk_mma=1: the exact plan's 64-row tail chunks two (320: five, 448: seven or five,"
-			" else two) a step, each in the 64-row chunk's forms; 0 one a step)]"
-			" [--prefill_ladder_1024=0|1 (default 1; 1 with --wide_rows above 1024: programs of 1024 rows"
-			" in the ladder too, the exact plan's same bits in fewer steps)]"
-			" [--prefill_front_tail=0|1|2 (default 1 where the tail program applies, 2 with the 448-row"
-			" tail: a wide one for the front region's tail too, its bits; 2: its 320- and 448-row ones and"
-			" the thin-tail ones too)]",
-			stderr);
-		(void)fputs(ds41f_usage_lines[DS41F_USAGE_PREFILL_TAIL_OVERLAY],
-			    stderr);
-		(void)fputs(
-			" [--prefill_thin_tail=0|1 (default 1 with the tail program and no BATCH: full programs of 16"
-			" to 56 rows take the tail's"
-			" rows short of a 64-row chunk in one step, each row in a thin step's forms)]",
-			stderr);
-		(void)fputs(ds41f_usage_lines[DS41F_USAGE_DENSE_STAGED],
-			    stderr);
-		(void)fputs(
-			" [serve, with --prefill_order=1|2|3: --prefill_decode_every=0..64 (default 0; N: after N chunk"
-			" steps of the head prompt in a row, a step of the decoding sessions first; 0: the turns"
-			" alone)]\n",
-			stderr);
-		(void)fputs(
-			"       TP n-gram gathers: [--engram_shared=0|1 (default 0;"
-			" identical table masks share host rows)]\n"
-			"       exact prefill plan: [--prefill_chunk_rows=0|256..2048 (whole 256-row granules;"
-			" default 0; cap chunks before the original tail)] [serve: --prefill_decode_rows=0|256..2048"
-			" (BATCH recipe default 1024, other recipes 0; cap while a decoder is ready;"
-			" --prefill_decode_every=N overrides the interval)]"
-			" [--prefill_decode_rounds=1..64 (ordinary decode rounds per interval;"
-			" see --help-scheduling for defaults)]"
-			" [--prefill_decode_waiters=0|1 (BATCH default 0, others 0; 1: original chunks and one decode"
-			" round while"
-			" multiple prompts remain)]\n",
-			stderr);
-		(void)fputs(
-			"       scheduling examples and measured tradeoffs: anemone serve --help-scheduling\n",
-			stderr);
-		(void)fputs("       prefix-stable prefill: "
-			    "[--prefill_prefix_stable=0|1 (default 0; "
-			    "experimental TP4 BF16"
-			    " fixed-capacity plan at wide_rows 1024/2048; new "
-			    "cold references; one chunk, caps 0,"
-			    " reserved prefill; no images or snapshots)]\n",
-			    stderr);
-		(void)fputs(
-			"       generate explicit tokens: anemone generate [OPTIONS] --prompt_token_ids=IDS_JSON"
-			" TABLES WEIGHTS (one pack; replaces MESSAGES; JSON uint32 array, no chat formatting).\n"
-			"       generate/serve: --ignore_eos=0|1 (default 0; non-speculative THIN only;"
-			" 1 continues after end-token draws to the token/context limit).\n",
-			stderr);
-		(void)fputs(
-			"       anemone replicate [--rate_mib=N] [--floor_gib=N] [--prune=0|1] SOURCE [DIRECTORY ...]"
-			" (turbo load's replicas: replicas.h)\n",
-			stderr);
-		(void)fputs("       anemone --version\n", stderr);
+		wrong_usage();
 		return PROGRAM_WRONG_USAGE;
 	}
 	/* Product attribution stays on stderr; generated-token stdout retains its protocol. */
@@ -584,6 +344,10 @@ int run_program(int argument_count, char **arguments,
 			.key_file = key_file,
 			.stats_users = stats_users,
 			.model_alias = model_alias,
+			.image_processor = model_encoder() != NULL ?
+						   model_encoder()->processor :
+						   NULL,
+			.image_token_id = model_descriptor()->image_token_id,
 			.disable_prefix_reuse = prefix_reuse == 0,
 			.exact_prefix_reuse = prefix_reuse_exact,
 			.cache_scope = cache_scope,
@@ -620,18 +384,21 @@ int run_program(int argument_count, char **arguments,
 				      .is_seeded = is_seed_given,
 				      .is_calls_reference =
 					      strcmp(calls_parsing,
-						     "reference") == 0 }
+						     "reference") == 0,
+				      .format = model_registry_format(
+					      model_chosen) }
 		};
 		failed = step_failed("open the tables and the socket",
 				     status != STATUS_OK ?
 					     status :
 					     server_open(&options, &server));
 	} else if (is_generating && !is_capturing) {
+		const struct model_prompt_format *const format =
+			model_registry_format(model_chosen);
 		const struct model_prompt_options options = {
-			.reasoning_effort =
-				reasoning_effort != 0 ?
-					reasoning_effort :
-					DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT,
+			.reasoning_effort = reasoning_effort != 0 ?
+						    reasoning_effort :
+						    format->effort_highest,
 			.is_thinking = reasoning_effort != 0,
 			.drops_thinking = true
 		};
@@ -655,7 +422,7 @@ int run_program(int argument_count, char **arguments,
 					 tokenizer_vocabulary_size(tokenizer),
 					 token_ids, context_tokens,
 					 &token_count) :
-				 ds41f_chat_template_render_spans(
+				 format->render_spans(
 					 front_end_files[MESSAGES_FILE],
 					 front_end_byte_counts[MESSAGES_FILE],
 					 NULL, 0, &options, prompt,
@@ -714,6 +481,9 @@ int run_program(int argument_count, char **arguments,
 				    model_pack != NULL ? model_pack->path :
 							 pack_argument,
 				    &instance);
+	if (!failed &&
+	    model_registry_select(model_chosen, &instance, pack) != STATUS_OK)
+		failed = true; /* its one line names both models */
 	if (!failed && pack_holds_exl3(pack))
 		failed = step_failed(
 			"check the map's descriptor",
@@ -777,9 +547,8 @@ int run_program(int argument_count, char **arguments,
 	if (map_reads == MAP_READS_AUTO && copy_count == 1)
 		storage_exl3_read_mode(EXL3_READS_DROPPED);
 	if (!failed && is_generating) {
-		instance.operations = instance.model != NULL ?
-					      instance.model->operations :
-					      NULL;
+		instance.operations =
+			instance.model != NULL ? instance.model->program : NULL;
 		failed = step_failed("describe the model",
 				     instance.operations == NULL ?
 					     STATUS_UNSUPPORTED :
@@ -962,8 +731,8 @@ int run_program(int argument_count, char **arguments,
 				step_failed("budget the cards", STATUS_OK) ||
 				step_failed(
 					speculative >= SPECULATIVE_DEVICE ?
-						"place DSpark (layers 37-39, head and draft need one card: "
-						"--layout / --card_order)" :
+						model_options()
+							->device_draft_place_step :
 						"place the units",
 					status) ||
 				step_failed("lay out the extents",
@@ -974,30 +743,25 @@ int run_program(int argument_count, char **arguments,
 				(is_generating &&
 				 step_failed(
 					 speculative >= SPECULATIVE_DEVICE ?
-						 "plan DSpark (layers 37-39, head and draft need one card: "
-						 "--layout / --card_order)" :
+						 model_options()
+							 ->device_draft_plan_step :
 						 "plan the state",
-					 instance.operations->plan_create(
-						 pack, layout, &limits,
-						 &plan)));
+					 plan_made(pack, layout, &limits)));
 		}
 	}
 	/* the arenas grown as the fit grew them (plan_grown), each step named */
-	if (!failed && original_head_offload != 0) {
+	if (!failed && head_offload_mode() != 0) {
 		failed = step_failed("plan original target head offload",
-				     ds41f_original_head_plan(plan,
-							      descriptions));
+				     head_shards_grown(plan));
 	}
-	if (!failed && original_head_offload == DS41F_HEAD_MODE_BANKED)
-		failed = step_failed(
-			"plan original head flight banks",
-			ds41f_original_head_banks_plan(plan, pipeline_steps));
+	if (!failed && head_offload_banked())
+		failed = step_failed("plan original head flight banks",
+				     head_banks_grown(plan));
 	if (!failed && tensor_model != NULL) {
 		failed = step_failed(
 			"load and qualify TP2 arenas",
-			ds41f_tensor_cards_load(
-				front_end_files[TABLES_FILE],
-				front_end_byte_counts[TABLES_FILE]));
+			tensor_cards_load(front_end_files[TABLES_FILE],
+					  front_end_byte_counts[TABLES_FILE]));
 	}
 	if (!failed && tensor_model == NULL) {
 		struct load_request request = {
@@ -1045,7 +809,13 @@ int run_program(int argument_count, char **arguments,
 			  step_failed(
 				  "bind the front end",
 				  tokenizer_tables_match(
-					  pack, layout, &result,
+					  pack,
+					  &(const struct pack_tables_view){
+						  layout->byte_offset_of_extent,
+						  layout->card_of_extent,
+						  layout->extent_count,
+						  layout->host_byte_count,
+						  result.host_arena },
 					  front_end_files[TABLES_FILE],
 					  front_end_byte_counts[TABLES_FILE])));
 	}
@@ -1109,9 +879,7 @@ int run_program(int argument_count, char **arguments,
 					first_step_started_seconds);
 		}
 		/* a snapshot's bits follow the layers native cards compute: they salt its identity (0: no such card) */
-		uint64_t arithmetic_salt =
-			tensor_model != NULL ? tensor_model->recipe_identity :
-					       0;
+		uint64_t arithmetic_salt = tensor_facts().recipe_identity;
 		for (uint32_t unit = 0; unit < pack_header_of(pack)->unit_count;
 		     unit++) {
 			const struct pack_unit_record_2 *const pack_unit =
@@ -1178,18 +946,21 @@ int run_program(int argument_count, char **arguments,
 				arithmetic_salt =
 					(arithmetic_salt ^ PREFIX_STABLE_SALT) *
 					SALT_PRIME;
+			const struct model_prefill_schedule *const schedule =
+				model_options()->prefill_schedule;
 			if (prefill_ladder_1024 != 0)
 				arithmetic_salt = (arithmetic_salt ^
-						   DS41F_CHUNK_LADDER_TOP) *
+						   schedule->ladder_top) *
 						  SALT_PRIME;
 			if (prefill_ladder_1536 != 0)
 				arithmetic_salt = (arithmetic_salt ^
-						   DS41F_LADDER_1536_ROWS) *
+						   schedule->ladder_1536_rows) *
 						  SALT_PRIME;
 			if (prefill_ladder_fine != 0)
-				arithmetic_salt = (arithmetic_salt ^
-						   DS41F_LADDER_FINE_COUNT) *
-						  SALT_PRIME;
+				arithmetic_salt =
+					(arithmetic_salt ^
+					 schedule->ladder_fine_count) *
+					SALT_PRIME;
 		}
 		struct engine_description_record engine_description = {
 			.model_name = pack_header_of(pack)->model_name,
@@ -1227,7 +998,8 @@ int run_program(int argument_count, char **arguments,
 			.lookup_ngram_least = lookup_ngram_min,
 			.snapshot_identity = arithmetic_salt,
 			.image_math_identity =
-				model_images_are_enabled(plan) ?
+				model_images_are_enabled(instance.operations,
+							 plan) ?
 					descriptions[0].arithmetic_class :
 					0,
 			.hybrid_lookup_min = speculative == SPECULATIVE_HYBRID ?
@@ -1260,10 +1032,15 @@ int run_program(int argument_count, char **arguments,
 		failed = failed ||
 			 (is_generating && !is_serving &&
 			  dump_draft_ring != NULL &&
-			  ds41f_draft_ring_dump_failed(dump_draft_ring));
-		failed = failed || (is_generating && !is_serving &&
-				    getenv("DIAG_STATE_DIGESTS") != NULL &&
-				    ds41f_state_digests_failed());
+			  step_failed("dump the draft rings",
+				      state_dump(MODEL_DUMP_DRAFT_RING,
+						 dump_draft_ring)));
+		failed = failed ||
+			 (is_generating && !is_serving &&
+			  getenv("DIAG_STATE_DIGESTS") != NULL &&
+			  step_failed("digest the state",
+				      state_dump(MODEL_DUMP_STATE_DIGESTS,
+						 NULL)));
 		failed = ((fflush(stdout) != 0 || ferror(stdout) != 0) &&
 			  step_failed("write the report",
 				      STATUS_INPUT_OUTPUT_ERROR)) ||
@@ -1272,7 +1049,8 @@ int run_program(int argument_count, char **arguments,
 	engine_destroy(
 		engine); /* the engine, then what it stepped, then the cards */
 	step_driver_destroy(driver);
-	ds41f_original_head_banks_destroy(head_program_banks);
+	if (model_head_offload() != NULL)
+		model_head_offload()->banks_destroy(head_program_banks);
 	for (uint32_t index = 0;
 	     instance.operations != NULL && index < program_count; index++) {
 		instance.operations->program_destroy(programs[index]);
@@ -1294,13 +1072,15 @@ int run_program(int argument_count, char **arguments,
 	storage_direct.reader_close(engram_source_reader);
 	server_close(server);
 	uint32_t head_retained_cards = 0;
-	if (original_head_offload != 0 && plan != NULL &&
-	    plan->original_head.connected) {
-		failed = step_failed("drain original head peer group",
-				     ds41f_original_head_drain(
-					     &backend_cuda_value, cards,
-					     CARD_WAIT_LIMIT_NANOSECONDS,
-					     &head_retained_cards)) ||
+	if (head_offload_mode() != 0 && plan != NULL &&
+	    model_head_offload()->connected(plan)) {
+		failed = step_failed(
+				 "drain original head peer group",
+				 card_group_drain(&backend_cuda_value, cards,
+						  model_head_offload()->cards,
+						  0, MACHINE_NO_CARD,
+						  CARD_WAIT_LIMIT_NANOSECONDS,
+						  &head_retained_cards)) ||
 			 failed;
 	}
 	if (instance.operations != NULL && tensor_model == NULL) {
@@ -1323,8 +1103,8 @@ int run_program(int argument_count, char **arguments,
 			backend_cuda_value.card_close(
 				cards[card], CARD_WAIT_LIMIT_NANOSECONDS);
 	}
-	if (retained_cards == 0)
-		ds41f_tp2_model_destroy(tensor_model);
+	if (retained_cards == 0 && tensor_model != NULL)
+		model_tensor()->destroy(tensor_model);
 	if (layout !=
 	    NULL) { /* behind the cards; no arena was mapped without a layout that sizes it */
 		load_host_arena_release(result.host_arena,

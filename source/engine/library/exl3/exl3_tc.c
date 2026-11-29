@@ -9,7 +9,9 @@
 #include <string.h>
 
 #include "engine/library/block_scaled_linear/linear_records.h"
-#include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
+#include "engine/library/product_records.h"
+#include "engine/program/arena_range.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 #include "engine/program/step_records.h"
 
 #define OK STATUS_OK
@@ -19,8 +21,6 @@
 #define TC_COLUMN_TILES 8u
 #define TC_RING_STAGES 4u
 #define TC_PRODUCT_WARPS (EXL3_TC_PRODUCT_THREADS / 32u)
-#define TC_MOST_ROTATION \
-	(DS41F_EXL3_TC_THREE_WAY_FIRST + DS41F_EXL3_TC_THREE_WAY_RANKS - 1u) /* 0 to 5 */
 #define TC_NAME_BYTES 64u
 /* a 16 x 16 weight tile's bytes a unit of bits_x2: 256 weights of bits_x2 / 2 bits */
 #define TC_TILE_BYTES_PER_BITS_X2 16u
@@ -89,14 +89,14 @@ tc_launch_bytes(const void *record, uint32_t record_bytes, const char *file,
 }
 
 MUST_CHECK static result_status
-tc_launch(const struct exl3_tc_record *record, const char *name, uint32_t grid,
-	  uint32_t block, uint32_t shared,
+tc_launch(const struct exl3_tc_record *record, const char *file,
+	  const char *name, uint32_t grid, uint32_t block, uint32_t shared,
 	  const struct backend_operations *backend, struct device_card *card,
 	  struct kernel_launch *launch_out)
 {
 	uint32_t kernel = BACKEND_NO_KERNEL;
 	const result_status status = backend->kernel_prepare(
-		card, EXL3_TC_KERNEL_FILE, name, sizeof(*record), &kernel);
+		card, file, name, sizeof(*record), &kernel);
 	if (status != OK)
 		return status;
 	if (kernel == BACKEND_NO_KERNEL)
@@ -118,45 +118,47 @@ enum tc_forms { TC_LONG_FORMS, TC_SHORT_FORMS, TC_PAIRED_FORMS };
 /* The five launches of a call: the long forms from EXL3_TC_LONG_PAIRS pairs on, or the short ones (paired:
  * their products two slices an item at any pair count, without rotation). */
 MUST_CHECK static result_status
-tc_prepare(const struct exl3_tc_record *record, uint64_t arena_byte_count,
+tc_prepare(const struct exl3_tc_record *record,
+	   const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	   const struct backend_operations *backend, struct device_card *card,
 	   struct kernel_launch launches_out[EXL3_TC_LAUNCHES],
 	   enum tc_forms forms)
 {
 	const bool short_forms = forms != TC_LONG_FORMS;
-	if (record == NULL || backend == NULL ||
-	    backend->kernel_prepare == NULL || card == NULL ||
-	    launches_out == NULL || record->row_count == 0 ||
+	if (record == NULL || geometry == NULL || geometry->tc_module == NULL ||
+	    backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || launches_out == NULL || record->row_count == 0 ||
 	    (record->intermediate != EXL3_TC_WIDE_INTERMEDIATE &&
 	     record->intermediate != EXL3_TC_NARROW_INTERMEDIATE) ||
 	    exl3_width_name(record->bits_x2) == NULL ||
 	    record->job_capacity == 0 || record->pass != 0 ||
 	    !(record->activation_limit >= 0.0f) ||
-	    record->rotation > TC_MOST_ROTATION ||
+	    record->rotation > geometry->most_rotation ||
 	    (record->rotation != 0 &&
-	     record->intermediate != DS41F_EXL3_TC_MIXED_WIDTH) ||
+	     record->intermediate != geometry->wide_slice) ||
 	    record->shared_sum > 1u)
 		return STATUS_INVALID_ARGUMENT;
 	if (!exl3_tc_width_supported(record->bits_x2))
 		return STATUS_UNSUPPORTED; /* K4: the other families */
 	const uint64_t pairs =
-		(uint64_t)record->row_count * DS41F_EXL3_TC_PAIRS_PER_ROW;
-	if (pairs > DS41F_EXL3_TC_MOST_PAIRS || record->job_capacity > pairs)
+		(uint64_t)record->row_count * geometry->routes_per_row;
+	if (pairs > geometry->most_pairs || record->job_capacity > pairs)
 		return STATUS_INVALID_ARGUMENT;
 	const struct tc_region regions[] = {
 		{ record->jobs_offset,
 		  (uint64_t)record->job_capacity *
 			  sizeof(struct expert_job_record) },
 		{ record->hidden_offset, (uint64_t)record->row_count *
-						 DS41F_EXL3_TC_HIDDEN *
+						 geometry->hidden *
 						 LINEAR_BFLOAT16_BYTES },
 		{ record->workspace_offset,
-		  exl3_tc_workspace_bytes(pairs, record->intermediate) },
+		  exl3_tc_workspace_bytes(pairs, record->intermediate,
+					  geometry->hidden) },
 		{ record->output_offset, (uint64_t)record->row_count *
-						 DS41F_EXL3_TC_HIDDEN *
+						 geometry->hidden *
 						 EXL3_TC_WORD_BYTES },
 		{ record->shared_offset, (uint64_t)record->row_count *
-						 DS41F_EXL3_TC_HIDDEN *
+						 geometry->hidden *
 						 LINEAR_BFLOAT16_BYTES }
 		/* shared_sum's */
 	};
@@ -173,13 +175,12 @@ tc_prepare(const struct exl3_tc_record *record, uint64_t arena_byte_count,
 		TC_RING_STAGES * step_bytes * TC_PRODUCT_WARPS +
 		(paired ? EXL3_TC_STASH_BYTES * TC_PRODUCT_WARPS : 0u);
 	/* gate/up: short 20 steps a slice, long 40; down: short 2 slices (20 steps at 640, 16 at 512), long the whole
-	 * K; mixed (exl3_tc_records.h): the 640 forms, a narrow job's down at its own steps (t20n16, t40n32) */
+	 * K; mixed (the geometry's widths): the wide forms, a narrow job's down at its own steps (t20n16, t40n32) */
 	const uint32_t down_steps =
 		is_long ? record->intermediate / TC_STEP_K :
 			  record->intermediate / TC_SHORT_DOWN_K;
-	const uint32_t narrow_steps =
-		(record->intermediate - DS41F_EXL3_TC_NARROWER) /
-		(is_long ? TC_STEP_K : TC_SHORT_DOWN_K);
+	const uint32_t narrow_steps = geometry->narrow_slice /
+				      (is_long ? TC_STEP_K : TC_SHORT_DOWN_K);
 	const char *const bits = exl3_width_name(record->bits_x2);
 	char operands[TC_NAME_BYTES], gate_up[TC_NAME_BYTES], activation[TC_NAME_BYTES], down_name[TC_NAME_BYTES];
 	(void)snprintf(operands, sizeof(operands), "exl3_tc_operands_%s%s",
@@ -204,36 +205,38 @@ tc_prepare(const struct exl3_tc_record *record, uint64_t arena_byte_count,
 	down.pass = 1u;
 	/* GNmac's geometry: an operand block a (pair, projection) behind block 0, an activation block a pair */
 	const uint64_t operand_items = pairs * EXL3_TC_PROJECTIONS;
-	result_status status = tc_launch(record, operands,
+	result_status status = tc_launch(record, geometry->tc_module, operands,
 					 1u + (uint32_t)operand_items,
 					 EXL3_TC_OPERAND_THREADS, 0, backend,
 					 card, &launches[TC_OPERANDS_LAUNCH]);
 	if (status == OK)
-		status = tc_launch(record, gate_up, EXL3_TC_PRODUCT_BLOCKS,
+		status = tc_launch(record, geometry->tc_module, gate_up,
+				   EXL3_TC_PRODUCT_BLOCKS,
 				   EXL3_TC_PRODUCT_THREADS,
 				   products_shared_bytes, backend, card,
 				   &launches[TC_GATE_UP_LAUNCH]);
 	if (status == OK)
 		status = tc_launch(
-			record, activation,
+			record, geometry->tc_module, activation,
 			pairs < EXL3_TC_ACTIVATE_GRID ? (uint32_t)pairs :
 							EXL3_TC_ACTIVATE_GRID,
 			LINEAR_THREADS_PER_WARP *
 				(record->intermediate / TC_TRANSFORM),
 			0, backend, card, &launches[TC_ACTIVATION_LAUNCH]);
 	if (status == OK)
-		status = tc_launch(&down, down_name, EXL3_TC_PRODUCT_BLOCKS,
+		status = tc_launch(&down, geometry->tc_module, down_name,
+				   EXL3_TC_PRODUCT_BLOCKS,
 				   EXL3_TC_PRODUCT_THREADS,
 				   products_shared_bytes, backend, card,
 				   &launches[TC_DOWN_LAUNCH]);
 	if (status == OK)
-		status = tc_launch(record,
+		status = tc_launch(record, geometry->tc_module,
 				   is_long ? "exl3_tc_combine_s1" :
 					     "exl3_tc_combine_s2",
 				   tc_blocks((uint64_t)record->row_count *
-					     (DS41F_EXL3_TC_HIDDEN / TC_TRANSFORM)),
+					     (geometry->hidden / TC_TRANSFORM)),
 				   EXL3_TC_COMBINE_THREADS,
-				   (uint32_t)(DS41F_EXL3_TC_PAIRS_PER_ROW *
+				   (uint32_t)(geometry->routes_per_row *
 					      (TC_TRANSFORM * sizeof(double) +
 					       sizeof(float) + sizeof(int))),
 				   backend, card, &launches[TC_COMBINE_LAUNCH]);
@@ -242,29 +245,34 @@ tc_prepare(const struct exl3_tc_record *record, uint64_t arena_byte_count,
 	return status;
 }
 
-result_status
-exl3_tc_prepare(const struct exl3_tc_record *record, uint64_t arena_byte_count,
-		const struct backend_operations *backend,
-		struct device_card *card,
-		struct kernel_launch launches_out[EXL3_TC_LAUNCHES])
+result_status exl3_tc_prepare(
+	const struct exl3_tc_record *record,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
+	const struct backend_operations *backend, struct device_card *card,
+	struct kernel_launch launches_out[EXL3_TC_LAUNCHES])
 {
-	return tc_prepare(record, arena_byte_count, backend, card, launches_out, TC_LONG_FORMS);
+	return tc_prepare(record, geometry, arena_byte_count, backend, card,
+			  launches_out, TC_LONG_FORMS);
 }
 
 result_status exl3_tc_prepare_short(
-	const struct exl3_tc_record *record, uint64_t arena_byte_count,
+	const struct exl3_tc_record *record,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch launches_out[EXL3_TC_LAUNCHES])
 {
-	return tc_prepare(record, arena_byte_count, backend, card, launches_out, TC_SHORT_FORMS);
+	return tc_prepare(record, geometry, arena_byte_count, backend, card,
+			  launches_out, TC_SHORT_FORMS);
 }
 
 result_status exl3_tc_prepare_paired(
-	const struct exl3_tc_record *record, uint64_t arena_byte_count,
+	const struct exl3_tc_record *record,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch launches_out[EXL3_TC_LAUNCHES])
 {
-	return tc_prepare(record, arena_byte_count, backend, card, launches_out, TC_PAIRED_FORMS);
+	return tc_prepare(record, geometry, arena_byte_count, backend, card,
+			  launches_out, TC_PAIRED_FORMS);
 }
 
 /* The prefill form's GEMM shape bytes of exl3_tcp (kernel_exl3_tcp.cuh tcp_shape): stages of 64-row operand tiles and
@@ -298,49 +306,53 @@ static uint32_t tcp_shared_bytes(uint32_t tiles_per_warp, uint32_t bits_x2)
 
 /* A 640-column record's gate/up GEMMs: i640 (five 128-column blocks of a tile a warp) or h640 (two 256-column blocks
  * of two tiles a warp, then 128 columns of one): the same bits, each tile's operand rows read three times, not five.
- * ds41f_exl3_tcp_forms_card_test (rc03_card): the h640 call 4.5% faster at 512 rows, 2.6% at 1,024 (K2 5.6%), even at
+ * The model's tcp forms card test (rc03_card): the h640 call 4.5% faster at 512 rows, 2.6% at 1,024 (K2 5.6%), even at
  * 2,048 (gate, then up: its tiles of more than 32 rows take two passes): the default takes it up to the joint rows. */
 enum tcp_form { TCP_FORM_DEFAULT, TCP_FORM_BASE, TCP_FORM_HYBRID };
 MUST_CHECK static result_status
-tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
+tcp_prepare(const struct exl3_tcp_record *record,
+	    const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	    const struct backend_operations *backend, struct device_card *card,
 	    struct kernel_launch launches_out[EXL3_TCP_MOST_LAUNCHES],
 	    uint32_t *launch_count_out, enum tcp_form form)
 {
-	if (record == NULL || backend == NULL ||
+	if (record == NULL || geometry == NULL ||
+	    geometry->tcp_module == NULL || backend == NULL ||
 	    backend->kernel_prepare == NULL || card == NULL ||
 	    launches_out == NULL || launch_count_out == NULL ||
 	    record->row_count == 0 || record->row_count > EXL3_TCP_CHUNK_ROWS ||
 	    (record->intermediate != EXL3_TC_WIDE_INTERMEDIATE &&
 	     record->intermediate != EXL3_TC_NARROW_INTERMEDIATE) ||
 	    exl3_width_name(record->bits_x2) == NULL || record->pass != 0 ||
-	    record->rotation > TC_MOST_ROTATION ||
+	    record->rotation > geometry->most_rotation ||
 	    (record->rotation != 0 &&
-	     record->intermediate != DS41F_EXL3_TC_MIXED_WIDTH) ||
+	     record->intermediate != geometry->wide_slice) ||
 	    !(record->activation_limit >= 0.0f) ||
 	    record->half_rows >= record->row_count || record->part != 0 ||
 	    record->two_blocks > 1u ||
 	    (record->cone_layer != 0 &&
-	     (record->cone_layer < EXL3_TC_CONE_FIRST_LAYER ||
-	      record->cone_layer >= EXL3_TC_CONE_LAYERS)))
+	     (record->cone_layer < geometry->cone_first_layer ||
+	      record->cone_layer >= geometry->layers)))
 		return STATUS_INVALID_ARGUMENT;
 	if (!exl3_tc_width_supported(record->bits_x2))
 		return STATUS_UNSUPPORTED;
 	const uint64_t pairs =
-		(uint64_t)record->row_count * DS41F_EXL3_TC_PAIRS_PER_ROW;
+		(uint64_t)record->row_count * geometry->routes_per_row;
 	const struct tc_region regions[] = {
 		{ record->picks_offset, pairs * sizeof(struct router_pick) },
-		{ record->expert_offsets_offset, (uint64_t)DS41F_EXL3_TCP_EXPERTS *
+		{ record->expert_offsets_offset, (uint64_t)geometry->experts *
 							 TCP_EXPERT_MATRICES *
 							 sizeof(uint64_t) },
 		{ record->hidden_offset, (uint64_t)record->row_count *
-						 DS41F_EXL3_TC_HIDDEN *
+						 geometry->hidden *
 						 LINEAR_BFLOAT16_BYTES },
 		{ record->workspace_offset,
-		  exl3_tcp_workspace_bytes(record->row_count,
-					   record->intermediate) },
+		  exl3_tcp_workspace_bytes(
+			  record->row_count, record->intermediate,
+			  geometry->hidden, geometry->routes_per_row,
+			  geometry->route_experts) },
 		{ record->output_offset, (uint64_t)record->row_count *
-						 DS41F_EXL3_TC_HIDDEN *
+						 geometry->hidden *
 						 EXL3_TC_WORD_BYTES }
 	};
 	/* cone_layer: the route reads the step's rows (a step area or a view's: no alignment beyond the area's) */
@@ -356,7 +368,8 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 		   mixed = record->rotation != 0;
 	const bool h640 = i640 && !mixed &&
 			  (form == TCP_FORM_HYBRID || (form == TCP_FORM_DEFAULT && joint));
-	const uint32_t tiles = (uint32_t)exl3_tcp_tile_capacity(pairs);
+	const uint32_t tiles = (uint32_t)exl3_tcp_tile_capacity(
+		pairs, geometry->route_experts);
 	const uint32_t gate_up_tpw =
 		record->intermediate % TCP_WIDE_BLOCK_COLUMNS == 0 || h640 ?
 			TCP_WIDE_TILES :
@@ -367,7 +380,7 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 			(TCP_TILE_COLUMNS * TCP_GEMM_WARPS * gate_up_tpw) +
 		(h640 ? 1u : 0u);
 	const uint32_t down_column_blocks =
-		DS41F_EXL3_TC_HIDDEN /
+		geometry->hidden /
 		(TCP_TILE_COLUMNS * TCP_GEMM_WARPS * TCP_WIDE_TILES);
 	char name[TC_NAME_BYTES];
 	const char *const width_name = exl3_width_name(record->bits_x2);
@@ -375,16 +388,16 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 	struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 	uint32_t count = 0;
 	struct exl3_tcp_record part = *record;
-	/* two_blocks: the GEMMs' forms at two blocks a multiprocessor (kernel_exl3_tcp.cu _b2) */
+	/* two_blocks: the GEMMs' forms at two blocks a multiprocessor (kernel_exl3_tcp_moe.cuh's _b2) */
 	const char *const two_blocks = record->two_blocks != 0 ? "_b2" : "";
 	/* half_rows: the paired route's and the retile's shared ints (tcp_route_paired), else tcp_route's */
 	const bool halves = record->half_rows != 0;
 	const uint32_t route_ints =
-		halves ? TCP_ROUTE_ARRAYS * DS41F_EXL3_TCP_ROUTE_EXPERTS +
+		halves ? TCP_ROUTE_ARRAYS * geometry->route_experts +
 				 TCP_PAIRED_ROUTE_EXTRA :
-			 TCP_ROUTE_ARRAYS * DS41F_EXL3_TCP_EXPERTS + 1u;
+			 TCP_ROUTE_ARRAYS * geometry->experts + 1u;
 	result_status status = tc_launch_bytes(
-		&part, sizeof(part), EXL3_TCP_KERNEL_FILE, "exl3_tcp_route", 1u,
+		&part, sizeof(part), geometry->tcp_module, "exl3_tcp_route", 1u,
 		EXL3_TCP_ROUTE_THREADS, (uint32_t)(route_ints * sizeof(int)),
 		backend, card, &launches[count++]);
 	const uint32_t passes[TCP_GATE_UP_PASSES] = {
@@ -398,7 +411,7 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 						     EXL3_TC_PROJECTIONS :
 						     1u;
 		status = tc_launch_bytes(&part, sizeof(part),
-					 EXL3_TCP_KERNEL_FILE,
+					 geometry->tcp_module,
 					 "exl3_tcp_operands",
 					 tc_blocks(pairs * projections),
 					 EXL3_TCP_OPERAND_THREADS, 0, backend,
@@ -410,7 +423,7 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 			       h640 ? "h640" : columns, width_name, two_blocks);
 		if (status == OK)
 			status = tc_launch_bytes(
-				&part, sizeof(part), EXL3_TCP_KERNEL_FILE, name,
+				&part, sizeof(part), geometry->tcp_module, name,
 				tiles * projections * gate_up_column_blocks,
 				EXL3_TCP_GEMM_THREADS,
 				tcp_shared_bytes(gate_up_tpw, record->bits_x2),
@@ -420,7 +433,7 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 	part.pass = 0;
 	if (halves && status == OK)
 		status = tc_launch_bytes(&part, sizeof(part),
-					 EXL3_TCP_KERNEL_FILE,
+					 geometry->tcp_module,
 					 "exl3_tcp_retile", 1u,
 					 EXL3_TCP_ROUTE_THREADS,
 					 (uint32_t)(route_ints * sizeof(int)),
@@ -447,7 +460,7 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 			struct exl3_tcp_record whole = part;
 			whole.part = EXL3_TCP_WHOLE;
 			status = tc_launch_bytes(
-				&whole, sizeof(whole), EXL3_TCP_KERNEL_FILE,
+				&whole, sizeof(whole), geometry->tcp_module,
 				name,
 				tc_blocks((pairs + TCP_DOWN_BLOCK_PAIRS - 1u) /
 					  TCP_DOWN_BLOCK_PAIRS),
@@ -459,7 +472,7 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 			       columns, width_name, two_blocks);
 		if (status == OK)
 			status = tc_launch_bytes(
-				&part, sizeof(part), EXL3_TCP_KERNEL_FILE, name,
+				&part, sizeof(part), geometry->tcp_module, name,
 				tiles * down_column_blocks,
 				EXL3_TCP_GEMM_THREADS,
 				tcp_shared_bytes(TCP_WIDE_TILES,
@@ -468,9 +481,9 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 		part.pass = 0;
 		if (status == OK)
 			status = tc_launch_bytes(
-				&part, sizeof(part), EXL3_TCP_KERNEL_FILE,
+				&part, sizeof(part), geometry->tcp_module,
 				"exl3_tcp_combine",
-				(uint32_t)((rows * (DS41F_EXL3_TC_HIDDEN /
+				(uint32_t)((rows * (geometry->hidden /
 						    TCP_COMBINE_SPAN_COLUMNS) +
 					    TCP_COMBINE_BLOCK_SPANS - 1u) /
 					   TCP_COMBINE_BLOCK_SPANS),
@@ -486,28 +499,34 @@ tcp_prepare(const struct exl3_tcp_record *record, uint64_t arena_byte_count,
 }
 
 result_status exl3_tcp_prepare(
-	const struct exl3_tcp_record *record, uint64_t arena_byte_count,
+	const struct exl3_tcp_record *record,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch launches_out[EXL3_TCP_MOST_LAUNCHES],
 	uint32_t *launch_count_out)
 {
-	return tcp_prepare(record, arena_byte_count, backend, card, launches_out, launch_count_out, TCP_FORM_DEFAULT);
+	return tcp_prepare(record, geometry, arena_byte_count, backend, card,
+			   launches_out, launch_count_out, TCP_FORM_DEFAULT);
 }
 
 result_status exl3_tcp_prepare_base(
-	const struct exl3_tcp_record *record, uint64_t arena_byte_count,
+	const struct exl3_tcp_record *record,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch launches_out[EXL3_TCP_MOST_LAUNCHES],
 	uint32_t *launch_count_out)
 {
-	return tcp_prepare(record, arena_byte_count, backend, card, launches_out, launch_count_out, TCP_FORM_BASE);
+	return tcp_prepare(record, geometry, arena_byte_count, backend, card,
+			   launches_out, launch_count_out, TCP_FORM_BASE);
 }
 
 result_status exl3_tcp_prepare_hybrid(
-	const struct exl3_tcp_record *record, uint64_t arena_byte_count,
+	const struct exl3_tcp_record *record,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch launches_out[EXL3_TCP_MOST_LAUNCHES],
 	uint32_t *launch_count_out)
 {
-	return tcp_prepare(record, arena_byte_count, backend, card, launches_out, launch_count_out, TCP_FORM_HYBRID);
+	return tcp_prepare(record, geometry, arena_byte_count, backend, card,
+			   launches_out, launch_count_out, TCP_FORM_HYBRID);
 }

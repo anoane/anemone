@@ -45,10 +45,15 @@
 #include "engine/library/block_scaled_linear/linear_reference.h"
 
 #define TEST_TIME_LIMIT_SECONDS 1800
-#define WORK_CAPACITY (16ull << 20u)
+/* a case's two layers, each with SESSIONS rings of DS41F_RING_SLOTS rows */
+#define WORK_CAPACITY (32ull << 20u)
+#define CASE_LAYERS 2ull /* the steps layer and the alone layer */
 #define WEIGHTS_CAPACITY (1ull << 20u)
 #define ROWS LINEAR_MAXIMUM_ROWS
 #define SESSIONS 2u
+_Static_assert(WORK_CAPACITY > CASE_LAYERS * SESSIONS * DS41F_RING_SLOTS *
+				       DS41F_STATE_ROW_BYTES,
+	       "the work region holds both layers' rings");
 #define CONTEXT 64u
 #define QUERY_RANK DS41F_QUERY_RANK
 #define DIMS DS41F_HEAD_DIMS
@@ -182,7 +187,7 @@ static bool breaks(const char *what)
 /* The value a rounded output is held to: the reference's, or under --break rounding one place toward zero. */
 static double expected_of(double reference_value, int32_t fraction_bits, int32_t lowest)
 {
-    const double place = test_attention_last_place(reference_value, fraction_bits, lowest);
+    const double place = test_last_place(reference_value, fraction_bits, lowest);
     return !breaks("rounding") ? reference_value
            : reference_value > 0.0 ? reference_value - place
            : reference_value < 0.0 ? reference_value + place
@@ -220,14 +225,15 @@ static void row_inputs_of(uint32_t session, int32_t position, struct row_inputs 
     if ((uint32_t)position % RATIO_TWO == 1) {
         kv_score_of(session, position - 1, partner_inputs.kv, partner_inputs.score);
         for (uint32_t dim = 0; dim < DIMS; dim++) {
-            for (uint32_t nudge = 0;
-                 nudge < MOST_NUDGES && is_near_a_tie(test_attention_pooled(partner_inputs.kv[dim],
-                                                                            partner_inputs.score[dim],
-                                                                            inputs->kv[dim], inputs->score[dim]));
-                 nudge++) {
-                inputs->kv[dim] *= NUDGE;
-            }
-        }
+		for (uint32_t nudge = 0;
+		     nudge < MOST_NUDGES &&
+		     is_near_a_tie(ds41f_test_attention_pooled(
+			     partner_inputs.kv[dim], partner_inputs.score[dim],
+			     inputs->kv[dim], inputs->score[dim]));
+		     nudge++) {
+			inputs->kv[dim] *= NUDGE;
+		}
+	}
     }
 }
 
@@ -239,9 +245,9 @@ static void frequencies_make(void)
 	    const double exponent =
 		    -(double)(PAIR * word) / (double)DS41F_ROTATED_DIMS;
 	    frequencies[word] =
-		    (float)test_attention_exponential(exponent * LOG_THETA_0);
+		    (float)test_exponential(exponent * LOG_THETA_0);
 	    frequencies[FREQUENCIES + word] =
-		    (float)test_attention_exponential(exponent * LOG_THETA_1);
+		    (float)test_exponential(exponent * LOG_THETA_1);
     }
 }
 
@@ -252,11 +258,11 @@ static void placements_make(void)
     for (uint32_t index = 0; index < INDEX_VALUES; index++) {
         identity[index] = (uint16_t)index;
     }
-    test_attention_layout_index_queries(identity, placed);
+    ds41f_test_attention_layout_index_queries(identity, placed);
     for (uint32_t index = 0; index < INDEX_VALUES; index++) {
         index_source_of[index] = placed[index];
     }
-    test_attention_layout_key(identity, placed);
+    ds41f_test_attention_layout_key(identity, placed);
     for (uint32_t index = 0; index < INDEX_DIMS; index++) {
         key_source_of[index] = placed[index];
     }
@@ -283,8 +289,8 @@ static void rotated(const struct test_linear_card *card,
         }
         magnitudes[dim] = magnitude_of(real * cosine) + magnitude_of(imaginary * sine);
         magnitudes[dim + 1u] = magnitude_of(real * sine) + magnitude_of(imaginary * cosine);
-        test_attention_rotate(&real, &imaginary, cosine, sine);
-        reference_out[dim] = real;
+	ds41f_test_attention_rotate(&real, &imaginary, cosine, sine);
+	reference_out[dim] = real;
         reference_out[dim + 1u] = imaginary;
     }
 }
@@ -297,8 +303,8 @@ static void check_halves(const struct test_linear_card *card,
     for (uint32_t index = 0; index < count; index++) {
         const uint32_t source = source_of == NULL ? index : source_of[index];
         const uint16_t bits = ds41f_test_attention_half_at(card, range, first + index);
-        ds41f_test_attention_tally(tallies, check, bits == test_attention_half_nearest(reference[source]),
-                             ds41f_test_attention_within(test_attention_half_value(bits),
+        ds41f_test_attention_tally(tallies, check, bits == test_half_nearest(reference[source]),
+                             ds41f_test_attention_within(test_half_value(bits),
                                                    expected_of(reference[source], DS41F_TEST_ATTENTION_HALF_BITS,
                                                                DS41F_TEST_ATTENTION_HALF_LOWEST),
                                                    magnitudes[source], DS41F_TEST_ATTENTION_HALF_BITS,
@@ -354,16 +360,16 @@ static void step_check(const struct synthetic_case *test_case, const struct plan
 				    turned_position *
 				    frequencies[(use == 0 ? 0 : FREQUENCIES) +
 						pair];
-			    test_attention_cosine_sine((double)angle, &cosine,
+			    test_cosine_sine((double)angle, &cosine,
 						       &sine);
 			    ds41f_test_attention_angle_of(card, layer->rotation, row,
 						    use, pair, &card_cosine,
 						    &card_sine);
 			    const double cosine_place =
-				    test_attention_last_place(
+				    test_last_place(
 					    cosine, DS41F_TEST_ATTENTION_FLOAT_BITS,
 					    DS41F_TEST_ATTENTION_FLOAT_LOWEST);
-			    const double sine_place = test_attention_last_place(
+			    const double sine_place = test_last_place(
 				    sine, DS41F_TEST_ATTENTION_FLOAT_BITS,
 				    DS41F_TEST_ATTENTION_FLOAT_LOWEST);
 			    ds41f_test_attention_tally(
@@ -421,7 +427,7 @@ static void step_check(const struct synthetic_case *test_case, const struct plan
 			FIRST_ROTATED, reference);
 		for (uint32_t dim = 0; dim < DIMS;
 		     dim++) { /* a value of q in bfloat16, widened to FP16 exactly */
-			const double card_value = test_attention_half_value(
+			const double card_value = test_half_value(
 				ds41f_test_attention_half_at(card, layer->queries,
 						       first + dim));
 			ds41f_test_attention_tally(
@@ -482,11 +488,19 @@ static void step_check(const struct synthetic_case *test_case, const struct plan
             continue;
         }
         for (uint32_t dim = 0; dim < DIMS; dim++) {
-            values[dim] = ratio == 1 ? test_linear_bfloat16_value(row_inputs.pooled_bfloat16[dim])
-                                     : test_linear_bfloat16_value(test_linear_bfloat16_nearest(test_attention_pooled(
-                                           partner_inputs.kv[dim], partner_inputs.score[dim], row_inputs.kv[dim],
-                                           row_inputs.score[dim])));
-        }
+		values[dim] =
+			ratio == 1 ?
+				test_linear_bfloat16_value(
+					row_inputs.pooled_bfloat16[dim]) :
+				test_linear_bfloat16_value(
+					test_linear_bfloat16_nearest(
+						ds41f_test_attention_pooled(
+							partner_inputs.kv[dim],
+							partner_inputs
+								.score[dim],
+							row_inputs.kv[dim],
+							row_inputs.score[dim])));
+	}
         normed(values, DS41F_TEST_ATTENTION_POOL_NORM, DIMS);
         check_bfloat16(card, layer->latent, (uint64_t)row * DIMS, DIMS, DS41F_TEST_ATTENTION_LATENT, "a latent");
         rotated(card, layer->rotation, row, pool_use, DIMS, FIRST_ROTATED, reference);

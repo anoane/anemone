@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_load.c: the load settings: the storage profile and TP load sections, replicas and turbo-load copies (split from
- * commands.c by whole items).
+ * cli_load.c: the load settings: the storage profile and TP load sections, replicas and turbo-load copies.
+ *
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -16,11 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/model_prompt.h"
 #include "common/hooks.h"
 #include "engine/storage/load/loader.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
-#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/runtime/placement/placement.h"
 #include "engine/storage/replicas/replicas.h"
@@ -28,6 +26,7 @@
 #include "engine/engram/engram_fit.h"
 #include "engine/storage/io/local_device.h"
 #include "engine/storage/profile/storage_profile.h"
+#include "engine/engram/engram_profile.h"
 #include "engine/storage/autotune/storage_autotune.h"
 #include "engine/server/server.h"
 #include "engine/runtime/placement/session_fit.h"
@@ -47,17 +46,17 @@
 #include "common/json.h"
 #include "engine/engram/engram_step.h"
 #include "engine/engram/engram_hot.h"
-#include "models/deepseek_v41_flash/plan/model_v41.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
-#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_peer.h"
-#include "commands.h"
+#include "engine/storage/load/tp_load.h"
+#include "cli.h"
 #include "cli_golden_capture.h"
 
-#include "cli_internal.h"
+#include "cli_state.h"
 
 static bool explicit_tp_reads_per_copy, explicit_load_piece;
 static const char *tuned_paths[STORAGE_MAXIMUM_COPIES];
 static const char *tuned_load_paths[STORAGE_MAXIMUM_COPIES];
+/* The profile's Engram stage record, as its legacy reader (engram_profile.h) fills it. */
+static struct storage_engram_legacy tuned_engram_legacy;
 static char tuned_engram_sources[STORAGE_MAXIMUM_COPIES * REPLICA_PATH_CAPACITY];
 /* turbo load: the copies once the receipted replicas beside the given copies are added (replicas.h) */
 static char replica_paths[REPLICAS_MOST][REPLICA_PATH_CAPACITY];
@@ -285,7 +284,9 @@ void storage_profile_apply(int argument_count, char **arguments)
 			return;
 		}
 	char reason[STORAGE_PROFILE_REASON_BYTES];
-	if (!storage_profile_read(path, &tuned_storage, reason)) {
+	if (!storage_profile_read(path, &storage_engram_member,
+				  &tuned_engram_legacy, &tuned_storage,
+				  reason)) {
 		(void)fprintf(stderr, "storage profile: fallback %s\n", reason);
 		return;
 	}
@@ -303,7 +304,7 @@ void storage_profile_apply(int argument_count, char **arguments)
 	}
 	struct pack_header source_header = { 0 };
 	uint64_t source_bytes = 0;
-	char pack_identity[STORAGE_PROFILE_KEY_BYTES];
+	char pack_identity[SHA256_HEX_BYTES];
 	/* an EXL3 map's logical header, through the map reader */
 	const bool source_matches = storage_pack_header_read(
 		tuned_storage.source_unavailable ? tuned_storage.paths[0] :
@@ -344,7 +345,7 @@ void storage_profile_apply(int argument_count, char **arguments)
 				  storage_profile_engram_argument(text);
 	}
 	tuned_load_active = tuned_storage.load_enabled != 0 && !explicit_load;
-	tuned_engram_active = tuned_storage.engram_enabled != 0 &&
+	tuned_engram_active = tuned_storage.lookup_enabled != 0 &&
 			      !explicit_engram && is_generating;
 	for (uint32_t index = 0; index < tuned_storage.count; index++)
 		tuned_paths[index] = tuned_storage.paths[index];
@@ -387,10 +388,10 @@ void storage_profile_apply(int argument_count, char **arguments)
 		}
 		if (tuned_engram_active) {
 			engram_sources_text = tuned_engram_sources;
-			engram_ram_percent = tuned_storage.ram_percent;
+			engram_ram_percent = tuned_engram_legacy.ram_percent;
 			engram_ram_source = ENGRAM_RAM_PROFILE;
-			engram_cache_mib = tuned_storage.cache_mib;
-			engram_io = tuned_storage.engram_io;
+			engram_cache_mib = tuned_engram_legacy.cache_mib;
+			engram_io = tuned_engram_legacy.io;
 			turbo_nvme_engrams = sources > 1 ? 1u : 0u;
 		}
 	}

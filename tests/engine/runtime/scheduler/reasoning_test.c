@@ -2,6 +2,7 @@
 /* Hard-cap policy over real tokenizer byte fallbacks, including joined partial tokens and malformed output. */
 #include "engine/runtime/scheduler/reasoning.h"
 #include "support/serving_fixture.h"
+#include "support/test_pretokenizer.h"
 #include "engine/input/tokenizer/tokenizer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,7 +25,7 @@ int main(void)
 	void *const tables = test_serving_tables(&table_bytes);
 	struct text_tokenizer *tokenizer = NULL;
 	if (tables == NULL ||
-	    tokenizer_open(tables, table_bytes, &tokenizer) != STATUS_OK) {
+	    test_tokenizer_open(tables, table_bytes, &tokenizer) != STATUS_OK) {
 		free(tables);
 		return EXIT_FAILURE;
 	}

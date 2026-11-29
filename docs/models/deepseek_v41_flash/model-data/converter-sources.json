@@ -1,14 +1,20 @@
 [
   {
     "file": "tools/convert/engram_tables.py",
-    "bytes": 53751,
-    "sha256": "6f801ae69e22675b983ef10239e74e7b02a62cf7383b30ae81898d03d3607ea0",
+    "bytes": 53740,
+    "sha256": "a0d35d777bd29420751793c7f09aff2a80451d3e45288c9309946233efeeeace",
     "already_in_target": true
   },
   {
     "file": "tools/convert/front_end_tables.py",
-    "bytes": 15140,
-    "sha256": "9846ba86db8c110caf17dbb227ce3e8edb96f9dba20073f1e51149dc5fc8f4f3",
+    "bytes": 15190,
+    "sha256": "8367b136bdc5e6f8afcae1159aaa375968b82dfd9764c59e02fcb4fec2da6dfc",
+    "already_in_target": true
+  },
+  {
+    "file": "tools/models/deepseek_v41_flash/convert/pretokenizer.py",
+    "bytes": 2779,
+    "sha256": "d14babe6137b8d947a43eee4e885177fbe7d1300332de06d0302f5ee7517fd2a",
     "already_in_target": true
   },
   {
@@ -19,8 +25,14 @@
   },
   {
     "file": "tools/convert/make_pack.py",
-    "bytes": 64248,
-    "sha256": "3b89c5c1da4609a44e683ed0f6e5fda40d59c455b9a5b204d0a370c0a0a2eba0",
+    "bytes": 59852,
+    "sha256": "a9f975da09c157017b791e3ea793851ca0241eace5b3c46c95c1d8a1af6fc696",
+    "already_in_target": true
+  },
+  {
+    "file": "tools/models/deepseek_v41_flash/convert/pack_units.py",
+    "bytes": 6507,
+    "sha256": "000f4c40c1ff35fe4a556ecb7a8823838f944c1c23a03e040ce601174a1dcdfb",
     "already_in_target": true
   },
   {
@@ -31,8 +43,8 @@
   },
   {
     "file": "tools/models/deepseek_v41_flash/convert/w4a16_pack_scan.py",
-    "bytes": 64001,
-    "sha256": "0364b948a4cec122f2a8339022fcd86f0b8abfe7846396af69c078ba5a9456f2",
+    "bytes": 64091,
+    "sha256": "f7ae69b22ca9e6232d00704337628fe82c619c59e3a0fc179c4c74a859723e3e",
     "already_in_target": true
   }
 ]

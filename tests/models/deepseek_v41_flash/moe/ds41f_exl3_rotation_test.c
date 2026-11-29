@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "engine/library/exl3/exl3_tc_records.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 
 #define RANKS 4u
 #define LAYERS 43u /* the walk's target layers and more: every rotation phase */
@@ -36,7 +36,7 @@ static void expect(bool condition, const char *what, uint32_t mode, uint32_t ran
 	}
 }
 
-/* chunk c of the 2,304 columns: 512, 640, 512, 640 (exl3_layout's 128-column split, rank c's chunk) */
+/* chunk c of the 2,304 columns: 512, 640, 512, 640 (exl3_format.h's 128-column split, rank c's chunk) */
 static uint32_t chunk_width(uint32_t chunk)
 {
 	return chunk % CHUNK_PAIR == 0 ? NARROW : DS41F_EXL3_TC_MIXED_WIDTH;

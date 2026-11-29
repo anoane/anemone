@@ -4,7 +4,7 @@
 /*
  * engram_fit.h: where the immutable n-gram tables live when no --engram_ram_percent is given (owner, 14 Nov 2026: in
  * RAM by default; on NVMe by itself, with the reason printed, when they do not fit). One decision before the load
- * (commands.c), from plan numbers only, against MemAvailable:
+ * (cli_engram.c), from plan numbers only, against MemAvailable:
  *   need(p) = tables(p) + store(p) + model + headroom, where
  *   - tables(p) is the tables' RAM share: at 100 every table's extent (the loader's host arena), below it each
  *     table's engram_disk_ram_blocks (the disk store's own prefix);
@@ -77,15 +77,17 @@ struct engram_fit_decision {
 	uint64_t headroom_bytes;
 };
 
-/* The needs of a pack's tables (tables from engram_open) before its load: tensor is a TP load (its host experts and
+/* The needs of a pack's tables (tables from engram_open) before its load: tensor is a TP load (its host experts, of
+ * which it pins at most pinned_expert_most bytes: the step's STEP_MOST_PINNED_EXPERT_BYTES, the caller's, and its
  * workspaces), staging_cards the cards a PP load stages to (0: not counted yet, ENGRAM_RAM_FIT_STAGING_CARDS_MOST),
  * piece_bytes a PP load's piece, its staging slots' size (0: LOADER_CHUNK_BYTES), and load_threads a TP load's
  * workers. The memory numbers stay 0 (engram_fit_memory_read). STATUS_INVALID_ARGUMENT for a table unit that is no
  * host-only unit of one extent, or no table. */
 MUST_CHECK result_status engram_fit_needs_of_pack(
 	const struct pack_record *pack, const struct engram_description *tables,
-	bool tensor, uint32_t staging_cards, uint64_t piece_bytes,
-	uint32_t load_threads, struct engram_fit_needs *needs_out);
+	bool tensor, uint64_t pinned_expert_most, uint32_t staging_cards,
+	uint64_t piece_bytes, uint32_t load_threads,
+	struct engram_fit_needs *needs_out);
 /* MemTotal and MemAvailable of a /proc/meminfo text in bytes; false (outputs 0) when either is missing or wraps. */
 bool engram_fit_memory_of(FILE *meminfo, uint64_t *total_out,
 			  uint64_t *available_out);

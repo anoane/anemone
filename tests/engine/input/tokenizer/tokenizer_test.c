@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * tokenizer_test: tokenizer.c against tokenizer.h, on tables the test builds itself. The model's own tables
- * are ds41f_front_end_golden_test's.
+ * tokenizer_test: tokenizer.c against tokenizer.h, on tables the test builds itself (test_tokenizer_tables.h) of the
+ * tests' pre-tokenizer's kind (test_pretokenizer.h), opened by test_tokenizer_open. A model's own tables and the
+ * cases of its pre-tokenizer's splits are the model's tests'.
  *
  * The tables hold the 256 byte tokens, the tokens of hand_merges and of merges drawn at random over three letters,
  * a few added tokens, and classes for some blocks of code points (ASCII and Latin-1 about as Unicode has them, the
- * combining marks, a range of the second split). Every rule of open is broken by one change to valid tables. Each
- * alternative of the splits is shown by a merge that would join across the boundary if it were not there. The heap
- * of BPE is held to the plain algorithm (the pair of lowest rank, the leftmost of equals, again) on random strings.
- * Random bytes go through encode and back to their text with each ill-formed subpart as U+FFFD, written here a
- * second way. Then the long piece, the capacity, the faults and threads, and tables whose added tokens hold more
- * bytes than open allows.
+ * combining marks). Every rule of open is broken by one change to valid tables. The heap of BPE is held to the plain
+ * algorithm (the pair of lowest rank, the leftmost of equals, again) on random strings. Random bytes go through encode
+ * and back to their text with each ill-formed subpart as U+FFFD, written here a second way. Then the long piece, the
+ * capacity, the faults and threads, and tables whose added tokens hold more bytes than open allows.
  */
 #include <pthread.h>
 #include <stdbool.h>
@@ -23,21 +22,18 @@
 #include "common/hooks.h"
 #include "common/status.h"
 #include "engine/input/tokenizer/tokenizer.h"
+#include "support/test_pretokenizer.h"
+#include "support/test_tokenizer_tables.h"
 
 #define TEST_TIME_LIMIT_SECONDS 600
 #define BYTE_TOKENS TOKENIZER_BYTE_VALUES
-#define MOST_TOKENS 1024
-#define MOST_TOKEN_BYTES 16
-#define MOST_MERGES 512
-#define MOST_ADDED 8
-#define NO_TOKEN UINT32_MAX
-#define TABLES_ALIGNMENT TOKENIZER_TABLES_ALIGNMENT
+#define MOST_TOKENS TEST_TOKENIZER_MOST_TOKENS
+#define MOST_TOKEN_BYTES TEST_TOKENIZER_MOST_TOKEN_BYTES
+#define NO_TOKEN TEST_TOKENIZER_NO_TOKEN
 #define BLOCK TOKENIZER_CLASS_BLOCK_CODE_POINTS
-#define CODE_POINT_LIMIT 0x110000u
 #define MOST_CASE_TOKENS 8
 #define RANDOM_SEED 0x9E3779B97F4A7C15ull
 #define DRAWN_MERGE_ATTEMPTS 600
-#define DRAWN_TOKEN_MOST_BYTES 8
 #define DRAWN_STRINGS 4000
 #define DRAWN_STRING_MOST_BYTES 64
 #define FUZZ_TEXTS 20000
@@ -49,7 +45,7 @@
 #define CACHE_EDIT_BYTES 16u
 #define CACHE_SEGMENT_OVERFLOW (TOKENIZER_CACHE_SEGMENTS + 1u)
 #define REPLACEMENT_BYTES 3                       /* U+FFFD in UTF-8 */
-#define PAIR 2                                    /* the two tokens a merge joins */
+#define PAIR TEST_TOKENIZER_PAIR                   /* the two tokens a merge joins */
 #define LEFT TOKENIZER_MERGE_LEFT
 #define RIGHT TOKENIZER_MERGE_RIGHT
 #define RESULT TOKENIZER_MERGE_RESULT
@@ -71,29 +67,22 @@
 #define NUMBER TOKENIZER_CLASS_NUMBER
 #define SYMBOL TOKENIZER_CLASS_PUNCTUATION_OR_SYMBOL
 #define SPACE TOKENIZER_CLASS_WHITESPACE
-#define SECOND TOKENIZER_CLASS_SECOND_SPLIT
 #define CORRUPT STATUS_CORRUPT_PACK
 #define INVALID STATUS_INVALID_ARGUMENT
 #define OUT_OF_MEMORY STATUS_OUT_OF_MEMORY
 
-struct class_range {
-    uint32_t first;
-    uint32_t last;
-    uint8_t classes;
-};
-
 /* About Unicode's classes, enough for the cases below; any code point outside is of no class. */
-static const struct class_range class_ranges[] = {
+static const struct test_tokenizer_class_range class_ranges[] = {
     {0x09, 0x0D, SPACE}, {0x20, 0x20, SPACE}, {0x21, 0x2F, SYMBOL}, {0x30, 0x39, NUMBER}, {0x3A, 0x40, SYMBOL},
     {0x41, 0x5A, LETTER}, {0x5B, 0x60, SYMBOL}, {0x61, 0x7A, LETTER}, {0x7B, 0x7E, SYMBOL}, {0x85, 0x85, SPACE},
     {0xA0, 0xA0, SPACE}, {0xA1, 0xB1, SYMBOL}, {0xB2, 0xB3, NUMBER}, {0xB4, 0xBF, SYMBOL}, {0xC0, 0xD6, LETTER},
     {0xD7, 0xD7, SYMBOL}, {0xD8, 0xF6, LETTER}, {0xF7, 0xF7, SYMBOL}, {0xF8, 0xFF, LETTER}, {0x300, 0x36F, MARK},
-    {0x370, 0x3FF, LETTER}, {0x3000, 0x3000, SPACE}, {0x3041, 0x30FA, LETTER | SECOND},
-    {0x30FB, 0x30FB, SYMBOL | SECOND}, {0x30FC, 0x30FF, LETTER | SECOND}, {0x4E00, 0x9FA5, LETTER | SECOND},
+    {0x370, 0x3FF, LETTER}, {0x3000, 0x3000, SPACE}, {0x3041, 0x30FA, LETTER},
+    {0x30FB, 0x30FB, SYMBOL}, {0x30FC, 0x30FF, LETTER}, {0x4E00, 0x9FA5, LETTER},
     {0x1F600, 0x1F64F, SYMBOL}};
 
-/* The hand merges, by rank. Some join what must never stand in one piece: "a " and "s " (a word and a space),
- * "3" "4" (two groups of digits), "\xAC" "a" (the end of a character of the second split and a letter). */
+/* The hand merges, by rank. Some join what a model's pre-tokenizer keeps in two pieces (a word and a space, two
+ * groups of digits); the tests' pre-tokenizer cuts only before a space, and the vocabulary is the same either way. */
 static const char *const hand_merges[][PAIR] = {
     {"!", "a"}, {"b", "c"}, {"a", "b"}, {"a", "a"}, {"aa", "aa"}, {"1", "2"}, {"3", "4"}, {"12", "3"}, {"4", "5"},
     {" ", " "}, {" ", "b"}, {"a", " "}, {"'", "s"}, {"s", " "}, {"\n", "\n"}, {" ", "\n"}, {"\xEF", "\xBF"},
@@ -137,19 +126,6 @@ static const struct encoding_case encoding_cases[] = {
     {"the pair of lowest rank goes first", "abc", {"a", "bc", NULL}},
     {"of equal ranks the leftmost goes first", "aaa", {"aa", "a", NULL}},
     {"a merged pair merges again", "aaaa", {"aaaa", NULL}},
-    {"numbers go in groups of up to three", "12345", {"123", "45", NULL}},
-    {"punctuation before ASCII letters is one piece", "!ab", {"!a", "b", NULL}},
-    {"a space goes with the word after it", "a b", {"a", " b", NULL}},
-    {"a run of spaces gives its last one to the word", "a  b", {"a", " ", " b", NULL}},
-    {"a run of spaces at the end stays whole", "a  ", {"a", "  ", NULL}},
-    {"spaces up to the last line break", "s \n\nb", {"s", " ", "\n\n", "b", NULL}},
-    {"the apostrophe's letters", "it's", {"i", "t", "'s", NULL}},
-    {"a mark stays with its letter", "e\xCC\x81", {"e\xCC", "\x81", NULL}},
-    {"line breaks stay with punctuation", "!\r\n", {"!\r", "\n", NULL}},
-    {"a space of another kind goes with the word", "\xC2\xA0x", {"\xC2", "\xA0x", NULL}},
-    {"a character of no class stands alone before another", "\x01\x02\x61", {"\x01", "\x02", "a", NULL}},
-    {"the second split's runs are pieces of their own", "\xE6\x97\xA5\xE6\x9C\xAC\x61",
-     {"\xE6", "\x97", "\xA5", "\xE6", "\x9C", "\xAC", "a", NULL}},
     {"an ill-formed byte is U+FFFD", "x\xFFy", {"x", "\xEF\xBF\xBD", "y", NULL}},
     {"an added token stands alone", "x<|a|>y", {"x", "<|a|>", "y", NULL}},
     {"the longest added token is found", "<|a|>b", {"<|a|>b", NULL}},
@@ -157,21 +133,6 @@ static const struct encoding_case encoding_cases[] = {
     {"half an added token is text", "<|a|", {"<", "|", "a", "|", NULL}},
     {"an added token may begin with any character", "\xEF\xBD\x9C\x44\xEF\xBD\x9C",
      {"\xEF\xBD\x9C\x44\xEF\xBD\x9C", NULL}}};
-
-struct vocabulary {
-    char tokens[MOST_TOKENS][MOST_TOKEN_BYTES];
-    uint32_t lengths[MOST_TOKENS];
-    uint32_t count;
-    uint32_t merges[MOST_MERGES][TOKENIZER_MERGE_WORDS];
-    uint32_t merge_count;
-    uint32_t added[MOST_ADDED];
-    uint32_t added_count;
-};
-
-struct built_tables {
-    void *bytes;
-    size_t byte_count;
-};
 
 struct thread_work {
 	const struct text_tokenizer *tokenizer;
@@ -184,7 +145,7 @@ struct thread_work {
 
 static int failures = 0;
 static uint64_t random_state = RANDOM_SEED;
-static struct vocabulary vocabulary;
+static struct test_tokenizer_vocabulary vocabulary;
 
 static void expect(bool condition, const char *what)
 {
@@ -208,161 +169,42 @@ static uint64_t next_random(void)
     return value ^ (value >> SPLITMIX_THIRD_SHIFT);
 }
 
+static const struct test_tokenizer_recipe recipe = {
+	.pretokenizer_kind = TEST_PRETOKENIZER_TABLES_KIND,
+	.class_ranges = class_ranges,
+	.class_range_count = sizeof(class_ranges) / sizeof(class_ranges[0]),
+	.hand_merges = hand_merges,
+	.hand_merge_count = sizeof(hand_merges) / sizeof(hand_merges[0]),
+	.drawn_letters = drawn_letters,
+	.drawn_merge_attempts = DRAWN_MERGE_ATTEMPTS,
+	.next_random = next_random,
+	.added_texts = added_texts,
+	.added_text_count = sizeof(added_texts) / sizeof(added_texts[0])
+};
+
 static uint32_t token_of(const char *bytes, size_t length)
 {
-    for (uint32_t token = 0; token < vocabulary.count; token++) {
-        if (vocabulary.lengths[token] == length && memcmp(vocabulary.tokens[token], bytes, length) == 0) {
-            return token;
-        }
-    }
-    return NO_TOKEN;
-}
-
-/* The token of these bytes, made when there is none. */
-static uint32_t add_token(const char *bytes, size_t length)
-{
-    const uint32_t found = token_of(bytes, length);
-    if (found != NO_TOKEN) {
-        return found;
-    }
-    if (vocabulary.count == MOST_TOKENS || length == 0 || length > MOST_TOKEN_BYTES) {
-        give_up("the test's vocabulary has room for its tokens");
-    }
-    memcpy(vocabulary.tokens[vocabulary.count], bytes, length);
-    vocabulary.lengths[vocabulary.count] = (uint32_t)length;
-    return vocabulary.count++;
-}
-
-/* A merge of two tokens, or false when that pair is merged already or their bytes would be too many. */
-static bool add_merge(uint32_t left, uint32_t right)
-{
-    char joined[MOST_TOKEN_BYTES] = {0};
-    const size_t length = (size_t)vocabulary.lengths[left] + vocabulary.lengths[right];
-    for (uint32_t rank = 0; rank < vocabulary.merge_count; rank++) {
-        if (vocabulary.merges[rank][LEFT] == left && vocabulary.merges[rank][RIGHT] == right) {
-            return false;
-        }
-    }
-    if (length > DRAWN_TOKEN_MOST_BYTES || vocabulary.merge_count == MOST_MERGES) {
-        return false;
-    }
-    memcpy(joined, vocabulary.tokens[left], vocabulary.lengths[left]);
-    memcpy(joined + vocabulary.lengths[left], vocabulary.tokens[right], vocabulary.lengths[right]);
-    const uint32_t result = add_token(joined, length);
-    const uint32_t merge[TOKENIZER_MERGE_WORDS] = { left, right, result };
-    memcpy(vocabulary.merges[vocabulary.merge_count++], merge, sizeof(merge));
-    return true;
-}
-
-static uint8_t classes_of(uint32_t code_point)
-{
-    for (size_t index = 0; index < sizeof(class_ranges) / sizeof(class_ranges[0]); index++) {
-        if (code_point >= class_ranges[index].first && code_point <= class_ranges[index].last) {
-            return class_ranges[index].classes;
-        }
-    }
-    return 0;
+	return test_tokenizer_token_of(&vocabulary, bytes, length);
 }
 
 static void make_vocabulary(void)
 {
-    for (uint32_t byte = 0; byte < BYTE_TOKENS; byte++) {
-        const char bytes[1] = {(char)byte};
-        vocabulary.lengths[vocabulary.count] = 1;
-        memcpy(vocabulary.tokens[vocabulary.count++], bytes, 1);
-    }
-    for (size_t index = 0; index < sizeof(hand_merges) / sizeof(hand_merges[0]); index++) {
-        const bool is_new = add_merge(add_token(hand_merges[index][0], strlen(hand_merges[index][0])),
-                                      add_token(hand_merges[index][1], strlen(hand_merges[index][1])));
-        expect(is_new, "every hand merge is a pair of its own");
-    }
-    uint32_t drawn[MOST_TOKENS] = {0}, drawn_count = 0;
-    for (const char *letter = drawn_letters; *letter != '\0'; letter++) {
-        drawn[drawn_count++] = (uint32_t)(unsigned char)*letter;
-    }
-    for (int attempt = 0; attempt < DRAWN_MERGE_ATTEMPTS; attempt++) {     /* two different pairs may make one token */
-        const uint32_t left = drawn[next_random() % drawn_count], right = drawn[next_random() % drawn_count];
-        const uint32_t count_before = vocabulary.count;
-        if (add_merge(left, right) && vocabulary.count > count_before) {
-            drawn[drawn_count++] = vocabulary.count - 1;
-        }
-    }
-    for (size_t index = 0; index < sizeof(added_texts) / sizeof(added_texts[0]); index++) {
-        vocabulary.added[vocabulary.added_count++] = add_token(added_texts[index], strlen(added_texts[index]));
-    }
+	expect(test_tokenizer_vocabulary_make(&vocabulary, &recipe),
+	       "every hand merge is a pair of its own, and the vocabulary has room for its tokens");
 }
 
 /* The tables of the vocabulary, as tokenizer.h lays them out. */
-static struct built_tables build_tables(void)
+static struct test_tokenizer_tables build_tables(void)
 {
-	static uint8_t blocks[TOKENIZER_CLASS_BLOCK_COUNT][BLOCK];
-	uint16_t block_of[TOKENIZER_CLASS_BLOCK_COUNT] = { 0 };
-	uint32_t block_count = 0, token_byte_count = 0;
-	for (uint32_t block = 0; block < TOKENIZER_CLASS_BLOCK_COUNT; block++) {
-		uint8_t classes[BLOCK] = { 0 };
-		for (uint32_t offset = 0; offset < BLOCK; offset++) {
-			classes[offset] = classes_of(block * BLOCK + offset);
-		}
-		uint32_t same = 0;
-		while (same < block_count &&
-		       memcmp(blocks[same], classes, BLOCK) != 0) {
-			same++;
-		}
-		memcpy(blocks[same], classes, BLOCK);
-		block_count += same == block_count ? 1 : 0;
-		block_of[block] = (uint16_t)same;
+	const struct test_tokenizer_tables tables = test_tokenizer_tables_build(&vocabulary, &recipe);
+	if (tables.bytes == NULL) {
+		give_up("memory for the tables");
 	}
-    for (uint32_t token = 0; token < vocabulary.count; token++) {
-        token_byte_count += vocabulary.lengths[token];
-    }
-    struct tokenizer_tables_header header = {
-	    .format_version = TOKENIZER_TABLES_FORMAT_VERSION,
-	    .vocabulary_size = vocabulary.count,
-	    .merge_count = vocabulary.merge_count,
-	    .added_token_count = vocabulary.added_count,
-	    .class_block_count = block_count,
-	    .token_byte_count = token_byte_count
-    };
-    memcpy(header.magic, TOKENIZER_TABLES_MAGIC, TOKENIZER_TABLES_MAGIC_BYTES);
-    const size_t byte_count =
-	    sizeof(header) +
-	    sizeof(uint32_t) *
-		    ((size_t)vocabulary.count + BYTE_TOKENS +
-		     (size_t)vocabulary.merge_count * TOKENIZER_MERGE_WORDS +
-		     vocabulary.added_count) +
-	    sizeof(block_of) + (size_t)block_count * BLOCK + token_byte_count;
-    unsigned char *const bytes = aligned_alloc(TABLES_ALIGNMENT,
-                                               (byte_count / TABLES_ALIGNMENT + 1) * TABLES_ALIGNMENT);
-    if (bytes == NULL) {
-        give_up("memory for the tables");
-    }
-    unsigned char *cursor = bytes;
-    memcpy(cursor, &header, sizeof(header));
-    cursor += sizeof(header);
-    for (uint32_t token = 0, end = 0; token < vocabulary.count; token++, cursor += sizeof(end)) {
-        end += vocabulary.lengths[token];
-        memcpy(cursor, &end, sizeof(end));
-    }
-    memcpy(cursor, vocabulary.merges, (size_t)vocabulary.merge_count * sizeof(vocabulary.merges[0]));
-    cursor += (size_t)vocabulary.merge_count * sizeof(vocabulary.merges[0]);
-    memcpy(cursor, vocabulary.added, vocabulary.added_count * sizeof(uint32_t));
-    cursor += vocabulary.added_count * sizeof(uint32_t);
-    for (uint32_t byte = 0; byte < BYTE_TOKENS; byte++, cursor += sizeof(byte)) {
-        memcpy(cursor, &byte, sizeof(byte));      /* the token of byte b is the token b */
-    }
-    memcpy(cursor, block_of, sizeof(block_of));
-    cursor += sizeof(block_of);
-    memcpy(cursor, blocks, (size_t)block_count * BLOCK);
-    cursor += (size_t)block_count * BLOCK;
-    for (uint32_t token = 0; token < vocabulary.count; token++) {
-        memcpy(cursor, vocabulary.tokens[token], vocabulary.lengths[token]);
-        cursor += vocabulary.lengths[token];
-    }
-    return (struct built_tables){bytes, byte_count};
+	return tables;
 }
 
 /* A word of the tables: the header's, or of the arrays behind it, counted in uint32 from the first byte. */
-static uint32_t *word_at(const struct built_tables *tables, size_t byte_offset)
+static uint32_t *word_at(const struct test_tokenizer_tables *tables, size_t byte_offset)
 {
     void *const word = (unsigned char *)tables->bytes + byte_offset;
     return word;
@@ -383,12 +225,12 @@ static size_t byte_tokens_offset(void) { return added_offset() + vocabulary.adde
 static size_t class_offset(void) { return byte_tokens_offset() + BYTE_TOKENS * sizeof(uint32_t); }
 
 /* One change to valid tables, and the status open must give for it. */
-static void expect_open(const struct built_tables *tables, size_t byte_count,
+static void expect_open(const struct test_tokenizer_tables *tables, size_t byte_count,
 			result_status expected, const char *what)
 {
 	struct text_tokenizer *tokenizer = NULL;
 	const result_status status =
-		tokenizer_open(tables->bytes, byte_count, &tokenizer);
+		test_tokenizer_open(tables->bytes, byte_count, &tokenizer);
 	expect(status == expected &&
 		       (status == STATUS_OK) == (tokenizer != NULL),
 	       what);
@@ -396,7 +238,8 @@ static void expect_open(const struct built_tables *tables, size_t byte_count,
 }
 
 /* The word at byte_offset set to value, open refused, the word put back. */
-static void expect_refused_with(const struct built_tables *tables, size_t byte_offset, uint32_t value, const char *what)
+static void expect_refused_with(const struct test_tokenizer_tables *tables, size_t byte_offset, uint32_t value,
+				const char *what)
 {
     uint32_t *const word = word_at(tables, byte_offset);
     const uint32_t kept = *word;
@@ -405,7 +248,7 @@ static void expect_refused_with(const struct built_tables *tables, size_t byte_o
     *word = kept;
 }
 
-static void test_open(const struct built_tables *tables)
+static void test_open(const struct test_tokenizer_tables *tables)
 {
 	struct text_tokenizer *tokenizer = NULL;
 	const struct tokenizer_tables_header *const header = tables->bytes;
@@ -414,11 +257,11 @@ static void test_open(const struct built_tables *tables)
 			     ends + (vocabulary.count - 1) * sizeof(uint32_t);
 	const uint32_t vocabulary_size = header->vocabulary_size;
 	expect_open(tables, tables->byte_count, STATUS_OK, "valid tables open");
-	expect(tokenizer_open(NULL, tables->byte_count, &tokenizer) ==
+	expect(test_tokenizer_open(NULL, tables->byte_count, &tokenizer) ==
 			       STATUS_INVALID_ARGUMENT &&
-		       tokenizer_open(tables->bytes, tables->byte_count,
+		       test_tokenizer_open(tables->bytes, tables->byte_count,
 				      NULL) == STATUS_INVALID_ARGUMENT &&
-		       tokenizer_open((unsigned char *)tables->bytes + 1,
+		       test_tokenizer_open((unsigned char *)tables->bytes + 1,
 				      tables->byte_count - 1,
 				      &tokenizer) == STATUS_INVALID_ARGUMENT &&
 		       tokenizer == NULL,
@@ -434,11 +277,13 @@ static void test_open(const struct built_tables *tables)
 		tables,
 		offsetof(struct tokenizer_tables_header, format_version),
 		TOKENIZER_TABLES_FORMAT_VERSION + 1, "another version");
+	expect_refused_with(
+		tables, offsetof(struct tokenizer_tables_header, reserved_zero),
+		1, "a reserved word that is not zero");
 	expect_refused_with(tables,
 			    offsetof(struct tokenizer_tables_header,
-				     reserved_zero) +
-				    sizeof(uint32_t),
-			    1, "a reserved word that is not zero");
+				     pretokenizer_kind),
+			    1, "a kind no pre-tokenizer of the build reads");
 	expect_refused_with(tables,
 			    offsetof(struct tokenizer_tables_header,
 				     vocabulary_size),
@@ -497,12 +342,10 @@ static void test_open(const struct built_tables *tables)
 		(unsigned char *)tables->bytes + class_offset() +
 		TOKENIZER_CLASS_BLOCK_COUNT * sizeof(uint16_t);
 	const unsigned char kept_class = *first_class;
-	*first_class = TOKENIZER_CLASS_ALL + 1;
+	*first_class =
+		(TOKENIZER_CLASS_GENERIC | TOKENIZER_CLASS_KIND_FIRST) + 1;
 	expect_open(tables, tables->byte_count, CORRUPT,
 		    "a class bit no one knows");
-	*first_class = NUMBER | SECOND;
-	expect_open(tables, tables->byte_count, CORRUPT,
-		    "a number of the second split's range");
 	*first_class = kept_class;
 	expect_open(tables, tables->byte_count, STATUS_OK,
 		    "every change was put back");
@@ -1087,7 +930,7 @@ static void test_long_piece_and_threads(const struct text_tokenizer *tokenizer)
     free(text);
 }
 
-static void test_faults(const struct built_tables *tables,
+static void test_faults(const struct test_tokenizer_tables *tables,
 			const struct text_tokenizer *tokenizer)
 {
 #if CHECKING_HOOKS_ENABLED
@@ -1095,7 +938,7 @@ static void test_faults(const struct built_tables *tables,
 	uint32_t ids[MOST_CASE_TOKENS] = { 0 }, count = 0;
 	expect(fault_arm("tokenizer_memory", FAULT_ON_FIRST_CALL),
 	       "a lack of memory is armed");
-	expect(tokenizer_open(tables->bytes, tables->byte_count, &opened) ==
+	expect(test_tokenizer_open(tables->bytes, tables->byte_count, &opened) ==
 			       STATUS_OUT_OF_MEMORY &&
 		       opened == NULL && fault_disarm() == 1,
 	       "an open that lacks memory says so");
@@ -1134,6 +977,7 @@ static void test_added_token_bytes(void)
 	     added_count++) {
 		struct tokenizer_tables_header header = {
 			.format_version = TOKENIZER_TABLES_FORMAT_VERSION,
+			.pretokenizer_kind = TEST_PRETOKENIZER_TABLES_KIND,
 			.vocabulary_size = TOKENS,
 			.added_token_count = added_count,
 			.class_block_count = 1,
@@ -1177,14 +1021,14 @@ static void test_added_token_bytes(void)
 		expect(fault_arm("tokenizer_memory", FAULT_ON_FIRST_CALL),
 		       "a lack of memory is armed");
 		const result_status status =
-			tokenizer_open(bytes, byte_count, &tokenizer);
+			test_tokenizer_open(bytes, byte_count, &tokenizer);
 		expect(status == (added_count == MOST ? OUT_OF_MEMORY :
 							CORRUPT) &&
 			       fault_disarm() ==
 				       (added_count == MOST ? 1u : 0u),
 		       "added tokens of the most bytes are sized, of more are refused before");
 #else
-		expect(tokenizer_open(bytes, byte_count, &tokenizer) == CORRUPT,
+		expect(test_tokenizer_open(bytes, byte_count, &tokenizer) == CORRUPT,
 		       "an added token listed twice");
 #endif
 		tokenizer_close(tokenizer);
@@ -1197,9 +1041,9 @@ int main(void)
 	struct text_tokenizer *tokenizer = NULL;
 	(void)alarm(TEST_TIME_LIMIT_SECONDS);
 	make_vocabulary();
-	struct built_tables tables = build_tables();
+	struct test_tokenizer_tables tables = build_tables();
 	test_open(&tables);
-	if (tokenizer_open(tables.bytes, tables.byte_count, &tokenizer) !=
+	if (test_tokenizer_open(tables.bytes, tables.byte_count, &tokenizer) !=
 	    STATUS_OK) {
 		give_up("the test's tables open");
 	}

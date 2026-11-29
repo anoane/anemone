@@ -10,6 +10,7 @@
 
 #include "engine/server/api/chat_completions.h"
 #include "engine/input/image/request_images.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_processor.h"
 #include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
 #include "engine/input/tokenizer/tokenizer.h"
 
@@ -33,6 +34,20 @@ struct fixture_reader {
 	size_t count, used;
 	bool failed;
 };
+
+/* The rendered prompt's image sources, as the server passes them */
+static uint32_t
+image_sources(const struct model_prompt_spans *trusted,
+	      struct chat_image_source sources[IMAGE_MAX_IMAGES])
+{
+	for (uint32_t index = 0;
+	     index < trusted->image_count && index < IMAGE_MAX_IMAGES; index++)
+		sources[index] = (struct chat_image_source){
+			trusted->images[index].url_begin,
+			trusted->images[index].url_end
+		};
+	return trusted->image_count;
+}
 
 static int failures;
 
@@ -126,18 +141,21 @@ static void compare_case(const struct text_tokenizer *tokenizer,
 	size_t prompt_bytes = 0;
 	uint32_t token_count = 0;
 	struct model_prompt_spans trusted = { 0 };
+	struct chat_image_source sources[IMAGE_MAX_IMAGES] = { { 0 } };
 	struct chat_images images = { 0 };
-	struct chat_refusal refusal = { 0 };
+	struct image_refusal refusal = { 0 };
 	const struct model_prompt_options options = {
 		.reasoning_effort = TEST_EFFORT, .drops_thinking = true
 	};
 	const result_status rendered = ds41f_chat_template_render_spans(
 		messages, messages_bytes, NULL, 0, &options, prompt,
 		sizeof(prompt), &prompt_bytes, &trusted);
-	const bool prepared = rendered == STATUS_OK &&
-			      chat_images_prepare(messages, messages_bytes,
-						  &trusted, &images,
-						  &refusal) == 0;
+	const bool prepared =
+		rendered == STATUS_OK &&
+		chat_images_prepare(messages, messages_bytes, sources,
+				    image_sources(&trusted, sources),
+				    &ds41f_image_processor, &images,
+				    &refusal) == 0;
 	expect(prepared,
 	       "official image conversations render, decode and preprocess");
 	if (prepared) {
@@ -150,8 +168,8 @@ static void compare_case(const struct text_tokenizer *tokenizer,
 		const result_status expanded =
 			encoded != STATUS_OK ?
 				encoded :
-				chat_images_expand(&images, tokens,
-						   TOKEN_CAPACITY,
+				chat_images_expand(&images, DS41F_IMAGE_TOKEN,
+						   tokens, TOKEN_CAPACITY,
 						   &token_count);
 		expect(expanded == STATUS_OK &&
 			       token_count == reference_count &&

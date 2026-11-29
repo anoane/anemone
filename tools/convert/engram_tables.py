@@ -32,7 +32,7 @@ bits, every multiplier odd and positive, no prime below 2, every range of rows i
 host-only unit of its own, with one extent of exactly the blocks its rows need and the one tensor above; the zero
 fill behind the rows of a sample of each table's blocks and of its last block. A pack without "engram.token_map"
 has no tables. That the rows are the ones a token needs is the engine's to prove, against the file
-tools/models/deepseek_v41_flash/golden/make_engram_golden.py writes.
+tools/models/<model>/golden/make_engram_golden.py writes.
 
 self-test. make_pack.py's self-test ends here: two tables of toy sizes are added to its folder and the constants
 are given directly. The reference is NOT imported: no stand-in can prove the import of the real one, which the

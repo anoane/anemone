@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* ds41f_batch_plan_driver_test (gnmac_port, track A): the BATCH programs of the step plan's serve window (gsa04:
+/* ds41f_batch_plan_driver_test (the GNmac port, track A): the BATCH programs of the step plan's serve window (gsa04:
  * --batch_rows=8,12,16,24,32,48 --batch_verifiers=1,2,4,4,8,8, TP draft layers, the batched draft, the wide head,
  * 1,024-row wide and full programs) prepared on the host memory backend, taken by one step driver with its TP groups
  * and verifier counts attached; then the program each drawing step of S drafting sessions and R rows takes
@@ -16,6 +16,8 @@
 #include <string.h>
 
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
@@ -26,7 +28,7 @@
 #define PLAN_REPORTED_BYTES (1ull << 40u)
 #define PLAN_SESSIONS 8u
 #define PLAN_WIDE_ROWS 1024u
-#define PLAN_MOST_BATCH 8u /* commands.h's MOST_BATCH_PROGRAMS */
+#define PLAN_MOST_BATCH 8u /* program_records.h's PROGRAM_BATCH_COSTS */
 #define PLAN_CHUNK_PROGRAMS \
 	6u /* wide and full programs of 1,024, 256 and 64 rows */
 #define PLAN_MOST_PROGRAMS (PLAN_MOST_BATCH + PLAN_CHUNK_PROGRAMS)
@@ -90,10 +92,15 @@ int main(void)
 		return 1;
 	}
 	struct ds41f_tp2_model_description description = {
-		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES, PLAN_WIDE_ROWS,
-			    PLAN_SESSIONS, STATE_WIDTH_16,
-			    LINEAR_PROFILE_PRECISION, LINEAR_ORDER_FIXED,
-			    CMP_ORDER_REFERENCE, DS41F_DRAFT_BLOCK, 0, 0 },
+		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+			    PLAN_WIDE_ROWS,
+			    PLAN_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.wire_format = ORDERED_PUSH_BF16,
 		.head_shards = true,
@@ -241,7 +248,8 @@ int main(void)
 					&test_host_memory_backend, cards,
 					(const struct execution_program *const *)
 						programs,
-					program_count, NULL, PLAN_WAIT_NS,
+					program_count, NULL,
+					&test_step_model_numbers, PLAN_WAIT_NS,
 					&driver) :
 				STATUS_INVALID_ARGUMENT;
 		expect(!prepared || created == STATUS_OK,

@@ -12,6 +12,7 @@
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows.h"
 #include "ds41f_image_routing_records.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router.h"
+#include "engine/library/moe/moe_dispatch.h"
 #include "common/status.h"
 
 struct ds41f_image_routing_kernels {
@@ -23,13 +24,13 @@ MUST_CHECK result_status ds41f_image_routing_kernels_prepare(
 MUST_CHECK result_status ds41f_image_router_select_prepare(
 	const struct ds41f_router_description *description,
 	struct linear_range vision_bias, uint64_t arena_byte_count,
-	const struct router_kernels_record *base_kernels,
+	const struct ds41f_router_kernels_record *base_kernels,
 	const struct ds41f_image_routing_kernels *kernels,
 	struct kernel_launch *launch_out);
 MUST_CHECK result_status ds41f_image_router_wide_prepare(
 	const struct router_wide_description *description,
 	struct linear_range vision_bias, uint64_t arena_byte_count,
-	const struct router_kernels_record *base_kernels,
+	const struct ds41f_router_kernels_record *base_kernels,
 	const struct ds41f_image_routing_kernels *kernels,
 	struct kernel_launch *launches_out);
 MUST_CHECK result_status ds41f_image_engram_rows_prepare(

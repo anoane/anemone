@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Copy storage tiles and their independent scale rows; all sizes and bounds are checked before the first copy. */
 #include "tp_weights.h"
-#include "engine/library/exl3/exl3_layout.h"
+#include "exl3_storage.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -18,10 +18,10 @@
 #define MXFP4_WEIGHTS_PER_BYTE 2u
 
 /* The shared EXL3 packer owns trellis and scale placement; this adapter only maps the generic rectangle. */
-static struct bb_exl3_matrix_slice
+static struct exl3_matrix_slice
 tensor_exl3_slice_of(const struct tensor_shard_description *description)
 {
-	const struct bb_exl3_matrix_slice slice = {
+	const struct exl3_matrix_slice slice = {
 		.input_size = description->source_shape.input_size,
 		.output_size = description->source_shape.output_size,
 		.input_begin = description->first_input,
@@ -88,10 +88,10 @@ tensor_shard_prepare(const struct tensor_shard_description *description,
 		return status;
 	}
 	if (description->format == WEIGHT_FORMAT_EXL3) {
-		const struct bb_exl3_matrix_slice slice =
+		const struct exl3_matrix_slice slice =
 			tensor_exl3_slice_of(description);
-		struct bb_exl3_slice_sizes sizes;
-		status = bb_exl3_matrix_slice_prepare(&slice, &sizes);
+		struct exl3_slice_sizes sizes;
+		status = exl3_matrix_slice_prepare(&slice, &sizes);
 		if (status != STATUS_OK) {
 			return status;
 		}
@@ -182,11 +182,12 @@ tensor_shard_extract(const struct tensor_shard_plan *plan, const void *source,
 		return STATUS_OK;
 	}
 	if (description.format == WEIGHT_FORMAT_EXL3) {
-		const struct bb_exl3_matrix_slice slice =
+		const struct exl3_matrix_slice slice =
 			tensor_exl3_slice_of(&description);
-		return bb_exl3_matrix_slice_copy(
-			&slice, source, (size_t)source_byte_count, destination,
-			(size_t)checked.shard_byte_count);
+		return exl3_matrix_slice_copy(&slice, source,
+					      (size_t)source_byte_count,
+					      destination,
+					      (size_t)checked.shard_byte_count);
 	}
 	const bool mxfp4 = description.format == WEIGHT_FORMAT_E2M1_SCALED;
 	const uint32_t input_granule = mxfp4 ? MXFP4_INPUTS_PER_GROUP :

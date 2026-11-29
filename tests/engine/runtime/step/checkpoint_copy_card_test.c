@@ -10,11 +10,12 @@
 #include "engine/backend/backend_seam.h"
 #include "engine/backend/copy_records.h"
 #include "common/hooks.h"
-#include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "support/test_geometry.h"
 
 #define ARENA_BYTES (256u << 10u)
 #define DESTINATION_OFFSET (ARENA_BYTES / 2u)
-#define COPY_BYTES ((uint64_t)(DS41F_WINDOW - 1u) * DS41F_STATE_ROW_BYTES)
+#define COPY_BYTES \
+	((uint64_t)(TEST_MODEL_WINDOW - 1u) * TEST_MODEL_STATE_ROW_BYTES)
 #define WAIT_LIMIT 1000000000ull
 #define JOB_LIMIT_SECONDS 60u
 #define PATTERN_PRIME 251u

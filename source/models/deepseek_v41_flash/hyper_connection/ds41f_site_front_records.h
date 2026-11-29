@@ -42,8 +42,11 @@
 #include "engine/library/bf16_linear/dense_linear_records.h"
 #include "ds41f_hyper_connection_records.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
+#include "engine/program/step_records.h"
+#include "engine/library/product_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
+#include "engine/library/moe/moe_dispatch_records.h"
 
 #define DS41F_MODULE_SITE_FRONT "ds41f_site_front"
 #define DS41F_KERNEL_SITE_FRONT_STEM "site_front_"

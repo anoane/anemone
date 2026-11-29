@@ -44,7 +44,8 @@ must bring. [docs/STYLE.md](docs/STYLE.md) is the rulebook for the code; where t
    Blue**. Attach its findings to the pull request, each one marked fixed or refuted with the evidence.
 
 ## Testing: long, and on the right builds
-- **`make check` on Linux x86-64:** lint, header_check, analysis, the host suites in all four builds, python_tests,
+- **`make check` on Linux x86-64:** lint, header_check, analysis, layering, no_models, second_model, guests_empty,
+  the host suites in all four builds, python_tests,
   release_audit and self_test. The four builds are debug (ASan and UBSan), thread (TSan and UBSan), profile and
   release.
   [DEVELOPMENT.md](docs/DEVELOPMENT.md) has the commands.

@@ -7,6 +7,8 @@
 #include <string.h>
 
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/program/numerics.h"
+#include "engine/program/arena_range.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
 
 #define COUNT_OF(table) (sizeof(table) / sizeof((table)[0]))

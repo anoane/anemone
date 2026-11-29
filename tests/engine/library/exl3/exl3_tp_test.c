@@ -66,11 +66,11 @@ int main(void)
 	const struct backend_operations backend = { .kernel_prepare =
 							    fake_prepare };
 	struct device_card card = { 0 };
-	struct bb_exl3_output_shard_plan plan;
-	if (bb_exl3_output_shard_prepare(TEST_OUTER_SIZE, TEST_INNER_SIZE,
-					 EXL3_K3, TP_GROUP_MOST_RANKS, 1,
-					 BB_EXL3_REFERENCE_ORDER,
-					 &plan) != STATUS_OK) {
+	struct exl3_output_shard_plan plan;
+	if (exl3_output_shard_prepare(TEST_OUTER_SIZE, TEST_INNER_SIZE, EXL3_K3,
+				      TP_GROUP_MOST_RANKS, 1,
+				      EXL3_REFERENCE_ORDER,
+				      &plan) != STATUS_OK) {
 		return 1;
 	}
 	struct bb_exl3_pass_description description = {
@@ -152,7 +152,7 @@ int main(void)
 				      STATUS_INVALID_ARGUMENT);
 	plan.product_slices = EXL3_PRODUCT_SLICES;
 	/* Explicit optional order changes dispatch and threads, never by default. */
-	plan.order = BB_EXL3_EIGHT_PART_ORDER;
+	plan.order = EXL3_EIGHT_PART_ORDER;
 	plan.product_slices = EXL3_RELAXED_SLICES;
 	expected_module = EXL3_KERNEL_FILE;
 	expected_kernel = "exl3_down_k3_s8";
@@ -219,7 +219,7 @@ int main(void)
 	description.product_tiles = 1;
 	failures += refusal_unchanged(&description, &backend, &card,
 				      STATUS_UNSUPPORTED);
-	plan.order = BB_EXL3_REFERENCE_ORDER;
+	plan.order = EXL3_REFERENCE_ORDER;
 	plan.product_slices = EXL3_PRODUCT_SLICES;
 	expected_kernel = "exl3_c_down_k3_t1_g1";
 	const result_status exact_status = bb_exl3_pass_prepare(
@@ -243,11 +243,10 @@ int main(void)
 		       { EXL3_K4, "exl3_down_k4", "exl3_c_down_k4_t1_g1" } };
 	for (uint32_t index = 0; index < sizeof(widths) / sizeof(widths[0]);
 	     index++) {
-		failures += bb_exl3_output_shard_prepare(
+		failures += exl3_output_shard_prepare(
 				    TEST_OUTER_SIZE, TEST_INNER_SIZE,
 				    widths[index].width, TP_GROUP_MOST_RANKS, 1,
-				    BB_EXL3_REFERENCE_ORDER,
-				    &plan) != STATUS_OK;
+				    EXL3_REFERENCE_ORDER, &plan) != STATUS_OK;
 		description.record.bits_per_weight = widths[index].width;
 		description.product_tiles = 0;
 		expected_module = EXL3_KERNEL_FILE;

@@ -190,7 +190,7 @@ static void *test_server(void *opaque)
 }
 
 static int cli_captured(uint32_t port, const char *key_path,
-			enum test_client_mode mode, struct chat_buffer *output)
+			enum test_client_mode mode, struct byte_buffer *output)
 {
 	char program[] = "anemone", command[] = "stats", once[] = "--once";
 	char json_format[] = "--format=json", text_format[] = "--format=text";
@@ -259,7 +259,7 @@ static int cli_captured(uint32_t port, const char *key_path,
 	if (!flushed || !saved_closed || !complete || closed != 0) {
 		return -1;
 	}
-	chat_buffer_write(output, captured, read_bytes);
+	byte_buffer_write(output, captured, read_bytes);
 	return output->is_short ? -1 : result;
 }
 
@@ -296,7 +296,7 @@ static void fetched(const char *response, const char *key_path,
 			.port = ntohs(address.sin_port),
 			.key_file = key_path
 		};
-		struct chat_buffer output = { 0 };
+		struct byte_buffer output = { 0 };
 		if (mode == TEST_FETCH) {
 			const result_status status =
 				stats_client_fetch(&options, &output);
@@ -350,7 +350,7 @@ static void fetched(const char *response, const char *key_path,
 					       NULL,
 			       "stats output never contains the bearer key");
 		}
-		chat_buffer_free(&output);
+		byte_buffer_free(&output);
 		expect(pthread_join(thread, NULL) == 0, "test server joins");
 		expect(!should_succeed || fixture.succeeded,
 		       "server receives the correct endpoint");

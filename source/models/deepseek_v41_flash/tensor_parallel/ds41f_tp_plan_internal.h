@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_tp_plan_internal.h: what the TP plan units share (split from model_v41.c by whole items).
+ * ds41f_tp_plan_internal.h: what the TP plan units share.
  */
 #ifndef DS41F_TP_PLAN_INTERNAL_H
 #define DS41F_TP_PLAN_INTERNAL_H
 
-#include "models/deepseek_v41_flash/plan/model_v41.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "ds41f_tp_layer.h"

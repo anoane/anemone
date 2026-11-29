@@ -540,7 +540,7 @@ static void card_run(uint32_t card_index)
 	static struct test_linear_card card;
 	struct ds41f_hyper_kernels_record
 		hyper_kernels; /* the families ds41f_dspark.h fills beside its own */
-	struct router_kernels_record router_kernels;
+	struct ds41f_router_kernels_record router_kernels;
 	struct ds41f_attention_state_kernels state_kernels;
 	struct ds41f_attention_core_kernels core_kernels;
 	struct ds41f_draft_kernels_record kernels;

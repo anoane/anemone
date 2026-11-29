@@ -37,9 +37,9 @@
 #define WALL_TIME_BYTES 32u
 #define WALL_LAST_SECOND 253402300799.0
 #define REQUEST_RECORD_MOST_BYTES \
-	6760u /* v0.0.5-alpha's: each request and session slot holds one */
+	6768u /* v0.0.5-alpha's 6760 and its request's prompt format (P5c.1): each request and session slot holds one */
 #define SNAPSHOT_MOST_BYTES \
-	74760u /* v0.0.5-alpha's: each snapshot is copied whole */
+	74824u /* v0.0.5-alpha's 74760 and its records' prompt formats (P5c.1): each snapshot is copied whole */
 
 _Static_assert(sizeof(struct live_request_record) <=
 			       REQUEST_RECORD_MOST_BYTES &&
@@ -47,21 +47,21 @@ _Static_assert(sizeof(struct live_request_record) <=
 	       "a live record field grows every snapshot");
 
 struct live_writer {
-	struct chat_buffer *output;
+	struct byte_buffer *output;
 	bool first;
 };
 
-static void write_text(struct chat_buffer *output, const char *text)
+static void write_text(struct byte_buffer *output, const char *text)
 {
-	chat_buffer_write(output, text, strlen(text));
+	byte_buffer_write(output, text, strlen(text));
 }
 
-static void write_string_bytes(struct chat_buffer *output, const char *text,
+static void write_string_bytes(struct byte_buffer *output, const char *text,
 			       size_t length)
 {
 	const size_t capacity =
 		length * JSON_STRING_EXPANSION + JSON_QUOTES_BYTES;
-	char *const room = chat_buffer_room(output, capacity);
+	char *const room = byte_buffer_room(output, capacity);
 	if (room != NULL) {
 		struct json_writer writer = { room, capacity, 0 };
 		json_write_string(&writer, (struct json_bytes){ text, length });
@@ -84,7 +84,7 @@ static void integer(struct live_writer *writer, const char *name,
 	const int count = snprintf(number, sizeof(number), "%" PRIu64, value);
 	member(writer, name);
 	if (count > 0 && (size_t)count < sizeof(number)) {
-		chat_buffer_write(writer->output, number, (size_t)count);
+		byte_buffer_write(writer->output, number, (size_t)count);
 	} else {
 		writer->output->is_short = true;
 	}
@@ -99,7 +99,7 @@ static void real_precision(struct live_writer *writer, const char *name,
 					    0;
 	member(writer, name);
 	if (count > 0 && (size_t)count < sizeof(number)) {
-		chat_buffer_write(writer->output, number, (size_t)count);
+		byte_buffer_write(writer->output, number, (size_t)count);
 	} else {
 		write_text(writer->output, "null");
 	}
@@ -141,7 +141,7 @@ static void counts(struct live_writer *writer, const char *name,
 					    values[index]);
 		write_text(writer->output, index == 0 ? "" : ",");
 		if (length > 0 && (size_t)length < sizeof(number)) {
-			chat_buffer_write(writer->output, number,
+			byte_buffer_write(writer->output, number,
 					  (size_t)length);
 		} else {
 			writer->output->is_short = true;
@@ -335,7 +335,7 @@ static void speculation(struct live_writer *writer,
 						   index == 0 ? "" : ",");
 					if (length > 0 &&
 					    (size_t)length < sizeof(number)) {
-						chat_buffer_write(
+						byte_buffer_write(
 							temporary.output,
 							number, (size_t)length);
 					} else {
@@ -867,7 +867,7 @@ result_status live_snapshot_copy(struct live_snapshot *output,
 }
 
 result_status live_stats_json_entry(const struct live_snapshot *snapshot,
-				    struct chat_buffer *output)
+				    struct byte_buffer *output)
 {
 	if (snapshot == NULL || output == NULL ||
 	    snapshot->request_count > snapshot->request_room ||
@@ -1130,7 +1130,7 @@ result_status live_stats_json_entry(const struct live_snapshot *snapshot,
 }
 
 struct text_writer {
-	struct chat_buffer *output;
+	struct byte_buffer *output;
 	uint32_t columns, column, indent;
 };
 
@@ -1164,7 +1164,7 @@ static void text_bytes(struct text_writer *writer, const char *bytes,
 		if (writer->column == 0) {
 			text_indent(writer);
 		}
-		chat_buffer_write(writer->output, bytes + position,
+		byte_buffer_write(writer->output, bytes + position,
 				  copied_bytes);
 		writer->column += (uint32_t)copied_bytes;
 		position += copied_bytes;
@@ -1381,12 +1381,12 @@ static void table_number(struct json_value value, double divisor,
 	(void)snprintf(result, TABLE_CELL_BYTES, "%s", number < 1 ? "<1" : ">");
 }
 
-static void table_line(struct chat_buffer *output, const char *line,
+static void table_line(struct byte_buffer *output, const char *line,
 		       uint32_t columns)
 {
 	const size_t length = strlen(line);
 	const size_t kept = length < columns ? length : columns;
-	chat_buffer_write(output, line, kept);
+	byte_buffer_write(output, line, kept);
 	if (length > columns && !output->is_short) {
 		output->bytes[output->count - 1u] = '~';
 	}
@@ -1423,7 +1423,7 @@ static void table_value(struct json_value value, double divisor, uint32_t width,
 }
 
 static void table_cards(struct json_value cards, uint32_t columns, bool wide,
-			struct chat_buffer *output)
+			struct byte_buffer *output)
 {
 	char line[TABLE_MOST_COLUMNS + 1u] = "cards10%";
 	size_t used = strlen(line);
@@ -1454,7 +1454,7 @@ static void table_cards(struct json_value cards, uint32_t columns, bool wide,
 static void table_request(struct json_value request_value,
 			  struct json_value session,
 			  const uint32_t widths[TABLE_COLUMN_COUNT],
-			  uint32_t columns, struct chat_buffer *output)
+			  uint32_t columns, struct byte_buffer *output)
 {
 	char line[TABLE_MOST_COLUMNS + 1u] = "";
 	size_t used = 0;
@@ -1506,7 +1506,7 @@ static void table_request(struct json_value request_value,
 }
 
 static void table_idle(struct json_value session, uint32_t user_width,
-		       uint32_t columns, struct chat_buffer *output)
+		       uint32_t columns, struct byte_buffer *output)
 {
 	char slot[TABLE_CELL_BYTES], user[TABLE_CELL_BYTES],
 		seconds[TABLE_CELL_BYTES];
@@ -1534,7 +1534,7 @@ static void table_idle(struct json_value session, uint32_t user_width,
 }
 
 static void render_table(struct json_value root, uint32_t columns,
-			 struct chat_buffer *output)
+			 struct byte_buffer *output)
 {
 	const bool wide = columns >= TABLE_WIDE_COLUMNS;
 	const uint32_t limit =
@@ -1678,7 +1678,7 @@ static void render_table(struct json_value root, uint32_t columns,
 MUST_CHECK static result_status render_text(const char *json, size_t byte_count,
 					    uint32_t columns, bool is_tty,
 					    bool include_dump,
-					    struct chat_buffer *output)
+					    struct byte_buffer *output)
 {
 	struct json_value root;
 	if (json == NULL || output == NULL ||
@@ -1705,14 +1705,14 @@ MUST_CHECK static result_status render_text(const char *json, size_t byte_count,
 
 result_status live_stats_text(const char *json, size_t byte_count,
 			      uint32_t columns, bool is_tty,
-			      struct chat_buffer *output)
+			      struct byte_buffer *output)
 {
 	return render_text(json, byte_count, columns, is_tty, true, output);
 }
 
 result_status live_stats_table_entry(const char *json, size_t byte_count,
 				     uint32_t columns, bool is_tty,
-				     struct chat_buffer *output)
+				     struct byte_buffer *output)
 {
 	return render_text(json, byte_count, columns, is_tty, false, output);
 }

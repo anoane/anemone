@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* ds41f_batch_segments_dump_test (gnmac_port diagnostics): the segments of BATCH programs of 8 and 12 rows prepared
+/* ds41f_batch_segments_dump_test (GNmac port diagnostics): the segments of BATCH programs of 8 and 12 rows prepared
  * from one EXL3 TP4 plan of the serving windows' BATCH recipe (head and draft shards, TP draft layers, the batched
  * draft, the wide head, TC MoE, trunk and head MMA, BF16 wire) on the host memory backend, side by side, and the step
  * driver's verdict on the pair. The driver takes BATCH programs whose segments (card, stage, layer, pause) match the
@@ -13,6 +13,8 @@
 #include <string.h>
 
 #include "engine/runtime/step/step.h"
+#include "support/step_model_numbers.h"
+#include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
@@ -63,7 +65,8 @@ static void programs_dump(struct execution_program *programs[DUMP_PROGRAMS],
 	const result_status created = step_driver_create(
 		&test_host_memory_backend, cards,
 		(const struct execution_program *const *)programs,
-		DUMP_PROGRAMS, NULL, DUMP_WAIT_NS, &driver);
+		DUMP_PROGRAMS, NULL, &test_step_model_numbers, DUMP_WAIT_NS,
+		&driver);
 	printf("the driver over BATCH 12 then 8: %s\n", status_text(created));
 	/* the 8-row program's launches from each card's last sampler on (where pf11's device error follows) */
 	for (uint32_t card = 0; card < programs[1]->card_count; card++) {
@@ -108,10 +111,14 @@ int main(void)
 	}
 	struct ds41f_tp2_model_description description = {
 		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
-			    STEP_WIDE_LEAST_ROWS, DUMP_SESSIONS,
-			    STATE_WIDTH_16, LINEAR_PROFILE_PRECISION,
-			    LINEAR_ORDER_FIXED, CMP_ORDER_REFERENCE,
-			    DS41F_DRAFT_BLOCK, 0, 0 },
+			    STEP_WIDE_LEAST_ROWS,
+			    DUMP_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
 		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
 		.wire_format = ORDERED_PUSH_BF16,
 		.head_shards = true,

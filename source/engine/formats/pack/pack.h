@@ -10,7 +10,7 @@
  *       the extents   each a whole number of blocks, zero-filled, one after another in the order of their records
  *   - An extent is the smallest run of bytes placement moves: it goes whole into one card's arena or into host
  *     memory, and its record holds its digest (pack_digest.h). A unit is a run of extents that must sit together;
- *     model_seam.h says what the three kinds mean. Units lie in the order they run, each stage unit followed by the
+ *     model_program.h says what the three kinds mean. Units lie in the order they run, each stage unit followed by the
  *     on-demand units it owns: the owner of an on-demand unit is the last stage unit before it. A tensor record
  *     says where a named tensor lies inside an extent; the loader never reads them, the model does, once, at load.
  *     Tensor records are sorted by name, as unsigned bytes, a shorter name before a longer one it begins. The
@@ -58,7 +58,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "engine/program/model_seam.h"
 #include "common/status.h"
 #include "engine/storage/storage_seam.h"
 #include "engine/formats/weights/weight_format_seam.h"
@@ -86,7 +85,7 @@ struct pack_header {
 	uint32_t format_version;
 	uint32_t block_byte_count;
 	char model_name
-		[PACK_MODEL_NAME_CAPACITY]; /* names the model table: model_operations_of */
+		[PACK_MODEL_NAME_CAPACITY]; /* names the model: model_registry_find */
 	uint64_t file_byte_count;
 	uint64_t tables_byte_count; /* whole blocks, from block 1 on; the extents follow */
 	uint64_t tables_digest;
@@ -193,5 +192,16 @@ uint32_t pack_find_tensor(const struct pack_record *pack, const char *name,
 bool pack_placement_is_valid(const struct pack_record *pack,
 			     const uint32_t *card_of_unit, uint32_t unit_count,
 			     uint32_t card_count);
+
+#define PLACEMENT_IN_HOST_MEMORY UINT32_MAX /* in place of a card number */
+
+/* A pack stores these values: a value is never reused or renumbered; new kinds are appended. */
+enum placement_unit_kind {
+	PLACEMENT_UNIT_STAGE = 0, /* runs in sequence: whole on one card */
+	PLACEMENT_UNIT_ON_DEMAND =
+		1, /* read when routed: on its owner's card or in host memory */
+	PLACEMENT_UNIT_HOST_ONLY = 2, /* read by the host: never on a card */
+	PLACEMENT_UNIT_KIND_COUNT = 3 /* number of kinds; not a kind */
+};
 
 #endif
