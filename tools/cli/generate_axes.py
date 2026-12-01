@@ -12,8 +12,20 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def first_model():
+    """The build's first model (the default one, first by its folder's name): its folder and its prefix (its
+    module.mk's MODEL_PREFIX_<model>)."""
+    folder = sorted(path.parent.name for path in (ROOT / "source/models").glob("*/module.mk"))[0]
+    module = (ROOT / "source/models" / folder / "module.mk").read_text()
+    return folder, re.search(rf"^MODEL_PREFIX_{folder}\s*:=\s*(\S+)", module, re.M).group(1)
+
+
+MODEL, PREFIX = first_model()
+MODEL_NAME = json.loads((ROOT / "tools/models" / MODEL / "cli/generators.json").read_text())["display_name"]
 REGISTRY = ROOT / "tools/cli/axes.json"  # the engine's sections
-MODEL_REGISTRY = ROOT / "tools/models/deepseek_v41_flash/cli/axes.json"  # the model's
+MODEL_REGISTRY = ROOT / f"tools/models/{MODEL}/cli/axes.json"  # the model's
 ENGINE_SECTIONS = ("schema_version", "axes", "weight_families", "tiers", "holds")
 MODEL_SECTIONS = ("schema_version", "source_epoch", "strategies", "quality_budget", "notes", "performance_envelope",
                   "rejected_strategies", "current_main_control", "retained_routes", "splits", "cross_axis_bounds",
@@ -22,14 +34,14 @@ REGISTRY_ORDER = ("schema_version", "source_epoch", "axes", "weight_families", "
                   "quality_budget", "notes", "performance_envelope", "rejected_strategies", "current_main_control",
                   "retained_routes", "splits", "cross_axis_bounds")  # the merged registry's sections, in order
 HEADER = ROOT / "generated/engine/cli/cli_axes.inc"  # the four generic axis domains
-MODEL_HEADER = ROOT / "generated/models/deepseek_v41_flash/options/ds41f_axes.inc"  # the model's profiles
+MODEL_HEADER = ROOT / f"generated/models/{MODEL}/options/{PREFIX}_axes.inc"  # the model's profiles
 DOCUMENT = ROOT / "tools/cli/AXES.md"  # the engine's part: the four axes
-MODEL_DOCUMENT = ROOT / "tools/models/deepseek_v41_flash/cli/AXES.md"  # the model's: its splits, routes, evidence
+MODEL_DOCUMENT = ROOT / f"tools/models/{MODEL}/cli/AXES.md"  # the model's: its splits, routes, evidence
 CATALOG = ROOT / "tools/cli/KNOBS.md"
 # the option tables' inventories, each knob's parser range: the engine's, then the model's
-INVENTORIES = (ROOT / "tools/cli/inventory.json", ROOT / "tools/models/deepseek_v41_flash/cli/inventory.json")
-DESCRIPTOR_SOURCE = ROOT / "source/models/deepseek_v41_flash/ds41f_model.c"  # the first model's descriptor (P5d2-O.8)
-DESCRIPTOR_START = "static const struct model_descriptor ds41f_descriptor = {"
+INVENTORIES = (ROOT / "tools/cli/inventory.json", ROOT / f"tools/models/{MODEL}/cli/inventory.json")
+DESCRIPTOR_SOURCE = ROOT / f"source/models/{MODEL}/{PREFIX}_model.c"  # the first model's descriptor
+DESCRIPTOR_START = f"static const struct model_descriptor {PREFIX}_descriptor = {{"
 AXIS_MARKER = "<!-- generated-axis-table -->"
 AXIS_NAMES = ("category", "exactness", "concurrency", "focus")
 STRATEGY_FIELDS = ("settings", "serve_settings", "generate_settings")
@@ -39,6 +51,8 @@ EXACT_SESSION_HOLD = ("The exact reference serves one session: use --concurrency
                       "unset.")
 NO_SET_CLASS = "No knob set: the GPU split's base over its raw engine defaults."
 BASE_FIELDS = {"route", "exclude", "raw_defaults", "evidence"}
+BASE_SETTINGS = "settings"  # optional: measured knobs the base gives over its route, each in place of the route's own
+BASE_SERVE_SETTINGS = "serve_settings"  # optional: the same for knobs only serve takes (its serve additions)
 # The user's choices (9 Nov): the context (default 1M) and the sessions (default as many as fit). No row pins
 # either, with one exception: the exact rows, whose reference recipe keeps its own geometry (one session; PP5's at the
 # official reference's context limit), which is part of what exact means.
@@ -87,7 +101,12 @@ def split_base(registry, split):
     """A GPU split's base (stage 3): its measured route's knobs without the excluded ones (the axes' own knobs
     and the measurement-protocol pins) and without each one equal to the split's raw engine default (a null default
     is automatic, never equal), so it holds only what the raw defaults lack. Every other route knob must declare its
-    raw default. The settings and the serve additions, and the omitted (key, value) pins."""
+    raw default. Then the base's own settings (v0.0.9: the measured knobs of the split's balanced recipe), each in
+    place of the route's knob of the same key or after the route's knobs, none a placement, a session knob, a repeat
+    or a raw default the route lacks: at its raw default a setting stays explicit, since a given knob can parse other
+    than an omitted one (an omitted draft depth follows the block). Its serve settings, knobs only serve takes, go in
+    place of the route's serve addition of the same key or after them. The settings and the serve additions, and the
+    omitted (key, value) pins."""
     spec = registry["splits"][split]["base"]
     route = registry["strategies"][spec["route"]]
     defaults = spec["raw_defaults"]
@@ -104,6 +123,36 @@ def split_base(registry, split):
                 omitted.append((key, defaults[key]))
             else:
                 kept[field].append(argument)
+    added = argument_tokens(spec.get(BASE_SETTINGS, []))
+    serve_added = argument_tokens(spec.get(BASE_SERVE_SETTINGS, []))
+    if len({option_key(argument) for argument in added + serve_added}) != len(added + serve_added):
+        raise ValueError(f"a base setting is given once: {split}")
+    for argument in added:
+        key = option_key(argument)
+        # at its raw default a setting must replace a route knob of its key, and stays explicit
+        is_default = defaults.get(key) is not None and argument == f"{key}={defaults[key]}"
+        if key == "--placement" or key in SESSION_KNOBS or (
+                is_default and key not in {option_key(word) for word in kept["settings"]}):
+            raise ValueError(f"a base setting is no placement, session knob or raw default the route lacks: "
+                             f"{split} {argument}")
+        for field in ("settings", "generate_settings"):
+            if field == "generate_settings" and not kept[field]:
+                continue
+            keys = [option_key(word) for word in kept[field]]
+            if key in keys:
+                kept[field][keys.index(key)] = argument
+            else:
+                kept[field].append(argument)
+    for argument in serve_added:  # a knob only serve takes: in place of the route's serve addition, or after them
+        key = option_key(argument)
+        if key == "--placement" or key in SESSION_KNOBS or key in {option_key(word) for word in kept["settings"]}:
+            raise ValueError(f"a base serve setting is no placement, session knob or knob of both commands: "
+                             f"{split} {argument}")
+        keys = [option_key(word) for word in kept["serve_settings"]]
+        if key in keys:
+            kept["serve_settings"][keys.index(key)] = argument
+        else:
+            kept["serve_settings"].append(argument)
     if kept["generate_settings"] and kept["generate_settings"] != kept["settings"]:
         raise ValueError(f"a base is one argv for both commands: {split}")
     return dict(settings=kept["settings"], serve_settings=kept["serve_settings"], generate_settings=None,
@@ -429,7 +478,8 @@ def validate_splits(registry, domains):
     for split, spec in registry["splits"].items():
         base = spec.get("base", {})
         if (set(spec) != {"weight_family", "base", "reference", "sets", "holds"} or
-                spec["weight_family"] not in registry["weight_families"] or set(base) != BASE_FIELDS or
+                spec["weight_family"] not in registry["weight_families"] or
+                not BASE_FIELDS <= set(base) <= BASE_FIELDS | {BASE_SETTINGS, BASE_SERVE_SETTINGS} or
                 base["route"] not in strategies or placements_of(strategies[base["route"]]) != {f"--placement={split}"}
                 or not isinstance(base["evidence"], str) or not base["evidence"].strip() or
                 not isinstance(base["exclude"], list) or not isinstance(base["raw_defaults"], dict) or
@@ -556,7 +606,7 @@ def validate_bounds(registry):
 
 
 def descriptor_member(path):
-    """A member of the build's first model's descriptor initializer as it is written there (P5d2-O.8):
+    """A member of the build's first model's descriptor initializer as it is written there:
     descriptor->draft.block is its .draft's .block."""
     text = DESCRIPTOR_SOURCE.read_text()
     body = text.split(DESCRIPTOR_START, 1)[1].split("\n};", 1)[0]
@@ -579,7 +629,7 @@ def parser_least(key):
     if entry is None:
         raise ValueError(f"a bounded knob the parser does not take: {key}")
     least = entry["least"]
-    if least.startswith("descriptor->"):  # P5d2-O.8: the run's model's descriptor (the build's first model's)
+    if least.startswith("descriptor->"):  # the run's model's descriptor (the build's first model's)
         least = descriptor_member(least[len("descriptor->"):])
     if least.isdigit():
         return int(least)
@@ -854,7 +904,7 @@ def compose(registry, split, values):
     return dict(hold="", status="candidate", strategy=label, used=used, clamps=clamps)
 
 
-INACTIVE_DRAFT_NOTE = "(inactive: no DSpark on this route)"
+INACTIVE_DRAFT_NOTE = "(inactive: no device draft on this route)"
 # An exact recipe's arithmetic: exact numerics, never a relaxed order or the BF16 wire (9 Nov).
 EXACT_ARITHMETIC = {"--numerics=exact"}
 RELAXED_ARITHMETIC = {"--numerics=relaxed", "--tp_wire_bf16=1"}
@@ -862,7 +912,7 @@ RELAXED_ARITHMETIC = {"--numerics=relaxed", "--tp_wire_bf16=1"}
 
 def inactive_sources(used, serving):
     """The sources whose knobs are all draft knobs on a command without speculation: inserted for a uniform
-    composition, without effect until the route gains DSpark."""
+    composition, without effect until the route gains the device draft."""
     speculation = [argument.split("=", 1)[1] for _, _, entry in used for argument in command_arguments(entry, serving)
                    if option_key(argument) == "--speculative"]
     if speculation and speculation[-1] != "0":
@@ -971,7 +1021,7 @@ def c_literal_lines(text):
 
 
 def header_text(registry, choices, registry_sha256):
-    """The generated C: the engine's axis domains (cli_axes.inc), then the model's profiles (ds41f_axes.inc)."""
+    """The generated C: the engine's axis domains (cli_axes.inc), then the model's profiles (MODEL_HEADER)."""
     strings = {}
 
     def intern(text):
@@ -1021,7 +1071,7 @@ def header_text(registry, choices, registry_sha256):
         lines += [f'\t{{ "{name}", "--{name}=", axis_{name}_meaning, axis_{name}_values,',
                   f"\t  sizeof(axis_{name}_values) / sizeof(axis_{name}_values[0]) }},"]
     lines += ["};", "", "#endif", ""]
-    engine, lines = lines, preamble("DS41F_AXES_INC", "models/model_options.h")
+    engine, lines = lines, preamble(f"{PREFIX.upper()}_AXES_INC", "models/model_options.h")
     for text, identifier in strings.items():
         lines.append(f"static const char {identifier}[] =")
         literals = c_literal_lines(text)
@@ -1098,7 +1148,9 @@ def split_tables(registry):
         lines += [f"### GPU split {split.upper()}", "",
                   f"Weight family: {spec['weight_family']}. Exact: " +
                   (f"the reference recipe `{reference}`, with concurrency single or unset." if reference else
-                   "held.") + " Base (from `" + spec["base"]["route"] + "`, for each knob no selected set gives): " +
+                   "held.") + " Base (from `" + spec["base"]["route"] + "`" +
+                  (" and the base's own settings" if spec["base"].get(BASE_SETTINGS) else "") +
+                  ", for each knob no selected set gives): " +
                   (" ".join(f"`{argument}`" for argument in split_base(registry, split)["settings"] +
                             split_base(registry, split)["serve_settings"]) or "none") + ". " +
                   spec["base"]["evidence"], "",
@@ -1148,7 +1200,7 @@ def markdown_text(registry, choices, registry_sha256):
     """The axis document's two parts, the engine's (its head and the axes' domains) and the model's (the rest);
     joined by a newline they are KNOBS.md's generated axis table."""
     lines = ["# Axis table", "", "Generated from `tools/cli/axes.json` (the engine's sections) and "
-             "`tools/models/deepseek_v41_flash/cli/axes.json` (the model's) by `tools/cli/generate_axes.py`.",
+             f"`tools/models/{MODEL}/cli/axes.json` (the model's) by `tools/cli/generate_axes.py`.",
              f"Registry SHA256: `{registry_sha256[0]}` (engine), `{registry_sha256[1]}` (model).", "",
              "The four selectors apply to generate and serve. There are no selectable names or aliases.", "",
              "| Axis | Values | Meaning |", "| --- | --- | --- |"]
@@ -1244,7 +1296,8 @@ def markdown_text(registry, choices, registry_sha256):
               "Each axis value's set is inserted on every row of its split. A set of draft knobs acts only with "
               "speculation: its `axes from` line carries",
               f"`{INACTIVE_DRAFT_NOTE}`, which startup prints only where the final speculation is off (a route "
-              "without DSpark, or an explicit `--speculative=0`). Every base runs DSpark, so the rows below are those "
+              "without the device draft, or an explicit `--speculative=0`). Every base runs the device draft, so the "
+              "rows below are those "
               "whose composition has none.", "",
               f"Rows with inactive draft knobs: {len(inactive) or 'none'}."]
     for choice in inactive:
@@ -1316,9 +1369,9 @@ def main():
                # REUSE-IgnoreStart: the tag below is the generated file's, not this program's
                DOCUMENT: "<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n" + engine_document + "\n\n"
                "Each model's GPU splits, their knob sets and routes, the tiers' error classes and the evidence: "
-               "[DeepSeek-V4.1-Flash](../models/deepseek_v41_flash/cli/AXES.md).\n",
+               f"[{MODEL_NAME}](../models/{MODEL}/cli/AXES.md).\n",
                MODEL_DOCUMENT: "<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n" +
-               head.replace("# Axis table", "# Axis table: DeepSeek-V4.1-Flash", 1) + "\n\n"
+               head.replace("# Axis table", f"# Axis table: {MODEL_NAME}", 1) + "\n\n"
                "The four axes and their domains are the engine's: [tools/cli/AXES.md](../../../cli/AXES.md).\n" +
                model_document,
                # REUSE-IgnoreEnd

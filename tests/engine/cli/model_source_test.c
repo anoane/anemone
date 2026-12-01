@@ -460,7 +460,7 @@ static bool parse_cases(void)
 }
 
 /* model_chosen_resolve against parse_arguments, each in a fresh child: the pre-pass model is the parse's final model
- * wherever the parse takes the line, and the lines it refuses are refused (P21) */
+ * wherever the parse takes the line, and the lines it refuses are refused */
 static bool model_chosen_cases(void)
 {
 	static const struct {
@@ -781,7 +781,7 @@ static bool fifo_tables_case(void)
 
 int main(void)
 {
-	if (test_no_model()) /* make no_models: its one refusal (P8b.2d) */
+	if (test_no_model()) /* make no_models: its one refusal */
 		return test_no_model_refused() ? 0 : 1;
 	bool passed = fixture();
 	if (!passed)

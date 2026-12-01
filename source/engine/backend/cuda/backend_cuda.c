@@ -114,6 +114,8 @@ bool cuda_sleep_before_next_poll(uint64_t started_nanoseconds,
 	return true;
 }
 
+/* A failed driver call is written in every build (a release has no log hooks): the call, the CUDA card of the
+ * current context and the driver's name for the error, so a card that fails says why. */
 bool cuda_driver_succeeded(const char *function_name, CUresult result)
 {
 	const char *error_name = NULL;
@@ -124,7 +126,13 @@ bool cuda_driver_succeeded(const char *function_name, CUresult result)
 	    error_name == NULL) {
 		error_name = "an unnamed error";
 	}
-	LOG_ERROR("%s failed: %s", function_name, error_name);
+	CUdevice device = 0;
+	if (cuCtxGetDevice(&device) == CUDA_SUCCESS)
+		(void)fprintf(stderr, "cuda: %s failed on CUDA card %d: %s\n",
+			      function_name, (int)device, error_name);
+	else
+		(void)fprintf(stderr, "cuda: %s failed: %s\n", function_name,
+			      error_name);
 	return false;
 }
 
@@ -392,6 +400,18 @@ static void card_release(struct open_card_state *state)
 #endif
 	(void)(state->stream == NULL ||
 	       DRIVER_CALL(cuStreamDestroy, state->stream));
+	for (uint32_t event_index = 0; event_index < SIDE_EVENT_COUNT;
+	     event_index++) {
+		(void)(state->side_events[event_index] == NULL ||
+		       DRIVER_CALL(cuEventDestroy,
+				   state->side_events[event_index]));
+	}
+	(void)(state->side_stream == NULL ||
+	       DRIVER_CALL(cuStreamDestroy, state->side_stream));
+	(void)(state->side_up_stream == NULL ||
+	       DRIVER_CALL(cuStreamDestroy, state->side_up_stream));
+	(void)(state->side_mailbox == 0 ||
+	       DRIVER_CALL(cuMemFree, state->side_mailbox));
 	for (uint32_t graph_index = 0; graph_index < BACKEND_MAXIMUM_GRAPHS;
 	     graph_index++) {
 		(void)(state->graph_executables[graph_index] == NULL ||
@@ -772,12 +792,40 @@ static void staging_free(void *page_locked_memory)
 	staging_reclaim();
 }
 
+/* A side upload (backend_seam.h) queued, its ticket event behind it on the card's stream: source -> mailbox on the copy
+ * stream (behind the card stream's last read of the region), then mailbox -> arena on the card's stream. The region's
+ * filled event orders the two halves, its drained event the next use of the region. */
+static bool side_copy_queued(struct open_card_state *state,
+			     CUdeviceptr arena_range, const void *source,
+			     void *destination, uint64_t byte_count,
+			     uint32_t region, uint64_t mailbox_byte_offset,
+			     CUevent ticket_event)
+{
+	const CUdeviceptr box = state->side_mailbox + mailbox_byte_offset;
+	const CUevent filled = state->side_events[SIDE_FILLED_EVENT(region)],
+		      drained = state->side_events[SIDE_DRAINED_EVENT(region)];
+	const size_t bytes = (size_t)byte_count;
+	if (destination != NULL)
+		return false; /* side downloads take no ticket: side_download_begin */
+	return DRIVER_CALL(cuStreamWaitEvent, state->side_up_stream, drained,
+			   0) &&
+	       DRIVER_CALL(cuMemcpyHtoDAsync, box, source, bytes,
+			   state->side_up_stream) &&
+	       DRIVER_CALL(cuEventRecord, filled, state->side_up_stream) &&
+	       DRIVER_CALL(cuStreamWaitEvent, state->stream, filled, 0) &&
+	       DRIVER_CALL(cuMemcpyDtoDAsync, arena_range, box, bytes,
+			   state->stream) &&
+	       DRIVER_CALL(cuEventRecord, drained, state->stream) &&
+	       DRIVER_CALL(cuEventRecord, ticket_event, state->stream);
+}
+
 /* Queues one copy between a range of the arena and a range of one staging block, and gives it the next ticket: a
  * download when it has a destination, else an upload from source. */
 MUST_CHECK static result_status
 copy_begin(struct device_card *card, uint64_t arena_byte_offset,
 	   const void *source, void *destination, uint64_t byte_count,
-	   uint64_t *ticket_out)
+	   uint64_t *ticket_out, uint32_t side_region,
+	   uint64_t mailbox_byte_offset)
 {
 	const void *const staged_range = destination != NULL ? destination :
 							       source;
@@ -811,6 +859,15 @@ copy_begin(struct device_card *card, uint64_t arena_byte_offset,
 						   STATUS_OK;
 	status = status == STATUS_OK && ticket == 0 ? STATUS_UNSUPPORTED :
 						      status;
+	const bool is_side = side_region < BACKEND_SIDE_REGIONS;
+	status = status == STATUS_OK && is_side &&
+				 (state->side_stream == NULL ||
+				  mailbox_byte_offset >
+					  state->side_mailbox_bytes ||
+				  byte_count > state->side_mailbox_bytes -
+						       mailbox_byte_offset) ?
+			 STATUS_INVALID_ARGUMENT :
+			 status;
 	if (status == STATUS_OK) {
 		staging_blocks[block].reader_ticket[reader] = ticket;
 	}
@@ -818,13 +875,21 @@ copy_begin(struct device_card *card, uint64_t arena_byte_offset,
 		(void)pthread_mutex_unlock(&staging_mutex);
 	}
 	if (status == STATUS_OK &&
-	    (destination != NULL ?
-		     DRIVER_CALL(cuMemcpyDtoHAsync, destination, arena_range,
-				 (size_t)byte_count, state->stream) :
-		     DRIVER_CALL(cuMemcpyHtoDAsync, arena_range, source,
-				 (size_t)byte_count, state->stream)) &&
-	    DRIVER_CALL(cuEventRecord, state->events[ticket % UPLOAD_RING],
-			state->stream)) {
+	    (is_side ? side_copy_queued(state, arena_range, source, destination,
+					byte_count, side_region,
+					mailbox_byte_offset,
+					state->events[ticket % UPLOAD_RING]) :
+	     destination != NULL ?
+		       DRIVER_CALL(cuMemcpyDtoHAsync, destination, arena_range,
+				   (size_t)byte_count, state->stream) &&
+			       DRIVER_CALL(cuEventRecord,
+					   state->events[ticket % UPLOAD_RING],
+					   state->stream) :
+		       DRIVER_CALL(cuMemcpyHtoDAsync, arena_range, source,
+				   (size_t)byte_count, state->stream) &&
+			       DRIVER_CALL(cuEventRecord,
+					   state->events[ticket % UPLOAD_RING],
+					   state->stream))) {
 		state->last_ticket_issued = ticket;
 		*ticket_out = ticket;
 		if (destination == NULL) {
@@ -848,7 +913,8 @@ MUST_CHECK static result_status upload_begin(struct device_card *card,
 					     uint64_t *upload_ticket_out)
 {
 	return copy_begin(card, arena_byte_offset, page_locked_source, NULL,
-			  byte_count, upload_ticket_out);
+			  byte_count, upload_ticket_out, BACKEND_SIDE_REGIONS,
+			  0);
 }
 
 MUST_CHECK static result_status download_begin(struct device_card *card,
@@ -859,7 +925,128 @@ MUST_CHECK static result_status download_begin(struct device_card *card,
 {
 	return copy_begin(card, arena_byte_offset, NULL,
 			  page_locked_destination, byte_count,
-			  download_ticket_out);
+			  download_ticket_out, BACKEND_SIDE_REGIONS, 0);
+}
+
+/* backend_seam.h's side copies. */
+MUST_CHECK static result_status side_open(struct device_card *card,
+					  uint64_t mailbox_bytes)
+{
+	result_status status = STATUS_OK;
+	struct open_card_state *const state =
+		cuda_card_enter(card, true, &status);
+	if (state == NULL) {
+		return status;
+	}
+	if (state->side_stream != NULL || mailbox_bytes == 0) {
+		status = STATUS_INVALID_ARGUMENT;
+	} else {
+		bool is_made = DRIVER_CALL(cuStreamCreate, &state->side_stream,
+					   CU_STREAM_NON_BLOCKING) &&
+			       DRIVER_CALL(cuStreamCreate,
+					   &state->side_up_stream,
+					   CU_STREAM_NON_BLOCKING) &&
+			       DRIVER_CALL(cuMemAlloc, &state->side_mailbox,
+					   (size_t)mailbox_bytes);
+		for (uint32_t event_index = 0;
+		     is_made && event_index < SIDE_EVENT_COUNT; event_index++)
+			is_made = DRIVER_CALL(cuEventCreate,
+					      &state->side_events[event_index],
+					      CU_EVENT_DISABLE_TIMING);
+		state->side_mailbox_bytes = is_made ? mailbox_bytes : 0;
+		if (!is_made) { /* nothing was queued on any of it: give it back */
+			for (uint32_t event_index = 0;
+			     event_index < SIDE_EVENT_COUNT; event_index++) {
+				(void)(state->side_events[event_index] ==
+					       NULL ||
+				       DRIVER_CALL(
+					       cuEventDestroy,
+					       state->side_events[event_index]));
+				state->side_events[event_index] = NULL;
+			}
+			(void)(state->side_mailbox == 0 ||
+			       DRIVER_CALL(cuMemFree, state->side_mailbox));
+			(void)(state->side_stream == NULL ||
+			       DRIVER_CALL(cuStreamDestroy,
+					   state->side_stream));
+			(void)(state->side_up_stream == NULL ||
+			       DRIVER_CALL(cuStreamDestroy,
+					   state->side_up_stream));
+			state->side_mailbox = 0;
+			state->side_stream = NULL;
+			state->side_up_stream = NULL;
+			status = STATUS_OUT_OF_MEMORY;
+		}
+	}
+	cuda_card_leave(card);
+	return status;
+}
+
+/* No ticket: its event would finish out of the card stream's queue order (upload_wait's assumption). */
+MUST_CHECK static result_status
+side_download_begin(struct device_card *card, uint64_t arena_byte_offset,
+		    uint32_t region, uint64_t mailbox_byte_offset,
+		    void *page_locked_destination, uint64_t byte_count)
+{
+	result_status status = STATUS_OK;
+	struct open_card_state *const state =
+		cuda_card_enter(card, true, &status);
+	if (state == NULL) {
+		return status;
+	}
+	status = region >= BACKEND_SIDE_REGIONS || state->side_stream == NULL ||
+				 page_locked_destination == NULL ||
+				 byte_count == 0 ||
+				 arena_byte_offset > state->arena_byte_count ||
+				 byte_count > state->arena_byte_count -
+						      arena_byte_offset ||
+				 mailbox_byte_offset >
+					 state->side_mailbox_bytes ||
+				 byte_count > state->side_mailbox_bytes -
+						      mailbox_byte_offset ?
+			 STATUS_INVALID_ARGUMENT :
+		 state->first_failed_ticket != 0 ? STATUS_DEVICE_ERROR :
+						   STATUS_OK;
+	const CUevent
+		filled = region < BACKEND_SIDE_REGIONS ?
+				 state->side_events[SIDE_FILLED_EVENT(region)] :
+				 NULL,
+		drained =
+			region < BACKEND_SIDE_REGIONS ?
+				state->side_events[SIDE_DRAINED_EVENT(region)] :
+				NULL;
+	const CUdeviceptr box = state->side_mailbox + mailbox_byte_offset;
+	if (status == STATUS_OK &&
+	    !(DRIVER_CALL(cuStreamWaitEvent, state->stream, drained, 0) &&
+	      DRIVER_CALL(cuMemcpyDtoDAsync, box,
+			  state->arena_address + arena_byte_offset,
+			  (size_t)byte_count, state->stream) &&
+	      DRIVER_CALL(cuEventRecord, filled, state->stream) &&
+	      DRIVER_CALL(cuStreamWaitEvent, state->side_stream, filled, 0) &&
+	      DRIVER_CALL(cuMemcpyDtoHAsync, page_locked_destination, box,
+			  (size_t)byte_count, state->side_stream) &&
+	      DRIVER_CALL(cuEventRecord, drained, state->side_stream))) {
+		state->first_failed_ticket = state->last_ticket_finished + 1;
+		status = STATUS_DEVICE_ERROR;
+	}
+	if (status == STATUS_OK) {
+		COUNTER_ADD(backend_cuda_download_bytes, byte_count);
+	}
+	cuda_card_leave(card);
+	return status;
+}
+
+MUST_CHECK static result_status
+side_upload_begin(struct device_card *card, uint64_t arena_byte_offset,
+		  uint32_t region, uint64_t mailbox_byte_offset,
+		  const void *page_locked_source, uint64_t byte_count,
+		  uint64_t *ticket_out)
+{
+	return region >= BACKEND_SIDE_REGIONS ?
+		       STATUS_INVALID_ARGUMENT :
+		       copy_begin(card, arena_byte_offset, page_locked_source,
+				  NULL, byte_count, ticket_out, region,
+				  mailbox_byte_offset);
 }
 
 MUST_CHECK static result_status upload_wait(struct device_card *card,
@@ -1077,16 +1264,36 @@ MUST_CHECK static result_status mark_record(struct device_card *card,
 	if (state == NULL) {
 		return status;
 	}
-	status = mark >= BACKEND_MAXIMUM_MARKS ?
-			 STATUS_INVALID_ARGUMENT :
-		 state->first_failed_ticket != 0 ?
-			 STATUS_DEVICE_ERROR :
-			 mark_status(
-				 state,
-				 DRIVER_CALL(
-					 cuEventRecord,
-					 state->events[MARK_EVENT_FIRST + mark],
-					 state->stream));
+	status =
+		mark >= BACKEND_MAXIMUM_MARKS ?
+			STATUS_INVALID_ARGUMENT :
+		state->first_failed_ticket != 0 ?
+			STATUS_DEVICE_ERROR :
+		state->side_stream != NULL ?
+			mark_status(/* both streams: the copy stream behind the card's */
+				    state,
+				    DRIVER_CALL(
+					    cuEventRecord,
+					    state->side_events[SIDE_JOIN_EVENT],
+					    state->stream) &&
+					    DRIVER_CALL(
+						    cuStreamWaitEvent,
+						    state->side_stream,
+						    state->side_events
+							    [SIDE_JOIN_EVENT],
+						    0) &&
+					    DRIVER_CALL(
+						    cuEventRecord,
+						    state->events
+							    [MARK_EVENT_FIRST +
+							     mark],
+						    state->side_stream)) :
+			mark_status(
+				state,
+				DRIVER_CALL(
+					cuEventRecord,
+					state->events[MARK_EVENT_FIRST + mark],
+					state->stream));
 	cuda_card_leave(card);
 	return status;
 }
@@ -1117,7 +1324,36 @@ mark_follow(struct device_card *card, struct device_card *owner, uint32_t mark)
 			 STATUS_DEVICE_ERROR :
 			 mark_status(state,
 				     DRIVER_CALL(cuStreamWaitEvent,
-						 state->stream, event, 0));
+						 state->stream, event, 0) &&
+					     (state->side_up_stream == NULL ||
+					      DRIVER_CALL(cuStreamWaitEvent,
+							  state->side_up_stream,
+							  event, 0)));
+	cuda_card_leave(card);
+	return status;
+}
+
+/* backend_seam.h's mark_passed: the mark's event polled (cuda_event_poll: TIMED_OUT while the stream has not passed
+ * it). */
+MUST_CHECK static result_status mark_passed(struct device_card *card,
+					    uint32_t mark, bool *passed_out)
+{
+	result_status status = STATUS_OK;
+	struct open_card_state *const state =
+		cuda_card_enter(card, true, &status);
+	if (state == NULL) {
+		return status;
+	}
+	status = mark >= BACKEND_MAXIMUM_MARKS || passed_out == NULL ?
+			 STATUS_INVALID_ARGUMENT :
+		 state->first_failed_ticket != 0 ?
+			 STATUS_DEVICE_ERROR :
+			 cuda_event_poll(
+				 state, state->events[MARK_EVENT_FIRST + mark]);
+	if (passed_out != NULL) {
+		*passed_out = status == STATUS_OK;
+	}
+	status = status == STATUS_TIMED_OUT ? STATUS_OK : status;
 	cuda_card_leave(card);
 	return status;
 }
@@ -1340,6 +1576,10 @@ const struct backend_operations backend_cuda_value = {
 	.graph_run = cuda_graph_run,
 	.mark_record = mark_record,
 	.mark_follow = mark_follow,
+	.mark_passed = mark_passed,
+	.side_open = side_open,
+	.side_download_begin = side_download_begin,
+	.side_upload_begin = side_upload_begin,
 	.peer_connect = peer_connect,
 #if TIMING_HOOKS_ENABLED
 	.measure_begin = timer_cuda_measure_begin,

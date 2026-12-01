@@ -6,10 +6,10 @@
  * and the post. The kernels and their arithmetic: expert_producer_records.h.
  *
  * Contract: linear.h's for kernels, prepare functions, ranges and refusals (one error line,
- * STATUS_INVALID_ARGUMENT, the launch untouched); ds41f_hyper_connection.h's for the streams of a site.
+ * STATUS_INVALID_ARGUMENT, the launch untouched); the model's hyper connection's for the streams of a site.
  *   - expert_fused_kernels_prepare asks a card for the producer's instances, once, from the module of the
  *     routed experts (on a card of ARITHMETIC_CLASS_SM_120_NATIVE their native builds); a model's kernels
- *     prepare asks for its joins after it (hyper_connection/ds41f_expert_join.h).
+ *     prepare asks for its joins after it (the model's expert join).
  *   - A description that names launches of linear.h is first handed to their prepare functions (linear_kernels: the
  *     card's linear kernels, whose launches are discarded): what they refuse is refused here, behind their one error
  *     line. What the fusion adds is checked beyond them, and every range against every other.
@@ -21,12 +21,12 @@
  *     hidden_codes, hidden_exponents and hidden_operands (of every pair, as the quantizer does); it neither reads nor
  *     writes pair_output and row_output. It refuses also a row_count above LINEAR_MAXIMUM_ROWS, more pairs
  *     than EXPERT_PRODUCER_MOST_PAIRS and an output_size that is no multiple of 32.
- *   - The join stands for launch LINEAR_ROUTED_EXPERTS_ROW_SUM and the FFN site's post (DS41F_HYPER_SITE_POST
+ *   - The join stands for launch LINEAR_ROUTED_EXPERTS_ROW_SUM and the FFN site's post (the model's site post
  *     with routed sums); the shared join also for the shared expert's down (LINEAR_SHARED_EXPERT_DOWN,
- *     linear_trunk_quantized_prepare's rules for its matrix and rows), whose matrix has DS41F_HIDDEN
+ *     linear_trunk_quantized_prepare's rules for its matrix and rows), whose matrix has the model's hidden width
  *     outputs. Both take 1 to LINEAR_MAXIMUM_ROWS rows, as the post does, and a pair or more a row. They
  *     write the row sums into row_sums where its byte_count is not 0 (as the row sum writes them: a capture of the
- *     layer reads them, ds41f_program_view.h); a row_sums of no bytes is not written, and its offset is not looked at.
+ *     layer reads them, the model's program view); a row_sums of no bytes is not written, its offset not looked at.
  */
 #ifndef EXPERT_PRODUCER_H
 #define EXPERT_PRODUCER_H
@@ -40,7 +40,7 @@
 #include "common/status.h"
 
 /* The handles of the producer on one card, one per count of LINEAR_EVERY_SLICE_COUNT, in its order (a model's
- * expert kernels' record holds them first: hyper_connection/ds41f_expert_join.h). */
+ * expert kernels' record holds them first: the model's expert join). */
 struct expert_fused_kernels {
 	uint32_t gate_up_quantize[LINEAR_SLICE_INSTANCES];
 };

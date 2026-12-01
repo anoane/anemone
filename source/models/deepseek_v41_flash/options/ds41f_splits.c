@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_splits.c: the GPU splits DeepSeek-V4.1-Flash runs, its policy on each and its measured schedules (P5d-lite).
+ * ds41f_splits.c: the GPU splits DeepSeek-V4.1-Flash runs, its policy on each and its measured schedules.
  */
 #include "ds41f_splits.h"
 #include "ds41f_options.h"
@@ -23,7 +23,13 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				.cmp_order_default = CMP_ORDER_REFERENCE,
 				.pipeline_steps_several =
 					DS41F_TP_MULTI_PIPELINE_STEPS,
-				.engram_step_io_default = true },
+				.engram_step_io_default = true,
+				.served_tokens_most =
+					DS41F_TP4_PRO_SERVED_TOKENS,
+				.served_sessions_most =
+					DS41F_TP4_PRO_SERVED_SESSIONS,
+				.card_free_mib_least =
+					DS41F_TP4_PRO_CARD_FREE_MIB_LEAST },
 	[GPU_SPLIT_TP2_PP2_PRO] = { .admitted_at_reference = true,
 				    .cmp_order_default = CMP_ORDER_REFERENCE,
 				    .pipeline_steps_several =

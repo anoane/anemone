@@ -5,7 +5,7 @@
  * vectors, a DSML call answer is a completed Responses tool hand-off (whole and as SSE events) with no raw tool
  * syntax, a limit is incomplete and an engine failure keeps the API's error form; with --client-fixture, the CPU
  * serving fixture answers an external client with a DSML call, then text. The cases moved whole from
- * tests/engine/server/api/server_responses_test.c (P7c), which keeps the format-free ones on the synthetic format.
+ * tests/engine/server/api/server_responses_test.c, which keeps the format-free ones on the synthetic format.
  */
 #include <stdbool.h>
 #include <stdint.h>

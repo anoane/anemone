@@ -39,7 +39,7 @@
 #include "common/status.h"
 
 /* The router's handles on one card: the thin select's, the wide dispatch's (the library's record, at the
- * offsets its handles had here: ruling D14), then the draft's. */
+ * offsets its handles had here, the record's order), then the draft's. */
 struct ds41f_router_kernels_record {
 	uint32_t select;
 	struct moe_dispatch_kernels dispatch;

@@ -2,8 +2,10 @@
 /*
  * model_registry_test: models/model_registry.h over the build's model list (model_list.c), of any count (none in
  * make no_models), and the tests' function model (test_function_model.h) beside it: the check passes on the build's
- * list and with the test model registered, and refuses an entry without a descriptor or table, an empty or too long
- * name and a repeated folder or pack model name, one error line each; the lookups by pack model name and folder name
+ * list and with the test model registered, and refuses an entry without a descriptor or table, an options table
+ * without a call the cli makes (the build's model's, planted), an empty or too long name and a repeated folder or pack
+ * model name, one error line each, and passes an entry with no options table (the test model's); the lookups by pack
+ * model name and folder name
  * and the default (NULL with no model); the prompt formats' check refuses a planted repeated name, an end of
  * reasoning whose length is not its own, an effort above MODEL_PROMPT_MOST_EFFORT and a checkpoint naming no format
  * of the list, and the lookups by format name; the pre-tokenizers' check refuses a planted repeated kind and a generic
@@ -17,6 +19,7 @@
 #include <string.h>
 
 #include "common/status.h"
+#include "models/model_options.h"
 #include "models/model_registry.h"
 #include "support/test_function_model.h"
 #include "support/test_pretokenizer.h"
@@ -99,6 +102,23 @@ int main(void)
 	       "an entry without a table, or no entry, is refused");
 	expect(model_registry_check_list(model_list, 0u) == STATUS_OK,
 	       "an empty list passes (a build of no model)");
+	struct model_entry no_options = *first;
+	no_options.options = NULL;
+	const struct model_entry *const optionless[] = { &no_options };
+	expect(model_registry_check_list(optionless, 1u) == STATUS_OK,
+	       "an entry with no options table passes (the cli refuses its command lines)");
+	if (built != NULL && built->options != NULL) {
+		struct model_options_operations missing_call = *built->options;
+		missing_call.startup_status = NULL;
+		struct model_entry without_call = *built;
+		without_call.options = &missing_call;
+		const struct model_entry *const broken[] = { &without_call };
+		expect(model_registry_check_list(broken, 1u) ==
+				       STATUS_INVALID_ARGUMENT &&
+			       model_registry_check_list(&built, 1u) ==
+				       STATUS_OK,
+		       "an options table without a call the cli makes is refused, the build's own passes");
+	}
 	const struct model_prompt_format *const format =
 		&test_synthetic_prompt_format;
 	expect((built == NULL ||

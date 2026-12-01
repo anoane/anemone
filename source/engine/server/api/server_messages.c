@@ -222,7 +222,7 @@ void server_messages_text(struct chat_answer *answer, const char *bytes,
 					  answer->reasoning.is_short;
 	}
 }
-/* Generated arguments must also meet JSON's contract; DSML can contain arbitrary scalar spellings. */
+/* Generated arguments must also meet JSON's contract; a format's call markup can hold arbitrary scalar spellings. */
 
 void server_messages_call(struct chat_answer *answer, struct json_bytes name,
 			  const struct byte_buffer *arguments)

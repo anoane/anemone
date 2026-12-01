@@ -9,7 +9,7 @@
  *     them) kept byte for byte; a schema 2 profile or another source's refused; each stale and malformed reason;
  *   - the schedule (the seeded grid, the disturbed points again, the A D D A) and the state's resume on its identity;
  *   - the trace on the n-gram test pack of the model's geometry (TEST_MODEL_HEADS: two tables of
- *     TEST_MODEL_ENGRAM_ROWS_PER_TOKEN rows a token, as DeepSeek-V4.1-Flash's): its rows, the level shapes and the
+ *     TEST_MODEL_ENGRAM_ROWS_PER_TOKEN rows a token, as the first model's): its rows, the level shapes and the
  *     rotation's whole-block move;
  *   - a point of the stage's measurement over a store of two copies of that pack (under TMPDIR, else /var/tmp: the
  *     step I/O does not start on a tmpfs): every level, the identity check, and in checking builds a failed read

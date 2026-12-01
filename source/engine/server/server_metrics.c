@@ -1023,7 +1023,7 @@ result_status server_metrics_render(const struct http_server *server,
 	append(output,
 	       "# HELP anemone_dsml_repairs_total Tool-call DSML the tolerant reading repaired, by kind.\n# TYPE "
 	       "anemone_dsml_repairs_total counter\n");
-	/* by the format's kinds: the label values of anemone_dsml_repairs_total */
+	/* by the format's kinds: the label values of the tool-call repairs counter */
 	const struct model_tool_calls *const calls =
 		server->defaults.format != NULL ?
 			server->defaults.format->calls :

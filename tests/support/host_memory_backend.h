@@ -46,6 +46,12 @@
  *   - Marks (backend_seam.h): a copy is done when it begins, so they order nothing; mark_record and mark_follow
  *     refuse what that header refuses and count, and a follow of an owner's mark not set since that card's open is
  *     counted apart (test_host_memory_backend_marks), so that a test sees that every mark followed was set first.
+ *     mark_passed answers "not yet" polls_before_a_mark_passes times after each set of the mark (what a test set,
+ *     0 at reset; counted: test_host_memory_backend_mark_polls), then that it passed.
+ *   - Side copies (backend_seam.h): a card is side-open from side_open (refused with STATUS_OUT_OF_MEMORY where a
+ *     test said so) until it closes; the mailbox is only the byte range the copies are held to. A side download is
+ *     done when it begins and takes no ticket; a side upload is an upload. Both are logged and counted
+ *     (test_host_memory_backend_side_copies).
  *   - The work log holds, in the order it began on any card since reset, every upload, download and launch that
  *     was queued and every digest that was delivered, up to TEST_HOST_MEMORY_BACKEND_LOG_CAPACITY entries: work
  *     beyond is counted but not logged. A call that is refused or answers an error logs nothing.
@@ -129,6 +135,7 @@ void test_host_memory_backend_reset(uint32_t card_count, uint64_t memory_bytes_p
 void test_host_memory_backend_set_link(uint32_t card_index, uint32_t link_generation, uint32_t link_lane_count);
 void test_host_memory_backend_set_arithmetic_class(uint32_t card_index, uint32_t arithmetic_class);
 void test_host_memory_backend_set_polls_before_an_upload_finishes(uint32_t card_index, uint32_t poll_count);
+void test_host_memory_backend_set_polls_before_a_mark_passes(uint32_t card_index, uint32_t poll_count);
 void test_host_memory_backend_fail_upload(uint32_t card_index, uint64_t upload_ticket);
 void test_host_memory_backend_flip_bit_in_next_upload(uint32_t card_index, uint64_t arena_byte_offset);
 void test_host_memory_backend_fail_staging_allocation(uint64_t allocation_number);
@@ -150,6 +157,9 @@ uint64_t test_host_memory_backend_upload_count(uint32_t card_index); /* begun si
 /* since reset, of that card: marks it set, marks it followed, follows of an owner's mark not set since its open */
 void test_host_memory_backend_marks(uint32_t card_index, uint64_t *records_out, uint64_t *follows_out,
                                     uint64_t *unset_follows_out);
+uint64_t test_host_memory_backend_mark_polls(uint32_t card_index); /* since reset: mark_passed's "not yet" answers */
+void test_host_memory_backend_refuse_side_open(uint32_t card_index, bool is_refused);
+uint64_t test_host_memory_backend_side_copies(uint32_t card_index); /* since reset: side downloads and uploads */
 uint32_t test_host_memory_backend_most_uploads_in_flight(uint32_t card_index);       /* copies of either direction */
 /* A kernel of an open card by its handle; false, and kernel_out untouched, for none. */
 bool test_host_memory_backend_kernel_of(uint32_t card_index, uint32_t kernel,

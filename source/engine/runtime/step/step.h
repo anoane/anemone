@@ -184,8 +184,9 @@ MUST_CHECK result_status step_session_set(struct step_driver *driver,
 					  const struct step_session *settings);
 
 /* Optional, once before any step: capture coalesced runs in program/create order, then wait for their uploads.
- * A driver never prepared stays eager. BUSY stops captures only on that card: prepared runs use graphs, the
- * remaining runs stay eager. Success can therefore mean zero graphs. No capture executes model kernels.
+ * A driver never prepared stays eager. BUSY (the card's graph table, or its memory, is full) stops captures
+ * only on that card: prepared runs use graphs, the remaining runs stay eager. Success can therefore mean zero
+ * graphs. No capture executes model kernels.
  * Missing graph operations return UNSUPPORTED. NULL, late and repeated calls return INVALID_ARGUMENT.
  * Every accepted attempt consumes the one startup opportunity, including UNSUPPORTED and allocation failure.
  * Other capture refusals discard the unpublished table; successful completion proof leaves an eager driver.
@@ -195,6 +196,9 @@ MUST_CHECK result_status step_session_set(struct step_driver *driver,
  * arguments, and graph replay reads changing step data only through stable arena offsets. This API proves no
  * agreement with the original model and selects no serving preset. */
 MUST_CHECK result_status step_graphs_prepare(struct step_driver *driver);
+/* The cards whose graphs filled (BUSY: the card's graph table or its memory) at a successful step_graphs_prepare,
+ * one bit a card, whose later segments run eager; 0 before it, after a refusal and for NULL. */
+uint32_t step_graph_full_cards(const struct step_driver *driver);
 
 /* BATCH is initially eager only: an initial depth1 declaration succeeds without queued workers; other
  * depths, repeated and late declarations refuse. Submit/finish remain unavailable; run validates all owners
@@ -203,8 +207,8 @@ MUST_CHECK result_status step_graphs_prepare(struct step_driver *driver);
  * (above); ordinary programs use the per-card workers described here. Up to depth
  * (2 to STEP_PIPELINE_MOST) of them at once: each takes its card's next ready task, a step's visit of the card
  * (model_program.h), of the oldest step, so a card visited twice a step runs a later step's first visit while an
- * earlier
- * step's second waits for its inputs (step_pipeline.c: the order, the leases and why it cannot deadlock). A hand-off
+ * earlier step's second waits for its inputs, or as the driver's schedule says (step_pipeline_schedule_choose;
+ * step_pipeline.c: the orders, the leases and why it cannot deadlock). A hand-off
  * goes down by its source's worker behind the run that writes it and up by its destination's before the visit that
  * reads it, behind the source's mark, through the staging of the step's slot. Steps may end out of order; a finish
  * takes them in order. Programs with expert pauses are STATUS_UNSUPPORTED; NULL, late and repeated starts
@@ -212,6 +216,53 @@ MUST_CHECK result_status step_graphs_prepare(struct step_driver *driver);
  * and its finish. Every wait of the pipeline is timed: nothing moving for the driver's limit fails it. */
 MUST_CHECK result_status step_pipeline_start(struct step_driver *driver,
 					     uint32_t depth);
+/* The per-card workers' schedule (step_pipeline.c's top), chosen before the pipeline starts; the zero record is the
+ * driver's own: the oldest step's ready task, a hand-off sent once its copies are queued, a step retired on a card by
+ * a wait for the card.
+ *   - order DIAGONAL: the ready task of the least diagonal, a step's sequence plus its visit's index, the later step
+ *     on a tie: a card visited twice a step queues a later step's first visit ahead of an earlier step's second.
+ *   - arrival FRONT: a front step's hand-off counts as sent once its copies arrived (the sender's mark passed); ALL:
+ *     every step's.
+ *   - retire MARK: a card's last task of a step records the slot's retire mark, and the step is done on the card once
+ *     it passed, instead of a wait for the card at the task's end.
+ *   - side copies LARGE: a row hand-off's copies of a MiB or more (a prefill step's) leave the cards' streams for a
+ *     download and an upload stream a card, through a device mailbox region each (backend_seam.h's side copies),
+ *     opened when the pipeline starts; ALL: every copy of such a hand-off. A card that refuses its mailbox keeps its
+ *     copies on its stream (step_side_copy_cards).
+ * The gate, the retire mark and the side copies need an ordinary pipeline and the backend's mark_passed (side copies:
+ * its side_* calls): without them (TP groups, the overlap's workers, BATCH, no pipeline) they do nothing. The outputs
+ * are the same bits under every schedule. Refused, the driver unchanged: NULL, a value out of its range and a started
+ * pipeline (INVALID_ARGUMENT). */
+enum step_pipeline_order {
+	STEP_PIPELINE_ORDER_OLDEST,
+	STEP_PIPELINE_ORDER_DIAGONAL
+};
+enum step_pipeline_arrival {
+	STEP_PIPELINE_ARRIVAL_QUEUED,
+	STEP_PIPELINE_ARRIVAL_FRONT,
+	STEP_PIPELINE_ARRIVAL_ALL
+};
+enum step_pipeline_retire {
+	STEP_PIPELINE_RETIRE_DRAIN,
+	STEP_PIPELINE_RETIRE_MARK
+};
+enum step_side_copies {
+	STEP_SIDE_COPIES_OFF,
+	STEP_SIDE_COPIES_LARGE,
+	STEP_SIDE_COPIES_ALL
+};
+struct step_pipeline_schedule {
+	enum step_pipeline_order order;
+	enum step_pipeline_arrival arrival;
+	enum step_pipeline_retire retire;
+	enum step_side_copies side_copies;
+};
+MUST_CHECK result_status
+step_pipeline_schedule_choose(struct step_driver *driver,
+			      const struct step_pipeline_schedule *schedule);
+uint32_t
+step_side_copy_cards(const struct step_driver
+			     *driver); /* a bit a side-open card; 0 for NULL */
 /* Experimental five-card companion-prefix/native-tail pipeline, result card 4. Segments before the tail run
  * on cards 0..3; later segments run on card 4. Internal prefix hand-offs keep their ordered copies; tail hand-offs
  * use each flight's staging. Two workers own disjoint cards: every prefix retires its four cards and downloads

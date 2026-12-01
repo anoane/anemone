@@ -198,12 +198,11 @@ struct session_state {
 
 #define PREFILL_DECODE_MOST_ROUNDS 64u
 
-/* A model's numbers the engine reads (DESIGN_v2 section 4.9, ruling P5a2-b: engine_create takes them as one record,
- * the description stays as it was), made by the cli from the model's descriptor (models/model_entry.h), checked and
- * copied at create: commands, checkpoints and plans read them, never a row; the server takes them once at its start
- * (engine_model_numbers_of). */
+/* A model's numbers the engine reads (engine_create takes them as one record, the description stays as it was),
+ * made by the cli from the model's descriptor (models/model_entry.h), checked and copied at create: commands,
+ * checkpoints and plans read them, never a row; the server takes them once at its start (engine_model_numbers_of). */
 struct engine_model_numbers {
-	uint32_t kept_granule; /* a kept prefix ends on a multiple of it: a power of two (ruling D10) */
+	uint32_t kept_granule; /* a kept prefix ends on a multiple of it: a power of two (tested as a mask) */
 	uint32_t kept_lag; /* and at most so many rows behind its slot's reach: 1 or more */
 	uint32_t cone_layer_count; /* the prefill cone's decoder layers, at most STEP_ROW_CONE_MASK; 0: no cone */
 	uint32_t cone_window_behind; /* rows before its own a cone layer's row reads: 1 or more with a cone */
@@ -216,7 +215,7 @@ struct engine_model_numbers {
 
 /* The cone table create builds (one byte a row): for each behind below model->cone_rows, the cone's decoder layers
  * whose output of a prompt row behind rows before one that needs them all is read, cone_layer_count less
- * ceil(behind / cone_window_behind) (DESIGN_v2 section 4.9); numbers create admits. */
+ * ceil(behind / cone_window_behind); numbers create admits. */
 void engine_cone_layers_fill(const struct engine_model_numbers *model,
 			     uint8_t *layers_out);
 

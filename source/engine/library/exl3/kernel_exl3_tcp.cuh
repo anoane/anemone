@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * kernel_exl3_tcp.cuh: the device arithmetic of the routed experts of one DeepSeek-V4.1-Flash EXL3 layer on the tensor
+ * kernel_exl3_tcp.cuh: the device arithmetic of the routed experts of one EXL3 layer (the first model's) on the tensor
  * cores for prefill-sized calls (65 to 2,048 rows on GNmac's server), one TP rank's intermediate slice: a native
  * rewrite of Morrowmake's `moe_out_prefill_try` (a0c57b5, served by GNmac's variant dsv41_moe_try; bitwise its
  * production `moe_out_prefill`, Curtis's tc-moe 88eb6e1). Routing groups the pairs by local expert into tiles of up to

@@ -15,7 +15,7 @@
  *     was in it; the uploads come between the router and the experts.
  *   - Refusals: a job of a broken tag (off the tags' step, beyond the layer's, matrices apart, partly a tag), which
  *     fails the step and the driver; every rule of create for pauses, once, slots over the areas of the card among
- *     them (the hand-offs' and the n-gram rows': ds41f_host_experts_test); every refusal of the attach, including
+ *     them (the hand-offs' and the n-gram rows': the model's host experts test); every refusal of the attach, including
  *     more than STEP_MOST_PINNED_EXPERT_BYTES of experts and staging memory refused; a step before the
  *     attach, nothing queued.
  * A failure is one line on the standard output: the case, and what was expected of it.

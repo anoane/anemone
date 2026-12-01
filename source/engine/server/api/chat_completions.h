@@ -16,7 +16,7 @@
  * (a string or up to CHAT_MOST_STOPS of     1 to CHAT_MOST_STOP_BYTES bytes), n (1), reasoning_effort ("none" and "off"
  * 0, "minimal" and "low" 50,     "medium", "high" and "xhigh" 75, "max" 100, or 0 to 100; 0, "none" and "off" turn
  * thinking off). Null keeps     the default. The canonical 1017 encoder names low, high and max; minimal, medium and
- * xhigh are API aliases.     DeepSeek thinking requires an object
+ * xhigh are API aliases.     The first model's thinking requires an object
  *     holding only type "enabled" or "disabled" (null is malformed). Disabled overrides even a positive effort,
  *     independently of member order; enabled uses the request's effort or server default, refusing zero with 400.
  *     store accepts false only (no stored-response API), parallel_tool_calls true only (no single-call constraint),
@@ -50,8 +50,8 @@
  *     chunk with the role, one for each piece of text, one with the finish, with include_usage one with the usage,
  *     then "data: [DONE]"; a failure after the head is an error event and no [DONE].
  *   - Calls, when the request rendered tools: the format's calls block (models/model_prompt.h's struct
- *     model_tool_calls; DeepSeek's DSML: ds41f_tool_calls.h), read by the format's reference rule alone with
- *     is_calls_reference (--dsml_parsing=reference), else tolerantly (the default). Names are resolved against
+ *     model_tool_calls; the first model's in its prompt folder), read by the format's reference rule alone with
+ *     is_calls_reference (the parsing knob's reference value), else tolerantly (the default). Names resolve against
  *     tool_names, the declared tools' names the owner gives the answer after begin (chat_tool_names_kept). Text that
  *     is no call goes out as content, through the held bytes; with tolerant reading the content keeps the format's
  *     held tail at the end of held, which text between tags joins. chat_answer_repairs counts a finished answer's

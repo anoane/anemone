@@ -266,14 +266,20 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE }
 };
 
-/* The rows of a group written out: its count, or 0 when refusals_out has no room for them */
+/* A group's rows fit the cli's room, held at compile time (each group, before it is written out) */
+#define GROUP_FITS(rows)                                                       \
+	_Static_assert(                                                        \
+		sizeof(rows) / sizeof((rows)[0]) <= MODEL_GROUP_MOST_REFUSALS, \
+		"a refusal group has room in the cli (model_options.h)")
+
+/* The rows of a group written out: its count, or MODEL_GROUP_NO_ROOM when refusals_out has no room for them */
 static uint32_t refusals_written(const struct parse_refusal *refusals,
 				 size_t count,
 				 struct parse_refusal *refusals_out,
 				 uint32_t capacity)
 {
 	if (refusals_out == NULL || count > capacity)
-		return 0;
+		return MODEL_GROUP_NO_ROOM;
 	(void)memcpy(refusals_out, refusals, count * sizeof(refusals[0]));
 	return (uint32_t)count;
 }
@@ -284,14 +290,14 @@ static uint32_t refusals_written(const struct parse_refusal *refusals,
 	1024u /* --prefill_prefix_stable's --wide_rows */
 #define PREFIX_STABLE_LARGE_ROWS 2048u
 
-/* The rows of a written group written out: its count, or 0 when refusals_out has no room for them */
+/* The rows of a written group written out: its count, or MODEL_GROUP_NO_ROOM when refusals_out has no room for them */
 static uint32_t written_rows(const struct parse_refusal_written *refusals,
 			     size_t count,
 			     struct parse_refusal_written *refusals_out,
 			     uint32_t capacity)
 {
 	if (refusals_out == NULL || count > capacity)
-		return 0;
+		return MODEL_GROUP_NO_ROOM;
 	(void)memcpy(refusals_out, refusals, count * sizeof(refusals[0]));
 	return (uint32_t)count;
 }
@@ -340,6 +346,7 @@ ds41f_batch_sessions_refusals(const struct engine_option_values *values,
 			   values->session_slots != STEP_BATCH_MAXIMUM_SESSIONS),
 		  batch_sessions_written, values }
 	};
+	GROUP_FITS(refusals);
 	return written_rows(refusals, sizeof(refusals) / sizeof(refusals[0]),
 			    refusals_out, capacity);
 }
@@ -358,6 +365,7 @@ ds41f_exl3_reference_refusals(const struct engine_option_values *values,
 		  text_written,
 		  "reference arithmetic (EXL3: not official-exact)\n" }
 	};
+	GROUP_FITS(refusals);
 	return written_rows(refusals, sizeof(refusals) / sizeof(refusals[0]),
 			    refusals_out, capacity);
 }
@@ -412,6 +420,7 @@ uint32_t ds41f_reference_refusals(const struct engine_option_values *values,
 		  "reference numerics and no speculation; serve requires "
 		  "prefix_reuse=0, prefix_reuse_exact=0 and session_fork=0\n" }
 	};
+	GROUP_FITS(refusals);
 	return written_rows(refusals, sizeof(refusals) / sizeof(refusals[0]),
 			    refusals_out, capacity);
 }
@@ -456,6 +465,7 @@ uint32_t ds41f_prefix_refusals(const struct engine_option_values *values,
 		  "plan, no prefill caps or session directory, a margin of a stable granule, --wide_rows "
 		  "of 1024 or 2048, and reserved prefill for several slots" }
 	};
+	GROUP_FITS(refusals);
 	return refusals_written(refusals,
 				sizeof(refusals) / sizeof(refusals[0]),
 				refusals_out, capacity);
@@ -481,6 +491,7 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		  "--original_dense_staged",
 		  "the staged outputs' count, on TP4_PRO alone" }
 	};
+	GROUP_FITS(refusals);
 	return refusals_written(refusals,
 				sizeof(refusals) / sizeof(refusals[0]),
 				refusals_out, capacity);
@@ -592,6 +603,7 @@ uint32_t ds41f_recipe_refusals(const struct engine_option_values *values,
 		  "TP4_PRO's exact reference recipe with wide rows in the linear's range, without BATCH, another wire, "
 		  "--original_wide_experts or the split overlaps" }
 	};
+	GROUP_FITS(refusals);
 	return refusals_written(refusals,
 				sizeof(refusals) / sizeof(refusals[0]),
 				refusals_out, capacity);
@@ -631,6 +643,7 @@ uint32_t ds41f_tile_refusals(const struct engine_option_values *values,
 		  "--batch_draft_rows, --batch_wide_head, --batch_context_slabs, --batch_step_us and --batch_verifiers",
 		  "BATCH's own: give --batch_rows" }
 	};
+	GROUP_FITS(refusals);
 	return refusals_written(refusals,
 				sizeof(refusals) / sizeof(refusals[0]),
 				refusals_out, capacity);
@@ -693,6 +706,7 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 		  "needs TP4_EXL3 with the BF16 wire and --tp_draft_shards=1 (BATCH: also --batch_draft_rows=1 and "
 		  "--batch_wide_head=1)" }
 	};
+	GROUP_FITS(refusals);
 	return refusals_written(refusals,
 				sizeof(refusals) / sizeof(refusals[0]),
 				refusals_out, capacity);
@@ -709,6 +723,7 @@ uint32_t ds41f_capture_refusals(const struct engine_option_values *values,
 		{ ds41f_original_head_offload != 0, "--original_head_offload",
 		  "the offloaded head is out of capture's scope" }
 	};
+	GROUP_FITS(refusals);
 	return refusals_written(refusals,
 				sizeof(refusals) / sizeof(refusals[0]),
 				refusals_out, capacity);
@@ -961,6 +976,22 @@ static uint32_t expert_rotation(void)
 	return ds41f_exl3_expert_rotation;
 }
 
+/* The head offload plans its four CMP shards over the L4 layout alone (head_offload/ds41f_head.c's
+ * ds41f_original_head_plan: layers 0..7, 8..14, 15..21 and 22..28 on the CMPs, 29..39 and the head on the PRO), which
+ * PP5's base no longer is since v0.0.9-beta (R5): with --original_head_offload the cli runs this layout in place of
+ * the axis one (model_options.h). */
+#define HEAD_OFFLOAD_LAYOUT                                                    \
+	"vision: card 0; embedding: card 0; layers 0..7: card 0; "             \
+	"layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; " \
+	"layers 29..39: card 4; head: card 4; draft head: card 4"
+static const char *layout_needed(const char **knob_out)
+{
+	if (ds41f_original_head_offload == 0 || knob_out == NULL)
+		return NULL;
+	*knob_out = "--original_head_offload";
+	return HEAD_OFFLOAD_LAYOUT;
+}
+
 /* BATCH's step costs: the measured ones, on the recipe and the BATCH programs they were measured on */
 static void batch_cost_defaults(const struct engine_option_values *values,
 				uint32_t batch_step_us[PROGRAM_BATCH_COSTS])
@@ -1020,4 +1051,5 @@ const struct model_options_operations ds41f_options_operations = {
 	.one_session_unreserved = one_session_unreserved,
 	.limits_words = limits_words,
 	.expert_rotation = expert_rotation,
+	.layout_needed = layout_needed,
 };

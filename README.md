@@ -1,11 +1,11 @@
-# Anemone v0.0.8-alpha
+# Anemone v0.0.9-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 Anemone is a native C11/CUDA inference engine for DeepSeek-V4.1-Flash-1017.
 Copyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>.
 
-**Alpha software:** This project is experimental and probably contains many bugs.
+**Beta software:** This project is experimental and may still contain bugs.
 It is developed with careful coding practices, sanitizers in debug/test builds,
 and many test cases.
 
@@ -28,8 +28,10 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   at one session and equal at four and eight ([ENGRAM_PLACEMENT.md](docs/models/deepseek_v41_flash/ENGRAM_PLACEMENT.md)).
 - **Mining cards plus one workstation card.** The original FP8/FP4 weights run as a five-stage pipeline over four CMP
   170HX and one RTX PRO 6000 Blackwell, with native Blackwell arithmetic on the PRO. In the comparison below it has
-  the fastest strict cold prefill (**4,436 tok/s**) and the highest Fraser aggregates at four and eight users. EXL3
-  runs on the four CMP 170HX alone.
+  the fastest strict cold prefill (**3,945 tok/s**, the CMPs at 150 W) and the highest Fraser aggregates at four and
+  eight users. EXL3 runs on the four CMP 170HX alone. v0.0.9-beta prefills a 1M-token prompt on PP5 at **4,350 tok/s**
+  (v0.0.8-alpha: 3,045 tok/s) and decodes after it at **91.3 tok/s** (79.5 tok/s), with the same outputs
+  ([below](#v009-beta-against-v008-alpha-1-december-2026)).
 - **1M tokens for every session.** Each session gets the full 1,048,576-token context by default, and the startup
   fit serves as many sessions as the cards hold ([below](#sessions-and-context)).
 - **Exactness by choice.** The exact profile reproduces the pinned original serial reference: over 263 positions all
@@ -62,15 +64,18 @@ fits, the start is refused.
 | Profile and placement | Sessions at 1M (default) |
 | --- | ---: |
 | Original weights, PP5 (4 × CMP 170HX + RTX PRO 6000), the default | 6 |
-| Original weights, `--placement=tp4_pro` | 1 |
+| Original weights, `--placement=tp4_pro` | 1 (the memory holds 2, which do not serve: see the Limits) |
 | EXL3 balanced, TP4, 2.9 bpw map (default) | 1 |
-| EXL3, TP4, 2.68 bpw map (opt-in, no quality claim yet) | 2 |
+| EXL3, TP4, 2.68 bpw map (opt-in, no quality claim yet) | 2 (memory fit of 16 Nov; 2 x 1M is unmeasured: see the Limits) |
 | Original exact | 1 session of 512 tokens (bounded recipe) |
 
 Measured with the startup fit of a plain default serve of each placement on the reference machine, with no other
 engine on the cards: the placement, the tables, the pack or map and its verified copies, and no other option. PP5 was
-measured on 17 Nov 2026 (v0.0.4-alpha), the others on 16 Nov 2026 (v0.0.3-alpha), whose plans v0.0.4-alpha
-leaves as they were. TP4_PRO's start prints `session slots: max -> 1 of 1048576 tokens each`. For PP5 that is
+measured on 17 Nov 2026 (v0.0.4-alpha) and again on 30 Nov 2026 (v0.0.9-beta, 6), TP4_PRO and EXL3 on 30 Nov 2026
+(v0.0.9-beta), the 2.68 bpw map on 16 Nov 2026 (v0.0.3-alpha). TP4_PRO's memory holds 2 sessions of 1M, but 2 x 1M
+tokens fault on the first request ([RELEASE_NOTES.md](RELEASE_NOTES.md)'s Limits), so its fit holds at most 6 sessions
+and 1.5M session tokens, the plans that served with every slot busy, and the start prints `session slots: max -> 1 of
+1048576 tokens each`; a start whose first card keeps under 1280 MiB after the arenas is refused. For PP5 that is
 `serve --placement=pp5` with the tables and the pack only: the default resolver applies the PP5 base recipe itself, and
 the start prints `session slots: max -> 6 of 1048576 tokens each` (5 on v0.0.3-alpha). On 16 Nov 2026 it was
 ready in about 24 s, loading 195 GiB of host
@@ -82,7 +87,8 @@ options to serve 1M sessions. More memory per card, or a smaller context, fits m
 
 To trade context for sessions by hand:
 - `--context_tokens=N`: the context of every session, a multiple of 16, at least 16,384 on TP placements. For
-  example, the original balanced PP5 recipe fits 30 sessions at `--context_tokens=65536` (28 on v0.0.3-alpha).
+  example, v0.0.8-alpha's original balanced PP5 recipe (L4) fit 30 sessions at `--context_tokens=65536` (28 on
+  v0.0.3-alpha); v0.0.9-beta's R5 recipe was not re-measured at that context.
 - `--session_slots=N`: a fixed count. A count the cards cannot hold is refused before the load, with the most that
   fit.
 
@@ -190,17 +196,52 @@ or API key.
 
 ## Measured performance and limits
 
-Retained **6 November 2026** measurements. Donor decode permits prefix reuse;
-conditional-head quality covers all 435 cases and 66,409 positions (18 Nov 2026), with exact quality
-reported as reference self-comparison. Current reruns,
-protocols and qualification limits are in the [full matrix](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md),
+### v0.0.9-beta against v0.0.8-alpha (1 December 2026)
+
+Original PP5 on the reference machine at 1M context with `--session_slots=max` (6 sessions), each profile a plain serve
+of its own defaults, v0.0.8-alpha's release executable run first and last in the same window; the v0.0.8-alpha
+column is the mean of those two runs. On fixed T=0 inputs the outputs equal
+v0.0.8-alpha's. The full table, its method and the limits are in [RELEASE_NOTES.md](RELEASE_NOTES.md#measured) and the
+matrix's [V11](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v11-v009-beta-release-check-pp5-original-weights-at-1m-1-dec-2026).
+
+| PP5, 1M sessions | v0.0.8-alpha | v0.0.9-beta default (R5) | `--focus=decode` (L4) | `--focus=prefill` (Z8) |
+| --- | ---: | ---: | ---: | ---: |
+| 1M prefill, one cold prompt (tok/s) | 3045 | 4350 | 3680 | 4929 |
+| 1M decode after it, 1,024 tokens (tok/s) | 79.5 | 91.3 | 90.6 | 87.7 |
+| 256K prefill, one cold prompt (tok/s) | 3994 | 4739 | 4324 | 4940 |
+| 4 x 128K prefill at once, all (tok/s) | 4234 | 4747 | 4440 | 4836 |
+| 4 x 128K decode at once, all (tok/s) | 253.2 | 270.8 | 291.7 | 276.4 |
+| Fraser C1 (tok/s) | 172.6 | 176.0 | 178.6 | 167.6 |
+| Fraser C4, all (tok/s) | 402.9 | 427.1 | 443.0 | 407.9 |
+| Fraser C6, all (tok/s) | 429.5 | 448.8 | 451.3 | 438.4 |
+| Fraser C1 first token (ms) | 1374 | 1533 | 1355 | 1502 |
+| Short prompts arriving during a 262K prefill: first token, median of each repetition (s) | 4.7-55.4 | 4.6-5.1 | 4.6-4.9 | 4.9-5.3 |
+
+`--concurrency=multiple` (pipeline depth 8), all streams together, on the release candidate's executable (the row's
+settings unchanged): C4 435.2 tok/s (v0.0.8-alpha 446.0), C6 456.3 tok/s (333.8) with the first token in 5.5 s (12.2 s),
+C8 389.6 tok/s (362.0). Four 1M sessions at once on the default recipe found all four needles, prefilled at 4,383 tok/s
+in all and decoded at 266.8 tok/s in all. Fraser T=0 at 512K, one user, 10 repetitions: median 176.8 tok/s (v0.0.8-alpha
+175.4). The default recipe's first token at C1 takes 1533 ms against 1374 ms (see the release notes' Limits).
+
+### 1 December 2026 measurements
+
+Anemone v0.0.9-beta's release executable on 1 December 2026 with the documented balanced commands
+([SERVER_PROFILE_COMMANDS.json](docs/models/deepseek_v41_flash/SERVER_PROFILE_COMMANDS.json): EXL3 balanced on the 2.9 bpw
+map, original PP5 balanced) and the 5-6 November protocols, the CMP cards at their 150 W limit (the November runs set them
+to 180 W). At 150 W the 6 November executable on its own commands gives the same Fraser and cold-prefill numbers in the
+same window, within 1 % on TP4_EXL3; on PP5 the R5 layout prefills these 24-38K-token prompts 1-3 % slower than L4
+(the matrix's [V12](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v12-v009-beta-the-5-6-nov-benchmarks-again-every-release-on-the-6-nov-commands-1-dec-2026)).
+Donor decode permits prefix reuse.
+Conditional-head quality covers all 435 cases and 66,409 positions (18 Nov 2026), with exact quality reported as
+reference self-comparison; Original exact's C1 decode is the 6 November measurement. Protocols and qualification limits
+are in the [full matrix](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md),
 [benchmark methods](docs/models/deepseek_v41_flash/results/BENCHMARKS.md) and [golden metrics](docs/models/deepseek_v41_flash/results/GOLDEN_METRICS.md).
 
-| 6 November 2026 measurement | TP4 EXL3 balanced | Original PP5 balanced | Original exact |
+| Measurement | TP4 EXL3 balanced | Original PP5 balanced | Original exact |
 | --- | ---: | ---: | ---: |
-| C1 structured donor decode (tok/s) | 337.2 | 248.7 | 7.8 |
-| C8 structured aggregate donor decode (tok/s) | 920.8 | 810.2 | outside one-session, capacity 512 scope |
-| Strict cold prefill, nine cached=0 requests (tok/s) | 3360.0 | 4420.0 | outside one-session, capacity 512 scope |
+| C1 structured donor decode (tok/s) | 313.5 | 247.2 | 7.8 (6 November 2026) |
+| C8 structured aggregate donor decode (tok/s) | 859.7 | 800.2 | outside one-session, capacity 512 scope |
+| Strict cold prefill, nine cached=0 requests (tok/s) | 3135.0 | 3945.0 | outside one-session, capacity 512 scope |
 | Paired conditional-head top1 agreement | 7627/7878 (96.81%) | 7737/7878 (98.21%) | 7878/7878 (100.00%) |
 | Paired conditional-head perplexity | 1.121 | 1.096 | 1.083 |
 
@@ -220,10 +261,12 @@ Original PP5 uses native PRO arithmetic; outputs depend on assigned layers.
 
 ## Benchmark comparison
 
-[C1/C8 donor decode](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v1-11-donor-decode-gnmacs-pinned-client-180-w-aggregate-toks-c1-per-stream)
-uses Anemone's **6 November, `6b9e276/spdx_02`** epoch, with prefix reuse allowed.
-[Cold prefill](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v2-prefill) uses current Anemone
-**`1b073/spdx_04`** results.
+Anemone's columns are v0.0.9-beta's release executable on **1 December 2026**, the documented balanced commands and the
+5-6 November protocols ([C1/C8 donor decode](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v1-11-donor-decode-gnmacs-pinned-client-180-w-aggregate-toks-c1-per-stream)
+with prefix reuse allowed, [cold prefill](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v2-prefill), the
+matrix's [V12](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v12-v009-beta-the-5-6-nov-benchmarks-again-every-release-on-the-6-nov-commands-1-dec-2026)),
+with the CMP cards at their 150 W limit; the 6 November Anemone runs set the CMPs to 180 W, and the peers' power is in
+the full matrix.
 Peer values retain their recorded dates and recipes; Curtis uses the speed lane.
 Power settings and sample counts are recorded in the full matrix. These are point estimates.
 
@@ -236,36 +279,36 @@ measures time to first token for the 2.7K-token prompt.
 
 | Metric | Anemone EXL3 balanced | Anemone original PP5 weights balanced | Curtis | Morrow | GNmac |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Donor C1 structured (tok/s) | 335.8 | 248.4 | 291.4 | 312.5 | 355.8 |
-| Donor C1 code (tok/s) | 265.5 | 175.7 | 212.3 | 245.5 | 259.8 |
-| Donor C1 prose (tok/s) | 170.7 | 121.4 | 150.9 | 164.2 | 193.6 |
-| Donor C8 structured, aggregate (tok/s) | 915.8 | 807.5 | 806.8 | 779.8 | 886.3 |
-| Donor C8 code, aggregate (tok/s) | 625.0 | 504.2 | 475.0 | 436.0 | 609.3 |
-| Donor C8 prose, aggregate (tok/s) | 496.3 | 394.0 | 348.6 | 433.7 | 448.4 |
-| Strict cold prefill, nine requests (tok/s) | 3383.5 | 4436.4 | 1746.0 | 3807.0 | 2343.0 |
-| Fraser C1 TTFT (ms) | 1533.6 | 1281.8 | 1518.0 | 857.0 | 1118.0 |
-| Prepared-model start to serving (s; Anemone replica copy excluded) | 30.1 | 48.4 | 499.0 | ~210–420 | ~205 |
+| Donor C1 structured (tok/s) | 313.5 | 247.2 | 291.4 | 312.5 | 355.8 |
+| Donor C1 code (tok/s) | 249.1 | 190.3 | 212.3 | 245.5 | 259.8 |
+| Donor C1 prose (tok/s) | 159.7 | 129.3 | 150.9 | 164.2 | 193.6 |
+| Donor C8 structured, aggregate (tok/s) | 859.7 | 800.2 | 806.8 | 779.8 | 886.3 |
+| Donor C8 code, aggregate (tok/s) | 593.8 | 544.6 | 475.0 | 436.0 | 609.3 |
+| Donor C8 prose, aggregate (tok/s) | 463.0 | 419.6 | 348.6 | 433.7 | 448.4 |
+| Strict cold prefill, nine requests (tok/s) | 3135.0 | 3945.0 | 1746.0 | 3807.0 | 2343.0 |
+| Fraser C1 TTFT (ms) | 1634.9 | 1519.9 | 1518.0 | 857.0 | 1118.0 |
+| Prepared-model start to serving (s; Anemone replica copy excluded) | 31.4 | 19.2 | 499.0 | ~210–420 | ~205 |
 
 ## Fraser comparison
 
 [Fraser protocol](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v3-fraser-27k-prompt-thinking-off-2048-token-cap-t0):
-2.7K-token prompt, thinking off, 2,048-token output cap and T=0. Anemone uses
-**6 November, `1b073/spdx_04`** results; peer measurements retain their recorded dates
-and recipes. Curtis uses the speed lane. C1, C4 and C8 mean one, four and eight concurrent users.
+2.7K-token prompt, thinking off, 2,048-token output cap and T=0. Anemone uses v0.0.9-beta's release executable on
+**1 December 2026** with the documented balanced commands, the CMP cards at 150 W (the 6 November Anemone runs: 180 W);
+peer measurements retain their recorded dates, recipes and power. Curtis uses the speed lane. C1, C4 and C8 mean one, four and eight concurrent users.
 Values are medians; end-to-end aggregate rates include time to first token (TTFT).
 Original PP5 uses native PRO arithmetic, so outputs depend on assigned layers.
 
 | Metric | Anemone EXL3 balanced | Anemone original PP5 weights balanced | Curtis | Morrow | GNmac |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| C1 per-stream decode (tok/s) | 244.1 | 176.4 | 214.1 | 231.8 | 253.8 |
-| C1 end-to-end aggregate (tok/s) | 205.2 | 158.2 | 183.9 | 210.2 | 221.6 |
-| C1 TTFT (ms) | 1533.6 | 1281.8 | 1518.0 | 857.0 | 1118.0 |
-| C4 per-stream decode (tok/s) | 107.2 | 138.8 | 74.2 | 94.6 | 103.0 |
-| C4 end-to-end aggregate (tok/s) | 320.8 | 412.2 | 258.6 | 316.2 | 339.8 |
-| C4 TTFT (ms) | 6077.2 | 4321.1 | 4610.0 | 3547.0 | 3450.0 |
-| C8 per-stream decode (tok/s) | 68.5 | 72.8 | 55.5 | 55.2 | 63.1 |
-| C8 end-to-end aggregate (tok/s) | 385.3 | 440.1 | 361.9 | 361.9 | 421.1 |
-| C8 TTFT (ms) | 12031.6 | 7352.9 | 6993.0 | 6825.0 | 5081.0 |
+| C1 per-stream decode (tok/s) | 231.7 | 182.2 | 214.1 | 231.8 | 253.8 |
+| C1 end-to-end aggregate (tok/s) | 194.5 | 159.9 | 183.9 | 210.2 | 221.6 |
+| C1 TTFT (ms) | 1634.9 | 1519.9 | 1518.0 | 857.0 | 1118.0 |
+| C4 per-stream decode (tok/s) | 99.8 | 146.2 | 74.2 | 94.6 | 103.0 |
+| C4 end-to-end aggregate (tok/s) | 301.7 | 432.4 | 258.6 | 316.2 | 339.8 |
+| C4 TTFT (ms) | 6405.7 | 4521.9 | 4610.0 | 3547.0 | 3450.0 |
+| C8 per-stream decode (tok/s) | 64.0 | 73.0 | 55.5 | 55.2 | 63.1 |
+| C8 end-to-end aggregate (tok/s) | 358.7 | 451.8 | 361.9 | 361.9 | 421.1 |
+| C8 TTFT (ms) | 12739.9 | 7562.6 | 6993.0 | 6825.0 | 5081.0 |
 
 ## R&D and contributions
 

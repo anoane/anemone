@@ -170,20 +170,20 @@ static void test_identity(struct http_server *server, struct connection *first,
 						     &second->cache_namespace),
 	       "authenticated legacy usernames cannot import an anonymous namespace after a restart");
 	first->authenticated_user = false;
-	expect(identity_read(server, first, "alice",
-			     ",\"user_id\":\"deepseek-a\"", "") &&
+	expect(identity_read(server, first, "alice", ",\"user_id\":\"user-a\"",
+			     "") &&
 		       identity_read(server, second, "alice",
-				     ",\"user_id\":\"deepseek-b\"", "") &&
+				     ",\"user_id\":\"user-b\"", "") &&
 		       !server_cache_namespace_equal(&first->cache_namespace,
 						     &second->cache_namespace),
-	       "DeepSeek's top-level user_id isolates end users behind the same API user");
+	       "a top-level user_id isolates end users behind the same API user");
 	expect(identity_read(server, first, "alice",
 			     ",\"metadata\":{\"user_id\":\"a\"}", "") &&
 		       identity_read(server, second, "alice",
 				     ",\"metadata\":{\"user_id\":\"b\"}", "") &&
 		       !server_cache_namespace_equal(&first->cache_namespace,
 						     &second->cache_namespace),
-	       "DeepSeek's Anthropic-style metadata.user_id is also recognized");
+	       "an Anthropic-style metadata.user_id is also recognized");
 	char maximum[SERVER_CACHE_FIELD_BYTES + 1u], members[REQUEST_BYTES];
 	memset(maximum, 'a', SERVER_CACHE_FIELD_BYTES);
 	maximum[SERVER_CACHE_FIELD_BYTES] = '\0';

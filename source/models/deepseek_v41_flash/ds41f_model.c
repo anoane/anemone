@@ -178,8 +178,6 @@ static const struct model_program_operations ds41f_program_operations = {
 	.result_card = table_result_card,
 	.card_layers = table_card_layers,
 	.limits_of = table_limits_of,
-	/* P5a.2 wires limits_identity: step_sessions.c folds DeepSeek's words until then */
-	.limits_identity = NULL,
 	.state_dump = table_state_dump,
 	.stats_head_names = { [MODEL_STATS_LANGUAGE_HEAD] = "head.weight",
 			      [MODEL_STATS_DRAFT_HEAD] =
@@ -436,9 +434,9 @@ static const struct exl3_descriptor_model v41_exl3 = {
 	.established_count = DS41F_1017_ESTABLISHED_PACK_COUNT,
 	.moe = &v41_exl3_moe
 };
-/* The descriptor's numbers the model's headers do not hold yet (P5a.2 moves the engine's copies of them to read
- * these): its draft's measured cost priors (runtime/speculation/draft_policy.h; the fixed objective's, cli_options.c)
- * and the reference's exact plan (scheduler_internal.h, scheduler_flights.c). */
+/* The descriptor's numbers the model's headers do not hold: its draft's measured cost priors
+ * (runtime/speculation/draft_policy.h; the fixed objective's, cli_options.c) and the reference's exact plan
+ * (scheduler_internal.h, scheduler_flights.c). */
 #define DS41F_FOLDER_NAME "deepseek_v41_flash"
 #define DS41F_DRAFT_BASE_US 12700u
 #define DS41F_DRAFT_TAIL_US 2200u
@@ -449,12 +447,12 @@ static const struct exl3_descriptor_model v41_exl3 = {
 #define DS41F_CONE_LAYER_COUNT \
 	((DS41F_CONE_ROWS - 1u) / DS41F_WINDOW_BEHIND + 1u)
 
-/* --prefill_margin's most (the cli's: its kept lag less 1) is the cone margin before P5a.2 (serving_cursor.h's
- * SERVING_CONE_MARGIN), the bound the same */
+/* --prefill_margin's most (the cli's: its kept lag less 1) is the engine's earlier fixed cone margin
+ * (serving_cursor.h's SERVING_CONE_MARGIN), the bound the same */
 #define DS41F_PREFILL_MARGIN_MOST_BEFORE 3967u
 _Static_assert(
 	DS41F_KEPT_LAG - 1u == DS41F_PREFILL_MARGIN_MOST_BEFORE,
-	"--prefill_margin's most is the model's kept lag less 1, as before P5a.2");
+	"--prefill_margin's most is the model's kept lag less 1, as the fixed margin was");
 
 static const struct model_descriptor ds41f_descriptor = {
 	.folder_name = DS41F_FOLDER_NAME,
@@ -489,13 +487,13 @@ _Static_assert(1u + (DS41F_CONE_LAYER_COUNT - 1u) * DS41F_WINDOW_BEHIND ==
 
 _Static_assert(
 	(DS41F_POOLED_RATIO & (DS41F_POOLED_RATIO - 1u)) == 0,
-	"the kept granule is a power of two (ruling D10): the driver tests it as a mask");
+	"the kept granule is a power of two: the driver tests it as a mask");
 
 #define DS41F_IDENTITY_OFFICIAL_HC \
 	0x48435F4F464631ull /* HC_OFF1: pinned HC reference shape */
 
-/* The model's limit words in a session snapshot's identity, as the step driver folded them before P5a.2: a pinned HC
- * reference shape (DS41F_OFFICIAL_HC_ROWS) and the original serial reference arithmetic (DS41F_OFFICIAL_REFERENCE)
+/* The model's limit words in a session snapshot's identity, as the step driver folded them itself before: a pinned
+ * HC reference shape (DS41F_OFFICIAL_HC_ROWS) and the original serial reference arithmetic (DS41F_OFFICIAL_REFERENCE)
  * each change the state, so snapshots of either never restore into another recipe's; their absence keeps every older
  * identity. */
 static uint64_t ds41f_limits_identity(const struct program_limits *limits,
@@ -518,7 +516,7 @@ static const struct step_model_numbers ds41f_step_numbers = {
 	.limits_identity = ds41f_limits_identity,
 };
 
-/* The one checkpoint the code serves (ruling Q2: no selection machinery); its stop set waits (ruling Q17). */
+/* The one checkpoint the code serves (no selection machinery); its stop set stays the description's end token. */
 static const struct model_checkpoint ds41f_checkpoints[] = { {
 	.release = "1017",
 	.display_name = DS41F_MODEL_NAME "-1017",

@@ -483,7 +483,7 @@ class MessagesContract(unittest.TestCase):
     def test_tool_suffix_stays_replayable(self):
         """A second invoke cut at the end. At the end token the tolerant reading closes it there and gives it too (the
         contract's implied closings); at the 210-token limit it is no call but text (a cut value never goes out
-        as an executable call); --dsml_parsing=reference gives the closed call alone (v0.0.5-alpha). The turn's
+        as an executable call); the parsing knob's reference value gives the closed call alone (v0.0.5-alpha). The turn's
         calls replay, and so does the turn verbatim: the cut text after them joins the turn's text, before its calls."""
         for mode in ('tool_suffix', 'tool_suffix_reference'):
             with self.subTest(mode=mode), fixture(mode) as port:

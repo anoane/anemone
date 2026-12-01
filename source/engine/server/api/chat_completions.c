@@ -46,7 +46,7 @@
 #define TOOL_NAME_MOST_BYTES \
 	1024u /* a declared name unescaped; a longer one is not kept, and unknown names are then not counted */
 #define REQUEST_MOST_BYTES \
-	1136u /* v0.0.5-alpha's 1128 and its prompt format (P5c.1): every connection and live record holds a request */
+	1136u /* v0.0.5-alpha's 1128 and its prompt format: every connection and live record holds a request */
 #define ANSWER_MOST_BYTES \
 	10304u /* v0.0.5-alpha's: every connection holds an answer */
 _Static_assert(
@@ -414,7 +414,7 @@ static bool object_holds_only(struct reading *reading, struct json_value object,
     return holds_only;
 }
 
-/* DeepSeek's wire mode has a required type and no budget or other controls in the pinned harness dialect. */
+/* The first model's wire mode has a required type and no budget or other controls in the pinned harness dialect. */
 static void thinking_read(struct reading *reading, struct json_value key, struct json_value thinking)
 {
     struct json_value member = {0}, value = {0};

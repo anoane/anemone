@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * kernel_exl3_tc.cuh: the device arithmetic of the routed experts of one DeepSeek-V4.1-Flash EXL3 layer on the tensor
+ * kernel_exl3_tc.cuh: the device arithmetic of the routed experts of one EXL3 layer (the first model's) on the tensor
  * cores, one TP rank's intermediate slice: a native rewrite of GNmac's MoE (Morrowmake's `moe_out_v2_try`, a0c57b5,
  * served by GNmac's variant dsv41_moe_v2try for every call of 1 to 64 rows; its arithmetic is Curtis's tc-moe
  * `moe_out_v2`, 88eb6e1), bitwise the original's (GNmac port runs tcmoe01/02). Two kernel sets include it: the

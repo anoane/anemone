@@ -76,6 +76,10 @@
 	(BACKEND_MAXIMUM_STAGING_BLOCKS * 2 / STAGING_THREAD_COUNT)
 #define STAGING_ROUNDS_BESIDE_THE_CARDS 4       /* blocks of the arena's size page-locked while every card uploads */
 #define MEMORY_SLACK_BYTES (ARENA_BYTE_COUNT / 2)       /* what a driver may keep; an arena left behind is more */
+/* make card_tests sets it for its compute-sanitizer pass: the tool keeps memory of its own on a card past the card's
+ * close, so a closed card's free memory is not compared under it (its --leak-check full finds no allocation of the
+ * test's left behind) */
+#define UNDER_COMPUTE_SANITIZER "CARD_TEST_UNDER_COMPUTE_SANITIZER"
 
 /* The four files of a card's link, in the order backend_cuda.c reads them: the fault cases count by it. */
 enum link_file { LINK_FILE_SPEED_NOW, LINK_FILE_CARD_MOST, LINK_FILE_PORT_MOST, LINK_FILE_WIDTH_NOW, LINK_FILE_COUNT };
@@ -1061,6 +1065,13 @@ static void test_card(uint32_t card_index)
         upload_piece(card, piece_index, FIRST_TICKET + piece_index);
     }
     backend->card_close(card, 0);
+    if (getenv(UNDER_COMPUTE_SANITIZER) != NULL) {
+	    (void)printf("backend_cuda_card_test: card %" PRIu32
+			 ": under compute-sanitizer, its free memory after the "
+			 "close is not compared\n",
+			 card_index);
+	    return;
+    }
     expect(describe_card(card_index, &description_afterwards) &&
                description_afterwards.memory_free_bytes + MEMORY_SLACK_BYTES >= description.memory_free_bytes,
            "a closed card has given its arena back");

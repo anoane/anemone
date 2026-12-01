@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.8-alpha
+# Server profiles for Anemone v0.0.9-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -10,7 +10,7 @@ enables nor exercises them.
 Use this page for the three release launch recipes: original exact, original
 balanced and EXL3 balanced. Each complete command below passed the real axis
 resolver and argument parser at source
-`e4cd84e9e543c936a1ca12bd90fd817664d0bdaa` (v0.0.8-alpha). Four separate functional
+`587896d9a3560c479ee797d009fc86461a7cbf6b` (v0.0.9-beta). Four separate functional
 smokes, at source `6b9e276fe4da6750be46c874e5fb5c0ee2a46871` and with that source's
 arrays, started these three servers plus the optional guard: all 12 health, model-listing
 and tiny T0 Chat requests returned HTTP 200. Every Chat request completed eight
@@ -37,7 +37,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.8-alpha`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.9-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -130,8 +130,10 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
 
 ### Original balanced
 
-The explicit PP5 layout assigns logical cards 0–4 to target layers 0–7, 8–14,
-15–21, 22–28 and 29–39. `card_order=0,1,3,4,2` puts the native PRO last; it also
+The explicit PP5 layout is v0.0.9-beta's balanced R5: logical cards 0–4 hold
+target layers 0–7, 8–13 and 21, 14–20, 22–28 and 29–39 (v0.0.8-alpha's L4 had
+8–14 and 15–21 on cards 1 and 2; the PRO's layers are the same, so are the
+outputs). `card_order=0,1,3,4,2` puts the native PRO last; it also
 holds the target head and DSpark. `pro_emulation=0` preserves native PRO math.
 `linear_profile=0`, `linear_order=1` and `cmp_order=reference` pin the retained
 CMP arithmetic; this does not turn native-PRO balanced execution into the
@@ -142,8 +144,19 @@ strict official-reference profile.
 the omitted PP5 ordinary pipeline resolves to 5 for this multi-slot recipe.
 `step_graphs=1` explicitly enables CUDA graph replay; raw default is 0.
 `speculative=2` and its agreeing `draft=dspark` alias select checkpoint DSpark,
-with block capacity and maximum proposals both 5. The omitted draft policy
-resolves to cost policy 1. `card_memory_kept_free_mib=0` adds no placement reserve;
+with block capacity and maximum proposals both 5 (the route's) and session
+acceptance 6 (the base's draft since 1 Dec 2026: the 30 Nov draft set's block 7
+cost structured donor decode 7-9 %, while acceptance 6 on block 5 measured at or
+above v0.0.8-alpha on every donor and 1M decode cell; block 7 stays an explicit
+option). The omitted draft policy resolves to cost policy 1.
+`pipeline_order=diagonal` and `pipeline_arrival=front` are the pipeline's
+v0.0.9-beta schedule (a card queues the ready visit of the least diagonal, and a
+front step's hand-off counts as sent once its copies arrived); side copies and
+retirement by mark stay at their raw defaults, off and drain.
+`prefill_prompt_chunks=1` keeps runnable prompt chunks out of the decode steps,
+so a short prompt that arrives during a long prefill starts within seconds; the
+long prompt shares the turns (v0.0.9-beta; 0 mixes them).
+`card_memory_kept_free_mib=0` adds no placement reserve;
 the full memory plan must still fit. The remaining capacity, endpoint and
 sampling flags have the same meanings as above, with eight slots and 65,536
 total tokens per slot.
@@ -157,7 +170,7 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --linear_profile=0 \
   --pro_emulation=0 \
   --card_order=0,1,3,4,2 \
-  '--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4' \
+  '--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4' \
   --wide_rows=1024 \
   --rows=8 \
   --full_steps=1 \
@@ -168,6 +181,10 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --draft=dspark \
   --draft_block=5 \
   --draft_positions=5 \
+  --draft_session_acceptance=6 \
+  --pipeline_order=diagonal \
+  --pipeline_arrival=front \
+  --prefill_prompt_chunks=1 \
   --card_memory_kept_free_mib=0 \
   --reasoning_effort=0 \
   --context_tokens=65536 \
@@ -285,17 +302,19 @@ follows in parentheses:
 | Original axis value | Route | GPU split (`--placement`) | Pipeline depth (`--pipeline_steps`) | Serving slots (`--session_slots`) |
 | --- | --- | --- | --- | --- |
 | concurrency=single on `--placement=tp4_pro` (the base) | `original_tp_serial2` without `--session_slots` | TP4_PRO | 2 | max |
-| concurrency=balanced or unset, serve, every split (the owner's rule, the raw defaults) | the split's base (1M context, `--session_slots=max`, both raw defaults) | PP5 / TP4_PRO / TP4_EXL3 | default (TP4_PRO, TP4_EXL3: 2) | max: the most that fit, no cap |
+| concurrency=balanced or unset, serve, every split (the owner's rule, the raw defaults) | the split's base (1M context, `--session_slots=max`, both raw defaults) | PP5 / TP4_PRO / TP4_EXL3 | default (TP4_PRO, TP4_EXL3: 2) | max: the most that fit (TP4_PRO: at most 6 sessions and 1.5M session tokens) |
 | concurrency=multiple on PP5 | `original_pp_depth8` without `--session_slots` | PP5 | 8 (generate 2) | max |
 | exactness=exact on PP5 (concurrency single or unset) | `original_reference_serial_m1` | PP5 | 1 | 1 |
 | raw alternative, with `--axes=off` | `original_pp_banked_single` | PP5 | 5 (generate 1) | 8 |
 
 Both recipe sets drop the recipes' `--prefix_reuse=0`, a measurement-protocol pin, so serving keeps the
 prefix cache. On every split the owner's rule is the raw defaults since U5a: 1M context per session and
-`--session_slots=max`, the most sessions that fit the cards (no cap), resolved by the engine's host fit at startup and
+`--session_slots=max`, the most sessions that fit the cards (no cap but TP4_PRO's 6 sessions and 1.5M session tokens), resolved by the engine's host fit at startup and
 printed as `session slots: max -> N`; a serve where not even one 1M session fits refuses, the context is never
 shrunk. No axis set pins the context or the slots, so concurrency=balanced adds nothing, and every serve
-prints `N session(s) fit at C tokens of context on this split; a shorter --context_tokens gives more`. TP4_EXL3
+prints `N session(s) fit at C tokens of context on this split; a shorter --context_tokens gives more` (where
+TP4_PRO's served bound holds the count, it ends `this GPU split serves at most N at this context (its served bound)`
+instead). TP4_EXL3
 concurrency=multiple runs BATCH on serve only at exactly `--session_slots=8` (for example with
 `--context_tokens=65536`, as measured); otherwise it runs its concurrency=balanced row, and that line says
 `concurrency=multiple: ...; BATCH needs exactly 8`. The interim it replaces (stage 2: TP4_PRO and TP4_EXL3 balanced repeated their
@@ -314,7 +333,7 @@ override contract.
 
 For example, the scoped original decode selection can be requested as
 `--placement=tp4_pro --category=code --exactness=fast --concurrency=single --focus=decode`.
-On serve, add `--session_slots=1`: with the default max, cards with room for a second 1M session run out of memory for the step graphs and serve exits at startup with a device error (v0.0.8-alpha Limits).
+On serve with the default `--session_slots=max`, the fit holds 1 session of 1M: the memory holds 2, but TP4_PRO was measured to serve at most 1.5M session tokens (2 x 1M fault on the first request, RELEASE_NOTES.md's Limits), and an explicit `--session_slots=2` at 1M is refused at startup.
 It inserts the measured TP4_PRO recipe (pipeline depth 2; measured at 1 serving slot, which the axes do not insert: a serve takes `--session_slots=max`) with session0, as does the
 balanced category after its same-binary decode win. The PP5 banked/session6 recipe below is retained as a raw alternative. Session6 on TP4_PRO is flat within repeat spread. `single` describes the measured workload rather than
 setting a numeric slot count by itself. Explicit low-level overrides still win
@@ -546,7 +565,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--batch_draft_wide](SERVING.md#knob-batch_draft_wide): 0..3. Widen draft work: one sums/posts, two products, three cores. | 3 | 3 (I) | 3 (I) | 3 |
 | [--draft_bf16_operands](SERVING.md#knob-draft_bf16_operands): 0..1. Use BF16 operands for class-80 draft quantized products. | 0 | 0 (I) | 0 | 0 |
 | [--draft_learned_acceptance](../../USAGE.md#knob-draft_learned_acceptance): 0..1. Update the draft policy's shared confidence table from outcomes. | O: 0; E: 1 | 0 (I) | 0 | 1 |
-| [--draft_session_acceptance](../../USAGE.md#knob-draft_session_acceptance): 0 shared table;1 session ratio;2 log-odds shift;3 Platt scale+shift;4 shift+hindsight;5 full depth while measured match&gt;=0.82;6 position-local EMA;7 middle scout;8 second-position scout;9 natural selector;10 conditional residual calibration;11 actual successful BATCH shape costs. Scale proposal acceptance by the current session's measured outcomes. | 0 | 0 (I) | 0 | 0 |
+| [--draft_session_acceptance](../../USAGE.md#knob-draft_session_acceptance): 0 shared table;1 session ratio;2 log-odds shift;3 Platt scale+shift;4 shift+hindsight;5 full depth while measured match&gt;=0.82;6 position-local EMA;7 middle scout;8 second-position scout;9 natural selector;10 conditional residual calibration;11 actual successful BATCH shape costs. Scale proposal acceptance by the current session's measured outcomes. | 0 | 0 (I) | 6 | 0 |
 | [--batch_plan_ties](../../USAGE.md#knob-batch_plan_ties): 0..1. Cut planned drafts only between unequal predicted reach. | 0 | 0 (I) | 0 (I) | 0 |
 | [--draft_start_economic](../../USAGE.md#knob-draft_start_economic): 0..1. Start DSpark at policy depth instead of a single-proposal probe. | 1 | 1 (I) | 1 | 1 |
 | [--speculative](../../USAGE.md#knob-speculative): 0 off;1 lookup;2 DSpark;3 hybrid. Choose off, n-gram lookup, checkpoint DSpark or hybrid proposals. | 0 off | 0 off | 2 dspark | 2 dspark |
@@ -713,7 +732,7 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `e4cd84e9e543c936a1ca12bd90fd817664d0bdaa` (v0.0.8-alpha), the release
+At source `587896d9a3560c479ee797d009fc86461a7cbf6b` (v0.0.9-beta), the release
 executable itself ran the four arrays of [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json)
 with nonexistent data paths: each parsed and stopped with exit 1 at its first
 front-end step, `open the tables and the socket`, before any model, socket or GPU

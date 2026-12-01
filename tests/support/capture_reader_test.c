@@ -130,11 +130,11 @@ static const struct test_record good_records[GOOD_RECORD_COUNT] = {
                         ""},
     [RECORD_COLLAPSE] = {"\"layer_0.block.input_collapse_weights\"", "layer_0.block.input_collapse_weights",
                          TEST_CAPTURE_FLOAT32, 3, {1, 5, 4}, 0, ""},
-    [RECORD_CODES] = {"\"layer_0.linear.attn.wq_a.quantized_input\"", "layer_0.linear.attn.wq_a.quantized_input",
+    [RECORD_CODES] = {"\"layer_0.linear.attn.wq.quantized_input\"", "layer_0.linear.attn.wq.quantized_input",
                       TEST_CAPTURE_FLOAT8_E4M3, 3, {1, 5, 32}, 0,
-                      ", \"weight\": \"layers.0.attn.wq_a.weight\", \"weight_dtype\": \"float8_e4m3fn\", "
+                      ", \"weight\": \"layers.0.attn.wq.weight\", \"weight_dtype\": \"float8_e4m3fn\", "
                       "\"rows_of_the_call\": [0, 1], \"positions\": {\"first\": 3, \"ratio\": 1.5e-3}"},
-    [RECORD_SCALES] = {"\"layer_0.linear.attn.wq_a.input_scales\"", "layer_0.linear.attn.wq_a.input_scales",
+    [RECORD_SCALES] = {"\"layer_0.linear.attn.wq.input_scales\"", "layer_0.linear.attn.wq.input_scales",
                        TEST_CAPTURE_FLOAT8_E8M0, 3, {1, 5, 1}, 0, ""},
     [RECORD_HALVES] = {"\"values.float16\"", "values.float16", TEST_CAPTURE_FLOAT16, 1, {3}, 39, ""},
     [RECORD_DOUBLES] = {"\"values.float64\"", "values.float64", TEST_CAPTURE_FLOAT64, 1, {2}, NULL_LAYER, ""},

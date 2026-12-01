@@ -55,7 +55,7 @@ _Static_assert(MODEL_PROMPT_MOST_IMAGES == IMAGE_MAX_IMAGES,
 #define NANOSECONDS_PER_SECOND 1e9
 #define IDENTIFIER_CAPACITY 48u
 #define CONNECTION_MOST_BYTES \
-	27248u /* v0.0.5-alpha's 27232 and two requests' formats (P5c.1): every place of the connection table is one */
+	27248u /* v0.0.5-alpha's 27232 and two requests' formats: every place of the connection table is one */
 #define CACHE_LEAST_SHARED_BYTES 256u              /* common template markers alone do not identify a conversation */
 #define CACHE_SHARED_FRACTION 2u                  /* a shared system prompt must cover at least half the request */
 #define STOP_POLL 0u                                /* the places of the poll array before the connections */

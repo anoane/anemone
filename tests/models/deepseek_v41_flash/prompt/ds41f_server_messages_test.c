@@ -6,7 +6,7 @@
  * block gives (a call cut at a limit, text between and around calls) replay verbatim as their turn with its text
  * first. With --client-fixture PORT MODE [KEY], the CPU serving fixture that tools/serving/messages_contract_test.py
  * drives as its model binary (every mode; the driver runs the DSML ones here). The cases moved whole from
- * tests/engine/server/api/server_messages_test.c (P7c), which keeps the format-free ones on the synthetic format.
+ * tests/engine/server/api/server_messages_test.c, which keeps the format-free ones on the synthetic format.
  */
 #include "engine/server/server.h"
 #include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"

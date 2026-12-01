@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""make second_model's runs (DESIGN_v2 section 9): the program built with the stub second model beside the build's
+"""make second_model's runs: the program built with the stub second model beside the build's
 first model, against the program of the first model alone.
 
     second_model_check.py FIRST_PROGRAM SECOND_PROGRAM --first FOLDER --second FOLDER --knob NAME... [--pack FILE]

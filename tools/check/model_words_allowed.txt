@@ -1,6 +1,20 @@
-# The engine's public interfaces that hold a model's word (DESIGN_v2 section 1.3 L5; ruling Q5), one a line:
+# The engine's public interfaces that hold a model's word (the layering's rule L5), one a line:
 # <path> <text the token holds> <reason>
 source/engine/server/live_stats.c dspark the stats wire names dspark and dspark_tails_run and the modes[] words: a schema
 source/engine/cli/cli_options.c --draft=dspark the public knob value --draft=dspark
 source/engine/cli/cli_usage.c lookup|dspark|hybrid the usage line of the public knob value --draft=dspark
 generated/engine/cli/cli_knobs.inc dspark the knob catalogue's values of --draft (its help word)
+source/engine/cli/cli_options.c --dsml_parsing the public knob --dsml_parsing (v0.0.6-alpha's), named for the first model's call markup
+source/engine/cli/cli_usage.c --dsml_parsing the usage line of the public knob --dsml_parsing
+generated/engine/cli/cli_knobs.inc --dsml_parsing the knob catalogue's row of the public knob --dsml_parsing
+source/engine/server/server_metrics.c anemone_dsml_repairs_total the public metric anemone_dsml_repairs_total (docs/METRICS.md): a scrape's name
+generated/engine/cli/cli_knobs.inc anemone_dsml_repairs_total the knob catalogue's mention of the public metric anemone_dsml_repairs_total
+tests/engine/cli/knob_fuzz_test.c --draft=dspark the public knob value --draft=dspark, under test
+tests/engine/cli/parse_refusal_test.c --draft=dspark the public knob value --draft=dspark, under test
+tools/cli/axes_registry_test.py --draft=dspark the public knob value --draft=dspark, under test
+tests/engine/server/live_stats_test.c dspark the stats wire names dspark and dspark_tails_run, under test
+tests/engine/server/server_test.c dspark the stats wire names dspark and dspark_tails_run, under test
+tests/engine/cli/model_source_test.c deepseek_v41_flash the public knob value --model=FOLDER of the build's model folder, under test
+generated/engine/cli/cli_knobs.inc deepseek_v41_flash the knob catalogue's values of --model: the build's model folder
+tools/serving/messages_contract_test.py DSML the wire contract: the first model's call markup never reaches an API's bytes
+generated/engine/cli/cli_knobs.inc anemone-ds41f1017-golden the public golden dataset's name (Hugging Face anoane/anemone-ds41f1017-golden)

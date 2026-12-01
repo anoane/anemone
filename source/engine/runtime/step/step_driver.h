@@ -36,6 +36,8 @@ struct step_driver {
 	const struct backend_operations *backend;
 	struct step_pipeline
 		*pipeline; /* NULL: a step at a time on the caller's thread */
+	struct step_pipeline_schedule
+		schedule; /* the pipeline's, once it starts (step_pipeline_schedule_choose) */
 
 	const struct execution_program **
 		programs; /* the first's card areas and hand-offs are every one's */
@@ -52,6 +54,7 @@ struct step_driver {
 	struct step_images *images;
 	unsigned char *staging;
 	uint32_t *run_graphs; /* [program][segment]: graph handle + 1, or eager */
+	uint32_t graph_full_cards; /* step_graphs_prepare's cards whose graphs filled (BUSY): later segments eager */
 	uint32_t *companion_segments; /* NULL: ordinary PP; first program's immutable segment-to-peer map */
 	uint64_t companion_identity; /* TP arithmetic recipe; absent from ordinary PP snapshot identity */
 	struct step_launchers *launchers; /* NULL: a group's members submitted in turn on the step's thread */
@@ -63,6 +66,14 @@ struct step_driver {
 	uint32_t *mirror_syncs; /* [session][STEP_SYNC_FIELDS]: a step's mirror syncs, without a pipeline */
 	uint8_t *deferred; /* [hand-off of programs[0]]: 1 where front steps leave it to the mirror sync */
 	uint64_t *hand_off_staging; /* [hand-off] where its bytes lie in the block; then the two */
+	/* side copies (backend_seam.h; step_side_copies_open): [hand-off][2] the mailbox region of its download on its
+	 * from_card and of its upload on its to_card (BACKEND_SIDE_REGIONS: none, the card's own stream), then their
+	 * mailbox offsets; NULL without side copies; and the fewest bytes of a step's copy that goes to the copy
+	 * streams */
+	uint32_t *side_regions;
+	uint64_t *side_offsets;
+	uint64_t side_least_bytes;
+	uint32_t side_cards; /* a bit a side-open card */
 	uint64_t *pause_staging; /* [pause]: its jobs in the block; then where its experts' */
 	uint64_t *pause_copies; /* copies begin in expert_copies; then row_ids */
 	uint64_t *row_ids; /* [row][table][row of a token] */
@@ -185,6 +196,17 @@ void step_live_cards(struct step_driver *driver,
 		     struct engine_card_stats *cards, uint32_t card_count);
 
 /* step.c's parts of a step, which step_pipeline.c shares (block: a staging block of the driver's layout). */
+/* Side copies for the driver's row hand-offs (step.c), once, before any step: a hand-off whose staging holds at least
+ * region_least_bytes takes a mailbox region on its two cards, and its copies of at least copy_least_bytes leave the
+ * cards' streams; a backend without them, or a card that refuses its mailbox, keeps them there. The ordinary
+ * pipeline's start calls it (step.h's side copies: regions and copies of STEP_SIDE_LEAST_BYTES or more for LARGE,
+ * every copy of such a hand-off for ALL). */
+#define STEP_SIDE_LEAST_BYTES \
+	(1ull                 \
+	 << 20u) /* a prefill step's row hand-off: a decode step's copies are smaller */
+void step_side_copies_open(struct step_driver *driver,
+			   uint64_t region_least_bytes,
+			   uint64_t copy_least_bytes);
 MUST_CHECK result_status step_copy_begin(struct step_driver *driver,
 					 uint32_t card, uint64_t arena,
 					 unsigned char *staging,

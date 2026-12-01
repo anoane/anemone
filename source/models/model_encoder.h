@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * model_encoder.h: what the step driver shares with a model's image encoder (DESIGN_v2 section 4.6, the step side):
+ * model_encoder.h: what the step driver shares with a model's image encoder (the step side):
  * each session's image spans as the engine keeps them (8 bytes a span, read on the hot path), the encoder's device
  * areas and sizes, its kernels and launches (opaque), an image's admission and launches, and a session's device
  * record, which the model's kernels read.

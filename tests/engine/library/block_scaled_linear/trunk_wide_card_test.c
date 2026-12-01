@@ -13,7 +13,7 @@
  * bfloat16 rows in its 8 segments; attn.wq_a with attn.wkv and attn.wo_a also at every other count a kernel is
  * stamped for that the class runs (the emulation at most LINEAR_CLASS_120_EXACT_MOST_SLICES), so that every
  * wide instance runs, and the interleaved one, with two matrices, in every class. The draft's mtp.0.main_proj
- * (dspark_v1/DESIGN.md K8) runs at every count too, in a card's own class alone: the draft never runs in class 120's
+ * (the draft study's K8) runs at every count too, in a card's own class alone: the draft never runs in class 120's
  * emulation (its decision 7), which has no row for it:
  *   - 1,024 rows are laid out (quantized once on the card: the first PLAIN_ROWS of plain values, the others of the
  *     edges; bfloat16 rows of small values) and run through the thin launches of 8 rows (128 of them) and, over the
@@ -144,7 +144,7 @@ struct trunk_shape {
     bool is_draft;
 };
 static const struct trunk_shape trunk_shapes[] = {
-    {"attn.wq_a with attn.wkv", {1280, 512}, 5120, false, 1, true, false},
+    {"the joint query and key-value projection", {1280, 512}, 5120, false, 1, true, false},
     {"attn.wq_b", {32768, 0}, 1280, false, 1, false, false},
     {"attn.indexer.wq_b", {4096, 0}, 1280, false, 1, false, false},
     {"attn.wo_b", {5120, 0}, 8192, false, 1, false, false},
@@ -152,7 +152,7 @@ static const struct trunk_shape trunk_shapes[] = {
     {"the shared expert's gate with up", {2304, 2304}, 5120, false, 1, false, false},
     {"the shared expert's down", {5120, 0}, 2304, false, 1, false, false},
     {"attn.wo_a", {8192, 0}, 4096, true, 8, true, false},
-    {"mtp.0.main_proj", {5120, 0}, 15360, false, 1, true, true},
+    {"the draft's main projection", {5120, 0}, 15360, false, 1, true, true},
 };
 
 /* What one shape lays out on a card, and where its launches lie in launches. */

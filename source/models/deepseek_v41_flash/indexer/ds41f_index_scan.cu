@@ -6,13 +6,16 @@
  *
  * Contract: ds41f_index_scan_records.h; ds41f_geometry.h (the lane orders of queries and key tiles);
  * kernel_mma_common.cuh (the instruction, a bfloat16's value, the device checks). Here:
- *   - Scan: a block is a row and a segment of tiles, warp w its tiles w, w + 4, ..; the row's queries in shared
- *     memory. A row's ceil(e / 8) tiles spread over all the grid's segments in whole turns of 4 (11a: a short row's
- *     time is its blocks). Lane 4 g + t loads its 64 bytes of key g, then one instruction per step and head tile
- *     (A: 16 heads by 16 dims of the query; B: the 8 keys), and holds heads g and g + 8 of both tiles for keys 2 t
- *     and 2 t + 1. The butterfly over lane groups (xor 4, 8, 16) gives every lane the records' tree, addition being
- *     commutative; lanes 0 .. 3 store. Batch i11a: within 2e-3 of the row's rms of its host reference, the same bits
- *     at every grid, row group and segment, on both architectures.
+ *   - Scan without candidates: a block is a group of 4 rows (a warp each) and a segment of the tiles of its longest
+ *     row; the rows of one session share each tile, copied once into shared memory (two buffers). With candidates:
+ *     a block is a row and a segment of tiles, warp w its tiles w, w + 4, ..; the row's queries in shared
+ *     memory. Either way a lane holds its operands A in registers for all its tiles (but in the exact profile on
+ *     class 120: index_query_operands). A row's ceil(e / 8) tiles spread over all the grid's segments in whole turns
+ *     of 4 (11a: a short row's time is its blocks). Lane 4 g + t loads its 64 bytes of key g, then one instruction
+ *     per step and head tile (A: 16 heads by 16 dims of the query; B: the 8 keys), and holds heads g and g + 8 of
+ *     both tiles for keys 2 t and 2 t + 1. The butterfly over lane groups (xor 4, 8, 16) gives every lane the
+ *     records' tree, addition being commutative; lanes 0 .. 3 store. Batch i11a: within 2e-3 of the row's rms of its
+ *     host reference, the same bits at every grid, row group and segment, on both architectures.
  *   - Selection: above 512 entries two histograms of 256 bins find the cut, the high byte of the order key where the
  *     need-th from the top falls, then its low byte; ties_needed of the keys equal to that threshold are taken, the
  *     first in position order. Each warp counts the keys above and at it over its run of whole turns of 256 entries,
@@ -34,6 +37,16 @@
 #define HEAD_TILES 2u                           /* of 16 heads */
 #define STEPS 8u                                /* of 16 dims */
 #define KEY_LOADS 4u                            /* of a lane's 64 bytes of a key: two steps each */
+#define GROUP_ROWS \
+	DS41F_INDEX_GROUP_ROWS /* a scan block's rows without candidates: a warp each */
+#define GROUP_NO_SLOT UINT32_MAX /* of a group member that has no row */
+#define KEY_BUFFERS \
+	2u /* key tiles in shared memory without candidates: the present one and the next */
+#define TILE_LOADS          \
+	(DS41F_TILE_BYTES / \
+	 LOAD_BYTES) /* a key tile's 16-byte loads: one a thread */
+#define TILE_ROW_LOADS \
+	8u /* 16-byte loads of a 128-byte row of shared memory: its 32 banks */
 #define RUN_BYTES (KEY_LOADS * LOAD_BYTES)
 #define HIGH_HEAD (HIGH_OUTPUT_EVEN_COLUMN - LOW_OUTPUT_EVEN_COLUMN)   /* head g + 8 beside head g in a result */
 #define KEYS_PER_TILE DS41F_KEYS_PER_TILE
@@ -51,6 +64,10 @@
 #define INDEX_PINNED_KEY HALF_MASK                /* the newest block's: above every finite or infinite score's */
 #define INDEX_NOTHING_WRITTEN \
 	0xFFFFFFFFu /* -1 of a selection, DS41F_NO_CANDIDATE of candidates */
+static_assert(
+	GROUP_ROWS == SCAN_WARPS && TILE_LOADS == DS41F_INDEX_SCAN_THREADS &&
+		KEY_BUFFERS * DS41F_TILE_BYTES <= DS41F_INDEX_QUERIES_ROW_BYTES,
+	"a warp a row; a load a thread; both key buffers in the queries' shared memory");
 static_assert(INDEX_NOTHING_WRITTEN == DS41F_NO_CANDIDATE &&
 		      (int32_t)INDEX_NOTHING_WRITTEN == DS41F_INDEX_NO_POSITION,
 	      "one fill for both outputs");
@@ -58,22 +75,29 @@ static_assert(INDEX_NOTHING_WRITTEN == DS41F_NO_CANDIDATE &&
 enum index_lane_head { FIRST_TILE_LOW, FIRST_TILE_HIGH, SECOND_TILE_LOW, SECOND_TILE_HIGH, LANE_HEADS };
 enum index_cut_field { CUT_DIGIT, CUT_ABOVE, CUT_FIELDS };
 
-/* The block's row in the step area (row_first rows in: the record's), or NULL at or beyond the step's row_count. The
- * checked modules trap on a position step_records.h forbids (below 0, or from limit, the context limit, on), which also
- * holds e to a session's entries. */
+/* Row index of the step area, or NULL at or beyond the step's row_count. The checked modules trap on a position
+ * step_records.h forbids (below 0, or from limit, the context limit, on), which also holds e to a session's entries. */
 __device__ static __forceinline__ const struct step_row_record *
-index_step_row(const unsigned char *arena, uint64_t step_offset,
-	       uint32_t row_first, uint32_t limit)
+index_step_row_at(const unsigned char *arena, uint64_t step_offset,
+		  uint32_t index, uint32_t limit)
 {
 	const struct step_block *const step =
 		(const struct step_block *)(arena + step_offset);
-	const uint32_t index = row_first + blockIdx.x;
 	const struct step_row_record *const own =
 		(const struct step_row_record *)(step + 1) + index;
 	LINEAR_DEVICE_CHECK(
 		index >= step->row_count ||
 		(own->position >= 0 && (uint32_t)own->position < limit));
 	return index < step->row_count ? own : NULL;
+}
+
+/* The block's row in the step area (row_first rows in: the record's), or NULL at or beyond the step's row_count. */
+__device__ static __forceinline__ const struct step_row_record *
+index_step_row(const unsigned char *arena, uint64_t step_offset,
+	       uint32_t row_first, uint32_t limit)
+{
+	return index_step_row_at(arena, step_offset, row_first + blockIdx.x,
+				 limit);
 }
 
 /* relu (+0 for a dot not above 0) times the head's weight. */
@@ -98,96 +122,379 @@ __device__ static __forceinline__ uint32_t index_score_bits(const float dots[HEA
     return (uint32_t)__half_as_ushort(__float2half_rn(sum));
 }
 
-/* grid (rows, segments), 128 threads, 8,192 bytes of dynamic shared memory: the row's queries. */
+/* The lane's operands A of every step and head tile for all of a row's tiles. Held in registers: read once a tile
+ * from shared memory, they were 8,192 bytes a warp a tile, twice the time of its instructions. The exact profile on
+ * class 120 (LINEAR_THREAD_SUMS) emulates the instruction in about 200 registers of its own, which leave no room
+ * for these 64, and its time is the emulation's: there each instruction reads its operand A from the row's queries
+ * again (shared memory with candidates, the step area without), as before. The same values either way. */
+struct index_query_operands {
+#if LINEAR_THREAD_SUMS
+	const uint4 *row_queries;
+	uint32_t lane;
+#else
+	uint4 held[HEAD_TILES][STEPS];
+#endif
+};
+
+__device__ static __forceinline__ void
+index_lane_queries(const uint4 *row_queries, uint32_t lane,
+		   struct index_query_operands *operands)
+{
+#if LINEAR_THREAD_SUMS
+	operands->row_queries = row_queries;
+	operands->lane = lane;
+#else
+#pragma unroll
+	for (uint32_t head_tile = 0; head_tile < HEAD_TILES; head_tile++) {
+#pragma unroll
+		for (uint32_t step = 0; step < STEPS; step++) {
+			operands->held[head_tile][step] =
+				row_queries[(head_tile * STEPS + step) *
+						    THREADS_PER_WARP +
+					    lane];
+		}
+	}
+#endif
+}
+
+__device__ static __forceinline__ uint4
+index_lane_query(const struct index_query_operands &operands,
+		 uint32_t head_tile, uint32_t step)
+{
+#if LINEAR_THREAD_SUMS
+	return operands
+		.row_queries[(head_tile * STEPS + step) * THREADS_PER_WARP +
+			     operands.lane];
+#else
+	return operands.held[head_tile][step];
+#endif
+}
+
+/* The tile's 16 instructions: the lane's dots of both head tiles with the keys of its key_loads (A: 16 heads by 16
+ * dims of the query; B: the 8 keys), steps in ascending order from the +0 the caller set. */
+__device__ static __forceinline__ void
+index_tile_dots(const uint4 key_loads[KEY_LOADS],
+		const struct index_query_operands &lane_queries,
+		float dots[HEAD_TILES][ELEMENTS_PER_LANE])
+{
+#pragma unroll
+	for (uint32_t step = 0; step < STEPS; step++) {
+		const uint4 pair = key_loads[step * KEY_LOADS / STEPS];
+		const bool is_odd = (step & 1u) != 0;
+#pragma unroll
+		for (uint32_t head_tile = 0; head_tile < HEAD_TILES;
+		     head_tile++) {
+			const uint4 query =
+				index_lane_query(lane_queries, head_tile, step);
+			const uint32_t operand[REGISTERS_PER_OPERAND_A] = {
+				query.x, query.y, query.z, query.w
+			};
+			linear_tensor_core<LINEAR_FORM_CODES>(
+				dots[head_tile], operand,
+				is_odd ? pair.z : pair.x,
+				is_odd ? pair.w :
+					 pair.y); /* the 16-bit-float form */
+		}
+	}
+}
+
+/* The scores of the lane's keys 2 t and 2 t + 1 of a tile (-inf at or beyond the extent), stored by lane group 0 at
+ * place (the entry, without candidates). Every lane of the warp takes part in the butterfly. */
+__device__ static __forceinline__ void
+index_tile_store(uint32_t *score_pairs,
+		 const float dots[HEAD_TILES][ELEMENTS_PER_LANE],
+		 const float weights[LANE_HEADS], uint32_t place,
+		 uint32_t entry, uint32_t extent, uint32_t lane_group)
+{
+	const uint32_t even = index_score_bits(dots, weights, 0),
+		       odd = index_score_bits(dots, weights, 1);
+	if (lane_group == 0) {
+		score_pairs[place / HALVES_PER_WORD] =
+			(entry < extent ? even :
+					  DS41F_INDEX_NEGATIVE_INFINITY_VALUE) |
+			(entry + 1u < extent ?
+				 odd :
+				 DS41F_INDEX_NEGATIVE_INFINITY_VALUE)
+				<< BITS_PER_HALF;
+	}
+}
+
+/* The row's four weights of the lane's heads g, g + 8, 16 + g and 24 + g. */
+__device__ static __forceinline__ void
+index_lane_weights(const uint16_t *weight_bits, float weights[LANE_HEADS])
+{
+	weights[FIRST_TILE_LOW] = linear_bfloat16_value(weight_bits[0]);
+	weights[FIRST_TILE_HIGH] =
+		linear_bfloat16_value(weight_bits[OUTPUTS_PER_HALF_TILE]);
+	weights[SECOND_TILE_LOW] =
+		linear_bfloat16_value(weight_bits[OUTPUTS_PER_TILE]);
+	weights[SECOND_TILE_HIGH] = linear_bfloat16_value(
+		weight_bits[OUTPUTS_PER_TILE + OUTPUTS_PER_HALF_TILE]);
+}
+
+/* Where a key tile's 16-byte load k lies in shared memory: its 128-byte row, its column XOR the row's low bits. The
+ * 8 lanes of a quarter warp that read their keys' runs (load g 16 + t 4 + i of lane 4 g + t) then meet 8 different
+ * bank groups, not 2; the bytes, and so the registers, are the same. */
+__device__ static __forceinline__ uint32_t index_tile_slot(uint32_t load)
+{
+	const uint32_t row = load / TILE_ROW_LOADS;
+	return row * TILE_ROW_LOADS +
+	       ((load % TILE_ROW_LOADS) ^ (row % TILE_ROW_LOADS));
+}
+
+/* Thread i's 16 bytes of a 2,048-byte key tile into its slot in shared memory, past L1 (cp.async.cg); then the
+ * group's commit and the wait for all but `pending` groups. */
+__device__ static __forceinline__ void
+index_tile_copy(uint32_t shared_tile, const unsigned char *tile)
+{
+	asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(
+			     shared_tile +
+			     index_tile_slot(threadIdx.x) * LOAD_BYTES),
+		     "l"(tile + threadIdx.x * LOAD_BYTES)
+		     : "memory");
+}
+
+__device__ static __forceinline__ void index_copies_commit(void)
+{
+	asm volatile("cp.async.commit_group;\n" ::: "memory");
+}
+
+template <int pending>
+__device__ static __forceinline__ void index_copies_wait(void)
+{
+	asm volatile("cp.async.wait_group %0;\n" ::"n"(pending) : "memory");
+}
+
+/* Without candidates (ds41f_index_scan_records.h): the block's warps are GROUP_ROWS rows, launch row
+ * blockIdx.x GROUP_ROWS + warp, stepping together through one segment of the tiles of the group's longest row. When
+ * the group's rows are one session's, each tile goes once into shared memory (two buffers, the next tile's copy in
+ * flight while the present one is used) and serves all of them: a block reads a key once for four rows, not once a
+ * row, from L2. Else each warp reads its own row's keys. A row's scores are index_scan_entry's a row: the same
+ * instructions on the same operands, the same store, no tile from ceil(e / 8) on written. */
+__device__ static __forceinline__ void
+index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
+		 unsigned char *arena, uint4 *stage)
+{
+	__shared__ uint32_t group_tiles[GROUP_ROWS], group_slots[GROUP_ROWS];
+	const uint32_t warp = threadIdx.x / THREADS_PER_WARP,
+		       lane = threadIdx.x % THREADS_PER_WARP;
+	const uint32_t lane_group = lane / LANES_PER_LANE_GROUP,
+		       lane_place = lane % LANES_PER_LANE_GROUP;
+	const uint32_t launch_row = blockIdx.x * GROUP_ROWS + warp;
+	/* the last group's warps from the launch's row_count on hold no row, though the step may hold more rows */
+	const struct step_row_record *const row =
+		launch_row < arguments.row_count ?
+			index_step_row_at(arena, arguments.step_offset,
+					  arguments.row_first + launch_row,
+					  arguments.context_token_limit) :
+			NULL;
+	LINEAR_DEVICE_CHECK(blockDim.x == DS41F_INDEX_SCAN_THREADS &&
+			    (row == NULL ||
+			     row->session_slot < arguments.session_capacity));
+	const uint32_t extent =
+		row != NULL ? ((uint32_t)row->position + 1u) / arguments.ratio :
+			      0u;
+	const uint32_t blocks = extent / KEYS_PER_TILE +
+				(extent % KEYS_PER_TILE != 0 ? 1u : 0u);
+	if (lane == 0) {
+		group_tiles[warp] = blocks;
+		group_slots[warp] = row != NULL ? row->session_slot :
+						  GROUP_NO_SLOT;
+	}
+	__syncthreads();
+	uint32_t most = 0, slot = GROUP_NO_SLOT;
+	bool is_shared = true;
+#pragma unroll
+	for (uint32_t member = 0; member < GROUP_ROWS; member++) {
+		most = group_tiles[member] > most ? group_tiles[member] : most;
+		const uint32_t member_slot = group_slots[member];
+		is_shared = is_shared &&
+			    (member_slot == GROUP_NO_SLOT ||
+			     slot == GROUP_NO_SLOT || member_slot == slot);
+		slot = slot == GROUP_NO_SLOT ? member_slot : slot;
+	}
+	const uint32_t segment = (most + gridDim.y - 1u) / gridDim.y;
+	const uint32_t first_tile = blockIdx.y * segment;
+	if (first_tile >= most) {
+		return; /* the whole block: most is the block's */
+	}
+	const uint32_t end_tile =
+		most - first_tile < segment ? most : first_tile + segment;
+	struct index_query_operands lane_queries = {};
+	float weights[LANE_HEADS] = {};
+	uint32_t *score_pairs = NULL;
+	const unsigned char *own_keys = NULL;
+	if (row != NULL) {
+		index_lane_queries(
+			(const uint4 *)(arena + arguments.queries_offset) +
+				(size_t)launch_row * QUERY_LOADS,
+			lane, &lane_queries);
+		index_lane_weights(
+			(const uint16_t *)(arena + arguments.weights_offset) +
+				(size_t)launch_row * DS41F_INDEX_HEADS +
+				lane_group,
+			weights);
+		own_keys = arena + arguments.keys_offset +
+			   (uint64_t)row->session_slot *
+				   arguments.keys_session_stride +
+			   lane_group * DS41F_KEY_BYTES +
+			   lane_place * RUN_BYTES;
+		score_pairs = (uint32_t *)(arena + arguments.scores_offset +
+					   (size_t)launch_row *
+						   arguments.entry_capacity *
+						   DS41F_INDEX_SCORE_BYTES);
+	}
+	const unsigned char *const session_tiles =
+		arena + arguments.keys_offset +
+		(uint64_t)slot * arguments.keys_session_stride;
+	const uint32_t stage_address =
+		(uint32_t)__cvta_generic_to_shared(stage);
+	if (is_shared) {
+		index_tile_copy(stage_address,
+				session_tiles +
+					(size_t)first_tile * DS41F_TILE_BYTES);
+		index_copies_commit();
+	}
+	for (uint32_t tile = first_tile; tile < end_tile; tile++) {
+		const uint32_t buffer = (tile - first_tile) % KEY_BUFFERS;
+		if (is_shared) {
+			if (tile + 1u < end_tile) {
+				index_tile_copy(
+					stage_address + (buffer ^
+							 1u) * DS41F_TILE_BYTES,
+					session_tiles +
+						(size_t)(tile + 1u) *
+							DS41F_TILE_BYTES);
+				index_copies_commit();
+				index_copies_wait<1>();
+			} else {
+				index_copies_wait<0>();
+			}
+			__syncthreads(); /* the present tile's bytes, all of them */
+		}
+		if (row != NULL && tile < blocks) {
+			const uint32_t run_first =
+				(lane_group * DS41F_KEY_BYTES +
+				 lane_place * RUN_BYTES) /
+				LOAD_BYTES;
+			const uint4 *const run =
+				(const uint4 *)(own_keys +
+						(size_t)tile *
+							DS41F_TILE_BYTES);
+			uint4 key_loads[KEY_LOADS];
+			float dots[HEAD_TILES][ELEMENTS_PER_LANE] = { { 0.0f } };
+#pragma unroll
+			for (uint32_t load = 0; load < KEY_LOADS; load++) {
+				key_loads[load] =
+					is_shared ?
+						stage[buffer * TILE_LOADS +
+						      index_tile_slot(run_first +
+								      load)] :
+						run[load];
+			}
+			index_tile_dots(key_loads, lane_queries, dots);
+			const uint32_t entry = tile * KEYS_PER_TILE +
+					       lane_place * COLUMNS_PER_LANE;
+			index_tile_store(score_pairs, dots, weights, entry,
+					 entry, extent, lane_group);
+		}
+		if (is_shared) {
+			__syncthreads(); /* every warp done with the buffer the next copy overwrites */
+		}
+	}
+}
+
+/* With candidates: grid (rows, segments), a block a row, warp w its tiles w, w + 4, ..; 128 threads, 8,192 bytes of
+ * dynamic shared memory: the row's queries. Without: grid (ceil(rows / GROUP_ROWS), segments), index_scan_group, the
+ * shared memory two key-tile buffers. */
 extern "C" __global__ void
 index_scan_entry(struct ds41f_index_scan_arguments_record arguments,
 		 unsigned char *arena)
 {
-    extern __shared__ uint4 queries[];
-    const uint32_t warp = threadIdx.x / THREADS_PER_WARP, lane = threadIdx.x % THREADS_PER_WARP;
-    const uint32_t lane_group = lane / LANES_PER_LANE_GROUP, lane_place = lane % LANES_PER_LANE_GROUP;
-    const struct step_row_record *const row =
-	    index_step_row(arena, arguments.step_offset, arguments.row_first,
-			   arguments.context_token_limit);
-    LINEAR_DEVICE_CHECK(
-	    blockDim.x == DS41F_INDEX_SCAN_THREADS &&
-	    (row == NULL || row->session_slot < arguments.session_capacity));
-    if (row == NULL) {
-        return;
-    }
-    const uint32_t extent = ((uint32_t)row->position + 1u) / arguments.ratio;
-    const uint32_t blocks = extent / KEYS_PER_TILE + (extent % KEYS_PER_TILE != 0 ? 1u : 0u);
-    const uint32_t *const kept =
-	    arguments.candidates_offset == DS41F_INDEX_NO_CANDIDATES ?
-		    NULL :
-		    (const uint32_t *)(arena + arguments.candidates_offset) +
-			    (size_t)blockIdx.x * DS41F_CANDIDATE_BLOCKS;
-    const uint32_t tile_count = kept != NULL && blocks >
-							DS41F_CANDIDATE_BLOCKS ?
-					DS41F_CANDIDATE_BLOCKS :
-					blocks;
-    const uint32_t row_warps = gridDim.y * SCAN_WARPS;   /* every segment takes a share of a row, a short one too */
-    const uint32_t segment = (tile_count + row_warps - 1u) / row_warps * SCAN_WARPS;
-    const uint32_t first_tile = blockIdx.y * segment;
-    if (first_tile >= tile_count) {
-        return;
-    }
-    const uint32_t end_tile = tile_count - first_tile < segment ? tile_count : first_tile + segment;
-    const uint4 *const source = (const uint4 *)(arena + arguments.queries_offset) + (size_t)blockIdx.x * QUERY_LOADS;
-    const uint16_t *const weight_bits =
-	    (const uint16_t *)(arena + arguments.weights_offset) +
-	    (size_t)blockIdx.x * DS41F_INDEX_HEADS + lane_group;
-    const float weights[LANE_HEADS] = {
-        linear_bfloat16_value(weight_bits[0]), linear_bfloat16_value(weight_bits[OUTPUTS_PER_HALF_TILE]),
-        linear_bfloat16_value(weight_bits[OUTPUTS_PER_TILE]),
-        linear_bfloat16_value(weight_bits[OUTPUTS_PER_TILE + OUTPUTS_PER_HALF_TILE])};
-    const unsigned char *const keys =
-	    arena + arguments.keys_offset +
-	    (uint64_t)row->session_slot * arguments.keys_session_stride +
-	    lane_group * DS41F_KEY_BYTES + lane_place * RUN_BYTES;
-    uint32_t *const score_pairs =
-	    (uint32_t *)(arena + arguments.scores_offset +
-			 (size_t)blockIdx.x * arguments.entry_capacity *
-				 DS41F_INDEX_SCORE_BYTES);
-    for (uint32_t load = threadIdx.x; load < QUERY_LOADS; load += blockDim.x) {
-        queries[load] = source[load];
-    }
-    __syncthreads();
-    for (uint32_t tile = first_tile + warp; tile < end_tile; tile += SCAN_WARPS) {
-        const uint32_t key_tile = kept != NULL ? kept[tile] : tile;   /* with candidates, the k-th kept block */
-        LINEAR_DEVICE_CHECK(key_tile < blocks);
-	const uint4 *const run =
-		(const uint4 *)(keys + (size_t)key_tile * DS41F_TILE_BYTES);
-	uint4 key_loads[KEY_LOADS];
-        float dots[HEAD_TILES][ELEMENTS_PER_LANE] = {{0.0f}};
-#pragma unroll
-        for (uint32_t load = 0; load < KEY_LOADS; load++) {
-            key_loads[load] = run[load];
-        }
-#pragma unroll
-        for (uint32_t step = 0; step < STEPS; step++) {
-            const uint4 pair = key_loads[step * KEY_LOADS / STEPS];
-            const bool is_odd = (step & 1u) != 0;
-#pragma unroll
-            for (uint32_t head_tile = 0; head_tile < HEAD_TILES; head_tile++) {
-                const uint4 query = queries[(head_tile * STEPS + step) * THREADS_PER_WARP + lane];
-                const uint32_t operand[REGISTERS_PER_OPERAND_A] = {query.x, query.y, query.z, query.w};
-                linear_tensor_core<LINEAR_FORM_CODES>(dots[head_tile], operand, is_odd ? pair.z : pair.x,
-                                                      is_odd ? pair.w : pair.y);   /* the 16-bit-float form */
-            }
-        }
-        const uint32_t entry = key_tile * KEYS_PER_TILE + lane_place * COLUMNS_PER_LANE;
-        const uint32_t place = tile * KEYS_PER_TILE + lane_place * COLUMNS_PER_LANE;   /* entry, without candidates */
-        const uint32_t even = index_score_bits(dots, weights, 0), odd = index_score_bits(dots, weights, 1);
-        if (lane_group == 0) {
-		score_pairs[place / HALVES_PER_WORD] =
-			(entry < extent ? even :
-					  DS41F_INDEX_NEGATIVE_INFINITY_VALUE) |
-			(entry + 1u < extent ? odd :
-					       DS41F_INDEX_NEGATIVE_INFINITY_VALUE)
-				<< BITS_PER_HALF;
+	extern __shared__ uint4 queries[];
+	if (arguments.candidates_offset == DS41F_INDEX_NO_CANDIDATES) {
+		index_scan_group(arguments, arena, queries);
+		return;
 	}
-    }
+	const uint32_t warp = threadIdx.x / THREADS_PER_WARP,
+		       lane = threadIdx.x % THREADS_PER_WARP;
+	const uint32_t lane_group = lane / LANES_PER_LANE_GROUP,
+		       lane_place = lane % LANES_PER_LANE_GROUP;
+	const struct step_row_record *const row = index_step_row(
+		arena, arguments.step_offset, arguments.row_first,
+		arguments.context_token_limit);
+	LINEAR_DEVICE_CHECK(blockDim.x == DS41F_INDEX_SCAN_THREADS &&
+			    (row == NULL ||
+			     row->session_slot < arguments.session_capacity));
+	if (row == NULL) {
+		return;
+	}
+	const uint32_t extent =
+		((uint32_t)row->position + 1u) / arguments.ratio;
+	const uint32_t blocks = extent / KEYS_PER_TILE +
+				(extent % KEYS_PER_TILE != 0 ? 1u : 0u);
+	const uint32_t *const kept =
+		(const uint32_t *)(arena + arguments.candidates_offset) +
+		(size_t)blockIdx.x * DS41F_CANDIDATE_BLOCKS;
+	const uint32_t tile_count = blocks > DS41F_CANDIDATE_BLOCKS ?
+					    DS41F_CANDIDATE_BLOCKS :
+					    blocks;
+	const uint32_t row_warps =
+		gridDim.y *
+		SCAN_WARPS; /* every segment takes a share of a row, a short one too */
+	const uint32_t segment =
+		(tile_count + row_warps - 1u) / row_warps * SCAN_WARPS;
+	const uint32_t first_tile = blockIdx.y * segment;
+	if (first_tile >= tile_count) {
+		return;
+	}
+	const uint32_t end_tile = tile_count - first_tile < segment ?
+					  tile_count :
+					  first_tile + segment;
+	const uint4 *const source =
+		(const uint4 *)(arena + arguments.queries_offset) +
+		(size_t)blockIdx.x * QUERY_LOADS;
+	float weights[LANE_HEADS];
+	index_lane_weights(
+		(const uint16_t *)(arena + arguments.weights_offset) +
+			(size_t)blockIdx.x * DS41F_INDEX_HEADS + lane_group,
+		weights);
+	const unsigned char *const keys =
+		arena + arguments.keys_offset +
+		(uint64_t)row->session_slot * arguments.keys_session_stride +
+		lane_group * DS41F_KEY_BYTES + lane_place * RUN_BYTES;
+	uint32_t *const score_pairs =
+		(uint32_t *)(arena + arguments.scores_offset +
+			     (size_t)blockIdx.x * arguments.entry_capacity *
+				     DS41F_INDEX_SCORE_BYTES);
+	for (uint32_t load = threadIdx.x; load < QUERY_LOADS;
+	     load += blockDim.x) {
+		queries[load] = source[load];
+	}
+	__syncthreads();
+	struct index_query_operands lane_queries;
+	index_lane_queries(queries, lane, &lane_queries);
+	for (uint32_t tile = first_tile + warp; tile < end_tile;
+	     tile += SCAN_WARPS) {
+		const uint32_t key_tile = kept[tile]; /* the k-th kept block */
+		LINEAR_DEVICE_CHECK(key_tile < blocks);
+		const uint4 *const run =
+			(const uint4 *)(keys +
+					(size_t)key_tile * DS41F_TILE_BYTES);
+		uint4 key_loads[KEY_LOADS];
+		float dots[HEAD_TILES][ELEMENTS_PER_LANE] = { { 0.0f } };
+#pragma unroll
+		for (uint32_t load = 0; load < KEY_LOADS; load++) {
+			key_loads[load] = run[load];
+		}
+		index_tile_dots(key_loads, lane_queries, dots);
+		index_tile_store(score_pairs, dots, weights,
+				 tile * KEYS_PER_TILE +
+					 lane_place * COLUMNS_PER_LANE,
+				 key_tile * KEYS_PER_TILE +
+					 lane_place * COLUMNS_PER_LANE,
+				 extent, lane_group);
+	}
 }
 
 /* ---- the selection ---- */

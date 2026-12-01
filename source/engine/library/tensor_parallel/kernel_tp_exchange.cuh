@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Shared TP site mailboxes: preserve model parity, assign a distinct increasing full64 phase to every layer.
  * The body of a model's TP exchange module, over rows of TP_EXCHANGE_ROW_ELEMENTS bf16 values: the model's unit
- * defines it and includes this file once (DESIGN_v2 6.2); its entries are those tp_exchange_records.h names. */
+ * defines it and includes this file once (a generic kernel body); its entries are those tp_exchange_records.h names. */
 #ifndef TP_EXCHANGE_ROW_ELEMENTS
 #error "a TP exchange instance defines its row width before this body"
 #endif

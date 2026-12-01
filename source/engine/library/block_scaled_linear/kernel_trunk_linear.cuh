@@ -3,7 +3,7 @@
  * kernel_trunk_linear.cuh: y = W x for a matrix of 8-bit weights (WEIGHT_FORMAT_E4M3_SCALED) and 1 to 8
  * rows (1 to 1,024 in the wide instances), with quantized rows or with bfloat16 rows, and the hidden step of an expert
  * whose gate and up are two such launches. Device code only: the body of the trunk module kernel_trunk_linear.cu and of
- * the products a model fuses with it (the shared join, hyper_connection/ds41f_shared_join.cu).
+ * the products a model fuses with it (the first model's shared join).
  *
  * Contract: linear_records.h (the records, the arrays, the order of additions, the scale codes,
  * what a bfloat16 row keeps, the hidden step, the launches); kernel_mma_common.cuh (the instruction and its

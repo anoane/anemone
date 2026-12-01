@@ -114,7 +114,7 @@ int knob_fuzz_one_input(const uint8_t *data, size_t size)
 #ifndef PARSER_FUZZING
 int main(int argument_count, char **arguments)
 {
-	if (test_no_model()) /* make no_models: its one refusal (P8b.2d) */
+	if (test_no_model()) /* make no_models: its one refusal */
 		return test_no_model_refused() ? 0 : 1;
 	static const char *const seeds[] = {
 		"--rows=0,1,4294967295",

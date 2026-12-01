@@ -16,7 +16,7 @@
 #include "engine/library/block_scaled_linear/linear.h"
 
 /* The expert kernels' handles on one card: the producer's (the library's record, first: its offsets are this
- * record's, ruling D14), then the shared join's, one per count of LINEAR_EVERY_SLICE_COUNT in its order, then
+ * record's order), then the shared join's, one per count of LINEAR_EVERY_SLICE_COUNT in its order, then
  * the join's. */
 struct ds41f_expert_join_kernels {
 	struct expert_fused_kernels producer;

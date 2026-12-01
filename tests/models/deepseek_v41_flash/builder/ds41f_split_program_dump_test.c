@@ -81,7 +81,12 @@
 #define DUMP_WAIT_NANOSECONDS 1000000000ull
 #define DUMP_SMOKE_CHUNK_ROWS 1024u
 #define DUMP_CASE_MOST_WORDS 12u /* a case's options */
-#define DUMP_WORD_BYTES 64u
+#define DUMP_WORD_BYTES 192u /* a layout's word fits */
+/* PP5's base layout, given by the user */
+#define DUMP_R5_LAYOUT_WORD                                                        \
+	"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; "        \
+	"layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; " \
+	"layers 29..39: card 4; head: card 4; draft head: card 4"
 #define DUMP_MOST_PROGRAMS 96u
 #define DUMP_MOST_CASES 64u
 #define DUMP_NO_CARD UINT32_MAX
@@ -162,6 +167,7 @@ struct dump_case {
 	bool text_only; /* PP5: a pack without the tower */
 	bool grid; /* the grid's programs beside the serve's */
 	enum dump_folds folds;
+	bool is_refused; /* the case's parse is refused, which is what it holds */
 };
 
 /* The cases no axis row reaches: each split's grid, the head offloads, the relaxed CMP order's two fold outcomes, a
@@ -174,93 +180,118 @@ static const struct dump_case knob_cases[] = {
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "pp5_text",
 	  { "--placement=pp5" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  true,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
+	/* the head offloads plan on the L4 layout alone (ds41f_head.c): it takes the place of the base's R5
+	 * (v0.0.9-beta), and a layout the user gives that is another is refused */
 	{ "pp5_head_leased",
 	  { "--placement=pp5", "--original_head_offload=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "pp5_head_banks",
 	  { "--placement=pp5", "--original_head_offload=2" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
+	{ "pp5_head_given_layout_refused",
+	  { "--placement=pp5", DUMP_R5_LAYOUT_WORD,
+	    "--original_head_offload=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
+	  false,
+	  false,
+	  DUMP_FOLDS_REFUSED,
+	  true },
 	{ "pp5_head_banks_multiple",
 	  { "--placement=pp5", "--concurrency=multiple",
 	    "--original_head_offload=2" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "pp5_relaxed",
 	  { "--placement=pp5", "--numerics=relaxed", "--cmp_order=relaxed" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "pp5_relaxed_admitted",
 	  { "--placement=pp5", "--numerics=relaxed", "--cmp_order=relaxed" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_ADMITTED },
+	  DUMP_FOLDS_ADMITTED,
+	  false },
 	{ "pp5_context_131072",
 	  { "--placement=pp5", "--context_tokens=131072" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "pp5_pro_emulation",
 	  { "--placement=pp5", "--pro_emulation=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "pp5_one_session_decode_512",
 	  { "--placement=pp5", "--session_slots=1",
 	    "--prefill_decode_rows=512" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "pp5_decode_768",
 	  { "--placement=pp5", "--prefill_decode_rows=768" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "pp5_chunk_512",
 	  { "--placement=pp5", "--prefill_chunk_rows=512" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "tp4_pro",
 	  { "--placement=tp4_pro" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "tp4_pro_attention_owner",
 	  { "--placement=tp4_pro", "--tp_attention_owner=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "tp4_pro_bf16",
 	  { "--placement=tp4_pro", "--numerics=relaxed", "--tp_wire_bf16=1" },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "tp4_pro_original_batch",
 	  { "--placement=tp4_pro", "--original_batch=1", "--pipeline_steps=1",
 	    "--batch_rows=48", "--batch_verifiers=8", "--session_slots=8",
@@ -270,26 +301,30 @@ static const struct dump_case knob_cases[] = {
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  false,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "tp2_pp2_pro",
 	  { "--placement=tp2_pp2_pro", "--numerics=relaxed", TP2_OPTIONS },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "tp2_single_single_pro",
 	  { "--placement=tp2_single_single_pro", "--numerics=relaxed",
 	    TP2_OPTIONS },
 	  DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "tp4_exl3",
 	  { "--placement=tp4_exl3" },
 	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
 	  false,
 	  true,
-	  DUMP_FOLDS_REFUSED },
+	  DUMP_FOLDS_REFUSED,
+	  false },
 };
 
 /* The grid's WIDE and FULL rows: the engine start's ladder, its tails and thin tails, and the wide rows it takes */
@@ -994,10 +1029,17 @@ static bool case_run(const struct dump_case *own_case)
 	const struct ds41f_test_model_v41_change change = {
 		.kind = own_case->pack_kind
 	};
-	if (!axis_expand(count, arguments, &expanded) ||
-	    !parse_arguments(expanded.count, expanded.values)) {
-		failed("parse the case's serve", STATUS_INVALID_ARGUMENT);
-		return false;
+	parse_given_words(count,
+			  arguments); /* the case's words are the user's */
+	const bool parsed = axis_expand(count, arguments, &expanded) &&
+			    parse_arguments(expanded.count, expanded.values);
+	if (own_case->is_refused || !parsed) {
+		if (parsed || !own_case->is_refused)
+			failed(parsed ? "refuse the case's serve" :
+					"parse the case's serve",
+			       STATUS_INVALID_ARGUMENT);
+		axis_arguments_free(&expanded);
+		return !parsed && own_case->is_refused;
 	}
 	if (is_dumped) {
 		(void)printf("case %s:", own_case->name);

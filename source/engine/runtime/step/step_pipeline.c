@@ -15,11 +15,23 @@
  * where the sender waited for its card past a slot's marks); its runs as step.c runs them, each behind it its
  * hand-offs down (a front step leaves the deferred ones), then its mark or its card's wait, and the hand-offs marked
  * sent; the result where it samples; and behind the card's last task of the step a wait for the card, so that the
- * step's slot may be taken again once every card's last task ended.
+ * step's slot may be taken again once every card's last task ended. With retirement by mark (the schedule's
+ * STEP_PIPELINE_RETIRE_MARK, step.h) that wait is a mark: the card's last task of a step records the slot's retire mark
+ * (its last) and the worker goes on to its next ready task; the step is done on the card once the mark passed (polled,
+ * as arrivals are), or after a wait for the card when the worker has nothing else of it in flight, so the card's stream
+ * does not run dry behind its own copies of a step that ended.
  *
  * Readiness. A card's next task of a step is ready once every older step in flight has run its task of the same visit
  * or has none, every older step has run the last visit of each lease from this one if it reached it, and every
- * hand-off it takes in is sent. A worker runs its card's ready task of the oldest step, or waits. A card with one visit
+ * hand-off it takes in is sent. A worker runs its card's ready task of the oldest step, or waits. In the diagonal order
+ * (the schedule's STEP_PIPELINE_ORDER_DIAGONAL) it runs the ready task of the least diagonal instead: a step's sequence
+ * plus the index of its next visit of the card, the later step (the lower visit) first on a tie, so a card visited
+ * twice a step queues a later step's first visit ahead of an earlier step's second, whose input another card still
+ * works on, and its stream works meanwhile (a card's stream runs in order: the oldest ready task, queued first, holds
+ * the card idle behind the other card's work). With the arrival gate (STEP_PIPELINE_ARRIVAL_FRONT; _ALL for every
+ * step) a front step's hand-off counts as sent only once its copies arrived (the sender's mark passed: mark_passed,
+ * polled every ARRIVAL_POLL_NANOSECONDS while a worker has work), so a card queues a visit of a front step only behind
+ * work that can run at once and never holds its stream behind another card's. A card with one visit
  * in the programs, which no deferred hand-off goes to, takes its first task of a step once the older steps ran theirs,
  * puts the step's areas up and waits for its hand-offs in turn: so its uploads go up before its inputs arrive, and a
  * contiguous layout runs as when a worker ran its card's part of each step in order.
@@ -69,6 +81,8 @@
 #define OVERLAP_CARDS (PREFIX_CARDS + 1u)
 #define OVERLAP_WORKERS 2u
 #define OWNER_WORD_BITS 64u
+#define ARRIVAL_POLL_NANOSECONDS \
+	50000ull /* a worker's look again while a front step's hand-off is on its way */
 #define HAND_OFF_TABLES \
 	2u /* of the pipeline's: the hand-offs in, their marks */
 #define THEN(call)        \
@@ -100,6 +114,9 @@ struct pipeline_slot {
 	uint64_t sequence;
 	uint32_t row_count, segment_count, hand_off_count, sync_count;
 	uint32_t done_cards; /* a bit a card whose tasks of the step ended */
+	uint32_t retiring; /* a bit a card whose last task recorded the retire mark, not yet passed */
+	/* the card's last ticket at its retire mark */
+	uint64_t retire_tickets[BACKEND_MAXIMUM_CARDS];
 	uint32_t visit_count[BACKEND_MAXIMUM_CARDS]; /* the visits it reaches */
 	uint32_t task_count[BACKEND_MAXIMUM_CARDS];
 	uint32_t tasks_done[BACKEND_MAXIMUM_CARDS];
@@ -124,6 +141,10 @@ struct step_pipeline {
 	uint64_t moves; /* counts every change a waiter may wait for */
 	result_status failure;
 	bool is_ending, has_lock, has_condition;
+	bool is_oldest_first; /* the oldest step's ready task, not the least diagonal (see the top) */
+	bool polls_arrival; /* a front step's hand-off is sent once arrived (mark_passed; see the top) */
+	bool polls_every_step; /* every step's, not only a front step's */
+	bool retires_by_mark; /* a card's last task of a step records the retire mark (see the top) */
 	uint32_t slot_marks; /* marks a slot's runs may take on their card: 0 where the backend has none */
 	uint32_t borrowed,
 		parked; /* the cards a mirror sync borrows; those whose workers stand still */
@@ -176,8 +197,13 @@ static void progress_wait(struct step_driver *driver, uint64_t *seen,
 		return;
 	}
 	const uint64_t from = has_work ? *since : now;
-	const uint64_t until = from > UINT64_MAX - limit ? UINT64_MAX :
-							   from + limit;
+	uint64_t until = from > UINT64_MAX - limit ? UINT64_MAX : from + limit;
+	until = has_work &&
+				(pipeline->polls_arrival ||
+				 pipeline->retires_by_mark) &&
+				now + ARRIVAL_POLL_NANOSECONDS < until ?
+			now + ARRIVAL_POLL_NANOSECONDS :
+			until;
 	const struct timespec deadline = {
 		.tv_sec = (time_t)(until / NANOSECONDS_PER_SECOND),
 		.tv_nsec = (long)(until % NANOSECONDS_PER_SECOND)
@@ -208,6 +234,27 @@ static bool is_handed(const struct step_driver *driver,
 	       driver->programs[0]->hand_offs[index].after_segment <
 		       slot->segment_count &&
 	       (!slot->is_front || driver->deferred[index] == 0);
+}
+
+/* Whether hand-off index of the slot's step, sent, has arrived: always unless the pipeline polls arrival for a front
+ * step and the run that sent it took a mark the card has not passed yet (a query failure counts as arrived: the task's
+ * own copies then fail as they did). */
+static bool has_arrived(const struct step_driver *driver,
+			const struct pipeline_slot *slot, uint32_t index)
+{
+	const struct step_pipeline *const pipeline = driver->pipeline;
+	const uint32_t mark = pipeline->hand_off_marks[index];
+	if (!pipeline->polls_arrival ||
+	    (!slot->is_front && !pipeline->polls_every_step) ||
+	    mark >= pipeline->slot_marks)
+		return true;
+	bool passed = true;
+	const result_status status = driver->backend->mark_passed(
+		driver->cards[driver->programs[0]->hand_offs[index].from_card],
+		(uint32_t)(slot - pipeline->slots) * pipeline->slot_marks +
+			mark,
+		&passed);
+	return status != OK || passed;
 }
 
 /* With the lock held: whether the card's next task (task) of the slot's step is ready (see the top). */
@@ -254,17 +301,21 @@ static bool task_is_ready(const struct step_driver *driver,
 		const uint32_t hand_off =
 			pipeline->incoming[visit->first_incoming + index];
 		is_ready = !is_handed(driver, slot, hand_off) ||
-			   slot->sent[hand_off] != 0;
+			   (slot->sent[hand_off] != 0 &&
+			    has_arrived(driver, slot, hand_off));
 	}
 	return is_ready;
 }
 
-/* With the lock held: the slot of the oldest step whose next task on the card is ready, or NULL; *has_work: a step in
- * flight has a task of the card left. */
+/* With the lock held: the slot whose next task on the card is ready and of the least diagonal, its sequence plus the
+ * task's index, the later step on a tie (see the top), or with is_oldest_first the oldest such step; NULL for none.
+ * *has_work: a step in flight has a task of the card left. */
 static struct pipeline_slot *ready_slot(const struct step_driver *driver,
 					uint32_t card, bool *has_work)
 {
 	struct step_pipeline *const pipeline = driver->pipeline;
+	struct pipeline_slot *chosen = NULL;
+	uint64_t least = UINT64_MAX;
 	*has_work = false;
 	for (uint64_t sequence = pipeline->finished + 1u;
 	     sequence <= pipeline->submitted; sequence++) {
@@ -272,24 +323,103 @@ static struct pipeline_slot *ready_slot(const struct step_driver *driver,
 			&pipeline->slots[sequence % pipeline->depth];
 		const uint32_t task = slot->tasks_done[card];
 		*has_work = *has_work || task < slot->task_count[card];
-		if (task < slot->task_count[card] &&
-		    task_is_ready(driver, slot, card, task)) {
+		if (task >= slot->task_count[card] ||
+		    !task_is_ready(driver, slot, card, task)) {
+			continue;
+		}
+		if (pipeline->is_oldest_first) {
 			return slot;
 		}
+		if (sequence + task <=
+		    least) { /* sequences rise: a tie is a later step's lower visit */
+			least = sequence + task;
+			chosen = slot;
+		}
 	}
-	return NULL;
+	return chosen;
 }
 
-/* Waits for hand-off index of the slot's step to be sent; false once the pipeline failed or ends. */
+/* With the lock held: the card's steps whose retire mark passed are done on it (see the top); with is_waited, after a
+ * wait for the card (lock released meanwhile: the worker has nothing else of it in flight), all of them. The tickets
+ * up to a retire mark are confirmed as card_wait confirms them. */
+MUST_CHECK static result_status retired(struct step_driver *driver,
+					uint32_t card, bool is_waited)
+{
+	struct step_pipeline *const pipeline = driver->pipeline;
+	const uint32_t bit = 1u << card;
+	result_status status = OK;
+	if (is_waited) {
+		(void)pthread_mutex_unlock(&pipeline->lock);
+		status = card_wait(driver, card);
+		(void)pthread_mutex_lock(&pipeline->lock);
+	}
+	for (uint64_t sequence = pipeline->finished + 1u;
+	     sequence <= pipeline->submitted && status == OK; sequence++) {
+		struct pipeline_slot *const slot =
+			&pipeline->slots[sequence % pipeline->depth];
+		if ((slot->retiring & bit) == 0)
+			continue;
+		bool passed = is_waited;
+		status = is_waited ?
+				 OK :
+				 driver->backend->mark_passed(
+					 driver->cards[card],
+					 (uint32_t)(slot - pipeline->slots) *
+							 pipeline->slot_marks +
+						 pipeline->slot_marks - 1u,
+					 &passed);
+		const uint64_t ticket = slot->retire_tickets[card];
+		status = status == OK && passed && !is_waited && ticket != 0 ?
+				 driver->backend->upload_wait(
+					 driver->cards[card], ticket,
+					 driver->wait_limit_nanoseconds) :
+				 status;
+		if (status != OK || !passed)
+			continue;
+		const uint64_t since = driver->last_ticket[card] - ticket;
+		driver->unconfirmed[card] =
+			is_waited || driver->unconfirmed[card] < since ?
+				driver->unconfirmed[card] :
+				(uint32_t)since;
+		slot->retiring &= ~bit;
+		slot->done_cards |= bit;
+		moved(pipeline);
+	}
+	return status;
+}
+
+/* With the lock held: whether a step in flight waits for the card's retire mark. */
+static bool is_retiring(const struct step_pipeline *pipeline, uint32_t card)
+{
+	bool retiring = false;
+	for (uint64_t sequence = pipeline->finished + 1u;
+	     sequence <= pipeline->submitted && !retiring; sequence++)
+		retiring =
+			(pipeline->slots[sequence % pipeline->depth].retiring >>
+				 card &
+			 1u) != 0;
+	return retiring;
+}
+
+/* Waits for hand-off index of the slot's step to be sent, the card's steps retiring meanwhile (a card of one visit
+ * waits so inside its task); false once the pipeline failed or ends. */
 static bool sent_wait(struct step_driver *driver,
-		      const struct pipeline_slot *slot, uint32_t index)
+		      const struct pipeline_slot *slot, uint32_t index,
+		      uint32_t card)
 {
 	struct step_pipeline *const pipeline = driver->pipeline;
 	(void)pthread_mutex_lock(&pipeline->lock);
 	uint64_t seen = pipeline->moves, since = monotonic_nanoseconds();
 	while (slot->sent[index] == 0 && pipeline->failure == OK &&
 	       !pipeline->is_ending) {
-		progress_wait(driver, &seen, &since, true);
+		const result_status status =
+			is_retiring(pipeline, card) ?
+				retired(driver, card, false) :
+				OK;
+		pipeline->failure = pipeline->failure == OK ? status :
+							      pipeline->failure;
+		if (slot->sent[index] == 0)
+			progress_wait(driver, &seen, &since, true);
 	}
 	const bool is_sent = slot->sent[index] != 0;
 	(void)pthread_mutex_unlock(&pipeline->lock);
@@ -330,7 +460,8 @@ MUST_CHECK static result_status mirrors_synced(struct step_driver *driver,
 /* The card's task (task) of the slot's step: see the top. */
 MUST_CHECK static result_status task_run(struct step_driver *driver,
 					 struct pipeline_slot *slot,
-					 uint32_t card, uint32_t task)
+					 uint32_t card, uint32_t task,
+					 bool *retires_out)
 {
 	struct step_pipeline *const pipeline = driver->pipeline;
 	const struct execution_program *const program = slot->program;
@@ -375,7 +506,7 @@ MUST_CHECK static result_status task_run(struct step_driver *driver,
 		if (!is_handed(driver, slot, hand_off)) {
 			continue;
 		}
-		status = sent_wait(driver, slot, hand_off) ?
+		status = sent_wait(driver, slot, hand_off, card) ?
 				 OK :
 				 STATUS_DEVICE_ERROR;
 		status = mark >= pipeline->slot_marks || mark == followed ?
@@ -454,8 +585,18 @@ MUST_CHECK static result_status task_run(struct step_driver *driver,
 						    slot->row_count),
 				   true)) :
 			   status;
-	/* every copy of the block and every launch of the step done before its slot may be taken again */
-	return is_last ? THEN(card_wait(driver, card)) : status;
+	/* every copy of the block and every launch of the step done before its slot may be taken again: the retire
+	 * mark, or a wait for the card */
+	*retires_out = is_last && pipeline->retires_by_mark && status == OK;
+	slot->retire_tickets[card] = *retires_out ? driver->last_ticket[card] :
+						    0;
+	return !is_last	    ? status :
+	       *retires_out ? THEN(driver->backend->mark_record(
+				      driver->cards[card],
+				      (uint32_t)(slot - pipeline->slots) *
+						      pipeline->slot_marks +
+					      pipeline->slot_marks - 1u)) :
+			      THEN(card_wait(driver, card));
 }
 
 static void *card_worker(void *argument)
@@ -479,14 +620,29 @@ static void *card_worker(void *argument)
 			pipeline->parked ^= bit; /* stands still, or goes on */
 			moved(pipeline);
 		}
+		const bool retires = !is_borrowed &&
+				     is_retiring(pipeline, card);
+		/* with nothing else to run and none in flight, it waits for the card */
+		if (retires) {
+			const result_status status = retired(
+				driver, card, slot == NULL && !has_work);
+			pipeline->failure = pipeline->failure == OK ?
+						    status :
+						    pipeline->failure;
+		}
 		if (slot == NULL) {
 			/* a borrowed worker has no deadline: its borrower's wait has */
-			progress_wait(driver, &seen, &since, has_work);
+			progress_wait(driver, &seen, &since,
+				      has_work ||
+					      (retires &&
+					       is_retiring(pipeline, card)));
 			continue;
 		}
 		const uint32_t task = slot->tasks_done[card];
+		bool retires_by_mark = false;
 		(void)pthread_mutex_unlock(&pipeline->lock);
-		const result_status status = task_run(driver, slot, card, task);
+		const result_status status =
+			task_run(driver, slot, card, task, &retires_by_mark);
 		(void)pthread_mutex_lock(&pipeline->lock);
 		pipeline->live_busy_ns[card] = driver->live_busy_ns[card];
 		pipeline->live_visits[card] += status == OK ? 1u : 0u;
@@ -497,12 +653,20 @@ static void *card_worker(void *argument)
 		pipeline->failure = pipeline->failure == OK ? status :
 							      pipeline->failure;
 		slot->tasks_done[card] += status == OK ? 1u : 0u;
-		slot->done_cards |=
-			status == OK && slot->tasks_done[card] ==
-						slot->task_count[card] ?
-				bit :
-				0u;
+		const bool ended = status == OK &&
+				   slot->tasks_done[card] ==
+					   slot->task_count[card];
+		slot->done_cards |= ended && !retires_by_mark ? bit : 0u;
+		slot->retiring |= ended && retires_by_mark ? bit : 0u;
 		moved(pipeline);
+	}
+	/* its steps' work ends before the staging may go */
+	if (is_retiring(pipeline, card)) {
+		(void)pthread_mutex_unlock(&pipeline->lock);
+		const result_status waited = card_wait(driver, card);
+		(void)pthread_mutex_lock(&pipeline->lock);
+		pipeline->failure = pipeline->failure == OK ? waited :
+							      pipeline->failure;
 	}
 	pipeline->parked |= bit; /* it touches its card no more */
 	moved(pipeline);
@@ -923,6 +1087,7 @@ static void tasks_count(const struct step_driver *driver,
 {
 	const struct step_pipeline *const pipeline = driver->pipeline;
 	slot->done_cards = 0;
+	slot->retiring = 0;
 	for (uint32_t card = 0; card < driver->programs[0]->card_count;
 	     card++) {
 		uint32_t count = 0;
@@ -1017,6 +1182,9 @@ MUST_CHECK static result_status pipeline_start(struct step_driver *driver,
 		return STATUS_OUT_OF_MEMORY;
 	}
 	pipeline->depth = depth;
+	const struct step_pipeline_schedule *const schedule = &driver->schedule;
+	pipeline->is_oldest_first = schedule->order ==
+				    STEP_PIPELINE_ORDER_OLDEST;
 	pipeline->prefix_segments = split;
 	if (driver->flight_bank_count != 0) {
 		const uint64_t owner_words =
@@ -1037,6 +1205,21 @@ MUST_CHECK static result_status pipeline_start(struct step_driver *driver,
 						       NULL ?
 				       BACKEND_MAXIMUM_MARKS / depth :
 				       0;
+	/* The schedule's gate and retirement are the per-card workers' (a TP group's coordinator and the overlap's two
+	 * workers keep the queued hand-off and the wait for the card), on a backend that polls marks. */
+	const bool polls_marks = !overlap &&
+				 driver->companion_segments == NULL &&
+				 pipeline->slot_marks != 0 &&
+				 driver->backend->mark_passed != NULL;
+	pipeline->polls_arrival = polls_marks &&
+				  schedule->arrival !=
+					  STEP_PIPELINE_ARRIVAL_QUEUED;
+	pipeline->polls_every_step = pipeline->polls_arrival &&
+				     schedule->arrival ==
+					     STEP_PIPELINE_ARRIVAL_ALL;
+	pipeline->retires_by_mark = polls_marks && pipeline->slot_marks > 1u &&
+				    schedule->retire ==
+					    STEP_PIPELINE_RETIRE_MARK;
 	pipeline->row_ids = calloc(row_id_count, sizeof(uint64_t));
 	pipeline->sent = calloc(sent_count, sizeof(uint8_t));
 	pipeline->rows = calloc(row_count, sizeof(*pipeline->rows));
@@ -1075,6 +1258,15 @@ MUST_CHECK static result_status pipeline_start(struct step_driver *driver,
 		pipeline->run_hand_offs =
 			pipeline->hand_off_marks + first->hand_off_count;
 		visits_prepare(driver, pipeline);
+		/* a slot's last mark is its retire mark: a run past the rest waits for its card */
+		for (uint32_t index = 0;
+		     pipeline->retires_by_mark && index < first->hand_off_count;
+		     index++)
+			pipeline->hand_off_marks[index] =
+				pipeline->hand_off_marks[index] + 1u <
+						pipeline->slot_marks ?
+					pipeline->hand_off_marks[index] :
+					pipeline->slot_marks;
 		if (driver->flight_bank_count != 0) {
 			const struct visit_lease *const guard =
 				&driver->flight_owner_guard;
@@ -1138,7 +1330,30 @@ MUST_CHECK static result_status pipeline_start(struct step_driver *driver,
 		step_pipeline_stop(driver);
 		step_pipeline_free(driver, false);
 	}
+	/* before any step: the workers take none until a submit, behind the pipeline's lock */
+	if (status == OK && !overlap && !serial_groups &&
+	    driver->schedule.side_copies != STEP_SIDE_COPIES_OFF)
+		step_side_copies_open(driver, STEP_SIDE_LEAST_BYTES,
+				      driver->schedule.side_copies ==
+						      STEP_SIDE_COPIES_ALL ?
+					      0 :
+					      STEP_SIDE_LEAST_BYTES);
 	return status;
+}
+
+result_status
+step_pipeline_schedule_choose(struct step_driver *driver,
+			      const struct step_pipeline_schedule *schedule)
+{
+	if (driver == NULL || schedule == NULL ||
+	    (uint32_t)schedule->order > STEP_PIPELINE_ORDER_DIAGONAL ||
+	    (uint32_t)schedule->arrival > STEP_PIPELINE_ARRIVAL_ALL ||
+	    (uint32_t)schedule->retire > STEP_PIPELINE_RETIRE_MARK ||
+	    (uint32_t)schedule->side_copies > STEP_SIDE_COPIES_ALL ||
+	    driver->pipeline != NULL)
+		return STATUS_INVALID_ARGUMENT;
+	driver->schedule = *schedule;
+	return OK;
 }
 
 result_status step_pipeline_start(struct step_driver *driver, uint32_t depth)

@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * ds41f_model_numbers_test: the numbers DeepSeek V4.1 Flash's entry gives the step driver (model_step_numbers) and the
- * engine (its descriptor, as the cli copies it) against what the driver and the engine held before P5a.2, and the
- * tests' copies of them (tests/support/step_model_numbers.h, engine_model_numbers.h).
+ * engine (its descriptor, as the cli copies it) against what the driver and the engine held before the move (when
+ * these numbers left the engine's constants for the model's entry), and the tests' copies of them
+ * (tests/support/step_model_numbers.h, engine_model_numbers.h).
  *
  *   - The entry the model's name finds has numbers, a NULL entry none; its kept granule is the pooled ratio, its image
  *     token the image token, both its descriptor's and the tests' too.
- *   - The limits identity fold equals the one the driver folded before P5a.2 (written below as it was, on the fields'
- *     names; the model's and the tests' read the words of their union) and the tests' copy, for every
+ *   - The limits identity fold equals the one the driver folded before the move (written below as it was, on the
+ *     fields' names; the model's and the tests' read the words of their union) and the tests' copy, for every
  *     official_hc_rows of 0, 1, 3, 4 and 8, every official_reference of 0 and 1 and every hash of a spread; with
  *     neither word set it leaves the hash as it was.
  *   - The kept granule is a power of two, and the driver's mask of it equals the remainder it replaced, for every
@@ -15,9 +16,9 @@
  *   - The engine's numbers from the descriptor are the tests' and the old constants' (the kept lag the ring's rows
  *     less a window, the cone, the exact plan's tails); engine_cone_layers_fill's table equals DS41F_CONE_LAYERS for
  *     every behind from 0 to the cone's rows + 1; program_full_cone_behind with the model's cone margin equals the
- *     scheduler's bound before P5a.2 (written below as it was) over every option of a grid.
- *   - Value equivalence (Main's ruling A12 (e)): every number the hot code now reads, for this model's entry, against
- *     the compile-time constant it replaces at eae3dc5a, each printed (VALUE lines: the constant's spelling at the
+ *     scheduler's bound before the move (written below as it was) over every option of a grid.
+ *   - Value equivalence: every number the hot code now reads, for this model's entry, against
+ *     the compile-time constant it replaced, each printed (VALUE lines: the constant's spelling at the
  *     base, its value there, the number now, and its source), each constant one _Static_assert too where both sides
  *     are constants.
  * A failure is one line on the standard output: the case, and what was expected of it.
@@ -45,9 +46,9 @@
 #define WHAT_BYTES 96u
 #define BASE_CONE_MARGIN                     \
 	((DS41F_RING_SLOTS - DS41F_WINDOW) - \
-	 1u) /* serving_cursor.h's SERVING_CONE_MARGIN before P5a.2 */
+	 1u) /* serving_cursor.h's SERVING_CONE_MARGIN before the move */
 #define BASE_EXACT_PLAN_GRANULE 256u
-/* the constants P5a.2 replaced, as eae3dc5a spelled and valued them */
+/* the constants the model's numbers replaced, as the engine spelled and valued them before the move */
 #define BASE_SERVING_KEPT_GRANULE 2u /* serving_cursor.h: DS41F_POOLED_RATIO */
 #define BASE_SERVING_KEPT_LAG \
 	3968u /* serving_cursor.h: (DS41F_RING_SLOTS - DS41F_WINDOW) */
@@ -86,7 +87,7 @@ static void expect(bool condition, const char *what)
 	}
 }
 
-/* step_session_identity's fold of the limit words before P5a.2 (step_sessions.c at eae3dc5a) */
+/* step_session_identity's fold of the limit words before the move (step_sessions.c then) */
 static uint64_t base_limits_identity(const struct program_limits *limits,
 				     uint64_t hash)
 {
@@ -99,7 +100,7 @@ static uint64_t base_limits_identity(const struct program_limits *limits,
 	return hash;
 }
 
-/* engine_full_cone_behind before P5a.2 (scheduler_flights.c at eae3dc5a) */
+/* engine_full_cone_behind before the move (scheduler_flights.c then) */
 static uint32_t base_full_cone_behind(uint32_t front_steps,
 				      uint32_t chunks_in_flight,
 				      uint32_t prefill_fast_plan,
@@ -170,7 +171,7 @@ static void engine_numbers_expected(const struct model_descriptor *descriptor)
 		       numbers.cone_layer_count ==
 			       DS41F_LAYERS - DS41F_DECODER_FIRST_LAYER &&
 		       numbers.cone_window_behind == DS41F_WINDOW_BEHIND,
-	       "the kept granule, lag and cone are the constants the engine read before P5a.2");
+	       "the kept granule, lag and cone are the constants the engine read before the move");
 	engine_cone_layers_fill(&numbers, layers);
 	bool same_layers = numbers.cone_rows < STEP_WIDE_MOST_ROWS;
 	for (uint32_t behind = 0;
@@ -206,7 +207,7 @@ static void engine_numbers_expected(const struct model_descriptor *descriptor)
 									margins[margin],
 									skip);
 	expect(same_bound,
-	       "program_full_cone_behind with the model's cone margin equals the bound before P5a.2");
+	       "program_full_cone_behind with the model's cone margin equals the bound before the move");
 }
 
 /* one VALUE line: a number the hot code reads now against the base constant it replaces */
@@ -221,7 +222,7 @@ static void value(const char *name, const char *base_spelling,
 	expect(base_value == head_value, name);
 }
 
-/* Main's ruling A12 (e): every number the hot code now reads, for this model's entry, against the constant it
+/* Value equivalence: every number the hot code now reads, for this model's entry, against the constant it
  * replaces */
 static void value_equivalence(const struct model_entry *entry)
 {

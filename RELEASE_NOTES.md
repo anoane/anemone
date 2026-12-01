@@ -1,6 +1,316 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.9-beta
+
+Anemone v0.0.9-beta is the first beta: a faster PP5 for long prompts and for several users at once, with the same
+outputs. The indexer's scan of the compressed keys runs nearly twice as fast, and the per-card pipeline gains a schedule
+for layouts that hand rows back to an earlier card, with two new layouts (R5 and Z8) and v0.0.8-alpha's L4 chosen by the
+axis flags. Every measured change is the same bits: on fixed T=0 inputs the outputs equal v0.0.8-alpha's.
+
+### Changes
+- **PP5's default recipe** (a serve or generate without axis flags) is the R5 layout (layers 8–13 and 21 on card 1,
+  14–20 on card 2), v0.0.8-alpha's draft block 5 (`--draft_block=5 --draft_positions=5`) with session acceptance 6
+  (`--draft_session_acceptance=6`), and the pipeline's diagonal order with the arrival gate on front steps
+  (`--pipeline_order=diagonal --pipeline_arrival=front`).
+- **`--focus=decode`** on PP5 keeps v0.0.8-alpha's L4 layout and its draft (cost-priced depth, session acceptance 6,
+  block 5) with the new schedule; **`--focus=prefill`** takes the Z8 layout, the arrival gate on every step, side copies
+  of large hand-offs and retirement by mark, on the default's draft.
+- **Draft block 7 is an option, not the default.** `--draft_block=7 --draft_positions=7` on the default recipe measured
+  13-16 % faster on the 5-6 Nov donor decode's code prompts and 3-12 % faster on long outputs at 1M, but 7-9 % slower on
+  its structured (counting) prompts, against v0.0.8-alpha's default (the draft A/B under Measured); give the two knobs
+  to run it.
+- **Four pipeline schedule knobs**, each the same bits, inert on the TP splits: `--pipeline_order=oldest|diagonal`,
+  `--pipeline_arrival=queued|front|all`, `--pipeline_retire=drain|mark` and `--side_copies=off|large|all`. Their raw
+  defaults are v0.0.8-alpha's schedule; the axis tables give PP5 its measured values, and an explicit knob overrides
+  them. Startup prints the schedule (`pipeline: depth N pipeline_order=...`) and, with side copies, the cards that
+  opened them.
+- **The index scan** holds a row's queries in registers and shares each key tile across four rows: the kernel 1.85x, a
+  1M prefill on PP5 1.21x by itself, on every split.
+- **PP5 serves keep prompt chunks out of the decode steps** (`--prefill_prompt_chunks=1` in every PP5 serve row but the
+  exact reference). A prompt that arrives during a long prefill now gets its chunks between the long one's: in R&D,
+  three short Fraser prompts arriving 5, 15 and 25 s into a 262K prefill got their first token in 5.5-5.7 s (median;
+  about 55 s with the knob off in the same R&D build), and the long prompt shares the turns (in that build 80-83 s on R5
+  and 95-102 s on L4 against 83 s with the knob off). On the release against v0.0.8-alpha (the table under Measured):
+  the short prompts' first token 4.6-5.3 s (median; worst 5.2-5.8 s) on every profile against 4.7-55.4 s (worst
+  59.3-70.4 s), and the long prompt's 74-75 s by default, 74-75 s with `--focus=decode` and 82-84 s with
+  `--focus=prefill`, against 77-143 s. On L4 with draft block 7 and session acceptance 6 it gave Fraser C4 +3.3 % and
+  C6 +5.6 %, C1 at noise;
+  the outputs stay the same. `--prefill_prompt_chunks=0` restores the mixed rows.
+- `ds41f_index_scan_time` (tools/models/deepseek_v41_flash/measure/) times the engine's own scan launch.
+- **`--concurrency=multiple` on PP5** keeps its pipeline depth 8, now with the new schedule and prompt chunks: 1.37x
+  v0.0.8-alpha's multiple row at C6 with the first token in less than half the time, 1.08x at C8 and 0.98x at C4 (the
+  table under Measured). On the pre-release build at the base depth 5 the row gave less at C8 (367.8 against 394.9 tok/s
+  at depth 8), so depth 8 stays.
+- **`--original_head_offload`** (experimental) plans on the L4 layout alone: with it a run takes L4 in place of the axis
+  layout and says so on stderr; a `--layout` given that is another is refused.
+- **Failures say why.** A failed CUDA driver call is written with the call, the card and the error name in every build,
+  a refused launch with its kernel or graph, and the engine's first failure with its status; before, a release build
+  wrote nothing and a request answered only "the engine failed".
+
+### Measured
+Measured on the release's executable (SHA-256 prefix df0a13c1) on 1 Dec 2026 on the reference machine (the comparison
+matrix's V11): PP5 at the default pipeline depth 5, 1M context, `--session_slots=max` (6 sessions), each profile a plain
+serve of its own defaults, v0.0.8-alpha's release executable run first (01:09 UTC) and last (03:30 UTC) in the same
+window; a ratio is against the mean of those two runs, above 1 better. `--focus=decode` ran on the build before the base
+took session acceptance 6 (prefix acf28054), whose `--focus=decode` row gives the same settings. The 256K, 4 x 128K and
+1M cells are one run each (the 1M decode over 1,024 tokens, a decode's rate its tokens over its wall); Fraser cells are
+medians of 3. Outputs were identical to v0.0.8-alpha's on 3 fixed Fraser T=0 requests on every row (the Release check).
+
+| PP5, 1M sessions, `--session_slots=max` | v0.0.8-alpha, first / last | default (R5) | `--focus=decode` (L4) | `--focus=prefill` (Z8) |
+| --- | ---: | ---: | ---: | ---: |
+| Sessions of 1M at startup | 6 / 6 | 6 | 6 | 6 |
+| 256K prefill, one cold needle (tok/s) | 4010 / 3979 | 4739 (1.19x) | 4324 (1.08x) | 4940 (1.24x) |
+| 256K decode after it (tok/s) | 78.8 / 79.6 | 91.5 (1.15x) | 83.3 (1.05x) | 85.0 (1.07x) |
+| 4 x 128K prefill at once, all (tok/s) | 4245 / 4223 | 4747 (1.12x) | 4440 (1.05x) | 4836 (1.14x) |
+| 4 x 128K decode at once, all (tok/s) | 253.9 / 252.4 | 270.8 (1.07x) | 291.7 (1.15x) | 276.4 (1.09x) |
+| 1M prefill, one cold needle (tok/s) | 3047 / 3042 | 4350 (1.43x) | 3680 (1.21x) | 4929 (1.62x) |
+| 1M decode after it, 1,024 tokens (tok/s) | 80.2 / 78.8 | 91.3 (1.15x) | 90.6 (1.14x) | 87.7 (1.10x) |
+| Fraser C1 (tok/s, median of 3) | 174.6 / 170.6 | 176.0 (1.02x) | 178.6 (1.03x) | 167.6 (0.97x) |
+| Fraser C1 first token (ms) | 1372 / 1375 | 1533 (0.90x) | 1355 (1.01x) | 1502 (0.91x) |
+| Fraser C4, all (tok/s, median of 3 batches) | 411.4 / 394.5 | 427.1 (1.06x) | 443.0 (1.10x) | 407.9 (1.01x) |
+| Fraser C4 first token (ms) | 4424 / 4444 | 4643 (0.95x) | 4190 (1.06x) | 4713 (0.94x) |
+| Fraser C6, all (tok/s, median of 3 batches) | 427.6 / 431.3 | 448.8 (1.04x) | 451.3 (1.05x) | 438.4 (1.02x) |
+| Fraser C6 first token (ms) | 6476 / 6360 | 6122 (1.05x) | 5766 (1.11x) | 6482 (0.99x) |
+| Three short Fraser prompts arriving 5/15/25 s into a 262K prefill, two repetitions: the short prompts' first token, median / worst, then the long prompt's first token (repetition 1 and repetition 2) | first run: 5.4 and 53.4 / 61.1 and 60.1 s, long 79 and 81 s; last run: 55.4 and 4.7 / 59.3 and 70.4 s, long 77 and 143 s | 5.1 and 4.6 / 5.5 and 5.5 s, long 75 and 74 s | 4.9 and 4.6 / 5.2 and 5.2 s, long 75 and 74 s | 5.3 and 4.9 / 5.8 and 5.5 s, long 84 and 82 s |
+
+`--concurrency=multiple`, on the release candidate's executable (prefix bd0bd87e; the release keeps the row's settings)
+and v0.0.8-alpha's on 30 Nov 2026 (21:32 to 21:43 UTC): PP5 at 1M with `--session_slots=max`, Fraser T=0
+streams (thinking off, 2,048 tokens), the median over 3 batches of each batch's tokens over its wall, and the median
+first token over the batches' streams.
+
+| PP5 `--concurrency=multiple`, 1M sessions | v0.0.8-alpha | v0.0.9-beta (depth 8) |
+| --- | ---: | ---: |
+| C4 all (tok/s) | 446.0 | 435.2 (0.98x) |
+| C4 first token (ms) | 4272 | 4112 (1.04x) |
+| C6 all (tok/s) | 333.8 | 456.3 (1.37x) |
+| C6 first token (ms) | 12199 | 5517 (2.21x) |
+| C8 all (tok/s) | 362.0 | 389.6 (1.08x) |
+| C8 first token (ms) | 6324 | 5616 (1.13x) |
+
+The default's draft, from a 2x2 A/B in one window (1 Dec 2026, 01:57 to 02:55 UTC) on the fixed build before the base
+took session acceptance 6 (SHA-256 prefix acf28054; the PP5 default recipe with the draft knobs given: block 5 or 7 with
+session acceptance 0 or 6, run interleaved with the first repeated last, v0.0.8-alpha's default first and last): the
+donor decode (the 5-6 Nov matrix's client, 400 tokens,
+T=0) at 65,536 tokens x 8 slots, one pass, C1 the median stream of 5 runs and C8 all streams' tokens over the batch's
+wall, the median of 3; then at 1M with `--session_slots=max` Fraser C1 (median of 3) and C4 (all, median of 3 batches),
+4 x 128K at once (256 tokens each) and one 1M needle (1,024 tokens). v0.0.8-alpha's 1M cells are the mean of its two
+runs (within 2.4 %). The full four-draft table is the matrix's
+[V12](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#v12-v009-beta-the-5-6-nov-benchmarks-again-every-release-on-the-6-nov-commands-1-dec-2026).
+
+| PP5 default recipe | v0.0.8-alpha | v0.0.9-beta: block 5, session acceptance 6 |
+| --- | ---: | ---: |
+| Donor structured, C1 / C8 all (tok/s) | 247.9 / 812.3 | 247.4 / 804.9 |
+| Donor code, C1 / C8 all (tok/s) | 175.3 / 513.1 | 190.6 / 549.5 |
+| Donor prose, C1 / C8 all (tok/s) | 121.0 / 394.1 | 129.5 / 425.1 |
+| Fraser C1 at 1M (tok/s) / its first token (ms) | 174.1 / 1372 | 175.1 / 1525 |
+| Fraser C4 at 1M, all (tok/s) | 407.0 | 423.1 |
+| 4 x 128K decode at once, all (tok/s) | 252.2 | 292.5 |
+| 1M decode, 1,024 tokens (tok/s) | 79.3 | 89.4 |
+
+Block 7 with session acceptance 6 (the release candidate's default) gave structured C1 / C8 229.5 / 741.7 tok/s, code
+203.8 / 579.1 tok/s and 4 x 128K decode 275.0 tok/s; block 5 with acceptance 0 left 4 x 128K decode at 245.7 tok/s.
+
+v0.0.8-alpha's C8 varies between runs: in an earlier window of the same day it gave 304.4 tok/s, its first token in
+14.3 s, against 394.9 tok/s and 5.6 s on a pre-release build of this release.
+
+In R&D on 29 Nov 2026 (without prompt chunks), on the release candidate's draft set: v0.0.8-alpha with
+`--draft_session_acceptance=6 --draft_block=7 --draft_positions=7` measured Fraser C1 177.7 tok/s and C4 439.0 tok/s in
+one window (the release candidate's default C4 0.96x of that), and C1 183.3, C4 442.8, C6 453.1 tok/s in another
+(`--focus=prefill`'s C6 439.2 tok/s 0.97x of that).
+
+### Fixes
+- **TP4_EXL3 with several users** (`--concurrency=multiple` at `--session_slots=8`) prefilled prompts that arrive
+  together one at a time: since the axis tables of 9 Nov (every release since v0.0.3-alpha) its serve took
+  `--prefill_order=2`, shortest remaining prompt first. On the 5-6 Nov donor decode (65,536-token sessions, 8 slots,
+  structured prompts, one pass, the CMPs at 150 W) eight streams gave 774-776 tok/s in all against 869-875 tok/s on the
+  6 Nov command, on every release executable alike. It now takes `--prefill_order=3`, shortest first with concurrent
+  short tails, which keeps both the eight-stream rate and short prompts ahead of a long prefill. On the release
+  candidate's executable with the order given (texts identical on every order):
+
+  | `--prefill_order` (TP4_EXL3 `--concurrency=multiple`, 65,536 x 8) | Donor C8 structured, all (tok/s) | Three short Fraser prompts arriving 2, 6 and 10 s into a 52,905-token prefill: first token, median / worst (s) | The long prompt's first token (s) |
+  | --- | ---: | ---: | ---: |
+  | 0, round-robin chunks (the 6 Nov command's) | 869.4 | 11.55-11.57 / 15.45-15.56 | 20.7-20.8 |
+  | 2, shortest remaining prompt (v0.0.3-alpha to the release candidate) | 774.4-776.4 | 1.81-1.86 / 1.93-1.98 | 22.3-22.4 |
+  | 3, shortest with concurrent short tails (this release) | 868.4-869.7 | 1.82-1.88 / 1.94-2.00 | 22.1-22.4 |
+
+  C1 stays 319-320 tok/s on every order. On the release's executable its `--concurrency=multiple` row gives C8 866.1
+  tok/s (110.0 a stream, C1 318.2) and the short prompts their first token in 1.86-1.89 s (median; worst 1.96-2.08 s).
+- **PP5's default draft.** The release candidate's default recipe ran draft block 7 with session acceptance 6: on the
+  donor decode's structured prompts (65,536-token sessions, 8 slots) it gave C1 229.9 and C8 744.4 tok/s, against 248.3
+  and 811.7 tok/s for v0.0.8-alpha's default in the same window. The default now drafts block 5 with session acceptance
+  6, chosen by a draft A/B (Measured): structured C1 247.4 and C8 804.9 tok/s, with code, prose and the long outputs
+  faster than v0.0.8-alpha's. The R5 layout, the schedule and the prompt chunks cost nothing on the donor decode.
+- **Step graphs out of card memory.** A TP4_PRO or TP4_EXL3 serve with the default `--session_slots=max` no longer exits
+  at startup when the step graphs find no card memory: such a card keeps the graphs it captured and runs its later
+  segments without them (the same kernels, the same bits), and the serve starts. Startup prints each card's free memory
+  before and after the graphs (`step graphs: card free MiB 0: A -> B ...`) and names a card whose graphs filled (`step
+  graphs: full on card 0: ...`). The session fit still counts the sessions, not the graphs.
+- **TP4_PRO's fit is bounded.** Its memory holds 2 sessions of 1M, but 2 x 1M tokens never served: v0.0.8-alpha exited
+  at startup on its step graphs, and with them fixed the first request faults (see the Limits). Its fit now holds at
+  most 6 sessions and 1.5M session tokens, the plans that served with every slot busy: `--session_slots=max` gives 1
+  session at 1M, 3 at 512K, 6 at 256K and 6 at 128K and says so at startup (the fit line then names the bound in place
+  of the advice of a shorter context); a count given above that is refused at startup, and so is a start whose card 0
+  keeps under 1280 MiB free after the arenas, before any request.
+- **An explicit `--draft_block` below an inserted depth.** Where an axis set inserts `--draft_positions=7`
+  (`--category=code`), a `--draft_block` of 5 or 6 given with it was refused ("--draft_positions: above --draft_block"),
+  as the parser took the inserted depth for the user's. An inserted depth now yields to the final block (5 or 6), as an
+  omitted one does; a depth the user gives above the block is still refused.
+- **A build with no model** (`make no_models`) refuses a command line with status 2, as every other command-line
+  refusal, prints the refusal once and a usage it can give.
+- **Model tables.** A model's refusal group with more rows than the cli's room is caught at compile time and refused at
+  run time instead of switching its rules off; the registry check covers every member of the options table the cli
+  calls; a serve of a model whose prompt format reads no tool calls is refused at parse; the pack-open refusal names the
+  build's default model when no `--model` was given.
+- **`make MODELS=...`** in a build folder that held another model list now rewrites the list (the model stamp), so `make
+  clean` is no longer needed after a change of `MODELS`.
+- **`make card_tests` passes as written.** It runs the trunk tests on each class-80 card alone with that card's PCI
+  address (`--bus=`), runs the replay tests that have no fixture under compute-sanitizer too (they compare nothing and
+  say so), and under compute-sanitizer the two backend tests no longer compare a closed card's free memory, which the
+  tool keeps memory of its own on (its `--leak-check full` finds none of theirs left).
+
+### For developers
+- Generic engine code, its comments, strings and tests name no model: the model-words baseline is empty and `make lint`
+  refuses any new one. The help and axis generators read the model's names from
+  `tools/models/<model>/cli/generators.json`.
+- Comments name what they mean in plain words, not internal plan or ruling labels.
+
+### Upgrade from v0.0.8-alpha
+Replace the executable. The model data, the EXL3 maps and their descriptors and the storage profiles of v0.0.8-alpha are
+unchanged, and its serve commands still parse, but a PP5 command now also takes the axis base's settings it does not
+give: the R5 layout, the draft session acceptance, the pipeline schedule and, on serve,
+`--prefill_prompt_chunks=1`. v0.0.8-alpha's recipe is its
+original balanced command (the v0.0.8-alpha tag's SERVER_PROFILE_COMMANDS.json: L4, `--draft_block=5
+--draft_positions=5`) with `--draft_session_acceptance=0 --pipeline_order=oldest --pipeline_arrival=queued
+--prefill_prompt_chunks=0`. A TP4_EXL3
+`--concurrency=multiple` serve now orders prompts with `--prefill_order=3`; `--prefill_order=2` gives v0.0.8-alpha's.
+
+### Limits
+- Beta software. The exact profile stays bounded to one session of 512 tokens. Vision is experimental. The README's
+  comparison tables give Anemone's columns as measured on 1 Dec 2026 with the documented balanced commands and the 5-6
+  Nov protocols, the CMPs at 150 W (the 6 Nov runs set 180 W): TP4_EXL3 measures 5-7 % under its 6 Nov numbers, and at
+  150 W the 6 Nov executable on its own commands gives the same Fraser and cold-nine numbers within 1 % in the same
+  window and the same donor decode within 1 % as every later release (the matrix's V12); the peers keep their dates.
+  Original exact's C1 decode keeps its 6 Nov measurement.
+- PP5's R5 layout prefills the donor's 24-38K-token cold prompts 1-3 % slower than v0.0.8-alpha's L4 (3995-4031 against
+  4117 tok/s on the release's executable, 65,536 x 8, 150 W): the trade for its 256K and 1M prefill (1.19x and 1.43x);
+  `--focus=decode` keeps L4.
+- The 2.68 bpw EXL3 map serves only on `--exl3_unrated_map=1`; its golden numbers are recorded, not a quality claim. Its
+  default `--session_slots=max` at 1M (2 x 1M) is unmeasured, has no served bound and runs the same ring kernel as
+  TP4_PRO: give `--session_slots=1` at 1M until v0.0.10.
+- TP4_PRO serves at most 6 sessions and 1.5M session tokens in all, and refuses a start whose card 0 keeps under 1280
+  MiB after the arenas. Its memory fits 2 sessions of 1M, 3 of 512K, 7 of 256K and 13 of 128K; the bound gives 1, 3, 6
+  and 6. Card 0's free memory after the arenas, before the step graphs, at `--session_slots=max`:
+
+  | TP4_PRO plan | Card 0 free (MiB) | Served |
+  | --- | ---: | --- |
+  | 1 x 1M | 3723 | served (Fraser C1, a 256K needle) |
+  | 3 x 512K | 1891 | served, every slot busy |
+  | 6 x 256K | 1535 | served, every slot busy |
+  | 6 x 128K (the cap) | 3937 | served, every slot busy |
+  | 12 x 128K (the token bound alone) | 819 | faulted on the first requests |
+  | 7 x 256K (memory, unbounded) | 615 | faulted under 7 concurrent requests |
+  | 2 x 1M (memory, unbounded) | 403 | faulted on the first request |
+  | 6 x 256K beside 600 MiB of another program on every card | 634 | refused at startup (the floor) |
+
+  Served means every slot busy at once (short Fraser streams in the lower slots and a needle of 90 % of the context in
+  the highest, then Fraser at C = the slots); a fault is `CUDA_ERROR_LAUNCH_FAILED` on card 0 on the first request, and
+  under compute-sanitizer (2 x 1M) a trap in the kernel `exact_ring`
+  (`source/engine/library/rings/kernel_exact_ring.cu`) at the status check after the ring, block 0, threads 96 and up.
+  The cause is not known yet, a debt for v0.0.10. TP4_EXL3 runs the same ring kernel in its BF16 modes and has neither
+  the cap nor the floor: its low-headroom plans are unmeasured (see the 2.68 bpw map above).
+- TP4_EXL3's default (a serve without axis flags) runs one session at a time (its THIN recipe): at the default 1M
+  context only one session fits. Several sessions at a shorter context need `--concurrency=multiple` with
+  `--session_slots=8` (its BATCH set applies at exactly 8 slots): on the 5-6 Nov donor decode at 65,536 x 8, eight
+  structured streams gave 309.6 tok/s in all on the default (39.0 a stream, as one stream at a time) against 866.1 tok/s
+  with `--concurrency=multiple` on the release's executable; one stream 313-320 tok/s either way. v0.0.8-alpha's default
+  is the same (310.2 tok/s).
+- First token: the default recipe's Fraser C1 first token is 0.90x of v0.0.8-alpha's (1533 against 1374 ms, the mean of
+  its two runs) and its C4 first token 0.95x (4643 against 4434 ms), from the R5 layout and the schedule (every draft
+  alike); `--focus=prefill`'s C1 first token is 0.91x, its C4 0.94x and its C6 0.99x; `--focus=decode` keeps L4's (C1
+  1355 ms, C4 4190 ms). Retirement by mark is measured only with large side
+  copies; `--side_copies=all` is not measured on the cards (its same-bits class is by design).
+- Identity was checked on 2,664-token prompts with 2,048 generated tokens; the 256K, 4 x 128K and 1M outputs were
+  checked by their needle answers only.
+- Known gaps: 18 static-analysis findings, all known since v0.0.8-alpha, remain in 6 quality-check programs under
+  `tests/check_cases/quality/`, a folder the analysis does not yet cover. The engine's CUDA-graph backend is card-tested
+  only on the model's own kernel. `--original_head_offload` plans on the L4 layout alone.
+
+### Known debts (for v0.0.10)
+- TP4_EXL3 serves one session at a time unless `--concurrency=multiple` is given with exactly 8 slots (see the Limits):
+  it should choose batching by itself when more than one session is configured.
+- The draft block is fixed per recipe (5 by default, 7 an option): block 7 is faster on code and long outputs and
+  slower on structured ones, so the block should adapt to the session's measured acceptance.
+- TP4_PRO's fault when card 0 keeps under about 1 GiB after the arenas (see the Limits): its cause is not known yet; the
+  cap and the floor keep a serve out of it.
+- The served-count refusal (`refused: --session_slots: ...`) exits with status 1 and a second `the step "plan TP2 shards
+  and state" failed` line; it should be refused at parse (the count and the context are known) with status 2.
+- The four pipeline schedule knobs are accepted without a word where they are inert (the TP splits, pipeline depth 1,
+  BATCH, `--tp_pipeline_overlap`); a startup line should say so.
+- A side-copies mailbox that finds no card memory falls back to the card's stream, as documented, but the failed
+  allocation also prints a CUDA failure line; the engine's failure line says "the server answers no more requests" under
+  generate too.
+- A side download into page-locked staging registers no reader of the block, so a teardown after a card's timeout with
+  side copies on could reclaim a block a queued copy still writes.
+- The index scan's card test runs no group of four rows of one session (the shared key tile); end-to-end identity covers
+  it.
+- After a pipeline failure, a card worker drains its card without waiting for a mirror-sync borrower of that card.
+- Two benchmark-harness items of v0.0.8-alpha's hot-path proof stay open: a +5 ns reading per call of the answer
+  reference in one probe (at most 0.94 parts per million of a token's time), and a probe whose plant does too little
+  work to resolve below 0.5 ns per token.
+
+### Release check
+The release's executable was checked on the reference machine before the tag, on 30 Nov and 1 Dec 2026.
+- **CPU:** every commit since v0.0.8-alpha built fresh in release, debug, thread and profile with the kernels (1,225
+  programs and kernel modules each), with no diagnostic and every goal made (30 Nov), and so did the 1 Dec fix of the
+  axis tables (1 Dec: 1,225 each, no diagnostic, the tree clean). At the release source, every part of `make check`
+  passed: the lints, the header check (3 x 292), cppcheck and clang-tidy in the three hook combinations with nothing
+  found, the layering, the no-model and second-model builds, every host suite in the four builds (728 runs; the axes
+  test 540 rows and 2,041 cases in each), the python tests, the release audit and the self test. The check cases hold
+  v0.0.8-alpha's 18 findings, all known since v0.0.8-alpha, and no new one. The release executable built fresh at the
+  release source (SHA-256 prefix df0a13c1) is the one the Measured table and the identity, 1M-session and Fraser rows
+  ran on; every other row names the build it ran on (VALIDATION.md compares them). Every documented serve command passes
+  the parser (6 of 6).
+- **Card tests:** every card test program, each run alone on the cards (the six one-card tests on each card in turn), on
+  the release candidate before the fix round's changes (executable SHA-256 prefix ed620c5d): release, profile and debug
+  60 of 60 each. Under compute-sanitizer (memcheck) over the profile build, 59 programs (the linear gate's test left
+  out, as `make card_tests` leaves it), with 0 sanitizer errors; 7 official replay tests skip without their fixture in
+  every mode (they compare nothing and say so), and the 2 backend tests' check that a closed card's memory is free again
+  is skipped under compute-sanitizer, whose own memory on the card it would count (its `--leak-check full` finds 0 bytes
+  of theirs left). At the release candidate's source, `make card_tests` as written passes for every card test the fix
+  round changed: the two backend tests, and the two trunk tests on each class-80 card alone with its PCI address, in
+  release, profile and debug; then under compute-sanitizer with the 7 replay tests, 0 sanitizer errors. The 1 Dec fix
+  changes the axis tables' data alone, no kernel and no card test.
+- **Identity:** three fixed-nonce Fraser T=0 requests at 524,288 tokens a session against v0.0.8-alpha's release
+  executable: on the release executable, PP5's default recipe 3/3 (and the image chat golden request answers as
+  v0.0.8-alpha did) and `--focus=prefill` 3/3; on the build before the base took session acceptance 6 (prefix acf28054,
+  whose rows for these are the release's), `--focus=decode`, TP4_PRO and TP4_EXL3 (the 2.9 bpw map) 3/3 each, and
+  TP4_EXL3 `--concurrency=multiple` at 65,536 x 8 (prefill order 3) 3/3 against v0.0.8-alpha's same serve. Identity was
+  checked on 2,664-token prompts with 2,048 generated tokens; every donor decode text of the regression hunt and the
+  draft A/B was the same as well.
+- **TP sessions:** on the release candidate's executable (SHA-256 prefix bd0bd87e, whose TP4_PRO rows are the
+  release's), TP4_PRO with `--session_slots=max` served 6 x 256K with every slot busy at once (Fraser T=0 streams of
+  2,048 tokens in slots 0 to 4 and a 245,631-token needle in slot 5, its passphrase found; then Fraser at C6, 3
+  batches), card 0 keeping 1535 MiB free after the arenas, with no failure line. 3 x 512K and 6 x 128K served the same
+  way on the build before its last change (prefix bc765b5e), and beside 600 MiB of another program on every card that
+  build refused its start at 6 x 256K before any request (`refused: card 0 keeps 634 MiB free after the arenas, below
+  the 1280 MiB ...`). On the release candidate before the fix round (prefix ed620c5d), at 1M TP4_PRO starts 1 session
+  and says why (`session slots: max: 2 of 1048576 tokens fit, this GPU split serves 1`), serves a 256K-token prompt (the
+  needle found) and Fraser C1 3/3, and `--session_slots=2` at 1M is refused at startup. TP4_EXL3 (2.9 bpw) serves its
+  one 1M session: a 256K-token prompt (the needle found, 3932 tok/s, on a pre-release build, prefix 0e5fe7b7) and Fraser
+  C1 3/3.
+- **1M sessions:** on a PP5 serve of the release executable (SHA-256 prefix df0a13c1) with `--session_slots=max`,
+  `--context_tokens=1048576`, `--generated_tokens=1048576`, `--temperature=1` and `--top_p=1` (the requests at T=0), the
+  startup fit admitted 6 session slots of 1,048,576 tokens each. Served: one fresh 1M-token session, the needle found,
+  prefill 4336 tok/s (1,022,970 prompt tokens), decode 91.5 tok/s over 1,024 tokens; four at once, all 4 needles found,
+  prefill 4383 tok/s in all (about 1096 tok/s each; 4,091,856 prompt tokens in 934 s), decode 266.8 tok/s in all.
+- **Speed:** the table under Measured, on the release executable (SHA-256 prefix df0a13c1), v0.0.8-alpha's release
+  executable (prefix b35b9768) run first and last.
+- **Fraser:** the release executable (SHA-256 prefix df0a13c1) with `--context_tokens=524288` and
+  `--generated_tokens=524288`, T=0, thinking off, 2,048 tokens, 1 user, 10 repetitions: median 176.8 tok/s, best 181.4
+  tok/s; v0.0.8-alpha's release executable (prefix b35b9768) in the same lease: median 175.35 tok/s, best 179.1 tok/s;
+  v0.0.9-beta runs at 1.01 times its speed (the release candidate, drafting block 7: 185.65 against 175.0).
+
 ## v0.0.8-alpha
 
 Anemone v0.0.8-alpha completes the reorganisation of the code that separates the engine from the model. The engine reaches the model

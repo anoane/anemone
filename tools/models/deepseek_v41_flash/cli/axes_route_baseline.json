@@ -2,7 +2,7 @@
   "SPDX_License_Identifier": "AGPL-3.0-or-later",
   "schema": 2,
   "source_commit": "5ea26e720c79f85f0d78d8c62a6a3324243756d5",
-  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: the per-split run of 9 Nov 2026). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them.",
+  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: the per-split run of 9 Nov 2026). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them. Re-recorded at v0.0.9-beta (30 Nov 2026): PP5's base takes the balanced recipe's measured settings over its route (the R5 layout, the draft set of session acceptance 6, draft block 7 and 7 positions, the diagonal order and the arrival gate on front steps), focus=decode adds its recipe's L4 layout and focus=prefill its recipe's Z8 layout and schedule (route arms balanced_r5, decode_l4, prefill_z8; PP5 at pipeline depth 5 with 6 serving slots at 1M, outputs identical to v0.0.8-alpha's release executable's). Each row this changed keeps its v0.0.8 values under v008 and names v009_basis: the arm whose measured recipe it is (concurrency=balanced rows), or unmeasured (concurrency=single, whose 6 rows clamp the draft block; concurrency=multiple, the depth-8 recipe under the base's schedule and the focus layouts). PP5's base also serves with prompt chunks (--prefill_prompt_chunks=1, 30 Nov 2026): the same 96 rows take their new signature, keep their v0.0.8 values and v009_basis, and name v009_serve_basis: prompt_chunks_r5 (the base rows, R5), prompt_chunks_l4 (focus=decode, L4) or unmeasured (focus=prefill's Z8, concurrency single and multiple).",
   "rows": [
     {
       "split": "pp5",
@@ -193,9 +193,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+      "route_sha256": "ed591116c108617987b7356bc8e57b1634c4d1ebf760320989c0276bd40cb1ef",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -224,7 +224,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -235,9 +245,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+      "route_sha256": "ed591116c108617987b7356bc8e57b1634c4d1ebf760320989c0276bd40cb1ef",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -266,7 +276,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -277,7 +297,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "8fbeae86ee623900ebab48ae8c1df6b66bfd6b0da6471ed42dc33c6f4255f4f6",
+      "route_sha256": "49be4b755e16049a1e876f815738076a37aa0339619dea4fdb9ef4bcd34076f6",
       "session_values": [
         "6",
         null
@@ -308,7 +328,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "8fbeae86ee623900ebab48ae8c1df6b66bfd6b0da6471ed42dc33c6f4255f4f6",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -319,9 +349,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+      "route_sha256": "6113a6052e3f7d4b07ed38c603a0fee0854c4d80452811d4ec7c19f2e01ecaf2",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -350,7 +380,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -361,7 +401,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+      "route_sha256": "c10a42cf18683fd976cb4e44b95de02a98c1c82b26dcba442d0a2d4532cf1440",
       "session_values": [
         "0",
         "0"
@@ -383,7 +423,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -394,7 +444,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+      "route_sha256": "c10a42cf18683fd976cb4e44b95de02a98c1c82b26dcba442d0a2d4532cf1440",
       "session_values": [
         "0",
         "0"
@@ -416,7 +466,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -427,7 +487,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "dbc2954c070589cd94267d4778fab3f0632a7b2a0ca37b82f50b37fb7dcc792d",
+      "route_sha256": "7ca009c6de69f71007b6e906835d402d56b1f65e106acad0254772316462b108",
       "session_values": [
         "6",
         "6"
@@ -449,7 +509,17 @@
           "6"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "dbc2954c070589cd94267d4778fab3f0632a7b2a0ca37b82f50b37fb7dcc792d",
+        "session_values": [
+          "6",
+          "6"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -460,7 +530,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+      "route_sha256": "8ea617b1be9dc9f6d622f1a01c3426d46b9dfbb0b91e81a78fa1795af10dd1e0",
       "session_values": [
         "0",
         "0"
@@ -482,7 +552,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -493,9 +573,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+      "route_sha256": "dac0f3b87c2509f23cdbdbcabc2f8ba59cd3d40b66dbae24043c428d6894282a",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -524,7 +604,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5"
     },
     {
       "split": "pp5",
@@ -535,9 +625,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+      "route_sha256": "dac0f3b87c2509f23cdbdbcabc2f8ba59cd3d40b66dbae24043c428d6894282a",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -566,7 +656,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5"
     },
     {
       "split": "pp5",
@@ -577,7 +677,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "1e325165ce9fb84e71551b0cd2d81dbe11f2ab1b7d9a17495191ae582896ffb5",
+      "route_sha256": "e71b7d7ae5b6d90ab1be23a93f9434b78644f94a6aff82d74f1e2979c2600645",
       "session_values": [
         "6",
         null
@@ -608,7 +708,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "1e325165ce9fb84e71551b0cd2d81dbe11f2ab1b7d9a17495191ae582896ffb5",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "decode_l4",
+      "v009_serve_basis": "prompt_chunks_l4"
     },
     {
       "split": "pp5",
@@ -619,9 +729,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+      "route_sha256": "703839b425353b231651527794529ac13e656060ebcb59b0eb74d41550f77fc7",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -650,7 +760,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "prefill_z8",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -661,9 +781,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+      "route_sha256": "ed591116c108617987b7356bc8e57b1634c4d1ebf760320989c0276bd40cb1ef",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -692,7 +812,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -703,9 +833,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+      "route_sha256": "ed591116c108617987b7356bc8e57b1634c4d1ebf760320989c0276bd40cb1ef",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -734,7 +864,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -745,7 +885,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "8fbeae86ee623900ebab48ae8c1df6b66bfd6b0da6471ed42dc33c6f4255f4f6",
+      "route_sha256": "49be4b755e16049a1e876f815738076a37aa0339619dea4fdb9ef4bcd34076f6",
       "session_values": [
         "6",
         null
@@ -776,7 +916,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "8fbeae86ee623900ebab48ae8c1df6b66bfd6b0da6471ed42dc33c6f4255f4f6",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -787,9 +937,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+      "route_sha256": "6113a6052e3f7d4b07ed38c603a0fee0854c4d80452811d4ec7c19f2e01ecaf2",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -818,7 +968,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "ec7b53e767eb4e4ea53cf5d06538a95100be32cca184abdddb4dde25d41843e8",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -829,7 +989,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+      "route_sha256": "c10a42cf18683fd976cb4e44b95de02a98c1c82b26dcba442d0a2d4532cf1440",
       "session_values": [
         "0",
         "0"
@@ -851,7 +1011,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -862,7 +1032,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+      "route_sha256": "c10a42cf18683fd976cb4e44b95de02a98c1c82b26dcba442d0a2d4532cf1440",
       "session_values": [
         "0",
         "0"
@@ -884,7 +1054,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -895,7 +1075,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "dbc2954c070589cd94267d4778fab3f0632a7b2a0ca37b82f50b37fb7dcc792d",
+      "route_sha256": "7ca009c6de69f71007b6e906835d402d56b1f65e106acad0254772316462b108",
       "session_values": [
         "6",
         "6"
@@ -917,7 +1097,17 @@
           "6"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "dbc2954c070589cd94267d4778fab3f0632a7b2a0ca37b82f50b37fb7dcc792d",
+        "session_values": [
+          "6",
+          "6"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -928,7 +1118,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+      "route_sha256": "8ea617b1be9dc9f6d622f1a01c3426d46b9dfbb0b91e81a78fa1795af10dd1e0",
       "session_values": [
         "0",
         "0"
@@ -950,7 +1140,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "3837bb567061321d3551a59a608353fefef1abf6427207f5ddf8d96d6471be4c",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -961,9 +1161,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+      "route_sha256": "dac0f3b87c2509f23cdbdbcabc2f8ba59cd3d40b66dbae24043c428d6894282a",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -992,7 +1192,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5"
     },
     {
       "split": "pp5",
@@ -1003,9 +1213,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+      "route_sha256": "dac0f3b87c2509f23cdbdbcabc2f8ba59cd3d40b66dbae24043c428d6894282a",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -1034,7 +1244,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5"
     },
     {
       "split": "pp5",
@@ -1045,7 +1265,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "1e325165ce9fb84e71551b0cd2d81dbe11f2ab1b7d9a17495191ae582896ffb5",
+      "route_sha256": "e71b7d7ae5b6d90ab1be23a93f9434b78644f94a6aff82d74f1e2979c2600645",
       "session_values": [
         "6",
         null
@@ -1076,7 +1296,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "1e325165ce9fb84e71551b0cd2d81dbe11f2ab1b7d9a17495191ae582896ffb5",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "decode_l4",
+      "v009_serve_basis": "prompt_chunks_l4"
     },
     {
       "split": "pp5",
@@ -1087,9 +1317,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+      "route_sha256": "703839b425353b231651527794529ac13e656060ebcb59b0eb74d41550f77fc7",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage1": {
@@ -1118,7 +1348,17 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "16e30c921473d8d1592f29d366205ac0d0e46df7ef49daf3492941e99fe9d311",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "prefill_z8",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1309,9 +1549,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1331,7 +1571,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1342,9 +1601,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1364,7 +1623,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1375,7 +1653,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
       "session_values": [
         "6",
         null
@@ -1406,7 +1684,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "263df69b0a3e15db54bd30bf51fb06169d2e4490a21d1763a37b35bcba2d7c81",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1417,9 +1714,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1439,7 +1736,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "c46824565d97e83a29836885fd2478e884755b52569ba48bb52b1841f3c5099d",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1450,7 +1766,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -1463,7 +1779,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1474,7 +1800,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -1487,7 +1813,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1498,7 +1834,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+      "route_sha256": "2e5c326aa786ab2f508fb32a9d2de67167f8ecca4e9d27011f2d00e752b0e5e4",
       "session_values": [
         "6",
         "6"
@@ -1520,7 +1856,17 @@
           "6"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+        "session_values": [
+          "6",
+          "6"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1531,7 +1877,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "c95c97cf18950962490f855794b669cef26e4ae818fd03c8ad96c207a5583352",
       "session_values": [
         "0",
         "0"
@@ -1544,7 +1890,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1555,9 +1911,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1577,7 +1933,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -1588,9 +1963,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1610,7 +1985,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -1621,7 +2015,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
       "session_values": [
         "6",
         null
@@ -1652,7 +2046,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "decode_l4",
+      "v009_serve_basis": "prompt_chunks_l4",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "5edf270d21b82707791cf019a889cd54a5c31c8ad146d57c3f52277a33604068",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1663,9 +2076,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1685,7 +2098,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "prefill_z8",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "38b45b26e6033ea5fbe912fc490f8c201d4ffe1799179c2bb8367dbb64e7aa5e",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1696,9 +2128,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1718,7 +2150,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1729,9 +2180,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1751,7 +2202,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1762,7 +2232,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
       "session_values": [
         "6",
         null
@@ -1793,7 +2263,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "263df69b0a3e15db54bd30bf51fb06169d2e4490a21d1763a37b35bcba2d7c81",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1804,9 +2293,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1826,7 +2315,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "c46824565d97e83a29836885fd2478e884755b52569ba48bb52b1841f3c5099d",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1837,7 +2345,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -1850,7 +2358,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1861,7 +2379,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -1874,7 +2392,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1885,7 +2413,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+      "route_sha256": "2e5c326aa786ab2f508fb32a9d2de67167f8ecca4e9d27011f2d00e752b0e5e4",
       "session_values": [
         "6",
         "6"
@@ -1907,7 +2435,17 @@
           "6"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+        "session_values": [
+          "6",
+          "6"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1918,7 +2456,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "c95c97cf18950962490f855794b669cef26e4ae818fd03c8ad96c207a5583352",
       "session_values": [
         "0",
         "0"
@@ -1931,7 +2469,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1942,9 +2490,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1964,7 +2512,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -1975,9 +2542,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -1997,7 +2564,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -2008,7 +2594,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
       "session_values": [
         "6",
         null
@@ -2039,7 +2625,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "decode_l4",
+      "v009_serve_basis": "prompt_chunks_l4",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "5edf270d21b82707791cf019a889cd54a5c31c8ad146d57c3f52277a33604068",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2050,9 +2655,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2072,7 +2677,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "prefill_z8",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "38b45b26e6033ea5fbe912fc490f8c201d4ffe1799179c2bb8367dbb64e7aa5e",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2263,9 +2887,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2285,7 +2909,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2296,9 +2939,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2318,7 +2961,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2329,7 +2991,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
       "session_values": [
         "6",
         null
@@ -2360,7 +3022,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "263df69b0a3e15db54bd30bf51fb06169d2e4490a21d1763a37b35bcba2d7c81",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2371,9 +3052,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2393,7 +3074,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "c46824565d97e83a29836885fd2478e884755b52569ba48bb52b1841f3c5099d",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2404,7 +3104,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -2417,7 +3117,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2428,7 +3138,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -2441,7 +3151,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2452,7 +3172,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+      "route_sha256": "2e5c326aa786ab2f508fb32a9d2de67167f8ecca4e9d27011f2d00e752b0e5e4",
       "session_values": [
         "6",
         "6"
@@ -2474,7 +3194,17 @@
           "6"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+        "session_values": [
+          "6",
+          "6"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2485,7 +3215,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "c95c97cf18950962490f855794b669cef26e4ae818fd03c8ad96c207a5583352",
       "session_values": [
         "0",
         "0"
@@ -2498,7 +3228,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2509,9 +3249,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2531,7 +3271,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -2542,9 +3301,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2564,7 +3323,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -2575,7 +3353,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
       "session_values": [
         "6",
         null
@@ -2606,7 +3384,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "decode_l4",
+      "v009_serve_basis": "prompt_chunks_l4",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "5edf270d21b82707791cf019a889cd54a5c31c8ad146d57c3f52277a33604068",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2617,9 +3414,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2639,7 +3436,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "prefill_z8",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "38b45b26e6033ea5fbe912fc490f8c201d4ffe1799179c2bb8367dbb64e7aa5e",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2650,9 +3466,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2672,7 +3488,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2683,9 +3518,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2705,7 +3540,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2716,7 +3570,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
       "session_values": [
         "6",
         null
@@ -2747,7 +3601,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "263df69b0a3e15db54bd30bf51fb06169d2e4490a21d1763a37b35bcba2d7c81",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2758,9 +3631,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2780,7 +3653,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "c46824565d97e83a29836885fd2478e884755b52569ba48bb52b1841f3c5099d",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2791,7 +3683,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -2804,7 +3696,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2815,7 +3717,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -2828,7 +3730,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2839,7 +3751,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+      "route_sha256": "2e5c326aa786ab2f508fb32a9d2de67167f8ecca4e9d27011f2d00e752b0e5e4",
       "session_values": [
         "6",
         "6"
@@ -2861,7 +3773,17 @@
           "6"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+        "session_values": [
+          "6",
+          "6"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2872,7 +3794,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "c95c97cf18950962490f855794b669cef26e4ae818fd03c8ad96c207a5583352",
       "session_values": [
         "0",
         "0"
@@ -2885,7 +3807,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2896,9 +3828,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2918,7 +3850,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -2929,9 +3880,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -2951,7 +3902,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -2962,7 +3932,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
       "session_values": [
         "6",
         null
@@ -2993,7 +3963,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "decode_l4",
+      "v009_serve_basis": "prompt_chunks_l4",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "5edf270d21b82707791cf019a889cd54a5c31c8ad146d57c3f52277a33604068",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3004,9 +3993,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -3026,7 +4015,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "prefill_z8",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "38b45b26e6033ea5fbe912fc490f8c201d4ffe1799179c2bb8367dbb64e7aa5e",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3757,9 +4765,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -3779,7 +4787,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3790,9 +4817,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -3812,7 +4839,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3823,7 +4869,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
       "session_values": [
         "6",
         null
@@ -3854,7 +4900,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "263df69b0a3e15db54bd30bf51fb06169d2e4490a21d1763a37b35bcba2d7c81",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3865,9 +4930,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -3887,7 +4952,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "c46824565d97e83a29836885fd2478e884755b52569ba48bb52b1841f3c5099d",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3898,7 +4982,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -3911,7 +4995,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3922,7 +5016,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -3935,7 +5029,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3946,7 +5050,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+      "route_sha256": "2e5c326aa786ab2f508fb32a9d2de67167f8ecca4e9d27011f2d00e752b0e5e4",
       "session_values": [
         "6",
         "6"
@@ -3968,7 +5072,17 @@
           "6"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+        "session_values": [
+          "6",
+          "6"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3979,7 +5093,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "c95c97cf18950962490f855794b669cef26e4ae818fd03c8ad96c207a5583352",
       "session_values": [
         "0",
         "0"
@@ -3992,7 +5106,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4003,9 +5127,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -4025,7 +5149,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -4036,9 +5179,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -4058,7 +5201,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -4069,7 +5231,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
       "session_values": [
         "6",
         null
@@ -4100,7 +5262,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "decode_l4",
+      "v009_serve_basis": "prompt_chunks_l4",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "5edf270d21b82707791cf019a889cd54a5c31c8ad146d57c3f52277a33604068",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4111,9 +5292,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -4133,7 +5314,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "prefill_z8",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "38b45b26e6033ea5fbe912fc490f8c201d4ffe1799179c2bb8367dbb64e7aa5e",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4144,9 +5344,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -4166,7 +5366,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4177,9 +5396,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -4199,7 +5418,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7ca2fda838407fc8299c661f11aec6c2f7f1ba9b2f5e627dd05af3d14d70a581",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4210,7 +5448,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
       "session_values": [
         "6",
         null
@@ -4241,7 +5479,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "0082b4b7ddd9f180af82a05a0a13374a5f497fc5ce614aa4b1a1359d41d035f8",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "263df69b0a3e15db54bd30bf51fb06169d2e4490a21d1763a37b35bcba2d7c81",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4252,9 +5509,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -4274,7 +5531,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "cc10b92883f7b82b1a38d2b86d954e3b0ef34417927cdd4f95cbd9b932a32812",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "c46824565d97e83a29836885fd2478e884755b52569ba48bb52b1841f3c5099d",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4285,7 +5561,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -4298,7 +5574,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4309,7 +5595,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "b1aa6f971c00a5fe4b112da33ff9baad43e517beda96104c23d4381b8938ca63",
       "session_values": [
         "0",
         "0"
@@ -4322,7 +5608,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4333,7 +5629,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+      "route_sha256": "2e5c326aa786ab2f508fb32a9d2de67167f8ecca4e9d27011f2d00e752b0e5e4",
       "session_values": [
         "6",
         "6"
@@ -4355,7 +5651,17 @@
           "6"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4badc3142cee03bc8c415bf8eadc8db04084c113e94a3b4124d1e9877acad2b9",
+        "session_values": [
+          "6",
+          "6"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4366,7 +5672,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+      "route_sha256": "c95c97cf18950962490f855794b669cef26e4ae818fd03c8ad96c207a5583352",
       "session_values": [
         "0",
         "0"
@@ -4379,7 +5685,17 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "d9cf11b91de447654b7925d5a5e604d24e7b06fafd8646e81bdd189757117622",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v009_basis": "unmeasured",
+      "v009_serve_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4390,9 +5706,9 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -4412,7 +5728,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -4423,9 +5758,9 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -4445,7 +5780,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "balanced_r5",
+      "v009_serve_basis": "prompt_chunks_r5",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "f3acb431454d9affb9179126f0963712f37db52c81db0b13c595afb44e67af5f",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "draft_d56_r5"
     },
     {
       "split": "pp5",
@@ -4456,7 +5810,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
       "session_values": [
         "6",
         null
@@ -4487,7 +5841,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "faf4ba4cd6c4e107998235a3aff89499c5a82c8ae94e9aa9cd2064e3687376a0",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "v009_basis": "decode_l4",
+      "v009_serve_basis": "prompt_chunks_l4",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "5edf270d21b82707791cf019a889cd54a5c31c8ad146d57c3f52277a33604068",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4498,9 +5871,9 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
       "session_values": [
-        null,
+        "6",
         null
       ],
       "stage2": {
@@ -4520,7 +5893,26 @@
           null
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v008": {
+        "held": false,
+        "route_sha256": "4c62d499d2dd7b810fce3793ac03247521b554eea307d975d2c15dc319b0d6b6",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v009_basis": "prefill_z8",
+      "v009_serve_basis": "unmeasured",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "38b45b26e6033ea5fbe912fc490f8c201d4ffe1799179c2bb8367dbb64e7aa5e",
+        "session_values": [
+          "6",
+          null
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_pro",
@@ -8659,7 +10051,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+      "route_sha256": "ccdbc3b0c8eee5903c9900e5bb97f7fad71e170475ba76885fb0945d21c5349c",
       "session_values": [
         "0",
         "0"
@@ -8672,7 +10064,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -8683,7 +10084,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+      "route_sha256": "ccdbc3b0c8eee5903c9900e5bb97f7fad71e170475ba76885fb0945d21c5349c",
       "session_values": [
         "0",
         "0"
@@ -8696,7 +10097,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -8707,7 +10117,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "bb9b164da01c910b15435a02975eae8f51e72e3ce746675814de2b3b490c40e8",
+      "route_sha256": "276bd43fb7d68b0ad2389a892dbe9fd4c69ff3a01dd82c7961a196d5385ae955",
       "session_values": [
         "0",
         "0"
@@ -8720,7 +10130,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "bb9b164da01c910b15435a02975eae8f51e72e3ce746675814de2b3b490c40e8",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -8731,7 +10150,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+      "route_sha256": "ccdbc3b0c8eee5903c9900e5bb97f7fad71e170475ba76885fb0945d21c5349c",
       "session_values": [
         "0",
         "0"
@@ -8744,7 +10163,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -8983,7 +10411,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+      "route_sha256": "ccdbc3b0c8eee5903c9900e5bb97f7fad71e170475ba76885fb0945d21c5349c",
       "session_values": [
         "0",
         "0"
@@ -8996,7 +10424,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9007,7 +10444,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+      "route_sha256": "ccdbc3b0c8eee5903c9900e5bb97f7fad71e170475ba76885fb0945d21c5349c",
       "session_values": [
         "0",
         "0"
@@ -9020,7 +10457,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9031,7 +10477,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "bb9b164da01c910b15435a02975eae8f51e72e3ce746675814de2b3b490c40e8",
+      "route_sha256": "276bd43fb7d68b0ad2389a892dbe9fd4c69ff3a01dd82c7961a196d5385ae955",
       "session_values": [
         "0",
         "0"
@@ -9044,7 +10490,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "bb9b164da01c910b15435a02975eae8f51e72e3ce746675814de2b3b490c40e8",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9055,7 +10510,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+      "route_sha256": "ccdbc3b0c8eee5903c9900e5bb97f7fad71e170475ba76885fb0945d21c5349c",
       "session_values": [
         "0",
         "0"
@@ -9068,7 +10523,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "920512cb064f6a3b09fa7539b934e3e430aa1ad12e5bac02019c209a753b2af1",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9523,7 +10987,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+      "route_sha256": "57f263d47c33399ab62b4385086e6c2f1a04072f66b538d28c86635d9d21897a",
       "session_values": [
         "0",
         "0"
@@ -9536,7 +11000,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9547,7 +11020,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+      "route_sha256": "57f263d47c33399ab62b4385086e6c2f1a04072f66b538d28c86635d9d21897a",
       "session_values": [
         "0",
         "0"
@@ -9560,7 +11033,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9571,7 +11053,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "aebc1c5ecd887663a677972c26eb5158d90e8b1df33d44fcfd54771ce0006c1c",
+      "route_sha256": "c1a0147296530e498db9ded7f2a70c5255588406d847cd4312bc4b45c74f5030",
       "session_values": [
         "0",
         "0"
@@ -9584,7 +11066,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "aebc1c5ecd887663a677972c26eb5158d90e8b1df33d44fcfd54771ce0006c1c",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9595,7 +11086,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+      "route_sha256": "57f263d47c33399ab62b4385086e6c2f1a04072f66b538d28c86635d9d21897a",
       "session_values": [
         "0",
         "0"
@@ -9608,7 +11099,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9847,7 +11347,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+      "route_sha256": "57f263d47c33399ab62b4385086e6c2f1a04072f66b538d28c86635d9d21897a",
       "session_values": [
         "0",
         "0"
@@ -9860,7 +11360,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9871,7 +11380,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+      "route_sha256": "57f263d47c33399ab62b4385086e6c2f1a04072f66b538d28c86635d9d21897a",
       "session_values": [
         "0",
         "0"
@@ -9884,7 +11393,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9895,7 +11413,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "aebc1c5ecd887663a677972c26eb5158d90e8b1df33d44fcfd54771ce0006c1c",
+      "route_sha256": "c1a0147296530e498db9ded7f2a70c5255588406d847cd4312bc4b45c74f5030",
       "session_values": [
         "0",
         "0"
@@ -9908,7 +11426,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "aebc1c5ecd887663a677972c26eb5158d90e8b1df33d44fcfd54771ce0006c1c",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -9919,7 +11446,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+      "route_sha256": "57f263d47c33399ab62b4385086e6c2f1a04072f66b538d28c86635d9d21897a",
       "session_values": [
         "0",
         "0"
@@ -9932,7 +11459,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "9d0cbb47a84ef4625e6287839f09f0b380c22d4fbd30a9d3cbe8e310d4a4745d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -10387,7 +11923,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+      "route_sha256": "804df2c265374849b957be2dc9f9b33e31e0b4783fbd15572c876edda5ea632b",
       "session_values": [
         "0",
         "0"
@@ -10400,7 +11936,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -10411,7 +11956,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+      "route_sha256": "804df2c265374849b957be2dc9f9b33e31e0b4783fbd15572c876edda5ea632b",
       "session_values": [
         "0",
         "0"
@@ -10424,7 +11969,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -10435,7 +11989,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "c6ec69d0e54327e48650beaa214da2696403dcb014588b29ad7c3513b300121b",
+      "route_sha256": "7c7c2047af855b042e9d8fba70c418a548f7d592ef83d3f1aabdf20a8bc42d6f",
       "session_values": [
         "0",
         "0"
@@ -10448,7 +12002,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "c6ec69d0e54327e48650beaa214da2696403dcb014588b29ad7c3513b300121b",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -10459,7 +12022,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+      "route_sha256": "804df2c265374849b957be2dc9f9b33e31e0b4783fbd15572c876edda5ea632b",
       "session_values": [
         "0",
         "0"
@@ -10472,7 +12035,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -10711,7 +12283,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+      "route_sha256": "804df2c265374849b957be2dc9f9b33e31e0b4783fbd15572c876edda5ea632b",
       "session_values": [
         "0",
         "0"
@@ -10724,7 +12296,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -10735,7 +12316,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+      "route_sha256": "804df2c265374849b957be2dc9f9b33e31e0b4783fbd15572c876edda5ea632b",
       "session_values": [
         "0",
         "0"
@@ -10748,7 +12329,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -10759,7 +12349,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "c6ec69d0e54327e48650beaa214da2696403dcb014588b29ad7c3513b300121b",
+      "route_sha256": "7c7c2047af855b042e9d8fba70c418a548f7d592ef83d3f1aabdf20a8bc42d6f",
       "session_values": [
         "0",
         "0"
@@ -10772,7 +12362,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "c6ec69d0e54327e48650beaa214da2696403dcb014588b29ad7c3513b300121b",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -10783,7 +12382,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+      "route_sha256": "804df2c265374849b957be2dc9f9b33e31e0b4783fbd15572c876edda5ea632b",
       "session_values": [
         "0",
         "0"
@@ -10796,7 +12395,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "57302fb7033e876516f7509958568e2d4fc74cd6edcc6d1eb11238aa254cfbf3",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -11791,7 +13399,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+      "route_sha256": "3709d2f9cb09118403e8b4fec0f35bdec439950529293623fb2ac0ebab09ff0c",
       "session_values": [
         "0",
         "0"
@@ -11804,7 +13412,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "prefill_order3_batch"
     },
     {
       "split": "tp4_exl3",
@@ -11815,7 +13432,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+      "route_sha256": "3709d2f9cb09118403e8b4fec0f35bdec439950529293623fb2ac0ebab09ff0c",
       "session_values": [
         "0",
         "0"
@@ -11828,7 +13445,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -11839,7 +13465,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "7b60ca0f8cb802356570dd491b64086d33b46e5b53ff5f7224e130099c286898",
+      "route_sha256": "a33c8c2e1d4d353838d5b5f85a4c2679c615d0eefaddc765efccbf467b929389",
       "session_values": [
         "0",
         "0"
@@ -11852,7 +13478,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7b60ca0f8cb802356570dd491b64086d33b46e5b53ff5f7224e130099c286898",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -11863,7 +13498,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+      "route_sha256": "3709d2f9cb09118403e8b4fec0f35bdec439950529293623fb2ac0ebab09ff0c",
       "session_values": [
         "0",
         "0"
@@ -11876,7 +13511,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -12115,7 +13759,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+      "route_sha256": "3709d2f9cb09118403e8b4fec0f35bdec439950529293623fb2ac0ebab09ff0c",
       "session_values": [
         "0",
         "0"
@@ -12128,7 +13772,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "prefill_order3_batch"
     },
     {
       "split": "tp4_exl3",
@@ -12139,7 +13792,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+      "route_sha256": "3709d2f9cb09118403e8b4fec0f35bdec439950529293623fb2ac0ebab09ff0c",
       "session_values": [
         "0",
         "0"
@@ -12152,7 +13805,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -12163,7 +13825,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "7b60ca0f8cb802356570dd491b64086d33b46e5b53ff5f7224e130099c286898",
+      "route_sha256": "a33c8c2e1d4d353838d5b5f85a4c2679c615d0eefaddc765efccbf467b929389",
       "session_values": [
         "0",
         "0"
@@ -12176,7 +13838,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "7b60ca0f8cb802356570dd491b64086d33b46e5b53ff5f7224e130099c286898",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -12187,7 +13858,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+      "route_sha256": "3709d2f9cb09118403e8b4fec0f35bdec439950529293623fb2ac0ebab09ff0c",
       "session_values": [
         "0",
         "0"
@@ -12200,7 +13871,16 @@
           "0"
         ]
       },
-      "unbounded_basis": "unbounded_defaults"
+      "unbounded_basis": "unbounded_defaults",
+      "v009_draft7": {
+        "held": false,
+        "route_sha256": "10ae431fa8080b53828e460bae7d47271867f27ce20e657b374503e80af67ae8",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "fix_1dec_basis": "unmeasured"
     },
     {
       "split": "tp4_exl3",
@@ -12430,6 +14110,132 @@
       "route": "GPU split TP4_PRO, pipeline depth 2, serving slots 1 (recipe original_tp_serial2)",
       "outputs_identical": true,
       "scope": "Same-binary ABBA off/on/on/off, structured, code, prose at C1, donor protocol; off arm = the tuple code/balanced/<concurrency>/decode, on arm = the tuple plus the knobs."
+    },
+    "balanced_r5": {
+      "id": "The v0.0.9-beta balanced recipe (R&D, 29 Nov 2026)",
+      "phase": "the v0.0.9-beta balanced recipe R&D run of 29 Nov 2026",
+      "evidence_sha256": "bd1bcdd1a3566a818a5d57e4d66099b441b2232555454251682cd26eba0fd911",
+      "control_binary_sha256": "b35b97686d5e4ababf54703688332960c011e0ce08b7b2b0719891617bf9337f",
+      "candidate_binary_sha256": "3bfaa53708078ae5d98ef2b7b6065f6ffba3ab3c039cf700a231a6fb3bc285a5",
+      "source_commit": "541b2c959258e690de8625f74553a455b6cf0595",
+      "knobs": [
+        "--layout=R5",
+        "--draft_session_acceptance=6",
+        "--draft_block=7",
+        "--draft_positions=7",
+        "--pipeline_order=diagonal",
+        "--pipeline_arrival=front"
+      ],
+      "route": "GPU split PP5, pipeline depth 5, serving slots 6 (R5 layout, at 1M)",
+      "outputs_identical": true,
+      "scope": "Base row: 256K, 4x128K, Fraser C1/C4 and 1M prefill against v0.0.8-alpha's L4 (and C1/C4 against it with the draft set, same window), 6 sessions at 1M; identity 3/3 fixed Fraser T=0 inputs (evidence sha256 prefix 6f3ea66a); C4/C6 over two repeat runs."
+    },
+    "decode_l4": {
+      "id": "The v0.0.9-beta focus=decode recipe (R&D, 29 Nov 2026)",
+      "phase": "the v0.0.9-beta focus=decode recipe R&D run of 29 Nov 2026",
+      "evidence_sha256": "16c8949821eef55a52730c8f8a2581eddc215b42959659fc3d3ff2a36b01e9a4",
+      "control_binary_sha256": "b35b97686d5e4ababf54703688332960c011e0ce08b7b2b0719891617bf9337f",
+      "candidate_binary_sha256": "3bfaa53708078ae5d98ef2b7b6065f6ffba3ab3c039cf700a231a6fb3bc285a5",
+      "source_commit": "541b2c959258e690de8625f74553a455b6cf0595",
+      "knobs": [
+        "--layout=L4",
+        "--draft_session_acceptance=6",
+        "--draft_block=7",
+        "--draft_positions=7",
+        "--draft_policy=1",
+        "--pipeline_order=diagonal",
+        "--pipeline_arrival=front"
+      ],
+      "route": "GPU split PP5, pipeline depth 5, serving slots 6 (L4 layout, at 1M)",
+      "outputs_identical": true,
+      "scope": "focus=decode rows: the same measures as the balanced recipe's, on L4; identity 3/3 (evidence sha256 prefix 7dc467d1); C4/C6 over two repeat runs."
+    },
+    "prefill_z8": {
+      "id": "The v0.0.9-beta focus=prefill recipe (R&D, 29 Nov 2026)",
+      "phase": "the v0.0.9-beta focus=prefill recipe R&D run of 29 Nov 2026",
+      "evidence_sha256": "f9a499aa5c1ce502b94b23371d4106423028b9f2bf919959aef9e652e9c5f5ed",
+      "control_binary_sha256": "b35b97686d5e4ababf54703688332960c011e0ce08b7b2b0719891617bf9337f",
+      "candidate_binary_sha256": "bad0328a957e517523d063d6276664b16eec596e6d87b5f9d4ae21d8ee7554a7",
+      "source_commit": "18ee430d6d0c60d9a6411290c2964b7a9f0e39a6",
+      "knobs": [
+        "--layout=Z8",
+        "--draft_session_acceptance=6",
+        "--draft_block=7",
+        "--draft_positions=7",
+        "--pipeline_order=diagonal",
+        "--pipeline_arrival=all",
+        "--side_copies=large",
+        "--pipeline_retire=mark"
+      ],
+      "route": "GPU split PP5, pipeline depth 5, serving slots 6 (Z8 layout, at 1M)",
+      "outputs_identical": true,
+      "scope": "focus=prefill rows: 256K, 4x128K, Fraser C1/C4/C6 and 1M prefill against v0.0.8-alpha's L4, C1/C4/C6 against it with the draft set in the same window (evidence sha256 prefix 524dfaaa); identity 3/3 (evidence sha256 prefix d5753df3)."
+    },
+    "prompt_chunks_l4": {
+      "id": "Prompt chunks on PP5's L4 (R&D, 30 Nov 2026)",
+      "phase": "the prompt-chunks run on L4 of 30 Nov 2026, knob on against off",
+      "evidence_sha256": "7c4eb6c8199350cec85581677b37341442b69c990e41caba5790ea1353f20d63",
+      "control_evidence_sha256": "9bf1a01df020586904a9af3f0a4a30a64a548640bcf7fddddf1e53223ac19242",
+      "control_binary_sha256": "b35b97686d5e4ababf54703688332960c011e0ce08b7b2b0719891617bf9337f",
+      "candidate_binary_sha256": "027b188cfd3b0a3dc3a3d09c447b5b82b3071cf8dd646a0d80a8aee4030a1d33",
+      "knobs": [
+        "--layout=L4",
+        "--draft_session_acceptance=6",
+        "--draft_block=7",
+        "--draft_positions=7",
+        "--prefill_prompt_chunks=1"
+      ],
+      "route": "GPU split PP5, pipeline depth 5, serving slots 6 (L4 layout, at 1M)",
+      "outputs_identical": true,
+      "scope": "Every PP5 serve row: the same build with the knob off against on: Fraser C4 aggregate 432.4 -> 446.7 tok/s, C6 438.9 -> 463.5, C1 181.1 -> 174.1; 3 short Fraser prompts during a 262K prefill: their TTFT median/worst 55/62 s -> 5.6-6.3/6.5-6.8 s, the long prompt's 83 -> 95-102 s; identity 5/5 fixed Fraser T=0 inputs and the mixed texts identical; confirmed on R5."
+    },
+    "prompt_chunks_r5": {
+      "id": "Prompt chunks on PP5's base layout, R5 (R&D, 30 Nov 2026)",
+      "phase": "the prompt-chunks run on R5 of 30 Nov 2026, against v0.0.8-alpha with the draft set",
+      "evidence_sha256": "7e37937ff11e5a2d47f17adfddbdd2b527320f0f263b755dd164d9276f2ea2f2",
+      "control_evidence_sha256": "80b4b1acb60b8472f7cd88f6832260b9f12aa581d25c8eebadd79e935ae3bee6",
+      "control_binary_sha256": "b35b97686d5e4ababf54703688332960c011e0ce08b7b2b0719891617bf9337f",
+      "candidate_binary_sha256": "027b188cfd3b0a3dc3a3d09c447b5b82b3071cf8dd646a0d80a8aee4030a1d33",
+      "knobs": [
+        "--layout=R5",
+        "--draft_session_acceptance=6",
+        "--draft_block=7",
+        "--draft_positions=7",
+        "--prefill_prompt_chunks=1"
+      ],
+      "route": "GPU split PP5, pipeline depth 5, serving slots 6 (R5 layout, at 1M)",
+      "outputs_identical": true,
+      "scope": "The base rows (concurrency=balanced, focus balanced or ttft): against v0.0.8-alpha's release executable with the draft set, Fraser C1 187.4 against 171.8 tok/s, C6 aggregate 450.7 against 444.7, C4 403.5 against 441.1 (R5's known C4 cost); 3 short Fraser prompts during a 262K prefill: their TTFT median 5.5-5.7 s and worst 5.6-6.3 s (about 55 s without the knob), the long prompt's 80-83 s; identity 5/5 fixed Fraser T=0 inputs."
+    },
+    "draft_d56_r5": {
+      "id": "The PP5 base with draft block 5 and session acceptance 6 (D56, 1 Dec 2026)",
+      "phase": "the v0.0.9-beta draft A/B of 1 Dec 2026 (dab1-dab3, one window: D50 D76 D56 D70 D50, v0.0.8-alpha's default first and last)",
+      "evidence_sha256": "274c4b035d386d82e2237fc5278c19d5865894176e326e48478abd40d003f66d",
+      "control_binary_sha256": "b35b97686d5e4ababf54703688332960c011e0ce08b7b2b0719891617bf9337f",
+      "candidate_binary_sha256": "acf280549c6e3100d83a0ff69474403c29137f82389ef77cb0af497dd390dd66",
+      "source_commit": "e49611d81a8124a32119d78f582ef4852d57d15b",
+      "knobs": [
+        "--draft_block=5",
+        "--draft_positions=5",
+        "--draft_session_acceptance=6"
+      ],
+      "route": "GPU split PP5, the release executable's default with the draft given, serving slots 8 at 65,536 tokens and the most at 1M (R5 layout)",
+      "outputs_identical": true,
+      "scope": "Base row: against v0.0.8-alpha's default in one window, donor structured/code/prose C1 0.998x/1.087x/1.070x and C8 0.991x/1.071x/1.079x (65,536 x 8, one pass, 150 W CMPs), Fraser C1 1.005x, C4 1.040x, 4 x 128K decode 1.160x, 1M decode 1.131x (1M sessions), its first token 0.899x as on every draft (R5's); the draft set (block 7) 0.926x/0.913x on structured; drift of the repeated arms within 2.4 % but one cell; every structured donor text identical (sha256 prefix 4e4e24a20477, the 6 Nov one); identity 3/3 on 3 fixed Fraser T=0 inputs and the image on the D56 build."
+    },
+    "prefill_order3_batch": {
+      "id": "TP4_EXL3 concurrency=multiple with round-robin prefill order (1 Dec 2026)",
+      "phase": "the v0.0.9-beta regression hunt of 1 Dec 2026 (bx4, bx6)",
+      "evidence_sha256": "5667a27705a5c6574f0ded550cce3b87e1493130469886b1bb4a0d824b335b7b",
+      "control_binary_sha256": "bd0bd87e3aeeb47a9a9910b8e637ba450820b74d0b8a54a95f1d3b1eacbd923e",
+      "candidate_binary_sha256": "bd0bd87e3aeeb47a9a9910b8e637ba450820b74d0b8a54a95f1d3b1eacbd923e",
+      "source_commit": "45fa720b477578ca1746245164b51c69f81585b8",
+      "knobs": [
+        "--prefill_order=0"
+      ],
+      "route": "GPU split TP4_EXL3, BATCH (concurrency=multiple), serving slots 8 (at 65,536 tokens)",
+      "outputs_identical": true,
+      "scope": "The 5-6 Nov donor decode, structured C1 and C8, one pass, 150 W CMPs: C8 aggregate 869.4 tok/s (110.5 per stream) against 774.4-776.4 with --prefill_order=2 and 870.9 on the 6 Nov BATCH argv; prefill_first 0 and prefill_decode_rows 0 alone gave 774.7 / 775.6; every donor text identical (sha256 prefix 4e4e24a20477)."
     }
   },
   "route_measurements": [],

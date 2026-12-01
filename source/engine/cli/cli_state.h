@@ -93,6 +93,7 @@ extern bool pipeline_steps_defaulted;
 extern uint32_t session_slots, step_graphs, pipeline_steps, prefill_cone;
 extern bool session_slots_max;
 extern uint32_t tp_pipeline_overlap;
+extern uint32_t pipeline_order, pipeline_arrival, pipeline_retire, side_copies;
 extern uint32_t pro_emulation;
 extern enum cmp_order_code cmp_order;
 extern enum numerics_code numerics;
@@ -166,7 +167,10 @@ uint32_t slots_most(const struct slot_fit *fit,
 		    result_status *refusal_out);
 MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 					 uint64_t kept_free_bytes,
-					 uint32_t *unit_homes);
+					 uint32_t *unit_homes, uint32_t served);
+/* The sessions of limits' context the TP split serves (model_split_support's served_tokens_most at the context, at most
+ * its served_sessions_most), UINT32_MAX with no bound: what serve's fit passes tensor_plan_fit */
+uint32_t tensor_served_sessions(const struct program_limits *limits);
 MUST_CHECK result_status replicas_found_add(
 	const char (*found_paths)[REPLICA_PATH_CAPACITY], uint32_t found);
 /* Whether turbo load's search runs beside the copies serve was given (one or more since 17 Nov 2026): unless
@@ -191,7 +195,8 @@ MUST_CHECK result_status engram_steps_start_or_fall_back(void);
 int startup_placement_status(void);
 const char *single_session_defaults(const struct slot_fit *fit,
 				    const struct program_limits *limits);
-void sessions_fit_report(uint32_t most, const struct program_limits *limits,
+void sessions_fit_report(uint32_t most, uint32_t served,
+			 const struct program_limits *limits,
 			 const struct axis_choice *slots_unmet);
 bool sessions_refused(const struct slot_fit *fit,
 		      const struct program_limits *limits,
@@ -281,8 +286,8 @@ MUST_CHECK result_status head_banks_grown(struct model_plan *grown);
 MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
-#define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.8-alpha\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+#define PROGRAM_ATTRIBUTION_NOTICE                                                              \
+	"Anemone v0.0.9-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -431,7 +436,10 @@ void scheduling_usage(FILE *output);
 /* The usage a refused command line prints to stderr (cli_usage.c): capture's line while capturing, then every
  * command's, the model's pieces at their places */
 void wrong_usage(void);
+bool model_options_present(
+	void); /* the run's model has options: the cli can read them */
 void tp_queue_depth_report(void);
+void pipeline_schedule_report(void);
 void sessions_max_report(const struct program_limits *limits,
 			 const uint64_t *budget_bytes_of_card,
 			 const char *kept);

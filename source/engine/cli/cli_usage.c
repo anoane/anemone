@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cli_usage.c: the usage text a refused command line prints (run_program's usage branch, cut by its anchors; DESIGN_v2
- * section 7): the engine's pieces, and the model's at their places among them through its options part.
+ * cli_usage.c: the usage text a refused command line prints (run_program's usage branch, cut by its anchors): the
+ * engine's pieces, and the model's at their places among them through its options part.
  */
 #include <stdio.h>
 
@@ -28,6 +28,15 @@ static void model_usage_piece(enum model_usage_place place)
 
 void wrong_usage(void)
 {
+	/* A build with no model (make no_models), or a model without options, has no model's options or limits to
+	 * describe: what it can say. */
+	if (!model_options_present()) {
+		(void)fputs(
+			"usage: anemone load|generate|serve|capture [options] ...: this build carries no model whose"
+			" options it can read; a build with the model folders of source/models (make) runs them\n",
+			stderr);
+		return;
+	}
 	if (is_capturing)
 		(void)fputs(
 			"usage: anemone capture [generate's options and axis flags] --capture_golden=ROOT"
@@ -69,7 +78,7 @@ void wrong_usage(void)
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_BATCH_ROWS);
 	(void)fputs(
-		" [--batch_verifiers=V[,V..] --batch_step_us=0|US[,US..] (0: off; qualified BF16/DSpark5 menu"
+		" [--batch_verifiers=V[,V..] --batch_step_us=0|US[,US..] (0: off; qualified BF16/device-draft-5 menu"
 		" defaults for rows 8,8,12,12,16,24,32,48 / verifiers 1,2,2,4,4,4,8,8 when policy is omitted)]"
 		" [--batch_plan_ties=0|1 (default 0; 1: the plan verifies drafts of equal reach all or none;"
 		" drafts only)]",
@@ -169,7 +178,7 @@ void wrong_usage(void)
 		" [--prefill_first=0|1] [--draft_learned_acceptance=0|1 (default 1 for tp4_exl3, 0 elsewhere)]"
 		" [--draft_session_acceptance=0..11 (default 0)]"
 		" [--draft_start_economic=0|1 (default 1; 1: a"
-		" command's first DSpark round at the policy's depth, not a probe of one draft)]"
+		" command's first device-draft round at the policy's depth, not a probe of one draft)]"
 		" --speculative=0|1|2|3 (default 0; with --rows=2 or more) --draft=lookup|dspark|hybrid"
 		" --draft_block=5..7 (default 5)"
 		" --draft_positions=1..%u (default %u, at most --rows less 1)"
@@ -192,7 +201,7 @@ void wrong_usage(void)
 	(void)fprintf(
 		stderr,
 		" [serve: --session_slots=1..%u|max (default max: as many sessions as fit at the"
-		" context, no cap)"
+		" context, up to the split's served bound)"
 		" --queue_depth=1..%u (default %u)"
 		" --user_queue_depth=1..queue_depth (default half queue_depth, at least 1)"
 		" --draft_usage=none|compact|full (default compact)"

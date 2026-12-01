@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_option_texts.h: DeepSeek-V4.1-Flash's texts in the cli's help (P5d-lite; DESIGN_v2 section 4.8's
- * knob_help_preface and usage_lines): the cli prints each in its place, byte for byte as before.
+ * ds41f_option_texts.h: DeepSeek-V4.1-Flash's texts in the cli's help (model_options.h's knob_help_preface and
+ * usage_pieces): the cli prints each in its place, byte for byte as before.
  */
 #ifndef DS41F_OPTION_TEXTS_H
 #define DS41F_OPTION_TEXTS_H

@@ -16,7 +16,7 @@
 #define CONTEXT_MOST 4096u
 #define VOCABULARY 256u
 #define STOP_TOKEN \
-	2u /* its one stop token (ruling D6), the end token of its packs' description */
+	2u /* its one stop token, the end token of its packs' description */
 #define FORMAT_NAME "tst2m_format"
 #define REASONING_END "</think>"
 #define EFFORT_LOWEST 1u

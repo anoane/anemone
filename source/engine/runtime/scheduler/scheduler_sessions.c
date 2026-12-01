@@ -111,8 +111,7 @@ static void clone_advanced(struct inference_engine *engine,
 				   0
 	};
 	if (status == STATUS_DEVICE_ERROR || status == STATUS_TIMED_OUT) {
-		engine->failure = engine->failure == OK ? status :
-							  engine->failure;
+		engine_failure_note(engine, status);
 	}
 	engine->slot_read_leased[source] = false;
 	(void)pthread_mutex_unlock(&engine->lock);

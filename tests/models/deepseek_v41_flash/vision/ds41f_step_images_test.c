@@ -371,9 +371,9 @@ static void image_runtime_run(struct step_driver *driver,
 					      ended_work,
 			      "finished advancement has no work");
 }
-/* VALUE EQUIVALENCE (P24): the encoder's device record of a session's spans, byte for byte the record step_images_begin
- * uploaded before P5b.2f-s8 (struct ds41f_vision_session: the count, zeroed words, each span with its embedding row
- * index * DS41F_IMAGE_MAX_TOKENS, the rest zero), for every image count and assorted spans */
+/* VALUE EQUIVALENCE: the encoder's device record of a session's spans, byte for byte the record step_images_begin
+ * uploaded before the encoder moved to the model (struct ds41f_vision_session: the count, zeroed words, each span
+ * with its embedding row index * DS41F_IMAGE_MAX_TOKENS, the rest zero), for every image count and assorted spans */
 #define TEST_SPAN_SPACING \
 	3u /* an image's span this many images' tokens after the last's */
 #define TEST_SPAN_GROWTH 77u /* tokens each later image adds */

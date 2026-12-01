@@ -2699,7 +2699,7 @@ static void test_device_policy_and_refusals(void)
 }
 
 /* Policies, hybrid switching and release statistics run through real flights and the keyed fixture drafter.
- * The unique prompt first needs DSpark; its periodic continuation then supplies lookup matches. */
+ * The unique prompt first needs the device draft; its periodic continuation then supplies lookup matches. */
 static void test_policy_statistics(void)
 {
 	static struct generation_event reference[MOST_EVENTS],
@@ -2862,13 +2862,13 @@ static void test_policy_statistics(void)
 					       "draw rounds plus accepted = tokens");
 					expect(statistics.source[DRAFT_DEVICE]
 							       .rounds != 0,
-					       "DSpark handles the unique suffix");
+					       "the device draft handles the unique suffix");
 					expect((statistics.source[DRAFT_LOOKUP]
 							.rounds != 0) ==
 						       (hybrid != 0 &&
 							low_estimate),
-					       "lookup wins only against low DSpark estimates; structured DSpark "
-					       "keeps its rounds");
+					       "lookup wins only against low device-draft estimates; "
+					       "structured device drafting keeps its rounds");
 					if (hybrid != 0 && low_estimate) {
 						expect(statistics.source[DRAFT_DEVICE]
 									       .rounds >
@@ -2878,7 +2878,7 @@ static void test_policy_statistics(void)
 								       statistics.drawing_rounds /
 									       (policy.probe_rounds +
 										1u),
-						       "continuous lookup cannot starve periodic DSpark verification");
+						       "continuous lookup cannot starve device-draft verification");
 					}
 					uint64_t depth_rounds = 0,
 						 depth_proposals = 0;
@@ -3279,8 +3279,8 @@ static void test_session_position_policy(void)
 	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
-/* --draft_start_economic: a command's first DSpark round at the policy's depth, not a forced probe of one draft; the
- * events of plain decoding either way. */
+/* --draft_start_economic: a command's first device-draft round at the policy's depth, not a forced probe of one
+ * draft; the events of plain decoding either way. */
 static void test_start_economic(void)
 {
 	static struct generation_event reference[MOST_EVENTS],
@@ -3314,7 +3314,7 @@ static void test_start_economic(void)
 		const struct command_cursor *const cursor = &engine->cursors[0];
 		expect(economic != 0 ? cursor->live_probes == 0 :
 				       cursor->live_probes != 0,
-		       "the first DSpark round a probe without the knob, at the policy's depth with it");
+		       "the first device-draft round a probe without the knob, at the policy's depth with it");
 		test_serving_close();
 	}
     test_serving_set_start_economic(false);
@@ -3351,7 +3351,7 @@ static void test_device_draft_probe_intervals(void)
 						SPECULATIVE_ROWS,
 						TEST_MODEL_DRAFT_BLOCK);
 			context_text =
-				"bounded DSpark probes with and without continuous lookup";
+				"bounded device-draft probes with and without continuous lookup";
 			struct inference_engine *const engine =
 				drafting_engine(SPECULATIVE_CONTEXT, NULL);
 			if (engine != NULL) {
@@ -3379,11 +3379,11 @@ static void test_device_draft_probe_intervals(void)
 				       "first");
 				expect(statistics.source[DRAFT_DEVICE]
 						       .proposed[1] == 0,
-				       "unprofitable DSpark is refreshed and verified only at depth one");
+				       "an unprofitable device draft is refreshed and verified only at depth one");
 				expect((statistics.source[DRAFT_LOOKUP].rounds !=
 					0) == (hybrid != 0 &&
 					       policy.probe_rounds > 1u),
-				       "lookup yields every reserved DSpark round");
+				       "lookup yields every reserved device-draft round");
 			}
 			test_serving_close();
 		}
@@ -3422,7 +3422,7 @@ static void test_hybrid_match_length(void)
 			expect(statistics.source[DRAFT_DEVICE].rounds == 1 &&
 				       statistics.source[DRAFT_LOOKUP].rounds ==
 					       0,
-			       "the initial DSpark probe wins even when a two-token suffix qualifies");
+			       "the initial device-draft probe wins even when a two-token suffix qualifies");
 		}
 		test_serving_close();
 	}
@@ -3458,7 +3458,8 @@ static void test_hybrid_match_length(void)
     }
     test_serving_close();
     test_serving_set_device_draft(true, 0);
-    context_text = "DSpark reconsiders confidence every round without an acceptance cooldown";
+    context_text =
+	    "the device draft reconsiders confidence every round without an acceptance cooldown";
     struct inference_engine *const poor_engine =
 	    drafting_engine(SPECULATIVE_CONTEXT, NULL);
     command = function_command(0, 1, SPECULATIVE_PROMPT, SPECULATIVE_LIMIT);
@@ -3469,7 +3470,7 @@ static void test_hybrid_match_length(void)
 	    struct draft_statistics statistics = { 0 };
 	    expect(engine_draft_statistics(poor_engine, 0, &statistics, NULL) ==
 			   STATUS_OK,
-		   "continuous DSpark statistics read");
+		   "continuous device-draft statistics read");
 	    const struct draft_source_statistics *const source =
 		    &statistics.source[DRAFT_DEVICE];
 	    expect(source->rounds > SPECULATIVE_LIMIT /

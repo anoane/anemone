@@ -36,6 +36,15 @@
 #include "engine/cli/cli.h"
 
 #define FIT_MOST_SESSIONS 8u /* the arena table's counts */
+/* TP4_PRO's served sessions at the contexts its release check measured (RELEASE_NOTES.md's Limits) */
+#define FIT_CONTEXT_1M 1048576u
+#define FIT_CONTEXT_512K 524288u
+#define FIT_CONTEXT_256K 262144u
+#define FIT_CONTEXT_128K 131072u
+#define FIT_SERVED_1M 1u
+#define FIT_SERVED_512K 3u
+#define FIT_SERVED_256K 6u
+#define FIT_SERVED_128K 6u
 /* the uncapped count's bound: above any fit (the rings alone, 4 MiB a layer a session, keep every split below it) */
 #define FIT_UNCAPPED_MOST SERVING_SLOTS_MOST
 #define FIT_ROOMY_BYTES \
@@ -311,9 +320,10 @@ static bool fit_report(const char *label, uint32_t split_cards)
 	struct program_limits limits = options_limits();
 	limits.session_capacity = FIT_MOST_SESSIONS;
 	session_slots_max = true;
-	const result_status fitted =
-		passed ? tensor_plan_fit(&limits, kept, card_of_unit) :
-			 STATUS_INVALID_ARGUMENT;
+	const result_status fitted = passed ? tensor_plan_fit(&limits, kept,
+							      card_of_unit,
+							      UINT32_MAX) :
+					      STATUS_INVALID_ARGUMENT;
 	plan_release();
 	(void)printf("MAX %s: %s, max -> %" PRIu32 "\n", label,
 		     status_text(fitted),
@@ -342,7 +352,8 @@ static bool fit_report(const char *label, uint32_t split_cards)
 	limits.session_capacity = (uint32_t)most + 1u;
 	const result_status uncapped =
 		passed && most != 0 && most < FIT_UNCAPPED_MOST ?
-			tensor_plan_fit(&limits, kept, card_of_unit) :
+			tensor_plan_fit(&limits, kept, card_of_unit,
+					UINT32_MAX) :
 			STATUS_INVALID_ARGUMENT;
 	plan_release();
 	(void)printf(
@@ -353,6 +364,31 @@ static bool fit_report(const char *label, uint32_t split_cards)
 		uncapped == STATUS_OK ? limits.session_capacity : 0u);
 	passed = passed && uncapped == STATUS_OK &&
 		 limits.session_capacity == most;
+	/* what serve's fit holds besides: the sessions of the context the split serves (UINT32_MAX: no bound) */
+	const uint32_t served = tensor_served_sessions(&limits);
+	(void)printf("SERVED %s: %" PRIu32 " sessions of %" PRIu32
+		     " tokens; serve's max -> %" PRIu64 "\n",
+		     label, served, context_tokens,
+		     most < served ? most : (uint64_t)served);
+	/* TP4_PRO's bound at the contexts the release measured: the token bound, at most its sessions */
+	static const struct {
+		uint32_t context, sessions;
+	} measured[] = { { FIT_CONTEXT_1M, FIT_SERVED_1M },
+			 { FIT_CONTEXT_512K, FIT_SERVED_512K },
+			 { FIT_CONTEXT_256K, FIT_SERVED_256K },
+			 { FIT_CONTEXT_128K, FIT_SERVED_128K } };
+	for (size_t index = 0;
+	     pro_last && index < sizeof(measured) / sizeof(measured[0]);
+	     index++) {
+		struct program_limits at = limits;
+		at.context_token_limit = measured[index].context;
+		const uint32_t sessions = tensor_served_sessions(&at);
+		(void)printf("SERVED %s at %" PRIu32 " tokens: %" PRIu32
+			     " sessions (measured: %" PRIu32 ")\n",
+			     label, measured[index].context, sessions,
+			     measured[index].sessions);
+		passed = passed && sessions == measured[index].sessions;
+	}
 	free(card_of_unit);
 	(void)fflush(stdout);
 	return passed;

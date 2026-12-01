@@ -36,6 +36,9 @@ extern struct storage_reader *reader;
 extern struct pack_record *pack;
 extern struct engram_record *engram;
 bool parse_arguments(int argument_count, char **arguments);
+/* The user's own words of the command line parse_arguments takes next (axis_arguments_record's explicit ones), which
+ * tell a knob the user gave from one an axis inserted; none given (the default): every word is taken for the axes'. */
+void parse_given_words(int count, char *const *values);
 int run_program(int argument_count, char **arguments,
 		const struct axis_arguments_record *axis_arguments);
 

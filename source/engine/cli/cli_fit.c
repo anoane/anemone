@@ -295,18 +295,53 @@ static uint32_t context_most(const struct slot_fit *fit,
 	return fits >= least ? fits * granule : 0u;
 }
 
-/* The TP plan of limits' sessions. For --session_slots=max the most sessions its cards hold (slots_most), then their
- * plan; limits' session_capacity is that count, or 1 with STATUS_OUT_OF_MEMORY when not even one fits (or one
- * session's own refusal). A refused count makes nothing (ds41f_tp2_model_create destroys its partial model). */
+/* cli_state.h */
+uint32_t tensor_served_sessions(const struct program_limits *limits)
+{
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	const uint64_t context = limits->context_token_limit;
+	uint64_t served = split->served_tokens_most == 0 || context == 0 ?
+				  UINT32_MAX :
+				  split->served_tokens_most / context;
+	if (split->served_sessions_most != 0 &&
+	    split->served_sessions_most < served)
+		served = split->served_sessions_most;
+	return served < UINT32_MAX ? (uint32_t)served : UINT32_MAX;
+}
+
+/* The TP plan of limits' sessions. For --session_slots=max the most sessions its cards hold (slots_most), at most
+ * served (tensor_served_sessions; UINT32_MAX: the memory alone), then their plan; limits' session_capacity is that
+ * count, or 1 with STATUS_OUT_OF_MEMORY when not even one fits (or one session's own refusal). A count given above
+ * served is refused with a line (STATUS_UNSUPPORTED). A refused count makes nothing (the model's TP create destroys
+ * its partial model). */
 MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 					 uint64_t kept_free_bytes,
-					 uint32_t *unit_homes)
+					 uint32_t *unit_homes, uint32_t served)
 {
+	if (!session_slots_max && limits->session_capacity > served) {
+		(void)fprintf(
+			stderr,
+			"refused: --session_slots: %" PRIu32
+			" sessions of %" PRIu32
+			" tokens are more than this GPU split serves (%" PRIu32
+			"; above it a kernel faults, RELEASE_NOTES.md's Limits)\n",
+			limits->session_capacity, limits->context_token_limit,
+			served);
+		return STATUS_UNSUPPORTED;
+	}
 	if (!session_slots_max)
 		return tensor_plan_prepare(limits, kept_free_bytes, unit_homes);
 	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes };
 	result_status refusal = STATUS_OK;
-	const uint32_t most = slots_most(&fit, limits, &refusal);
+	uint32_t most = slots_most(&fit, limits, &refusal);
+	if (most > served) {
+		(void)printf("session slots: max: %" PRIu32 " of %" PRIu32
+			     " tokens fit, this GPU split serves %" PRIu32
+			     " (above it a kernel faults)\n",
+			     most, limits->context_token_limit, served);
+		most = served;
+	}
 	limits->session_capacity = most != 0 ? most : 1u;
 	return refusal != STATUS_OK ?
 		       refusal :
@@ -376,9 +411,11 @@ void sessions_max_report(const struct program_limits *limits,
 }
 
 /* Every serve start: the most sessions of the context the cards hold, so the fitted count is always
- * visible. Where the selected row's set needs one session count (TP4_EXL3 BATCH's 8) and the serve runs its
- * concurrency=balanced row instead, the line says so. */
-void sessions_fit_report(uint32_t most, const struct program_limits *limits,
+ * visible. Where the split's served bound holds that count (served: tensor_served_sessions; UINT32_MAX: none), the
+ * line names the bound in place of the advice of a shorter context. Where the selected row's set needs one session
+ * count (TP4_EXL3 BATCH's 8) and the serve runs its concurrency=balanced row instead, the line says so. */
+void sessions_fit_report(uint32_t most, uint32_t served,
+			 const struct program_limits *limits,
 			 const struct axis_choice *slots_unmet)
 {
 	if (slots_unmet != NULL)
@@ -390,7 +427,12 @@ void sessions_fit_report(uint32_t most, const struct program_limits *limits,
 	if (!session_slots_max)
 		(void)printf("; serving %" PRIu32 " (--session_slots)",
 			     limits->session_capacity);
-	(void)fputs("; a shorter --context_tokens gives more", stdout);
+	if (most >= served)
+		(void)printf("; this GPU split serves at most %" PRIu32
+			     " at this context (its served bound)",
+			     served);
+	else
+		(void)fputs("; a shorter --context_tokens gives more", stdout);
 	if (slots_unmet != NULL)
 		(void)printf("; BATCH needs exactly %u",
 			     slots_unmet->serve_slots_exactly);

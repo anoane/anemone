@@ -4,7 +4,7 @@
  * TP rank's intermediate slice (exl3_tc_records.h; arithmetic: kernel_exl3_tc.cuh, GNmac's `moe_out_v2_try`). Device
  * code only, sm_80: the body of a model's module, whose unit defines EXL3_TC_MOE_HIDDEN, EXL3_TC_MOE_ROUTES_PER_ROW,
  * EXL3_TC_MOE_WIDE_SLICE, EXL3_TC_MOE_NARROW_SLICE and EXL3_TC_MOE_WIDTH_OF(intermediate, rotation, expert) and
- * includes it once (DESIGN_v2 6.2). A job is a route tile: one expert, at most 8 of its pairs
+ * includes it once (a generic kernel body). A job is a route tile: one expert, at most 8 of its pairs
  * (pair = row x 6 + slot) with their weights, the expert's three matrices by arena offset. Kernels:
  *   operands_{short,long}: block 0 counts the jobs (the table holds the routed experts ascending, the empty jobs last)
  *     and lays out each pair's down svh and weight for the combine; the others form one (pair, projection) gate/up

@@ -16,7 +16,7 @@
  *     is stamped for and the matrix has the loads of, one count for the two matrices of one trunk launch
  *     (attn.wq_a with attn.wkv); the reference's order gives 1; refused, with one error line:
  *     a shape or a class with no row, an unknown profile, order or family, and a missing argument. The draft's
- *     main_proj (dspark_v1/DESIGN.md K8): its counts and wide forms on class 80 and class 120 native, by hand, and no
+ *     main_proj (the draft study's K8): its counts and wide forms on class 80 and class 120 native, by hand, and no
  *     row in class 120's emulation, which the draft never runs.
  *   - Wide trunk launches. linear_kernels_prepare leaves the wide instances unprepared and
  *     linear_wide_kernels_prepare asks for those of its class's wide forms alone, by hand for each class, in
@@ -895,7 +895,7 @@ static void test_slice_defaults(void)
 				       &second_shape, arithmetic_class,
 				       &second_count) == STATUS_OK &&
 				       second_count == fixed,
-			       "attn.wq_a and attn.wkv, one launch, have one count in every class and profile");
+			       "the joint query and key-value projection has one count in every class and profile");
 		}
     }
     const struct matrix_shape_record known = {
@@ -961,7 +961,7 @@ struct draft_row {
     enum linear_wide_form wide_form;
 };
 
-/* The draft's rows, then the refusal of class 120's emulation (dspark_v1/DESIGN.md decision 7: the draft runs in its
+/* The draft's rows, then the refusal of class 120's emulation (the draft study's decision 7: the draft runs in its
  * card's own class). */
 static void test_draft_main_projection(void)
 {

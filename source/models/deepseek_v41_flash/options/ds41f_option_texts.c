@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_option_texts.c: DeepSeek-V4.1-Flash's texts in the cli's help (P5d-lite).
+ * ds41f_option_texts.c: DeepSeek-V4.1-Flash's texts in the cli's help.
  */
 #include "ds41f_option_texts.h"
 

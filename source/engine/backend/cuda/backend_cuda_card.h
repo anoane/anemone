@@ -37,6 +37,16 @@
 #define LAUNCH_EVENT (UPLOAD_RING + 1)          /* and the event launch_wait records behind everything queued */
 #define MARK_EVENT_FIRST (UPLOAD_RING + 2)      /* behind it: the marks of backend_seam.h, mark m at this + m */
 #define CARD_EVENT_COUNT (MARK_EVENT_FIRST + BACKEND_MAXIMUM_MARKS)
+/* side copies: region r's filled event at 2 r and drained event at 2 r + 1, then the card stream's work so far for the
+ * download stream (join) and the download and upload streams' work so far for the card stream (back, up back) */
+#define SIDE_REGION_EVENTS \
+	2u /* a region's filled event, then its drained one */
+#define SIDE_FILLED_EVENT(region) ((size_t)SIDE_REGION_EVENTS * (region))
+#define SIDE_DRAINED_EVENT(region) (SIDE_FILLED_EVENT(region) + 1u)
+#define SIDE_JOIN_EVENT ((size_t)SIDE_REGION_EVENTS * BACKEND_SIDE_REGIONS)
+#define SIDE_BACK_EVENT (SIDE_JOIN_EVENT + 1)
+#define SIDE_UP_BACK_EVENT (SIDE_BACK_EVENT + 1)
+#define SIDE_EVENT_COUNT (SIDE_UP_BACK_EVENT + 1)
 #if TIMING_HOOKS_ENABLED
 #define MEASURE_BEGIN_EVENT 0u
 #define MEASURE_END_EVENT 1u
@@ -100,12 +110,20 @@ struct open_card_state {
     uint32_t module_count;
     uint32_t kernel_count;
     uint32_t graph_count;
+    bool graphs_out_of_memory; /* a graph's executable found no card memory: no more graphs (graph_capture BUSY) */
     uint32_t peer_word_count;
     char kernel_function_names[BACKEND_MAXIMUM_KERNELS]
 			      [KERNEL_FUNCTION_NAME_CAPACITY]; /* by handle */
     bool is_open;
     bool digest_kernel_is_in_flight;
     bool digest_has_a_waiter;                   /* a call owns the kernel in flight and will read its sum */
+    /* side copies (backend_seam.h): NULL streams while the card is not side-open; downloads on the first,
+     * uploads on the second, so an upload of the next visit never queues behind a download of the last */
+    CUstream side_stream;
+    CUstream side_up_stream;
+    CUdeviceptr side_mailbox;
+    uint64_t side_mailbox_bytes;
+    CUevent side_events[SIDE_EVENT_COUNT];
 };
 
 /* The most the card takes in each dimension of a grid and of a block, in the order of struct kernel_launch. */

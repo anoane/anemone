@@ -55,6 +55,8 @@
 #define FULL_HAND_OFFS \
 	2u /* of the full program: the thin one's to card 1 and the pool, not its two of rows behind its last segment */
 #define INTERLEAVED_DEPTH 4u
+#define MARK_POLLS \
+	3u /* the "not yet" answers each mark set gives before it passes, under a schedule that polls marks */
 #define GATED_STEP \
 	3u /* the plan's step (its sequence) whose S_POOL card 1 holds back until card 0 embedded a later one */
 #define GATE_LIMIT_NANOSECONDS 2000000000ull
@@ -1520,16 +1522,60 @@ static void interleaved_pipeline_run(struct step_driver *driver, uint32_t depth)
 	}
 }
 
-/* The interleaved plan in pipelines of INTERLEAVED_DEPTH and of the most steps on the gated backend: each step's
- * results are the model's; card 0 ran step GATED_STEP + 1's first visit (its embedding) before step GATED_STEP's
- * second, so it ended the later front step first; every mark followed was set; the mirrors hold the owner's entries;
- * destroy gives the staging back. Then a launch of card 0 that faults: a finish fails with it and every later call.
- * Then a mirror sync that fails: card 0's upload of it never seen finished, its step stops there and fails with
- * STATUS_TIMED_OUT. */
+/* The interleaved plan in pipelines of INTERLEAVED_DEPTH and of the most steps on the gated backend, under each
+ * schedule (step_pipeline_schedule_choose; with the arrival gate or the retire mark, each mark passes only after
+ * MARK_POLLS polls) and with side copies of every hand-off (step_side_copies_open with no least size: the plan's
+ * hand-offs are smaller than a prefill's), card 0 once refusing its mailbox: each step's results are the model's;
+ * card 0 ran step GATED_STEP + 1's first visit (its embedding) before step GATED_STEP's second, so it ended the later
+ * front step first; every mark followed was set; a schedule that polls marks polled them; the side-open cards copied
+ * through their copy streams, a refusing card none; the mirrors hold the owner's entries; destroy gives the staging
+ * back. A schedule out of its range, or one chosen after the start, is refused. Then a launch of card 0 that faults:
+ * a finish fails with it and every later call. Then a mirror sync that fails: card 0's upload of it never seen
+ * finished, its step stops there and fails with STATUS_TIMED_OUT. */
 static void test_interleaved_pipeline(void)
 {
 	static const uint32_t depths[] = { INTERLEAVED_DEPTH,
 					   STEP_PIPELINE_MOST };
+	static const struct schedule_case {
+		struct step_pipeline_schedule schedule;
+		bool sides_everywhere, card_0_refuses;
+	} schedules[] = {
+		{ { STEP_PIPELINE_ORDER_OLDEST, STEP_PIPELINE_ARRIVAL_QUEUED,
+		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF },
+		  false,
+		  false },
+		{ { STEP_PIPELINE_ORDER_DIAGONAL, STEP_PIPELINE_ARRIVAL_FRONT,
+		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_LARGE },
+		  false,
+		  false },
+		{ { STEP_PIPELINE_ORDER_DIAGONAL, STEP_PIPELINE_ARRIVAL_ALL,
+		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_OFF },
+		  true,
+		  false },
+		{ { STEP_PIPELINE_ORDER_OLDEST, STEP_PIPELINE_ARRIVAL_ALL,
+		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_ALL },
+		  false,
+		  false },
+		{ { STEP_PIPELINE_ORDER_DIAGONAL, STEP_PIPELINE_ARRIVAL_QUEUED,
+		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_OFF },
+		  true,
+		  true },
+		{ { STEP_PIPELINE_ORDER_OLDEST, STEP_PIPELINE_ARRIVAL_QUEUED,
+		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF },
+		  true,
+		  false },
+	};
+	/* side copies one past their last value, written as its bytes: no enumerator has it */
+	struct step_pipeline_schedule out_of_range = {
+		STEP_PIPELINE_ORDER_DIAGONAL, STEP_PIPELINE_ARRIVAL_QUEUED,
+		STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF
+	};
+	const uint32_t past_side_copies = (uint32_t)STEP_SIDE_COPIES_ALL + 1u;
+	_Static_assert(sizeof(out_of_range.side_copies) ==
+			       sizeof(past_side_copies),
+		       "the side copies' enumeration is 32 bits");
+	(void)memcpy(&out_of_range.side_copies, &past_side_copies,
+		     sizeof(past_side_copies));
 	struct interleaved made;
 	struct step_row_record rows[INTERLEAVED_STEPS][ROW_CAPACITY];
 	struct step_row_result results[ROW_CAPACITY];
@@ -1539,16 +1585,47 @@ static void test_interleaved_pipeline(void)
 	context_text = "interleaved steps in a pipeline";
 	const uint32_t staging_before =
 		test_host_memory_backend_staging_block_count();
-	for (uint32_t index = 0; index < sizeof(depths) / sizeof(depths[0]);
-	     index++) {
+	for (uint32_t index = 0;
+	     index < sizeof(schedules) / sizeof(schedules[0]); index++) {
+		const struct step_pipeline_schedule *const schedule =
+			&schedules[index].schedule;
+		const bool polls =
+			schedule->arrival != STEP_PIPELINE_ARRIVAL_QUEUED ||
+			schedule->retire == STEP_PIPELINE_RETIRE_MARK;
+		const uint32_t depth =
+			depths[index % (sizeof(depths) / sizeof(depths[0]))];
 		interleaved_build(&made, cards_open());
+		uint64_t polls_before = 0, sides_before[CARDS] = { 0 };
+		for (uint32_t card = 0; card < CARDS; card++) {
+			sides_before[card] =
+				test_host_memory_backend_side_copies(card);
+			test_host_memory_backend_refuse_side_open(
+				card,
+				card == 0 && schedules[index].card_0_refuses);
+			test_host_memory_backend_set_polls_before_a_mark_passes(
+				card, polls ? MARK_POLLS : 0);
+			polls_before +=
+				test_host_memory_backend_mark_polls(card);
+		}
 		struct step_driver *const driver =
 			interleaved_driver(&gated, &made);
-		expect_status(step_pipeline_start(driver, depths[index]),
-			      STATUS_OK, "a pipeline starts");
+		expect_status(step_pipeline_schedule_choose(driver,
+							    &out_of_range),
+			      STATUS_INVALID_ARGUMENT,
+			      "a schedule out of its range is refused");
+		expect_status(step_pipeline_schedule_choose(driver, schedule),
+			      STATUS_OK, "a schedule is chosen");
+		expect_status(step_pipeline_start(driver, depth), STATUS_OK,
+			      "a pipeline starts");
+		expect_status(step_pipeline_schedule_choose(driver, schedule),
+			      STATUS_INVALID_ARGUMENT,
+			      "and none once it started");
+		if (schedules[index].sides_everywhere)
+			step_side_copies_open(driver, 0, 0);
+		const uint32_t side_cards = step_side_copy_cards(driver);
 		atomic_store(&gate_sequence, GATED_STEP);
 		atomic_store(&gate_missed, false);
-		interleaved_pipeline_run(driver, depths[index]);
+		interleaved_pipeline_run(driver, depth);
 		atomic_store(&gate_sequence, 0);
 		const uint32_t second_visit =
 			run_seen_at(GATED_STEP, 0, OPERATION_MIRROR_LAYER);
@@ -1569,6 +1646,31 @@ static void test_interleaved_pipeline(void)
 		expect(marks_set != 0 && marks_followed != 0 &&
 			       unset_followed == 0,
 		       "the hand-offs pass by marks, each followed one set first");
+		uint64_t polls_after = 0;
+		for (uint32_t card = 0; card < CARDS; card++) {
+			polls_after +=
+				test_host_memory_backend_mark_polls(card);
+			test_host_memory_backend_set_polls_before_a_mark_passes(
+				card, 0);
+		}
+		expect(polls == (polls_after != polls_before),
+		       "a schedule that gates arrivals or retires by mark polls the marks, and no other does");
+		bool sides_hold = schedules[index].sides_everywhere ==
+				  (side_cards != 0);
+		for (uint32_t card = 0; card < CARDS; card++) {
+			const bool copied =
+				test_host_memory_backend_side_copies(card) !=
+				sides_before[card];
+			sides_hold = sides_hold &&
+				     copied ==
+					     ((side_cards >> card & 1u) != 0) &&
+				     (!schedules[index].card_0_refuses ||
+				      card != 0 || !copied);
+			test_host_memory_backend_refuse_side_open(card, false);
+		}
+		expect(sides_hold,
+		       "the side-open cards copy through their copy streams, a card that refused its mailbox none, and "
+		       "hand-offs below a prefill's take no side copies");
 		const uint32_t entries[SESSIONS] = {
 			(INTERLEAVED_FRONT_TOKENS + ROW_CAPACITY + 1u) /
 				POOL_RATIO,

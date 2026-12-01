@@ -47,7 +47,7 @@
  *     ratio carries is read by segments behind its after_segment alone, in this step or a later one. A card's rows
  *     that one visit writes or takes in and a later visit of the same card reads (a group's selection, the candidates)
  *     a lease names, which the driver keeps from being overwritten in between.
- *   - The first and today only model is DeepSeek-V4.1-Flash. Another model is another table and, where it needs
+ *   - The first and today only model is in source/models/. Another model is another table and, where it needs
  *     arithmetic the present kernels lack, new kernels in every backend; the engine's other host parts do not
  *     name a model.
  */
@@ -139,8 +139,6 @@ struct model_program_operations {
 	uint32_t (*result_card)(const struct model_plan *plan);
 	uint64_t (*card_layers)(const struct model_plan *plan, uint32_t card);
 	const struct program_limits *(*limits_of)(const struct model_plan *plan);
-	/* NULL: the model has no words (P5a.2 wires DeepSeek's) */
-	program_limits_identity limits_identity;
 	/* Optional (NULL: the model has none). The dump what, read from the cards within wait_limit_nanoseconds:
 	 * the file at path (MODEL_DUMP_DRAFT_RING's; NULL otherwise), its lines to errors */
 	MUST_CHECK result_status (*state_dump)(

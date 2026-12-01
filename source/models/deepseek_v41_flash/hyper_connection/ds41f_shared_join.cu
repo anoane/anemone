@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* ds41f_shared_join.cu: the module "ds41f_shared_join" (its _native form as the trunk's): the shared expert's down
- * fused with the FFN site's join (DESIGN_v2 6.1 K3). The shared join (ds41f_expert_join_records.h) is the product of
+ * fused with the FFN site's join. The shared join (ds41f_expert_join_records.h) is the product of
  * the shared expert's down, its block's tile computed and stored as a block of the product does it
  * (kernel_trunk_linear.cuh); then the block's threads join the tile (expert_join_values, ds41f_expert_join.cuh), its
  * values rounded from the chains as the product rounds what it stores: a block writes the streams (and the row

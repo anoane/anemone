@@ -40,8 +40,8 @@ The engine (`source/common/`, `source/engine/`) knows no model; a model (`source
 engine only through its interfaces. `make lint` (`tools/check/layering_lint.py --includes`,
 `tools/check/model_words_lint.py`, `tools/check/layout_lint.py`), `make layering` (from what the compiler read and
 the symbols it left), the compile-time firewall and `make no_models` / `make second_model` hold these, with no list
-of accepted findings but two named debts, each a table that only shrinks: L4's `L4_TEST_READERS` (D-L4) and L5's
-baseline (D-l5):
+of accepted findings but one named debt, a table that only shrinks: L4's `L4_TEST_READERS` (D-L4). L5's baseline
+(D-l5) is empty since v0.0.9-beta:
 - L1: a file includes its own module or one its `module.mk` names in `<module>_REQUIRES`; `source/main.c`, in no
   module, includes `engine/cli` only (`PROGRAM_REQUIRES` in `tools/check/layering_lint.py`).
 - L2: nothing outside a model's folders (`source/`, `tests/`, `tools/`, `generated/` `models/<model>/`) reaches
@@ -50,8 +50,8 @@ baseline (D-l5):
   `engine/runtime`, `engine/server` or `engine/cli`; a model's tests (below `tests/models/`) drive the engine.
 - L4: a `<what>_internal.h` is included from its own folder only (a test in its subject's mirror folder too).
 - L5: outside a model's folders no identifier, string or comment holds its words or its tensor names, but the
-  public interfaces of `tools/check/model_words_allowed.txt` and, as debt D-l5 (a ratchet: it only shrinks), the
-  comments and strings of `tools/check/model_words_baseline.txt`.
+  public interfaces of `tools/check/model_words_allowed.txt` (`tools/check/model_words_baseline.txt`, debt D-l5's
+  ratchet, holds no row since v0.0.9-beta).
 - L6: every name a model's header declares starts with the model's prefix.
 - L7: a basename is the tree's once; a model's file starts with its prefix; no folder is deeper than three below
   `source/`; `.inc` files lie only below `generated/`.

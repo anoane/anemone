@@ -134,7 +134,7 @@ lint:
 layering: debug kernels
 	$(LAYERING_LINT) --built . build/debug build/kernels_checked
 
-# second_model proves that a second model needs no change of generic code (DESIGN_v2 section 9): the stub of
+# second_model proves that a second model needs no change of generic code: the stub of
 # SECOND_MODEL_DIRECTORY built beside the build's first model into build/second_model (the cubins are shared); the
 # layering (its includes, and what the debug objects reached) and the model words with the stub read as a model
 # folder; and second_model_check.py: the first model's dry runs byte-identical on both programs, the stub's knob rows

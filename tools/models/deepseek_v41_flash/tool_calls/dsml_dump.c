@@ -35,7 +35,7 @@
 #include "json.h"
 #include "sha256.h"
 #endif
-/* The tolerant reading: the format's calls table (P5c.2b), else the knob's tree with the grammar in the server */
+/* The tolerant reading: the format's calls table, else the knob's tree with the grammar in the server */
 #if __has_include("models/deepseek_v41_flash/prompt/ds41f_tool_calls.h")
 #include "models/deepseek_v41_flash/prompt/ds41f_tool_calls.h"
 #define DUMP_TOLERANT 1
@@ -46,12 +46,12 @@
 #define DUMP_REPAIR_KINDS CHAT_CALLS_REPAIR_KINDS
 #define DUMP_REPAIR_ROOM CHAT_CALLS_REPAIR_KINDS
 #endif
-/* The server's own buffer, before common/'s (P5c.2a) */
+/* The server's own buffer, before common/'s */
 #if !__has_include("common/byte_buffer.h")
 #define byte_buffer chat_buffer
 #define byte_buffer_free chat_buffer_free
 #endif
-#if __has_include("engine/input/tokenizer/tokenizer_classes.h") /* the kinds' tree (P5c.1): the program's own list */
+#if __has_include("engine/input/tokenizer/tokenizer_classes.h") /* the kinds' tree: the program's own list */
 const struct pretokenizer *const pretokenizer_list[] = {
 	&ds41f_pretokenizer_kind_0
 };
@@ -169,7 +169,7 @@ static void dumped(unsigned long index, const struct text *stream,
 #else
 	(void)is_reference;
 #endif
-#ifdef DS41F_PROMPT_FORMAT_V41_1017 /* the formats' tree (P5c.1): the request's prompt format, as the cli passes it */
+#ifdef DS41F_PROMPT_FORMAT_V41_1017 /* the formats' tree: the request's prompt format, as the cli passes it */
 	defaults.format = &ds41f_prompt_format_v41_1017;
 #endif
 	struct chat_request *const request = calloc(1, sizeof(*request));

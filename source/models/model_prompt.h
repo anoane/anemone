@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * model_prompt.h: what the engine and a model share about prompt formats (DESIGN_v2 section 4.7). A format is a chat
+ * model_prompt.h: what the engine and a model share about prompt formats. A format is a chat
  * template with its effort scale and reasoning markers; formats are shared many to many with architectures, so they
  * are a registry of their own, not fields of a model entry. Each lives in its owning model's prompt/ folder and is
  * listed in that model's module.mk (PROMPT_FORMATS_<m>); the build writes model_prompt_format_list[] into model_list.c,
@@ -33,8 +33,8 @@
 #define MODEL_PROMPT_SIGNATURE_PREFIX "anemone-v1-effort-"
 #define MODEL_PROMPT_MOST_EFFORT \
 	100u /* the APIs' integer effort: 0 (thinking off) to it; every format's efforts lie at or below it */
-/* The kinds of repair a format's tolerant reading of calls may count: anemone_dsml_repairs_total's label values (the
- * server's counters keep v0.0.6's size, DeepSeek's 12 kinds: C8a) */
+/* The kinds of repair a format's tolerant reading of calls may count: the tool-call repairs counter's label values
+ * (the server's counters keep v0.0.6's size, the first model's 12 kinds) */
 #define MODEL_PROMPT_MOST_REPAIR_KINDS 12u
 /* The declared tool names a reading resolves against: each name behind its uint32_t length, or this length alone for
  * a name too long to keep (the names are then not whole) */
@@ -167,7 +167,7 @@ struct model_prompt_format {
 	const char *reasoning_end;
 	uint32_t reasoning_end_bytes;
 	/* The prompt's bytes of a request's messages and tools (NULL: none) and its trusted spans, to feed
-	 * tokenizer_encode_spans; the format's template owns the contract (DeepSeek's: ds41f_chat_template.h) */
+	 * tokenizer_encode_spans; the format's template owns the contract (in its model's prompt folder) */
 	MUST_CHECK result_status (*render_spans)(
 		const char *messages_json, size_t messages_byte_count,
 		const char *tools_json, size_t tools_byte_count,

@@ -6,7 +6,7 @@
  * marker text that reaches generation as ordinary pieces, the developer role rendered as the system's, a tool it
  * refuses, calls streamed with mixed whitespace and the tools-only
  * prompt's empty system message, and a DSML block's finish, usage and live counters at EOF, malformed and at a limit.
- * The cases moved whole from tests/engine/server/server_test.c (P7c), which keeps the format-free ones on the
+ * The cases moved whole from tests/engine/server/server_test.c, which keeps the format-free ones on the
  * synthetic format.
  */
 #include <arpa/inet.h>

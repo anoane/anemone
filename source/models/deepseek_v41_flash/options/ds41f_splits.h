@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_splits.h: the GPU splits DeepSeek-V4.1-Flash runs, its policy on each and its measured schedules (P5d-lite;
- * DESIGN_v2 section 4.8's struct model_split_support): the cli reads them.
+ * ds41f_splits.h: the GPU splits DeepSeek-V4.1-Flash runs, its policy on each and its measured schedules
+ * (model_options.h's struct model_split_support): the cli reads them.
  */
 #ifndef DS41F_SPLITS_H
 #define DS41F_SPLITS_H
@@ -33,6 +33,15 @@
  * pipeline_steps_several): PP5's flights, and the TP bases' 2 (one flight is refused there without BATCH) */
 #define DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS 5u
 #define DS41F_TP_MULTI_PIPELINE_STEPS 2u
+/* TP4_PRO's measured serving (30 Nov 2026, v0.0.9-beta's release check, --session_slots=max), with card 0's free MiB
+ * after the arenas and before the step graphs: 1 x 1M (3723), 3 x 512K (1891) and 6 x 256K (1535) served, every slot
+ * busy at once; 2 x 1M (403), 7 x 256K (615) and 12 x 128K (819) faulted on card 0 on the first request
+ * (CUDA_ERROR_LAUNCH_FAILED; under compute-sanitizer the exact ring's status trap), the cause not yet known, a debt for
+ * the next release. Its fit holds the session tokens and the sessions that served, and a start whose card 0 keeps
+ * less than the floor between the two groups is refused, so no serve starts below the line its requests faulted at. */
+#define DS41F_TP4_PRO_SERVED_TOKENS (3ull * 524288ull)
+#define DS41F_TP4_PRO_SERVED_SESSIONS 6u
+#define DS41F_TP4_PRO_CARD_FREE_MIB_LEAST 1280u
 
 extern const struct model_split_support
 	ds41f_splits[GPU_SPLITS]; /* its options part's splits */

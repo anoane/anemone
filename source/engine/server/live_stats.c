@@ -37,9 +37,9 @@
 #define WALL_TIME_BYTES 32u
 #define WALL_LAST_SECOND 253402300799.0
 #define REQUEST_RECORD_MOST_BYTES \
-	6768u /* v0.0.5-alpha's 6760 and its request's prompt format (P5c.1): each request and session slot holds one */
+	6768u /* v0.0.5-alpha's 6760 and its request's prompt format: each request and session slot holds one */
 #define SNAPSHOT_MOST_BYTES \
-	74824u /* v0.0.5-alpha's 74760 and its records' prompt formats (P5c.1): each snapshot is copied whole */
+	74824u /* v0.0.5-alpha's 74760 and its records' prompt formats: each snapshot is copied whole */
 
 _Static_assert(sizeof(struct live_request_record) <=
 			       REQUEST_RECORD_MOST_BYTES &&

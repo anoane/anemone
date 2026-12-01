@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * model_head_offload.h: what the engine shares with a model whose pipeline split moves its head off the result card
- * (DESIGN_v2 section 4.5, ruling Q4's names): the head's plan growths, its initialisation and started line, its
- * immutable flight banks and their tables, and the group the engine drains at shutdown.
+ * model_head_offload.h: what the engine shares with a model whose pipeline split moves its head off the result card:
+ * the head's plan growths, its initialisation and started line, its immutable flight banks and their tables, and the
+ * group the engine drains at shutdown.
  */
 #ifndef MODEL_HEAD_OFFLOAD_H
 #define MODEL_HEAD_OFFLOAD_H

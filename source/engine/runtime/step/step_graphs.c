@@ -123,6 +123,9 @@ result_status step_graphs_prepare(struct step_driver *driver)
 					    graph >= BACKEND_MAXIMUM_GRAPHS) {
 						status = STATUS_DEVICE_ERROR;
 					}
+					/* a card whose graphs are full (its table,
+					 * or its memory) runs its later segments
+					 * eager */
 					if (status == STATUS_BUSY_VALUE) {
 						full_cards |= 1u << first->card;
 						status = OK;
@@ -157,6 +160,8 @@ result_status step_graphs_prepare(struct step_driver *driver)
 		completion = completion != OK ? completion : waited;
 	}
 	status = completion != OK ? completion : status;
+	if (status == OK)
+		driver->graph_full_cards = full_cards;
 	if (status == OK && captured_count != 0) {
 		driver->run_graphs = graphs;
 		driver->flight_graph_stride = bank_stride;
@@ -178,4 +183,9 @@ result_status step_graphs_prepare(struct step_driver *driver)
 		completion != OK || status == STATUS_DEVICE_ERROR ? status : OK;
 	COUNTER_ADD(step_graphs_prepared, status == OK ? captured_count : 0u);
 	return status;
+}
+
+uint32_t step_graph_full_cards(const struct step_driver *driver)
+{
+	return driver != NULL ? driver->graph_full_cards : 0u;
 }

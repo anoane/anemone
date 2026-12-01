@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * model_options.h: what the engine and a model share about the model's knobs: the engine's parsed values that a
- * model's refusals read, as one read-only record the cli fills after its scan (DESIGN_v2 section 4.8; map_options
- * lists the engine knobs a model row reads). The model's option table grows here range by range (P5d2-O).
+ * model's refusals read, as one read-only record the cli fills after its scan (the engine knobs a model's rows
+ * read), and the model's option table.
  */
 #ifndef MODEL_OPTIONS_H
 #define MODEL_OPTIONS_H
@@ -47,7 +47,7 @@ struct engine_option_values {
 	 * exact plan's tail rows and thin tail) */
 	uint32_t prefill_cone, prefill_margin, prefill_cone_skip,
 		prefill_prefix_stable, prefill_tail_rows, prefill_thin_tail;
-	/* what the serve's cross-owner rules read (P5d2-O.10): --session_slots=max, a --session_directory, the prefix
+	/* what the serve's cross-owner rules read: --session_slots=max, a --session_directory, the prefix
 	 * reuses and the session fork, and --batch_step_us (0 past the given programs) */
 	bool session_slots_max, session_directory_given;
 	uint32_t prefix_reuse, prefix_reuse_exact, session_fork;
@@ -58,9 +58,12 @@ struct engine_option_values {
 };
 
 /* A group of a model's refusals of its own knobs: written to refusals_out (room for capacity rows) from its option
- * state and values, in their order, their count returned (0 for a missing argument, or too little room); the cli
- * evaluates each group where its rows stood among the engine's, so every refusal is printed as before */
+ * state and values, in their order, their count returned (MODEL_GROUP_NO_ROOM for a missing argument, or too little
+ * room, which the cli refuses, so that no group's rows are ever dropped); the cli evaluates each group where its rows
+ * stood among the engine's, so every refusal is printed as before */
 #define MODEL_GROUP_MOST_REFUSALS 8u /* the most rows of one group */
+#define MODEL_GROUP_NO_ROOM \
+	UINT32_MAX /* a group's count: none written, the command line refused */
 typedef uint32_t (*model_refusals)(const struct engine_option_values *values,
 				   struct parse_refusal *refusals_out,
 				   uint32_t capacity);
@@ -69,7 +72,7 @@ typedef uint32_t (*model_written_refusals)(
 	const struct engine_option_values *values,
 	struct parse_refusal_written *refusals_out, uint32_t capacity);
 
-/* The axis rows (DESIGN_v2 section 4.8): the cli's axis machinery reads a model's */
+/* The axis rows: the cli's axis machinery reads a model's */
 enum {
 	AXIS_CATEGORY_VALUE,
 	AXIS_EXACTNESS_VALUE,
@@ -92,7 +95,7 @@ struct axis_choice {
 	const char *buckets, *error_class, *evidence, *hold;
 	/* Per command, one line per inserting axis value (or the split's
 	 * baseline): "axis=value: --key --key", optionally followed by
-	 * " (inactive: no DSpark on this route)". */
+	 * the inactive-draft note (no device draft on the route). */
 	const char *sources, *generate_sources;
 	/* Per command, one line per knob a declared cross-axis bound changed
 	 * at composition: "new old bounding source verb" (verb: bounded by a
@@ -165,7 +168,7 @@ enum model_usage_place {
 };
 
 /* The places of parse_arguments where a model's refusal groups stand among the engine's rows, in parse order
- * (ruling O5a: each evaluated there, so every refusal is printed as before) */
+ * (each evaluated there, so every refusal is printed as before) */
 enum model_refusal_place {
 	MODEL_REFUSALS_CAPTURE,
 	MODEL_REFUSALS_STAGING,
@@ -212,6 +215,15 @@ struct model_split_support {
 	uint32_t pipeline_steps_several;
 	bool draft_rate_when_several; /* the rate objective for BATCH or several sessions, --draft_policy unset */
 	bool engram_step_io_default; /* Engram step I/O by default (measured there), --engram_step_io unset */
+	/* the most session tokens (sessions x context) this split was measured to serve on its cards; 0: no bound. A
+	 * fit at --session_slots=max holds no more, and a count given above it is refused at startup. */
+	uint64_t served_tokens_most;
+	/* the most sessions it was measured to serve at once, whatever their context; 0: no bound but the tokens' */
+	uint32_t served_sessions_most;
+	/* the free memory (MiB) the first card in the split's order keeps after the arenas, before the step graphs:
+	 * below it a start is refused (0: no floor), the line under which the split's first request was measured to
+	 * fault */
+	uint32_t card_free_mib_least;
 };
 
 #define MODEL_LADDER_FINE_MOST \
@@ -289,6 +301,9 @@ struct model_options_operations {
 	const char *(*one_session_unreserved)(void);
 	void (*limits_words)(struct program_limits *limits);
 	uint32_t (*expert_rotation)(void);
+	/* optional (NULL: none): the PP5 layout its chosen knobs plan on alone, with the knob (*knob_out), or NULL; the
+	 * cli runs it in place of an axis layout or none, and refuses another layout the user gave */
+	const char *(*layout_needed)(const char **knob_out);
 };
 
 #endif

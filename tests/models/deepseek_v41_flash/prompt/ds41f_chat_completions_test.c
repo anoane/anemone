@@ -4,7 +4,7 @@
  * support/test_prompt_format.h): its reasoning controls (thinking and reasoning_effort, each harness name's level,
  * independent of member order) and its DSML calls (encoding.py's parse_message_from_completion_text): whole and
  * streamed answers that call, every split of a block, the tolerant forms, malformed blocks and suffixes. The cases
- * moved whole from tests/engine/server/api/chat_completions_test.c (P7c), which keeps the format-free ones on the
+ * moved whole from tests/engine/server/api/chat_completions_test.c, which keeps the format-free ones on the
  * synthetic format.
  */
 #include <stdbool.h>

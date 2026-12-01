@@ -49,7 +49,8 @@ NATIVE_ONLY_KERNEL_SOURCES :=
 REGISTER_CHECKED_INSTANCES :=
 WIDE_SLICE_INSTANCES :=
 # The build's models: MODELS, by default every model folder below source/models (a module.mk beside it) in their names'
-# order, the first the default model; `make MODELS=` builds none (no_models). A model folder not in MODELS, and its
+# order, the first the default model; `make MODELS=` builds none (make no_models builds and tests that in a folder of
+# its own). A model folder not in MODELS, and its
 # tests, are neither compiled, linked nor tested: in_build leaves them out of every list, its module.mk included.
 MODEL_FOLDERS := $(sort $(patsubst %/module.mk,%,$(wildcard source/models/*/module.mk)))
 MODELS ?= $(notdir $(MODEL_FOLDERS))
@@ -80,6 +81,12 @@ KERNEL_SOURCES := $(call by_name,$(call in_build,$(call find_files,source,%.cu))
 # models/model_registry.h, models/model_prompt.h and engine/input/tokenizer/tokenizer.h read them. One file for the
 # four builds.
 MODEL_LIST := $(BUILD)/model_list.c
+# The list's stamp: MODELS and their folders as this build folder last listed them. Its rule runs at every make and
+# writes the stamp only when they changed, so that a build of other MODELS in the same folder writes the list again
+# and every program links the models it names (`make MODELS=` then `make`, and the reverse; make no_models keeps a
+# folder of its own).
+MODELS_STAMP := $(BUILD)/models.stamp
+MODELS_STAMPED := $(strip $(MODELS) $(MODEL_DIRECTORIES))
 # The kernel modules as one C table (tools/build/embed_kernel_images.c), linked into every program: the release set
 # into profile and release, the checked set into debug and thread (see Kernels).
 KERNEL_SET_debug := kernels_checked
@@ -109,7 +116,7 @@ TEST_INCLUDE_FLAGS := -iquote tests
 COMMON_FLAGS := -std=c11 $(SYSTEM_LEVEL) $(INCLUDE_FLAGS) -march=$(HOST_ARCHITECTURE) -ffp-contract=off -pthread \
                 $(WARNINGS)
 DEPENDENCY_FLAGS := -MMD -MP
-# The compile-time firewall (DESIGN_v2 section 1.4): a model's numbers header refuses a unit without the model's unit
+# The compile-time firewall: a model's numbers header refuses a unit without the model's unit
 # macro (its module.mk's MODEL_UNIT_DEFINE_<model>), which only the model's own objects and kernel modules define,
 # and its module.mk's MODEL_UNIT_GUESTS_<model> (the generic units and headers that still reach them). UNIT_FLAGS is
 # the object and kernel recipes', recursively expanded: the pattern-specific rules of the firewall section set it.
@@ -283,8 +290,13 @@ build/$(1)/sm_120a/%_native.cubin: %.cu Makefile
 endef
 $(foreach kernel_set,$(KERNEL_SETS),$(eval $(call NATIVE_KERNEL_RULES,$(kernel_set))))
 EMBED_KERNEL_IMAGES := build/tools/embed_kernel_images
+.PHONY: models_stamp_check
+models_stamp_check:
+$(MODELS_STAMP): models_stamp_check
+	@mkdir -p $(dir $@)
+	@[ "$$(cat $@ 2> /dev/null)" = '$(MODELS_STAMPED)' ] || printf '%s\n' '$(MODELS_STAMPED)' > $@
 $(MODEL_LIST): tools/build/write_model_list.sh Makefile $(call find_files,source,%/module.mk) \
-    $(addsuffix /module.mk,$(MODEL_DIRECTORIES))
+    $(addsuffix /module.mk,$(MODEL_DIRECTORIES)) $(MODELS_STAMP)
 	@mkdir -p $(dir $@)
 	sh tools/build/write_model_list.sh $@ $(foreach model,$(MODELS),$(model):$(MODEL_PREFIX_$(model)) \
 	    $(addprefix format=,$(PROMPT_FORMATS_$(model))) \
@@ -379,20 +391,39 @@ CARD_TEST_BUILD_TYPES := debug profile release
 # gap unprotected, or the driver's start-up fails for lack of memory. Only this target lifts it.
 card_tests: override export ASAN_OPTIONS := $(ADDRESS_SANITIZER_OPTIONS):protect_shadow_gap=0
 CARD_TEST_PROGRAMS := $(filter %_card_test,$(foreach build_type,$(CARD_TEST_BUILD_TYPES),$(TEST_PROGRAMS_$(build_type))))
+SANITIZED_PROGRAMS := $(filter %_card_test,$(TEST_PROGRAMS_profile))
 # The gate of the linear compares with what the reference captured from a real pack, which a machine may not hold:
 # LINEAR_GATE="<gate file> <pack copy>..." gives it its arguments in every build; without them it says that it
 # compared nothing. It is not run under compute-sanitizer, which takes a program that never calls the driver for a
 # failure: its kernels, and the model's shapes, are those of the tests that are.
 LINEAR_GATE ?=
 GATE_TEST := %linear_gate_card_test
+# The trunk tests open the one card they see at the PCI address they are given (--bus=): each runs on every class-80
+# card in turn (compute capability 8.0 as nvidia-smi lists the cards, numbered in PCI order), that card alone visible.
+ONE_CARD_TESTS := %_trunk_chunk_card_test %_trunk_relaxed_card_test
+ONE_CARD_RUN = nvidia-smi --query-gpu=index,pci.bus_id,compute_cap --format=csv,noheader | \
+	while IFS=', ' read -r card bus capability; do [ "$$capability" = 8.0 ] || continue; \
+	bus=$$(echo "$$bus" | sed -E 's/^0*([0-9A-Fa-f]{4}:)/\1/' | tr A-F a-f); \
+	echo "$(strip $(1) $(2)) --bus=$$bus (card $$card alone)"; \
+	CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$$card $(1) $(2) --bus=$$bus < /dev/null; done
+# compute-sanitizer passes a program that makes no driver call (a replay test without its fixture says so and
+# compares nothing), and tells the backend tests it runs them: the tool keeps memory of its own on a card past the
+# card's close, so they do not compare a closed card's free memory under it (its --leak-check full finds no
+# allocation of theirs left behind).
+SANITIZED_CARD_TEST := CARD_TEST_UNDER_COMPUTE_SANITIZER=1 $(COMPUTE_SANITIZER) --error-exitcode 1 \
+	--report-api-errors no --require-cuda-init no
 card_tests: $(CARD_TEST_BUILD_TYPES)
-	@set -e; for test_program in $(filter-out $(GATE_TEST),$(CARD_TEST_PROGRAMS)); do \
+	@set -e; for test_program in $(filter-out $(GATE_TEST) $(ONE_CARD_TESTS),$(CARD_TEST_PROGRAMS)); do \
 	    echo "$$test_program"; $$test_program; done
+	@set -e; for test_program in $(filter $(ONE_CARD_TESTS),$(CARD_TEST_PROGRAMS)); do \
+	    $(call ONE_CARD_RUN,,$$test_program); done
 	@set -e; for test_program in $(filter $(GATE_TEST),$(CARD_TEST_PROGRAMS)); do \
 	    echo "$$test_program $(LINEAR_GATE)"; $$test_program $(LINEAR_GATE); done
-	@set -e; for test_program in $(filter-out $(GATE_TEST),$(filter %_card_test,$(TEST_PROGRAMS_profile))); do \
+	@set -e; for test_program in $(filter-out $(GATE_TEST) $(ONE_CARD_TESTS),$(SANITIZED_PROGRAMS)); do \
 	    echo "compute-sanitizer $$test_program"; \
-	    $(COMPUTE_SANITIZER) --error-exitcode 1 --report-api-errors no $$test_program; done
+	    $(SANITIZED_CARD_TEST) $$test_program; done
+	@set -e; for test_program in $(filter $(ONE_CARD_TESTS),$(SANITIZED_PROGRAMS)); do \
+	    $(call ONE_CARD_RUN,$(SANITIZED_CARD_TEST),$$test_program); done
 
 clean:
 	rm -rf build

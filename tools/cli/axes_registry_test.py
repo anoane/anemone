@@ -152,13 +152,16 @@ class AxisNumericalContractTest(unittest.TestCase):
     @staticmethod
     def stage2_draft(split, category, concurrency, focus):
         """The draft sets on the Original splits: category=code's depth 7 (clamped to rows - 1 where 6 rows apply: PP5's
-        concurrency=single and TP4_PRO's focus=decode), focus=decode's arm 1 and, on TP4_PRO, its 6 rows."""
+        concurrency=single and TP4_PRO's focus=decode), focus=decode's arm 1 and, on TP4_PRO, its 6 rows; on PP5
+        (v0.0.9) focus=decode's L4 layout and focus=prefill's Z8 layout and schedule."""
         tp = split == 'tp4_pro'
         rows = 6 if (tp and focus == 'decode') or (split == 'pp5' and concurrency == 'single') else 8
         depth = min(7, rows - 1)
         code = [f'--draft_block={depth}', f'--draft_positions={depth}'] if category == 'code' else []
-        decode = (['--draft_policy=1', '--draft_session_acceptance=6'] + (['--rows=6'] if tp else [])
-                  if focus == 'decode' else [])
+        focus_set = registry()['splits'][split]['sets'].get('focus', {})
+        decode = (['--draft_policy=1', '--draft_session_acceptance=6'] + (['--rows=6'] if tp else []) +
+                  ([] if tp else focus_set['decode']['settings'][2:]) if focus == 'decode' else
+                  list(focus_set['prefill']['settings']) if focus == 'prefill' and not tp else [])
         return code, decode
 
     @staticmethod
@@ -178,18 +181,30 @@ class AxisNumericalContractTest(unittest.TestCase):
             settings = row['settings'].splitlines()
             if (row['split'], concurrency) == ('pp5', 'multiple'):
                 yielded = ('--prefix_reuse', '--session_slots', *{GENERATOR.option_key(word) for word in code + decode})
-                self.assertEqual(settings, code + self.recipe('original_pp_depth8', 'settings', yielded) + decode)
+                recipe = self.recipe('original_pp_depth8', 'settings', yielded)
+                # the base's v0.0.9 schedule, which the recipe does not give, follows
+                given = {GENERATOR.option_key(word) for word in code + recipe + decode}
+                rest = [word for word in self.base('pp5')['settings'] if GENERATOR.option_key(word) not in given]
+                self.assertEqual(rest, [word for word in ('--pipeline_order=diagonal', '--pipeline_arrival=front')
+                                        if GENERATOR.option_key(word) not in given])
+                self.assertEqual(settings, code + recipe + decode + rest)
+                # the recipe's serve additions, then the base's serve setting it does not give (prompt chunks)
                 self.assertEqual(row['serve_settings'].splitlines(),
-                                 self.recipe('original_pp_depth8', 'serve_settings', yielded))
+                                 self.recipe('original_pp_depth8', 'serve_settings', yielded) +
+                                 self.base('pp5')['serve_settings'])
                 continue
             middle = ['--rows=6'] if (row['split'], concurrency) == ('pp5', 'single') else []
             given = {GENERATOR.option_key(word) for word in code + middle + decode}
             base = [word for word in self.base(row['split'])['settings'] if GENERATOR.option_key(word) not in given]
             self.assertEqual(settings, code + middle + decode + base, row['values'])
-            # no set pins the context or the slots (9 Nov): the raw defaults serve as many 1M sessions as fit
-            self.assertEqual(row['serve_settings'], '', row['values'])
+            # no set pins the context or the slots (9 Nov): the raw defaults serve as many 1M sessions as fit; a serve
+            # takes the base's serve settings (PP5's prompt chunks)
+            self.assertEqual(row['serve_settings'].splitlines(), self.base(row['split'])['serve_settings'],
+                             row['values'])
             self.assertEqual('--draft_policy=0' in settings, row['split'] == 'tp4_pro' and focus != 'decode')
-            self.assertEqual('--draft_session_acceptance=6' in settings, focus == 'decode')
+            # 1 Dec 2026: PP5's base gives session acceptance 6 on the route's block 5 (D56)
+            self.assertEqual('--draft_session_acceptance=6' in settings,
+                             focus == 'decode' or row['split'] == 'pp5')
 
     def test_original_rows_pin_the_card_order(self):
         """The TP model needs the SM_120 PRO at stage 4, and the engine's default order 0,1,2,3,4 puts it at ordinal 2
@@ -214,10 +229,13 @@ class AxisNumericalContractTest(unittest.TestCase):
             for tier in ('balanced', 'fast'):
                 values = (category, tier, 'single', 'decode')
                 pp5 = rows['pp5', values]['settings'].splitlines()
+                # the route's draft block 5 (the raw default, so not given) and depth 5 (1 Dec 2026)
                 self.assertTrue({'--rows=6', '--draft_policy=1', '--draft_session_acceptance=6', '--speculative=2',
                                  '--draft_positions=5'} <= set(pp5))
+                if category != 'code':  # category=code gives block 7, clamped to 5 (the cross-axis cap)
+                    self.assertFalse(any(word.startswith('--draft_block=') for word in pp5))
                 self.assertFalse(any(word.startswith('--pipeline_steps=') for word in pp5))
-                self.assertEqual(rows['pp5', values]['serve_settings'], '')
+                self.assertEqual(rows['pp5', values]['serve_settings'], '--prefill_prompt_chunks=1')
                 tp = rows['tp4_pro', values]['settings'].splitlines()
                 self.assertTrue({'--rows=6', '--draft_policy=1', '--pipeline_steps=2', '--draft_positions=5'} <= set(tp))
                 self.assertEqual(rows['tp4_pro', values]['serve_settings'], '')
@@ -266,10 +284,34 @@ class AxisNumericalContractTest(unittest.TestCase):
             row = rows[split, ('balanced',) * 4]
             self.assertFalse(row['hold'])
             self.assertEqual(row['settings'].splitlines(), self.base(split)['settings'])
-            self.assertEqual((row['serve_settings'], row['generate_settings']), ('', ''))
+            self.assertEqual((row['serve_settings'].splitlines(), row['generate_settings']),
+                             (self.base(split)['serve_settings'], ''))
+        # v0.0.9: PP5's base serves with prompt chunks, a knob only serve takes; the TP bases add none
+        self.assertEqual(self.base('pp5')['serve_settings'], ['--prefill_prompt_chunks=1'])
+        self.assertEqual((self.base('tp4_pro')['serve_settings'], self.base('tp4_exl3')['serve_settings']), ([], []))
+        for argument in ('--placement=pp5', '--session_slots=6', '--rows=4'):
+            data = registry()
+            data['splits']['pp5']['base']['serve_settings'] = [argument]
+            with self.assertRaisesRegex(ValueError, 'a base serve setting is no placement'):
+                GENERATOR.validate_registry(data)
+        # v0.0.9: the route's knobs (its layout replaced in place by the base's R5), then the base's own settings; the
+        # draft is the route's depth 5 (block 5 at its raw default) with session acceptance 6 (D56, 1 Dec 2026)
         self.assertEqual([GENERATOR.option_key(word) for word in self.base('pp5')['settings']],
                          ['--card_order', '--rows', '--wide_rows', '--prefill_cone', '--step_graphs', '--speculative',
-                          '--draft_positions', '--layout'])
+                          '--draft_positions', '--layout', '--draft_session_acceptance', '--pipeline_order',
+                          '--pipeline_arrival'])
+        self.assertIn('--draft_positions=5', self.base('pp5')['settings'])
+        self.assertIn('--draft_session_acceptance=6', self.base('pp5')['settings'])
+        self.assertFalse(any(word.startswith('--draft_block=') for word in self.base('pp5')['settings']))
+        for argument in ('--placement=pp5', '--session_slots=6', '--draft_block=5', '--draft_positions=7'):
+            data = registry()
+            data['splits']['pp5']['base']['settings'] = [argument]
+            if argument == '--draft_positions=7':  # at its raw default it only takes out the route's knob
+                data['strategies']['original_pp_depth8']['settings'] = [
+                    word for word in data['strategies']['original_pp_depth8']['settings']
+                    if not word.startswith('--draft_positions=')]
+            with self.assertRaisesRegex(ValueError, 'a base setting is no placement'):
+                GENERATOR.validate_registry(data)
         for axis, entry in (('concurrency', {'serve_settings': ['--session_slots=8'], 'settings': [],
                                              'numerical_class': 'same_bits', 'error_class': 'x', 'evidence': 'x'}),
                             ('focus', {'settings': [], 'serve_settings': ['--context_tokens=1048576'],
@@ -324,19 +366,25 @@ class AxisNumericalContractTest(unittest.TestCase):
         clamped = {key for key, row in rows.items() if any('bounded by' in note for note in row['bounds'])}
         sources = {('tp4_pro', ('code', tier, concurrency, 'decode')): 'focus=decode'
                    for tier in ('balanced', 'fast') for concurrency in ('single', 'balanced')}
+        # PP5's single rows clamp only category=code's depth 7 (1 Dec 2026: the base's draft is the route's, depth 5)
         sources.update({('pp5', ('code', tier, 'single', focus)): 'concurrency=single'
                         for tier in ('balanced', 'fast') for focus in ('balanced', 'ttft', 'decode', 'prefill')})
         self.assertEqual(clamped, set(sources))
-        knobs = ('--draft_block', '--draft_positions')
         for key in clamped:
             row = rows[key]
+            code = key[1][0] == 'code'  # category=code gives both knobs first; else the base gives them
+            knobs = ('--draft_block', '--draft_positions')
             notes = [f'{knob} 7 -> 5 (bounded by --rows=6 from {sources[key]})' for knob in knobs]
-            self.assertEqual(row['bounds'], notes)
-            self.assertIn('Cross-axis bound applied: ' + '; '.join(notes) + '.', row['evidence'])
-            self.assertEqual(row['settings'].splitlines()[:2], ['--draft_block=5', '--draft_positions=5'])
+            self.assertEqual(sorted(row['bounds']), sorted(notes))
+            for note in notes:
+                self.assertIn(note, row['evidence'])
+            if code:
+                self.assertEqual(row['settings'].splitlines()[:2], ['--draft_block=5', '--draft_positions=5'])
+            else:
+                self.assertTrue({'--draft_block=5', '--draft_positions=5'} <= set(row['settings'].splitlines()))
             for field in ('clamps', 'generate_clamps'):
-                self.assertEqual(row[field].splitlines(),
-                                 [f'{knob}=5 {knob}=7 --rows=6 {sources[key]} bounded' for knob in knobs])
+                self.assertEqual(sorted(row[field].splitlines()),
+                                 sorted(f'{knob}=5 {knob}=7 --rows=6 {sources[key]} bounded' for knob in knobs))
         self.assertEqual(rows['tp4_pro', ('code', 'balanced', 'single', 'ttft')]['settings'].splitlines()[:2],
                          ['--draft_block=7', '--draft_positions=7'])
         self.assertEqual(rows['pp5', ('code', 'balanced', 'multiple', 'decode')]['settings'].splitlines()[:2],
@@ -474,9 +522,9 @@ class AxisNumericalContractTest(unittest.TestCase):
                 GENERATOR.validate_registry(data)
 
     def test_draft_sets_without_speculation_are_marked_inactive(self):
-        """Stage 3: every base carries DSpark, so no table row is inactive by composition; every line of draft knobs
-        still carries the note, which startup prints only where the final speculation is off. A
-        base without DSpark (synthetic) makes the draft sets of the rows it serves inactive."""
+        """Stage 3: every base carries the device draft, so no table row is inactive by composition; every line of draft
+        knobs still carries the note, which startup prints only where the final speculation is off. A
+        base without the device draft (synthetic) makes the draft sets of the rows it serves inactive."""
         table = {(row['split'], row['values']): row for row in
                  GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
         self.assertFalse([key for key, row in table.items() if row['inactive']])
@@ -497,9 +545,10 @@ class AxisNumericalContractTest(unittest.TestCase):
         self.assertTrue(inactive)
         self.assertTrue(all(split == 'pp5' and values[2] in ('single', 'balanced') for split, values in inactive))
         row = rows['pp5', ('code', 'balanced', 'single', 'decode')]
+        # PP5's focus=decode gives the L4 layout too (v0.0.9), so only category=code's line is draft knobs alone
         self.assertEqual(row['sources'].splitlines()[:2],
                          ['category=code: --draft_block --draft_positions ' + GENERATOR.INACTIVE_DRAFT_NOTE,
-                          'focus=decode: --draft_policy --draft_session_acceptance ' + GENERATOR.INACTIVE_DRAFT_NOTE])
+                          'focus=decode: --draft_policy --draft_session_acceptance --layout'])
         self.assertNotIn(('pp5', ('code', 'balanced', 'multiple', 'decode')), inactive)
         self.assertNotIn(('tp4_pro', ('code', 'balanced', 'balanced', 'decode')), inactive)
 
@@ -709,6 +758,66 @@ class AxisNumericalContractTest(unittest.TestCase):
             if row['basis'] == 'unmeasured':  # raw PP5 (TP4_PRO balanced repeats the measured single rows)
                 self.assertTrue((row['split'], row['values'][2]) in {('pp5', 'single'), ('pp5', 'balanced')})
         self.assertEqual(sum(row['basis'] == 'unmeasured' for row in changed), 28)
+
+    def test_every_v009_change_names_its_basis(self):
+        """v0.0.9-beta re-recorded the envelope for PP5's recipes: each row it changed keeps its v0.0.8 values and
+        names its basis: balanced_r5 (the base: concurrency=balanced with focus balanced or ttft, which carries no PP5 set),
+        decode_l4 (focus=decode), prefill_z8 (focus=prefill), each a route arm at PP5's pipeline depth 5 with 6 serving slots and
+        identical outputs, or unmeasured (concurrency single and multiple); and the basis of the base's serve setting
+        (prompt chunks): prompt_chunks_r5 (the base rows), prompt_chunks_l4 (focus=decode), or unmeasured. No other split changes."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        arms = baseline['route_arms']
+        changed = [row for row in baseline['rows'] if 'v008' in row]
+        self.assertTrue(all('v009_basis' not in row for row in baseline['rows'] if 'v008' not in row))
+        self.assertEqual(len(changed), 96)
+        for row in changed:
+            category, tier, concurrency, focus = row['values']
+            self.assertEqual(row['split'], 'pp5')
+            self.assertNotEqual(row['v008'], {field: row[field] for field in ('held', 'route_sha256', 'session_values')})
+            expected = ({'balanced': 'balanced_r5', 'ttft': 'balanced_r5', 'decode': 'decode_l4', 'prefill': 'prefill_z8'}[focus]
+                        if concurrency == 'balanced' else 'unmeasured')
+            self.assertEqual(row['v009_basis'], expected, row['values'])
+            # the base's serve setting, prompt chunks: measured on R5 (the base rows) and L4 (focus=decode)
+            serve = ({'balanced': 'prompt_chunks_r5', 'ttft': 'prompt_chunks_r5', 'decode': 'prompt_chunks_l4',
+                      'prefill': 'unmeasured'}[focus]
+                     if concurrency == 'balanced' else 'unmeasured')
+            self.assertEqual(row['v009_serve_basis'], serve, row['values'])
+            for arm in {expected, serve} - {'unmeasured'}:
+                self.assertTrue(arms[arm]['route'].startswith('GPU split PP5, pipeline depth 5, serving slots 6'))
+                self.assertTrue(arms[arm]['outputs_identical'])
+        self.assertTrue(all('--prefill_prompt_chunks=1' in arms[arm]['knobs'] for arm in ('prompt_chunks_l4', 'prompt_chunks_r5')))
+
+    def test_every_1dec_fix_names_its_basis(self):
+        """The 1 Dec 2026 fix re-recorded the envelope: PP5's base runs the route's draft block 5 (5 positions) with
+        session acceptance 6 (D56; the 30 Nov draft set's block 7 cost structured donor decode 7-9 %) and TP4_EXL3's BATCH serve takes the
+        shortest prefill order with concurrent short tails (3: shortest-remaining order 2 cost C8 11 %, round-robin
+        order 0 held short prompts behind a long prefill). Each changed row keeps its v0.0.9 values
+        under v009_draft7 and names its basis: draft_d56_r5 (PP5's base rows, concurrency=balanced with focus balanced
+        or ttft, but category=code, which keeps its block 7), prefill_order3_batch (TP4_EXL3's all-balanced multiple row), each measured on the release executable
+        with identical outputs, or unmeasured. Only PP5's draft rows and TP4_EXL3's multiple rows change."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        arms = baseline['route_arms']
+        changed = [row for row in baseline['rows'] if 'v009_draft7' in row]
+        self.assertTrue(all('fix_1dec_basis' not in row for row in baseline['rows'] if 'v009_draft7' not in row))
+        counts = {}
+        for row in changed:
+            category, _, concurrency, focus = row['values']
+            basis = row['fix_1dec_basis']
+            counts[row['split'], basis] = counts.get((row['split'], basis), 0) + 1
+            self.assertNotEqual(row['v009_draft7'],
+                                {field: row[field] for field in ('held', 'route_sha256', 'session_values')})
+            measured = {'pp5': 'draft_d56_r5' if concurrency == 'balanced' and focus in ('balanced', 'ttft') else None,
+                        'tp4_exl3': 'prefill_order3_batch' if (category, focus) == ('balanced', 'balanced') else None}
+            self.assertIn(row['split'], measured)
+            self.assertEqual(basis, measured[row['split']] or 'unmeasured', (row['split'], row['values']))
+            if row['split'] == 'tp4_exl3':
+                self.assertEqual(concurrency, 'multiple')
+        self.assertEqual(counts, {('pp5', 'draft_d56_r5'): 12, ('pp5', 'unmeasured'): 36,
+                                  ('tp4_exl3', 'prefill_order3_batch'): 2, ('tp4_exl3', 'unmeasured'): 30})
+        for arm in ('draft_d56_r5', 'prefill_order3_batch'):
+            self.assertTrue(arms[arm]['outputs_identical'] and arms[arm]['scope'] and arms[arm]['knobs'])
+            for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+                self.assertRegex(arms[arm][field], r'^[0-9a-f]{64}$')
 
     def test_every_stage3_change_names_its_basis(self):
         """Stage 3 re-recorded the envelope: each row it changed keeps its stage-2 values and names its basis: q4 on

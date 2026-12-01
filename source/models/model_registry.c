@@ -2,6 +2,7 @@
 /* model_registry.c: the build's models and prompt formats (model_list.c), their lookup by a pack's model name, a
  * folder's or a format's name, their check, and a run's instance. */
 #include "model_registry.h"
+#include "model_options.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +44,37 @@ model_registry_format(const struct model_entry *entry)
 		       NULL;
 }
 
+/* An options table the cli reads whole (cli_options.c, cli_axes.c, cli_usage.c): every table and every call it makes,
+ * the axis profiles' default splits, and rows wherever a count says there are some */
+static bool options_are_valid(const struct model_options_operations *options)
+{
+	const struct model_axis_profiles *const profiles =
+		options->axis_profiles;
+	return (options->options != NULL || options->option_count == 0) &&
+	       options->splits != NULL &&
+	       options->tensor_core_moe_selected != NULL &&
+	       options->cold_prefix_qualified != NULL &&
+	       options->batch_selected != NULL &&
+	       options->one_session_knob != NULL &&
+	       options->startup_status != NULL &&
+	       options->tail_program_applies != NULL &&
+	       options->bounded_batch_recipe != NULL &&
+	       options->wide_experts_recipe != NULL &&
+	       options->measured_batch_recipe != NULL &&
+	       options->scheduling_defaults != NULL &&
+	       options->knob_defaults != NULL &&
+	       options->batch_cost_defaults != NULL &&
+	       options->usage_pieces != NULL &&
+	       (options->knob_help != NULL || options->knob_help_count == 0) &&
+	       profiles != NULL && profiles->default_split != NULL &&
+	       profiles->split_names != NULL &&
+	       options->prefill_schedule != NULL &&
+	       options->unmeasured_split_defaults != NULL &&
+	       options->one_session_unreserved != NULL &&
+	       options->limits_words != NULL &&
+	       options->expert_rotation != NULL;
+}
+
 static bool name_is_valid(const char *name)
 {
 	return name != NULL && name[0] != '\0' &&
@@ -57,6 +89,8 @@ model_registry_check_list(const struct model_entry *const *entries,
 		const struct model_entry *const entry = entries[index];
 		bool valid = entry != NULL && entry->descriptor != NULL &&
 			     entry->program != NULL &&
+			     (entry->options == NULL ||
+			      options_are_valid(entry->options)) &&
 			     name_is_valid(entry->descriptor->folder_name) &&
 			     name_is_valid(entry->descriptor->pack_model_name);
 		for (uint32_t other = 0; valid && other < index; other++)
@@ -68,7 +102,8 @@ model_registry_check_list(const struct model_entry *const *entries,
 		if (!valid) {
 			(void)fprintf(
 				stderr,
-				"model registry: entry %u of %u has no descriptor or table, or an empty, too long or "
+				"model registry: entry %u of %u has no descriptor or table, an options table "
+				"without one of the tables or calls the cli reads, or an empty, too long or "
 				"repeated folder or pack model name\n",
 				index, count);
 			return STATUS_INVALID_ARGUMENT;
@@ -240,6 +275,7 @@ void model_instance_bind(const struct pack_record *pack, const char *map_path,
 }
 
 result_status model_registry_select(const struct model_entry *chosen,
+				    bool is_named,
 				    const struct model_instance *instance,
 				    const struct pack_record *pack)
 {
@@ -250,12 +286,13 @@ result_status model_registry_select(const struct model_entry *chosen,
 	if (instance->model == chosen)
 		return model_registry_checkpoint_check(chosen, instance->model,
 						       0u);
-	(void)fprintf(
-		stderr,
-		"model: the pack holds \"%s\", and --model chose \"%s\" (%s)\n",
-		pack_header_of(pack)->model_name,
-		chosen->descriptor->pack_model_name,
-		chosen->descriptor->folder_name);
+	(void)fprintf(stderr,
+		      "model: the pack holds \"%s\", and %s is \"%s\" (%s)\n",
+		      pack_header_of(pack)->model_name,
+		      is_named ? "the model --model chose" :
+				 "the build's default model (no --model)",
+		      chosen->descriptor->pack_model_name,
+		      chosen->descriptor->folder_name);
 	return STATUS_INVALID_ARGUMENT;
 }
 

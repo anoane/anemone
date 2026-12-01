@@ -2,19 +2,49 @@
 # Validation and evidence boundaries
 
 The reference platform is Linux x86-64, CUDA 13.5 V13.5.37, GCC 14.2.0 and GNU Make 4.4.1. The engine targets the GPU
-configurations in [README](../README.md). The v0.0.8-alpha release executable, built from
-source `e4cd84e9e543c936a1ca12bd90fd817664d0bdaa`, has SHA256:
+configurations in [README](../README.md). The v0.0.9-beta release executable, built from
+source `587896d9a3560c479ee797d009fc86461a7cbf6b`, has SHA256:
+
+```text
+df0a13c1c11a7f296e243aa6d4e179808fcb094ad54875f8a6995ae6846f9276
+```
+
+A fresh checkout of that source runs the [BUILD.md](../BUILD.md) commands and every part of
+`make check` with an empty environment (`HOME` an empty folder) and no visible GPU. It
+compiles all 122 CUDA modules of the release kernel set (61 for each target class), whose
+122 assembler reports hold no warning, runs 182 native host programs in each of the four
+builds and 876 header compilations, and its executable has the SHA256 above; no tracked
+file changes. Host tests use loopback fixtures; no model is loaded.
+
+The release notes' rows name the build each ran on. The release executable ran the Measured table (but
+`--focus=decode`), the identity of the PP5 default and `--focus=prefill`, the 1M sessions, Fraser at 512K and the README's
+Anemone columns. The build before the base took session acceptance 6 (prefix `acf28054`) ran `--focus=decode`'s row,
+the draft A/B and the identity of `--focus=decode`, TP4_PRO and TP4_EXL3; it differs from the release executable in the
+axis tables' data alone. The release candidate (prefix `bd0bd87e`, source `45fa720b477578ca1746245164b51c69f81585b8`)
+ran the regression hunt, the TP4_PRO plans and the PP5 `--concurrency=multiple` row. P-asm, the hot-path assembly
+comparison of the release check, between the release candidate and the release executable: all 867 functions identical
+instruction by instruction (the hot set and its closure among them); 127 named data objects differ, all axis table texts
+(the PP5 base's session acceptance, TP4_EXL3 BATCH serve's prefill order and their evidence), and one axis text is only
+in the candidate. Between the pre-release build (prefix `5d146e11`) and the release candidate the step path
+(`card_worker`, `step_run_entry`, `full_flight_taken`) is identical instruction by instruction, and ten hot functions
+differ by code layout alone: `stepping_thread`, `flight_taken_off` and `engine_flight_landed` (the engine's failure note
+and its line on the failure path, inlined: alignment padding and moved `vzeroupper` instructions), `sampler_ready` and
+`engine_draft_depths` (the same lines' layout: a branch target and a stack slot), `command_finished` (one `vzeroupper`
+before its unlock call), and `batch_gather`, `engram_step_issue`, `step_hand_off_copies` and `step_program_for_rows`
+(alignment padding only). Two TP4_PRO plans ran on the release candidate before its last change (prefix `bc765b5e`),
+which differs from the release candidate in two functions: `axis_log` (its null check) and `step_row_ids` (alignment
+padding only).
+
+The v0.0.8-alpha record is kept as history. Its executable, built from source
+`e4cd84e9e543c936a1ca12bd90fd817664d0bdaa` with CUDA 13.5 V13.5.37, GCC 14.2.0 and
+GNU Make 4.4.1, has SHA256:
 
 ```text
 b35b97686d5e4ababf54703688332960c011e0ce08b7b2b0719891617bf9337f
 ```
 
-A clean build of a `git archive` export of that source runs the [BUILD.md](../BUILD.md)
-commands with an empty environment (`HOME` an empty folder) and no visible GPU. It
-compiles all 122 CUDA modules of the release kernel set, whose 122 assembler reports
-hold no warning, runs 182 native host programs and 876 header compilations, and its
-executable has the SHA256 above. Source hashes are checked before and after. Host
-tests use loopback fixtures; no model is loaded.
+Its clean build of a `git archive` export compiled all 122 CUDA modules, whose 122 assembler
+reports held no warning, ran 182 native host programs and 876 header compilations.
 
 The v0.0.7-alpha record is kept as history. Its executable, built from source
 `440bba129eb83e62dcb12d97c5296bf7cd1e70ff` with CUDA 13.5 V13.5.37, GCC 14.2.0 and
@@ -86,14 +116,22 @@ empty HOME, private networking and no GPU device nodes. Host tests used private
 loopback fixtures; no model was loaded. The separate optional instrumentation
 audits use the source programs in `tools/check/`.
 
-v0.0.8-alpha is published as one source snapshot commit, tagged `v0.0.8-alpha`,
-on top of the v0.0.7-alpha snapshot. Its tree is release source
-`e4cd84e9e543c936a1ca12bd90fd817664d0bdaa` with this record and the other documentation (the
-release notes, BUILD, INSTALL, CONTRIBUTING, DEVELOPMENT, USAGE, ANTHROPIC_MESSAGES and the
-server-profile and serving pages) and the parser-check data
+v0.0.9-beta is published as one source snapshot commit, tagged `v0.0.9-beta`, on top of
+the v0.0.8-alpha snapshot. Its tree is release source `587896d9a3560c479ee797d009fc86461a7cbf6b` with this record and
+the other documentation (the release notes, README, BUILD, INSTALL, USAGE and the
+server-profile, serving and comparison pages) and the parser-check data
 `docs/models/deepseek_v41_flash/SERVER_PROFILE_COMMANDS.json` changed. The BUILD.md
 commands read none of these files, so a build of the snapshot has the same inputs, and its
 executable is the release executable above.
+
+v0.0.8-alpha was published as one source snapshot commit, tagged `v0.0.8-alpha`,
+on top of the v0.0.7-alpha snapshot. Its tree is release source
+`e4cd84e9e543c936a1ca12bd90fd817664d0bdaa` with its record and the other documentation (the
+release notes, BUILD, INSTALL, CONTRIBUTING, DEVELOPMENT, USAGE, ANTHROPIC_MESSAGES and the
+server-profile and serving pages) and the parser-check data
+`docs/models/deepseek_v41_flash/SERVER_PROFILE_COMMANDS.json` changed. The BUILD.md
+commands read none of these files, so a build of the snapshot had the same inputs, and its
+executable was v0.0.8-alpha's above.
 
 v0.0.7-alpha was published as one source snapshot commit, tagged `v0.0.7-alpha`,
 on top of the v0.0.6-alpha snapshot. Its tree is release source

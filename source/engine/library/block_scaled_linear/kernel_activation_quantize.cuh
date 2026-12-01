@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * kernel_activation_quantize.cuh: the quantization of one block of 32 bfloat16 values, which
- * kernel_activation_quantize.cu and the fused site front (ds41f_site_front.cu) share: the exponent of a block from
+ * kernel_activation_quantize.cu and a model's fused site front share: the exponent of a block from
  * its largest magnitude, and the code and the operand of each value, stored in lane order and operand order. Device
  * code only.
  *

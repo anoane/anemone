@@ -12,7 +12,7 @@
  * turn whose prompt checkpoint serves a retry and a next user turn that omits its reasoning. All on the tests'
  * synthetic format (test_prompt_format.h): its prompts, its calls streamed (test_synthetic_calls); a model's own
  * cases (its dialect, literal markers, developer role, tool refusal, calls and their block's counters) are its
- * prompt tests' (P7c).
+ * prompt tests'.
  */
 #include <arpa/inet.h>
 #include <dirent.h>

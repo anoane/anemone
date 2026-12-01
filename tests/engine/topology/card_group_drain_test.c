@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* card_group_drain against the two drains it replaced (their bodies at P5b.1b's base, kept here as the reference):
- * DeepSeek's TP group drain (TP2 and TP4 groups, the PRO alone) and its original head's (every open card), on every
+/* card_group_drain against the two drains it replaced (their bodies before the move, kept here as the reference):
+ * the first model's TP group drain (TP2 and TP4 groups, the PRO alone) and its original head's (every open card), each
  * pattern of open and failing cards of five, with and without a wait; then the refusals. No card is opened. */
 #include <stdio.h>
 #include <string.h>
@@ -42,7 +42,7 @@ MUST_CHECK static result_status fake_wait(struct device_card *card,
 	return STATUS_INVALID_ARGUMENT;
 }
 
-/* ds41f_tp_group_drain (ds41f_tp_peer.c), its card count and PRO card those of DeepSeek's TP program */
+/* the model's TP group drain, its card count and PRO card those of its TP program */
 MUST_CHECK static result_status
 reference_group_drain(const struct backend_operations *backend,
 		      struct device_card *const *cards, uint32_t members,
@@ -70,7 +70,7 @@ reference_group_drain(const struct backend_operations *backend,
 	return first_failure;
 }
 
-/* ds41f_original_head_drain (ds41f_head.c) */
+/* the model's original head drain */
 MUST_CHECK static result_status
 reference_head_drain(const struct backend_operations *backend,
 		     struct device_card *const *cards, uint32_t *retained_out)

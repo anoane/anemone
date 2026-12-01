@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Fails when an include, an object's headers or its symbols cross a line of DESIGN_v2 section 1.3's layering.
+"""Fails when an include, an object's headers or its symbols cross a line of the source tree's layering (docs/DEVELOPMENT.md).
 
     layering_lint.py [--model-folder FOLDER]... --includes <the tree's root>
     layering_lint.py [--model-folder FOLDER]... --built <the tree's root> <build folder>...
@@ -44,7 +44,7 @@ LEAST_BUILT_ARGUMENTS = 3
 SCHEDULER_INTERNAL = "source/engine/runtime/scheduler/scheduler_internal.h"
 SERVER_INTERNAL = "source/engine/server/server_internal.h"
 PROGRAM_FILE = "source/main.c"  # the program's main(), in no module (layout_lint.py)
-PROGRAM_REQUIRES = {"engine/cli"}  # the modules it may include: DESIGN_v2 section 1.2's row of source/main.c
+PROGRAM_REQUIRES = {"engine/cli"}  # the modules it may include: source/main.c's row of the layering
 # Debt D-L4 (v0.0.9: a test-only seam header for the fields of struct inference_engine and of the server that these
 # read): each file below reads one other module's internal header, the one named, where no mirror folder holds both.
 L4_TEST_READERS = {

@@ -35,6 +35,9 @@ const struct axis_base *axis_bases_entry(size_t *count_out);
 bool axis_expand(int count, char **values,
 		 struct axis_arguments_record *result);
 void axis_arguments_free(struct axis_arguments_record *arguments);
+/* Whether word is one an axis inserted: a word of a live expansion's storage (from axis_expand to
+ * axis_arguments_free), never one of the user's own words, which keep their own memory. */
+bool axis_word_inserted(const char *word);
 void axis_log(const struct axis_arguments_record *arguments, FILE *stream);
 int help_axes(FILE *stream);
 int help_knobs(const char *prefix, FILE *stream);

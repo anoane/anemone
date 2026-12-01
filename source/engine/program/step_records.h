@@ -65,7 +65,7 @@
 #define STEP_ROW_FLAGS \
 	0x1FFFu /* every flag the driver takes (the cone's layers included) */
 /* A full step's prompt row (scheduler.c's prefill_cone_skip): CONE set, CONE_LAYERS(flags) of the decoder's layers
- * (from ds41f_geometry.h's DS41F_DECODER_FIRST_LAYER on) have an output of the row that a later row or the head reads;
+ * (from the model's first decoder layer on) have an output of the row that a later row or the head reads;
  * a later decoder layer's core and routed experts may leave the row alone (its output there is never read: the
  * cone); with CONE_TRUNKS too, the wide trunk products of a decoder layer after the row's last one past the first
  * (relaxed_linear_records.h: none of that layer's outputs or window rows of the row is read). Without CONE every layer

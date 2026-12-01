@@ -37,15 +37,35 @@
 #define NO_ROW_YET \
 	UINT32_MAX /* the next position of a session no row of the step continued */
 
+/* Room for one more ticket on the card (BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT unfinished at most): with side copies a
+ * wait for the ticket half the ring back, which the card's stream passed long ago, not for the card, whose wait also
+ * holds the copy streams and every launch queued since (a step's copies filled the ring every second
+ * visit of a card, and the wait put each hand-off copy back on the kernels' path). */
+#define TICKETS_KEPT (BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT / 2u)
+#define SIDE_DIRECTIONS \
+	2u /* a hand-off's side copies: its download on its from_card, then its upload on its to_card */
+MUST_CHECK static result_status ticket_room(struct step_driver *driver,
+					    uint32_t card)
+{
+	if (driver->unconfirmed[card] < BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT)
+		return OK;
+	if (driver->side_regions == NULL ||
+	    driver->last_ticket[card] <= TICKETS_KEPT)
+		return card_wait(driver, card);
+	const result_status status = driver->backend->upload_wait(
+		driver->cards[card], driver->last_ticket[card] - TICKETS_KEPT,
+		driver->wait_limit_nanoseconds);
+	driver->unconfirmed[card] = status == OK ? TICKETS_KEPT :
+						   driver->unconfirmed[card];
+	return status;
+}
+
 /* Begins one copy between the card's arena and staging memory: a download when is_download. */
 result_status step_copy_begin(struct step_driver *driver, uint32_t card,
 			      uint64_t arena, unsigned char *staging,
 			      uint64_t byte_count, bool is_download)
 {
-	result_status status =
-		driver->unconfirmed[card] < BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT ?
-			OK :
-			card_wait(driver, card);
+	result_status status = ticket_room(driver, card);
 	status = THEN(is_download ?
 			      driver->backend->download_begin(
 				      driver->cards[card], arena, staging,
@@ -55,8 +75,37 @@ result_status step_copy_begin(struct step_driver *driver, uint32_t card,
 				      byte_count, &driver->last_ticket[card]));
 	driver->unconfirmed[card] += status == OK ? 1u : 0u;
 	/* A successful ticket covers earlier launches. A failed begin may have queued a copy
-     * before its ticket/event failed: preserve ownership until completion or card close. */
-	driver->uncovered_work[card] = status != OK;
+     * before its ticket/event failed: preserve ownership until completion or card close. With side copies a ticket does
+     * not cover the copy stream's downloads: only a wait does. */
+	driver->uncovered_work[card] =
+		status != OK ||
+		(driver->side_regions != NULL && driver->uncovered_work[card]);
+	return status;
+}
+
+/* A row hand-off's copy on the card's copy stream through its mailbox region (backend_seam.h's side copies): an
+ * upload takes a ticket as step_copy_begin's; a download takes none, so the card's work stays uncovered until a mark
+ * or a wait covers both streams. */
+MUST_CHECK static result_status
+side_copy_begin(struct step_driver *driver, uint32_t card, uint64_t arena,
+		uint32_t region, uint64_t mailbox, unsigned char *staging,
+		uint64_t byte_count, bool is_download)
+{
+	if (is_download) {
+		const result_status status =
+			driver->backend->side_download_begin(
+				driver->cards[card], arena, region, mailbox,
+				staging, byte_count);
+		driver->uncovered_work[card] = true;
+		return status;
+	}
+	result_status status = ticket_room(driver, card);
+	status = THEN(driver->backend->side_upload_begin(
+		driver->cards[card], arena, region, mailbox, staging,
+		byte_count, &driver->last_ticket[card]));
+	driver->unconfirmed[card] += status == OK ? 1u : 0u;
+	driver->uncovered_work[card] = status != OK ||
+				       driver->uncovered_work[card];
 	return status;
 }
 
@@ -75,6 +124,17 @@ result_status step_hand_off_copies(struct step_driver *driver,
 	const uint32_t ratio = hand_off->entry_ratio;
 	uint64_t staging = driver->hand_off_staging[index];
 	result_status status = OK;
+	const uint32_t side = SIDE_DIRECTIONS * index + (is_download ? 0u : 1u);
+	if (ratio == 0 && driver->side_regions != NULL &&
+	    driver->side_regions[side] < BACKEND_SIDE_REGIONS &&
+	    (uint64_t)row_count * hand_off->byte_count >=
+		    driver->side_least_bytes) {
+		return side_copy_begin(
+			driver, card, offset, driver->side_regions[side],
+			driver->side_offsets[side], block + staging,
+			(uint64_t)row_count * hand_off->byte_count,
+			is_download);
+	}
 	if (ratio == 0) {
 		return step_copy_begin(driver, card, offset, block + staging,
 				       (uint64_t)row_count *
@@ -807,6 +867,8 @@ static void driver_free(struct step_driver *driver)
 	free(driver->run_graphs);
 	free(driver->companion_segments);
 	free(driver->hand_off_staging);
+	free(driver->side_regions);
+	free(driver->side_offsets);
 	free(driver->deferred);
 	free(driver->batch_verifiers);
 	free(driver);
@@ -895,6 +957,105 @@ uint32_t step_mirror_ranges(struct step_driver *driver,
 						       *from;
 	}
 	return count;
+}
+
+/* Side copies (backend_seam.h; step_driver.h's step_side_copies_open): each row hand-off whose staging holds at least
+ * region_least_bytes gets a mailbox region of those bytes on the card it leaves and on the card it reaches; each card
+ * with regions is side-opened with their sum, and a step's copy of fewer than copy_least_bytes (a decode step's, with
+ * STEP_SIDE_LEAST_BYTES) stays on the card's stream. A card that refuses keeps its copies on its own stream (the
+ * regions of its side are dropped). */
+#define SIDE_ALIGNMENT_BYTES 256u
+void step_side_copies_open(struct step_driver *driver,
+			   uint64_t region_least_bytes,
+			   uint64_t copy_least_bytes)
+{
+	const struct execution_program *const *const programs =
+		driver->programs;
+	const uint32_t program_count = driver->program_count;
+	const struct execution_program *const first = programs[0];
+	if (driver->backend->side_open == NULL ||
+	    driver->backend->side_download_begin == NULL ||
+	    driver->backend->side_upload_begin == NULL ||
+	    driver->backend->mark_record == NULL ||
+	    driver->side_regions != NULL || first->hand_off_count == 0)
+		return;
+	driver->side_least_bytes = copy_least_bytes;
+	const size_t sides = SIDE_DIRECTIONS * (size_t)first->hand_off_count;
+	uint32_t *const regions = malloc(sides * sizeof(*regions));
+	uint64_t *const offsets = calloc(sides, sizeof(*offsets));
+	uint64_t mailbox[BACKEND_MAXIMUM_CARDS] = { 0 };
+	uint32_t used[BACKEND_MAXIMUM_CARDS] = { 0 };
+	if (regions == NULL || offsets == NULL) {
+		free(regions);
+		free(offsets);
+		return;
+	}
+	for (uint32_t index = 0; index < first->hand_off_count; index++) {
+		const struct hand_off_record *const hand_off =
+			&first->hand_offs[index];
+		/* as the staging's: the most rows a program that runs it carries */
+		uint32_t rows = 0;
+		for (uint32_t program = 0; program < program_count; program++)
+			rows = index < programs[program]->hand_off_count &&
+					       programs[program]->row_count >
+						       rows ?
+				       programs[program]->row_count :
+				       rows;
+		const uint64_t bytes = (uint64_t)rows * hand_off->byte_count;
+		const uint64_t whole = (bytes + SIDE_ALIGNMENT_BYTES - 1u) /
+				       SIDE_ALIGNMENT_BYTES *
+				       SIDE_ALIGNMENT_BYTES;
+		for (uint32_t direction = 0; direction < SIDE_DIRECTIONS;
+		     direction++) {
+			const uint32_t card = direction == 0 ?
+						      hand_off->from_card :
+						      hand_off->to_card;
+			const bool takes = hand_off->entry_ratio == 0 &&
+					   bytes != 0 &&
+					   bytes >= region_least_bytes &&
+					   card < BACKEND_MAXIMUM_CARDS &&
+					   used[card] < BACKEND_SIDE_REGIONS;
+			regions[SIDE_DIRECTIONS * index + direction] =
+				takes ? used[card]++ : BACKEND_SIDE_REGIONS;
+			offsets[SIDE_DIRECTIONS * index + direction] =
+				takes ? mailbox[card] : 0;
+			mailbox[card] += takes ? whole : 0;
+		}
+	}
+	uint32_t opened = 0;
+	for (uint32_t card = 0; card < first->card_count; card++) {
+		if (mailbox[card] == 0)
+			continue;
+		if (driver->backend->side_open(driver->cards[card],
+					       mailbox[card]) == OK) {
+			opened |= 1u << card;
+			continue;
+		}
+		LOG_WARNING_ENTRY("side copies: card %" PRIu32
+				  " refused a mailbox of %" PRIu64
+				  " bytes: its copies stay on its stream",
+				  card, mailbox[card]);
+	}
+	for (uint32_t index = 0; index < first->hand_off_count; index++)
+		for (uint32_t direction = 0; direction < SIDE_DIRECTIONS;
+		     direction++) {
+			const uint32_t card =
+				direction == 0 ?
+					first->hand_offs[index].from_card :
+					first->hand_offs[index].to_card;
+			if (card >= BACKEND_MAXIMUM_CARDS ||
+			    (opened >> card & 1u) == 0)
+				regions[SIDE_DIRECTIONS * index + direction] =
+					BACKEND_SIDE_REGIONS;
+		}
+	driver->side_regions = regions;
+	driver->side_offsets = offsets;
+	driver->side_cards = opened;
+}
+
+uint32_t step_side_copy_cards(const struct step_driver *driver)
+{
+	return driver != NULL ? driver->side_cards : 0;
 }
 
 result_status

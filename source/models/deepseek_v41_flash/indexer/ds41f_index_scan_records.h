@@ -36,6 +36,7 @@
  *   - Launches (grid[2], block[1] and block[2] are 1; rows: those a launch serves):
  *       kernel                    grid[0]  grid[1]                                     block[0]  dynamic shared
  *       index_scan_entry        rows     ceil(entry_capacity / 8 / SEGMENT_TILES)    128       8,192
+ *         (without candidates: grid[0] ceil(rows / DS41F_INDEX_GROUP_ROWS), a block's warps a row each)
  *       index_select_entry      rows     1                                           1,024     0
  *       index_candidates  rows     1                                           1,024     0
  *     where a layer that reads candidates has an entry_capacity of 16,384.
@@ -72,6 +73,8 @@
 	UINT64_MAX /* a candidates_offset: the layer reads none */
 #define DS41F_INDEX_SCAN_THREADS \
 	128u /* 4 warps, a tile of 8 keys a warp at a time */
+#define DS41F_INDEX_GROUP_ROWS \
+	4u /* without candidates: a scan block's rows, a warp each, sharing each key tile */
 #define DS41F_INDEX_SELECT_THREADS_VALUE \
 	1024u /* 32 warps: a lane of warp 0 for each warp */
 /* A segment's tiles at a whole pool, a shorter row spread over all: 512 keys, fastest of 512, 2,048, 8,192 (i11a) */
@@ -95,7 +98,7 @@ struct ds41f_index_scan_arguments_record {
 	uint32_t context_token_limit;
 	uint32_t session_capacity;
 	uint32_t row_first; /* the step row of the launch's row 0 (every record's alike) */
-	uint32_t reserved_zero;
+	uint32_t row_count; /* the launch's rows: without candidates, a group's warps from here on score none */
 };
 
 /* ds41f_index_scan, index_select_entry: each row's selection from its scores. */

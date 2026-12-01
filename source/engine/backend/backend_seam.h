@@ -101,7 +101,8 @@
  *     owner's arena from the word's offset on: a copy engine transfer to or from a peer); it refuses other mapped
  *     words. Its bounds and record are checked as launches'; a copy may stand on a graph branch as a kernel does.
  *   - graph_capture checks a launch table as launch_run does and makes of it, in its order, one graph of the card
- *     that never changes (at most BACKEND_MAXIMUM_GRAPHS a card: one more is STATUS_BUSY_VALUE);
+ *     that never changes (at most BACKEND_MAXIMUM_GRAPHS a card: one more is STATUS_BUSY_VALUE, and so is a graph
+ *     that finds no card memory, the card sound, and every later one of that card);
  *     graph_run queues it as launch_run queues the table, with the same effect on every byte; a handle the card did
  *     not capture is INVALID_ARGUMENT. A card's graphs go when it is closed.
  *   - Marks (optional, both or neither): a card has BACKEND_MAXIMUM_MARKS of them, by index. mark_record sets
@@ -139,6 +140,8 @@
 	512 /* per card: TP4 thin variants plus wide/full runs; PP retains its existing capture boundaries */
 #define BACKEND_MAXIMUM_MARKS \
 	256 /* per card: a pipeline slot's hand-off runs each take one (step_pipeline.c) */
+#define BACKEND_SIDE_REGIONS \
+	64 /* per card: the mailbox regions of side copies (step.c's row hand-offs) */
 #define LAUNCH_DIMENSIONS 3
 #define LAUNCH_ARGUMENT_BYTES 192 /* the largest record a kernel may take */
 #define BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT \
@@ -276,6 +279,35 @@ struct backend_operations {
 	MUST_CHECK result_status (*mark_follow)(struct device_card *card,
 						struct device_card *owner,
 						uint32_t mark);
+	/* Optional, with the marks: *passed_out true once the card passed its mark as last set (a mark never set:
+	 * true); the host waits for nothing. First user: step_pipeline.c's schedule, which queues a front step's visit
+	 * only once the hand-offs it takes in arrived, and retires a step on a card by its mark. */
+	MUST_CHECK result_status (*mark_passed)(struct device_card *card,
+						uint32_t mark,
+						bool *passed_out);
+	/* Optional side copies, offered with the marks. side_open gives the card two copy streams beside its stream,
+	 * one for downloads and one for uploads, and a device mailbox of mailbox_bytes cut by the caller into at most
+	 * BACKEND_SIDE_REGIONS regions. Then side_download_begin copies arena bytes into region's mailbox range on the
+	 * card's stream (behind everything queued there and behind the download stream's last read of that region) and,
+	 * on the download stream behind that, the range into page-locked memory, with no ticket (a later mark_record or
+	 * launch_wait covers it); side_upload_begin copies page-locked memory into the range on the upload stream
+	 * (behind the card stream's last read of that region) and the range into the arena on the card's stream behind
+	 * that, with a ticket as upload_begin's (its event on the card's stream, so tickets stay in queue order). While
+	 * a card is side-open, mark_record marks everything queued on the card's and the download stream (an upload's
+	 * copy into the arena on the card's stream covers its upload), mark_follow makes the card's and the upload
+	 * stream wait and launch_wait waits for all three. First user: the step driver's row hand-offs, whose copies
+	 * then leave the card's stream to the kernels. */
+	MUST_CHECK result_status (*side_open)(struct device_card *card,
+					      uint64_t mailbox_bytes);
+	MUST_CHECK result_status (*side_download_begin)(
+		struct device_card *card, uint64_t arena_byte_offset,
+		uint32_t region, uint64_t mailbox_byte_offset,
+		void *page_locked_destination, uint64_t byte_count);
+	MUST_CHECK result_status (*side_upload_begin)(
+		struct device_card *card, uint64_t arena_byte_offset,
+		uint32_t region, uint64_t mailbox_byte_offset,
+		const void *page_locked_source, uint64_t byte_count,
+		uint64_t *ticket_out);
 	/* Optional: relinquish a staging block to backend ownership, including outstanding/failed copies.
      * No new work may use it. Backend retains it until every possible reader is proved retired;
      * metadata outlives the destroyed caller. Accepts NULL memory; absent callback retains old policy. */

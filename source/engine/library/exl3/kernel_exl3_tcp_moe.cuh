@@ -5,7 +5,7 @@
  * kernel_exl3_tcp.cuh, Morrowmake's `moe_out_prefill_try`, GNmac's prefill MoE). Device code only, sm_80: the body of a
  * model's module, whose unit defines EXL3_TC_MOE_ROUTES_PER_ROW, EXL3_TC_MOE_EXPERTS, EXL3_TC_MOE_ROUTE_EXPERTS (an
  * expert a half: twice the experts), EXL3_TC_MOE_CONE_FIRST_LAYER (a row's cone counts from it) and
- * EXL3_TC_MOE_WIDTH_OF(intermediate, rotation, expert) and includes it once (DESIGN_v2 6.2); its required traps:
+ * EXL3_TC_MOE_WIDTH_OF(intermediate, rotation, expert) and includes it once (a generic body); its required traps:
  * EXL3_TCP_REQUIRED_TRAPS. The GEMMs keep one block a multiprocessor (255 registers), or (_b2, --exl3_tcp_two_blocks)
  * two (128 registers, the k16 steps not unrolled): no spill, each output's MMA and add order the same. Kernels:
  *   route: one block, the pairs grouped by local expert into 64-row tiles, the experts by decreasing rows;

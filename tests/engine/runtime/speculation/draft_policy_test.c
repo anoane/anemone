@@ -161,21 +161,21 @@ static void test_probe_and_hybrid(void)
 	       "probe age has a finite inclusive bound");
 	policy.probe_rounds = 1;
 	expect(draft_probe_due(&policy, 0) && !draft_probe_due(NULL, 0),
-	       "interval one reserves every opportunity for DSpark");
+	       "interval one reserves every opportunity for the device draft");
 	fill_table(&policy, STRUCTURED_ACCEPTANCE, STRUCTURED_ACCEPTANCE);
 	expect(draft_hybrid_depth(
 		       &policy, confidence, DRAFT_CALIBRATION_POSITIONS, false,
 		       DRAFT_CALIBRATION_POSITIONS, false, &lookup) == 0,
-	       "a suffix hit cannot displace high-confidence DSpark");
+	       "a suffix hit cannot displace a high-confidence device draft");
 	fill_table(&policy, 0, 0);
 	expect(draft_hybrid_depth(&policy, confidence,
 				  DRAFT_CALIBRATION_POSITIONS, false, 0, false,
 				  &lookup) != 0,
-	       "lookup may beat unprofitable DSpark");
+	       "lookup may beat an unprofitable device draft");
 	expect(draft_hybrid_depth(&policy, confidence,
 				  DRAFT_CALIBRATION_POSITIONS, false, 1, true,
 				  &lookup) == 0,
-	       "lookup can never suppress a due DSpark probe");
+	       "lookup can never suppress a due device-draft probe");
 	lookup.proposed[0] = MANY_OUTCOMES;
 	expect(draft_hybrid_depth(&policy, confidence, 1, false, 0, false,
 				  &lookup) == 1,
@@ -189,11 +189,11 @@ static void test_probe_and_hybrid(void)
 	fill_table(&policy, HALF_PROBABILITY, HALF_PROBABILITY);
 	expect(draft_hybrid_depth(&policy, confidence, 1, false, 1, false,
 				  &lookup) == 1,
-	       "strong recent lookup evidence can beat a profitable DSpark prefix");
+	       "strong recent lookup evidence can beat a profitable device-draft prefix");
 	memset(&lookup, 0, sizeof(lookup));
 	expect(draft_hybrid_depth(&policy, confidence, 1, false, 1, false,
 				  &lookup) == 0,
-	       "equal source gains defer to DSpark");
+	       "equal source gains defer to the device draft");
 }
 
 static void test_validation(void)

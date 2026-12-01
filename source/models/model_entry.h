@@ -58,7 +58,7 @@ struct model_descriptor {
 	struct model_exact_plan exact;
 };
 
-/* One released checkpoint the code serves. Its stop set waits (ruling Q17): the end token stays the description's. */
+/* One released checkpoint the code serves. Its stop set is the description's end token. */
 struct model_checkpoint {
 	const char *release;
 	const char *display_name; /* help, the startup line */
@@ -69,12 +69,12 @@ struct model_checkpoint {
 	uint32_t established_count;
 };
 
-struct model_program_operations; /* engine/program/model_program.h (models/model_program.h from P5a.1c) */
+struct model_program_operations; /* models/model_program.h */
 struct step_model_numbers; /* engine/program/program_records.h: the step driver's numbers */
-struct model_tensor_operations; /* NULL until P5b */
+struct model_tensor_operations; /* models/model_tensor.h */
 struct model_head_offload_operations; /* models/model_head_offload.h; NULL: the head stays on its stage card */
-struct model_encoder_operations; /* models/model_encoder.h: the step side (P5b.2f-s8) */
-struct model_options_operations; /* NULL until P5d2 */
+struct model_encoder_operations; /* models/model_encoder.h: the step side */
+struct model_options_operations; /* models/model_options.h */
 
 struct model_entry {
 	const struct model_descriptor *descriptor;

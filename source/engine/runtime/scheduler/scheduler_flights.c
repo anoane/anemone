@@ -1165,7 +1165,7 @@ static void command_advanced(struct inference_engine *engine,
 		if (row_count == 0 || row_count > LINEAR_MAXIMUM_ROWS) {
 			cursor->status = STATUS_DEVICE_ERROR;
 			(void)pthread_mutex_lock(&engine->lock);
-			engine->failure = cursor->status;
+			engine_failure_note(engine, cursor->status);
 			(void)pthread_mutex_unlock(&engine->lock);
 			command_finished(engine, cursor,
 					 GENERATION_EVENT_FAILED);
@@ -1259,9 +1259,7 @@ static void command_advanced(struct inference_engine *engine,
 		 * after every FAILED is taken, unknown card work forbids driver reuse. */
 		if (shared_failure) {
 			(void)pthread_mutex_lock(&engine->lock);
-			engine->failure = engine->failure == OK ?
-						  cursor->status :
-						  engine->failure;
+			engine_failure_note(engine, cursor->status);
 			(void)pthread_mutex_unlock(&engine->lock);
 		}
 		kind = GENERATION_EVENT_FAILED;
@@ -1271,10 +1269,22 @@ static void command_advanced(struct inference_engine *engine,
 	}
 }
 
+/* scheduler_internal.h: the engine's first failure, under its lock, written in every build */
+void engine_failure_note(struct inference_engine *engine, result_status status)
+{
+	if (engine->failure != OK || status == OK)
+		return;
+	engine->failure = status;
+	(void)fprintf(
+		stderr,
+		"engine: failed: %s; the server answers no more requests\n",
+		status_text(status));
+}
+
 void engine_driver_failed(struct inference_engine *engine, result_status status)
 {
 	(void)pthread_mutex_lock(&engine->lock);
-	engine->failure = engine->failure == OK ? status : engine->failure;
+	engine_failure_note(engine, status);
 	(void)pthread_mutex_unlock(&engine->lock);
 }
 

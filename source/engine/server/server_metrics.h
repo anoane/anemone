@@ -58,7 +58,7 @@ struct server_metrics {
 	uint64_t admission_rejections;
 	uint64_t refused_client, refused_server;
 	uint64_t calls_repairs
-		[MODEL_PROMPT_MOST_REPAIR_KINDS]; /* anemone_dsml_repairs_total, by the format's kind */
+		[MODEL_PROMPT_MOST_REPAIR_KINDS]; /* the tool-call repairs counter, by the format's kind */
 	struct metrics_histogram latencies[METRICS_LATENCY_COUNT];
 	struct metrics_http_cell http[METRICS_HTTP_HANDLERS]
 				     [METRICS_HTTP_METHODS];
@@ -102,7 +102,7 @@ void server_metrics_finished(struct http_server *server,
 			     const struct live_request_record *request);
 void server_metrics_refused(struct http_server *server, uint32_t route,
 			    uint32_t status);
-/* A finished answer's DSML repairs, into anemone_dsml_repairs_total; is_limited: it finished at a request limit. */
+/* A finished answer's tool-call repairs, into their counter; is_limited: it finished at a request limit. */
 void server_metrics_calls(struct http_server *server,
 			  const struct chat_answer *answer, bool is_limited);
 MUST_CHECK result_status server_metrics_process(struct byte_buffer *output);

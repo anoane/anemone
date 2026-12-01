@@ -1,0 +1,22 @@
+{
+  "SPDX_License_Identifier": "AGPL-3.0-or-later",
+  "about": "The generic generators' facts of this model (tools/cli/generate_help.py and generate_axes.py read the build's first model's): its name as the documents print it, its option sources the knob catalogue's flag scan reads, and the identifiers its options' inventory spells by an older name.",
+  "display_name": "DeepSeek-V4.1-Flash",
+  "cli_sources": [
+    "ds41f_tp_plan.c",
+    "ds41f_state_dump.c",
+    "ds41f_options.c"
+  ],
+  "renamed_identifiers": {
+    "ANEMONE_CHAT_TEMPLATE_HIGHEST_EFFORT": "DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT",
+    "ANEMONE_EXL3_TC_ROTATION_THREE_WAY": "DS41F_EXL3_TC_ROTATION_THREE_WAY",
+    "ANEMONE_MODEL_CONTEXT_MOST": "DS41F_CONTEXT_MOST",
+    "ANEMONE_DS41F_DRAFT_BLOCK": "DS41F_DRAFT_BLOCK",
+    "ANEMONE_TP_MOST_GRAPH_PARTS": "DS41F_TP_MOST_GRAPH_PARTS",
+    "ANEMONE_V41_GATHER_BALANCE_WEIGHTED": "DS41F_GATHER_BALANCE_WEIGHTED",
+    "ANEMONE_V41_SPLIT_JOINT_DOWN": "DS41F_SPLIT_JOINT_DOWN",
+    "ANEMONE_V41_TP_EXCHANGE_CE_RINGS": "DS41F_TP_EXCHANGE_CE_RINGS",
+    "ANEMONE_V41_TP_SPLIT_MOST_ROWS": "DS41F_TP_SPLIT_MOST_ROWS",
+    "TAIL_WIDEST_ROWS": "DS41F_TAIL_WIDEST_ROWS"
+  }
+}

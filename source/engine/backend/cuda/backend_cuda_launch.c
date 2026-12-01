@@ -32,6 +32,7 @@
 #include "backend_cuda_card.h"
 
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "engine/backend/copy_records.h"
@@ -468,6 +469,13 @@ MUST_CHECK result_status cuda_launch_run(struct device_card *card,
 			launch->block[DIMENSION_Y], launch->block[DIMENSION_Z],
 			launch->dynamic_shared_byte_count, state->stream,
 			kernel_parameters, NULL)) {
+		    /* the driver's error is written above it: which kernel of the run, in every build */
+		    (void)fprintf(
+			    stderr,
+			    "cuda: the failed launch: kernel %s, launch %" PRIu32
+			    " of %" PRIu32 "\n",
+			    state->kernel_function_names[launch->kernel],
+			    launch_index, launch_count);
 		    state->first_failed_ticket =
 			    state->last_ticket_finished + 1;
 		    status = STATUS_DEVICE_ERROR;
@@ -497,7 +505,8 @@ MUST_CHECK result_status cuda_graph_capture(
 			 STATUS_INVALID_ARGUMENT :
 			 launches_validate(card, state, launches, launch_count);
 	if (status == STATUS_OK &&
-	    state->graph_count == BACKEND_MAXIMUM_GRAPHS) {
+	    (state->graph_count == BACKEND_MAXIMUM_GRAPHS ||
+	     state->graphs_out_of_memory)) {
 		status = STATUS_BUSY_VALUE;
 	}
 	if (status == STATUS_OK) {
@@ -612,16 +621,39 @@ MUST_CHECK result_status cuda_graph_capture(
 					       side_count);
 			previous = next;
 		}
-		if (!is_built ||
-		    !DRIVER_CALL(cuGraphInstantiateWithFlags,
-				 &state->graph_executables[graph_index],
-				 state->graphs[graph_index], 0) ||
-		    !DRIVER_CALL(cuGraphUpload,
-				 state->graph_executables[graph_index],
-				 state->stream)) {
+		/* the executable and its upload take card memory: their running out queued nothing and leaves the card
+		 * sound, its graphs full (BUSY, as for every later graph of the card: the caller runs the rest eager),
+		 * any other failure is a device error. A failed graph's handles stay for card_close. */
+		const CUresult instantiated =
+			!is_built ?
+				CUDA_ERROR_UNKNOWN :
+			FAULT_POINT(backend_cuda_cuGraphInstantiateWithFlags) ?
+				CUDA_ERROR_UNKNOWN :
+				cuGraphInstantiateWithFlags(
+					&state->graph_executables[graph_index],
+					state->graphs[graph_index], 0);
+		const CUresult uploaded =
+			instantiated != CUDA_SUCCESS ?
+				instantiated :
+			FAULT_POINT(backend_cuda_cuGraphUpload) ?
+				CUDA_ERROR_UNKNOWN :
+				cuGraphUpload(
+					state->graph_executables[graph_index],
+					state->stream);
+		const bool is_memory = is_built &&
+				       uploaded == CUDA_ERROR_OUT_OF_MEMORY;
+		/* a graph that finds no card memory is BUSY, not an error: no error line */
+		if (!is_built || is_memory ||
+		    !cuda_driver_succeeded(instantiated == CUDA_SUCCESS ?
+						   "cuGraphUpload" :
+						   "cuGraphInstantiateWithFlags",
+					   uploaded)) {
+			state->graphs_out_of_memory = is_memory;
 			state->first_failed_ticket =
-				state->last_ticket_finished + 1;
-			status = STATUS_DEVICE_ERROR;
+				is_memory ? state->first_failed_ticket :
+					    state->last_ticket_finished + 1;
+			status = is_memory ? STATUS_BUSY_VALUE :
+					     STATUS_DEVICE_ERROR;
 		} else {
 			*graph_out = graph_index;
 			state->graph_count++;
@@ -645,8 +677,11 @@ MUST_CHECK result_status cuda_graph_run(struct device_card *card,
     } else if (state->first_failed_ticket != 0) {
 	    status = STATUS_DEVICE_ERROR;
     } else if (!DRIVER_CALL(cuGraphLaunch, state->graph_executables[graph], state->stream)) {
-        state->first_failed_ticket = state->last_ticket_finished + 1;
-	status = STATUS_DEVICE_ERROR;
+	    (void)fprintf(stderr,
+			  "cuda: the failed launch: graph %" PRIu32 "\n",
+			  graph);
+	    state->first_failed_ticket = state->last_ticket_finished + 1;
+	    status = STATUS_DEVICE_ERROR;
     }
     cuda_card_leave(card);
     return status;
@@ -664,12 +699,28 @@ MUST_CHECK result_status cuda_launch_wait(struct device_card *card,
 		if (state == NULL) {
 			return status;
 		}
+		/* with side copies the launch event also follows the copy stream (back) */
 		if (state->first_failed_ticket != 0) {
 			status = STATUS_DEVICE_ERROR;
 		} else if (!event_is_recorded &&
-			   !DRIVER_CALL(cuEventRecord,
-					state->events[LAUNCH_EVENT],
-					state->stream)) {
+			   (!(state->side_stream == NULL ||
+			      (DRIVER_CALL(cuEventRecord,
+					   state->side_events[SIDE_BACK_EVENT],
+					   state->side_stream) &&
+			       DRIVER_CALL(cuStreamWaitEvent, state->stream,
+					   state->side_events[SIDE_BACK_EVENT],
+					   0) &&
+			       DRIVER_CALL(
+				       cuEventRecord,
+				       state->side_events[SIDE_UP_BACK_EVENT],
+				       state->side_up_stream) &&
+			       DRIVER_CALL(
+				       cuStreamWaitEvent, state->stream,
+				       state->side_events[SIDE_UP_BACK_EVENT],
+				       0))) ||
+			    !DRIVER_CALL(cuEventRecord,
+					 state->events[LAUNCH_EVENT],
+					 state->stream))) {
 			state->first_failed_ticket =
 				state->last_ticket_finished + 1;
 			status = STATUS_DEVICE_ERROR;

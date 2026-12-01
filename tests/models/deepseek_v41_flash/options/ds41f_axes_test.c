@@ -55,6 +55,8 @@
  * (TP4_PRO) on the Original splits. */
 #define TEST_CODE_DRAFT_DEPTH 7u
 #define TEST_DECODE_SESSION_ACCEPTANCE 6u
+#define TEST_FIX_WORDS 6u /* fix_1dec_cases' most option words */
+#define TEST_FIX_WORD_BYTES 128u /* the longest of those words, with room */
 #define TEST_TP_DECODE_ROWS 6u
 /* Stage 3: PP5 concurrency=single's rows (r7c g3). Unbounded sessions: the owner's rule is the raw defaults, 1M context
  * per session on every row an exact recipe does not pin, and on serve the most slots that fit
@@ -80,6 +82,16 @@
 	"vision: card 0; embedding: card 0; layers 0..7: card 0; "             \
 	"layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; " \
 	"layers 29..39: card 4; head: card 4; draft head: card 4"
+/* v0.0.9-beta: PP5's base layout R5 and focus=prefill's Z8 (focus=decode's is L4, TEST_ORIGINAL_LAYOUT) */
+#define TEST_R5_LAYOUT                                                             \
+	"vision: card 0; embedding: card 0; layers 0..7: card 0; "                 \
+	"layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; " \
+	"layers 29..39: card 4; head: card 4; draft head: card 4"
+#define TEST_Z8_LAYOUT                                                       \
+	"vision: card 0; embedding: card 0; layers 0..3, 25..27: card 0; "   \
+	"layers 8..9, 20..24: card 1; layers 14..19, 28: card 2; "           \
+	"layers 4..7, 10..13: card 3; layers 29..39: card 4; head: card 4; " \
+	"draft head: card 4"
 #define TEST_LAYOUT_OVERRIDE                                                   \
 	"embedding: card 0; vision: card 0; layers 0..7: card 0; "             \
 	"layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; " \
@@ -383,6 +395,39 @@ static bool original_recipe_row(const struct axis_choice *choice)
 		 !row_value(choice, TEST_CONCURRENCY, "multiple")));
 }
 
+/* v0.0.9-beta's PP5 rows: the base's R5 layout, focus=decode's L4 and focus=prefill's Z8; the depth-8 recipe
+ * (concurrency=multiple) keeps its L4 unless focus=prefill gives Z8; the exact reference keeps L4. */
+static const char *pp5_layout(const struct axis_choice *choice)
+{
+	const bool prefill = row_value(choice, TEST_FOCUS, "prefill");
+	if (row_value(choice, TEST_EXACTNESS, "exact"))
+		return TEST_ORIGINAL_LAYOUT;
+	if (original_recipe_row(choice))
+		return prefill ? TEST_Z8_LAYOUT : TEST_ORIGINAL_LAYOUT;
+	return prefill				       ? TEST_Z8_LAYOUT :
+	       row_value(choice, TEST_FOCUS, "decode") ? TEST_ORIGINAL_LAYOUT :
+							 TEST_R5_LAYOUT;
+}
+
+/* The pipeline schedule (step.h) a row parses to: PP5's base the diagonal order and the arrival gate on front steps,
+ * focus=prefill the gate on every step, large side copies and retirement by mark; exact and TP4_PRO the raw
+ * defaults (0). */
+static bool pipeline_schedule_matches(const struct axis_choice *choice)
+{
+	const bool pp5 = strcmp(choice->gpu_split, "pp5") == 0 &&
+			 !row_value(choice, TEST_EXACTNESS, "exact");
+	const bool prefill = pp5 && row_value(choice, TEST_FOCUS, "prefill");
+	return pipeline_order == (pp5 ? STEP_PIPELINE_ORDER_DIAGONAL :
+					STEP_PIPELINE_ORDER_OLDEST) &&
+	       pipeline_arrival == (prefill ? STEP_PIPELINE_ARRIVAL_ALL :
+				    pp5	    ? STEP_PIPELINE_ARRIVAL_FRONT :
+					      STEP_PIPELINE_ARRIVAL_QUEUED) &&
+	       pipeline_retire == (prefill ? STEP_PIPELINE_RETIRE_MARK :
+					     STEP_PIPELINE_RETIRE_DRAIN) &&
+	       side_copies == (prefill ? STEP_SIDE_COPIES_LARGE :
+					 STEP_SIDE_COPIES_OFF);
+}
+
 /* Host descriptions model the intended ordinal map, without opening cards.
  * The raw strategy order must put the four CMPs before the native PRO. */
 static bool original_card_classes_match(void)
@@ -448,12 +493,15 @@ static bool banked_head_kernels_present(void)
  * and focus=decode the cost-priced depth with session acceptance 6. Under
  * DSpark an unset depth follows the block. Elsewhere a recipe row keeps its
  * measured fixed depth and a raw row the Original default, the cost-priced
- * depth. */
+ * depth. PP5's base runs its route's draft block (5, 5 positions) with
+ * session acceptance 6 (D56, 1 Dec 2026), as focus=decode does. */
 static bool original_draft_geometry(const struct axis_choice *choice,
 				    uint32_t route_rows)
 {
 	const bool decode = row_value(choice, TEST_FOCUS, "decode");
 	const bool code = row_value(choice, TEST_CATEGORY, "code");
+	const bool pp5_base = strcmp(choice->gpu_split, "pp5") == 0 &&
+			      !original_recipe_row(choice);
 	const bool tp = strcmp(choice->gpu_split, "tp4_pro") == 0;
 	const uint32_t rows = decode && tp ? TEST_TP_DECODE_ROWS : route_rows;
 	const bool clamped = code && rows != 0u &&
@@ -466,11 +514,13 @@ static bool original_draft_geometry(const struct axis_choice *choice,
 					   block :
 					   SERVING_DRAFT_MOST) &&
 	       draft_policy.depth_policy ==
-		       (decode || !original_recipe_row(choice) ?
+		       (row_value(choice, TEST_FOCUS, "decode") ||
+					!original_recipe_row(choice) ?
 				DRAFT_DEPTH_COST :
 				DRAFT_DEPTH_FIXED) &&
 	       draft_session_acceptance ==
-		       (decode ? TEST_DECODE_SESSION_ACCEPTANCE : 0u);
+		       (decode || pp5_base ? TEST_DECODE_SESSION_ACCEPTANCE :
+					     0u);
 }
 
 static bool original_tuple_geometry(const struct axis_choice *choice,
@@ -528,6 +578,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       ds41f_original_wide_experts == 0u &&
 		       tp_pipeline_overlap == 0u && layout_text != NULL &&
 		       strcmp(layout_text, TEST_ORIGINAL_LAYOUT) == 0 &&
+		       pipeline_schedule_matches(choice) &&
 		       original_card_classes_match() &&
 		       (!serving ||
 			(prefix_reuse == 0u && prefill_order == 0u));
@@ -535,8 +586,9 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		strcmp(choice->value[TEST_CONCURRENCY], "multiple") == 0;
 	/* Unbounded sessions: no set pins the context or the slots, so every row has 1M context and every serve
 	 * parses --session_slots=max. PP5 single and balanced run the split's base: DSpark at eight
-	 * rows (six for single), the 8/7/7/7/11 layout, the CLI's draft policy and pipeline depth (five flights for
-	 * a multi-session serve). */
+	 * rows (six for single), the R5 layout (L4 under focus=decode, Z8 under focus=prefill), the route's draft
+	 * block (5, 5 positions) with acceptance 6 (D56, 1 Dec 2026), the CLI's draft policy and pipeline depth (five
+	 * flights for a multi-session serve) and the base's pipeline schedule (pipeline_schedule_matches). */
 	if (!original_recipe_row(choice))
 		return execution_placement == GPU_SPLIT_PP5 &&
 		       numerics == NUMERICS_EXACT &&
@@ -567,7 +619,8 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       (!serving ||
 			(prefix_reuse == 1u && prefill_order == 0u)) &&
 		       layout_text != NULL &&
-		       strcmp(layout_text, TEST_ORIGINAL_LAYOUT) == 0 &&
+		       strcmp(layout_text, pp5_layout(choice)) == 0 &&
+		       pipeline_schedule_matches(choice) &&
 		       original_card_classes_match();
 	const uint32_t depth = !serving || !multiple ?
 				       TEST_THIN_PIPELINE_STEPS :
@@ -603,10 +656,10 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		passed = passed && prefix_reuse == 1u;
 	if (multiple)
 		passed = passed && layout_text != NULL &&
-			 strcmp(layout_text, TEST_ORIGINAL_LAYOUT) == 0;
+			 strcmp(layout_text, pp5_layout(choice)) == 0;
 	else
 		passed = passed && layout_text == NULL;
-	return passed;
+	return passed && pipeline_schedule_matches(choice);
 }
 
 static bool ordinary_tuple_geometry(const struct axis_choice *choice,
@@ -683,6 +736,7 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 			passed = passed && batch_rows[1] == 0u &&
 				 batch_verifiers[0] == 1u &&
 				 batch_verifiers[1] == 0u;
+		/* serve: shortest first with concurrent short tails (1 Dec 2026) */
 		passed = passed &&
 			 prefill_decode_rows ==
 				 (serving ? PREFILL_DECODE_DEFAULT_ROWS : 0u) &&
@@ -691,7 +745,7 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 			 prefill_decode_waiters ==
 				 prefill_decode_default_waiters &&
 			 prefill_order ==
-				 (serving ? PREFILL_ORDER_SHORTEST : 0u);
+				 (serving ? PREFILL_ORDER_SHORT_ROWS : 0u);
 	} else {
 		passed = passed && wide_rows == TEST_THIN_WIDE_ROWS &&
 			 pipeline_steps == TEST_THIN_PIPELINE_STEPS &&
@@ -1509,7 +1563,7 @@ static bool isolated_boundary_case(enum test_selection_boundary boundary)
 	" " knob " 7 -> 5 (bounded by --rows=6 from the user)"
 #define TEST_SINGLE_CLAMP_NOTE(knob) \
 	" " knob " 7 -> 5 (bounded by --rows=6 from concurrency=single)"
-#define TEST_INACTIVE_NOTE " (inactive: no DSpark on this route)"
+#define TEST_INACTIVE_NOTE " (inactive: no device draft on this route)"
 #define TEST_EXL3_TTFT_TUPLE                                                  \
 	"--category=prose", "--exactness=balanced", "--concurrency=multiple", \
 		"--focus=ttft"
@@ -1684,7 +1738,8 @@ static bool clamp_cases(void)
 		  false },
 		/* Stage 3: PP5's base runs DSpark, and concurrency=single's rows 6
 		 * (r7c g3) clamp code's depth 7 to 5; with speculation on, no
-		 * draft line is noted inactive. */
+		 * draft line is noted inactive (v0.0.9: focus=decode gives its L4
+		 * layout too). */
 		{ { TEST_CODE_DECODE_TUPLE },
 		  TEST_PARSES,
 		  TEST_PP5_SINGLE_ROWS,
@@ -1695,7 +1750,7 @@ static bool clamp_cases(void)
 			    TEST_SINGLE_CLAMP_NOTE("--draft_positions") "\n",
 		    "axes set --draft_block=5\naxes set --draft_positions=5\n",
 		    "axes from focus=decode: --draft_policy "
-		    "--draft_session_acceptance\n" },
+		    "--draft_session_acceptance --layout\n" },
 		  "inactive",
 		  0u,
 		  false },
@@ -1712,7 +1767,8 @@ static bool clamp_cases(void)
 		  false },
 		/* ...and an explicit --speculative=0 on the stage-3 PP5 row
 		 * keeps the sets and their clamp, which then have no DSpark to
-		 * act on: each draft line is noted inactive. */
+		 * act on: each line of draft knobs alone is noted inactive (v0.0.9:
+		 * focus=decode's line holds its layout too, so it is not). */
 		{ { TEST_CODE_DECODE_TUPLE, "--speculative=0" },
 		  TEST_UNPARSED,
 		  0u,
@@ -1724,8 +1780,50 @@ static bool clamp_cases(void)
 				    TEST_INACTIVE_NOTE "\n",
 		    "axes set --draft_block=5\naxes set --draft_positions=5\n",
 		    "axes from focus=decode: --draft_policy "
-		    "--draft_session_acceptance" TEST_INACTIVE_NOTE "\n" },
+		    "--draft_session_acceptance --layout\n" },
 		  "from the user",
+		  0u,
+		  false },
+		/* An explicit --draft_block below category=code's 7 takes its
+		 * inserted --draft_positions=7 down to it: an inserted word is
+		 * never the user's, and the dependent depth yields to the user's
+		 * block (on default rows and with focus=decode alike; PP5's base
+		 * inserts depth 5, the route's, since 1 Dec 2026)... */
+		{ { "--category=code", "--draft_block=5" },
+		  TEST_PARSES,
+		  LINEAR_MAXIMUM_ROWS,
+		  DS41F_DRAFT_BLOCK,
+		  DS41F_DRAFT_BLOCK,
+		  { NULL, NULL, NULL },
+		  NULL,
+		  0u,
+		  false },
+		{ { "--category=code", "--draft_block=6" },
+		  TEST_PARSES,
+		  LINEAR_MAXIMUM_ROWS,
+		  DS41F_DRAFT_BLOCK + 1u,
+		  DS41F_DRAFT_BLOCK + 1u,
+		  { NULL, NULL, NULL },
+		  NULL,
+		  0u,
+		  false },
+		{ { "--category=code", "--focus=decode", "--draft_block=5" },
+		  TEST_PARSES,
+		  LINEAR_MAXIMUM_ROWS,
+		  DS41F_DRAFT_BLOCK,
+		  DS41F_DRAFT_BLOCK,
+		  { NULL, NULL, NULL },
+		  NULL,
+		  0u,
+		  false },
+		/* ...while a depth the user gives above it is refused. */
+		{ { "--draft_block=5", "--draft_positions=6" },
+		  TEST_REFUSES,
+		  0u,
+		  0u,
+		  0u,
+		  { NULL, NULL, NULL },
+		  NULL,
 		  0u,
 		  false },
 		/* TP4_EXL3 BATCH: sharded draft rows need draft layers, so a
@@ -3356,7 +3454,7 @@ MUST_CHECK static result_status tensor_fit(const struct tensor_fit_split *split,
 	limits.session_capacity = sessions;
 	const result_status status = tensor_plan_fit(
 		&limits, (uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB,
-		card_of_unit);
+		card_of_unit, UINT32_MAX); /* the memory fit alone */
 	*ended = limits.session_capacity;
 	const struct ds41f_tp2_model *const split_model =
 		(const void *)tensor_model;
@@ -3541,6 +3639,102 @@ static bool raw_tp_depth_case(const struct raw_tp_depth_test *test)
 			      pipeline_steps_defaulted == test->defaulted &&
 			      (test->given != NULL || session_slots_max)));
 	axis_arguments_free(&expanded);
+	return passed;
+}
+
+/* The 1 Dec 2026 fix: on the 5-6 Nov donor decode PP5's v0.0.9 draft set (block 7, 7 positions, session acceptance
+ * 6) in the base cost structured output 7-9 % and TP4_EXL3 BATCH's shortest-remaining prefill order on serve 11 % of
+ * C8 (round-robin order held short prompts behind a long prefill). A no-axis PP5 serve parses the route's draft block
+ * (5, 5 positions) with session acceptance 6 (D56); focus=decode keeps its cost-priced depth and acceptance 6 on block
+ * 5; block 7 stays an explicit knob; TP4_EXL3 --concurrency=multiple at 8 slots parses BATCH
+ * with prefill order 3, shortest first with concurrent short tails (prefill_first and the decode-row cap
+ * unchanged). Each parse in a child. */
+struct fix_1dec_test {
+	const char *name;
+	const char *words[TEST_FIX_WORDS];
+	uint32_t block, positions, acceptance, order;
+	bool batch;
+};
+
+static bool fix_1dec_case(const struct fix_1dec_test *test)
+{
+	char program[] = "anemone", serve[] = "serve", tables[] = "tables",
+	     weights[] = "weights";
+	char words[TEST_FIX_WORDS][TEST_FIX_WORD_BYTES];
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve };
+	int count = TEST_OPTION_START;
+	for (size_t index = 0; index < TEST_FIX_WORDS && test->words[index];
+	     index++) {
+		(void)snprintf(words[index], sizeof(words[index]), "%s",
+			       test->words[index]);
+		arguments[count++] = words[index];
+	}
+	arguments[count++] = tables;
+	arguments[count++] = weights;
+	struct axis_arguments_record expanded = { 0 };
+	if (!axis_expand(count, arguments, &expanded) ||
+	    !parse_arguments(expanded.count, expanded.values))
+		return false;
+	return draft_block == test->block &&
+	       draft_positions == test->positions &&
+	       draft_session_acceptance == test->acceptance &&
+	       prefill_order == test->order &&
+	       (batch_rows[0] != 0u) == test->batch &&
+	       (!test->batch ||
+		(prefill_first == 1u &&
+		 prefill_decode_rows == PREFILL_DECODE_DEFAULT_ROWS));
+}
+
+static bool fix_1dec_cases(void)
+{
+	static const struct fix_1dec_test tests[] = {
+		{ "pp5 no axis",
+		  { "--placement=pp5" },
+		  5u,
+		  5u,
+		  TEST_DECODE_SESSION_ACCEPTANCE,
+		  0u,
+		  false },
+		{ "pp5 focus=decode",
+		  { "--placement=pp5", "--focus=decode" },
+		  5u,
+		  5u,
+		  TEST_DECODE_SESSION_ACCEPTANCE,
+		  0u,
+		  false },
+		{ "pp5 explicit block 7",
+		  { "--placement=pp5", "--draft_block=7",
+		    "--draft_positions=7" },
+		  7u,
+		  7u,
+		  TEST_DECODE_SESSION_ACCEPTANCE,
+		  0u,
+		  false },
+		{ "tp4_exl3 multiple at 8 slots",
+		  { "--placement=tp4_exl3", "--context_tokens=65536",
+		    "--session_slots=8", "--concurrency=multiple" },
+		  5u,
+		  5u,
+		  0u,
+		  PREFILL_ORDER_SHORT_ROWS,
+		  true }
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(tests) / sizeof(tests[0]);
+	     index++) {
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(fix_1dec_case(&tests[index]) ? 0 : 1);
+		int status = 0;
+		const bool case_passed =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!case_passed)
+			(void)fprintf(stderr, "failed 1 Dec fix case: %s\n",
+				      tests[index].name);
+		passed = case_passed && passed;
+	}
 	return passed;
 }
 
@@ -3932,7 +4126,8 @@ static bool batch_fit_case(void)
 
 /* The fit line (sessions_fit_report) as a serve prints it on stdout, against expected. */
 #define TEST_FIT_LINE_BYTES 512u
-static bool fit_line_matches(uint32_t most, const struct program_limits *limits,
+static bool fit_line_matches(uint32_t most, uint32_t served,
+			     const struct program_limits *limits,
 			     const struct axis_choice *slots_unmet,
 			     const char *expected)
 {
@@ -3942,7 +4137,7 @@ static bool fit_line_matches(uint32_t most, const struct program_limits *limits,
 	bool passed = capture != NULL && saved >= 0 &&
 		      dup2(fileno(capture), STDOUT_FILENO) == STDOUT_FILENO;
 	if (passed)
-		sessions_fit_report(most, limits, slots_unmet);
+		sessions_fit_report(most, served, limits, slots_unmet);
 	(void)fflush(stdout);
 	passed = saved >= 0 && dup2(saved, STDOUT_FILENO) == STDOUT_FILENO &&
 		 passed;
@@ -4031,7 +4226,7 @@ static bool batch_slots_note_case(void)
 	passed =
 		passed &&
 		fit_line_matches(
-			ended, &limits, expanded.slots_unmet,
+			ended, UINT32_MAX, &limits, expanded.slots_unmet,
 			"concurrency=multiple: 1 session(s) fit at 1048576 tokens of context on this split; a "
 			"shorter --context_tokens gives more; BATCH needs exactly 8\n");
 	/* an explicit count (the BATCH row as measured: 64K, 8 slots): the line names what it serves */
@@ -4041,9 +4236,16 @@ static bool batch_slots_note_case(void)
 	passed =
 		passed &&
 		fit_line_matches(
-			TEST_FIT_LINE_MOST, &limits, NULL,
+			TEST_FIT_LINE_MOST, UINT32_MAX, &limits, NULL,
 			"11 session(s) fit at 65536 tokens of context on this split; serving 8 (--session_slots); "
 			"a shorter --context_tokens gives more\n");
+	/* a split's served bound holds the count: the line names it, with no advice of a shorter context */
+	passed =
+		passed &&
+		fit_line_matches(
+			TEST_FIT_LINE_MOST, TEST_BATCH_SESSIONS, &limits, NULL,
+			"11 session(s) fit at 65536 tokens of context on this split; serving 8 (--session_slots); "
+			"this GPU split serves at most 8 at this context (its served bound)\n");
 	free(card_of_unit);
 	pack_close(pack);
 	pack = NULL;
@@ -4065,6 +4267,33 @@ static bool batch_slots_note_cases(void)
 	return passed;
 }
 
+/* A refusal group given too little room, or none, writes none of its rows and says so (MODEL_GROUP_NO_ROOM), which
+ * the cli refuses: the tensor group (its eight rows, MODEL_GROUP_MOST_REFUSALS) into room for one, and into NULL. */
+static bool refusal_group_room_cases(void)
+{
+	const struct engine_option_values values = { 0 };
+	struct parse_refusal room[MODEL_GROUP_MOST_REFUSALS] = { 0 };
+	const bool passed = ds41f_tensor_refusals(&values, room, 1u) ==
+				    MODEL_GROUP_NO_ROOM &&
+			    ds41f_tensor_refusals(&values, NULL,
+						  MODEL_GROUP_MOST_REFUSALS) ==
+				    MODEL_GROUP_NO_ROOM &&
+			    ds41f_tensor_refusals(&values, room,
+						  MODEL_GROUP_MOST_REFUSALS) !=
+				    MODEL_GROUP_NO_ROOM;
+	if (!passed)
+		(void)fputs("failed refusal group room\n", stderr);
+	return passed;
+}
+
+/* A check of main's that prints nothing of its own: its name on a failure. */
+static bool reported(bool passed, const char *what)
+{
+	if (!passed)
+		(void)fprintf(stderr, "failed %s\n", what);
+	return passed;
+}
+
 int main(void)
 {
 	size_t count = 0;
@@ -4076,7 +4305,7 @@ int main(void)
 	const size_t concurrencies =
 		sizeof(concurrency_values) / sizeof(concurrency_values[0]);
 	const size_t focuses = sizeof(focus_values) / sizeof(focus_values[0]);
-	bool passed = prompt_token_ids_cases() &&
+	bool passed = prompt_token_ids_cases() && refusal_group_room_cases() &&
 		      compatible_fast_plans(choices, count) &&
 		      count == TEST_SPLITS * categories * exactnesses *
 				       concurrencies * focuses;
@@ -4515,8 +4744,10 @@ int main(void)
 	const char *const fast_partial[] = { "--exactness=fast" };
 	const struct axis_choice *reference = find_choice(
 		choices, count, "code", "exact", "single", "decode", "pp5");
-	passed = reference_raw_recipe_cases(reference) && passed;
-	passed = raw_default_cases() && passed;
+	passed = reported(reference_raw_recipe_cases(reference),
+			  "reference raw recipe cases") &&
+		 passed;
+	passed = reported(raw_default_cases(), "raw default cases") && passed;
 	const bool reference_available = reference != NULL &&
 					 reference->hold[0] == '\0';
 	if (reference != NULL) {
@@ -4800,25 +5031,44 @@ int main(void)
 	     boundary < TEST_SELECTION_BOUNDARIES; boundary++)
 		passed = isolated_boundary_case(boundary) && passed;
 
-	passed = engram_parser_cases() && passed;
-	passed = loader_readers_cases() && passed;
-	passed = engram_profile_cases() && passed;
-	passed = engram_fallback_cases() && passed;
-	passed = engram_steps_start_cases() && passed;
-	passed = sampling_parser_cases() && passed;
-	passed = isolated_prompt_chunks_cases() && passed;
-	passed = raw_banked_qualification(false) && passed;
-	passed = raw_banked_qualification(true) && passed;
-	passed = scoped_help_case(choices, count) && passed;
+	passed = reported(engram_parser_cases(), "engram parser cases") &&
+		 passed;
+	passed = reported(loader_readers_cases(), "loader readers cases") &&
+		 passed;
+	passed = reported(engram_profile_cases(), "engram profile cases") &&
+		 passed;
+	passed = reported(engram_fallback_cases(), "engram fallback cases") &&
+		 passed;
+	passed = reported(engram_steps_start_cases(),
+			  "engram steps start cases") &&
+		 passed;
+	passed = reported(sampling_parser_cases(), "sampling parser cases") &&
+		 passed;
+	passed = reported(isolated_prompt_chunks_cases(),
+			  "isolated prompt chunks cases") &&
+		 passed;
+	passed = reported(raw_banked_qualification(false),
+			  "raw banked qualification") &&
+		 passed;
+	passed = reported(raw_banked_qualification(true),
+			  "raw banked qualification") &&
+		 passed;
+	passed = reported(scoped_help_case(choices, count),
+			  "scoped help case") &&
+		 passed;
 	passed = clamp_cases() && passed;
-	passed = tensor_fit_cases() && passed;
-	passed = batch_slots_note_cases() && passed;
-	passed = raw_tp_depth_cases() && passed;
-	passed = single_session_cases() && passed;
+	passed = reported(tensor_fit_cases(), "tensor fit cases") && passed;
+	passed = reported(batch_slots_note_cases(), "batch slots note cases") &&
+		 passed;
+	passed = reported(raw_tp_depth_cases(), "raw tp depth cases") && passed;
+	passed = reported(fix_1dec_cases(), "1 Dec fix cases") && passed;
+	passed = reported(single_session_cases(), "single session cases") &&
+		 passed;
 	passed = one_session_cases(find_choice(choices, count, "code", "exact",
 					       "single", "decode", "pp5")) &&
 		 passed;
-	passed = context_granule_cases() && passed;
+	passed = reported(context_granule_cases(), "context granule cases") &&
+		 passed;
 	axis_cases_run++;
 	const pid_t batch_fit_child = fork();
 	if (batch_fit_child == 0)
@@ -4833,7 +5083,7 @@ int main(void)
 	if (!batch_fit_passed)
 		(void)fputs("failed BATCH fit: tp4_exl3 serve\n", stderr);
 	passed = batch_fit_passed && passed;
-	passed = exl3_exact_cases() && passed;
+	passed = reported(exl3_exact_cases(), "exl3 exact cases") && passed;
 	(void)printf(
 		"startup axes: %s (%zu table rows, %u cases, real parser/startup/verifier gates, no cards)\n",
 		passed ? "PASS" : "FAIL", count, axis_cases_run);

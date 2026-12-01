@@ -39,7 +39,7 @@ _Static_assert(
 	sizeof(fused_instances) / sizeof(fused_instances[0]) == INSTANCES &&
 		sizeof(struct ds41f_expert_join_kernels) ==
 			(INSTANCES + INSTANCES + 1u) * sizeof(uint32_t),
-	"the producer's handles first, then the shared join's and the join's: the record's offsets (ruling D14)");
+	"the producer's handles first, then the shared join's and the join's: the record's offsets");
 
 result_status
 ds41f_expert_join_kernels_prepare(const struct backend_operations *backend,

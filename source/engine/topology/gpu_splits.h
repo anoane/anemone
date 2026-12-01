@@ -2,7 +2,7 @@
 /*
  * gpu_splits.h: the GPU splits the engine runs, --placement's values, as shapes over the machine (machine_topology.h):
  * each with the cards it spans, its rank groups, its tail and the weights family it serves. A model says which splits
- * it supports and its policy on each (DeepSeek's: options/ds41f_splits.h).
+ * it supports and its policy on each (its options' split table).
  */
 #ifndef GPU_SPLITS_H
 #define GPU_SPLITS_H

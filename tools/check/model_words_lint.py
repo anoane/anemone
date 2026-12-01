@@ -21,7 +21,7 @@ layering's, not a word), reported:
     offload and the expert offload are the two the engine has).
 An exception is a line of tools/check/model_words_allowed.txt (the engine's public interfaces) or of
 tools/models/<model>/check/model_words_allowed.txt: `<path> <text> <reason>`, the hit's file and a text the hit's token
-holds. The ratchet of debt D-l5 (Main P229): tools/check/model_words_baseline.txt holds, one row per token, each
+holds. The ratchet of debt D-l5: tools/check/model_words_baseline.txt holds, one row per token, each
 comment and string that held L5 words at the release (`<path>\t<kind>\t<the token, each whitespace run one space>`);
 such a token is held, as many times as it has rows; a row with no token left is reported, so the file shrinks with
 the debt; an identifier is never held. --residual prints the rows of the tree's L5 comments and strings. --facts

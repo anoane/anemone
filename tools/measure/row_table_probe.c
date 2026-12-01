@@ -2,7 +2,7 @@
 /*
  * row_table_probe: what the rows of an n-gram table cost, from host memory and cold from a drive.
  *
- * DeepSeek-V4.1-Flash looks up 24 rows per token in each of two tables of 384,006,168 rows; a row is 256 value
+ * The first model looks up 24 rows per token in each of two tables of 384,006,168 rows; a row is 256 value
  * bytes and 8 scale bytes. One token therefore needs 48 rows (12,672 B), and a 4,096-token prefill chunk 98,304
  * rows per table. Other engines differ on where the rows live and how they are fetched, and each claims a figure:
  * this probe measures the choices on this machine.

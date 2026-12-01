@@ -61,6 +61,39 @@ static void test_graph_device_round(void)
 	test_graph_close();
 }
 
+/* step_graph_full_cards names each card whose graphs filled: a capture of it answered BUSY (its table full; the
+ * CUDA backend answers so for a graph that finds no card memory too), so its later segments run eager. */
+static void test_graph_full_cards(void)
+{
+	static const uint32_t room[] = { 0, 1, BACKEND_MAXIMUM_GRAPHS };
+	for (uint32_t pass = 0; pass < sizeof(room) / sizeof(room[0]); pass++) {
+		context_text = "full graph cards";
+		test_graph_reset(room[pass]);
+		struct fixture fixture;
+		struct segment_record segments[PROGRAMS][SEGMENTS + 1u];
+		device_fixture_build(&fixture, segments, cards_open());
+		struct step_driver *const driver =
+			driver_of(&fixture, PROGRAMS);
+		expect(step_graph_full_cards(driver) == 0u &&
+			       step_graph_full_cards(NULL) == 0u,
+		       "no card is full before the graphs, nor for no driver");
+		expect_status(step_graphs_prepare(driver), STATUS_OK,
+			      "the graphs prepared with the room given");
+		const uint32_t full_cards = step_graph_full_cards(driver);
+		for (uint32_t card = 0; card < CARDS; card++) {
+			const bool refused = test_graph_capture_calls[card] >
+					     test_graph_counts[card];
+			expect(((full_cards >> card & 1u) != 0) == refused,
+			       "a card is named full exactly when a capture of it answered BUSY");
+		}
+		expect((full_cards != 0) ==
+			       (room[pass] != BACKEND_MAXIMUM_GRAPHS),
+		       "no room fills the cards, the whole table none");
+		step_driver_destroy(driver);
+		test_graph_close();
+	}
+}
+
 static void test_graph_equivalence(void)
 {
 	static const uint32_t room[] = { 0, BACKEND_MAXIMUM_GRAPHS, 1, 0 };
@@ -504,6 +537,7 @@ int main(void)
 	}
 	expect_status(test_engram_pack_open(&engram_pack, &engram), STATUS_OK,
 		      "n-gram tables open");
+	test_graph_full_cards();
 	test_graph_equivalence();
 	test_graph_interleaved();
 	test_graph_refusals();

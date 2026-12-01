@@ -110,8 +110,11 @@ static bool child_case(const struct refusal_case *test)
 
 int main(void)
 {
-	if (test_no_model()) /* make no_models: its one refusal (P8b.2d) */
-		return test_no_model_refused() ? 0 : 1;
+	if (test_no_model()) /* make no_models: its one refusal, and the program's status */
+		return test_no_model_refused() &&
+				       test_no_model_program_refused() ?
+			       0 :
+			       1;
 	static const struct refusal_case tests[] = {
 		{ { NULL }, "refused: the command: none given\n", false, false },
 		{ { "frobnicate", "tables", "pack.anemone" },
@@ -156,6 +159,21 @@ int main(void)
 		{ { "serve", "--bind_address=::1", "--bind_address=::1",
 		    "tables", "pack.anemone" },
 		  "refused: --bind_address=::1: a value, a command or a repeat this option refuses",
+		  false,
+		  false },
+		{ { "serve", "--pipeline_order=newest", "tables",
+		    "pack.anemone" },
+		  "refused: --pipeline_order=newest: a value, a command or a repeat this option refuses",
+		  false,
+		  false },
+		{ { "generate", "--pipeline_arrival=front",
+		    "--pipeline_arrival=all", "messages", "tables",
+		    "pack.anemone" },
+		  "refused: --pipeline_arrival=all: a value, a command or a repeat this option refuses",
+		  false,
+		  false },
+		{ { "load", "--pipeline_retire=mark", "pack.anemone" },
+		  "refused: --pipeline_retire=mark: a value, a command or a repeat this option refuses",
 		  false,
 		  false },
 		{ { "serve", "--batch_step_us=0,5", "tables", "pack.anemone" },

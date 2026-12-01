@@ -9,7 +9,7 @@
  * TP2_PP2_PRO defaults to reference local products; its separate relaxation is sharded products/rank sums.
  *
  * TP2_PP2_PRO, TP4_PRO and TP2_SINGLE_SINGLE_PRO are explicit experimental text placements, with a native PRO
- * tail on layers29..39/head/DSpark. Local CMP order is reference. Exact TP4 replicates attention/shared work,
+ * tail on layers29..39/head/the device draft. Local CMP order is reference. Exact TP4 replicates attention/shared work,
  * shards gate/up outputs into576 channels and down outputs into1280, and losslessly gathers hidden/FP32 sums.
  * Relaxed TP4 uses512/640/512/640 input-axis expert widths; TP2 uses1152. Its attention heads split evenly;
  * KV/router/mHC replicate. The explicit BF16 wire adds hop rounding. Main enforces state/scheduling limits.

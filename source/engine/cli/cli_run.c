@@ -284,6 +284,11 @@ int run_program(int argument_count, char **arguments,
 		scheduling_usage(stdout);
 		return PROGRAM_SUCCEEDED;
 	}
+	parse_given_words(
+		axis_arguments != NULL ? axis_arguments->explicit_count :
+					 argument_count,
+		axis_arguments != NULL ? axis_arguments->explicit_values :
+					 arguments);
 	if (!parse_arguments(argument_count, arguments)) {
 		/* The axis lines first, so a refused knob is traced to the axis value that inserted it. */
 		axis_log(axis_arguments, stderr);
@@ -481,8 +486,8 @@ int run_program(int argument_count, char **arguments,
 				    model_pack != NULL ? model_pack->path :
 							 pack_argument,
 				    &instance);
-	if (!failed &&
-	    model_registry_select(model_chosen, &instance, pack) != STATUS_OK)
+	if (!failed && model_registry_select(model_chosen, model_folder != NULL,
+					     &instance, pack) != STATUS_OK)
 		failed = true; /* its one line names both models */
 	if (!failed && pack_holds_exl3(pack))
 		failed = step_failed(
@@ -630,7 +635,9 @@ int run_program(int argument_count, char **arguments,
 				failed ? STATUS_OK :
 					 tensor_plan_fit(&limits,
 							 bytes_kept_free,
-							 card_of_unit);
+							 card_of_unit,
+							 tensor_served_sessions(
+								 &limits));
 			fitting = limits.session_capacity;
 			failed = failed ||
 				 (is_serving && !session_slots_max &&
@@ -656,18 +663,23 @@ int run_program(int argument_count, char **arguments,
 								&fit, &limits) :
 							NULL);
 		}
-		if (!failed)
+		if (!failed) {
 			tp_queue_depth_report();
+			pipeline_schedule_report();
+		}
 		if (!failed && is_serving && fit_refusal == STATUS_OK)
 			sessions_fit_report(
 				session_slots_max ? fitting : fitted_most,
+				tensor_placement_selected() ?
+					tensor_served_sessions(&limits) :
+					UINT32_MAX,
 				&limits,
 				axis_arguments != NULL ?
 					axis_arguments->slots_unmet :
 					NULL);
 		if (!tensor_placement_selected()) {
 			/* Generate: subtract the previous placement's state, then place again. These budgets
-			 * are replayed by ds41f_placement_test.c; changes must be made there too. */
+			 * are replayed by the model's placement test; changes must be made there too. */
 			const struct placement_record placement = {
 				card_of_unit, unit_count, card_count
 			};

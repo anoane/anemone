@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * tst2m_model.h: the stub second model of make second_model (DESIGN_v2 section 9): its entry, prompt format and
+ * tst2m_model.h: the stub second model of make second_model: its entry, prompt format and
  * pre-tokenizer, every required part of the contract (descriptor, checkpoint, program and options tables), with no
  * tensor split, head offload, encoder or EXL3 map, no cone and no vision. It describes its packs and plans none (the
  * spine's decision D-ah): make second_model builds it beside the build's first model, resolves it and refuses that

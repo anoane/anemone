@@ -4,7 +4,7 @@
  * it: its tool results' images keep their sources in the sorted results' order, each offset at its trusted
  * placeholder; and the rendered images' sources, prepared by chat_images_prepare (request_images.h), are refused at
  * their decode with a named 400, and each allocation failure with an internal one, releasing what was prepared. The
- * cases moved whole from tests/engine/input/image/request_images_test.c (P7c), which keeps the format-free ones.
+ * cases moved whole from tests/engine/input/image/request_images_test.c, which keeps the format-free ones.
  */
 #include <stdbool.h>
 #include <stdint.h>

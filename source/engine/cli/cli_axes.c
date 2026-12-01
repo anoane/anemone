@@ -610,6 +610,41 @@ static bool axes_off_expand(int count, char **values, int off_index,
 	return true;
 }
 
+/* The live expansions' storage, where every word an axis inserted lies (axis_word_inserted): each expansion's from
+ * axis_expand to axis_arguments_free. A full table records no more, and its words then read as the user's. */
+#define LIVE_EXPANSIONS_MOST 8u
+static struct {
+	uintptr_t first, end;
+} live_expansions[LIVE_EXPANSIONS_MOST];
+
+bool axis_word_inserted(const char *word)
+{
+	const uintptr_t at = (uintptr_t)word;
+	for (unsigned index = 0; index < LIVE_EXPANSIONS_MOST; index++)
+		if (at >= live_expansions[index].first &&
+		    at < live_expansions[index].end)
+			return true;
+	return false;
+}
+
+static void live_expansion_record(const char *storage, size_t bytes)
+{
+	for (unsigned index = 0; index < LIVE_EXPANSIONS_MOST; index++)
+		if (live_expansions[index].end == 0u) {
+			live_expansions[index].first = (uintptr_t)storage;
+			live_expansions[index].end = (uintptr_t)storage + bytes;
+			return;
+		}
+}
+
+static void live_expansion_drop(const char *storage)
+{
+	for (unsigned index = 0; index < LIVE_EXPANSIONS_MOST; index++)
+		if (live_expansions[index].first == (uintptr_t)storage)
+			live_expansions[index].first =
+				live_expansions[index].end = 0u;
+}
+
 bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 {
 	if (result == NULL || count < 1 || values == NULL)
@@ -700,8 +735,10 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			weights);
 		return false;
 	}
+	/* a model without an EXL3 split (exl3_split NULL) takes its default split, whose family then refuses */
 	if (split == NULL)
-		split = weights != NULL && strcmp(weights, "exl3") == 0 ?
+		split = weights != NULL && strcmp(weights, "exl3") == 0 &&
+				profiles()->exl3_split != NULL ?
 				profiles()->exl3_split :
 				profiles()->default_split;
 	const bool serving = strcmp(values[1], "serve") == 0;
@@ -814,12 +851,14 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 	result->values = expanded;
 	result->count = expanded_count;
 	result->storage = storage;
+	live_expansion_record(storage, bytes);
 	return true;
 }
 
 void axis_arguments_free(struct axis_arguments_record *arguments)
 {
 	if (arguments->storage != NULL) {
+		live_expansion_drop(arguments->storage);
 		free((void *)arguments->values);
 		free(arguments->storage);
 	}
@@ -828,8 +867,8 @@ void axis_arguments_free(struct axis_arguments_record *arguments)
 
 void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 {
-	if (arguments->choice == NULL)
-		return;
+	if (arguments == NULL || arguments->choice == NULL)
+		return; /* run_program may run with no expansion */
 	selection_log(arguments, stream);
 	const struct axis_choice *choice = arguments->choice;
 	(void)fprintf(stream, "axes gpu_split=%s tuple=%s/%s/%s/%s\n",
@@ -937,8 +976,9 @@ int help_axes(FILE *stream)
 		"Each selected axis value adds its knob set to the split's base (below); each knob belongs to one\n"
 		"axis. An unset axis takes balanced, so a generate or serve without axis flags runs the split's\n"
 		"all-balanced row. No set pins the context or the slots: by default every session has 1M\n"
-		"context and serve takes as many sessions as fit (--session_slots=max, no cap). TP4_EXL3's\n"
-		"concurrency=multiple runs BATCH only at --session_slots=8 (else its concurrency=balanced row).\n"
+		"context and serve takes as many sessions as fit (--session_slots=max), up to the split's served\n"
+		"bound. TP4_EXL3's concurrency=multiple runs BATCH only at --session_slots=8 (else its\n"
+		"concurrency=balanced row).\n"
 		"--axes=off runs the raw engine defaults with nothing inserted.\n"
 		"Explicit low-level knobs win in either order; ordinary admission still applies.\n"
 		"Exact selects the split's reference recipe, one session (PP5: text/C1 serial M1; TP4_EXL3: exact\n"

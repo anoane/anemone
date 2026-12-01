@@ -171,7 +171,7 @@ struct inference_engine {
 	 * (engine_cone_layers_fill), below the model's cone rows; 0 beyond. Appended, it moves no member. */
 	uint8_t cone_layers_of_behind[STEP_WIDE_MOST_ROWS];
 	struct engine_model_numbers
-		model; /* create's (ruling P5a2-b), copied; appended, it moves no member */
+		model; /* create's model numbers, copied; appended, it moves no member */
 };
 
 /* Product timestamps; zero if the monotonic clock fails. No optional timing hooks. */
@@ -201,6 +201,8 @@ bool engine_event_queued(struct inference_engine *engine, uint32_t session_slot,
 			 uint32_t processed_count);
 void engine_driver_failed(struct inference_engine *engine,
 			  result_status status);
+/* The engine's first failure, set under its lock and written to stderr in every build (a later one is kept out). */
+void engine_failure_note(struct inference_engine *engine, result_status status);
 void engine_flight_landed(struct inference_engine *engine);
 /* scheduler_sessions.c's: a session command once no step is in flight, the oldest flight landing first. */
 void engine_session_advanced(struct inference_engine *engine,

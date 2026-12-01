@@ -25,7 +25,7 @@
  * 5,067 (8 slices: 5,221), wo_a 27,778 -> 19,009 (8: 21,207), wq_b 25,234 -> 28,376 (its thin launches are faster at
  * 1,024 rows, the wide at 100), the others 8 to 54 % below thin; class 120 native wo_a 1,533 -> 1,269 a block a tile
  * (a group: 1,419), the others 8 to 65 % below thin, a block a group. The draft's mtp.0.main_proj (26 October 2026,
- * dspark_parts_v1 K8, under the shared timing lock, production serving beside it): engine_linear_timing_probe on cold
+ * the draft parts' study K8, timing lock held, production serving beside it): engine_linear_timing_probe, cold
  * weights, us at 1 / 8 rows, class 120 native 1 slice 119.9 / 120.8, 2: 68.8 / 70.1, 4: 56.1 / 56.5, 8: 54.4 / 54.7,
  * 16: 54.3 / 54.6; class 80 4 slices 78.8 / 93.2, 8: 85.0 / 103.4, 16: 78.8 / 101.4 (a second run the same order);
  * the trunk wide card test on class 80 at 1,024 rows: thin 11,756 -> 4,510 interleaved in one slice (4 slices a

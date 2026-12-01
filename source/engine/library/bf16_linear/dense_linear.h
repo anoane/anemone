@@ -4,7 +4,7 @@
  * dense_linear_records.h prepared at load: the head (REF:1005-1012: bfloat16 weights, float32 output,
  * DENSE_STEP_ROWS); the router's scores (REF:811) and a compressor's wkv and wgate at ratio 2 (REF:446-465):
  * float32; wkv at ratio 1 and indexer.wk (REF:518, 544): bfloat16; the index weights (REF:515, 555): bfloat16 with
- * output_scale DS41F_INDEX_WEIGHTS_SCALE; the hyper mixes (REF:952-954): float32 weights and output,
+ * output_scale the model's index weights scale; the hyper mixes (REF:952-954): float32 weights and output,
  * DENSE_ROW_SCALE, epsilon norm_eps. Contract: linear.h's for kernels_prepare and a prepare function, with
  * prepare_checks.h's checks: a description that breaks a rule of dense_linear_records.h, or whose output_scale is
  * not finite and above zero or epsilon not finite and not below zero, is refused. The step area is a range only
@@ -31,7 +31,7 @@
  * a block. kernels_prepare prepares the products and leaves the wide forms BACKEND_NO_KERNEL and 0 outputs.
  * wide_kernels_prepare, on a card that runs chunks, then prepares behind every other kernel, so that a thin program's
  * handles stay as they are (linear.h's wide kernels do the same), the wide form of each weight type that the card
- * tests measured fastest at 1,024 rows on the card's class (ds41f_wide_small_card_test, 26 October 2026): on class 80
+ * tests measured fastest at 1,024 rows on the card's class (the model's wide small card test, 26 Oct 2026): on class 80
  * one output a block of bfloat16 weights and 8 of float32 weights; on class 120 and 120 native (one sm_120a build), 8
  * and 4. Another class is STATUS_INVALID_ARGUMENT; a failure leaves the handles untouched. */
 #define DENSE_SKINNY_MOST_OUTPUTS_VALUE \

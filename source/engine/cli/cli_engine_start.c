@@ -128,8 +128,8 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 	/* behind the thin programs, chunks of wide_rows, a quarter of it, ..., at least the least wide rows, which ends
 	 * the ladder (a prompt's rows below it go in thin steps): wide ones for the front rows, full ones for the rows
 	 * behind the front (the engine picks a size: scheduler.c). Above the model's ladder top (its prefill schedule:
-	 * DeepSeek's 1,024): wide_rows, 512, 256, 64 (the exact plan's whole multiples of 256 and its tail's 64; the
-	 * fast plan's 2,048 + 512 + 64 of a 2.7K prompt). */
+	 * the first model's: 1,024): wide_rows, 512, 256, 64 (the exact plan's whole multiples of 256 and its tail's
+	 * 64; the fast plan's 2,048 + 512 + 64 of a 2.7K prompt). */
 	const struct model_prefill_schedule *const schedule =
 		model_options()->prefill_schedule;
 	const struct model_exact_plan *const exact = &model_descriptor()->exact;
@@ -314,13 +314,94 @@ serve_head_banks_create(const struct serve_program_target *target,
 						  count, banks_out);
 }
 
+/* The split's card headroom (model_split_support's card_free_mib_least): after the arenas and before the step graphs,
+ * the first card in the split's order (the startup line's card 0) keeps at least that free memory, else the start is
+ * refused with a line, before any request: below it the split's first request was measured to fault there. */
+MUST_CHECK static result_status headroom_held(void)
+{
+	const uint32_t least_mib =
+		model_options()->splits[execution_placement].card_free_mib_least;
+	struct card_description_record now;
+	if (least_mib == 0u || card_count == 0u ||
+	    backend_cuda_value.card_describe(card_order[0], &now) != STATUS_OK)
+		return STATUS_OK;
+	const uint64_t free_mib = now.memory_free_bytes / BYTES_PER_MIB;
+	if (free_mib >= least_mib)
+		return STATUS_OK;
+	(void)fprintf(
+		stderr,
+		"refused: card 0 keeps %" PRIu64
+		" MiB free after the arenas, below the %" PRIu32
+		" MiB this GPU split needs there (below it its first request faulted on card 0, "
+		"RELEASE_NOTES.md's Limits): give fewer --session_slots or a shorter --context_tokens\n",
+		free_mib, least_mib);
+	return STATUS_UNSUPPORTED;
+}
+
+/* The step graphs (--step_graphs=1), with what they took of each card's memory, read before and after (the free
+ * memory the fit counted from, card_describe): "step graphs: card free MiB 0: A -> B" a card. The fit counts the
+ * sessions, not the graphs: a card whose graphs find no more memory (or fill its graph table) runs its later
+ * segments eager (the same bits, slower; step.h), and a second line names such cards. */
+MUST_CHECK static result_status graphs_prepared(void)
+{
+	uint64_t before[BACKEND_MAXIMUM_CARDS] = { 0 };
+	struct card_description_record now;
+	for (uint32_t card = 0; card < card_count; card++)
+		before[card] = backend_cuda_value.card_describe(
+				       card_order[card], &now) == STATUS_OK ?
+				       now.memory_free_bytes :
+				       0;
+	const result_status status = step_graphs_prepare(driver);
+	(void)printf("step graphs: card free MiB");
+	for (uint32_t card = 0; card < card_count; card++)
+		(void)printf(" %" PRIu32 ": %" PRIu64 " -> %" PRIu64, card,
+			     (uint64_t)(before[card] / BYTES_PER_MIB),
+			     backend_cuda_value.card_describe(
+				     card_order[card], &now) == STATUS_OK ?
+				     (uint64_t)(now.memory_free_bytes /
+						BYTES_PER_MIB) :
+				     0);
+	(void)putchar('\n');
+	const uint32_t full_cards = step_graph_full_cards(driver);
+	if (status == STATUS_OK && full_cards != 0) {
+		(void)printf("step graphs: full on card");
+		for (uint32_t card = 0; card < card_count; card++)
+			if ((full_cards >> card & 1u) != 0)
+				(void)printf(" %" PRIu32, card);
+		(void)printf(
+			": its later segments run eager (fewer --session_slots or more "
+			"--card_memory_kept_free_mib keep every graph)\n");
+	}
+	return status;
+}
+
+/* An ordinary pipeline's side copies (--side_copies, step.h) as they opened: the cards whose large hand-off copies
+ * take the copy streams, a card that refused its mailbox keeping them on its own stream. True: nothing fails here. */
+static bool side_copies_reported(void)
+{
+	if (side_copies != 0 && pipeline_steps > 1u && batch_rows[0] == 0 &&
+	    tp_pipeline_overlap == 0 && !tensor_placement_selected()) {
+		const uint32_t open_cards = step_side_copy_cards(driver);
+		(void)printf("side copies: cards");
+		for (uint32_t card = 0; card < card_count; card++)
+			if ((open_cards >> card & 1u) != 0)
+				(void)printf(" %" PRIu32, card);
+		(void)fputs(
+			open_cards == 0 ?
+				" none (every copy on its card's stream)\n" :
+				" side-open\n",
+			stdout);
+	}
+	return true;
+}
+
 /* Once the pack is loaded: the n-gram tables, the state, the programs, the driver and the engine over them. Every
  * step ends as step_failed says; true when one failed. */
 MUST_CHECK bool
 engine_failed_to_start(const struct engine_description_record *description)
 {
-	/* the model's numbers for engine_create, the bound instance's descriptor's (ruling P5a2-b; cli lines owned by
-	 * the spine, re-owned in P5d2-O) */
+	/* the model's numbers for engine_create, from the bound instance's descriptor (engine_create takes them as one
+	 * record, front_end_seam.h) */
 	const struct model_descriptor *const descriptor =
 		instance.model->descriptor;
 	const struct engine_model_numbers model_numbers = {
@@ -543,8 +624,23 @@ engine_failed_to_start(const struct engine_description_record *description)
 				   tensor_model != NULL ?
 					   facts.host_bytes :
 					   layout->host_byte_count)) ||
-	       (step_graphs != 0 && step_failed("prepare step graphs",
-						step_graphs_prepare(driver))) ||
+	       step_failed("keep the split's card headroom", headroom_held()) ||
+	       (step_graphs != 0 &&
+		step_failed("prepare step graphs", graphs_prepared())) ||
+	       ((pipeline_steps > 1 || batch_rows[0] != 0) &&
+		step_failed(
+			"choose the pipeline schedule",
+			step_pipeline_schedule_choose(
+				driver,
+				&(const struct step_pipeline_schedule){
+					.order = (enum step_pipeline_order)
+						pipeline_order,
+					.arrival = (enum step_pipeline_arrival)
+						pipeline_arrival,
+					.retire = (enum step_pipeline_retire)
+						pipeline_retire,
+					.side_copies = (enum step_side_copies)
+						side_copies }))) ||
 	       ((pipeline_steps > 1 || batch_rows[0] != 0) &&
 		step_failed(
 			"start the step pipeline",
@@ -552,6 +648,7 @@ engine_failed_to_start(const struct engine_description_record *description)
 				step_pipeline_overlap_start(driver,
 							    pipeline_steps) :
 				step_pipeline_start(driver, pipeline_steps))) ||
+	       !side_copies_reported() ||
 	       step_failed("start the engine",
 			   engine_create(driver, description, &model_numbers,
 					 chosen.most_rows, &engine));

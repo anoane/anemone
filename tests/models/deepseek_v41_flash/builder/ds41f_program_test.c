@@ -1428,6 +1428,20 @@ static void expect_rows(const struct execution_program *one,
 		    one_words[offsetof(struct kernel_launch, grid) /
 			      sizeof(uint32_t)] = 0;
 	    }
+	    if (strcmp(name, DS41F_KERNEL_INDEX_SCAN) == 0 &&
+		program->cards[card].launches[index].grid[0] != rows) {
+		    /* without candidates a block serves a group of rows (ds41f_index_scan_records.h) */
+		    expect(program->cards[card].launches[index].grid[0] ==
+					   (rows + DS41F_INDEX_GROUP_ROWS -
+					    1u) / DS41F_INDEX_GROUP_ROWS &&
+				   one->cards[card].launches[index].grid[0] ==
+					   1u,
+			   "the scan without candidates has a block a group of rows");
+		    words[offsetof(struct kernel_launch, grid) /
+			  sizeof(uint32_t)] = 0;
+		    one_words[offsetof(struct kernel_launch, grid) /
+			      sizeof(uint32_t)] = 0;
+	    }
 	    if (strstr(name, KERNEL_EXPERT_GATE_UP_QUANTIZE_STEM) != NULL) {
 		    words[offsetof(struct kernel_launch, grid) /
 				  sizeof(uint32_t) +

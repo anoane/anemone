@@ -44,13 +44,15 @@ model_registry_program(const char *model_name);
 const struct model_entry *model_registry_named(const char *folder_name);
 /* The build's default model, model_list[0]; NULL in a build of no model. */
 const struct model_entry *model_registry_default(void);
-/* The prompt format of an entry's checkpoint (its one served checkpoint, [0]: ruling Q2), or NULL for a NULL entry,
+/* The prompt format of an entry's checkpoint (its one served checkpoint, [0]), or NULL for a NULL entry,
  * one without checkpoints or one whose format the build does not carry (model_registry_check refuses that build) */
 const struct model_prompt_format *
 model_registry_format(const struct model_entry *entry);
-/* Once at start: every entry of count has a descriptor and a program table, and its folder and pack model names
- * are non-empty, shorter than PACK_MODEL_NAME_CAPACITY and each of them unique; else one error line naming the
- * first entry that is not, and STATUS_INVALID_ARGUMENT. model_registry_check checks the build's list. */
+/* Once at start: every entry of count has a descriptor and a program table, an options table (when it has one: a
+ * model without one serves no command line, which the cli refuses) holds every table and call the cli reads, and
+ * its folder and pack model names are non-empty, shorter than PACK_MODEL_NAME_CAPACITY and each of them unique; else
+ * one error line naming the first entry that is not, and STATUS_INVALID_ARGUMENT. model_registry_check checks the
+ * build's list. */
 MUST_CHECK result_status model_registry_check_list(
 	const struct model_entry *const *entries, uint32_t count);
 MUST_CHECK result_status model_registry_check(void);
@@ -77,13 +79,14 @@ struct model_instance {
 void model_instance_bind(const struct pack_record *pack, const char *map_path,
 			 struct model_instance *instance_out);
 
-/* At pack open: the instance's model must be the chosen one (--model's, or the default) when the pack names a model
- * this build carries, and the pack's checkpoint (0: a pack holds no checkpoint word yet) must name the format the run
- * took before the pack opened, model_registry_format(chosen); else one line naming both and
- * STATUS_INVALID_ARGUMENT. A pack of a model the build does not carry keeps the refusal of its later steps. */
+/* At pack open: the instance's model must be the chosen one (--model's when is_named, else the build's default) when
+ * the pack names a model this build carries, and the pack's checkpoint (0: a pack holds no checkpoint word yet) must
+ * name the format the run took before the pack opened, model_registry_format(chosen); else one line naming both, and
+ * who chose, and STATUS_INVALID_ARGUMENT. A pack of a model the build does not carry keeps the refusal of its later
+ * steps. */
 MUST_CHECK result_status model_registry_select(
-	const struct model_entry *chosen, const struct model_instance *instance,
-	const struct pack_record *pack);
+	const struct model_entry *chosen, bool is_named,
+	const struct model_instance *instance, const struct pack_record *pack);
 /* model_registry_select's format rule: checkpoint of model (below its count) names model_registry_format(chosen)'s
  * format; else one line naming both and STATUS_INVALID_ARGUMENT */
 MUST_CHECK result_status model_registry_checkpoint_check(

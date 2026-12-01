@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * model_tensor.h: what the engine shares with a model's tensor-parallel splits (DESIGN_v2 section 4.4): the request a
+ * model_tensor.h: what the engine shares with a model's tensor-parallel splits: the request a
  * TP split's plan is made from, and the model's tensor model, opaque to the engine, with its canonical plan, what
  * the engine reads of it and its programs.
  */

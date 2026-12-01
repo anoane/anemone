@@ -213,7 +213,8 @@ result_status ds41f_index_scan_prepare(
 	    .ratio = ratio,
 	    .context_token_limit = context,
 	    .session_capacity = description->session_capacity,
-	    .row_first = first
+	    .row_first = first,
+	    .row_count = rows
     };
     const struct ds41f_index_select_arguments_record select_record = {
 	    .step_offset = description->step.byte_offset,
@@ -232,12 +233,18 @@ result_status ds41f_index_scan_prepare(
 	    .context_token_limit = context,
 	    .row_first = first
     };
-    prepare_launch_fill(
-	    &launches_out[DS41F_INDEX_SCAN_LAUNCH_SCAN], kernels->scan, rows,
-	    (row_scores / DS41F_KEYS_PER_TILE + DS41F_INDEX_SEGMENT_TILES - 1u) /
-		    DS41F_INDEX_SEGMENT_TILES,
-	    DS41F_INDEX_SCAN_THREADS, DS41F_INDEX_QUERIES_ROW_BYTES, &scan_record,
-	    DS41F_INDEX_SCAN_ARGUMENT_BYTES);
+    /* without candidates a block serves a group of rows, sharing each key tile (ds41f_index_scan_records.h) */
+    const uint32_t scan_blocks = candidates == DS41F_INDEX_NO_CANDIDATES ?
+					 (rows + DS41F_INDEX_GROUP_ROWS - 1u) /
+						 DS41F_INDEX_GROUP_ROWS :
+					 rows;
+    prepare_launch_fill(&launches_out[DS41F_INDEX_SCAN_LAUNCH_SCAN],
+			kernels->scan, scan_blocks,
+			(row_scores / DS41F_KEYS_PER_TILE +
+			 DS41F_INDEX_SEGMENT_TILES - 1u) /
+				DS41F_INDEX_SEGMENT_TILES,
+			DS41F_INDEX_SCAN_THREADS, DS41F_INDEX_QUERIES_ROW_BYTES,
+			&scan_record, DS41F_INDEX_SCAN_ARGUMENT_BYTES);
     if (split) {
         uint32_t count = 1;
 	const uint32_t selections =

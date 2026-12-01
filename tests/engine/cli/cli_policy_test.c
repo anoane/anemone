@@ -336,7 +336,7 @@ static void test_policy(void)
 
 int main(void)
 {
-	if (test_no_model()) /* make no_models: its one refusal (P8b.2d) */
+	if (test_no_model()) /* make no_models: its one refusal */
 		return test_no_model_refused() ? 0 : 1;
 	test_text();
 	test_policy();

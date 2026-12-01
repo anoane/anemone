@@ -13,8 +13,8 @@
 #include "common/record_layout.h"
 #include "engine/library/product_records.h"
 
-/* The dispatch's own numbers (a model's instance holds its numbers equal to them: DeepSeek-V4.1-Flash's in
- * moe/ds41f_router.c): the experts a layer routes over and a row's picks at most, which its arrays and checks are
+/* The dispatch's own numbers (a model's instance holds its numbers equal to them: the first model's in its
+ * router): the experts a layer routes over and a row's picks at most, which its arrays and checks are
  * sized by, an expert's matrices (gate, up and down: the job table's), and the bytes of a row of float32 scores (or of
  * the bias) and of a layer's uint64 expert offsets */
 #define MOE_DISPATCH_MOST_EXPERTS 384u

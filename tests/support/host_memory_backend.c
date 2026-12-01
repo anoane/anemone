@@ -103,11 +103,18 @@ struct device_card {
 	uint64_t mark_records; /* since reset: marks set, marks followed, followed before set */
 	uint64_t mark_follows;
 	uint64_t unset_mark_follows;
+	uint64_t mark_polls; /* since reset: mark_passed's answers that the mark has not passed yet */
+	uint64_t side_copy_count; /* since reset: side downloads and uploads */
+	uint64_t side_mailbox_bytes; /* since the card was side-opened; 0: it is not */
+	uint32_t polls_before_a_mark_passes; /* what a test set: mark_passed's "not yet" answers after each set */
 	uint32_t arithmetic_class;
 	uint32_t kernel_count; /* prepared since the card was opened */
+	bool side_open_refused; /* what a test set: side_open answers STATUS_OUT_OF_MEMORY */
 	bool flip_is_armed;
 	bool has_failed; /* it reported a device error: it begins no new work */
 	bool mark_is_set[BACKEND_MAXIMUM_MARKS]; /* since the card was opened */
+	/* the "not yet" answers left before the mark as last set passes */
+	uint32_t mark_polls_left[BACKEND_MAXIMUM_MARKS];
 };
 
 struct staging_block {
@@ -326,6 +333,8 @@ MUST_CHECK static result_status card_open(uint32_t card_index,
 			card->kernel_count = 0;
 			card->has_failed = false;
 			memset(card->mark_is_set, 0, sizeof(card->mark_is_set));
+			memset(card->mark_polls_left, 0,
+			       sizeof(card->mark_polls_left));
 			*card_out = card;
 			status = STATUS_OK;
 		}
@@ -351,6 +360,7 @@ static void card_close(struct device_card *card,
         card->finished_ticket = 0;
         card->first_failed_ticket = 0;
         card->kernel_count = 0;
+	card->side_mailbox_bytes = 0;
     }
     (void)pthread_mutex_unlock(&backend_mutex);
     if (card != NULL && !was_open) {
@@ -497,6 +507,85 @@ MUST_CHECK static result_status upload_begin(struct device_card *card,
 					     uint64_t *upload_ticket_out)
 {
     return copy_begin(card, arena_byte_offset, page_locked_source, NULL, byte_count, upload_ticket_out);
+}
+
+/* Side copies (backend_seam.h): a copy is done when it begins, so the mailbox orders nothing and is only a byte range
+ * the calls are held to; a side download takes no ticket, a side upload takes one as upload_begin. */
+MUST_CHECK static result_status side_open(struct device_card *card,
+					  uint64_t mailbox_bytes)
+{
+	result_status status = STATUS_INVALID_ARGUMENT;
+	(void)pthread_mutex_lock(&backend_mutex);
+	if (card_is_open(card) && mailbox_bytes != 0 &&
+	    card->side_mailbox_bytes == 0) {
+		status = card->has_failed	 ? STATUS_DEVICE_ERROR :
+			 card->side_open_refused ? STATUS_OUT_OF_MEMORY :
+						   STATUS_OK;
+		card->side_mailbox_bytes = status == STATUS_OK ? mailbox_bytes :
+								 0;
+	}
+	(void)pthread_mutex_unlock(&backend_mutex);
+	return status;
+}
+
+static bool side_range_is_held(const struct device_card *card,
+			       uint64_t arena_byte_offset, uint32_t region,
+			       uint64_t mailbox_byte_offset,
+			       uint64_t byte_count)
+{
+	return card_is_open(card) && region < BACKEND_SIDE_REGIONS &&
+	       byte_count != 0 && card->side_mailbox_bytes != 0 &&
+	       arena_byte_offset <= card->arena_byte_count &&
+	       byte_count <= card->arena_byte_count - arena_byte_offset &&
+	       mailbox_byte_offset <= card->side_mailbox_bytes &&
+	       byte_count <= card->side_mailbox_bytes - mailbox_byte_offset;
+}
+
+MUST_CHECK static result_status
+side_download_begin(struct device_card *card, uint64_t arena_byte_offset,
+		    uint32_t region, uint64_t mailbox_byte_offset,
+		    void *page_locked_destination, uint64_t byte_count)
+{
+	result_status status = STATUS_INVALID_ARGUMENT;
+	(void)pthread_mutex_lock(&backend_mutex);
+	if (side_range_is_held(card, arena_byte_offset, region,
+			       mailbox_byte_offset, byte_count) &&
+	    page_locked_destination != NULL &&
+	    block_that_holds(page_locked_destination, byte_count) != NO_BLOCK) {
+		status = card->has_failed ? STATUS_DEVICE_ERROR : STATUS_OK;
+		if (status == STATUS_OK) {
+			memcpy(page_locked_destination,
+			       card->arena + arena_byte_offset,
+			       (size_t)byte_count);
+			card->side_copy_count++;
+			log_work(TEST_HOST_MEMORY_BACKEND_DOWNLOAD, card,
+				 arena_byte_offset, byte_count, NULL);
+		}
+	}
+	(void)pthread_mutex_unlock(&backend_mutex);
+	return status;
+}
+
+MUST_CHECK static result_status
+side_upload_begin(struct device_card *card, uint64_t arena_byte_offset,
+		  uint32_t region, uint64_t mailbox_byte_offset,
+		  const void *page_locked_source, uint64_t byte_count,
+		  uint64_t *ticket_out)
+{
+	(void)pthread_mutex_lock(&backend_mutex);
+	const bool is_held = side_range_is_held(card, arena_byte_offset, region,
+						mailbox_byte_offset,
+						byte_count);
+	(void)pthread_mutex_unlock(&backend_mutex);
+	if (!is_held)
+		return STATUS_INVALID_ARGUMENT;
+	const result_status status = copy_begin(card, arena_byte_offset,
+						page_locked_source, NULL,
+						byte_count, ticket_out);
+	(void)pthread_mutex_lock(&backend_mutex);
+	card->side_copy_count += status == STATUS_OK ? 1u : 0u;
+	(void)pthread_mutex_unlock(&backend_mutex);
+	return status;
 }
 
 MUST_CHECK static result_status download_begin(struct device_card *card,
@@ -857,6 +946,9 @@ MUST_CHECK static result_status mark_record(struct device_card *card,
 		status = card->has_failed ? STATUS_DEVICE_ERROR : STATUS_OK;
 		card->mark_is_set[mark] = card->mark_is_set[mark] ||
 					  status == STATUS_OK;
+		card->mark_polls_left[mark] =
+			status == STATUS_OK ? card->polls_before_a_mark_passes :
+					      card->mark_polls_left[mark];
 		card->mark_records += status == STATUS_OK ? 1u : 0u;
 	}
     (void)pthread_mutex_unlock(&backend_mutex);
@@ -878,6 +970,27 @@ mark_follow(struct device_card *card, struct device_card *owner, uint32_t mark)
 	}
     (void)pthread_mutex_unlock(&backend_mutex);
     return status;
+}
+
+/* A mark passes once mark_passed said "not yet" polls_before_a_mark_passes times since it was last set (a mark never
+ * set has passed): the work it orders is done already, so this only holds the pipeline's polls to the test's count. */
+MUST_CHECK static result_status mark_passed(struct device_card *card,
+					    uint32_t mark, bool *passed_out)
+{
+	result_status status = STATUS_INVALID_ARGUMENT;
+	(void)pthread_mutex_lock(&backend_mutex);
+	if (card_is_open(card) && mark < BACKEND_MAXIMUM_MARKS &&
+	    passed_out != NULL) {
+		status = card->has_failed ? STATUS_DEVICE_ERROR : STATUS_OK;
+		*passed_out = status == STATUS_OK &&
+			      card->mark_polls_left[mark] == 0;
+		card->mark_polls += status == STATUS_OK && !*passed_out ? 1u :
+									  0u;
+		card->mark_polls_left[mark] -=
+			status == STATUS_OK && !*passed_out ? 1u : 0u;
+	}
+	(void)pthread_mutex_unlock(&backend_mutex);
+	return status;
 }
 
 /* The formats this build carries, on a card a test gave a class. Needs no open card. */
@@ -911,6 +1024,10 @@ const struct backend_operations test_host_memory_backend = {
 	.format_supported = format_supported,
 	.mark_record = mark_record,
 	.mark_follow = mark_follow,
+	.mark_passed = mark_passed,
+	.side_open = side_open,
+	.side_download_begin = side_download_begin,
+	.side_upload_begin = side_upload_begin,
 };
 
 void test_host_memory_backend_reset(uint32_t card_count_to_report, uint64_t memory_bytes_per_card)
@@ -966,6 +1083,46 @@ void test_host_memory_backend_set_polls_before_an_upload_finishes(uint32_t card_
 		card->polls_before_an_upload_finishes = poll_count;
 		(void)pthread_mutex_unlock(&backend_mutex);
 	}
+}
+
+void test_host_memory_backend_set_polls_before_a_mark_passes(
+	uint32_t card_index, uint32_t poll_count)
+{
+	struct device_card *const card = locked_card(card_index);
+	if (card != NULL) {
+		card->polls_before_a_mark_passes = poll_count;
+		(void)pthread_mutex_unlock(&backend_mutex);
+	}
+}
+
+void test_host_memory_backend_refuse_side_open(uint32_t card_index,
+					       bool is_refused)
+{
+	struct device_card *const card = locked_card(card_index);
+	if (card != NULL) {
+		card->side_open_refused = is_refused;
+		(void)pthread_mutex_unlock(&backend_mutex);
+	}
+}
+
+uint64_t test_host_memory_backend_side_copies(uint32_t card_index)
+{
+	const struct device_card *const card = locked_card(card_index);
+	const uint64_t copies = card != NULL ? card->side_copy_count : 0;
+	if (card != NULL) {
+		(void)pthread_mutex_unlock(&backend_mutex);
+	}
+	return copies;
+}
+
+uint64_t test_host_memory_backend_mark_polls(uint32_t card_index)
+{
+	const struct device_card *const card = locked_card(card_index);
+	const uint64_t polls = card != NULL ? card->mark_polls : 0;
+	if (card != NULL) {
+		(void)pthread_mutex_unlock(&backend_mutex);
+	}
+	return polls;
 }
 
 void test_host_memory_backend_fail_upload(uint32_t card_index, uint64_t upload_ticket)

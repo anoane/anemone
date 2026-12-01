@@ -80,9 +80,9 @@
 #define LADDER_FINE_AUTO \
 	UINT32_MAX /* --prefill_ladder_fine not given: 1 with TAIL_LONG_WIDE_ROWS or more, no BATCH */
 #define TAIL_ROWS_AUTO \
-	UINT32_MAX /* --prefill_tail_rows not given: DS41F_TAIL_PROGRAM_ROWS where the tail program applies,
-				    DS41F_TAIL_WIDEST_ROWS (and so DS41F_TAIL_LONG_ROWS too) where also --wide_rows is
-				    TAIL_LONG_WIDE_ROWS or more and no BATCH, DS41F_TAIL_LONG_ROWS with BATCH (gsk03:
+	UINT32_MAX /* --prefill_tail_rows not given: the model's tail rows where the tail program applies, its widest
+				    tail rows (and so its long tail rows too) where also --wide_rows is
+				    TAIL_LONG_WIDE_ROWS or more and no BATCH, its long tail rows with BATCH (gsk03:
 				    with the tail overlay the 640-column cards keep 341 MiB free, cold prefill +2.3%) */
 #define FRONT_TAIL_AUTO \
 	UINT32_MAX /* --prefill_front_tail not given: 1 where the tail program applies, FRONT_TAIL_ALL
@@ -195,7 +195,7 @@ struct storage_reader *engram_source_reader;
  * the copy split: 29.7 s against 31.0), else 1 (one copy: rh08t 62.5 s with 3 against 45.9 with 1) */
 uint32_t map_reads = MAP_READS_AUTO;
 uint32_t card_memory_kept_free_mib;
-/* pipeline_steps took its TP default, DS41F_TP_MULTI_PIPELINE_STEPS (the model's splits) */
+/* pipeline_steps took its TP default, the model's split table's (pipeline_steps_several) */
 bool pipeline_steps_defaulted;
 /* --pipeline_steps and --draft_policy were given: session_defaults keeps them */
 static bool pipeline_steps_was_given, draft_policy_was_given;
@@ -204,6 +204,9 @@ uint32_t session_slots = 1, step_graphs, pipeline_steps = 1, prefill_cone;
 bool session_slots_max;
 /* 0: serial companion flights; 1: disjoint CMP-prefix and native-PRO-tail workers. */
 uint32_t tp_pipeline_overlap;
+/* The pipeline's schedule (step.h's step_pipeline_schedule): each the enumerator of its word (take_word); 0, the
+ * driver's own schedule, unless given. */
+uint32_t pipeline_order, pipeline_arrival, pipeline_retire, side_copies;
 /* 0 (the default): a PRO computes with its own tensor cores (class 120 native, backend_seam.h), its outputs then
  * depend on the layers it holds; 1: it emulates class 80's sums, the same bits on every card, at 2-4 times its time */
 uint32_t pro_emulation;
@@ -268,14 +271,14 @@ uint32_t prefill_cone_skip =
 uint32_t prefill_tail_rows =
 	TAIL_ROWS_AUTO; /* the 64-row tail chunks two a step, their forms (scheduler.c) */
 uint32_t prefill_ladder_1024 =
-	1; /* a ladder above DS41F_CHUNK_LADDER_TOP takes a program of that many rows too
+	1; /* a ladder above the model's ladder top takes a program of that many rows too
 					    (ri01: with front_tail identical, 30K -82 ms) */
 uint32_t prefill_ladder_fine =
 	LADDER_FINE_AUTO; /* the ladder's every whole-granule count to wide_rows (with
 							   1,024 and 1,536; ri07 / gsi10: identical, cold prefill
 							   +0.8%, ~200 MiB a card of programs) */
 uint32_t prefill_ladder_1536 =
-	1; /* a ladder above DS41F_LADDER_1536_ROWS takes a program of that many rows too
+	1; /* a ladder above the model's 1,536-row rung takes a program of that many rows too
 					    (ri06: identical, a 1,905-token prompt -84 ms) */
 uint32_t prefill_front_tail =
 	FRONT_TAIL_AUTO; /* with the tail program: a wide one for the front region's tail
@@ -444,6 +447,47 @@ static bool parse_refused(const char *option, const char *why)
 	return false;
 }
 
+static int given_word_count;
+static char *const *given_words;
+
+void parse_given_words(int count, char *const *values)
+{
+	given_word_count = values != NULL && count > 0 ? count : 0;
+	given_words = values;
+}
+
+/* The layout the model's chosen knobs plan on alone (model_options_operations' layout_needed): it takes the place of an
+ * axis layout or of none, with a line; a layout the user gave (parse_given_words) that is another is refused. True
+ * when nothing refuses. */
+static bool layout_as_needed(void)
+{
+	const char *knob = NULL;
+	const char *const needed =
+		model_options()->layout_needed != NULL ?
+			model_options()->layout_needed(&knob) :
+			NULL;
+	if (needed == NULL || execution_placement != GPU_SPLIT_PP5 ||
+	    (layout_text != NULL && strcmp(layout_text, needed) == 0))
+		return true;
+	bool is_given = false; /* a --layout word among the user's own */
+	for (int index = 0; index < given_word_count; index++)
+		is_given = is_given ||
+			   strncmp(given_words[index],
+				   "--layout=", strlen("--layout=")) == 0;
+	if (is_given) {
+		(void)fprintf(
+			stderr,
+			"refused: --layout: %s plans on this layout alone: %s\n",
+			knob, needed);
+		return false;
+	}
+	layout_text = needed;
+	(void)fprintf(stderr,
+		      "layout: %s for %s (in place of the axis layout)\n",
+		      needed, knob);
+	return true;
+}
+
 /* True when no refusal holds; else false, the first that holds named (each condition is evaluated: none has a side
  * effect). */
 static bool none_refused(const struct parse_refusal *refusals, size_t count)
@@ -536,11 +580,13 @@ void model_chosen_resolve(int count, char **values)
 
 #define NO_MODEL_REFUSAL "refused: --model: this build carries no model\n"
 
-/* A build that carries no model (make no_models) refuses where a model is first read: the line, then the exit */
+/* A build that carries no model (make no_models) refuses where a model is first read, as any refused command line:
+ * the line, the usage, the wrong-usage status */
 _Noreturn static void no_model_exit(void)
 {
 	(void)fputs(NO_MODEL_REFUSAL, stderr);
-	exit(EXIT_FAILURE);
+	wrong_usage();
+	exit(PROGRAM_WRONG_USAGE);
 }
 
 /* The run's model: the model --model chose, or before the choice and for a folder this build does not carry (refused)
@@ -554,9 +600,32 @@ static const struct model_entry *model_run(void)
 	return run;
 }
 
+/* A model without an options table (a library's or a test's model) runs no command line: refused, as a model-less
+ * build is, never read through NULL */
+bool model_options_present(void)
+{
+	return model_registry_default() != NULL && model_run()->options != NULL;
+}
+
+/* The run's model's prompt format reads tool calls (server_open's need) */
+static bool format_reads_calls(void)
+{
+	const struct model_prompt_format *const format =
+		model_registry_format(model_run());
+	return format != NULL && format->calls != NULL;
+}
+
 const struct model_options_operations *model_options(void)
 {
-	return model_run()->options;
+	const struct model_entry *const run = model_run();
+	if (run->options == NULL) {
+		(void)fprintf(stderr,
+			      "refused: --model: %s carries no option tables\n",
+			      run->descriptor->folder_name);
+		wrong_usage();
+		exit(PROGRAM_WRONG_USAGE);
+	}
+	return run->options;
 }
 
 const struct model_descriptor *model_descriptor(void)
@@ -593,6 +662,15 @@ bool head_offload_banked(void)
 	return head_offload != NULL && head_offload->banked();
 }
 
+/* A group that wrote none of its rows (MODEL_GROUP_NO_ROOM) refuses the command line: it is never read as none. */
+static bool group_has_room(uint32_t count)
+{
+	return count != MODEL_GROUP_NO_ROOM ||
+	       parse_refused(
+		       "the model's options",
+		       "a refusal group has more rows than the cli holds (MODEL_GROUP_MOST_REFUSALS)");
+}
+
 /* The model's group of refusals at place, evaluated where it stands: true when none holds (or it has none there);
  * else false, the first that holds named (none_refused) */
 static bool model_refusals_none(enum model_refusal_place place)
@@ -602,8 +680,9 @@ static bool model_refusals_none(enum model_refusal_place place)
 		return true;
 	const struct engine_option_values values = engine_values();
 	struct parse_refusal refusals[MODEL_GROUP_MOST_REFUSALS] = { 0 };
-	return none_refused(refusals, group(&values, refusals,
-					    MODEL_GROUP_MOST_REFUSALS));
+	const uint32_t count =
+		group(&values, refusals, MODEL_GROUP_MOST_REFUSALS);
+	return group_has_room(count) && none_refused(refusals, count);
 }
 
 /* The same, of a written group */
@@ -615,8 +694,9 @@ static bool model_written_none(enum model_written_place place)
 		return true;
 	const struct engine_option_values values = engine_values();
 	struct parse_refusal_written refusals[MODEL_GROUP_MOST_REFUSALS] = { 0 };
-	return none_written(refusals, group(&values, refusals,
-					    MODEL_GROUP_MOST_REFUSALS));
+	const uint32_t count =
+		group(&values, refusals, MODEL_GROUP_MOST_REFUSALS);
+	return group_has_room(count) && none_written(refusals, count);
 }
 
 /* The writers of parse_arguments' own refusals, each the message it printed in place */
@@ -756,6 +836,78 @@ static bool take_cmp_order(const char *argument, bool *was_given)
 	return true;
 }
 
+/* The knobs that take one word (generate and serve): the word's index in words is the enumerator the option holds. A
+ * word the knob does not take, or a repeat, is refused as any untaken option (option_refused). */
+static const char *const pipeline_order_words[] = { "oldest", "diagonal" };
+static const char *const pipeline_arrival_words[] = { "queued", "front",
+						      "all" };
+static const char *const pipeline_retire_words[] = { "drain", "mark" };
+static const char *const side_copies_words[] = { "off", "large", "all" };
+_Static_assert(sizeof(pipeline_order_words) / sizeof(pipeline_order_words[0]) ==
+			       STEP_PIPELINE_ORDER_DIAGONAL + 1u &&
+		       sizeof(pipeline_arrival_words) /
+				       sizeof(pipeline_arrival_words[0]) ==
+			       STEP_PIPELINE_ARRIVAL_ALL + 1u &&
+		       sizeof(pipeline_retire_words) /
+				       sizeof(pipeline_retire_words[0]) ==
+			       STEP_PIPELINE_RETIRE_MARK + 1u &&
+		       sizeof(side_copies_words) /
+				       sizeof(side_copies_words[0]) ==
+			       STEP_SIDE_COPIES_ALL + 1u,
+	       "a word an enumerator of the schedule (step.h)");
+static const struct word_option {
+	const char *name;
+	const char *const *words;
+	uint32_t word_count;
+	uint32_t *value;
+} word_options[] = {
+	{ "--pipeline_order=", pipeline_order_words,
+	  sizeof(pipeline_order_words) / sizeof(pipeline_order_words[0]),
+	  &pipeline_order },
+	{ "--pipeline_arrival=", pipeline_arrival_words,
+	  sizeof(pipeline_arrival_words) / sizeof(pipeline_arrival_words[0]),
+	  &pipeline_arrival },
+	{ "--pipeline_retire=", pipeline_retire_words,
+	  sizeof(pipeline_retire_words) / sizeof(pipeline_retire_words[0]),
+	  &pipeline_retire },
+	{ "--side_copies=", side_copies_words,
+	  sizeof(side_copies_words) / sizeof(side_copies_words[0]),
+	  &side_copies },
+};
+#define WORD_OPTIONS (sizeof(word_options) / sizeof(word_options[0]))
+
+static bool take_word(const char *argument, bool *given)
+{
+	for (size_t option = 0; option < WORD_OPTIONS; option++) {
+		const struct word_option *const knob = &word_options[option];
+		const size_t name_length = strlen(knob->name);
+		if (given[option] ||
+		    strncmp(argument, knob->name, name_length) != 0)
+			continue;
+		for (uint32_t word = 0; word < knob->word_count; word++)
+			if (strcmp(argument + name_length, knob->words[word]) ==
+			    0) {
+				*knob->value = word;
+				given[option] = true;
+				return true;
+			}
+	}
+	return false;
+}
+
+/* An ordinary pipeline's schedule at startup, the words as given or defaulted (a TP pipeline has its queue's line). */
+void pipeline_schedule_report(void)
+{
+	if (tensor_placement_selected() || pipeline_steps <= 1u)
+		return;
+	(void)printf("pipeline: depth %" PRIu32, pipeline_steps);
+	for (size_t option = 0; option < WORD_OPTIONS; option++)
+		(void)printf(
+			" %s%s", word_options[option].name + strlen("--"),
+			word_options[option].words[*word_options[option].value]);
+	(void)putchar('\n');
+}
+
 /* As every startup option: one --name=value token, exact case, no empty value and no repeated option. */
 static bool take_execution_policy(const char *argument,
 				  bool *placement_was_given)
@@ -867,8 +1019,8 @@ static const char *one_session_knob(void)
 
 /* Every parse-time default that reads the session count, for sessions of them (the same count
  * runs the same configuration, however it was reached); an explicit --pipeline_steps or --draft_policy is kept:
- * - a serve's pipeline depth with a device draft (--draft=dspark or hybrid) and without BATCH: PP5
- *   DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS and the TP splits DS41F_TP_MULTI_PIPELINE_STEPS (one flight is refused
+ * - a serve's pipeline depth with a device draft (the device or hybrid draft) and without BATCH: the model's
+ *   split table's pipeline_steps_several (on PP5 and on the TP splits; one flight is refused
  *   there) for several sessions, else 1;
  * - TP4_EXL3's draft depth policy: the rate objective for BATCH or several sessions, else fixed.
  * parse_arguments takes them for the parsed count (SESSION_SLOTS_MAX_PARSED for max), and the fit again for one
@@ -1165,6 +1317,9 @@ bool parse_arguments(int argument_count, char **arguments)
 	uint32_t *const given_texts = &given[option_count + FRACTION_OPTIONS];
 	int argument_index = ARGUMENTS_BEFORE_THE_OPTIONS;
 	bool cmp_order_was_given = false;
+	bool words_given[WORD_OPTIONS] = { false };
+	for (size_t option = 0; option < WORD_OPTIONS; option++)
+		*word_options[option].value = 0;
 	bool placement_was_given = false;
 	bool speculative_was_given = false;
 	bool depth_was_given = false;
@@ -1223,6 +1378,7 @@ bool parse_arguments(int argument_count, char **arguments)
 					      &engram_ram_auto_was_given)) ||
 			(is_generating &&
 			 (take_cmp_order(argument, &cmp_order_was_given) ||
+			  take_word(argument, words_given) ||
 			  take_text(argument, "--draft_calibration=",
 				    &draft_calibration_path,
 				    &calibration_given) ||
@@ -1277,10 +1433,12 @@ bool parse_arguments(int argument_count, char **arguments)
 				speculative_was_given ||
 				(is_taken &&
 				 scanned[index]->numbers == &speculative);
+			/* a depth an axis inserted yields to the final --draft_block (below) */
 			depth_was_given =
 				depth_was_given ||
 				(is_taken &&
-				 scanned[index]->numbers == &draft_positions);
+				 scanned[index]->numbers == &draft_positions &&
+				 !axis_word_inserted(argument));
 			engram_step_io_was_given =
 				engram_step_io_was_given ||
 				(is_taken &&
@@ -1607,6 +1765,9 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ model_folder != NULL &&
 			  model_registry_named(model_folder) == NULL,
 		  "--model", "names no model folder of this build" },
+		/* server_open needs the format's tool-call grammar: a model without one generates, never serves */
+		{ is_serving && !format_reads_calls(), "--model",
+		  "its prompt format reads no tool calls, which serve needs" },
 		{ strcmp(calls_parsing, "tolerant") != 0 &&
 			  strcmp(calls_parsing, "reference") != 0,
 		  "--dsml_parsing", "takes tolerant or reference" },
@@ -1687,6 +1848,8 @@ bool parse_arguments(int argument_count, char **arguments)
 			"TP5 splits take relaxed or fast)");
 	if (execution_placement != GPU_SPLIT_PP5 && layout_text != NULL)
 		return parse_refused("--layout", "PP5's alone");
+	if (!layout_as_needed())
+		return false;
 	numerics = policy.numerics;
 	cmp_order = policy.cmp_order;
 	/* the head offload's recipe, then the exact reference's */

@@ -852,6 +852,243 @@ GNmac's
 1:1 numbers here exceed its own SR in 11 of 12 cells (P2P on this box); Morrow's ours are below its SR because its SR
 includes its own prompt set (code prompt 400 tokens) and formula.
 
+### V11. v0.0.9-beta release check: PP5 original weights at 1M (1 Dec 2026)
+
+The release executable (SHA-256 prefix `df0a13c1`, built from the release source) against v0.0.8-alpha's release
+executable (SHA-256 prefix `b35b9768`), each a plain serve of its own defaults on the reference machine
+(`--placement=pp5`, the tables and the pack; 1M context and `--session_slots=max`), in one window on 1 Dec 2026, 01:09 to
+03:47 UTC: v0.0.8-alpha first (01:09), `--focus=decode` (01:38, on the build before the base took session acceptance 6,
+prefix `acf28054`, whose `--focus=decode` row gives the same settings), `--focus=prefill` (03:04), the default (03:17),
+v0.0.8-alpha last (03:30); between them only the draft A/B of V12 and short identity runs held the cards. A ratio is
+against the mean of the two v0.0.8-alpha runs, above 1 better (for a time, that mean over this one). Rates are tokens
+over the wall (a decode's tokens over its own wall). Fraser cells: thinking off, T=0, 2,048 tokens, medians of 3 (C4 and
+C6: the median of 3 batches' tokens over their wall, the first token the median over their streams); the 256K, 4 x 128K
+and 1M cells are one run each, the 1M decode over 1,024 tokens. Outputs: three fixed-nonce Fraser T=0 requests at 524,288
+tokens a session give v0.0.8-alpha's texts on the default (with the image chat golden request's answer) and
+`--focus=prefill` on the release executable, and on `--focus=decode`, TP4_PRO, TP4_EXL3 and TP4_EXL3
+`--concurrency=multiple` (65,536 x 8, against v0.0.8-alpha's same serve) on prefix `acf28054`. The 30 Nov run of this
+table, on the release candidate whose base drafted block 7, is in the [history](#v11-history-30-nov).
+
+| PP5, 1M sessions, `--session_slots=max` | v0.0.8-alpha, first / last | default (R5) | `--focus=decode` (L4) | `--focus=prefill` (Z8) |
+| --- | ---: | ---: | ---: | ---: |
+| Sessions of 1M at startup | 6 / 6 | 6 | 6 | 6 |
+| 256K prefill, one cold needle (tok/s) | 4010 / 3979 | 4739 (1.19x) | 4324 (1.08x) | 4940 (1.24x) |
+| 256K decode after it (tok/s) | 78.8 / 79.6 | 91.5 (1.15x) | 83.3 (1.05x) | 85.0 (1.07x) |
+| 4 x 128K prefill at once, all (tok/s) | 4245 / 4223 | 4747 (1.12x) | 4440 (1.05x) | 4836 (1.14x) |
+| 4 x 128K decode at once, all (tok/s) | 253.9 / 252.4 | 270.8 (1.07x) | 291.7 (1.15x) | 276.4 (1.09x) |
+| 1M prefill, one cold needle (tok/s) | 3047 / 3042 | 4350 (1.43x) | 3680 (1.21x) | 4929 (1.62x) |
+| 1M decode after it, 1,024 tokens (tok/s) | 80.2 / 78.8 | 91.3 (1.15x) | 90.6 (1.14x) | 87.7 (1.10x) |
+| Fraser C1 (tok/s, median of 3) | 174.6 / 170.6 | 176.0 (1.02x) | 178.6 (1.03x) | 167.6 (0.97x) |
+| Fraser C1 first token (ms) | 1372 / 1375 | 1533 (0.90x) | 1355 (1.01x) | 1502 (0.91x) |
+| Fraser C4, all (tok/s, median of 3 batches) | 411.4 / 394.5 | 427.1 (1.06x) | 443.0 (1.10x) | 407.9 (1.01x) |
+| Fraser C4 first token (ms) | 4424 / 4444 | 4643 (0.95x) | 4190 (1.06x) | 4713 (0.94x) |
+| Fraser C6, all (tok/s, median of 3 batches) | 427.6 / 431.3 | 448.8 (1.04x) | 451.3 (1.05x) | 438.4 (1.02x) |
+| Fraser C6 first token (ms) | 6476 / 6360 | 6122 (1.05x) | 5766 (1.11x) | 6482 (0.99x) |
+| Three short Fraser prompts arriving 5/15/25 s into a 262K prefill, two repetitions: the short prompts' first token, median / worst, then the long prompt's first token (repetition 1 and repetition 2) | first run: 5.4 and 53.4 / 61.1 and 60.1 s, long 79 and 81 s; last run: 55.4 and 4.7 / 59.3 and 70.4 s, long 77 and 143 s | 5.1 and 4.6 / 5.5 and 5.5 s, long 75 and 74 s | 4.9 and 4.6 / 5.2 and 5.2 s, long 75 and 74 s | 5.3 and 4.9 / 5.8 and 5.5 s, long 84 and 82 s |
+
+Fraser T=0 at 512K, 1 user, 10 repetitions, the release executable and v0.0.8-alpha's in one lease (1 Dec, 04:01 to
+04:07 UTC): 176.8 tok/s median (best 181.4) against 175.35 (best 179.1): 1.01x. On 30 Nov the release candidate (block 7
+with session acceptance 6, 5.3 tokens a step against 4.6) gave 185.65 (best 194.7) against 175.0 (best 179.5).
+
+`--concurrency=multiple`, on 30 Nov 2026 (21:32 to 21:43 UTC), the release candidate's executable (prefix `bd0bd87e`; the
+release keeps the row's settings) and v0.0.8-alpha's, the same cells:
+
+| PP5 `--concurrency=multiple`, 1M sessions | v0.0.8-alpha | v0.0.9-beta (depth 8) |
+| --- | ---: | ---: |
+| C4 all (tok/s) | 446.0 | 435.2 (0.98x) |
+| C4 first token (ms) | 4272 | 4112 (1.04x) |
+| C6 all (tok/s) | 333.8 | 456.3 (1.37x) |
+| C6 first token (ms) | 12199 | 5517 (2.21x) |
+| C8 all (tok/s) | 362.0 | 389.6 (1.08x) |
+| C8 first token (ms) | 6324 | 5616 (1.13x) |
+
+v0.0.8-alpha's C8 varies between runs: in an earlier window of the same day it gave 304.4 tok/s, its first token in 14.3
+s, against 394.9 tok/s and 5.6 s on the pre-release build; at the base depth 5 that build gave C4 440.0, C6 449.5 and C8
+367.8 tok/s, so the row keeps depth 8.
+
+<a id="v11-history-30-nov"></a>
+The same table on 30 Nov 2026 (20:16 to 21:28 UTC) on the release candidate's executable (prefix `bd0bd87e`), whose
+default and `--focus=prefill` drafted block 7 with session acceptance 6 and whose `--focus=decode` drafted block 7 (decode
+rows in ms/token, v0.0.8-alpha first and last in two leases back to back):
+
+| PP5, 1M sessions, `--session_slots=max` | v0.0.8-alpha, first / last | default (R5) | `--focus=decode` (L4) | `--focus=prefill` (Z8) |
+| --- | ---: | ---: | ---: | ---: |
+| Sessions of 1M at startup | 6 / 6 | 6 | 6 | 6 |
+| 256K prefill, one cold needle (tok/s) | 4053 / 4002 | 4757 (1.18x) | 4330 (1.08x) | 4956 (1.23x) |
+| 256K decode after it, 256 tokens (ms/token) | 12.5 / 12.2 | 11.2 (1.10x) | 11.0 (1.12x) | 11.6 (1.06x) |
+| 4 x 128K prefill at once, all (tok/s) | 4267 / 4239 | 4765 (1.12x) | 4445 (1.05x) | 4838 (1.14x) |
+| 4 x 128K decode at once, all (tok/s) | 248.6 / 248.8 | 278.4 (1.12x) | 278.7 (1.12x) | 252.8 (1.02x) |
+| 1M prefill, one cold needle (tok/s) | 3054 / 3054 | 4369 (1.43x) | 3688 (1.21x) | 4939 (1.62x) |
+| 1M decode after it, 1,024 tokens (ms/token) | 12.3 / 12.7 | 11.4 (1.10x) | 11.2 (1.12x) | 11.0 (1.14x) |
+| Fraser C1 (tok/s, median of 3) | 170.4 / 173.6 | 189.8 (1.10x) | 181.7 (1.06x) | 181.2 (1.05x) |
+| Fraser C1 TTFT (ms) | 1366 / 1377 | 1524 (0.90x) | 1357 (1.01x) | 1497 (0.92x) |
+| Fraser C4, all (tok/s, median of 3 batches) | 406.6 / 409.7 | 429.9 (1.05x) | 443.5 (1.09x) | 411.3 (1.01x) |
+| Fraser C4 TTFT (ms) | 4412 / 4428 | 4596 (0.96x) | 4166 (1.06x) | 4744 (0.93x) |
+| Fraser C6, all (tok/s, median of 3 batches) | 425.2 / 419.9 | 457.7 (1.08x) | 454.2 (1.07x) | 459.9 (1.09x) |
+| Fraser C6 TTFT (ms) | 6445 / 6254 | 6110 (1.04x) | 5668 (1.12x) | 6437 (0.99x) |
+| Three short Fraser prompts arriving 5/15/25 s into a 262K prefill, two repetitions: the short prompts' first token, median / worst, then the long prompt's first token (repetition 1 and repetition 2) | first run: 52.8 and 53.1 / 59.6 and 59.9 s, long 80 and 81 s; last run: 55.0 and 4.7 / 59.0 and 70.1 s, long 77 and 142 s | 5.2 and 4.6 / 5.3 and 5.4 s, long 75 and 73 s | 4.9 and 4.6 / 5.2 and 5.2 s, long 75 and 74 s | 5.3 and 4.9 / 5.7 and 5.2 s, long 84 and 80 s |
+
+### V12. v0.0.9-beta: the 5-6 Nov benchmarks again, every release on the 6 Nov commands (1 Dec 2026)
+
+The 5-6 Nov matrix's protocols (V1-V3, A11) on the reference machine on 30 Nov and 1 Dec 2026, with their clients, prompts,
+caps and medians: the donor decode (GNmac's pinned client, `bench_decode` 6278ecb through `xd_donor_kinds_v1.py`, the 6
+Nov `m6_donor_kinds_v1.py` without its request-wall timer: 400 tokens, T=0, thinking off, prefix reuse on, C1 5 runs and
+C2-C8 3 batches a pass), Fraser (`fraser_collect.py`: the 2.7K prompt with a fresh nonce, T=0, thinking off, 2,048 tokens;
+C1 10 repetitions, C4 and C8 3 batches) and the cold nine (the donor's nine 24-38K prompts on a `--prefix_reuse=0`
+restart, all cached 0), each on its own fresh server at 65,536 tokens x 8 slots, `--reasoning_effort=0`. Deviations: the
+CMPs kept their 150 W limits (the PRO 400 W; the 6 Nov windows set the CMPs to 180 W, their SM clocks 1455-1485 MHz), the
+model alias on the documented commands is `anemone` (6 Nov and the 6 Nov commands below: `ds41`), and another lane's download was paused for every timed run (receive rate under 2
+KB/s).
+
+**Every release on the 6 Nov commands.** One pass of donor structured C1 (5 runs, tok/s a stream) and C8 (3 batches, all
+streams' tokens over the batch's wall), each executable on the 6 Nov serve argv word for word (TP4_EXL3: the 41-word
+BATCH serve command of the 6 Nov TP4_EXL3 decode run; PP5: the 6 Nov PP5 decode run's command), one lease a split, the 6 Nov binary first
+and last; the draft accepted 4.96 tokens a round at C1 on every one (4.94 at PP5 C8):
+
+| Executable (SHA-256 prefix), installed | Release | TP4_EXL3 C1 / C8 all (tok/s) | PP5 C1 / C8 all (tok/s) |
+| --- | --- | ---: | ---: |
+| spdx_02 (da39965f), 6 Nov | the 6 Nov epoch (6b9e276) | 322.1 / 875.3 | 248.3 / 813.7 |
+| acdf429d, 7 Nov | v0.0.2-alpha | 321.8 / 874.3 | 248.2 / 811.9 |
+| 10ae1aba, 8 Nov | a development build | 321.2 / 873.2 | 248.2 / 811.7 |
+| 337caae8, 9 Nov | a development build | 321.0 / 871.6 | 248.2 / 811.0 |
+| 82d10f13, 9 Nov | a development build | 320.2 / 871.2 | 248.2 / 809.6 |
+| 5311fc79, 10 Nov | a development build | refused at startup; 319.3 / 870.3 with the 8 knobs pinned | 248.2 / 809.4 |
+| 2afdfc71, 16 Nov | v0.0.3-alpha | refused at startup; 319.8 / 870.4 with the 8 knobs pinned | 248.0 / 809.4 |
+| 15abb30d, 17 Nov | v0.0.4-alpha | 320.4 / 874.3 | 248.1 / 809.7 |
+| ff47580b, 19 Nov | v0.0.5-alpha | 320.4 / 873.7 | 248.1 / 810.3 |
+| ec209bdc, 21 Nov | v0.0.6-alpha | 319.8 / 873.6 | 248.1 / 809.4 |
+| ce55b8f8, 22 Nov | v0.0.7-alpha | 320.6 / 873.7 | 248.0 / 809.2 |
+| b35b9768, 28 Nov | v0.0.8-alpha | 319.9 / 873.2 | 248.0 / 809.3 |
+| bd0bd87e, 30 Nov | the v0.0.9-beta release candidate | 319.6 / 873.3 | 248.3 / 809.5 |
+| spdx_02 again | | 320.8 / 871.0 | 247.7 / 809.4 |
+
+No executable is slower on the 6 Nov commands. At 150 W the 6 Nov binary gives 4 % less than its 6 Nov TP4_EXL3 run at 180
+W (335.8 / 915.8 in V1) and the same PP5 (248.4 / 807.5). The 10 Nov build and v0.0.3-alpha refuse the 6 Nov TP4_EXL3 command (a
+usage print): the TP4_EXL3 axis base of 9 Nov added its THIN recipe's `--pipeline_steps=2` (and draft prices and learned
+acceptance) to the BATCH recipe; from v0.0.4-alpha the depth yields to `--batch_rows`. With the eight knobs the base fills
+pinned at the values the BATCH recipe ran with (the documented EXL3 balanced command) both serve as the others do.
+PP5 started in 31 s on the 6-8 Nov executables, 23 s on 9 Nov's and 19-20 s from the 10 Nov build on; TP4_EXL3 in 30-31 s on every one.
+
+**The shipped defaults.** The same cells on a serve without recipe knobs (`--placement`, the context and 8 slots):
+
+| Serve (65,536 x 8) | Executable | C1 (tok/s) | C8 all (tok/s) | C8 a stream (tok/s) | Draft a round, C1 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TP4_EXL3 default (THIN) | v0.0.8-alpha / release candidate | 314.7 / 313.4 | 310.2 / 309.6 | 39.1 / 39.0 | 4.96 |
+| TP4_EXL3 `--concurrency=multiple` (`--prefill_order=2`) | release candidate | 320.3 | 776.4 (774.4 again) | 102.9 | 4.96 |
+| TP4_EXL3 `--concurrency=multiple --prefill_order=3` | release candidate | 319.3 / 318.8 | 869.7 / 868.4 | 110.5 / 110.3 | 4.96 |
+| PP5 default | v0.0.8-alpha | 248.3 | 811.7 | 102.7 | 4.96 |
+| PP5 default (draft block 7, session acceptance 6) | release candidate | 229.9 (229.7 again) | 744.4 (735.5 again) | 94.2 | 5.14 |
+| PP5 default with `--draft_block=5 --draft_positions=5 --draft_session_acceptance=0` | release candidate | 247.6 | 813.1 | 102.9 | 4.96 |
+
+On TP4_EXL3 `--concurrency=multiple`, one knob of its set put back at the 6 Nov BATCH value at a time: `--prefill_order=0`
+869.4, `--prefill_first=0` 774.7, `--prefill_decode_rows=0` 775.6, `--tp_split_least_rows=0` 773.9 and the draft prices
+14300/0/690 774.0 tok/s (C8 all); the order alone makes the difference. On PP5's default, one group put back at
+v0.0.8-alpha's value at a time: the draft 813.1, the layout (L4) 743.3, the pipeline order and arrival (oldest, queued)
+741.0, the prompt chunks (0) 741.7 and all four 809.8 tok/s; the draft alone makes the difference. Every donor text was
+the same across these arms (structured, sha256 prefix 4e4e24a20477, the 6 Nov one).
+
+The order against head-of-line blocking (TP4_EXL3 `--concurrency=multiple`, 65,536 x 8, the release candidate, a
+52,905-token prompt with three short Fraser prompts (T=0, 256 tokens) arriving 2, 6 and 10 s into its prefill, two
+repetitions, orders 0 and 2 twice each, texts the same on every order):
+
+| `--prefill_order` | Short prompts' first token, median / worst (s) | The long prompt's first token (s) | Donor C8 all (tok/s) |
+| --- | ---: | ---: | ---: |
+| 0, round-robin chunks | 11.55-11.57 / 15.45-15.56 | 20.7-20.8 | 869.4 |
+| 2, shortest remaining prompt | 1.81-1.86 / 1.93-1.98 | 22.3-22.4 | 774.4-776.4 |
+| 3, shortest with concurrent short tails | 1.82-1.88 / 1.94-2.00 | 22.1-22.4 | 868.4-869.7 |
+
+v0.0.9-beta's axis tables take order 3 on TP4_EXL3 BATCH serves and v0.0.8-alpha's draft on PP5's base (block 7 stays an
+explicit knob); its identity against v0.0.8-alpha on every split is in the release notes' Release check.
+
+**The default's draft.** A 2x2 A/B on the fixed executable (SHA-256 prefix acf28054, before the base took acceptance 6)
+in one window, 1 Dec 2026, 01:57 to 02:55 UTC: the PP5 default recipe with the three draft knobs given, in the order
+D50, D76, D56, D70, D50 (D50 the mean of its two runs), v0.0.8-alpha's default first and last. Donor cells at 65,536 x 8,
+one pass (C1 the median stream of 5 runs, C8 all streams over the batch's wall, the median of 3); the rest at 1M with
+`--session_slots=max` (Fraser C1 median of 3 with its first token, C4 all over 3 batches, 4 x 128K at once with 256
+tokens each, one 1M needle with 1,024 tokens; v0.0.8-alpha the mean of its two runs, which differ by at most 2.4 %; D50's
+two runs by at most 2.1 % but its code C8, 5.5 %). In brackets the ratio to v0.0.8-alpha, above 1 better:
+
+| Cell | v0.0.8-alpha | D50: block 5, acceptance 0 | D56: block 5, acceptance 6 | D70: block 7, acceptance 0 | D76: block 7, acceptance 6 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Donor structured C1 (tok/s) | 247.9 | 247.5 (0.999x) | 247.4 (0.998x) | 229.5 (0.926x) | 229.5 (0.926x) |
+| Donor structured C8, all (tok/s) | 812.3 | 810.4 (0.998x) | 804.9 (0.991x) | 741.6 (0.913x) | 741.7 (0.913x) |
+| Donor code C1 (tok/s) | 175.3 | 175.1 (0.999x) | 190.6 (1.087x) | 205.4 (1.172x) | 203.8 (1.163x) |
+| Donor code C8, all (tok/s) | 513.1 | 497.7 (0.970x) | 549.5 (1.071x) | 582.0 (1.134x) | 579.1 (1.129x) |
+| Donor prose C1 (tok/s) | 121.0 | 121.0 (1.000x) | 129.5 (1.070x) | 116.0 (0.959x) | 125.5 (1.037x) |
+| Donor prose C8, all (tok/s) | 394.1 | 393.2 (0.998x) | 425.1 (1.079x) | 373.8 (0.948x) | 406.3 (1.031x) |
+| Fraser C1 at 1M (tok/s) | 174.1 | 168.9 (0.970x) | 175.1 (1.005x) | 182.0 (1.045x) | 178.9 (1.027x) |
+| Fraser C1 first token (ms) | 1372 | 1532 (0.896x) | 1525 (0.899x) | 1539 (0.892x) | 1527 (0.899x) |
+| Fraser C4 at 1M, all (tok/s) | 407.0 | 397.2 (0.976x) | 423.1 (1.040x) | 413.6 (1.016x) | 433.2 (1.064x) |
+| 4 x 128K decode at once, all (tok/s) | 252.2 | 245.7 (0.974x) | 292.5 (1.160x) | 248.2 (0.984x) | 275.0 (1.090x) |
+| 1M decode, 1,024 tokens (tok/s) | 79.3 | 77.5 (0.978x) | 89.4 (1.128x) | 78.4 (0.989x) | 89.8 (1.133x) |
+| Geometric mean of the 11 cells | | 0.978x | 1.046x | 0.995x | 1.034x |
+
+D56 is the only draft with no cell under 0.97x but the first token, which is 0.89-0.90x on every draft (R5 and the
+schedule's; `--focus=decode` on L4 keeps 1.01x): v0.0.9-beta's base drafts block 5 with session acceptance 6. Block 7
+helps code (1.13-1.17x) and costs structured (counting) output 7-9 %; it stays an explicit knob.
+
+**The README's Anemone columns.** v0.0.9-beta's release executable (SHA-256 prefix df0a13c1) on 1 Dec 2026, 03:47 to 04:19
+UTC, each task on its own fresh server: TP4_EXL3 on the documented EXL3 balanced command (the 6 Nov BATCH recipe with the
+eight knobs it ran with, the 2.9 bpw map), PP5 on the documented original balanced command (block 5 with session acceptance
+6); three donor passes (each cell the median of the pass medians), Fraser and the cold nine as above. In the same window,
+04:19 to 04:35 UTC, the 6 Nov executable (spdx_02) on its own 6 Nov commands ran the Fraser and cold-nine cells at 150 W.
+The 6 Nov columns are V1-V3's (180 W).
+
+| Cell | TP4_EXL3, 1 Dec | TP4_EXL3, 6 Nov | PP5, 1 Dec | PP5, 6 Nov |
+| --- | ---: | ---: | ---: | ---: |
+| Donor structured C1 (tok/s) | 313.5 | 335.8 | 247.2 | 248.4 |
+| Donor structured C2, all (tok/s) | 432.8 | | 469.8 | |
+| Donor structured C4, all (tok/s) | 646.8 | | 788.4 | |
+| Donor structured C8, all (tok/s) | 859.7 | 915.8 | 800.2 | 807.5 |
+| Donor code C1 (tok/s) | 249.1 | 265.5 | 190.3 | 175.7 |
+| Donor code C2, all (tok/s) | 326.3 | | 288.3 | |
+| Donor code C4, all (tok/s) | 541.6 | | 489.2 | |
+| Donor code C8, all (tok/s) | 593.8 | 625.0 | 544.6 | 504.2 |
+| Donor prose C1 (tok/s) | 159.7 | 170.7 | 129.3 | 121.4 |
+| Donor prose C2, all (tok/s) | 244.3 | | 252.5 | |
+| Donor prose C4, all (tok/s) | 360.6 | | 416.0 | |
+| Donor prose C8, all (tok/s) | 463.0 | 496.3 | 419.6 | 394.0 |
+| Strict cold prefill, nine requests, all cached 0 (tok/s) | 3135.0 | 3383.5 | 3945.0 | 4436.4 |
+| Fraser C1 per stream (tok/s) | 231.7 | 244.1 | 182.2 | 176.4 |
+| Fraser C1 end to end, all (tok/s) | 194.5 | 205.2 | 159.9 | 158.2 |
+| Fraser C1 first token (ms) | 1634.9 | 1533.6 | 1519.9 | 1281.8 |
+| Fraser C4 per stream (tok/s) | 99.8 | 107.2 | 146.2 | 138.8 |
+| Fraser C4 end to end, all (tok/s) | 301.7 | 320.8 | 432.4 | 412.2 |
+| Fraser C4 first token (ms) | 6405.7 | 6077.2 | 4521.9 | 4321.1 |
+| Fraser C8 per stream (tok/s) | 64.0 | 68.5 | 73.0 | 72.8 |
+| Fraser C8 end to end, all (tok/s) | 358.7 | 385.3 | 451.8 | 440.1 |
+| Fraser C8 first token (ms) | 12739.9 | 12031.6 | 7562.6 | 7352.9 |
+| Prepared-model start to serving, median of 3 starts (s) | 31.4 | 30.1 | 19.2 | 48.4 |
+
+The power control, the same window, 150 W (the 6 Nov executable on its own 6 Nov commands against the release on the
+documented ones):
+
+| Cell | TP4_EXL3: 6 Nov executable | TP4_EXL3: release | PP5: 6 Nov executable | PP5: release |
+| --- | ---: | ---: | ---: | ---: |
+| Strict cold nine (tok/s) | 3131.0 | 3135.0 | 4049.0 | 3945.0 |
+| Fraser C1: per stream / all (tok/s), first token (ms) | 223.9 / 189.1, 1631 | 231.7 / 194.5, 1635 | 174.2 / 155.8, 1344 | 182.2 / 159.9, 1520 |
+| Fraser C4: per stream / all (tok/s), first token (ms) | 100.9 / 302.6, 6435 | 99.8 / 301.7, 6406 | 139.6 / 408.1, 4538 | 146.2 / 432.4, 4522 |
+| Fraser C8: per stream / all (tok/s), first token (ms) | 64.3 / 362.0, 12784 | 64.0 / 358.7, 12740 | 70.7 / 432.2, 7745 | 73.0 / 451.8, 7563 |
+| Ready (s) | 31.3 | 31.4 | 31.3 | 19.2 |
+
+On TP4_EXL3 the release gives the 6 Nov executable's Fraser and cold-nine numbers within 1 % (its Fraser C1 3.5 % faster),
+so the 5-7 % between its 1 Dec and 6 Nov columns is the power (180 W then, 150 W now). On PP5 the 6 Nov executable's own
+cold nine is 4049 tok/s at 150 W (4436.4 at 180 W), and the release's documented command gives 3945-4031; the cold nine
+again in one lease (1 Dec, 04:55 to 05:10 UTC, 65,536 x 8, `--prefix_reuse=0`, all cached 0) names the rest:
+
+| Cold nine, PP5 | Executable | Strict cold prefill, nine requests (tok/s) |
+| --- | --- | ---: |
+| The 6 Nov command | v0.0.8-alpha | 4084 |
+| The 6 Nov command | the release | 4117 |
+| The documented command (R5, block 5 with session acceptance 6) | the release | 3995, and 4031 again |
+| The documented command with v0.0.8-alpha's L4 layout | the release | 4117 |
+| The documented command with `--pipeline_order=oldest --pipeline_arrival=queued` | the release | 3999 |
+| The documented command with `--prefill_prompt_chunks=0` | the release | 3996 |
+
+The R5 layout costs 1-3 % on these 24-38K-token prompts (it gives 256K 1.19x and 1M 1.43x, V11); the schedule and the
+prompt chunks cost nothing, and on the same command the release prefills as v0.0.8-alpha and the 6 Nov executable do.
+PP5's Fraser rates on the release are 3-6 % above the 6 Nov executable's at 150 W, its C1 first token 0.88x (R5's).
+
 ## W. Strong points and weaknesses per engine
 
 The long strengths/weaknesses narratives are historical comparisons through 4 November. Only the two designated current-format Anemone cells below are refreshed from 6 November V1; see that section for current donor leaders and source pins. The [prior complete matrix](COMPARISON_MATRIX.md) preserves the original narrative.

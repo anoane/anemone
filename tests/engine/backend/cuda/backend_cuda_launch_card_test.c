@@ -40,6 +40,10 @@
 #define WORD_BYTES ((uint64_t)FILL_WORD_BYTES)
 #define ARENA_WORD_COUNT (ARENA_BYTE_COUNT / WORD_BYTES)
 #define MEMORY_SLACK_BYTES (ARENA_BYTE_COUNT / 2)       /* what a driver may keep; an arena left behind is more */
+/* make card_tests sets it for its compute-sanitizer pass: the tool keeps memory of its own on a card past the card's
+ * close, so a closed card's free memory is not compared under it (its --leak-check full finds no allocation of the
+ * test's left behind) */
+#define UNDER_COMPUTE_SANITIZER "CARD_TEST_UNDER_COMPUTE_SANITIZER"
 #define FILL_FILE KERNEL_FILE_FILL
 #define FILL_FUNCTION KERNEL_FILL_WORDS
 #define DIGEST_FILE "kernel_pack_digest"        /* a kernel file every card holds: its function takes three arguments */
@@ -1101,6 +1105,13 @@ static void test_card(uint32_t card_index)
 #if CHECKING_HOOKS_ENABLED
     test_driver_faults(card_index);
 #endif
+    if (getenv(UNDER_COMPUTE_SANITIZER) != NULL) {
+	    (void)printf(
+		    "backend_cuda_launch_card_test: card %" PRIu32
+		    ": under compute-sanitizer, its free memory after the close is not compared\n",
+		    card_index);
+	    return;
+    }
     expect(backend->card_describe(card_index, &description_afterwards) ==
 			   STATUS_OK &&
 		   description_afterwards.memory_free_bytes +

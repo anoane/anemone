@@ -29,8 +29,8 @@
  *     compute stale rows (step_records.h). The experts take the pairs of the first tile_count tiles; an empty tile
  *     does nothing. Their record's pair_count is the pairs the arrays hold (row capacity times pairs_per_row), which
  *     sizes every array by pair: the indices of each tile's pairs and each pair's pair_index lie below it, else the
- *     checked modules trap, as for jobs (linear_records.h). A tile's matrices are checked by ds41f_router.h alone: see
- *     there.
+ *     checked modules trap, as for jobs (linear_records.h). A tile's matrices are checked by the model's
+ *     router alone: see there.
  *   - The gate with up writes, for each pair, what activation_quantize_entry writes from the hidden values
  *     expert_gate_up_<S> computes (linear_records.h): codes, exponents, operands, not the values (the producer
  *     quantizes). The down product writes a pair's output at its pair_index: expert_row_sum_entry adds a row's six.

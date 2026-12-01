@@ -39,8 +39,8 @@ struct placement_record {
 };
 
 /* What the state is sized for and how products add, chosen at load. A row capacity is 1 to
- * STEP_WIDE_MOST_ROWS (ds41f_geometry.h). A valid value that no kernel of this build takes yet (8-bit state; a
- * context past DS41F_CONTEXT_WITHOUT_CANDIDATES) is UNSUPPORTED. A thin step carries at most
+ * STEP_WIDE_MOST_ROWS (the model's geometry). A valid value that no kernel of this build takes yet (8-bit state; a
+ * context past the model's context without candidates) is UNSUPPORTED. A thin step carries at most
  * LINEAR_MAXIMUM_ROWS rows whatever the capacity: a capacity above it is a wide step's chunk. A model with a
  * draft head (the units after its head) plans it only with draft_positions set: its tensors and state then join the
  * plan, on a placement that can run them (else UNSUPPORTED); with 0 the plan is that of a model without one. */
@@ -60,7 +60,7 @@ struct program_limits {
 	enum cmp_order_code
 		cmp_order; /* class 80 trunk and routed experts; reference by default */
 	uint32_t draft_positions; /* 0: no draft; else 5..7 positions of the draft block */
-	union { /* a model's words (its accessors); generic users spell the fields until P5a.2, P5d2-O */
+	union { /* a model's words (its accessors), which generic users still spell by these fields */
 		uint32_t model_words[PROGRAM_LIMIT_WORDS];
 		struct {
 			uint32_t official_hc_rows; /* 0: existing HC; 1/3/4/8: pinned reference HC shape;
@@ -70,19 +70,14 @@ struct program_limits {
 		};
 	};
 };
-/* A model's fold of its limit words into a saved session's identity, called by the step driver once per snapshot
- * identity where step_sessions.c folds the official fields today (wired in P5a.2). */
-typedef uint64_t (*program_limits_identity)(const struct program_limits *limits,
-					    uint64_t identity);
-
 /* A model's fold of its own limit words into a session snapshot's identity (step_session_identity): each word that
  * changes the state as hash = (hash ^ value) * PROGRAM_IDENTITY_PRIME (FNV-1a, 64 bits); NULL: the model has none. */
 #define PROGRAM_IDENTITY_PRIME 0x100000001B3ull
 typedef uint64_t (*program_limits_identity)(const struct program_limits *limits,
 					    uint64_t hash);
 
-/* A model's numbers the step driver reads (step_driver_create; DESIGN_v2 section 4.2): the kept granule, a power of
- * two (ruling D10), on a multiple of which a session checkpoint and a session copy end; the token an image row
+/* A model's numbers the step driver reads (step_driver_create): the kept granule, a power of two (the driver tests
+ * it as a mask), on a multiple of which a session checkpoint and a session copy end; the token an image row
  * carries; the fold of its limit words into a session snapshot's identity. The model's entry gives them
  * (models/model_entry.h, model_step_numbers). */
 struct step_model_numbers {
@@ -139,10 +134,10 @@ struct hand_off_record {
  *   THIN  steps of 1 to row_count rows, at most LINEAR_MAXIMUM_ROWS: every unit over every row (a token of
  *         each session, a short prompt's rows).
  *   WIDE  a chunk: steps of STEP_WIDE_LEAST_ROWS to row_count rows of one session, consecutive positions:
- *         the units every row of a prompt needs, which the model names (DeepSeek-V4.1-Flash: its layers below 20 and
- *         layer 20's front, ds41f_geometry.h); its slabs read views.
+ *         the units every row of a prompt needs, which the model names (the first model: its layers below 20 and
+ *         layer 20's front, its geometry); its slabs read views.
  *   CONE  steps of exactly row_count rows, a prompt's last, behind its chunks: the other units, each over the rows a
- *         later unit or the head reads (ds41f_geometry.h's cone), through views; then the head on the flagged rows.
+ *         later unit or the head reads (the model's cone), through views; then the head on the flagged rows.
  *   FULL  steps as WIDE's: every unit over every row, slabs through views, then the head on the flagged rows. It
  *         serves a prompt or continuation of fewer rows than the cone program's (views lie at fixed rows, so no cone
  *         is cut shorter) and every prompt with the cone off (wide_prefill.md 8, B4).
@@ -151,8 +146,8 @@ struct hand_off_record {
  * A thin program may also carry front steps: steps whose rows all have STEP_ROW_FRONT (step_records.h). Such a
  * step runs the segments before front_segment_count and the hand-offs behind them, and no head: the units every row of
  * a prompt needs (WIDE's), whose state every later row reads. A prompt's last cone_rows rows need every unit; a row
- * before them may be a front row, since nothing the other units compute for it is read again (DeepSeek-V4.1-Flash: the
- * decoder's layers, ds41f_geometry.h's cone). The front ends on a run of the step driver: no run crosses it. */
+ * before them may be a front row, since nothing the other units compute for it is read again (the first model: the
+ * decoder's layers, its cone). The front ends on a run of the step driver: no run crosses it. */
 /*   BATCH (tp4_v3_b, staged with tp4_v3's host half; TP plans that ask for it): steps of 9 to row_count rows
  *         (at most 64) of several sessions: every unit over every row through slab views, then on the cards that
  *         sample, slab by slab, the head and the sampler over the slab's flagged rows; the result area is one per
@@ -257,8 +252,8 @@ struct program_card_record {
 	uint64_t step_offset; /* the step area (step_records.h) */
 	uint64_t session_offset; /* the session settings, or PROGRAM_NOWHERE */
 	uint64_t result_offset; /* the result area, or PROGRAM_NOWHERE */
-	uint64_t logits_offset; /* the head's logits (ds41f_geometry.h), or NOWHERE */
-	uint64_t streams_offset; /* streams its layers update in place (ds41f_geometry.h) */
+	uint64_t logits_offset; /* the head's logits (the model's geometry), or NOWHERE */
+	uint64_t streams_offset; /* streams its layers update in place (the model's geometry) */
 	uint64_t carried_pre_offset; /* the pre a site carries on; both NOWHERE without layers */
 	uint64_t engram_rows_offset; /* or PROGRAM_NOWHERE */
 	uint32_t engram_tables; /* bit t: the card reads table t's rows (engram.h) */

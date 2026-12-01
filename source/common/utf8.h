@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* utf8.h: UTF-8 sequences as Unicode's table 3-7 has them, for the tokenizer, JSON and every reader of request text
- * (DESIGN_v2 section 1.2: common holds UTF-8). */
+ * (common/ holds UTF-8, which the engine and every model read). */
 #ifndef UTF8_H
 #define UTF8_H
 

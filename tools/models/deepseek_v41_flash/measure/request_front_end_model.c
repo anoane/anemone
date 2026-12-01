@@ -2,7 +2,7 @@
 /*
  * request_front_end_model.c: the measured model's part of request_front_end.c beside it, DeepSeek-V4.1-Flash's
  * pre-tokenizer list (a program's model_list.c writes the engine's) and the prompt format its requests are read
- * with, so that the bench's own unit names no model (Main's ruling T8).
+ * with, so that the bench's own unit names no model.
  */
 #include "engine/input/tokenizer/tokenizer.h"
 #include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"

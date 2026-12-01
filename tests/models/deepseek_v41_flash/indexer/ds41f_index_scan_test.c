@@ -449,7 +449,7 @@ expected_launches(const struct ds41f_index_scan_description *description,
 		description->context_token_limit,
 		description->session_capacity,
 		0,
-		0
+		description->row_count
 	};
 	const struct ds41f_index_select_arguments_record select = {
 		description->step.byte_offset,
@@ -488,7 +488,11 @@ expected_launches(const struct ds41f_index_scan_description *description,
 		const bool is_scan = launch == DS41F_INDEX_SCAN_LAUNCH_SCAN;
 		struct kernel_launch *const made = &launches[launch];
 		made->kernel = handles[launch];
-		made->grid[0] = description->row_count;
+		made->grid[0] = is_scan && !is_reader ?
+					(description->row_count +
+					 DS41F_INDEX_GROUP_ROWS - 1u) /
+						DS41F_INDEX_GROUP_ROWS :
+					description->row_count;
 		made->grid[1] = is_scan ? segments : 1u;
 		made->grid[LAUNCH_DIMENSIONS - 1u] = 1;
 		made->block[0] = is_scan ? DS41F_INDEX_SCAN_THREADS :
@@ -636,9 +640,11 @@ static void test_offset_rows(void)
 	   "a span of a split shape takes the scan and the split selection");
     struct ds41f_index_scan_arguments_record scan;
     memcpy(&scan, launches[DS41F_INDEX_SCAN_LAUNCH_SCAN].argument, sizeof(scan));
-    expect(scan.row_first == OFFSET_FIRST_ROW &&
-		   launches[DS41F_INDEX_SCAN_LAUNCH_SCAN].grid[0] == rows,
-	   "the scan's record takes the span's first row, its grid the span's rows");
+    expect(scan.row_first == OFFSET_FIRST_ROW && scan.row_count == rows &&
+		   launches[DS41F_INDEX_SCAN_LAUNCH_SCAN].grid[0] ==
+			   (rows + DS41F_INDEX_GROUP_ROWS - 1u) /
+				   DS41F_INDEX_GROUP_ROWS,
+	   "the scan's record takes the span's first row and rows, its grid the span's groups of rows (no candidates)");
     for (uint32_t launch = 1;
 	 launch < count && launch < DS41F_INDEX_SCAN_LAUNCH_COUNT; launch++) {
 	    struct ds41f_index_split_arguments split;
