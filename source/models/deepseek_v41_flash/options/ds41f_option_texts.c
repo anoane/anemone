@@ -56,6 +56,8 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" the same bits)]"
 		" [--exl3_tcp_two_blocks=0|1 (default 1; with --exl3_tc_moe=1: the prefill TC MoE's GEMMs at"
 		" two blocks a multiprocessor, 128 registers, Morrow's occupancy; the same bits)]"
+		" [--exl3_tc_form=0|1|2|3 (default 0, FP16; tp4_a4nx's 1; with --exl3_tc_moe=1 on an A4NX map: the"
+		" decode TC MoE's INT8 activations, 1 I8X2, 2 I8, 3 I8_SPLIT; lossy; not paired, no rotation)]"
 		" [--tp_router_first_whole=0|1 (default 0; tp4_exl3 split pipeline: the first half's router"
 		" over its rows on every rank, no gather beside the second half's attention sums; the same"
 		" bits)]"
@@ -158,7 +160,10 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" cast, FP32 sums)]",
 	[MODEL_USAGE_AFTER_LINEAR_ORDER] =
 		" [--official_hc_rows=0|1|3|4|8 (default 0; experimental HC only, original thin PP)]"
-		" [--official_reference=0|1 (default 0; original PP THIN serial M1 reference arithmetic)]",
+		" [--official_reference=0|1 (default 0; original PP THIN serial M1 reference arithmetic)]"
+		" [--attention_pool_fp4=0|1 (default 0, --exactness=fast's on PP5; PP5 with --linear_order=1:"
+		" each attention pool entry as the reference's 288-byte FP4 record, about twice the sessions"
+		" at a context; lossy)]",
 	[MODEL_USAGE_AFTER_FRONT_TAIL] =
 		" [--prefill_tail_overlay=0|1 (default 1: the tail programs'"
 		" TC MoE workspace over the prefill MoE's, the same bits; 0 its own)] [--prefill_tail_sets=0|1"

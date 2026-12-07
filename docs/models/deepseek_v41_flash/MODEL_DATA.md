@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.9-beta
+# Model data for Anemone v0.0.10-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -226,6 +226,33 @@ the open pack carries decides: a pack whose header digest and size the model lis
 424522379264 bytes) is served by default, any other only with `--exl3_unrated_map=1`, and refused otherwise, naming
 its digest; startup says which.
 
+An A4NX map (opt-in: GPU split TP4_A4NX, lossy against the 2.9 bpw map). The producer also admits an EXL3 checkpoint whose routed experts use the
+A4NX codebook (their marker tensors `<key>.a4nx`, or `<key>.q4nx` before its rename; widths K2, K2.5 and K3), such as
+[codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw](https://huggingface.co/codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw/tree/2aaf191ccb6078319ed41c1bc85ed1b2e6f2c093)
+(K2.5 on layers 0-6 and 36-39, K2 on 7-35): `make_hybrid.py` takes its routed experts as it takes LibertAI's, and
+`make_virtual_pack.py --exl3-source "codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw @ 2aaf191c"` writes them as
+matrices of weight format 6 (`WEIGHT_FORMAT_EXL3_A4NX`: EXL3's bytes, four integer weights a trellis state; its
+decode in `source/engine/formats/weights/exl3_storage.h`), refusing a Q4N marker (the 16-bit-state variant), an A4NX
+matrix at K4 and two codebooks in one layer and kind. Its descriptor is `format_version` 2, which adds `codebooks`: a
+codebook word (`mul1` or `a4nx`) for each layer and matrix kind, which the engine holds against the pack's own
+records. On TP4_EXL3 a map that holds A4NX matrices serves only with `--exl3_unrated_map=1`, whatever quality its
+descriptor names. `--placement=tp4_a4nx` is the map's own opt-in, with no `--exl3_unrated_map`: GPU split TP4_A4NX
+serves A4NX maps alone, its golden metrics recorded (the 435-case corpus at 6 rows, FP16 operands: top-1 93.89 %, PPL 1.0996x of
+exact; [USAGE.md section 3.4](../../USAGE.md#34-weight-family-and-model-folder)). Maps of mul1 matrices keep
+`format_version` 1, read as before.
+
+To make the A4NX map beside the original pack, set `A4NX` to a download of that checkpoint at revision 2aaf191c (its
+`quantization_config.json` among its files; this release pins no sha256 list of its shards) and `OFFICIAL`, `DATA`
+and `PYTHON` as above. `a4nx.exl3map` is the name `--model_dir` reads for TP4_A4NX:
+
+```sh
+"$PYTHON" tools/models/deepseek_v41_flash/convert/make_hybrid.py "$OFFICIAL" "$A4NX" "$DATA/hybrid_a4nx"
+"$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" --hybrid "$DATA/hybrid_a4nx" --exl3-config "$A4NX/quantization_config.json" --exl3-source "codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw @ 2aaf191c" --output "$DATA/a4nx.exl3map"
+```
+
+Its descriptor's quality is `none` (neither `--quality-record` nor `--quality-established`): `--placement=tp4_a4nx`
+serves it as the map's opt-in, and TP4_EXL3 only with `--exl3_unrated_map=1`.
+
 The model is the one the pack's header names, in the engine's registry of the models it carries
 (`source/models/model_registry.c`: DeepSeek-V4.1-Flash, whose expert geometry and established packs these checks read); a pack
 of EXL3 matrices naming another model is refused at the same step, in one line naming the model.
@@ -413,7 +440,7 @@ source-file hashes differ from the earlier v2 tag because of the added license c
 | `tools/convert/make_pack.py` | 59852 | `a9f975da09c157017b791e3ea793851ca0241eace5b3c46c95c1d8a1af6fc696` |
 | `tools/models/deepseek_v41_flash/convert/pack_units.py` | 6507 | `000f4c40c1ff35fe4a556ecb7a8823838f944c1c23a03e040ce601174a1dcdfb` |
 | `tools/convert/make_pack_copies.sh` | 2616 | `e0c7db7c788a0ee52a0a69d53b5efc7ce3c8202b7cbc633484bbdbfee879f60d` |
-| `tools/models/deepseek_v41_flash/convert/make_virtual_pack.py` | 20019 | `8d20a46156d29dd872ae025d9e4d25125156159925faf6565dc77702c4f62ef3` |
+| `tools/models/deepseek_v41_flash/convert/make_virtual_pack.py` | 22436 | `74d2998c3cf644abbb3c9f8afe70dcf3bdbaca70c6e13544e2add42b1bc97a44` |
 | `tools/models/deepseek_v41_flash/convert/w4a16_pack_scan.py` | 64091 | `f7ae69b22ca9e6232d00704337628fe82c619c59e3a0fc179c4c74a859723e3e` |
 | `tools/models/deepseek_v41_flash/model_data.sh` | 2388 | `43ec0eee08f7754287dd0da8f56b16c8567d33360c923438483ef36e14550d7b` |
 

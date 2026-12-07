@@ -166,8 +166,13 @@ def base_classes(registry, split):
     route_name = registry["splits"][split]["base"]["route"]
     route = registry["strategies"][route_name]
     relaxed = [argument for argument in split_base(registry, split)["settings"] if argument in RELAXED_ARITHMETIC]
-    arithmetic = (f" Its arithmetic is not the raw exact FP32 default: {' '.join(relaxed)} (relaxed numerics and the "
-                  "BF16 wire)." if relaxed else "")
+    # a split with no exact recipe (TP4_A4NX) takes relaxed numerics raw: its base changes the wire alone
+    raw_relaxed = registry["splits"][split]["base"]["raw_defaults"].get("--numerics") == "relaxed"
+    arithmetic = ("" if not relaxed else
+                  f" Its arithmetic is not the raw FP32 wire default: {' '.join(relaxed)} (the BF16 wire, over the "
+                  "split's raw relaxed numerics)." if raw_relaxed else
+                  f" Its arithmetic is not the raw exact FP32 default: {' '.join(relaxed)} (relaxed numerics and the "
+                  "BF16 wire).")
     return route["numerical_class"], (f"The GPU split's base, route {route_name} over the raw engine defaults: "
                                       f"{route['error_class']}{arithmetic}")
 
@@ -381,6 +386,9 @@ def validate_numerical_contracts(registry, allow_synthetic=False):
                     raise ValueError(f"a knob set needs a same-bits, draft-only or lossy class: {split} {axis}={value}")
                 if entry["numerical_class"] == "lossy" and (axis, value) != ("exactness", "fast"):
                     raise ValueError(f"lossy strategy in {axis}={value} mapping")
+                if (entry["numerical_class"] == "lossy" and entry["lossy"] is None and
+                        (not isinstance(entry.get("measured_loss"), str) or not entry["measured_loss"].strip())):
+                    raise ValueError(f"an inline lossy set states its measured loss: {split} {axis}={value}")
                 if entry["raw_only"]:
                     raise ValueError("raw-only candidate cannot enter an active tuple")
 
@@ -470,6 +478,57 @@ def placements_of(recipe):
             if option_key(argument) == "--placement"}
 
 
+def substitute_sources(registry, split):
+    """Each source a fast set may substitute a knob of: the split's base and each of its axis values' sets, by name
+    ("base", "axis=value"), with the knobs it gives."""
+    sources = {"base": {option_key(argument) for argument in split_base(registry, split)["settings"]}}
+    for axis, values in registry["splits"][split]["sets"].items():
+        for value in values:
+            entry = split_set(registry, split, axis, value)
+            sources[f"{axis}={value}"] = {option_key(argument) for field in STRATEGY_FIELDS
+                                          for argument in entry[field] or []}
+    return sources
+
+
+def validate_substitutes(registry, split, substitutes, label):
+    """A fast set's substitutes (knob -> source -> argument): each an argument of its knob, of a source that gives
+    that knob. The knob stays its source's: the fast tier only swaps its value where that source's set runs."""
+    if not isinstance(substitutes, dict):
+        raise ValueError(f"substitutes map a knob to its sources' arguments: {label}")
+    sources = substitute_sources(registry, split) if substitutes else {}
+    for key, by_source in substitutes.items():
+        if not isinstance(by_source, dict) or not by_source:
+            raise ValueError(f"substitutes map a knob to its sources' arguments: {label} {key}")
+        for source, argument in by_source.items():
+            if (not isinstance(argument, str) or option_key(argument) != key or "\n" in argument or
+                    "=" not in argument):
+                raise ValueError(f"a substitute is one argument of its knob: {label} {key}")
+            if key not in sources.get(source, set()):
+                raise ValueError(f"a substitute replaces a knob its source gives: {label} {source} {key}")
+
+
+def substituted(entry, substitutes, source):
+    """entry with each argument of a substituted knob that source gives replaced by its substitute (a copy); the swaps
+    it made in entry["swaps"]."""
+    swaps = []
+
+    def swapped(arguments):
+        if arguments is None:
+            return None
+        result = []
+        for argument in arguments:
+            new = substitutes.get(option_key(argument), {}).get(source)
+            if new is not None and new != argument:
+                swaps.append((option_key(argument), source))
+                argument = new
+            result.append(argument)
+        return result
+
+    copy = dict(entry, **{field: swapped(entry[field]) for field in STRATEGY_FIELDS})
+    copy["swaps"] = list(dict.fromkeys(swaps))
+    return copy
+
+
 def validate_splits(registry, domains):
     """One table per GPU split: a knob set per axis value, each knob owned by one axis, holds with reasons."""
     if tuple(registry.get("splits", {})) != SPLITS:
@@ -505,7 +564,7 @@ def validate_splits(registry, domains):
                 set(argument_tokens(strategies[reference]["settings"])) & RELAXED_ARITHMETIC:
             # exact never inherits a base's relaxed numerics or BF16 wire (TP4_EXL3's no-axis default runs them)
             raise ValueError(f"an exact recipe gives --numerics=exact and the FP32 wire: {split}")
-        owners, yielded = {}, []
+        owners, yielded, substitutes = {}, [], []
         for axis, values in spec["sets"].items():
             if axis not in domains or axis == "exactness" and set(values) - {"fast"}:
                 raise ValueError(f"knob sets name an axis value; exactness carries only a fast set: {split}")
@@ -519,7 +578,7 @@ def validate_splits(registry, domains):
                 # defaults, so a balanced set inserts nothing of its own.
                 if value == "balanced" and "same_as" not in entry:
                     raise ValueError(f"a balanced set stays empty or repeats a measured value's set: {label}")
-                slots = entry.get("applies_with_session_slots")
+                slots = entry.get("applies_up_to_session_slots")
                 if slots is not None and (axis != "concurrency" or isinstance(slots, bool) or
                                           not isinstance(slots, int) or slots < 1):
                     raise ValueError(f"only a concurrency set applies at a serving slot count, a positive count: "
@@ -530,7 +589,7 @@ def validate_splits(registry, domains):
                     raise ValueError(f"a knob set needs its evidence pointer: {label}")
                 if "strategy" in entry:
                     if (set(entry) - {"strategy", "drop", "yields", "evidence", "requires", "applies_with",
-                                      "applies_with_session_slots"} or
+                                      "applies_up_to_session_slots"} or
                             entry["strategy"] not in strategies or not isinstance(entry.get("drop"), list) or
                             not isinstance(entry.get("yields", []), list)):
                         raise ValueError(f"a recipe set names a strategy and the knobs it drops: {label}")
@@ -545,10 +604,13 @@ def validate_splits(registry, domains):
                 elif "same_as" not in entry and (  # a repeated set is checked as its own value
                         set(entry) - {"settings", "serve_settings", "generate_settings", "numerical_class",
                                       "error_class", "evidence", "requires", "applies_with",
-                                      "applies_with_session_slots"} or
+                                      "applies_up_to_session_slots", "measured_loss", "substitutes"} or
                         not isinstance(entry.get("error_class"), str) or
                         any(option_key(argument) == "--placement" for argument in argument_tokens(entry["settings"]))):
                     raise ValueError(f"an inline set needs settings, a class and no placement: {label}")
+                if ("measured_loss" in entry or "substitutes" in entry) and (axis, value) != ("exactness", "fast"):
+                    raise ValueError(f"only a fast set states a measured loss or substitutes: {label}")
+                substitutes.append((entry.get("substitutes", {}), label))
                 for other, allowed in [*entry.get("requires", {}).items(), *entry.get("applies_with", {}).items()]:
                     if (other not in domains or other == axis or not allowed or
                             any(item not in domains[other] for item in allowed)):
@@ -572,6 +634,8 @@ def validate_splits(registry, domains):
         for key, axis, label in yielded:
             if owners.get(key, axis) == axis:
                 raise ValueError(f"a recipe set yields a knob only to the one other axis that sets it: {label} {key}")
+        for entry_substitutes, label in substitutes:  # once every set of the split is known valid
+            validate_substitutes(registry, split, entry_substitutes, label)
 
 
 BOUND_FIELDS = {"cap": {"kind", "bound", "bounded", "offset", "rule"},
@@ -900,6 +964,11 @@ def compose(registry, split, values):
             settings=settings, generate_settings=generate if generate != settings else None,
             serve_settings=[argument for argument in base["serve_settings"] if option_key(argument) not in serve_given],
             numerical_class=numerical_class, error_class=error_class, evidence=spec["base"]["evidence"], lossy=None)))
+    # the fast set's substitutes: a knob some other source gives keeps its source, its value the fast tier's
+    substitutes = next((entry.get("substitutes", {}) for axis, _, entry in used if axis == "exactness"), {})
+    if substitutes:
+        used = [(axis, value, substituted(entry, substitutes, "base" if axis == "base" else f"{axis}={value}"))
+                for axis, value, entry in used]
     used, clamps = clamp_bounds(registry, used)
     return dict(hold="", status="candidate", strategy=label, used=used, clamps=clamps)
 
@@ -974,17 +1043,25 @@ def make_choices(registry):
             else:
                 error_class = " ".join(dict.fromkeys(entry["error_class"] for axis, _, entry in used
                                                      if axis != "base"))
+                measured = [entry for _, _, entry in used if entry["numerical_class"] == "lossy" and
+                            entry["lossy"] is None]
                 if numerical_class == "lossy":
-                    error_class = "lossy; admitted incremental budget and paired fixture/strata limits apply"
+                    error_class = ("lossy: " + " ".join(entry["error_class"] for entry in measured) if measured else
+                                   "lossy; admitted incremental budget and paired fixture/strata limits apply")
                 evidence = " ".join(f"{axis}={value}: {entry['evidence']}" for axis, value, entry in used
                                     if axis != "base")
                 for _, _, entry in used:
                     if entry["numerical_class"] == "lossy":
-                        evidence += " " + lossy_evidence(entry["lossy"], registry["quality_budget"])
-            # A set that applies on serve only at one --session_slots count; elsewhere the row runs its
-            # concurrency=balanced row (cli_axes.c). 0: none.
-            slots_exactly = next((entry["applies_with_session_slots"] for _, _, entry in used
-                                  if entry.get("applies_with_session_slots")), 0)
+                        evidence += " " + (lossy_evidence(entry["lossy"], registry["quality_budget"])
+                                           if entry["lossy"] is not None else
+                                           "Measured loss: " + entry["measured_loss"])
+                swaps = [f"{key} of {source}" for _, _, entry in used for key, source in entry.get("swaps", [])]
+                if swaps:
+                    evidence += " exactness=fast's value in place of " + ", ".join(swaps) + "."
+            # A set that applies on serve only up to one --session_slots count (max: the fit's count up to it);
+            # above it the row runs its concurrency=balanced row (cli_axes.c). 0: none.
+            slots_most = next((entry["applies_up_to_session_slots"] for _, _, entry in used
+                               if entry.get("applies_up_to_session_slots")), 0)
             clamps = row.get("clamps", {True: [], False: []})
             notes = list(dict.fromkeys(clamp_note(record) for record in clamps[True] + clamps[False]))
             if notes:
@@ -1001,7 +1078,7 @@ def make_choices(registry):
                                 status=row["status"], numerical_class=numerical_class,
                                 sources=sources(used, True), generate_sources=sources(used, False),
                                 clamps=lines[True], generate_clamps=lines[False], bounds=notes,
-                                serve_slots_exactly=slots_exactly,
+                                serve_slots_most=slots_most,
                                 inactive=list(dict.fromkeys(inactive_sources(used, True) +
                                                             inactive_sources(used, False)))))
     return choices
@@ -1102,7 +1179,7 @@ def header_text(registry, choices, registry_sha256):
                   "\t  " + ", ".join(pointers[:3]) + ",",
                   "\t  " + ", ".join(pointers[3:6]) + ",",
                   "\t  " + ", ".join(pointers[6:9]) + ",",
-                  "\t  " + ", ".join(pointers[9:]) + f", {choice['serve_slots_exactly']}u }},"]
+                  "\t  " + ", ".join(pointers[9:]) + f", {choice['serve_slots_most']}u }},"]
     lines += ["};", "", "static const struct axis_base axis_bases[] = {"]
     for split in SPLITS:
         base = split_base(registry, split)
@@ -1181,16 +1258,23 @@ def split_tables(registry):
                     if entry.get("applies_with"):
                         knobs += "; only with " + ", ".join(f"{other}={'/'.join(allowed)}"
                                                             for other, allowed in entry["applies_with"].items())
-                    if entry.get("applies_with_session_slots"):
-                        knobs += (f"; on serve only at exactly `--session_slots={entry['applies_with_session_slots']}`"
-                                  " (otherwise the concurrency=balanced row)")
+                    if entry.get("applies_up_to_session_slots"):
+                        knobs += (f"; on serve up to `--session_slots={entry['applies_up_to_session_slots']}`"
+                                  " (max: the fit's count up to it; above it the concurrency=balanced row, which"
+                                  " takes this set where its thin fit resolves at most"
+                                  f" {entry['applies_up_to_session_slots']} sessions and the set fits at least as"
+                                  " many and 2)")
                     columns = route_parameters(dict(
                         settings=[f"--placement={split}", *entry["settings"]], serve_settings=entry["serve_settings"],
                         generate_settings=[f"--placement={split}", *entry["generate_settings"]]
                         if entry["generate_settings"] else []))
                     if entry.get("same_as"):
                         knobs = f"as {axis}={entry['same_as']}: " + knobs
-                    cells = [knobs, entry["evidence"], *columns]
+                    for key, by_source in entry.get("substitutes", {}).items():
+                        knobs += "; in place of " + "; ".join(f"{source}'s `{key}`: `{argument}`"
+                                                              for source, argument in by_source.items())
+                    cells = [knobs, entry["evidence"] + (" Measured loss: " + entry["measured_loss"]
+                                                         if entry.get("measured_loss") else ""), *columns]
                 lines.append(f"| {axis} | {value} | " + " | ".join(cells) + " |")
         lines.append("")
     return lines
@@ -1276,12 +1360,15 @@ def markdown_text(registry, choices, registry_sha256):
               ", ".join(f"{other}={'/'.join(allowed)}" for other, allowed in entry["applies_with"].items())
               for split, spec in registry["splits"].items() for axis, values in spec["sets"].items()
               for value, entry in values.items() if entry.get("applies_with")] or ["- none"]
-    lines += ["", "Sets that apply on serve only at one serving slot count (elsewhere the row runs its",
-              "concurrency=balanced row, and startup says how many sessions fit):", ""]
-    lines += [f"- {split.upper()} {axis}={value}: only at exactly `--session_slots="
-              f"{entry['applies_with_session_slots']}`"
+    lines += ["", "Sets that apply on serve only up to one serving slot count (`--session_slots=max`, the default, is",
+              "the fit's count up to it; above it the row runs its concurrency=balanced row, and startup says how",
+              "many sessions fit). A concurrency=balanced serve of that split takes the set where its thin fit",
+              "resolves at most that many sessions and the set fits at least as many and 2, then serves as many",
+              "as the set fits (cli_run.c batch_auto_after_fit):", ""]
+    lines += [f"- {split.upper()} {axis}={value}: up to `--session_slots="
+              f"{entry['applies_up_to_session_slots']}`"
               for split, spec in registry["splits"].items() for axis, values in spec["sets"].items()
-              for value, entry in values.items() if entry.get("applies_with_session_slots")] or ["- none"]
+              for value, entry in values.items() if entry.get("applies_up_to_session_slots")] or ["- none"]
     lines += ["", "Recipe knobs yielded to the axis that owns them:", ""]
     lines += [f"- {split.upper()} {axis}={value} (`{entry['strategy']}`): " +
               ", ".join(f"`{key}`" for key in entry["yields"])

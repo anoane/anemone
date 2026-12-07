@@ -107,6 +107,8 @@ uint32_t ds41f_session_ranges_make(const struct ds41f_plan *plan,
 					       DS41F_DIRECT_RATIO;
 		const uint64_t pool = plan->pool_session_bytes[layer],
 			       keys = plan->key_session_bytes[layer];
+		const uint32_t entry =
+			DS41F_POOL_ENTRY_BYTES(plan->pool_records);
 		for (uint32_t kind = 0; kind < DS41F_SESSION_KINDS; kind++) {
 			for (uint32_t card = 0; card < plan->card_count;
 			     card++) {
@@ -126,10 +128,8 @@ uint32_t ds41f_session_ranges_make(const struct ds41f_plan *plan,
 						  DS41F_COMPRESSOR_SESSION_BYTES,
 						  0, card, 0 },
 						{ planned->pool_offset[layer],
-						  pool,
-						  pool / DS41F_STATE_ROW_BYTES,
-						  DS41F_STATE_ROW_BYTES, ratio,
-						  card, 0 },
+						  pool, pool / entry, entry,
+						  ratio, card, 0 },
 						{ planned->key_tiles_offset
 							  [layer],
 						  keys, keys / DS41F_TILE_BYTES,
@@ -423,6 +423,13 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		b->backend, opened, arithmetic_class, &b->scan));
 	status = DS41F_THEN(ds41f_attention_core_kernels_prepare(
 		b->backend, opened, arithmetic_class, &b->core));
+	/* the pool's FP4 records: their compressor and core kernels on every card */
+	if (b->plan->pool_records != 0) {
+		status = DS41F_THEN(ds41f_attention_state_records_prepare(
+			b->backend, opened, &b->state));
+		status = DS41F_THEN(ds41f_attention_core_records_prepare(
+			b->backend, opened, arithmetic_class, &b->core));
+	}
 	status = DS41F_THEN(ds41f_engram_rows_kernels_prepare(
 		b->backend, opened, &b->engram));
 	status = DS41F_THEN(

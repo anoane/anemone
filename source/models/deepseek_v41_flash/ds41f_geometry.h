@@ -148,6 +148,17 @@
 #define DS41F_RING_SESSION_BYTES \
 	((uint64_t)DS41F_RING_SLOTS * DS41F_STATE_ROW_BYTES)
 #define DS41F_KEY_BYTES 256u
+/* A pool entry as the reference stores it (--attention_pool_fp4, ds41f_attention_state_records.h): the E2M1 codes of
+ * its dims two a byte (the low nibble the even dim), then the E4M3 scale of each 16 dims */
+#define DS41F_POOL_FP4_GROUP_DIMS 16u
+#define DS41F_POOL_FP4_CODES_A_BYTE 2u
+#define DS41F_POOL_FP4_CODES_BYTES 256u
+#define DS41F_POOL_FP4_ENTRY_BYTES 288u
+#define DS41F_POOL_FP4_ALIGNMENT 16u /* a record whole 16-byte copies */
+/* The bytes of a pool entry: its FP16 values, or with pool_records 1 its FP4 record */
+#define DS41F_POOL_ENTRY_BYTES(pool_records)                \
+	((pool_records) != 0 ? DS41F_POOL_FP4_ENTRY_BYTES : \
+			       DS41F_STATE_ROW_BYTES)
 #define DS41F_TILE_BYTES 2048u
 #define DS41F_SELECTION_ROW_BYTES 2048u
 #define DS41F_CANDIDATES_ROW_BYTES 8192u
@@ -198,6 +209,12 @@ RECORD_HOLDS(DS41F_SITE_ROW_BYTES == RECORD_FLOATS(DS41F_STREAMS) &&
 RECORD_HOLDS(DS41F_STATE_ROW_BYTES == RECORD_HALVES(DS41F_HEAD_DIMS) &&
 	     DS41F_HEADS_ROW_BYTES ==
 		     DS41F_HEADS_VALUE * DS41F_STATE_ROW_BYTES);
+RECORD_HOLDS(DS41F_POOL_FP4_CODES_BYTES *DS41F_POOL_FP4_CODES_A_BYTE ==
+		     DS41F_HEAD_DIMS &&
+	     DS41F_POOL_FP4_ENTRY_BYTES ==
+		     DS41F_POOL_FP4_CODES_BYTES +
+			     DS41F_HEAD_DIMS / DS41F_POOL_FP4_GROUP_DIMS &&
+	     DS41F_POOL_FP4_ENTRY_BYTES % DS41F_POOL_FP4_ALIGNMENT == 0);
 RECORD_HOLDS(DS41F_KEY_BYTES == RECORD_HALVES(DS41F_INDEX_HEAD_DIMS) &&
 	     DS41F_TILE_BYTES == DS41F_KEYS_PER_TILE * DS41F_KEY_BYTES &&
 	     DS41F_INDEX_WEIGHTS_ROW_BYTES ==

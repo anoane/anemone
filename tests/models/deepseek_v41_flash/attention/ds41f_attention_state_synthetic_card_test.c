@@ -116,8 +116,12 @@ static const struct planned_step planned_steps[] = {
 };
 static const struct ds41f_test_attention_row large_positions[ROWS] = {
     {1000, 0}, {4095, 0}, {8191, 0}, {12345, 0}, {16383, 0}, {65535, 0}, {524287, 0}, {1048575, 0}};
-static const struct ds41f_test_attention_kind synthetic_kinds[] = {{0, 0, 0, 0}, {1, 1, 1, HALF_HEADS}, {1, 1, 2, 0}};
-static const struct ds41f_test_attention_kind trap_kind = {1, 1, 2, 0};
+static const struct ds41f_test_attention_kind synthetic_kinds[] = {
+	{ 0, 0, 0, 0, 0 },
+	{ 1, 1, 1, HALF_HEADS, 0 },
+	{ 1, 1, 2, 0, 0 }
+};
+static const struct ds41f_test_attention_kind trap_kind = { 1, 1, 2, 0, 0 };
 
 /* --trap: a step row and the step's row count that the checked modules refuse, in a layer of one row. */
 struct trap_case {
@@ -648,7 +652,7 @@ static void case_run(struct synthetic_case *test_case)
 static void large_positions_run(struct test_linear_card *card, const struct ds41f_test_attention_layer *layer)
 {
     struct planned_step step = {0, {{0, 0}}};
-    const struct synthetic_case rotation_only = {card, *layer, *layer, {0, 0, 0, 0}};
+    const struct synthetic_case rotation_only = {card, *layer, *layer, {0, 0, 0, 0, 0}};
     memcpy(step.rows, large_positions, sizeof(step.rows));
     if (ds41f_test_attention_step_put(card, layer->layer.step, step.rows, ROWS, 0, 0) &&
         test_linear_card_run(card, layer->launches, 1) && test_linear_card_fetch(card)) {

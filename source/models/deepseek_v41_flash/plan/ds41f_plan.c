@@ -3,6 +3,7 @@
  * ds41f_plan.c: describe, plan create and destroy, the cards' layout.
  */
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
@@ -720,7 +721,8 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 					 DS41F_POOLED_RATIO :
 					 DS41F_DIRECT_RATIO);
 			plan->pool_session_bytes[layer] =
-				entries * DS41F_STATE_ROW_BYTES;
+				entries *
+				DS41F_POOL_ENTRY_BYTES(plan->pool_records);
 			plan->key_session_bytes[layer] =
 				entries * DS41F_KEY_BYTES;
 		}
@@ -859,6 +861,13 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 	}
 	result_status status = ds41f_model_check(pack);
 	status = status == STATUS_OK ? ds41f_limits_check(limits) : status;
+	if (status == STATUS_OK && ds41f_attention_pool_fp4 != 0 &&
+	    DS41F_OFFICIAL_REFERENCE(*limits) != 0) {
+		LOG_ERROR(
+			"plan_create: --attention_pool_fp4=1 with the official reference, which keeps FP16 pool "
+			"entries");
+		status = STATUS_UNSUPPORTED;
+	}
 	if (status == STATUS_OK &&
 	    (layout->extent_count != pack_header_of(pack)->extent_count ||
 	     layout->card_count == 0 ||
@@ -876,6 +885,7 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 	}
 	if (status == STATUS_OK) {
 		plan->limits = *limits;
+		plan->pool_records = ds41f_attention_pool_fp4 != 0 ? 1u : 0u;
 		status = plan_build(pack, layout, plan);
 	}
 	if (status == STATUS_OK) {

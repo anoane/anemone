@@ -1,6 +1,395 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.10-beta
+
+Anemone v0.0.10-beta adds GPU split TP4_A4NX, an opt-in split that serves the 2.2 bpw A4NX map of
+DeepSeek-V4.1-Flash-1017 on the four CMP 170HX with four 1M sessions; TP4_EXL3 batching chosen at startup; concurrent
+prefills of one length that share the prefill instead of waiting for each other; and PP5's fast tier, which keeps the
+attention pools as the reference's FP4 records and fits twice the 1M sessions. On every split's default the outputs
+equal v0.0.9-beta's on fixed T=0 inputs; TP4_A4NX and the fast tier are lossy and say so.
+
+### Changes
+- **GPU split TP4_A4NX** (`--placement=tp4_a4nx`, opt-in). TP4_EXL3's engine, recipes and auto-batching on the four
+  CMPs over an A4NX map ([codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw](https://huggingface.co/codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw),
+  2.2 bits a weight): 4 sessions of 1M fit where TP4_EXL3's 2.9 bpw map fits one. Choosing the split is the map's
+  opt-in (no `--exl3_unrated_map`), and a map without A4NX matrices is refused on it. Its defaults are I8X2 decode
+  operands (`--exl3_tc_form=1`) and relaxed numerics; it has no exact recipe (exactness=exact is held). It is lossy
+  against the 2.9 bpw map: on the 435-case golden corpus at 6 rows, top-1 agreement with the exact reference 93.89 %
+  (2.9 bpw: 96.20 %), NLL 0.169101, perplexity 1.184240 (1.0996x of exact; 2.9 bpw 1.0446x). It is a fast split of its
+  own, never another split's default. PP5_A4NX is not in this release.
+- **A4NX maps.** The engine reads the A4NX codebook (weight format 6: EXL3's bytes, four integer weights a trellis
+  state) in every EXL3 kernel family, written from the format's text. `make_virtual_pack.py` writes A4NX maps from an
+  A4NX checkpoint, with a version 2 descriptor that names each layer's codebook; mul1 maps keep version 1 and their
+  kernels keep their instructions.
+- **`--exl3_tc_form`** (experimental, lossy): the decode TC MoE's activations as FP16 (0, the default) or INT8 forms on
+  A4NX layers: I8X2 (1, two planes), I8 (2) and I8_SPLIT (3). TP4_A4NX defaults to I8X2, whose golden numbers are within
+  noise of FP16 operands' on the 54-case selection (NLL 0.159080 against 0.159054).
+- **TP4_EXL3 batches by itself.** A concurrency=balanced serve (the default: no concurrency axis, or
+  `--concurrency=balanced`) whose thin fit holds at most 8 sessions asks, before any thread, card or weight is opened,
+  how many sessions the concurrency=multiple BATCH set fits (a forked child that runs the fit alone, at 2,048 and at
+  1,024 wide rows), and where that is at least the thin count and 2, runs the command again once with that set; a BATCH
+  set the command's own knobs refuse holds none (thin steps, no rerun). BATCH serves any count up to 8 (it needed
+  exactly 8), and its fit keeps the step graphs out of the budget. `--session_slots=1`, `--concurrency=single`, explicit
+  BATCH knobs or a pipeline depth other than 1 keep thin steps. TP4_EXL3's 2.9 bpw map at 1M stays one thin session
+  (BATCH fits none); TP4_A4NX at 1M serves 4 on BATCH at 2,048 wide rows. The outputs are the thin steps' (T=0
+  identity, Release check).
+- **Concurrent prefills share chunks.** Under the shortest-first prompt orders (2 and 3, BATCH's), the prompt with the
+  fewest tokens left leads, and the prompts whose tokens left exceed the leader's by at most the smaller of an eighth of
+  the leader's whole length and the leader's own tokens left (at least one wide chunk) share chunks round-robin instead
+  of finishing one after another, so four 1M prompts sent together get their first tokens together. Every prompt in
+  that band has fewer tokens left than every prompt outside it and at most twice the leader's (or one wide chunk more),
+  so no prompt takes a chunk ahead of one with fewer left outside its band (`--prefill_order_wait` still gives the
+  oldest prompt one step after 16 in a row of others, as before): a prompt with under half as many tokens left still
+  goes first, and a later prompt with over twice a nearly finished one's tokens left waits for it. `--prefill_order=4`
+  keeps v0.0.9-beta's order 3 with its serial ties. Outputs are unchanged.
+- **PP5's fast tier.** `--attention_pool_fp4=1` keeps each attention pool entry as the reference's 288-byte FP4 record
+  (E2M1 codes and an E4M3 scale per 16 dims, rounded as the reference rounds them) in place of 1,024 bytes of FP16, so
+  about twice the sessions fit: 12 of 1M on PP5's R5 layout where FP16 pools fit 6. It is lossy (the 435-case golden
+  corpus at noise, dNLL +0.00029 with a standard error of 0.00050; at 1M context +0.0044 nats a token, about +0.4 %
+  perplexity) and off by default; `--exactness=fast` on PP5 turns it on, with the PR layout under `--focus=prefill` (8
+  sessions of 1M) and the depth-8 recipe's L4 under `--concurrency=multiple` (12 sessions). With the knob off the
+  program is v0.0.9-beta's.
+
+### Measured
+Measured on the reference machine (the comparison matrix's V13) against v0.0.9-beta's release executable (SHA-256 prefix
+df0a13c1). The rows that run BATCH (TP4_A4NX's, TP4_EXL3's documented command at 65,536 x 8, short prompts arriving into
+a long one and prompts arriving into a nearly finished one) ran on the release branch's pre-fix executable (prefix
+abdc7836, source 7d46f800, before the two thin TP fixes, the first two under Fixes) on 3 Dec 2026, v0.0.9-beta's beside
+them. The PP5 rows and TP4_EXL3's 1M row ran on 2 Dec 2026 on the release branch's earlier executable (prefix cc50b71f,
+source dfb94b3a), built before the last fixes: its code differs from the pre-fix executable's in two functions, the
+prompt tie band, which their prompt orders (0 and 1) never read, and the fit oracle's answer to a BATCH set the command
+refuses, and its help text differs ([VALIDATION.md](docs/VALIDATION.md)). The release executable (prefix 07c85f5e)
+is built from the pre-fix executable's source with the two thin TP fixes (source f4d79d13); its own rows are the Release
+check's of 7 Dec 2026. PP5 at 1M context with `--session_slots=max`, each profile a plain serve of its own defaults,
+v0.0.9-beta's release executable run first (13:14 UTC) and last (16:23 UTC) in the same window. The 256K, 4 x 128K and
+1M cells are one run each (the 1M decode over 1,024 tokens, a decode's rate its tokens over its own wall); Fraser cells
+are medians of 3 (thinking off, T=0, 2,048 tokens; C4 and above the median of 3 batches' tokens over their wall, the
+first token the median over their streams). The CMPs ran at their 150 W limit. Outputs were identical to v0.0.9-beta's
+on 3 fixed Fraser T=0 requests on every default row (the Release check).
+
+| PP5, 1M sessions, `--session_slots=max` | v0.0.9-beta, first / last | default (R5) | `--focus=decode` (L4) | `--focus=prefill` (Z8) |
+| --- | ---: | ---: | ---: | ---: |
+| Sessions of 1M at startup | 6 / 6 | 6 | 6 | 6 |
+| 256K prefill, one cold needle (tok/s) | 4840 / 4794 | 4793 | 4364 | 5009 |
+| 256K decode after it (tok/s) | 88.5 / 88.9 | 90.9 | 98.2 | 91.1 |
+| 4 x 128K prefill at once, all (tok/s) | 4781 / 4770 | 4767 | 4447 | 4873 |
+| 4 x 128K decode at once, all (tok/s) | 267.1 / 286.1 | 279.0 | 296.5 | 272.7 |
+| 1M prefill, one cold needle (tok/s) | 4377 / 4382 | 4375 | 3691 | 4961 |
+| 1M decode after it, 1,024 tokens (tok/s) | 87.2 / 89.7 | 89.4 | 88.8 | 88.4 |
+| Fraser C1 (tok/s, median of 3) | 171.5 / 177.5 | 173.8 | 179.9 | 175.4 |
+| Fraser C1 first token (ms) | 1516 / 1519 | 1527 | 1355 | 1496 |
+| Fraser C4, all (tok/s, median of 3 batches) | 431.5 / 429.5 | 440.6 | 437.4 | 409.6 |
+| Fraser C4 first token (ms) | 4568 / 4581 | 4591 | 4173 | 4704 |
+| Fraser C6, all (tok/s, median of 3 batches) | 453.0 / 444.9 | 445.1 | 455.1 | 442.7 |
+| Fraser C6 first token (ms) | 6130 / 6174 | 6094 | 5762 | 6479 |
+| Three short Fraser prompts arriving 5/15/25 s into a 262K prefill, two repetitions: the short prompts' first token, median / worst, then the long prompt's first token | first run: 5.2 and 4.6 / 5.4 and 5.6 s, long 75 and 74 s; last run: 5.2 and 4.5 / 5.5 and 5.5 s, long 75 and 74 s | 5.2 and 4.6 / 5.5 and 5.4 s, long 75 and 74 s | 4.9 and 4.6 / 5.2 and 5.2 s, long 75 and 74 s | 5.6 and 4.7 / 5.9 and 5.6 s, long 84 and 82 s |
+
+PP5's fast tier (`--exactness=fast`, lossy: the FP4 attention pool records), in the same window, against the default.
+"Every session at once" is Fraser with as many streams as the serve has sessions (3 batches). On each fast serve, with
+every other session streaming Fraser, the last session took a cold 1M needle and found its five keys.
+
+| PP5's fast tier, 1M sessions, `--session_slots=max` | default (R5, FP16 pools) | `--exactness=fast` (R5) | `--exactness=fast --focus=prefill` (PR) | `--exactness=fast --concurrency=multiple` (L4, depth 8) |
+| --- | ---: | ---: | ---: | ---: |
+| Sessions of 1M at startup | 6 | 12 | 8 | 12 |
+| 256K prefill, one cold needle (tok/s) | 4793 | 4459 | 6618 | 4083 |
+| 256K decode after it (tok/s) | 90.9 | 94.3 | 85.9 | 89.3 |
+| 4 x 128K prefill at once, all (tok/s) | 4767 | 4434 | 6300 | 4163 |
+| 4 x 128K decode at once, all (tok/s) | 279.0 | 283.6 | 228.2 | 266.1 |
+| 1M prefill, one cold needle (tok/s) | 4375 | 4128 | 6558 | 3485 |
+| 1M decode after it, 1,024 tokens (tok/s) | 89.4 | 88.1 | 80.1 | 74.5 |
+| Fraser C1 (tok/s, median of 3) | 173.8 | 170.8 | 158.5 | 165.5 |
+| Fraser C1 first token (ms) | 1527 | 1607 | 1474 | 1423 |
+| Fraser C4, all (tok/s, median of 3 batches) | 440.6 | 411.9 | 361.2 | 440.5 |
+| Fraser C4 first token (ms) | 4591 | 4844 | 5029 | 4290 |
+| Fraser C6, all (tok/s, median of 3 batches) | 445.1 | 435.5 | 411.7 | 452.4 |
+| Fraser C6 first token (ms) | 6094 | 6398 | 6710 | 5694 |
+| Fraser C8, all (tok/s, median of 3 batches) | - | - | - | 455.5 |
+| Fraser C8 first token (ms) | - | - | - | 7148 |
+| Fraser with every session at once, all (tok/s) | - | 456.8 | 415.9 | 465.4 |
+| Fraser with every session at once, first token (ms) | - | 10932 | 8978 | 10012 |
+
+`--concurrency=multiple` (pipeline depth 8), PP5 at 1M with `--session_slots=max`, Fraser T=0 streams as above:
+
+| PP5 `--concurrency=multiple`, 1M sessions | v0.0.9-beta (depth 8) | v0.0.10-beta (depth 8) |
+| --- | ---: | ---: |
+| Sessions of 1M at startup | 6 | 6 |
+| Fraser C4, all (tok/s, median of 3 batches) | 436.5 | 445.7 |
+| Fraser C4 first token (ms) | 4106 | 4048 |
+| Fraser C6, all (tok/s, median of 3 batches) | 452.0 | 454.7 |
+| Fraser C6 first token (ms) | 5548 | 5413 |
+| Fraser C8, all (tok/s, median of 3 batches) | 398.5 | 390.5 |
+| Fraser C8 first token (ms) | 5628 | 5817 |
+
+Four 1M sessions at once (the pre-production check: four cold ~1M-token needles sent together, then 256 tokens each at
+once); TP4_A4NX's default runs them on BATCH at 4 sessions, chosen at startup. A prompt's first token is its first
+turn's wall from the common send.
+
+| 4 x 1M at once | PP5, v0.0.9-beta | PP5, v0.0.10-beta | TP4_A4NX, v0.0.10-beta |
+| --- | ---: | ---: | ---: |
+| Sessions of 1M at startup | 6 | 6 | 4 |
+| Four 1M prompts at once: prefill, all (tok/s) | 4,408 | 4,395 | 3,808 |
+| Each prompt's first token, median / worst (s) | 928 / 928 | 931 / 931 | 1075 / 1075 |
+| Decode after it, all (tok/s) | 285.8 | 275.1 | 243.7 |
+| Needles found | 4 of 4 | 4 of 4 | 4 of 4 |
+
+PP5's 4 x 1M decode (256 tokens a session, about 3.7 s) differs within run-to-run variation: v0.0.9-beta's release
+executable decoded the same test at 266.8 tok/s in all on 1 Dec 2026 (its release notes) and at 285.8 in this window.
+The PP5 default runs v0.0.9-beta's kernels (the same SASS) and settings, with the same outputs.
+
+TP4_EXL3's 2.9 bpw map at 1M fits one thin session (BATCH fits none, so the serve keeps thin steps):
+
+| TP4_EXL3, 2.9 bpw map, 1M | v0.0.9-beta | v0.0.10-beta |
+| --- | ---: | ---: |
+| Sessions of 1M at startup | 1 | 1 |
+| 1M prefill, one cold needle (tok/s) | 3717 | 3713 |
+| 1M decode after it, 1,024 tokens (tok/s) | 93.6 | 95.4 |
+| Fraser C1 (tok/s, median of 3) | 224.7 | 230.3 |
+| Fraser C1 first token (ms) | 1471 | 1466 |
+
+Short prompts arriving into a long one (65,536 tokens x 8 sessions, on BATCH: a 52,905-token prompt, then three short
+Fraser prompts sent 2, 6 and 10 s into its prefill, two repetitions; the short prompts' first tokens, then the long
+one's, v0.0.9-beta's in brackets): TP4_EXL3's documented command (prompt order 0) 3.4, 11.9 and 12.7 s, the long 26.8 s
+(3.4, 13.7 and 13.9 s, the long 27.9 s); 3.5, 13.7 and 13.9 s, the long 28.0 s (3.5, 13.7 and 13.9 s, the long 28.0 s);
+TP4_EXL3 with its defaults at `--session_slots=8` (auto-batched, order 3) 1.8, 1.9 and 1.8 s, the long 22.2 s; 1.8, 1.9
+and 1.8 s, the long 22.3 s; TP4_A4NX's documented command 1.8, 1.8 and 1.7 s, the long 20.0 s; 1.7, 1.8 and 1.6 s, the
+long 20.0 s. The later short prompts' texts depend on the rows they share a step with, on both executables.
+
+Prompts arriving into a nearly finished one (BATCH's order 3: a long prompt with few tokens left when a second prompt of
+its length and a short one arrive; first tokens from their arrival; in brackets the release branch's earlier executable,
+prefix cc50b71f, whose band compared whole lengths): TP4_A4NX at 1M with its defaults, 548,666-token prompts with 59,194
+left and a 45,688-token prompt: the nearly finished prompt 28.7 s (46.2), the short one 13.4 s (13.4), the second long
+one 167.7 s (167.9); 1,022,968-token prompts with 39,928 left and a 45,687-token prompt: 20.1 s (25.8), 24.8 s (37.9),
+293.8 s (293.4). TP4_EXL3 with its defaults at 65,536 x 8, 52,909-token prompts with 5,357 left and a 6,917-token
+prompt, two repetitions: 2.5 and 2.5 s (5.4 and 5.5), 5.5 and 5.5 s (8.8 and 8.9), 21.2 and 21.3 s (21.2 and 21.3).
+Before the short prompt's first chunk the earlier executable had prefilled 55,296 tokens (TP4_A4NX's 1,022,968-token
+pair) and 11,264 (TP4_EXL3) of the second long prompt; the pre-fix executable none.
+
+Fraser T=0 at 512K (`--context_tokens=524288`, 11 sessions), 1 user, 10 repetitions, the earlier executable and
+v0.0.9-beta's one after the other: median 178.9 tok/s (best 183.8) against 175.1 (best 184.1).
+
+The documented balanced commands at 65,536 tokens x 8 sessions with the 5-6 Nov protocols (the README's tables; the
+matrix's V13 gives every cell):
+
+| Documented balanced command, 65,536 tokens x 8 sessions | TP4_EXL3, v0.0.9-beta | TP4_EXL3 | TP4_A4NX | PP5, v0.0.9-beta | PP5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Donor C1 structured (tok/s) | 315.7 | 315.5 | 375.6 | 247.6 | 247.6 |
+| Donor C1 code (tok/s) | 228.0 | 227.5 | 276.3 | 190.7 | 190.6 |
+| Donor C1 prose (tok/s) | 159.7 | 160.8 | 196.5 | 129.6 | 129.6 |
+| Donor C8 structured, all (tok/s) | 865.8 | 865.9 | 995.0 | 805.9 | 806.2 |
+| Donor C8 code, all (tok/s) | 598.3 | 598.1 | 739.0 | 547.4 | 547.4 |
+| Donor C8 prose, all (tok/s) | 464.9 | 468.6 | 592.7 | 420.7 | 422.5 |
+| Strict cold prefill, nine requests (tok/s) | 3160.0 | 3166.0 | 3713.0 | 4016.0 | 4006.0 |
+| Fraser C1 per stream (tok/s) | 233.1 | 228.9 | 267.9 | 180.4 | 175.1 |
+| Fraser C1 end to end (tok/s) | 196.0 | 192.8 | 224.6 | 158.7 | 154.5 |
+| Fraser C1 first token (ms) | 1622.1 | 1622.2 | 1426.0 | 1509.1 | 1502.8 |
+| Fraser C4, all, end to end (tok/s) | 301.5 | 303.4 | 373.1 | 422.6 | 435.4 |
+| Fraser C4 first token (ms) | 6366.1 | 6368.8 | 5554.9 | 4530.3 | 4540.6 |
+| Fraser C8, all, end to end (tok/s) | 359.0 | 362.5 | 438.1 | 453.4 | 453.7 |
+| Fraser C8 first token (ms) | 12663.8 | 12631.7 | 11105.8 | 7501.3 | 7512.1 |
+| Start to serving, median of the starts (s) | 31.4 | 31.4 | 46.5 | 19.2 | 19.2 |
+
+TP4_A4NX's start (`--session_slots=8 --concurrency=balanced`) ran again once on BATCH (ready in 46.5 s, both starts);
+its A4NX map read from one NVMe copy (no replica), where TP4_EXL3's 2.9 bpw map read from two.
+
+Thin TP serves with several sessions, `--prefill_prompt_chunks=1` (the default) against `--prefill_prompt_chunks=0` (in
+brackets), TP4_A4NX's 2.2 bpw map at 65,536 tokens with `--card_memory_kept_free_mib=1024` (40 thin sessions, every step
+graph kept; the default resolves 42), Fraser T=0 streams of 2,048 tokens (tokens over the batch's wall from its first
+send: the median of 3 batches sent at once, the mean of 2 sent 3 s apart; the 90th-percentile first token over their
+streams), measured in R&D on 7 Dec 2026 on an executable of the later development line with the same prompt-chunk
+scheduling: eight streams sent at once, 216.5 tok/s in all (216.5), the 90th-percentile first token 10.47 s (10.41 s),
+24 of 24 streams giving their single-session text (24 of 24); eight streams sent 3 s apart, 216.2 tok/s in all (178.9),
+the 90th-percentile first token 1.70 s (16.23 s), 16 of 16 (2 of 16). On the pre-fix executable (prefix
+abdc7836, source 7d46f800, before these two fixes) with both fixes' knobs, the streams of two staggered batches of 8 at
+42 sessions each gave their single-session text (16 of 16; 2 of 16 with the launch knob alone); the Release check
+of 7 Dec 2026 gives the release executable's own rows.
+
+### Fixes
+- **TP splits running eager stopped with a launch failure.** With `--step_graphs=0`, or once a card's step graphs fill
+  its memory (the startup says `step graphs: full on card ...`), the step thread enqueued each card's eager launches one
+  card after another: a card's launch queue filled, its enqueue blocked, and the next card's part of a collective was
+  never enqueued (`CUDA_ERROR_LAUNCH_FAILED` at the exchange's deadline). TP4_A4NX's defaults at 65,536 tokens with
+  `--session_slots=max` (42 thin sessions, card 0's graphs full) stopped this way, as did TP4_EXL3 and TP4_A4NX at
+  65,536 tokens with `--step_graphs=0`. Startup now starts a launch thread a card (`--tp_parallel_launch=1`'s: the same
+  launches on each card in the same order, the same outputs) whenever a TP split runs segments eager; a split whose
+  graphs all fit keeps the step thread's launches.
+- **A thin TP serve's T=0 outputs depended on when its prompts arrived.** On a TP split running thin steps with more
+  than one session, a prompt that arrived while other sessions decoded had its prefill chunks in their decode steps, in
+  the thin program's forms, so its T=0 text was not the one it gives alone: of 16 Fraser streams sent 3 s apart to
+  TP4_A4NX at 65,536 tokens, 2 gave their single-session text. Such serves now keep prompt chunks out of the decode
+  steps (`--prefill_prompt_chunks=1`, PP5's default since v0.0.9-beta), also where `--session_slots=max` resolves to
+  several sessions: 16 of 16. A request served alone gives the same text either way; BATCH keeps its own steps.
+- **TP4_EXL3 served several sessions one at a time by default.** A serve without axis flags ran its thin recipe whatever
+  the session count (v0.0.9-beta's Limits: eight structured donor streams at 65,536 x 8 gave 309.6 tok/s in all, as one
+  stream at a time), and `--concurrency=multiple` ran BATCH only at exactly `--session_slots=8`. BATCH now serves any
+  count up to 8 (`--session_slots=max` taking the fit's count up to 8, the fit keeping BATCH's step graphs out of the
+  session budget), and a concurrency=balanced serve (the default) takes it by itself (Changes).
+- **Prompts of one length were prefilled one after another** under BATCH's shortest-first orders: in R&D, four 1M
+  prompts sent together on the A4NX map finished at 292, 583, 874 and 1,163 s (order 2; order 3's worst 1,162.7 s);
+  they now share chunks and get their first tokens together (the band on tokens left, Changes).
+- **The native usage** named `--prefill_order` values 0 to 3 only and order 2 "prompts one at a time"; it names 4 and
+  the band of prompts with about as many tokens left, and lists `--attention_pool_fp4`.
+- **`make card_tests` as written** stopped at the first card test that needs one visible card (the image-routing,
+  index-select-split, vision and vision-merge tests refuse more): those four now run on each CMP 170HX and RTX PRO 6000 alone, as the trunk
+  tests do, plainly and under compute-sanitizer.
+
+### Upgrade from v0.0.9-beta
+Replace the executable. The model data, the 2.9 bpw EXL3 map and its descriptor and the storage profiles of
+v0.0.9-beta are unchanged, and its documented commands parse and give the same outputs on fixed T=0 inputs. Three
+defaults change how a serve runs, not what a request sent alone answers, and one axis value changes its answers:
+- A TP4_EXL3 serve with concurrency=balanced (the default: no concurrency axis, or `--concurrency=balanced`) whose thin
+  fit holds 1 to 8 sessions now runs again once on BATCH where BATCH fits at least the thin count and 2 (a line says so
+  at startup). `--concurrency=single`, `--pipeline_steps=2` or `--session_slots=1` keep v0.0.9-beta's thin steps.
+- Prompts with about as many tokens left share chunks under prompt orders 2 and 3; `--prefill_order=4` gives
+  v0.0.9-beta's order 3 on the BATCH recipe.
+- A TP serve on thin steps with more than one session keeps prompt chunks out of the decode steps
+  (`--prefill_prompt_chunks=1`), so a prompt arriving while others decode gets the text it gets alone;
+  `--prefill_prompt_chunks=0` keeps the former mixed steps. The snapshot identity holds the knob's resolved value, so
+  such a serve's saved sessions (`--session_directory`) are removed and recomputed, not reused, when its slot count
+  moves between one and several; so are those a v0.0.9-beta serve of several slots saved.
+- PP5's `--exactness=fast`, an empty set in v0.0.9-beta (its balanced tuple), now takes the lossy FP4 pool records
+  (`--attention_pool_fp4=1`) and, with `--focus=prefill`, the PR layout, whose outputs differ (Limits);
+  `--exactness=balanced`, or no exactness axis, gives v0.0.9-beta's outputs.
+TP4_A4NX needs an A4NX map, made from the A4NX checkpoint with `make_virtual_pack.py`
+([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)); PP5's fast tier needs nothing new.
+
+### Limits
+- Beta software. The exact profile stays bounded to one session of 512 tokens. Vision is experimental.
+- **TP4_A4NX is lossy and opt-in.** Its map holds 2.2 bits a weight: on the 435-case golden corpus at 6 rows its top-1
+  agreement with the exact reference is 93.89 % (the 2.9 bpw map's TP4_EXL3: 96.20 %) and its perplexity 1.0996x of
+  exact (1.0446x). Its outputs are not TP4_EXL3's. It has no exact recipe, and its rows are TP4_EXL3's recipes measured
+  on the A4NX map (1-2 Dec 2026); its golden numbers were captured on an R&D build of the same kernels.
+- **PP5's fast tier is lossy.** The FP4 pool records cost +0.0044 nats a token at 1M context (about +0.4 % perplexity),
+  at noise on the golden corpus; under `--focus=prefill` the PR layout changes which layers the PRO holds, so its
+  outputs differ again (native PRO arithmetic). The fast base's single-session rate is below the default's (Measured).
+- **Auto-batching restarts the command once.** A TP4_EXL3 or TP4_A4NX serve that takes BATCH by itself runs its first
+  start up to the thin fit, then executes the command again with the BATCH set; the first start's work before the fit
+  (about 1 s here) is spent twice, and a start at 2,048 wide rows loads larger programs and graphs. The decision uses
+  the same fit as BATCH's own. A BATCH set the command's own knobs refuse (the BATCH row's `--prefill_order=3` with
+  `--prefix_reuse_exact`, `--session_fork` or `--prefill_prefix_stable`) holds none: thin steps, no rerun. A late,
+  failed or crashed fit oracle leads to the BATCH rerun all the same, which checks its own fit and runs the command a
+  third time with thin steps where BATCH is refused or holds fewer than its floor; a line says so at each step.
+- `--prefill_order=4` (serial ties) applies only with the TP4_EXL3 and TP4_A4NX BATCH recipe; `--prefill_order=2`
+  elsewhere now shares chunks among prompts with about as many tokens left, and no knob gives v0.0.9-beta's serial ties
+  for it.
+- The README's comparison tables give Anemone's columns as measured on 2-3 Dec 2026 with the documented commands and the
+  5-6 Nov protocols, the CMPs at 150 W (the 6 Nov runs set 180 W); the peers keep their dates.
+- Carried from v0.0.9-beta: the 2.68 bpw EXL3 map serves only on `--exl3_unrated_map=1` and its default at 1M (2 x 1M)
+  is unmeasured; TP4_PRO serves at most 6 sessions and 1.5M session tokens and refuses a start whose card 0 keeps under
+  1280 MiB after the arenas (the table in v0.0.9-beta's Limits); the default recipe's Fraser C1 first token is above
+  v0.0.8-alpha's; 18 static-analysis findings known since v0.0.8-alpha remain in the quality-check programs under
+  `tests/check_cases/quality/`.
+
+### Known debts (for v0.0.11)
+- `anemone generate` should exit with a failure status after a device error (it exits 0 today).
+- TP4_PRO's fault when card 0 keeps under about 1 GiB after the arenas: under compute-sanitizer a trap in the kernel
+  `exact_ring` at its status check after the ring. Its cause is not known yet; TP4_PRO's cap (6 sessions, 1.5M session
+  tokens) and its floor (1280 MiB) keep a serve out of it, as in v0.0.9-beta.
+- BATCH serves at most 8 sessions (its round table): a TP4_EXL3 or TP4_A4NX serve whose thin fit holds more than 8
+  stays on thin steps (TP4_A4NX at 512K and shorter contexts, the 2.9 bpw map at 64K). BATCH should take any count.
+- The auto-batching decision runs a forked child for the BATCH fit and then executes the command again; an in-process
+  re-resolve of the options would avoid the second start's cost (about 1 s here, 3.5 s more for the 2,048-row load and
+  graphs) and the internal environment word.
+- A BATCH-only knob (for example `--batch_step_us`) on a TP4_EXL3 or TP4_A4NX serve without `--concurrency=multiple` is
+  refused at parse ("BATCH's own: give --batch_rows"), as in v0.0.9-beta, even where the serve would run again on
+  BATCH; give `--concurrency=multiple` with it. The auto-batching rerun should take such a knob.
+- The draft block is fixed per recipe (5 by default, 7 an option); it should adapt to the session's measured
+  acceptance.
+- PP5's fast tier is measured on its balanced, focus=prefill and concurrency=multiple rows; its concurrency=single,
+  focus=decode and multiple-with-a-focus rows run the same settings unmeasured.
+- The PR layout (`--exactness=fast --focus=prefill`) changes which layers the PRO holds, so its outputs differ from the
+  FP4 records' golden capture on L4; its own golden capture is to do (R&D: -0.0002 ± 0.0005 nats against FP16 pools).
+- PP5_A4NX (the CMP layers in A4NX, the PRO's layers in the original FP4) is not in this release.
+- A stale `ANEMONE_CONCURRENCY_AUTO` in the environment (the auto-batching rerun's internal word, which the engine
+  unsets before it runs again) makes every command but `help` refuse ("axes refused: ANEMONE_CONCURRENCY_AUTO is
+  internal to a concurrency=balanced serve's rerun ...: unset it"); only generate, capture and serve should read it.
+- Carried from v0.0.9-beta: the served-count refusal's exit status and second line; the pipeline schedule knobs' silence
+  where they are inert; the side-copies mailbox's failure line; a side download's reader registration; the index scan's
+  card test of a four-row group of one session; a card worker's drain after a pipeline failure; the two benchmark-harness
+  items of v0.0.8-alpha's hot-path proof.
+
+### Release check
+The release executable (SHA-256 prefix 07c85f5e, source f4d79d13, the pre-fix executable's source with the two thin
+TP fixes) was checked on the reference machine before the tag, on 7 Dec 2026.
+- **CPU:** at the release source every part of `make check` passed, 11 of 11 (14 of 14 steps with the prelude,
+  the release build and the reproducibility comparison; clang-tidy 0 findings over 2,306 runs on 770 files; cppcheck
+  770, 768 and 768 files), with no archived file changed; the server-profile parser
+  check passed 8 of 8.
+- **Repro:** a fresh build of the release source with the BUILD.md commands gives the SHA-256 above
+  (`07c85f5ea2c1b43ca199298c9ea8ee287fc98ce854f44f1314e333159ce99bb2`) in each of two trees.
+- **P-asm** against the pre-fix executable: 790 of 827 functions identical, 37 differ, 2 only in the release executable
+  (`step_launchers_start` and `server_close`, unchanged in source and inlined in the pre-fix executable);
+  `stepping_thread` and the flight functions are identical; `card_worker` and `card_tables` differ in layout alone, and
+  `step_submit`, its source unchanged, in register allocation, instruction order and branch layout.
+- **Card tests:** the release build's share of `make card_tests`, 63 of 63 programs (the debug, profile and
+  compute-sanitizer shares: the pre-fix executable's check below).
+- **Golden:** the 54 release prompts on PP5 give the pre-fix executable's tokens, 54 of 54 at L4 and 54 of 54 on the
+  fast tier.
+- **Identity:** TP4_A4NX at 65,536 x max, 8 of 8 C1 and two staggered batches equal to C1 (8 of 8 each); with
+  `--step_graphs=0` it serves the same tokens. TP4_EXL3 2.9 bpw, 8 of 8 C1 equal to the pre-fix executable run with
+  `--tp_parallel_launch=1 --prefill_prompt_chunks=1`, its staggered batch equal to C1. Against the pre-fix executable:
+  PP5 Fraser at T=0 3 of 3 and the image prompt (also equal to v0.0.9-beta), TP4_PRO 3 of 3, TP4_EXL3 3 of 3, TP4_EXL3
+  at 65,536 x 8 7 of 7 (BATCH 8) and TP4_A4NX at 1M 7 of 7 (BATCH 4). The measured TP rows (TP4_A4NX's four 1M prompts
+  and its command at 65,536 x 8, TP4_EXL3 at 1M and its command at 65,536 x 8) start with their measured runs' step
+  graphs on every card, none full (no launch thread); TP4_EXL3 at 1M and both commands at 65,536 x 8 give their measured
+  requests' tokens again, served cold.
+- **1M prefill and decode:** PP5 balanced, single runs on 7 Dec 2026 while a build of another branch still ran on the
+  CPU: 1M prefill 4,368.9 tok/s and decode 92.6 tok/s (v0.0.9-beta's release executable on 2 Dec 2026, first and last in
+  the Measured window: 4,377 and 4,382 tok/s, 87.2 and 89.7 tok/s); four 1M prompts, prefill 4,382.2 tok/s, first turns
+  in 933.7 s, decode 260.9 tok/s over a 3.9 s window (v0.0.9-beta's recorded runs 266.8 to 285.8 tok/s), needles 4 of 4.
+
+The pre-fix executable (SHA-256 prefix abdc7836, source 7d46f800) was checked on the reference machine on 2 and 3 Dec
+2026; its rows stand as measured.
+- **CPU:** every commit since v0.0.9-beta built fresh in release, debug, thread and profile with the kernels (1,245
+  programs and kernel modules at its source), with no diagnostic, every goal made and the tree clean. At every
+  code commit the host tests of what this release changes pass (38 programs: the axes, session fit, split, split-card,
+  program dump, descriptor, A4NX, EXL3, plan, attention, prompt-order, parser and fuzz tests), and so do the python
+  tests (the axis registry, golden scoring, map producer, oracle, structural and slot-width tests) at every commit. At
+  its source every part of `make check` passed: the lints, the header check (3 x 292), cppcheck and clang-tidy
+  in the three hook combinations with nothing found, the layering, the no-model and second-model builds, every host
+  suite in the four builds (736 runs), the python tests, the release audit and the self test. The check cases hold
+  v0.0.8-alpha's 18 findings and no new one. The executable built fresh at that source (SHA-256 prefix
+  abdc7836) is the one the identity rows, the TP4_A4NX rows, the TP4_EXL3 and TP4_A4NX documented commands at 65,536 x 8
+  and the prompt-arrival tests ran on (Measured). Every documented serve command passes the parser (8 of 8, the TP4_A4NX
+  profile with its map among them).
+- **Kernels:** every function of v0.0.9-beta's 122 release kernel modules (869) has the same SASS in the pre-fix
+  executable's, instruction for instruction, the mul1 EXL3 entries among them; the 267 new functions are the A4NX
+  entries, the INT8 forms and the FP4 pool records' entries. The EXL3 modules are byte-identical to the R&D build's that
+  captured the A4NX map's golden numbers, and every kernel function (1,136) is the same as in the executable the PP5
+  rows ran on.
+- **P-asm** (the hot-path assembly comparison, VALIDATION.md) against v0.0.9-beta's release executable: of the hot set
+  and its closure, card_worker and the encoder's two entries are identical; the 37 names that differ (38 functions, two
+  of them named `file_read`) are named there: 14 in layout alone, 18 in field offsets alone (each command's record grew
+  by 8 bytes for the prompt tie band's turn), one in offsets and registers, two in instruction order with their sources
+  unchanged, and three by intended code (the scheduler's `prompt_head` and `flight_taken_off`, the EXL3 descriptor's
+  file reader). Against the executable the PP5 rows ran on, two functions differ in code, `prompt_head` (the tie band)
+  and `main` (the fit oracle's child); 816 others differ in addresses alone and 21 are identical.
+- **Card tests:** `make card_tests` as written, each build's share in its own window: release 63 of 63 plain at its
+  source; profile 63 of 63 plain, the one-card trunk tests on each CMP alone and the four one-card vision,
+  image-routing and index tests on every card alone, the compute-sanitizer pass over the profile build (63 programs in
+  77 runs, each with 0 errors) and the debug share at the branch's earlier commits, whose kernels and card tests are
+  its source's (no kernel or card-test source changed since): debug 63 of 63 once the two EXL3 TC forms card tests'
+  job tables stop at their capacity (a test-only fix in the release source; before it the debug
+  `ds41f_exl3_tc_forms_card_test` stopped on an AddressSanitizer read one record past a full job table, on the slabs of
+  this release's A4NX cases; the engine is unaffected), the two fixed programs also passing in release and profile and
+  under compute-sanitizer (2 runs, each with 0 errors).
+- **Identity:** on the pre-fix executable, three fixed-nonce Fraser T=0 requests at 524,288 tokens a session against
+  v0.0.9-beta's release executable: PP5's default (and the image chat golden request's answer), `--focus=decode`,
+  `--focus=prefill` and `--concurrency=multiple`, TP4_PRO and TP4_EXL3 (2.9 bpw, thin) 3/3 each. TP4_EXL3 at 65,536 x 8
+  with its defaults (the serve printed `concurrency=balanced: BATCH serves 8 sessions` and reran once) gives the same
+  whole texts as v0.0.9-beta's serve and as the previous build's: three nonces one after another and four at once, 7 of
+  7. TP4_A4NX at 1M with its defaults (BATCH at 4 sessions) gives the previous build's texts, 7 of 7, which equal the
+  A4NX R&D build's. The FP4 pool on the 54-case golden selection at R = 6: the default equals v0.0.9-beta case by case
+  (54 of 54); `--exactness=fast` equals the storage's R&D capture (54 of 54).
+- **Fit oracle:** a TP4_EXL3 serve at 65,536 x 8 whose own knobs refuse the BATCH set (`--prefix_reuse_exact=1` or
+  `--session_fork=1`, with `--prefill_first=1` so that its thin steps parse at 8 sessions) printed `BATCH holds 0 (its
+  fit oracle, 0 at --wide_rows=2048), under its floor of 8: thin steps, no rerun` and no refusal, and served after one
+  start (36.4 s); the release branch's earlier executable (prefix cc50b71f) printed the oracle child's refusal, ran the
+  command again with the BATCH set, which refused it, and a third time with thin steps (38.4 s).
+- **1M sessions, Fraser, speed:** the Measured tables: the PP5 rows and TP4_EXL3's 1M row on the release branch's
+  earlier executable (prefix cc50b71f, 2 Dec 2026), the rows that run BATCH on this one (3 Dec 2026), v0.0.9-beta's
+  release executable run first and last in the PP5 window and beside TP4_EXL3's documented command.
+
 ## v0.0.9-beta
 
 Anemone v0.0.9-beta is the first beta: a faster PP5 for long prompts and for several users at once, with the same

@@ -82,10 +82,10 @@ result_status ds41f_attention_core_kernels_prepare(
 		arithmetic_class == ARITHMETIC_CLASS_SM_120_NATIVE ?
 			DS41F_MODULE_ATTENTION_CORE_NATIVE :
 			DS41F_MODULE_ATTENTION_CORE;
-	struct ds41f_attention_core_kernels kernels = { BACKEND_NO_KERNEL,
-						  BACKEND_NO_KERNEL,
-						  BACKEND_NO_KERNEL,
-						  BACKEND_NO_KERNEL };
+	struct ds41f_attention_core_kernels kernels = {
+		BACKEND_NO_KERNEL, BACKEND_NO_KERNEL, BACKEND_NO_KERNEL,
+		BACKEND_NO_KERNEL, BACKEND_NO_KERNEL, BACKEND_NO_KERNEL
+	};
 	if (backend == NULL || backend->kernel_prepare == NULL ||
 	    card == NULL || kernels_out == NULL) {
 		LOG_ERROR(
@@ -109,6 +109,64 @@ result_status ds41f_attention_core_kernels_prepare(
 		*kernels_out = kernels;
 	}
 	return status;
+}
+
+result_status ds41f_attention_core_records_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	uint32_t arithmetic_class, struct ds41f_attention_core_kernels *kernels)
+{
+	if (backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || kernels == NULL) {
+		LOG_ERROR(
+			"the kernels of the attention core: a missing argument");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	if (arithmetic_class == ARITHMETIC_CLASS_SM_120) {
+		LOG_ERROR(
+			"the kernels of the attention core: the pool's FP4 records on class 120's emulation of "
+			"class 80 (--pro_emulation=1): not built");
+		return STATUS_UNSUPPORTED;
+	}
+	const char *const file_name =
+		arithmetic_class == ARITHMETIC_CLASS_SM_120_NATIVE ?
+			DS41F_MODULE_ATTENTION_CORE_NATIVE :
+			DS41F_MODULE_ATTENTION_CORE;
+	result_status status =
+		kernel_prepare(backend, card, file_name,
+			       DS41F_KERNEL_ATTENTION_CORE_SCORES_RECORDS,
+			       &kernels->attention_core_scores_records);
+	if (status == STATUS_OK) {
+		status = kernel_prepare(
+			backend, card, file_name,
+			DS41F_KERNEL_ATTENTION_CORE_VALUES_RECORDS,
+			&kernels->attention_core_values_records);
+	}
+	return status;
+}
+
+/* pool_records: 0, or 1 with a pool in the reference order on a card of its own arithmetic; else one line. */
+MUST_CHECK static result_status
+records_are_valid(const char *what,
+		  const struct ds41f_attention_core_description *description)
+{
+	if (description->pool_records == 0)
+		return STATUS_OK;
+	if (description->pool_records > 1u || description->pool_ratio == 0 ||
+	    description->order != LINEAR_ORDER_REFERENCE ||
+	    description->arithmetic_class == ARITHMETIC_CLASS_SM_120) {
+		LOG_ERROR(
+			"%s: pool_records %" PRIu32 " (ratio %" PRIu32
+			", order %" PRIu32 ", class %" PRIu32
+			"): 0, or 1 on a layer with a pool in the reference order (--linear_order=1) on a card "
+			"of its own arithmetic (not --pro_emulation=1)",
+			what, description->pool_records,
+			description->pool_ratio, (uint32_t)description->order,
+			description->arithmetic_class);
+		return description->pool_records > 1u ?
+			       STATUS_INVALID_ARGUMENT :
+			       STATUS_UNSUPPORTED;
+	}
+	return STATUS_OK;
 }
 
 /* The counts of ds41f_attention_core.h, refused together by one error line that states them all. */
@@ -191,18 +249,33 @@ result_status ds41f_attention_core_prepare(
 			  description->cone_layer);
 		return STATUS_INVALID_ARGUMENT;
 	}
+	const result_status records_status =
+		records_are_valid(what, description);
+	if (records_status != STATUS_OK)
+		return records_status;
 	const bool is_reference = description->order == LINEAR_ORDER_REFERENCE;
+	const bool is_records = description->pool_records != 0;
 	const bool is_block = description->window_mode ==
 			      DS41F_ATTENTION_CORE_WINDOW_BLOCK;
+	const uint32_t scores_kernel =
+		is_records ? kernels->attention_core_scores_records :
+			     kernels->attention_core_scores;
+	const uint32_t values_kernel =
+		is_records ? kernels->attention_core_values_records :
+			     kernels->attention_core_values;
 	const uint32_t fixed_kernel = is_block ? kernels->attention_core_block :
 						 kernels->attention_core;
 	if (is_reference ?
-		    !prepare_kernel_is_prepared(what,
-						kernels->attention_core_scores,
-						DS41F_KERNEL_ATTENTION_CORE_SCORES) ||
+		    !prepare_kernel_is_prepared(
+			    what, scores_kernel,
+			    is_records ?
+				    DS41F_KERNEL_ATTENTION_CORE_SCORES_RECORDS :
+				    DS41F_KERNEL_ATTENTION_CORE_SCORES) ||
 			    !prepare_kernel_is_prepared(
-				    what, kernels->attention_core_values,
-				    DS41F_KERNEL_ATTENTION_CORE_VALUES) :
+				    what, values_kernel,
+				    is_records ?
+					    DS41F_KERNEL_ATTENTION_CORE_VALUES_RECORDS :
+					    DS41F_KERNEL_ATTENTION_CORE_VALUES) :
 		    !prepare_kernel_is_prepared(
 			    what, fixed_kernel,
 			    is_block ? DS41F_KERNEL_ATTENTION_CORE_BLOCK :
@@ -212,11 +285,11 @@ result_status ds41f_attention_core_prepare(
 	const uint64_t rows = description->row_count;
 	const uint64_t sessions = description->session_capacity;
 	const bool has_pool = description->pool_ratio != 0;
-	const uint64_t pool_stride = has_pool ?
-					     description->context_token_limit /
-						     description->pool_ratio *
-						     DS41F_STATE_ROW_BYTES :
-					     0;
+	const uint64_t pool_stride =
+		has_pool ? description->context_token_limit /
+				   description->pool_ratio *
+				   DS41F_POOL_ENTRY_BYTES(is_records) :
+			   0;
 	struct checked_range ranges[] = {
 		{ "the step area", &description->step,
 		  STEP_BLOCK_BYTES_VALUE + rows * STEP_ROW_BYTES_VALUE, false },
@@ -331,13 +404,12 @@ result_status ds41f_attention_core_prepare(
 	}
 	record.heads_per_block = score_heads;
 	prepare_launch_fill(
-		&launches_out[0], kernels->attention_core_scores,
-		description->row_count, heads / score_heads,
-		DS41F_ATTENTION_CORE_THREADS,
-		is_emulated ?
-			DS41F_ATTENTION_CORE_EXACT_SCORES_SHARED_BYTES :
-			DS41F_ATTENTION_CORE_SCORES_SHARED_BYTES(
-				score_heads / DS41F_ATTENTION_CORE_HEADS_PER_BLOCK),
+		&launches_out[0], scores_kernel, description->row_count,
+		heads / score_heads, DS41F_ATTENTION_CORE_THREADS,
+		is_emulated ? DS41F_ATTENTION_CORE_EXACT_SCORES_SHARED_BYTES :
+			      DS41F_ATTENTION_CORE_SCORES_SHARED_BYTES(
+				      score_heads /
+				      DS41F_ATTENTION_CORE_HEADS_PER_BLOCK),
 		&record, DS41F_ATTENTION_CORE_ARGUMENT_BYTES);
 	launches_out[0].grid[LAUNCH_DIMENSIONS - 1] =
 		DS41F_ATTENTION_CORE_KEYS / (is_emulated ?
@@ -345,14 +417,18 @@ result_status ds41f_attention_core_prepare(
 					       DS41F_ATTENTION_CORE_TILE_KEYS);
 	record.heads_per_block = value_heads;
 	prepare_launch_fill(
-		&launches_out[1], kernels->attention_core_values,
-		description->row_count, heads / value_heads,
+		&launches_out[1], values_kernel, description->row_count,
+		heads / value_heads,
 		is_emulated ? DS41F_ATTENTION_CORE_THREADS :
 			      DS41F_ATTENTION_CORE_VALUE_THREADS,
 		is_emulated ?
 			DS41F_ATTENTION_CORE_EXACT_VALUES_SHARED_BYTES :
 			DS41F_ATTENTION_CORE_VALUES_SHARED_BYTES(
-				value_heads / DS41F_ATTENTION_CORE_HEADS_PER_BLOCK),
+				value_heads /
+				DS41F_ATTENTION_CORE_HEADS_PER_BLOCK) +
+				(is_records ?
+					 DS41F_ATTENTION_CORE_VALUES_RECORDS_BYTES :
+					 0u),
 		&record, DS41F_ATTENTION_CORE_ARGUMENT_BYTES);
 	launches_out[1].grid[LAUNCH_DIMENSIONS - 1] =
 		DS41F_HEAD_DIMS / DS41F_ATTENTION_CORE_TILE_DIMS;

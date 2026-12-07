@@ -39,6 +39,10 @@ bool parse_arguments(int argument_count, char **arguments);
 /* The user's own words of the command line parse_arguments takes next (axis_arguments_record's explicit ones), which
  * tell a knob the user gave from one an axis inserted; none given (the default): every word is taken for the axes'. */
 void parse_given_words(int count, char *const *values);
+/* A concurrency=balanced serve that may take BATCH (thin->batch_auto): main() forks its BATCH fit oracle, before any
+ * thread, card or file of the run (cli_run.c); nothing otherwise. */
+void batch_oracle_start(int argument_count, char **arguments,
+			const struct axis_arguments_record *thin);
 int run_program(int argument_count, char **arguments,
 		const struct axis_arguments_record *axis_arguments);
 

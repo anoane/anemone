@@ -406,6 +406,14 @@ ONE_CARD_RUN = nvidia-smi --query-gpu=index,pci.bus_id,compute_cap --format=csv,
 	bus=$$(echo "$$bus" | sed -E 's/^0*([0-9A-Fa-f]{4}:)/\1/' | tr A-F a-f); \
 	echo "$(strip $(1) $(2)) --bus=$$bus (card $$card alone)"; \
 	CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$$card $(1) $(2) --bus=$$bus < /dev/null; done
+# The vision, image-routing and index-selection tests open the one card they see: each runs on every CMP 170HX and RTX
+# PRO 6000 in turn (compute capability 8.0 or 12.0, numbered in PCI order), that card alone visible.
+ONE_VISIBLE_CARD_TESTS := %_vision_card_test %_vision_merge_card_test %_image_routing_card_test \
+	%_index_select_split_card_test
+ONE_VISIBLE_CARD_RUN = nvidia-smi --query-gpu=index,compute_cap --format=csv,noheader | \
+	while IFS=', ' read -r card capability; do case "$$capability" in 8.0 | 12.0) ;; *) continue ;; esac; \
+	echo "$(strip $(1) $(2)) (card $$card alone)"; \
+	CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$$card $(1) $(2) < /dev/null; done
 # compute-sanitizer passes a program that makes no driver call (a replay test without its fixture says so and
 # compares nothing), and tells the backend tests it runs them: the tool keeps memory of its own on a card past the
 # card's close, so they do not compare a closed card's free memory under it (its --leak-check full finds no
@@ -413,17 +421,21 @@ ONE_CARD_RUN = nvidia-smi --query-gpu=index,pci.bus_id,compute_cap --format=csv,
 SANITIZED_CARD_TEST := CARD_TEST_UNDER_COMPUTE_SANITIZER=1 $(COMPUTE_SANITIZER) --error-exitcode 1 \
 	--report-api-errors no --require-cuda-init no
 card_tests: $(CARD_TEST_BUILD_TYPES)
-	@set -e; for test_program in $(filter-out $(GATE_TEST) $(ONE_CARD_TESTS),$(CARD_TEST_PROGRAMS)); do \
-	    echo "$$test_program"; $$test_program; done
+	@set -e; for test_program in $(filter-out $(GATE_TEST) $(ONE_CARD_TESTS) $(ONE_VISIBLE_CARD_TESTS),\
+	    $(CARD_TEST_PROGRAMS)); do echo "$$test_program"; $$test_program; done
 	@set -e; for test_program in $(filter $(ONE_CARD_TESTS),$(CARD_TEST_PROGRAMS)); do \
 	    $(call ONE_CARD_RUN,,$$test_program); done
+	@set -e; for test_program in $(filter $(ONE_VISIBLE_CARD_TESTS),$(CARD_TEST_PROGRAMS)); do \
+	    $(call ONE_VISIBLE_CARD_RUN,,$$test_program); done
 	@set -e; for test_program in $(filter $(GATE_TEST),$(CARD_TEST_PROGRAMS)); do \
 	    echo "$$test_program $(LINEAR_GATE)"; $$test_program $(LINEAR_GATE); done
-	@set -e; for test_program in $(filter-out $(GATE_TEST) $(ONE_CARD_TESTS),$(SANITIZED_PROGRAMS)); do \
-	    echo "compute-sanitizer $$test_program"; \
+	@set -e; for test_program in $(filter-out $(GATE_TEST) $(ONE_CARD_TESTS) $(ONE_VISIBLE_CARD_TESTS),\
+	    $(SANITIZED_PROGRAMS)); do echo "compute-sanitizer $$test_program"; \
 	    $(SANITIZED_CARD_TEST) $$test_program; done
 	@set -e; for test_program in $(filter $(ONE_CARD_TESTS),$(SANITIZED_PROGRAMS)); do \
 	    $(call ONE_CARD_RUN,$(SANITIZED_CARD_TEST),$$test_program); done
+	@set -e; for test_program in $(filter $(ONE_VISIBLE_CARD_TESTS),$(SANITIZED_PROGRAMS)); do \
+	    $(call ONE_VISIBLE_CARD_RUN,$(SANITIZED_CARD_TEST),$$test_program); done
 
 clean:
 	rm -rf build

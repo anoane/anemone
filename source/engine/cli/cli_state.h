@@ -162,6 +162,8 @@ MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits
 struct model_tensor_facts tensor_facts(void);
 struct program_limits options_limits(void);
 bool batch_serving(void);
+/* TP4_EXL3 BATCH's programs at a resolved session count: the menu through the first that holds every session's step */
+void batch_menu_trim(uint32_t sessions);
 uint32_t slots_most(const struct slot_fit *fit,
 		    const struct program_limits *limits,
 		    result_status *refusal_out);
@@ -286,8 +288,8 @@ MUST_CHECK result_status head_banks_grown(struct model_plan *grown);
 MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
-#define PROGRAM_ATTRIBUTION_NOTICE                                                              \
-	"Anemone v0.0.9-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+#define PROGRAM_ATTRIBUTION_NOTICE                                                               \
+	"Anemone v0.0.10-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10

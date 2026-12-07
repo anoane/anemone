@@ -170,9 +170,12 @@ static bool is_listed(uint32_t layer, const uint32_t *list, size_t count)
 static struct ds41f_test_attention_kind kind_of(uint32_t layer)
 {
     const bool is_source = is_listed(layer, source_layers, sizeof(source_layers) / sizeof(source_layers[0]));
-    return (struct ds41f_test_attention_kind){compress_ratios[layer] != 0 ? 1u : 0u,
-                                        is_listed(layer, index_layers, sizeof(index_layers) / sizeof(index_layers[0])),
-                                        is_source ? compress_ratios[layer] : 0u, 0};
+    return (struct ds41f_test_attention_kind){
+	    compress_ratios[layer] != 0 ? 1u : 0u,
+	    is_listed(layer, index_layers,
+		      sizeof(index_layers) / sizeof(index_layers[0])),
+	    is_source ? compress_ratios[layer] : 0u, 0, 0
+    };
 }
 
 static bool name_make(char name[NAME_CAPACITY], const char *first, uint32_t layer, uint32_t position, const char *part)

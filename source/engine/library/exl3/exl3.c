@@ -22,6 +22,13 @@ const char *exl3_width_name(uint32_t bits_x2)
 }
 #undef EXL3_WIDTH_NAME_CASE
 
+const char *exl3_codebook_part(uint32_t codebook)
+{
+	return codebook == EXL3_CODEBOOK_MUL1 ? "" :
+	       codebook == EXL3_CODEBOOK_A4NX ? "a4nx_" :
+						NULL;
+}
+
 result_status
 exl3_reconstruct_prepare(const struct exl3_reconstruct_record *record,
 			 uint64_t arena_byte_count, uint32_t kernel,
@@ -29,7 +36,9 @@ exl3_reconstruct_prepare(const struct exl3_reconstruct_record *record,
 {
 	uint64_t matrix_bytes = 0;
 	if (record == NULL || launch_out == NULL ||
-	    kernel == BACKEND_NO_KERNEL || record->reserved_zero != 0) {
+	    kernel == BACKEND_NO_KERNEL ||
+	    !exl3_codebook_width_supported(record->codebook,
+					   record->bits_per_weight)) {
 		return STATUS_INVALID_ARGUMENT;
 	}
 	const struct matrix_shape_record shape = { record->output_size,
@@ -126,8 +135,8 @@ experts_prepare(const struct exl3_expert_record *record,
 	    launches_out == NULL || backend->kernel_prepare == NULL ||
 	    (arithmetic_class != ARITHMETIC_CLASS_SM_80 &&
 	     arithmetic_class != ARITHMETIC_CLASS_SM_120 && !native) ||
-	    record->reserved_zero != 0 || record->pair_count == 0 ||
-	    record->pairs_per_row == 0 ||
+	    exl3_codebook_part(record->codebook) == NULL ||
+	    record->pair_count == 0 || record->pairs_per_row == 0 ||
 	    record->pair_count % record->pairs_per_row != 0 ||
 	    record->output_offset != record->products_offset ||
 	    record->job_count == 0 ||
@@ -186,14 +195,18 @@ experts_prepare(const struct exl3_expert_record *record,
 	}
 	const char *const width_name =
 		exl3_width_name(exl3_bits_x2(record->bits_per_weight));
+	const char *const codebook_part = exl3_codebook_part(record->codebook);
 	const char *const order_suffix = relaxed ? "_s8" : "";
 	char retained_gate_up[EXL3_KERNEL_NAME_BYTES],
 		retained_down[EXL3_KERNEL_NAME_BYTES];
 	if (width_name == NULL ||
+	    !exl3_codebook_width_supported(record->codebook,
+					   record->bits_per_weight) ||
 	    snprintf(retained_gate_up, sizeof(retained_gate_up),
-		     "exl3_gate_up_%s%s", width_name, order_suffix) <= 0 ||
-	    snprintf(retained_down, sizeof(retained_down), "exl3_down_%s%s",
-		     width_name, order_suffix) <= 0) {
+		     "exl3_gate_up_%s%s%s", codebook_part, width_name,
+		     order_suffix) <= 0 ||
+	    snprintf(retained_down, sizeof(retained_down), "exl3_down_%s%s%s",
+		     codebook_part, width_name, order_suffix) <= 0) {
 		return STATUS_INVALID_ARGUMENT;
 	}
 	const char *const names[EXL3_EXPERT_LAUNCHES] = {
@@ -211,10 +224,11 @@ experts_prepare(const struct exl3_expert_record *record,
 	}
 	char gate_up_name[EXL3_KERNEL_NAME_BYTES], down_name[EXL3_KERNEL_NAME_BYTES];
 	const char *const product_suffix = wide ? "t4_g4p" : "t8_g1";
-	if (snprintf(gate_up_name, sizeof(gate_up_name), "exl3_c_gate_up_%s_%s",
-		     width_name, product_suffix) <= 0 ||
-	    snprintf(down_name, sizeof(down_name), "exl3_c_down_%s_%s",
-		     width_name, product_suffix) <= 0) {
+	if (snprintf(gate_up_name, sizeof(gate_up_name),
+		     "exl3_c_gate_up_%s%s_%s", codebook_part, width_name,
+		     product_suffix) <= 0 ||
+	    snprintf(down_name, sizeof(down_name), "exl3_c_down_%s%s_%s",
+		     codebook_part, width_name, product_suffix) <= 0) {
 		return STATUS_INVALID_ARGUMENT;
 	}
 	const char *const fast_names[EXL3_EXPERT_LAUNCHES] = {

@@ -19,7 +19,10 @@
 #include "common/json.h"
 #include "common/sha256.h"
 
-#define FORMAT_VERSION 1u /* the converter's DESCRIPTOR_FORMAT_VERSION */
+#define FORMAT_VERSION \
+	2u /* the converter's DESCRIPTOR_FORMAT_VERSION: codebooks, a codebook a (layer, kind) */
+#define MUL1_FORMAT_VERSION \
+	1u /* the maps before A4NX: no codebooks member, every matrix mul1 */
 #define HEX_DIGITS "0123456789abcdef"
 #define HEX_PER_BYTE 2u
 #define NIBBLE_BITS 4u
@@ -66,14 +69,17 @@ enum root_member {
 	ROOT_WIDTHS,
 	ROOT_SUMMARY,
 	ROOT_QUALITY,
+	ROOT_CODEBOOKS, /* version 2 only: the last, so version 1's members are the ones before it */
 	ROOT_MEMBERS
 };
 static const char *const root_names[ROOT_MEMBERS] = {
 	"format_version", "map",      "architecture",
 	"quantiser",	  "codebook", "front_end_tables_sha256",
 	"experts",	  "widths",   "widths_summary",
-	"quality"
+	"quality",	  "codebooks"
 };
+/* a codebook's word in codebooks (the converter's), by enum exl3_codebook */
+static const char *const codebook_words[EXL3_CODEBOOKS] = { "mul1", "a4nx" };
 enum map_member {
 	MAP_LOGICAL_BYTES,
 	MAP_HEADER_DIGEST,
@@ -410,11 +416,13 @@ static bool counts_equal(struct reading *reading, const char *field,
 	return true;
 }
 
-/* The pack's routed matrices of one layer and kind, by bits_x2: each must be an EXL3 matrix of the kind's shape */
+/* The pack's routed matrices of one layer and kind, by bits_x2: each must be an EXL3 matrix (mul1 or A4NX) of the
+ * kind's shape; *codebooks_out gets a bit (1 << enum exl3_codebook) for each codebook they hold */
 static bool pack_widths(struct reading *reading, const struct pack_record *pack,
 			const struct exl3_descriptor_model *model,
 			const struct exl3_descriptor_matrix *matrix,
-			uint32_t layer, uint64_t counts[WIDTH_SLOTS])
+			uint32_t layer, uint64_t counts[WIDTH_SLOTS],
+			uint32_t *codebooks_out)
 {
 	const struct pack_tensor *const tensors = pack_tensors_of(pack);
 	for (uint32_t expert = 0; expert < model->experts_per_layer; expert++) {
@@ -431,7 +439,8 @@ static bool pack_widths(struct reading *reading, const struct pack_record *pack,
 			tensor != NULL ? exl3_bits_x2(tensor->bits_per_weight) :
 					 0u;
 		if (tensor == NULL ||
-		    tensor->weight_format != WEIGHT_FORMAT_EXL3 ||
+		    !exl3_format_is_trellis(
+			    (enum weight_format_code)tensor->weight_format) ||
 		    tensor->dimension_count != SHAPE_DIMENSIONS ||
 		    tensor->dimensions[0] != matrix->outputs ||
 		    tensor->dimensions[1] != matrix->inputs || bits_x2 == 0 ||
@@ -442,17 +451,82 @@ static bool pack_widths(struct reading *reading, const struct pack_record *pack,
 				", %" PRIu32 ")",
 				name, matrix->outputs, matrix->inputs);
 		counts[bits_x2]++;
+		*codebooks_out |=
+			1u << exl3_codebook_of_format(
+				(enum weight_format_code)tensor->weight_format);
 	}
 	return true;
 }
 
-/* widths against the pack: each layer once, each of its kinds' counts the pack's; the summary's counts recomputed,
- * the matrices by width and the layers by their one width (MIXED_SLOT for more) */
+/* A member of an object by its name, or a value of no text */
+static struct json_value member_named(struct reading *reading,
+				      struct json_value object,
+				      const char *name)
+{
+	struct json_value key = { NULL, 0, 0 }, value = { NULL, 0, 0 };
+	if (is_kind(object, '{'))
+		for (size_t cursor = object.begin;
+		     json_next(object, &cursor, &key, &value);)
+			if (json_string_is(&reading->scratch, key, name))
+				return value;
+	return (struct json_value){ NULL, 0, 0 };
+}
+
+/* A layer's codebooks against the pack's: version 1 (codebooks of no text) every matrix mul1; version 2 the layer's
+ * object in codebooks, each kind's word the one codebook its matrices hold */
+static bool codebooks_hold(struct reading *reading, struct json_value codebooks,
+			   const char *const *kinds, const char *layer_key,
+			   const uint32_t held[EXL3_DESCRIPTOR_MATRIX_KINDS])
+{
+	if (codebooks.text == NULL) {
+		for (uint32_t kind = 0; kind < EXL3_DESCRIPTOR_MATRIX_KINDS;
+		     kind++)
+			if (held[kind] != 1u << (uint32_t)EXL3_CODEBOOK_MUL1)
+				return refuse(
+					reading, STATUS_UNSUPPORTED,
+					"widths.%s.%s: the pack holds matrices of another codebook than mul1, "
+					"which a format_version %u descriptor does not name",
+					layer_key, kinds[kind],
+					MUL1_FORMAT_VERSION);
+		return true;
+	}
+	char field[FIELD_BYTES];
+	field_name(field, "codebooks", layer_key);
+	struct json_value words[EXL3_DESCRIPTOR_MATRIX_KINDS] = { { NULL, 0,
+								    0 } };
+	if (!members_of(reading, member_named(reading, codebooks, layer_key),
+			field, kinds, EXL3_DESCRIPTOR_MATRIX_KINDS, words))
+		return false;
+	for (uint32_t kind = 0; kind < EXL3_DESCRIPTOR_MATRIX_KINDS; kind++) {
+		uint32_t codebook = 0;
+		while (codebook < EXL3_CODEBOOKS &&
+		       held[kind] != 1u << codebook)
+			codebook++;
+		if (codebook == EXL3_CODEBOOKS)
+			return refuse(
+				reading, STATUS_UNSUPPORTED,
+				"%s.%s: the pack's matrices of one (layer, kind) hold more than one codebook",
+				field, kinds[kind]);
+		if (!json_string_is(&reading->scratch, words[kind],
+				    codebook_words[codebook]))
+			return refuse(reading, STATUS_INVALID_ARGUMENT,
+				      "%s.%s is %.*s, the pack's \"%s\"", field,
+				      kinds[kind], shown_bytes(words[kind]),
+				      shown(words[kind]),
+				      codebook_words[codebook]);
+	}
+	return true;
+}
+
+/* widths against the pack: each layer once, each of its kinds' counts the pack's and its codebook codebooks' (version
+ * 1: codebooks of no text, mul1); the summary's counts recomputed, the matrices by width and the layers by their one
+ * width (MIXED_SLOT for more); *a4nx_out counts the A4NX matrices */
 static bool widths_hold(struct reading *reading, struct json_value widths,
+			struct json_value codebooks,
 			const struct pack_record *pack,
 			const struct exl3_descriptor_model *model,
 			uint64_t matrices[WIDTH_SLOTS],
-			uint64_t layers[WIDTH_SLOTS])
+			uint64_t layers[WIDTH_SLOTS], uint64_t *a4nx_out)
 {
 	const char *kinds[EXL3_DESCRIPTOR_MATRIX_KINDS];
 	for (uint32_t kind = 0; kind < EXL3_DESCRIPTOR_MATRIX_KINDS; kind++)
@@ -479,6 +553,7 @@ static bool widths_hold(struct reading *reading, struct json_value widths,
 			{ NULL, 0, 0 }
 		};
 		uint64_t in_layer[WIDTH_SLOTS] = { 0 };
+		uint32_t held_codebooks[EXL3_DESCRIPTOR_MATRIX_KINDS] = { 0 };
 		if (!members_of(reading, value, field, kinds,
 				EXL3_DESCRIPTOR_MATRIX_KINDS, counted))
 			return false;
@@ -492,13 +567,25 @@ static bool widths_hold(struct reading *reading, struct json_value widths,
 					  given) ||
 			    !pack_widths(reading, pack, model,
 					 &model->matrices[kind],
-					 (uint32_t)layer, held) ||
+					 (uint32_t)layer, held,
+					 &held_codebooks[kind]) ||
 			    !counts_equal(reading, kind_field, given, held,
 					  "the pack holds"))
 				return false;
-			for (uint32_t slot = 0; slot < WIDTH_SLOTS; slot++)
+			for (uint32_t slot = 0; slot < WIDTH_SLOTS; slot++) {
 				in_layer[slot] += held[slot];
+				*a4nx_out +=
+					held_codebooks[kind] ==
+							1u << (uint32_t)EXL3_CODEBOOK_A4NX ?
+						held[slot] :
+						0u;
+			}
 		}
+		char layer_key[FIELD_BYTES];
+		(void)snprintf(layer_key, sizeof(layer_key), "%" PRIu64, layer);
+		if (!codebooks_hold(reading, codebooks, kinds, layer_key,
+				    held_codebooks))
+			return false;
 		uint32_t layer_width = MIXED_SLOT, layer_widths = 0;
 		for (uint32_t slot = NARROWEST_BITS_X2; slot < WIDTH_SLOTS;
 		     slot++) {
@@ -634,7 +721,7 @@ MUST_CHECK static bool file_read(struct reading *reading, const char *path,
 /* quality: none (only with the opt-in), established by a reference, or recorded by a capture whose digest holds; its
  * words for the startup line */
 static bool quality_holds(struct reading *reading, struct json_value quality,
-			  const char *map, bool admits_unrated,
+			  const char *map, enum exl3_map_admission admission,
 			  char words[QUALITY_WORDS_BYTES])
 {
 	struct json_value values[QUALITY_MEMBERS] = { { NULL, 0, 0 } },
@@ -664,7 +751,7 @@ static bool quality_holds(struct reading *reading, struct json_value quality,
 	if (!members_of(reading, quality, "quality", quality_names[status],
 			status + 1u, values))
 		return false;
-	if (status == QUALITY_NONE && !admits_unrated)
+	if (status == QUALITY_NONE && admission == EXL3_MAP_RATED)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
 			"quality none: no NLL/PPL capture or qualification covers the map %s, which "
@@ -672,9 +759,13 @@ static bool quality_holds(struct reading *reading, struct json_value quality,
 			" (no quality claim)",
 			map);
 	if (status == QUALITY_NONE) {
-		(void)snprintf(words, QUALITY_WORDS_BYTES,
-			       "none (" EXL3_DESCRIPTOR_OPT_IN
-			       ": no quality claim)");
+		(void)snprintf(
+			words, QUALITY_WORDS_BYTES, "%s",
+			admission == EXL3_MAP_A4NX_SPLIT ?
+				"none in the descriptor (GPU split tp4_a4nx's own choice: its measured quality "
+				"in anemone help axes)" :
+				"none (" EXL3_DESCRIPTOR_OPT_IN
+				": no quality claim)");
 		return true;
 	}
 	char field[FIELD_BYTES], record[PATH_MAX], named[QUALITY_WORDS_BYTES];
@@ -713,7 +804,7 @@ static bool descriptor_holds(struct reading *reading,
 			     const struct pack_record *pack,
 			     const struct exl3_descriptor_model *model,
 			     const char *tables, uint64_t table_byte_count,
-			     bool admits_unrated)
+			     enum exl3_map_admission admission)
 {
 	struct json_value document = { NULL, 0, 0 }, key = { NULL, 0, 0 },
 			  value = { NULL, 0, 0 };
@@ -737,11 +828,15 @@ static bool descriptor_holds(struct reading *reading,
 		return refuse(reading, STATUS_INVALID_ARGUMENT,
 			      "the descriptor has no format_version");
 	if (!decimal_of(version.text, version.begin, version.end, &number) ||
-	    number != FORMAT_VERSION)
-		return refuse(reading, STATUS_UNSUPPORTED,
-			      "format_version is %.*s: this build reads %u",
-			      shown_bytes(version), shown(version),
-			      FORMAT_VERSION);
+	    (number != FORMAT_VERSION && number != MUL1_FORMAT_VERSION))
+		return refuse(
+			reading, STATUS_UNSUPPORTED,
+			"format_version is %.*s: this build reads %u and %u",
+			shown_bytes(version), shown(version),
+			MUL1_FORMAT_VERSION, FORMAT_VERSION);
+	/* version 1 has every member but codebooks */
+	const uint32_t root_count = number == FORMAT_VERSION ? ROOT_MEMBERS :
+							       ROOT_CODEBOOKS;
 	const struct pack_header *const header = pack_header_of(pack);
 	struct json_value root[ROOT_MEMBERS] = { { NULL, 0, 0 } },
 			  map_values[MAP_MEMBERS] = { { NULL, 0, 0 } },
@@ -755,7 +850,7 @@ static bool descriptor_holds(struct reading *reading,
 	(void)snprintf(codebook_text, sizeof(codebook_text), "0x%08" PRIX32,
 		       (uint32_t)EXL3_MUL1_MULTIPLIER);
 	if (!members_of(reading, document, "the descriptor", root_names,
-			ROOT_MEMBERS, root) ||
+			root_count, root) ||
 	    !members_of(reading, root[ROOT_MAP], "map", map_names, MAP_MEMBERS,
 			map_values) ||
 	    !whole_is(reading, map_values[MAP_LOGICAL_BYTES],
@@ -799,19 +894,22 @@ static bool descriptor_holds(struct reading *reading,
 		return false;
 	uint64_t matrices[WIDTH_SLOTS] = { 0 }, layers[WIDTH_SLOTS] = { 0 },
 		 given[WIDTH_SLOTS] = { 0 }, given_layers[WIDTH_SLOTS] = { 0 };
-	uint64_t exl3_matrices = 0;
+	uint64_t exl3_matrices = 0, a4nx_matrices = 0;
 	for (uint32_t tensor = 0; tensor < header->tensor_count; tensor++)
-		exl3_matrices += pack_tensors_of(pack)[tensor].weight_format ==
-						 WEIGHT_FORMAT_EXL3 ?
-					 1u :
-					 0u;
+		exl3_matrices +=
+			exl3_format_is_trellis(
+				(enum weight_format_code)pack_tensors_of(
+					pack)[tensor]
+					.weight_format) ?
+				1u :
+				0u;
 	const uint64_t routed = (uint64_t)model->layers *
 				model->experts_per_layer *
 				EXL3_DESCRIPTOR_MATRIX_KINDS;
 	char quality_words[QUALITY_WORDS_BYTES];
 	if (!experts_hold(reading, root[ROOT_EXPERTS], model) ||
-	    !widths_hold(reading, root[ROOT_WIDTHS], pack, model, matrices,
-			 layers) ||
+	    !widths_hold(reading, root[ROOT_WIDTHS], root[ROOT_CODEBOOKS], pack,
+			 model, matrices, layers, &a4nx_matrices) ||
 	    (exl3_matrices != routed &&
 	     !refuse(reading, STATUS_INVALID_ARGUMENT,
 		     "the pack holds %" PRIu64
@@ -827,9 +925,24 @@ static bool descriptor_holds(struct reading *reading,
 			  "widths_summary.layers", given_layers) ||
 	    !counts_equal(reading, "widths_summary.layers", given_layers,
 			  layers, "widths") ||
-	    !quality_holds(reading, root[ROOT_QUALITY], map, admits_unrated,
+	    !quality_holds(reading, root[ROOT_QUALITY], map, admission,
 			   quality_words))
 		return false;
+	/* A4NX: no quality is established or recorded for it yet, whatever the descriptor says */
+	if (a4nx_matrices != 0 && admission == EXL3_MAP_RATED)
+		return refuse(
+			reading, STATUS_UNSUPPORTED,
+			"the map holds %" PRIu64
+			" A4NX matrices, served only with " EXL3_DESCRIPTOR_OPT_IN
+			" (no quality claim yet) or on its own GPU split, --placement=tp4_a4nx",
+			a4nx_matrices);
+	/* tp4_a4nx: an A4NX map only */
+	if (a4nx_matrices == 0 && admission == EXL3_MAP_A4NX_SPLIT)
+		return refuse(
+			reading, STATUS_UNSUPPORTED,
+			"GPU split tp4_a4nx serves an A4NX map, and %s holds no A4NX matrix: serve it on "
+			"--placement=tp4_exl3",
+			map);
 	char widths_words[WIDTHS_TEXT_BYTES] = "",
 	     sidecar_digest[DIGEST_DIGITS + 1u];
 	size_t used = 0;
@@ -848,11 +961,17 @@ static bool descriptor_holds(struct reading *reading,
 				0u;
 	}
 	digest_text(file->digest, sidecar_digest);
+	/* the A4NX matrices, when any: a mul1 map's line as before */
+	char a4nx_words[FIELD_BYTES] = "";
+	if (a4nx_matrices != 0)
+		(void)snprintf(a4nx_words, sizeof(a4nx_words),
+			       ", A4NX matrices %" PRIu64, a4nx_matrices);
 	(void)fprintf(
 		stderr,
-		"exl3 descriptor: %s sha256 %s: %s, %.*s, widths %s, quality %s\n",
+		"exl3 descriptor: %s sha256 %s: %s, %.*s, widths %s%s, quality %s\n",
 		reading->path, sidecar_digest, model->model_type,
-		(int)source.count, source.data, widths_words, quality_words);
+		(int)source.count, source.data, widths_words, a4nx_words,
+		quality_words);
 	return true;
 }
 
@@ -861,7 +980,7 @@ static bool descriptor_holds(struct reading *reading,
 static bool absent_holds(struct reading *reading,
 			 const struct pack_header *header,
 			 const struct exl3_descriptor_model *model,
-			 bool admits_unrated)
+			 enum exl3_map_admission admission)
 {
 	const char *name = NULL;
 	for (uint32_t index = 0;
@@ -871,7 +990,14 @@ static bool absent_holds(struct reading *reading,
 		    model->established[index].file_byte_count ==
 			    header->file_byte_count)
 			name = model->established[index].name;
-	if (name == NULL && !admits_unrated)
+	if (admission == EXL3_MAP_A4NX_SPLIT)
+		return refuse(
+			reading, STATUS_UNSUPPORTED,
+			"none here: GPU split tp4_a4nx serves an A4NX map by its descriptor, which counts its A4NX "
+			"matrices (the pack, header digest %" PRIu64
+			", is no A4NX map it knows)",
+			header->header_digest);
+	if (name == NULL && admission == EXL3_MAP_RATED)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
 			"none here, and the pack (header digest %" PRIu64
@@ -899,7 +1025,7 @@ result_status exl3_descriptor_check(const char *map_path,
 				    const struct exl3_descriptor_model *model,
 				    const char *tables,
 				    uint64_t table_byte_count,
-				    bool admits_unrated)
+				    enum exl3_map_admission admission)
 {
 	if (map_path == NULL || pack == NULL || model == NULL ||
 	    model->model_type == NULL || model->expert_tensor_name == NULL ||
@@ -926,7 +1052,7 @@ result_status exl3_descriptor_check(const char *map_path,
 	if (lstat(sidecar, &link) != 0 &&
 	    (errno == ENOENT || errno == ENAMETOOLONG))
 		return absent_holds(&reading, pack_header_of(pack), model,
-				    admits_unrated) ?
+				    admission) ?
 			       STATUS_OK :
 			       reading.status;
 	struct file_bytes file = { NULL, 0, { 0 } };
@@ -944,7 +1070,7 @@ result_status exl3_descriptor_check(const char *map_path,
 		(void)refuse(&reading, STATUS_OUT_OF_MEMORY,
 			     "has no memory to be checked in");
 	else if (!descriptor_holds(&reading, &file, map, pack, model, tables,
-				   table_byte_count, admits_unrated) &&
+				   table_byte_count, admission) &&
 		 reading.status == STATUS_OK)
 		reading.status = STATUS_INVALID_ARGUMENT;
 	free(reading.scratch.bytes);

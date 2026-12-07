@@ -150,6 +150,8 @@ struct ds41f_plan {
 	uint32_t host_expert_count[DS41F_WALK_LAYERS];
 	uint32_t exl3_bits
 		[DS41F_WALK_LAYERS]; /* zero for original-format routed weights */
+	uint32_t exl3_codebook
+		[DS41F_WALK_LAYERS]; /* of an EXL3 layer: enum exl3_codebook (mul1 0, A4NX 1) */
 	bool expert_folds_admitted
 		[DS41F_WALK_LAYERS]; /* every resident expert scale passed at relaxed load */
 	uint64_t pool_session_bytes[DS41F_WALK_LAYERS]; /* of a source; else 0 */
@@ -159,7 +161,8 @@ struct ds41f_plan {
 	uint32_t embedding_card;
 	uint32_t result_card;
 	uint32_t card_count;
-	uint32_t reserved_zero;
+	uint32_t pool_records; /* 1: each pool entry the reference's FP4 record (--attention_pool_fp4), of
+                                                   DS41F_POOL_ENTRY_BYTES; 0: its FP16 row */
 	struct ds41f_model_vision vision;
 	struct ds41f_original_head original_head;
 	/* every TP plan's (its stages', so its canonical's and views'): the arrays ds41f_array_rows narrows hold a

@@ -3,6 +3,7 @@
  * ds41f_tp_layer_plan.c: the TP2 layer plans.
  */
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "ds41f_tp_layer.h"
@@ -102,7 +103,8 @@ MUST_CHECK result_status ds41f_tp2_tensor_find(
 		struct tensor_shard_description selected = description;
 		if (rank_count == DS41F_TP4_RANKS &&
 		    (!balanced_shards ||
-		     source->weight_format == WEIGHT_FORMAT_EXL3)) {
+		     exl3_format_is_trellis(
+			     (enum weight_format_code)source->weight_format))) {
 			const uint32_t first =
 				rank / DS41F_TP2_RANKS *
 					(DS41F_TP4_SMALL_INNER +
@@ -161,6 +163,12 @@ result_status ds41f_tp2_layer_choices_create(
 		return STATUS_INVALID_ARGUMENT;
 	result_status status = ds41f_model_check(pack);
 	status = status == STATUS_OK ? ds41f_limits_check(limits) : status;
+	if (status == STATUS_OK && ds41f_attention_pool_fp4 != 0) {
+		LOG_ERROR(
+			"%s: --attention_pool_fp4=1 on a TP split, which keeps FP16 pool entries (PP5 alone)",
+			"the TP2 layer plans");
+		status = STATUS_UNSUPPORTED;
+	}
 	struct ds41f_tp2_layer_plan *const result =
 		status == STATUS_OK ? calloc(1, sizeof(*result)) : NULL;
 	struct ds41f_tp2_pending_tensor *const pending =

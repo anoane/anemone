@@ -2,15 +2,15 @@
 # Axis table: DeepSeek-V4.1-Flash
 
 Generated from `tools/cli/axes.json` (the engine's sections) and `tools/models/deepseek_v41_flash/cli/axes.json` (the model's) by `tools/cli/generate_axes.py`.
-Registry SHA256: `3624e1074c21606080162228b98ba4f4219ba0ba425bd6a3a90fe7ccb18f425b` (engine), `5428ca80f03fb51b0ac72e6e89a22c9abf8b55819f44aa5d4a1fa4e1a66f5550` (model).
+Registry SHA256: `3624e1074c21606080162228b98ba4f4219ba0ba425bd6a3a90fe7ccb18f425b` (engine), `9c941016e9c1c6428436ab45aff5c27784e7ea11f25a56df394747e13536ff32` (model).
 
 The four axes and their domains are the engine's: [tools/cli/AXES.md](../../../cli/AXES.md).
 
 | Exactness tier | Error class | Current admission |
 | --- | --- | --- |
-| exact | Original weights: official-reference arithmetic on the admitted PP THIN serial M1 scope. EXL3: reference arithmetic (EXL3: not official-exact). | GPU split PP5: the original_reference_serial_m1 recipe; GPU split TP4_PRO: holds exact; GPU split TP4_EXL3: the exl3_exact_shaping recipe. |
+| exact | Original weights: official-reference arithmetic on the admitted PP THIN serial M1 scope. EXL3: reference arithmetic (EXL3: not official-exact). | GPU split PP5: the original_reference_serial_m1 recipe; GPU split TP4_PRO: holds exact; GPU split TP4_EXL3: the exl3_exact_shaping recipe; GPU split TP4_A4NX: holds exact. |
 | balanced | Each GPU split composes its base (its measured route's knobs over the raw engine defaults: draft-only, and on TP4_EXL3 relaxed numerics with the BF16 wire) with the measured knob set of each selected axis value; every set is same-bits or draft-only, so balanced adds no lossy arithmetic. Exact/EXL3 contracts are unchanged. | Current-arithmetic knob sets per GPU split; scope below. |
-| fast | A fast tuple equals its balanced tuple while the fast set is empty. Additional lossy arithmetic is opt-in and needs paired numerical and whole-workload receipts. | Additional lossy routes are held: no admitted empirical error budget or complete paired numerical/whole-workload receipts. This hold does not prohibit identical non-lossy balanced plans. |
+| fast | A fast tuple is its balanced tuple and its GPU split's fast set. On PP5 the set is the pool's FP4 records (--attention_pool_fp4=1, lossy with a measured loss) and, under focus=prefill, a layout that spends the memory they free; TP4_PRO and TP4_EXL3 have none. Other lossy arithmetic is opt-in and needs paired numerical and whole-workload receipts. | Additional lossy routes are held: no admitted empirical error budget or complete paired numerical/whole-workload receipts. This hold does not prohibit identical non-lossy balanced plans. |
 
 Each GPU split has its own table below. Original official-reference arithmetic is scoped to its
 admitted serial M1 recipe. EXL3 uses the label **reference arithmetic (EXL3: not official-exact)** when
@@ -20,7 +20,7 @@ compatible forms are qualified.
 - Original versus EXL3 is a weight-family admission condition, not a fifth preset axis. The runtime uses explicit placement or the existing PP5 default.
 - Explicit low-level knobs override inserted settings; ordinary validation still refuses invalid combinations. Overrides change the measured recipe.
 - All balanced choices retain current HC/current forms and add no new lossy arithmetic. A separate R component result is not a complete S official-error measurement.
-- Context and sessions are the user's: the raw defaults are 1M context per session (--context_tokens=1048576) and, on serve, --session_slots=max (the most sessions of that context that fit the cards, up to the split's served bound: TP4_PRO at most 6 sessions and 1.5M session tokens; refused when none fits, the context never shrunk), and no axis set pins either (9 Nov); only the exact reference recipes keep their own geometry (one session; PP5's at 512 tokens). Startup prints how many sessions fit at the context on every serve. Concurrency=balanced adds nothing. On TP4_EXL3, concurrency=multiple's BATCH set needs exactly --session_slots=8 on serve and otherwise runs the concurrency=balanced row. Original single-user decode is fastest on GPU split TP4_PRO at pipeline depth 2: pass --placement=tp4_pro. On PP5, concurrency=single is --rows=6 at the default depth 5 (r7c g3).
+- Context and sessions are the user's: the raw defaults are 1M context per session (--context_tokens=1048576) and, on serve, --session_slots=max (the most sessions of that context that fit the cards, up to the split's served bound: TP4_PRO at most 6 sessions and 1.5M session tokens; refused when none fits, the context never shrunk), and no axis set pins either (9 Nov); only the exact reference recipes keep their own geometry (one session; PP5's at 512 tokens). Startup prints how many sessions fit at the context on every serve. Concurrency=balanced adds nothing. On TP4_EXL3, concurrency=multiple's BATCH set applies on serve up to --session_slots=8 (max: the fit's count up to 8) and above it runs the concurrency=balanced row; a concurrency=balanced serve takes it where its thin fit resolves at most 8 sessions and BATCH fits at least as many and 2, then serves as many as BATCH fits (the command reruns once, before any weight loads). Original single-user decode is fastest on GPU split TP4_PRO at pipeline depth 2: pass --placement=tp4_pro. On PP5, concurrency=single is --rows=6 at the default depth 5 (r7c g3).
 - Balanced-code selection must maximize code among feasible choices: non-code margins and no-worse default Fraser median/worst/pause comparisons require same-epoch measurements.
 - The table holds one row per GPU split and full tuple. A partial selection fills each unset axis with balanced (concurrency with single under exact).
 - Seven-bucket entries are targets for the recorded scope; every unlisted bucket and every missing accuracy/capacity gate remains unqualified.
@@ -57,7 +57,7 @@ Weight family: original. Exact: the reference recipe `original_reference_serial_
 | category | balanced | (empty) | - | PP5 | default | default |
 | exactness | exact | `original_reference_serial_m1` (reference recipe) | The reference recipe's evidence: see Knob values. | PP5 | 1 | 1 |
 | exactness | balanced | (empty) | - | PP5 | default | default |
-| exactness | fast | (empty) | - | PP5 | default | default |
+| exactness | fast | `--attention_pool_fp4=1`; in place of focus=prefill's `--layout`: `--layout=vision: card 0; embedding: card 0; layers 0, 10..13, 27..28: card 0; layers 14..16, 23..26: card 1; layers 4, 17..22, 29: card 2; layers 1..3, 30..34: card 3; layers 5..9, 35..39: card 4; head: card 4; draft head: card 4` | The pool's FP4 records (--attention_pool_fp4=1) keep a pool entry in 288 bytes, not 1,024, so twice the 1M sessions fit; focus=prefill's PR layout spends it in Z8's place; R5 and L4 stay (a 12-session layout was slower from C4 up, R&D build). PP5 at 1M, 2 Dec 2026, v0.0.9-beta in brackets: fast 12 sessions (6), all at once 456.8 tok/s; focus=prefill 8, 1M prefill 6,558 tok/s (4,377); concurrency=multiple 12 (6), C8 455.5 tok/s (398.5). Cells: the release notes. Measured loss: PP5 with 6 rows, R&D build of the same storage (30 Nov 2026): the 435-case golden corpus (66,409 positions) against FP16 pools dNLL +0.00029 (standard error 0.00050), top-1 595 gained and 581 lost, KL to the exact reference -0.00006 (0.00027): at noise; at 1M context the next 2,048 true tokens of five documents (8,704 positions) +0.0044 nats a token (2.1 to 2.4 standard errors, about +0.4 % perplexity), most on unseen prose and code; a 1M needle set found 5 of 5 in the highest slot. | PP5 | default | default |
 | concurrency | single | `--rows=6` | r7c g3: PP5 at the default pipeline depth 5 with 8 serving slots and 6 rows, the fastest C1 decode arm in every genre (+1.5-1.6 % over g1), outputs identical (decision G). The measurement's --session_slots=8 is not inserted (9 Nov: context is the user's choice and sessions are as many as fit): the raw default --session_slots=max keeps the multi-session pipeline depth 5. | PP5 | default | default |
 | concurrency | multiple | `original_pp_depth8` without `--prefix_reuse`, `--session_slots`; yields `--draft_block`, `--draft_positions`, `--draft_policy`, `--draft_session_acceptance`, `--layout` where another set gives them | PP5 at pipeline depth 8 with 8 serving slots: S10 gxf_s10_original_multiple, C1-C8 in three genres, against depth 5 in S07 (recipe original_pp_depth8). --prefix_reuse=0 pinned the measurement protocol and is dropped (r6a: no cell loses beyond spread). The recipe yields its draft block, depth, policy and session acceptance (block 5, depth 5, fixed policy 0, acceptance 0) to category=code and focus=decode: its measured values run wherever those sets give none. The fixed policy is no CLI default (the Original placements default to the cost-priced depth), so a dropped policy would change every other row. The recipe's --session_slots=8 is dropped too (9 Nov): the row serves as many sessions as fit at the context (the raw default max: 6 at 1M on v0.0.4-alpha, measured 17 Nov 2026 by a plain default serve), at pipeline depth 8; unmeasured above and below 8 until U6. | PP5 | 8 (generate 2) | default |
 | concurrency | balanced | (empty) | - | PP5 | default | default |
@@ -103,12 +103,34 @@ Weight family: exl3. Exact: the reference recipe `exl3_exact_shaping`, with conc
 | exactness | balanced | (empty) | - | TP4_EXL3 | default | default |
 | exactness | fast | (empty) | - | TP4_EXL3 | default | default |
 | concurrency | single | (empty) | - | TP4_EXL3 | default | default |
-| concurrency | multiple | `batch_adaptive` without `--draft_policy`, `--batch_core_once`, `--tp_draft_layers`, `--prefix_reuse`, `--batch_step_us`, `--session_slots`; on serve only at exactly `--session_slots=8` (otherwise the concurrency=balanced row) | BATCH, eight serving slots, measured row/verifier menu and step prices: S10 gxf_s10_adaptive_multiple (recipe batch_adaptive). Draft policy (CLI 2 on BATCH) and the step prices belong to category (the CLI adds the step menu to a measured serve BATCH plan by itself; generate's BATCH argv takes no price on category=balanced, a known difference from the 19500 of a development build of 8 Nov 2026 accepted at the stage 3 review (D4), with no generate speed claim), layer drafting to focus; the BATCH core keeps its CLI value 3. --prefix_reuse=0 pinned the measurement protocol and is dropped. BATCH runs exactly 8 sessions, so on serve this set applies only where the final --session_slots is exactly 8 (given by the user, for example --context_tokens=65536 --session_slots=8, as measured); elsewhere the row runs its concurrency=balanced row, thin steps for as many sessions as fit, and startup prints how many fit (9 Nov). | TP4_EXL3 | 1 | default |
+| concurrency | multiple | `batch_adaptive` without `--draft_policy`, `--batch_core_once`, `--tp_draft_layers`, `--prefix_reuse`, `--batch_step_us`, `--session_slots`; on serve up to `--session_slots=8` (max: the fit's count up to it; above it the concurrency=balanced row, which takes this set where its thin fit resolves at most 8 sessions and the set fits at least as many and 2) | BATCH, eight serving slots, measured row/verifier menu and step prices: S10 gxf_s10_adaptive_multiple (recipe batch_adaptive). Draft policy (CLI 2 on BATCH) and the step prices belong to category (the CLI adds the step menu to a measured serve BATCH plan by itself; generate's BATCH argv takes no price on category=balanced, a known difference from the 19500 of a development build of 8 Nov 2026 accepted at the stage 3 review (D4), with no generate speed claim), layer drafting to focus; the BATCH core keeps its CLI value 3. --prefix_reuse=0 pinned the measurement protocol and is dropped. BATCH runs at most 8 sessions (its round table; 2 Dec 2026, replacing the 9 Nov rule of exactly 8 as measured at --context_tokens=65536 --session_slots=8): on serve this set applies up to --session_slots=8, max (the default) taking the fit's count up to 8; above 8 the row runs its concurrency=balanced row, thin steps for as many sessions as fit. A concurrency=balanced serve takes this set where its thin fit resolves at most 8 sessions and BATCH fits at least as many and 2, serving as many as BATCH fits (cli_run.c), and startup prints how many fit. | TP4_EXL3 | 1 | default |
 | concurrency | balanced | (empty) | - | TP4_EXL3 | default | default |
 | focus | balanced | (empty) | - | TP4_EXL3 | default | default |
 | focus | ttft | (empty) | - | TP4_EXL3 | default | default |
 | focus | decode | `--tp_draft_layers=1`; needs concurrency=single/multiple/balanced | Layer drafting: S06/d71cd05 true THIN at 65536, only layers 0->1: code +12.0 %, prose +2.9 %, structured +1.6 % C1 decode, Fraser median +5.85 ms, so decode only; S10 thin_full_layers +12.15 % code. It needs the BF16 wire and draft shards of the single or multiple set. | TP4_EXL3 | default | default |
 | focus | prefill | (empty) | - | TP4_EXL3 | default | default |
+
+### GPU split TP4_A4NX
+
+Weight family: exl3. Exact: held. Base (from `thin_fixed_a4nx`, for each knob no selected set gives): `--tp_wire_bf16=1` `--rows=8` `--wide_rows=2048` `--prefill_cone=1` `--pipeline_steps=2` `--step_graphs=1` `--speculative=2` `--draft_positions=5` `--exl3_tc_moe=1` `--tp_head_mma=1` `--tp_trunk_mma=1` `--tp_ordered_wide=1` `--tp_head_shards=1` `--tp_head_stream=1` `--tp_draft_shards=1` `--draft_learned_acceptance=0` `--draft_session_acceptance=0` `--draft_base_us=12700` `--draft_tail_us=2200` `--draft_row_us=2700` `--exl3_tc_product_blocks=0` `--tp_decode_round_once=0`. TP4_A4NX's thin route: TP4_EXL3's measured THIN recipe on the A4NX map with I8X2 operands (the split's own defaults), without the knobs category and focus own and the protocol pins (2 Dec 2026).
+
+| Axis | Value | Knob set | Evidence | GPU split (`--placement`) | Pipeline depth (`--pipeline_steps`) | Serving slots (`--session_slots`) |
+| --- | --- | --- | --- | --- | --- | --- |
+| category | code | `--draft_policy=0` | As on TP4_EXL3 (its evidence there), on the A4NX map: Fixed draft prices on BATCH: S10 batch_fixed against batch_adaptive gives code C1/C2/C4/C8 265.9/296.8/377.4/469.5 against 224.2/278.3/359.3/433.0 tok/s, while prose loses, so code only. On one-slot THIN policy 0 is also the CLI value. The BATCH core is left at its CLI value 3 on every BATCH tuple (isolated core 2/3 text gates: code/prose C8 +0.53/+1.12 %). | TP4_A4NX | default | default |
+| category | prose | `--batch_step_us=19500,21500,28600,30000,32000,39000,46000,58000`; only with concurrency=multiple | As on TP4_EXL3 (its evidence there), on the A4NX map: BATCH step prices (batch_adaptive's menu; generate's one price) with the CLI's rate policy on BATCH, as every prose and structured BATCH tuple ran before the per-split tables. Only with concurrency=multiple: THIN and the raw split have no BATCH programs to price. Per-split x3 (a development build of 8 Nov 2026, code/balanced/multiple/decode, the menu with fixed prices against none): C4 -6.57 %, C8 -6.40 % aggregate decode beyond spread, TTFT flat, outputs identical, so code keeps no menu and category=balanced holds none (where no policy is given, the CLI adds this same menu to a measured BATCH plan by itself, cli_options.c). | TP4_A4NX | default | default |
+| category | structured | `--batch_step_us=19500,21500,28600,30000,32000,39000,46000,58000`; only with concurrency=multiple | As on TP4_EXL3 (its evidence there), on the A4NX map: BATCH step prices (batch_adaptive's menu; generate's one price) with the CLI's rate policy on BATCH, as every prose and structured BATCH tuple ran before the per-split tables. Only with concurrency=multiple: THIN and the raw split have no BATCH programs to price. Per-split x3 (a development build of 8 Nov 2026, code/balanced/multiple/decode, the menu with fixed prices against none): C4 -6.57 %, C8 -6.40 % aggregate decode beyond spread, TTFT flat, outputs identical, so code keeps no menu and category=balanced holds none (where no policy is given, the CLI adds this same menu to a measured BATCH plan by itself, cli_options.c). | TP4_A4NX | default | default |
+| category | vision | HELD | Vision-axis selection awaits a vision benchmark and applicable runtime/identity evidence. | TP4_A4NX | - | - |
+| category | balanced | (empty) | - | TP4_A4NX | default | default |
+| exactness | exact | HELD | GPU split TP4_A4NX has no reference recipe: the A4NX map is a lossy, fast map (golden 435 at R=6: top-1 93.89 %, PPL 1.0996x of exact); the exact EXL3 shaping runs on GPU split TP4_EXL3. | TP4_A4NX | - | - |
+| exactness | balanced | (empty) | - | TP4_A4NX | default | default |
+| exactness | fast | (empty) | - | TP4_A4NX | default | default |
+| concurrency | single | (empty) | - | TP4_A4NX | default | default |
+| concurrency | multiple | `batch_adaptive_a4nx` without `--draft_policy`, `--batch_core_once`, `--tp_draft_layers`, `--prefix_reuse`, `--batch_step_us`, `--session_slots`; on serve up to `--session_slots=8` (max: the fit's count up to it; above it the concurrency=balanced row, which takes this set where its thin fit resolves at most 8 sessions and the set fits at least as many and 2) | BATCH on the A4NX map (batch_adaptive_a4nx), up to 8 sessions as on TP4_EXL3: the concurrency=balanced default reruns with it where its thin fit resolves at most 8 sessions and BATCH fits at least as many and 2 (2 Dec 2026). | TP4_A4NX | 1 | default |
+| concurrency | balanced | (empty) | - | TP4_A4NX | default | default |
+| focus | balanced | (empty) | - | TP4_A4NX | default | default |
+| focus | ttft | (empty) | - | TP4_A4NX | default | default |
+| focus | decode | `--tp_draft_layers=1`; needs concurrency=single/multiple/balanced | As on TP4_EXL3 (its evidence there), on the A4NX map: Layer drafting: S06/d71cd05 true THIN at 65536, only layers 0->1: code +12.0 %, prose +2.9 %, structured +1.6 % C1 decode, Fraser median +5.85 ms, so decode only; S10 thin_full_layers +12.15 % code. It needs the BF16 wire and draft shards of the single or multiple set. | TP4_A4NX | default | default |
+| focus | prefill | (empty) | - | TP4_A4NX | default | default |
 
 
 ## Retained route proposals
@@ -223,6 +245,8 @@ that differs from the serve value follows in parentheses.
 | `original_pp_structured0` | PP5 | 5 (generate 1) | 8 |
 | `engram_disk_held` | default | default | default |
 | `exl3_exact_shaping` | TP4_EXL3 | default | 1 |
+| `thin_fixed_a4nx` | TP4_A4NX | 2 | 1 |
+| `batch_adaptive_a4nx` | TP4_A4NX | 1 | 8 |
 
 ## Knob values
 
@@ -1694,6 +1718,217 @@ Generate base:
 
 The per-split q4 run of 8 Nov 2026 on arms on_a/on_d: `--placement=tp4_exl3 --speculative=2 --rows=8` at pipeline depth 1 and 1 serving slot, exact numerics and FP32 wire, 158.13/117.18/85.76 tok/s structured/code/prose C1, TTFT p50 26.0/35.9/35.4 ms, the pair self-consistent and outputs recorded. --numerics=exact, --tp_wire_bf16=0 and --session_slots=1 are the split's raw defaults, stated so exact never inherits relaxed arithmetic.
 
+### thin_fixed_a4nx
+
+TP4_A4NX (2 Dec 2026): THIN with fixed full draft depth five, one serving slot and 2048-row prefill. Canonical sharded THIN head and draft-head strategy. On the A4NX map, its own GPU split.
+
+GPU split: TP4_A4NX. Pipeline depth: 2. Serving slots: 1.
+
+Numerical class: `draft_only`. Declared lossy knobs: none.
+
+Each line below is one argv token; embedded spaces and semicolons stay in that token.
+
+Serve base:
+
+```text
+--placement=tp4_a4nx
+--numerics=relaxed
+--cmp_order=reference
+--tp_wire_bf16=1
+--rows=8
+--wide_rows=2048
+--full_steps=1
+--prefill_cone=1
+--chunks_in_flight=1
+--pipeline_steps=2
+--step_graphs=1
+--speculative=2
+--draft_block=5
+--draft_positions=5
+--exl3_tc_moe=1
+--tp_head_mma=1
+--tp_trunk_mma=1
+--tp_ordered_wide=1
+--card_memory_kept_free_mib=0
+--draft_policy=0
+--tp_head_shards=1
+--tp_head_stream=1
+--tp_draft_shards=1
+--tp_draft_layers=0
+--draft_learned_acceptance=0
+--draft_session_acceptance=0
+--batch_plan_ties=0
+--draft_base_us=12700
+--draft_tail_us=2200
+--draft_row_us=2700
+--exl3_tc_product_blocks=0
+--tp_decode_round_once=0
+--official_hc_rows=0
+--batch_core_once=2
+```
+
+Serve additions:
+
+```text
+--session_slots=1
+--prefix_reuse=0
+```
+
+Generate base:
+
+```text
+--placement=tp4_a4nx
+--numerics=relaxed
+--cmp_order=reference
+--tp_wire_bf16=1
+--rows=8
+--wide_rows=2048
+--full_steps=1
+--prefill_cone=1
+--chunks_in_flight=1
+--pipeline_steps=2
+--step_graphs=1
+--speculative=2
+--draft_block=5
+--draft_positions=5
+--exl3_tc_moe=1
+--tp_head_mma=1
+--tp_trunk_mma=1
+--tp_ordered_wide=1
+--card_memory_kept_free_mib=0
+--draft_policy=0
+--tp_head_shards=1
+--tp_head_stream=1
+--tp_draft_shards=1
+--tp_draft_layers=0
+--draft_learned_acceptance=0
+--draft_session_acceptance=0
+--batch_plan_ties=0
+--draft_base_us=12700
+--draft_tail_us=2200
+--draft_row_us=2700
+--exl3_tc_product_blocks=0
+--tp_decode_round_once=0
+--official_hc_rows=0
+--batch_core_once=2
+```
+
+TP4_EXL3's thin_fixed on the A4NX map with I8X2 (1-2 Dec 2026): startup fit 4 sessions at 1M (the 2.9 bpw map 1); one 1M needle found, 1M prefill 3,881 tok/s, 1M decode 10.0 ms/token; 4x1M (thin) first turns 1,057 s, decode 100.8 tok/s in all, needles 4/4; Fraser C1 241.7, C4 214.0 tok/s at 1M; T=0 C1/C4 texts equal auto-BATCH's and explicit BATCH's 17/17. the A4NX map (codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw @ 2aaf191c; its descriptor's quality none) with I8X2 decode operands (--exl3_tc_form=1, the split's default), lossy against TP4_EXL3's 2.9 bpw map: golden 435 at R=6 on TP4 (1 Dec 2026, full reference): top-1 62,353/66,409 (93.89 %), NLL 0.169101, PPL 1.184240 (1.0996x of exact 1.076975), KL mean 0.09370, RMS logit delta 1.0268; 2.9 bpw: 96.20 %, PPL 1.0446x of exact; I8X2 against FP16 operands on release54 at R=6: NLL 0.159080 against 0.159054, top-1 94.31 % against 94.35 %.
+
+### batch_adaptive_a4nx
+
+TP4_A4NX (2 Dec 2026): BATCH with the measured row/verifier menu and adaptive draft prices. On the A4NX map, its own GPU split.
+
+GPU split: TP4_A4NX. Pipeline depth: 1. Serving slots: 8.
+
+Numerical class: `same_bits`. Declared lossy knobs: none.
+
+Each line below is one argv token; embedded spaces and semicolons stay in that token.
+
+Serve base:
+
+```text
+--placement=tp4_a4nx
+--numerics=relaxed
+--cmp_order=reference
+--tp_wire_bf16=1
+--rows=8
+--wide_rows=1024
+--full_steps=1
+--prefill_cone=1
+--chunks_in_flight=1
+--pipeline_steps=1
+--step_graphs=1
+--exl3_tc_moe=1
+--tp_head_mma=1
+--tp_trunk_mma=1
+--tp_ordered_wide=1
+--tp_head_shards=1
+--tp_head_stream=1
+--tp_draft_shards=1
+--tp_draft_layers=1
+--speculative=2
+--draft_block=5
+--draft_positions=5
+--draft_learned_acceptance=1
+--draft_base_us=13000
+--draft_tail_us=0
+--draft_row_us=1200
+--tp_split_least_rows=512
+--card_memory_kept_free_mib=0
+--batch_rows=8,8,12,12,16,24,32,48
+--batch_verifiers=1,2,2,4,4,4,8,8
+--batch_wide_head=1
+--batch_draft_rows=1
+--batch_step_us=19500,21500,28600,30000,32000,39000,46000,58000
+--draft_policy=2
+--batch_core_once=2
+--draft_session_acceptance=0
+--batch_plan_ties=0
+--exl3_tc_product_blocks=0
+--tp_decode_round_once=0
+--official_hc_rows=0
+```
+
+Serve additions:
+
+```text
+--session_slots=8
+--prefill_first=1
+--prefix_reuse=0
+--prefill_decode_rows=1024
+--prefill_decode_rounds=1
+--prefill_decode_waiters=0
+--prefill_order=3
+```
+
+Generate base:
+
+```text
+--placement=tp4_a4nx
+--numerics=relaxed
+--cmp_order=reference
+--tp_wire_bf16=1
+--rows=8
+--wide_rows=1024
+--full_steps=1
+--prefill_cone=1
+--chunks_in_flight=1
+--pipeline_steps=1
+--step_graphs=1
+--exl3_tc_moe=1
+--tp_head_mma=1
+--tp_trunk_mma=1
+--tp_ordered_wide=1
+--tp_head_shards=1
+--tp_head_stream=1
+--tp_draft_shards=1
+--tp_draft_layers=1
+--speculative=2
+--draft_block=5
+--draft_positions=5
+--draft_learned_acceptance=1
+--draft_base_us=13000
+--draft_tail_us=0
+--draft_row_us=1200
+--tp_split_least_rows=512
+--card_memory_kept_free_mib=0
+--batch_rows=8
+--batch_verifiers=1
+--batch_wide_head=1
+--batch_draft_rows=1
+--batch_step_us=19500
+--draft_policy=2
+--batch_core_once=2
+--draft_session_acceptance=0
+--batch_plan_ties=0
+--exl3_tc_product_blocks=0
+--tp_decode_round_once=0
+--official_hc_rows=0
+```
+
+TP4_EXL3's batch_adaptive on the A4NX map with I8X2 (1-2 Dec 2026): at 64K x 8 C1 code/structured/prose 272.6/372.2/196.3 tok/s, C8 aggregate 741.7/990.5/593.2, cold nine 3,401 tok/s; at 4x1M (the concurrency=balanced default reruns with this set) decode 245.6 tok/s in all against thin's 100.8, Fraser C4 354.7 against 214.0, C1 263.0 against 241.7, needles 4/4, step graphs 240 MiB a card; T=0 texts equal thin's 17/17. the A4NX map (codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw @ 2aaf191c; its descriptor's quality none) with I8X2 decode operands (--exl3_tc_form=1, the split's default), lossy against TP4_EXL3's 2.9 bpw map: golden 435 at R=6 on TP4 (1 Dec 2026, full reference): top-1 62,353/66,409 (93.89 %), NLL 0.169101, PPL 1.184240 (1.0996x of exact 1.076975), KL mean 0.09370, RMS logit delta 1.0268; 2.9 bpw: 96.20 %, PPL 1.0446x of exact; I8X2 against FP16 operands on release54 at R=6: NLL 0.159080 against 0.159054, top-1 94.31 % against 94.35 %.
+
 ## Cross-axis rules
 
 Five kinds of rule join the sets of one row; each is declared in axes.json and applied by the
@@ -1718,17 +1953,23 @@ Sets that apply only with values of another axis:
 
 - TP4_EXL3 category=prose: only with concurrency=multiple
 - TP4_EXL3 category=structured: only with concurrency=multiple
+- TP4_A4NX category=prose: only with concurrency=multiple
+- TP4_A4NX category=structured: only with concurrency=multiple
 
-Sets that apply on serve only at one serving slot count (elsewhere the row runs its
-concurrency=balanced row, and startup says how many sessions fit):
+Sets that apply on serve only up to one serving slot count (`--session_slots=max`, the default, is
+the fit's count up to it; above it the row runs its concurrency=balanced row, and startup says how
+many sessions fit). A concurrency=balanced serve of that split takes the set where its thin fit
+resolves at most that many sessions and the set fits at least as many and 2, then serves as many
+as the set fits (cli_run.c batch_auto_after_fit):
 
-- TP4_EXL3 concurrency=multiple: only at exactly `--session_slots=8`
+- TP4_EXL3 concurrency=multiple: up to `--session_slots=8`
+- TP4_A4NX concurrency=multiple: up to `--session_slots=8`
 
 Recipe knobs yielded to the axis that owns them:
 
 - PP5 concurrency=multiple (`original_pp_depth8`): `--draft_block`, `--draft_positions`, `--draft_policy`, `--draft_session_acceptance`, `--layout`
 
-Rows with an applied cap or floor: 36.
+Rows with an applied cap or floor: 60.
 - PP5 code/balanced/single/balanced: --draft_block 7 -> 5 (bounded by --rows=6 from concurrency=single); --draft_positions 7 -> 5 (bounded by --rows=6 from concurrency=single)
 - PP5 code/balanced/single/ttft: --draft_block 7 -> 5 (bounded by --rows=6 from concurrency=single); --draft_positions 7 -> 5 (bounded by --rows=6 from concurrency=single)
 - PP5 code/balanced/single/decode: --draft_block 7 -> 5 (bounded by --rows=6 from concurrency=single); --draft_positions 7 -> 5 (bounded by --rows=6 from concurrency=single)
@@ -1765,6 +2006,30 @@ Rows with an applied cap or floor: 36.
 - TP4_EXL3 balanced/fast/multiple/balanced: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
 - TP4_EXL3 balanced/fast/multiple/ttft: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
 - TP4_EXL3 balanced/fast/multiple/prefill: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX code/balanced/multiple/balanced: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX code/balanced/multiple/ttft: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX code/balanced/multiple/prefill: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX code/fast/multiple/balanced: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX code/fast/multiple/ttft: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX code/fast/multiple/prefill: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX prose/balanced/multiple/balanced: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX prose/balanced/multiple/ttft: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX prose/balanced/multiple/prefill: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX prose/fast/multiple/balanced: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX prose/fast/multiple/ttft: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX prose/fast/multiple/prefill: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX structured/balanced/multiple/balanced: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX structured/balanced/multiple/ttft: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX structured/balanced/multiple/prefill: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX structured/fast/multiple/balanced: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX structured/fast/multiple/ttft: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX structured/fast/multiple/prefill: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX balanced/balanced/multiple/balanced: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX balanced/balanced/multiple/ttft: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX balanced/balanced/multiple/prefill: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX balanced/fast/multiple/balanced: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX balanced/fast/multiple/ttft: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
+- TP4_A4NX balanced/fast/multiple/prefill: --tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)
 
 ## Inactive draft knobs
 
@@ -1834,190 +2099,190 @@ gates. A failed envelope returns the rule to a nonempty hold; the margin is not 
 
 ## Complete tuple map
 
-The map contains 540 rows: 3 GPU splits by 180 full tuples. Each cell names the axis values whose sets it inserts (raw: none). A held row inserts nothing.
+The map contains 720 rows: 4 GPU splits by 180 full tuples. Each cell names the axis values whose sets it inserts (raw: none). A held row inserts nothing.
 
-| Category | Exactness | Concurrency | Focus | PP5 | TP4_PRO | TP4_EXL3 | Seven-bucket targets |
+| Category | Exactness | Concurrency | Focus | PP5 | TP4_PRO | TP4_EXL3 | TP4_A4NX | Seven-bucket targets |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| code | exact | single | balanced | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, decode_accuracy |
-| code | exact | single | ttft | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, prefill_accuracy |
-| code | exact | single | decode | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, decode_accuracy |
-| code | exact | single | prefill | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, prefill_accuracy |
-| code | exact | multiple | balanced | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| code | exact | multiple | ttft | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| code | exact | multiple | decode | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| code | exact | multiple | prefill | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| code | exact | balanced | balanced | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| code | exact | balanced | ttft | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| code | exact | balanced | decode | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| code | exact | balanced | prefill | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| code | balanced | single | balanced | category=code+concurrency=single; draft_only | category=code; draft_only | category=code; draft_only | decode_accuracy, decode_fast |
-| code | balanced | single | ttft | category=code+concurrency=single; draft_only | category=code; draft_only | category=code; draft_only | prefill_accuracy, prefill_fast |
-| code | balanced | single | decode | category=code+concurrency=single+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | decode_accuracy, decode_fast |
-| code | balanced | single | prefill | category=code+concurrency=single+focus=prefill; draft_only | category=code; draft_only | category=code; draft_only | prefill_accuracy, prefill_fast |
-| code | balanced | multiple | balanced | category=code+concurrency=multiple; draft_only | held concurrency=multiple | category=code+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast |
-| code | balanced | multiple | ttft | category=code+concurrency=multiple; draft_only | held concurrency=multiple | category=code+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| code | balanced | multiple | decode | category=code+concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | category=code+concurrency=multiple+focus=decode; draft_only | throughput_accuracy, throughput_fast |
-| code | balanced | multiple | prefill | category=code+concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | category=code+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| code | balanced | balanced | balanced | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_accuracy, throughput_fast |
-| code | balanced | balanced | ttft | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| code | balanced | balanced | decode | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | throughput_accuracy, throughput_fast |
-| code | balanced | balanced | prefill | category=code+focus=prefill; draft_only | category=code; draft_only | category=code; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| code | fast | single | balanced | category=code+concurrency=single; draft_only | category=code; draft_only | category=code; draft_only | decode_fast |
-| code | fast | single | ttft | category=code+concurrency=single; draft_only | category=code; draft_only | category=code; draft_only | prefill_fast |
-| code | fast | single | decode | category=code+concurrency=single+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | decode_fast |
-| code | fast | single | prefill | category=code+concurrency=single+focus=prefill; draft_only | category=code; draft_only | category=code; draft_only | prefill_fast |
-| code | fast | multiple | balanced | category=code+concurrency=multiple; draft_only | held concurrency=multiple | category=code+concurrency=multiple; draft_only | throughput_fast |
-| code | fast | multiple | ttft | category=code+concurrency=multiple; draft_only | held concurrency=multiple | category=code+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
-| code | fast | multiple | decode | category=code+concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | category=code+concurrency=multiple+focus=decode; draft_only | throughput_fast |
-| code | fast | multiple | prefill | category=code+concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | category=code+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
-| code | fast | balanced | balanced | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_fast |
-| code | fast | balanced | ttft | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_fast, prefill_fast |
-| code | fast | balanced | decode | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | throughput_fast |
-| code | fast | balanced | prefill | category=code+focus=prefill; draft_only | category=code; draft_only | category=code; draft_only | throughput_fast, prefill_fast |
-| prose | exact | single | balanced | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, decode_accuracy |
-| prose | exact | single | ttft | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, prefill_accuracy |
-| prose | exact | single | decode | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, decode_accuracy |
-| prose | exact | single | prefill | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, prefill_accuracy |
-| prose | exact | multiple | balanced | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| prose | exact | multiple | ttft | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| prose | exact | multiple | decode | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| prose | exact | multiple | prefill | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| prose | exact | balanced | balanced | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| prose | exact | balanced | ttft | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| prose | exact | balanced | decode | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| prose | exact | balanced | prefill | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| prose | balanced | single | balanced | concurrency=single; draft_only | base; draft_only | base; draft_only | decode_accuracy, decode_fast |
-| prose | balanced | single | ttft | concurrency=single; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
-| prose | balanced | single | decode | concurrency=single+focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_accuracy, decode_fast |
-| prose | balanced | single | prefill | concurrency=single+focus=prefill; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
-| prose | balanced | multiple | balanced | concurrency=multiple; draft_only | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast |
-| prose | balanced | multiple | ttft | concurrency=multiple; draft_only | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| prose | balanced | multiple | decode | concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | category=prose+concurrency=multiple+focus=decode; draft_only | throughput_accuracy, throughput_fast |
-| prose | balanced | multiple | prefill | concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| prose | balanced | balanced | balanced | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast |
-| prose | balanced | balanced | ttft | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| prose | balanced | balanced | decode | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_accuracy, throughput_fast |
-| prose | balanced | balanced | prefill | focus=prefill; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| prose | fast | single | balanced | concurrency=single; draft_only | base; draft_only | base; draft_only | decode_fast |
-| prose | fast | single | ttft | concurrency=single; draft_only | base; draft_only | base; draft_only | prefill_fast |
-| prose | fast | single | decode | concurrency=single+focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_fast |
-| prose | fast | single | prefill | concurrency=single+focus=prefill; draft_only | base; draft_only | base; draft_only | prefill_fast |
-| prose | fast | multiple | balanced | concurrency=multiple; draft_only | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | throughput_fast |
-| prose | fast | multiple | ttft | concurrency=multiple; draft_only | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
-| prose | fast | multiple | decode | concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | category=prose+concurrency=multiple+focus=decode; draft_only | throughput_fast |
-| prose | fast | multiple | prefill | concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
-| prose | fast | balanced | balanced | base; draft_only | base; draft_only | base; draft_only | throughput_fast |
-| prose | fast | balanced | ttft | base; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
-| prose | fast | balanced | decode | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_fast |
-| prose | fast | balanced | prefill | focus=prefill; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
-| structured | exact | single | balanced | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, decode_accuracy |
-| structured | exact | single | ttft | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, prefill_accuracy |
-| structured | exact | single | decode | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, decode_accuracy |
-| structured | exact | single | prefill | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, prefill_accuracy |
-| structured | exact | multiple | balanced | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| structured | exact | multiple | ttft | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| structured | exact | multiple | decode | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| structured | exact | multiple | prefill | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| structured | exact | balanced | balanced | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| structured | exact | balanced | ttft | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| structured | exact | balanced | decode | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| structured | exact | balanced | prefill | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| structured | balanced | single | balanced | concurrency=single; draft_only | base; draft_only | base; draft_only | decode_accuracy, decode_fast |
-| structured | balanced | single | ttft | concurrency=single; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
-| structured | balanced | single | decode | concurrency=single+focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_accuracy, decode_fast |
-| structured | balanced | single | prefill | concurrency=single+focus=prefill; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
-| structured | balanced | multiple | balanced | concurrency=multiple; draft_only | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast |
-| structured | balanced | multiple | ttft | concurrency=multiple; draft_only | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| structured | balanced | multiple | decode | concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | category=structured+concurrency=multiple+focus=decode; draft_only | throughput_accuracy, throughput_fast |
-| structured | balanced | multiple | prefill | concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| structured | balanced | balanced | balanced | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast |
-| structured | balanced | balanced | ttft | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| structured | balanced | balanced | decode | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_accuracy, throughput_fast |
-| structured | balanced | balanced | prefill | focus=prefill; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| structured | fast | single | balanced | concurrency=single; draft_only | base; draft_only | base; draft_only | decode_fast |
-| structured | fast | single | ttft | concurrency=single; draft_only | base; draft_only | base; draft_only | prefill_fast |
-| structured | fast | single | decode | concurrency=single+focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_fast |
-| structured | fast | single | prefill | concurrency=single+focus=prefill; draft_only | base; draft_only | base; draft_only | prefill_fast |
-| structured | fast | multiple | balanced | concurrency=multiple; draft_only | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | throughput_fast |
-| structured | fast | multiple | ttft | concurrency=multiple; draft_only | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
-| structured | fast | multiple | decode | concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | category=structured+concurrency=multiple+focus=decode; draft_only | throughput_fast |
-| structured | fast | multiple | prefill | concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
-| structured | fast | balanced | balanced | base; draft_only | base; draft_only | base; draft_only | throughput_fast |
-| structured | fast | balanced | ttft | base; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
-| structured | fast | balanced | decode | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_fast |
-| structured | fast | balanced | prefill | focus=prefill; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
-| vision | exact | single | balanced | held vision | held vision | held vision | exact, decode_accuracy |
-| vision | exact | single | ttft | held vision | held vision | held vision | exact, prefill_accuracy |
-| vision | exact | single | decode | held vision | held vision | held vision | exact, decode_accuracy |
-| vision | exact | single | prefill | held vision | held vision | held vision | exact, prefill_accuracy |
-| vision | exact | multiple | balanced | held vision | held vision | held vision | exact, throughput_accuracy |
-| vision | exact | multiple | ttft | held vision | held vision | held vision | exact, throughput_accuracy, prefill_accuracy |
-| vision | exact | multiple | decode | held vision | held vision | held vision | exact, throughput_accuracy |
-| vision | exact | multiple | prefill | held vision | held vision | held vision | exact, throughput_accuracy, prefill_accuracy |
-| vision | exact | balanced | balanced | held vision | held vision | held vision | exact, throughput_accuracy |
-| vision | exact | balanced | ttft | held vision | held vision | held vision | exact, throughput_accuracy, prefill_accuracy |
-| vision | exact | balanced | decode | held vision | held vision | held vision | exact, throughput_accuracy |
-| vision | exact | balanced | prefill | held vision | held vision | held vision | exact, throughput_accuracy, prefill_accuracy |
-| vision | balanced | single | balanced | held vision | held vision | held vision | decode_accuracy, decode_fast |
-| vision | balanced | single | ttft | held vision | held vision | held vision | prefill_accuracy, prefill_fast |
-| vision | balanced | single | decode | held vision | held vision | held vision | decode_accuracy, decode_fast |
-| vision | balanced | single | prefill | held vision | held vision | held vision | prefill_accuracy, prefill_fast |
-| vision | balanced | multiple | balanced | held vision | held vision | held vision | throughput_accuracy, throughput_fast |
-| vision | balanced | multiple | ttft | held vision | held vision | held vision | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| vision | balanced | multiple | decode | held vision | held vision | held vision | throughput_accuracy, throughput_fast |
-| vision | balanced | multiple | prefill | held vision | held vision | held vision | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| vision | balanced | balanced | balanced | held vision | held vision | held vision | throughput_accuracy, throughput_fast |
-| vision | balanced | balanced | ttft | held vision | held vision | held vision | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| vision | balanced | balanced | decode | held vision | held vision | held vision | throughput_accuracy, throughput_fast |
-| vision | balanced | balanced | prefill | held vision | held vision | held vision | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| vision | fast | single | balanced | held vision | held vision | held vision | decode_fast |
-| vision | fast | single | ttft | held vision | held vision | held vision | prefill_fast |
-| vision | fast | single | decode | held vision | held vision | held vision | decode_fast |
-| vision | fast | single | prefill | held vision | held vision | held vision | prefill_fast |
-| vision | fast | multiple | balanced | held vision | held vision | held vision | throughput_fast |
-| vision | fast | multiple | ttft | held vision | held vision | held vision | throughput_fast, prefill_fast |
-| vision | fast | multiple | decode | held vision | held vision | held vision | throughput_fast |
-| vision | fast | multiple | prefill | held vision | held vision | held vision | throughput_fast, prefill_fast |
-| vision | fast | balanced | balanced | held vision | held vision | held vision | throughput_fast |
-| vision | fast | balanced | ttft | held vision | held vision | held vision | throughput_fast, prefill_fast |
-| vision | fast | balanced | decode | held vision | held vision | held vision | throughput_fast |
-| vision | fast | balanced | prefill | held vision | held vision | held vision | throughput_fast, prefill_fast |
-| balanced | exact | single | balanced | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, decode_accuracy |
-| balanced | exact | single | ttft | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, prefill_accuracy |
-| balanced | exact | single | decode | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, decode_accuracy |
-| balanced | exact | single | prefill | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | exact, prefill_accuracy |
-| balanced | exact | multiple | balanced | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| balanced | exact | multiple | ttft | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| balanced | exact | multiple | decode | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| balanced | exact | multiple | prefill | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| balanced | exact | balanced | balanced | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| balanced | exact | balanced | ttft | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| balanced | exact | balanced | decode | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy |
-| balanced | exact | balanced | prefill | held exact scope | held exactness=exact | held exact scope | exact, throughput_accuracy, prefill_accuracy |
-| balanced | balanced | single | balanced | concurrency=single; draft_only | base; draft_only | base; draft_only | decode_accuracy, decode_fast |
-| balanced | balanced | single | ttft | concurrency=single; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
-| balanced | balanced | single | decode | concurrency=single+focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_accuracy, decode_fast |
-| balanced | balanced | single | prefill | concurrency=single+focus=prefill; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
-| balanced | balanced | multiple | balanced | concurrency=multiple; draft_only | held concurrency=multiple | concurrency=multiple; same_bits | throughput_accuracy, throughput_fast |
-| balanced | balanced | multiple | ttft | concurrency=multiple; draft_only | held concurrency=multiple | concurrency=multiple; same_bits | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| balanced | balanced | multiple | decode | concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | concurrency=multiple+focus=decode; draft_only | throughput_accuracy, throughput_fast |
-| balanced | balanced | multiple | prefill | concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | concurrency=multiple; same_bits | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| balanced | balanced | balanced | balanced | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast |
-| balanced | balanced | balanced | ttft | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| balanced | balanced | balanced | decode | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_accuracy, throughput_fast |
-| balanced | balanced | balanced | prefill | focus=prefill; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
-| balanced | fast | single | balanced | concurrency=single; draft_only | base; draft_only | base; draft_only | decode_fast |
-| balanced | fast | single | ttft | concurrency=single; draft_only | base; draft_only | base; draft_only | prefill_fast |
-| balanced | fast | single | decode | concurrency=single+focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_fast |
-| balanced | fast | single | prefill | concurrency=single+focus=prefill; draft_only | base; draft_only | base; draft_only | prefill_fast |
-| balanced | fast | multiple | balanced | concurrency=multiple; draft_only | held concurrency=multiple | concurrency=multiple; same_bits | throughput_fast |
-| balanced | fast | multiple | ttft | concurrency=multiple; draft_only | held concurrency=multiple | concurrency=multiple; same_bits | throughput_fast, prefill_fast |
-| balanced | fast | multiple | decode | concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | concurrency=multiple+focus=decode; draft_only | throughput_fast |
-| balanced | fast | multiple | prefill | concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | concurrency=multiple; same_bits | throughput_fast, prefill_fast |
-| balanced | fast | balanced | balanced | base; draft_only | base; draft_only | base; draft_only | throughput_fast |
-| balanced | fast | balanced | ttft | base; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
-| balanced | fast | balanced | decode | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_fast |
-| balanced | fast | balanced | prefill | focus=prefill; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
+| code | exact | single | balanced | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, decode_accuracy |
+| code | exact | single | ttft | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, prefill_accuracy |
+| code | exact | single | decode | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, decode_accuracy |
+| code | exact | single | prefill | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, prefill_accuracy |
+| code | exact | multiple | balanced | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| code | exact | multiple | ttft | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| code | exact | multiple | decode | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| code | exact | multiple | prefill | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| code | exact | balanced | balanced | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| code | exact | balanced | ttft | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| code | exact | balanced | decode | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| code | exact | balanced | prefill | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| code | balanced | single | balanced | category=code+concurrency=single; draft_only | category=code; draft_only | category=code; draft_only | category=code; draft_only | decode_accuracy, decode_fast |
+| code | balanced | single | ttft | category=code+concurrency=single; draft_only | category=code; draft_only | category=code; draft_only | category=code; draft_only | prefill_accuracy, prefill_fast |
+| code | balanced | single | decode | category=code+concurrency=single+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | decode_accuracy, decode_fast |
+| code | balanced | single | prefill | category=code+concurrency=single+focus=prefill; draft_only | category=code; draft_only | category=code; draft_only | category=code; draft_only | prefill_accuracy, prefill_fast |
+| code | balanced | multiple | balanced | category=code+concurrency=multiple; draft_only | held concurrency=multiple | category=code+concurrency=multiple; draft_only | category=code+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast |
+| code | balanced | multiple | ttft | category=code+concurrency=multiple; draft_only | held concurrency=multiple | category=code+concurrency=multiple; draft_only | category=code+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| code | balanced | multiple | decode | category=code+concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | category=code+concurrency=multiple+focus=decode; draft_only | category=code+concurrency=multiple+focus=decode; draft_only | throughput_accuracy, throughput_fast |
+| code | balanced | multiple | prefill | category=code+concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | category=code+concurrency=multiple; draft_only | category=code+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| code | balanced | balanced | balanced | category=code; draft_only | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_accuracy, throughput_fast |
+| code | balanced | balanced | ttft | category=code; draft_only | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| code | balanced | balanced | decode | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | throughput_accuracy, throughput_fast |
+| code | balanced | balanced | prefill | category=code+focus=prefill; draft_only | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| code | fast | single | balanced | category=code+exactness=fast+concurrency=single; lossy | category=code; draft_only | category=code; draft_only | category=code; draft_only | decode_fast |
+| code | fast | single | ttft | category=code+exactness=fast+concurrency=single; lossy | category=code; draft_only | category=code; draft_only | category=code; draft_only | prefill_fast |
+| code | fast | single | decode | category=code+exactness=fast+concurrency=single+focus=decode; lossy | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | decode_fast |
+| code | fast | single | prefill | category=code+exactness=fast+concurrency=single+focus=prefill; lossy | category=code; draft_only | category=code; draft_only | category=code; draft_only | prefill_fast |
+| code | fast | multiple | balanced | category=code+exactness=fast+concurrency=multiple; lossy | held concurrency=multiple | category=code+concurrency=multiple; draft_only | category=code+concurrency=multiple; draft_only | throughput_fast |
+| code | fast | multiple | ttft | category=code+exactness=fast+concurrency=multiple; lossy | held concurrency=multiple | category=code+concurrency=multiple; draft_only | category=code+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
+| code | fast | multiple | decode | category=code+exactness=fast+concurrency=multiple+focus=decode; lossy | held concurrency=multiple | category=code+concurrency=multiple+focus=decode; draft_only | category=code+concurrency=multiple+focus=decode; draft_only | throughput_fast |
+| code | fast | multiple | prefill | category=code+exactness=fast+concurrency=multiple+focus=prefill; lossy | held concurrency=multiple | category=code+concurrency=multiple; draft_only | category=code+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
+| code | fast | balanced | balanced | category=code+exactness=fast; lossy | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_fast |
+| code | fast | balanced | ttft | category=code+exactness=fast; lossy | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_fast, prefill_fast |
+| code | fast | balanced | decode | category=code+exactness=fast+focus=decode; lossy | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | category=code+focus=decode; draft_only | throughput_fast |
+| code | fast | balanced | prefill | category=code+exactness=fast+focus=prefill; lossy | category=code; draft_only | category=code; draft_only | category=code; draft_only | throughput_fast, prefill_fast |
+| prose | exact | single | balanced | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, decode_accuracy |
+| prose | exact | single | ttft | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, prefill_accuracy |
+| prose | exact | single | decode | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, decode_accuracy |
+| prose | exact | single | prefill | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, prefill_accuracy |
+| prose | exact | multiple | balanced | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| prose | exact | multiple | ttft | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| prose | exact | multiple | decode | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| prose | exact | multiple | prefill | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| prose | exact | balanced | balanced | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| prose | exact | balanced | ttft | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| prose | exact | balanced | decode | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| prose | exact | balanced | prefill | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| prose | balanced | single | balanced | concurrency=single; draft_only | base; draft_only | base; draft_only | base; draft_only | decode_accuracy, decode_fast |
+| prose | balanced | single | ttft | concurrency=single; draft_only | base; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
+| prose | balanced | single | decode | concurrency=single+focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_accuracy, decode_fast |
+| prose | balanced | single | prefill | concurrency=single+focus=prefill; draft_only | base; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
+| prose | balanced | multiple | balanced | concurrency=multiple; draft_only | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | category=prose+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast |
+| prose | balanced | multiple | ttft | concurrency=multiple; draft_only | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | category=prose+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| prose | balanced | multiple | decode | concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | category=prose+concurrency=multiple+focus=decode; draft_only | category=prose+concurrency=multiple+focus=decode; draft_only | throughput_accuracy, throughput_fast |
+| prose | balanced | multiple | prefill | concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | category=prose+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| prose | balanced | balanced | balanced | base; draft_only | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast |
+| prose | balanced | balanced | ttft | base; draft_only | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| prose | balanced | balanced | decode | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_accuracy, throughput_fast |
+| prose | balanced | balanced | prefill | focus=prefill; draft_only | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| prose | fast | single | balanced | exactness=fast+concurrency=single; lossy | base; draft_only | base; draft_only | base; draft_only | decode_fast |
+| prose | fast | single | ttft | exactness=fast+concurrency=single; lossy | base; draft_only | base; draft_only | base; draft_only | prefill_fast |
+| prose | fast | single | decode | exactness=fast+concurrency=single+focus=decode; lossy | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_fast |
+| prose | fast | single | prefill | exactness=fast+concurrency=single+focus=prefill; lossy | base; draft_only | base; draft_only | base; draft_only | prefill_fast |
+| prose | fast | multiple | balanced | exactness=fast+concurrency=multiple; lossy | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | category=prose+concurrency=multiple; draft_only | throughput_fast |
+| prose | fast | multiple | ttft | exactness=fast+concurrency=multiple; lossy | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | category=prose+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
+| prose | fast | multiple | decode | exactness=fast+concurrency=multiple+focus=decode; lossy | held concurrency=multiple | category=prose+concurrency=multiple+focus=decode; draft_only | category=prose+concurrency=multiple+focus=decode; draft_only | throughput_fast |
+| prose | fast | multiple | prefill | exactness=fast+concurrency=multiple+focus=prefill; lossy | held concurrency=multiple | category=prose+concurrency=multiple; draft_only | category=prose+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
+| prose | fast | balanced | balanced | exactness=fast; lossy | base; draft_only | base; draft_only | base; draft_only | throughput_fast |
+| prose | fast | balanced | ttft | exactness=fast; lossy | base; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
+| prose | fast | balanced | decode | exactness=fast+focus=decode; lossy | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_fast |
+| prose | fast | balanced | prefill | exactness=fast+focus=prefill; lossy | base; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
+| structured | exact | single | balanced | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, decode_accuracy |
+| structured | exact | single | ttft | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, prefill_accuracy |
+| structured | exact | single | decode | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, decode_accuracy |
+| structured | exact | single | prefill | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, prefill_accuracy |
+| structured | exact | multiple | balanced | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| structured | exact | multiple | ttft | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| structured | exact | multiple | decode | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| structured | exact | multiple | prefill | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| structured | exact | balanced | balanced | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| structured | exact | balanced | ttft | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| structured | exact | balanced | decode | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| structured | exact | balanced | prefill | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| structured | balanced | single | balanced | concurrency=single; draft_only | base; draft_only | base; draft_only | base; draft_only | decode_accuracy, decode_fast |
+| structured | balanced | single | ttft | concurrency=single; draft_only | base; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
+| structured | balanced | single | decode | concurrency=single+focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_accuracy, decode_fast |
+| structured | balanced | single | prefill | concurrency=single+focus=prefill; draft_only | base; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
+| structured | balanced | multiple | balanced | concurrency=multiple; draft_only | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | category=structured+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast |
+| structured | balanced | multiple | ttft | concurrency=multiple; draft_only | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | category=structured+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| structured | balanced | multiple | decode | concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | category=structured+concurrency=multiple+focus=decode; draft_only | category=structured+concurrency=multiple+focus=decode; draft_only | throughput_accuracy, throughput_fast |
+| structured | balanced | multiple | prefill | concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | category=structured+concurrency=multiple; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| structured | balanced | balanced | balanced | base; draft_only | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast |
+| structured | balanced | balanced | ttft | base; draft_only | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| structured | balanced | balanced | decode | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_accuracy, throughput_fast |
+| structured | balanced | balanced | prefill | focus=prefill; draft_only | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| structured | fast | single | balanced | exactness=fast+concurrency=single; lossy | base; draft_only | base; draft_only | base; draft_only | decode_fast |
+| structured | fast | single | ttft | exactness=fast+concurrency=single; lossy | base; draft_only | base; draft_only | base; draft_only | prefill_fast |
+| structured | fast | single | decode | exactness=fast+concurrency=single+focus=decode; lossy | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_fast |
+| structured | fast | single | prefill | exactness=fast+concurrency=single+focus=prefill; lossy | base; draft_only | base; draft_only | base; draft_only | prefill_fast |
+| structured | fast | multiple | balanced | exactness=fast+concurrency=multiple; lossy | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | category=structured+concurrency=multiple; draft_only | throughput_fast |
+| structured | fast | multiple | ttft | exactness=fast+concurrency=multiple; lossy | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | category=structured+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
+| structured | fast | multiple | decode | exactness=fast+concurrency=multiple+focus=decode; lossy | held concurrency=multiple | category=structured+concurrency=multiple+focus=decode; draft_only | category=structured+concurrency=multiple+focus=decode; draft_only | throughput_fast |
+| structured | fast | multiple | prefill | exactness=fast+concurrency=multiple+focus=prefill; lossy | held concurrency=multiple | category=structured+concurrency=multiple; draft_only | category=structured+concurrency=multiple; draft_only | throughput_fast, prefill_fast |
+| structured | fast | balanced | balanced | exactness=fast; lossy | base; draft_only | base; draft_only | base; draft_only | throughput_fast |
+| structured | fast | balanced | ttft | exactness=fast; lossy | base; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
+| structured | fast | balanced | decode | exactness=fast+focus=decode; lossy | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_fast |
+| structured | fast | balanced | prefill | exactness=fast+focus=prefill; lossy | base; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
+| vision | exact | single | balanced | held vision | held vision | held vision | held vision | exact, decode_accuracy |
+| vision | exact | single | ttft | held vision | held vision | held vision | held vision | exact, prefill_accuracy |
+| vision | exact | single | decode | held vision | held vision | held vision | held vision | exact, decode_accuracy |
+| vision | exact | single | prefill | held vision | held vision | held vision | held vision | exact, prefill_accuracy |
+| vision | exact | multiple | balanced | held vision | held vision | held vision | held vision | exact, throughput_accuracy |
+| vision | exact | multiple | ttft | held vision | held vision | held vision | held vision | exact, throughput_accuracy, prefill_accuracy |
+| vision | exact | multiple | decode | held vision | held vision | held vision | held vision | exact, throughput_accuracy |
+| vision | exact | multiple | prefill | held vision | held vision | held vision | held vision | exact, throughput_accuracy, prefill_accuracy |
+| vision | exact | balanced | balanced | held vision | held vision | held vision | held vision | exact, throughput_accuracy |
+| vision | exact | balanced | ttft | held vision | held vision | held vision | held vision | exact, throughput_accuracy, prefill_accuracy |
+| vision | exact | balanced | decode | held vision | held vision | held vision | held vision | exact, throughput_accuracy |
+| vision | exact | balanced | prefill | held vision | held vision | held vision | held vision | exact, throughput_accuracy, prefill_accuracy |
+| vision | balanced | single | balanced | held vision | held vision | held vision | held vision | decode_accuracy, decode_fast |
+| vision | balanced | single | ttft | held vision | held vision | held vision | held vision | prefill_accuracy, prefill_fast |
+| vision | balanced | single | decode | held vision | held vision | held vision | held vision | decode_accuracy, decode_fast |
+| vision | balanced | single | prefill | held vision | held vision | held vision | held vision | prefill_accuracy, prefill_fast |
+| vision | balanced | multiple | balanced | held vision | held vision | held vision | held vision | throughput_accuracy, throughput_fast |
+| vision | balanced | multiple | ttft | held vision | held vision | held vision | held vision | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| vision | balanced | multiple | decode | held vision | held vision | held vision | held vision | throughput_accuracy, throughput_fast |
+| vision | balanced | multiple | prefill | held vision | held vision | held vision | held vision | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| vision | balanced | balanced | balanced | held vision | held vision | held vision | held vision | throughput_accuracy, throughput_fast |
+| vision | balanced | balanced | ttft | held vision | held vision | held vision | held vision | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| vision | balanced | balanced | decode | held vision | held vision | held vision | held vision | throughput_accuracy, throughput_fast |
+| vision | balanced | balanced | prefill | held vision | held vision | held vision | held vision | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| vision | fast | single | balanced | held vision | held vision | held vision | held vision | decode_fast |
+| vision | fast | single | ttft | held vision | held vision | held vision | held vision | prefill_fast |
+| vision | fast | single | decode | held vision | held vision | held vision | held vision | decode_fast |
+| vision | fast | single | prefill | held vision | held vision | held vision | held vision | prefill_fast |
+| vision | fast | multiple | balanced | held vision | held vision | held vision | held vision | throughput_fast |
+| vision | fast | multiple | ttft | held vision | held vision | held vision | held vision | throughput_fast, prefill_fast |
+| vision | fast | multiple | decode | held vision | held vision | held vision | held vision | throughput_fast |
+| vision | fast | multiple | prefill | held vision | held vision | held vision | held vision | throughput_fast, prefill_fast |
+| vision | fast | balanced | balanced | held vision | held vision | held vision | held vision | throughput_fast |
+| vision | fast | balanced | ttft | held vision | held vision | held vision | held vision | throughput_fast, prefill_fast |
+| vision | fast | balanced | decode | held vision | held vision | held vision | held vision | throughput_fast |
+| vision | fast | balanced | prefill | held vision | held vision | held vision | held vision | throughput_fast, prefill_fast |
+| balanced | exact | single | balanced | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, decode_accuracy |
+| balanced | exact | single | ttft | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, prefill_accuracy |
+| balanced | exact | single | decode | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, decode_accuracy |
+| balanced | exact | single | prefill | original_reference_serial_m1; reference_arithmetic | held exactness=exact | exl3_exact_shaping; reference_arithmetic | held exactness=exact | exact, prefill_accuracy |
+| balanced | exact | multiple | balanced | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| balanced | exact | multiple | ttft | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| balanced | exact | multiple | decode | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| balanced | exact | multiple | prefill | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| balanced | exact | balanced | balanced | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| balanced | exact | balanced | ttft | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| balanced | exact | balanced | decode | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy |
+| balanced | exact | balanced | prefill | held exact scope | held exactness=exact | held exact scope | held exactness=exact | exact, throughput_accuracy, prefill_accuracy |
+| balanced | balanced | single | balanced | concurrency=single; draft_only | base; draft_only | base; draft_only | base; draft_only | decode_accuracy, decode_fast |
+| balanced | balanced | single | ttft | concurrency=single; draft_only | base; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
+| balanced | balanced | single | decode | concurrency=single+focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_accuracy, decode_fast |
+| balanced | balanced | single | prefill | concurrency=single+focus=prefill; draft_only | base; draft_only | base; draft_only | base; draft_only | prefill_accuracy, prefill_fast |
+| balanced | balanced | multiple | balanced | concurrency=multiple; draft_only | held concurrency=multiple | concurrency=multiple; same_bits | concurrency=multiple; same_bits | throughput_accuracy, throughput_fast |
+| balanced | balanced | multiple | ttft | concurrency=multiple; draft_only | held concurrency=multiple | concurrency=multiple; same_bits | concurrency=multiple; same_bits | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| balanced | balanced | multiple | decode | concurrency=multiple+focus=decode; draft_only | held concurrency=multiple | concurrency=multiple+focus=decode; draft_only | concurrency=multiple+focus=decode; draft_only | throughput_accuracy, throughput_fast |
+| balanced | balanced | multiple | prefill | concurrency=multiple+focus=prefill; draft_only | held concurrency=multiple | concurrency=multiple; same_bits | concurrency=multiple; same_bits | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| balanced | balanced | balanced | balanced | base; draft_only | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast |
+| balanced | balanced | balanced | ttft | base; draft_only | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| balanced | balanced | balanced | decode | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_accuracy, throughput_fast |
+| balanced | balanced | balanced | prefill | focus=prefill; draft_only | base; draft_only | base; draft_only | base; draft_only | throughput_accuracy, throughput_fast, prefill_accuracy, prefill_fast |
+| balanced | fast | single | balanced | exactness=fast+concurrency=single; lossy | base; draft_only | base; draft_only | base; draft_only | decode_fast |
+| balanced | fast | single | ttft | exactness=fast+concurrency=single; lossy | base; draft_only | base; draft_only | base; draft_only | prefill_fast |
+| balanced | fast | single | decode | exactness=fast+concurrency=single+focus=decode; lossy | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | decode_fast |
+| balanced | fast | single | prefill | exactness=fast+concurrency=single+focus=prefill; lossy | base; draft_only | base; draft_only | base; draft_only | prefill_fast |
+| balanced | fast | multiple | balanced | exactness=fast+concurrency=multiple; lossy | held concurrency=multiple | concurrency=multiple; same_bits | concurrency=multiple; same_bits | throughput_fast |
+| balanced | fast | multiple | ttft | exactness=fast+concurrency=multiple; lossy | held concurrency=multiple | concurrency=multiple; same_bits | concurrency=multiple; same_bits | throughput_fast, prefill_fast |
+| balanced | fast | multiple | decode | exactness=fast+concurrency=multiple+focus=decode; lossy | held concurrency=multiple | concurrency=multiple+focus=decode; draft_only | concurrency=multiple+focus=decode; draft_only | throughput_fast |
+| balanced | fast | multiple | prefill | exactness=fast+concurrency=multiple+focus=prefill; lossy | held concurrency=multiple | concurrency=multiple; same_bits | concurrency=multiple; same_bits | throughput_fast, prefill_fast |
+| balanced | fast | balanced | balanced | exactness=fast; lossy | base; draft_only | base; draft_only | base; draft_only | throughput_fast |
+| balanced | fast | balanced | ttft | exactness=fast; lossy | base; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
+| balanced | fast | balanced | decode | exactness=fast+focus=decode; lossy | focus=decode; draft_only | focus=decode; draft_only | focus=decode; draft_only | throughput_fast |
+| balanced | fast | balanced | prefill | exactness=fast+focus=prefill; lossy | base; draft_only | base; draft_only | base; draft_only | throughput_fast, prefill_fast |
 
 Hold conditions:
 

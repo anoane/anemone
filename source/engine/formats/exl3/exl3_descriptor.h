@@ -15,8 +15,9 @@
  *     STATUS_INPUT_OUTPUT_ERROR for a file that cannot be read, STATUS_OUT_OF_MEMORY, and STATUS_INVALID_ARGUMENT for
  *     every other rule:
  *       a regular file of at most EXL3_DESCRIPTOR_MOST_BYTES bytes holding one JSON object, no key twice in an
- *       object; format_version 1, then exactly the members the converter writes; the members that bind, each of its
- *       type (a text holds a byte other than a space, a SHA-256 is 64 lower-case hexadecimal digits):
+ *       object; format_version 1 or 2, then exactly the members the converter writes (2: codebooks too); the members
+ *       that bind, each of its type (a text holds a byte other than a space, a SHA-256 is 64 lower-case hexadecimal
+ *       digits):
  *       map: logical_bytes and pack_header_digest the open pack's file_byte_count and header_digest;
  *       architecture.model_type the model's; quantiser.source a text; codebook.mul1_multiplier EXL3_MUL1_MULTIPLIER,
  *       as "0x%08X"; front_end_tables_sha256 the tables' sha256 when they were read (tables not NULL) and it is not
@@ -25,15 +26,19 @@
  *       [outputs, inputs];
  *       widths: for each layer (its decimal, 0 to layers - 1, once each) and each kind, the count of matrices of each
  *       width ("K3", "K2.5": the converter's names), equal to what the pack's records give: every routed matrix
- *       (the model's expert_tensor_name of its layer, expert and kind) is an EXL3 matrix of its kind's shape, and the
- *       pack holds no other EXL3 matrix. Every width is one the build decodes, as the pack's open has checked (pack.h);
+ *       (the model's expert_tensor_name of its layer, expert and kind) is an EXL3 matrix (mul1 or A4NX,
+ *       exl3_storage.h) of its kind's shape, and the pack holds no other EXL3 matrix. Every width is one the build
+ *       decodes, as the pack's open has checked (pack.h);
+ *       codebooks (version 2): for each layer and kind, the word ("mul1", "a4nx") of the one codebook its matrices
+ *       hold; version 1 names none, and every routed matrix must be mul1;
  *       widths_summary: those counts summed by width ("matrices"), and the layers by their one width, "mixed" for a
  *       layer of more than one ("layers");
  *       quality: {"status": "none"}, only with admits_unrated, refused otherwise, naming the map; {"status":
  *       "established", "reference": text}; or {"status": "recorded", "record": an absolute path, "sha256": that
- *       file's, which is read and checked}. A descriptor's quality decides whether or not its pack is listed.
- *   - On success one line gives the sidecar, its sha256, the quantiser's source, the widths and the quality. The
- *     sidecar and a recorded capture are read once, and nothing of them is kept.
+ *       file's, which is read and checked}. A descriptor's quality decides whether or not its pack is listed. A pack
+ *       of any A4NX matrix is served only with admits_unrated, whatever its quality (STATUS_UNSUPPORTED).
+ *   - On success one line gives the sidecar, its sha256, the quantiser's source, the widths, the A4NX matrices (when
+ *     any) and the quality. The sidecar and a recorded capture are read once, and nothing of them is kept.
  */
 #ifndef EXL3_DESCRIPTOR_H
 #define EXL3_DESCRIPTOR_H
@@ -98,11 +103,21 @@ struct exl3_descriptor_model {
 	const struct exl3_moe_geometry *moe;
 };
 
+/* What a map's check admits beyond the established and recorded maps: nothing (EXL3_MAP_RATED), a map of no quality
+ * record (EXL3_MAP_UNRATED: --exl3_unrated_map=1, no quality claim), or an A4NX map only, which its GPU split's choice
+ * opts into (EXL3_MAP_A4NX_SPLIT: tp4_a4nx, whose measured quality its help states): a map without an A4NX matrix,
+ * or without a descriptor that counts them, is refused there. A bool true or false is UNRATED or RATED. */
+enum exl3_map_admission {
+	EXL3_MAP_RATED,
+	EXL3_MAP_UNRATED,
+	EXL3_MAP_A4NX_SPLIT
+};
+
 /* map_path: the map as the run names it; tables: the front end's tables when the command read them, else NULL. */
 MUST_CHECK result_status exl3_descriptor_check(
 	const char *map_path, const struct pack_record *pack,
 	const struct exl3_descriptor_model *model, const char *tables,
-	uint64_t table_byte_count, bool admits_unrated);
+	uint64_t table_byte_count, enum exl3_map_admission admission);
 
 /* --exl3_tc_moe=1: the model named model_name against the geometry its instance of the tensor-core MoE's kernels is
  * built for (model->moe, exl3_tc.h) at ranks TP ranks (rotation: --exl3_expert_rotation's value): an instance, then

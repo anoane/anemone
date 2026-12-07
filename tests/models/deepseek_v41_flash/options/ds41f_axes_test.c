@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include "engine/library/tensor_parallel/peer_row_copy_records.h"
 #include "engine/runtime/step/step_driver.h"
 #include "engine/backend/cuda/backend_cuda_kernel_images.h"
@@ -28,9 +29,9 @@
 #define TEST_LOG_CAPACITY 16384u
 #define TEST_OPTION_START 2u
 #define TEST_EXTRA_CAPACITY 3u
-#define TEST_SPLITS 3u
+#define TEST_SPLITS 4u
 #define TEST_SPLIT_NAMES \
-	"pp5, tp4_pro, tp4_exl3" /* the tables, as a refusal names them */
+	"pp5, tp4_pro, tp4_exl3, tp4_a4nx" /* the tables, as a refusal names them */
 #define TEST_PLACEMENT_BYTES 64u
 #define TEST_BATCH_FIRST_STEP_US 19500u
 #define TEST_OPTION_ORDERS 2u
@@ -63,8 +64,12 @@
  * (SESSION_SLOTS_MAX_PARSED at parse, the placement fit at planning); no axis set pins either. */
 #define TEST_PP5_SINGLE_ROWS 6u
 #define TEST_OWNER_CONTEXT_TOKENS 1048576u
-/* TP4_EXL3 concurrency=multiple's BATCH set on serve: only at exactly 8 slots, as measured at 64K. */
+/* TP4_EXL3 concurrency=multiple's BATCH set on serve: up to 8 slots (max: the fit's count up to 8; 9 Nov to 2 Dec only
+ * at exactly 8), as measured at 64K and 8 (TEST_BATCH_AT_EIGHT). */
 #define TEST_BATCH_SESSIONS 8u
+/* --session_slots=max parses at BATCH's count, so a BATCH serve's slots are 8 whether max or 8 was given */
+_Static_assert(TEST_BATCH_SESSIONS == SESSION_SLOTS_MAX_PARSED,
+	       "max parses at BATCH's eight sessions");
 #define TEST_BATCH_CONTEXT_TOKENS 65536u
 #define TEST_BATCH_CONTEXT \
 	"--context_tokens=65536" /* the BATCH row as measured */
@@ -72,6 +77,11 @@
 #define TEST_FIT_LINE_MOST \
 	11u /* an explicit count's fit line: the most that fit, above the 8 it serves */
 #define TEST_SLOTS_OPTION "--session_slots="
+#define TEST_DECIMAL_BASE 10 /* a --session_slots count */
+#define TEST_PID_WORD \
+	"PID" /* a rerun word's stand-in for this process's PID (batch_auto_case) */
+#define TEST_AUTO_FLOOR \
+	4u /* the rerun word "batch:4": the thin fit's sessions BATCH must hold */
 #define TEST_BATCH_SLOTS "--session_slots=8"
 /* Stage 3's raw-default switch (nothing inserted), the option that names a split, and the split without it. */
 #define TEST_AXES_OFF "--axes=off"
@@ -92,6 +102,16 @@
 	"layers 8..9, 20..24: card 1; layers 14..19, 28: card 2; "           \
 	"layers 4..7, 10..13: card 3; layers 29..39: card 4; head: card 4; " \
 	"draft head: card 4"
+/* v0.0.10: PP5's exactness=fast swaps focus=prefill's layout for PR (the pool's FP4 records free the memory it spends);
+ * the base keeps R5, focus=decode and the depth-8 recipe L4 */
+#define TEST_PR_LAYOUT                                                          \
+	"vision: card 0; embedding: card 0; layers 0, 10..13, 27..28: card 0; " \
+	"layers 14..16, 23..26: card 1; layers 4, 17..22, 29: card 2; "         \
+	"layers 1..3, 30..34: card 3; layers 5..9, 35..39: card 4; "            \
+	"head: card 4; draft head: card 4"
+#define TEST_FAST_POOL "--attention_pool_fp4=1" /* PP5's fast set */
+#define TEST_LAYOUT_KEY "--layout="
+#define TEST_ROW_SIDES 2u /* a fast row and its balanced row */
 #define TEST_LAYOUT_OVERRIDE                                                   \
 	"embedding: card 0; vision: card 0; layers 0..7: card 0; "             \
 	"layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; " \
@@ -115,7 +135,7 @@ static const char *const focus_values[] = { "balanced", "ttft", "decode",
 static const char *const axis_names[TEST_AXES] = { "category", "exactness",
 						   "concurrency", "focus" };
 static const char *const split_names[TEST_SPLITS] = { "pp5", "tp4_pro",
-						      "tp4_exl3" };
+						      "tp4_exl3", "tp4_a4nx" };
 static unsigned axis_cases_run;
 
 enum test_destination {
@@ -147,18 +167,28 @@ struct axis_test_case {
 };
 
 /* This is the production late-startup verifier gate with host-only program
- * descriptions. In particular, eight-verifier recipes cannot bind one slot. */
+ * descriptions, on the menu a serve's fit leaves at its session count (batch_menu_trim; max: at
+ * most STEP_BATCH_MAXIMUM_SESSIONS); the parsed menu is kept. In particular, eight-verifier
+ * recipes cannot bind a generate's one slot; a serve's fit clamps their walks to its count. */
 static bool batch_axes_admitted(void)
 {
 	if (batch_rows[0] == 0)
 		return true;
+	uint32_t rows[PROGRAM_BATCH_COSTS], walks[PROGRAM_BATCH_COSTS],
+		prices[SERVING_BATCH_COSTS];
+	(void)memcpy(rows, batch_rows, sizeof(rows));
+	(void)memcpy(walks, batch_verifiers, sizeof(walks));
+	(void)memcpy(prices, batch_step_us, sizeof(prices));
+	const uint32_t sessions =
+		session_slots_max ? STEP_BATCH_MAXIMUM_SESSIONS : session_slots;
+	batch_menu_trim(sessions);
 	struct execution_program axis_programs[PROGRAM_BATCH_COSTS] = { 0 };
 	const struct execution_program *bindings[PROGRAM_BATCH_COSTS] = { 0 };
 	uint32_t count = 0;
 	for (; count < PROGRAM_BATCH_COSTS && batch_rows[count] != 0; count++) {
 		axis_programs[count].kind = PROGRAM_BATCH;
 		axis_programs[count].row_count = batch_rows[count];
-		axis_programs[count].limits.session_capacity = session_slots;
+		axis_programs[count].limits.session_capacity = sessions;
 		bindings[count] = &axis_programs[count];
 	}
 	struct step_driver axis_driver = { .programs = bindings,
@@ -166,6 +196,9 @@ static bool batch_axes_admitted(void)
 	const result_status status = step_batch_verifiers_attach(
 		&axis_driver, batch_verifiers, count);
 	free(axis_driver.batch_verifiers);
+	(void)memcpy(batch_rows, rows, sizeof(rows));
+	(void)memcpy(batch_verifiers, walks, sizeof(walks));
+	(void)memcpy(batch_step_us, prices, sizeof(prices));
 	return status == STATUS_OK;
 }
 
@@ -218,22 +251,29 @@ static bool axis_argument(const char *argument)
 	return false;
 }
 
-/* The row whose settings a case inserts: on serve, a row whose set needs one slot count (TP4_EXL3 BATCH's 8) runs its
- * concurrency=balanced row unless the case gives exactly that --session_slots. */
+/* The row whose settings a case inserts: on serve, a row whose set holds a most slot count (TP4_EXL3 BATCH's 8) runs
+ * its concurrency=balanced row where the case gives a --session_slots count above it; none, max or a count up to it
+ * keep the row. */
 static const struct axis_choice *
 inserted_choice(const struct axis_test_case *test)
 {
 	const struct axis_choice *const choice = test->choice;
 	if (strcmp(test->command, "serve") != 0 ||
-	    choice->serve_slots_exactly == 0u)
+	    choice->serve_slots_most == 0u)
 		return choice;
-	char exact[TEST_OPTION_BYTES];
-	(void)snprintf(exact, sizeof(exact), TEST_SLOTS_OPTION "%u",
-		       choice->serve_slots_exactly);
+	bool above = false;
 	for (size_t index = 0; index < TEST_EXTRA_CAPACITY; index++)
 		if (test->extra[index] != NULL &&
-		    strcmp(test->extra[index], exact) == 0)
-			return choice;
+		    strncmp(test->extra[index], TEST_SLOTS_OPTION,
+			    strlen(TEST_SLOTS_OPTION)) == 0 &&
+		    strcmp(test->extra[index] + strlen(TEST_SLOTS_OPTION),
+			   "max") != 0)
+			above = strtoul(test->extra[index] +
+						strlen(TEST_SLOTS_OPTION),
+					NULL, TEST_DECIMAL_BASE) >
+				choice->serve_slots_most;
+	if (!above)
+		return choice;
 	size_t count = 0;
 	const struct axis_choice *const choices = axis_choices_entry(&count);
 	for (size_t index = 0; index < count; index++) {
@@ -376,9 +416,10 @@ static bool row_value(const struct axis_choice *choice, enum test_axis axis,
 static bool row_held(const struct axis_choice *choice)
 {
 	const bool exact = row_value(choice, TEST_EXACTNESS, "exact");
-	/* exact runs PP5's reference and TP4_EXL3's exact shaping, one session each */
+	/* exact runs PP5's reference and TP4_EXL3's exact shaping, one session each; TP4_A4NX has none */
 	return row_value(choice, TEST_CATEGORY, "vision") ||
 	       (exact && (strcmp(choice->gpu_split, "tp4_pro") == 0 ||
+			  strcmp(choice->gpu_split, "tp4_a4nx") == 0 ||
 			  !row_value(choice, TEST_CONCURRENCY, "single"))) ||
 	       (strcmp(choice->gpu_split, "tp4_pro") == 0 &&
 		row_value(choice, TEST_CONCURRENCY, "multiple"));
@@ -396,17 +437,31 @@ static bool original_recipe_row(const struct axis_choice *choice)
 }
 
 /* v0.0.9-beta's PP5 rows: the base's R5 layout, focus=decode's L4 and focus=prefill's Z8; the depth-8 recipe
- * (concurrency=multiple) keeps its L4 unless focus=prefill gives Z8; the exact reference keeps L4. */
+ * (concurrency=multiple) keeps its L4 unless focus=prefill gives Z8; the exact reference keeps L4. v0.0.10's fast
+ * rows: PR in place of focus=prefill's; the base's R5, focus=decode's and the recipe's L4 kept. */
 static const char *pp5_layout(const struct axis_choice *choice)
 {
 	const bool prefill = row_value(choice, TEST_FOCUS, "prefill");
+	const bool fast = row_value(choice, TEST_EXACTNESS, "fast");
 	if (row_value(choice, TEST_EXACTNESS, "exact"))
 		return TEST_ORIGINAL_LAYOUT;
+	if (prefill)
+		return fast ? TEST_PR_LAYOUT : TEST_Z8_LAYOUT;
+	if (row_value(choice, TEST_FOCUS, "decode"))
+		return TEST_ORIGINAL_LAYOUT;
 	if (original_recipe_row(choice))
-		return prefill ? TEST_Z8_LAYOUT : TEST_ORIGINAL_LAYOUT;
-	return prefill				       ? TEST_Z8_LAYOUT :
-	       row_value(choice, TEST_FOCUS, "decode") ? TEST_ORIGINAL_LAYOUT :
-							 TEST_R5_LAYOUT;
+		return TEST_ORIGINAL_LAYOUT;
+	return TEST_R5_LAYOUT;
+}
+
+/* A PP5 row's pool: FP4 records on exactness=fast (--attention_pool_fp4), FP16 elsewhere. */
+static bool pool_matches(const struct axis_choice *choice)
+{
+	return ds41f_attention_pool_fp4 ==
+	       (strcmp(choice->gpu_split, "pp5") == 0 &&
+				row_value(choice, TEST_EXACTNESS, "fast") ?
+			1u :
+			0u);
 }
 
 /* The pipeline schedule (step.h) a row parses to: PP5's base the diagonal order and the arrival gate on front steps,
@@ -579,7 +634,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       tp_pipeline_overlap == 0u && layout_text != NULL &&
 		       strcmp(layout_text, TEST_ORIGINAL_LAYOUT) == 0 &&
 		       pipeline_schedule_matches(choice) &&
-		       original_card_classes_match() &&
+		       original_card_classes_match() && pool_matches(choice) &&
 		       (!serving ||
 			(prefix_reuse == 0u && prefill_order == 0u));
 	const bool multiple =
@@ -621,7 +676,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       layout_text != NULL &&
 		       strcmp(layout_text, pp5_layout(choice)) == 0 &&
 		       pipeline_schedule_matches(choice) &&
-		       original_card_classes_match();
+		       original_card_classes_match() && pool_matches(choice);
 	const uint32_t depth = !serving || !multiple ?
 				       TEST_THIN_PIPELINE_STEPS :
 				       TEST_ORIGINAL_DECODE_PIPELINE;
@@ -649,7 +704,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		ds41f_tp_draft_shards == 0u && ds41f_tp_draft_layers == 0u &&
 		ds41f_tp_code_wire == 0u && ds41f_tp_attention_owner == 0u &&
 		prefill_decode_rows == 0u && prefill_order == 0u &&
-		original_card_classes_match();
+		original_card_classes_match() && pool_matches(choice);
 	/* The recipes' --prefix_reuse=0 pinned their measurement protocol and is
 	 * not inserted, so serving keeps the prefix cache. */
 	if (serving)
@@ -672,7 +727,7 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 	/* Exact is the exact-shaping set (q4's exact-FP32 arm), none of the THIN base: exact numerics, the reference
 	 * order, the FP32 wire, DSpark at eight rows, pipeline depth 1, one session. */
 	if (row_value(choice, TEST_EXACTNESS, "exact"))
-		return execution_placement == GPU_SPLIT_TP4_EXL3 &&
+		return gpu_split_tp4_exl3_engine(execution_placement) &&
 		       numerics == NUMERICS_EXACT &&
 		       cmp_order == CMP_ORDER_REFERENCE &&
 		       ds41f_tp_wire_bf16 == 0u &&
@@ -680,9 +735,9 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 		       step_rows == LINEAR_MAXIMUM_ROWS &&
 		       pipeline_steps == 1u && session_slots == 1u &&
 		       batch_rows[0] == 0u;
-	/* Concurrency single and balanced run the THIN base, multiple BATCH (a serve without exactly 8 slots runs the
-	 * balanced row, so the row here is the one inserted). Every row has 1M context and every serve parses
-	 * --session_slots=max as several sessions; at 1M the TP4_EXL3 fit is one session (U0,
+	/* Concurrency single and balanced run the THIN base, multiple BATCH (a serve with more than 8 slots runs the
+	 * balanced row, so the row here is the one inserted; BATCH at max or up to 8 slots). Every row has 1M context
+	 * and every serve parses --session_slots=max as several sessions; at 1M the TP4_EXL3 fit is one session (U0,
 	 * ds41f_tp_session_fit_test), which takes --session_slots=1's defaults (single_session_defaults):
 	 * the stage-2 single rows' configuration, checked below. */
 	const bool multiple = row_value(choice, TEST_CONCURRENCY, "multiple");
@@ -696,8 +751,8 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 	 * prices on one-slot THIN and the rate objective on BATCH. Focus decode
 	 * owns layer drafting; BATCH's sharded draft rows raise it to 1. */
 	bool passed =
-		execution_placement == GPU_SPLIT_TP4_EXL3 &&
-		max_parsed == (serving && !multiple) &&
+		gpu_split_tp4_exl3_engine(execution_placement) &&
+		(serving ? multiple || max_parsed : !max_parsed) &&
 		draft_policy.depth_policy ==
 			(multiple && !row_value(choice, TEST_CATEGORY, "code") ?
 				 DRAFT_DEPTH_RATE :
@@ -709,6 +764,11 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 	/* The recipes' --prefix_reuse=0 pinned their measurement protocol. */
 	if (serving)
 		passed = passed && prefix_reuse == 1u;
+	/* TP4_A4NX's own decode TC MoE operand: I8X2 (ds41f_options.c knob_defaults); TP4_EXL3's FP16 */
+	passed = passed && ds41f_exl3_tc_form ==
+				   (execution_placement == GPU_SPLIT_TP4_A4NX ?
+					    EXL3_TC_FORM_I8X2 :
+					    EXL3_TC_FORM_F16);
 	passed = passed && numerics == NUMERICS_RELAXED &&
 		 cmp_order == CMP_ORDER_REFERENCE && ds41f_tp_wire_bf16 == 1u &&
 		 speculative == SPECULATIVE_DEVICE &&
@@ -2289,8 +2349,14 @@ static bool parse_prompt_chunks_case(const struct prompt_chunks_case *test,
 			arguments[count] = copies[count];
 			count++;
 		}
+		bool slots_given = false; /* a case's own --session_slots */
+		for (size_t extra = 0; extra < TEST_EXTRA_CAPACITY; extra++)
+			slots_given = slots_given ||
+				      (test->replace[extra] != NULL &&
+				       prompt_chunks_option_matches(
+					       single, test->replace[extra]));
 		if (test->recipe == PROMPT_CHUNKS_THIN &&
-		    strcmp(test->command, "serve") == 0)
+		    strcmp(test->command, "serve") == 0 && !slots_given)
 			arguments[count++] = single;
 	}
 	for (size_t extra = 0; extra < TEST_EXTRA_CAPACITY; extra++) {
@@ -2400,6 +2466,26 @@ static bool isolated_prompt_chunks_cases(void)
 		  { NULL },
 		  true,
 		  0 },
+		/* a TP split's THIN serve of several sessions takes the guard (7 Dec 2026: mixed, a prompt's chunk
+		 * rows ran in the decoders' thin program and parted from solo); explicit mixing is kept */
+		{ "THIN several sessions",
+		  "serve",
+		  PROMPT_CHUNKS_THIN,
+		  { "--session_slots=8" },
+		  true,
+		  1 },
+		{ "THIN most sessions",
+		  "serve",
+		  PROMPT_CHUNKS_THIN,
+		  { "--session_slots=max" },
+		  true,
+		  1 },
+		{ "THIN several sessions mixing",
+		  "serve",
+		  PROMPT_CHUNKS_THIN,
+		  { "--session_slots=8", "--prefill_prompt_chunks=0" },
+		  true,
+		  0 },
 		{ "PP5 unaffected",
 		  "serve",
 		  PROMPT_CHUNKS_PP5,
@@ -2488,6 +2574,42 @@ static bool isolated_prompt_chunks_cases(void)
 	return passed;
 }
 
+/* A PP5 fast row's argv: its balanced row's but for --layout (fast's swap) and, where pooled, the pool's FP4 records
+ * at the end of the settings. */
+static bool settings_but_layout(const char *fast, const char *balanced,
+				bool pooled)
+{
+	char *const copies[] = { strdup(fast), strdup(balanced) };
+	char *kept[TEST_ROW_SIDES][TEST_ARGUMENT_CAPACITY];
+	size_t counts[TEST_ROW_SIDES] = { 0, 0 };
+	bool passed = copies[0] != NULL && copies[1] != NULL;
+	for (size_t side = 0; passed && side < TEST_ROW_SIDES; side++) {
+		char *save = NULL;
+		for (char *setting = strtok_r(copies[side], "\n", &save);
+		     setting != NULL && counts[side] < TEST_ARGUMENT_CAPACITY;
+		     setting = strtok_r(NULL, "\n", &save))
+			if (strncmp(setting, TEST_LAYOUT_KEY,
+				    strlen(TEST_LAYOUT_KEY)) != 0)
+				kept[side][counts[side]++] = setting;
+	}
+	if (passed &&
+	    pooled) /* the fast set's knob comes first, among the sets */
+		passed = counts[0] == counts[1] + 1u;
+	else
+		passed = passed && counts[0] == counts[1];
+	size_t fast_index = 0;
+	for (size_t index = 0; passed && index < counts[1]; index++) {
+		if (pooled && strcmp(kept[0][fast_index], TEST_FAST_POOL) == 0)
+			fast_index++;
+		passed = strcmp(kept[0][fast_index++], kept[1][index]) == 0;
+	}
+	if (passed && pooled && fast_index < counts[0])
+		passed = strcmp(kept[0][fast_index], TEST_FAST_POOL) == 0;
+	free(copies[0]);
+	free(copies[1]);
+	return passed;
+}
+
 static bool compatible_fast_plans(const struct axis_choice *choices,
 				  size_t count)
 {
@@ -2505,6 +2627,23 @@ static bool compatible_fast_plans(const struct axis_choice *choices,
 			continue;
 		if (balanced->hold[0] != '\0') {
 			passed = passed && fast->hold[0] != '\0';
+			continue;
+		}
+		if (strcmp(fast->gpu_split, "pp5") ==
+		    0) { /* its fast set: the pool's records, the layouts swapped */
+			passed = passed && fast->hold[0] == '\0' &&
+				 settings_but_layout(fast->settings,
+						     balanced->settings,
+						     true) &&
+				 settings_but_layout(fast->serve_settings,
+						     balanced->serve_settings,
+						     false) &&
+				 settings_but_layout(
+					 fast->generate_settings,
+					 balanced->generate_settings,
+					 fast->generate_settings[0] != '\0') &&
+				 strncmp(fast->error_class,
+					 "lossy: ", strlen("lossy: ")) == 0;
 			continue;
 		}
 		passed = passed && fast->hold[0] == '\0' &&
@@ -4029,10 +4168,10 @@ static bool context_granule_cases(void)
 	return passed;
 }
 
-/* A BATCH serve's fit tries only its eight sessions (no bisection over counts BATCH
- * refuses), and its refusal gives the longest context of eight but never the --session_slots=max advice: TP4_EXL3's
- * measured BATCH serve (multiple, 64K, eight slots) on cards that hold everything fits eight; on cards of a MiB it
- * fits none, for memory. */
+/* A TP4_EXL3 BATCH serve's fit bisects 1 to its eight sessions (2 Dec; it tried only eight before), and its refusal
+ * gives the most that fit at the context, with the --session_slots=max advice, and the longest context of its count:
+ * TP4_EXL3's measured BATCH serve (multiple, 64K, eight slots) on cards that hold everything fits eight; on cards of a
+ * MiB it fits none, for memory. */
 #define TEST_REFUSAL_BYTES 1024u
 static bool batch_fit_case(void)
 {
@@ -4111,8 +4250,8 @@ static bool batch_fit_case(void)
 	passed = passed &&
 		 strstr(text,
 			"session slots: 8 sessions of 65536 tokens do not "
-			"fit the cards; nothing is shrunk") != NULL &&
-		 strstr(text, SESSION_SLOTS_MAX_OPTION) == NULL;
+			"fit the cards; at this context 0 fit") != NULL &&
+		 strstr(text, SESSION_SLOTS_MAX_OPTION) != NULL;
 	if (!passed)
 		(void)fprintf(stderr, "BATCH fit: most %" PRIu32 " (%s); %s",
 			      roomy_most, status_text(refusal), text);
@@ -4157,17 +4296,118 @@ static bool fit_line_matches(uint32_t most, uint32_t served,
 	return passed && strcmp(text, expected) == 0;
 }
 
-/* TP4_EXL3 concurrency=multiple on serve at the 1M default runs its concurrency=balanced row (thin steps,
- * no BATCH knob) at the most sessions that fit, here cards with room for one session's arenas, and the fit line names
- * the row, the count, the context and BATCH's 8. An explicit count's line names the count it serves. */
+/* A concurrency=balanced TP4_EXL3 serve (this forked child's environment): its first run inserts the thin row and
+ * names the multiple row's BATCH set for cli_run.c's rerun (batch_auto), unless the user's words give one slot, more
+ * than BATCH's 8, a pipeline depth BATCH refuses or BATCH knobs; the rerun word "batch:N:PID" inserts the BATCH set
+ * with N to hold (batch_floor), "thin:PID" the thin row with no further rerun. The word is read once and cleared; one
+ * that is not this process's (no PID, another's), out of range, or on a command it does not apply to is refused
+ * (expanded false). word: its text, a closing "PID" standing for this process's PID. */
+static bool batch_auto_case(const char *word, const char *extra, bool expands,
+			    const struct axis_choice *choice,
+			    const struct axis_choice *auto_row, unsigned floor)
+{
+	char program[] = "anemone", serve[] = "serve",
+	     placement[] = "--placement=tp4_exl3", tables[] = "tables",
+	     weights[] = "weights", given[TEST_OPTION_BYTES] = "",
+	     made[TEST_OPTION_BYTES] = "";
+	(void)snprintf(given, sizeof(given), "%s", extra != NULL ? extra : "");
+	if (word != NULL) {
+		const size_t stem =
+			strlen(word) >= strlen(TEST_PID_WORD) &&
+					strcmp(word + strlen(word) -
+						       strlen(TEST_PID_WORD),
+					       TEST_PID_WORD) == 0 ?
+				strlen(word) - strlen(TEST_PID_WORD) :
+				strlen(word);
+		(void)snprintf(made, sizeof(made), "%.*s", (int)stem, word);
+		if (stem != strlen(word))
+			(void)snprintf(made + stem, sizeof(made) - stem, "%ld",
+				       (long)getpid());
+	}
+	char *arguments[] = {
+		program, serve, placement, given, tables, weights
+	};
+	char *plain[] = { program, serve, placement, tables, weights };
+	if (word != NULL ? setenv(AXIS_BATCH_AUTO_ENVIRONMENT, made, 1) != 0 :
+			   unsetenv(AXIS_BATCH_AUTO_ENVIRONMENT) != 0)
+		return false;
+	struct axis_arguments_record expanded = { 0 };
+	const bool expanded_ok =
+		extra != NULL ?
+			axis_expand(
+				(int)(sizeof(arguments) / sizeof(arguments[0])),
+				arguments, &expanded) :
+			axis_expand((int)(sizeof(plain) / sizeof(plain[0])),
+				    plain, &expanded);
+	const bool passed = expanded_ok == expands &&
+			    getenv(AXIS_BATCH_AUTO_ENVIRONMENT) == NULL &&
+			    (!expands || (expanded.choice == choice &&
+					  expanded.batch_auto == auto_row &&
+					  expanded.batch_floor == floor &&
+					  expanded.slots_unmet == NULL));
+	axis_arguments_free(&expanded);
+	(void)unsetenv(AXIS_BATCH_AUTO_ENVIRONMENT);
+	if (!passed)
+		(void)fprintf(stderr, "failed BATCH auto: %s %s\n",
+			      word != NULL ? made : "(first run)",
+			      extra != NULL ? extra : "");
+	return passed;
+}
+
+static bool batch_auto_cases(const struct axis_choice *thin,
+			     const struct axis_choice *batch)
+{
+	static const struct {
+		const char *word, *extra;
+		bool expands, batch_row, auto_named;
+		unsigned floor;
+	} cases[] = {
+		{ NULL, NULL, true, false, true, 0u },
+		{ NULL, "--session_slots=4", true, false, true, 0u },
+		{ NULL, "--session_slots=1", true, false, false, 0u },
+		{ NULL, "--session_slots=12", true, false, false, 0u },
+		{ NULL, "--pipeline_steps=2", true, false, false, 0u },
+		{ NULL, "--batch_rows=8", true, false, false, 0u },
+		{ "batch:4:PID", NULL, true, true, false, TEST_AUTO_FLOOR },
+		{ "thin:PID", NULL, true, false, false, 0u },
+		/* set by hand: no PID, another process's, out of range, or where it does not apply */
+		{ "batch:4", NULL, false, false, false, 0u },
+		{ "batch:4:1", NULL, false, false, false, 0u },
+		{ "batch:9:PID", NULL, false, false, false, 0u },
+		{ "batch:1:PID", NULL, false, false, false, 0u },
+		{ "batch:x:PID", NULL, false, false, false, 0u },
+		{ "batch:4:PID", "--session_slots=1", false, false, false, 0u },
+		{ "batch:4:PID", "--pipeline_steps=2", false, false, false,
+		  0u },
+		{ "thin:PID", "--concurrency=single", false, false, false, 0u }
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++)
+		passed = batch_auto_case(cases[index].word, cases[index].extra,
+					 cases[index].expands,
+					 cases[index].batch_row ? batch : thin,
+					 cases[index].auto_named ? batch : NULL,
+					 cases[index].floor) &&
+			 passed;
+	return passed;
+}
+
+/* TP4_EXL3 concurrency=multiple on serve at the 1M default runs its BATCH set (2 Dec: up to 8 sessions) at the most
+ * sessions that fit, here cards with room for one session's BATCH arenas, which it resolves by its own bisection; its
+ * menu then holds one session's programs (batch_menu_trim). A count above BATCH's 8 runs the concurrency=balanced row
+ * (thin steps, no BATCH knob), and the fit line names the row, the count, the context and BATCH's most. An explicit
+ * count's line names the count it serves. */
 static bool batch_slots_note_case(void)
 {
 	char program[] = "anemone", serve[] = "serve",
 	     placement[] = "--placement=tp4_exl3",
 	     multiple[] = "--concurrency=multiple", tables[] = "tables",
-	     weights[] = "weights";
+	     weights[] = "weights", above[] = "--session_slots=12";
 	char *arguments[] = { program,	serve,	placement,
 			      multiple, tables, weights };
+	char *arguments_above[] = { program, serve,  placement, multiple,
+				    above,   tables, weights };
 	static const struct tensor_fit_split split = {
 		"--placement=tp4_exl3", DS41F_TEST_MODEL_V41_CHANGE_EXL3,
 		DS41F_TP4_RANKS, false
@@ -4180,16 +4420,23 @@ static bool batch_slots_note_case(void)
 	const struct axis_choice *const thin =
 		find_choice(choices, rows, "balanced", "balanced", "balanced",
 			    "balanced", "tp4_exl3");
-	struct axis_arguments_record expanded = { 0 };
+	struct axis_arguments_record expanded = { 0 }, expanded_above = { 0 };
 	bool passed =
 		batch != NULL && thin != NULL &&
-		batch->serve_slots_exactly == TEST_BATCH_SESSIONS &&
+		batch->serve_slots_most == TEST_BATCH_SESSIONS &&
+		axis_expand((int)(sizeof(arguments_above) /
+				  sizeof(arguments_above[0])),
+			    arguments_above, &expanded_above) &&
+		expanded_above.choice == thin &&
+		expanded_above.slots_unmet == batch &&
 		axis_expand((int)(sizeof(arguments) / sizeof(arguments[0])),
 			    arguments, &expanded) &&
-		expanded.choice == thin && expanded.slots_unmet == batch &&
+		expanded.choice == batch && expanded.slots_unmet == NULL &&
+		expanded.batch_auto == NULL && expanded.batch_floor == 0u &&
 		parse_arguments(expanded.count, expanded.values) &&
-		batch_rows[0] == 0u && session_slots_max &&
+		batch_rows[0] == LINEAR_MAXIMUM_ROWS && session_slots_max &&
 		context_tokens == TEST_OWNER_CONTEXT_TOKENS;
+
 	card_count = split.cards;
 	const struct ds41f_test_model_v41_change change = {
 		.kind = split.pack_kind
@@ -4213,22 +4460,30 @@ static bool batch_slots_note_case(void)
 	passed = passed && card_of_unit != NULL &&
 		 tensor_fit(&split, roomy, 1u, card_of_unit, &ended, one) ==
 			 STATUS_OK;
+	/* a BATCH plan also keeps its step graphs out of the budget (ds41f_tp_model.c) */
 	for (uint32_t card = 0; passed && card < split.cards; card++)
 		room[card] =
-			one[card] + BACKEND_CUDA_MEMORY_RESERVED_BYTES + kept;
+			one[card] + BACKEND_CUDA_MEMORY_RESERVED_BYTES +
+			DS41F_TP_BATCH_GRAPH_BYTES(effective_row_capacity()) +
+			kept;
 	session_slots_max = true;
 	passed = passed &&
 		 tensor_fit(&split, room, SERVING_SLOTS_MOST, card_of_unit,
 			    &ended, arenas) == STATUS_OK &&
-		 ended == 1u;
+		 ended == 1u && batch_rows[0] == LINEAR_MAXIMUM_ROWS &&
+		 batch_rows[1] == 0u && batch_verifiers[0] == 1u;
 	struct program_limits limits = options_limits();
 	limits.session_capacity = ended;
 	passed =
 		passed &&
 		fit_line_matches(
 			ended, UINT32_MAX, &limits, expanded.slots_unmet,
+			"1 session(s) fit at 1048576 tokens of context on this split; a shorter --context_tokens "
+			"gives more\n") &&
+		fit_line_matches(
+			ended, UINT32_MAX, &limits, expanded_above.slots_unmet,
 			"concurrency=multiple: 1 session(s) fit at 1048576 tokens of context on this split; a "
-			"shorter --context_tokens gives more; BATCH needs exactly 8\n");
+			"shorter --context_tokens gives more; BATCH serves at most 8\n");
 	/* an explicit count (the BATCH row as measured: 64K, 8 slots): the line names what it serves */
 	session_slots_max = false;
 	limits.context_token_limit = TEST_BATCH_CONTEXT_TOKENS;
@@ -4250,7 +4505,8 @@ static bool batch_slots_note_case(void)
 	pack_close(pack);
 	pack = NULL;
 	axis_arguments_free(&expanded);
-	return passed;
+	axis_arguments_free(&expanded_above);
+	return passed && batch_auto_cases(thin, batch);
 }
 
 static bool batch_slots_note_cases(void)
@@ -4346,9 +4602,9 @@ int main(void)
 			test.command = "serve";
 			test.extras_first = true;
 			passed = isolated_tuple_case(&test) && passed;
-			/* A row whose set applies on serve at one count (TP4_EXL3 multiple's
-			 * BATCH at 8) runs it there as measured, with its whole geometry checked */
-			if (available && choice->serve_slots_exactly != 0u) {
+			/* A row whose set applies on serve up to one count (TP4_EXL3 multiple's
+			 * BATCH up to 8) runs it at 8 as measured, with its whole geometry checked */
+			if (available && choice->serve_slots_most != 0u) {
 				struct axis_test_case batch = test;
 				batch.extra[0] = TEST_BATCH_SLOTS;
 				batch.extra[1] = TEST_BATCH_CONTEXT;
@@ -4523,7 +4779,8 @@ int main(void)
 			  false,
 			  TEST_UNCHANGED,
 			  "tp4_exl3" },
-			/* BATCH needs exactly 8 sessions: at one slot the serve runs the concurrency=balanced row */
+			/* BATCH serves up to 8 sessions (2 Dec): one slot and max run it too; above 8 the
+			 * concurrency=balanced row */
 			{ multiple,
 			  "serve",
 			  { "--session_slots=1" },
@@ -4544,7 +4801,7 @@ int main(void)
 			  true,
 			  TEST_UNCHANGED,
 			  "tp4_exl3" },
-			/* as measured: 64K context and exactly 8 slots run BATCH */
+			/* as measured: 64K context and 8 slots run BATCH */
 			{ multiple,
 			  "serve",
 			  { "--context_tokens=65536", TEST_BATCH_SLOTS },
@@ -4819,6 +5076,23 @@ int main(void)
 	passed = isolated_raw_case(bad_reference, 1u, true, false, true) &&
 		 passed;
 	passed = isolated_raw_case(fast_partial, 1u, true, true, false) &&
+		 passed;
+	/* the pool's FP4 records: PP5 in the reference order on the cards' own arithmetic alone */
+	const char *const records_refused[][TEST_REFERENCE_SELECTOR_OPTIONS] = {
+		{ "--attention_pool_fp4=1", "--placement=tp4_pro" },
+		{ "--attention_pool_fp4=1", "--linear_order=0" },
+		{ "--attention_pool_fp4=1", "--pro_emulation=1" },
+		{ "--attention_pool_fp4=1", "--official_reference=1" }
+	};
+	for (size_t index = 0;
+	     index < sizeof(records_refused) / sizeof(records_refused[0]);
+	     index++)
+		passed = isolated_raw_case(records_refused[index],
+					   TEST_REFERENCE_SELECTOR_OPTIONS,
+					   true, false, false) &&
+			 passed;
+	const char *const records_raw[] = { "--attention_pool_fp4=1" };
+	passed = isolated_raw_case(records_raw, 1u, true, true, false) &&
 		 passed;
 	const char *const common_fast[] = { "--placement=tp4_exl3",
 					    "--category=structured",

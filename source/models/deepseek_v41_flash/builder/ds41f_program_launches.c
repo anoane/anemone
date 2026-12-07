@@ -140,11 +140,14 @@ void ds41f_copies_hand_off(struct ds41f_builder *b, uint32_t layer,
 		     array < DS41F_COPIED_ARRAYS && to != b->card; array++) {
 			if (writes[array] && (copied >> array & 1u) != 0 &&
 			    copies[array] != PROGRAM_NOWHERE) {
-				ds41f_hand_off(b, to, sources[array],
-					       copies[array],
-					       ds41f_copied_bytes[array],
-					       strides[array] == 0 ? 0 : ratio,
-					       strides[array]);
+				ds41f_hand_off(
+					b, to, sources[array], copies[array],
+					array == DS41F_COPIED_POOL ?
+						DS41F_POOL_ENTRY_BYTES(
+							plan->pool_records) :
+						ds41f_copied_bytes[array],
+					strides[array] == 0 ? 0 : ratio,
+					strides[array]);
 			}
 		}
 	}

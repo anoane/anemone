@@ -168,6 +168,20 @@ class AxisNumericalContractTest(unittest.TestCase):
     def base(split):
         return GENERATOR.split_base(registry(), split)
 
+    @staticmethod
+    def fast_swapped(split, tier, words, source):
+        """v0.0.10: on PP5's fast rows the fast set's layout (PR) in place of focus=prefill's (the base, focus=decode and
+        the depth-8 recipe keep their own)."""
+        fast = registry()['splits'][split]['sets'].get('exactness', {}).get('fast', {}) if tier == 'fast' else {}
+        swaps = fast.get('substitutes', {}).get('--layout', {})
+        return [swaps.get(source, word) if word.startswith('--layout=') else word for word in words]
+
+    @staticmethod
+    def fast_set(split, tier):
+        """PP5's fast set: the pool's FP4 records (v0.0.10); none elsewhere."""
+        fast = registry()['splits'][split]['sets'].get('exactness', {}).get('fast', {}) if tier == 'fast' else {}
+        return list(fast.get('settings', []))
+
     def test_original_rows_compose_the_base_and_the_sets(self):
         """Stage 3: each Original row is its sets in axis order (category, concurrency, focus), then the split's base
         for each knob no set gives; PP5 multiple keeps its recipe (with its yields), which gives every base knob."""
@@ -179,15 +193,19 @@ class AxisNumericalContractTest(unittest.TestCase):
             category, tier, concurrency, focus = row['values']
             code, decode = self.stage2_draft(row['split'], category, concurrency, focus)
             settings = row['settings'].splitlines()
+            fast = self.fast_set(row['split'], tier)
+            decode = self.fast_swapped(row['split'], tier, decode, f'focus={focus}')
             if (row['split'], concurrency) == ('pp5', 'multiple'):
                 yielded = ('--prefix_reuse', '--session_slots', *{GENERATOR.option_key(word) for word in code + decode})
-                recipe = self.recipe('original_pp_depth8', 'settings', yielded)
+                recipe = self.fast_swapped(row['split'], tier,
+                                           self.recipe('original_pp_depth8', 'settings', yielded),
+                                           'concurrency=multiple')
                 # the base's v0.0.9 schedule, which the recipe does not give, follows
                 given = {GENERATOR.option_key(word) for word in code + recipe + decode}
                 rest = [word for word in self.base('pp5')['settings'] if GENERATOR.option_key(word) not in given]
                 self.assertEqual(rest, [word for word in ('--pipeline_order=diagonal', '--pipeline_arrival=front')
                                         if GENERATOR.option_key(word) not in given])
-                self.assertEqual(settings, code + recipe + decode + rest)
+                self.assertEqual(settings, code + fast + recipe + decode + rest)
                 # the recipe's serve additions, then the base's serve setting it does not give (prompt chunks)
                 self.assertEqual(row['serve_settings'].splitlines(),
                                  self.recipe('original_pp_depth8', 'serve_settings', yielded) +
@@ -195,8 +213,9 @@ class AxisNumericalContractTest(unittest.TestCase):
                 continue
             middle = ['--rows=6'] if (row['split'], concurrency) == ('pp5', 'single') else []
             given = {GENERATOR.option_key(word) for word in code + middle + decode}
-            base = [word for word in self.base(row['split'])['settings'] if GENERATOR.option_key(word) not in given]
-            self.assertEqual(settings, code + middle + decode + base, row['values'])
+            base = self.fast_swapped(row['split'], tier, [word for word in self.base(row['split'])['settings']
+                                                          if GENERATOR.option_key(word) not in given], 'base')
+            self.assertEqual(settings, code + fast + middle + decode + base, row['values'])
             # no set pins the context or the slots (9 Nov): the raw defaults serve as many 1M sessions as fit; a serve
             # takes the base's serve settings (PP5's prompt chunks)
             self.assertEqual(row['serve_settings'].splitlines(), self.base(row['split'])['serve_settings'],
@@ -213,7 +232,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         omitted)."""
         pinned = '--card_order=0,1,3,4,2'
         for row in GENERATOR.make_choices(GENERATOR.validate_registry(registry())):
-            if row['hold'] or row['split'] == 'tp4_exl3':
+            if row['hold'] or row['split'] in ('tp4_exl3', 'tp4_a4nx'):  # the EXL3 family's four CMPs
                 continue
             for field in ('settings', 'generate_settings'):
                 self.assertIn(pinned, (row[field] or row['settings']).splitlines(), (row['split'], row['values']))
@@ -329,9 +348,10 @@ class AxisNumericalContractTest(unittest.TestCase):
                 GENERATOR.validate_registry(data)
 
     def test_no_all_balanced_row_selects_batch(self):
-        """Unbounded sessions (9 Nov): serve's default is --session_slots=max, and a BATCH serve needs exactly 8
-        sessions, so no split's all-balanced row (the run without axis flags) may carry a BATCH knob; it serves thin
-        steps for as many sessions as fit."""
+        """Unbounded sessions (9 Nov): serve's default is --session_slots=max, and a BATCH serve runs at most 8
+        sessions (2 Dec; exactly 8 before), so no split's all-balanced row (the run without axis flags) may carry a
+        BATCH knob; it serves thin steps for as many sessions as fit, and startup takes the multiple row's BATCH set
+        only where that fit resolves at most 8 sessions and BATCH fits at least as many and 2 (cli_run.c)."""
         rows = {(row['split'], row['values']): row for row in
                 GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
         for split in GENERATOR.SPLITS:
@@ -420,7 +440,8 @@ class AxisNumericalContractTest(unittest.TestCase):
         rows = {(row['split'], row['values']): row for row in
                 GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
         raised = {key for key, row in rows.items() if any('required by' in note for note in row['bounds'])}
-        self.assertEqual(raised, {('tp4_exl3', (category, tier, 'multiple', focus))
+        self.assertEqual(raised, {(split, (category, tier, 'multiple', focus))
+                                  for split in ('tp4_exl3', 'tp4_a4nx')
                                   for category in ('code', 'prose', 'structured', 'balanced')
                                   for tier in ('balanced', 'fast') for focus in ('balanced', 'ttft', 'prefill')})
         for key in raised:
@@ -787,6 +808,34 @@ class AxisNumericalContractTest(unittest.TestCase):
                 self.assertTrue(arms[arm]['outputs_identical'])
         self.assertTrue(all('--prefill_prompt_chunks=1' in arms[arm]['knobs'] for arm in ('prompt_chunks_l4', 'prompt_chunks_r5')))
 
+    def test_every_v010_change_names_its_basis(self):
+        """v0.0.10 re-recorded the envelope for PP5's fast set (the pool's FP4 records and the layouts they free memory
+        for): each row it changed is a non-held PP5 fast row, keeps its v0.0.9-beta values under v009_fp16 and names its
+        basis: fast_base (concurrency=balanced, focus balanced or ttft), fast_prefill (concurrency=balanced,
+        focus=prefill), fast_multiple (concurrency=multiple, focus balanced or ttft), each a lossy arm (lossy_arms: the
+        outputs differ by design, the loss measured), or unmeasured. No other row changes."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        arms = baseline['lossy_arms']
+        changed = [row for row in baseline['rows'] if 'v009_fp16' in row]
+        self.assertTrue(all('v010_basis' not in row for row in baseline['rows'] if 'v009_fp16' not in row))
+        self.assertEqual(len(changed), 48)
+        for row in changed:
+            category, tier, concurrency, focus = row['values']
+            self.assertEqual((row['split'], tier), ('pp5', 'fast'))
+            self.assertNotEqual(row['v009_fp16'], {field: row[field] for field in ('held', 'route_sha256', 'session_values')})
+            expected = ('fast_base' if concurrency == 'balanced' and focus in ('balanced', 'ttft') else
+                        'fast_prefill' if concurrency == 'balanced' and focus == 'prefill' else
+                        'fast_multiple' if concurrency == 'multiple' and focus in ('balanced', 'ttft') else 'unmeasured')
+            self.assertEqual(row['v010_basis'], expected, row['values'])
+        for arm in arms.values():
+            self.assertFalse(arm['outputs_identical'])
+            self.assertTrue(arm['scope'] and arm['knobs'] and arm['measured_loss'] and
+                            '--attention_pool_fp4=1' in arm['knobs'])
+            self.assertTrue(arm['route'].startswith('GPU split PP5, pipeline depth '))
+            for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+                self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
+        self.assertEqual(set(arms), {'fast_base', 'fast_prefill', 'fast_multiple'})
+
     def test_every_1dec_fix_names_its_basis(self):
         """The 1 Dec 2026 fix re-recorded the envelope: PP5's base runs the route's draft block 5 (5 positions) with
         session acceptance 6 (D56; the 30 Nov draft set's block 7 cost structured donor decode 7-9 %) and TP4_EXL3's BATCH serve takes the
@@ -849,7 +898,7 @@ class AxisNumericalContractTest(unittest.TestCase):
     def test_every_unbounded_change_names_its_basis(self):
         """Unbounded sessions (9 Nov) re-recorded the envelope: no axis set pins the context or the slots, so the
         concurrency=balanced rows (the owner's rule is the raw defaults), PP5 single and multiple (no inserted 8 slots)
-        and TP4_EXL3 multiple (8 slots dropped; BATCH only at exactly 8 on serve) changed. Each keeps its stage-3 values
+        and TP4_EXL3 multiple (8 slots dropped; BATCH up to 8 on serve, exactly 8 before 2 Dec) changed. Each keeps its stage-3 values
         and names unbounded_defaults, unmeasured until U6; exact and held rows did not change."""
         baseline = json.loads(ROUTE_BASELINE.read_text())
         changed = [row for row in baseline['rows'] if 'stage3' in row]
@@ -913,26 +962,26 @@ class AxisNumericalContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'a row pins no context or session count'):
             GENERATOR.make_choices(GENERATOR.validate_registry(data))
 
-    def test_batch_applies_only_at_its_eight_slots(self):
-        """9 Nov: TP4_EXL3 concurrency=multiple's BATCH set needs exactly 8 sessions, so on serve it applies only
-        where the final --session_slots is exactly 8; elsewhere startup runs the row's concurrency=balanced row (thin
-        steps for as many as fit). The table marks those rows with the count and keeps their balanced rows unheld;
-        only a concurrency set may carry the rule."""
+    def test_batch_applies_up_to_its_eight_slots(self):
+        """TP4_EXL3 concurrency=multiple's BATCH set runs at most 8 sessions (2 Dec; 9 Nov: exactly 8), so on serve
+        it applies up to --session_slots=8 (max: the fit's count up to 8); above it startup runs the row's
+        concurrency=balanced row (thin steps for as many as fit). The table marks those rows with the count and keeps
+        their balanced rows unheld; only a concurrency set may carry the rule."""
         rows = {(row['split'], row['values']): row for row in
                 GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
         for (split, values), row in rows.items():
-            batch = split == 'tp4_exl3' and values[2] == 'multiple' and not row['hold']
-            self.assertEqual(row['serve_slots_exactly'], 8 if batch else 0, (split, values))
+            batch = split in ('tp4_exl3', 'tp4_a4nx') and values[2] == 'multiple' and not row['hold']
+            self.assertEqual(row['serve_slots_most'], 8 if batch else 0, (split, values))
             if batch:
                 self.assertIn('--batch_rows=8,8,12,12,16,24,32,48', row['settings'].splitlines())
                 fallback = rows[split, (values[0], values[1], 'balanced', values[3])]
-                self.assertFalse(fallback['hold'] or fallback['serve_slots_exactly'])
+                self.assertFalse(fallback['hold'] or fallback['serve_slots_most'])
                 self.assertFalse(any(word.startswith('--batch_rows=') for word in fallback['settings'].splitlines()))
         for axis, value, slots in (('focus', 'decode', 8), ('concurrency', 'multiple', 0),
                                    ('concurrency', 'multiple', True)):
             data = registry()
-            data['splits']['tp4_exl3']['sets']['concurrency']['multiple'].pop('applies_with_session_slots')
-            data['splits']['tp4_exl3']['sets'][axis][value]['applies_with_session_slots'] = slots
+            data['splits']['tp4_exl3']['sets']['concurrency']['multiple'].pop('applies_up_to_session_slots')
+            data['splits']['tp4_exl3']['sets'][axis][value]['applies_up_to_session_slots'] = slots
             with self.assertRaisesRegex(ValueError, 'only a concurrency set applies at a serving slot count'):
                 GENERATOR.validate_registry(data)
 
@@ -959,9 +1008,12 @@ class AxisNumericalContractTest(unittest.TestCase):
             self.assert_route_envelope(changed)
 
     def test_fast_reuses_only_selectable_nonlossy_balanced_plans(self):
+        """A fast row is its balanced row where its split has no fast set (TP4_PRO, TP4_EXL3); on PP5 (v0.0.10) it is
+        its balanced row and the fast set: the pool's FP4 records, lossy with its measured loss, and the swapped
+        layouts."""
         rows = GENERATOR.make_choices(GENERATOR.validate_registry(registry()))
         indexed = {(row['split'], row['values']): row for row in rows}
-        reused = 0
+        reused = fast_rows = 0
         for row in rows:
             category, tier, concurrency, focus = row['values']
             if tier != 'fast':
@@ -969,13 +1021,24 @@ class AxisNumericalContractTest(unittest.TestCase):
             source = indexed[row['split'], (category, 'balanced', concurrency, focus)]
             if source['hold']:
                 self.assertTrue(row['hold'])
+            elif row['split'] == 'pp5':
+                fast_rows += 1
+                self.assertFalse(row['hold'])
+                self.assertEqual(row['numerical_class'], 'lossy')
+                self.assertTrue(row['error_class'].startswith('lossy: '))
+                self.assertIn('Measured loss: ', row['evidence'])
+                words = row['settings'].splitlines()
+                self.assertIn('--attention_pool_fp4=1', words)
+                self.assertEqual([word for word in words if not word.startswith(('--layout=', '--attention_pool'))],
+                                 [word for word in source['settings'].splitlines() if not word.startswith('--layout=')])
+                self.assertEqual(row['serve_settings'], source['serve_settings'])
             else:
                 reused += 1
                 self.assertFalse(row['hold'])
                 self.assertIn(source['numerical_class'], ('same_bits', 'draft_only'))
                 for field in (*GENERATOR.STRATEGY_FIELDS, 'error_class', 'strategy', 'sources'):
                     self.assertEqual(row[field], source[field])
-        self.assertEqual(reused, 128)
+        self.assertEqual((reused, fast_rows), (128, 48))  # TP4_PRO, TP4_EXL3 and TP4_A4NX reuse; PP5's own
 
     def test_retained_records_cannot_be_admitted_or_omit_scope(self):
         for field, value in [('selectable', True), ('hold', ''), ('fallback', ''),
@@ -984,6 +1047,26 @@ class AxisNumericalContractTest(unittest.TestCase):
             data['retained_routes'][0][field] = value
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'retained route'):
                 GENERATOR.validate_registry(data)
+
+    def test_a_fast_set_states_its_loss_and_swaps_only_given_knobs(self):
+        """v0.0.10: an inline lossy set is exactness=fast's alone and states its measured loss; its substitutes are each
+        an argument of its knob, of a source (the base or a set of the split) that gives that knob."""
+        for change, message in (
+                (lambda fast: fast.pop('measured_loss'), 'an inline lossy set states its measured loss'),
+                (lambda fast: fast['substitutes']['--layout'].update({'focus=decode': '--rows=6'}),
+                 'a substitute is one argument of its knob'),
+                (lambda fast: fast['substitutes'].update({'--side_copies': {'base': '--side_copies=all'}}),
+                 'a substitute replaces a knob its source gives'),
+                (lambda fast: fast['substitutes']['--layout'].update({'category=code': '--layout=x'}),
+                 'a substitute replaces a knob its source gives')):
+            data = registry()
+            change(data['splits']['pp5']['sets']['exactness']['fast'])
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                GENERATOR.validate_registry(data)
+        data = registry()
+        data['splits']['pp5']['sets']['focus']['decode']['measured_loss'] = 'x'
+        with self.assertRaisesRegex(ValueError, 'only a fast set states a measured loss or substitutes'):
+            GENERATOR.validate_registry(data)
 
     def test_exactness_carries_no_set_beside_fast(self):
         data = registry()
@@ -1152,6 +1235,7 @@ class AxisNumericalContractTest(unittest.TestCase):
                 data["quality_budget"], data["strategies"]["synthetic_lossy"] = synthetic_fixture()
                 data["splits"]["pp5"]["sets"][axis] = {value: {"strategy": "synthetic_lossy", "drop": [],
                                                                "evidence": "Synthetic test only."}}
+                data["splits"]["pp5"]["sets"].pop("exactness")  # its substitutes name the sets replaced here
                 keep_owned_yields(data, "pp5")
                 with self.assertRaisesRegex(ValueError, f"lossy strategy in {axis}={value}"):
                     GENERATOR.validate_registry(data, allow_synthetic=True)

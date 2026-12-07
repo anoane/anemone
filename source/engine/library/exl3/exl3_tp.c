@@ -82,8 +82,9 @@ bb_exl3_pass_prepare(const struct bb_exl3_pass_description *description,
 	const struct exl3_expert_record record = description->record;
 	const enum bb_exl3_pass pass = description->pass;
 	const bool down_shape = pass >= BB_EXL3_DOWN_PASS;
-	if (record.reserved_zero != 0 || record.pair_count == 0 ||
-	    record.pairs_per_row == 0 ||
+	if (!exl3_codebook_width_supported(record.codebook,
+					   record.bits_per_weight) ||
+	    record.pair_count == 0 || record.pairs_per_row == 0 ||
 	    record.pair_count % record.pairs_per_row != 0 ||
 	    record.job_count == 0 ||
 	    record.job_count > BB_EXL3_MAXIMUM_GRID_ROWS ||
@@ -152,14 +153,16 @@ bb_exl3_pass_prepare(const struct bb_exl3_pass_description *description,
 	const bool optional_order = plan.order == EXL3_EIGHT_PART_ORDER;
 	const char *const width_name =
 		exl3_width_name(exl3_bits_x2(record.bits_per_weight));
+	const char *const codebook_part = exl3_codebook_part(record.codebook);
 	const char *const order_suffix = optional_order ? "_s8" : "";
 	char retained_gate_up[BB_EXL3_PRODUCT_NAME_BYTES],
 		retained_down[BB_EXL3_PRODUCT_NAME_BYTES];
-	if (width_name == NULL ||
+	if (width_name == NULL || codebook_part == NULL ||
 	    snprintf(retained_gate_up, sizeof(retained_gate_up),
-		     "exl3_gate_up_%s%s", width_name, order_suffix) <= 0 ||
-	    snprintf(retained_down, sizeof(retained_down), "exl3_down_%s%s",
-		     width_name, order_suffix) <= 0)
+		     "exl3_gate_up_%s%s%s", codebook_part, width_name,
+		     order_suffix) <= 0 ||
+	    snprintf(retained_down, sizeof(retained_down), "exl3_down_%s%s%s",
+		     codebook_part, width_name, order_suffix) <= 0)
 		return STATUS_INVALID_ARGUMENT;
 	const char *const names[BB_EXL3_PASSES] = {
 		"exl3_input", retained_gate_up, BB_EXL3_SHARD_ACTIVATION_KERNEL,
@@ -189,9 +192,9 @@ bb_exl3_pass_prepare(const struct bb_exl3_pass_description *description,
 					       record.input_size;
 		const int length = snprintf(
 			product_name, sizeof(product_name),
-			"exl3_c_%s_%s%s_t%u_g%s",
+			"exl3_c_%s_%s%s%s_t%u_g%s",
 			pass == BB_EXL3_GATE_UP_PASS ? "gate_up" : "down",
-			width_name, order_suffix, product_tiles,
+			codebook_part, width_name, order_suffix, product_tiles,
 			wide ? "4p" : "1");
 		if (length <= 0 || (size_t)length >= sizeof(product_name) ||
 		    width / EXL3_TILE % product_tiles != 0)

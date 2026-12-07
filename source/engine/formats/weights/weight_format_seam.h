@@ -67,7 +67,9 @@ enum weight_format_code {
 		4, /* 4-bit integer, one fp16 scale per 32 weights */
 	WEIGHT_FORMAT_E4M3_SCALED =
 		5, /* 8-bit float, one power-of-two scale per 32 by 32 weights */
-	WEIGHT_FORMAT_COUNT = 6 /* number of entries; not a format */
+	WEIGHT_FORMAT_EXL3_A4NX =
+		6, /* EXL3's tiles and bytes with the A4NX codebook: four integer weights a state; exl3_storage.h */
+	WEIGHT_FORMAT_COUNT = 7 /* number of entries; not a format */
 };
 
 struct matrix_shape_record {
@@ -89,7 +91,7 @@ struct weight_format_operations {
 };
 
 /* The table of a format, or NULL for WEIGHT_FORMAT_NONE, a value outside the enumeration or a format this
- * build does not carry (EXL3 mul1, E2M1_SCALED and E4M3_SCALED). */
+ * build does not carry (EXL3 mul1, E2M1_SCALED, E4M3_SCALED and EXL3 A4NX). */
 const struct weight_format_operations *
 weight_format_operations_of(enum weight_format_code format);
 

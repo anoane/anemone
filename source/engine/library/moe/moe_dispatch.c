@@ -41,7 +41,8 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 		weight_format_operations_of(weight_format);
 	if (!rows_are_valid ||
 	    (weight_format != WEIGHT_FORMAT_E2M1_SCALED &&
-	     weight_format != WEIGHT_FORMAT_EXL3) ||
+	     weight_format != WEIGHT_FORMAT_EXL3 &&
+	     weight_format != WEIGHT_FORMAT_EXL3_A4NX) ||
 	    format == NULL ||
 	    format->stored_byte_count(gate_up_shape, gate_up_byte_count) !=
 		    STATUS_OK ||

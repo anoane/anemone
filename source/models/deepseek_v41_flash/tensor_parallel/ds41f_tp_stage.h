@@ -96,6 +96,13 @@
 #define DS41F_ORIGINAL_BATCH_SESSIONS STEP_BATCH_MAXIMUM_SESSIONS
 #define DS41F_ORIGINAL_BATCH_ROWS \
 	(DS41F_ORIGINAL_BATCH_SESSIONS * (DS41F_DRAFT_BLOCK + 1u))
+/* A TP4_EXL3 BATCH serve's step graphs on a card, which the fit keeps out of the arena's budget (ds41f_tp_model.c),
+ * derived from the plan's row capacity (its --wide_rows: the prefill programs' graphs grow with it): the serve's "step
+ * graphs: card free MiB" line measured 232-250 MiB a card at 1024 rows (8 x 64K and 4 x 1M, both maps, 1-2 Dec 2026)
+ * and 482-484 MiB at 2048 (A4NX 4 x 1M, 2 Dec 2026), so 256 KiB a row, rounded up */
+#define DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW (256ull << 10u)
+#define DS41F_TP_BATCH_GRAPH_BYTES(row_capacity) \
+	((uint64_t)(row_capacity) * DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW)
 
 /* Whole source/index groups stay together. The unsharded native tail owns later layers. */
 static inline uint32_t ds41f_tp4_attention_owner(uint32_t layer)
@@ -282,6 +289,9 @@ struct ds41f_tp2_stage_description {
 	 * a multiprocessor, 128 registers, the k16 steps not unrolled): every output's MMA and add order the same, the
 	 * same bits */
 	bool tcp_two_blocks;
+	/* --exl3_tc_form, exl3_tc_moe on an A4NX map: the decode TC MoE's B operand (exl3_tc_records.h enum
+	 * exl3_tc_form; FP16 0, the default; an INT8 form is lossy, its products not paired) */
+	uint32_t tc_form;
 	bool router_first_whole; /* default off, split_overlap's pipeline: the first half's router scores over its
 				    rows on every rank (router_scores), not a quarter each gathered: its gather's copies
 				    would share the copy engines with the second half's attention sums beside it; each

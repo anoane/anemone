@@ -30,6 +30,8 @@ enum { QUERY_RANGES_WITHOUT_INDEX = 3 };                /* the queries alone: th
 #define HEAD_DIMS DS41F_HEAD_DIMS /* short names for the list of ranges */
 #define INDEX_DIMS DS41F_INDEX_HEAD_DIMS
 #define DRAFT_KERNELS 1u                        /* window, behind the table's: ds41f_dspark.h prepares it */
+#define RECORDS_KERNELS \
+	1u /* compressor_records, behind window: ds41f_attention_state_records_prepare */
 
 struct kernel_name {
     const char *function_name;
@@ -45,22 +47,27 @@ static const struct kernel_name kernel_names[] = {
 };
 _Static_assert(
 	sizeof(struct ds41f_attention_state_kernels) ==
-		(COUNT_OF(kernel_names) + DRAFT_KERNELS) * sizeof(uint32_t),
-	"one handle per kernel, in the order of the table, then the draft's");
+		(COUNT_OF(kernel_names) + DRAFT_KERNELS + RECORDS_KERNELS) *
+			sizeof(uint32_t),
+	"one handle per kernel, in the order of the table, then the draft's, then the records'");
 
 result_status
 ds41f_attention_state_kernels_prepare(const struct backend_operations *backend,
 				struct device_card *card,
 				struct ds41f_attention_state_kernels *kernels_out)
 {
-    uint32_t handles[COUNT_OF(kernel_names) + DRAFT_KERNELS];
-    if (backend == NULL || backend->kernel_prepare == NULL || card == NULL || kernels_out == NULL) {
-	    LOG_ERROR("the kernels of the attention state: a missing argument");
-	    return STATUS_INVALID_ARGUMENT;
-    }
-    for (uint32_t draft = 0; draft < DRAFT_KERNELS; draft++) {
-	    handles[COUNT_OF(kernel_names) + draft] = BACKEND_NO_KERNEL;
-    }
+	uint32_t handles[COUNT_OF(kernel_names) + DRAFT_KERNELS +
+			 RECORDS_KERNELS];
+	if (backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || kernels_out == NULL) {
+		LOG_ERROR(
+			"the kernels of the attention state: a missing argument");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	for (uint32_t later = 0; later < DRAFT_KERNELS + RECORDS_KERNELS;
+	     later++) {
+		handles[COUNT_OF(kernel_names) + later] = BACKEND_NO_KERNEL;
+	}
     for (uint32_t kernel_index = 0; kernel_index < COUNT_OF(kernel_names); kernel_index++) {
         const struct kernel_name *const kernel = &kernel_names[kernel_index];
 	handles[kernel_index] =
@@ -77,6 +84,30 @@ ds41f_attention_state_kernels_prepare(const struct backend_operations *backend,
     }
     memcpy(kernels_out, handles, sizeof(*kernels_out));
     return STATUS_OK;
+}
+
+result_status ds41f_attention_state_records_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	struct ds41f_attention_state_kernels *kernels)
+{
+	if (backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || kernels == NULL) {
+		LOG_ERROR(
+			"the kernels of the attention state: a missing argument");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	const result_status status = backend->kernel_prepare(
+		card, DS41F_MODULE_ATTENTION_STATE,
+		DS41F_KERNEL_ATTENTION_COMPRESSOR_RECORDS,
+		DS41F_ATTENTION_COMPRESSOR_ARGUMENT_BYTES,
+		&kernels->compressor_records);
+	if (status != STATUS_OK) {
+		LOG_ERROR(
+			"the kernels of the attention state: %s is not prepared: %s",
+			DS41F_KERNEL_ATTENTION_COMPRESSOR_RECORDS,
+			status_text(status));
+	}
+	return status;
 }
 
 /* most: LINEAR_MAXIMUM_ROWS, a step's (of qr alone and the queries alone, a chunk's:
@@ -164,6 +195,34 @@ queries_launch_fill(struct kernel_launch *launch, uint32_t kernel,
 			sizeof(record));
 }
 
+/* The bytes of `entries` pool entries, FP16 values or (pool_records) FP4 records, saturated as linear.h counts. */
+static uint64_t pool_byte_count(uint64_t entries, uint32_t pool_records)
+{
+	return pool_records != 0 ?
+		       linear_codes_byte_count(entries,
+					       DS41F_POOL_FP4_ENTRY_BYTES) :
+		       linear_values_byte_count(entries, HEAD_DIMS);
+}
+
+/* pool_records: 0, or 1 on a layer with a pool, its records' kernel prepared; else one line. */
+static bool
+pool_records_are_valid(const char *what,
+		       const struct ds41f_attention_state_description *layer,
+		       const struct ds41f_attention_state_kernels *kernels)
+{
+	if (layer->pool_records == 0)
+		return true;
+	if (layer->pool_records != 1u || layer->pool_ratio == 0) {
+		LOG_ERROR("%s: pool_records %" PRIu32 " of pool ratio %" PRIu32
+			  ": 0, or 1 on a layer with a pool",
+			  what, layer->pool_records, layer->pool_ratio);
+		return false;
+	}
+	return prepare_kernel_is_prepared(
+		what, kernels->compressor_records,
+		DS41F_KERNEL_ATTENTION_COMPRESSOR_RECORDS);
+}
+
 /* The counts and choices of a layer, each refusal one line. */
 static bool layer_is_valid(const char *what,
 			   const struct ds41f_attention_state_description *layer,
@@ -171,7 +230,7 @@ static bool layer_is_valid(const char *what,
 {
     const uint32_t ratio = layer->pool_ratio;
     if (!rows_are_valid(what, layer->row_count, LINEAR_MAXIMUM_ROWS) ||
-	!prepare_reserved_is_zero(what, layer->reserved_zero) ||
+	!pool_records_are_valid(what, layer, kernels) ||
 	!prepare_kernel_is_prepared(what, kernels->prepare,
 				    DS41F_KERNEL_ATTENTION_PREPARE) ||
 	!prepare_kernel_is_prepared(what, kernels->queries,
@@ -179,8 +238,9 @@ static bool layer_is_valid(const char *what,
 	(ratio != 0 &&
 	 !prepare_kernel_is_prepared(what, kernels->compressor,
 				     DS41F_KERNEL_ATTENTION_COMPRESSOR)) ||
-	(ratio != 0 && !prepare_kernel_is_prepared(what, kernels->key,
-						   DS41F_KERNEL_ATTENTION_KEY))) {
+	(ratio != 0 &&
+	 !prepare_kernel_is_prepared(what, kernels->key,
+				     DS41F_KERNEL_ATTENTION_KEY))) {
 	    return false;
     }
     if (layer->session_capacity == 0 || layer->context_token_limit == 0 ||
@@ -223,7 +283,8 @@ static void pool_launches_fill(const struct ds41f_attention_state_description *l
 	    .norm_offset = layer->pool_norm.byte_offset,
 	    .latent_offset = layer->latent.byte_offset,
 	    .pool_offset = layer->pool.byte_offset,
-	    .pool_session_stride = linear_values_byte_count(entries, HEAD_DIMS),
+	    .pool_session_stride =
+		    pool_byte_count(entries, layer->pool_records),
 	    .ratio = layer->pool_ratio,
 	    .session_capacity = layer->session_capacity,
 	    .context_token_limit = layer->context_token_limit
@@ -241,9 +302,10 @@ static void pool_launches_fill(const struct ds41f_attention_state_description *l
 	    .context_token_limit = layer->context_token_limit
     };
     prepare_launch_fill(&launches_out[DS41F_ATTENTION_STATE_COMPRESSOR],
-			kernels->compressor, layer->row_count, 1,
-			DS41F_ATTENTION_STATE_THREADS, 0, &compressor,
-			sizeof(compressor));
+			layer->pool_records != 0 ? kernels->compressor_records :
+						   kernels->compressor,
+			layer->row_count, 1, DS41F_ATTENTION_STATE_THREADS, 0,
+			&compressor, sizeof(compressor));
     prepare_launch_fill(&launches_out[DS41F_ATTENTION_STATE_KEY], kernels->key,
 			layer->row_count, 1, DS41F_ATTENTION_STATE_THREADS, 0, &key,
 			sizeof(key));
@@ -296,7 +358,7 @@ ds41f_attention_state_prepare(const struct ds41f_attention_state_description *de
 	    { "the latent", &layer->latent,
 	      linear_values_byte_count(rows, HEAD_DIMS), false },
 	    { "the pool", &layer->pool,
-	      linear_values_byte_count(sessions * entries, HEAD_DIMS), false },
+	      pool_byte_count(sessions * entries, layer->pool_records), false },
 	    { "wk's output", &layer->key_input,
 	      linear_values_byte_count(rows, INDEX_DIMS), false },
 	    { "k_norm", &layer->key_norm, RECORD_HALVES(INDEX_DIMS), true },
@@ -309,8 +371,8 @@ ds41f_attention_state_prepare(const struct ds41f_attention_state_description *de
 	    { "the pooled score", &layer->pool_score,
 	      linear_sums_byte_count(rows, HEAD_DIMS), false },
 	    { "the compressor's slots", &layer->slots,
-	      linear_sums_byte_count(sessions * DS41F_ATTENTION_COMPRESSOR_SLOTS,
-				     SLOT_FLOATS),
+	      linear_sums_byte_count(
+		      sessions * DS41F_ATTENTION_COMPRESSOR_SLOTS, SLOT_FLOATS),
 	      false },
     };
     _Static_assert(COUNT_OF(ranges) == RANGES, "the ranges of every kind of layer are a prefix of the list");
@@ -371,10 +433,11 @@ ds41f_attention_pool_prepare(const struct ds41f_attention_state_description *des
     if (!prepare_arguments_are_given(what, description, kernels,
 				     launches_out) ||
 	!rows_are_valid(what, description->row_count, STEP_WIDE_MOST_ROWS) ||
-	!prepare_reserved_is_zero(what, description->reserved_zero) ||
+	!pool_records_are_valid(what, description, kernels) ||
 	!prepare_kernel_is_prepared(what, kernels->compressor,
 				    DS41F_KERNEL_ATTENTION_COMPRESSOR) ||
-	!prepare_kernel_is_prepared(what, kernels->key, DS41F_KERNEL_ATTENTION_KEY)) {
+	!prepare_kernel_is_prepared(what, kernels->key,
+				    DS41F_KERNEL_ATTENTION_KEY)) {
 	    return STATUS_INVALID_ARGUMENT;
     }
     const struct ds41f_attention_state_description *const layer = description;
@@ -403,7 +466,7 @@ ds41f_attention_pool_prepare(const struct ds41f_attention_state_description *des
 	    { "the latent", &layer->latent,
 	      linear_values_byte_count(rows, HEAD_DIMS), false },
 	    { "the pool", &layer->pool,
-	      linear_values_byte_count(sessions * entries, HEAD_DIMS), false },
+	      pool_byte_count(sessions * entries, layer->pool_records), false },
 	    { "wk's output", &layer->key_input,
 	      linear_values_byte_count(rows, INDEX_DIMS), false },
 	    { "k_norm", &layer->key_norm, RECORD_HALVES(INDEX_DIMS), true },
@@ -416,8 +479,8 @@ ds41f_attention_pool_prepare(const struct ds41f_attention_state_description *des
 	    { "the pooled score", &layer->pool_score,
 	      linear_sums_byte_count(rows, HEAD_DIMS), false },
 	    { "the compressor's slots", &layer->slots,
-	      linear_sums_byte_count(sessions * DS41F_ATTENTION_COMPRESSOR_SLOTS,
-				     SLOT_FLOATS),
+	      linear_sums_byte_count(
+		      sessions * DS41F_ATTENTION_COMPRESSOR_SLOTS, SLOT_FLOATS),
 	      false },
     };
     if (!prepare_ranges_are_valid(what, ranges,

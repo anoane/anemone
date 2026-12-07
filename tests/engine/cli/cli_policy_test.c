@@ -15,8 +15,9 @@
 
 static int failures;
 _Static_assert(
-	GPU_SPLIT_TP4_EXL3 == GPU_SPLIT_TP2_SINGLE_SINGLE_PRO + 1,
-	"EXL3 placement is appended without renumbering existing placements");
+	GPU_SPLIT_TP4_EXL3 == GPU_SPLIT_TP2_SINGLE_SINGLE_PRO + 1 &&
+		GPU_SPLIT_TP4_A4NX == GPU_SPLIT_TP4_EXL3 + 1,
+	"EXL3 and A4NX placements are appended without renumbering existing placements");
 
 _Static_assert(sizeof(enum numerics_code) == sizeof(uint32_t),
 	       "the malformed numerical word fits");
@@ -56,6 +57,7 @@ static void test_text(void)
 				 { "tp5", GPU_SPLIT_TP5 },
 				 { "tp4_pro", GPU_SPLIT_TP4_PRO },
 				 { "tp4_exl3", GPU_SPLIT_TP4_EXL3 },
+				 { "tp4_a4nx", GPU_SPLIT_TP4_A4NX },
 				 { "tp2_pp2_pro", GPU_SPLIT_TP2_PP2_PRO },
 				 { "tp2_single_single_pro",
 				   GPU_SPLIT_TP2_SINGLE_SINGLE_PRO } };
@@ -64,7 +66,7 @@ static void test_text(void)
 		"EXACT",    "relax",	   "fast=1",	  "pp",
 		"tp4",	    "TP5",	   "tp5 ",	  "tp4_pro\n",
 		"tp2",	    "tp2xpp2_pro", "TP2_PP2_PRO", "tp2_pp2_pro ",
-		"TP4_EXL3", "tp4_exl3 "
+		"TP4_EXL3", "tp4_exl3 ",   "TP4_A4NX",	  "tp4_a4nx "
 	};
 	for (uint32_t index = 0; index < COUNT_OF(numerical_values); index++) {
 		enum numerics_code numerical = NUMERICS_FAST;
@@ -250,6 +252,23 @@ static void test_policy(void)
 		  STATUS_OK,
 		  NUMERICS_RELAXED,
 		  CMP_ORDER_RELAXED },
+		/* TP4_A4NX: relaxed without --numerics, no exact */
+		{ { .placement = GPU_SPLIT_TP4_A4NX },
+		  STATUS_OK,
+		  NUMERICS_RELAXED,
+		  CMP_ORDER_REFERENCE },
+		{ { .placement = GPU_SPLIT_TP4_A4NX,
+		    .numerics = NUMERICS_FAST,
+		    .numerics_was_given = true },
+		  STATUS_OK,
+		  NUMERICS_FAST,
+		  CMP_ORDER_REFERENCE },
+		{ { .placement = GPU_SPLIT_TP4_A4NX,
+		    .numerics = NUMERICS_EXACT,
+		    .numerics_was_given = true },
+		  STATUS_UNSUPPORTED,
+		  0,
+		  0 },
 	};
 	for (uint32_t index = 0; index < COUNT_OF(cases); index++) {
 		struct startup_policy policy = { .numerics = NUMERICS_FAST,
@@ -271,6 +290,7 @@ static void test_policy(void)
 				(policy.placement == GPU_SPLIT_TP2_PP2_PRO ||
 				 policy.placement == GPU_SPLIT_TP4_PRO ||
 				 policy.placement == GPU_SPLIT_TP4_EXL3 ||
+				 policy.placement == GPU_SPLIT_TP4_A4NX ||
 				 policy.placement ==
 					 GPU_SPLIT_TP2_SINGLE_SINGLE_PRO) &&
 				(policy.numerics != NUMERICS_EXACT ||

@@ -8,6 +8,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include "engine/program/step_records.h"
 
 #define AXIS_DECIMAL_BASE 10 /* knob values are decimal */
 
@@ -17,7 +21,8 @@ enum {
 	AXIS_OPTION_START = 2,
 	AXIS_SOURCE_KEY_BYTES = 64,
 	AXIS_BOUND_WORD_BYTES = 64,
-	AXIS_BOUND_WORDS_MOST = 8
+	AXIS_BOUND_WORDS_MOST =
+		9 /* 8 a row's bounds, and a BATCH rerun's wide rows (AXIS_BATCH_WIDE_SETTING) */
 };
 enum axis_index { AXIS_CATEGORY, AXIS_EXACTNESS, AXIS_CONCURRENCY, AXIS_FOCUS };
 #define AXIS_PLACEMENT_OPTION "--placement="
@@ -539,9 +544,34 @@ static const struct axis_choice *balanced_row(const struct axis_choice *choice)
 	return NULL;
 }
 
-/* Whether the user's --session_slots is exactly count (the default, max, is not a count). */
-static bool slots_given_exactly(unsigned count, int option_count,
-				char *const *values)
+/* The row of choice's split and values with concurrency=multiple where that row carries a set up to a serving slot
+ * count (TP4_EXL3 BATCH's 8) and is not held: what a concurrency=balanced serve takes where its thin fit resolves at
+ * most that many sessions and the set fits at least as many and 2 (cli_run.c batch_auto_after_fit). NULL: none. */
+static const struct axis_choice *batch_row(const struct axis_choice *choice)
+{
+	for (size_t entry = 0; entry < profiles()->choice_count; entry++) {
+		const struct axis_choice *candidate =
+			&profiles()->choices[entry];
+		bool matches =
+			strcmp(candidate->gpu_split, choice->gpu_split) == 0 &&
+			strcmp(candidate->value[AXIS_CONCURRENCY],
+			       "multiple") == 0 &&
+			candidate->serve_slots_most != 0u &&
+			candidate->hold[0] == '\0';
+		for (unsigned axis = 0; matches && axis < AXIS_COUNT; axis++)
+			matches = axis == AXIS_CONCURRENCY ||
+				  strcmp(candidate->value[axis],
+					 choice->value[axis]) == 0;
+		if (matches)
+			return candidate;
+	}
+	return NULL;
+}
+
+/* The user's --session_slots: AXIS_SLOTS_FIT where none is given or max (serve's default: the fit's count), else its
+ * count (0 for a value the parser refuses). */
+#define AXIS_SLOTS_FIT UINT_MAX
+static unsigned slots_given(int option_count, char *const *values)
 {
 	static const char option[] = "--session_slots=";
 	for (int index = AXIS_OPTION_START;
@@ -551,12 +581,109 @@ static bool slots_given_exactly(unsigned count, int option_count,
 		if (strncmp(values[index], option, strlen(option)) != 0)
 			continue;
 		const char *const digits = values[index] + strlen(option);
+		if (strcmp(digits, "max") == 0)
+			return AXIS_SLOTS_FIT;
 		char *end = NULL;
 		const unsigned long given =
 			strtoul(digits, &end, AXIS_DECIMAL_BASE);
 		return isdigit((unsigned char)digits[0]) && end != NULL &&
-		       end[0] == '\0' && given == count;
+				       end[0] == '\0' && given < UINT_MAX ?
+			       (unsigned)given :
+			       0u;
 	}
+	return AXIS_SLOTS_FIT;
+}
+
+/* The BATCH fit oracle's child (cli_run.c batch_oracle_start): its expansion takes the BATCH set where a first run's
+ * would name it (batch_auto), with AXIS_BATCH_WIDE_SETTING in place of the set's wide rows when wide. Set once, in that
+ * child, before its axis_expand. */
+static bool batch_oracle_parse, batch_oracle_wide;
+
+void axis_batch_oracle(bool wide)
+{
+	batch_oracle_parse = true;
+	batch_oracle_wide = wide;
+}
+
+/* The rerun's word (AXIS_BATCH_AUTO_ENVIRONMENT, cli_axes.h), internal to a concurrency=balanced serve's rerun: read
+ * once and cleared from the environment (nothing the run starts inherits it), and bound to this process (the rerun is
+ * an exec: the same PID), so a word set by hand, or another process's, is refused, named, before anything is
+ * inserted. */
+enum batch_rerun_kind { BATCH_RERUN_NONE, BATCH_RERUN_THIN, BATCH_RERUN_BATCH };
+struct batch_rerun {
+	enum batch_rerun_kind kind;
+	unsigned floor; /* BATCH_RERUN_BATCH: the thin fit's sessions it must hold */
+	bool wide; /* AXIS_BATCH_AUTO_BATCH_WIDE: AXIS_BATCH_WIDE_SETTING in place of the set's wide rows */
+};
+#define AXIS_BATCH_AUTO_WORD_BYTES 64u /* "batch:N:PID" */
+
+/* The word's unsigned number at text, its end at *end_out: false for none or one out of range. */
+static bool rerun_number(const char *text, unsigned long most,
+			 unsigned long *value_out, const char **end_out)
+{
+	char *end = NULL;
+	if (!isdigit((unsigned char)text[0]))
+		return false;
+	*value_out = strtoul(text, &end, AXIS_DECIMAL_BASE);
+	*end_out = end;
+	return end != NULL && *value_out <= most;
+}
+
+static bool batch_rerun_take(struct batch_rerun *rerun)
+{
+	*rerun = (struct batch_rerun){ BATCH_RERUN_NONE, 0u, false };
+	const char *const set = getenv(AXIS_BATCH_AUTO_ENVIRONMENT);
+	if (set == NULL)
+		return true;
+	char word[AXIS_BATCH_AUTO_WORD_BYTES];
+	const bool fits = strlen(set) < sizeof(word);
+	(void)snprintf(word, sizeof(word), "%s", fits ? set : "");
+	(void)unsetenv(AXIS_BATCH_AUTO_ENVIRONMENT);
+	const bool thin = strncmp(word, AXIS_BATCH_AUTO_THIN,
+				  strlen(AXIS_BATCH_AUTO_THIN)) == 0,
+		   wide = strncmp(word, AXIS_BATCH_AUTO_BATCH_WIDE,
+				  strlen(AXIS_BATCH_AUTO_BATCH_WIDE)) == 0,
+		   batch = wide || strncmp(word, AXIS_BATCH_AUTO_BATCH,
+					   strlen(AXIS_BATCH_AUTO_BATCH)) == 0;
+	const char *text = word + (thin	 ? strlen(AXIS_BATCH_AUTO_THIN) :
+				   wide	 ? strlen(AXIS_BATCH_AUTO_BATCH_WIDE) :
+				   batch ? strlen(AXIS_BATCH_AUTO_BATCH) :
+					   0u);
+	unsigned long floor = 0, process = 0;
+	bool valid = fits && (thin || batch);
+	if (valid && batch) {
+		valid = rerun_number(text, STEP_BATCH_MAXIMUM_SESSIONS, &floor,
+				     &text) &&
+			floor >= AXIS_BATCH_AUTO_LEAST_SESSIONS &&
+			text[0] == AXIS_BATCH_AUTO_SEPARATOR;
+		text += valid ? 1u : 0u;
+	}
+	valid = valid &&
+		rerun_number(text, (unsigned long)INT_MAX, &process, &text) &&
+		text[0] == '\0' && (pid_t)process == getpid();
+	if (!valid) {
+		(void)fprintf(
+			stderr,
+			"axes refused: %s is internal to a concurrency=balanced serve's rerun, and this word is "
+			"not this process's: unset it\n",
+			AXIS_BATCH_AUTO_ENVIRONMENT);
+		return false;
+	}
+	*rerun = (struct batch_rerun){ thin ? BATCH_RERUN_THIN :
+					      BATCH_RERUN_BATCH,
+				       (unsigned)floor, wide };
+	return true;
+}
+
+/* A rerun word on a command it does not apply to (a hand-made one, or explicit knobs that changed): refused, named. */
+static bool rerun_unused(const struct batch_rerun *rerun, const char *why)
+{
+	if (rerun->kind == BATCH_RERUN_NONE)
+		return true;
+	(void)fprintf(
+		stderr,
+		"axes refused: %s (a concurrency=balanced serve's rerun) does not apply to this command: %s\n",
+		AXIS_BATCH_AUTO_ENVIRONMENT, why);
 	return false;
 }
 
@@ -651,6 +778,9 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		return false;
 	/* the run's model, before any of its tables is read */
 	model_chosen_resolve(count, values);
+	struct batch_rerun rerun;
+	if (!batch_rerun_take(&rerun))
+		return false;
 	*result = (struct axis_arguments_record){ .count = count,
 						  .values = values,
 						  .explicit_count = count,
@@ -703,13 +833,15 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		return false;
 	}
 	if (off_index != 0)
-		return axes_off_expand(count, values, off_index, result);
+		return rerun_unused(&rerun, "--axes=off") &&
+		       axes_off_expand(count, values, off_index, result);
 	/* Stage 3: without an axis flag, generate and serve take the split's
 	 * all-balanced row (its base), capture as generate; other commands insert nothing. */
 	if (count < AXIS_OPTION_START || (strcmp(values[1], "generate") != 0 &&
 					  strcmp(values[1], "capture") != 0 &&
 					  strcmp(values[1], "serve") != 0))
-		return result->selected_count == 0;
+		return rerun_unused(&rerun, "not a serve") &&
+		       result->selected_count == 0;
 	/* The table is keyed on (split, weight family): an explicit --placement names the split, --weights alone its
 	 * family's default split (EXL3: TP4_EXL3), as the parser resolves them later. */
 	int option_end = AXIS_OPTION_START;
@@ -744,7 +876,9 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 	const bool serving = strcmp(values[1], "serve") == 0;
 	result->choice = split_row(result, split);
 	if (result->choice == NULL && result->selected_count == 0)
-		return true; /* a split without a table keeps its raw defaults */
+		return rerun_unused(
+			&rerun,
+			"a split without a table"); /* it keeps its raw defaults */
 	if (result->choice == NULL) {
 		selection_log(result, stderr);
 		(void)fprintf(
@@ -770,17 +904,65 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			      result->choice->hold);
 		return false;
 	}
-	/* A set that needs one session count (TP4_EXL3 BATCH's 8) applies only where the user's
-	 * --session_slots is exactly that count; at any other, the default max included, the serve runs the row's
+	/* A set that holds a most session count (TP4_EXL3 BATCH's 8) applies where the user's --session_slots is at
+	 * most that count, or max (the default: the fit's count up to it); above it the serve runs the row's
 	 * concurrency=balanced row, thin steps for as many sessions as fit, and startup says how many fit. */
-	if (serving && result->choice->serve_slots_exactly != 0u &&
-	    !slots_given_exactly(result->choice->serve_slots_exactly, count,
-				 values)) {
+	const unsigned slots = serving ? slots_given(count, values) : 0u;
+	if (serving && result->choice->serve_slots_most != 0u &&
+	    slots != AXIS_SLOTS_FIT &&
+	    slots > result->choice->serve_slots_most) {
 		result->slots_unmet = result->choice;
 		result->choice = balanced_row(result->choice);
 		if (result->choice == NULL || result->choice->hold[0] != '\0')
 			return false;
+	} else if (serving && result->slots_unmet == NULL &&
+		   strcmp(result->choice->value[AXIS_CONCURRENCY],
+			  "balanced") == 0) {
+		/* concurrency=balanced: its split's multiple row's set where the thin fit resolves at most its most
+		 * sessions and that set then fits at least as many and 2 (cli_run.c batch_auto_after_fit reruns the
+		 * command for it, which serves as many as BATCH fits); not where the user's own words already choose
+		 * BATCH or a pipeline depth BATCH refuses, or one session */
+		const struct axis_choice *const batch =
+			batch_row(result->choice);
+		bool by_user = false;
+		const char *const depth =
+			batch != NULL ?
+				final_value("--pipeline_steps=", result->choice,
+					    serving, count, values, &by_user) :
+				NULL;
+		const bool eligible =
+			batch != NULL &&
+			!explicit_key("--batch_rows=", count, values) &&
+			!(by_user && depth != NULL &&
+			  strcmp(depth, "1") != 0) &&
+			(slots == AXIS_SLOTS_FIT ||
+			 (slots >= AXIS_BATCH_AUTO_LEAST_SESSIONS &&
+			  slots <= batch->serve_slots_most));
+		/* a rerun word where none applies is refused, named; without one the row goes on as it is */
+		if (!eligible &&
+		    !rerun_unused(
+			    &rerun,
+			    "no BATCH set, one session, explicit BATCH knobs or a pipeline depth BATCH refuses"))
+			return false;
+		if (eligible && rerun.kind == BATCH_RERUN_BATCH &&
+		    rerun.floor > batch->serve_slots_most &&
+		    !rerun_unused(&rerun, "more sessions than BATCH serves"))
+			return false;
+		if (eligible && rerun.kind == BATCH_RERUN_BATCH) {
+			result->choice = batch;
+			result->batch_floor = rerun.floor;
+			result->batch_wide = rerun.wide;
+		} else if (eligible && batch_oracle_parse) {
+			/* the oracle's child: BATCH's fit, no rerun of its own */
+			result->choice = batch;
+			result->batch_wide = batch_oracle_wide;
+		} else if (eligible && rerun.kind == BATCH_RERUN_NONE) {
+			result->batch_auto = batch;
+		}
+		rerun.kind = BATCH_RERUN_NONE; /* used */
 	}
+	if (!rerun_unused(&rerun, "not a concurrency=balanced serve"))
+		return false;
 	const char *settings = command_settings(result->choice, serving);
 	const char *serve = serving ? result->choice->serve_settings : "";
 	const size_t settings_bytes = strlen(settings),
@@ -839,6 +1021,16 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 							AXIS_BOUND_WORD_BYTES),
 				       bound.word, strlen(bound.word) + 1u);
 		}
+		/* a BATCH rerun (or its oracle) at wide rows: AXIS_BATCH_WIDE_SETTING in place of the set's */
+		static const char wide_key[] = "--wide_rows=";
+		if (result->batch_wide &&
+		    strncmp(setting, wide_key, strlen(wide_key)) == 0 &&
+		    words_used < AXIS_BOUND_WORDS_MOST)
+			setting =
+				memcpy(words + (size_t)(words_used++ *
+							AXIS_BOUND_WORD_BYTES),
+				       AXIS_BATCH_WIDE_SETTING,
+				       sizeof(AXIS_BATCH_WIDE_SETTING));
 		if (!explicit_key(setting, count, values) &&
 		    !yields_to_batch(setting, count, values)) {
 			expanded[expanded_count++] = setting;
@@ -877,6 +1069,18 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 		      choice->value[AXIS_CONCURRENCY],
 		      choice->value[AXIS_FOCUS]);
 	(void)fprintf(stream, "axes class=%s\n", choice->error_class);
+	if (arguments->batch_floor != 0u)
+		(void)fprintf(
+			stream,
+			"axes concurrency=balanced: the %s row's BATCH set, rerun for the thin fit's %u sessions\n",
+			choice->value[AXIS_CONCURRENCY],
+			arguments->batch_floor);
+	else if (arguments->batch_auto != NULL)
+		(void)fprintf(
+			stream,
+			"axes concurrency=balanced: thin steps; 2 to %u sessions take the multiple row's BATCH set "
+			"(the command reruns once its fit resolves them)\n",
+			arguments->batch_auto->serve_slots_most);
 	for (unsigned index = 0; index < arguments->inserted_count; index++)
 		(void)fprintf(stream, "axes set %s\n",
 			      arguments->values[AXIS_OPTION_START + index]);
@@ -977,13 +1181,17 @@ int help_axes(FILE *stream)
 		"axis. An unset axis takes balanced, so a generate or serve without axis flags runs the split's\n"
 		"all-balanced row. No set pins the context or the slots: by default every session has 1M\n"
 		"context and serve takes as many sessions as fit (--session_slots=max), up to the split's served\n"
-		"bound. TP4_EXL3's concurrency=multiple runs BATCH only at --session_slots=8 (else its\n"
-		"concurrency=balanced row).\n"
+		"bound. TP4_EXL3's concurrency=multiple runs BATCH up to --session_slots=8 (max: the fit's\n"
+		"count up to 8; above it its concurrency=balanced row); a concurrency=balanced serve runs it\n"
+		"where its thin fit resolves at most 8 sessions and BATCH fits at least as many and 2 (the command\n"
+		"reruns once; BATCH then serves as many as it fits).\n"
 		"--axes=off runs the raw engine defaults with nothing inserted.\n"
 		"Explicit low-level knobs win in either order; ordinary admission still applies.\n"
 		"Exact selects the split's reference recipe, one session (PP5: text/C1 serial M1; TP4_EXL3: exact\n"
 		"shaping on quantized weights, not official-exact); conflicting recipe knobs refuse. Use\n"
-		"--placement=tp4_exl3 with EXL3. Original single-user decode is\n"
+		"--placement=tp4_exl3 with EXL3; --placement=tp4_a4nx runs its engine on an A4NX map (fast and\n"
+		"lossy: golden 435 at R=6 top-1 93.89 %, PPL 1.0996x of exact; no exact row). Original single-user\n"
+		"decode is\n"
 		"fastest on --placement=tp4_pro. Named presets and preset aliases are removed.\n"
 		"\nExamples (replace the uppercase message/table/weight paths):\n"
 		"  anemone generate --placement=tp4_exl3 --category=code "

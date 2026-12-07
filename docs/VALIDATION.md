@@ -2,38 +2,96 @@
 # Validation and evidence boundaries
 
 The reference platform is Linux x86-64, CUDA 13.5 V13.5.37, GCC 14.2.0 and GNU Make 4.4.1. The engine targets the GPU
-configurations in [README](../README.md). The v0.0.9-beta release executable, built from
-source `587896d9a3560c479ee797d009fc86461a7cbf6b`, has SHA256:
+configurations in [README](../README.md). The v0.0.10-beta release executable, built from source
+`f4d79d13d47e49d1c5f685193c662a03a7f47648`, has SHA256:
+
+```text
+07c85f5ea2c1b43ca199298c9ea8ee287fc98ce854f44f1314e333159ce99bb2
+```
+
+A fresh checkout of that source runs the [BUILD.md](../BUILD.md) commands and every part of `make check` with an empty
+environment (`HOME` an empty folder) and no visible GPU. It compiles all 122 CUDA modules of the release kernel set
+(61 for each target class), whose 122 assembler reports hold no warning, runs 184 native host programs
+in each of the four builds and 876 header compilations, and its executable has the SHA256 above; no tracked file
+changes. Host tests use loopback fixtures; no model is loaded.
+
+The release source is the pre-fix source below (`7d46f800`) with the two thin TP fixes of 7 December 2026, their help
+texts and tests: a TP split that runs segments eager (`--step_graphs=0`, or a card whose step graphs filled) starts a
+launch thread a card, and a TP split's THIN serve of several sessions keeps prompt chunks out of its decode steps
+(`--prefill_prompt_chunks=1`). The release executable's own checks, on 7 December 2026, are the release notes' Release
+check: every part of `make check` (11 of 11), the same executable from two trees, the release build's card tests (63 of
+63), the golden set on PP5 (54 of 54 at L4 and on the fast tier), identity on PP5, TP4_PRO, TP4_EXL3 and TP4_A4NX, and
+PP5 at 1M.
+
+The release notes' measured rows ran on two earlier executables of the release branch, except the thin TP cost rows,
+which ran in R&D on 7 December 2026 on an executable of the later development line. Every identity row of 2 December
+2026 (22:41-22:56 UTC), the staggered thin TP rows of 7 December 2026 and every speed row that runs BATCH (3 December
+2026) ran on the pre-fix executable (SHA256 `abdc78369ec28a46c8e2dcea5ae8e113ff63a11b5c7ed7646159c0b58e233133`, source
+`7d46f800e5d7e43d231d56bccc368ecff8663cbd`): TP4_A4NX's four 1M prompts and its documented command at 65,536 x 8, the
+documented TP4_EXL3 command (BATCH by its explicit knobs, with the turns order `--prefill_order=0`), short prompts
+arriving into a long one and prompts arriving into a nearly finished one, v0.0.9-beta's release executable beside the
+TP4_EXL3 rows. The PP5 rows (1M, the fast tier, `--concurrency=multiple`, four 1M prompts, Fraser at 512K and the
+documented PP5 command) and TP4_EXL3's 1M row ran on 2 December 2026 on the branch's earlier executable (SHA256 prefix
+`cc50b71f`, source `dfb94b3a`), and they stand for the release: the commits after it change the prefill tie band, which
+only the shortest-first orders 2 and 3 (BATCH's) read, while PP5's recipes and TP4_EXL3's thin steps run orders below 2;
+the BATCH fit oracle's answer to a set the command's knobs refuse, which none of those serves meets; the help text and
+tests; and the two thin TP fixes, which act on TP splits alone: TP4_EXL3 at 1M serves one session, and on the release
+executable it starts with its measured run's step graphs, none full (no launch thread), and its measured request, served
+cold, gives the same 2,048 tokens. Between the two executables, of 839 functions 21 are identical as text, 816 differ in
+addresses alone and two in code: `prompt_head` (the band) and `main` (the fit oracle's child, into which `oracle_fork`
+is inlined); every kernel function, 1,136 in the 122 release modules and the same in the checked modules, has the same
+SASS. On the pre-fix executable, prompts arriving into a nearly finished one no longer wait for a fresh prompt of its
+whole length: on TP4_A4NX at 1M a 1,022,968-token prompt with 39,928 tokens left gives its first token 20.1 s after a
+second of its length and a 45,687-token prompt arrive, the short one 24.8 s (the earlier executable 25.8 and 37.9 s,
+after 55,296 of the second long prompt's tokens); on TP4_EXL3 at 65,536 x 8 with 5,357 left, 2.5 s and 5.5 s (5.4 and
+8.8 s). A TP4_EXL3 serve whose knobs refuse the BATCH set (`--prefix_reuse_exact=1` or `--session_fork=1` at 8 sessions,
+with `--prefill_first=1`) prints `BATCH holds 0 (its fit oracle, 0 at --wide_rows=2048), under its floor of 8: thin
+steps, no rerun` and serves after one start, where the earlier executable printed the oracle child's refusal and ran the
+command three times. The card tests of the release build ran at `7d46f800`, 63 of 63.
+
+The release source includes a test-only fix of two card tests' job tables: at the branch's commits before it, the debug
+build's `ds41f_exl3_tc_forms_card_test` stops on an AddressSanitizer read one record past a full job table (on the slabs
+of this release's A4NX cases; the engine is unaffected), so those commits fail the debug card test run. P-asm, the
+hot-path assembly comparison of the 2-3 December release check, between v0.0.9-beta's release executable (`df0a13c1`)
+and the pre-fix executable: 867 and 827 functions; 483 identical instruction by instruction, 326 differ, 58 only in
+v0.0.9-beta and 18 only in the pre-fix executable. Of the hot set and its closure (11 roots, 69 functions),
+`card_worker`, `encoder_image_admitted` and `encoder_session_write` are identical, and the 37 names that differ, 38
+functions (two static functions are named `file_read`), are named, each by the class of its difference (an objdump
+comparison after normalising): in layout alone (alignment padding, nops, label shifts and `endbr64` placement), 14:
+`batch_gather`, `block_read`, `card_tables`, `copy_choose`, `engram_step_issue`, the model source's `file_read`,
+`segments_enqueue`, `step_finish`, `step_hand_off_copies`, `step_mirror_ranges`, `step_mirror_sync`, `step_result_take`,
+`step_row_ids` and `storage_flight_submit`; in field offsets alone, 18: `chunk_rows_of`, `command_finished`,
+`cone_planned`, `decoding_owner`, `encoder_image_prepare`, `engine_draft_depths`, `engine_event_queued`,
+`engine_flight_landed`, `engine_live_publish`, `engine_live_step`, `full_flight_taken`, `lookup_drafted`,
+`next_chunk_rows`, `prompt_chunk_ready`, `sampler_ready`, `session_draft_seen`, `stepping_thread` and
+`wide_flight_taken`: every displacement moves by 8 bytes and each command's record from 5,176 to 5,184 bytes (the prompt
+tie band's turn, `command_cursor.head_chunk_turn`, and the scheduler's `head_chunk_turns`), and
+`encoder_image_prepare`'s by 168 (the plan's EXL3 codebook per layer); in offsets and register allocation, 1:
+`step_run_entry`; in instruction order and registers with their sources unchanged, 2: `step_submit` and
+`step_rows_check`; and by intended code, 3: `prompt_head` and `flight_taken_off` (the scheduler's prompt tie band and
+BATCH's session count) and the EXL3 descriptor's `file_read` (startup only). The kernel modules: every function of
+v0.0.9-beta's 122 release modules (869) has the same SASS in the pre-fix executable's, instruction for instruction; the
+267 new functions are the A4NX entries (thin chain, products, wide products, tensor-core MoE and its prefill form, at 2,
+2.5 and 3 bits), the INT8 operand forms and the FP4 pool records' entries. The release executable against the pre-fix
+executable: 827 and 829 functions; 790 identical instruction by instruction, 37 differ and 2 appear only in the release
+executable (`step_launchers_start`, which starts the launch threads, and `server_close`, both unchanged in source and
+inlined in the pre-fix executable). Of the hot set, `stepping_thread`, `flight_taken_off`, `full_flight_taken`,
+`wide_flight_taken`, `engine_flight_landed` and the encoder image functions are identical; `card_worker` differs in
+alignment padding alone, `card_tables` in its entry `endbr64` and the padding after it, and `step_submit`, its source
+unchanged, in register allocation, instruction order and branch layout (one `vzeroupper` moves past a call).
+
+The v0.0.9-beta record is kept as history. Its executable, built from source
+`587896d9a3560c479ee797d009fc86461a7cbf6b` with CUDA 13.5 V13.5.37, GCC 14.2.0 and
+GNU Make 4.4.1, has SHA256:
 
 ```text
 df0a13c1c11a7f296e243aa6d4e179808fcb094ad54875f8a6995ae6846f9276
 ```
 
-A fresh checkout of that source runs the [BUILD.md](../BUILD.md) commands and every part of
-`make check` with an empty environment (`HOME` an empty folder) and no visible GPU. It
-compiles all 122 CUDA modules of the release kernel set (61 for each target class), whose
-122 assembler reports hold no warning, runs 182 native host programs in each of the four
-builds and 876 header compilations, and its executable has the SHA256 above; no tracked
-file changes. Host tests use loopback fixtures; no model is loaded.
-
-The release notes' rows name the build each ran on. The release executable ran the Measured table (but
-`--focus=decode`), the identity of the PP5 default and `--focus=prefill`, the 1M sessions, Fraser at 512K and the README's
-Anemone columns. The build before the base took session acceptance 6 (prefix `acf28054`) ran `--focus=decode`'s row,
-the draft A/B and the identity of `--focus=decode`, TP4_PRO and TP4_EXL3; it differs from the release executable in the
-axis tables' data alone. The release candidate (prefix `bd0bd87e`, source `45fa720b477578ca1746245164b51c69f81585b8`)
-ran the regression hunt, the TP4_PRO plans and the PP5 `--concurrency=multiple` row. P-asm, the hot-path assembly
-comparison of the release check, between the release candidate and the release executable: all 867 functions identical
-instruction by instruction (the hot set and its closure among them); 127 named data objects differ, all axis table texts
-(the PP5 base's session acceptance, TP4_EXL3 BATCH serve's prefill order and their evidence), and one axis text is only
-in the candidate. Between the pre-release build (prefix `5d146e11`) and the release candidate the step path
-(`card_worker`, `step_run_entry`, `full_flight_taken`) is identical instruction by instruction, and ten hot functions
-differ by code layout alone: `stepping_thread`, `flight_taken_off` and `engine_flight_landed` (the engine's failure note
-and its line on the failure path, inlined: alignment padding and moved `vzeroupper` instructions), `sampler_ready` and
-`engine_draft_depths` (the same lines' layout: a branch target and a stack slot), `command_finished` (one `vzeroupper`
-before its unlock call), and `batch_gather`, `engram_step_issue`, `step_hand_off_copies` and `step_program_for_rows`
-(alignment padding only). Two TP4_PRO plans ran on the release candidate before its last change (prefix `bc765b5e`),
-which differs from the release candidate in two functions: `axis_log` (its null check) and `step_row_ids` (alignment
-padding only).
+A fresh checkout of that source ran every part of `make check` with an empty environment and no visible GPU: it
+compiled all 122 CUDA modules, whose 122 assembler reports held no warning, ran 182 native host programs in each of the
+four builds and 876 header compilations. `reuse lint` 5.0.2 reports its snapshot compliant: 1271 of 1271 files (its
+record here gave 1268, v0.0.8-alpha's snapshot's count, unchanged; corrected on 2 Dec 2026).
 
 The v0.0.8-alpha record is kept as history. Its executable, built from source
 `e4cd84e9e543c936a1ca12bd90fd817664d0bdaa` with CUDA 13.5 V13.5.37, GCC 14.2.0 and
@@ -116,13 +174,19 @@ empty HOME, private networking and no GPU device nodes. Host tests used private
 loopback fixtures; no model was loaded. The separate optional instrumentation
 audits use the source programs in `tools/check/`.
 
-v0.0.9-beta is published as one source snapshot commit, tagged `v0.0.9-beta`, on top of
-the v0.0.8-alpha snapshot. Its tree is release source `587896d9a3560c479ee797d009fc86461a7cbf6b` with this record and
+v0.0.10-beta is published as one source snapshot commit, tagged `v0.0.10-beta`, on top of the v0.0.9-beta snapshot.
+Its tree is release source `f4d79d13d47e49d1c5f685193c662a03a7f47648` with this record and the other documentation (the
+release notes, README, BUILD, INSTALL, USAGE and the server-profile and comparison pages) and the parser-check data
+`docs/models/deepseek_v41_flash/SERVER_PROFILE_COMMANDS.json` changed. The BUILD.md commands read none of these files,
+so a build of the snapshot gives the release executable above.
+
+v0.0.9-beta was published as one source snapshot commit, tagged `v0.0.9-beta`, on top of
+the v0.0.8-alpha snapshot. Its tree is release source `587896d9a3560c479ee797d009fc86461a7cbf6b` with its record and
 the other documentation (the release notes, README, BUILD, INSTALL, USAGE and the
 server-profile, serving and comparison pages) and the parser-check data
 `docs/models/deepseek_v41_flash/SERVER_PROFILE_COMMANDS.json` changed. The BUILD.md
-commands read none of these files, so a build of the snapshot has the same inputs, and its
-executable is the release executable above.
+commands read none of these files, so a build of the snapshot had the same inputs, and its
+executable was v0.0.9-beta's above.
 
 v0.0.8-alpha was published as one source snapshot commit, tagged `v0.0.8-alpha`,
 on top of the v0.0.7-alpha snapshot. Its tree is release source
@@ -188,8 +252,8 @@ measured quality subset, with its own scope, are in [GOLDEN_METRICS.md](models/d
 Every shipped file states its copyright and licence, in its own header or through
 `REUSE.toml` (strict-format data and deliberately malformed test fixtures through
 `REUSE.toml` alone), and every licence text is in `LICENSES/`. `reuse lint` 5.0.2
-reports the tree compliant with version 3.3 of the REUSE Specification: 1268 of
-1268 files with copyright and licence information; the licences AGPL-3.0-or-later,
+reports the tree compliant with version 3.3 of the REUSE Specification: 1278 of
+1278 files with copyright and licence information; the licences AGPL-3.0-or-later,
 Apache-2.0 and GPL-2.0-only used; none missing, unused or deprecated. The two
 third-party files keep their own: the Linux kernel's `.clang-format` (GPL-2.0-only,
 its header verbatim) and the vLLM dashboard's queries (Apache-2.0). The original

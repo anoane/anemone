@@ -60,6 +60,30 @@
 #define EXL3_BITS_PER_BYTE 8u
 #define EXL3_HALF_BYTES 2u
 
+/* The codebook of an EXL3 matrix: what its trellis states stand for. The bytes, tiles, rings, suh and svh are the
+ * same for both; a matrix of WEIGHT_FORMAT_EXL3 is mul1, one of WEIGHT_FORMAT_EXL3_A4NX is A4NX. Kernel records
+ * carry it (exl3_records.h) and the kernels' entries are stamped per codebook.
+ *   mul1: a 16-bit window of the ring a weight, cyclic (exl3_window_end), one FP16 value of the byte sum of its hash.
+ *   A4NX: 64 states of 32 - 2 bits_x2 bits a tile, each the window ending at ring bit (s + 1) 2 bits_x2 with zeros
+ *   before the tile (no wrap); state s's value c (0..3) is the sum of the two nibbles of byte c of s * 0x83DCD12D,
+ *   less 15: an integer -15..15, the weight at input 2 t + (c & 1) + 8 (c >> 1), output g + 8 j of the tile for
+ *   s = 2 (4 g + t) + j (the m16n8k16 A fragment, as mul1's order), and the weight is that integer times
+ *   EXL3_A4NX_SCALE = 1 / sqrt(42.5). Stored widths 2, 2.5 and 3 (bits_x2 4, 5, 6). */
+enum exl3_codebook {
+	EXL3_CODEBOOK_MUL1 = 0,
+	EXL3_CODEBOOK_A4NX = 1,
+	EXL3_CODEBOOKS = 2
+};
+#define EXL3_A4NX_SCALE \
+	0x1.3a261cp-3f /* 1 / sqrt(42.5) rounded to FP32 (0x3e1d130e) */
+/* The A4NX widths this build decodes, in the order every kernel family instantiates them: ROW as EXL3_WIDTHS's */
+#define EXL3_A4NX_WIDTHS(ROW, ...)                    \
+	ROW(k2, EXL3_BITS_X2_K2, TC, __VA_ARGS__)     \
+	ROW(k2_5, EXL3_BITS_X2_K2_5, TC, __VA_ARGS__) \
+	ROW(k3, EXL3_BITS_X2_K3, TC, __VA_ARGS__)
+#define EXL3_A4NX_SUPPORTED_BITS_X2 \
+	(0u EXL3_A4NX_WIDTHS(EXL3_EVERY_WIDTH, EXL3_WIDTH_BIT, ))
+
 /* bits_x2 of a stored width; 0 for a value that is no width the format defines (whole 1-8, half 1.5-7.5) */
 EXL3_WIDTH_FUNCTION uint32_t exl3_bits_x2(uint32_t stored_width)
 {
@@ -75,6 +99,20 @@ EXL3_WIDTH_FUNCTION bool exl3_width_supported(uint32_t stored_width)
 {
 	const uint32_t bits_x2 = exl3_bits_x2(stored_width);
 	return bits_x2 != 0 && ((EXL3_SUPPORTED_BITS_X2 >> bits_x2) & 1u) != 0;
+}
+
+/* A stored width the codebook's entries decode: every EXL3 width for mul1, 2, 2.5 and 3 for A4NX */
+EXL3_WIDTH_FUNCTION bool exl3_codebook_width_supported(uint32_t codebook,
+						       uint32_t stored_width)
+{
+	const uint32_t bits_x2 = exl3_bits_x2(stored_width);
+	return codebook == EXL3_CODEBOOK_MUL1 ?
+		       exl3_width_supported(stored_width) :
+	       codebook == EXL3_CODEBOOK_A4NX ?
+		       bits_x2 != 0 &&
+			       ((EXL3_A4NX_SUPPORTED_BITS_X2 >> bits_x2) &
+				1u) != 0 :
+		       false;
 }
 
 /* Code bytes of an inputs x outputs trellis: 16 x 16 tiles of 16 bits_x2 bytes (inputs, outputs whole tiles) */
@@ -129,6 +167,24 @@ _Static_assert(sizeof(struct exl3_matrix_slice) == EXL3_MATRIX_SLICE_BYTES,
 	       "EXL3 matrix slice ABI");
 MUST_CHECK result_status exl3_stored_byte_count(
 	const struct matrix_shape_record *shape, uint64_t *byte_count_out);
+/* The same bytes as exl3_stored_byte_count, for the A4NX widths only: what it refuses is refused alike, and then
+ * another EXL3 width is STATUS_UNSUPPORTED */
+MUST_CHECK result_status exl3_a4nx_stored_byte_count(
+	const struct matrix_shape_record *shape, uint64_t *byte_count_out);
+
+/* Whether a format is an EXL3 trellis (mul1 or A4NX), and its codebook (EXL3_CODEBOOKS for any other) */
+static inline bool exl3_format_is_trellis(enum weight_format_code format)
+{
+	return format == WEIGHT_FORMAT_EXL3 ||
+	       format == WEIGHT_FORMAT_EXL3_A4NX;
+}
+static inline uint32_t exl3_codebook_of_format(enum weight_format_code format)
+{
+	return format == WEIGHT_FORMAT_EXL3 ? (uint32_t)EXL3_CODEBOOK_MUL1 :
+	       format == WEIGHT_FORMAT_EXL3_A4NX ?
+					      (uint32_t)EXL3_CODEBOOK_A4NX :
+					      (uint32_t)EXL3_CODEBOOKS;
+}
 #endif
 
 #endif

@@ -195,6 +195,10 @@ struct session_state {
 #define PREFILL_ORDER_SHORTEST 2u
 /* Shortest first, with short prompt tails sharing a thin step's existing row budget. */
 #define PREFILL_ORDER_SHORT_ROWS 3u
+/* PREFILL_ORDER_SHORT_ROWS with equal prompts finished one after another (the strict serial ties of v0.0.9: a better
+ * median first token, a worse worst); 2 and 3 share chunks round-robin among prompts with about as many rows left, at
+ * most twice the fewest left or a wide chunk more (scheduler_flights.c prompt_order_pick). */
+#define PREFILL_ORDER_SERIAL_TIES 4u
 
 #define PREFILL_DECODE_MOST_ROUNDS 64u
 
@@ -243,9 +247,9 @@ struct engine_description_record {
 	 * command still in its prompt takes chunks or prompt rows, so its first token comes after its own prompt rather
 	 * than after every prompt in flight; 0: the owners' turns (each prompt a chunk in turn). Each prompt's chunks
 	 * are the same. PREFILL_ORDER_SHORTEST: of the prompts the one with the fewest rows left goes first (ties: the
-	 * oldest), so a short prompt does not wait behind a long one's prefill, and prompts of one size go as with 1.
-	 * PREFILL_ORDER_SHORT_ROWS also admits other no-chunk prompt tails whose remaining rows fit a thin
-	 * step's row budget. Whole chunks and the decode cadence are unchanged. */
+	 * oldest), so a short prompt does not wait behind a long one's prefill; prompts with about as many left share
+	 * chunks (prompt_order_pick). PREFILL_ORDER_SHORT_ROWS also admits other no-chunk prompt tails whose remaining
+	 * rows fit a thin step's row budget. Whole chunks and the decode cadence are unchanged. */
 	uint32_t prefill_order;
 	/* 0, or with either shortest order: after so many steps in a row of prompts other than the oldest, a step
 	 * of the oldest's (no prompt waits for ever behind shorter ones); 0: the fewest rows left alone decide */

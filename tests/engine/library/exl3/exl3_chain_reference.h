@@ -9,6 +9,9 @@
  *     inputs 16 t to 16 t + 15 at output o by column c's 16-bit operands of the same inputs;
  *   - the slices' sums are added in slice order from +0 in float32.
  * The weights come decoded: test_exl3_decode_matrix (exl3_reference.h, the bit-walking oracle), [inputs][outputs].
+ * A4NX (exl3_storage.h): test_exl3_a4nx_decode_matrix's weights are the integers (exact 16-bit floats), and
+ * test_exl3_chain_scaled multiplies each slice's sum by EXL3_A4NX_SCALE (float32, to nearest) before the slices' sum,
+ * as every A4NX product kernel does.
  */
 #ifndef TEST_EXL3_CHAIN_REFERENCE_H
 #define TEST_EXL3_CHAIN_REFERENCE_H
@@ -26,5 +29,13 @@ void test_exl3_chain(uint32_t sum_class, const uint16_t *weights,
 		     uint32_t inputs, uint32_t outputs, uint32_t slices,
 		     const uint16_t *operands, uint32_t columns,
 		     float *products_out);
+
+void test_exl3_a4nx_decode_matrix(const unsigned char *tiles, uint32_t inputs,
+				  uint32_t outputs, uint32_t stored_width,
+				  uint16_t *weights_out);
+void test_exl3_chain_scaled(uint32_t sum_class, const uint16_t *weights,
+			    uint32_t inputs, uint32_t outputs, uint32_t slices,
+			    float slice_scale, const uint16_t *operands,
+			    uint32_t columns, float *products_out);
 
 #endif

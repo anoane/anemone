@@ -84,7 +84,8 @@ startup_policy_prepare(const struct startup_policy_request *request,
 				     support->cmp_order_default
 	};
 	if (!request->numerics_was_given &&
-	    policy.cmp_order == CMP_ORDER_RELAXED) {
+	    (policy.cmp_order == CMP_ORDER_RELAXED ||
+	     support->relaxed_default)) {
 		policy.numerics = NUMERICS_RELAXED;
 	}
 	if (!policy_valid(&policy)) {

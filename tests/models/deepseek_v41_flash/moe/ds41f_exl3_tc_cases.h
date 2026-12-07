@@ -21,6 +21,8 @@
 struct ds41f_test_exl3_tc_case {
 	uint32_t rows, live, inner,
 		width; /* width: the stored width (exl3_records.h) */
+	uint32_t codebook; /* enum exl3_codebook: the matrices' codebook, the same random words for both */
+	uint32_t form; /* enum exl3_tc_form: the tensor-core MoE's B operand (an INT8 form: A4NX's) */
 };
 
 bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,

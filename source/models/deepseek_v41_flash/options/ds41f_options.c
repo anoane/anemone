@@ -56,6 +56,9 @@ uint32_t ds41f_tp_router_first_whole; /* tp4_exl3: the first half's router over 
 uint32_t ds41f_exl3_tcp_two_blocks =
 	1; /* the prefill TC MoE's GEMMs at two blocks a multiprocessor (the same bits;
 					    ri03: a 2,048-row call -15%, Fraser first token -17 ms); 0: one block */
+/* the decode TC MoE's B operand on an A4NX map (exl3_tc_records.h enum exl3_tc_form): 0 FP16 (the default), 1 I8X2, 2
+ * I8, 3 I8_SPLIT, the experimental INT8 forms (lossy: INT8 activations; not paired, no rotation) */
+uint32_t ds41f_exl3_tc_form;
 uint32_t ds41f_tp_queries_piece =
 	1; /* tp4_exl3: a wide program's queries over each piece with wq_b (the same bits;
 					 ri05 30K -77 ms); 0: a span at a time from the heads copied into the full
@@ -141,6 +144,9 @@ uint32_t ds41f_prefill_tail_sets = 1;
 uint32_t ds41f_official_hc_rows; /* 0 retains existing arithmetic; else pinned HC reference call shape. */
 uint32_t ds41f_official_reference; /* 0: existing forms; 1: original PP THIN serial M1 reference recipe. */
 uint32_t ds41f_tp_wire_bf16; /* TP-only explicit wire cast; PP retains its original numerical contract. */
+/* PP5: the attention pools' entries as the reference's 288-byte FP4 records (ds41f_attention_state_records.h), lossy
+ * (exactness=fast); 0: FP16 entries */
+uint32_t ds41f_attention_pool_fp4;
 
 /* Its knobs' rows of the cli's option scan, scanned after the engine's: each its name with the "=", its variable
  * above, its range, how many values it takes and the commands that take it (common/option_table.h) */
@@ -178,6 +184,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--tp_router_first_whole=", &ds41f_tp_router_first_whole, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--exl3_tcp_two_blocks=", &ds41f_exl3_tcp_two_blocks, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--exl3_tc_form=", &ds41f_exl3_tc_form, 0, EXL3_TC_FORMS - 1u, 1,
 	  TAKEN_BY_ALL },
 	{ "--tp_queries_piece=", &ds41f_tp_queries_piece, 0, 1, 1,
 	  TAKEN_BY_ALL },
@@ -263,7 +271,9 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--official_hc_rows=", &ds41f_official_hc_rows, 0,
 	  LINEAR_MAXIMUM_ROWS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--official_reference=", &ds41f_official_reference, 0, 1, 1,
-	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE }
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--attention_pool_fp4=", &ds41f_attention_pool_fp4, 0, 1, 1,
+	  TAKEN_BY_ALL }
 };
 
 /* A group's rows fit the cli's room, held at compile time (each group, before it is written out) */
@@ -307,26 +317,36 @@ static void text_written(const void *state)
 	(void)fputs(state, stderr);
 }
 
-/* A BATCH serve runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (the BATCH programs'), named; state: the values */
+/* A BATCH serve's sessions, named; state: the values. Original BATCH runs exactly DS41F_ORIGINAL_BATCH_SESSIONS
+ * (its programs'); TP4_EXL3 BATCH at most STEP_BATCH_MAXIMUM_SESSIONS (its step's round table), --session_slots=max
+ * the fit's count up to it. */
 static void batch_sessions_written(const void *state)
 {
 	const struct engine_option_values *const values = state;
-	if (values->session_slots_max)
+	if (ds41f_original_batch != 0 && values->session_slots_max)
 		(void)fprintf(
 			stderr,
-			"serve: BATCH (--original_batch, --batch_rows) runs exactly %u sessions, and "
-			"--session_slots=max (the default) is the fit: give --session_slots=%u, or serve "
-			"without the BATCH knobs (thin steps) for as many sessions as fit\n",
-			STEP_BATCH_MAXIMUM_SESSIONS,
-			STEP_BATCH_MAXIMUM_SESSIONS);
+			"serve: original BATCH (--original_batch) runs exactly %u sessions, and --session_slots=max "
+			"(the default) is the fit: give --session_slots=%u\n",
+			DS41F_ORIGINAL_BATCH_SESSIONS,
+			DS41F_ORIGINAL_BATCH_SESSIONS);
+	else if (ds41f_original_batch != 0)
+		(void)fprintf(
+			stderr,
+			"serve: original BATCH (--original_batch) runs exactly %u sessions, not "
+			"--session_slots=%" PRIu32
+			": give --session_slots=%u\n",
+			DS41F_ORIGINAL_BATCH_SESSIONS, values->session_slots,
+			DS41F_ORIGINAL_BATCH_SESSIONS);
 	else
 		(void)fprintf(
 			stderr,
-			"serve: BATCH (--original_batch, --batch_rows) runs exactly %u sessions, not "
-			"--session_slots=%" PRIu32
-			": give --session_slots=%u, or serve without the "
-			"BATCH knobs (thin steps) for %" PRIu32 " sessions\n",
+			"serve: BATCH (--batch_rows) runs at most %u sessions, not --session_slots=%" PRIu32
+			": give --session_slots=max (the fit's count up to %u) or at most %u, or serve without "
+			"the BATCH knobs (thin steps) for %" PRIu32
+			" sessions\n",
 			STEP_BATCH_MAXIMUM_SESSIONS, values->session_slots,
+			STEP_BATCH_MAXIMUM_SESSIONS,
 			STEP_BATCH_MAXIMUM_SESSIONS, values->session_slots);
 }
 
@@ -340,10 +360,15 @@ ds41f_batch_sessions_refusals(const struct engine_option_values *values,
 		return 0;
 	const struct parse_refusal_written refusals[] = {
 		{ values->is_serving &&
-			  (ds41f_original_batch != 0 ||
-			   values->batch_rows[0] != 0) &&
-			  (values->session_slots_max ||
-			   values->session_slots != STEP_BATCH_MAXIMUM_SESSIONS),
+			  ((ds41f_original_batch != 0 &&
+			    (values->session_slots_max ||
+			     values->session_slots !=
+				     DS41F_ORIGINAL_BATCH_SESSIONS)) ||
+			   (ds41f_original_batch == 0 &&
+			    values->batch_rows[0] != 0 &&
+			    !values->session_slots_max &&
+			    values->session_slots >
+				    STEP_BATCH_MAXIMUM_SESSIONS)),
 		  batch_sessions_written, values }
 	};
 	GROUP_FITS(refusals);
@@ -361,7 +386,7 @@ ds41f_exl3_reference_refusals(const struct engine_option_values *values,
 		return 0;
 	const struct parse_refusal_written refusals[] = {
 		{ ds41f_official_reference != 0 &&
-			  values->split == GPU_SPLIT_TP4_EXL3,
+			  gpu_split_tp4_exl3_engine(values->split),
 		  text_written,
 		  "reference arithmetic (EXL3: not official-exact)\n" }
 	};
@@ -434,7 +459,7 @@ uint32_t ds41f_prefix_refusals(const struct engine_option_values *values,
 		return 0;
 	const struct parse_refusal refusals[] = {
 		{ values->prefill_prefix_stable != 0 &&
-			  (values->split != GPU_SPLIT_TP4_EXL3 ||
+			  (!gpu_split_tp4_exl3_engine(values->split) ||
 			   ds41f_tp_wire_bf16 == 0 ||
 			   ds41f_tp_ring_column_owners == 0 ||
 			   ds41f_tp_wide_exchange !=
@@ -489,7 +514,24 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 			  (ds41f_original_dense_staged != DENSE_STAGED_OUTPUTS ||
 			   values->split != GPU_SPLIT_TP4_PRO),
 		  "--original_dense_staged",
-		  "the staged outputs' count, on TP4_PRO alone" }
+		  "the staged outputs' count, on TP4_PRO alone" },
+		/* the pool's FP4 records: their kernels are the reference order's on the cards' own arithmetic */
+		{ ds41f_attention_pool_fp4 != 0 &&
+			  values->split != GPU_SPLIT_PP5,
+		  "--attention_pool_fp4",
+		  "PP5's alone: the TP splits keep FP16 pool entries" },
+		{ ds41f_attention_pool_fp4 != 0 &&
+			  values->linear_order != LINEAR_ORDER_REFERENCE,
+		  "--attention_pool_fp4",
+		  "needs the reference order (--linear_order=1): the fixed order's core reads FP16 pool entries" },
+		{ ds41f_attention_pool_fp4 != 0 && values->pro_emulation != 0,
+		  "--attention_pool_fp4",
+		  "needs the PRO's own arithmetic: its emulation of class 80 (--pro_emulation=1) reads FP16 pool "
+		  "entries" },
+		{ ds41f_attention_pool_fp4 != 0 &&
+			  ds41f_official_reference != 0,
+		  "--attention_pool_fp4",
+		  "not with --official_reference=1: the official reference keeps FP16 pool entries" }
 	};
 	GROUP_FITS(refusals);
 	return refusals_written(refusals,
@@ -619,7 +661,7 @@ uint32_t ds41f_tile_refusals(const struct engine_option_values *values,
 	const struct parse_refusal refusals[] = {
 		{ values->batch_rows[0] != 0 &&
 			  ((!ds41f_original_batch &&
-			    values->split != GPU_SPLIT_TP4_EXL3) ||
+			    !gpu_split_tp4_exl3_engine(values->split)) ||
 			   values->pipeline_steps != 1u),
 		  "--batch_rows",
 		  "BATCH runs on TP4_EXL3 (or with --original_batch=1) at --pipeline_steps=1" },
@@ -663,24 +705,24 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 				  DS41F_EXL3_EXPERT_OPTIONAL_PARTS,
 		  "--exl3_expert_parts", "4 (the reference partition) or 8" },
 		{ ds41f_exl3_expert_parts == DS41F_EXL3_EXPERT_OPTIONAL_PARTS &&
-			  (values->split != GPU_SPLIT_TP4_EXL3 ||
+			  (!gpu_split_tp4_exl3_engine(values->split) ||
 			   values->numerics == NUMERICS_EXACT ||
 			   values->cmp_order != CMP_ORDER_REFERENCE ||
 			   ds41f_tp_wire_bf16 != 0),
 		  "--exl3_expert_parts",
 		  "8 parts need TP4_EXL3 with relaxed or fast numerics, the reference CMP order and the FP32 wire" },
-		{ values->split == GPU_SPLIT_TP4_EXL3 &&
+		{ gpu_split_tp4_exl3_engine(values->split) &&
 			  (ds41f_tp_code_wire != 0 ||
 			   ds41f_tp_attention_owner != 0),
 		  "--tp_code_wire and --tp_attention_owner",
 		  "not on TP4_EXL3" },
 		{ (ds41f_tp_head_shards != 0 || ds41f_tp_head_stream != 0) &&
-			  values->split != GPU_SPLIT_TP4_EXL3,
+			  !gpu_split_tp4_exl3_engine(values->split),
 		  "--tp_head_shards and --tp_head_stream", "TP4_EXL3's alone" },
 		{ ds41f_tp_draft_shards != 0 && ds41f_tp_head_shards == 0,
 		  "--tp_draft_shards", "needs --tp_head_shards=1" },
 		{ ds41f_tp_decode_round_once != 0 &&
-			  (values->split != GPU_SPLIT_TP4_EXL3 ||
+			  (!gpu_split_tp4_exl3_engine(values->split) ||
 			   ds41f_tp_wire_bf16 == 0 ||
 			   ds41f_tp_wide_exchange <
 				   DS41F_TP_EXCHANGE_OWNER_SUMS ||
@@ -689,7 +731,7 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 		  "needs TP4_EXL3 with the BF16 wire, an owner-sum --tp_wide_exchange and wide rows above the "
 		  "linear's" },
 		{ ds41f_exl3_expert_rotation != 0 &&
-			  (values->split != GPU_SPLIT_TP4_EXL3 ||
+			  (!gpu_split_tp4_exl3_engine(values->split) ||
 			   ds41f_tp_wire_bf16 == 0 || ds41f_exl3_tc_moe == 0 ||
 			   ds41f_exl3_expert_parts !=
 				   DS41F_EXL3_EXPERT_REFERENCE_PARTS),
@@ -698,7 +740,7 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 		{ ds41f_tp_draft_layers != 0 &&
 			  (ds41f_tp_draft_shards == 0 ||
 			   ds41f_tp_wire_bf16 == 0 ||
-			   values->split != GPU_SPLIT_TP4_EXL3 ||
+			   !gpu_split_tp4_exl3_engine(values->split) ||
 			   (values->batch_rows[0] != 0 &&
 			    (ds41f_batch_draft_rows == 0 ||
 			     ds41f_batch_wide_head == 0))),
@@ -732,15 +774,15 @@ uint32_t ds41f_capture_refusals(const struct engine_option_values *values,
 /* --exl3_tc_moe=1 takes effect: TP4_EXL3 with the BF16 wire (the exact recipe ignores it) */
 static bool tensor_core_moe_selected(const struct engine_option_values *values)
 {
-	return values->split == GPU_SPLIT_TP4_EXL3 && ds41f_tp_wire_bf16 != 0 &&
-	       ds41f_exl3_tc_moe != 0;
+	return gpu_split_tp4_exl3_engine(values->split) &&
+	       ds41f_tp_wire_bf16 != 0 && ds41f_exl3_tc_moe != 0;
 }
 
 /* Exact cold-boundary eligibility is an actual recipe capability, independent of the selected same-session policy:
  * several sessions need their prompts reserved (--prefill_first or --prefill_order). */
 static bool cold_prefix_qualified(const struct engine_option_values *values)
 {
-	return values->split == GPU_SPLIT_TP4_EXL3 &&
+	return gpu_split_tp4_exl3_engine(values->split) &&
 	       ds41f_tp_ring_column_owners != 0 && ds41f_batch_thin_bits != 0 &&
 	       values->chunks_in_flight == 1u &&
 	       values->prefill_fast_plan == 0 &&
@@ -771,7 +813,7 @@ static bool startup_status(const struct engine_option_values *values, FILE *out,
 	const struct gpu_split *const split = &gpu_splits[values->split];
 	const bool is_tensor = split->shape == GPU_SPLIT_TENSOR &&
 			       split->group_ranks != 0;
-	if (values->split == GPU_SPLIT_TP4_EXL3) {
+	if (gpu_split_tp4_exl3_engine(values->split)) {
 		(void)fprintf(
 			out, "TP4 EXL3: four CMP cards; expert parts %u; %s\n",
 			ds41f_exl3_expert_parts,
@@ -823,7 +865,7 @@ static bool startup_status(const struct engine_option_values *values, FILE *out,
 	     values->speculative < SPECULATIVE_DEVICE)) {
 		(void)fprintf(
 			errors,
-			values->split == GPU_SPLIT_TP4_EXL3 ?
+			gpu_split_tp4_exl3_engine(values->split) ?
 				"TP4 EXL3 requires reference CMP products, context>=16384,"
 				" decode rows<=8 and DSpark\n" :
 				"TP requires native PRO, reference local CMP products, context>=16384,"
@@ -837,7 +879,7 @@ static bool startup_status(const struct engine_option_values *values, FILE *out,
  * steps, wide rows of at least the tail's, the tensor-core MoE and the trunk MMA */
 static bool tail_program_applies(const struct engine_option_values *values)
 {
-	return values->split == GPU_SPLIT_TP4_EXL3 &&
+	return gpu_split_tp4_exl3_engine(values->split) &&
 	       values->chunks_in_flight == 1u &&
 	       values->prefill_fast_plan == 0 && values->full_steps != 0 &&
 	       values->wide_rows >= DS41F_TAIL_LEAST_WIDE_ROWS &&
@@ -874,7 +916,7 @@ static bool wide_experts_recipe(const struct engine_option_values *values)
 /* the measured BATCH recipe whose costs are the default ones (ds41f_default_batch_*) */
 static bool measured_batch_recipe(const struct engine_option_values *values)
 {
-	return values->split == GPU_SPLIT_TP4_EXL3 &&
+	return gpu_split_tp4_exl3_engine(values->split) &&
 	       ds41f_tp_wire_bf16 == ORDERED_PUSH_BF16 &&
 	       values->speculative == SPECULATIVE_DEVICE &&
 	       values->draft_block == DS41F_DRAFT_BLOCK &&
@@ -915,8 +957,10 @@ static void scheduling_defaults(const struct engine_option_values *values,
 	scheduling->bounded_batch =
 		values->is_serving && values->batch_rows[0] != 0 &&
 		scheduling->tail_applies && values->prefill_first != 0 &&
-		values->wide_rows ==
-			DS41F_PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS &&
+		(values->wide_rows ==
+			 DS41F_PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS ||
+		 values->wide_rows ==
+			 DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST) &&
 		bounded_batch_recipe(values);
 	if (scheduling->prefill_decode_rows == MODEL_DEFAULT_AUTO)
 		scheduling->prefill_decode_rows =
@@ -938,11 +982,18 @@ static void scheduling_defaults(const struct engine_option_values *values,
 static void knob_defaults(const struct engine_option_values *values,
 			  const uint32_t *given_counts)
 {
-	for (uint32_t row = 0; row < DS41F_NUMBER_OPTIONS; row++)
+	for (uint32_t row = 0; row < DS41F_NUMBER_OPTIONS; row++) {
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_original_wide_experts &&
 		    given_counts[row] == 0 && wide_experts_recipe(values))
 			ds41f_original_wide_experts = 1;
+		/* TP4_A4NX's own decode TC MoE operand: I8X2 (1 Dec 2026: release54 at R=6 equal to FP16's, C1
+		 * +1.6..6.9 %, C8 +7..13 %), unless given */
+		if (ds41f_number_options[row].numbers == &ds41f_exl3_tc_form &&
+		    given_counts[row] == 0 &&
+		    values->split == GPU_SPLIT_TP4_A4NX)
+			ds41f_exl3_tc_form = EXL3_TC_FORM_I8X2;
+	}
 }
 
 /* Off TP4_EXL3, where its defaults were measured: --batch_core_once's earlier default unless given */

@@ -74,6 +74,9 @@ static const struct weight_format_operations carried_operations[WEIGHT_FORMAT_CO
 	[WEIGHT_FORMAT_E4M3_SCALED] = { .name = "e4m3_scaled",
 					.stored_byte_count =
 						e4m3_scaled_stored_byte_count },
+	[WEIGHT_FORMAT_EXL3_A4NX] = { .name = "exl3_a4nx",
+				      .stored_byte_count =
+					      exl3_a4nx_stored_byte_count },
 };
 
 const struct weight_format_operations *

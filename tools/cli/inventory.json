@@ -347,7 +347,7 @@
     "name": "prefill_order",
     "variable": "&prefill_order",
     "least": "0",
-    "most": "ANEMONE_PREFILL_ORDER_SHORT_ROWS",
+    "most": "PREFILL_ORDER_SERIAL_TIES",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },

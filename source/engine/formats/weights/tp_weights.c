@@ -87,7 +87,7 @@ tensor_shard_prepare(const struct tensor_shard_description *description,
 	if (status != STATUS_OK) {
 		return status;
 	}
-	if (description->format == WEIGHT_FORMAT_EXL3) {
+	if (exl3_format_is_trellis(description->format)) {
 		const struct exl3_matrix_slice slice =
 			tensor_exl3_slice_of(description);
 		struct exl3_slice_sizes sizes;
@@ -181,7 +181,7 @@ tensor_shard_extract(const struct tensor_shard_plan *plan, const void *source,
 		       (size_t)checked.shard_byte_count);
 		return STATUS_OK;
 	}
-	if (description.format == WEIGHT_FORMAT_EXL3) {
+	if (exl3_format_is_trellis(description.format)) {
 		const struct exl3_matrix_slice slice =
 			tensor_exl3_slice_of(&description);
 		return exl3_matrix_slice_copy(&slice, source,

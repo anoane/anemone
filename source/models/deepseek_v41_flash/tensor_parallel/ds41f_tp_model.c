@@ -259,6 +259,7 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.router_first_whole =
 				model->description.router_first_whole,
 			.tcp_two_blocks = model->description.tcp_two_blocks,
+			.tc_form = model->description.tc_form,
 			.queries_piece = model->description.queries_piece,
 			.index_span = model->description.index_span,
 			.core_compact_halves =
@@ -299,7 +300,14 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 		const struct card_description_record *const reported =
 			&model->description.cards[card];
 		const uint64_t kept = model->description.kept_free_bytes;
-		const uint64_t reserved = reported->memory_reserved_bytes;
+		/* the backend's reserve and, for TP4_EXL3 BATCH, its step graphs (original BATCH: measured without) */
+		const uint64_t reserved =
+			reported->memory_reserved_bytes +
+			(model->description.batch &&
+					 !model->description.original_batch ?
+				 DS41F_TP_BATCH_GRAPH_BYTES(
+					 model->description.limits.row_capacity) :
+				 0u);
 		if (kept > reported->memory_free_bytes ||
 		    reserved > reported->memory_free_bytes - kept ||
 		    model->stages[card]->model->cards[card].arena_byte_count >
@@ -342,6 +350,7 @@ MUST_CHECK static result_status metadata_merge(struct ds41f_tp2_model *model)
 			     sizeof(canonical->layer_tensors[layer]));
 		canonical->experts[layer] = stage->experts[layer];
 		canonical->exl3_bits[layer] = stage->exl3_bits[layer];
+		canonical->exl3_codebook[layer] = stage->exl3_codebook[layer];
 		(void)memcpy(canonical->expert_tables[layer],
 			     stage->expert_tables[layer],
 			     sizeof(canonical->expert_tables[layer]));

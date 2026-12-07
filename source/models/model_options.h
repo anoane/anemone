@@ -102,9 +102,10 @@ struct axis_choice {
 	 * cap, required by a floor). Startup evaluates every bound again on the
 	 * final values, explicit ones included (old is the set value). */
 	const char *clamps, *generate_clamps;
-	/* On serve the row applies only where the final --session_slots is exactly this count (BATCH's 8); elsewhere
-	 * its concurrency=balanced row runs (thin steps for as many sessions as fit). 0: at any count. */
-	unsigned serve_slots_exactly;
+	/* On serve the row applies where the final --session_slots is at most this count, or max (the fit's count up
+	 * to it: BATCH's 8); above it its concurrency=balanced row runs (thin steps for as many sessions as fit). 0: at
+	 * any count. */
+	unsigned serve_slots_most;
 };
 
 /* One declared cross-axis bound (axes.json cross_axis_bounds). A cap holds
@@ -209,6 +210,7 @@ struct model_split_support {
 	bool admitted; /* admitted at either CMP order (PP5) */
 	bool admitted_at_reference; /* admitted at the reference CMP order (the TP splits) */
 	bool admits_exact; /* NUMERICS_EXACT is served here */
+	bool relaxed_default; /* NUMERICS_RELAXED without --numerics (a split with no exact recipe) */
 	enum cmp_order_code
 		cmp_order_default; /* without --cmp_order, unless the numerics are exact (then reference) */
 	/* a serve's depth with several sessions and the device draft, without BATCH, --pipeline_steps unset; 0: one */

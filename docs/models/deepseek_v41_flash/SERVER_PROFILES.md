@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.9-beta
+# Server profiles for Anemone v0.0.10-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -7,10 +7,10 @@ smokes below, which retain their original option counts and qualification scope.
 The `6ecf1bb` parser contains them, but its pass over the four arrays neither
 enables nor exercises them.
 
-Use this page for the three release launch recipes: original exact, original
-balanced and EXL3 balanced. Each complete command below passed the real axis
+Use this page for the four release launch recipes: original exact, original
+balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below passed the real axis
 resolver and argument parser at source
-`587896d9a3560c479ee797d009fc86461a7cbf6b` (v0.0.9-beta). Four separate functional
+`f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta). Four separate functional
 smokes, at source `6b9e276fe4da6750be46c874e5fb5c0ee2a46871` and with that source's
 arrays, started these three servers plus the optional guard: all 12 health, model-listing
 and tiny T0 Chat requests returned HTTP 200. Every Chat request completed eight
@@ -37,7 +37,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.9-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.10-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -83,6 +83,7 @@ service installation or privileged `/opt` copy is required by this example.
 | Original exact | Original PP THIN serial M1; `--exactness=exact` inserts the bounded reference controls. | One session, 512 total prompt-plus-completion tokens, text only. Official F32 logit and T0 fixture scopes are recorded; stochastic source RNG identity is unqualified. |
 | Original balanced | Original PP5, native PRO, THIN rows 8, DSpark and wide prefill. | Uses `--numerics=exact` but does **not** select strict `--exactness=exact`. Native PRO output depends on its assigned layers. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
 | EXL3 balanced | Four-CMP TP4, BF16 wire, TC-MoE/head/trunk, DSpark and BATCH menu. | A separate weight family. Its shipped-default concurrent mixed identity gate failed; mixed rates are withheld. The separate guard below has narrower positive evidence. |
+| TP4_A4NX balanced | GPU split TP4_A4NX's own defaults: TP4_EXL3's engine on an A4NX map, I8X2 decode operands, relaxed numerics; at 8 sessions it reruns once to BATCH. | Opt-in and lossy against the 2.9 bpw map (golden 435 with FP16 operands: top-1 93.89 %, PPL 1.0996x of exact); no exact recipe. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
 
 These names describe the recorded explicit launch recipes. The two balanced
 commands do not select a four-axis tuple. There is no `--profile=NAME` switch; an
@@ -276,6 +277,34 @@ Each profile can name the model folder instead of the last two arguments: `--mod
 (USAGE section 3.4). A linked pack is followed to its real path, and startup reports it; the model identity and the
 argv the profile pins are otherwise the same.
 
+### TP4_A4NX balanced
+
+`placement=tp4_a4nx` takes the four CMPs and an A4NX map
+(codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw, [MODEL_DATA.md](MODEL_DATA.md)); the split is the map's opt-in,
+so no `--exl3_unrated_map`. The command gives no recipe knob: `--concurrency=balanced` names the split's all-balanced
+row, whose axis tables give TP4_EXL3's measured THIN recipe on the A4NX map with I8X2 decode operands
+(`--exl3_tc_form=1`) and relaxed numerics; without the flag the row is the same. At startup the thin fit
+holds the 8 sessions asked for, the BATCH fit is asked before any weight loads, and the command runs again once with
+TP4_A4NX's concurrency=multiple set (batch_adaptive on the A4NX map, prompt order 3) when BATCH holds them, as it does
+here. Drop `--context_tokens`, `--generated_tokens` and `--session_slots` to serve 1M sessions: 4 fit, on BATCH at
+2,048 wide rows. Its outputs are not TP4_EXL3's (another map), and it is never another split's default.
+
+```sh
+CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
+  --placement=tp4_a4nx \
+  --concurrency=balanced \
+  --reasoning_effort=0 \
+  --context_tokens=65536 \
+  --generated_tokens=65536 \
+  --session_slots=8 \
+  --model_alias=anemone \
+  --bind_address=127.0.0.1 \
+  --port=8321 \
+  --temperature=1 \
+  --top_p=1 \
+  /opt/anemone/data/tokenizer.bin /opt/anemone/data/a4nx.exl3map
+```
+
 ### Separate EXL3 prompt-chunk guard
 
 The optional `exl3_guard` array in the command JSON is the EXL3 balanced command
@@ -315,21 +344,26 @@ shrunk. No axis set pins the context or the slots, so concurrency=balanced adds 
 prints `N session(s) fit at C tokens of context on this split; a shorter --context_tokens gives more` (where
 TP4_PRO's served bound holds the count, it ends `this GPU split serves at most N at this context (its served bound)`
 instead). TP4_EXL3
-concurrency=multiple runs BATCH on serve only at exactly `--session_slots=8` (for example with
-`--context_tokens=65536`, as measured); otherwise it runs its concurrency=balanced row, and that line says
-`concurrency=multiple: ...; BATCH needs exactly 8`. The interim it replaces (stage 2: TP4_PRO and TP4_EXL3 balanced repeated their
+concurrency=multiple runs BATCH on serve up to `--session_slots=8` (max: the fit's count up to 8; measured at
+`--context_tokens=65536 --session_slots=8`); above 8 it runs its concurrency=balanced row, and that line says
+`concurrency=multiple: ...; BATCH serves at most 8` (exactly 8 from 9 Nov to 2 Dec 2026). Since 2 Dec 2026 a
+concurrency=balanced TP4_EXL3 serve whose thin fit resolves at most 8 sessions reruns once with that BATCH set, which serves as many as it fits where that is at least the thin count and 2 (USAGE.md). The interim it replaces (stage 2: TP4_PRO and TP4_EXL3 balanced repeated their
 single set, one slot) stays the comparison arm of the stage 3 GPU confirmation (9 Nov 2026: each balanced serve booted
 at its session count, a 1M fill a slot, C1 to CN against the interim and against `--axes=off`). The recipes leave the
 draft block, depth, policy and session acceptance (and TP4_PRO's rows) to category=code (depth 7) and focus=decode (arm
 1; on TP4_PRO with 6 rows). PP5's concurrency=single is `--rows=6` (r7c g3): single/decode without `--placement` runs
 the PP5 base at 6 rows with arm 1, and the fastest original single-user decode is `--placement=tp4_pro`.
 
-Selectable non-lossy balanced tuples also accept `--exactness=fast` with exactly
-the same low-level settings and evidence boundaries. This adds no arithmetic
-change, accuracy claim or empirical error tolerance. Held balanced tuples remain
-held at fast; additional lossy routes still require their own numerical and speed
-gates. Strict original-reference exactness retains its separate execution and
-override contract.
+On TP4_PRO and TP4_EXL3, selectable non-lossy balanced tuples also accept
+`--exactness=fast` with exactly the same low-level settings and evidence
+boundaries; this adds no arithmetic change, accuracy claim or empirical error
+tolerance. On PP5, `--exactness=fast` adds the split's fast set: the pool's FP4
+records (`--attention_pool_fp4=1`: each pool entry as the reference's 288-byte
+record, lossy with its measured loss) and, under focus=prefill, the PR layout
+that spends the memory they free (SERVING.md's tuple map). Held balanced tuples
+remain held at fast; other lossy routes still require their own numerical and
+speed gates. Strict original-reference exactness retains its separate execution
+and override contract.
 
 For example, the scoped original decode selection can be requested as
 `--placement=tp4_pro --category=code --exactness=fast --concurrency=single --focus=decode`.
@@ -732,9 +766,10 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `587896d9a3560c479ee797d009fc86461a7cbf6b` (v0.0.9-beta), the release
-executable itself ran the four arrays of [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json)
-with nonexistent data paths: each parsed and stopped with exit 1 at its first
+At source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta), the release
+executable itself ran the five arrays of [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json)
+with nonexistent data paths, and the EXL3 and TP4_A4NX arrays again with their prepared
+maps: each parsed and stopped with exit 1 at its first
 front-end step, `open the tables and the socket`, before any model, socket or GPU
 backend was opened. In the earlier check at source `6b9e276`, all six parser
 snapshots and 201 binary overrides used helper SHA256

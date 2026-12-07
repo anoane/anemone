@@ -56,7 +56,9 @@ static uint64_t range_bytes(const struct ds41f_attention_state_description *laye
 	    index_row * rows,
 	    state_row,
 	    state_row * rows,
-	    state_row * entries * sessions,
+	    (layer->pool_records != 0 ? DS41F_POOL_FP4_ENTRY_BYTES :
+					state_row) *
+		    entries * sessions,
 	    key * rows,
 	    key,
 	    key * entries * sessions,
@@ -104,7 +106,8 @@ bool ds41f_test_attention_layer_set_aside(
 		.first_head = kind.first_head,
 		.head_count = DS41F_HEADS_VALUE - kind.first_head,
 		.has_index = kind.has_index,
-		.pool_ratio = kind.pool_ratio
+		.pool_ratio = kind.pool_ratio,
+		.pool_records = kind.pool_records
 	};
 	const uint32_t range_count =
 		prefixes[kind.pool_ratio != 0 ? 1u + kind.pool_ratio :

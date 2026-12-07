@@ -57,6 +57,12 @@
  *     unrounded to the sum, and for the values rounded to bfloat16 (KER:339, KER:377), held in FP16 times
  *     DS41F_ATTENTION_CORE_WEIGHT_SCALE: exact from p = 2^-31 up, below that rounded again on FP16's subnormal
  *     grid. Each value O times 1 / that scale (exact) is divided by d. Every other step is the first kernel's.
+ *   - The pool's FP4 records (--attention_pool_fp4; ds41f_attention_state_records.h), the reference order alone:
+ *     attention_core_scores_records_entry and attention_core_values_records_entry, the same launches over a pool of
+ *     DS41F_POOL_FP4_ENTRY_BYTES an entry, the values' blocks DS41F_ATTENTION_CORE_VALUES_RECORDS_BYTES more shared
+ *     memory. Each record is turned into the FP16 row above exactly (a code's magnitude times its scale, at most 6
+ *     significant bits from 2^-10 to 2688): every later step is the FP16 kernels', so a pool of the records' values
+ *     in FP16 gives the same bits. The window's keys stay FP16. Not on class 120's emulation of class 80.
  *   - The launches, each block of DS41F_ATTENTION_CORE_THREADS threads and its dynamic shared memory (above 48
  *     KiB: the backend opts every function in); heads_per_block the heads of a block, first_head the first of the
  *     launch:
@@ -98,6 +104,10 @@
 #define DS41F_KERNEL_ATTENTION_CORE_SCORES "attention_core_scores_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_VALUES "attention_core_values_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_BLOCK "attention_core_block_entry"
+#define DS41F_KERNEL_ATTENTION_CORE_SCORES_RECORDS \
+	"attention_core_scores_records_entry"
+#define DS41F_KERNEL_ATTENTION_CORE_VALUES_RECORDS \
+	"attention_core_values_records_entry"
 #define DS41F_ATTENTION_CORE_MOST_LAUNCHES 2u /* the reference order's */
 #define DS41F_ATTENTION_CORE_ARGUMENT_BYTES 120u
 #define DS41F_ATTENTION_CORE_KEYS (DS41F_WINDOW + DS41F_SELECTED)
@@ -138,6 +148,8 @@
 #define DS41F_ATTENTION_CORE_EXACT_VALUE_HEADS \
 	4u /* the most of a value block */
 #define DS41F_ATTENTION_CORE_EXACT_VALUES_SHARED_BYTES 36528u
+/* the pool's FP4 records: a value block's warps' rings of the records' codes and scale words, behind the rest */
+#define DS41F_ATTENTION_CORE_VALUES_RECORDS_BYTES 12288u
 #define DS41F_ATTENTION_CORE_SCALE \
 	0.044194173824159216f /* 512^-0.5 in float32 (REF:651, KER:320) */
 #define DS41F_ATTENTION_CORE_RESCALE_STEP \

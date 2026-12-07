@@ -14,7 +14,10 @@
  *     included, keeps its bits; jobs of 8, 6 and 1 rows;
  *   - block, at K3: the five launches and the row sum from bfloat16 rows; class 80's sums emulated must give the
  *     bits of a card of class 80 that ran before or after it, class 120's own within MOST_RELATIVE / MOST_RMS of
- *     them.
+ *     them;
+ *   - then decode and products again for the A4NX codebook (exl3_storage.h) at K2, K2.5 and K3: the same random
+ *     words read as A4NX states, its reconstruction (the integers) and its entries against the host's scaled chain
+ *     (exl3_chain_reference.h), bit for bit.
  * Prints one line a case and the digest of every build's row sums. It needs the cards free (gpu_run).
  */
 #include <inttypes.h>
@@ -89,8 +92,27 @@ static const uint32_t job_shape[JOBS][JOB_FIELDS] = { { 0u, 0u, 8u },
 						      { 2u, 14u, 1u },
 						      { 0u, 15u, 8u },
 						      { 1u, 23u, 1u } };
-/* every stored width this build decodes (EXL3_SUPPORTED_BITS_X2) */
+/* every stored width this build decodes (EXL3_SUPPORTED_BITS_X2), and A4NX's (EXL3_A4NX_SUPPORTED_BITS_X2) */
 static const uint32_t widths[] = { EXL3_K2, EXL3_K2_5, EXL3_K3, EXL3_K4 };
+static const uint32_t a4nx_widths[] = { EXL3_K2, EXL3_K2_5, EXL3_K3 };
+#define A4NX_WIDTHS (sizeof(a4nx_widths) / sizeof(a4nx_widths[0]))
+/* the codebook of the cases that run: mul1's, then A4NX's (main) */
+static uint32_t codebook = EXL3_CODEBOOK_MUL1;
+static uint32_t width_count(void)
+{
+	return codebook == EXL3_CODEBOOK_A4NX ?
+		       (uint32_t)A4NX_WIDTHS :
+		       (uint32_t)(sizeof(widths) / sizeof(widths[0]));
+}
+static uint32_t width_at(uint32_t index)
+{
+	return codebook == EXL3_CODEBOOK_A4NX ? a4nx_widths[index] :
+						widths[index];
+}
+static const char *codebook_name(void)
+{
+	return codebook == EXL3_CODEBOOK_A4NX ? "A4NX " : "";
+}
 _Static_assert(PAIRS == ROWS * PAIRS_PER_ROW, "PAIRS is ROWS * PAIRS_PER_ROW");
 
 /* The row sums of the block per build (class 80's sums: emulated or not; class 120's own), the first card's of each. */
@@ -186,9 +208,10 @@ static bool case_name(char what[WHAT_BYTES], const char *form,
 		      const char *projections, uint32_t bits,
 		      uint32_t module_class)
 {
-	const int length = snprintf(what, WHAT_BYTES, "K%u%s %s %s, class %u",
-				    width_whole(bits), width_half(bits), form,
-				    projections, module_class);
+	const int length = snprintf(what, WHAT_BYTES, "%sK%u%s %s %s, class %u",
+				    codebook_name(), width_whole(bits),
+				    width_half(bits), form, projections,
+				    module_class);
 	return test_linear_expect(length > 0 && (uint32_t)length < WHAT_BYTES,
 				  "the name of a case");
 }
@@ -233,9 +256,14 @@ static bool experts_lay_out(struct test_linear_card *card,
 				return test_linear_expect(
 					false,
 					"host memory for the decoded weights");
-			test_exl3_decode_matrix(
-				stored + at, inputs, outputs, bits,
-				experts->decoded[expert][projection]);
+			if (codebook == EXL3_CODEBOOK_A4NX)
+				test_exl3_a4nx_decode_matrix(
+					stored + at, inputs, outputs, bits,
+					experts->decoded[expert][projection]);
+			else
+				test_exl3_decode_matrix(
+					stored + at, inputs, outputs, bits,
+					experts->decoded[expert][projection]);
 		}
 	}
 	return true;
@@ -292,12 +320,21 @@ static void expected_products(uint32_t sum_class, const struct experts *experts,
 	const uint32_t inputs = projection == DOWN ? INNER : INPUT,
 		       outputs = projection == DOWN ? INPUT : INNER;
 	for (uint32_t pair = 0; pair < PAIRS; pair++)
-		test_exl3_chain(
-			sum_class,
-			experts->decoded[expert_of_pair(pair)][projection],
-			inputs, outputs, slices,
-			operands + (uint64_t)pair * inputs, 1u,
-			expected + (uint64_t)pair * outputs);
+		if (codebook == EXL3_CODEBOOK_A4NX)
+			test_exl3_chain_scaled(
+				sum_class,
+				experts->decoded[expert_of_pair(pair)]
+						[projection],
+				inputs, outputs, slices, EXL3_A4NX_SCALE,
+				operands + (uint64_t)pair * inputs, 1u,
+				expected + (uint64_t)pair * outputs);
+		else
+			test_exl3_chain(sum_class,
+					experts->decoded[expert_of_pair(pair)]
+							[projection],
+					inputs, outputs, slices,
+					operands + (uint64_t)pair * inputs, 1u,
+					expected + (uint64_t)pair * outputs);
 }
 
 struct case_ranges {
@@ -323,7 +360,8 @@ static struct exl3_expert_record record_of(const struct case_ranges *ranges,
 		.pairs_per_row = PAIRS_PER_ROW,
 		.job_count = JOBS,
 		.bits_per_weight = bits,
-		.activation_limit = ACTIVATION_LIMIT
+		.activation_limit = ACTIVATION_LIMIT,
+		.codebook = codebook
 	};
 	return record;
 }
@@ -421,10 +459,9 @@ static bool products_case(struct test_linear_card *card,
 static bool decode_case(struct test_linear_card *card, uint32_t module_class)
 {
 	bool passed = true;
-	for (uint32_t index = 0;
-	     index < sizeof(widths) / sizeof(widths[0]) && passed; index++) {
+	for (uint32_t index = 0; index < width_count() && passed; index++) {
 		test_linear_card_clear(card);
-		const uint32_t bits = widths[index];
+		const uint32_t bits = width_at(index);
 		const struct linear_range matrix = test_linear_card_weights(
 			card, matrix_bytes(DECODE_SIDE, DECODE_SIDE, bits));
 		const struct linear_range output = test_linear_card_work(
@@ -442,15 +479,22 @@ static bool decode_case(struct test_linear_card *card, uint32_t module_class)
 		if (passed) {
 			matrix_fill(stored, DECODE_SIDE, DECODE_SIDE, bits,
 				    DECODE_STREAM + bits);
-			test_exl3_decode_matrix(stored, DECODE_SIDE,
-						DECODE_SIDE, bits, expected);
+			if (codebook == EXL3_CODEBOOK_A4NX)
+				test_exl3_a4nx_decode_matrix(stored,
+							     DECODE_SIDE,
+							     DECODE_SIDE, bits,
+							     expected);
+			else
+				test_exl3_decode_matrix(stored, DECODE_SIDE,
+							DECODE_SIDE, bits,
+							expected);
 			const struct exl3_reconstruct_record record = {
 				matrix.byte_offset,
 				output.byte_offset,
 				DECODE_SIDE,
 				DECODE_SIDE,
 				bits,
-				0
+				codebook
 			};
 			passed =
 				test_linear_expect_status(
@@ -459,7 +503,9 @@ static bool decode_case(struct test_linear_card *card, uint32_t module_class)
 						module_class == ARITHMETIC_CLASS_SM_120_NATIVE ?
 							EXL3_KERNEL_FILE_NATIVE :
 							EXL3_KERNEL_FILE,
-						EXL3_RECONSTRUCT,
+						codebook == EXL3_CODEBOOK_A4NX ?
+							EXL3_A4NX_RECONSTRUCT :
+							EXL3_RECONSTRUCT,
 						sizeof(record), &kernel),
 					STATUS_OK,
 					"the reconstruction kernel") &&
@@ -481,9 +527,9 @@ static bool decode_case(struct test_linear_card *card, uint32_t module_class)
 				memcmp(decoded, expected,
 				       (size_t)DECODE_SIDE * DECODE_SIDE *
 					       HALF_BYTES) == 0;
-			(void)printf("decode K%u%s, class %u: %s\n",
-				     width_whole(bits), width_half(bits),
-				     module_class,
+			(void)printf("decode %sK%u%s, class %u: %s\n",
+				     codebook_name(), width_whole(bits),
+				     width_half(bits), module_class,
 				     same ? "every place" : "DIFFERS");
 			passed = passed && test_linear_expect(
 						   same, "the decoded weights");
@@ -545,11 +591,11 @@ static uint64_t sums_digest(const float *sums)
 static bool build_cases(struct test_linear_card *card, uint32_t module_class)
 {
 	bool passed = decode_case(card, module_class);
-	for (uint32_t index = 0; index < sizeof(widths) / sizeof(widths[0]);
-	     index++) {
-		const uint32_t bits = widths[index];
-		test_linear_context("K%u%s, class %u", width_whole(bits),
-				    width_half(bits), module_class);
+	for (uint32_t index = 0; index < width_count(); index++) {
+		const uint32_t bits = width_at(index);
+		test_linear_context("%sK%u%s, class %u", codebook_name(),
+				    width_whole(bits), width_half(bits),
+				    module_class);
 		test_linear_card_clear(card);
 		struct experts experts;
 		memset(&experts, 0, sizeof(experts));
@@ -593,7 +639,8 @@ static bool build_cases(struct test_linear_card *card, uint32_t module_class)
 						 RELAXED_SLICES, "relaxed") &&
 					 passed;
 		}
-		if (laid_out && bits == EXL3_K3) {
+		if (laid_out && bits == EXL3_K3 &&
+		    codebook == EXL3_CODEBOOK_MUL1) {
 			float sums[ROWS * INPUT];
 			const bool ran = block_case(card, &ranges, bits,
 						    module_class, sums);
@@ -685,7 +732,11 @@ int main(void)
 		for (uint32_t build = 0; build < build_count; build++) {
 			(void)printf("card %u, build of class %u\n", index,
 				     builds[build]);
+			codebook = EXL3_CODEBOOK_MUL1;
 			(void)build_cases(&card, builds[build]);
+			codebook = EXL3_CODEBOOK_A4NX;
+			(void)build_cases(&card, builds[build]);
+			codebook = EXL3_CODEBOOK_MUL1;
 		}
 		test_linear_card_close(&card);
 	}

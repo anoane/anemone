@@ -242,64 +242,86 @@ tcp_gemm_hybrid_launch(const struct exl3_tcp_record &record,
 	{                                                                      \
 		tcp_gemm_launch<shape>(record, arena);                         \
 	}
-#define TCP_GATE_UP(inner, bits, two) \
-	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, TC_MOE_OPERAND_PROJECTIONS, 0, false, two>
-#define TCP_GATE(inner, bits, two) tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, 1, 0, false, two>
-#define TCP_UP(inner, bits, two) tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, 1, 1, false, two>
-#define TCP_DOWN(inner, bits, two) tcp_down_shape<TC_MOE_HIDDEN, inner, bits, false, two>
+#define TCP_GATE_UP(inner, bits, two, codebook)       \
+	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, \
+			  TC_MOE_OPERAND_PROJECTIONS, 0, false, two, codebook>
+#define TCP_GATE(inner, bits, two, codebook)                            \
+	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, 1, 0, false, two, \
+			  codebook>
+#define TCP_UP(inner, bits, two, codebook)                              \
+	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, 1, 1, false, two, \
+			  codebook>
+#define TCP_DOWN(inner, bits, two, codebook) \
+	tcp_down_shape<TC_MOE_HIDDEN, inner, bits, false, two, codebook>
 /* --exl3_expert_rotation: experts of 640 or 512 columns at the 640 shapes */
-#define TCP_GATE_UP_MIXED(bits, two) \
-	tcp_gate_up_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, TC_MOE_OPERAND_PROJECTIONS, 0, true, two>
-#define TCP_GATE_MIXED(bits, two) tcp_gate_up_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, 1, 0, true, two>
-#define TCP_UP_MIXED(bits, two) tcp_gate_up_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, 1, 1, true, two>
-#define TCP_DOWN_MIXED(bits, two) tcp_down_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, true, two>
+#define TCP_GATE_UP_MIXED(bits, two, codebook)                        \
+	tcp_gate_up_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, \
+			  TC_MOE_OPERAND_PROJECTIONS, 0, true, two, codebook>
+#define TCP_GATE_MIXED(bits, two, codebook)                                 \
+	tcp_gate_up_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, 1, 0, \
+			  true, two, codebook>
+#define TCP_UP_MIXED(bits, two, codebook)                                   \
+	tcp_gate_up_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, 1, 1, \
+			  true, two, codebook>
+#define TCP_DOWN_MIXED(bits, two, codebook)                                   \
+	tcp_down_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, true, two, \
+		       codebook>
 /* the 640 hybrid (tcp_gemm_hybrid_item): two 256-column blocks of two tiles a warp, then 128 columns of one */
-#define TCP_GEMM_HYBRID(name, projections, first, bits, two, blocks)           \
+#define TCP_GEMM_HYBRID(name, projections, first, bits, codebook, two, blocks) \
 	extern "C" __global__ void __launch_bounds__(TCP_GEMM_THREADS, blocks) \
 		name(struct exl3_tcp_record record, unsigned char *arena)      \
 	{                                                                      \
 		tcp_gemm_hybrid_launch<                                        \
 			tcp_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE,        \
 				  projections, first, TCP_WIDE_TILES, bits,    \
-				  false, true, two>,                           \
+				  false, true, two, codebook>,                 \
 			tcp_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE,        \
 				  projections, first, 1, bits, false, false,   \
-				  two> >(record, arena);                       \
+				  two, codebook> >(record, arena);             \
 	}
-/* a width's forms (width: its entry part, bits: its bits_x2), each at one or two blocks a multiprocessor */
-#define TCP_GEMM_WIDTH(width, bits, suffix, two, blocks)                     \
-	TCP_GEMM(exl3_tcp_gemm_gate_up_i640_##width##suffix,                 \
-		 TCP_GATE_UP(TCP_WIDE_INTERMEDIATE, bits, two), blocks)      \
-	TCP_GEMM(exl3_tcp_gemm_gate_i640_##width##suffix,                    \
-		 TCP_GATE(TCP_WIDE_INTERMEDIATE, bits, two), blocks)         \
-	TCP_GEMM(exl3_tcp_gemm_up_i640_##width##suffix,                      \
-		 TCP_UP(TCP_WIDE_INTERMEDIATE, bits, two), blocks)           \
-	TCP_GEMM(exl3_tcp_gemm_down_i640_##width##suffix,                    \
-		 TCP_DOWN(TCP_WIDE_INTERMEDIATE, bits, two), blocks)         \
-	TCP_GEMM(exl3_tcp_gemm_gate_up_i512_##width##suffix,                 \
-		 TCP_GATE_UP(TCP_NARROW_INTERMEDIATE, bits, two), blocks)    \
-	TCP_GEMM(exl3_tcp_gemm_gate_i512_##width##suffix,                    \
-		 TCP_GATE(TCP_NARROW_INTERMEDIATE, bits, two), blocks)       \
-	TCP_GEMM(exl3_tcp_gemm_up_i512_##width##suffix,                      \
-		 TCP_UP(TCP_NARROW_INTERMEDIATE, bits, two), blocks)         \
-	TCP_GEMM(exl3_tcp_gemm_down_i512_##width##suffix,                    \
-		 TCP_DOWN(TCP_NARROW_INTERMEDIATE, bits, two), blocks)       \
-	TCP_GEMM(exl3_tcp_gemm_gate_up_m640_##width##suffix,                 \
-		 TCP_GATE_UP_MIXED(bits, two), blocks)                       \
-	TCP_GEMM(exl3_tcp_gemm_gate_m640_##width##suffix,                    \
-		 TCP_GATE_MIXED(bits, two), blocks)                          \
-	TCP_GEMM(exl3_tcp_gemm_up_m640_##width##suffix,                      \
-		 TCP_UP_MIXED(bits, two), blocks)                            \
-	TCP_GEMM(exl3_tcp_gemm_down_m640_##width##suffix,                    \
-		 TCP_DOWN_MIXED(bits, two), blocks)                          \
-	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_up_h640_##width##suffix,          \
-			TC_MOE_OPERAND_PROJECTIONS, 0, bits, two, blocks)    \
-	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_h640_##width##suffix, 1, 0, bits, \
-			two, blocks)                                         \
-	TCP_GEMM_HYBRID(exl3_tcp_gemm_up_h640_##width##suffix, 1, 1, bits,   \
-			two, blocks)
-#define TCP_GEMM_FORMS(suffix, two, blocks) \
-	EXL3_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_WIDTH, suffix, two, blocks)
+/* a width's forms (width: its entry part, bits: its bits_x2), each at one or two blocks a multiprocessor; mul1's
+ * exl3_tcp_gemm_<projection>_<shape>_<width><suffix>, A4NX's exl3_tcp_gemm_<projection>_<shape>_a4nx_<width><suffix> */
+#define TCP_GEMM_WIDTH(width, bits, codebook, part, suffix, two, blocks)       \
+	TCP_GEMM(exl3_tcp_gemm_gate_up_i640_##part##width##suffix,             \
+		 TCP_GATE_UP(TCP_WIDE_INTERMEDIATE, bits, two, codebook),      \
+		 blocks)                                                       \
+	TCP_GEMM(exl3_tcp_gemm_gate_i640_##part##width##suffix,                \
+		 TCP_GATE(TCP_WIDE_INTERMEDIATE, bits, two, codebook), blocks) \
+	TCP_GEMM(exl3_tcp_gemm_up_i640_##part##width##suffix,                  \
+		 TCP_UP(TCP_WIDE_INTERMEDIATE, bits, two, codebook), blocks)   \
+	TCP_GEMM(exl3_tcp_gemm_down_i640_##part##width##suffix,                \
+		 TCP_DOWN(TCP_WIDE_INTERMEDIATE, bits, two, codebook), blocks) \
+	TCP_GEMM(exl3_tcp_gemm_gate_up_i512_##part##width##suffix,             \
+		 TCP_GATE_UP(TCP_NARROW_INTERMEDIATE, bits, two, codebook),    \
+		 blocks)                                                       \
+	TCP_GEMM(exl3_tcp_gemm_gate_i512_##part##width##suffix,                \
+		 TCP_GATE(TCP_NARROW_INTERMEDIATE, bits, two, codebook),       \
+		 blocks)                                                       \
+	TCP_GEMM(exl3_tcp_gemm_up_i512_##part##width##suffix,                  \
+		 TCP_UP(TCP_NARROW_INTERMEDIATE, bits, two, codebook), blocks) \
+	TCP_GEMM(exl3_tcp_gemm_down_i512_##part##width##suffix,                \
+		 TCP_DOWN(TCP_NARROW_INTERMEDIATE, bits, two, codebook),       \
+		 blocks)                                                       \
+	TCP_GEMM(exl3_tcp_gemm_gate_up_m640_##part##width##suffix,             \
+		 TCP_GATE_UP_MIXED(bits, two, codebook), blocks)               \
+	TCP_GEMM(exl3_tcp_gemm_gate_m640_##part##width##suffix,                \
+		 TCP_GATE_MIXED(bits, two, codebook), blocks)                  \
+	TCP_GEMM(exl3_tcp_gemm_up_m640_##part##width##suffix,                  \
+		 TCP_UP_MIXED(bits, two, codebook), blocks)                    \
+	TCP_GEMM(exl3_tcp_gemm_down_m640_##part##width##suffix,                \
+		 TCP_DOWN_MIXED(bits, two, codebook), blocks)                  \
+	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_up_h640_##part##width##suffix,      \
+			TC_MOE_OPERAND_PROJECTIONS, 0, bits, codebook, two,    \
+			blocks)                                                \
+	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_h640_##part##width##suffix, 1, 0,   \
+			bits, codebook, two, blocks)                           \
+	TCP_GEMM_HYBRID(exl3_tcp_gemm_up_h640_##part##width##suffix, 1, 1,     \
+			bits, codebook, two, blocks)
+#define TCP_GEMM_FORMS(suffix, two, blocks)                                 \
+	EXL3_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_WIDTH, EXL3_CODEBOOK_MUL1, ,    \
+		    suffix, two, blocks)                                    \
+	EXL3_A4NX_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_WIDTH, EXL3_CODEBOOK_A4NX, \
+			 a4nx_, suffix, two, blocks)
 TCP_GEMM_FORMS(, false, 1)
 TCP_GEMM_FORMS(_b2, true, TCP_GEMM_TWO_BLOCKS)
 #undef TCP_GEMM_WIDTH

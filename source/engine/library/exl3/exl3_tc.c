@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* exl3_tc.c: the five launches of exl3_tc.h. The record's ranges are checked against the arena and each other; the
- * instances follow the pair count (short or long slices), the rank's intermediate and the bit rate. */
+ * instances follow the pair count (short or long slices), the rank's intermediate, the bit rate, the codebook and the
+ * B operand's form (exl3_tc.h struct exl3_tc_entries: the experimental INT8 forms of A4NX). */
 #include "exl3_tc.h"
 #include "exl3.h"
 
@@ -112,8 +113,12 @@ tc_launch(const struct exl3_tc_record *record, const char *file,
 	return OK;
 }
 
-/* The forms of a call from EXL3_TC_LONG_PAIRS pairs on. */
-enum tc_forms { TC_LONG_FORMS, TC_SHORT_FORMS, TC_PAIRED_FORMS };
+/* A B operand form's entry suffixes (exl3_tc_records.h enum exl3_tc_form): its products', and its operands' and
+ * activation's */
+static const char *const tc_form_products[EXL3_TC_FORMS] = { "", "_i8x2", "_i8",
+							     "_i8s" };
+static const char *const tc_form_operands[EXL3_TC_FORMS] = { "", "_i8x2", "_i8",
+							     "_i8" };
 
 /* The five launches of a call: the long forms from EXL3_TC_LONG_PAIRS pairs on, or the short ones (paired:
  * their products two slices an item at any pair count, without rotation). */
@@ -122,24 +127,30 @@ tc_prepare(const struct exl3_tc_record *record,
 	   const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	   const struct backend_operations *backend, struct device_card *card,
 	   struct kernel_launch launches_out[EXL3_TC_LAUNCHES],
-	   enum tc_forms forms)
+	   struct exl3_tc_entries entries, enum exl3_tc_call_forms forms)
 {
-	const bool short_forms = forms != TC_LONG_FORMS;
+	const bool short_forms = forms != EXL3_TC_DEFAULT_FORMS;
 	if (record == NULL || geometry == NULL || geometry->tc_module == NULL ||
 	    backend == NULL || backend->kernel_prepare == NULL ||
 	    card == NULL || launches_out == NULL || record->row_count == 0 ||
 	    (record->intermediate != EXL3_TC_WIDE_INTERMEDIATE &&
 	     record->intermediate != EXL3_TC_NARROW_INTERMEDIATE) ||
 	    exl3_width_name(record->bits_x2) == NULL ||
-	    record->job_capacity == 0 || record->pass != 0 ||
-	    !(record->activation_limit >= 0.0f) ||
+	    exl3_codebook_part(entries.codebook) == NULL ||
+	    forms >= EXL3_TC_CALL_FORMS || record->job_capacity == 0 ||
+	    record->pass != 0 || !(record->activation_limit >= 0.0f) ||
 	    record->rotation > geometry->most_rotation ||
 	    (record->rotation != 0 &&
 	     record->intermediate != geometry->wide_slice) ||
-	    record->shared_sum > 1u)
+	    record->shared_sum > 1u || entries.form >= EXL3_TC_FORMS)
 		return STATUS_INVALID_ARGUMENT;
 	if (!exl3_tc_width_supported(record->bits_x2))
 		return STATUS_UNSUPPORTED; /* K4: the other families */
+	/* the experimental INT8 forms: A4NX's base forms (no rotation, not paired) */
+	if (entries.form != EXL3_TC_FORM_F16 &&
+	    (entries.codebook != EXL3_CODEBOOK_A4NX || record->rotation != 0 ||
+	     forms == EXL3_TC_PAIRED_FORMS))
+		return STATUS_UNSUPPORTED;
 	const uint64_t pairs =
 		(uint64_t)record->row_count * geometry->routes_per_row;
 	if (pairs > geometry->most_pairs || record->job_capacity > pairs)
@@ -168,7 +179,7 @@ tc_prepare(const struct exl3_tc_record *record,
 		return STATUS_INVALID_ARGUMENT;
 	const bool is_long = !short_forms && pairs >= EXL3_TC_LONG_PAIRS;
 	const bool mixed = record->rotation != 0;
-	const bool paired = forms == TC_PAIRED_FORMS && !mixed;
+	const bool paired = forms == EXL3_TC_PAIRED_FORMS && !mixed;
 	const uint32_t step_bytes =
 		TC_COLUMN_TILES * TC_TILE_BYTES_PER_BITS_X2 * record->bits_x2;
 	const uint32_t products_shared_bytes =
@@ -182,24 +193,31 @@ tc_prepare(const struct exl3_tc_record *record,
 	const uint32_t narrow_steps = geometry->narrow_slice /
 				      (is_long ? TC_STEP_K : TC_SHORT_DOWN_K);
 	const char *const bits = exl3_width_name(record->bits_x2);
+	const char *const codebook_part = exl3_codebook_part(entries.codebook);
+	const char *const form_products = tc_form_products[entries.form],
+			  *const form_operands = tc_form_operands[entries.form];
 	char operands[TC_NAME_BYTES], gate_up[TC_NAME_BYTES], activation[TC_NAME_BYTES], down_name[TC_NAME_BYTES];
-	(void)snprintf(operands, sizeof(operands), "exl3_tc_operands_%s%s",
-		       is_long ? "long" : "short", mixed ? "_m" : "");
-	(void)snprintf(gate_up, sizeof(gate_up), "exl3_tc_products_t%u%s_%s%s",
+	(void)snprintf(operands, sizeof(operands), "exl3_tc_operands_%s%s%s",
+		       is_long ? "long" : "short", mixed ? "_m" : "",
+		       form_operands);
+	(void)snprintf(gate_up, sizeof(gate_up),
+		       "exl3_tc_products_t%u%s_%s%s%s%s",
 		       is_long ? TC_GATE_UP_LONG_STEPS : TC_GATE_UP_SHORT_STEPS,
-		       paired ? "x2" : "", bits, mixed ? "_m" : "");
+		       paired ? "x2" : "", codebook_part, bits,
+		       mixed ? "_m" : "", form_products);
 	(void)snprintf(
-		activation, sizeof(activation), "exl3_tc_activate_s%u_%c%u",
+		activation, sizeof(activation), "exl3_tc_activate_s%u_%c%u%s",
 		is_long ? TC_GATE_UP_LONG_SLICES : EXL3_TC_GATE_UP_SLICES,
-		mixed ? 'm' : 'i', record->intermediate);
+		mixed ? 'm' : 'i', record->intermediate, form_operands);
 	if (mixed)
 		(void)snprintf(down_name, sizeof(down_name),
-			       "exl3_tc_products_t%un%u_%s", down_steps,
-			       narrow_steps, bits);
+			       "exl3_tc_products_t%un%u_%s%s", down_steps,
+			       narrow_steps, codebook_part, bits);
 	else
 		(void)snprintf(down_name, sizeof(down_name),
-			       "exl3_tc_products_t%u%s_%s", down_steps,
-			       paired ? "x2" : "", bits);
+			       "exl3_tc_products_t%u%s_%s%s%s", down_steps,
+			       paired ? "x2" : "", codebook_part, bits,
+			       form_products);
 	struct kernel_launch launches[EXL3_TC_LAUNCHES];
 	struct exl3_tc_record down = *record;
 	down.pass = 1u;
@@ -245,6 +263,10 @@ tc_prepare(const struct exl3_tc_record *record,
 	return status;
 }
 
+/* mul1 with FP16: the entries of every call before A4NX */
+static const struct exl3_tc_entries tc_mul1_entries = { EXL3_CODEBOOK_MUL1,
+							EXL3_TC_FORM_F16 };
+
 result_status exl3_tc_prepare(
 	const struct exl3_tc_record *record,
 	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
@@ -252,7 +274,7 @@ result_status exl3_tc_prepare(
 	struct kernel_launch launches_out[EXL3_TC_LAUNCHES])
 {
 	return tc_prepare(record, geometry, arena_byte_count, backend, card,
-			  launches_out, TC_LONG_FORMS);
+			  launches_out, tc_mul1_entries, EXL3_TC_DEFAULT_FORMS);
 }
 
 result_status exl3_tc_prepare_short(
@@ -262,7 +284,7 @@ result_status exl3_tc_prepare_short(
 	struct kernel_launch launches_out[EXL3_TC_LAUNCHES])
 {
 	return tc_prepare(record, geometry, arena_byte_count, backend, card,
-			  launches_out, TC_SHORT_FORMS);
+			  launches_out, tc_mul1_entries, EXL3_TC_SHORT_FORMS);
 }
 
 result_status exl3_tc_prepare_paired(
@@ -272,7 +294,18 @@ result_status exl3_tc_prepare_paired(
 	struct kernel_launch launches_out[EXL3_TC_LAUNCHES])
 {
 	return tc_prepare(record, geometry, arena_byte_count, backend, card,
-			  launches_out, TC_PAIRED_FORMS);
+			  launches_out, tc_mul1_entries, EXL3_TC_PAIRED_FORMS);
+}
+
+result_status exl3_tc_prepare_entries(
+	const struct exl3_tc_record *record, struct exl3_tc_entries entries,
+	enum exl3_tc_call_forms forms, const struct exl3_moe_geometry *geometry,
+	uint64_t arena_byte_count, const struct backend_operations *backend,
+	struct device_card *card,
+	struct kernel_launch launches_out[EXL3_TC_LAUNCHES])
+{
+	return tc_prepare(record, geometry, arena_byte_count, backend, card,
+			  launches_out, entries, forms);
 }
 
 /* The prefill form's GEMM shape bytes of exl3_tcp (kernel_exl3_tcp.cuh tcp_shape): stages of 64-row operand tiles and
@@ -308,13 +341,13 @@ static uint32_t tcp_shared_bytes(uint32_t tiles_per_warp, uint32_t bits_x2)
  * of two tiles a warp, then 128 columns of one): the same bits, each tile's operand rows read three times, not five.
  * The model's tcp forms card test (rc03_card): the h640 call 4.5% faster at 512 rows, 2.6% at 1,024 (K2 5.6%), even at
  * 2,048 (gate, then up: its tiles of more than 32 rows take two passes): the default takes it up to the joint rows. */
-enum tcp_form { TCP_FORM_DEFAULT, TCP_FORM_BASE, TCP_FORM_HYBRID };
 MUST_CHECK static result_status
 tcp_prepare(const struct exl3_tcp_record *record,
 	    const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	    const struct backend_operations *backend, struct device_card *card,
 	    struct kernel_launch launches_out[EXL3_TCP_MOST_LAUNCHES],
-	    uint32_t *launch_count_out, enum tcp_form form)
+	    uint32_t *launch_count_out, struct exl3_tc_entries entries,
+	    enum exl3_tcp_call_form form)
 {
 	if (record == NULL || geometry == NULL ||
 	    geometry->tcp_module == NULL || backend == NULL ||
@@ -324,6 +357,8 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    (record->intermediate != EXL3_TC_WIDE_INTERMEDIATE &&
 	     record->intermediate != EXL3_TC_NARROW_INTERMEDIATE) ||
 	    exl3_width_name(record->bits_x2) == NULL || record->pass != 0 ||
+	    exl3_codebook_part(entries.codebook) == NULL ||
+	    entries.form != EXL3_TC_FORM_F16 || form >= EXL3_TCP_CALL_FORMS ||
 	    record->rotation > geometry->most_rotation ||
 	    (record->rotation != 0 &&
 	     record->intermediate != geometry->wide_slice) ||
@@ -367,7 +402,8 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	const bool i640 = record->intermediate == EXL3_TC_WIDE_INTERMEDIATE,
 		   mixed = record->rotation != 0;
 	const bool h640 = i640 && !mixed &&
-			  (form == TCP_FORM_HYBRID || (form == TCP_FORM_DEFAULT && joint));
+			  (form == EXL3_TCP_HYBRID_FORM ||
+			   (form == EXL3_TCP_DEFAULT_FORM && joint));
 	const uint32_t tiles = (uint32_t)exl3_tcp_tile_capacity(
 		pairs, geometry->route_experts);
 	const uint32_t gate_up_tpw =
@@ -384,6 +420,7 @@ tcp_prepare(const struct exl3_tcp_record *record,
 		(TCP_TILE_COLUMNS * TCP_GEMM_WARPS * TCP_WIDE_TILES);
 	char name[TC_NAME_BYTES];
 	const char *const width_name = exl3_width_name(record->bits_x2);
+	const char *const codebook_part = exl3_codebook_part(entries.codebook);
 	const char *const columns = mixed ? "m640" : i640 ? "i640" : "i512";
 	struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 	uint32_t count = 0;
@@ -416,11 +453,12 @@ tcp_prepare(const struct exl3_tcp_record *record,
 					 tc_blocks(pairs * projections),
 					 EXL3_TCP_OPERAND_THREADS, 0, backend,
 					 card, &launches[count++]);
-		(void)snprintf(name, sizeof(name), "exl3_tcp_gemm_%s_%s_%s%s",
+		(void)snprintf(name, sizeof(name), "exl3_tcp_gemm_%s_%s_%s%s%s",
 			       part.pass == EXL3_TCP_GATE_AND_UP ? "gate_up" :
 			       part.pass == EXL3_TCP_GATE	 ? "gate" :
 								   "up",
-			       h640 ? "h640" : columns, width_name, two_blocks);
+			       h640 ? "h640" : columns, codebook_part,
+			       width_name, two_blocks);
 		if (status == OK)
 			status = tc_launch_bytes(
 				&part, sizeof(part), geometry->tcp_module, name,
@@ -468,8 +506,9 @@ tcp_prepare(const struct exl3_tcp_record *record,
 				&launches[count++]);
 		}
 		part.pass = EXL3_TCP_DOWN;
-		(void)snprintf(name, sizeof(name), "exl3_tcp_gemm_down_%s_%s%s",
-			       columns, width_name, two_blocks);
+		(void)snprintf(name, sizeof(name),
+			       "exl3_tcp_gemm_down_%s_%s%s%s", columns,
+			       codebook_part, width_name, two_blocks);
 		if (status == OK)
 			status = tc_launch_bytes(
 				&part, sizeof(part), geometry->tcp_module, name,
@@ -506,7 +545,8 @@ result_status exl3_tcp_prepare(
 	uint32_t *launch_count_out)
 {
 	return tcp_prepare(record, geometry, arena_byte_count, backend, card,
-			   launches_out, launch_count_out, TCP_FORM_DEFAULT);
+			   launches_out, launch_count_out, tc_mul1_entries,
+			   EXL3_TCP_DEFAULT_FORM);
 }
 
 result_status exl3_tcp_prepare_base(
@@ -517,7 +557,8 @@ result_status exl3_tcp_prepare_base(
 	uint32_t *launch_count_out)
 {
 	return tcp_prepare(record, geometry, arena_byte_count, backend, card,
-			   launches_out, launch_count_out, TCP_FORM_BASE);
+			   launches_out, launch_count_out, tc_mul1_entries,
+			   EXL3_TCP_BASE_FORM);
 }
 
 result_status exl3_tcp_prepare_hybrid(
@@ -528,5 +569,18 @@ result_status exl3_tcp_prepare_hybrid(
 	uint32_t *launch_count_out)
 {
 	return tcp_prepare(record, geometry, arena_byte_count, backend, card,
-			   launches_out, launch_count_out, TCP_FORM_HYBRID);
+			   launches_out, launch_count_out, tc_mul1_entries,
+			   EXL3_TCP_HYBRID_FORM);
+}
+
+result_status exl3_tcp_prepare_entries(
+	const struct exl3_tcp_record *record, struct exl3_tc_entries entries,
+	enum exl3_tcp_call_form form, const struct exl3_moe_geometry *geometry,
+	uint64_t arena_byte_count, const struct backend_operations *backend,
+	struct device_card *card,
+	struct kernel_launch launches_out[EXL3_TCP_MOST_LAUNCHES],
+	uint32_t *launch_count_out)
+{
+	return tcp_prepare(record, geometry, arena_byte_count, backend, card,
+			   launches_out, launch_count_out, entries, form);
 }

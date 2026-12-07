@@ -99,6 +99,8 @@
 #define DS41F_COPIED_ARRAYS \
 	4u /* of a layer: its selection, its pool, its key tiles, its candidates */
 #define DS41F_EVERY_COPY 0xFu /* a bit an array of COPIED_ARRAYS */
+#define DS41F_COPIED_POOL \
+	1u /* the pool's place among them: an entry DS41F_POOL_ENTRY_BYTES (the plan's pool_records) */
 #define DS41F_FRONT_COPIES \
 	0x6u /* the pool's and the key tiles': behind layer 20's front */
 #define DS41F_LATER_COPIES (DS41F_EVERY_COPY & ~DS41F_FRONT_COPIES)

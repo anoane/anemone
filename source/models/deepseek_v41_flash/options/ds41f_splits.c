@@ -7,7 +7,8 @@
 
 /* startup_policy_prepare and startup_policy_admit: PP5 is admitted at either CMP order, the TP splits at the
  * reference order (TP5 is not admitted); exact numerics are served on PP5, TP4_PRO and TP4_EXL3; without
- * --cmp_order the TP splits take the reference order, PP5 and TP5 the relaxed one; a serve of several sessions
+ * --cmp_order the TP splits take the reference order, PP5 and TP5 the relaxed one; TP4_A4NX takes relaxed numerics
+ * without --numerics; a serve of several sessions
  * with the device draft runs PP5's flights or the TP depth, TP4_EXL3 takes the rate objective there, and PP5
  * and TP4_PRO take Engram step I/O (measured, 9 Nov 2026). */
 const struct model_split_support ds41f_splits[GPU_SPLITS] = {
@@ -41,6 +42,13 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 						      DS41F_TP_MULTI_PIPELINE_STEPS },
 	[GPU_SPLIT_TP4_EXL3] = { .admitted_at_reference = true,
 				 .admits_exact = true,
+				 .cmp_order_default = CMP_ORDER_REFERENCE,
+				 .pipeline_steps_several =
+					 DS41F_TP_MULTI_PIPELINE_STEPS,
+				 .draft_rate_when_several = true },
+	/* TP4_EXL3's engine on an A4NX map: a fast, lossy split with no exact reference, relaxed without --numerics */
+	[GPU_SPLIT_TP4_A4NX] = { .admitted_at_reference = true,
+				 .relaxed_default = true,
 				 .cmp_order_default = CMP_ORDER_REFERENCE,
 				 .pipeline_steps_several =
 					 DS41F_TP_MULTI_PIPELINE_STEPS,

@@ -184,6 +184,14 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "exl3_tc_form",
+    "variable": "&ds41f_exl3_tc_form",
+    "least": "0",
+    "most": "EXL3_TC_FORMS - 1u",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "tp_queries_piece",
     "variable": "&ds41f_tp_queries_piece",
     "least": "0",
@@ -550,5 +558,13 @@
     "most": "1",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "attention_pool_fp4",
+    "variable": "&ds41f_attention_pool_fp4",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
   }
 ]

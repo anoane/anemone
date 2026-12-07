@@ -216,7 +216,8 @@ MUST_CHECK static result_status slots_fit(const struct slot_fit *fit,
 	return status;
 }
 
-/* A BATCH serve runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (parse_arguments). */
+/* A BATCH serve: TP4_EXL3 BATCH (--batch_rows) at most STEP_BATCH_MAXIMUM_SESSIONS, the model's own BATCH
+ * (batch_selected: original BATCH) exactly its count (parse_arguments). */
 bool batch_serving(void)
 {
 	const struct engine_option_values values = engine_values();
@@ -224,17 +225,25 @@ bool batch_serving(void)
 	       (model_options()->batch_selected(&values) || batch_rows[0] != 0);
 }
 
+/* The model's own BATCH, which runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (its programs'). */
+static bool batch_count_fixed(void)
+{
+	const struct engine_option_values values = engine_values();
+	return is_serving && model_options()->batch_selected(&values);
+}
+
 /* The most sessions of limits' context that fit, 1 to SERVING_SLOTS_MOST by bisection (the arena grows with the count;
- * a trial count's refusal is taken as not fitting); a BATCH serve tries only its STEP_BATCH_MAXIMUM_SESSIONS. 0 when
- * none does: then *refusal_out is the refusal of the last count tried (one session; BATCH's eight) other than
- * STATUS_OUT_OF_MEMORY, which no count changes, else STATUS_OK. */
+ * a trial count's refusal is taken as not fitting); a BATCH serve 1 to STEP_BATCH_MAXIMUM_SESSIONS (its round table's
+ * sessions), the model's own BATCH only its STEP_BATCH_MAXIMUM_SESSIONS. 0 when none does: then *refusal_out is the
+ * refusal of the last count tried (one session; the fixed BATCH's eight) other than STATUS_OUT_OF_MEMORY, which no
+ * count changes, else STATUS_OK. */
 uint32_t slots_most(const struct slot_fit *fit,
 		    const struct program_limits *limits,
 		    result_status *refusal_out)
 {
 	struct program_limits trial = *limits;
 	result_status status = STATUS_OK;
-	if (batch_serving()) {
+	if (batch_count_fixed()) {
 		trial.session_capacity = STEP_BATCH_MAXIMUM_SESSIONS;
 		status = slots_fit(fit, &trial);
 		*refusal_out = status == STATUS_OUT_OF_MEMORY ? STATUS_OK :
@@ -242,7 +251,10 @@ uint32_t slots_most(const struct slot_fit *fit,
 		return status == STATUS_OK ? STEP_BATCH_MAXIMUM_SESSIONS : 0u;
 	}
 	/* one session first: a refusal other than memory there is the placement's own, which no count changes */
-	uint32_t fits = 0, refused = SERVING_SLOTS_MOST + 1u;
+	uint32_t fits = 0,
+		 refused = (batch_serving() ? STEP_BATCH_MAXIMUM_SESSIONS :
+					      SERVING_SLOTS_MOST) +
+			   1u;
 	trial.session_capacity = 1u;
 	status = slots_fit(fit, &trial);
 	if (status == STATUS_OK)
@@ -310,6 +322,54 @@ uint32_t tensor_served_sessions(const struct program_limits *limits)
 	return served < UINT32_MAX ? (uint32_t)served : UINT32_MAX;
 }
 
+/* A TP4_EXL3 BATCH serve at its sessions (once the fit resolved them): each program's draft walks at most the
+ * sessions (the driver refuses more: step_batch_verifiers_attach), a program equal to an earlier one dropped, and the
+ * menu through
+ * the first that holds a whole step of every session (draft_positions + 1 rows and a walk each), the larger ones
+ * dropped with their step prices: a step takes the fewest-row program holding its rows and its drafting sessions, so
+ * no step of that many sessions takes them. A menu where none holds such a step keeps every program; without the
+ * device draft a session's step is one row; without --batch_verifiers a program's walks are its rows / (draft
+ * positions + 1) (the driver's rule). */
+void batch_menu_trim(uint32_t sessions)
+{
+	if (!is_serving || batch_rows[0] == 0 || batch_count_fixed() ||
+	    sessions == 0)
+		return;
+	const uint32_t session_rows =
+		speculative >= SPECULATIVE_DEVICE ? draft_positions + 1u : 1u;
+	uint32_t rows[PROGRAM_BATCH_COSTS] = { 0 },
+		 walks[PROGRAM_BATCH_COSTS] = { 0 },
+		 prices[SERVING_BATCH_COSTS] = { 0 };
+	uint32_t kept = 0;
+	for (uint32_t index = 0;
+	     index < PROGRAM_BATCH_COSTS && batch_rows[index] != 0; index++) {
+		const uint32_t given = batch_verifiers[index];
+		const uint32_t own =
+			given != 0 ? (given < sessions ? given : sessions) : 0u;
+		bool repeated = false;
+		for (uint32_t other = 0; other < kept; other++)
+			repeated = repeated ||
+				   (rows[other] == batch_rows[index] &&
+				    walks[other] == own);
+		if (repeated)
+			continue;
+		rows[kept] = batch_rows[index];
+		walks[kept] = own;
+		prices[kept] =
+			index < SERVING_BATCH_COSTS ? batch_step_us[index] : 0u;
+		kept++;
+		const uint32_t steps_walks =
+			own != 0 ? own : batch_rows[index] / session_rows;
+		if (batch_rows[index] >= sessions * session_rows &&
+		    steps_walks >= sessions)
+			break;
+	}
+	(void)memcpy(batch_rows, rows, sizeof(rows));
+	(void)memcpy(batch_verifiers, walks, sizeof(walks));
+	if (batch_step_us[0] != 0 && batch_step_us[1] != 0)
+		(void)memcpy(batch_step_us, prices, sizeof(prices));
+}
+
 /* The TP plan of limits' sessions. For --session_slots=max the most sessions its cards hold (slots_most), at most
  * served (tensor_served_sessions; UINT32_MAX: the memory alone), then their plan; limits' session_capacity is that
  * count, or 1 with STATUS_OUT_OF_MEMORY when not even one fits (or one session's own refusal). A count given above
@@ -330,8 +390,10 @@ MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 			served);
 		return STATUS_UNSUPPORTED;
 	}
-	if (!session_slots_max)
+	if (!session_slots_max) {
+		batch_menu_trim(limits->session_capacity);
 		return tensor_plan_prepare(limits, kept_free_bytes, unit_homes);
+	}
 	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes };
 	result_status refusal = STATUS_OK;
 	uint32_t most = slots_most(&fit, limits, &refusal);
@@ -343,6 +405,8 @@ MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 		most = served;
 	}
 	limits->session_capacity = most != 0 ? most : 1u;
+	if (most != 0)
+		batch_menu_trim(most);
 	return refusal != STATUS_OK ?
 		       refusal :
 	       most == 0 ?
@@ -434,8 +498,8 @@ void sessions_fit_report(uint32_t most, uint32_t served,
 	else
 		(void)fputs("; a shorter --context_tokens gives more", stdout);
 	if (slots_unmet != NULL)
-		(void)printf("; BATCH needs exactly %u",
-			     slots_unmet->serve_slots_exactly);
+		(void)printf("; BATCH serves at most %u",
+			     slots_unmet->serve_slots_most);
 	(void)putchar('\n');
 }
 
@@ -458,7 +522,8 @@ bool sessions_refused(const struct slot_fit *fit,
 		      const uint64_t *budget_bytes_of_card)
 {
 	result_status most_refusal = STATUS_OK, context_refusal = STATUS_OK;
-	const bool batch = batch_serving(); /* BATCH runs its count only */
+	const bool batch =
+		batch_count_fixed(); /* original BATCH runs its count only */
 	const uint32_t most = batch ? 0u :
 				      slots_most(fit, limits, &most_refusal);
 	const uint32_t context = context_most(fit, limits, &context_refusal);

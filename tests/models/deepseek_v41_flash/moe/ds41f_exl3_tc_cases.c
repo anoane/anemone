@@ -19,6 +19,7 @@
 #include "engine/library/block_scaled_linear/linear_records.h"
 #include "engine/program/step_records.h"
 #include "engine/library/exl3/exl3_reference.h"
+#include "support/test_numerics.h"
 #include "engine/library/block_scaled_linear/linear_card_fixture.h"
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_cases.h"
 
@@ -33,7 +34,12 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define RECONSTRUCT_ROWS 32u
 #define ACTIVATION_LIMIT 10.0f
 #define MOST_RELATIVE 2e-2
-#define MOST_RMS 2e-3
+#define MOST_RMS \
+	2e-3 /* also the INT8 form I8X2's (two planes: about 15 bits of each activation) */
+/* the INT8 forms I8's and I8_SPLIT's (one plane: 8 bits): with these random rows (magnitudes 2^-4 to 4, the SwiGLU
+ * limit taking most gate values) a host model of its rounding gives 4e-2 to 7e-2 largest and 5e-2 rms relative */
+#define MOST_RELATIVE_ONE_PLANE 0.15
+#define MOST_RMS_ONE_PLANE 0.1
 #define HALF_ONE 0x3C00u
 #define HALF_SIGN 0x8000u
 #define HALF_MANTISSA_MASK 0x03FFu
@@ -159,8 +165,10 @@ bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,
 				 uint64_t stream)
 {
 	test_linear_context(
-		"rows %u (live %u), intermediate %u, stored width %u",
-		test->rows, test->live, test->inner, test->width);
+		"rows %u (live %u), intermediate %u, stored width %u, codebook %u, form %u",
+		test->rows, test->live, test->inner, test->width,
+		test->codebook, test->form);
+	const bool a4nx = test->codebook == EXL3_CODEBOOK_A4NX;
 	test_linear_card_clear(card);
 	const uint32_t pairs = test->rows * PAIRS,
 		       capacity = test->rows * PAIRS;
@@ -260,7 +268,8 @@ bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,
 		.pairs_per_row = PAIRS,
 		.job_count = capacity,
 		.bits_per_weight = test->width,
-		.activation_limit = ACTIVATION_LIMIT
+		.activation_limit = ACTIVATION_LIMIT,
+		.codebook = test->codebook
 	};
 	struct kernel_launch launches[EXL3_EXPERT_LAUNCHES + 1u];
 	passed = passed && test_linear_expect_status(
@@ -293,16 +302,17 @@ bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,
 		.bits_x2 = exl3_bits_x2(test->width),
 		.activation_limit = ACTIVATION_LIMIT
 	};
+	const struct exl3_tc_entries entries = { test->codebook, test->form };
 	/* the tensor-core MoE takes no K4 (EXL3_TC_SUPPORTED_BITS_X2): it refuses, unsupported, and the case checks the
 	 * engine's products and the reconstruction alone */
 	const bool tensor_cores = exl3_tc_width_supported(tc.bits_x2);
 	struct kernel_launch tc_launches[EXL3_TC_LAUNCHES];
 	passed = passed &&
 		 test_linear_expect_status(
-			 exl3_tc_prepare(&tc, &exl3_moe_geometry,
-					 card->arena_byte_count,
-					 &backend_cuda_value, card->card,
-					 tc_launches),
+			 exl3_tc_prepare_entries(
+				 &tc, entries, EXL3_TC_DEFAULT_FORMS,
+				 &exl3_moe_geometry, card->arena_byte_count,
+				 &backend_cuda_value, card->card, tc_launches),
 			 tensor_cores ? STATUS_OK : STATUS_UNSUPPORTED,
 			 "the tensor-core MoE prepare");
 	/* the reconstruction of expert 0's gate matrix, FP16 [input][output] */
@@ -311,21 +321,24 @@ bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,
 		.output_offset = decoded.byte_offset,
 		.input_size = HIDDEN,
 		.output_size = test->inner,
-		.bits_per_weight = test->width
+		.bits_per_weight = test->width,
+		.codebook = test->codebook
 	};
 	uint32_t reconstruct_kernel = BACKEND_NO_KERNEL;
 	struct kernel_launch reconstruct_launch;
-	passed = passed &&
-		 test_linear_expect_status(
-			 backend_cuda_value.kernel_prepare(
-				 card->card, EXL3_KERNEL_FILE, EXL3_RECONSTRUCT,
-				 sizeof(reconstruct), &reconstruct_kernel),
-			 STATUS_OK, "the reconstruction kernel") &&
-		 test_linear_expect_status(
-			 exl3_reconstruct_prepare(
-				 &reconstruct, card->arena_byte_count,
-				 reconstruct_kernel, &reconstruct_launch),
-			 STATUS_OK, "the reconstruction prepares");
+	passed =
+		passed &&
+		test_linear_expect_status(
+			backend_cuda_value.kernel_prepare(
+				card->card, EXL3_KERNEL_FILE,
+				a4nx ? EXL3_A4NX_RECONSTRUCT : EXL3_RECONSTRUCT,
+				sizeof(reconstruct), &reconstruct_kernel),
+			STATUS_OK, "the reconstruction kernel") &&
+		test_linear_expect_status(
+			exl3_reconstruct_prepare(
+				&reconstruct, card->arena_byte_count,
+				reconstruct_kernel, &reconstruct_launch),
+			STATUS_OK, "the reconstruction prepares");
 	passed = passed &&
 		 (!tensor_cores ||
 		  test_linear_card_run(card, tc_launches, EXL3_TC_LAUNCHES)) &&
@@ -345,11 +358,20 @@ bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,
 				mismatches +=
 					decoded_rows[(size_t)input * test->inner +
 						     output] !=
-					test_exl3_reconstruct(
-						test_linear_card_stored(
-							card, first_expert),
-						HIDDEN, test->inner,
-						test->width, input, output);
+					(a4nx ? test_half_nearest((double)test_exl3_a4nx_integer(
+							test_linear_card_stored(
+								card,
+								first_expert),
+							HIDDEN, test->inner,
+							test->width, input,
+							output)) :
+						test_exl3_reconstruct(
+							test_linear_card_stored(
+								card,
+								first_expert),
+							HIDDEN, test->inner,
+							test->width, input,
+							output));
 		passed = test_linear_expect(
 			mismatches == 0,
 			"the reconstruction is the oracle's, bit for bit");
@@ -389,15 +411,20 @@ bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,
 					   sqrt(squares / magnitudes) :
 					   sqrt(squares);
 		(void)printf(
-			"rows %u live %u intermediate %u jobs %u: largest relative difference %.3e (row %" PRIu64
-			" output %" PRIu64
+			"rows %u live %u intermediate %u jobs %u form %u: largest relative difference %.3e "
+			"(row %" PRIu64 " output %" PRIu64
 			": %.6g vs %.6g), rms relative %.3e\n",
 			test->rows, test->live, test->inner, job_count,
-			relative, worst / HIDDEN, worst % HIDDEN,
+			test->form, relative, worst / HIDDEN, worst % HIDDEN,
 			(double)actual[worst], (double)expected[worst], rms);
-		passed = test_linear_expect(relative <= MOST_RELATIVE &&
-						    rms <= MOST_RMS,
-					    "the row sums agree");
+		const bool one_plane = test->form == EXL3_TC_FORM_I8 ||
+				       test->form == EXL3_TC_FORM_I8_SPLIT;
+		passed = test_linear_expect(
+			relative <= (one_plane ? MOST_RELATIVE_ONE_PLANE :
+						 MOST_RELATIVE) &&
+				rms <= (one_plane ? MOST_RMS_ONE_PLANE :
+						    MOST_RMS),
+			"the row sums agree");
 	}
 	free(rows);
 	free(table);

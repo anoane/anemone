@@ -11,6 +11,7 @@
  */
 #include "engine/library/kernel_mma_common.cuh"
 
+#include "ds41f_attention_fp4.cuh"
 #include "ds41f_attention_state_records.h"
 
 #define STATE_THREADS DS41F_ATTENTION_STATE_THREADS
@@ -286,9 +287,11 @@ __device__ static __forceinline__ float state_pooled(float first_kv, float first
         linear_bfloat16_bits((0.0f + first_kv * (first_exponential / sum)) + kv * (exponential / sum)));
 }
 
-extern "C" __global__ void
-attention_compressor_entry(struct ds41f_attention_compressor_arguments arguments,
-			   unsigned char *arena)
+/* The compressor (ds41f_attention_state_records.h); with records, each pool entry as its FP4 record. */
+template <bool records>
+__device__ static __forceinline__ void
+state_compressor(struct ds41f_attention_compressor_arguments arguments,
+		 unsigned char *arena)
 {
     __shared__ float pooled[HEAD_DIMS];
     const size_t row = blockIdx.x;
@@ -395,14 +398,42 @@ attention_compressor_entry(struct ds41f_attention_compressor_arguments arguments
     uint32_t *entry =
         (uint32_t *)(arena + arguments.pool_offset + own->session_slot * arguments.pool_session_stride) +
         (size_t)(position / arguments.ratio) * HEAD_PAIRS;
+    unsigned char *const record =
+	    arena + arguments.pool_offset +
+	    own->session_slot * arguments.pool_session_stride +
+	    (size_t)(position / arguments.ratio) * DS41F_POOL_FP4_ENTRY_BYTES;
     for (uint32_t pair = threadIdx.x; pair < HEAD_PAIRS; pair += STATE_THREADS) {
         float2 value = state_normed(pooled, pair, true, factor, arena + arguments.norm_offset);
         latent[pair] = state_bfloat16_pair(value);
         if (pair >= FIRST_ROTATED_PAIR) {
             value = state_rotate(value, arena + arguments.rotation_offset, row, use, pair - FIRST_ROTATED_PAIR);
         }
-        entry[pair] = state_half_pair(value);
+	if constexpr (records) { /* the pair's byte of codes; the group's first lane its scale */
+		uint32_t scale;
+		record[pair] = (unsigned char)fp4_pair_codes(value, &scale);
+		if (pair % DS41F_FP4_E4M3_LANES == 0)
+			record[DS41F_POOL_FP4_CODES_BYTES +
+			       pair / DS41F_FP4_E4M3_LANES] =
+				(unsigned char)scale;
+	} else {
+		entry[pair] = state_half_pair(value);
+	}
     }
+}
+
+extern "C" __global__ void attention_compressor_entry(
+	struct ds41f_attention_compressor_arguments arguments,
+	unsigned char *arena)
+{
+	state_compressor<false>(arguments, arena);
+}
+
+/* --attention_pool_fp4's: the pool entries as the reference's FP4 records (ds41f_attention_state_records.h). */
+extern "C" __global__ void attention_compressor_records_entry(
+	struct ds41f_attention_compressor_arguments arguments,
+	unsigned char *arena)
+{
+	state_compressor<true>(arguments, arena);
 }
 
 extern "C" __global__ void

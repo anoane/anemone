@@ -83,8 +83,16 @@ int main(void)
 		       memcmp(order, workstation_cmps,
 			      sizeof(workstation_cmps)) == 0,
 	       "TP4_EXL3 takes the workstation's four CMPs in the backend's order, not its PRO");
+	/* TP4_A4NX, TP4_EXL3's engine on an A4NX map, takes the same four CMPs */
+	expect(gpu_split_cards_select(&gpu_splits[GPU_SPLIT_TP4_A4NX], &backend,
+				      MACHINE_SLOTS, order,
+				      &count) == STATUS_OK &&
+		       count == MACHINE_CMP_CARDS &&
+		       memcmp(order, workstation_cmps,
+			      sizeof(workstation_cmps)) == 0,
+	       "TP4_A4NX takes the workstation's four CMPs as TP4_EXL3 does");
 	for (uint32_t split = 0; split < GPU_SPLITS; split++) {
-		if (split == GPU_SPLIT_TP4_EXL3)
+		if (gpu_splits[split].card_count == MACHINE_CMP_CARDS)
 			continue;
 		count = UNTOUCHED;
 		const bool every =

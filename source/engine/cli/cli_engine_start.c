@@ -627,6 +627,13 @@ engine_failed_to_start(const struct engine_description_record *description)
 	       step_failed("keep the split's card headroom", headroom_held()) ||
 	       (step_graphs != 0 &&
 		step_failed("prepare step graphs", graphs_prepared())) ||
+	       /* eager TP segments need a launcher a card: one thread enqueueing card after card blocks on a full
+		* launch queue whose first collective waits for a card not yet enqueued (the exchange's deadline
+		* trap) */
+	       (tensor_model != NULL && tp_parallel_launch == 0 &&
+		(step_graphs == 0 || step_graph_full_cards(driver) != 0) &&
+		step_failed("start the TP launchers for eager segments",
+			    step_launchers_start(driver))) ||
 	       ((pipeline_steps > 1 || batch_rows[0] != 0) &&
 		step_failed(
 			"choose the pipeline schedule",

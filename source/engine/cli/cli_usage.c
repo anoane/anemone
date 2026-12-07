@@ -48,15 +48,18 @@ void wrong_usage(void)
 	(void)fputs(
 		"usage: anemone load|generate|serve [--model=FOLDER (default the build's first model)]"
 		" [--card_order=1,0,2]"
-		" [--numerics=exact|relaxed|fast (default exact; relaxed/fast enable fixed alternate CMP sums)]"
-		" [--placement=pp5|tp4_pro|tp4_exl3|tp2_pp2_pro|tp2_single_single_pro"
-		" (default pp5; TP experimental)]",
+		" [--numerics=exact|relaxed|fast (default exact, tp4_a4nx relaxed;"
+		" relaxed/fast enable fixed alternate CMP sums)]"
+		" [--placement=pp5|tp4_pro|tp4_exl3|tp4_a4nx|tp2_pp2_pro|tp2_single_single_pro"
+		" (default pp5; TP experimental; tp4_a4nx: tp4_exl3's engine on an A4NX map, fast and lossy:"
+		" golden 435 at R=6 top-1 93.89 %, PPL 1.0996x of exact; anemone help axes)]",
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_PLACEMENT);
 	(void)fputs(
 		" [--weights=original|exl3 (default: what --placement and the pack imply; alone, exl3 selects"
 		" tp4_exl3; a conflicting --placement or pack refuses)]"
-		" [--model_dir=FOLDER (tokenizer.bin and original.anemone or NAME.exl3map (--exl3_map)"
+		" [--model_dir=FOLDER (tokenizer.bin and original.anemone or NAME.exl3map (--exl3_map; tp4_a4nx's"
+		" default a4nx.exl3map)"
 		" from FOLDER, in place of the tables and pack arguments; links are followed to regular files)]"
 		" [--exl3_map=NAME (with --model_dir and the EXL3 map: NAME.exl3map in FOLDER, default model;"
 		" one folder holds several maps of one model)]"
@@ -68,7 +71,7 @@ void wrong_usage(void)
 	(void)fputs(
 		" [--tp_parallel_launch=0|1 (default 0; TP: the cards' graphs of"
 		" a step's group launched from a thread a card, not in turn; the same launches a card, the same"
-		" bits)]",
+		" bits; on whenever TP segments run eager: --step_graphs=0 or a card whose graphs filled)]",
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_PARALLEL_LAUNCH);
 	(void)fputs(
@@ -163,11 +166,12 @@ void wrong_usage(void)
 		" a prompt's cone; fewer: more front rows, the same bits, a kept prefix there runs a cone"
 		" again)] [--prefill_fast_plan=0|1 (default 0; 1 with --chunks_in_flight=1: the largest"
 		" chunk that fits, the reference tail's rows in larger chunks too: other bits)]"
-		" [--prefill_order=0|1|2|3 (bounded BATCH default 2, else 0; 3: shortest with"
+		" [--prefill_order=0|1|2|3|4 (bounded BATCH default 2, else 0; 3: shortest with"
 		" concurrent short tails;"
-		" 2: prompts one at a time,"
-		" the one with the fewest rows left first; 1: in their commands' order, each first token behind"
-		" its own prompt; 0: the turns, a chunk each; the same chunks)] [--prefill_order_wait=0..1024"
+		" 2: the prompt with the fewest rows left first, prompts with about as many left sharing chunks"
+		" round-robin; 4: 3 with equal prompts one after another; 1: in their commands' order, each"
+		" first token behind its own prompt; 0: the turns, a chunk each; the same chunks)]"
+		" [--prefill_order_wait=0..1024"
 		" (default 16; with 2: after N"
 		" steps of shorter prompts in a row, a step of the oldest; 0: none)]"
 		" [--prefill_cone_skip=0..3 (default 1: a full step's rows past the cone skip the decoder"

@@ -21,6 +21,13 @@
 #define HALF_TILE 8u
 #define WHOLE_WIDTH_MOST 8u
 #define HALF_WIDTH_SCALE 16u
+#define A4NX_STEPS 64u /* the states of a tile */
+#define A4NX_STATE_WINDOW 32u /* L + KV: a state and the next step's bits */
+#define A4NX_STEP_PER_BITS_X2 2u /* KV = 2 bits_x2 = 4 K */
+#define A4NX_NIBBLE_BITS 4u
+#define A4NX_NIBBLE_MASK 15u
+#define A4NX_OFFSET 15 /* the nibble sums 0..30 are centred on it */
+#define A4NX_STATES_PER_LANE 2u
 
 uint16_t test_exl3_codebook(uint32_t state)
 {
@@ -102,4 +109,88 @@ uint16_t test_exl3_reconstruct(const unsigned char *tiles, uint32_t inputs,
 {
 	return test_exl3_codebook(test_exl3_state(tiles, inputs, outputs,
 						  stored_width, input, output));
+}
+
+/* A4NX's bits a step (KV) and a state's length (L), from the stored width */
+static uint32_t a4nx_step_bits(uint32_t stored_width)
+{
+	const uint32_t bits_x2 =
+		stored_width <= WHOLE_WIDTH_MOST ?
+			ROW_PAIR * stored_width :
+			stored_width / (HALF_WIDTH_SCALE / ROW_PAIR);
+	return A4NX_STEP_PER_BITS_X2 * bits_x2;
+}
+
+/* Ring bit `bit` of a tile: MSB-first in little-endian uint32 words; a bit before the tile is zero */
+static uint32_t a4nx_ring_bit(const unsigned char *bytes, int64_t bit)
+{
+	if (bit < 0) {
+		return 0;
+	}
+	const uint32_t word_bit = WORD_BITS - 1u - (uint32_t)(bit % WORD_BITS);
+	const uint64_t byte =
+		(uint64_t)bit / WORD_BITS * (WORD_BITS / BYTE_BITS) +
+		word_bit / BYTE_BITS;
+	return ((uint32_t)bytes[byte] >> (word_bit % BYTE_BITS)) & 1u;
+}
+
+uint32_t test_exl3_a4nx_state(const unsigned char *tiles, uint32_t inputs,
+			      uint32_t outputs, uint32_t stored_width,
+			      uint32_t input, uint32_t output)
+{
+	(void)inputs;
+	const uint32_t step_bits = a4nx_step_bits(stored_width);
+	const uint32_t state_bits = A4NX_STATE_WINDOW - step_bits;
+	const uint64_t tile =
+		(uint64_t)(input / TILE_WIDTH) * (outputs / TILE_WIDTH) +
+		output / TILE_WIDTH;
+	const unsigned char *const bytes =
+		tiles + tile * A4NX_STEPS * step_bits / BYTE_BITS;
+	/* the state and place of the weight: a walk of the 64 states' four values, as the specification lists them */
+	for (uint32_t step = 0; step < A4NX_STEPS; step++) {
+		const uint32_t lane = step / A4NX_STATES_PER_LANE;
+		for (uint32_t place = 0; place < TEST_EXL3_A4NX_VALUES;
+		     place++) {
+			const uint32_t row = (lane % LANE_GROUP) * ROW_PAIR +
+					     (place & 1u) +
+					     (place / ROW_PAIR) * HALF_TILE;
+			const uint32_t column =
+				lane / LANE_GROUP +
+				(step % A4NX_STATES_PER_LANE) * HALF_TILE;
+			if (row != input % TILE_WIDTH ||
+			    column != output % TILE_WIDTH) {
+				continue;
+			}
+			const int64_t end = (int64_t)(step + 1u) * step_bits;
+			uint32_t state = 0;
+			for (uint32_t bit = 0; bit < state_bits; bit++) {
+				state = state * ROW_PAIR +
+					a4nx_ring_bit(bytes,
+						      end - state_bits + bit);
+			}
+			return state;
+		}
+	}
+	return UINT32_MAX;
+}
+
+int32_t test_exl3_a4nx_value(uint32_t state, uint32_t place)
+{
+	const uint32_t byte =
+		((state * MUL1_MULTIPLIER) >> (place * BYTE_BITS)) & BYTE_MASK;
+	return (int32_t)((byte >> A4NX_NIBBLE_BITS) +
+			 (byte & A4NX_NIBBLE_MASK)) -
+	       A4NX_OFFSET;
+}
+
+int32_t test_exl3_a4nx_integer(const unsigned char *tiles, uint32_t inputs,
+			       uint32_t outputs, uint32_t stored_width,
+			       uint32_t input, uint32_t output)
+{
+	const uint32_t state = test_exl3_a4nx_state(
+		tiles, inputs, outputs, stored_width, input, output);
+	/* the place: the value's index in its state, (input & 1) + 2 (input / 8) of the tile */
+	const uint32_t in_tile = input % TILE_WIDTH;
+	return test_exl3_a4nx_value(
+		state, (in_tile & 1u) + (in_tile / HALF_TILE) * ROW_PAIR);
 }

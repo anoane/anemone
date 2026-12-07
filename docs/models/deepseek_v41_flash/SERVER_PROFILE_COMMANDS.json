@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "source_commit": "587896d9a3560c479ee797d009fc86461a7cbf6b",
-  "release": "v0.0.9-beta",
-  "binary_sha256": "df0a13c1c11a7f296e243aa6d4e179808fcb094ad54875f8a6995ae6846f9276",
-  "parser_helper_sha256": "df0a13c1c11a7f296e243aa6d4e179808fcb094ad54875f8a6995ae6846f9276",
-  "scope": "Real axis resolver/parser checks only. At source_commit, the release executable itself ran them (binary_sha256; parser_helper_sha256 names the same file, as no separate helper was used): each profile's argv, with its environment, argv[0] replaced and both data paths nonexistent, and the two EXL3 arrays again with a prepared 2.9 bpw map, parsed (parser_exit 0; a refused parse exits 2) and stopped with exit 1 at the first front-end step, \"open the tables and the socket\", before any model, GPU backend, socket or server start. The smoke_requests last ran against servers at source 6b9e276 (SERVER_PROFILES.md); GPU health/request execution is recorded separately in the comparison matrix.",
+  "source_commit": "f4d79d13d47e49d1c5f685193c662a03a7f47648",
+  "release": "v0.0.10-beta",
+  "binary_sha256": "07c85f5ea2c1b43ca199298c9ea8ee287fc98ce854f44f1314e333159ce99bb2",
+  "parser_helper_sha256": "07c85f5ea2c1b43ca199298c9ea8ee287fc98ce854f44f1314e333159ce99bb2",
+  "scope": "Real axis resolver/parser checks only. At source_commit, the release executable itself ran them (binary_sha256; parser_helper_sha256 names the same file, as no separate helper was used): each profile's argv, with its environment, argv[0] replaced and both data paths nonexistent, and the two EXL3 arrays again with a prepared 2.9 bpw map and the TP4_A4NX array with a prepared A4NX map, parsed (parser_exit 0; a refused parse exits 2) and stopped with exit 1 at the first front-end step, \"open the tables and the socket\", before any model, GPU backend, socket or server start. The smoke_requests of the four earlier profiles last ran against servers at source 6b9e276 (SERVER_PROFILES.md); a4nx_balanced's are not yet run as smoke requests; GPU health/request execution is recorded separately in the comparison matrix.",
   "transport_adaptation": "Replace argv[0] and the two trailing data paths for the chosen install; the map's embedded absolute source paths must remain valid. Record transport substitutions, preserve numerical flags, and validate target backend card ordering before launching. No authentication/key-file input is included.",
   "base_url": "http://127.0.0.1:8321",
   "profiles": {
@@ -216,6 +216,69 @@
       ],
       "parser_exit": 0,
       "scope": "EXL3 BF16 TP4 BATCH explicit measured recipe. Shipped-default mixed gate failed; mixed rates withheld. This is not the held literal four-axis all-balanced tuple.",
+      "smoke_requests": [
+        {
+          "name": "health",
+          "method": "GET",
+          "path": "/health",
+          "expected_status": 200
+        },
+        {
+          "name": "models",
+          "method": "GET",
+          "path": "/v1/models",
+          "expected_status": 200
+        },
+        {
+          "name": "tiny_t0",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "model": "anemone",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Hello"
+              }
+            ],
+            "max_tokens": 8,
+            "temperature": 0,
+            "top_p": 1,
+            "seed": 1,
+            "reasoning_effort": 0,
+            "store": false
+          },
+          "expected_status": 200
+        }
+      ]
+    },
+    "a4nx_balanced": {
+      "optional": true,
+      "environment": {
+        "CUDA_DEVICE_ORDER": "PCI_BUS_ID"
+      },
+      "argv": [
+        "./build/release/anemone",
+        "serve",
+        "--placement=tp4_a4nx",
+        "--concurrency=balanced",
+        "--reasoning_effort=0",
+        "--context_tokens=65536",
+        "--generated_tokens=65536",
+        "--session_slots=8",
+        "--model_alias=anemone",
+        "--bind_address=127.0.0.1",
+        "--port=8321",
+        "--temperature=1",
+        "--top_p=1",
+        "/opt/anemone/data/tokenizer.bin",
+        "/opt/anemone/data/a4nx.exl3map"
+      ],
+      "parser_exit": 0,
+      "scope": "GPU split TP4_A4NX's own defaults on an A4NX map (opt-in, lossy against the 2.9 bpw map: golden 435 with FP16 operands top-1 93.89 %, PPL 1.0996x of exact); at 8 sessions the serve reruns once with TP4_A4NX's concurrency=multiple BATCH set. New in v0.0.10-beta; no exact recipe.",
       "smoke_requests": [
         {
           "name": "health",

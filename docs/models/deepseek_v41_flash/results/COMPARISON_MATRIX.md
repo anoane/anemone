@@ -1089,6 +1089,174 @@ The R5 layout costs 1-3 % on these 24-38K-token prompts (it gives 256K 1.19x and
 prompt chunks cost nothing, and on the same command the release prefills as v0.0.8-alpha and the 6 Nov executable do.
 PP5's Fraser rates on the release are 3-6 % above the 6 Nov executable's at 150 W, its C1 first token 0.88x (R5's).
 
+### V13. v0.0.10-beta on the release branch's earlier and pre-fix executables: PP5 at 1M, PP5's fast tier, TP4_A4NX and TP4_EXL3 batching (2-3 Dec 2026)
+
+The release branch's executables against v0.0.9-beta's release executable (SHA-256 prefix `df0a13c1`), each a plain
+serve of its own defaults on the reference machine (the tables and the pack or map; 1M context and `--session_slots=max`
+unless a row says otherwise). The PP5 rows and TP4_EXL3's 1M row: the release branch's earlier executable (SHA-256
+prefix `cc50b71f`, source `dfb94b3a`; its code differs from the pre-fix executable's in the prompt tie band, which these
+rows' prompt orders never read, and in the fit oracle's answer to a refused BATCH set, VALIDATION.md), in one window on
+2 Dec 2026, 13:14 to 18:06 UTC, one lease after another: v0.0.9-beta's PP5 default first (13:14) and last (16:23),
+v0.0.10-beta's rows between them, then the documented PP5 command. The rows that run BATCH (TP4_A4NX, the documented
+TP4_EXL3 command and the prompt arrival rows): the pre-fix executable (SHA-256 prefix `abdc7836`, source `7d46f800`,
+before the release's two thin TP fixes of 7 Dec 2026), on 3 Dec 2026, 00:18 to 02:42 UTC, with v0.0.9-beta's and the
+earlier executable interleaved. Rates are tokens over the wall (a decode's tokens over its own wall). Fraser cells:
+thinking off, T=0, 2,048 tokens, medians of 3 (C4 and above: the median of 3 batches' tokens over their wall, the first
+token the median over their streams); the 256K, 4 x 128K and 1M cells are one run each, the 1M decode over 1,024 tokens.
+The CMPs ran at their 150 W limit. Outputs: the release notes' Release check (three fixed-nonce Fraser T=0 requests at
+524,288 tokens a session give v0.0.9-beta's texts on every default row).
+
+| PP5, 1M sessions, `--session_slots=max` | v0.0.9-beta, first / last | default (R5) | `--focus=decode` (L4) | `--focus=prefill` (Z8) |
+| --- | ---: | ---: | ---: | ---: |
+| Sessions of 1M at startup | 6 / 6 | 6 | 6 | 6 |
+| 256K prefill, one cold needle (tok/s) | 4840 / 4794 | 4793 | 4364 | 5009 |
+| 256K decode after it (tok/s) | 88.5 / 88.9 | 90.9 | 98.2 | 91.1 |
+| 4 x 128K prefill at once, all (tok/s) | 4781 / 4770 | 4767 | 4447 | 4873 |
+| 4 x 128K decode at once, all (tok/s) | 267.1 / 286.1 | 279.0 | 296.5 | 272.7 |
+| 1M prefill, one cold needle (tok/s) | 4377 / 4382 | 4375 | 3691 | 4961 |
+| 1M decode after it, 1,024 tokens (tok/s) | 87.2 / 89.7 | 89.4 | 88.8 | 88.4 |
+| Fraser C1 (tok/s, median of 3) | 171.5 / 177.5 | 173.8 | 179.9 | 175.4 |
+| Fraser C1 first token (ms) | 1516 / 1519 | 1527 | 1355 | 1496 |
+| Fraser C4, all (tok/s, median of 3 batches) | 431.5 / 429.5 | 440.6 | 437.4 | 409.6 |
+| Fraser C4 first token (ms) | 4568 / 4581 | 4591 | 4173 | 4704 |
+| Fraser C6, all (tok/s, median of 3 batches) | 453.0 / 444.9 | 445.1 | 455.1 | 442.7 |
+| Fraser C6 first token (ms) | 6130 / 6174 | 6094 | 5762 | 6479 |
+| Three short Fraser prompts arriving 5/15/25 s into a 262K prefill, two repetitions: the short prompts' first token, median / worst, then the long prompt's first token | first run: 5.2 and 4.6 / 5.4 and 5.6 s, long 75 and 74 s; last run: 5.2 and 4.5 / 5.5 and 5.5 s, long 75 and 74 s | 5.2 and 4.6 / 5.5 and 5.4 s, long 75 and 74 s | 4.9 and 4.6 / 5.2 and 5.2 s, long 75 and 74 s | 5.6 and 4.7 / 5.9 and 5.6 s, long 84 and 82 s |
+
+PP5's fast tier, `--exactness=fast` (lossy: each attention pool entry kept as the reference's FP4 record), in the same
+window. "Every session at once" is Fraser with as many streams as the serve's sessions (12, 8 and 12), 3 batches. The
+last slot of each fast serve, with every other slot streaming Fraser, took a cold 1M needle and found its five keys (the
+1,023,054-token prompt's first token after 703, 611 and 667 s, the other sessions' Fraser streams sharing the cards for
+its first minutes).
+
+| PP5's fast tier, 1M sessions, `--session_slots=max` | default (R5, FP16 pools) | `--exactness=fast` (R5) | `--exactness=fast --focus=prefill` (PR) | `--exactness=fast --concurrency=multiple` (L4, depth 8) |
+| --- | ---: | ---: | ---: | ---: |
+| Sessions of 1M at startup | 6 | 12 | 8 | 12 |
+| 256K prefill, one cold needle (tok/s) | 4793 | 4459 | 6618 | 4083 |
+| 256K decode after it (tok/s) | 90.9 | 94.3 | 85.9 | 89.3 |
+| 4 x 128K prefill at once, all (tok/s) | 4767 | 4434 | 6300 | 4163 |
+| 4 x 128K decode at once, all (tok/s) | 279.0 | 283.6 | 228.2 | 266.1 |
+| 1M prefill, one cold needle (tok/s) | 4375 | 4128 | 6558 | 3485 |
+| 1M decode after it, 1,024 tokens (tok/s) | 89.4 | 88.1 | 80.1 | 74.5 |
+| Fraser C1 (tok/s, median of 3) | 173.8 | 170.8 | 158.5 | 165.5 |
+| Fraser C1 first token (ms) | 1527 | 1607 | 1474 | 1423 |
+| Fraser C4, all (tok/s, median of 3 batches) | 440.6 | 411.9 | 361.2 | 440.5 |
+| Fraser C4 first token (ms) | 4591 | 4844 | 5029 | 4290 |
+| Fraser C6, all (tok/s, median of 3 batches) | 445.1 | 435.5 | 411.7 | 452.4 |
+| Fraser C6 first token (ms) | 6094 | 6398 | 6710 | 5694 |
+| Fraser C8, all (tok/s, median of 3 batches) | - | - | - | 455.5 |
+| Fraser C8 first token (ms) | - | - | - | 7148 |
+| Fraser with every session at once, all (tok/s) | - | 456.8 | 415.9 | 465.4 |
+| Fraser with every session at once, first token (ms) | - | 10932 | 8978 | 10012 |
+
+`--concurrency=multiple` (pipeline depth 8), PP5 at 1M:
+
+| PP5 `--concurrency=multiple`, 1M sessions | v0.0.9-beta (depth 8) | v0.0.10-beta (depth 8) |
+| --- | ---: | ---: |
+| Sessions of 1M at startup | 6 | 6 |
+| Fraser C4, all (tok/s, median of 3 batches) | 436.5 | 445.7 |
+| Fraser C4 first token (ms) | 4106 | 4048 |
+| Fraser C6, all (tok/s, median of 3 batches) | 452.0 | 454.7 |
+| Fraser C6 first token (ms) | 5548 | 5413 |
+| Fraser C8, all (tok/s, median of 3 batches) | 398.5 | 390.5 |
+| Fraser C8 first token (ms) | 5628 | 5817 |
+
+Four 1M sessions at once (four cold ~1M-token needles sent together, then 256 tokens each at once): PP5's default (the
+pre-production check) and TP4_A4NX's default (BATCH at 4 sessions, chosen at startup). A prompt's first token is its
+first turn's wall from the common send.
+
+| 4 x 1M at once | PP5, v0.0.9-beta | PP5, v0.0.10-beta | TP4_A4NX, v0.0.10-beta |
+| --- | ---: | ---: | ---: |
+| Sessions of 1M at startup | 6 | 6 | 4 |
+| Four 1M prompts at once: prefill, all (tok/s) | 4,408 | 4,395 | 3,808 |
+| Each prompt's first token, median / worst (s) | 928 / 928 | 931 / 931 | 1075 / 1075 |
+| Decode after it, all (tok/s) | 285.8 | 275.1 | 243.7 |
+| Needles found | 4 of 4 | 4 of 4 | 4 of 4 |
+
+PP5's 4 x 1M decode (256 tokens a session, about 3.7 s) differs within run-to-run variation: v0.0.9-beta's release
+executable decoded the same test at 266.8 tok/s in all on 1 Dec 2026 (its release notes) and at 285.8 in this window.
+The PP5 default runs v0.0.9-beta's kernels (the same SASS) and settings, with the same outputs.
+
+TP4_EXL3 (2.9 bpw map) at 1M, one thin session (BATCH fits none):
+
+| TP4_EXL3, 2.9 bpw map, 1M | v0.0.9-beta | v0.0.10-beta |
+| --- | ---: | ---: |
+| Sessions of 1M at startup | 1 | 1 |
+| 1M prefill, one cold needle (tok/s) | 3717 | 3713 |
+| 1M decode after it, 1,024 tokens (tok/s) | 93.6 | 95.4 |
+| Fraser C1 (tok/s, median of 3) | 224.7 | 230.3 |
+| Fraser C1 first token (ms) | 1471 | 1466 |
+
+Fraser T=0 at 512K (`--context_tokens=524288`), 1 user, 10 repetitions: median 178.9 tok/s (best 183.8) against
+v0.0.9-beta's 175.1 (best 184.1), 10 of 10 repetitions good on each.
+
+Short prompts arriving into a long one (65,536 tokens x 8 sessions, on BATCH: a 52,905-token prompt, then three short
+Fraser prompts sent 2, 6 and 10 s into its prefill, two repetitions; the short prompts' first tokens, then the long
+one's; the pre-fix executable, v0.0.9-beta's in brackets, then the earlier executable's): TP4_EXL3's documented command
+(prompt order 0) 3.4, 11.9 and 12.7 s, the long 26.8 s (3.4, 13.7 and 13.9 s, the long 27.9 s); 3.5, 13.7 and 13.9 s,
+the long 28.0 s (3.5, 13.7 and 13.9 s, the long 28.0 s); earlier executable 3.5, 13.7 and 13.9 s, the long 28.0 s; 3.5,
+13.7 and 13.9 s, the long 28.0 s. TP4_EXL3 with its defaults at `--session_slots=8` (auto-batched, order 3) 1.8, 1.9
+and 1.8 s, the long 22.2 s; 1.8, 1.9 and 1.8 s, the long 22.3 s (earlier executable 1.8, 1.9 and 2.0 s, the long 22.1
+s; 1.8, 1.9 and 1.8 s, the long 22.3 s). TP4_A4NX's documented command 1.8, 1.8 and 1.7 s, the long 20.0 s; 1.7, 1.8
+and 1.6 s, the long 20.0 s (earlier executable 1.7, 1.7 and 1.9 s, the long 19.9 s; 1.8, 1.8 and 1.7 s, the long 20.0
+s). The later short prompts' texts depend on the rows they share a step with: v0.0.9-beta's two repetitions differ in
+two of them, and the pre-fix executable's first repetition of the documented TP4_EXL3 command (its later shorts 1.2-1.8
+s earlier) differs from v0.0.9-beta's first in one; the second repetition's texts are the same on all three executables,
+the earlier executable's equal v0.0.9-beta's in both, and the auto-batched and TP4_A4NX rows' texts equal the earlier
+executable's repetition by repetition.
+
+Prompts arriving into a nearly finished one (BATCH's order 3: a long prompt with few tokens left when a second prompt of
+its length and a short one arrive; each prompt's first token from their arrival; the pre-fix executable, the earlier
+executable's in brackets, whose band compared whole lengths):
+
+| Prompts arriving into a nearly finished one | The nearly finished prompt (s) | The short one (s) | The second long one (s) | Second long prompt's tokens before the short one's first chunk |
+| --- | ---: | ---: | ---: | ---: |
+| TP4_A4NX at 1M, its defaults: 548,666-token prompts, 59,194 left; a 45,688-token prompt | 28.7 (46.2) | 13.4 (13.4) | 167.7 (167.9) | 0 (0) |
+| TP4_A4NX at 1M, its defaults: 1,022,968-token prompts, 39,928 left; a 45,687-token prompt | 20.1 (25.8) | 24.8 (37.9) | 293.8 (293.4) | 0 (55,296) |
+| TP4_EXL3 at 65,536 x 8, its defaults: 52,909-token prompts, 5,357 left; a 6,917-token prompt, repetition 1 | 2.5 (5.4) | 5.5 (8.8) | 21.2 (21.2) | 0 (11,264) |
+| TP4_EXL3 at 65,536 x 8, its defaults, repetition 2 | 2.5 (5.5) | 5.5 (8.9) | 21.3 (21.3) | 0 (11,264) |
+
+On TP4_A4NX at 1M a 172,339-token prompt arriving when a 1,022,970-token prompt had 39,930 tokens left gave its first
+token after 55.8 s (55.6), the long one's after 12.5 s (12.5).
+
+The documented balanced commands (V12's protocols: the donor decode C1 5 runs and C8 3 batches a pass, Fraser C1 10
+repetitions and C4/C8 3 batches, the cold nine on a `--prefix_reuse=0` restart; 65,536 tokens x 8 sessions),
+v0.0.10-beta's executables against v0.0.9-beta:
+
+| Documented balanced command, 65,536 tokens x 8 sessions | TP4_EXL3, v0.0.9-beta | TP4_EXL3 | TP4_A4NX | PP5, v0.0.9-beta | PP5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Donor C1 structured (tok/s) | 315.7 | 315.5 | 375.6 | 247.6 | 247.6 |
+| Donor C2 structured, all / per stream (tok/s) | 436.1 / 221.8 | 436.2 / 221.8 | 517.2 / 263.3 | 470.8 / 243.0 | 470.9 / 243.1 |
+| Donor C4 structured, all / per stream (tok/s) | 650.6 / 165.2 | 650.7 / 165.3 | 756.7 / 192.3 | 793.7 / 203.2 | 793.7 / 203.3 |
+| Donor C8 structured, all / per stream (tok/s) | 865.8 / 110.0 | 865.9 / 110.0 | 995.0 / 126.2 | 805.9 / 102.0 | 806.2 / 102.0 |
+| Donor C1 code (tok/s) | 228.0 | 227.5 | 276.3 | 190.7 | 190.6 |
+| Donor C2 code, all / per stream (tok/s) | 311.1 / 170.4 | 312.0 / 166.4 | 373.7 / 203.8 | 288.7 / 171.8 | 288.4 / 176.3 |
+| Donor C4 code, all / per stream (tok/s) | 545.4 / 145.0 | 545.7 / 145.1 | 505.5 / 137.0 | 491.7 / 140.9 | 490.8 / 141.3 |
+| Donor C8 code, all / per stream (tok/s) | 598.3 / 79.7 | 598.1 / 78.7 | 739.0 / 97.7 | 547.4 / 74.5 | 547.4 / 74.5 |
+| Donor C1 prose (tok/s) | 159.7 | 160.8 | 196.5 | 129.6 | 129.6 |
+| Donor C2 prose, all / per stream (tok/s) | 243.0 / 123.3 | 242.6 / 123.3 | 315.6 / 161.9 | 253.0 / 128.1 | 252.9 / 128.0 |
+| Donor C4 prose, all / per stream (tok/s) | 408.8 / 103.2 | 407.0 / 102.7 | 476.2 / 120.2 | 418.6 / 105.8 | 417.7 / 105.8 |
+| Donor C8 prose, all / per stream (tok/s) | 464.9 / 59.1 | 468.6 / 59.5 | 592.7 / 75.4 | 420.7 / 53.1 | 422.5 / 53.1 |
+| Strict cold prefill, nine requests (tok/s) | 3160.0 | 3166.0 | 3713.0 | 4016.0 | 4006.0 |
+| Fraser C1 per stream (tok/s) | 233.1 | 228.9 | 267.9 | 180.4 | 175.1 |
+| Fraser C1 end to end (tok/s) | 196.0 | 192.8 | 224.6 | 158.7 | 154.5 |
+| Fraser C1 first token (ms) | 1622.1 | 1622.2 | 1426.0 | 1509.1 | 1502.8 |
+| Fraser C4, all, end to end (tok/s) | 301.5 | 303.4 | 373.1 | 422.6 | 435.4 |
+| Fraser C4 first token (ms) | 6366.1 | 6368.8 | 5554.9 | 4530.3 | 4540.6 |
+| Fraser C8, all, end to end (tok/s) | 359.0 | 362.5 | 438.1 | 453.4 | 453.7 |
+| Fraser C8 first token (ms) | 12663.8 | 12631.7 | 11105.8 | 7501.3 | 7512.1 |
+| Start to serving, median of the starts (s) | 31.4 | 31.4 | 46.5 | 19.2 | 19.2 |
+
+Startup on these commands: TP4_EXL3's documented command gives BATCH by its own knobs (ready in 31.4 s on both
+executables); TP4_A4NX's (`--session_slots=8 --concurrency=balanced`) printed
+`concurrency=balanced: BATCH serves 8 sessions` and ran again once (ready in 46.5 s, both starts; its A4NX map read
+from one NVMe copy, no replica, where TP4_EXL3's map read from two); PP5 ready in 19.2 s.
+At 1M, TP4_EXL3 printed `BATCH holds 0 ... thin steps, no rerun` and TP4_A4NX `BATCH serves 4 sessions`.
+A TP4_EXL3 start at 65,536 x 8 whose own knobs refuse the BATCH set (`--prefix_reuse_exact=1` or `--session_fork=1`,
+with `--prefill_first=1`) printed `BATCH holds 0 (its fit oracle, 0 at --wide_rows=2048), under its floor of 8: thin
+steps, no rerun`, no refusal, and served after one start (36.4 s each); the earlier executable printed the oracle
+child's refusal, ran the command again with the BATCH set, which refused it, and a third time with thin steps (38.4 s).
+
 ## W. Strong points and weaknesses per engine
 
 The long strengths/weaknesses narratives are historical comparisons through 4 November. Only the two designated current-format Anemone cells below are refreshed from 6 November V1; see that section for current donor leaders and source pins. The [prior complete matrix](COMPARISON_MATRIX.md) preserves the original narrative.

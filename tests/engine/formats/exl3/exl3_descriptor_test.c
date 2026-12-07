@@ -16,7 +16,10 @@
  *     uniform descriptor; a pack of no EXL3 matrix is refused, naming the first routed matrix by the test model's
  *     name (test_function_model_matrix_name);
  *   - an instance: of the test model (not listed, then opted in), of an entry of no EXL3 map, bound to a pack of a
- *     model the build does not carry, and of nothing.
+ *     model the build does not carry, and of nothing;
+ *   - format_version 2's codebooks (a codebook a layer and kind): mul1 named as such holds, another word is refused,
+ *     and the A4NX pack (test_function_model_a4nx_pack_open) holds only on the opt-in, whatever its quality, and
+ *     only under a version 2 descriptor that names it.
  * The tensor-core MoE's geometry, the registry's entries and a model's established packs are each model's tests'.
  * A failure is one line on the standard error: the case, the status and the line expected.
  */
@@ -98,8 +101,13 @@ struct refusal_case {
 	const char *line;
 };
 static const struct refusal_case refusals[] = {
-	{ "\"format_version\": 1", "\"format_version\": 2", STATUS_UNSUPPORTED,
-	  "format_version is 2: this build reads 1" },
+	{ "\"format_version\": 1", "\"format_version\": 3", STATUS_UNSUPPORTED,
+	  "format_version is 3: this build reads 1 and 2" },
+	{ "\"format_version\": 1", "\"format_version\": 2",
+	  STATUS_INVALID_ARGUMENT, "the descriptor has no codebooks" },
+	{ "\"format_version\": 1,", "\"format_version\": 1, \"codebooks\": {},",
+	  STATUS_INVALID_ARGUMENT,
+	  "the descriptor holds \"codebooks\", which it does not define" },
 	{ "\"format_version\": 1,", "", STATUS_INVALID_ARGUMENT,
 	  "the descriptor has no format_version" },
 	{ "{", "[", STATUS_INVALID_ARGUMENT, "not one JSON object" },
@@ -872,6 +880,95 @@ static void mixed_cases(void)
 	free(text);
 }
 
+/* The text of a version 2 descriptor's head: format_version 2 and codebooks, every (layer, kind) word, but the first
+ * layer's first kind's first_word (NULL: word) */
+static void version_2_head(char *head, size_t capacity, const char *word,
+			   const char *first_word)
+{
+	size_t used = (size_t)snprintf(
+		head, capacity, "\"format_version\": 2, \"codebooks\": {");
+	for (uint32_t layer = 0; layer < model->layers && used < capacity;
+	     layer++) {
+		used += (size_t)snprintf(head + used, capacity - used,
+					 "%s\"%" PRIu32 "\": {",
+					 layer != 0 ? ", " : "", layer);
+		for (uint32_t kind = 0;
+		     kind < EXL3_DESCRIPTOR_MATRIX_KINDS && used < capacity;
+		     kind++)
+			used += (size_t)snprintf(
+				head + used, capacity - used,
+				"%s\"%s\": \"%s\"", kind != 0 ? ", " : "",
+				model->matrices[kind].kind,
+				layer == 0 && kind == 0 && first_word != NULL ?
+					first_word :
+					word);
+		if (used < capacity)
+			used += (size_t)snprintf(head + used, capacity - used,
+						 "}");
+	}
+	if (used < capacity)
+		(void)snprintf(head + used, capacity - used, "},");
+}
+
+/* format_version 2: the mul1 pack's codebooks, and the A4NX pack (only on the opt-in, only under version 2) */
+static void codebook_cases(void)
+{
+	char head[TEST_PATH_BYTES], line[TEST_PATH_BYTES];
+	struct pack_record *pack = NULL, *a4nx = NULL;
+	struct text *const text = malloc(sizeof(*text));
+	if (text == NULL ||
+	    test_function_model_pack_open(TEST_EXPERT_BITS, false, &pack) !=
+		    STATUS_OK) {
+		failures++;
+		free(text);
+		return;
+	}
+	descriptor_write(text, pack_header_of(pack), model->layers,
+			 NO_MIXED_LAYER, "null", ESTABLISHED);
+	version_2_head(head, sizeof(head), "mul1", NULL);
+	if (!replaced(text, "\"format_version\": 1,", head))
+		failures++;
+	expect("version 2, mul1 named", text, map, pack, model, true, false,
+	       STATUS_OK, "widths " TEST_WIDTH " 24, quality established");
+	descriptor_write(text, pack_header_of(pack), model->layers,
+			 NO_MIXED_LAYER, "null", ESTABLISHED);
+	version_2_head(head, sizeof(head), "mul1", "a4nx");
+	(void)snprintf(line, sizeof(line),
+		       "codebooks.0.%s is \"a4nx\", the pack's \"mul1\"",
+		       model->matrices[0].kind);
+	if (!replaced(text, "\"format_version\": 1,", head))
+		failures++;
+	expect("version 2, a4nx named for mul1", text, map, pack, model, true,
+	       false, STATUS_INVALID_ARGUMENT, line);
+	pack_close(pack);
+	if (test_function_model_a4nx_pack_open(TEST_EXPERT_BITS, &a4nx) !=
+	    STATUS_OK) {
+		failures++;
+		free(text);
+		return;
+	}
+	descriptor_write(text, pack_header_of(a4nx), model->layers,
+			 NO_MIXED_LAYER, "null", ESTABLISHED);
+	version_2_head(head, sizeof(head), "a4nx", NULL);
+	if (!replaced(text, "\"format_version\": 1,", head))
+		failures++;
+	expect("the A4NX pack, established", text, map, a4nx, model, true,
+	       false, STATUS_UNSUPPORTED,
+	       "A4NX matrices, served only with " EXL3_DESCRIPTOR_OPT_IN);
+	expect("the A4NX pack, opted in", text, map, a4nx, model, true, true,
+	       STATUS_OK, "widths " TEST_WIDTH " 24, A4NX matrices 24");
+	descriptor_write(text, pack_header_of(a4nx), model->layers,
+			 NO_MIXED_LAYER, "null", ESTABLISHED);
+	(void)snprintf(
+		line, sizeof(line),
+		"widths.0.%s: the pack holds matrices of another codebook than mul1",
+		model->matrices[0].kind);
+	expect("the A4NX pack, version 1", text, map, a4nx, model, true, true,
+	       STATUS_UNSUPPORTED, line);
+	pack_close(a4nx);
+	free(text);
+}
+
 /* A routed matrix that is no EXL3 matrix: the pack of bfloat16 experts */
 static void original_case(void)
 {
@@ -1028,6 +1125,7 @@ int main(void)
 	instance_cases(pack);
 	pack_close(pack);
 	mixed_cases();
+	codebook_cases();
 	original_case();
 	(void)unlink(sidecar);
 	(void)unlink(linked_map);

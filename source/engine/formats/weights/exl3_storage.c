@@ -137,3 +137,21 @@ MUST_CHECK result_status exl3_stored_byte_count(
 	*byte_count_out = codes + vectors;
 	return STATUS_OK;
 }
+
+MUST_CHECK result_status exl3_a4nx_stored_byte_count(
+	const struct matrix_shape_record *shape, uint64_t *byte_count_out)
+{
+	/* mul1's rules first (a shape it refuses is invalid at any width: a pack's corrupt record), then the width */
+	uint64_t byte_count = 0;
+	const result_status status =
+		byte_count_out == NULL ?
+			STATUS_INVALID_ARGUMENT :
+			exl3_stored_byte_count(shape, &byte_count);
+	if (status != STATUS_OK)
+		return status;
+	if (!exl3_codebook_width_supported(EXL3_CODEBOOK_A4NX,
+					   shape->bits_per_weight))
+		return STATUS_UNSUPPORTED;
+	*byte_count_out = byte_count;
+	return STATUS_OK;
+}

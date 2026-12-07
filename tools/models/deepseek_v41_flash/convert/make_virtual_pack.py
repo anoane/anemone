@@ -4,9 +4,13 @@
 CPU-only. No checkpoint payloads are modified. No complete weight copy is made.
 
 Any EXL3 checkpoint of the model is admitted when every routed expert checks out against the checkpoint's own
-config.json and quantization_config.json: each matrix's shape, dtypes, stored width, mul1 codebook, and the experts
-and matrices of every layer. Beside the map, <map>.descriptor.json records its provenance, width table and quality
-status: none (served only on an explicit opt-in), recorded (an NLL/PPL capture) or established (a qualification).
+config.json and quantization_config.json: each matrix's shape, dtypes, stored width, codebook, and the experts
+and matrices of every layer. A matrix's codebook is its marker tensor's: <key>.mul1 (EXL3's default, any width the
+engine decodes: K2, K2.5, K3, K4) or <key>.a4nx (A4NX, WEIGHT_FORMAT_EXL3_A4NX: K2, K2.5, K3; <key>.q4nx in checkpoints
+written before its rename); <key>.q4n (the L = 16 variant) and any other codebook are refused. Beside the map,
+<map>.descriptor.json records its provenance, width table and quality status: none (served only on an explicit
+opt-in), recorded (an NLL/PPL capture) or established (a qualification); format_version 1 when every matrix is mul1,
+2 with a codebook a (layer, kind) when any is A4NX (the engine serves A4NX only on the opt-in).
 """
 import argparse
 import concurrent.futures
@@ -37,14 +41,23 @@ KNOWN_INDEXES = {
 # 16 K int16; a whole K stores K, a half K stores 16 K (K 2, 2.5, 3, 4).
 STORED_WIDTHS = {32: 2, 40: 40, 48: 3, 64: 4}
 TILE_WORDS_PER_K = 16
-MUL1_MULTIPLIER = 0x83DCD12D
+MUL1_MULTIPLIER = 0x83DCD12D  # every codebook's marker holds it (int32, two's complement)
+# A matrix's codebook by its marker's suffix: the pack's weight format (weight_format_seam.h), the descriptor's word,
+# and the trellis widths it decodes
+CODEBOOKS = {
+    'mul1': (2, 'mul1', (32, 40, 48, 64)),  # WEIGHT_FORMAT_EXL3
+    'a4nx': (6, 'a4nx', (32, 40, 48)),  # WEIGHT_FORMAT_EXL3_A4NX
+    'q4nx': (6, 'a4nx', (32, 40, 48)),  # A4NX before its rename
+}
+REFUSED_CODEBOOKS = ('q4n', 'mcg')
 # A routed expert's matrices in the native pack: layers.<layer>.ffn.experts.<expert>.<kind>.weight, two of them
 # (intermediate, hidden) and one (hidden, intermediate) in (outputs, inputs).
 EXPERT_NAME = re.compile(r'layers\.(\d+)\.ffn\.experts\.(\d+)\.(\w+)\.weight')
 EXPERT_MATRICES = 3
 WIDENING_MATRICES = 2  # (intermediate, hidden): gate and up
 GEOMETRY_KEYS = ('hidden_size', 'moe_intermediate_size', 'n_routed_experts', 'num_hidden_layers')
-DESCRIPTOR_FORMAT_VERSION = 1
+DESCRIPTOR_FORMAT_VERSION = 1  # every matrix mul1
+A4NX_DESCRIPTOR_FORMAT_VERSION = 2  # with codebooks, a codebook a (layer, kind)
 SPACES = ' \t\n\v\f\r'  # a text of only these is none, as the engine's descriptor reader holds (exl3_descriptor.c)
 HASH_CHUNK_BYTES = 64 * 1024 * 1024
 HEADER = struct.Struct('<8sQII40s')
@@ -144,6 +157,7 @@ def main():
     storage = json.loads(quantization_bytes)['tensor_storage']
     expert_matrices = {}  # (layer, expert) -> {kind: (outputs, inputs)}
     widths = {}  # layer -> kind -> width name -> matrices
+    codebooks = {}  # layer -> kind -> the descriptor's codebook word
     with NATIVE.open('rb') as stream:
         head = list(pack.HEADER_RECORD.unpack(stream.read(128)))
         stream.seek(0)
@@ -200,18 +214,29 @@ def main():
             tile_words = shard_header(trellis_shard)[1][prefix + '.trellis']['shape'][-1]
             if tile_words not in STORED_WIDTHS:
                 raise ValueError(f'{prefix}: EXL3 K={tile_words / 16} is not supported (supported: 2, 2.5, 3, 4)')
+            markers = [suffix for suffix in (*CODEBOOKS, *REFUSED_CODEBOOKS) if prefix + '.' + suffix in index]
+            if len(markers) != 1 or markers[0] in REFUSED_CODEBOOKS:
+                raise ValueError(f'{prefix}: codebook markers {markers}: one of {", ".join(CODEBOOKS)} is supported')
+            weight_format, codebook_word, decoded_widths = CODEBOOKS[markers[0]]
+            if tile_words not in decoded_widths:
+                raise ValueError(f'{prefix}: {codebook_word} K={tile_words / 16:g} is not supported (supported: '
+                                 f'{", ".join(f"{w / 16:g}" for w in decoded_widths)})')
             entry = storage.get(prefix, {})
-            if (entry.get('quant_format'), (entry.get('bits_per_weight') or 0) * 16,
-                    entry.get('mul1_multiplier')) != ('exl3', tile_words, MUL1_MULTIPLIER):
+            if (entry.get('quant_format'), (entry.get('bits_per_weight') or 0) * 16) != ('exl3', tile_words) or (
+                    codebook_word == 'mul1' and entry.get('mul1_multiplier') != MUL1_MULTIPLIER):
                 raise ValueError(('quantization_config disagrees with the trellis', prefix, tile_words, entry))
+            layer_codebooks = codebooks.setdefault(int(parts[1]), {})
+            if layer_codebooks.setdefault(parts[3], codebook_word) != codebook_word:
+                raise ValueError(f'{prefix}: codebook {codebook_word}, other {parts[3]} matrices of layer '
+                                 f'{parts[1]} are {layer_codebooks[parts[3]]}: one codebook a (layer, kind)')
             layer_widths = widths.setdefault(int(parts[1]), {}).setdefault(parts[3], {})
             layer_widths[width_name(tile_words)] = layer_widths.get(width_name(tile_words), 0) + 1
             extent_bytes = align(extent_bytes, 64)
             tensor[0] = extent_bytes
-            tensor[11], tensor[12] = 2, STORED_WIDTHS[tile_words]
+            tensor[11], tensor[12] = weight_format, STORED_WIDTHS[tile_words]
             specs = [('trellis', 'I16', [inputs//16, outputs//16, tile_words]),
                      ('suh', 'F16', [inputs]), ('svh', 'F16', [outputs])]
-            marker_name = prefix + '.mul1'
+            marker_name = prefix + '.' + markers[0]
             marker_shard = index[marker_name]
             payload_begin, marker_header = shard_header(marker_shard)
             marker = marker_header[marker_name]
@@ -327,8 +352,9 @@ def main():
                    'sha256': file_sha256(args.quality_record)}
     if args.quality_established is not None:
         quality = {'status': 'established', 'reference': args.quality_established}
+    a4nx = any(word == 'a4nx' for layer_codebooks in codebooks.values() for word in layer_codebooks.values())
     descriptor = {
-        'format_version': DESCRIPTOR_FORMAT_VERSION,
+        'format_version': A4NX_DESCRIPTOR_FORMAT_VERSION if a4nx else DESCRIPTOR_FORMAT_VERSION,
         'map': {'file': DEST.name, 'sha256': result['sha256'], 'manifest_bytes': result['manifest_bytes'],
                 'logical_bytes': new_offset, 'pack_header_digest': head[11],
                 'native_pack_header_digest': native_header_digest},
@@ -345,6 +371,8 @@ def main():
         'widths_summary': {'matrices': matrices_by_width, 'layers': layers_by_width},
         'quality': quality,
     }
+    if a4nx:
+        descriptor['codebooks'] = {str(layer): dict(sorted(codebooks[layer].items())) for layer in sorted(codebooks)}
     temporary = descriptor_path.with_name(descriptor_path.name + '.tmp')
     with temporary.open('x') as stream:
         stream.write(json.dumps(descriptor, indent=1) + '\n')

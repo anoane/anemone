@@ -54,6 +54,11 @@
 #define MADE_UP_SCORES_KERNEL 6u
 #define MADE_UP_VALUES_KERNEL 7u
 #define MADE_UP_BLOCK_KERNEL 8u
+#define MADE_UP_SCORES_RECORDS_KERNEL 9u
+#define MADE_UP_VALUES_RECORDS_KERNEL 10u
+#define RECORDS_POOL_STRIDE \
+	2359296u /* 16,384 / 2 entries of 288 bytes (--attention_pool_fp4) */
+#define RECORDS_BEYOND 2u /* pool_records is 0 or 1 */
 #define UNTOUCHED_BYTE 0xA5
 #define CAPTURE_CAPACITY 4096u
 #define CARD_MEMORY_BYTES 65536u
@@ -473,10 +478,14 @@ static void test_turn_contraction(void)
 
 /* ---- the launch ---- */
 
-static struct ds41f_attention_core_kernels made_up_kernels = { MADE_UP_KERNEL,
-							 MADE_UP_SCORES_KERNEL,
-							 MADE_UP_VALUES_KERNEL,
-							 MADE_UP_BLOCK_KERNEL };
+static struct ds41f_attention_core_kernels made_up_kernels = {
+	MADE_UP_KERNEL,
+	MADE_UP_SCORES_KERNEL,
+	MADE_UP_VALUES_KERNEL,
+	MADE_UP_BLOCK_KERNEL,
+	MADE_UP_SCORES_RECORDS_KERNEL,
+	MADE_UP_VALUES_RECORDS_KERNEL
+};
 
 static struct ds41f_attention_core_description model_description(void)
 {
@@ -883,13 +892,21 @@ static void test_range_refusals(void)
 static void test_argument_refusals(void)
 {
 	struct ds41f_attention_core_description description = model_description();
-	const struct ds41f_attention_core_kernels no_fixed = { BACKEND_NO_KERNEL,
-							 MADE_UP_SCORES_KERNEL,
-							 MADE_UP_VALUES_KERNEL,
-							 MADE_UP_BLOCK_KERNEL };
+	const struct ds41f_attention_core_kernels no_fixed = {
+		BACKEND_NO_KERNEL,
+		MADE_UP_SCORES_KERNEL,
+		MADE_UP_VALUES_KERNEL,
+		MADE_UP_BLOCK_KERNEL,
+		MADE_UP_SCORES_RECORDS_KERNEL,
+		MADE_UP_VALUES_RECORDS_KERNEL
+	};
 	const struct ds41f_attention_core_kernels no_reference = {
-		MADE_UP_KERNEL, MADE_UP_SCORES_KERNEL, BACKEND_NO_KERNEL,
-		MADE_UP_BLOCK_KERNEL
+		MADE_UP_KERNEL,
+		MADE_UP_SCORES_KERNEL,
+		BACKEND_NO_KERNEL,
+		MADE_UP_BLOCK_KERNEL,
+		MADE_UP_SCORES_RECORDS_KERNEL,
+		MADE_UP_VALUES_RECORDS_KERNEL
 	};
 	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
 	uint32_t count = 0;
@@ -1077,6 +1094,165 @@ static void test_second_kernel_refused(struct ds41f_attention_core_kernels *kern
     test_host_memory_backend.card_close(card, 0);
 }
 
+/* The pool's FP4 records (--attention_pool_fp4): the reference order's two launches of the records' kernels, a pool of
+ * 288 bytes an entry, the values' blocks DS41F_ATTENTION_CORE_VALUES_RECORDS_BYTES more; refused other than 0 or 1
+ * (INVALID), without a pool, in the fixed order and on class 120's emulation (UNSUPPORTED), without their kernels. */
+static void test_records(void)
+{
+	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct ds41f_attention_core_description description =
+		model_description();
+	struct ds41f_attention_core_arguments_record record = {
+		STEP_OFFSET,
+		QUERIES_OFFSET,
+		RING_OFFSET,
+		RING_STRIDE,
+		POOL_OFFSET,
+		RECORDS_POOL_STRIDE,
+		SELECTION_OFFSET,
+		SINKS_OFFSET,
+		ROTATION_OFFSET + THETA_1_OFFSET,
+		OUTPUT_OFFSET,
+		SCORES_OFFSET,
+		CONTEXT_LIMIT,
+		SESSIONS,
+		DS41F_POOLED_RATIO,
+		0,
+		HEADS,
+		0,
+		0,
+		0
+	};
+	char logged[CAPTURE_CAPACITY];
+	uint32_t count = 0;
+	context_text = "the pool's FP4 records";
+	description.order = LINEAR_ORDER_REFERENCE;
+	description.pool_records = 1;
+	description.pool.byte_count = (uint64_t)SESSIONS * RECORDS_POOL_STRIDE;
+	expect(launches_of(&description, launches) ==
+		       DS41F_ATTENTION_CORE_MOST_LAUNCHES,
+	       "the reference order over records: two launches");
+	expect_launch(
+		&launches[0], MADE_UP_SCORES_RECORDS_KERNEL, ROWS, 1u,
+		KEY_TILES, DS41F_ATTENTION_CORE_THREADS,
+		DS41F_ATTENTION_CORE_SCORES_SHARED_BYTES(
+			DS41F_ATTENTION_CORE_SCORE_TILES_MOST),
+		&record,
+		"the records' scores: the FP16 launch's, a pool stride of 288-byte entries");
+	record.heads_per_block = DS41F_ATTENTION_CORE_VALUE_TILES_MOST *
+				 DS41F_ATTENTION_CORE_HEADS_PER_BLOCK;
+	expect_launch(
+		&launches[1], MADE_UP_VALUES_RECORDS_KERNEL, ROWS,
+		HEADS / record.heads_per_block, DIM_TILES,
+		DS41F_ATTENTION_CORE_VALUE_THREADS,
+		DS41F_ATTENTION_CORE_VALUES_SHARED_BYTES(
+			DS41F_ATTENTION_CORE_VALUE_TILES_MOST) +
+			DS41F_ATTENTION_CORE_VALUES_RECORDS_BYTES,
+		&record,
+		"the records' values: the FP16 launch's, the rings of records' shared memory more");
+	struct ds41f_attention_core_description refused = description;
+	refused.pool.byte_count -= 1u;
+	expect_refused(&refused, ARENA_BYTES, &made_up_kernels, "the pool",
+		       "a pool one byte short of its records refused");
+	refused = description;
+	refused.pool_records = RECORDS_BEYOND;
+	expect_refused(
+		&refused, ARENA_BYTES, &made_up_kernels,
+		"pool_records 2 (ratio 2, order 1, class 0): 0, or 1 on a layer with a pool",
+		"pool_records 2 refused");
+	struct ds41f_attention_core_kernels unprepared = made_up_kernels;
+	unprepared.attention_core_values_records = BACKEND_NO_KERNEL;
+	expect_refused(&description, ARENA_BYTES, &unprepared,
+		       DS41F_KERNEL_ATTENTION_CORE_VALUES_RECORDS
+		       " is not prepared",
+		       "records without their values' kernel refused");
+	static const struct {
+		uint32_t ratio, order, arithmetic_class;
+		const char *words;
+	} unsupported[] = {
+		{ 0, LINEAR_ORDER_REFERENCE, ARITHMETIC_CLASS_SM_80,
+		  "pool_records 1 (ratio 0, order 1, class 80)" },
+		{ DS41F_POOLED_RATIO, LINEAR_ORDER_FIXED,
+		  ARITHMETIC_CLASS_SM_80,
+		  "pool_records 1 (ratio 2, order 0, class 80)" },
+		{ DS41F_POOLED_RATIO, LINEAR_ORDER_REFERENCE,
+		  ARITHMETIC_CLASS_SM_120,
+		  "pool_records 1 (ratio 2, order 1, class 120)" },
+	};
+	for (size_t index = 0; index < COUNT_OF(unsupported); index++) {
+		refused = description;
+		refused.pool_ratio = unsupported[index].ratio;
+		refused.order =
+			(enum linear_order_code)unsupported[index].order;
+		refused.arithmetic_class = unsupported[index].arithmetic_class;
+		count = UNTOUCHED_WORD;
+		memset(launches, UNTOUCHED_BYTE, sizeof(launches));
+		capture_begin();
+		expect(ds41f_attention_core_prepare(
+			       &refused, ARENA_BYTES, &made_up_kernels,
+			       launches, &count) == STATUS_UNSUPPORTED &&
+			       count == UNTOUCHED_WORD,
+		       "records without a pool, in the fixed order or on class 120's emulation: unsupported");
+		capture_end(logged, sizeof(logged));
+		expect_one_error_line_with(logged, unsupported[index].words,
+					   "the unsupported records' line");
+	}
+	/* their kernels: of the class's module, refused on class 120's emulation */
+	struct device_card *card = NULL;
+	struct ds41f_attention_core_kernels kernels;
+	static const uint32_t classes[] = { ARITHMETIC_CLASS_SM_80,
+					    ARITHMETIC_CLASS_SM_120_NATIVE };
+	for (size_t index = 0; index < COUNT_OF(classes); index++) {
+		test_host_memory_backend_reset(1, CARD_MEMORY_BYTES);
+		test_host_memory_backend_set_arithmetic_class(
+			0, ARITHMETIC_CLASS_SM_120);
+		expect(test_host_memory_backend.card_open(0, CARD_MEMORY_BYTES,
+							  &card) == STATUS_OK,
+		       "a card opens");
+		memset(&kernels, UNTOUCHED_BYTE, sizeof(kernels));
+		struct test_host_memory_backend_kernel scores, values;
+		expect(ds41f_attention_core_records_prepare(
+			       &test_host_memory_backend, card, classes[index],
+			       &kernels) == STATUS_OK &&
+			       test_host_memory_backend_kernel_of(
+				       0, kernels.attention_core_scores_records,
+				       &scores) &&
+			       test_host_memory_backend_kernel_of(
+				       0, kernels.attention_core_values_records,
+				       &values) &&
+			       strcmp(scores.function_name,
+				      DS41F_KERNEL_ATTENTION_CORE_SCORES_RECORDS) ==
+				       0 &&
+			       strcmp(values.function_name,
+				      DS41F_KERNEL_ATTENTION_CORE_VALUES_RECORDS) ==
+				       0 &&
+			       strcmp(scores.kernel_file_name,
+				      classes[index] ==
+						      ARITHMETIC_CLASS_SM_120_NATIVE ?
+					      DS41F_MODULE_ATTENTION_CORE_NATIVE :
+					      DS41F_MODULE_ATTENTION_CORE) ==
+				       0 &&
+			       kernels.attention_core == UNTOUCHED_WORD,
+		       "the records' two kernels of the class's module, the others untouched");
+		test_host_memory_backend.card_close(card, 0);
+	}
+	test_host_memory_backend_reset(1, CARD_MEMORY_BYTES);
+	test_host_memory_backend_set_arithmetic_class(0,
+						      ARITHMETIC_CLASS_SM_120);
+	expect(test_host_memory_backend.card_open(0, CARD_MEMORY_BYTES,
+						  &card) == STATUS_OK,
+	       "a card opens");
+	capture_begin();
+	expect(ds41f_attention_core_records_prepare(
+		       &test_host_memory_backend, card, ARITHMETIC_CLASS_SM_120,
+		       &kernels) == STATUS_UNSUPPORTED,
+	       "the records' kernels on class 120's emulation: unsupported");
+	capture_end(logged, sizeof(logged));
+	expect_one_error_line_with(logged, "--pro_emulation=1",
+				   "the emulation's refusal names the knob");
+	test_host_memory_backend.card_close(card, 0);
+}
+
 static void test_kernels_prepare(void)
 {
 	static const struct backend_operations backend_without_kernels = {
@@ -1169,6 +1345,7 @@ int main(void)
     test_argument_refusals();
     test_block();
     test_kernels_prepare();
+    test_records();
     context_text = "the end of the test";
     expect(close(capture_descriptor) == 0 && unlink(capture_path) == 0 && close(error_stream_descriptor) == 0 &&
                test_host_memory_backend_open_card_count() == 0,

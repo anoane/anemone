@@ -23,7 +23,8 @@ int main(void)
 						       "tp4_pro",
 						       "tp2_pp2_pro",
 						       "tp2_single_single_pro",
-						       "tp4_exl3" };
+						       "tp4_exl3",
+						       "tp4_a4nx" };
 	for (uint32_t split = 0; split < GPU_SPLITS; split++) {
 		const struct gpu_split *const row = &gpu_splits[split];
 		expect(row->name != NULL &&
@@ -39,10 +40,14 @@ int main(void)
 				(row->group_ranks == GPU_SPLIT_TP2_RANKS ||
 				 row->group_ranks == GPU_SPLIT_TP4_RANKS)),
 		       "only a tensor split has rank groups, of two or four ranks");
-		expect(row->weights_family == (split == GPU_SPLIT_TP4_EXL3 ?
-						       WEIGHTS_EXL3 :
-						       WEIGHTS_ORIGINAL),
-		       "TP4_EXL3 alone serves the EXL3 maps");
+		expect(row->weights_family ==
+			       (gpu_split_tp4_exl3_engine(
+					(enum gpu_split_code)split) ?
+					WEIGHTS_EXL3 :
+					WEIGHTS_ORIGINAL),
+		       "TP4_EXL3 and TP4_A4NX alone serve the EXL3 maps");
+		expect(row->a4nx_map == (split == GPU_SPLIT_TP4_A4NX),
+		       "TP4_A4NX alone serves an A4NX map only");
 		expect(!row->tail_on_pro ||
 			       (row->shape == GPU_SPLIT_TENSOR &&
 				row->card_count == MACHINE_MOST_CARDS),

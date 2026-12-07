@@ -136,11 +136,18 @@ static bool plan_lay_out(struct test_linear_card *card,
     static int32_t far_selection[SELECTED];
     const struct step_block block = { STEP_SEQUENCE, plan->step_rows, 0 };
     const uint16_t largest = FP16_LARGEST;
-    bool laid = test_linear_card_put(card, description->step, 0, &block, sizeof(block)) &&
-                test_linear_card_put(card, description->ring, 0, data->ring, description->ring.byte_count) &&
-                test_linear_card_put(card, description->sinks, 0, data->sinks, sizeof(data->sinks)) &&
-                (data->pool == NULL ||
-                 test_linear_card_put(card, description->pool, 0, data->pool, description->pool.byte_count));
+    bool laid = test_linear_card_put(card, description->step, 0, &block,
+				     sizeof(block)) &&
+		test_linear_card_put(card, description->ring, 0, data->ring,
+				     description->ring.byte_count) &&
+		test_linear_card_put(card, description->sinks, 0, data->sinks,
+				     sizeof(data->sinks)) &&
+		(data->pool == NULL ||
+		 test_linear_card_put(card, description->pool, 0,
+				      data->pool_records != NULL ?
+					      (const void *)data->pool_records :
+					      (const void *)data->pool,
+				      description->pool.byte_count));
     for (uint32_t place = 0; place < SELECTED; place++) {
         far_selection[place] = DS41F_TEST_ATTENTION_FAR_ENTRY;
     }
@@ -210,8 +217,10 @@ bool ds41f_test_attention_plan_run(struct test_linear_card *card,
 	    (uint64_t)data->session_count * RING_SLOTS * DS41F_STATE_ROW_BYTES);
     if (data->pool != NULL) {
 	    description.pool = test_linear_card_work(
-		    card, (uint64_t)data->session_count * data->pool_entries *
-				  DS41F_STATE_ROW_BYTES);
+		    card,
+		    (uint64_t)data->session_count * data->pool_entries *
+			    DS41F_POOL_ENTRY_BYTES(data->pool_records != NULL));
+	    description.pool_records = data->pool_records != NULL ? 1u : 0u;
 	    description.selection = test_linear_card_work(
 		    card, rows * DS41F_SELECTION_ROW_BYTES);
     }

@@ -152,6 +152,7 @@ struct inference_engine {
 	uint32_t decode_next_slot;
 	uint32_t decode_rounds_left; /* remaining ordinary rounds in a sliced-prefill burst */
 	uint32_t head_bypass_steps; /* prefill_order_wait: the steps of a head other than the oldest prompt in a row */
+	uint64_t head_chunk_turns; /* the head chunks taken under a shortest order (command_cursor.head_chunk_turn) */
 	result_status failure; /* shared driver poison; protected by lock */
 	uint32_t depth; /* steps in flight at most: the driver's pipeline */
 	uint32_t flight_first, flight_count; /* worker-private ring */
@@ -234,5 +235,19 @@ _Static_assert(EXACT_PLAN_GRANULE == STEP_FULL_GRANULE_ROWS,
 struct generation_command_record;
 bool is_cancelled(struct inference_engine *engine, uint32_t session_slot);
 uint32_t command_end(const struct generation_command_record *command);
+
+/* A shortest-first prompt order's candidate (scheduler_flights.c prompt_order_pick): its prompt's granules left and in
+ * all, its command's turn, its last head chunk's turn (command_cursor.head_chunk_turn; 0: none yet). */
+struct prompt_candidate {
+	uint32_t left, total;
+	uint64_t admitted, head_chunk_turn;
+};
+/* Prompts left within the fewest-left one's plus the smaller of its whole length over this divisor and its left (at
+ * least a wide chunk) share chunks round-robin under PREFILL_ORDER_SHORTEST and PREFILL_ORDER_SHORT_ROWS (owner, 4 Nov
+ * 2026: concurrent prefills are never serialised; none goes ahead of a prompt with fewer left outside the band). */
+#define PREFILL_TIE_BAND_DIVISOR 8u
+uint32_t prompt_order_pick(const struct prompt_candidate *candidates,
+			   uint32_t count, uint32_t band_least,
+			   bool serial_ties);
 
 #endif

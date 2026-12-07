@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Stateful host model: a decoding session beside WIDE/FULL chunks, in each prompt order, with both decode drivers.
- * The actual engine/driver must keep solo token and logit bits and give decoders a round between bounded chunks. */
+ * The actual engine/driver must keep solo token and logit bits and give decoders a round between bounded chunks.
+ * A row's bits are its program's forms, as on the cards (row_form): a thin step's (BATCH's thin bits), a chunk of
+ * STEP_WIDE_LEAST_ROWS (the decode products' forms) or a longer chunk's (the prefill products'), so a prompt row
+ * that a decoders' step takes where solo runs it in a chunk parts from solo. Such a step is one without reserved
+ * prefill (prefill_order and prefill_first 0; a decode cap reserves none): there --prefill_prompt_chunks=1 keeps
+ * solo bits, and 0 parts the prompt from solo (prompt_chunks_needed; TP4_A4NX's cards: 16 of 16 staggered at 1). */
 #include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -68,7 +73,11 @@
 		}                                                      \
 	} while (0)
 
+#define FORM_SALT \
+	0x9e3779b9u /* a row's value moved by its form's number times this (row_form) */
+
 enum operation { FRONT, TARGET, HEAD };
+enum row_form { FORM_THIN, FORM_SHORT_CHUNK, FORM_LONG_CHUNK };
 struct trace {
 	struct generation_event events[EVENTS];
 	uint32_t count;
@@ -93,6 +102,15 @@ struct fixture {
 };
 static uint32_t prompt[LONG_PROMPT];
 static const uint32_t amid_decoders[] = { 0u, 1u, 3u };
+
+/* The forms of a launch's program, by its rows (its grid): THIN_ROWS a thin step's, up to STEP_WIDE_LEAST_ROWS a
+ * short chunk's, more a long chunk's. */
+static enum row_form row_form(const struct kernel_launch *launch)
+{
+	return launch->grid[0] <= THIN_ROWS	       ? FORM_THIN :
+	       launch->grid[0] <= STEP_WIDE_LEAST_ROWS ? FORM_SHORT_CHUNK :
+							 FORM_LONG_CHUNK;
+}
 
 static bool model_run(const struct kernel_launch *launch, uint32_t card,
 		      unsigned char *arena, uint64_t bytes, void *context)
@@ -136,7 +154,8 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 					       ((uint32_t)own.position - 1u) *
 						       sizeof(value),
 				       sizeof(value));
-			value = (value ^ (uint32_t)own.token_id) *
+			value = ((value ^ (uint32_t)own.token_id) +
+				 (uint32_t)row_form(launch) * FORM_SALT) *
 				HASH_MULTIPLIER;
 			memcpy(arena + state +
 				       (uint32_t)own.position * sizeof(value),
@@ -380,15 +399,24 @@ static bool take(struct fixture *fixture, struct trace traces[SESSIONS])
 	}
 }
 
-static void mixed_run(const struct trace solo[SESSIONS], bool batch,
+/* Whether a mixed run needs --prefill_prompt_chunks=1 to keep solo bits: a decoder's turn without reserved prefill
+ * (no prefill_order head, no prefill_first) takes the rows of every ready owner, a prompt's chunk rows too; a decode
+ * cap only gives the decoders rounds between chunks. */
+static bool prompt_chunks_needed(uint32_t order, uint32_t first)
+{
+	return order == 0 && first == 0;
+}
+
+/* Whether every owner's token and logit events equal its solo run's. */
+static bool mixed_run(const struct trace solo[SESSIONS], bool batch,
 		      uint32_t depth, uint32_t order, uint32_t first,
 		      uint32_t cap, uint32_t rounds, uint32_t short_owners,
-		      uint32_t waiters)
+		      uint32_t waiters, bool prompt_chunks)
 {
 	struct fixture fixture;
 	struct trace traces[SESSIONS] = { 0 };
 	open_fixture(&fixture, batch, order, first, cap, depth, rounds, waiters,
-		     false);
+		     prompt_chunks);
 	submit(&fixture, 0);
 	while (traces[0].count < WARM_TOKENS)
 		REQUIRE(!take(&fixture, traces));
@@ -399,18 +427,22 @@ static void mixed_run(const struct trace solo[SESSIONS], bool batch,
 	while (finals < short_owners + 1u)
 		finals += take(&fixture, traces) ? 1u : 0u;
 	close_fixture(&fixture);
+	bool same = true;
 	for (uint32_t slot = 0; slot < SESSIONS; slot++)
 		if (slot < short_owners || slot == LONG_SLOT)
-			REQUIRE(solo[slot].count == traces[slot].count &&
-				memcmp(solo[slot].events, traces[slot].events,
-				       solo[slot].count *
-					       sizeof(solo[slot].events[0])) ==
-					0);
+			same = same && solo[slot].count == traces[slot].count &&
+			       memcmp(solo[slot].events, traces[slot].events,
+				      solo[slot].count *
+					      sizeof(solo[slot].events[0])) ==
+				       0;
 	printf("%s depth=%u order=%u first=%u cap=%u rounds=%u shorts=%u"
-	       " waiters=%u largest=%u consecutive=%u min_rounds=%u\n",
+	       " waiters=%u prompt_chunks=%u largest=%u consecutive=%u"
+	       " min_rounds=%u: %s\n",
 	       batch ? "BATCH" : "THIN", depth, order, first, cap, rounds,
-	       short_owners, waiters, fixture.largest_chunk,
-	       fixture.most_chunks, fixture.fewest_chunk_rounds);
+	       short_owners, waiters, prompt_chunks ? 1u : 0u,
+	       fixture.largest_chunk, fixture.most_chunks,
+	       fixture.fewest_chunk_rounds,
+	       same ? "solo bits" : "parts from solo");
 	if (cap != 0) {
 		REQUIRE((fixture.largest_chunk == SLICE_ROWS ||
 			 (waiters != 0 &&
@@ -434,6 +466,7 @@ static void mixed_run(const struct trace solo[SESSIONS], bool batch,
 		if (first != 0)
 			REQUIRE(fixture.most_chunks > 1u);
 	}
+	return same;
 }
 
 /* prefill_prompt_chunks: only the decoders and the prompt are ready. Landing a prompt flight must not consume an
@@ -524,7 +557,7 @@ int main(void)
 							      SWITCH_VALUES :
 							      1u);
 						     burst++)
-							mixed_run(
+							REQUIRE(mixed_run(
 								solo,
 								batch != 0,
 								depth, order,
@@ -535,26 +568,46 @@ int main(void)
 								burst != 0 ?
 									BURST_ROUNDS :
 									1u,
-								SHORT_OWNERS,
-								0);
+								SHORT_OWNERS, 0,
+								prompt_chunks_needed(
+									order,
+									first)));
 	for (uint32_t order = 0; order <= PREFILL_ORDER_SHORTEST; order++)
 		for (uint32_t first = 0; first < SWITCH_VALUES; first++)
-			mixed_run(solo, false, PIPELINE_DEPTH, order, first,
-				  SLICE_ROWS, BURST_ROUNDS, 1, 0);
+			REQUIRE(mixed_run(solo, false, PIPELINE_DEPTH, order,
+					  first, SLICE_ROWS, BURST_ROUNDS, 1, 0,
+					  prompt_chunks_needed(order, first)));
 	for (uint32_t batch = 0; batch < SWITCH_VALUES; batch++)
 		for (uint32_t order = 0; order <= PREFILL_ORDER_SHORTEST;
 		     order++)
 			for (uint32_t first = 0; first < SWITCH_VALUES;
 			     first++) {
-				mixed_run(solo, batch != 0,
-					  batch != 0 ? 1u : PIPELINE_DEPTH,
-					  order, first, SLICE_ROWS,
-					  BURST_ROUNDS, SHORT_OWNERS, 1);
+				REQUIRE(mixed_run(
+					solo, batch != 0,
+					batch != 0 ? 1u : PIPELINE_DEPTH, order,
+					first, SLICE_ROWS, BURST_ROUNDS,
+					SHORT_OWNERS, 1,
+					prompt_chunks_needed(order, first)));
 				if (batch == 0)
-					mixed_run(solo, false, PIPELINE_DEPTH,
-						  order, first, SLICE_ROWS,
-						  BURST_ROUNDS, 1, 1);
+					REQUIRE(mixed_run(
+						solo, false, PIPELINE_DEPTH,
+						order, first, SLICE_ROWS,
+						BURST_ROUNDS, 1, 1,
+						prompt_chunks_needed(order,
+								     first)));
 			}
+	/* the hazard prompt_chunks_needed names: without reserved prefill a decoders' step takes the prompt's chunk
+	 * rows at --prefill_prompt_chunks=0 (a TP split's THIN default before 7 Dec 2026), and the prompt parts from
+	 * solo, with a decode cap too */
+	for (uint32_t batch = 0; batch < SWITCH_VALUES; batch++)
+		for (uint32_t depth = 1;
+		     depth <= (batch != 0 ? 1u : PIPELINE_DEPTH); depth++)
+			for (uint32_t capped = 0; capped < SWITCH_VALUES;
+			     capped++)
+				REQUIRE(!mixed_run(
+					solo, batch != 0, depth, 0, 0,
+					capped != 0 ? SLICE_ROWS : 0u, 1,
+					SHORT_OWNERS, 0, false));
 	for (uint32_t batch = 0; batch < SWITCH_VALUES; batch++) {
 		for (uint32_t swapped = 0; swapped < SWITCH_VALUES; swapped++)
 			for (uint32_t phase = 0; phase < SWITCH_VALUES;
@@ -571,6 +624,7 @@ int main(void)
 					    sizeof(amid_decoders[0]),
 				    WARM_TOKENS);
 	}
-	puts("prefill_interleave_test: solo token/logit events preserved and decoders progress in all orders");
+	puts("prefill_interleave_test: solo token/logit events preserved (a row's bits its program's forms) and "
+	     "decoders progress in all orders");
 	return 0;
 }

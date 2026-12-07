@@ -69,7 +69,10 @@
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/builder/ds41f_builder.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
+#include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/model_registry.h"
 
@@ -676,6 +679,122 @@ static void test_five_cards(const struct pack_record *pack)
     load_layout_destroy(layout);
 }
 
+#define POOL_SESSION_KIND \
+	2u /* a layer's session ranges: ring, compressor slots, pool, key tiles */
+/* --attention_pool_fp4: the same placement's plan with the pools' FP4 records: each source's pool 288 bytes an entry,
+ * every other count the FP16 plan's, each card's arena smaller by the difference of the pools it holds, a pool's
+ * session ranges of 288-byte units; refused with the official reference. */
+static void test_pool_records(const struct pack_record *pack)
+{
+	static uint32_t card_of_unit[UNIT_COUNT];
+	struct load_layout *fp16_layout = NULL, *records_layout = NULL;
+	result_status status = STATUS_OK, records_status = STATUS_OK;
+	context_text = "the pools' FP4 records";
+	ds41f_test_model_v41_five_cards(card_of_unit, UNIT_COUNT, 0);
+	struct ds41f_plan *const fp16 = plan_of(pack, card_of_unit, CARDS,
+						&limits_of_m1, &status,
+						&fp16_layout);
+	ds41f_attention_pool_fp4 = 1;
+	struct ds41f_plan *const records =
+		plan_of(pack, card_of_unit, CARDS, &limits_of_m1,
+			&records_status, &records_layout);
+	expect_status(records_status, STATUS_OK, "the records' plan is made");
+	if (fp16 != NULL && records != NULL) {
+		expect(fp16->pool_records == 0 && records->pool_records == 1,
+		       "the plan holds the knob");
+		bool sized = true;
+		uint64_t saved[CARDS] = { 0 };
+		for (uint32_t layer = 0; layer < LAYERS; layer++) {
+			const uint64_t entries =
+				fp16->pool_session_bytes[layer] /
+				DS41F_STATE_ROW_BYTES;
+			sized = sized &&
+				records->pool_session_bytes[layer] ==
+					entries * DS41F_POOL_FP4_ENTRY_BYTES &&
+				records->key_session_bytes[layer] ==
+					fp16->key_session_bytes[layer];
+			for (uint32_t card = 0; card < CARDS; card++)
+				saved[card] +=
+					fp16->cards[card].pool_offset[layer] !=
+							PROGRAM_NOWHERE ?
+						SESSIONS *
+							(fp16->pool_session_bytes
+								 [layer] -
+							 records->pool_session_bytes
+								 [layer]) :
+						0;
+		}
+		expect(sized,
+		       "each source's pool 288 bytes an entry, its keys unchanged");
+		bool smaller = true;
+		for (uint32_t card = 0; card < CARDS; card++)
+			smaller =
+				smaller &&
+				fp16->cards[card].arena_byte_count -
+						records->cards[card]
+							.arena_byte_count >=
+					saved[card] &&
+				(saved[card] != 0 ||
+				 fp16->cards[card].arena_byte_count ==
+					 records->cards[card].arena_byte_count);
+		expect(smaller,
+		       "each card's arena smaller by its pools' difference (alignment aside), the others equal");
+		static struct session_range
+			fp16_ranges[DS41F_MOST_SESSION_RANGES],
+			records_ranges[DS41F_MOST_SESSION_RANGES];
+		const uint32_t count =
+			ds41f_session_ranges_make(fp16, fp16_ranges);
+		bool ranged = count == ds41f_session_ranges_make(
+					       records, records_ranges);
+		for (uint32_t index = 0; ranged && index < count; index++) {
+			const struct session_range *const was =
+				&fp16_ranges[index];
+			const struct session_range *const is =
+				&records_ranges[index];
+			const bool is_pool =
+				was->identity % DS41F_SESSION_KINDS ==
+				POOL_SESSION_KIND;
+			ranged =
+				was->identity == is->identity &&
+				was->unit_count == is->unit_count &&
+				was->unit_tokens == is->unit_tokens &&
+				is->session_stride ==
+					(is_pool ?
+						 was->unit_count *
+							 DS41F_POOL_FP4_ENTRY_BYTES :
+						 was->session_stride) &&
+				is->unit_bytes ==
+					(is_pool ? DS41F_POOL_FP4_ENTRY_BYTES :
+						   was->unit_bytes);
+		}
+		expect(ranged,
+		       "a pool's session ranges of 288-byte entries, the same count; the others unchanged");
+	}
+	struct program_limits reference =
+		limits_of_m1; /* the official reference's admitted limits */
+	reference.context_token_limit = DS41F_OFFICIAL_REFERENCE_CONTEXT_LIMIT;
+	reference.row_capacity = 1;
+	reference.session_capacity = 1;
+	reference.linear_order = LINEAR_ORDER_REFERENCE;
+	DS41F_OFFICIAL_HC_ROWS(reference) = 1;
+	DS41F_OFFICIAL_REFERENCE(reference) = 1;
+	struct ds41f_plan *refused = NULL;
+	capture_begin();
+	expect_status(ds41f_plan_create(pack, records_layout, &reference,
+					&refused),
+		      STATUS_UNSUPPORTED,
+		      "the official reference with the records refused");
+	capture_end_expecting(
+		"--attention_pool_fp4=1 with the official reference",
+		"the refusal names the knob");
+	expect(refused == NULL, "no plan made");
+	ds41f_attention_pool_fp4 = 0;
+	ds41f_plan_destroy(fp16);
+	ds41f_plan_destroy(records);
+	load_layout_destroy(fp16_layout);
+	load_layout_destroy(records_layout);
+}
+
 /* Plans whose row capacity is a wide step's chunk, on the same placement: every array where ds41f_tensors.h puts it and
  * of its size for a chunk's rows or a slab's; the state of each card printed against the plan of 8 rows. */
 static void test_chunk_plans(const struct pack_record *pack)
@@ -850,11 +969,15 @@ static bool plan_is_plain(const struct ds41f_plan *draft_off,
 			  const struct ds41f_plan *plain)
 {
 #define SAME(member) (memcmp(&draft_off->member, &plain->member, sizeof(plain->member)) == 0)
-    bool is_plain = draft_off->card_count == DRAFT_CARDS && plain->card_count == CARDS && SAME(limits) &&
-                    SAME(experts) && SAME(expert_tables) && SAME(host_expert_offsets) && SAME(expert_matrix_offsets) &&
-                    SAME(expert_byte_count) && SAME(slot_byte_count) && SAME(host_expert_count) &&
-                    SAME(pool_session_bytes) && SAME(key_session_bytes) && SAME(layer_card) && SAME(embedding_card) &&
-                    SAME(result_card) && SAME(reserved_zero);
+	bool is_plain =
+		draft_off->card_count == DRAFT_CARDS &&
+		plain->card_count == CARDS && SAME(limits) && SAME(experts) &&
+		SAME(expert_tables) && SAME(host_expert_offsets) &&
+		SAME(expert_matrix_offsets) && SAME(expert_byte_count) &&
+		SAME(slot_byte_count) && SAME(host_expert_count) &&
+		SAME(pool_session_bytes) && SAME(key_session_bytes) &&
+		SAME(layer_card) && SAME(embedding_card) && SAME(result_card) &&
+		SAME(pool_records);
 #undef SAME
     for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
 	    for (uint32_t tensor = 0; tensor < DS41F_TENSOR_LAYER_COUNT;
@@ -2611,7 +2734,8 @@ int main(int argument_count, char **arguments)
     if (pack != NULL) {
         test_five_cards(pack);
         test_chunk_plans(pack);
-        test_refusals(pack);
+	test_pool_records(pack);
+	test_refusals(pack);
 	test_official_hc_limits(pack);
 	test_draft_off(pack);
     }

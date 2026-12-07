@@ -11,7 +11,9 @@
  * down, combine) on the same rows and picks: every output row of the hybrid call must equal the base call's. Then each
  * form's call as one graph, the two sampled in turn on the card's clock (card_timing.h): microseconds a call. Rows
  * 512 and 1,024 (gate and up in one launch), 2,048 (gate, then up); K3, K2 at 1,024, K2.5 at 1,024 and 2,048 (the
- * prefill tensor-core MoE takes no K4). It needs the cards free (gpu_run).
+ * prefill tensor-core MoE takes no K4); then the A4NX codebook's entries (exl3_storage.h: the same random words read
+ * as A4NX states) at K2 and K2.5 (1,024 and 2,048 rows) and K3 (1,024), bit for bit across the forms, and timed. It
+ * needs the cards free (gpu_run).
  */
 #include <inttypes.h>
 #include <stdbool.h>
@@ -75,10 +77,20 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 
 struct test_case {
 	uint32_t rows, bits; /* bits: the stored width (exl3_records.h) */
+	uint32_t codebook; /* enum exl3_codebook */
 };
 static const struct test_case cases[] = {
-	{ 512, EXL3_K3 },  { 1024, EXL3_K3 },	{ 2048, EXL3_K3 },
-	{ 1024, EXL3_K2 }, { 1024, EXL3_K2_5 }, { 2048, EXL3_K2_5 }
+	{ 512, EXL3_K3, EXL3_CODEBOOK_MUL1 },
+	{ 1024, EXL3_K3, EXL3_CODEBOOK_MUL1 },
+	{ 2048, EXL3_K3, EXL3_CODEBOOK_MUL1 },
+	{ 1024, EXL3_K2, EXL3_CODEBOOK_MUL1 },
+	{ 1024, EXL3_K2_5, EXL3_CODEBOOK_MUL1 },
+	{ 2048, EXL3_K2_5, EXL3_CODEBOOK_MUL1 },
+	{ 1024, EXL3_K2, EXL3_CODEBOOK_A4NX },
+	{ 2048, EXL3_K2, EXL3_CODEBOOK_A4NX },
+	{ 1024, EXL3_K2_5, EXL3_CODEBOOK_A4NX },
+	{ 2048, EXL3_K2_5, EXL3_CODEBOOK_A4NX },
+	{ 1024, EXL3_K3, EXL3_CODEBOOK_A4NX }
 };
 
 static uint64_t matrix_bytes(uint64_t input, uint64_t output, uint32_t bits)
@@ -138,7 +150,8 @@ static void picks_fill(struct router_pick *picks, uint32_t rows,
 
 static bool case_run(struct test_linear_card *card, const struct test_case *test, uint64_t stream)
 {
-	test_linear_context("rows %u, stored width %u", test->rows, test->bits);
+	test_linear_context("rows %u, stored width %u, codebook %u", test->rows,
+			    test->bits, test->codebook);
 	test_linear_card_clear(card);
 	const uint64_t gate_up = matrix_bytes(HIDDEN, WIDTH, test->bits);
 	const uint64_t expert =
@@ -217,29 +230,22 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 							   0u,
 			.two_blocks = form == TWO_BLOCKS_FORM ? 1u : 0u
 		};
-		passed =
-			test_linear_expect_status(
-				form == 0 ?
-					exl3_tcp_prepare_base(
-						&tcp, &exl3_moe_geometry,
-						card->arena_byte_count,
-						&backend_cuda_value, card->card,
-						launches[form], &counts[form]) :
-				form == 1 ?
-					exl3_tcp_prepare_hybrid(
-						&tcp, &exl3_moe_geometry,
-						card->arena_byte_count,
-						&backend_cuda_value, card->card,
-						launches[form], &counts[form]) :
-					exl3_tcp_prepare(
-						&tcp, &exl3_moe_geometry,
-						card->arena_byte_count,
-						&backend_cuda_value, card->card,
-						launches[form], &counts[form]),
-				STATUS_OK,
-				"the prefill tensor-core MoE prepares") &&
-			test_linear_card_run(card, launches[form],
-					     counts[form]);
+		const struct exl3_tc_entries entries = { test->codebook,
+							 EXL3_TC_FORM_F16 };
+		passed = test_linear_expect_status(
+				 exl3_tcp_prepare_entries(
+					 &tcp, entries,
+					 form == 0 ? EXL3_TCP_BASE_FORM :
+					 form == 1 ? EXL3_TCP_HYBRID_FORM :
+						     EXL3_TCP_DEFAULT_FORM,
+					 &exl3_moe_geometry,
+					 card->arena_byte_count,
+					 &backend_cuda_value, card->card,
+					 launches[form], &counts[form]),
+				 STATUS_OK,
+				 "the prefill tensor-core MoE prepares") &&
+			 test_linear_card_run(card, launches[form],
+					      counts[form]);
 	}
 	passed = passed && test_linear_card_fetch(card);
 	for (uint32_t form = 0; form < FORMS && passed; form++)
@@ -278,7 +284,8 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 		{ &graphs[0], 1 }, { &graphs[1], 1 }
 	};
 	if (passed && test_card_timing_pair(card->card, timed, WARM_RUNS, 1, TIME_SAMPLES, samples, savings)) {
-		(void)printf("TIME rows=%u width=%u", test->rows, test->bits);
+		(void)printf("TIME rows=%u width=%u codebook=%u", test->rows,
+			     test->bits, test->codebook);
 		test_card_timing_print(samples, TIME_SAMPLES, 1.0, "i640");
 		test_card_timing_print(samples + TIME_SAMPLES, TIME_SAMPLES, 1.0, "h640");
 		test_card_timing_print(savings, TIME_SAMPLES, 1.0, "saving");
@@ -291,7 +298,8 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 		{ &graphs[HALVES_FORM], 1 }
 	};
 	if (passed && test_card_timing_pair(card->card, halves_timed, WARM_RUNS, 1, TIME_SAMPLES, samples, savings)) {
-		(void)printf("TIME rows=%u width=%u", test->rows, test->bits);
+		(void)printf("TIME rows=%u width=%u codebook=%u", test->rows,
+			     test->bits, test->codebook);
 		test_card_timing_print(samples, TIME_SAMPLES, 1.0, "default");
 		test_card_timing_print(samples + TIME_SAMPLES, TIME_SAMPLES, 1.0, "halves");
 		test_card_timing_print(savings, TIME_SAMPLES, 1.0, "saving");
@@ -303,7 +311,8 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 		{ &graphs[TWO_BLOCKS_FORM], 1 }
 	};
 	if (passed && test_card_timing_pair(card->card, two_timed, WARM_RUNS, 1, TIME_SAMPLES, samples, savings)) {
-		(void)printf("TIME rows=%u width=%u", test->rows, test->bits);
+		(void)printf("TIME rows=%u width=%u codebook=%u", test->rows,
+			     test->bits, test->codebook);
 		test_card_timing_print(samples, TIME_SAMPLES, 1.0, "default");
 		test_card_timing_print(samples + TIME_SAMPLES, TIME_SAMPLES, 1.0, "two_blocks");
 		test_card_timing_print(savings, TIME_SAMPLES, 1.0, "saving");

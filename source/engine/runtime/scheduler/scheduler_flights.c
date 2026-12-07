@@ -1956,41 +1956,123 @@ void engine_draft_depths(struct inference_engine *engine,
 		caps[turn] = planned[turn];
 }
 
-/* prefill_order: the slot of the oldest command (admitted) still reading its prompt, ready for text, whose prompt
- * rows other than those in flight are left; the slot count when none. Only it takes chunks or prompt rows: the other
- * prompts wait, each whole behind it (their chunks unchanged), and its first token comes after its own prompt. With
- * shortest (PREFILL_ORDER_SHORTEST), of those prompts the one with the fewest such rows left in whole
- * EXACT_PLAN_GRANULE granules (ties: the oldest, so prompts of about one size go in their commands' order): a
- * prompt's chunks depend on its own rows alone, so each is the same whichever goes first. */
+/* Whether candidate own is in the band of leader, the prompt with the fewest granules left: at most the leader's left
+ * plus the smaller of its whole length over PREFILL_TIE_BAND_DIVISOR and its left, at least band_least (a wide chunk);
+ * serial_ties: an equal number left. On what is left: every band prompt has fewer left than every prompt outside and at
+ * most twice the leader's (or a wide chunk more), so none goes ahead of one with fewer left, a nearly finished long one
+ * too (no head-of-line blocking); prompts sent together keep equal progress round-robin and share to their ends. */
+static bool prompt_in_band(const struct prompt_candidate *own,
+			   const struct prompt_candidate *leader,
+			   uint32_t band_least, bool serial_ties)
+{
+	if (serial_ties)
+		return own->left == leader->left;
+	const uint32_t share = leader->total / PREFILL_TIE_BAND_DIVISOR,
+		       near = share < leader->left ? share : leader->left;
+	return own->left <=
+	       leader->left + (near > band_least ? near : band_least);
+}
+
+/* Whether candidate own goes before best, both in the band: round-robin (its last head chunk older, none yet first),
+ * then the older command; serial_ties: the older command. */
+static bool prompt_before(const struct prompt_candidate *own,
+			  const struct prompt_candidate *best, bool serial_ties)
+{
+	const bool older = own->admitted < best->admitted;
+	return serial_ties ?
+		       older :
+		       own->head_chunk_turn < best->head_chunk_turn ||
+			       (own->head_chunk_turn == best->head_chunk_turn &&
+				older);
+}
+
+/* A shortest-first order's next prompt of candidates: the leader is the prompt with the fewest granules left (the
+ * older on a tie); the prompts in its band (prompt_in_band: up to about twice its left) share chunks round-robin
+ * (prompt_before), so that concurrent prefills at about one progress are never finished one after another (owner, 4 Nov
+ * 2026), while a prompt with more left than the band waits: none takes a chunk ahead of one with fewer left outside its
+ * band. serial_ties (PREFILL_ORDER_SERIAL_TIES): ties by the oldest command (v0.0.9's order: equal prompts one after
+ * another, a better median first token and a worse worst). count: none. prompt_head makes the same choice over the
+ * cursors. */
+uint32_t prompt_order_pick(const struct prompt_candidate *candidates,
+			   uint32_t count, uint32_t band_least,
+			   bool serial_ties)
+{
+	uint32_t leader = count, pick = count;
+	for (uint32_t index = 0; index < count; index++)
+		if (leader == count ||
+		    candidates[index].left < candidates[leader].left ||
+		    (candidates[index].left == candidates[leader].left &&
+		     candidates[index].admitted < candidates[leader].admitted))
+			leader = index;
+	for (uint32_t index = 0; leader < count && index < count; index++)
+		if (prompt_in_band(&candidates[index], &candidates[leader],
+				   band_least, serial_ties) &&
+		    (pick == count ||
+		     prompt_before(&candidates[index], &candidates[pick],
+				   serial_ties)))
+			pick = index;
+	return pick;
+}
+
+/* A cursor's prompt in prompt_order_pick's terms; false when it reads no prompt (ready for text, its rows other than
+ * those in flight left). */
+static bool prompt_candidate_of(const struct command_cursor *cursor,
+				struct prompt_candidate *out)
+{
+	const uint32_t next = cursor->position + cursor->in_flight,
+		       end = command_end(&cursor->command);
+	const uint32_t start = cursor->command.kept_token_count;
+	*out = (struct prompt_candidate){
+		next < end ? (end - next + EXACT_PLAN_GRANULE - 1u) /
+				     EXACT_PLAN_GRANULE :
+			     0u,
+		end > start ? (end - start + EXACT_PLAN_GRANULE - 1u) /
+				      EXACT_PLAN_GRANULE :
+			      0u,
+		cursor->admitted, cursor->head_chunk_turn
+	};
+	return cursor->is_ready && !cursor->images_pending &&
+	       cursor->session.operation == 0 && next < end;
+}
+
+/* prefill_order: the slot of the oldest command (admitted) still reading its prompt; the slot count when none. Only it
+ * takes chunks or prompt rows: the other prompts wait, each whole behind it (their chunks unchanged), and its first
+ * token comes after its own prompt. With shortest (PREFILL_ORDER_SHORTEST and above), prompt_order_pick's choice over
+ * the prompts in whole EXACT_PLAN_GRANULE granules, its band (on granules left) at least one wide chunk: a prompt's
+ * chunks depend on its own rows alone, so each is the same whichever goes first and in whatever turns. */
 static uint32_t prompt_head(const struct inference_engine *engine,
 			    bool shortest, uint32_t *count_out)
 {
 	const uint32_t slot_count = engine->description.session_slot_count;
-	uint32_t head = slot_count, head_left = 0;
-	uint32_t count = 0;
+	const bool serial_ties = engine->description.prefill_order ==
+				 PREFILL_ORDER_SERIAL_TIES;
+	const uint32_t band_least =
+		engine->description.wide_rows / EXACT_PLAN_GRANULE;
+	uint32_t head = slot_count, count = 0;
+	struct prompt_candidate own, leader = { 0 }, best = { 0 };
+	bool led = false;
+	for (uint32_t session_slot = 0; session_slot < slot_count;
+	     session_slot++)
+		if (prompt_candidate_of(engine->cursors + session_slot, &own)) {
+			count++;
+			if (!led || own.left < leader.left ||
+			    (own.left == leader.left &&
+			     own.admitted < leader.admitted))
+				leader = own;
+			led = true;
+		}
 	for (uint32_t session_slot = 0; session_slot < slot_count;
 	     session_slot++) {
-		const struct command_cursor *const cursor =
-			engine->cursors + session_slot;
-		const uint32_t next = cursor->position + cursor->in_flight,
-			       end = command_end(&cursor->command);
-		const bool is_prompt =
-			cursor->is_ready && !cursor->images_pending &&
-			cursor->session.operation == 0 && next < end;
-		const uint32_t left = next < end ?
-					      (end - next + EXACT_PLAN_GRANULE -
-					       1u) / EXACT_PLAN_GRANULE :
-					      0;
-		count += is_prompt ? 1u : 0u;
-		const bool is_older = head == slot_count ||
-				      cursor->admitted <
-					      engine->cursors[head].admitted;
-		if (is_prompt &&
-		    (!shortest ? is_older :
-				 head == slot_count || left < head_left ||
-					 (left == head_left && is_older))) {
+		if (!prompt_candidate_of(engine->cursors + session_slot,
+					 &own) ||
+		    (shortest &&
+		     !prompt_in_band(&own, &leader, band_least, serial_ties)))
+			continue;
+		if (head == slot_count ||
+		    (shortest ? prompt_before(&own, &best, serial_ties) :
+				own.admitted < best.admitted)) {
 			head = session_slot;
-			head_left = left;
+			best = own;
 		}
 	}
 	if (count_out != NULL)
@@ -2292,6 +2374,10 @@ static bool flight_taken_off(struct inference_engine *engine,
 	engine->head_chunks_in_row = is_wide && (head < slot_count || slices) ?
 					     engine->head_chunks_in_row + 1u :
 					     0u;
+	/* the band's round-robin (prompt_before): the turn of the head's chunk under a shortest order */
+	if (is_wide && head < slot_count && shortest)
+		engine->cursors[head].head_chunk_turn =
+			++engine->head_chunk_turns;
 	if (!slices)
 		engine->decode_rounds_left = 0;
 	else {
@@ -2326,7 +2412,7 @@ static bool flight_taken_off(struct inference_engine *engine,
 		const bool is_prompt = position < command_end(&cursor->command);
 		/* A short tail shares only an ordinary thin flight, never a chunk or a decoder's reserved turn. */
 		const bool short_prompt =
-			engine->description.prefill_order ==
+			engine->description.prefill_order >=
 				PREFILL_ORDER_SHORT_ROWS &&
 			head_turn && !head_chunks && is_prompt &&
 			command_end(&cursor->command) - position <=
@@ -3432,7 +3518,7 @@ result_status engine_create(struct step_driver *driver,
 	      (description->session_slot_count > 1u &&
 	       description->prefill_first == 0 &&
 	       description->prefill_order == 0))) ||
-	    description->prefill_order > PREFILL_ORDER_SHORT_ROWS ||
+	    description->prefill_order > PREFILL_ORDER_SERIAL_TIES ||
 	    description->prefill_decode_waiters > 1u ||
 	    description->prefill_decode_rounds > PREFILL_DECODE_MOST_ROUNDS ||
 	    (description->prefill_decode_every != 0 &&

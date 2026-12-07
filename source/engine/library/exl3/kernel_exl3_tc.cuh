@@ -19,6 +19,12 @@
  *   3. activation (FP64): gate and up slices summed in slice order (slice 0 taken as it is), H128, * svh, the SwiGLU
  *      limit, SiLU(gate) * up, * down suh, H128; the down operand as in 1 with one 2^e per row.
  *   4. down products as 2; combine (FP64): slices summed, H128, * svh, one FMA a route in route order, then FP32.
+ * Experimental INT8 forms of A4NX (exl3_tc_records.h enum exl3_tc_form; base forms only): 1 and 3 store signed bytes
+ * q = rint(v 127 / peak) of the group's or row's peak (I8X2 a second plane of the remainder times 254), the step in
+ * the 2^-e slot; 2 and 4 are m16n8k16 u8 x s8 MMAs of the values plus 15 with s32 sums over the K slice in place, each
+ * B column's sum of q (dp4a over its lanes) times 15 taken off, times the step, EXL3_A4NX_SCALE; I8's one plane puts
+ * 8 rows in a B tile (one MMA where the hi/lo forms take two); I8_SPLIT's two MMAs take the hashes' bytes (16 hi + lo)
+ * and their high nibbles (16 hi) as they are, less decode work, I8's sums exactly: S(16 hi + lo) - 15 S(16 hi) / 16.
  * Schedule (moe_out_v2_try's): 8-tile column groups, each warp's trellis words through its own cp.async shared ring
  * (16-byte aligned trellis), two product blocks a multiprocessor, the activation's partials 8 slices at a time, one
  * operand block per (pair, projection).
@@ -29,6 +35,9 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <stdint.h>
+
+#include "exl3_tc_records.h" /* enum exl3_tc_form */
+#include "kernel_exl3_ring.cuh" /* the A4NX codebook's lane window and fragment */
 
 #define TC_MOE_HIDDEN 5120
 #define TC_MOE_TRANSFORM 128                 /* the H128 block */
@@ -108,6 +117,18 @@
 #define TC_MOE_PREFETCH_LINE_BYTES 128       /* a lane's L2 prefetch */
 #define TC_MOE_RING_OPEN_STAGES 2            /* the stage read and the stage refilled */
 #define TC_MOE_RING_HALVING 2
+/* the INT8 forms (enum exl3_tc_form): a byte's largest magnitude, I8X2's second plane over the remainder, the A4NX
+ * nibble sums' offset (a value plus 15), a column's lanes (quad 0 to 3), a lane's B words of a row's k step */
+#define TC_MOE_INT8_MOST 127
+#define TC_MOE_INT8_MOST_FLOAT 127.0f
+#define TC_MOE_I8X2_SECOND 254
+#define TC_MOE_I8X2_SECOND_FLOAT 254.0f
+#define TC_MOE_A4NX_VALUE_OFFSET 15
+#define TC_MOE_QUAD_LANES 4
+#define TC_MOE_STEP_INT8_WORDS 4
+#define TC_MOE_HIGH_NIBBLES \
+	0xF0F0F0F0u /* I8_SPLIT: a hash byte's high nibble in place, 16 times it */
+#define TC_MOE_HIGH_NIBBLE_SCALE 16
 /* the A fragment's registers a0 (output g, inputs 2 t, 2 t + 1), a1 (output g + 8), a2 (inputs + 8), a3 (both), and
  * a lane's eight trellis states by the register pair they make (tc_moe_fragment's value order) */
 enum tc_moe_fragment_word { TC_MOE_A0, TC_MOE_A1, TC_MOE_A2, TC_MOE_A3, TC_MOE_FRAGMENT_WORDS };
@@ -127,7 +148,9 @@ enum tc_moe_lane_state {
  * shape words {input, output, bits_x2, codebook} (int64 [experts][3][4]), the original op's packed tables. */
 /* ---- the codec: a lane's eight trellis states of one 16x16 tile (its ring window), the mul1 values ---- */
 
-template <int bits_x2> struct tc_moe_ring {
+/* A4NX's lane window is 32 bits: two words hold it (codebook EXL3_CODEBOOK_A4NX; exl3_a4nx_lane_begin) */
+#define TC_MOE_A4NX_LOAD_WORDS 2
+template <int bits_x2, int codebook = EXL3_CODEBOOK_MUL1> struct tc_moe_ring {
 	static constexpr int whole = bits_x2 / TC_MOE_BITS_SCALE;
 	static constexpr bool odd = (bits_x2 & 1) != 0;
 	static constexpr int ring_bits = TC_MOE_RING_BITS_A_BITS_X2 * bits_x2;
@@ -152,20 +175,29 @@ template <int bits_x2> struct tc_moe_ring {
 		}
 		return peak;
 	}
-	static constexpr int load_words = (most_lane_shift() + window_bits + TC_MOE_WORD_BITS - 1) / TC_MOE_WORD_BITS;
+	static constexpr int load_words =
+		codebook == EXL3_CODEBOOK_A4NX ?
+			TC_MOE_A4NX_LOAD_WORDS :
+			(most_lane_shift() + window_bits + TC_MOE_WORD_BITS -
+			 1) / TC_MOE_WORD_BITS;
 	static_assert(load_words <= words, "the window fits the ring");
 };
 
-template <int bits_x2> struct tc_moe_window {
-	int word[tc_moe_ring<bits_x2>::load_words];
+/* A lane's window words, the members 4823caa8's (any other changes mul1's instructions); A4NX's lane mask is
+ * tc_moe_a4nx_mask's */
+template <int bits_x2, int codebook = EXL3_CODEBOOK_MUL1> struct tc_moe_window {
+	int word[tc_moe_ring<bits_x2, codebook>::load_words];
 	int shift;
 	__device__ __forceinline__ explicit tc_moe_window(int lane)
 	{
-		typedef tc_moe_ring<bits_x2> ring;
+		typedef tc_moe_ring<bits_x2, codebook> ring;
 		int start = (TC_MOE_LANE_STATES * lane + 1) * ring::whole +
 			    (ring::odd ? TC_MOE_LANE_HALF_BITS * lane : 0) - TC_MOE_STATE_BITS;
 		if (start < 0)
 			start += ring::ring_bits;
+		if constexpr (codebook == EXL3_CODEBOOK_A4NX)
+			start = (int)exl3_a4nx_lane_begin((uint32_t)lane,
+							  (uint32_t)bits_x2);
 		shift = start & TC_MOE_WORD_BIT_MASK;
 		int index = start >> TC_MOE_WORD_SHIFT;
 #pragma unroll
@@ -226,6 +258,60 @@ __device__ __forceinline__ void tc_moe_fragment(const uint32_t (&words)[tc_moe_r
 	fragment[TC_MOE_A1] = tc_moe_mul1_pair(state[TC_MOE_A1_FIRST], state[TC_MOE_A1_SECOND]);
 	fragment[TC_MOE_A2] = tc_moe_mul1_pair(state[TC_MOE_A2_FIRST], state[TC_MOE_A2_SECOND]);
 	fragment[TC_MOE_A3] = tc_moe_mul1_pair(state[TC_MOE_A3_FIRST], state[TC_MOE_A3_SECOND]);
+}
+
+/* A4NX's lane mask: lane 0's bits before the tile zeroed (exl3_a4nx_lane_window) */
+template <int bits_x2>
+__device__ __forceinline__ uint32_t tc_moe_a4nx_mask(int lane)
+{
+	return exl3_a4nx_lane_window(TC_MOE_FULL_MASK, (uint32_t)lane,
+				     (uint32_t)bits_x2);
+}
+
+/* A4NX's four registers from the lane's two words (its window from `shift`, lane 0's masked): kernel_exl3_ring.cuh */
+template <int bits_x2>
+__device__ __forceinline__ void
+tc_moe_a4nx_fragment(const uint32_t (&words)[TC_MOE_A4NX_LOAD_WORDS], int shift,
+		     uint32_t mask, uint32_t (&fragment)[TC_MOE_FRAGMENT_WORDS])
+{
+	exl3_a4nx_fragment(
+		__funnelshift_l(words[1], words[0], (uint32_t)shift) & mask,
+		(uint32_t)bits_x2, fragment);
+}
+
+/* An INT8 form's u8 A fragment: a0 output g's and a1 output g + 8's four values plus 15 (0 to 30), byte c the value
+ * of tc_moe_fragment's k order 2 t, 2 t + 1, 2 t + 8, 2 t + 9: the k order of the lane's four B bytes (u8 x s8
+ * m16n8k16: row g, then g + 8, k 4 t to 4 t + 3) */
+template <int bits_x2>
+__device__ __forceinline__ void
+tc_moe_a4nx_bytes(const uint32_t (&words)[TC_MOE_A4NX_LOAD_WORDS], int shift,
+		  uint32_t mask, uint32_t (&fragment)[TC_MOE_FRAGMENT_WORDS])
+{
+	const uint32_t window =
+		__funnelshift_l(words[1], words[0], (uint32_t)shift) & mask;
+	fragment[TC_MOE_A0] = exl3_a4nx_nibble_sums(
+		exl3_a4nx_state(window, false, (uint32_t)bits_x2));
+	fragment[TC_MOE_A1] = exl3_a4nx_nibble_sums(
+		exl3_a4nx_state(window, true, (uint32_t)bits_x2));
+}
+
+/* I8_SPLIT's u8 A fragments: a0 and a1 the two states' hashes, whose bytes are 16 hi + lo of each value (the MMA
+ * with B: the sums of 16 hi + lo), a2 and a3 their high nibbles in place (16 hi: the sums of 16 hi) */
+template <int bits_x2>
+__device__ __forceinline__ void
+tc_moe_a4nx_hash_bytes(const uint32_t (&words)[TC_MOE_A4NX_LOAD_WORDS],
+		       int shift, uint32_t mask,
+		       uint32_t (&fragment)[TC_MOE_FRAGMENT_WORDS])
+{
+	const uint32_t window =
+		__funnelshift_l(words[1], words[0], (uint32_t)shift) & mask;
+	fragment[TC_MOE_A0] =
+		exl3_a4nx_state(window, false, (uint32_t)bits_x2) *
+		EXL3_A4NX_MULTIPLIER;
+	fragment[TC_MOE_A1] = exl3_a4nx_state(window, true, (uint32_t)bits_x2) *
+			      EXL3_A4NX_MULTIPLIER;
+	fragment[TC_MOE_A2] = fragment[TC_MOE_A0] & TC_MOE_HIGH_NIBBLES;
+	fragment[TC_MOE_A3] = fragment[TC_MOE_A1] & TC_MOE_HIGH_NIBBLES;
 }
 
 /* H128 of a warp's 128 values (lane holds lane + 32 i) in FP64: butterflies over the lanes, then over i, then the
@@ -304,6 +390,45 @@ __device__ __forceinline__ void tc_moe_store_halves(const float (&value)[count],
 	}
 }
 
+/* An INT8 form's bytes in the hi and lo rows' places (exl3_tc_records.h enum exl3_tc_form): t = v x inverse (127 over
+ * the peak), q = rint(t); I8X2 also rint(254 (t - q)) in the lo row's place; each at most 127 in magnitude. */
+__device__ __forceinline__ int tc_moe_int8(float value)
+{
+	return max(min(__float2int_rn(value), TC_MOE_INT8_MOST),
+		   -TC_MOE_INT8_MOST);
+}
+template <int form, int count>
+__device__ __forceinline__ void
+tc_moe_store_bytes(const float (&value)[count], int lane, int first,
+		   float inverse, __half *high, __half *low)
+{
+#pragma unroll
+	for (int index = 0; index < count; index++) {
+		const int64_t at = tc_moe_lane_position(first + lane +
+							TC_MOE_WARP * index);
+		const float scaled = __fmul_rn(value[index], inverse);
+		const int rounded = tc_moe_int8(scaled);
+		((int8_t *)high)[at] = (int8_t)rounded;
+		if constexpr (form == EXL3_TC_FORM_I8X2)
+			((int8_t *)low)[at] = (int8_t)tc_moe_int8(
+				__fmul_rn(__fsub_rn(scaled, (float)rounded),
+					  TC_MOE_I8X2_SECOND_FLOAT));
+	}
+}
+/* 127 over an INT8 form's peak (0 for a zero peak), and the step its products take in the 2^-e slot */
+__device__ __forceinline__ float tc_moe_int8_inverse(float peak)
+{
+	return peak == 0.0f ? 0.0f : __fdiv_rn(TC_MOE_INT8_MOST_FLOAT, peak);
+}
+template <int form>
+__device__ __forceinline__ float tc_moe_int8_step(float peak)
+{
+	return __fdiv_rn(peak, form == EXL3_TC_FORM_I8X2 ?
+				       TC_MOE_INT8_MOST_FLOAT *
+					       TC_MOE_I8X2_SECOND_FLOAT :
+				       TC_MOE_INT8_MOST_FLOAT);
+}
+
 /* ---- route helpers ---- */
 
 /* Exclusive block scan of two counters, with their totals. */
@@ -352,10 +477,11 @@ __device__ __forceinline__ void tc_moe_scan_pair(int first, int second, int &fir
 /* ---- 1. one (pair, projection) operand row: every thread of a TC_MOE_ROUTE_THREADS block calls it ----
  * Warp w owns H128 blocks 2w and 2w + 1 of the hidden row. scale_k: columns of one 2^e (5,120 short, 1,280 long);
  * split: K slices of one scale group. Operand rows [pair][projection][hi | lo][5,120], 2^-e
- * [pair][projection][slice]. */
-template <int scale_k, int split>
-__device__ __forceinline__ void tc_moe_operand_row(const __nv_bfloat16 *row, const __half *suh, int64_t pair,
-						   int projection, __half *halves, float *unscale)
+ * [pair][projection][slice] (an INT8 form: its bytes and step, tc_moe_store_bytes). */
+template <int scale_k, int split, int form = EXL3_TC_FORM_F16>
+__device__ __forceinline__ void
+tc_moe_operand_row(const __nv_bfloat16 *row, const __half *suh, int64_t pair,
+		   int projection, __half *halves, float *unscale)
 {
 	constexpr int blocks_per_warp = TC_MOE_OPERAND_BLOCKS, group_blocks = scale_k / TC_MOE_TRANSFORM;
 	constexpr int warps = TC_MOE_ROUTE_THREADS / TC_MOE_WARP, warps_per_group = group_blocks / blocks_per_warp;
@@ -397,14 +523,32 @@ __device__ __forceinline__ void tc_moe_operand_row(const __nv_bfloat16 *row, con
 	__half *high = halves + (pair * TC_MOE_OPERAND_PROJECTIONS + projection) * TC_MOE_HI_LO_ROWS * TC_MOE_HIDDEN +
 		       (int64_t)group * scale_k;
 #pragma unroll
-	for (int sub = 0; sub < blocks_per_warp; sub++)
-		tc_moe_store_halves(value[sub], lane,
-				    (member * blocks_per_warp + sub) *
-					    TC_MOE_TRANSFORM,
-				    exponent, high, high + TC_MOE_HIDDEN);
+	for (int sub = 0; sub < blocks_per_warp; sub++) {
+		if constexpr (form == EXL3_TC_FORM_F16)
+			tc_moe_store_halves(value[sub], lane,
+					    (member * blocks_per_warp + sub) *
+						    TC_MOE_TRANSFORM,
+					    exponent, high,
+					    high + TC_MOE_HIDDEN);
+		else /* bytes from the row's start: the group's columns from group x scale_k */
+			tc_moe_store_bytes<form>(
+				value[sub], lane,
+				group * scale_k + (member * blocks_per_warp +
+						   sub) * TC_MOE_TRANSFORM,
+				tc_moe_int8_inverse(group_peak),
+				high - (int64_t)group * scale_k,
+				high - (int64_t)group * scale_k +
+					TC_MOE_HIDDEN);
+	}
 	if (member == 0 && lane < split)
-		unscale[(pair * TC_MOE_OPERAND_PROJECTIONS + projection) * slices + group * split + lane] =
-			__uint_as_float((uint32_t)(TC_MOE_FLOAT_BIAS - exponent) << TC_MOE_MANTISSA_BITS);
+		unscale[(pair * TC_MOE_OPERAND_PROJECTIONS + projection) *
+				slices +
+			group * split + lane] =
+			form == EXL3_TC_FORM_F16 ?
+				__uint_as_float(
+					(uint32_t)(TC_MOE_FLOAT_BIAS - exponent)
+					<< TC_MOE_MANTISSA_BITS) :
+				tc_moe_int8_step<form>(group_peak);
 	__syncthreads();
 }
 
@@ -458,6 +602,46 @@ __device__ __forceinline__ void tc_moe_mma(const uint32_t (&a)[TC_MOE_FRAGMENT_W
 	      "f"(0.0f));
 }
 
+/* An INT8 form's m16n8k16 u8 x s8 MMA, its s32 sums in place: A two registers (first: output g, second: g + 8), B a
+ * lane's four bytes */
+__device__ __forceinline__ void tc_moe_imma(uint32_t first, uint32_t second,
+					    uint32_t b,
+					    int (&d)[TC_MOE_MMA_RESULTS])
+{
+	asm("mma.sync.aligned.m16n8k16.row.col.s32.u8.s8.s32 {%0, %1, %2, %3}, {%4, %5}, {%6}, {%0, %1, %2, %3};"
+	    : "+r"(d[0]), "+r"(d[1]), "+r"(d[TC_MOE_LANE_COLUMNS]),
+	      "+r"(d[TC_MOE_LANE_COLUMNS + 1])
+	    : "r"(first), "r"(second), "r"(b));
+}
+
+/* An INT8 form of one plane: 8 rows a B tile (one n8 group, column c row c) */
+__host__ __device__ constexpr bool tc_moe_one_plane(int form)
+{
+	return form == EXL3_TC_FORM_I8 || form == EXL3_TC_FORM_I8_SPLIT;
+}
+/* The tile row of a lane's sums of n8 group `group`, columns 2 quad + pair: 4 rows' hi, then their lo (quads 0 and 1
+ * the hi sums), or one plane's 8 rows */
+template <int form>
+__device__ __forceinline__ int tc_moe_sum_row(int group, int quad, int pair)
+{
+	if constexpr (tc_moe_one_plane(form))
+		return TC_MOE_LANE_COLUMNS * quad + pair;
+	else
+		return TC_MOE_GROUP_ROWS * group +
+		       TC_MOE_LANE_COLUMNS * (quad & 1) + pair;
+}
+
+/* A lane's B word of a row's k step and its MMA sums: FP16 (four halves, FP32 sums), or an INT8 form's (four bytes,
+ * s32 sums) */
+template <bool integer> struct tc_moe_lane_words {
+	typedef uint2 operand;
+	typedef float sum;
+};
+template <> struct tc_moe_lane_words<true> {
+	typedef uint32_t operand;
+	typedef int sum;
+};
+
 /* One warp item: column_tiles n16 output tiles x k_steps k16 steps (one K slice) of one route tile with `groups` n8
  * groups of 4 rows (lane r < rows holds the tile's row r's pair in row_of). The column tiles of a k step lie
  * adjacent in the trellis (16-byte aligned: the route kernel traps on any other). Ring: each k step's trellis bytes
@@ -495,50 +679,92 @@ __device__ __forceinline__ void tc_moe_stash_sums(float (&sums)[column_tiles][gr
 			}
 }
 
-template <int groups, int column_tiles, int k_steps, int bits_x2, int load,
-	  int item_slices = 1>
+/* A4NX (codebook): the A fragment of the integer values, and each stored partial times EXL3_A4NX_SCALE (FP32, to
+ * nearest) after its 2^-e. An INT8 form (exl3_tc_records.h enum exl3_tc_form; A4NX, one slice an item): u8 x s8 MMAs
+ * into s32 sums, each B column's sum of q (dp4a, its four lanes) times 15 off at the end, I8X2's planes as 254 hi +
+ * lo (I8: one plane, 8 rows, each quad's sums its own; I8_SPLIT: I8's from two MMAs), then times the step and
+ * EXL3_A4NX_SCALE. */
+template <int groups, int column_tiles, int k_steps, int bits_x2, int codebook,
+	  int load, int item_slices = 1, int form = EXL3_TC_FORM_F16>
 __device__ __forceinline__ void
 tc_moe_item(const struct tc_moe_products &p, int projection_index, int slice,
 	    int row_of, int rows, const uint16_t *trellis, int64_t tiles_n,
-	    int first_tile, int lane, const tc_moe_window<bits_x2> &window,
-	    unsigned char *ring, float *output, float *stash = nullptr)
+	    int first_tile, int lane,
+	    const tc_moe_window<bits_x2, codebook> &window, unsigned char *ring,
+	    float *output, float *stash = nullptr)
 {
 	static_assert(item_slices == 1 || item_slices == TC_MOE_PAIRED_SLICES, "one or two slices an item");
+	constexpr bool integer = form != EXL3_TC_FORM_F16,
+		       one_plane = tc_moe_one_plane(form),
+		       split = form == EXL3_TC_FORM_I8_SPLIT;
+	static_assert(!one_plane || groups == 1,
+		      "one plane: one n8 group of 8 rows");
+	static_assert(!integer || (codebook == EXL3_CODEBOOK_A4NX &&
+				   item_slices == 1),
+		      "an INT8 form: A4NX's, one slice an item");
+	typedef typename tc_moe_lane_words<integer>::operand b_word;
+	typedef typename tc_moe_lane_words<integer>::sum sum_type;
+	constexpr int step_words = integer ? TC_MOE_STEP_INT8_WORDS :
+					     TC_MOE_STEP_UINT2;
 	constexpr int steps = item_slices * k_steps;
-	typedef tc_moe_ring<bits_x2> ring_shape;
+	constexpr float stored_scale =
+		codebook == EXL3_CODEBOOK_A4NX ? EXL3_A4NX_SCALE : 1.0f;
+	typedef tc_moe_ring<bits_x2, codebook> ring_shape;
 	constexpr int tile_words = ring_shape::tile_halfwords / TC_MOE_WORD_HALFWORDS;
 	constexpr int step_bytes = tc_moe_step_bytes(column_tiles, bits_x2);
 	constexpr int stages = tc_moe_ring_stages(column_tiles, bits_x2);
 	const int first_step = slice * k_steps, slices = p.k_tiles / k_steps;
 	const int64_t row_halves = TC_MOE_HI_LO_ROWS * (int64_t)p.k_tiles * TC_MOE_TILE;
 	const int quad = lane & TC_MOE_QUAD_MASK, column = lane >> TC_MOE_COLUMN_SHIFT;
-	/* B: column `column` of group g is the hi (column < 4) or lo row of tile row 4 g + column % 4 */
-	const uint2 *b_source[groups];
+	/* B: column `column` of group g is the hi (column < 4) or lo row of tile row 4 g + column % 4 (one plane: row
+	 * `column`) */
+	const b_word *b_source[groups];
 	bool b_present[groups];
 #pragma unroll
 	for (int group = 0; group < groups; group++) {
-		const int row = TC_MOE_GROUP_ROWS * group + (column & TC_MOE_GROUP_ROW_MASK);
+		const int row =
+			one_plane ? column :
+				    TC_MOE_GROUP_ROWS * group +
+					    (column & TC_MOE_GROUP_ROW_MASK);
 		b_present[group] = row < rows;
 		const int64_t assignment = __shfl_sync(TC_MOE_FULL_MASK, row_of, b_present[group] ? row : 0);
-		b_source[group] =
-			(const uint2 *)(p.halves +
-					(assignment * p.projections +
-					 projection_index) *
-						row_halves +
-					(column >> TC_MOE_LO_COLUMN_SHIFT) *
-						(row_halves /
-						 TC_MOE_HI_LO_ROWS) +
-					first_step * TC_MOE_TILE) +
-			quad;
+		if constexpr (integer) { /* the plane's bytes in the hi (one plane: every column's) or lo row's place */
+			const __half *const plane =
+				p.halves +
+				(assignment * p.projections +
+				 projection_index) *
+					row_halves +
+				(one_plane ?
+					 0 :
+					 (column >> TC_MOE_LO_COLUMN_SHIFT) *
+						 (row_halves /
+						  TC_MOE_HI_LO_ROWS));
+			b_source[group] =
+				(const uint32_t *)((const char *)plane +
+						   first_step * TC_MOE_TILE) +
+				quad;
+		} else
+			b_source[group] =
+				(const uint2 *)(p.halves +
+						(assignment * p.projections +
+						 projection_index) *
+							row_halves +
+						(column >>
+						 TC_MOE_LO_COLUMN_SHIFT) *
+							(row_halves /
+							 TC_MOE_HI_LO_ROWS) +
+						first_step * TC_MOE_TILE) +
+				quad;
 	}
-	/* 2^-e of the rows this lane stores: 4 g + 2 (quad % 2) + c (paired: at the end) */
+	/* 2^-e of the rows this lane stores: 4 g + 2 (quad % 2) + c, one plane 2 quad + c (paired: at the end) */
 	float unscale[groups][TC_MOE_LANE_COLUMNS];
 	if constexpr (item_slices == 1) {
 #pragma unroll
 		for (int group = 0; group < groups; group++) {
 #pragma unroll
 			for (int pair = 0; pair < TC_MOE_LANE_COLUMNS; pair++) {
-				const int row = TC_MOE_GROUP_ROWS * group + TC_MOE_LANE_COLUMNS * (quad & 1) + pair;
+				const int row =
+					tc_moe_sum_row<form>(group, quad, pair);
 				const int64_t assignment = __shfl_sync(TC_MOE_FULL_MASK, row_of, row < rows ? row : 0);
 				const int64_t own = (assignment * p.projections + projection_index) * slices;
 				unscale[group][pair] = __ldg(p.unscale + own + slice);
@@ -620,30 +846,62 @@ tc_moe_item(const struct tc_moe_products &p, int projection_index, int slice,
 		for (int j = 0; j < column_tiles; j++)
 			TC_MOE_FETCH(j);
 	}
-	uint2 b_next[groups];
+	b_word b_next[groups];
 #pragma unroll
-	for (int group = 0; group < groups; group++)
-		b_next[group] = b_present[group] ? __ldg(b_source[group]) : make_uint2(0u, 0u);
-	float sums[column_tiles][groups][TC_MOE_MMA_RESULTS];
+	for (int group = 0; group < groups; group++) {
+		if constexpr (integer)
+			b_next[group] =
+				b_present[group] ? __ldg(b_source[group]) : 0u;
+		else
+			b_next[group] = b_present[group] ?
+						__ldg(b_source[group]) :
+						make_uint2(0u, 0u);
+	}
+	sum_type sums[column_tiles][groups][TC_MOE_MMA_RESULTS];
 #pragma unroll
 	for (int j = 0; j < column_tiles; j++)
 #pragma unroll
 		for (int group = 0; group < groups; group++)
 #pragma unroll
 			for (int index = 0; index < TC_MOE_MMA_RESULTS; index++)
-				sums[j][group][index] = 0.0f;
+				sums[j][group][index] = (sum_type)0;
+	/* an INT8 form: this lane's part of its B column's sum of q; I8_SPLIT: the high nibbles' sums (others:
+	 * unused) */
+	int column_sums[groups];
+	sum_type split_sums[split ? column_tiles : 1][groups]
+			   [TC_MOE_MMA_RESULTS];
+	(void)column_sums;
+	(void)split_sums;
+#pragma unroll
+	for (int group = 0; group < groups; group++) {
+		column_sums[group] = 0;
+		if constexpr (split) {
+#pragma unroll
+			for (int j = 0; j < column_tiles; j++)
+#pragma unroll
+				for (int index = 0; index < TC_MOE_MMA_RESULTS;
+				     index++)
+					split_sums[j][group][index] = 0;
+		}
+	}
 	const char *ahead =
 		(const char *)(step + TC_MOE_PREFETCH_STEPS * stride) +
 		min(lane * TC_MOE_PREFETCH_LINE_BYTES, step_bytes - 1);
 #pragma unroll 1
 	for (int k_step = 0; k_step < steps; k_step++) {
 		const bool more = k_step + 1 < steps;
-		uint2 b[groups];
+		b_word b[groups];
 #pragma unroll
 		for (int group = 0; group < groups; group++) {
 			b[group] = b_next[group];
 			if (more && b_present[group])
-				b_next[group] = __ldg(b_source[group] + TC_MOE_STEP_UINT2 * (k_step + 1));
+				b_next[group] =
+					__ldg(b_source[group] +
+					      step_words * (k_step + 1));
+			if constexpr (integer)
+				column_sums[group] = __dp4a(
+					(int)b[group], (int)TC_MOE_BYTE_ONES,
+					column_sums[group]);
 		}
 		if constexpr (load == TC_MOE_LOAD_RING) {
 			asm volatile("cp.async.wait_group %0;" ::"n"(stages - TC_MOE_RING_OPEN_STAGES));
@@ -673,18 +931,47 @@ tc_moe_item(const struct tc_moe_products &p, int projection_index, int slice,
 					TC_MOE_RING_WORDS(j + 1);
 			}
 			uint32_t a[TC_MOE_FRAGMENT_WORDS];
-			tc_moe_fragment<bits_x2>(words[j], window.shift, a);
+			if constexpr (split)
+				tc_moe_a4nx_hash_bytes<bits_x2>(
+					words[j], window.shift,
+					tc_moe_a4nx_mask<bits_x2>(lane), a);
+			else if constexpr (integer)
+				tc_moe_a4nx_bytes<bits_x2>(
+					words[j], window.shift,
+					tc_moe_a4nx_mask<bits_x2>(lane), a);
+			else if constexpr (codebook == EXL3_CODEBOOK_A4NX)
+				tc_moe_a4nx_fragment<bits_x2>(
+					words[j], window.shift,
+					tc_moe_a4nx_mask<bits_x2>(lane), a);
+			else
+				tc_moe_fragment<bits_x2>(words[j], window.shift,
+							 a);
 			if constexpr (load != TC_MOE_LOAD_RING) {
 				if (more)
 					TC_MOE_FETCH(j);
 			}
 #pragma unroll
 			for (int group = 0; group < groups; group++) {
-				float d[TC_MOE_MMA_RESULTS];
-				tc_moe_mma(a, b[group], d);
+				if constexpr (integer) {
+					tc_moe_imma(a[TC_MOE_A0], a[TC_MOE_A1],
+						    b[group], sums[j][group]);
+					if constexpr (split)
+						tc_moe_imma(
+							a[TC_MOE_A2],
+							a[TC_MOE_A3], b[group],
+							split_sums[j][group]);
+				} else {
+					float d[TC_MOE_MMA_RESULTS];
+					tc_moe_mma(a, b[group], d);
 #pragma unroll
-				for (int index = 0; index < TC_MOE_MMA_RESULTS; index++)
-					sums[j][group][index] = __fadd_rn(sums[j][group][index], d[index]);
+					for (int index = 0;
+					     index < TC_MOE_MMA_RESULTS;
+					     index++)
+						sums[j][group][index] =
+							__fadd_rn(sums[j][group]
+								      [index],
+								  d[index]);
+				}
 			}
 		}
 		if constexpr (item_slices == TC_MOE_PAIRED_SLICES) {
@@ -713,12 +1000,32 @@ tc_moe_item(const struct tc_moe_products &p, int projection_index, int slice,
 			}
 		}
 	}
+	/* an INT8 form: each B column's sum of q from its four lanes, this lane's columns 2 quad and 2 quad + 1 */
+	int column_sum[groups][TC_MOE_LANE_COLUMNS];
+	(void)column_sum; /* FP16: unused */
+	if constexpr (integer) {
+#pragma unroll
+		for (int group = 0; group < groups; group++) {
+			int total = column_sums[group];
+#pragma unroll
+			for (int distance = 1; distance < TC_MOE_QUAD_LANES;
+			     distance <<= 1)
+				total += __shfl_xor_sync(TC_MOE_FULL_MASK,
+							 total, distance);
+#pragma unroll
+			for (int pair = 0; pair < TC_MOE_LANE_COLUMNS; pair++)
+				column_sum[group][pair] = __shfl_sync(
+					TC_MOE_FULL_MASK, total,
+					(TC_MOE_LANE_COLUMNS * quad + pair)
+						<< TC_MOE_COLUMN_SHIFT);
+		}
+	}
 	float *const last_output = output + (item_slices - 1) * p.slice_stride + first_tile * TC_MOE_TILE + column;
 #pragma unroll
 	for (int group = 0; group < groups; group++) {
 #pragma unroll
 		for (int pair = 0; pair < TC_MOE_LANE_COLUMNS; pair++) {
-			const int row = TC_MOE_GROUP_ROWS * group + TC_MOE_LANE_COLUMNS * (quad & 1) + pair;
+			const int row = tc_moe_sum_row<form>(group, quad, pair);
 			const int64_t assignment = __shfl_sync(TC_MOE_FULL_MASK, row_of, row < rows ? row : 0);
 			float *const row_output = last_output + assignment * output_stride;
 #pragma unroll
@@ -726,13 +1033,60 @@ tc_moe_item(const struct tc_moe_products &p, int projection_index, int slice,
 #pragma unroll
 				for (int half = 0; half < TC_MOE_OUTPUT_HALVES; half++) {
 					const int index = TC_MOE_LANE_COLUMNS * half + pair;
-					const float low = __shfl_xor_sync(TC_MOE_FULL_MASK, sums[j][group][index],
-									  TC_MOE_LO_PARTNER);
-					if (quad < TC_MOE_HI_QUADS && row < rows)
-						row_output[j * TC_MOE_TILE +
-							   TC_MOE_HALF_OUTPUTS *
-								   half] =
-							__fmul_rn(
+					if constexpr (integer) {
+						float *const at =
+							row_output +
+							j * TC_MOE_TILE +
+							TC_MOE_HALF_OUTPUTS *
+								half;
+						int value =
+							sums[j][group][index] -
+							TC_MOE_A4NX_VALUE_OFFSET *
+								column_sum[group]
+									  [pair];
+						/* I8_SPLIT: the hashes' bytes less 15 times their high nibbles */
+						if constexpr (split)
+							value -=
+								TC_MOE_A4NX_VALUE_OFFSET *
+								(split_sums
+									 [j]
+									 [group]
+									 [index] /
+								 TC_MOE_HIGH_NIBBLE_SCALE);
+						if constexpr (one_plane) {
+							if (row < rows)
+								*at = __fmul_rn(
+									__fmul_rn(
+										__int2float_rn(
+											value),
+										unscale[group]
+										       [pair]),
+									stored_scale);
+						} else {
+							const int low = __shfl_xor_sync(
+								TC_MOE_FULL_MASK,
+								value,
+								TC_MOE_LO_PARTNER);
+							if (quad < TC_MOE_HI_QUADS &&
+							    row < rows)
+								*at = __fmul_rn(
+									__fmul_rn(
+										__int2float_rn(
+											TC_MOE_I8X2_SECOND *
+												value +
+											low),
+										unscale[group]
+										       [pair]),
+									stored_scale);
+						}
+					} else {
+						const float low = __shfl_xor_sync(
+							TC_MOE_FULL_MASK,
+							sums[j][group][index],
+							TC_MOE_LO_PARTNER);
+						if (quad < TC_MOE_HI_QUADS &&
+						    row < rows) {
+							const float value = __fmul_rn(
 								__fadd_rn(
 									sums[j]
 									    [group]
@@ -740,6 +1094,16 @@ tc_moe_item(const struct tc_moe_products &p, int projection_index, int slice,
 									low),
 								unscale[group]
 								       [pair]);
+							row_output[j * TC_MOE_TILE +
+								   TC_MOE_HALF_OUTPUTS *
+									   half] =
+								codebook == EXL3_CODEBOOK_A4NX ?
+									__fmul_rn(
+										value,
+										stored_scale) :
+									value;
+						}
+					}
 				}
 			}
 		}
@@ -763,10 +1127,21 @@ tc_moe_item(const struct tc_moe_products &p, int projection_index, int slice,
 					for (int half = 0; half < TC_MOE_OUTPUT_HALVES; half++) {
 						const int value = (j * groups + group) * TC_MOE_MMA_RESULTS +
 								  TC_MOE_LANE_COLUMNS * half + pair;
-						if (quad < TC_MOE_HI_QUADS && row < rows)
-							row_output[j * TC_MOE_TILE + TC_MOE_HALF_OUTPUTS * half] =
-								__fmul_rn(own_stash[value * TC_MOE_STASH_LANES],
-									  first_unscale);
+						if (quad < TC_MOE_HI_QUADS &&
+						    row < rows) {
+							const float scaled = __fmul_rn(
+								own_stash[value *
+									  TC_MOE_STASH_LANES],
+								first_unscale);
+							row_output[j * TC_MOE_TILE +
+								   TC_MOE_HALF_OUTPUTS *
+									   half] =
+								codebook == EXL3_CODEBOOK_A4NX ?
+									__fmul_rn(
+										scaled,
+										stored_scale) :
+									scaled;
+						}
 					}
 				}
 			}
@@ -778,17 +1153,20 @@ tc_moe_item(const struct tc_moe_products &p, int projection_index, int slice,
  * The partials load TC_MOE_ACTIVATION_CHUNK slices at a time (a chunk's loads in flight together, summed after it
  * lands: the same additions in the same order; slice 0 is taken as it is, the later ones added). mixed
  * (--exl3_expert_rotation): the expert is `width` wide (at most intermediate, the row stride); a block past it reads
- * nothing and gives zeros, so the row peak and the values of its own blocks are a call's at its width. */
+ * nothing and gives zeros, so the row peak and the values of its own blocks are a call's at its width. An INT8 form:
+ * the down operand's bytes and step (tc_moe_store_bytes) of the row's peak. */
 __device__ __forceinline__ double tc_moe_silu(double gate)
 {
 	return gate / __dadd_rn(1.0, exp(-gate));
 }
 
-template <int slices, int row_blocks, bool mixed = false>
-__device__ __forceinline__ void
-tc_moe_activate_pair(int64_t pair, int64_t intermediate, const float *gate, const float *up, int64_t slice_stride,
-		     const __half *gate_svh, const __half *up_svh, const __half *down_suh, __half *down_halves,
-		     float *down_unscale, int down_slices, double limit, int64_t width = 0)
+template <int slices, int row_blocks, bool mixed = false,
+	  int form = EXL3_TC_FORM_F16>
+__device__ __forceinline__ void tc_moe_activate_pair(
+	int64_t pair, int64_t intermediate, const float *gate, const float *up,
+	int64_t slice_stride, const __half *gate_svh, const __half *up_svh,
+	const __half *down_suh, __half *down_halves, float *down_unscale,
+	int down_slices, double limit, int64_t width = 0)
 {
 	constexpr int chunk = slices < TC_MOE_ACTIVATION_CHUNK ? slices : TC_MOE_ACTIVATION_CHUNK;
 	static_assert(slices % chunk == 0, "whole chunks of slices");
@@ -870,10 +1248,21 @@ tc_moe_activate_pair(int64_t pair, int64_t intermediate, const float *gate, cons
 		row_peak = fmaxf(row_peak, warp_peaks[warp]);
 	const int exponent = tc_moe_exponent(row_peak);
 	__half *high = down_halves + pair * TC_MOE_HI_LO_ROWS * intermediate;
-	tc_moe_store_halves(rounded, lane, block * TC_MOE_TRANSFORM, exponent, high, high + intermediate);
+	if constexpr (form == EXL3_TC_FORM_F16)
+		tc_moe_store_halves(rounded, lane, block * TC_MOE_TRANSFORM,
+				    exponent, high, high + intermediate);
+	else
+		tc_moe_store_bytes<form>(rounded, lane,
+					 block * TC_MOE_TRANSFORM,
+					 tc_moe_int8_inverse(row_peak), high,
+					 high + intermediate);
 	if (block == 0 && lane < down_slices)
 		down_unscale[pair * down_slices + lane] =
-			__uint_as_float((uint32_t)(TC_MOE_FLOAT_BIAS - exponent) << TC_MOE_MANTISSA_BITS);
+			form == EXL3_TC_FORM_F16 ?
+				__uint_as_float(
+					(uint32_t)(TC_MOE_FLOAT_BIAS - exponent)
+					<< TC_MOE_MANTISSA_BITS) :
+				tc_moe_int8_step<form>(row_peak);
 	__syncthreads();
 }
 

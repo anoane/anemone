@@ -88,7 +88,7 @@
 	"layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; " \
 	"layers 29..39: card 4; head: card 4; draft head: card 4"
 #define DUMP_MOST_PROGRAMS 96u
-#define DUMP_MOST_CASES 64u
+#define DUMP_MOST_CASES 96u /* the axis cases and the knob cases, with room */
 #define DUMP_NO_CARD UINT32_MAX
 #define DUMP_CASE_OPTION "--case="
 #define DUMP_BATCH_SLOTS \
@@ -450,7 +450,7 @@ static void plan_dump(const char *label, uint32_t index,
 	PUT(own, own_plan->embedding_card);
 	PUT(own, own_plan->result_card);
 	PUT(own, own_plan->card_count);
-	PUT(own, own_plan->reserved_zero);
+	PUT(own, own_plan->pool_records);
 	PUT(own, own_plan->chunk_attention_arrays);
 	canonical_section(own, "plan_scalars", DUMP_NO_CARD);
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++)
@@ -1181,8 +1181,7 @@ static uint32_t axis_cases(struct dump_case *cases, uint32_t capacity,
 			       strcmp(other->settings, own->settings) == 0 &&
 			       strcmp(other->serve_settings,
 				      own->serve_settings) == 0 &&
-			       other->serve_slots_exactly ==
-				       own->serve_slots_exactly;
+			       other->serve_slots_most == own->serve_slots_most;
 		}
 		if (seen)
 			continue;
@@ -1213,7 +1212,7 @@ static uint32_t axis_cases(struct dump_case *cases, uint32_t capacity,
 				       own->value[axis]);
 			made->options[axis + 1u] = words[count][axis + 1u];
 		}
-		if (own->serve_slots_exactly != 0)
+		if (own->serve_slots_most != 0)
 			made->options[AXIS_COUNT + 1u] = DUMP_BATCH_SLOTS;
 		count++;
 	}

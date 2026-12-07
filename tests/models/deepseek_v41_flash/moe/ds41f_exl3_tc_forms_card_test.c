@@ -14,7 +14,9 @@
  * then the whole-row calls as graphs, sampled in turn on the card's clock (card_timing.h): microseconds a call of the
  * short forms against the paired and against the default forms (TIME lines), and each of the five launches alone
  * against its paired and default counterpart (LAUNCH lines: the same workspace, each launch's inputs in place).
- * Rows 8 (a C1 step's call), 16, 24, 32 and 48; intermediate 640 and 512; K3. It needs the cards free (gpu_run).
+ * Rows 8 (a C1 step's call), 16, 24, 32 and 48; intermediate 640 and 512; K3; then the A4NX codebook's entries
+ * (exl3_storage.h: the same random words read as A4NX states) at 8 and 48 rows of 640 columns, against their own thin
+ * reference, and timed. It needs the cards free (gpu_run).
  */
 #include <inttypes.h>
 #include <stdbool.h>
@@ -25,6 +27,7 @@
 
 #include "engine/backend/backend_seam.h"
 #include "engine/library/exl3/exl3_tc.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "engine/library/block_scaled_linear/linear_records.h"
@@ -74,9 +77,16 @@ enum { SHORT_FORM, PAIRED_FORM, DEFAULT_FORM };
 
 struct test_case {
     uint32_t rows, inner;
+    uint32_t codebook; /* enum exl3_codebook */
 };
 /* 8 rows: a C1 step's call (the thin reference is the call itself; the paired forms against it) */
-static const struct test_case cases[] = {{8, 640}, {8, 512}, {16, 640}, {24, 640}, {32, 640}, {48, 640}, {48, 512}};
+static const struct test_case cases[] = {
+	{ 8, 640, EXL3_CODEBOOK_MUL1 },	 { 8, 512, EXL3_CODEBOOK_MUL1 },
+	{ 16, 640, EXL3_CODEBOOK_MUL1 }, { 24, 640, EXL3_CODEBOOK_MUL1 },
+	{ 32, 640, EXL3_CODEBOOK_MUL1 }, { 48, 640, EXL3_CODEBOOK_MUL1 },
+	{ 48, 512, EXL3_CODEBOOK_MUL1 }, { 8, 640, EXL3_CODEBOOK_A4NX },
+	{ 48, 640, EXL3_CODEBOOK_A4NX }
+};
 
 static uint64_t matrix_bytes(uint64_t input, uint64_t output)
 {
@@ -154,7 +164,7 @@ static void jobs_fill(struct expert_job_record *jobs, uint32_t capacity,
 		at->route_weight[at->row_count] = weights[first + row][slot];
                 at->row_count++;
             }
-        if (jobs[job].row_count != 0)
+        if (job < capacity && jobs[job].row_count != 0)
             job++;
     }
 }
@@ -172,27 +182,29 @@ static uint32_t rows_unlike(const float *candidate, const float *reference, uint
 
 static bool case_run(struct test_linear_card *card, const struct test_case *test, uint64_t stream)
 {
-    test_linear_context("rows %u, intermediate %u", test->rows, test->inner);
-    test_linear_card_clear(card);
-    const uint64_t gate_up = matrix_bytes(HIDDEN, test->inner);
-    const uint64_t expert =
-	    DOWN_MATRIX * gate_up + matrix_bytes(test->inner, HIDDEN);
-    uint64_t sets[EXPERT_SETS];
-    for (uint32_t set = 0; set < EXPERT_SETS; set++) {
-	    const struct linear_range range =
-		    test_linear_card_weights(card, expert);
-	    unsigned char *const stored =
-		    test_linear_card_writable(card, range);
-	    if (stored == NULL)
-		    return test_linear_expect(false, "room for the experts");
-	    sets[set] = range.byte_offset;
-	    const uint64_t base =
-		    stream * STREAM_STRIDE + (uint64_t)(set * DS41F_EXPERT_MATRICES);
-	    matrix_fill(stored, HIDDEN, test->inner, base);
-	    matrix_fill(stored + gate_up, HIDDEN, test->inner, base + 1u);
-	    matrix_fill(stored + DOWN_MATRIX * gate_up, test->inner, HIDDEN,
-			base + DOWN_MATRIX);
-    }
+	test_linear_context("rows %u, intermediate %u, codebook %u", test->rows,
+			    test->inner, test->codebook);
+	test_linear_card_clear(card);
+	const uint64_t gate_up = matrix_bytes(HIDDEN, test->inner);
+	const uint64_t expert =
+		DOWN_MATRIX * gate_up + matrix_bytes(test->inner, HIDDEN);
+	uint64_t sets[EXPERT_SETS];
+	for (uint32_t set = 0; set < EXPERT_SETS; set++) {
+		const struct linear_range range =
+			test_linear_card_weights(card, expert);
+		unsigned char *const stored =
+			test_linear_card_writable(card, range);
+		if (stored == NULL)
+			return test_linear_expect(false,
+						  "room for the experts");
+		sets[set] = range.byte_offset;
+		const uint64_t base = stream * STREAM_STRIDE +
+				      (uint64_t)(set * DS41F_EXPERT_MATRICES);
+		matrix_fill(stored, HIDDEN, test->inner, base);
+		matrix_fill(stored + gate_up, HIDDEN, test->inner, base + 1u);
+		matrix_fill(stored + DOWN_MATRIX * gate_up, test->inner, HIDDEN,
+			    base + DOWN_MATRIX);
+	}
     static uint32_t picks[MOST_ROWS][PAIRS];
     static float weights[MOST_ROWS][PAIRS];
     static struct expert_job_record whole_jobs[MOST_ROWS * PAIRS],
@@ -227,6 +239,8 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
         passed = test_linear_card_put(card, slab_job_ranges[slab], 0, slab_jobs, sizeof(*slab_jobs) * slab_capacity);
     }
     passed = passed && test_linear_card_load(card);
+    /* the case's codebook, FP16 (exl3_tc.h's entries) */
+    const struct exl3_tc_entries entries = { test->codebook, EXL3_TC_FORM_F16 };
     /* the thin reference: each slab's own 8-row call (the short forms by its pairs), its rows into the reference */
     for (uint32_t slab = 0; slab < slabs && passed; slab++) {
 	    const struct exl3_tc_record thin = {
@@ -246,10 +260,10 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 	    };
 	    struct kernel_launch launches[EXL3_TC_LAUNCHES];
 	    passed = test_linear_expect_status(
-			     exl3_tc_prepare(&thin, &exl3_moe_geometry,
-					     card->arena_byte_count,
-					     &backend_cuda_value, card->card,
-					     launches),
+			     exl3_tc_prepare_entries(
+				     &thin, entries, EXL3_TC_DEFAULT_FORMS,
+				     &exl3_moe_geometry, card->arena_byte_count,
+				     &backend_cuda_value, card->card, launches),
 			     STATUS_OK, "a slab's thin call prepares") &&
 		     test_linear_card_run(card, launches, EXL3_TC_LAUNCHES);
     }
@@ -266,22 +280,16 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 		    .bits_x2 = BITS_X2_SCALE * BITS,
 		    .activation_limit = ACTIVATION_LIMIT
 	    };
-	    const uint64_t bytes = card->arena_byte_count;
 	    passed =
 		    test_linear_expect_status(
-			    form == SHORT_FORM ?
-				    exl3_tc_prepare_short(
-					    &record, &exl3_moe_geometry, bytes,
-					    &backend_cuda_value, card->card,
-					    whole[form]) :
-			    form == PAIRED_FORM ?
-				    exl3_tc_prepare_paired(
-					    &record, &exl3_moe_geometry, bytes,
-					    &backend_cuda_value, card->card,
-					    whole[form]) :
-				    exl3_tc_prepare(&record, &exl3_moe_geometry,
-						    bytes, &backend_cuda_value,
-						    card->card, whole[form]),
+			    exl3_tc_prepare_entries(
+				    &record, entries,
+				    form == SHORT_FORM	? EXL3_TC_SHORT_FORMS :
+				    form == PAIRED_FORM ? EXL3_TC_PAIRED_FORMS :
+							  EXL3_TC_DEFAULT_FORMS,
+				    &exl3_moe_geometry, card->arena_byte_count,
+				    &backend_cuda_value, card->card,
+				    whole[form]),
 			    STATUS_OK, "a whole-row call prepares") &&
 		    test_linear_card_run(card, whole[form], EXL3_TC_LAUNCHES);
     }
@@ -336,12 +344,14 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 		    (void)snprintf(saving, sizeof(saving), "%s_saving",
 				   names[form]);
 		    if (part == 0)
-			    (void)printf("TIME rows=%u intermediate=%u",
-					 test->rows, test->inner);
+			    (void)printf(
+				    "TIME rows=%u intermediate=%u codebook=%u",
+				    test->rows, test->inner, test->codebook);
 		    else
 			    (void)printf(
-				    "LAUNCH rows=%u intermediate=%u launch=%u",
-				    test->rows, test->inner, part - 1u);
+				    "LAUNCH rows=%u intermediate=%u codebook=%u launch=%u",
+				    test->rows, test->inner, test->codebook,
+				    part - 1u);
 		    test_card_timing_print(samples, TIME_SAMPLES, 1.0,
 					   names[SHORT_FORM]);
 		    test_card_timing_print(samples + TIME_SAMPLES, TIME_SAMPLES,

@@ -3,6 +3,7 @@
  * ds41f_tp_stage_plan.c: the TP2 stage plans.
  */
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "ds41f_tp_layer.h"
@@ -479,14 +480,14 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 	return STATUS_OK;
 }
 
-/* The layer's routed-expert width, from the pack: every expert matrix EXL3 of one width (one width a layer:
- * plan->exl3_bits; the pack's open refused a width this build does not decode), or none EXL3. A refusal names the
- * first matrix that breaks it, before anything loads. */
+/* The layer's routed-expert width and codebook, from the pack: every expert matrix EXL3 (mul1 or A4NX) of one width
+ * and one codebook (one each a layer: plan->exl3_bits, plan->exl3_codebook; the pack's open refused a width this build
+ * does not decode), or none EXL3. A refusal names the first matrix that breaks it, before anything loads. */
 MUST_CHECK static result_status
 tp2_stage_exl3_discover(const struct pack_record *pack, uint32_t layer,
-			uint32_t *bits_out)
+			uint32_t *bits_out, uint32_t *codebook_out)
 {
-	uint32_t layer_width = 0;
+	uint32_t layer_width = 0, layer_codebook = EXL3_CODEBOOK_MUL1;
 	for (uint32_t expert = 0; expert < DS41F_EXPERTS; expert++) {
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
 		     matrix++) {
@@ -503,13 +504,28 @@ tp2_stage_exl3_discover(const struct pack_record *pack, uint32_t layer,
 				return STATUS_CORRUPT_PACK;
 			const struct pack_tensor *const tensor =
 				&pack_tensors_of(pack)[found];
+			const bool trellis = exl3_format_is_trellis(
+				(enum weight_format_code)tensor->weight_format);
 			const uint32_t width =
-				tensor->weight_format == WEIGHT_FORMAT_EXL3 ?
-					tensor->bits_per_weight :
-					0u;
-			if (expert == 0 && matrix == 0)
+				trellis ? tensor->bits_per_weight : 0u;
+			const uint32_t codebook =
+				trellis ?
+					exl3_codebook_of_format(
+						(enum weight_format_code)
+							tensor->weight_format) :
+					(uint32_t)EXL3_CODEBOOK_MUL1;
+			if (expert == 0 && matrix == 0) {
 				layer_width = width;
-			else if (width != layer_width) {
+				layer_codebook = codebook;
+			} else if (codebook != layer_codebook) {
+				LOG_ERROR(
+					"%s: EXL3 codebook %" PRIu32
+					" differs from layer %" PRIu32
+					"'s first expert matrix (%" PRIu32
+					"): codebooks within a layer are not supported by this build",
+					name, codebook, layer, layer_codebook);
+				return STATUS_UNSUPPORTED;
+			} else if (width != layer_width) {
 				LOG_ERROR(
 					"%s: stored EXL3 width %" PRIu32
 					" differs from layer %" PRIu32
@@ -522,6 +538,7 @@ tp2_stage_exl3_discover(const struct pack_record *pack, uint32_t layer,
 		}
 	}
 	*bits_out = layer_width;
+	*codebook_out = layer_codebook;
 	return STATUS_OK;
 }
 
@@ -871,6 +888,12 @@ result_status ds41f_tp2_stage_plan_create(
 	status = status == STATUS_OK ?
 			 ds41f_limits_check(&description->limits) :
 			 status;
+	if (status == STATUS_OK && ds41f_attention_pool_fp4 != 0) {
+		LOG_ERROR(
+			"%s: --attention_pool_fp4=1 on a TP split, which keeps FP16 pool entries (PP5 alone)",
+			"the TP2 stage plan");
+		status = STATUS_UNSUPPORTED;
+	}
 	if (status != STATUS_OK)
 		return status;
 	struct ds41f_tp2_stage_plan *const stage =
@@ -1007,7 +1030,8 @@ result_status ds41f_tp2_stage_plan_create(
 		ds41f_layer_prefix_of(layer, prefix);
 		if (layer < DS41F_LAYERS) {
 			status = tp2_stage_exl3_discover(
-				pack, layer, &model->exl3_bits[layer]);
+				pack, layer, &model->exl3_bits[layer],
+				&model->exl3_codebook[layer]);
 			if (status == STATUS_OK &&
 			    ((model->exl3_bits[layer] != 0) !=
 			     description->exl3_all_targets))
@@ -1095,7 +1119,11 @@ result_status ds41f_tp2_stage_plan_create(
 				struct ds41f_tensor_rule rule =
 					ds41f_expert_rules[matrix];
 				if (model->exl3_bits[layer] != 0) {
-					rule.weight_format = WEIGHT_FORMAT_EXL3;
+					rule.weight_format =
+						model->exl3_codebook[layer] ==
+								EXL3_CODEBOOK_A4NX ?
+							WEIGHT_FORMAT_EXL3_A4NX :
+							WEIGHT_FORMAT_EXL3;
 					rule.bits_per_weight =
 						model->exl3_bits[layer];
 				}

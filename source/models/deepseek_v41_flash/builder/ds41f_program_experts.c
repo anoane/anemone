@@ -222,7 +222,10 @@ routed_of(const struct ds41f_builder *b, uint32_t layer, uint32_t job_count,
 		}
 	}
 	if (b->plan->exl3_bits[layer] != 0) {
-		experts_out->weight_format = WEIGHT_FORMAT_EXL3;
+		experts_out->weight_format =
+			b->plan->exl3_codebook[layer] == EXL3_CODEBOOK_A4NX ?
+				WEIGHT_FORMAT_EXL3_A4NX :
+				WEIGHT_FORMAT_EXL3;
 		experts_out->gate_up_shape.bits_per_weight =
 			b->plan->exl3_bits[layer];
 		experts_out->down_shape.bits_per_weight =
@@ -629,7 +632,8 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 		.pairs_per_row = experts->pairs_per_row,
 		.job_count = experts->job_count,
 		.bits_per_weight = b->plan->exl3_bits[layer],
-		.activation_limit = SWIGLU_LIMIT
+		.activation_limit = SWIGLU_LIMIT,
+		.codebook = b->plan->exl3_codebook[layer]
 	};
 	if (b->tensor_layer == NULL || !b->tensor_layer->exact_output_shards) {
 		/* Optional inner sharding changes the local K chain; the later BF16 ring sums full-output
@@ -645,6 +649,22 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 		const uint32_t intermediate =
 			rotation != 0 ? DS41F_EXL3_TC_MIXED_WIDTH :
 					experts->gate_up_shape.output_size;
+		/* the layer's codebook chooses the TC and TCP entries (exl3_tc.h), the FP16 form */
+		const struct exl3_tc_entries entries = {
+			b->plan->exl3_codebook[layer], EXL3_TC_FORM_F16
+		};
+		/* the decode TC MoE's B operand: --exl3_tc_form (TP4_EXL3's stage description) on an A4NX layer without
+		 * rotation, the INT8 forms' scope (exl3_tc.c); FP16 elsewhere */
+		const struct exl3_tc_entries tc_entries = {
+			entries.codebook,
+			b->tp_description == NULL ||
+					entries.codebook !=
+						EXL3_CODEBOOK_A4NX ||
+					rotation != 0 ?
+				EXL3_TC_FORM_F16 :
+				b->tp_description->stages[b->card]
+					->description.tc_form
+		};
 		if (b->tensor_layer != NULL && b->tensor_layer->exl3_tc_moe &&
 		    b->rows <= ds41f_tc_most_rows(b)) {
 			/* exl3_tc_moe: GNmac's tensor-core routed experts from the job table, each row's route-weighted
@@ -688,28 +708,27 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 						experts->pairs_per_row !=
 							DS41F_EXL3_TC_PAIRS_PER_ROW ?
 					STATUS_INVALID_ARGUMENT :
-				ds41f_batch_thin_bits_of(b) &&
-						b->batch_tc_paired != 0 &&
-						b->rows >= b->batch_tc_paired ?
-					/* the short forms' partials, two slices an item */
-					exl3_tc_prepare_paired(
-						&tc, &exl3_moe_geometry,
-						b->arena, b->backend,
-						b->cards[b->card],
-						tc_launches) :
-					ds41f_batch_thin_bits_of(
-						b) ? /* the short forms at every row count: each row the thin steps'
-						      * sums */
-						exl3_tc_prepare_short(
-							&tc, &exl3_moe_geometry,
-							b->arena, b->backend,
-							b->cards[b->card],
-							tc_launches) :
-						exl3_tc_prepare(
-							&tc, &exl3_moe_geometry,
-							b->arena, b->backend,
-							b->cards[b->card],
-							tc_launches);
+					exl3_tc_prepare_entries(
+						&tc, tc_entries,
+						/* an INT8 form's products are never paired: its short forms */
+						ds41f_batch_thin_bits_of(b) &&
+								tc_entries.form ==
+									EXL3_TC_FORM_F16 &&
+								b->batch_tc_paired !=
+									0 &&
+								b->rows >=
+									b->batch_tc_paired ?
+							/* the short forms' partials, two slices an item */
+							EXL3_TC_PAIRED_FORMS :
+							ds41f_batch_thin_bits_of(
+								b) ?
+							/* the short forms at every row count: each row the thin
+							 * steps' sums */
+								EXL3_TC_SHORT_FORMS :
+								EXL3_TC_DEFAULT_FORMS,
+						&exl3_moe_geometry, b->arena,
+						b->backend, b->cards[b->card],
+						tc_launches);
 			/* A persistent warp owns complete product items: the grid changes their assignment, never their
              * arithmetic. Restrict the override to decode programs; the prefill TC geometry stays independent. */
 			const uint32_t product_blocks =
@@ -791,12 +810,12 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 							DS41F_EXL3_TC_PAIRS_PER_ROW,
 							DS41F_EXL3_TCP_ROUTE_EXPERTS) ?
 					STATUS_INVALID_ARGUMENT :
-					exl3_tcp_prepare(&tcp,
-							 &exl3_moe_geometry,
-							 b->arena, b->backend,
-							 b->cards[b->card],
-							 tcp_launches,
-							 &tcp_count);
+					exl3_tcp_prepare_entries(
+						&tcp, entries,
+						EXL3_TCP_DEFAULT_FORM,
+						&exl3_moe_geometry, b->arena,
+						b->backend, b->cards[b->card],
+						tcp_launches, &tcp_count);
 			/* mode 7: the route, gate/up and retile, then the halves' parts (exl3_tc_records.h) */
 			const uint32_t front =
 				tcp.half_rows != 0 ?

@@ -98,6 +98,7 @@ struct ds41f_tp2_model_description {
 	bool pool_gather; /* a pooled source layer's compressor products quartered and gathered (ds41f_tp_stage.h) */
 	bool router_first_whole; /* the first half's router on every rank, not gathered (ds41f_tp_stage.h) */
 	bool tcp_two_blocks; /* the prefill TC MoE's GEMMs at two blocks a multiprocessor (ds41f_tp_stage.h) */
+	uint32_t tc_form; /* the decode TC MoE's B operand (ds41f_tp_stage.h) */
 	bool queries_piece; /* a wide program's queries over each piece with wq_b, not a span at a time
 			       (ds41f_tp_stage.h) */
 	bool index_span; /* a chunk's index scans over spans of rows, not a slab at a time (ds41f_tp_stage.h) */

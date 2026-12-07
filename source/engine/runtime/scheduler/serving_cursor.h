@@ -46,6 +46,7 @@ struct command_cursor {
 	struct session_clone_command clone;
 	uint64_t clone_submitted_ns;
 	uint64_t admitted; /* the command's turn in the order commands came (scheduler.c's prompt_head) */
+	uint64_t head_chunk_turn; /* the turn of this command's last head chunk under a shortest order; 0: none yet */
 	/* draft_session_acceptance: this command's reached device drafts, matched and expected by the table, decayed;
 	 * and their decayed count */
 	double session_hits, session_expected, session_reached;

@@ -722,11 +722,15 @@ __device__ __forceinline__ void tcp_down_row(float *gate_row, const float *up_ro
  * is N (gate/up) or K (down) wide or 128 narrower; a narrow gate/up expert's trellis rows hold its own column tiles and
  * its column blocks past its width exit, a narrow down expert runs its own K chunks (the operand rows keep K's layout).
  */
-template <int K, int N, int projections, int first_projection, int tiles_per_warp, int bits_x2,
-	  bool mixed_widths = false, bool partial_columns = false, bool two_blocks = false>
+template <int K, int N, int projections, int first_projection,
+	  int tiles_per_warp, int bits_x2, bool mixed_widths = false,
+	  bool partial_columns = false, bool two_blocks = false,
+	  int codebook_of_weights = EXL3_CODEBOOK_MUL1>
 struct tcp_shape {
 	static constexpr int k = K, n = N, projection_count = projections, first = first_projection;
 	static constexpr int tpw = tiles_per_warp, bits = bits_x2;
+	/* A4NX: the A fragment of the integer values, each output times EXL3_A4NX_SCALE after its 2^-e */
+	static constexpr int codebook = codebook_of_weights;
 	static constexpr bool mixed = mixed_widths;
 	/* two_blocks (--exl3_tcp_two_blocks): the kernel at two blocks a multiprocessor (128 registers), its k16 steps
 	 * of a K chunk in a loop rather than unrolled (no spill): each output's MMA and add order unchanged */
@@ -755,14 +759,19 @@ struct tcp_shape {
 		      "mixed-width GEMM shape");
 };
 /* two n16 tiles a warp where the intermediate allows (256-column blocks), one at 640 */
-template <int hidden, int intermediate, int bits_x2, int projections, int first, bool mixed = false,
-	  bool two_blocks = false>
-using tcp_gate_up_shape = tcp_shape<hidden, intermediate, projections, first,
-				    (intermediate % TCP_WIDE_BLOCK_COLUMNS == 0 ? TCP_WIDE_TILES : 1), bits_x2,
-				    mixed, false, two_blocks>;
-template <int hidden, int intermediate, int bits_x2, bool mixed = false, bool two_blocks = false>
+template <int hidden, int intermediate, int bits_x2, int projections, int first,
+	  bool mixed = false, bool two_blocks = false,
+	  int codebook = EXL3_CODEBOOK_MUL1>
+using tcp_gate_up_shape =
+	tcp_shape<hidden, intermediate, projections, first,
+		  (intermediate % TCP_WIDE_BLOCK_COLUMNS == 0 ? TCP_WIDE_TILES :
+								1),
+		  bits_x2, mixed, false, two_blocks, codebook>;
+template <int hidden, int intermediate, int bits_x2, bool mixed = false,
+	  bool two_blocks = false, int codebook = EXL3_CODEBOOK_MUL1>
 using tcp_down_shape =
-	tcp_shape<intermediate, hidden, 1, TCP_DOWN_PROJECTION, TCP_WIDE_TILES, bits_x2, mixed, false, two_blocks>;
+	tcp_shape<intermediate, hidden, 1, TCP_DOWN_PROJECTION, TCP_WIDE_TILES,
+		  bits_x2, mixed, false, two_blocks, codebook>;
 
 struct tcp_gemm {
 	const int32_t *table;
@@ -827,7 +836,7 @@ __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t 
 {
 	const int chunks = shape::mixed ? tile_chunks : shape::chunks; /* a mixed down tile's own K chunks */
 	constexpr int tpw = shape::tpw;
-	typedef tc_moe_ring<shape::bits> ring;
+	typedef tc_moe_ring<shape::bits, shape::codebook> ring;
 	const int lane = threadIdx.x & TC_MOE_LANE_MASK, warp = threadIdx.x >> TC_MOE_WARP_SHIFT;
 	float sum[tpw][groups][TC_MOE_MMA_RESULTS];
 #pragma unroll
@@ -847,7 +856,7 @@ __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t 
 	uint32_t word_lane[ring::load_words];
 	int shift;
 	{
-		const tc_moe_window<shape::bits> window(lane);
+		const tc_moe_window<shape::bits, shape::codebook> window(lane);
 		shift = window.shift;
 #pragma unroll
 		for (int index = 0; index < ring::load_words; index++)
@@ -876,7 +885,17 @@ __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t 
 					words[index] = tcp_lds32(word_lane[index] + read +
 								 step * (shape::block_tiles * shape::tile_bytes) +
 								 j * shape::tile_bytes);
-				tc_moe_fragment<shape::bits>(words, shift, a[j]);
+				if constexpr (shape::codebook ==
+					      EXL3_CODEBOOK_A4NX) {
+					tc_moe_a4nx_fragment<shape::bits>(
+						words, shift,
+						tc_moe_a4nx_mask<shape::bits>(
+							lane),
+						a[j]);
+				} else {
+					tc_moe_fragment<shape::bits>(
+						words, shift, a[j]);
+				}
 			}
 			const uint32_t b_source =
 				b_lane + read + ((swizzle ^ (TCP_STEP_VECTORS * step)) * TCP_VECTOR_BYTES) +
@@ -936,9 +955,32 @@ __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t 
 							     p.out_projection +
 						     position * shape::n +
 						     column;
-					out[0] = __fmul_rn(sum[j][group][pair], scale);
-					out[TC_MOE_HALF_OUTPUTS] =
-						__fmul_rn(sum[j][group][TC_MOE_LANE_COLUMNS + pair], scale);
+					/* each store as mul1's code has it (4823caa8's instructions), A4NX's times its
+					 * scale */
+					if constexpr (shape::codebook ==
+						      EXL3_CODEBOOK_A4NX) {
+						out[0] = __fmul_rn(
+							__fmul_rn(sum[j][group]
+								     [pair],
+								  scale),
+							EXL3_A4NX_SCALE);
+						out[TC_MOE_HALF_OUTPUTS] = __fmul_rn(
+							__fmul_rn(
+								sum[j][group]
+								   [TC_MOE_LANE_COLUMNS +
+								    pair],
+								scale),
+							EXL3_A4NX_SCALE);
+					} else {
+						out[0] = __fmul_rn(
+							sum[j][group][pair],
+							scale);
+						out[TC_MOE_HALF_OUTPUTS] = __fmul_rn(
+							sum[j][group]
+							   [TC_MOE_LANE_COLUMNS +
+							    pair],
+							scale);
+					}
 				}
 			}
 		}

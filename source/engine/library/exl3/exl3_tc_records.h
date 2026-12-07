@@ -3,9 +3,10 @@
  * rank's intermediate slice: the native rewrite of GNmac's MoE (Morrowmake's `moe_out_v2_try`, Curtis's tc-moe shape,
  * GNmac's kernel_exl3_tc_moe.cuh), selected by --exl3_tc_moe (GNmac numerics, default off). Every result
  * is the original's arithmetic: m16n8k16 FP16 MMAs on exactly decoded weights against a hi/lo FP16 split of the
- * scaled activations, FP64 input, activation and combine transforms, fixed order, a row never depending on another.
- * A model's module (sm_80 only). Five launches a layer (exl3_tc.c): operands (block 0 counts the
- * jobs and lays out each pair's down transform and weight), gate/up products, activation, down products, combine. */
+ * scaled activations, FP64 input, activation and combine transforms, fixed order, a row never depending on another
+ * (the experimental INT8 forms: INT8 activations, enum exl3_tc_form). A model's module (sm_80 only). Five
+ * launches a layer (exl3_tc.c): operands (block 0 counts the jobs and lays out each pair's down transform and weight),
+ * gate/up products, activation, down products, combine. */
 #ifndef EXL3_TC_RECORDS_H
 #define EXL3_TC_RECORDS_H
 #include <stdint.h>
@@ -51,6 +52,28 @@ struct exl3_tc_record {
 	 * join) */
 	uint32_t shared_sum;
 	uint64_t shared_offset;
+};
+/* A call's codebook and B operand form choose its entries, outside the records (exl3_tc.h struct exl3_tc_entries):
+ * the records' bytes are 4823caa8's, so that mul1's entries keep their instructions. */
+
+/* The products' B operand (exl3_tc_entries.form): the original's FP16 hi/lo, or an experimental INT8 form of the A4NX
+ * codebook's base forms (no rotation, not paired; no knob or axis names one yet). An INT8 form's operand rows hold,
+ * in the hi/lo rows' place and lane order, signed bytes: q = rint(v x 127 / peak) of each value v over its scale
+ * group's (gate/up) or row's (down) peak, at most 127 in magnitude, and the 2^-e slot its step (peak / 127 a plane).
+ * Its products are m16n8k16 u8 x s8 MMAs of the A4NX values plus 15 (s32 sums over a K slice, exact), less 15 times
+ * the slice's sum of q, then times the step and EXL3_A4NX_SCALE. */
+enum exl3_tc_form {
+	EXL3_TC_FORM_F16 = 0,
+	/* two planes, the hi and lo rows' places: q and q2 = rint(254 (v x 127 / peak - q)); the step peak / 127 / 254,
+	 * the sums 254 S + S2 */
+	EXL3_TC_FORM_I8X2 = 1,
+	/* one plane in the hi row's place, 8 rows a B tile (one MMA where the hi/lo forms take two); the step
+	 * peak / 127 */
+	EXL3_TC_FORM_I8 = 2,
+	/* I8's operands; the products two MMAs a tile of the hashes' bytes (16 hi + lo) and high nibbles (16 hi) as
+	 * they are, less decode work: I8's sums exactly, bit for bit */
+	EXL3_TC_FORM_I8_SPLIT = 3,
+	EXL3_TC_FORMS = 4
 };
 
 /* The layout functions serve the host's preparation and the kernels alike. */

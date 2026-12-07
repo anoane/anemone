@@ -17,6 +17,7 @@
 #include "common/hooks.h"
 #include "engine/engram/engram_disk.h"
 #include "engine/program/numerics.h"
+#include "engine/library/exl3/exl3_tc_records.h"
 #include "engine/topology/gpu_splits.h"
 #include "ds41f_tp_model.h"
 #include "ds41f_tp_peer.h"
@@ -43,7 +44,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		    uint32_t *unit_homes, struct ds41f_tp2_model **model_out)
 {
 	const struct engine_option_values *const values = request->values;
-	const bool exl3 = values->split == GPU_SPLIT_TP4_EXL3;
+	const bool exl3 = gpu_split_tp4_exl3_engine(values->split);
 	if (request->card_count !=
 		    (exl3 ? DS41F_TP4_RANKS : DS41F_TP2_PROGRAM_CARDS) ||
 	    unit_homes == NULL)
@@ -95,6 +96,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.pool_gather = exl3 && ds41f_tp_pool_gather != 0,
 		.router_first_whole = exl3 && ds41f_tp_router_first_whole != 0,
 		.tcp_two_blocks = exl3 && ds41f_exl3_tcp_two_blocks != 0,
+		.tc_form = exl3 ? ds41f_exl3_tc_form : EXL3_TC_FORM_F16,
 		.queries_piece = exl3 && ds41f_tp_queries_piece != 0,
 		.index_span = exl3 && ds41f_tp_index_span != 0,
 		.core_compact_halves = exl3 &&

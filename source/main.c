@@ -19,6 +19,7 @@ int main(int argument_count, char **arguments)
 			    stderr);
 		return PROGRAM_WRONG_USAGE;
 	}
+	batch_oracle_start(argument_count, arguments, &expanded);
 	const int status =
 		run_program(expanded.count, expanded.values, &expanded);
 	axis_arguments_free(&expanded);

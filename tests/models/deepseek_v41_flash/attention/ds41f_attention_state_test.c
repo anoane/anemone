@@ -67,6 +67,9 @@
 #define ROTATION_ROW 768ull
 #define QUERY_RANK_ROW 2560ull
 #define STATE_ROW 1024ull
+#define POOL_RECORD \
+	288ull /* a pool entry's FP4 record (--attention_pool_fp4) */
+#define RECORD_FORMS 2u /* the pools' FP16 entries and their FP4 records */
 #define RING_SESSION 4194304ull                 /* 4,096 slots of 1,024 bytes */
 #define INDEX_ROW 8192ull
 #define FLOAT_STATE_ROW 2048ull
@@ -95,6 +98,8 @@
 #define HALF_MINUS_SMALLEST 0x8001u
 #define KEY_HALVES 128u
 #define DRAFT_HANDLE_BYTES sizeof(uint32_t)      /* the window's kernel, which ds41f_dspark.h prepares */
+#define RECORDS_HANDLE_BYTES \
+	sizeof(uint32_t) /* compressor_records, ds41f_attention_state_records_prepare's */
 #define WINDOW_DIMS 512u
 #define WINDOW_ROTATION_FLOATS 64u              /* of a row's use: 32 (cos, sin) */
 #define BFLOAT16_ONE 0x3F80u
@@ -129,8 +134,9 @@ static const char *context_text = "";
 static char capture_path[] = "/tmp/anemone_attention_state_test_XXXXXX";
 static int capture_descriptor = -1;
 static int error_stream_descriptor = -1;
-static const struct ds41f_attention_state_kernels made_up_kernels = { 40, 41, 42,
-								43, 44, 45 };
+static const struct ds41f_attention_state_kernels made_up_kernels = {
+	40, 41, 42, 43, 44, 45, 46
+};
 
 static void expect(bool condition, const char *what)
 {
@@ -213,30 +219,50 @@ static uint64_t bytes_of(const struct ds41f_attention_state_description *layer,
     const uint64_t rows = layer->row_count, sessions = layer->session_capacity;
     const uint64_t entries = layer->pool_ratio == 0 ? 0 : layer->context_token_limit / layer->pool_ratio;
     const uint64_t counts[RANGES] = {
-        STEP_BLOCK + STEP_ROW * rows, ROTATION_ROW * rows, QUERY_RANK_ROW * rows, QUERY_RANK_ROW,
-        QUERY_RANK_ROW * rows, STATE_ROW * rows, STATE_ROW, RING_SESSION * sessions,
-        STATE_ROW * HEADS * rows, STATE_ROW * HEADS * rows, INDEX_ROW * rows,
-        INDEX_ROW * rows, STATE_ROW, STATE_ROW * rows, STATE_ROW * entries * sessions, KEY * rows, KEY,
-        KEY * entries * sessions, (layer->pool_ratio == 1 ? STATE_ROW : FLOAT_STATE_ROW) * rows,
-        FLOAT_STATE_ROW * rows, SLOTS_SESSION * sessions};
+	    STEP_BLOCK + STEP_ROW * rows,
+	    ROTATION_ROW * rows,
+	    QUERY_RANK_ROW * rows,
+	    QUERY_RANK_ROW,
+	    QUERY_RANK_ROW * rows,
+	    STATE_ROW * rows,
+	    STATE_ROW,
+	    RING_SESSION * sessions,
+	    STATE_ROW * HEADS * rows,
+	    STATE_ROW * HEADS * rows,
+	    INDEX_ROW * rows,
+	    INDEX_ROW * rows,
+	    STATE_ROW,
+	    STATE_ROW * rows,
+	    (layer->pool_records != 0 ? POOL_RECORD : STATE_ROW) * entries *
+		    sessions,
+	    KEY * rows,
+	    KEY,
+	    KEY * entries * sessions,
+	    (layer->pool_ratio == 1 ? STATE_ROW : FLOAT_STATE_ROW) * rows,
+	    FLOAT_STATE_ROW * rows,
+	    SLOTS_SESSION * sessions
+    };
     return counts[index];
 }
 
-static struct layer_case layer_of(uint32_t theta, uint32_t has_index, uint32_t ratio, uint32_t rows, uint32_t sessions)
+static struct layer_case records_layer_of(uint32_t theta, uint32_t has_index,
+					  uint32_t ratio, uint32_t rows,
+					  uint32_t sessions, uint32_t records)
 {
     static const uint32_t prefixes[] = {10, 12, 19, 21};       /* window only, indexer, ratio 1, ratio 2 */
     struct layer_case layer;
     memset(&layer, 0, sizeof(layer));
-    layer.description =
-	    (struct ds41f_attention_state_description){ .row_count = rows,
-						  .session_capacity = sessions,
-						  .context_token_limit =
-							  CONTEXT,
-						  .theta = theta,
-						  .first_head = 0,
-						  .head_count = HEADS,
-						  .has_index = has_index,
-						  .pool_ratio = ratio };
+    layer.description = (struct ds41f_attention_state_description){
+	    .row_count = rows,
+	    .session_capacity = sessions,
+	    .context_token_limit = CONTEXT,
+	    .theta = theta,
+	    .first_head = 0,
+	    .head_count = HEADS,
+	    .has_index = has_index,
+	    .pool_ratio = ratio,
+	    .pool_records = records
+    };
     layer.range_count = prefixes[ratio != 0 ? 1u + ratio : has_index];
     for (uint32_t index = 0; index < layer.range_count; index++) {
         const uint64_t byte_count = bytes_of(&layer.description, index);
@@ -247,6 +273,13 @@ static struct layer_case layer_of(uint32_t theta, uint32_t has_index, uint32_t r
     layer.arena_byte_count = range_at(&layer.description, layer.range_count - 1u)->byte_offset +
                              range_at(&layer.description, layer.range_count - 1u)->byte_count;
     return layer;
+}
+
+static struct layer_case layer_of(uint32_t theta, uint32_t has_index,
+				  uint32_t ratio, uint32_t rows,
+				  uint32_t sessions)
+{
+	return records_layer_of(theta, has_index, ratio, rows, sessions, 0);
 }
 
 static void expect_launch(const struct kernel_launch *launch, uint32_t kernel,
@@ -321,7 +354,7 @@ static void expect_layer_launches(const struct layer_case *layer,
 		d->pool_norm.byte_offset,
 		d->latent.byte_offset,
 		d->pool.byte_offset,
-		STATE_ROW * entries,
+		(d->pool_records != 0 ? POOL_RECORD : STATE_ROW) * entries,
 		ratio,
 		d->session_capacity,
 		CONTEXT,
@@ -357,8 +390,11 @@ static void expect_layer_launches(const struct layer_case *layer,
 		return;
 	}
 	expect_launch(&launches[DS41F_ATTENTION_STATE_COMPRESSOR],
-		      made_up_kernels.compressor, d->row_count, 1,
-		      DS41F_ATTENTION_STATE_THREADS, &compressor, sizeof(compressor),
+		      d->pool_records != 0 ?
+			      made_up_kernels.compressor_records :
+			      made_up_kernels.compressor,
+		      d->row_count, 1, DS41F_ATTENTION_STATE_THREADS,
+		      &compressor, sizeof(compressor),
 		      "the compressor's launch");
 	expect_launch(&launches[DS41F_ATTENTION_STATE_KEY], made_up_kernels.key,
 		      d->row_count, 1, DS41F_ATTENTION_STATE_THREADS, &key,
@@ -396,34 +432,54 @@ static void test_layers(void)
     static const uint32_t session_counts[] = {1, SESSIONS};
     for (size_t kind = 0; kind < COUNT_OF(kinds); kind++) {
         for (size_t rows = 0; rows < COUNT_OF(row_counts); rows++) {
-            for (size_t sessions = 0; sessions < COUNT_OF(session_counts); sessions++) {
-                struct layer_case layer = layer_of(kinds[kind].theta, kinds[kind].has_index, kinds[kind].pool_ratio,
-                                                   row_counts[rows], session_counts[sessions]);
-		struct kernel_launch launches[DS41F_ATTENTION_STATE_LAUNCH_COUNT];
-		char logged[CAPTURE_CAPACITY];
-                context_text = "a layer of each kind";
-                capture_begin();
-		const result_status status = ds41f_attention_state_prepare(
-			&layer.description, layer.arena_byte_count,
-			&made_up_kernels, launches);
-		capture_end(logged, sizeof(logged));
-		expect(status == STATUS_OK && logged[0] == '\0',
-		       "accepted without a word");
-		if (status == STATUS_OK) {
-			expect_layer_launches(&layer, launches);
+		for (size_t sessions = 0;
+		     sessions < COUNT_OF(session_counts) * RECORD_FORMS;
+		     sessions++) {
+			/* the pools' FP16 entries, then (a layer with a pool) their FP4 records */
+			const uint32_t records =
+				(uint32_t)(sessions / COUNT_OF(session_counts));
+			if (records != 0 && kinds[kind].pool_ratio == 0)
+				continue;
+			struct layer_case layer = records_layer_of(
+				kinds[kind].theta, kinds[kind].has_index,
+				kinds[kind].pool_ratio, row_counts[rows],
+				session_counts[sessions %
+					       COUNT_OF(session_counts)],
+				records);
+			struct kernel_launch
+				launches[DS41F_ATTENTION_STATE_LAUNCH_COUNT];
+			char logged[CAPTURE_CAPACITY];
+			context_text = "a layer of each kind";
+			capture_begin();
+			const result_status status =
+				ds41f_attention_state_prepare(
+					&layer.description,
+					layer.arena_byte_count,
+					&made_up_kernels, launches);
+			capture_end(logged, sizeof(logged));
+			expect(status == STATUS_OK && logged[0] == '\0',
+			       "accepted without a word");
+			if (status == STATUS_OK) {
+				expect_layer_launches(&layer, launches);
+			}
+			for (uint32_t index = 0; index < layer.range_count;
+			     index++) {
+				struct layer_case short_range = layer;
+				range_at(&short_range.description, index)
+					->byte_count -= 1u;
+				context_text = "a range one byte short";
+				layer_refused(
+					&short_range, &made_up_kernels, "holds",
+					"a range one byte short is refused");
+			}
+			struct layer_case short_arena = layer;
+			short_arena.arena_byte_count -= 1u;
+			context_text = "an arena one byte short";
+			layer_refused(&short_arena, &made_up_kernels,
+				      "leaves the arena",
+				      "the last range leaves the arena");
 		}
-		for (uint32_t index = 0; index < layer.range_count; index++) {
-                    struct layer_case short_range = layer;
-                    range_at(&short_range.description, index)->byte_count -= 1u;
-                    context_text = "a range one byte short";
-                    layer_refused(&short_range, &made_up_kernels, "holds", "a range one byte short is refused");
-                }
-                struct layer_case short_arena = layer;
-                short_arena.arena_byte_count -= 1u;
-                context_text = "an arena one byte short";
-                layer_refused(&short_arena, &made_up_kernels, "leaves the arena", "the last range leaves the arena");
-            }
-        }
+	}
     }
     struct layer_case half =
 	    layer_of(1, 1, DS41F_POOLED_RATIO, ROWS_OF_A_FULL_STEP, SESSIONS);
@@ -492,8 +548,23 @@ static void test_layer_refusals(void)
 			      "a kernel of the layer not prepared");
 	}
     layer = base;
-    layer.description.reserved_zero = 1;
-    layer_refused(&layer, &made_up_kernels, "a reserved field", "a reserved field not zero");
+    layer.description.pool_records = RECORD_FORMS;
+    layer_refused(
+	    &layer, &made_up_kernels,
+	    "pool_records 2 of pool ratio 2: 0, or 1 on a layer with a pool",
+	    "pool_records other than 0 or 1");
+    layer = layer_of(1, 1, 0, 1, 1);
+    layer.description.pool_records = 1;
+    layer_refused(
+	    &layer, &made_up_kernels,
+	    "pool_records 1 of pool ratio 0: 0, or 1 on a layer with a pool",
+	    "pool records without a pool");
+    layer = records_layer_of(1, 1, DS41F_POOLED_RATIO, 1, 1, 1);
+    struct ds41f_attention_state_kernels without_records = made_up_kernels;
+    without_records.compressor_records = BACKEND_NO_KERNEL;
+    layer_refused(&layer, &without_records,
+		  DS41F_KERNEL_ATTENTION_COMPRESSOR_RECORDS " is not prepared",
+		  "pool records without their compressor");
     for (size_t index = 0; index < COUNT_OF(member_refusals); index++) {
         const struct member_refusal *const refusal = &member_refusals[index];
         char words[CAPTURE_CAPACITY];
@@ -928,11 +999,27 @@ static void test_kernels(void)
 			       STATUS_OK,
 	       "the kernels are prepared on a card of class 80");
 	uint32_t handles[COUNT_OF(names)];
-	_Static_assert(sizeof(handles) + DRAFT_HANDLE_BYTES == sizeof(kernels),
-		       "a handle per kernel, the draft's");
+	_Static_assert(sizeof(handles) + DRAFT_HANDLE_BYTES +
+				       RECORDS_HANDLE_BYTES ==
+			       sizeof(kernels),
+		       "a handle per kernel, the draft's, the records'");
 	memcpy(handles, &kernels, sizeof(handles));
-	expect(kernels.window == BACKEND_NO_KERNEL,
-	       "the draft's kernel is left unprepared");
+	expect(kernels.window == BACKEND_NO_KERNEL &&
+		       kernels.compressor_records == BACKEND_NO_KERNEL,
+	       "the draft's and the records' kernels are left unprepared");
+	expect(ds41f_attention_state_records_prepare(&test_host_memory_backend,
+						     card,
+						     &kernels) == STATUS_OK &&
+		       kernels.compressor_records == COUNT_OF(names) &&
+		       test_host_memory_backend_kernel_of(
+			       0, kernels.compressor_records, &kernel) &&
+		       strcmp(kernel.kernel_file_name,
+			      DS41F_MODULE_ATTENTION_STATE) == 0 &&
+		       strcmp(kernel.function_name,
+			      DS41F_KERNEL_ATTENTION_COMPRESSOR_RECORDS) == 0 &&
+		       kernel.argument_byte_count ==
+			       DS41F_ATTENTION_COMPRESSOR_ARGUMENT_BYTES,
+	       "the records' compressor of the file, of the compressor's record size, after the others");
 	for (uint32_t index = 0; index < COUNT_OF(names); index++) {
 		const uint32_t handle = handles[index];
 		expect(handle == index &&

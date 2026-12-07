@@ -10,8 +10,11 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -214,6 +217,326 @@ MUST_CHECK static result_status state_dump(enum model_state_dump what,
 			       CARD_WAIT_LIMIT_NANOSECONDS, what, path, stderr);
 }
 
+#define BATCH_AUTO_EXECUTABLE \
+	"/proc/self/exe" /* the rerun's program: this one, whatever path started it */
+#define BATCH_AUTO_WORD_BYTES 64u /* "batch:N:PID" */
+
+/* --- The BATCH fit oracle (concurrency=balanced's auto-batching, cli_axes.c batch_auto). A first run that may take
+ * BATCH forks, in main() before any thread, card, socket or file of the run exists, two children whose parse is
+ * pristine: each expands and parses the command with the split's BATCH set (axis_batch_oracle), one at
+ * AXIS_BATCH_WIDE_SETTING's rows and one at the set's own, runs this program's own steps up to the TP fit with the
+ * cards the parent describes (through a pipe: a child opens no card and no socket and writes to no output of the
+ * parent's) and writes the most sessions BATCH holds. The parent, once its thin fit resolved, reruns with BATCH (an
+ * exec) only where an oracle says BATCH holds at least max(thin, 2), at the wide rows where those hold them: a start
+ * BATCH cannot widen stays in this process. A child whose BATCH expansion or parse is refused answers 0 (BATCH holds
+ * none: thin steps, no rerun). A late, failed or crashed oracle leaves today's path (the exec at the set's rows, then
+ * the BATCH floor's fallback), and a line says so. --- */
+#define BATCH_ORACLE_SLACK_SECONDS \
+	10.0 /* the parent's wait for an answer past its own time from the fork to its thin fit */
+#define ORACLE_STATUS_LINE_BYTES 256u /* a line of /proc/self/status */
+#define ORACLE_DECIMAL_BASE 10
+#define ORACLE_PIPE_ENDS 2 /* a pipe's read and write ends */
+#define ORACLE_MS_PER_SECOND 1000.0
+enum oracle_kind { ORACLE_WIDE, ORACLE_SET, ORACLES };
+struct batch_oracle {
+	pid_t pid; /* the child (parent side), else 0 */
+	int cards_fd,
+		answer_fd; /* the cards' pipe end and the answer's, each side its own */
+};
+static struct batch_oracle oracles[ORACLES] = { { 0, -1, -1 }, { 0, -1, -1 } };
+static struct batch_oracle oracle_self = {
+	0, -1, -1
+}; /* in a child: its own pipe ends */
+static bool oracle_is_child;
+static double oracle_started; /* the fork's monotonic second (parent side) */
+
+/* One thread in this process (Linux: /proc/self/status's Threads line): the fork's precondition. */
+static bool single_threaded(void)
+{
+	FILE *const status = fopen("/proc/self/status", "re");
+	char line[ORACLE_STATUS_LINE_BYTES];
+	long threads = 0;
+	while (status != NULL && fgets(line, sizeof(line), status) != NULL)
+		if (strncmp(line, "Threads:", strlen("Threads:")) == 0)
+			threads = strtol(line + strlen("Threads:"), NULL,
+					 ORACLE_DECIMAL_BASE);
+	if (status != NULL)
+		(void)fclose(status);
+	return threads == 1;
+}
+
+/* A child's descriptors: its standard ones on /dev/null, its two pipe ends, none other of the parent's. */
+static bool oracle_child_descriptors(int cards_in, int answer_out)
+{
+	const int null = open("/dev/null", O_RDWR | O_CLOEXEC);
+	bool ok = null >= 0;
+	for (int standard = STDIN_FILENO; ok && standard <= STDERR_FILENO;
+	     standard++)
+		ok = dup2(null, standard) == standard;
+	DIR *const open_files = opendir("/proc/self/fd");
+	const int listing = open_files != NULL ? dirfd(open_files) : -1;
+	for (struct dirent *entry = open_files != NULL ? readdir(open_files) :
+							 NULL;
+	     ok && entry != NULL; entry = readdir(open_files)) {
+		const int descriptor =
+			(int)strtol(entry->d_name, NULL, ORACLE_DECIMAL_BASE);
+		if (descriptor > STDERR_FILENO && descriptor != cards_in &&
+		    descriptor != answer_out && descriptor != listing)
+			(void)close(descriptor);
+	}
+	if (open_files != NULL)
+		(void)closedir(open_files);
+	return ok && open_files != NULL;
+}
+
+/* Child: its answer (the sessions BATCH holds; 0: none, a refused plan or a refused BATCH set), then its end. */
+static void oracle_answer(uint32_t sessions)
+{
+	const ssize_t written =
+		write(oracle_self.answer_fd, &sessions, sizeof(sessions));
+	_exit(written == (ssize_t)sizeof(sessions) ? PROGRAM_SUCCEEDED :
+						     PROGRAM_FAILED);
+}
+
+/* One child of kind (its pipes made here); false when it could not start (no oracle of that kind). */
+static bool oracle_fork(enum oracle_kind kind, int argument_count,
+			char **arguments)
+{
+	int cards_pipe[ORACLE_PIPE_ENDS] = { -1, -1 },
+	    answer[ORACLE_PIPE_ENDS] = { -1, -1 };
+	const pid_t parent = getpid();
+	const pid_t child = pipe2(cards_pipe, O_CLOEXEC) == 0 &&
+					    pipe2(answer, O_CLOEXEC) == 0 ?
+				    fork() :
+				    -1;
+	if (child == 0) {
+		/* the oracle: dies with its parent; its parse, fit and answer are run_program's own, then _exit */
+		if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 ||
+		    getppid() != parent ||
+		    !oracle_child_descriptors(cards_pipe[0], answer[1]))
+			_exit(PROGRAM_FAILED);
+		oracle_is_child = true;
+		oracle_self =
+			(struct batch_oracle){ 0, cards_pipe[0], answer[1] };
+		axis_batch_oracle(kind == ORACLE_WIDE);
+		struct axis_arguments_record batch = { 0 };
+		/* a refused BATCH set (its expansion or a refusal before the fit) holds none */
+		if (!axis_expand(argument_count, arguments, &batch) ||
+		    run_program(batch.count, batch.values, &batch) ==
+			    PROGRAM_WRONG_USAGE)
+			oracle_answer(0u);
+		_exit(PROGRAM_FAILED); /* no answer: the parent takes today's path */
+	}
+	/* the parent keeps a started child's cards write end and answer read end, nothing else */
+	for (int end = 0; end < ORACLE_PIPE_ENDS; end++) {
+		if (cards_pipe[end] >= 0 && (child < 0 || end == 0))
+			(void)close(cards_pipe[end]);
+		if (answer[end] >= 0 && (child < 0 || end == 1))
+			(void)close(answer[end]);
+	}
+	if (child > 0)
+		oracles[kind] = (struct batch_oracle){ child, cards_pipe[1],
+						       answer[0] };
+	return child > 0;
+}
+
+void batch_oracle_start(int argument_count, char **arguments,
+			const struct axis_arguments_record *thin)
+{
+	if (thin == NULL || thin->batch_auto == NULL)
+		return;
+	const bool one_thread = single_threaded();
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+	oracle_started = monotonic_seconds();
+	bool started = one_thread;
+	for (uint32_t kind = 0; started && kind < ORACLES; kind++)
+		started = oracle_fork((enum oracle_kind)kind, argument_count,
+				      arguments);
+	if (!started)
+		(void)printf(
+			"concurrency=balanced: no BATCH fit oracle (%s): a start that may take BATCH reruns to find "
+			"its fit\n",
+			one_thread ? "no fork" : "not single-threaded");
+}
+
+/* Child: the cards the parent described, in place of the backend's. */
+MUST_CHECK static result_status oracle_cards_read(void)
+{
+	uint32_t count = 0;
+	if (read(oracle_self.cards_fd, &count, sizeof(count)) !=
+		    (ssize_t)sizeof(count) ||
+	    count == 0 || count > BACKEND_MAXIMUM_CARDS ||
+	    read(oracle_self.cards_fd, descriptions,
+		 count * sizeof(descriptions[0])) !=
+		    (ssize_t)(count * sizeof(descriptions[0])))
+		return STATUS_INPUT_OUTPUT_ERROR;
+	card_count = count;
+	return STATUS_OK;
+}
+
+/* Parent: the cards it described, to each child (a child gone: its answer is missing, and today's path follows). */
+static void oracle_cards_write(void)
+{
+	const size_t bytes = card_count * sizeof(descriptions[0]);
+	for (uint32_t kind = 0; kind < ORACLES; kind++) {
+		struct batch_oracle *const own = &oracles[kind];
+		if (own->pid <= 0 || own->cards_fd < 0)
+			continue;
+		const bool sent =
+			write(own->cards_fd, &card_count, sizeof(card_count)) ==
+				(ssize_t)sizeof(card_count) &&
+			write(own->cards_fd, descriptions, bytes) ==
+				(ssize_t)bytes;
+		(void)sent;
+		(void)close(own->cards_fd);
+		own->cards_fd = -1;
+	}
+}
+
+/* Parent: each oracle's answer (-1: none) when wanted, within the bound of the parent's own time from the fork to its
+ * thin fit and BATCH_ORACLE_SLACK_SECONDS; every child reaped (killed first when late or not wanted). */
+static void oracle_answers_read(bool wanted, int64_t answers_out[ORACLES])
+{
+	const double now = monotonic_seconds();
+	const double deadline =
+		now + (now - oracle_started) + BATCH_ORACLE_SLACK_SECONDS;
+	for (uint32_t kind = 0; kind < ORACLES; kind++) {
+		struct batch_oracle *const own = &oracles[kind];
+		answers_out[kind] = -1;
+		if (own->pid <= 0)
+			continue;
+		const double left = deadline - monotonic_seconds();
+		struct pollfd ready = { own->answer_fd, POLLIN, 0 };
+		uint32_t sessions = 0;
+		const bool answered =
+			wanted && left > 0.0 &&
+			poll(&ready, 1, (int)(left * ORACLE_MS_PER_SECOND)) ==
+				1 &&
+			read(own->answer_fd, &sessions, sizeof(sessions)) ==
+				(ssize_t)sizeof(sessions);
+		if (!answered)
+			(void)kill(own->pid, SIGKILL);
+		int child_status = 0;
+		(void)waitpid(own->pid, &child_status, 0);
+		(void)close(own->answer_fd);
+		if (own->cards_fd >= 0)
+			(void)close(own->cards_fd);
+		*own = (struct batch_oracle){ 0, -1, -1 };
+		answers_out[kind] = answered ? (int64_t)sessions : -1;
+	}
+}
+
+/* Parent: oracles no thin fit consulted, killed and reaped (none: nothing). */
+static void oracle_stop(void)
+{
+	int64_t unused[ORACLES];
+	oracle_answers_read(false, unused);
+}
+
+/* A concurrency=balanced serve's rerun (cli_axes.h AXIS_BATCH_AUTO_ENVIRONMENT): the command's own words again, in
+ * this process (its listener, files and cards are closed on exec), with the word of kind (AXIS_BATCH_AUTO_BATCH or
+ * AXIS_BATCH_AUTO_BATCH_WIDE with sessions, or AXIS_BATCH_AUTO_THIN) bound to this process's PID in the
+ * environment. Returns only when the exec
+ * failed: the run then goes on as it is. */
+static void batch_auto_rerun(const struct axis_arguments_record *axis_arguments,
+			     const char *kind, uint32_t sessions)
+{
+	char word[BATCH_AUTO_WORD_BYTES];
+	if (strcmp(kind, AXIS_BATCH_AUTO_THIN) != 0)
+		(void)snprintf(word, sizeof(word), "%s%" PRIu32 "%c%ld", kind,
+			       sessions, AXIS_BATCH_AUTO_SEPARATOR,
+			       (long)getpid());
+	else
+		(void)snprintf(word, sizeof(word), "%s%ld", kind,
+			       (long)getpid());
+	if (setenv(AXIS_BATCH_AUTO_ENVIRONMENT, word, 1) != 0)
+		return;
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+	(void)execv(BATCH_AUTO_EXECUTABLE, axis_arguments->explicit_values);
+	(void)fprintf(
+		stderr,
+		"concurrency=balanced: the rerun failed (%s); this run goes on\n",
+		strerror(errno));
+}
+
+/* A concurrency=balanced serve's first run, once its thin fit resolved sessions (cli_axes.c batch_auto): up to its
+ * split's multiple row's most (TP4_EXL3 BATCH's 8), the command runs again with that row's BATCH set, which then serves
+ * as many sessions as it fits (the owner's rule), at least the thin fit's and 2 (batch_auto_floor); more than BATCH
+ * serves, or BATCH already chosen, keep thin steps. */
+static void
+batch_auto_after_fit(const struct axis_arguments_record *axis_arguments,
+		     uint32_t sessions)
+{
+	const struct axis_choice *const batch =
+		axis_arguments != NULL ? axis_arguments->batch_auto : NULL;
+	if (batch == NULL || batch_serving() || sessions == 0u ||
+	    sessions > batch->serve_slots_most)
+		return;
+	const uint32_t floor = sessions > AXIS_BATCH_AUTO_LEAST_SESSIONS ?
+				       sessions :
+				       AXIS_BATCH_AUTO_LEAST_SESSIONS;
+	/* the BATCH fit oracles' answers: at the wide rows where they hold the floor, else the set's; under the floor
+	 * at both, thin steps here and no rerun */
+	int64_t held[ORACLES];
+	oracle_answers_read(true, held);
+	const bool wide = held[ORACLE_WIDE] >= (int64_t)floor;
+	if (!wide && held[ORACLE_SET] >= 0 &&
+	    held[ORACLE_SET] < (int64_t)floor) {
+		(void)printf(
+			"concurrency=balanced: %" PRIu32
+			" session(s) fit with thin steps; BATCH holds %" PRId64
+			" (its fit oracle, %" PRId64
+			" at --wide_rows=2048), under its floor of %" PRIu32
+			": thin steps, no rerun\n",
+			sessions, held[ORACLE_SET], held[ORACLE_WIDE], floor);
+		return;
+	}
+	if (!wide && held[ORACLE_SET] < 0)
+		(void)printf(
+			"concurrency=balanced: no answer from the BATCH fit oracle: the command runs again with "
+			"BATCH, which runs thin steps again below its floor\n");
+	(void)printf(
+		"concurrency=balanced: %" PRIu32
+		" session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's "
+		"set%s) steps them together: the command runs again with it, to serve as many as BATCH fits (at least "
+		"%" PRIu32 "; its fit oracle: %" PRId64 ", %" PRId64
+		" at --wide_rows=2048)\n",
+		sessions, wide ? ", at --wide_rows=2048" : "", floor,
+		held[ORACLE_SET], held[ORACLE_WIDE]);
+	batch_auto_rerun(axis_arguments,
+			 wide ? AXIS_BATCH_AUTO_BATCH_WIDE :
+				AXIS_BATCH_AUTO_BATCH,
+			 floor);
+}
+
+/* The BATCH rerun (batch_floor: the thin fit's sessions, at least 2), once its own fit planned (planned) sessions:
+ * fewer, or a refused plan, run the command again with thin steps (the first run's), so the default never serves
+ * fewer sessions, one session on BATCH, or a refusal; else a line says so. Returns only when that exec failed (the
+ * plan's outcome then stands). */
+static void batch_auto_floor(const struct axis_arguments_record *axis_arguments,
+			     result_status planned, uint32_t sessions)
+{
+	const unsigned floor =
+		axis_arguments != NULL ? axis_arguments->batch_floor : 0u;
+	if (floor == 0u)
+		return;
+	if (planned == STATUS_OK && sessions >= floor) {
+		(void)printf(
+			"concurrency=balanced: BATCH serves %" PRIu32
+			" sessions (its floor %u: the thin fit's, at least 2)\n",
+			sessions, floor);
+		return;
+	}
+	(void)printf(
+		"concurrency=balanced: BATCH %s %u sessions (%s): the command runs again with thin steps\n",
+		planned == STATUS_OK ? "holds fewer than its floor of" :
+				       "was refused at its floor of",
+		floor, planned == STATUS_OK ? "its fit" : status_text(planned));
+	batch_auto_rerun(axis_arguments, AXIS_BATCH_AUTO_THIN, 0u);
+}
+
 int run_program(int argument_count, char **arguments,
 		const struct axis_arguments_record *axis_arguments)
 {
@@ -292,6 +615,15 @@ int run_program(int argument_count, char **arguments,
 	if (!parse_arguments(argument_count, arguments)) {
 		/* The axis lines first, so a refused knob is traced to the axis value that inserted it. */
 		axis_log(axis_arguments, stderr);
+		if (axis_arguments != NULL &&
+		    axis_arguments->batch_floor != 0u) {
+			(void)fputs(
+				"concurrency=balanced: the BATCH set was refused (above): the command runs again "
+				"with thin steps\n",
+				stderr);
+			batch_auto_rerun(axis_arguments, AXIS_BATCH_AUTO_THIN,
+					 0u);
+		}
 		wrong_usage();
 		return PROGRAM_WRONG_USAGE;
 	}
@@ -393,10 +725,12 @@ int run_program(int argument_count, char **arguments,
 				      .format = model_registry_format(
 					      model_chosen) }
 		};
+		/* the BATCH fit oracle's child opens no socket */
 		failed = step_failed("open the tables and the socket",
-				     status != STATUS_OK ?
-					     status :
-					     server_open(&options, &server));
+				     status != STATUS_OK ? status :
+				     oracle_is_child ? STATUS_OK :
+						       server_open(&options,
+								   &server));
 	} else if (is_generating && !is_capturing) {
 		const struct model_prompt_format *const format =
 			model_registry_format(model_chosen);
@@ -520,7 +854,8 @@ int run_program(int argument_count, char **arguments,
 	if (!failed && is_generating)
 		failed = step_failed("fit the Engram tables in host memory",
 				     engram_ram_fit());
-	if (!failed && engram_ram_percent < ENGRAM_RAM_PERCENT) {
+	if (!failed && engram_ram_percent < ENGRAM_RAM_PERCENT &&
+	    !oracle_is_child) {
 		status = engram != NULL ? STATUS_OK :
 					  engram_open(storage_operations,
 						      reader, pack, &engram);
@@ -573,8 +908,13 @@ int run_program(int argument_count, char **arguments,
 			(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
 		const uint32_t unit_count = pack_header_of(pack)->unit_count;
 		card_of_unit = calloc(unit_count, sizeof(*card_of_unit));
-		status = serve_cards_describe(&backend_cuda_value);
+		/* the BATCH fit oracle's child takes the cards its parent described (it opens none) */
+		status = oracle_is_child ?
+				 oracle_cards_read() :
+				 serve_cards_describe(&backend_cuda_value);
 		failed = step_failed("describe the cards", status);
+		if (!failed)
+			oracle_cards_write();
 		if (!failed)
 			serve_cards_arithmetic();
 		/* a card's budget: its free memory less what the backend reserves and less what the user keeps free */
@@ -639,6 +979,13 @@ int run_program(int argument_count, char **arguments,
 							 tensor_served_sessions(
 								 &limits));
 			fitting = limits.session_capacity;
+			if (oracle_is_child) /* the BATCH fit oracle: its answer, then its end */
+				oracle_answer(!failed && planned == STATUS_OK ?
+						      fitting :
+						      0u);
+			if (!failed && is_serving)
+				batch_auto_floor(axis_arguments, planned,
+						 fitting);
 			failed = failed ||
 				 (is_serving && !session_slots_max &&
 				  planned == STATUS_OUT_OF_MEMORY &&
@@ -677,6 +1024,10 @@ int run_program(int argument_count, char **arguments,
 				axis_arguments != NULL ?
 					axis_arguments->slots_unmet :
 					NULL);
+		if (!failed && is_serving && fit_refusal == STATUS_OK)
+			batch_auto_after_fit(axis_arguments,
+					     limits.session_capacity);
+		oracle_stop(); /* an oracle no thin fit consulted: killed and reaped */
 		if (!tensor_placement_selected()) {
 			/* Generate: subtract the previous placement's state, then place again. These budgets
 			 * are replayed by the model's placement test; changes must be made there too. */

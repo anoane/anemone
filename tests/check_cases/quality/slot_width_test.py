@@ -15,7 +15,8 @@ import sys
 
 LITERALS = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
 SHIFT = re.compile(r'(?<![\w.])(?:1|1u|1U|1ul|1UL|1ull|1ULL|UINT32_C\(1\)|UINT64_C\(1\)|'
-                   r'\((?:uint32_t|uint64_t|size_t)\)\s*1u?)\s*<<\s*\(?\s*([\w.\->\[\]]+)(\s*%\s*\w+_BITS\b)?')
+                   r'\((?:uint32_t|uint64_t|size_t)\)\s*1u?)\s*<<\s*(?:\((?:uint32_t|uint64_t)\)\s*)?\(?\s*'
+                   r'([\w.\->\[\]]+)(\s*%\s*\w+_BITS\b)?')  # the amount read through its integer cast, if any
 # a bit read through a right shift: (mask >> amount) & 1
 BIT_READ = re.compile(r'>>\s*\(?\s*([\w.\->\[\]]+)\s*\)?\s*\)?\s*&\s*(?:1|1u|1U|1ul|1UL|1ull|1ULL)\b')
 # The amounts that index something other than a session slot, by kind.
@@ -32,6 +33,9 @@ KINDS = {
     'load stage page counter': ('counter',),
     'model layer or unit': ('layer', 'units[unit].layer_index', 'DS41F_DECODER_FIRST_LAYER'),
     'Engram table': ('table', 'step->blocks[index].table'),
+    # an EXL3 codebook's bit in a layer's held codebooks (enum exl3_codebook: below EXL3_CODEBOOKS, 2;
+    # exl3_descriptor.c)
+    'EXL3 codebook': ('codebook', 'exl3_codebook_of_format', 'EXL3_CODEBOOK_MUL1', 'EXL3_CODEBOOK_A4NX'),
     'row of one step or block': ('row',),
     'GPU lane or key of one warp': ('lane', 'key', 'held'),
     'bit count, word bit or table size': ('count', 'bits', 'bin', 'depth', 'index', 'chunk', 'remaining', 'slot_bits',
@@ -48,9 +52,15 @@ KINDS = {
                                           # a lane's not-finite marks: a bit for each output half's row of A, then
                                           # the column's (CLASS_80_COLUMN_MARK, kernel_class_80.cuh)
                                           'OUTPUT_HALVES',
+                                          # an A4NX lane window's low bits, below its 32 (exl3_a4nx_lane_window and
+                                          # exl3_a4nx_state, exl3_records.h)
+                                          'kept', 'EXL3_A4NX_WINDOW_BITS',
                                           # an EXL3 width's bit in the widths a build decodes, a bit per bits_x2
                                           # (EXL3_WIDTH_BIT of EXL3_WIDTHS' rows, exl3_records.h)
-                                          'bits_x2'),
+                                          'bits_x2',
+                                          # a float32's exponent field (the attention pool's FP4 records,
+                                          # ds41f_attention_fp4.cuh)
+                                          'FLOAT32_EXPONENT_SHIFT'),
 }
 SESSION_SLOT = ('slot', 'session_slot', 'row->session_slot', 'owner')
 # The session-slot shifts allowed: BATCH round tables only (slot < STEP_BATCH_MAXIMUM_SESSIONS <= 32), by file.

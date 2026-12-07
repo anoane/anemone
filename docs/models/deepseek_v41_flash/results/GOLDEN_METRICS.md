@@ -32,6 +32,14 @@ axes, one session, the default 1,048,576-token context.
 | TP4_PRO | original | 435 | 66,409 | 0.086738 | 1.090611 | +0.012582 | 65,085 / 66,409 (98.01 %) | 61,443 / 61,643 (99.68 %) | 3,642 / 4,766 (76.42 %) | 0.01297 | 0.4486 | 77.91 |
 | TP4_EXL3 | 2.9 bpw map | 435 | 66,409 | 0.117827 | 1.125049 | +0.043671 | 63,887 / 66,409 (96.20 %) | 60,753 / 61,643 (98.56 %) | 3,134 / 4,766 (65.76 %) | 0.04045 | 0.7234 | 73.59 |
 | TP4_EXL3 | 2.68 bpw map (opt-in, recorded only) | 435 | 66,409 | 0.118366 | 1.125656 | +0.044210 | 63,860 / 66,409 (96.16 %) | 60,689 / 61,643 (98.45 %) | 3,171 / 4,766 (66.53 %) | 0.04568 | 0.7488 | 105.85 |
+| TP4_EXL3 (TP4_A4NX's engine) | A4NX 2.2 bpw map, FP16 operands (1 Dec 2026) | 435 | 66,409 | 0.169101 | 1.184240 | +0.094945 | 62,353 / 66,409 (93.89 %) | 59,677 / 61,643 (96.81 %) | 2,676 / 4,766 (56.15 %) | 0.09370 | 1.0268 | 117.61 |
+
+The A4NX row was captured on 1 Dec 2026 on an R&D build of v0.0.10-beta's TP4_EXL3 kernels (its EXL3 kernel modules
+byte-identical to the release's) with `--exl3_unrated_map=1` and FP16 decode operands, before GPU split TP4_A4NX
+existed: the same TP plan, recipes and map as `--placement=tp4_a4nx` but for its default I8X2 operands
+(`--exl3_tc_form=1`), which are within noise of FP16 operands on the 54-case subset (NLL 0.159080 against 0.159054,
+top-1 94.31 % against 94.35 %). Its loss is most in spark (NLL 0.1702, top-1 93.94 %) and r_reference (top-1
+90.20 %); no R = 1 or per-set row was captured for it.
 
 ## R = 1 beside R = 6
 | Split | Weights | Cases | Positions | NLL | PPL | ΔNLL | Top-1 | Certain | Uncertain | KL mean | RMS Δlogit | Max \|Δlogit\| |

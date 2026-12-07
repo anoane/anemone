@@ -147,7 +147,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		head_count,
 		has_index ? 1u : 0u,
 		writes_pool ? ratio : 0,
-		0
+		writes_pool ? plan->pool_records : 0u
 	};
 	const struct ds41f_attention_query_norm_description query_norm = {
 		DS41F_ARRAY(QUERY_RANK), DS41F_WEIGHTS(QUERY_NORM)->stored,
@@ -222,7 +222,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			   DS41F_ATTENTION_CORE_WINDOW_CAUSAL,
 		0,
 		0,
-		b->core_heads
+		b->core_heads,
+		ratio != 0 ? plan->pool_records : 0u
 	};
 	struct linear_trunk_bfloat16_description groups = {
 		.values = DS41F_ARRAY(ATTENTION_OUTPUT),

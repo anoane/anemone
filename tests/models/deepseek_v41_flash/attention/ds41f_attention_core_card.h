@@ -21,7 +21,8 @@
  *     window_one_later puts each step row's position one later on the card than the case's where the context
  *     allows; largest_word sets one FP16 word of the newest window row of the case's row 0 to 65504 on the card,
  *     where the plan's row 0 is the case's.
- *   - ds41f_test_attention_plan_run lays the plan out on a card, prepares its launch in the order (with block_window,
+ *   - ds41f_test_attention_plan_run lays the plan out on a card (a case's pool_records in place of its pool, the
+ *     launches of the records' kernels), prepares its launch in the order (with block_window,
  *     the draft's block core: window_mode DS41F_ATTENTION_CORE_WINDOW_BLOCK), runs it and fetches its output into
  *     output_out [program_rows][64][512]: what the launch only reads must come back as it went, and no launch may
  *     write a matrix (the sinks lie in the weights region). False behind a failure line.
@@ -60,6 +61,9 @@ struct ds41f_test_attention_case {
     uint16_t *queries;                          /* [8][64][512] */
     uint16_t *ring;                             /* [sessions][256][512] */
     uint16_t *pool;                             /* [sessions][entries][512]; NULL without a pool */
+    /* NULL, or the pool as FP4 records [sessions][entries][DS41F_POOL_FP4_ENTRY_BYTES] (--attention_pool_fp4): a plan
+     * lays them out in place of pool and prepares the records' launches; the caller's, never freed here */
+    const unsigned char *pool_records;
     int32_t *selection;                         /* [8][512] */
     float *rotation;                            /* [8][3][32][2] */
     double *reference[DS41F_TEST_ATTENTION_ORDERS];   /* [8][64][512] each: the kernel form of each order */

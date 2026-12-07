@@ -16,6 +16,29 @@ MUST_CHECK result_status exl3_tc_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch launches_out[EXL3_TC_LAUNCHES]);
 
+/* Which entries a call launches: its matrices' codebook (enum exl3_codebook) and its TC products' B operand (enum
+ * exl3_tc_form; the prefill takes FP16 only). The records leave them out, their bytes 4823caa8's, so that mul1's
+ * entries keep their instructions; the functions without _entries are mul1's with FP16. */
+struct exl3_tc_entries {
+	uint32_t codebook;
+	uint32_t form;
+};
+/* The forms of a call: exl3_tc_prepare's (long from EXL3_TC_LONG_PAIRS pairs), _short's, _paired's */
+enum exl3_tc_call_forms {
+	EXL3_TC_DEFAULT_FORMS,
+	EXL3_TC_SHORT_FORMS,
+	EXL3_TC_PAIRED_FORMS,
+	EXL3_TC_CALL_FORMS
+};
+/* exl3_tc_prepare, _short or _paired (forms) for the entries of a codebook and form: an INT8 form takes A4NX's base
+ * forms only (no rotation, not paired; STATUS_UNSUPPORTED otherwise) */
+MUST_CHECK result_status exl3_tc_prepare_entries(
+	const struct exl3_tc_record *record, struct exl3_tc_entries entries,
+	enum exl3_tc_call_forms forms, const struct exl3_moe_geometry *geometry,
+	uint64_t arena_byte_count, const struct backend_operations *backend,
+	struct device_card *card,
+	struct kernel_launch launches_out[EXL3_TC_LAUNCHES]);
+
 /* exl3_tc_prepare with the short forms (16 gate/up slices, 2 down slices) at every row count: a row's sums
  * those of a call of fewer than EXL3_TC_LONG_PAIRS pairs (a thin step's), bit for bit (batch_thin_bits). */
 MUST_CHECK result_status exl3_tc_prepare_short(
@@ -52,6 +75,21 @@ MUST_CHECK result_status exl3_tcp_prepare_hybrid(
 	const struct exl3_tcp_record *record,
 	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	const struct backend_operations *backend, struct device_card *card,
+	struct kernel_launch launches_out[EXL3_TCP_MOST_LAUNCHES],
+	uint32_t *launch_count_out);
+/* The GEMM forms of a prefill call: exl3_tcp_prepare's, _base's, _hybrid's */
+enum exl3_tcp_call_form {
+	EXL3_TCP_DEFAULT_FORM,
+	EXL3_TCP_BASE_FORM,
+	EXL3_TCP_HYBRID_FORM,
+	EXL3_TCP_CALL_FORMS
+};
+/* exl3_tcp_prepare, _base or _hybrid (form) for the entries of a codebook (entries.form FP16) */
+MUST_CHECK result_status exl3_tcp_prepare_entries(
+	const struct exl3_tcp_record *record, struct exl3_tc_entries entries,
+	enum exl3_tcp_call_form form, const struct exl3_moe_geometry *geometry,
+	uint64_t arena_byte_count, const struct backend_operations *backend,
+	struct device_card *card,
 	struct kernel_launch launches_out[EXL3_TCP_MOST_LAUNCHES],
 	uint32_t *launch_count_out);
 

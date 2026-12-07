@@ -110,10 +110,13 @@ decode_c_load(struct decode_c_stage<tiles, groups> *stage,
 	}
 }
 
-template <uint32_t bits_x2, uint32_t tiles, uint32_t groups>
+/* A4NX (codebook): the lane's 32-bit window is the stage's 64 bits shifted right by window_shift, masked by
+ * window_mask (exl3_a4nx_lane_window's); symbol_shift is mul1's. */
+template <uint32_t bits_x2, uint32_t codebook, uint32_t tiles, uint32_t groups>
 __device__ static __forceinline__ void
 decode_c_compute(const struct decode_c_stage<tiles, groups> *stage,
-		 const uint32_t *symbol_shift,
+		 const uint32_t *symbol_shift, uint32_t window_shift,
+		 uint32_t window_mask,
 		 float (*accumulators)[groups][DECODE_C_CHAINS])
 {
 	for (uint32_t tile = 0; tile < tiles; tile++) {
@@ -121,17 +124,22 @@ decode_c_compute(const struct decode_c_stage<tiles, groups> *stage,
 			((uint64_t)stage->high[tile] << EXL3_WORD_BITS) |
 			stage->low[tile];
 		uint32_t weights[DECODE_C_CHAINS];
-		for (uint32_t fragment = 0; fragment < DECODE_C_CHAINS;
-		     fragment++) {
-			const uint32_t element =
-				(fragment % DECODE_C_PAIR) *
-					DECODE_C_HIGH_COLUMN_BIT +
-				(fragment / DECODE_C_PAIR) *
-					DECODE_C_HIGH_ROW_BIT;
-			weights[fragment] = decode_c_pair<bits_x2>(
-				window, symbol_shift[element],
-				symbol_shift[element + 1u]);
-		}
+		if constexpr (codebook == EXL3_CODEBOOK_A4NX)
+			exl3_a4nx_fragment((uint32_t)(window >> window_shift) &
+						   window_mask,
+					   bits_x2, weights);
+		else
+			for (uint32_t fragment = 0; fragment < DECODE_C_CHAINS;
+			     fragment++) {
+				const uint32_t element =
+					(fragment % DECODE_C_PAIR) *
+						DECODE_C_HIGH_COLUMN_BIT +
+					(fragment / DECODE_C_PAIR) *
+						DECODE_C_HIGH_ROW_BIT;
+				weights[fragment] = decode_c_pair<bits_x2>(
+					window, symbol_shift[element],
+					symbol_shift[element + 1u]);
+			}
 		for (uint32_t group = 0; group < groups; group++)
 			asm volatile(
 				"mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
@@ -215,8 +223,8 @@ struct decode_c_place {
 	uint32_t pair_count;
 };
 
-template <uint32_t bits_x2, uint32_t slices, uint32_t tiles, uint32_t groups,
-	  bool coherent>
+template <uint32_t bits_x2, uint32_t codebook, uint32_t slices, uint32_t tiles,
+	  uint32_t groups, bool coherent>
 __device__ static void decode_c_product_core(const struct decode_c_place *place,
 					     unsigned char *arena)
 {
@@ -256,10 +264,16 @@ __device__ static void decode_c_product_core(const struct decode_c_place *place,
 	}
 	typedef exl3_lane_ring<bits_x2> ring;
 	const uint32_t ring_words = ring::ring_words;
-	const uint32_t begin = ring::begin(lane);
+	const uint32_t begin = codebook == EXL3_CODEBOOK_A4NX ?
+				       exl3_a4nx_lane_begin(lane, bits_x2) :
+				       ring::begin(lane);
 	const uint32_t word = begin / EXL3_WORD_BITS;
 	const uint32_t next_word = (word + 1u) % ring_words;
 	const uint32_t shift = begin % EXL3_WORD_BITS;
+	/* A4NX: the window's place in a stage's 64 bits, and lane 0's mask of the bits before the tile */
+	const uint32_t window_shift = EXL3_WORD_BITS - shift;
+	const uint32_t window_mask =
+		exl3_a4nx_lane_window(DECODE_C_FULL_MASK, lane, bits_x2);
 	uint32_t symbol_shift[DECODE_C_VALUES_PER_LANE];
 	for (uint32_t symbol = 0; symbol < DECODE_C_VALUES_PER_LANE; symbol++)
 		symbol_shift[symbol] = EXL3_WORD_BITS + EXL3_STATE_BITS -
@@ -295,8 +309,9 @@ __device__ static void decode_c_product_core(const struct decode_c_place *place,
 			&stage_b, word_pointer + tile_stride,
 			successor_pointer + tile_stride, operand_pointer,
 			ring_words, true);
-		decode_c_compute<bits_x2, tiles, groups>(&stage_a, symbol_shift,
-							 accumulators);
+		decode_c_compute<bits_x2, codebook, tiles, groups>(
+			&stage_a, symbol_shift, window_shift, window_mask,
+			accumulators);
 		word_pointer += DECODE_C_PREFETCH_STEPS * tile_stride;
 		successor_pointer += DECODE_C_PREFETCH_STEPS * tile_stride;
 		for (uint32_t group = 0; group < groups; group++)
@@ -306,12 +321,14 @@ __device__ static void decode_c_product_core(const struct decode_c_place *place,
 			decode_c_load<tiles, groups, coherent>(
 				&stage_a, word_pointer, successor_pointer,
 				operand_pointer, ring_words, false);
-		decode_c_compute<bits_x2, tiles, groups>(&stage_b, symbol_shift,
-							 accumulators);
+		decode_c_compute<bits_x2, codebook, tiles, groups>(
+			&stage_b, symbol_shift, window_shift, window_mask,
+			accumulators);
 	}
 	if (step < steps)
-		decode_c_compute<bits_x2, tiles, groups>(&stage_a, symbol_shift,
-							 accumulators);
+		decode_c_compute<bits_x2, codebook, tiles, groups>(
+			&stage_a, symbol_shift, window_shift, window_mask,
+			accumulators);
 	__shared__ float partial[slices][tiles][groups][DECODE_C_WARP]
 				[DECODE_C_CHAINS];
 	for (uint32_t tile = 0; tile < tiles; tile++)
@@ -319,7 +336,10 @@ __device__ static void decode_c_product_core(const struct decode_c_place *place,
 			for (uint32_t chain = 0; chain < DECODE_C_CHAINS;
 			     chain++)
 				partial[slice][tile][group][lane][chain] =
-					accumulators[tile][group][chain];
+					codebook == EXL3_CODEBOOK_A4NX ?
+						accumulators[tile][group][chain] *
+							EXL3_A4NX_SCALE :
+						accumulators[tile][group][chain];
 	__syncthreads();
 	/* Warps share the epilogue by (tile, group); every sum keeps the
 	 * retained slice order from +0. */
@@ -351,8 +371,8 @@ __device__ static void decode_c_product_core(const struct decode_c_place *place,
 	}
 }
 
-template <uint32_t bits_x2, bool down, uint32_t slices, uint32_t tiles,
-	  uint32_t groups>
+template <uint32_t bits_x2, uint32_t codebook, bool down, uint32_t slices,
+	  uint32_t tiles, uint32_t groups>
 __device__ static void exl3_decode_c_product(struct exl3_expert_record record,
 					     unsigned char *arena)
 {
@@ -377,28 +397,34 @@ __device__ static void exl3_decode_c_product(struct exl3_expert_record record,
 		       (blockIdx.z == 0 ? job->gate_offset : job->up_offset);
 	place.operand_offset = record.operands_offset;
 	place.product_offset = record.products_offset;
-	decode_c_product_core<bits_x2, slices, tiles, groups, false>(&place,
-								     arena);
+	decode_c_product_core<bits_x2, codebook, slices, tiles, groups, false>(
+		&place, arena);
 }
 
-#define EXL3_DECODE_C_ENTRY(name, bits_x2, down, slices, tiles, groups)      \
-	extern "C" __global__ void name(struct exl3_expert_record record,    \
-					unsigned char *arena)                \
-	{                                                                    \
-		exl3_decode_c_product<bits_x2, down, slices, tiles, groups>( \
-			record, arena);                                      \
+#define EXL3_DECODE_C_ENTRY(name, bits_x2, codebook, down, slices, tiles,     \
+			    groups)                                           \
+	extern "C" __global__ void name(struct exl3_expert_record record,     \
+					unsigned char *arena)                 \
+	{                                                                     \
+		exl3_decode_c_product<bits_x2, codebook, down, slices, tiles, \
+				      groups>(record, arena);                 \
 	}
 /* A width's products (four contiguous K partials), and the explicit eight-partial alternative (relaxed preparation
- * only). */
-#define EXL3_DECODE_C_WIDTH(width, bits_x2, order, slices, tiles, groups)      \
-	EXL3_DECODE_C_ENTRY(                                                   \
-		exl3_c_gate_up_##width##order##_t##tiles##_g##groups, bits_x2, \
-		false, slices, tiles, groups)                                  \
-	EXL3_DECODE_C_ENTRY(exl3_c_down_##width##order##_t##tiles##_g##groups, \
-			    bits_x2, true, slices, tiles, groups)
-#define EXL3_DECODE_C_WIDTHS(order, slices, tiles, groups)                \
-	EXL3_WIDTHS(EXL3_EVERY_WIDTH, EXL3_DECODE_C_WIDTH, order, slices, \
-		    tiles, groups)
+ * only): mul1's exl3_c_{gate_up,down}_<width>..., A4NX's exl3_c_{gate_up,down}_a4nx_<width>... */
+#define EXL3_DECODE_C_WIDTH(width, bits_x2, codebook, part, order, slices,  \
+			    tiles, groups)                                  \
+	EXL3_DECODE_C_ENTRY(                                                \
+		exl3_c_gate_up_##part##width##order##_t##tiles##_g##groups, \
+		bits_x2, codebook, false, slices, tiles, groups)            \
+	EXL3_DECODE_C_ENTRY(                                                \
+		exl3_c_down_##part##width##order##_t##tiles##_g##groups,    \
+		bits_x2, codebook, true, slices, tiles, groups)
+#define EXL3_DECODE_C_WIDTHS(order, slices, tiles, groups)                     \
+	EXL3_WIDTHS(EXL3_EVERY_WIDTH, EXL3_DECODE_C_WIDTH, EXL3_CODEBOOK_MUL1, \
+		    , order, slices, tiles, groups)                            \
+	EXL3_A4NX_WIDTHS(EXL3_EVERY_WIDTH, EXL3_DECODE_C_WIDTH,                \
+			 EXL3_CODEBOOK_A4NX, a4nx_, order, slices, tiles,      \
+			 groups)
 #define EXL3_DECODE_C_FAMILY_STAMP(tiles, groups) \
 	EXL3_DECODE_C_WIDTHS(, EXL3_PRODUCT_SLICES, tiles, groups)
 #define EXL3_DECODE_C_RELAXED_STAMP(tiles, groups) \

@@ -27,10 +27,17 @@
  *     by all its 8 warps (each block of the heads forms the same), then warp w's 16 dims of every group through a
  *     ring of its own,
  *     CORE_VALUE_STAGES groups on their way: O^T += V^T P^T, one instruction a group, no block barrier.
+ *   - The pool's FP4 records (the records' kernels, the reference order alone): a pool key is its record
+ *     (ds41f_attention_state_records.h), turned into the FP16 rows above exactly (fp4_halves): the scores take its
+ *     group's records by plain loads into the warp's stage; the values copy each group's codes and scale words of
+ *     the warp's 16 dims (one scale group) into a ring of their own beside the stages, and turn them into the group's
+ *     stage before its operands are loaded. The window's keys stay FP16. Every kernel of FP16 pools is the same code
+ *     without them (a template's false arm).
  */
 #include "engine/library/kernel_mma_common.cuh"
 
 #include "ds41f_attention_core_records.h"
+#include "ds41f_attention_fp4.cuh"
 
 #define CORE_HEADS DS41F_ATTENTION_CORE_HEADS_PER_BLOCK
 #define CORE_THREADS DS41F_ATTENTION_CORE_THREADS
@@ -127,10 +134,44 @@
 		    CORE_HEADS * CORE_VALUE_HEAD_FLOATS * sizeof(float)) + \
 	 CORE_VALUE_ROWS_BYTES +                                           \
 	 CORE_VALUE_WARPS * CORE_VALUE_STAGES * CORE_VALUE_STAGE_BYTES)
+/* the pool's FP4 records: a key's record in the scores, thread f of its 8 its scale groups 8 j + f (chunks 16 j + 2 f,
+ * + 1); the values' ring of records behind the stages, a stage the group's 16 keys' codes of the warp's dims, then
+ * their scale words */
+#define CORE_RECORD_GROUPS_A_THREAD \
+	(DS41F_HEAD_DIMS / DS41F_POOL_FP4_GROUP_DIMS / CORE_THREADS_PER_KEY)
+#define CORE_RECORD_GROUP_CHUNKS (DS41F_POOL_FP4_GROUP_DIMS / CORE_CHUNK_HALVES)
+#define CORE_RECORD_GROUP_CODE_BYTES \
+	(DS41F_POOL_FP4_GROUP_DIMS / DS41F_POOL_FP4_CODES_A_BYTE)
+#define CORE_RECORD_CODE_WORD_BYTES 4u /* of a chunk */
+#define CORE_RECORD_SCALE_WORD_BYTES \
+	4u /* the copied word that holds a group's scale */
+#define CORE_RECORD_STAGE_SCALES \
+	(CORE_GROUP_KEYS * CORE_RECORD_GROUP_CODE_BYTES)
+#define CORE_RECORD_STAGE_BYTES     \
+	(CORE_RECORD_STAGE_SCALES + \
+	 CORE_GROUP_KEYS * CORE_RECORD_SCALE_WORD_BYTES)
+#define CORE_BITS_PER_BYTE 8u
+#define CORE_BYTE_MASK 0xFFu
 
 static_assert(DS41F_ATTENTION_CORE_SCORES_ROW_BYTES ==
 		      DS41F_HEADS_VALUE * CORE_KEYS * sizeof(float),
 	      "a row's scores: [head][key] in float32");
+static_assert(
+	CORE_VALUES_SHARED_END(1u) % CORE_CHUNK_BYTES == 0 &&
+		CORE_VALUES_SHARED_END(DS41F_ATTENTION_CORE_VALUE_TILES_MOST) %
+				CORE_CHUNK_BYTES ==
+			0 &&
+		CORE_VALUE_WARPS * CORE_VALUE_STAGES *
+				CORE_RECORD_STAGE_BYTES ==
+			DS41F_ATTENTION_CORE_VALUES_RECORDS_BYTES &&
+		CORE_WARP_DIMS == DS41F_POOL_FP4_GROUP_DIMS &&
+		CORE_RECORD_GROUP_CHUNKS * CORE_RECORD_CODE_WORD_BYTES ==
+			CORE_RECORD_GROUP_CODE_BYTES &&
+		CORE_RECORD_GROUPS_A_THREAD * CORE_THREADS_PER_KEY *
+				DS41F_POOL_FP4_GROUP_DIMS ==
+			DS41F_HEAD_DIMS,
+	"the records: the values' record ring behind the stages, a warp's dims one scale group, a key's groups on its "
+	"8 threads");
 static_assert(CORE_SHARED_END == DS41F_ATTENTION_CORE_SHARED_BYTES_VALUE &&
 		      CORE_SCORES_SHARED_END(1u) ==
 			      DS41F_ATTENTION_CORE_SCORES_SHARED_BYTES(1u) &&
@@ -292,15 +333,19 @@ core_key_index(const struct core_row *row, uint32_t key)
 	return entry >= 0 && (uint32_t)entry < row->pool_entries ? entry : -1;
 }
 
-/* The row of key `key` of index `index` (not -1); of the block core every key's is the ring's. */
-template <bool is_block = false>
+/* The row of key `key` of index `index` (not -1), or of a pool of FP4 records its record; of the block core every
+ * key's is the ring's. */
+template <bool is_block = false, bool records = false>
 __device__ static __forceinline__ const unsigned char *
 core_key_row(const struct core_row *row, uint32_t key, int32_t index)
 {
 	return is_block || key < DS41F_WINDOW ?
 		       row->ring + (size_t)((uint32_t)index & CORE_RING_MASK) *
 					   CORE_ROW_BYTES :
-		       row->pool + (size_t)index * CORE_ROW_BYTES;
+		       row->pool + (size_t)index *
+					   (records ?
+						    DS41F_POOL_FP4_ENTRY_BYTES :
+						    CORE_ROW_BYTES);
 }
 
 /* The copies of key `key` from its row key_row into a stage: of each line of 8 chunks (128 bytes, the banks once)
@@ -843,9 +888,42 @@ __device__ static __forceinline__ void core_wait_batches(void)
 		     : "memory");
 }
 
+/* core_copy_row's places of key `key`'s FP4 record (NULL: zeros) as FP16, thread `thread` of the key's 8: its scale
+ * groups 8 j + thread, loaded first, then turned and stored. */
+__device__ static __forceinline__ void
+core_record_row(unsigned char *stage, uint32_t key, const unsigned char *record,
+		uint32_t thread)
+{
+	uint2 codes[CORE_RECORD_GROUPS_A_THREAD];
+	uint32_t scales[CORE_RECORD_GROUPS_A_THREAD];
+#pragma unroll
+	for (uint32_t taken = 0; taken < CORE_RECORD_GROUPS_A_THREAD; taken++) {
+		const uint32_t group = taken * CORE_THREADS_PER_KEY + thread;
+		codes[taken] =
+			record != NULL ?
+				*(const uint2
+					  *)(record +
+					     group * CORE_RECORD_GROUP_CODE_BYTES) :
+				make_uint2(0u, 0u);
+		scales[taken] =
+			record != NULL ?
+				record[DS41F_POOL_FP4_CODES_BYTES + group] :
+				0u;
+	}
+#pragma unroll
+	for (uint32_t taken = 0; taken < CORE_RECORD_GROUPS_A_THREAD; taken++) {
+		const uint32_t chunk = (taken * CORE_THREADS_PER_KEY + thread) *
+				       CORE_RECORD_GROUP_CHUNKS;
+		*(uint4 *)(stage + core_place(key, chunk)) =
+			fp4_halves(codes[taken].x, scales[taken]);
+		*(uint4 *)(stage + core_place(key, chunk + 1u)) =
+			fp4_halves(codes[taken].y, scales[taken]);
+	}
+}
+
 /* The rows of keys first_key .. end_key - 1 of the row into key_rows (NULL: no key), CORE_INDEX_ROUNDS of `threads`
  * threads, every read of the selection begun before the first is waited for. */
-template <uint32_t threads>
+template <uint32_t threads, bool records = false>
 __device__ static __forceinline__ void
 core_key_rows(const struct core_row *row, uint32_t first_key, uint32_t end_key,
 	      const unsigned char **key_rows)
@@ -865,7 +943,8 @@ core_key_rows(const struct core_row *row, uint32_t first_key, uint32_t end_key,
 			key_rows[key] =
 				indices[round] < 0 ?
 					NULL :
-					core_key_row(row, key, indices[round]);
+					core_key_row<false, records>(
+						row, key, indices[round]);
 		}
 	}
 }
@@ -931,7 +1010,7 @@ core_slice_scores(const unsigned char *stage, const unsigned char *queries,
  * matrix across the banks); warp w takes the tile's group w, if it holds a key, through a stage of its own (a copy
  * instruction the lines of 4 keys), read once for every head: each slice's chain from +0 (core_scores) added from +0
  * in slice order as core_group_scores adds the partials, into scores [row][head][key]. */
-template <uint32_t tiles>
+template <uint32_t tiles, bool records = false>
 __device__ static __forceinline__ void
 core_tile_scores(const struct ds41f_attention_core_arguments_record arguments,
 		 unsigned char *arena, unsigned char *shared)
@@ -984,7 +1063,9 @@ core_tile_scores(const struct ds41f_attention_core_arguments_record arguments,
 				core_key_index(&row, key) :
 				-1;
 		key_rows[threadIdx.x] =
-			index < 0 ? NULL : core_key_row(&row, key, index);
+			index < 0 ?
+				NULL :
+				core_key_row<false, records>(&row, key, index);
 	}
 	__syncthreads(); /* the tile's rows */
 	const uint32_t group = tile_group + warp;
@@ -997,10 +1078,17 @@ core_tile_scores(const struct ds41f_attention_core_arguments_record arguments,
 		     quarter++) {
 			const uint32_t key = quarter * CORE_WARP_COPY_KEYS +
 					     lane / CORE_THREADS_PER_KEY;
-			core_copy_row(stage, key,
-				      key_rows[warp * CORE_GROUP_KEYS + key],
-				      row.ring, lane % CORE_THREADS_PER_KEY,
-				      CORE_THREADS_PER_KEY);
+			if (records && group >= CORE_WINDOW_GROUPS)
+				core_record_row(
+					stage, key,
+					key_rows[warp * CORE_GROUP_KEYS + key],
+					lane % CORE_THREADS_PER_KEY);
+			else
+				core_copy_row(
+					stage, key,
+					key_rows[warp * CORE_GROUP_KEYS + key],
+					row.ring, lane % CORE_THREADS_PER_KEY,
+					CORE_THREADS_PER_KEY);
 		}
 	}
 	core_wait_copies();
@@ -1184,6 +1272,100 @@ core_value_copy(const unsigned char *const *key_rows,
 			key_row != NULL ? CORE_CHUNK_BYTES : 0u);
 }
 
+/* The records' core_value_copy of a pool group into the warp's stage of records: lane l the codes of key l / 2's
+ * chunk l % 2, an even lane the key's scale word (zeros for no key). */
+__device__ static __forceinline__ void
+core_record_copy(const unsigned char *const *key_rows,
+		 const unsigned char *stand_in, unsigned char *records,
+		 uint32_t group, uint32_t dim, uint32_t lane)
+{
+	const uint32_t key = lane / CORE_KEY_HALVES,
+		       chunk = lane % CORE_KEY_HALVES;
+	const unsigned char *const record =
+		key_rows[group * CORE_GROUP_KEYS + key];
+	const uint32_t scale_group = dim / DS41F_POOL_FP4_GROUP_DIMS;
+	asm volatile(
+		"cp.async.ca.shared.global [%0], [%1], %2, %3;\n" ::"r"(
+			core_shared_address(
+				records + key * CORE_RECORD_GROUP_CODE_BYTES +
+				chunk * CORE_RECORD_CODE_WORD_BYTES)),
+		"l"(record != NULL ?
+			    record +
+				    scale_group * CORE_RECORD_GROUP_CODE_BYTES +
+				    chunk * CORE_RECORD_CODE_WORD_BYTES :
+			    stand_in),
+		"n"((int)CORE_RECORD_CODE_WORD_BYTES),
+		"r"(record != NULL ? CORE_RECORD_CODE_WORD_BYTES : 0u)
+		: "memory");
+	if (chunk == 0) {
+		asm volatile(
+			"cp.async.ca.shared.global [%0], [%1], %2, %3;\n" ::"r"(
+				core_shared_address(
+					records + CORE_RECORD_STAGE_SCALES +
+					key * CORE_RECORD_SCALE_WORD_BYTES)),
+			"l"(record != NULL ?
+				    record + DS41F_POOL_FP4_CODES_BYTES +
+					    scale_group /
+						    CORE_RECORD_SCALE_WORD_BYTES *
+						    CORE_RECORD_SCALE_WORD_BYTES :
+				    stand_in),
+			"n"((int)CORE_RECORD_SCALE_WORD_BYTES),
+			"r"(record != NULL ? CORE_RECORD_SCALE_WORD_BYTES : 0u)
+			: "memory");
+	}
+}
+
+/* A stage of records turned into its group's stage, each lane its chunk of core_value_copy's places. */
+__device__ static __forceinline__ void
+core_record_turn(const unsigned char *records, unsigned char *stage,
+		 uint32_t dim, uint32_t lane)
+{
+	const uint32_t key = lane / CORE_KEY_HALVES,
+		       chunk = lane % CORE_KEY_HALVES;
+	const uint32_t scale_word =
+		*(const uint32_t *)(records + CORE_RECORD_STAGE_SCALES +
+				    key * CORE_RECORD_SCALE_WORD_BYTES);
+	*(uint4 *)(stage + key * CORE_VALUE_KEY_BYTES +
+		   (chunk ^
+		    (key / CORE_VALUE_SWIZZLE_KEYS % CORE_VALUE_KEY_CHUNKS)) *
+			   CORE_CHUNK_BYTES) =
+		fp4_halves(
+			*(const uint32_t *)(records +
+					    key * CORE_RECORD_GROUP_CODE_BYTES +
+					    chunk * CORE_RECORD_CODE_WORD_BYTES),
+			scale_word >> (dim / DS41F_POOL_FP4_GROUP_DIMS %
+				       CORE_RECORD_SCALE_WORD_BYTES *
+				       CORE_BITS_PER_BYTE) &
+				CORE_BYTE_MASK);
+}
+
+/* Group `group`'s copies into the warp's stage, or with records a pool group's into its stage of records. */
+template <bool records>
+__device__ static __forceinline__ void
+core_group_copy(const unsigned char *const *key_rows,
+		const unsigned char *stand_in, unsigned char *stage,
+		unsigned char *record_stage, uint32_t group, uint32_t dim,
+		uint32_t lane)
+{
+	if (records && group >= CORE_WINDOW_GROUPS)
+		core_record_copy(key_rows, stand_in, record_stage, group, dim,
+				 lane);
+	else
+		core_value_copy(key_rows, stand_in, stage, group, dim, lane);
+}
+
+/* With records, a pool group's stage of records turned into its stage, behind every lane's copies of them. */
+template <bool records>
+__device__ static __forceinline__ void
+core_group_turn(const unsigned char *record_stage, unsigned char *stage,
+		uint32_t group, uint32_t dim, uint32_t lane)
+{
+	if (records && group >= CORE_WINDOW_GROUPS) {
+		core_record_turn(record_stage, stage, dim, lane);
+		__syncwarp();
+	}
+}
+
 /* The operands of O^T += V^T P^T of one group over the warp's 16 dims for each of `tiles` tiles of 8 heads: A (dims
  * by keys) from the warp's stage, transposed, once; B (keys by heads) of each tile from the group's weights, as
  * core_values loads it. */
@@ -1222,8 +1404,8 @@ core_dim_operands(const unsigned char *stage, const uint16_t *probs,
  * heads and the tile of dims z. The heads' scores of the row's groups from scores; the softmax (core_block_softmax);
  * warp w's 16 dims of each group's keys through its ring, the groups in order, one instruction a group and tile; the
  * epilogue (core_output_bits; a pair's partner is lane 4 (g ^ 1) + t) through the warp's staging rows, 16-byte
- * stores. */
-template <uint32_t tiles>
+ * stores. With records, a pool group's records come through the warp's ring of records into its stage. */
+template <uint32_t tiles, bool records = false>
 __device__ static __forceinline__ void
 core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 		 unsigned char *arena, unsigned char *shared)
@@ -1261,6 +1443,9 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 	unsigned char *const ring =
 		(unsigned char *)(group_sums + heads * CORE_GROUPS) +
 		warp * CORE_VALUE_STAGES * CORE_VALUE_STAGE_BYTES;
+	unsigned char *const record_ring =
+		shared + CORE_VALUES_SHARED_END(tiles) +
+		warp * CORE_VALUE_STAGES * CORE_RECORD_STAGE_BYTES;
 	const uint32_t first_key = first_group * CORE_GROUP_KEYS;
 	const uint32_t head_chunks =
 		(end_group - first_group) * CORE_GROUP_KEYS / CORE_CHUNK_FLOATS;
@@ -1277,16 +1462,18 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 				CORE_CHUNK_BYTES);
 	}
 	core_commit_copies();
-	core_key_rows<CORE_VALUE_THREADS>(
+	core_key_rows<CORE_VALUE_THREADS, records>(
 		&row, first_key, end_group * CORE_GROUP_KEYS, key_rows);
 	__syncthreads(); /* the row's keys */
 #pragma unroll
 	for (uint32_t ahead = 0; ahead < CORE_VALUE_STAGES;
 	     ahead++) { /* a batch each, none past the last */
 		if (first_group + ahead < end_group) {
-			core_value_copy(key_rows, row.ring,
-					ring + ahead * CORE_VALUE_STAGE_BYTES,
-					first_group + ahead, warp_dim, lane);
+			core_group_copy<records>(
+				key_rows, row.ring,
+				ring + ahead * CORE_VALUE_STAGE_BYTES,
+				record_ring + ahead * CORE_RECORD_STAGE_BYTES,
+				first_group + ahead, warp_dim, lane);
 		}
 		core_commit_copies();
 	}
@@ -1307,6 +1494,8 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 	uint32_t operands[operand_words]; /* the group's, loaded a group ahead */
 	core_wait_batches<CORE_VALUE_STAGES - 1u>();
 	__syncwarp(); /* every lane's copies of the first group */
+	core_group_turn<records>(record_ring, ring, first_group, warp_dim,
+				 lane);
 	core_dim_operands<tiles>(
 		ring, all_probs + first_group * heads * CORE_GROUP_KEYS, lane,
 		operands);
@@ -1319,6 +1508,14 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 			core_wait_batches<CORE_VALUE_STAGES -
 					  CORE_VALUE_AHEAD>();
 			__syncwarp(); /* every lane's copies of the next group; every lane past this one */
+			core_group_turn<records>(
+				record_ring + (group + 1u - first_group) %
+						      CORE_VALUE_STAGES *
+						      CORE_RECORD_STAGE_BYTES,
+				ring + (group + 1u - first_group) %
+						CORE_VALUE_STAGES *
+						CORE_VALUE_STAGE_BYTES,
+				group + 1u, warp_dim, lane);
 			core_dim_operands<tiles>(
 				ring + (group + 1u - first_group) %
 						CORE_VALUE_STAGES *
@@ -1338,9 +1535,12 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 		}
 		if (group + CORE_VALUE_STAGES <
 		    end_group) { /* the stage's operands are in registers */
-			core_value_copy(key_rows, row.ring, stage,
-					group + CORE_VALUE_STAGES, warp_dim,
-					lane);
+			core_group_copy<records>(
+				key_rows, row.ring, stage,
+				record_ring + (group - first_group) %
+						      CORE_VALUE_STAGES *
+						      CORE_RECORD_STAGE_BYTES,
+				group + CORE_VALUE_STAGES, warp_dim, lane);
 		}
 		core_commit_copies();
 #pragma unroll
@@ -1411,17 +1611,13 @@ attention_core_block_entry(struct ds41f_attention_core_arguments_record argument
 	core_attention<true>(arguments, arena, core_shared);
 }
 
-/* The reference order's scores, then its softmax and values (ds41f_attention_core_records.h: the launches); on class
- * 120 in the exact profile ds41f_attention_exact.cuh's. */
-extern "C" __global__ void
-attention_core_scores_entry(struct ds41f_attention_core_arguments_record arguments,
-			    unsigned char *arena)
+#if !LINEAR_THREAD_SUMS
+/* The reference order's scores of a block, its tiles of 8 heads from heads_per_block. */
+template <bool records>
+__device__ static __forceinline__ void
+core_scores_block(const struct ds41f_attention_core_arguments_record arguments,
+		  unsigned char *arena, unsigned char *shared)
 {
-	extern __shared__ __align__(
-		CORE_CHUNK_BYTES) unsigned char core_shared[];
-#if LINEAR_THREAD_SUMS
-	exact_tile_scores(arguments, arena, core_shared);
-#else
 	LINEAR_DEVICE_CHECK(
 		arguments.heads_per_block == CORE_HEADS ||
 		arguments.heads_per_block == CORE_TWO_TILES * CORE_HEADS ||
@@ -1430,20 +1626,54 @@ attention_core_scores_entry(struct ds41f_attention_core_arguments_record argumen
 			DS41F_ATTENTION_CORE_SCORE_TILES_MOST * CORE_HEADS);
 	switch (arguments.heads_per_block / CORE_HEADS) {
 	case 1u:
-		core_tile_scores<1u>(arguments, arena, core_shared);
+		core_tile_scores<1u, records>(arguments, arena, shared);
 		break;
 	case CORE_TWO_TILES:
-		core_tile_scores<CORE_TWO_TILES>(arguments, arena, core_shared);
+		core_tile_scores<CORE_TWO_TILES, records>(arguments, arena,
+							  shared);
 		break;
 	case CORE_FOUR_TILES:
-		core_tile_scores<CORE_FOUR_TILES>(arguments, arena,
-						  core_shared);
+		core_tile_scores<CORE_FOUR_TILES, records>(arguments, arena,
+							   shared);
 		break;
 	default:
-		core_tile_scores<DS41F_ATTENTION_CORE_SCORE_TILES_MOST>(
-			arguments, arena, core_shared);
+		core_tile_scores<DS41F_ATTENTION_CORE_SCORE_TILES_MOST, records>(
+			arguments, arena, shared);
 		break;
 	}
+}
+
+/* The reference order's softmax and values of a block, its tiles of 8 heads from heads_per_block. */
+template <bool records>
+__device__ static __forceinline__ void
+core_values_block(const struct ds41f_attention_core_arguments_record arguments,
+		  unsigned char *arena, unsigned char *shared)
+{
+	LINEAR_DEVICE_CHECK(arguments.heads_per_block == CORE_HEADS ||
+			    arguments.heads_per_block ==
+				    DS41F_ATTENTION_CORE_VALUE_TILES_MOST *
+					    CORE_HEADS);
+	if (arguments.heads_per_block == CORE_HEADS) {
+		core_tile_values<1u, records>(arguments, arena, shared);
+	} else {
+		core_tile_values<DS41F_ATTENTION_CORE_VALUE_TILES_MOST, records>(
+			arguments, arena, shared);
+	}
+}
+#endif
+
+/* The reference order's scores, then its softmax and values (ds41f_attention_core_records.h: the launches); on class
+ * 120 in the exact profile ds41f_attention_exact.cuh's. */
+extern "C" __global__ void attention_core_scores_entry(
+	struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+#if LINEAR_THREAD_SUMS
+	exact_tile_scores(arguments, arena, core_shared);
+#else
+	core_scores_block<false>(arguments, arena, core_shared);
 #endif
 }
 
@@ -1456,15 +1686,27 @@ attention_core_values_entry(struct ds41f_attention_core_arguments_record argumen
 #if LINEAR_THREAD_SUMS
 	exact_tile_values(arguments, arena, core_shared);
 #else
-	LINEAR_DEVICE_CHECK(arguments.heads_per_block == CORE_HEADS ||
-			    arguments.heads_per_block ==
-				    DS41F_ATTENTION_CORE_VALUE_TILES_MOST *
-					    CORE_HEADS);
-	if (arguments.heads_per_block == CORE_HEADS) {
-		core_tile_values<1u>(arguments, arena, core_shared);
-	} else {
-		core_tile_values<DS41F_ATTENTION_CORE_VALUE_TILES_MOST>(
-			arguments, arena, core_shared);
-	}
+	core_values_block<false>(arguments, arena, core_shared);
 #endif
 }
+
+#if !LINEAR_THREAD_SUMS /* class 120's emulation of class 80 reads no records (ds41f_attention_core.c refuses it) */
+/* The same over a pool of FP4 records (ds41f_attention_core_records.h). */
+extern "C" __global__ void attention_core_scores_records_entry(
+	struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+	core_scores_block<true>(arguments, arena, core_shared);
+}
+
+extern "C" __global__ void attention_core_values_records_entry(
+	struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+	core_values_block<true>(arguments, arena, core_shared);
+}
+#endif

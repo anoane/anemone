@@ -117,7 +117,10 @@ static bool tp2_program_exl3_layer_is_valid(
 	struct exl3_output_shard_plan expected;
 	const uint32_t bits = canonical->exl3_bits[layer];
 	if (bits == 0 || bits != view->exl3_bits[layer] ||
-	    bits != stage->model->exl3_bits[layer])
+	    bits != stage->model->exl3_bits[layer] ||
+	    canonical->exl3_codebook[layer] != view->exl3_codebook[layer] ||
+	    canonical->exl3_codebook[layer] !=
+		    stage->model->exl3_codebook[layer])
 		return false;
 	if (!stage->description.exact_output_shards) {
 		const struct exl3_output_shard_plan empty = { 0 };

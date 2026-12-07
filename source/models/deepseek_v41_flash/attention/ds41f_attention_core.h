@@ -15,6 +15,8 @@
  *     order: ds41f_attention_core_records.h; window_mode BLOCK: the block core's one) and their count. It refuses, with
  *     STATUS_INVALID_ARGUMENT, one error line and the launches left untouched:
  *       arguments  a NULL argument; the handle of one of the order's kernels BACKEND_NO_KERNEL;
+ *       records    a pool_records other than 0 or 1 (INVALID_ARGUMENT); 1 without a pool, in the fixed order or on
+ *                  class 120's emulation of class 80 (STATUS_UNSUPPORTED);
  *       counts     (one line that states them all) an order outside enum linear_order_code; a row_count of 0
  *                  or above LINEAR_WIDE_MOST_ROWS (the block core: 64, a BATCH step's, each block of a
  *                  launch a draft's rows); a session_capacity of 0; a context_token_limit of 0, not a
@@ -50,14 +52,23 @@ struct ds41f_attention_core_kernels {
 	uint32_t attention_core_scores; /* of LINEAR_ORDER_REFERENCE, then the next */
 	uint32_t attention_core_values;
 	uint32_t attention_core_block; /* the draft's: ds41f_draft_kernels_prepare (ds41f_dspark.h) */
+	uint32_t attention_core_scores_records; /* the pool's FP4 records': ds41f_attention_core_records_prepare */
+	uint32_t attention_core_values_records;
 };
 
 /* First user: the model's load, once for each open card that runs an attention core. It prepares the first three and
- * leaves attention_core_block BACKEND_NO_KERNEL (a card without the draft keeps its handles: ds41f_dspark.h). */
+ * leaves attention_core_block and the records' BACKEND_NO_KERNEL (a card without the draft keeps its handles:
+ * ds41f_dspark.h; a plan without the pool's FP4 records needs no records' kernels). */
 MUST_CHECK result_status ds41f_attention_core_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	uint32_t arithmetic_class,
 	struct ds41f_attention_core_kernels *kernels_out);
+/* The records' two kernels into kernels (a plan with the pool's FP4 records), of the class's module as above:
+ * STATUS_UNSUPPORTED on class 120's emulation of class 80, else as ds41f_attention_core_kernels_prepare. */
+MUST_CHECK result_status ds41f_attention_core_records_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	uint32_t arithmetic_class,
+	struct ds41f_attention_core_kernels *kernels);
 
 /* The core of one layer for steps of up to row_count rows: one launch of attention_core_entry, or in the
  * reference order (P as the oracle's stand-in rounds it) the launches of its scores and of its values; with
@@ -96,6 +107,8 @@ struct ds41f_attention_core_description {
                                                    step flags STEP_ROW_CONE past it skip (step_records.h) */
 	uint32_t most_heads_per_block; /* 0, or the reference order's most heads a block (a multiple of 8):
                                                    more blocks, the same bits (ds41f_attention_core_records.h) */
+	uint32_t pool_records; /* 0, or 1: the pool holds FP4 records (--attention_pool_fp4), read by the
+                                                   records' kernels */
 };
 MUST_CHECK result_status ds41f_attention_core_prepare(
 	const struct ds41f_attention_core_description *description,

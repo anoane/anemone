@@ -197,8 +197,9 @@ uint32_t map_reads = MAP_READS_AUTO;
 uint32_t card_memory_kept_free_mib;
 /* pipeline_steps took its TP default, the model's split table's (pipeline_steps_several) */
 bool pipeline_steps_defaulted;
-/* --pipeline_steps and --draft_policy were given: session_defaults keeps them */
-static bool pipeline_steps_was_given, draft_policy_was_given;
+/* --pipeline_steps, --draft_policy and --prefill_prompt_chunks were given: session_defaults keeps them */
+static bool pipeline_steps_was_given, draft_policy_was_given,
+	prompt_chunks_was_given;
 uint32_t session_slots = 1, step_graphs, pipeline_steps = 1, prefill_cone;
 /* --session_slots=max was given: resolved at the placement step, as cli_state.h says at SESSION_SLOTS_MAX_* */
 bool session_slots_max;
@@ -287,7 +288,7 @@ uint32_t prefill_thin_tail =
 	THIN_TAIL_AUTO; /* the tail's rows short of a 64-row chunk in one full step,
 							thin steps' forms (by default with the tail program, THIN) */
 uint32_t prefill_first; /* serve: any session's wide or full chunk before other steps (scheduler.c) */
-uint32_t prefill_prompt_chunks; /* opt-in after the measured C8 cost */
+uint32_t prefill_prompt_chunks; /* session_defaults: by default a TP split's THIN serve of several sessions */
 uint32_t draft_learned_acceptance =
 	1; /* the policy's acceptance table follows outcomes (scheduler.c) */
 uint32_t draft_session_acceptance; /* a session's acceptances scaled by its own outcomes (scheduler.c) */
@@ -1018,11 +1019,13 @@ static const char *one_session_knob(void)
 }
 
 /* Every parse-time default that reads the session count, for sessions of them (the same count
- * runs the same configuration, however it was reached); an explicit --pipeline_steps or --draft_policy is kept:
+ * runs the same configuration, however it was reached); an explicit --pipeline_steps, --draft_policy or
+ * --prefill_prompt_chunks is kept:
  * - a serve's pipeline depth with a device draft (the device or hybrid draft) and without BATCH: the model's
  *   split table's pipeline_steps_several (on PP5 and on the TP splits; one flight is refused
  *   there) for several sessions, else 1;
- * - TP4_EXL3's draft depth policy: the rate objective for BATCH or several sessions, else fixed.
+ * - TP4_EXL3's draft depth policy: the rate objective for BATCH or several sessions, else fixed;
+ * - --prefill_prompt_chunks: 1 for a THIN serve of several sessions on a TP split, else 0 (PP5's axis base gives 1).
  * parse_arguments takes them for the parsed count (SESSION_SLOTS_MAX_PARSED for max), and the fit again for one
  * session when max resolves to one (single_session_defaults). */
 void session_defaults(uint32_t sessions)
@@ -1045,6 +1048,12 @@ void session_defaults(uint32_t sessions)
 		draft_policy.depth_policy =
 			batch_rows[0] != 0 || sessions > 1u ? DRAFT_DEPTH_RATE :
 							      DRAFT_DEPTH_FIXED;
+	/* a TP split's THIN serve of several sessions keeps a prompt's chunk rows out of the others' decode steps
+	 * (--prefill_prompt_chunks=1): there they ran in the thin program's forms, not the chunk's, and a prompt
+	 * admitted beside decoders parted from its solo text (6 of 6 on TP4_A4NX's cards; prefill_interleave_test) */
+	if (!prompt_chunks_was_given)
+		prefill_prompt_chunks =
+			several && tensor_placement_selected() ? 1u : 0u;
 }
 
 /* False for a command line the usage does not describe. */
@@ -1157,7 +1166,7 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--prefill_prefix_stable=", &prefill_prefix_stable, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_order=", &prefill_order, 0,
-		  PREFILL_ORDER_SHORT_ROWS, 1, TAKEN_BY_SERVE },
+		  PREFILL_ORDER_SERIAL_TIES, 1, TAKEN_BY_SERVE },
 		{ "--prefill_order_wait=", &prefill_order_wait, 0,
 		  PREFILL_ORDER_MOST_WAIT, 1, TAKEN_BY_SERVE },
 		{ "--prefill_decode_every=", &prefill_decode_every, 0,
@@ -1324,6 +1333,7 @@ bool parse_arguments(int argument_count, char **arguments)
 	bool speculative_was_given = false;
 	bool depth_was_given = false;
 	pipeline_steps_was_given = false;
+	prompt_chunks_was_given = false;
 	bool engram_step_io_was_given = false;
 	bool engram_ram_auto_was_given = false;
 	draft_policy_was_given = false;
@@ -1447,6 +1457,10 @@ bool parse_arguments(int argument_count, char **arguments)
 				pipeline_steps_was_given ||
 				(is_taken &&
 				 scanned[index]->numbers == &pipeline_steps);
+			prompt_chunks_was_given =
+				prompt_chunks_was_given ||
+				(is_taken && scanned[index]->numbers ==
+						     &prefill_prompt_chunks);
 			draft_policy_was_given =
 				draft_policy_was_given ||
 				(is_taken &&
@@ -1548,7 +1562,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		session_slots_max = true; /* serve's default: as many as fit */
 		session_slots = SESSION_SLOTS_MAX_PARSED;
 	}
-	/* A BATCH serve runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (the BATCH programs'), named: the model's */
+	/* A BATCH serve's session count (at most STEP_BATCH_MAXIMUM_SESSIONS; original BATCH exactly its own),
+	 * named: the model's */
 	if (!model_written_none(MODEL_WRITTEN_BATCH_SESSIONS))
 		return false;
 	/* A context the model refuses at any count is refused here, by name, not as a fit */
@@ -1672,7 +1687,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		prefill_decode_rounds == prefill_decode_default_rounds &&
 		prefill_decode_waiters == prefill_decode_default_waiters;
 	/* Concurrent prompt rows require the measured row-independent EXL3 BATCH forms. */
-	if (prefill_order == PREFILL_ORDER_SHORT_ROWS &&
+	if (prefill_order >= PREFILL_ORDER_SHORT_ROWS &&
+	    prefill_order != PREFILL_ORDER_AUTO &&
 	    (!bounded_batch || prefix_reuse_exact != 0 || session_fork != 0 ||
 	     prefill_prefix_stable != 0))
 		return parse_refused(
@@ -1870,7 +1886,7 @@ bool parse_arguments(int argument_count, char **arguments)
 			"prefill caps 0 and, for several slots, reserved prefill (--prefill_first or --prefill_order)");
 	/* The measured CLI defaults belong to the EXL3 family. Other placements retain each omitted
 	 * field's previous default; explicit choices remain independent. */
-	if (execution_placement != GPU_SPLIT_TP4_EXL3) {
+	if (!gpu_split_tp4_exl3_engine(execution_placement)) {
 		struct draft_policy_record previous;
 		draft_policy_default(&previous);
 		if (!draft_policy_was_given)

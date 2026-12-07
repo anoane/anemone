@@ -16,8 +16,10 @@
  *     compressors, pools, key tiles: one session's bytes); the row-sized selections; the stage's named areas and its
  *     communication; then the arena at each N and what is left. A line "MAX" gives what tensor_plan_fit resolves.
  *   - "MOST": the most sessions with no serving cap (unbounded sessions, U0), from the parts: the arena is linear in
- *     the sessions (checked), so a card holds (budget - fixed) / growth. tensor_plan_fit from one more, on the
- *     cards' budgets, must resolve to it. A knob --context_tokens=N gives the fit at that context.
+ *     the sessions (checked), so a card holds (budget - fixed) / growth, a BATCH serve at most its 8 (its budget
+ *     also less its step graphs, DS41F_TP_BATCH_GRAPH_BYTES of its rows). tensor_plan_fit from one more, on the
+ *     cards' budgets, must resolve to it. A knob --context_tokens=N gives the fit at that context;
+ *     --concurrency=multiple the TP4_EXL3 BATCH set's.
  *   - Without arguments, as `make check` runs it: the same on the model's tables (ds41f_test_pack.h) at production's
  *     free memory, where each arena must be its fixed part plus N times its per-session growth, and that growth must
  *     be at least the per-session attention state the plan names; TP4_PRO also with --tp_attention_owner=1, where
@@ -32,6 +34,7 @@
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "engine/cli/cli_state.h"
 #include "engine/cli/cli.h"
 
@@ -54,6 +57,8 @@
 #define FIT_PRO_FREE_MIB 96608u
 #define FIT_OPTION_BYTES 128u
 #define FIT_MOST_KNOBS 8u /* knobs a real-pack run takes beside the serve */
+#define FIT_BATCH_ROUNDED_AREAS \
+	2u /* a BATCH plan's areas of a session count times a small record: rounds, sampler settings */
 #define FIT_FIXED_WORDS \
 	5u /* program, command, placement, tables, pack: around the knobs */
 #define FIT_REAL_ARGUMENTS \
@@ -75,6 +80,16 @@ enum fit_sessions { FIT_ONE_SESSION = 1, FIT_TWO_SESSIONS };
 #define FIT_MIB(bytes) ((double)(bytes) / (double)BYTES_PER_MIB)
 
 static uint64_t free_bytes_of_card[BACKEND_MAXIMUM_CARDS];
+
+/* What the TP plan keeps out of a card's free memory besides the kept-free memory: the backend's reserve and, for a
+ * TP4_EXL3 BATCH serve, its step graphs (ds41f_tp_model.c) */
+static uint64_t fit_reserved_bytes(void)
+{
+	return BACKEND_CUDA_MEMORY_RESERVED_BYTES +
+	       (batch_rows[0] != 0 && ds41f_original_batch == 0 ?
+			DS41F_TP_BATCH_GRAPH_BYTES(effective_row_capacity()) :
+			0u);
+}
 static bool pro_last;
 
 static void cards_describe(const uint64_t *free_bytes)
@@ -273,18 +288,17 @@ static bool fit_report(const char *label, uint32_t split_cards)
 		     label, context_tokens, effective_row_capacity(),
 		     options_limits().draft_positions, pipeline_steps,
 		     card_memory_kept_free_mib);
-	for (uint32_t card = 0; passed && card < card_count; card++) {
+	/* every card's lines once every session count's parts are known (each card's, even where one is not linear) */
+	const bool parts_known = passed;
+	for (uint32_t card = 0; parts_known && card < card_count; card++) {
 		const struct card_parts *const one =
 			&parts[FIT_ONE_SESSION][card];
 		const uint64_t growth =
 			parts[FIT_TWO_SESSIONS][card].arena - one->arena;
 		const uint64_t budget =
-			free_bytes_of_card[card] >
-					BACKEND_CUDA_MEMORY_RESERVED_BYTES +
-						kept ?
+			free_bytes_of_card[card] > fit_reserved_bytes() + kept ?
 				free_bytes_of_card[card] -
-					BACKEND_CUDA_MEMORY_RESERVED_BYTES -
-					kept :
+					fit_reserved_bytes() - kept :
 				0u;
 		(void)printf(
 			"CARD %" PRIu32
@@ -308,11 +322,31 @@ static bool fit_report(const char *label, uint32_t split_cards)
 				     arena <= budget ? "+" : "-",
 				     FIT_MIB(arena <= budget ? budget - arena :
 							       arena - budget));
-			/* linear in the sessions, and growing at least by the state the plan names */
-			passed = passed &&
-				 arena == one->arena - growth +
-						  (uint64_t)sessions * growth &&
-				 growth >= one->session_state;
+			/* linear in the sessions, and growing at least by the state the plan names; a BATCH
+			 * plan's round table (STEP_ROUND_BYTES a session) and the sampler's settings (a slot a
+			 * session) are aligned areas whose size is a session count times a small record, so
+			 * within their rounding: at most FIT_BATCH_ROUNDED_AREAS alignments a session */
+			const uint64_t linear = one->arena - growth +
+						(uint64_t)sessions * growth;
+			const uint64_t slack =
+				batch_rows[0] != 0 ?
+					(uint64_t)sessions *
+						FIT_BATCH_ROUNDED_AREAS *
+						DS41F_ARRAY_ALIGNMENT_BYTES :
+					0u;
+			const bool linear_enough = arena + slack >= linear &&
+						   arena <= linear + slack &&
+						   growth >= one->session_state;
+			if (!linear_enough)
+				(void)printf("CARD %" PRIu32 " at %" PRIu32
+					     " sessions: arena %" PRIu64
+					     " bytes, linear %" PRIu64
+					     ", growth %" PRIu64
+					     ", state %" PRIu64
+					     ": not linear\n",
+					     card, sessions, arena, linear,
+					     growth, one->session_state);
+			passed = passed && linear_enough;
 		}
 		(void)putchar('\n');
 	}
@@ -320,10 +354,12 @@ static bool fit_report(const char *label, uint32_t split_cards)
 	struct program_limits limits = options_limits();
 	limits.session_capacity = FIT_MOST_SESSIONS;
 	session_slots_max = true;
-	const result_status fitted = passed ? tensor_plan_fit(&limits, kept,
-							      card_of_unit,
-							      UINT32_MAX) :
-					      STATUS_INVALID_ARGUMENT;
+	/* the plan's own fit, whatever the parts said (its line then says what serve resolves) */
+	const result_status fitted = card_of_unit != NULL ?
+					     tensor_plan_fit(&limits, kept,
+							     card_of_unit,
+							     UINT32_MAX) :
+					     STATUS_INVALID_ARGUMENT;
 	plan_release();
 	(void)printf("MAX %s: %s, max -> %" PRIu32 "\n", label,
 		     status_text(fitted),
@@ -336,18 +372,18 @@ static bool fit_report(const char *label, uint32_t split_cards)
 			parts[FIT_TWO_SESSIONS][card].arena - one->arena;
 		const uint64_t fixed = one->arena - growth;
 		const uint64_t budget =
-			free_bytes_of_card[card] >
-					BACKEND_CUDA_MEMORY_RESERVED_BYTES +
-						kept ?
+			free_bytes_of_card[card] > fit_reserved_bytes() + kept ?
 				free_bytes_of_card[card] -
-					BACKEND_CUDA_MEMORY_RESERVED_BYTES -
-					kept :
+					fit_reserved_bytes() - kept :
 				0u;
 		const uint64_t holds = budget <= fixed ? 0u :
 				       growth == 0 ? FIT_UNCAPPED_MOST :
 						     (budget - fixed) / growth;
 		most = holds < most ? holds : most;
 	}
+	/* a BATCH serve holds at most its round table's sessions (slots_most) */
+	if (batch_serving() && most > STEP_BATCH_MAXIMUM_SESSIONS)
+		most = STEP_BATCH_MAXIMUM_SESSIONS;
 	limits = options_limits();
 	limits.session_capacity = (uint32_t)most + 1u;
 	const result_status uncapped =

@@ -324,8 +324,8 @@ result_status model_instance_map_check(const struct model_instance *instance,
 				       const struct pack_record *pack,
 				       const char *tables,
 				       uint64_t table_byte_count,
-				       bool admits_unrated, uint32_t tc_ranks,
-				       uint32_t rotation)
+				       enum exl3_map_admission admission,
+				       uint32_t tc_ranks, uint32_t rotation)
 {
 	if (instance == NULL || instance->map_path == NULL || pack == NULL)
 		return STATUS_INVALID_ARGUMENT;
@@ -340,7 +340,7 @@ result_status model_instance_map_check(const struct model_instance *instance,
 	}
 	const result_status status = exl3_descriptor_check(
 		instance->map_path, pack, instance->model->exl3, tables,
-		table_byte_count, admits_unrated);
+		table_byte_count, admission);
 	return status != STATUS_OK || tc_ranks == 0 ?
 		       status :
 		       exl3_descriptor_tc_check(

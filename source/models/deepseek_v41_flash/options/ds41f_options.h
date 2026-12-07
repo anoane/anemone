@@ -34,6 +34,7 @@ extern uint32_t ds41f_batch_core_once;
 extern uint32_t ds41f_official_hc_rows;
 extern uint32_t ds41f_official_reference;
 extern uint32_t ds41f_tp_wire_bf16;
+extern uint32_t ds41f_attention_pool_fp4;
 #define DS41F_DEAD_ROWS_TRIMMED \
 	2u /* --prefill_dead_halves: the sums' copies of the rows the cone reads alone too */
 extern uint32_t ds41f_tp_exact_dense;
@@ -52,6 +53,7 @@ extern uint32_t ds41f_tp_pool_chunk;
 extern uint32_t ds41f_tp_pool_gather;
 extern uint32_t ds41f_tp_router_first_whole;
 extern uint32_t ds41f_exl3_tcp_two_blocks;
+extern uint32_t ds41f_exl3_tc_form;
 extern uint32_t ds41f_tp_queries_piece;
 extern uint32_t ds41f_tp_index_span;
 extern uint32_t ds41f_tp_core_compact_halves;
@@ -106,9 +108,11 @@ extern uint32_t ds41f_prefill_tail_sets;
 	2048u /* --prefill_tail_rows=320's default (ri03), 448's (gsk01: identical, the 2K cell
 				     1,696 -> 1,722 tok/s, cold prefill 3,798 -> 3,818) with 2,048-row chunks */
 #define DS41F_PREFILL_SCHEDULING_DEFAULT_WIDE_ROWS 1024u
+/* and the BATCH rerun's wide rows where its fit holds them (2 Dec 2026: 4 x 1M on the A4NX map, identity 10/10) */
+#define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 69u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 71u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

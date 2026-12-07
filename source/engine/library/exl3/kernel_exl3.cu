@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* EXL3 mul1 reconstruction and the routed experts' chain. Built for sm_80, for sm_120a (class 80's sums emulated)
- * and for sm_120a native (kernel_exl3_native): only the products' sums differ (kernel_exl3_mma.cuh). */
+/* EXL3 reconstruction and the routed experts' chain, for the mul1 and A4NX codebooks (exl3_storage.h). Built for
+ * sm_80, for sm_120a (class 80's sums emulated) and for sm_120a native (kernel_exl3_native): only the products' sums
+ * differ (kernel_exl3_mma.cuh). */
 #include <cuda_fp16.h>
 #include "exl3_records.h"
 #include "engine/formats/weights/exl3_storage.h"
@@ -16,6 +17,8 @@
 #define FRAGMENT_HIGH_COLUMN_BIT 4u
 #define EXL3_FULL_WARP_MASK 0xffffffffu
 #define EXL3_BYTE_UNITS 0x01010101u
+#define EXL3_BYTE_BITS 8u
+#define EXL3_A4NX_VALUE_OFFSET 15 /* an A4NX value plus 15 is its nibble sum */
 
 __device__ static __forceinline__ uint32_t exl3_ring_position(uint32_t input,
 							      uint32_t output)
@@ -88,6 +91,49 @@ exl3_reconstruct(struct exl3_reconstruct_record record, unsigned char *arena)
 	((half *)(arena + record.output_offset))[element] = exl3_decode(
 		tile, exl3_ring_position(input % EXL3_TILE, output % EXL3_TILE),
 		bits_x2);
+}
+
+/* A4NX's reconstruction: the integer of each weight as an FP16 (exact), from its lane's window. Weight (k, n) of a
+ * tile is value (k & 1) + 2 (k / 8) of state 2 lane + n / 8, lane = 4 (n % 8) + (k % 8) / 2. */
+extern "C" __global__ void
+exl3_a4nx_reconstruct(struct exl3_reconstruct_record record,
+		      unsigned char *arena)
+{
+	const uint64_t element =
+		(uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
+	const uint64_t count = (uint64_t)record.input_size * record.output_size;
+	if (element >= count) {
+		return;
+	}
+	const uint32_t input = (uint32_t)(element / record.output_size);
+	const uint32_t output = (uint32_t)(element % record.output_size);
+	const uint64_t tile_index = (uint64_t)(input / EXL3_TILE) *
+					    (record.output_size / EXL3_TILE) +
+				    output / EXL3_TILE;
+	const uint32_t bits_x2 = exl3_bits_x2(record.bits_per_weight);
+	const uint32_t ring_words = EXL3_TILE_VALUES / EXL3_HALF_BITS_PER_BIT *
+				    bits_x2 / EXL3_WORD_BITS;
+	const uint32_t *const tile =
+		(const uint32_t *)(arena + record.matrix_offset) +
+		tile_index * ring_words;
+	const uint32_t row = input % EXL3_TILE, column = output % EXL3_TILE;
+	const uint32_t lane =
+		(column % FRAGMENT_HALF_TILE) * FRAGMENT_LANE_GROUP +
+		(row % FRAGMENT_HALF_TILE) / MMA_PAIR;
+	const uint32_t begin = exl3_a4nx_lane_begin(lane, bits_x2);
+	const uint32_t word = begin / EXL3_WORD_BITS;
+	const uint32_t shift = begin % EXL3_WORD_BITS;
+	const uint64_t packed = ((uint64_t)tile[word] << EXL3_WORD_BITS) |
+				tile[(word + 1u) % ring_words];
+	const uint32_t window = exl3_a4nx_lane_window(
+		(uint32_t)(packed >> (EXL3_WORD_BITS - shift)), lane, bits_x2);
+	const uint32_t sums = exl3_a4nx_nibble_sums(
+		exl3_a4nx_state(window, column >= FRAGMENT_HALF_TILE, bits_x2));
+	const uint32_t place =
+		row % MMA_PAIR + (row / FRAGMENT_HALF_TILE) * MMA_PAIR;
+	((half *)(arena + record.output_offset))[element] = __int2half_rn(
+		(int)((sums >> (place * EXL3_BYTE_BITS)) & EXL3_BYTE_MASK) -
+		EXL3_A4NX_VALUE_OFFSET);
 }
 
 #include "engine/library/block_scaled_linear/linear_records.h"
@@ -176,8 +222,10 @@ __device__ static __forceinline__ uint32_t exl3_half_pair(half low, half high)
 
 /* A is 16 output channels of a decoded tile, B is up to eight job rows.
  * Four contiguous K slices accumulate independently, then reduce in fixed order.
- * Decoded weights exist only in registers; no expanded expert is materialized. */
-template <uint32_t bits_x2, bool down, uint32_t slices>
+ * Decoded weights exist only in registers; no expanded expert is materialized.
+ * A4NX: A holds the integer values (exact) and each slice's chain is multiplied by EXL3_A4NX_SCALE (FP32, to nearest)
+ * before the slices' sum. */
+template <uint32_t bits_x2, bool down, uint32_t slices, uint32_t codebook>
 __device__ static void exl3_product(struct exl3_expert_record record,
 				    unsigned char *arena)
 {
@@ -221,34 +269,46 @@ __device__ static void exl3_product(struct exl3_expert_record record,
 						  whole_bits / EXL3_WORD_BITS :
 					  tile_index * ring::ring_words);
 		uint32_t weights[MMA_CHAINS];
-		const uint32_t begin = ring::begin(lane);
+		const uint32_t begin =
+			codebook == EXL3_CODEBOOK_A4NX ?
+				exl3_a4nx_lane_begin(lane, bits_x2) :
+				ring::begin(lane);
 		const uint32_t word = begin / EXL3_WORD_BITS;
 		const uint32_t shift = begin % EXL3_WORD_BITS;
 		const uint64_t packed =
 			((uint64_t)tile[word] << EXL3_WORD_BITS) |
 			tile[(word + 1u) % ring::ring_words];
-
-		for (uint32_t fragment = 0; fragment < MMA_CHAINS; fragment++) {
-			const uint32_t element =
-				(fragment % MMA_PAIR) *
-					FRAGMENT_HIGH_COLUMN_BIT +
-				(fragment / MMA_PAIR) * FRAGMENT_HIGH_ROW_BIT;
-			const uint32_t first_shift = EXL3_WORD_BITS +
-						     EXL3_STATE_BITS - shift -
-						     ring::offset(element);
-			const uint32_t low_state =
-				(uint32_t)(packed >> first_shift) &
-				EXL3_HALF_MASK;
-			const uint32_t high_state =
-				(uint32_t)(packed >>
-					   (first_shift -
-					    (ring::offset(element + 1u) -
-					     ring::offset(element)))) &
-				EXL3_HALF_MASK;
-			weights[fragment] =
-				exl3_half_pair(exl3_state_value(low_state),
-					       exl3_state_value(high_state));
-		}
+		if constexpr (codebook == EXL3_CODEBOOK_A4NX)
+			exl3_a4nx_fragment(
+				exl3_a4nx_lane_window(
+					(uint32_t)(packed >>
+						   (EXL3_WORD_BITS - shift)),
+					lane, bits_x2),
+				bits_x2, weights);
+		else
+			for (uint32_t fragment = 0; fragment < MMA_CHAINS;
+			     fragment++) {
+				const uint32_t element =
+					(fragment % MMA_PAIR) *
+						FRAGMENT_HIGH_COLUMN_BIT +
+					(fragment / MMA_PAIR) *
+						FRAGMENT_HIGH_ROW_BIT;
+				const uint32_t first_shift =
+					EXL3_WORD_BITS + EXL3_STATE_BITS -
+					shift - ring::offset(element);
+				const uint32_t low_state =
+					(uint32_t)(packed >> first_shift) &
+					EXL3_HALF_MASK;
+				const uint32_t high_state =
+					(uint32_t)(packed >>
+						   (first_shift -
+						    (ring::offset(element + 1u) -
+						     ring::offset(element)))) &
+					EXL3_HALF_MASK;
+				weights[fragment] = exl3_half_pair(
+					exl3_state_value(low_state),
+					exl3_state_value(high_state));
+			}
 		const uint32_t pair =
 			job->pair_index[lane_group < job->row_count ? lane_group :
 								      0];
@@ -267,7 +327,10 @@ __device__ static void exl3_product(struct exl3_expert_record record,
 	}
 	__shared__ float partial[slices][EXL3_WARP][MMA_CHAINS];
 	for (uint32_t chain = 0; chain < MMA_CHAINS; chain++) {
-		partial[slice][lane][chain] = accumulators[chain];
+		partial[slice][lane][chain] =
+			codebook == EXL3_CODEBOOK_A4NX ?
+				accumulators[chain] * EXL3_A4NX_SCALE :
+				accumulators[chain];
 	}
 	__syncthreads();
 	if (slice == 0) {
@@ -294,22 +357,25 @@ __device__ static void exl3_product(struct exl3_expert_record record,
 	}
 }
 
-#define EXL3_PRODUCT_ENTRY(name, bits_x2, down, slices)                   \
-	extern "C" __global__ void name(struct exl3_expert_record record, \
-					unsigned char *arena)             \
-	{                                                                 \
-		exl3_product<bits_x2, down, slices>(record, arena);       \
+#define EXL3_PRODUCT_ENTRY(name, bits_x2, down, slices, codebook)             \
+	extern "C" __global__ void name(struct exl3_expert_record record,     \
+					unsigned char *arena)                 \
+	{                                                                     \
+		exl3_product<bits_x2, down, slices, codebook>(record, arena); \
 	}
-#define EXL3_PRODUCT_WIDTH(width, bits_x2, ...)                       \
-	EXL3_PRODUCT_ENTRY(exl3_gate_up_##width, bits_x2, false,      \
-			   EXL3_PRODUCT_SLICES)                       \
-	EXL3_PRODUCT_ENTRY(exl3_gate_up_##width##_s8, bits_x2, false, \
-			   EXL3_RELAXED_SLICES)                       \
-	EXL3_PRODUCT_ENTRY(exl3_down_##width, bits_x2, true,          \
-			   EXL3_PRODUCT_SLICES)                       \
-	EXL3_PRODUCT_ENTRY(exl3_down_##width##_s8, bits_x2, true,     \
-			   EXL3_RELAXED_SLICES)
-EXL3_WIDTHS(EXL3_EVERY_WIDTH, EXL3_PRODUCT_WIDTH, )
+/* the entries of a width: mul1's exl3_{gate_up,down}_<width>[_s8], A4NX's exl3_{gate_up,down}_a4nx_<width>[_s8] */
+#define EXL3_PRODUCT_WIDTH(width, bits_x2, codebook, part)                  \
+	EXL3_PRODUCT_ENTRY(exl3_gate_up_##part##width, bits_x2, false,      \
+			   EXL3_PRODUCT_SLICES, codebook)                   \
+	EXL3_PRODUCT_ENTRY(exl3_gate_up_##part##width##_s8, bits_x2, false, \
+			   EXL3_RELAXED_SLICES, codebook)                   \
+	EXL3_PRODUCT_ENTRY(exl3_down_##part##width, bits_x2, true,          \
+			   EXL3_PRODUCT_SLICES, codebook)                   \
+	EXL3_PRODUCT_ENTRY(exl3_down_##part##width##_s8, bits_x2, true,     \
+			   EXL3_RELAXED_SLICES, codebook)
+EXL3_WIDTHS(EXL3_EVERY_WIDTH, EXL3_PRODUCT_WIDTH, EXL3_CODEBOOK_MUL1, )
+EXL3_A4NX_WIDTHS(EXL3_EVERY_WIDTH, EXL3_PRODUCT_WIDTH, EXL3_CODEBOOK_A4NX,
+		 a4nx_)
 #undef EXL3_PRODUCT_WIDTH
 #undef EXL3_PRODUCT_ENTRY
 

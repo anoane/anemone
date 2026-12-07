@@ -43,7 +43,18 @@ const struct gpu_split gpu_splits[GPU_SPLITS] = {
 				 .card_count = MACHINE_CMP_CARDS,
 				 .group_ranks = GPU_SPLIT_TP4_RANKS,
 				 .weights_family = WEIGHTS_EXL3 },
+	[GPU_SPLIT_TP4_A4NX] = { .name = "tp4_a4nx",
+				 .shape = GPU_SPLIT_TENSOR,
+				 .card_count = MACHINE_CMP_CARDS,
+				 .group_ranks = GPU_SPLIT_TP4_RANKS,
+				 .weights_family = WEIGHTS_EXL3,
+				 .a4nx_map = true },
 };
+
+bool gpu_split_tp4_exl3_engine(enum gpu_split_code split)
+{
+	return split == GPU_SPLIT_TP4_EXL3 || split == GPU_SPLIT_TP4_A4NX;
+}
 
 const struct gpu_split *gpu_split_named(const char *name)
 {

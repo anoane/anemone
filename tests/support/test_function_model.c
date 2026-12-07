@@ -128,6 +128,9 @@ static int name_order(const void *first, const void *second)
 		      ((const struct built_tensor *)second)->name);
 }
 
+/* The routed matrices' format: mul1 EXL3, or A4NX for the A4NX pack (test_function_model_a4nx_pack_open) */
+static enum weight_format_code routed_format = WEIGHT_FORMAT_EXL3;
+
 /* A tensor of outputs by inputs (0 inputs: a vector), bfloat16 or of an EXL3 width; false when its format has no size
  * for the shape */
 static bool tensor_put(struct built_tensor *tensor, const char *name,
@@ -139,7 +142,7 @@ static bool tensor_put(struct built_tensor *tensor, const char *name,
 		.element_type = exl3_width != 0 ? PACK_ELEMENT_UINT8 :
 						  PACK_ELEMENT_BFLOAT16,
 		.dimensions = { outputs, inputs },
-		.weight_format = exl3_width != 0 ? WEIGHT_FORMAT_EXL3 :
+		.weight_format = exl3_width != 0 ? routed_format :
 						   WEIGHT_FORMAT_NONE,
 		.bits_per_weight = exl3_width,
 		.byte_count = (uint64_t)BFLOAT16_BYTES * outputs *
@@ -151,7 +154,7 @@ static bool tensor_put(struct built_tensor *tensor, const char *name,
 	const struct matrix_shape_record shape = { outputs, inputs, exl3_width,
 						   0 };
 	const struct weight_format_operations *const format =
-		weight_format_operations_of(WEIGHT_FORMAT_EXL3);
+		weight_format_operations_of(routed_format);
 	return format != NULL &&
 	       format->stored_byte_count(&shape, &tensor->byte_count) ==
 		       STATUS_OK;
@@ -404,6 +407,16 @@ result_status test_function_model_mixed_pack_open(
 	return !is_matrix(&other) ? STATUS_INVALID_ARGUMENT :
 				    widths_pack_open(expert_bits, false, &other,
 						     other_bits, pack_out);
+}
+
+result_status test_function_model_a4nx_pack_open(uint32_t expert_bits,
+						 struct pack_record **pack_out)
+{
+	routed_format = WEIGHT_FORMAT_EXL3_A4NX;
+	const result_status status =
+		widths_pack_open(expert_bits, false, NULL, 0, pack_out);
+	routed_format = WEIGHT_FORMAT_EXL3;
+	return status;
 }
 
 /* ---- the program table ---- */
