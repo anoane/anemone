@@ -16,13 +16,15 @@
 #define AXIS_DECIMAL_BASE 10 /* knob values are decimal */
 
 /* AXIS_BOUND_WORD_BYTES: a knob word (key=value) a bound writes; AXIS_BOUND_WORDS_MOST: the bounded knobs one row
- * inserts at most. */
+ * inserts at most, with a BATCH rerun's wide rows and fallback knobs. */
 enum {
 	AXIS_OPTION_START = 2,
 	AXIS_SOURCE_KEY_BYTES = 64,
 	AXIS_BOUND_WORD_BYTES = 64,
-	AXIS_BOUND_WORDS_MOST =
-		9 /* 8 a row's bounds, and a BATCH rerun's wide rows (AXIS_BATCH_WIDE_SETTING) */
+	/* a row's fallback knobs (struct axis_choice batch_fallback) */
+	AXIS_FALLBACK_WORDS_MOST = 4,
+	/* 8 a row's bounds, a BATCH rerun's wide rows (AXIS_BATCH_WIDE_SETTING) and its fallback knobs */
+	AXIS_BOUND_WORDS_MOST = 9 + AXIS_FALLBACK_WORDS_MOST
 };
 enum axis_index { AXIS_CATEGORY, AXIS_EXACTNESS, AXIS_CONCURRENCY, AXIS_FOCUS };
 #define AXIS_PLACEMENT_OPTION "--placement="
@@ -595,14 +597,37 @@ static unsigned slots_given(int option_count, char *const *values)
 }
 
 /* The BATCH fit oracle's child (cli_run.c batch_oracle_start): its expansion takes the BATCH set where a first run's
- * would name it (batch_auto), with AXIS_BATCH_WIDE_SETTING in place of the set's wide rows when wide. Set once, in that
- * child, before its axis_expand. */
-static bool batch_oracle_parse, batch_oracle_wide;
+ * would name it (batch_auto), with AXIS_BATCH_WIDE_SETTING in place of the set's wide rows when wide, and the row's
+ * fallback knobs as the user's own when fallback. Set once, in that child, before its axis_expand. */
+static bool batch_oracle_parse, batch_oracle_wide, batch_oracle_fallback;
 
-void axis_batch_oracle(bool wide)
+void axis_batch_oracle(bool wide, bool fallback)
 {
 	batch_oracle_parse = true;
 	batch_oracle_wide = wide;
+	batch_oracle_fallback = fallback;
+}
+
+/* A newline-separated word list's next word (its end: the list's end). */
+static const char *next_word(const char *line)
+{
+	const char *const end = strchr(line, '\n');
+	return end != NULL ? end + 1 : line + strlen(line);
+}
+
+/* Whether the BATCH row's fallback knobs (struct axis_choice batch_fallback) are left to it: it has some, at most
+ * AXIS_FALLBACK_WORDS_MOST, and the user's words give none of their keys. */
+static bool fallback_open(const struct axis_choice *batch, int count,
+			  char *const *values)
+{
+	const char *line = batch->batch_fallback;
+	bool open = line != NULL && line[0] != '\0';
+	for (unsigned words = 0; open && line[0] != '\0';
+	     line = next_word(line))
+		open = ++words <= AXIS_FALLBACK_WORDS_MOST &&
+		       strcspn(line, "\n") < AXIS_BOUND_WORD_BYTES &&
+		       !explicit_key(line, count, values);
+	return open;
 }
 
 /* The rerun's word (AXIS_BATCH_AUTO_ENVIRONMENT, cli_axes.h), internal to a concurrency=balanced serve's rerun: read
@@ -614,6 +639,7 @@ struct batch_rerun {
 	enum batch_rerun_kind kind;
 	unsigned floor; /* BATCH_RERUN_BATCH: the thin fit's sessions it must hold */
 	bool wide; /* AXIS_BATCH_AUTO_BATCH_WIDE: AXIS_BATCH_WIDE_SETTING in place of the set's wide rows */
+	bool fallback; /* AXIS_BATCH_AUTO_BATCH_FALLBACK: the row's fallback knobs as the user's own */
 };
 #define AXIS_BATCH_AUTO_WORD_BYTES 64u /* "batch:N:PID" */
 
@@ -631,7 +657,7 @@ static bool rerun_number(const char *text, unsigned long most,
 
 static bool batch_rerun_take(struct batch_rerun *rerun)
 {
-	*rerun = (struct batch_rerun){ BATCH_RERUN_NONE, 0u, false };
+	*rerun = (struct batch_rerun){ BATCH_RERUN_NONE, 0u, false, false };
 	const char *const set = getenv(AXIS_BATCH_AUTO_ENVIRONMENT);
 	if (set == NULL)
 		return true;
@@ -639,15 +665,28 @@ static bool batch_rerun_take(struct batch_rerun *rerun)
 	const bool fits = strlen(set) < sizeof(word);
 	(void)snprintf(word, sizeof(word), "%s", fits ? set : "");
 	(void)unsetenv(AXIS_BATCH_AUTO_ENVIRONMENT);
+	/* the BATCH words: at the set's rows or the wide ones, with or without the row's fallback knobs */
+	static const struct {
+		const char *word;
+		bool wide, fallback;
+	} batch_words[] = {
+		{ AXIS_BATCH_AUTO_BATCH, false, false },
+		{ AXIS_BATCH_AUTO_BATCH_WIDE, true, false },
+		{ AXIS_BATCH_AUTO_BATCH_FALLBACK, false, true },
+		{ AXIS_BATCH_AUTO_BATCH_FALLBACK_WIDE, true, true },
+	};
 	const bool thin = strncmp(word, AXIS_BATCH_AUTO_THIN,
-				  strlen(AXIS_BATCH_AUTO_THIN)) == 0,
-		   wide = strncmp(word, AXIS_BATCH_AUTO_BATCH_WIDE,
-				  strlen(AXIS_BATCH_AUTO_BATCH_WIDE)) == 0,
-		   batch = wide || strncmp(word, AXIS_BATCH_AUTO_BATCH,
-					   strlen(AXIS_BATCH_AUTO_BATCH)) == 0;
+				  strlen(AXIS_BATCH_AUTO_THIN)) == 0;
+	size_t kind = 0;
+	while (kind < sizeof(batch_words) / sizeof(batch_words[0]) &&
+	       strncmp(word, batch_words[kind].word,
+		       strlen(batch_words[kind].word)) != 0)
+		kind++;
+	const bool batch = kind < sizeof(batch_words) / sizeof(batch_words[0]);
+	const bool wide = batch && batch_words[kind].wide,
+		   fallback = batch && batch_words[kind].fallback;
 	const char *text = word + (thin	 ? strlen(AXIS_BATCH_AUTO_THIN) :
-				   wide	 ? strlen(AXIS_BATCH_AUTO_BATCH_WIDE) :
-				   batch ? strlen(AXIS_BATCH_AUTO_BATCH) :
+				   batch ? strlen(batch_words[kind].word) :
 					   0u);
 	unsigned long floor = 0, process = 0;
 	bool valid = fits && (thin || batch);
@@ -671,7 +710,7 @@ static bool batch_rerun_take(struct batch_rerun *rerun)
 	}
 	*rerun = (struct batch_rerun){ thin ? BATCH_RERUN_THIN :
 					      BATCH_RERUN_BATCH,
-				       (unsigned)floor, wide };
+				       (unsigned)floor, wide, fallback };
 	return true;
 }
 
@@ -920,7 +959,8 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			  "balanced") == 0) {
 		/* concurrency=balanced: its split's multiple row's set where the thin fit resolves at most its most
 		 * sessions and that set then fits at least as many and 2 (cli_run.c batch_auto_after_fit reruns the
-		 * command for it, which serves as many as BATCH fits); not where the user's own words already choose
+		 * command for it, which serves as many as BATCH fits), or where an explicit count thin steps do not
+		 * hold is one the set holds (batch_auto_explicit); not where the user's own words already choose
 		 * BATCH or a pipeline depth BATCH refuses, or one session */
 		const struct axis_choice *const batch =
 			batch_row(result->choice);
@@ -948,16 +988,30 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		    rerun.floor > batch->serve_slots_most &&
 		    !rerun_unused(&rerun, "more sessions than BATCH serves"))
 			return false;
+		const bool open = eligible &&
+				  fallback_open(batch, count, values);
+		if (eligible && rerun.kind == BATCH_RERUN_BATCH &&
+		    rerun.fallback && !open &&
+		    !rerun_unused(&rerun,
+				  "no BATCH fallback knobs left to the row"))
+			return false;
+		if (eligible && batch_oracle_parse && batch_oracle_fallback &&
+		    !open)
+			return false; /* the oracle's child: no fallback knobs, so it answers 0 */
 		if (eligible && rerun.kind == BATCH_RERUN_BATCH) {
 			result->choice = batch;
 			result->batch_floor = rerun.floor;
+			result->batch_count_asked = slots != AXIS_SLOTS_FIT;
 			result->batch_wide = rerun.wide;
+			result->batch_fallback = rerun.fallback;
 		} else if (eligible && batch_oracle_parse) {
 			/* the oracle's child: BATCH's fit, no rerun of its own */
 			result->choice = batch;
 			result->batch_wide = batch_oracle_wide;
+			result->batch_fallback = batch_oracle_fallback;
 		} else if (eligible && rerun.kind == BATCH_RERUN_NONE) {
 			result->batch_auto = batch;
+			result->batch_fallback = open;
 		}
 		rerun.kind = BATCH_RERUN_NONE; /* used */
 	}
@@ -993,6 +1047,37 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 	storage[settings_bytes + 1u + serve_bytes] = '\0';
 	char *const words = storage + settings_bytes + 1u + serve_bytes + 1u;
 	unsigned words_used = 0;
+	/* a BATCH rerun (or its oracle) with the row's fallback knobs: those words the user's own, behind the user's
+	 * options (fallback_open bounds them), so every knob check below reads them */
+	char **given = NULL;
+	if (result->batch_fallback && result->batch_auto == NULL) {
+		given = (char **)calloc((size_t)count +
+						AXIS_FALLBACK_WORDS_MOST + 1u,
+					sizeof(*given));
+		if (given == NULL) {
+			free(storage);
+			free((void *)expanded);
+			return false;
+		}
+		memcpy((void *)given, (const void *)values,
+		       (size_t)option_end * sizeof(*given));
+		int given_count = option_end;
+		for (const char *line = result->choice->batch_fallback;
+		     line[0] != '\0'; line = next_word(line)) {
+			char *const word =
+				words +
+				(size_t)(words_used++ * AXIS_BOUND_WORD_BYTES);
+			memcpy(word, line, strcspn(line, "\n"));
+			word[strcspn(line, "\n")] = '\0';
+			given[given_count++] = word;
+		}
+		memcpy((void *)(given + given_count),
+		       (const void *)(values + option_end),
+		       (size_t)(count - option_end) * sizeof(*given));
+		count += given_count - option_end;
+		option_end = given_count;
+		values = given;
+	}
 	int expanded_count = AXIS_OPTION_START;
 	expanded[0] = values[0];
 	expanded[1] = values[1];
@@ -1002,6 +1087,7 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		if (result->selected[AXIS_EXACTNESS] != NULL &&
 		    strcmp(result->selected[AXIS_EXACTNESS], "exact") == 0 &&
 		    reference_setting_conflicts(setting, count, values)) {
+			free((void *)given);
 			free((void *)expanded);
 			free(storage);
 			return false;
@@ -1012,6 +1098,7 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 				  values, &bound) &&
 		    strcmp(bound.word, setting) != 0) {
 			if (words_used == AXIS_BOUND_WORDS_MOST) {
+				free((void *)given);
 				free((void *)expanded);
 				free(storage);
 				return false;
@@ -1040,6 +1127,7 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 	for (int index = AXIS_OPTION_START; index < count; index++)
 		if (index >= option_end || axis_option(values[index]) < 0)
 			expanded[expanded_count++] = values[index];
+	free((void *)given);
 	result->values = expanded;
 	result->count = expanded_count;
 	result->storage = storage;
@@ -1072,9 +1160,16 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 	if (arguments->batch_floor != 0u)
 		(void)fprintf(
 			stream,
-			"axes concurrency=balanced: the %s row's BATCH set, rerun for the thin fit's %u sessions\n",
+			"axes concurrency=balanced: the %s row's BATCH set, rerun for the %s%u sessions%s%s\n",
 			choice->value[AXIS_CONCURRENCY],
-			arguments->batch_floor);
+			arguments->batch_count_asked ? "" : "thin fit's ",
+			arguments->batch_floor,
+			arguments->batch_count_asked ?
+				" --session_slots asks for" :
+				"",
+			arguments->batch_fallback ?
+				", with its fallback knobs as given ones (the set alone holds fewer)" :
+				"");
 	else if (arguments->batch_auto != NULL)
 		(void)fprintf(
 			stream,
@@ -1084,6 +1179,13 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 	for (unsigned index = 0; index < arguments->inserted_count; index++)
 		(void)fprintf(stream, "axes set %s\n",
 			      arguments->values[AXIS_OPTION_START + index]);
+	for (const char *line = arguments->batch_fallback &&
+						arguments->batch_auto == NULL ?
+					choice->batch_fallback :
+					"";
+	     line[0] != '\0'; line = next_word(line))
+		(void)fprintf(stream, "axes fallback %.*s\n",
+			      (int)strcspn(line, "\n"), line);
 	sources_log(arguments, stream);
 	(void)fputs(
 		arguments->selected[AXIS_EXACTNESS] != NULL &&

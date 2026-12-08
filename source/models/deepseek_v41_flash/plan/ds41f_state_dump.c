@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <time.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "common/hooks.h"
@@ -25,6 +26,7 @@
 #include "engine/program/program_records.h"
 #include "engine/backend/backend_seam.h"
 #include "engine/program/arena_range.h"
+#include "engine/library/exl3/exl3_tc_records.h"
 
 #define DRAFT_RING_DUMP_ROWS \
 	512u /* the dump's window rows of session 0, positions 0 .. 511, a draft stage */
@@ -258,6 +260,168 @@ state_digests(const struct ds41f_plan *plan,
 	return status;
 }
 
+/* generate and capture diagnostics (DIAG_MOE_STATS=path): each card's prefill-call sums of every layer
+ * (exl3_tcp_stats_words a layer, exl3_tc_records.h) appended to path card by card, then zeroed; NULL path: zeroed only
+ * (before the generation). DIAG_MOE_ROWS: each layer a card records, its rows (exl3_tcp_row_bytes each) to
+ * path.layer<l>, then its count zeroed. */
+#define MOE_STATS_CHUNK_BYTES (16ull << 20)
+#define MOE_ROWS_PATH_BYTES 4096u
+#define MOE_ROWS_SUFFIX ".layer"
+MUST_CHECK static result_status
+moe_rows(const struct ds41f_card *plan_card, uint32_t card, uint32_t layer,
+	 const struct backend_operations *backend, struct device_card *device,
+	 uint64_t wait_limit_nanoseconds, const char *path, void *staging,
+	 FILE *errors)
+{
+	const uint64_t region = ds41f_moe_rows_region(plan_card, layer);
+	const uint64_t row_bytes =
+		exl3_tcp_row_bytes(DS41F_HIDDEN, DS41F_EXPERTS_PER_ROW);
+	uint64_t ticket = 0, rows = 0;
+	result_status status = backend->download_begin(
+		device, region, staging, EXL3_TCP_ROWS_HEADER_BYTES, &ticket);
+	status = status == STATUS_OK ?
+			 backend->upload_wait(device, ticket,
+					      wait_limit_nanoseconds) :
+			 status;
+	if (status != STATUS_OK)
+		return status;
+	memcpy(&rows, staging, sizeof(rows));
+	rows = rows < plan_card->moe_rows_slots ? rows :
+						  plan_card->moe_rows_slots;
+	char name[MOE_ROWS_PATH_BYTES];
+	FILE *file = NULL;
+	if (path != NULL) {
+		const int length = snprintf(name, sizeof(name), "%s%s%" PRIu32,
+					    path, MOE_ROWS_SUFFIX, layer);
+		file = length > 0 && (size_t)length < sizeof(name) ?
+			       fopen(name, "wb") :
+			       NULL;
+		status = file == NULL ? STATUS_INPUT_OUTPUT_ERROR : status;
+	}
+	const uint64_t bytes = file != NULL ? rows * row_bytes : 0;
+	for (uint64_t done = 0; done < bytes && status == STATUS_OK;
+	     done += MOE_STATS_CHUNK_BYTES) {
+		const uint64_t chunk = bytes - done < MOE_STATS_CHUNK_BYTES ?
+					       bytes - done :
+					       MOE_STATS_CHUNK_BYTES;
+		status = backend->download_begin(
+			device, region + EXL3_TCP_ROWS_HEADER_BYTES + done,
+			staging, chunk, &ticket);
+		status = status == STATUS_OK ?
+				 backend->upload_wait(device, ticket,
+						      wait_limit_nanoseconds) :
+				 status;
+		status = status == STATUS_OK && fwrite(staging, 1, chunk,
+						       file) != chunk ?
+				 STATUS_INPUT_OUTPUT_ERROR :
+				 status;
+	}
+	status = file != NULL && fclose(file) != 0 && status == STATUS_OK ?
+			 STATUS_INPUT_OUTPUT_ERROR :
+			 status;
+	memset(staging, 0, EXL3_TCP_ROWS_HEADER_BYTES);
+	status = status == STATUS_OK ?
+			 backend->upload_begin(device, region, staging,
+					       EXL3_TCP_ROWS_HEADER_BYTES,
+					       &ticket) :
+			 status;
+	status = status == STATUS_OK ?
+			 backend->upload_wait(device, ticket,
+					      wait_limit_nanoseconds) :
+			 status;
+	(void)fprintf(errors,
+		      "moe rows card %" PRIu32 ": layer %" PRIu32 ", %" PRIu64
+		      " rows %s\n",
+		      card, layer, rows,
+		      path != NULL ? "written, zeroed" : "zeroed");
+	return status;
+}
+
+MUST_CHECK static result_status
+moe_stats(const struct ds41f_plan *plan,
+	  const struct backend_operations *backend,
+	  struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
+	  const char *path, FILE *errors)
+{
+	const uint64_t bytes =
+		DS41F_LAYERS *
+		exl3_tcp_stats_words(DS41F_EXPERTS, DS41F_HIDDEN) *
+		sizeof(float);
+	void *staging = NULL;
+	result_status status =
+		backend->staging_allocate(MOE_STATS_CHUNK_BYTES, &staging);
+	FILE *const file =
+		status == STATUS_OK && path != NULL ? fopen(path, "wb") : NULL;
+	status = status == STATUS_OK && path != NULL && file == NULL ?
+			 STATUS_INPUT_OUTPUT_ERROR :
+			 status;
+	for (uint32_t card = 0; card < plan->card_count && status == STATUS_OK;
+	     card++) {
+		const uint64_t offset = plan->cards[card].moe_stats_offset;
+		for (uint64_t done = 0;
+		     offset != 0 && done < bytes && status == STATUS_OK;
+		     done += MOE_STATS_CHUNK_BYTES) {
+			const uint64_t chunk =
+				bytes - done < MOE_STATS_CHUNK_BYTES ?
+					bytes - done :
+					MOE_STATS_CHUNK_BYTES;
+			uint64_t ticket = 0;
+			if (file != NULL) {
+				status = backend->download_begin(cards[card],
+								 offset + done,
+								 staging, chunk,
+								 &ticket);
+				status =
+					status == STATUS_OK ?
+						backend->upload_wait(
+							cards[card], ticket,
+							wait_limit_nanoseconds) :
+						status;
+				status = status == STATUS_OK &&
+							 fwrite(staging, 1,
+								chunk,
+								file) != chunk ?
+						 STATUS_INPUT_OUTPUT_ERROR :
+						 status;
+			}
+			memset(staging, 0, chunk);
+			status = status == STATUS_OK ?
+					 backend->upload_begin(cards[card],
+							       offset + done,
+							       staging, chunk,
+							       &ticket) :
+					 status;
+			status = status == STATUS_OK ?
+					 backend->upload_wait(
+						 cards[card], ticket,
+						 wait_limit_nanoseconds) :
+					 status;
+		}
+		if (offset != 0)
+			(void)fprintf(errors,
+				      "moe stats card %" PRIu32 ": %" PRIu64
+				      " bytes %s\n",
+				      card, bytes,
+				      file != NULL ? "written, zeroed" :
+						     "zeroed");
+		for (uint32_t layer = 0;
+		     layer < DS41F_LAYERS && status == STATUS_OK; layer++)
+			status = ds41f_moe_rows_region(&plan->cards[card],
+						       layer) != 0 ?
+					 moe_rows(&plan->cards[card], card,
+						  layer, backend, cards[card],
+						  wait_limit_nanoseconds, path,
+						  staging, errors) :
+					 status;
+	}
+	status = file != NULL && fclose(file) != 0 && status == STATUS_OK ?
+			 STATUS_INPUT_OUTPUT_ERROR :
+			 status;
+	if (staging != NULL)
+		backend->staging_free(staging);
+	return status;
+}
+
 MUST_CHECK result_status ds41f_state_dump(
 	const struct ds41f_plan *plan, const struct backend_operations *backend,
 	struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
@@ -266,6 +430,9 @@ MUST_CHECK result_status ds41f_state_dump(
 	return what == MODEL_DUMP_DRAFT_RING ?
 		       draft_ring_dump(plan, backend, cards,
 				       wait_limit_nanoseconds, path, errors) :
+	       what == MODEL_DUMP_MOE_STATS ?
+		       moe_stats(plan, backend, cards, wait_limit_nanoseconds,
+				 path, errors) :
 		       state_digests(plan, backend, cards,
 				     wait_limit_nanoseconds, errors);
 }

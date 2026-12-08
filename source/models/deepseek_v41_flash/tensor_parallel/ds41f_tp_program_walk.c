@@ -62,6 +62,9 @@
 #define GRAPH_OUTER_BOUNDARIES 2u
 /* a BATCH verifier's draft walk: so many launches beyond DRAFT_MOST_LAUNCHES (its verify included) */
 #define BATCH_WALK_MORE_LAUNCHES 2u
+/* batch_draft_rows' draft_shards, a rank other than the result card's: a verifier's verify and at most one launch
+ * more (a bound) */
+#define BATCH_ROWS_RANK_VERIFIER_LAUNCHES 2u
 
 /* Full text-only TP2 composition is separate from every default PP factory above. */
 #define TP2_PROGRAM_CHECKPOINTS \
@@ -271,6 +274,8 @@ tp2_program_walk(struct ds41f_builder *build,
 				     ->description.draft_shards &&
 			     !description->stages[card]
 				      ->description.draft_layers &&
+			     !description->stages[card]
+				      ->description.batch_draft_rows &&
 			     verifier <
 				     ds41f_batch_verifiers(description, own,
 							   build->chunk_rows);
@@ -293,15 +298,15 @@ tp2_program_walk(struct ds41f_builder *build,
 		build->batch_slabs = build->slab_count;
 		build->slab_count = 1;
 		/* batch_draft_wide 2: the wide forms for a batched draft of more than 8 rows, where its layers can take
-         * them (TP draft layers on the BF16 ring, no exact dense shards:
-         * batch_draft_rows_walk's once) */
+         * them (TP draft layers on the BF16 ring, no exact dense shards: batch_draft_rows_walk's once; or the
+         * result card's own draft layers, no TP: its alone_wide) */
 		const struct ds41f_tp2_stage_description *const draft_stage =
 			&build->batch_stage->description;
 		build->draft_wide_kernels =
 			draft_stage->batch_draft_rows &&
-			draft_stage->draft_layers &&
-			draft_stage->wire_format == ORDERED_PUSH_BF16 &&
-			!draft_stage->exact_dense &&
+			(!draft_stage->draft_layers ||
+			 (draft_stage->wire_format == ORDERED_PUSH_BF16 &&
+			  !draft_stage->exact_dense)) &&
 			draft_stage->batch_draft_wide >=
 				DS41F_DRAFT_WIDE_PRODUCTS &&
 			ds41f_batch_verifiers(description, limits,
@@ -319,13 +324,17 @@ tp2_program_walk(struct ds41f_builder *build,
 			status = ds41f_batch_draft_rows_walk(build, verifiers);
 			for (uint32_t rank = 0;
 			     status == DS41F_OK &&
-			     build->batch_stage->description.draft_layers &&
+			     build->batch_stage->description.draft_shards &&
 			     rank < description->canonical->card_count;
 			     rank++) {
 				/* draft_layers: every other rank's batched draft behind the result card's, its own
-				 * areas */
+				 * areas; draft_shards alone: its verifies and its cut of the result card's rows */
 				if (rank == result)
 					continue;
+				/* draft_shards alone: no draft layer here, no wide form */
+				build->draft_wide_kernels =
+					build->draft_wide_kernels &&
+					draft_stage->draft_layers;
 				status = ds41f_tp2_program_select(
 					build, description, tensor, rank,
 					DS41F_DRAFT_FIRST_LAYER);
@@ -595,7 +604,7 @@ result_status ds41f_tp_program_prepare(
 		for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
 			if ((canonical->cards[card].layers >> layer & 1u) !=
 				    0 &&
-			    canonical->exl3_bits[layer] != 0)
+			    ds41f_bf16_rows_layer(canonical, layer))
 				launch_capacity[card] +=
 					DS41F_EXL3_ATTENTION_EXTRA_LAUNCHES *
 					slabs;
@@ -679,6 +688,17 @@ result_status ds41f_tp_program_prepare(
 					 DRAFT_SHARD_LAUNCHES(
 						 canonical->limits
 							 .draft_positions));
+		/* batch_draft_rows' draft_shards: another rank's verifies, and the moves of its cut to the slots */
+		if (batch &&
+		    description->stages[card]->description.draft_shards &&
+		    description->stages[card]->description.batch_draft_rows &&
+		    card != canonical->result_card)
+			launch_capacity[card] +=
+				BATCH_ROWS_RANK_VERIFIER_LAUNCHES *
+					ds41f_batch_verifiers(
+						description, &canonical->limits,
+						row_count) +
+				canonical->limits.draft_positions;
 		launch_total += launch_capacity[card];
 	}
 	_Static_assert(sizeof(struct kernel_launch) %

@@ -25,6 +25,8 @@
 #define EXL3_TC_PRODUCT_THREADS 256u
 #define EXL3_TC_PRODUCT_BLOCKS \
 	148u /* CMP 170HX: 74 multiprocessors x 2 resident product blocks */
+#define EXL3_TC_FITQ_PRODUCT_BLOCKS \
+	74u /* FITQ's FP16 products and I8X2 lane tiles: one resident block a multiprocessor (kernel_exl3_tc_moe.cuh) */
 #define EXL3_TC_COMBINE_THREADS 192u /* a warp a route */
 #define EXL3_TC_MOST_BLOCKS 65535u
 #define EXL3_TC_ACTIVATE_GRID \
@@ -76,12 +78,70 @@ enum exl3_tc_form {
 	EXL3_TC_FORMS = 4
 };
 
+/* FITQ's I8X2 products' k order (exl3_tc_entries.k_order; the operand rows the same): the fragment order, each lane's
+ * four A bytes the B bytes' inputs 2 t, 2 t + 1, 2 t + 8, 2 t + 9, from four decoded steps of which it keeps two bytes
+ * each; or the natural order, a lane's inputs 4 t to 4 t + 3, one step's four bytes a register (two steps a lane,
+ * none decoded twice), its B bytes permuted to match; or lane tiles, each lane one whole tile of a 4-step pass loaded
+ * straight to registers (its 64 steps decoded once, m16n8k32 MMAs, no ring, kernel_exl3_tc.cuh); or the lane stream,
+ * lane tiles over the trellis words repacked as exl3_tc_lane_stream_word places them (a warp's loads 512 contiguous
+ * bytes). The s32 sums are exact: the same bits. */
+enum exl3_tc_k_order {
+	EXL3_TC_FRAGMENT_ORDER = 0,
+	EXL3_TC_NATURAL_ORDER = 1,
+	EXL3_TC_LANE_TILES = 2,
+	EXL3_TC_LANE_STREAM = 3,
+	EXL3_TC_K_ORDERS = 4
+};
+
 /* The layout functions serve the host's preparation and the kernels alike. */
 #ifdef __CUDACC__
 #define EXL3_TC_LAYOUT __host__ __device__
 #else
 #define EXL3_TC_LAYOUT
 #endif
+
+/* The lane stream's trellis words (EXL3_TC_LANE_STREAM): a matrix's tiles [k tiles][n tiles] in blocks of a lane pass,
+ * 4 k tiles by 8 n tiles, each block 32 lanes' tiles (lane 4 g + t: n tile g, k tile t of the block) as chunks of 4
+ * words, chunk c of every lane in turn (a warp's 16-byte loads of one chunk: 512 contiguous bytes). A lane's tile is
+ * its words rotated by one, the last first: chunk 0 holds the word before word 0 (its trellis wraps), then words 0 to
+ * 2. The blocks of 4 k tiles fill the band of those k tiles' rows, n blocks in order, so the repacking is in place a
+ * band at a time. */
+#define EXL3_TC_LANE_BAND_K_TILES 4u /* a block's k tiles: a lane pass's */
+#define EXL3_TC_LANE_BLOCK_N_TILES 8u /* a block's n tiles: a column group's */
+#define EXL3_TC_LANE_CHUNK_WORDS 4u /* a lane's 16-byte load */
+#define EXL3_TC_LANE_LANES 32u
+/* the stream's word index in the matrix's trellis words of word `word` of tile (k, n), tiles_n n tiles of tile_words
+ * words */
+EXL3_TC_LAYOUT static inline uint64_t
+exl3_tc_lane_stream_word(uint64_t k, uint64_t n, uint32_t word,
+			 uint64_t tiles_n, uint32_t tile_words)
+{
+	const uint64_t lane =
+		n % EXL3_TC_LANE_BLOCK_N_TILES * EXL3_TC_LANE_BAND_K_TILES +
+		k % EXL3_TC_LANE_BAND_K_TILES;
+	const uint64_t place = (word + 1u) % tile_words;
+	return (k / EXL3_TC_LANE_BAND_K_TILES * tiles_n *
+			EXL3_TC_LANE_BAND_K_TILES +
+		n / EXL3_TC_LANE_BLOCK_N_TILES * EXL3_TC_LANE_LANES) *
+		       tile_words +
+	       (place / EXL3_TC_LANE_CHUNK_WORDS * EXL3_TC_LANE_LANES + lane) *
+		       EXL3_TC_LANE_CHUNK_WORDS +
+	       place % EXL3_TC_LANE_CHUNK_WORDS;
+}
+/* The repacking to the lane stream (exl3_tc_lane_stream_prepare): one launch a layer's matrices of one shape, a block
+ * a band (its words in shared memory, then written back in place), from the natural order to
+ * exl3_tc_lane_stream_word's; once a matrix: a second pass scrambles it. */
+#define EXL3_TC_STREAM_THREADS 256u
+#define EXL3_TC_STREAM_BAND_ROWS \
+	64u /* a band's inputs: EXL3_TC_LANE_BAND_K_TILES k16 tiles */
+struct exl3_tc_stream_record {
+	uint64_t expert_offsets_offset; /* read: uint64 [experts][3]; the matrices' trellis words rewritten */
+	uint32_t first_projection; /* 0: gate and up (hidden x intermediate); 2: down (intermediate x hidden) */
+	uint32_t projections; /* gate and up 2, down 1 */
+	uint32_t intermediate;
+	uint32_t bits_x2; /* the projections' width */
+	uint32_t expert_count; /* the table's first experts, each its own matrices (1 to the geometry's experts) */
+};
 
 /* The workspace of pair_count = row_count x routes a row pairs at a hidden width: FP32 gate, up and down slice
  * partials; the FP16 hi/lo gate/up and down operands; their 2^-e; the job count; per pair its down svh offset and route
@@ -90,6 +150,7 @@ enum exl3_tc_form {
 #define EXL3_TC_PROJECTIONS 2u /* gate and up */
 #define EXL3_TC_HALVES 2u /* an FP16 operand's hi and lo */
 #define EXL3_TC_HALF_BYTES 2u /* an FP16 value's */
+#define EXL3_TC_BF16_BYTES 2u /* a bfloat16 value's */
 #define EXL3_TC_WORD_BYTES 4u /* an FP32 value's or an int32's */
 #define EXL3_TC_COUNT_BYTES 16u /* the job count's part */
 EXL3_TC_LAYOUT static inline uint64_t exl3_tc_aligned(uint64_t bytes)
@@ -223,7 +284,43 @@ struct exl3_tcp_record {
 	uint32_t cone_layer; /* 0, or a decoder layer: rows step_records.h's STEP_ROW_CONE_SKIPS leaves alone
 				 take no route (their sums stay zero) */
 	uint32_t two_blocks; /* 0, or 1 (--exl3_tcp_two_blocks): the GEMMs' two-blocks forms (_b2), the same bits */
+	/* the call's entries' (exl3_tcp_prepare_entries sets it): 1, FITQ's trellis words as exl3_tc_lane_stream_word
+	 * places them (EXL3_TC_LANE_STREAM): each stage's words of a column block one contiguous run; else 0 */
+	uint32_t lane_stream;
+	/* 0, or 1 (--fitq_prefill_row_sums=1; codebooks other than FITQ ignore it): the operand launches also write
+	 * each operand row's centre residual once (its sum in the GEMM's FP32 order, times 1.64453125), which the
+	 * GEMMs' _rs forms read instead of summing the rows in every column block: the same bits */
+	uint32_t operand_residuals;
 };
+/* Diagnostics (DIAG_MOE_STATS, exl3_tcp_stats_prepare): behind a call's last launch, each routed pair adds its route
+ * weight squared times its rotated operands squared to its expert's FP32 sums at stats_offset, a layer's sums on a
+ * rank: the gate/up operand columns [experts][hidden], the down operand columns [experts][EXL3_TCP_STATS_DOWN_COLUMNS]
+ * (the rank's slice from 0), then [experts] { routes, squared route weights }. rows_offset (DIAG_MOE_ROWS, 0: none):
+ * each of the call's rows also lands in a slot of its own (a uint64 count first, slots from
+ * EXL3_TCP_ROWS_HEADER_BYTES, rows_capacity of them, exl3_tcp_row_bytes each): its bfloat16 hidden row, then its
+ * struct router_pick routes. */
+struct exl3_tcp_stats_record {
+	struct exl3_tcp_record call;
+	uint64_t stats_offset;
+	uint64_t rows_offset;
+	uint64_t rows_capacity;
+};
+#define EXL3_TCP_STATS_DOWN_COLUMNS 640u /* the wider rank slice */
+#define EXL3_TCP_STATS_ROUTE_WORDS 2u
+#define EXL3_TCP_ROWS_HEADER_BYTES 256u /* the slots' count, then padding */
+#define EXL3_TCP_ROW_PICK_BYTES \
+	8u /* struct router_pick: uint32 expert, float route weight */
+EXL3_TC_LAYOUT static inline uint64_t exl3_tcp_stats_words(uint64_t experts,
+							   uint64_t hidden)
+{
+	return experts * (hidden + EXL3_TCP_STATS_DOWN_COLUMNS +
+			  EXL3_TCP_STATS_ROUTE_WORDS);
+}
+EXL3_TC_LAYOUT static inline uint64_t exl3_tcp_row_bytes(uint64_t hidden,
+							 uint64_t routes)
+{
+	return hidden * EXL3_TC_BF16_BYTES + routes * EXL3_TCP_ROW_PICK_BYTES;
+}
 /* The route table's tiles at most over route_experts (every route's: an expert a half, twice the experts). */
 EXL3_TC_LAYOUT static inline uint64_t
 exl3_tcp_tile_capacity(uint64_t pairs, uint64_t route_experts)
@@ -234,11 +331,14 @@ exl3_tcp_tile_capacity(uint64_t pairs, uint64_t route_experts)
 	return bound < pairs ? bound : pairs;
 }
 /* FP32 words: the operand region (the gate/up split rows of the running launch, then the down results), gate results
- * (then the down split rows in place), up results, 2^-e of the running launch, the route table (int32: its counts,
- * sorted pairs, int4 tiles and positions, kernel_exl3_tcp.cuh). Regions and the tiles start 16-byte aligned. */
+ * (then the down split rows in place), up results, 2^-e of the running launch, FITQ's row residuals of the running
+ * launch (operand_residuals), the route table (int32: its counts, sorted pairs, int4 tiles and positions,
+ * kernel_exl3_tcp.cuh). Regions and the tiles start 16-byte aligned. */
 #define EXL3_TCP_ALIGNED_WORDS 4u
 #define EXL3_TCP_TABLE_COUNTS 4u
 #define EXL3_TCP_TILE_WORDS 4u
+/* an operand row's words: its 2^-e, its residual */
+#define EXL3_TCP_ROW_REGIONS 2u
 EXL3_TC_LAYOUT static inline uint64_t
 exl3_tcp_sequence_words(uint64_t rows, uint64_t intermediate, uint64_t hidden,
 			uint64_t routes_per_row, uint64_t route_experts)
@@ -254,10 +354,13 @@ exl3_tcp_sequence_words(uint64_t rows, uint64_t intermediate, uint64_t hidden,
 		EXL3_TCP_TILE_WORDS *
 			exl3_tcp_tile_capacity(pairs, route_experts) +
 		pairs;
+	const uint64_t row_words =
+		(pairs * projections + EXL3_TCP_ALIGNED_WORDS - 1u) /
+		EXL3_TCP_ALIGNED_WORDS *
+		EXL3_TCP_ALIGNED_WORDS; /* 2^-e, then the row residuals */
 	return pairs * projections * hidden +
 	       pairs * EXL3_TC_PROJECTIONS * intermediate +
-	       (pairs * projections + EXL3_TCP_ALIGNED_WORDS - 1u) /
-		       EXL3_TCP_ALIGNED_WORDS * EXL3_TCP_ALIGNED_WORDS +
+	       EXL3_TCP_ROW_REGIONS * row_words +
 	       (table + EXL3_TCP_ALIGNED_WORDS - 1u) / EXL3_TCP_ALIGNED_WORDS *
 		       EXL3_TCP_ALIGNED_WORDS;
 }

@@ -231,7 +231,12 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 			.two_blocks = form == TWO_BLOCKS_FORM ? 1u : 0u
 		};
 		const struct exl3_tc_entries entries = { test->codebook,
-							 EXL3_TC_FORM_F16 };
+							 EXL3_TC_FORM_F16,
+							 0,
+							 EXL3_TC_FRAGMENT_ORDER,
+							 0,
+							 0,
+							 0 };
 		passed = test_linear_expect_status(
 				 exl3_tcp_prepare_entries(
 					 &tcp, entries,

@@ -156,6 +156,7 @@ static void test_operations_of(void)
 		[WEIGHT_FORMAT_E2M1_SCALED] = true,
 		[WEIGHT_FORMAT_E4M3_SCALED] = true,
 		[WEIGHT_FORMAT_EXL3_A4NX] = true,
+		[WEIGHT_FORMAT_EXL3_FITQ] = true,
 	};
 	static const uint32_t bits_outside_the_enumeration[] = {
 		WEIGHT_FORMAT_COUNT,
@@ -764,13 +765,10 @@ static void test_reference_refusals(void)
 {
 	static const struct matrix_shape_record shape = { 16, 64, 4, 0 };
 	static const uint32_t unknown_format_bits[] = {
-		WEIGHT_FORMAT_NONE,
-		WEIGHT_FORMAT_FLOAT16,
-		WEIGHT_FORMAT_EXL3,
-		WEIGHT_FORMAT_INT4_SCALED,
-		WEIGHT_FORMAT_EXL3_A4NX,
-		WEIGHT_FORMAT_COUNT,
-		UINT32_MAX,
+		WEIGHT_FORMAT_NONE,	 WEIGHT_FORMAT_FLOAT16,
+		WEIGHT_FORMAT_EXL3,	 WEIGHT_FORMAT_INT4_SCALED,
+		WEIGHT_FORMAT_EXL3_A4NX, WEIGHT_FORMAT_EXL3_FITQ,
+		WEIGHT_FORMAT_COUNT,	 UINT32_MAX,
 	};
 	const struct test_weight_format_weight untouched_weight = {
 		.code = UINT32_MAX, .scale_code = UINT32_MAX

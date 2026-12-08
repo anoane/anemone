@@ -23,7 +23,10 @@
  *     seed and the row's position.
  *   - top_k 0 leaves the old distribution/arithmetic unchanged. Otherwise select k raw logits descending,
  *     lowest token IDs on ties (signed zeros equal, NaNs last), then temperature, nucleus and the existing
- *     keyed race on those tokens. k >= vocabulary is untruncated; temperature zero retains greedy.
+ *     keyed race on those tokens. k >= vocabulary is untruncated; temperature zero retains greedy. The k-th largest
+ *     key bounds them: by a bisection of its 64 bits, a pass over the row each; with top_k_single nonzero and k at
+ *     most SAMPLER_THREADS, in one pass (the keys at or above the k-th largest of the threads' own largest keys,
+ *     sorted; more than SAMPLER_THREADS of them: the bisection). The same key either way, so the same bits.
  *   - Nothing of a row's answer depends on the other rows, on R, or on an order of additions. The masses are summed
  *     by integer atomic additions in shared memory, whose sum no order changes: no float and no global atomics.
  */
@@ -47,7 +50,7 @@
 #define SAMPLER_UNIFORM_SCALE 1.1920928955078125e-7f /* 2^-23 */
 #define KERNEL_FILE_SAMPLER "kernel_sampler"
 #define KERNEL_SAMPLER "token_sampler"
-#define SAMPLER_ARGUMENT_BYTES 48u
+#define SAMPLER_ARGUMENT_BYTES 56u
 
 /* kernel_sampler, token_sampler. With R = grid[1] rows:
  *   reads   step_offset: the step area, its block and R rows; session_offset: the settings [session_capacity];
@@ -61,6 +64,8 @@ struct sampler_arguments {
 	uint64_t result_offset;
 	uint32_t vocabulary_size; /* a multiple of SAMPLER_TOKENS_PER_LOAD_VALUE, at most the most */
 	uint32_t session_capacity;
+	uint32_t top_k_single; /* nonzero: top_k's bound in one pass (--sampler_top_k_single) */
+	uint32_t reserved_zero;
 };
 RECORD_HAS(sampler_arguments, SAMPLER_ARGUMENT_BYTES);
 

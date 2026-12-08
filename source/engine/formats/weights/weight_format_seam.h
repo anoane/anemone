@@ -69,7 +69,9 @@ enum weight_format_code {
 		5, /* 8-bit float, one power-of-two scale per 32 by 32 weights */
 	WEIGHT_FORMAT_EXL3_A4NX =
 		6, /* EXL3's tiles and bytes with the A4NX codebook: four integer weights a state; exl3_storage.h */
-	WEIGHT_FORMAT_COUNT = 7 /* number of entries; not a format */
+	WEIGHT_FORMAT_EXL3_FITQ =
+		7, /* EXL3's tile grid with FITQ 1.0's SyAv codes (t2, t2p5, t3) and FP32 row scales; exl3_storage.h */
+	WEIGHT_FORMAT_COUNT = 8 /* number of entries; not a format */
 };
 
 struct matrix_shape_record {

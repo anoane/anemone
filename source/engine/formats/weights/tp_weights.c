@@ -91,7 +91,9 @@ tensor_shard_prepare(const struct tensor_shard_description *description,
 		const struct exl3_matrix_slice slice =
 			tensor_exl3_slice_of(description);
 		struct exl3_slice_sizes sizes;
-		status = exl3_matrix_slice_prepare(&slice, &sizes);
+		status = exl3_codebook_slice_prepare(
+			&slice, exl3_codebook_of_format(description->format),
+			&sizes);
 		if (status != STATUS_OK) {
 			return status;
 		}
@@ -184,10 +186,10 @@ tensor_shard_extract(const struct tensor_shard_plan *plan, const void *source,
 	if (exl3_format_is_trellis(description.format)) {
 		const struct exl3_matrix_slice slice =
 			tensor_exl3_slice_of(&description);
-		return exl3_matrix_slice_copy(&slice, source,
-					      (size_t)source_byte_count,
-					      destination,
-					      (size_t)checked.shard_byte_count);
+		return exl3_codebook_slice_copy(
+			&slice, exl3_codebook_of_format(description.format),
+			source, (size_t)source_byte_count, destination,
+			(size_t)checked.shard_byte_count);
 	}
 	const bool mxfp4 = description.format == WEIGHT_FORMAT_E2M1_SCALED;
 	const uint32_t input_granule = mxfp4 ? MXFP4_INPUTS_PER_GROUP :

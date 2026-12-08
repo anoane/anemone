@@ -19,7 +19,7 @@
 #define REPORT_CONTEXT 65536u
 #define REPORT_SESSIONS 8u
 #define REPORT_REPORTED_BYTES (1ull << 40u)
-#define REPORT_CONFIGURATIONS 7u
+#define REPORT_CONFIGURATIONS 8u
 #define REPORT_PARTS 96u
 #define REPORT_MIB (1024.0 * 1024.0)
 #define REPORT_LEAST_PART_BYTES (1u << 20u) /* smaller parts are not compared */
@@ -49,6 +49,7 @@ static const struct configuration configurations[] = {
 	{ "THIN 2,048 (gsc02: draft shards)", 2048u, false, false, true, false },
 	{ "BATCH 2,048 (draft shards, no batch draft rows)", 2048u, true, false, true, false },
 	{ "BATCH 2,048 (no draft shards, batch draft rows)", 2048u, true, false, false, true },
+	{ "BATCH 1,024 (draft shards, batch draft rows, no TP draft layers)", 1024u, true, false, true, true },
 };
 _Static_assert(sizeof(configurations) / sizeof(configurations[0]) == REPORT_CONFIGURATIONS, "one row a configuration");
 
@@ -81,6 +82,12 @@ static void card_report(uint32_t configuration,
 {
 	const struct ds41f_card *const planned = &model->views[card]->cards[card];
 	const struct ds41f_tp2_stage_plan *const stage = model->stages[card];
+	/* --sampler_top_k_single's lists and their peer table: behind the entry phase, out of the golden layout */
+	const uint64_t top_k_tail =
+		stage->sampler_top_k.byte_count != 0 ?
+			planned->arena_byte_count -
+				stage->sampler_top_k.byte_offset :
+			0;
 	const uint64_t golden_offsets[SAMPLER_LAYOUT_FIELDS] = {
 		stage->sampler_exchange.byte_offset,
 		stage->sampler_peers.byte_offset,
@@ -94,7 +101,7 @@ static void card_report(uint32_t configuration,
 		stage->batch_results.byte_offset,
 		stage->trunk_mma_partials.byte_offset,
 		stage->router_partials.byte_offset,
-		planned->arena_byte_count - SAMPLER_LAYOUT_ENTRY_BYTES
+		planned->arena_byte_count - top_k_tail - SAMPLER_LAYOUT_ENTRY_BYTES
 	};
 	for (uint32_t field = 0; field < SAMPLER_LAYOUT_FIELDS; field++) {
 		if (golden_offsets[field] !=
@@ -114,10 +121,20 @@ static void card_report(uint32_t configuration,
 	if (stage->sampler_entry.byte_offset !=
 		    sampler_layout_golden[configuration][card]
 					 [SAMPLER_LAYOUT_FIELDS - 1u] ||
-	    stage->sampler_entry.byte_count != SAMPLER_LAYOUT_ENTRY_BYTES) {
+	    stage->sampler_entry.byte_count != SAMPLER_LAYOUT_ENTRY_BYTES ||
+	    (top_k_tail != 0 &&
+	     (stage->sampler_top_k.byte_offset !=
+		      stage->sampler_entry.byte_offset +
+			      SAMPLER_LAYOUT_ENTRY_BYTES ||
+	      stage->sampler_top_k_peers.byte_offset <
+		      stage->sampler_top_k.byte_offset +
+			      stage->sampler_top_k.byte_count ||
+	      planned->arena_byte_count <
+		      stage->sampler_top_k_peers.byte_offset +
+			      stage->sampler_top_k_peers.byte_count))) {
 		(void)fprintf(
 			stderr,
-			"optional entry must be after the complete default arena\n");
+			"optional entry (then the top-k lists) must be after the complete default arena\n");
 		failures++;
 	}
 	uint64_t held[DS41F_ARRAY_COUNT + 1u];

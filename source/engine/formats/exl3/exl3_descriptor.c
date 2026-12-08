@@ -23,6 +23,9 @@
 	2u /* the converter's DESCRIPTOR_FORMAT_VERSION: codebooks, a codebook a (layer, kind) */
 #define MUL1_FORMAT_VERSION \
 	1u /* the maps before A4NX: no codebooks member, every matrix mul1 */
+#define LAYER_MASK_BITS 64u /* original_layers' mask: a bit a layer */
+#define HYBRID_FORMAT_VERSION \
+	3u /* version 2 and original_layers: the layers whose routed experts keep the original format (pp5_a4nx) */
 #define HEX_DIGITS "0123456789abcdef"
 #define HEX_PER_BYTE 2u
 #define NIBBLE_BITS 4u
@@ -69,17 +72,48 @@ enum root_member {
 	ROOT_WIDTHS,
 	ROOT_SUMMARY,
 	ROOT_QUALITY,
-	ROOT_CODEBOOKS, /* version 2 only: the last, so version 1's members are the ones before it */
+	ROOT_CODEBOOKS, /* versions 2 and 3: behind version 1's members */
+	ROOT_ORIGINAL_LAYERS, /* version 3 only: the last */
 	ROOT_MEMBERS
 };
 static const char *const root_names[ROOT_MEMBERS] = {
-	"format_version", "map",      "architecture",
-	"quantiser",	  "codebook", "front_end_tables_sha256",
-	"experts",	  "widths",   "widths_summary",
-	"quality",	  "codebooks"
+	"format_version", "map",       "architecture",
+	"quantiser",	  "codebook",  "front_end_tables_sha256",
+	"experts",	  "widths",    "widths_summary",
+	"quality",	  "codebooks", "original_layers"
 };
 /* a codebook's word in codebooks (the converter's), by enum exl3_codebook */
-static const char *const codebook_words[EXL3_CODEBOOKS] = { "mul1", "a4nx" };
+static const char *const codebook_words[EXL3_CODEBOOKS] = { "mul1", "a4nx",
+							    "fitq" };
+/* a split's own codebook: the one its maps hold (an R&D split's, whose measured quality its help states), and the
+ * GPU splits that serve it */
+struct split_codebook {
+	enum exl3_codebook codebook;
+	const char *name, *splits;
+};
+static const struct split_codebook split_codebooks[] = {
+	{ EXL3_CODEBOOK_A4NX, "A4NX", "tp4_a4nx or pp5_a4nx" },
+	{ EXL3_CODEBOOK_FITQ, "FITQ", "tp4_fitq" },
+};
+#define SPLIT_CODEBOOKS (sizeof(split_codebooks) / sizeof(split_codebooks[0]))
+/* the split codebook an admission opts into, or NULL (EXL3_MAP_RATED, EXL3_MAP_UNRATED) */
+static const struct split_codebook *
+split_codebook_of(enum exl3_map_admission admission)
+{
+	return admission == EXL3_MAP_A4NX_SPLIT ||
+			       admission == EXL3_MAP_A4NX_PIPELINE ?
+		       &split_codebooks[0] :
+	       admission == EXL3_MAP_FITQ_SPLIT ? &split_codebooks[1] :
+						  NULL;
+}
+/* the GPU split an admission names (a split codebook's), or NULL */
+static const char *split_of(enum exl3_map_admission admission)
+{
+	return admission == EXL3_MAP_A4NX_SPLIT	   ? "tp4_a4nx" :
+	       admission == EXL3_MAP_A4NX_PIPELINE ? "pp5_a4nx" :
+	       admission == EXL3_MAP_FITQ_SPLIT	   ? "tp4_fitq" :
+						     NULL;
+}
 enum map_member {
 	MAP_LOGICAL_BYTES,
 	MAP_HEADER_DIGEST,
@@ -416,7 +450,7 @@ static bool counts_equal(struct reading *reading, const char *field,
 	return true;
 }
 
-/* The pack's routed matrices of one layer and kind, by bits_x2: each must be an EXL3 matrix (mul1 or A4NX) of the
+/* The pack's routed matrices of one layer and kind, by bits_x2: each must be an EXL3 matrix (mul1, A4NX, FITQ) of the
  * kind's shape; *codebooks_out gets a bit (1 << enum exl3_codebook) for each codebook they hold */
 static bool pack_widths(struct reading *reading, const struct pack_record *pack,
 			const struct exl3_descriptor_model *model,
@@ -520,13 +554,14 @@ static bool codebooks_hold(struct reading *reading, struct json_value codebooks,
 
 /* widths against the pack: each layer once, each of its kinds' counts the pack's and its codebook codebooks' (version
  * 1: codebooks of no text, mul1); the summary's counts recomputed, the matrices by width and the layers by their one
- * width (MIXED_SLOT for more); *a4nx_out counts the A4NX matrices */
+ * width (MIXED_SLOT for more); codebook_matrices counts the matrices of each codebook */
 static bool widths_hold(struct reading *reading, struct json_value widths,
 			struct json_value codebooks,
 			const struct pack_record *pack,
 			const struct exl3_descriptor_model *model,
-			uint64_t matrices[WIDTH_SLOTS],
-			uint64_t layers[WIDTH_SLOTS], uint64_t *a4nx_out)
+			uint64_t original, uint64_t matrices[WIDTH_SLOTS],
+			uint64_t layers[WIDTH_SLOTS],
+			uint64_t codebook_matrices[EXL3_CODEBOOKS])
 {
 	const char *kinds[EXL3_DESCRIPTOR_MATRIX_KINDS];
 	for (uint32_t kind = 0; kind < EXL3_DESCRIPTOR_MATRIX_KINDS; kind++)
@@ -547,6 +582,12 @@ static bool widths_hold(struct reading *reading, struct json_value widths,
 				"widths holds the layer %.*s: the model's are 0 to %" PRIu32,
 				shown_bytes(key), shown(key),
 				model->layers - 1u);
+		if ((original >> layer & 1u) != 0)
+			return refuse(
+				reading, STATUS_INVALID_ARGUMENT,
+				"widths holds the layer %" PRIu64
+				", which original_layers keeps in the original format",
+				layer);
 		char field[FIELD_BYTES];
 		(void)snprintf(field, sizeof(field), "widths.%" PRIu64, layer);
 		struct json_value counted[EXL3_DESCRIPTOR_MATRIX_KINDS] = {
@@ -574,11 +615,13 @@ static bool widths_hold(struct reading *reading, struct json_value widths,
 				return false;
 			for (uint32_t slot = 0; slot < WIDTH_SLOTS; slot++) {
 				in_layer[slot] += held[slot];
-				*a4nx_out +=
-					held_codebooks[kind] ==
-							1u << (uint32_t)EXL3_CODEBOOK_A4NX ?
-						held[slot] :
-						0u;
+				for (uint32_t codebook = 0;
+				     codebook < EXL3_CODEBOOKS; codebook++)
+					codebook_matrices[codebook] +=
+						held_codebooks[kind] ==
+								1u << codebook ?
+							held[slot] :
+							0u;
 			}
 		}
 		char layer_key[FIELD_BYTES];
@@ -595,10 +638,83 @@ static bool widths_hold(struct reading *reading, struct json_value widths,
 		}
 		layers[layer_widths == 1u ? layer_width : MIXED_SLOT]++;
 	}
-	return layer_count == model->layers ||
-	       refuse(reading, STATUS_INVALID_ARGUMENT,
-		      "widths gives %" PRIu32 " layers, the model %" PRIu32,
-		      layer_count, model->layers);
+	const uint32_t kept = (uint32_t)__builtin_popcountll(original);
+	if (layer_count + kept == model->layers)
+		return true;
+	return kept == 0 ? refuse(reading, STATUS_INVALID_ARGUMENT,
+				  "widths gives %" PRIu32
+				  " layers, the model %" PRIu32,
+				  layer_count, model->layers) :
+			   refuse(reading, STATUS_INVALID_ARGUMENT,
+				  "widths gives %" PRIu32
+				  " layers and original_layers %" PRIu32
+				  ", the model %" PRIu32,
+				  layer_count, kept, model->layers);
+}
+
+/* original_layers (version 3): the layers, ascending and distinct, at least one, whose routed matrices in the pack
+ * are all of the original format (no EXL3 trellis), as a mask in *mask_out; a value of no text (versions 1 and 2):
+ * none */
+static bool original_layers_hold(struct reading *reading,
+				 struct json_value value,
+				 const struct pack_record *pack,
+				 const struct exl3_descriptor_model *model,
+				 uint64_t *mask_out)
+{
+	*mask_out = 0;
+	if (value.text == NULL)
+		return true;
+	if (!is_kind(value, '[') || model->layers > LAYER_MASK_BITS)
+		return refuse(reading, STATUS_INVALID_ARGUMENT,
+			      "original_layers is not an array of layers");
+	size_t cursor = value.begin;
+	struct json_value element = { NULL, 0, 0 };
+	uint64_t previous = 0;
+	bool any = false;
+	while (json_next(value, &cursor, NULL, &element)) {
+		uint64_t layer = 0;
+		if (!whole_of(reading, element, "original_layers", &layer))
+			return false;
+		if (layer >= model->layers || (any && layer <= previous))
+			return refuse(reading, STATUS_INVALID_ARGUMENT,
+				      "original_layers holds %" PRIu64
+				      ": the model's layers are 0 to %" PRIu32
+				      ", each once, ascending",
+				      layer, model->layers - 1u);
+		const struct pack_tensor *const tensors = pack_tensors_of(pack);
+		for (uint32_t expert = 0; expert < model->experts_per_layer;
+		     expert++)
+			for (uint32_t kind = 0;
+			     kind < EXL3_DESCRIPTOR_MATRIX_KINDS; kind++) {
+				char name[NAME_BYTES];
+				const int length = model->expert_tensor_name(
+					name, sizeof(name), (uint32_t)layer,
+					expert, model->matrices[kind].kind);
+				const uint32_t found =
+					length > 0 && (size_t)length <
+								sizeof(name) ?
+						pack_find_tensor(
+							pack, name,
+							(uint32_t)length) :
+						PACK_NOT_FOUND;
+				if (found == PACK_NOT_FOUND ||
+				    exl3_format_is_trellis(
+					    (enum weight_format_code)
+						    tensors[found]
+							    .weight_format))
+					return refuse(
+						reading,
+						STATUS_INVALID_ARGUMENT,
+						"original_layers holds %" PRIu64
+						", and the pack holds no original matrix %s",
+						layer, name);
+			}
+		*mask_out |= 1ull << layer;
+		previous = layer;
+		any = true;
+	}
+	return any || refuse(reading, STATUS_INVALID_ARGUMENT,
+			     "original_layers is empty");
 }
 
 /* experts: the model's geometry and each kind's [outputs, inputs] */
@@ -759,13 +875,17 @@ static bool quality_holds(struct reading *reading, struct json_value quality,
 			" (no quality claim)",
 			map);
 	if (status == QUALITY_NONE) {
-		(void)snprintf(
-			words, QUALITY_WORDS_BYTES, "%s",
-			admission == EXL3_MAP_A4NX_SPLIT ?
-				"none in the descriptor (GPU split tp4_a4nx's own choice: its measured quality "
-				"in anemone help axes)" :
-				"none (" EXL3_DESCRIPTOR_OPT_IN
-				": no quality claim)");
+		const char *const split = split_of(admission);
+		if (split != NULL)
+			(void)snprintf(
+				words, QUALITY_WORDS_BYTES,
+				"none in the descriptor (GPU split %s's own choice: its measured quality "
+				"in anemone help axes)",
+				split);
+		else
+			(void)snprintf(words, QUALITY_WORDS_BYTES, "%s",
+				       "none (" EXL3_DESCRIPTOR_OPT_IN
+				       ": no quality claim)");
 		return true;
 	}
 	char field[FIELD_BYTES], record[PATH_MAX], named[QUALITY_WORDS_BYTES];
@@ -828,15 +948,19 @@ static bool descriptor_holds(struct reading *reading,
 		return refuse(reading, STATUS_INVALID_ARGUMENT,
 			      "the descriptor has no format_version");
 	if (!decimal_of(version.text, version.begin, version.end, &number) ||
-	    (number != FORMAT_VERSION && number != MUL1_FORMAT_VERSION))
+	    (number != FORMAT_VERSION && number != MUL1_FORMAT_VERSION &&
+	     number != HYBRID_FORMAT_VERSION))
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
-			"format_version is %.*s: this build reads %u and %u",
+			"format_version is %.*s: this build reads %u, %u and %u",
 			shown_bytes(version), shown(version),
-			MUL1_FORMAT_VERSION, FORMAT_VERSION);
-	/* version 1 has every member but codebooks */
-	const uint32_t root_count = number == FORMAT_VERSION ? ROOT_MEMBERS :
-							       ROOT_CODEBOOKS;
+			MUL1_FORMAT_VERSION, FORMAT_VERSION,
+			HYBRID_FORMAT_VERSION);
+	/* version 1 has every member but codebooks, version 2 every member but original_layers */
+	const uint32_t root_count =
+		number == HYBRID_FORMAT_VERSION ? ROOT_MEMBERS :
+		number == FORMAT_VERSION	? ROOT_ORIGINAL_LAYERS :
+						  ROOT_CODEBOOKS;
 	const struct pack_header *const header = pack_header_of(pack);
 	struct json_value root[ROOT_MEMBERS] = { { NULL, 0, 0 } },
 			  map_values[MAP_MEMBERS] = { { NULL, 0, 0 } },
@@ -894,7 +1018,7 @@ static bool descriptor_holds(struct reading *reading,
 		return false;
 	uint64_t matrices[WIDTH_SLOTS] = { 0 }, layers[WIDTH_SLOTS] = { 0 },
 		 given[WIDTH_SLOTS] = { 0 }, given_layers[WIDTH_SLOTS] = { 0 };
-	uint64_t exl3_matrices = 0, a4nx_matrices = 0;
+	uint64_t exl3_matrices = 0, codebook_matrices[EXL3_CODEBOOKS] = { 0 };
 	for (uint32_t tensor = 0; tensor < header->tensor_count; tensor++)
 		exl3_matrices +=
 			exl3_format_is_trellis(
@@ -903,13 +1027,19 @@ static bool descriptor_holds(struct reading *reading,
 					.weight_format) ?
 				1u :
 				0u;
-	const uint64_t routed = (uint64_t)model->layers *
-				model->experts_per_layer *
-				EXL3_DESCRIPTOR_MATRIX_KINDS;
+	uint64_t original = 0;
+	if (!original_layers_hold(reading, root[ROOT_ORIGINAL_LAYERS], pack,
+				  model, &original))
+		return false;
+	const uint64_t routed =
+		(uint64_t)(model->layers -
+			   (uint32_t)__builtin_popcountll(original)) *
+		model->experts_per_layer * EXL3_DESCRIPTOR_MATRIX_KINDS;
 	char quality_words[QUALITY_WORDS_BYTES];
 	if (!experts_hold(reading, root[ROOT_EXPERTS], model) ||
 	    !widths_hold(reading, root[ROOT_WIDTHS], root[ROOT_CODEBOOKS], pack,
-			 model, matrices, layers, &a4nx_matrices) ||
+			 model, original, matrices, layers,
+			 codebook_matrices) ||
 	    (exl3_matrices != routed &&
 	     !refuse(reading, STATUS_INVALID_ARGUMENT,
 		     "the pack holds %" PRIu64
@@ -928,20 +1058,46 @@ static bool descriptor_holds(struct reading *reading,
 	    !quality_holds(reading, root[ROOT_QUALITY], map, admission,
 			   quality_words))
 		return false;
-	/* A4NX: no quality is established or recorded for it yet, whatever the descriptor says */
-	if (a4nx_matrices != 0 && admission == EXL3_MAP_RATED)
+	/* A4NX and FITQ: no quality is established or recorded for them yet, whatever the descriptor says; each split
+	 * serves its own codebook's map only, of no matrix of the other */
+	const struct split_codebook *const split = split_codebook_of(admission);
+	for (uint32_t index = 0; index < SPLIT_CODEBOOKS; index++) {
+		const struct split_codebook *const own =
+			&split_codebooks[index];
+		const uint64_t held = codebook_matrices[own->codebook];
+		if (held != 0 && admission == EXL3_MAP_RATED)
+			return refuse(
+				reading, STATUS_UNSUPPORTED,
+				"the map holds %" PRIu64
+				" %s matrices, served only with " EXL3_DESCRIPTOR_OPT_IN
+				" (no quality claim yet) or on its own GPU split, --placement=%s",
+				held, own->name, own->splits);
+		if (split != NULL && split != own && held != 0)
+			return refuse(
+				reading, STATUS_UNSUPPORTED,
+				"GPU split %s serves a %s map, and %s holds %" PRIu64
+				" %s matrices: serve it on --placement=%s",
+				split_of(admission), split->name, map, held,
+				own->name, own->splits);
+	}
+	if (split != NULL && codebook_matrices[split->codebook] == 0)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
-			"the map holds %" PRIu64
-			" A4NX matrices, served only with " EXL3_DESCRIPTOR_OPT_IN
-			" (no quality claim yet) or on its own GPU split, --placement=tp4_a4nx",
-			a4nx_matrices);
-	/* tp4_a4nx: an A4NX map only */
-	if (a4nx_matrices == 0 && admission == EXL3_MAP_A4NX_SPLIT)
-		return refuse(
-			reading, STATUS_UNSUPPORTED,
-			"GPU split tp4_a4nx serves an A4NX map, and %s holds no A4NX matrix: serve it on "
+			"GPU split %s serves a %s map, and %s holds no %s matrix: serve it on "
 			"--placement=tp4_exl3",
+			split_of(admission), split->name, map, split->name);
+	/* original_layers: a hybrid map, served on the A4NX splits and tp4_fitq alone: pp5_a4nx's, whose PRO layers
+	 * (no A4NX kernels there) keep the original format and which takes no other map, tp4_a4nx's and tp4_fitq's
+	 * (the CMPs' original-weight experts on those layers) */
+	if ((original != 0 && split == NULL) ||
+	    (original == 0 && admission == EXL3_MAP_A4NX_PIPELINE))
+		return refuse(
+			reading, STATUS_UNSUPPORTED,
+			original != 0 ?
+				"%s keeps the original format on some layers (original_layers): GPU splits tp4_a4nx, "
+				"pp5_a4nx and tp4_fitq alone serve such a hybrid map" :
+				"GPU split pp5_a4nx serves a hybrid map whose PRO layers keep the original format "
+				"(original_layers, make_virtual_pack.py --original-layers), and %s has none",
 			map);
 	char widths_words[WIDTHS_TEXT_BYTES] = "",
 	     sidecar_digest[DIGEST_DIGITS + 1u];
@@ -961,17 +1117,31 @@ static bool descriptor_holds(struct reading *reading,
 				0u;
 	}
 	digest_text(file->digest, sidecar_digest);
-	/* the A4NX matrices, when any: a mul1 map's line as before */
-	char a4nx_words[FIELD_BYTES] = "";
-	if (a4nx_matrices != 0)
-		(void)snprintf(a4nx_words, sizeof(a4nx_words),
-			       ", A4NX matrices %" PRIu64, a4nx_matrices);
+	/* the A4NX or FITQ matrices, when any, and a hybrid map's original layers: a mul1 map's line as before */
+	char codebook_words_line[FIELD_BYTES] = "";
+	for (uint32_t index = 0; index < SPLIT_CODEBOOKS; index++) {
+		const uint64_t held =
+			codebook_matrices[split_codebooks[index].codebook];
+		if (held != 0 && original != 0)
+			(void)snprintf(
+				codebook_words_line,
+				sizeof(codebook_words_line),
+				", %s matrices %" PRIu64
+				", %u layers in the original format",
+				split_codebooks[index].name, held,
+				(unsigned)__builtin_popcountll(original));
+		else if (held != 0)
+			(void)snprintf(codebook_words_line,
+				       sizeof(codebook_words_line),
+				       ", %s matrices %" PRIu64,
+				       split_codebooks[index].name, held);
+	}
 	(void)fprintf(
 		stderr,
 		"exl3 descriptor: %s sha256 %s: %s, %.*s, widths %s%s, quality %s\n",
 		reading->path, sidecar_digest, model->model_type,
-		(int)source.count, source.data, widths_words, a4nx_words,
-		quality_words);
+		(int)source.count, source.data, widths_words,
+		codebook_words_line, quality_words);
 	return true;
 }
 
@@ -990,13 +1160,15 @@ static bool absent_holds(struct reading *reading,
 		    model->established[index].file_byte_count ==
 			    header->file_byte_count)
 			name = model->established[index].name;
-	if (admission == EXL3_MAP_A4NX_SPLIT)
+	const struct split_codebook *const split = split_codebook_of(admission);
+	if (split != NULL)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,
-			"none here: GPU split tp4_a4nx serves an A4NX map by its descriptor, which counts its A4NX "
+			"none here: GPU split %s serves a %s map by its descriptor, which counts its %s "
 			"matrices (the pack, header digest %" PRIu64
-			", is no A4NX map it knows)",
-			header->header_digest);
+			", is no %s map it knows)",
+			split_of(admission), split->name, split->name,
+			header->header_digest, split->name);
 	if (name == NULL && admission == EXL3_MAP_RATED)
 		return refuse(
 			reading, STATUS_UNSUPPORTED,

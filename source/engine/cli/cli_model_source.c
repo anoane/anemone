@@ -33,6 +33,7 @@
 #include "cli_policy.h"
 #include "engine/topology/gpu_splits.h"
 #include "engine/storage/io/storage_exl3.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
 #include "models/model_registry.h"
@@ -98,17 +99,23 @@ enum model_file folder_pack_file(void)
 		       CLI_MODEL_FILE_ORIGINAL;
 }
 
-/* A model file's name in the folder: the EXL3 map's is --exl3_map's, by default model.exl3map, or a4nx.exl3map on a GPU
- * split of an A4NX map (tp4_a4nx) */
+/* A model file's name in the folder: the EXL3 map's is --exl3_map's, by default model.exl3map, a4nx.exl3map on
+ * tp4_a4nx, pp5_a4nx.exl3map (its hybrid map) on pp5_a4nx, fitq.exl3map on tp4_fitq */
 static const char *folder_file_name(enum model_file file)
 {
 	static const char a4nx_map_file[] =
 		CLI_MODEL_FOLDER_A4NX_MAP CLI_MODEL_FOLDER_MAP_SUFFIX;
+	static const char hybrid_map_file[] =
+		CLI_MODEL_FOLDER_PP5_A4NX_MAP CLI_MODEL_FOLDER_MAP_SUFFIX;
+	static const char fitq_map_file[] =
+		CLI_MODEL_FOLDER_FITQ_MAP CLI_MODEL_FOLDER_MAP_SUFFIX;
+	const struct gpu_split *const split = &gpu_splits[execution_placement];
 	return file != CLI_MODEL_FILE_EXL3 ? model_file_names[file] :
-	       exl3_map_name == NULL &&
-			       gpu_splits[execution_placement].a4nx_map ?
-					     a4nx_map_file :
-					     exl3_map_file;
+	       exl3_map_name != NULL	   ? exl3_map_file :
+	       execution_placement == GPU_SPLIT_PP5_A4NX ? hybrid_map_file :
+	       split->a4nx_map				 ? a4nx_map_file :
+	       split->fitq_map				 ? fitq_map_file :
+							   exl3_map_file;
 }
 
 /* --model_dir, once the arguments are parsed (the parser opens no file): the tables, when the command reads them, and
@@ -185,10 +192,8 @@ bool pack_holds_exl3(const struct pack_record *opened_pack)
 	bool holds_exl3 = false;
 	for (uint32_t tensor = 0; tensor < header->tensor_count && !holds_exl3;
 	     tensor++)
-		holds_exl3 = tensors[tensor].weight_format ==
-				     WEIGHT_FORMAT_EXL3 ||
-			     tensors[tensor].weight_format ==
-				     WEIGHT_FORMAT_EXL3_A4NX;
+		holds_exl3 = exl3_format_is_trellis(
+			(enum weight_format_code)tensors[tensor].weight_format);
 	return holds_exl3;
 }
 
@@ -222,7 +227,10 @@ MUST_CHECK result_status map_descriptor_check(const char *tables,
 {
 	return model_instance_map_check(
 		&instance, pack, tables, table_byte_count,
+		execution_placement == GPU_SPLIT_PP5_A4NX ?
+			EXL3_MAP_A4NX_PIPELINE :
 		gpu_splits[execution_placement].a4nx_map ? EXL3_MAP_A4NX_SPLIT :
+		gpu_splits[execution_placement].fitq_map ? EXL3_MAP_FITQ_SPLIT :
 		exl3_unrated_map != 0			 ? EXL3_MAP_UNRATED :
 							   EXL3_MAP_RATED,
 		tc_moe_selected() ? model_options()->tensor_core_moe_ranks : 0u,

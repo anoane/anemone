@@ -113,6 +113,7 @@ extern uint32_t prefill_first;
 extern uint32_t prefill_prompt_chunks;
 extern uint32_t draft_learned_acceptance;
 extern uint32_t draft_session_acceptance;
+extern uint32_t draft_lone_fixed;
 extern uint32_t batch_plan_ties;
 extern uint32_t wide_rows;
 extern uint32_t step_rows;
@@ -162,6 +163,22 @@ MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits
 struct model_tensor_facts tensor_facts(void);
 struct program_limits options_limits(void);
 bool batch_serving(void);
+/* The BATCH fit oracles of a concurrency=balanced serve's first run (cli_run.c), in the order its rerun takes them: the
+ * set at AXIS_BATCH_WIDE_SETTING's rows, at its own, then with the row's fallback knobs at the same two */
+enum oracle_kind {
+	ORACLE_WIDE,
+	ORACLE_SET,
+	ORACLE_FALLBACK_WIDE,
+	ORACLE_FALLBACK,
+	ORACLES
+};
+/* The oracle a rerun for sessions takes (held: each oracle's most sessions, -1 without an answer): the first that holds
+ * them, else the set's where its oracle gave no answer (the rerun's own fit then decides); ORACLES: none */
+uint32_t batch_oracle_taken(const int64_t held[ORACLES], uint32_t sessions);
+/* The most sessions a route holds: thin steps' (thin_most) or an oracle's; *kind_out that oracle, ORACLES for thin
+ * steps (the first among equals, thin steps before the oracles) */
+int64_t batch_oracle_best(const int64_t held[ORACLES], uint32_t thin_most,
+			  uint32_t *kind_out);
 /* TP4_EXL3 BATCH's programs at a resolved session count: the menu through the first that holds every session's step */
 void batch_menu_trim(uint32_t sessions);
 uint32_t slots_most(const struct slot_fit *fit,
@@ -202,7 +219,7 @@ void sessions_fit_report(uint32_t most, uint32_t served,
 			 const struct axis_choice *slots_unmet);
 bool sessions_refused(const struct slot_fit *fit,
 		      const struct program_limits *limits,
-		      const uint64_t *budget_bytes_of_card);
+		      const uint64_t *budget_bytes_of_card, bool best_named);
 
 /* The programs a serve's start prepares, in that order (the step driver's), each with the rule that chose it;
  * serve_programs_choose reads the parsed options alone (tensor: a TP split), so a test lists what a serve prepares. The
@@ -289,7 +306,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.10-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.11-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -346,6 +363,7 @@ extern struct storage_reader *engram_source_reader;
 extern uint32_t map_reads;
 extern uint32_t exl3_unrated_map;
 extern uint32_t tp_parallel_launch;
+extern uint32_t tp_pipeline_timer_slack;
 extern bool numerics_was_given;
 extern uint32_t prefix_reuse_exact;
 extern uint32_t cache_scope;
@@ -411,12 +429,20 @@ bool take_model_source(const char *argument);
 enum model_file folder_pack_file(void);
 bool weights_placement_matches(bool placement_was_given);
 void session_defaults(uint32_t sessions);
+/* --draft_lone_fixed where it applies (1): the rate objective several sessions chose (session_defaults: no
+ * --draft_policy, no BATCH, a split whose several sessions take it); else 0 */
+uint32_t draft_lone_fixed_applied(void);
 bool pack_holds_exl3(const struct pack_record *opened_pack);
 MUST_CHECK result_status
 pack_family_status(const struct pack_record *opened_pack);
 bool tc_moe_selected(void);
 MUST_CHECK result_status map_descriptor_check(const char *tables,
 					      uint64_t table_byte_count);
+/* PP5_A4NX: the layout its hybrid map's original tail plans on (model_options_operations' map_layout; focus: the
+ * selected focus value, NULL balanced), in place of an axis layout or of none, with a line; a layout the user gave
+ * is kept; a tail with no measured layout is refused, naming --layout */
+MUST_CHECK result_status
+map_layout_as_needed(const struct pack_record *map_pack, const char *focus);
 bool tensor_placement_selected(void);
 /* the engine's values a model's options read, as they stand; the run's model's options */
 struct engine_option_values engine_values(void);
@@ -434,6 +460,7 @@ MUST_CHECK bool prompt_failed_to_generate(const uint32_t *token_ids,
 					  uint32_t token_count);
 MUST_CHECK bool capture_failed(int argument_count, char **arguments);
 MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer);
+MUST_CHECK result_status moe_stats_written(const char *path);
 void scheduling_usage(FILE *output);
 /* The usage a refused command line prints to stderr (cli_usage.c): capture's line while capturing, then every
  * command's, the model's pieces at their places */
@@ -445,6 +472,7 @@ void pipeline_schedule_report(void);
 void sessions_max_report(const struct program_limits *limits,
 			 const uint64_t *budget_bytes_of_card,
 			 const char *kept);
-bool sessions_max_refused(const struct program_limits *limits);
+bool sessions_max_refused(const struct slot_fit *fit,
+			  const struct program_limits *limits);
 
 #endif

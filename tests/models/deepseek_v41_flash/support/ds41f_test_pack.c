@@ -29,6 +29,15 @@
 #define TEST_EXL3_K2_LAYERS UINT64_C(0x7C0000)
 #define TEST_EXL3_K2_BITS 2u
 #define TEST_EXL3_K3_BITS 3u
+#define TEST_EXL3_K2_5_BITS 40u /* a half K's stored width (exl3_records.h) */
+/* the hybrid pack (DS41F_TEST_MODEL_V41_CHANGE_HYBRID), the 3.0 bpw delta pack's layout: layers 9, 24-26, 28, 29 and
+ * 35 original (E2M1), 22, 27 and 36-39 A4NX K3, the others A4NX K2.5 for w1 and w3 and K3 for w2 */
+#define TEST_HYBRID_ORIGINAL_LAYERS UINT64_C(0x837000200)
+#define TEST_HYBRID_UNIFORM_LAYERS UINT64_C(0xF008400000)
+#define TEST_HYBRID_DOWN_NAME "w2.weight"
+/* with a value, PP5_A4NX's hybrid map: layers from the value on original (the PRO's), the CMPs' layers A4NX of one
+ * width each, K2.5 on TEST_EXL3_K2_LAYERS and K2 on the others (the 2.2 bpw map's two widths) */
+#define TEST_HYBRID_PIPELINE_ORIGINAL(first) (~UINT64_C(0) << (first))
 
 enum {
 	BF16 = PACK_ELEMENT_BFLOAT16,
@@ -624,6 +633,36 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change, bool has
 				    .unit = DS41F_TEST_MODEL_V41_EXPERT_UNIT(layer,
 								       expert)
 			    };
+			    /* only a hybrid change's value is a layer: other kinds' may pass the shift's 63 */
+			    const bool pipeline =
+				    change.kind ==
+					    DS41F_TEST_MODEL_V41_CHANGE_HYBRID &&
+				    change.value != 0;
+			    const uint64_t original =
+				    pipeline ? TEST_HYBRID_PIPELINE_ORIGINAL(
+						       change.value) :
+					       TEST_HYBRID_ORIGINAL_LAYERS;
+			    const bool split =
+				    (original >> layer & 1u) == 0 &&
+				    (TEST_HYBRID_UNIFORM_LAYERS >> layer &
+				     1u) == 0 &&
+				    strcmp(spec->name, TEST_HYBRID_DOWN_NAME) !=
+					    0;
+			    if (change.kind ==
+					DS41F_TEST_MODEL_V41_CHANGE_HYBRID &&
+				(original >> layer & 1u) == 0) {
+				    tensors[count].spec.weight_format =
+					    WEIGHT_FORMAT_EXL3_A4NX;
+				    tensors[count].spec.bits_per_weight =
+					    pipeline ?
+						    ((TEST_EXL3_K2_LAYERS >>
+							      layer &
+						      1u) != 0 ?
+							     TEST_EXL3_K2_5_BITS :
+							     TEST_EXL3_K2_BITS) :
+					    split ? TEST_EXL3_K2_5_BITS :
+						    TEST_EXL3_K3_BITS;
+			    }
 			    if (change.kind == DS41F_TEST_MODEL_V41_CHANGE_EXL3) {
 				    tensors[count].spec.weight_format =
 					    WEIGHT_FORMAT_EXL3;

@@ -16,7 +16,7 @@ import sys
 LITERALS = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
 SHIFT = re.compile(r'(?<![\w.])(?:1|1u|1U|1ul|1UL|1ull|1ULL|UINT32_C\(1\)|UINT64_C\(1\)|'
                    r'\((?:uint32_t|uint64_t|size_t)\)\s*1u?)\s*<<\s*(?:\((?:uint32_t|uint64_t)\)\s*)?\(?\s*'
-                   r'([\w.\->\[\]]+)(\s*%\s*\w+_BITS\b)?')  # the amount read through its integer cast, if any
+                   r'([\w.\->\[\]]+)(\s*%\s*\w+_BITS(?:_PER_WORD)?\b)?')  # the amount through its integer cast, if any
 # a bit read through a right shift: (mask >> amount) & 1
 BIT_READ = re.compile(r'>>\s*\(?\s*([\w.\->\[\]]+)\s*\)?\s*\)?\s*&\s*(?:1|1u|1U|1ul|1UL|1ull|1ULL)\b')
 # The amounts that index something other than a session slot, by kind.
@@ -60,7 +60,10 @@ KINDS = {
                                           'bits_x2',
                                           # a float32's exponent field (the attention pool's FP4 records,
                                           # ds41f_attention_fp4.cuh)
-                                          'FLOAT32_EXPONENT_SHIFT'),
+                                          'FLOAT32_EXPONENT_SHIFT',
+                                          # a FITQ ring's pad: its coarse stream's bits past the stream in the last
+                                          # word, 1 to 31 (fitq_ring_pad_bits_zero, fitq_codes.c)
+                                          'pad'),
 }
 SESSION_SLOT = ('slot', 'session_slot', 'row->session_slot', 'owner')
 # The session-slot shifts allowed: BATCH round tables only (slot < STEP_BATCH_MAXIMUM_SESSIONS <= 32), by file.

@@ -57,6 +57,16 @@ static int tp2_stage_pending_compare(const void *first, const void *second)
 	return ds41f_tp2_pending_compare(&left->tensor, &right->tensor);
 }
 
+/* batch_rows: a batched draft's rows behind a share area, over the thin draft's cut logits (draft_area's next part) */
+_Static_assert(DS41F_DRAFT_SHARE_BATCH_ROWS == DS41F_BATCH_DRAFT_ROWS &&
+		       (uint64_t)DS41F_DRAFT_SHARE_BATCH_ROWS *
+				       DS41F_HIDDEN_ROW_BYTES <=
+			       (uint64_t)STEP_DRAFT_MOST *
+				       (DS41F_VOCABULARY_VALUE /
+					TP_GROUP_MOST_RANKS) *
+				       sizeof(float),
+	       "a batched draft's rows fit the thin draft's cut logits");
+
 #define TP2_STAGE_MARKOV_TABLES \
 	2u /* draft_shards' ranks 1-3: the Markov head's embedding and head */
 #define TP2_STAGE_RANK_DRAFT_GLOBALS \
@@ -480,14 +490,18 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 	return STATUS_OK;
 }
 
-/* The layer's routed-expert width and codebook, from the pack: every expert matrix EXL3 (mul1 or A4NX) of one width
- * and one codebook (one each a layer: plan->exl3_bits, plan->exl3_codebook; the pack's open refused a width this build
- * does not decode), or none EXL3. A refusal names the first matrix that breaks it, before anything loads. */
+/* The layer's routed-expert widths and codebook, from the pack: every expert matrix EXL3 (mul1 or A4NX) of one
+ * codebook, every gate and up matrix of one width and every down matrix of one (plan->exl3_bits, ->exl3_down_bits,
+ * ->exl3_codebook; the pack's open refused a width this build does not decode), or none EXL3 (bits 0). A refusal names
+ * the first matrix that breaks it, before anything loads. */
 MUST_CHECK static result_status
 tp2_stage_exl3_discover(const struct pack_record *pack, uint32_t layer,
-			uint32_t *bits_out, uint32_t *codebook_out)
+			uint32_t *bits_out, uint32_t *down_bits_out,
+			uint32_t *codebook_out)
 {
-	uint32_t layer_width = 0, layer_codebook = EXL3_CODEBOOK_MUL1;
+	uint32_t widths[DS41F_EXPERT_MATRICES] = { 0 },
+		 layer_codebook = EXL3_CODEBOOK_MUL1;
+	bool any_exl3 = false;
 	for (uint32_t expert = 0; expert < DS41F_EXPERTS; expert++) {
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
 		     matrix++) {
@@ -514,30 +528,48 @@ tp2_stage_exl3_discover(const struct pack_record *pack, uint32_t layer,
 						(enum weight_format_code)
 							tensor->weight_format) :
 					(uint32_t)EXL3_CODEBOOK_MUL1;
+			/* the up matrix takes the gate's width, the down matrix its own */
+			const uint32_t kind = matrix == DS41F_TENSOR_UP ?
+						      DS41F_TENSOR_GATE :
+						      matrix;
+			const bool first = expert == 0 &&
+					   (matrix == DS41F_TENSOR_GATE ||
+					    matrix == DS41F_TENSOR_DOWN);
 			if (expert == 0 && matrix == 0) {
-				layer_width = width;
+				any_exl3 = trellis;
 				layer_codebook = codebook;
-			} else if (codebook != layer_codebook) {
+			} else if (trellis != any_exl3 ||
+				   codebook != layer_codebook) {
 				LOG_ERROR(
 					"%s: EXL3 codebook %" PRIu32
-					" differs from layer %" PRIu32
+					" (format %u) differs from layer %" PRIu32
 					"'s first expert matrix (%" PRIu32
-					"): codebooks within a layer are not supported by this build",
-					name, codebook, layer, layer_codebook);
+					"%s): codebooks and formats within a layer are not supported by this build",
+					name, codebook,
+					(unsigned)tensor->weight_format, layer,
+					layer_codebook,
+					any_exl3 ? "" : ", not EXL3");
 				return STATUS_UNSUPPORTED;
-			} else if (width != layer_width) {
+			}
+			if (first) {
+				widths[kind] = width;
+			} else if (width != widths[kind]) {
 				LOG_ERROR(
 					"%s: stored EXL3 width %" PRIu32
 					" differs from layer %" PRIu32
-					"'s first expert matrix (%" PRIu32
-					"; 0: not EXL3): widths within a "
-					"layer are not supported by this build",
-					name, width, layer, layer_width);
+					"'s first %s matrix (%" PRIu32
+					"): a layer's widths are its gate and up matrices' one and its down matrices' "
+					"one in this build",
+					name, width, layer,
+					kind == DS41F_TENSOR_DOWN ? "down" :
+								    "gate",
+					widths[kind]);
 				return STATUS_UNSUPPORTED;
 			}
 		}
 	}
-	*bits_out = layer_width;
+	*bits_out = widths[DS41F_TENSOR_GATE];
+	*down_bits_out = widths[DS41F_TENSOR_DOWN];
 	*codebook_out = layer_codebook;
 	return STATUS_OK;
 }
@@ -603,7 +635,7 @@ tp2_stage_sampler_areas(struct ds41f_tp2_stage_plan *stage)
 	return STATUS_OK;
 }
 
-/* Optional barrier storage is last, so all inherited offsets stay fixed. */
+/* Optional barrier storage is last, so all inherited offsets stay fixed; --sampler_top_k_single's lists behind it. */
 MUST_CHECK static result_status
 tp2_stage_sampler_entry(struct ds41f_tp2_stage_plan *stage)
 {
@@ -614,6 +646,16 @@ tp2_stage_sampler_entry(struct ds41f_tp2_stage_plan *stage)
 		ds41f_take(&next, (uint64_t)SAMPLER_SHARD_ENTRY_BYTES),
 		(uint64_t)SAMPLER_SHARD_ENTRY_BYTES
 	};
+	if (stage->model->sampler_top_k_single != 0) {
+		stage->sampler_top_k = (struct linear_range){
+			ds41f_take(&next, (uint64_t)SAMPLER_SHARD_TOP_K_BYTES),
+			(uint64_t)SAMPLER_SHARD_TOP_K_BYTES
+		};
+		stage->sampler_top_k_peers = (struct linear_range){
+			ds41f_take(&next, SAMPLER_SHARD_TOP_K_PEER_TABLE_BYTES),
+			SAMPLER_SHARD_TOP_K_PEER_TABLE_BYTES
+		};
+	}
 	if (next == UINT64_MAX)
 		return STATUS_INVALID_ARGUMENT;
 	stage->communication_byte_count = ds41f_sum(
@@ -627,6 +669,45 @@ tp2_stage_sampler_entry(struct ds41f_tp2_stage_plan *stage)
 /* exl3_tc_moe: the tensor-core MoE workspace (exl3_tc_records.h) of the calls it takes (at most 64 rows, a tail
  * program's tail_rows: ds41f_tp_stage.h) at the larger intermediate, then the prefill form's, behind everything
  * else; with tail_overlay a tail program's calls take theirs from the first over the second (ds41f_tp_stage.h). */
+#define MOE_ROWS_DECIMAL_BASE 10 /* DIAG_MOE_ROWS's layers and slots */
+#define MOE_ROWS_SLOTS_MARK ':' /* DIAG_MOE_ROWS=l0,l1,...:slots */
+/* a rank's slots at most (the cards' memory bounds them first) */
+#define MOE_ROWS_MOST_SLOTS (1u << 24)
+/* DIAG_MOE_ROWS=l0,l1,...[:slots]: a rank's row slots, shared by its layers (DS41F_MOE_ROWS_CAPACITY without, or
+ * with a count that does not parse) */
+static uint32_t moe_rows_capacity(void)
+{
+	const char *const text = getenv("DIAG_MOE_ROWS");
+	const char *const mark =
+		text != NULL ? strchr(text, MOE_ROWS_SLOTS_MARK) : NULL;
+	char *end = NULL;
+	const unsigned long slots =
+		mark != NULL ? strtoul(mark + 1, &end, MOE_ROWS_DECIMAL_BASE) :
+			       0;
+	return mark != NULL && end != mark + 1 && *end == '\0' && slots > 0 &&
+			       slots <= MOE_ROWS_MOST_SLOTS ?
+		       (uint32_t)slots :
+		       DS41F_MOE_ROWS_CAPACITY;
+}
+
+/* DIAG_MOE_ROWS=l0,l1,...[:slots]: the layers whose rows rank r records, those at r, r + 4, ... of the list (0:
+ * none, or a list that does not parse) */
+static uint64_t moe_rows_layers(uint32_t card)
+{
+	const char *text = getenv("DIAG_MOE_ROWS");
+	uint64_t layers = 0;
+	for (uint32_t index = 0; text != NULL && *text != '\0'; index++) {
+		char *end = NULL;
+		const unsigned long layer =
+			strtoul(text, &end, MOE_ROWS_DECIMAL_BASE);
+		if (end == text || layer >= DS41F_LAYERS)
+			return 0;
+		layers |= index % DS41F_TP4_RANKS == card ? 1ull << layer : 0;
+		text = *end == ',' ? end + 1 : NULL;
+	}
+	return layers;
+}
+
 MUST_CHECK static result_status
 tp2_stage_exl3_tc_workspace(struct ds41f_tp2_stage_plan *stage)
 {
@@ -670,6 +751,32 @@ tp2_stage_exl3_tc_workspace(struct ds41f_tp2_stage_plan *stage)
 							       behind;
 		stage->exl3_tcp_workspace =
 			(struct linear_range){ ds41f_take(&next, span), span };
+		/* diagnostics: every layer's prefill-call sums (exl3_tcp_stats_prepare), for ds41f_state_dump; with
+		 * DIAG_MOE_ROWS, its layers' rows */
+		if (getenv("DIAG_MOE_STATS") != NULL)
+			card->moe_stats_offset = ds41f_take(
+				&next, DS41F_LAYERS *
+					       exl3_tcp_stats_words(
+						       DS41F_EXPERTS,
+						       DS41F_EXL3_TC_HIDDEN) *
+					       sizeof(float));
+		card->moe_rows_layers =
+			card->moe_stats_offset != 0 ?
+				moe_rows_layers(stage->description.card) :
+				0;
+		const uint32_t rows_layers =
+			(uint32_t)__builtin_popcountll(card->moe_rows_layers);
+		card->moe_rows_slots =
+			rows_layers != 0 ? moe_rows_capacity() / rows_layers :
+					   0;
+		card->moe_rows_stride =
+			EXL3_TCP_ROWS_HEADER_BYTES +
+			(uint64_t)card->moe_rows_slots *
+				exl3_tcp_row_bytes(DS41F_EXL3_TC_HIDDEN,
+						   DS41F_EXL3_TC_PAIRS_PER_ROW);
+		if (rows_layers != 0)
+			card->moe_rows_offset = ds41f_take(
+				&next, rows_layers * card->moe_rows_stride);
 	}
 	stage->exl3_tail_workspace =
 		!overlay ?
@@ -741,10 +848,13 @@ tp2_stage_batch_results(struct ds41f_tp2_stage_plan *stage)
 		(struct linear_range){ ds41f_take(&next, bytes), bytes };
 	/* the round table right behind the slab results: the step driver downloads both as one result span */
 	const uint32_t positions = stage->description.limits.draft_positions;
-	/* draft_layers: every rank its own round table (its verify writes one) and batched draft area */
-	const bool rounds_here = (stage->description.include_head_and_draft ||
-				  stage->description.draft_layers) &&
-				 positions != 0;
+	/* draft_layers, or draft_shards with batch_draft_rows: every rank its own round table (its verifies write one)
+	 * and batched draft area (draft_shards' other ranks: no draft positions of their own, ds41f_tp_model.c) */
+	const bool rounds_here = ((stage->description.include_head_and_draft ||
+				   stage->description.draft_layers) &&
+				  positions != 0) ||
+				 (stage->description.draft_shards &&
+				  stage->description.batch_draft_rows);
 	const uint64_t sessions = stage->description.limits.session_capacity;
 	if (rounds_here)
 		stage->batch_rounds = (struct linear_range){
@@ -874,7 +984,7 @@ result_status ds41f_tp2_stage_plan_create(
 	     !description->batch) ||
 	    (description->batch_draft_rows &&
 	     (!description->batch ||
-	      (description->draft_shards && !description->draft_layers))) ||
+	      (description->draft_shards && !description->batch_wide_head))) ||
 	    (description->head_stream && !description->exl3_all_targets) ||
 	    (description->include_head_and_draft &&
 	     ((description->rank_count != 1u &&
@@ -940,6 +1050,8 @@ result_status ds41f_tp2_stage_plan_create(
 	struct ds41f_plan *const model = stage->model;
 	if (status == STATUS_OK) {
 		model->limits = description->limits;
+		model->sampler_top_k_single =
+			ds41f_sampler_top_k_single != 0 ? 1u : 0u;
 		/* a TP stage's: chunk_core and queries_piece read a chunk */
 		model->chunk_attention_arrays = true;
 		model->card_count = description->card + 1u;
@@ -1022,6 +1134,7 @@ result_status ds41f_tp2_stage_plan_create(
 			&ds41f_draft_rules[rank_draft_globals[index]], false,
 			false, &model->draft_globals[rank_draft_globals[index]],
 			0, NULL, description->rank);
+	uint32_t exl3_layers = 0; /* exl3_all_targets: at least one */
 	for (uint32_t layer = 0;
 	     status == STATUS_OK && layer < DS41F_WALK_LAYERS; layer++) {
 		if ((walked & DS41F_BIT(layer)) == 0)
@@ -1031,25 +1144,49 @@ result_status ds41f_tp2_stage_plan_create(
 		if (layer < DS41F_LAYERS) {
 			status = tp2_stage_exl3_discover(
 				pack, layer, &model->exl3_bits[layer],
+				&model->exl3_down_bits[layer],
 				&model->exl3_codebook[layer]);
+			const bool exl3 = model->exl3_bits[layer] != 0,
+				   split = model->exl3_down_bits[layer] !=
+					   model->exl3_bits[layer];
+			/* exl3_all_targets: EXL3 layers, and on the BF16 recipe (not the exact one) a hybrid map's
+			 * original layers (original_bf16); a split layer (its w2 at another width) on the TC MoE
+			 * alone */
+			model->original_bf16[layer] =
+				!exl3 && description->exl3_all_targets &&
+				!description->exact_output_shards;
+			exl3_layers += exl3 ? 1u : 0u;
 			if (status == STATUS_OK &&
-			    ((model->exl3_bits[layer] != 0) !=
-			     description->exl3_all_targets))
-				status = STATUS_UNSUPPORTED;
-			/* --exl3_tc_moe: the tensor-core families decode EXL3_TC_SUPPORTED_BITS_X2 only (no K4) */
-			if (status == STATUS_OK && description->exl3_tc_moe &&
-			    model->exl3_bits[layer] != 0 &&
-			    !exl3_tc_width_supported(
-				    exl3_bits_x2(model->exl3_bits[layer]))) {
+			    (exl3 != description->exl3_all_targets ||
+			     (split && (!description->exl3_tc_moe ||
+					description->exact_output_shards))) &&
+			    !model->original_bf16[layer]) {
 				LOG_ERROR(
-					"layers.%u.ffn.experts.0.w1.weight: EXL3 stored width %" PRIu32
-					" has no tensor-core MoE entries in this build"
-					" (--exl3_tc_moe takes K2, K2.5 and K3)",
-					layer, model->exl3_bits[layer]);
+					"layers.%u.ffn.experts: %s routed experts%s: not served by this GPU split's "
+					"recipe (TP4_EXL3's BF16 recipe takes a hybrid map's original layers, the "
+					"tensor-core MoE a layer of two widths)",
+					layer,
+					exl3 ? "EXL3" : "original-format",
+					split ? " of two widths" : "");
 				status = STATUS_UNSUPPORTED;
 			}
-			if (status == STATUS_OK &&
-			    model->exl3_bits[layer] != 0 &&
+			/* --exl3_tc_moe: the tensor-core families decode EXL3_TC_SUPPORTED_BITS_X2 only (no K4) */
+			if (status == STATUS_OK && description->exl3_tc_moe &&
+			    exl3 &&
+			    (!exl3_tc_width_supported(
+				     exl3_bits_x2(model->exl3_bits[layer])) ||
+			     !exl3_tc_width_supported(exl3_bits_x2(
+				     model->exl3_down_bits[layer])))) {
+				LOG_ERROR(
+					"layers.%u.ffn.experts.0: EXL3 stored widths %" PRIu32
+					" and %" PRIu32
+					" (down) have no tensor-core MoE entries in this build"
+					" (--exl3_tc_moe takes K2, K2.5 and K3)",
+					layer, model->exl3_bits[layer],
+					model->exl3_down_bits[layer]);
+				status = STATUS_UNSUPPORTED;
+			}
+			if (status == STATUS_OK && exl3 &&
 			    description->exact_output_shards)
 				status = exl3_output_shard_prepare(
 					DS41F_HIDDEN, DS41F_EXPERT_INNER,
@@ -1120,12 +1257,13 @@ result_status ds41f_tp2_stage_plan_create(
 					ds41f_expert_rules[matrix];
 				if (model->exl3_bits[layer] != 0) {
 					rule.weight_format =
-						model->exl3_codebook[layer] ==
-								EXL3_CODEBOOK_A4NX ?
-							WEIGHT_FORMAT_EXL3_A4NX :
-							WEIGHT_FORMAT_EXL3;
+						exl3_format_of_codebook(
+							model->exl3_codebook[layer]);
 					rule.bits_per_weight =
-						model->exl3_bits[layer];
+						matrix == DS41F_TENSOR_DOWN ?
+							model->exl3_down_bits
+								[layer] :
+							model->exl3_bits[layer];
 				}
 				/* exl3_expert_rotation: the chunk of ds41f_exl3_tc_chunk_of (exl3_tc_records.h) */
 				const uint32_t chunk_rank =
@@ -1155,6 +1293,12 @@ result_status ds41f_tp2_stage_plan_create(
 					chunk_rank);
 			}
 		}
+	}
+	if (status == STATUS_OK && description->exl3_all_targets &&
+	    exl3_layers == 0) {
+		LOG_ERROR(
+			"TP4_EXL3: the pack holds no EXL3 routed expert (an EXL3 map or a hybrid one is served)");
+		status = STATUS_UNSUPPORTED;
 	}
 	if (status == STATUS_OK && stage->job_count != capacity)
 		status = STATUS_INVALID_ARGUMENT;

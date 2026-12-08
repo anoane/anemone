@@ -14,7 +14,8 @@
  *   between a ladder's rungs, so the list's cap insertion is dumped). Every row that is not held must parse, or the
  *   run fails. A case whose programs equal an earlier case's byte for byte is dumped as that case's.
  * - A case runs in a child of its own (pristine cli state): its serve's options axis-expanded and parsed as
- *   the cli does, on the model's tables (ds41f_test_pack.h, with the draft; an EXL3 row's in their EXL3 form). Its
+ *   the cli does, on the model's tables (ds41f_test_pack.h, with the draft; an EXL3 row's in their EXL3 form, a
+ *   PP5_A4NX row's in the hybrid form of R5: layers 29 to 39, the PRO's, original). Its
  *   cards are the workstation's as serve_cards_describe takes them from a stand-in backend (four CMP 170HX at
  *   ordinals 0, 1, 3 and 4, the PRO 6000 at 2) with serve_cards_arithmetic's classes, described with roomy memory so
  *   that no plan is refused for memory; host-memory cards hold the programs.
@@ -71,6 +72,7 @@
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 #include "common/sha256.h"
 #include "engine/cli/cli_state.h"
+#include "engine/topology/gpu_splits.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "engine/cli/cli.h"
 
@@ -87,8 +89,10 @@
 	"--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; "        \
 	"layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; " \
 	"layers 29..39: card 4; head: card 4; draft head: card 4"
+#define DUMP_PP5_A4NX_ORIGINAL_FIRST \
+	29u /* R5's first PRO layer: PP5_A4NX's hybrid map original from it */
 #define DUMP_MOST_PROGRAMS 96u
-#define DUMP_MOST_CASES 96u /* the axis cases and the knob cases, with room */
+#define DUMP_MOST_CASES 128u /* the axis cases and the knob cases, with room */
 #define DUMP_NO_CARD UINT32_MAX
 #define DUMP_CASE_OPTION "--case="
 #define DUMP_BATCH_SLOTS \
@@ -107,7 +111,7 @@
 	 8u * DS41F_VISION_MAXIMUM_LAYERS) /* struct ds41f_vision_weights' ranges */
 #define DUMP_PUSH_WORDS 9u /* struct ordered_push_arguments' 64-bit words */
 #define DUMP_PUSH_FIELDS 6u /* and its 32-bit ones */
-#define DUMP_LIMIT_FIELDS 10u /* struct program_limits' 32-bit fields */
+#define DUMP_LIMIT_FIELDS 11u /* struct program_limits' 32-bit fields */
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 
 /* The records hashed whole have no padding (each of their fields 64 or 32 bits wide, as counted here). */
@@ -424,6 +428,8 @@ static void card_put(struct canonical *own, const struct ds41f_card *card)
 	PUT(own, card->official_scratch_offset);
 	PUT(own, card->front_scratch_offset);
 	PUT(own, card->exl3_scratch_offset);
+	PUT(own, card->exl3_tc_workspace);
+	PUT(own, card->exl3_tcp_workspace);
 	PUT(own, card->producer_arrivals_offset);
 	PUT(own, card->slots_byte_count);
 	PUT(own, card->image_byte_count);
@@ -433,7 +439,10 @@ static void card_put(struct canonical *own, const struct ds41f_card *card)
 	PUT(own, card->holders);
 	PUT(own, card->engram_tables);
 	PUT(own, card->slot_count);
-	PUT(own, card->reserved_zero);
+	/* the zero word that ended a card before moe_rows_slots took its place: the card section's bytes as before, so
+	 * a dump stays comparable with the earlier epochs' */
+	const uint32_t former_reserved_zero = 0;
+	PUT(own, former_reserved_zero);
 }
 
 /* A plan field by field: its scalars, tensors, per-layer tables, tower, head and cards, and each card's image bytes */
@@ -1026,8 +1035,13 @@ static bool case_run(const struct dump_case *own_case)
 		arguments[word] = words[word];
 	}
 	struct axis_arguments_record expanded = { 0 };
+	/* the hybrid form is PP5_A4NX's alone here: R5's, original from its first PRO layer */
 	const struct ds41f_test_model_v41_change change = {
-		.kind = own_case->pack_kind
+		.kind = own_case->pack_kind,
+		.value = own_case->pack_kind ==
+					 DS41F_TEST_MODEL_V41_CHANGE_HYBRID ?
+				 DUMP_PP5_A4NX_ORIGINAL_FIRST :
+				 0u
 	};
 	parse_given_words(count,
 			  arguments); /* the case's words are the user's */
@@ -1059,7 +1073,8 @@ static bool case_run(const struct dump_case *own_case)
 		if (status != STATUS_OK)
 			failed("describe and open the cards", status);
 	}
-	const bool tensor = execution_placement != GPU_SPLIT_PP5;
+	const bool tensor = gpu_splits[execution_placement].shape ==
+			    GPU_SPLIT_TENSOR;
 	const struct model_program_operations *const model =
 		model_registry_program(DS41F_MODEL_NAME);
 	struct program_limits limits = options_limits();
@@ -1191,10 +1206,14 @@ static uint32_t axis_cases(struct dump_case *cases, uint32_t capacity,
 			break;
 		}
 		struct dump_case *const made = &cases[count];
+		/* PP5_A4NX's rows on its hybrid map (the CMPs' layers A4NX, the PRO's original) */
+		const bool hybrid = strcmp(own->gpu_split, "pp5_a4nx") == 0;
 		*made = (struct dump_case){
-			.pack_kind = strcmp(own->weight_family, "exl3") == 0 ?
-					     DS41F_TEST_MODEL_V41_CHANGE_EXL3 :
-					     DS41F_TEST_MODEL_V41_CHANGE_NONE,
+			.pack_kind =
+				hybrid ? DS41F_TEST_MODEL_V41_CHANGE_HYBRID :
+				strcmp(own->weight_family, "exl3") == 0 ?
+					 DS41F_TEST_MODEL_V41_CHANGE_EXL3 :
+					 DS41F_TEST_MODEL_V41_CHANGE_NONE,
 			.folds = DUMP_FOLDS_REFUSED
 		};
 		(void)snprintf(made->name, sizeof(made->name),

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* exl3_tc.c: the five launches of exl3_tc.h. The record's ranges are checked against the arena and each other; the
  * instances follow the pair count (short or long slices), the rank's intermediate, the bit rate, the codebook and the
- * B operand's form (exl3_tc.h struct exl3_tc_entries: the experimental INT8 forms of A4NX). */
+ * B operand's form (exl3_tc.h struct exl3_tc_entries: the experimental INT8 forms of A4NX), and a split call's down
+ * width (the _d<width> operands, activations and down rows, its down products' and combine's records at that width). */
 #include "exl3_tc.h"
 #include "exl3.h"
 
@@ -23,6 +24,10 @@
 #define TC_RING_STAGES 4u
 #define TC_PRODUCT_WARPS (EXL3_TC_PRODUCT_THREADS / 32u)
 #define TC_NAME_BYTES 64u
+/* the name parts snprintf puts into the names: bounded, so no name can be cut short */
+#define TC_SPLIT_BYTES \
+	8u /* "_d" and a width name ("k2_5"), with its terminator */
+#define TC_COLUMNS_BYTES 12u /* a form letter and a column count */
 /* a 16 x 16 weight tile's bytes a unit of bits_x2: 256 weights of bits_x2 / 2 bits */
 #define TC_TILE_BYTES_PER_BITS_X2 16u
 #define TC_STEP_K 16u /* a product step's inputs (k16) */
@@ -58,6 +63,31 @@ static bool tc_regions_valid(const struct tc_region *regions, uint32_t count, ui
 				return false;
 	}
 	return true;
+}
+
+/* A record's intermediate: a TP rank's slice (640 or 512), or the geometry's full slice (a pipeline stage's whole
+ * experts) where it has one */
+static bool tc_is_full(uint32_t intermediate,
+		       const struct exl3_moe_geometry *geometry)
+{
+	return geometry->full_slice != 0 &&
+	       intermediate == geometry->full_slice;
+}
+static bool tc_intermediate_valid(uint32_t intermediate,
+				  const struct exl3_moe_geometry *geometry)
+{
+	return intermediate == EXL3_TC_WIDE_INTERMEDIATE ||
+	       intermediate == EXL3_TC_NARROW_INTERMEDIATE ||
+	       tc_is_full(intermediate, geometry);
+}
+
+/* a products launch's rings: its warps' stages of a k step's tiles (lane tiles: none) */
+static uint32_t tc_ring_bytes(uint32_t bits_x2, bool lane_tiles)
+{
+	return lane_tiles ? 0u :
+			    TC_RING_STAGES * TC_COLUMN_TILES *
+				    TC_TILE_BYTES_PER_BITS_X2 * bits_x2 *
+				    TC_PRODUCT_WARPS;
 }
 
 static uint32_t tc_blocks(uint64_t tasks)
@@ -120,6 +150,24 @@ static const char *const tc_form_products[EXL3_TC_FORMS] = { "", "_i8x2", "_i8",
 static const char *const tc_form_operands[EXL3_TC_FORMS] = { "", "_i8x2", "_i8",
 							     "_i8" };
 
+/* A call's down matrices' bits_x2: entries.down_bits_x2 (a split call), else the record's; the entry part of a split
+ * call's operands, activation and prefill down rows ("_d<width>", "" when not split) into part */
+static uint32_t tc_down_bits_x2(uint32_t record_bits_x2,
+				struct exl3_tc_entries entries)
+{
+	return entries.down_bits_x2 != 0 ? entries.down_bits_x2 :
+					   record_bits_x2;
+}
+static void tc_split_part(uint32_t record_bits_x2, uint32_t down_bits_x2,
+			  char part[TC_SPLIT_BYTES])
+{
+	const char *const width = exl3_width_name(down_bits_x2);
+	(void)snprintf(
+		part, TC_SPLIT_BYTES, "%s%s",
+		down_bits_x2 != record_bits_x2 && width != NULL ? "_d" : "",
+		down_bits_x2 != record_bits_x2 && width != NULL ? width : "");
+}
+
 /* The five launches of a call: the long forms from EXL3_TC_LONG_PAIRS pairs on, or the short ones (paired:
  * their products two slices an item at any pair count, without rotation). */
 MUST_CHECK static result_status
@@ -133,23 +181,46 @@ tc_prepare(const struct exl3_tc_record *record,
 	if (record == NULL || geometry == NULL || geometry->tc_module == NULL ||
 	    backend == NULL || backend->kernel_prepare == NULL ||
 	    card == NULL || launches_out == NULL || record->row_count == 0 ||
-	    (record->intermediate != EXL3_TC_WIDE_INTERMEDIATE &&
-	     record->intermediate != EXL3_TC_NARROW_INTERMEDIATE) ||
+	    !tc_intermediate_valid(record->intermediate, geometry) ||
 	    exl3_width_name(record->bits_x2) == NULL ||
+	    exl3_width_name(tc_down_bits_x2(record->bits_x2, entries)) ==
+		    NULL ||
 	    exl3_codebook_part(entries.codebook) == NULL ||
 	    forms >= EXL3_TC_CALL_FORMS || record->job_capacity == 0 ||
 	    record->pass != 0 || !(record->activation_limit >= 0.0f) ||
 	    record->rotation > geometry->most_rotation ||
 	    (record->rotation != 0 &&
 	     record->intermediate != geometry->wide_slice) ||
-	    record->shared_sum > 1u || entries.form >= EXL3_TC_FORMS)
+	    record->shared_sum > 1u || entries.form >= EXL3_TC_FORMS ||
+	    entries.k_order >= EXL3_TC_K_ORDERS || entries.two_blocks > 1u ||
+	    entries.shared_gate_up_rows > 1u || entries.pointer_passes > 1u)
 		return STATUS_INVALID_ARGUMENT;
-	if (!exl3_tc_width_supported(record->bits_x2))
+	const uint32_t down_bits_x2 = tc_down_bits_x2(record->bits_x2, entries);
+	if (!exl3_tc_width_supported(record->bits_x2) ||
+	    !exl3_tc_width_supported(down_bits_x2))
 		return STATUS_UNSUPPORTED; /* K4: the other families */
-	/* the experimental INT8 forms: A4NX's base forms (no rotation, not paired) */
-	if (entries.form != EXL3_TC_FORM_F16 &&
-	    (entries.codebook != EXL3_CODEBOOK_A4NX || record->rotation != 0 ||
-	     forms == EXL3_TC_PAIRED_FORMS))
+	/* the experimental INT8 forms: A4NX's and FITQ's base forms (no rotation, not paired; FITQ not I8_SPLIT);
+	 * FITQ at any form: its base forms; the full intermediate: A4NX's base forms, FP16 or I8X2, not paired; a
+	 * split call: no rotation */
+	const bool fitq = entries.codebook == EXL3_CODEBOOK_FITQ;
+	if ((entries.k_order != EXL3_TC_FRAGMENT_ORDER &&
+	     (!fitq || entries.form != EXL3_TC_FORM_I8X2)) ||
+	    (down_bits_x2 != record->bits_x2 && record->rotation != 0) ||
+	    (entries.form != EXL3_TC_FORM_F16 &&
+	     ((entries.codebook != EXL3_CODEBOOK_A4NX && !fitq) ||
+	      record->rotation != 0 || forms == EXL3_TC_PAIRED_FORMS)) ||
+	    (fitq &&
+	     (entries.form == EXL3_TC_FORM_I8_SPLIT || record->rotation != 0 ||
+	      forms == EXL3_TC_PAIRED_FORMS)) ||
+	    (tc_is_full(record->intermediate, geometry) &&
+	     (entries.codebook != EXL3_CODEBOOK_A4NX ||
+	      forms == EXL3_TC_PAIRED_FORMS ||
+	      (entries.form != EXL3_TC_FORM_F16 &&
+	       entries.form != EXL3_TC_FORM_I8X2))) ||
+	    /* shared operand rows: FITQ's lane forms (lane tiles, the lane stream) */
+	    (entries.shared_gate_up_rows != 0 &&
+	     (!fitq || (entries.k_order != EXL3_TC_LANE_TILES &&
+			entries.k_order != EXL3_TC_LANE_STREAM))))
 		return STATUS_UNSUPPORTED;
 	const uint64_t pairs =
 		(uint64_t)record->row_count * geometry->routes_per_row;
@@ -180,11 +251,24 @@ tc_prepare(const struct exl3_tc_record *record,
 	const bool is_long = !short_forms && pairs >= EXL3_TC_LONG_PAIRS;
 	const bool mixed = record->rotation != 0;
 	const bool paired = forms == EXL3_TC_PAIRED_FORMS && !mixed;
-	const uint32_t step_bytes =
-		TC_COLUMN_TILES * TC_TILE_BYTES_PER_BITS_X2 * record->bits_x2;
+	/* the products' rings: a step of TC_COLUMN_TILES tiles at the pass's width (gate/up the record's, down the
+	 * call's down width); lane tiles load to registers, no ring */
+	const bool lane_tiles = entries.k_order == EXL3_TC_LANE_TILES ||
+				entries.k_order == EXL3_TC_LANE_STREAM;
+	/* two_blocks: the lane stream's products _i8x2r_b2, two blocks a multiprocessor like the ring forms */
+	const bool two_blocks = entries.k_order == EXL3_TC_LANE_STREAM &&
+				entries.two_blocks != 0;
+	const uint32_t product_blocks =
+		((fitq && entries.form == EXL3_TC_FORM_F16) || lane_tiles) &&
+				!two_blocks ?
+			EXL3_TC_FITQ_PRODUCT_BLOCKS :
+			EXL3_TC_PRODUCT_BLOCKS;
+	const uint32_t stash_bytes =
+		paired ? EXL3_TC_STASH_BYTES * TC_PRODUCT_WARPS : 0u;
 	const uint32_t products_shared_bytes =
-		TC_RING_STAGES * step_bytes * TC_PRODUCT_WARPS +
-		(paired ? EXL3_TC_STASH_BYTES * TC_PRODUCT_WARPS : 0u);
+		tc_ring_bytes(record->bits_x2, lane_tiles) + stash_bytes;
+	const uint32_t down_shared_bytes =
+		tc_ring_bytes(down_bits_x2, lane_tiles) + stash_bytes;
 	/* gate/up: short 20 steps a slice, long 40; down: short 2 slices (20 steps at 640, 16 at 512), long the whole
 	 * K; mixed (the geometry's widths): the wide forms, a narrow job's down at its own steps (t20n16, t40n32) */
 	const uint32_t down_steps =
@@ -192,45 +276,71 @@ tc_prepare(const struct exl3_tc_record *record,
 			  record->intermediate / TC_SHORT_DOWN_K;
 	const uint32_t narrow_steps = geometry->narrow_slice /
 				      (is_long ? TC_STEP_K : TC_SHORT_DOWN_K);
-	const char *const bits = exl3_width_name(record->bits_x2);
+	const char *const bits = exl3_width_name(record->bits_x2),
+			  *const down_bits = exl3_width_name(down_bits_x2);
 	const char *const codebook_part = exl3_codebook_part(entries.codebook);
 	const char *const form_products = tc_form_products[entries.form],
 			  *const form_operands = tc_form_operands[entries.form];
-	char operands[TC_NAME_BYTES], gate_up[TC_NAME_BYTES], activation[TC_NAME_BYTES], down_name[TC_NAME_BYTES];
-	(void)snprintf(operands, sizeof(operands), "exl3_tc_operands_%s%s%s",
-		       is_long ? "long" : "short", mixed ? "_m" : "",
-		       form_operands);
+	char operands[TC_NAME_BYTES], gate_up[TC_NAME_BYTES],
+		activation[TC_NAME_BYTES], down_name[TC_NAME_BYTES],
+		split[TC_SPLIT_BYTES];
+	tc_split_part(record->bits_x2, down_bits_x2, split);
+	/* the natural k order's products _i8x2n; lane tiles' products, operands and activation _i8x2l (their operand
+	 * bytes in the natural k order), the lane stream's products _i8x2r (two blocks _i8x2r_b2, at running pointers
+	 * _i8x2r_b2p); A4NX's I8X2 at running pointers _i8x2p */
+	const bool a4nx_pointers = entries.codebook == EXL3_CODEBOOK_A4NX &&
+				   entries.form == EXL3_TC_FORM_I8X2 &&
+				   entries.pointer_passes != 0;
+	const char *const order =
+		entries.k_order == EXL3_TC_NATURAL_ORDER ? "n" :
+		two_blocks ? (entries.pointer_passes != 0 ? "r_b2p" : "r_b2") :
+		entries.k_order == EXL3_TC_LANE_STREAM ? "r" :
+		lane_tiles			       ? "l" :
+		a4nx_pointers			       ? "p" :
+							 "";
+	const char *const operand_order = lane_tiles ? "l" : "";
+	/* shared gate/up operand rows: the operands' and gate/up products' _s entries (exl3_tc_entries) */
+	const char *const shared = entries.shared_gate_up_rows != 0 ? "_s" : "";
+	(void)snprintf(operands, sizeof(operands),
+		       "exl3_tc_operands_%s%s%s%s%s%s",
+		       is_long ? "long" : "short", mixed ? "_m" : "", split,
+		       form_operands, operand_order, shared);
 	(void)snprintf(gate_up, sizeof(gate_up),
-		       "exl3_tc_products_t%u%s_%s%s%s%s",
+		       "exl3_tc_products_t%u%s_%s%s%s%s%s%s",
 		       is_long ? TC_GATE_UP_LONG_STEPS : TC_GATE_UP_SHORT_STEPS,
 		       paired ? "x2" : "", codebook_part, bits,
-		       mixed ? "_m" : "", form_products);
-	(void)snprintf(
-		activation, sizeof(activation), "exl3_tc_activate_s%u_%c%u%s",
-		is_long ? TC_GATE_UP_LONG_SLICES : EXL3_TC_GATE_UP_SLICES,
-		mixed ? 'm' : 'i', record->intermediate, form_operands);
+		       mixed ? "_m" : "", form_products, order, shared);
+	(void)snprintf(activation, sizeof(activation),
+		       "exl3_tc_activate_s%u_%c%u%s%s%s",
+		       is_long ? TC_GATE_UP_LONG_SLICES :
+				 EXL3_TC_GATE_UP_SLICES,
+		       mixed ? 'm' : 'i', record->intermediate, split,
+		       form_operands, operand_order);
 	if (mixed)
 		(void)snprintf(down_name, sizeof(down_name),
 			       "exl3_tc_products_t%un%u_%s%s", down_steps,
 			       narrow_steps, codebook_part, bits);
 	else
 		(void)snprintf(down_name, sizeof(down_name),
-			       "exl3_tc_products_t%u%s_%s%s%s", down_steps,
-			       paired ? "x2" : "", codebook_part, bits,
-			       form_products);
+			       "exl3_tc_products_t%u%s_%s%s%s%s", down_steps,
+			       paired ? "x2" : "", codebook_part, down_bits,
+			       form_products, order);
 	struct kernel_launch launches[EXL3_TC_LAUNCHES];
 	struct exl3_tc_record down = *record;
 	down.pass = 1u;
-	/* GNmac's geometry: an operand block a (pair, projection) behind block 0, an activation block a pair */
-	const uint64_t operand_items = pairs * EXL3_TC_PROJECTIONS;
+	down.bits_x2 = down_bits_x2;
+	/* GNmac's geometry: an operand block a (pair, projection) behind block 0 (shared operand rows: a row), an
+	 * activation block a pair */
+	const uint64_t operand_items = entries.shared_gate_up_rows != 0 ?
+					       record->row_count :
+					       pairs * EXL3_TC_PROJECTIONS;
 	result_status status = tc_launch(record, geometry->tc_module, operands,
 					 1u + (uint32_t)operand_items,
 					 EXL3_TC_OPERAND_THREADS, 0, backend,
 					 card, &launches[TC_OPERANDS_LAUNCH]);
 	if (status == OK)
 		status = tc_launch(record, geometry->tc_module, gate_up,
-				   EXL3_TC_PRODUCT_BLOCKS,
-				   EXL3_TC_PRODUCT_THREADS,
+				   product_blocks, EXL3_TC_PRODUCT_THREADS,
 				   products_shared_bytes, backend, card,
 				   &launches[TC_GATE_UP_LAUNCH]);
 	if (status == OK)
@@ -243,9 +353,8 @@ tc_prepare(const struct exl3_tc_record *record,
 			0, backend, card, &launches[TC_ACTIVATION_LAUNCH]);
 	if (status == OK)
 		status = tc_launch(&down, geometry->tc_module, down_name,
-				   EXL3_TC_PRODUCT_BLOCKS,
-				   EXL3_TC_PRODUCT_THREADS,
-				   products_shared_bytes, backend, card,
+				   product_blocks, EXL3_TC_PRODUCT_THREADS,
+				   down_shared_bytes, backend, card,
 				   &launches[TC_DOWN_LAUNCH]);
 	if (status == OK)
 		status = tc_launch(record, geometry->tc_module,
@@ -264,8 +373,9 @@ tc_prepare(const struct exl3_tc_record *record,
 }
 
 /* mul1 with FP16: the entries of every call before A4NX */
-static const struct exl3_tc_entries tc_mul1_entries = { EXL3_CODEBOOK_MUL1,
-							EXL3_TC_FORM_F16 };
+static const struct exl3_tc_entries tc_mul1_entries = {
+	EXL3_CODEBOOK_MUL1, EXL3_TC_FORM_F16, 0, EXL3_TC_FRAGMENT_ORDER, 0, 0, 0
+};
 
 result_status exl3_tc_prepare(
 	const struct exl3_tc_record *record,
@@ -354,22 +464,36 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    backend->kernel_prepare == NULL || card == NULL ||
 	    launches_out == NULL || launch_count_out == NULL ||
 	    record->row_count == 0 || record->row_count > EXL3_TCP_CHUNK_ROWS ||
-	    (record->intermediate != EXL3_TC_WIDE_INTERMEDIATE &&
-	     record->intermediate != EXL3_TC_NARROW_INTERMEDIATE) ||
+	    !tc_intermediate_valid(record->intermediate, geometry) ||
 	    exl3_width_name(record->bits_x2) == NULL || record->pass != 0 ||
+	    exl3_width_name(tc_down_bits_x2(record->bits_x2, entries)) ==
+		    NULL ||
 	    exl3_codebook_part(entries.codebook) == NULL ||
 	    entries.form != EXL3_TC_FORM_F16 || form >= EXL3_TCP_CALL_FORMS ||
+	    entries.k_order >= EXL3_TC_K_ORDERS ||
+	    (entries.k_order == EXL3_TC_LANE_STREAM &&
+	     entries.codebook != EXL3_CODEBOOK_FITQ) ||
 	    record->rotation > geometry->most_rotation ||
 	    (record->rotation != 0 &&
 	     record->intermediate != geometry->wide_slice) ||
 	    !(record->activation_limit >= 0.0f) ||
 	    record->half_rows >= record->row_count || record->part != 0 ||
-	    record->two_blocks > 1u ||
+	    record->two_blocks > 1u || record->operand_residuals > 1u ||
 	    (record->cone_layer != 0 &&
 	     (record->cone_layer < geometry->cone_first_layer ||
 	      record->cone_layer >= geometry->layers)))
 		return STATUS_INVALID_ARGUMENT;
-	if (!exl3_tc_width_supported(record->bits_x2))
+	const uint32_t down_bits_x2 = tc_down_bits_x2(record->bits_x2, entries);
+	if (!exl3_tc_width_supported(record->bits_x2) ||
+	    !exl3_tc_width_supported(down_bits_x2))
+		return STATUS_UNSUPPORTED;
+	/* the full intermediate: A4NX's GEMMs at one block a multiprocessor; a split call: no rotation; FITQ: its base
+	 * forms */
+	const bool full = tc_is_full(record->intermediate, geometry);
+	if ((full && (entries.codebook != EXL3_CODEBOOK_A4NX ||
+		      record->two_blocks != 0 || record->rotation != 0)) ||
+	    (down_bits_x2 != record->bits_x2 && record->rotation != 0) ||
+	    (entries.codebook == EXL3_CODEBOOK_FITQ && record->rotation != 0))
 		return STATUS_UNSUPPORTED;
 	const uint64_t pairs =
 		(uint64_t)record->row_count * geometry->routes_per_row;
@@ -418,15 +542,32 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	const uint32_t down_column_blocks =
 		geometry->hidden /
 		(TCP_TILE_COLUMNS * TCP_GEMM_WARPS * TCP_WIDE_TILES);
-	char name[TC_NAME_BYTES];
-	const char *const width_name = exl3_width_name(record->bits_x2);
+	char name[TC_NAME_BYTES], split[TC_SPLIT_BYTES];
+	const char *const width_name = exl3_width_name(record->bits_x2),
+			  *const down_width_name =
+				  exl3_width_name(down_bits_x2);
 	const char *const codebook_part = exl3_codebook_part(entries.codebook);
-	const char *const columns = mixed ? "m640" : i640 ? "i640" : "i512";
+	tc_split_part(record->bits_x2, down_bits_x2, split);
+	char columns[TC_COLUMNS_BYTES];
+	(void)snprintf(columns, sizeof(columns), "%c%u", mixed ? 'm' : 'i',
+		       record->intermediate);
 	struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 	uint32_t count = 0;
 	struct exl3_tcp_record part = *record;
-	/* two_blocks: the GEMMs' forms at two blocks a multiprocessor (kernel_exl3_tcp_moe.cuh's _b2) */
-	const char *const two_blocks = record->two_blocks != 0 ? "_b2" : "";
+	/* the prefill reads the trellis the decode's k order left: the lane stream's repacked words (the other orders
+	 * the natural words) */
+	part.lane_stream = entries.k_order == EXL3_TC_LANE_STREAM ? 1u : 0u;
+	/* operand_residuals: FITQ's operand launches write each row's centre residual, its GEMMs' _rs forms read it
+	 * (the same bits); the other codebooks sum no row */
+	const bool fitq = entries.codebook == EXL3_CODEBOOK_FITQ;
+	const bool row_residuals = record->operand_residuals != 0 && fitq;
+	part.operand_residuals = row_residuals ? 1u : 0u;
+	const char *const residuals = row_residuals ? "_rs" : "";
+	/* two_blocks: the GEMMs' forms at two blocks a multiprocessor (kernel_exl3_tcp_moe.cuh's _b2); FITQ's with
+	 * the row residuals only (_rs_b2), else its one-block forms */
+	const char *const two_blocks =
+		record->two_blocks != 0 && (!fitq || row_residuals) ? "_b2" :
+								      "";
 	/* half_rows: the paired route's and the retile's shared ints (tcp_route_paired), else tcp_route's */
 	const bool halves = record->half_rows != 0;
 	const uint32_t route_ints =
@@ -447,18 +588,20 @@ tcp_prepare(const struct exl3_tcp_record *record,
 		const uint32_t projections = part.pass == EXL3_TCP_GATE_AND_UP ?
 						     EXL3_TC_PROJECTIONS :
 						     1u;
+		(void)snprintf(name, sizeof(name), "exl3_tcp_operands%s",
+			       residuals);
 		status = tc_launch_bytes(&part, sizeof(part),
-					 geometry->tcp_module,
-					 "exl3_tcp_operands",
+					 geometry->tcp_module, name,
 					 tc_blocks(pairs * projections),
 					 EXL3_TCP_OPERAND_THREADS, 0, backend,
 					 card, &launches[count++]);
-		(void)snprintf(name, sizeof(name), "exl3_tcp_gemm_%s_%s_%s%s%s",
+		(void)snprintf(name, sizeof(name),
+			       "exl3_tcp_gemm_%s_%s_%s%s%s%s",
 			       part.pass == EXL3_TCP_GATE_AND_UP ? "gate_up" :
 			       part.pass == EXL3_TCP_GATE	 ? "gate" :
 								   "up",
 			       h640 ? "h640" : columns, codebook_part,
-			       width_name, two_blocks);
+			       width_name, residuals, two_blocks);
 		if (status == OK)
 			status = tc_launch_bytes(
 				&part, sizeof(part), geometry->tcp_module, name,
@@ -490,10 +633,8 @@ tcp_prepare(const struct exl3_tcp_record *record,
 			part.part == EXL3_TCP_SECOND_HALF ? rest :
 							    record->row_count;
 		part.pass = 0;
-		(void)snprintf(name, sizeof(name), "exl3_tcp_down_%s",
-			       mixed ? "m640" :
-			       i640  ? "i640" :
-				       "i512");
+		(void)snprintf(name, sizeof(name), "exl3_tcp_down_%s%s%s",
+			       columns, split, residuals);
 		if (index == 0) {
 			struct exl3_tcp_record whole = part;
 			whole.part = EXL3_TCP_WHOLE;
@@ -505,22 +646,25 @@ tcp_prepare(const struct exl3_tcp_record *record,
 				EXL3_TCP_DOWN_THREADS, 0, backend, card,
 				&launches[count++]);
 		}
-		part.pass = EXL3_TCP_DOWN;
+		/* the down GEMM and the combine (the down svh) at the call's down width */
+		struct exl3_tcp_record down = part;
+		down.bits_x2 = down_bits_x2;
+		down.pass = EXL3_TCP_DOWN;
 		(void)snprintf(name, sizeof(name),
-			       "exl3_tcp_gemm_down_%s_%s%s%s", columns,
-			       codebook_part, width_name, two_blocks);
+			       "exl3_tcp_gemm_down_%s_%s%s%s%s", columns,
+			       codebook_part, down_width_name, residuals,
+			       two_blocks);
 		if (status == OK)
 			status = tc_launch_bytes(
-				&part, sizeof(part), geometry->tcp_module, name,
+				&down, sizeof(down), geometry->tcp_module, name,
 				tiles * down_column_blocks,
 				EXL3_TCP_GEMM_THREADS,
-				tcp_shared_bytes(TCP_WIDE_TILES,
-						 record->bits_x2),
+				tcp_shared_bytes(TCP_WIDE_TILES, down_bits_x2),
 				backend, card, &launches[count++]);
-		part.pass = 0;
+		down.pass = 0;
 		if (status == OK)
 			status = tc_launch_bytes(
-				&part, sizeof(part), geometry->tcp_module,
+				&down, sizeof(down), geometry->tcp_module,
 				"exl3_tcp_combine",
 				(uint32_t)((rows * (geometry->hidden /
 						    TCP_COMBINE_SPAN_COLUMNS) +
@@ -583,4 +727,108 @@ result_status exl3_tcp_prepare_entries(
 {
 	return tcp_prepare(record, geometry, arena_byte_count, backend, card,
 			   launches_out, launch_count_out, entries, form);
+}
+
+result_status exl3_tcp_stats_prepare(
+	const struct exl3_tcp_record *record, uint64_t stats_offset,
+	uint64_t rows_offset, uint64_t rows_capacity,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
+	const struct backend_operations *backend, struct device_card *card,
+	struct kernel_launch *launch_out)
+{
+	if (record == NULL || geometry == NULL ||
+	    geometry->tcp_module == NULL || backend == NULL ||
+	    backend->kernel_prepare == NULL || card == NULL ||
+	    launch_out == NULL || record->row_count == 0 ||
+	    record->row_count > EXL3_TCP_CHUNK_ROWS ||
+	    record->intermediate > EXL3_TCP_STATS_DOWN_COLUMNS)
+		return STATUS_INVALID_ARGUMENT;
+	const struct tc_region regions[] = {
+		{ stats_offset,
+		  exl3_tcp_stats_words(geometry->experts, geometry->hidden) *
+			  EXL3_TC_WORD_BYTES },
+		{ rows_offset,
+		  rows_offset == 0 ?
+			  0 :
+			  EXL3_TCP_ROWS_HEADER_BYTES +
+				  rows_capacity *
+					  exl3_tcp_row_bytes(
+						  geometry->hidden,
+						  geometry->routes_per_row) }
+	};
+	const uint32_t region_count =
+		rows_offset != 0 ?
+			(uint32_t)(sizeof(regions) / sizeof(regions[0])) :
+			1u; /* the sums alone */
+	if (!tc_regions_valid(regions, region_count, arena_byte_count))
+		return STATUS_INVALID_ARGUMENT;
+	const struct exl3_tcp_stats_record stats = {
+		.call = *record,
+		.stats_offset = stats_offset,
+		.rows_offset = rows_offset,
+		.rows_capacity = rows_capacity
+	};
+	return tc_launch_bytes(&stats, sizeof(stats), geometry->tcp_module,
+			       "exl3_tcp_stats",
+			       tc_blocks((uint64_t)record->row_count *
+					 geometry->routes_per_row),
+			       EXL3_TCP_OPERAND_THREADS, 0, backend, card,
+			       launch_out);
+}
+
+bool exl3_tc_suh_rows_shared(const uint16_t *rows, uint32_t row_count,
+			     uint32_t inputs)
+{
+	if (rows == NULL || row_count == 0 || inputs == 0)
+		return false;
+	const size_t row_bytes = (size_t)inputs * sizeof(*rows);
+	for (uint32_t row = 1; row < row_count; row++)
+		if (memcmp(rows, rows + (size_t)row * inputs, row_bytes) != 0)
+			return false;
+	return true;
+}
+
+/* the lane stream's repacking: a launch the gate and up matrices (projections 0 and 1) or the down ones (2) of every
+ * expert, a block a band, the band's words in shared memory (EXL3_TC_LANE_BAND_K_TILES rows of tiles) */
+#define TC_STREAM_GATE_UP_PROJECTIONS 2u
+#define TC_STREAM_DOWN_PROJECTION 2u
+result_status exl3_tc_lane_stream_prepare(
+	const struct exl3_tc_stream_record *record,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
+	const struct backend_operations *backend, struct device_card *card,
+	struct kernel_launch *launch_out)
+{
+	const bool down = record != NULL &&
+			  record->first_projection == TC_STREAM_DOWN_PROJECTION;
+	if (record == NULL || geometry == NULL || geometry->tc_module == NULL ||
+	    backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || launch_out == NULL ||
+	    !tc_intermediate_valid(record->intermediate, geometry) ||
+	    !exl3_tc_width_supported(record->bits_x2) ||
+	    (record->first_projection != 0 && !down) ||
+	    record->projections !=
+		    (down ? 1u : TC_STREAM_GATE_UP_PROJECTIONS) ||
+	    record->expert_count == 0 ||
+	    record->expert_count > geometry->experts)
+		return STATUS_INVALID_ARGUMENT;
+	const uint32_t inputs = down ? record->intermediate : geometry->hidden,
+		       outputs = down ? geometry->hidden : record->intermediate;
+	const struct tc_region regions[] = { { record->expert_offsets_offset,
+					       (uint64_t)record->expert_count *
+						       TCP_EXPERT_MATRICES *
+						       sizeof(uint64_t) } };
+	const uint64_t blocks = (uint64_t)inputs / EXL3_TC_STREAM_BAND_ROWS *
+				record->expert_count * record->projections;
+	if (inputs % EXL3_TC_STREAM_BAND_ROWS != 0 ||
+	    outputs % (TCP_TILE_COLUMNS * EXL3_TC_LANE_BLOCK_N_TILES) != 0 ||
+	    blocks > EXL3_TC_MOST_BLOCKS ||
+	    !tc_regions_valid(regions, 1u, arena_byte_count))
+		return STATUS_INVALID_ARGUMENT;
+	const uint32_t band_bytes = EXL3_TC_LANE_BAND_K_TILES *
+				    (outputs / TCP_TILE_COLUMNS) *
+				    TC_TILE_BYTES_PER_BITS_X2 * record->bits_x2;
+	return tc_launch_bytes(record, sizeof(*record), geometry->tc_module,
+			       "exl3_tc_lane_stream", (uint32_t)blocks,
+			       EXL3_TC_STREAM_THREADS, band_bytes, backend,
+			       card, launch_out);
 }

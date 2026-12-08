@@ -286,6 +286,13 @@ MUST_CHECK result_status ds41f_tp2_program_select(
 				DS41F_KERNEL_DRAFT_MARKOV_BIAS,
 				DS41F_DRAFT_MARKOV_BIAS_ARGUMENT_BYTES,
 				&build->draft.markov_bias));
+		if (!sends && own->description.batch_draft_rows &&
+		    !build->draft_layers) /* and the batched draft's verifies */
+			status = DS41F_THEN(build->backend->kernel_prepare(
+				build->cards[card], DS41F_MODULE_DSPARK,
+				DS41F_KERNEL_VERIFY_MATCHES,
+				DS41F_VERIFY_MATCHES_ARGUMENT_BYTES,
+				&build->draft.verify_matches));
 	}
 	if (own->description.head_stream)
 		status = DS41F_THEN(build->backend->kernel_prepare(
@@ -295,7 +302,7 @@ MUST_CHECK result_status ds41f_tp2_program_select(
 	if ((own->description.batch_draft_rows ||
 	     getenv("DIAG_DRAFT_PROBE") != NULL) &&
 	    (card == description->canonical->result_card ||
-	     own->description.draft_layers))
+	     own->description.draft_layers || own->description.draft_shards))
 		status = DS41F_THEN(tp2_join_kernel_prepare(
 			build->backend, build->cards[card],
 			&build->batch_join_kernel));

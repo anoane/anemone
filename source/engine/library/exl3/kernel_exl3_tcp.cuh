@@ -85,6 +85,14 @@ enum tcp_component { TCP_X, TCP_Y, TCP_Z, TCP_W };
 #define TCP_STAGE_LO_SECOND_ROWS (TCP_STAGE_LO_ROWS + TCP_STAGE_SECOND_ROWS)
 /* an x4 ldmatrix's matrices: a k16 step's B fragments of the hi and lo rows */
 enum tcp_b_matrix { TCP_B_HI_K0, TCP_B_HI_K8, TCP_B_LO_K0, TCP_B_LO_K8, TCP_B_MATRICES };
+/* FITQ's operand row residuals (the _rs forms, --fitq_prefill_row_sums=1): a k16 step's two 8-value vectors lie in
+ * lanes 2 m (k 0-7) and 2 m + 1 (k 8-15) of a lane group; in a warp-layout tail block a step's k 0-7 lie in lanes j
+ * and its k 8-15 in lanes j + 8 of a half warp (k = 16 s + lane % 16) */
+#define TCP_STEP_PARTNER 1
+#define TCP_TAIL_STEP_PARTNER 8
+#define TCP_TAIL_STEP_MASK 15
+#define TCP_PAIR_SUMS (TC_MOE_HI_LO_ROWS * TC_MOE_QUAD_LANES) /* a vector's: its high words', then its low words' */
+#define TCP_RESIDUAL_AHEAD 16 /* the residual's step loads in flight */
 /* a route tile's 8-row groups */
 enum tcp_group_count {
 	TCP_ONE_GROUP = 1,
@@ -508,8 +516,13 @@ __device__ __forceinline__ uint32_t tcp_pack(__half first, __half second)
 {
 	return (uint32_t)__half_as_ushort(first) | ((uint32_t)__half_as_ushort(second) << TC_MOE_HALFWORD_BITS);
 }
-/* Eight consecutive values y = v 2^e: the FP16 high halves at high, the FP16-rounded residuals at low. */
-__device__ __forceinline__ void tcp_store8_split(const float *value, float scale, __half *high, __half *low)
+/* Eight consecutive values y = v 2^e: the FP16 high halves at high, the FP16-rounded residuals at low. pair_sums
+ * (FITQ's row residuals): word t's two values (an MMA lane t's k 2t and 2t + 1) added in FP32 as tc_moe_half_sum
+ * adds them, the high word's at sums[t], the low word's at sums[TC_MOE_QUAD_LANES + t]. */
+static_assert(TCP_VECTOR_WORDS == TC_MOE_QUAD_LANES, "a vector's word t: the k 2t and 2t + 1 of tcp_run_tile's lane t");
+template <bool pair_sums = false>
+__device__ __forceinline__ void tcp_store8_split(const float *value, float scale, __half *high, __half *low,
+						 float *sums = nullptr)
 {
 	uint32_t high_words[TCP_VECTOR_WORDS], low_words[TCP_VECTOR_WORDS];
 #pragma unroll
@@ -517,12 +530,54 @@ __device__ __forceinline__ void tcp_store8_split(const float *value, float scale
 		const float first = __fmul_rn(value[TCP_WORD_VALUES * word], scale),
 			    second = __fmul_rn(value[TCP_WORD_VALUES * word + 1], scale);
 		const __half first_high = __float2half_rn(first), second_high = __float2half_rn(second);
+		const __half first_low = __float2half_rn(__fsub_rn(first, __half2float(first_high))),
+			     second_low = __float2half_rn(__fsub_rn(second, __half2float(second_high)));
 		high_words[word] = tcp_pack(first_high, second_high);
-		low_words[word] = tcp_pack(__float2half_rn(__fsub_rn(first, __half2float(first_high))),
-					   __float2half_rn(__fsub_rn(second, __half2float(second_high))));
+		low_words[word] = tcp_pack(first_low, second_low);
+		if constexpr (pair_sums) {
+			sums[word] = __fadd_rn(__half2float(first_high), __half2float(second_high));
+			sums[TC_MOE_QUAD_LANES + word] = __fadd_rn(__half2float(first_low), __half2float(second_low));
+		}
 	}
 	*(uint4 *)high = make_uint4(high_words[TCP_X], high_words[TCP_Y], high_words[TCP_Z], high_words[TCP_W]);
 	*(uint4 *)low = make_uint4(low_words[TCP_X], low_words[TCP_Y], low_words[TCP_Z], low_words[TCP_W]);
+}
+
+/* ---- FITQ's operand row residuals (the _rs forms): each row's centre residual, TC_MOE_FITQ_CENTRE_RESIDUAL times
+ * its operand sum, in tcp_run_tile's FP32 order: its lane 4 r + t adds, per k16 step in increasing k,
+ * tc_moe_half_sum of the step's four high values k 2t, 2t + 1, 2t + 8 and 2t + 9 plus that of the four low ones; the
+ * quad then adds as (t0 + t1) + (t2 + t3). The operand launches write it once a (position, projection), the GEMMs'
+ * epilogues read it: the same bits as the GEMMs' own sums. ---- */
+/* A k16 step's four values (steps[s][t]) from its two vectors' pair sums (tcp_store8_split): written by the k 0-7
+ * vector's lane, the k 8-15 one partner lanes on; every lane calls it. */
+template <int partner>
+__device__ __forceinline__ void tcp_step_sums(const float (&sums)[TCP_PAIR_SUMS], bool writes, float *step)
+{
+#pragma unroll
+	for (int t = 0; t < TC_MOE_QUAD_LANES; t++) {
+		const float high = __shfl_down_sync(TC_MOE_FULL_MASK, sums[t], partner),
+			    low = __shfl_down_sync(TC_MOE_FULL_MASK, sums[TC_MOE_QUAD_LANES + t], partner);
+		if (writes)
+			step[t] = __fadd_rn(__fadd_rn(sums[t], high), __fadd_rn(sums[TC_MOE_QUAD_LANES + t], low));
+	}
+}
+/* The row's residual from its steps' values: lane t < 4 sums column t in increasing k, lanes 0-3 add as the GEMM's
+ * butterfly, lane 0 stores; every lane of the warp calls it. */
+template <int steps>
+__device__ __forceinline__ void tcp_row_residual(const float (*step_sums)[TC_MOE_QUAD_LANES], int lane, float *residual)
+{
+	constexpr int steps_ahead = TCP_RESIDUAL_AHEAD;
+	float sum = 0.0f;
+	if (lane < TC_MOE_QUAD_LANES) {
+#pragma unroll steps_ahead
+		for (int step = 0; step < steps; step++)
+			sum = __fadd_rn(sum, step_sums[step][lane]);
+	}
+#pragma unroll
+	for (int distance = 1; distance < TC_MOE_QUAD_LANES; distance <<= 1)
+		sum = __fadd_rn(sum, __shfl_xor_sync(TC_MOE_FULL_MASK, sum, distance));
+	if (lane == 0)
+		*residual = __fmul_rn(TC_MOE_FITQ_CENTRE_RESIDUAL, sum);
 }
 
 /* ---- 1. gate/up operand: one block a task (sorted position, projection), warp w spans 2 w and 2 w + 1 ---- */
@@ -543,14 +598,16 @@ __device__ __forceinline__ void tcp_input_span(const __nv_bfloat16 *row, const _
 	tcp_hadamard_group(value, lane);
 }
 
-/* The row's split operand (K halves high, then K halves low) at operand and its 2^-e; every thread of the block calls
- * it. */
-template <int hidden>
+/* The row's split operand (K halves high, then K halves low) at operand and its 2^-e; fitq_residual: its centre
+ * residual too (tcp_row_residual). Every thread of the block calls it. */
+template <int hidden, bool fitq_residual = false>
 __device__ __forceinline__ void tcp_operand_row(const __nv_bfloat16 *row, const __half *suh, __half *operand,
-						float *unscale)
+						float *unscale, float *residual = nullptr)
 {
 	constexpr int spans_per_warp = TCP_SPANS_PER_WARP, warps = hidden / TCP_SPAN_VALUES / spans_per_warp;
 	__shared__ float warp_peak[warps];
+	__shared__ float step_sums[fitq_residual ? hidden / TC_MOE_TILE : 1][TC_MOE_QUAD_LANES];
+	(void)step_sums;
 	const int lane = threadIdx.x & TC_MOE_LANE_MASK, warp = threadIdx.x >> TC_MOE_WARP_SHIFT;
 	const int lane_column =
 		TC_MOE_TRANSFORM * (lane >> TCP_GROUP_SHIFT) + TCP_VECTOR_VALUES * (lane & TCP_GROUP_LANE_MASK);
@@ -580,12 +637,22 @@ __device__ __forceinline__ void tcp_operand_row(const __nv_bfloat16 *row, const 
 		for (int half = 0; half < TCP_BLOCK_HALVES; half++) {
 			const int column =
 				TCP_SPAN_VALUES * (spans_per_warp * warp + span) + TCP_HALF_BLOCK * half + lane_column;
-			tcp_store8_split(&value[span][TCP_VECTOR_VALUES * half], scale, operand + column,
-					 operand + hidden + column);
+			float sums[TCP_PAIR_SUMS];
+			tcp_store8_split<fitq_residual>(&value[span][TCP_VECTOR_VALUES * half], scale,
+							operand + column, operand + hidden + column, sums);
+			if constexpr (fitq_residual)
+				tcp_step_sums<TCP_STEP_PARTNER>(sums, (lane & TCP_STEP_PARTNER) == 0,
+								step_sums[column / TC_MOE_TILE]);
 		}
 	}
 	if (threadIdx.x == 0)
 		*unscale = tcp_power_of_two(-exponent);
+	if constexpr (fitq_residual) {
+		__syncthreads();
+		if (warp == 0)
+			tcp_row_residual<hidden / TC_MOE_TILE>(step_sums, lane, residual);
+		__syncthreads(); /* step_sums is rewritten by the next task */
+	}
 }
 
 /* ---- 3. down operand: one warp a sorted position ---- */
@@ -604,16 +671,23 @@ __device__ __forceinline__ float tcp_down_input(float gate, float up, float gate
 /* The position's gate and up output rows (FP32) become its split down operand row (2 I halves, in place of its gate
  * row) and its 2^-e. Spans of 512 in the lane-group layout, the tail blocks in the warp layout. mixed
  * (--exl3_expert_rotation): a narrow expert (128 narrower) lacks the last tail block, neither loaded (its scales end
- * before it) nor stored, zeros in the peak (a zero never raises a peak of magnitudes): a call's at its width. */
-template <int intermediate, bool mixed = false>
+ * before it) nor stored, zeros in the peak (a zero never raises a peak of magnitudes): a call's at its width.
+ * fitq_residual: the row's centre residual too (tcp_row_residual), in the warp's part of the block's step sums. */
+template <int intermediate, bool mixed = false, bool fitq_residual = false>
 __device__ __forceinline__ void tcp_down_row(float *gate_row, const float *up_row, const __half *gate_svh,
 					     const __half *up_svh, const __half *down_suh, float limit, float *unscale,
-					     bool narrow = false)
+					     bool narrow = false, float *residual = nullptr)
 {
 	constexpr int full = intermediate / TCP_SPAN_VALUES, tail = (intermediate % TCP_SPAN_VALUES) / TC_MOE_TRANSFORM,
 		      tail_base = TCP_SPAN_VALUES * full;
 	static_assert(!mixed || tail > 0, "a narrow expert drops the last tail block");
+	static_assert(!fitq_residual || !mixed, "FITQ: no expert rotation");
 	const bool short_tail = mixed && narrow; /* uniform a warp */
+	constexpr int residual_warps = fitq_residual ? TCP_DOWN_WARPS : 1,
+		      residual_steps = fitq_residual ? intermediate / TC_MOE_TILE : 1;
+	__shared__ float step_sums[residual_warps][residual_steps][TC_MOE_QUAD_LANES];
+	float(*const steps)[TC_MOE_QUAD_LANES] = step_sums[fitq_residual ? threadIdx.x >> TC_MOE_WARP_SHIFT : 0];
+	(void)steps;
 	const int lane = threadIdx.x & TC_MOE_LANE_MASK;
 	const int lane_column =
 		TC_MOE_TRANSFORM * (lane >> TCP_GROUP_SHIFT) + TCP_VECTOR_VALUES * (lane & TCP_GROUP_LANE_MASK);
@@ -695,8 +769,12 @@ __device__ __forceinline__ void tcp_down_row(float *gate_row, const float *up_ro
 #pragma unroll
 		for (int half = 0; half < TCP_BLOCK_HALVES; half++) {
 			const int column = TCP_SPAN_VALUES * span + lane_column + TCP_HALF_BLOCK * half;
-			tcp_store8_split(&value[span][TCP_VECTOR_VALUES * half], scale, out + column,
-					 out + intermediate + column);
+			float sums[TCP_PAIR_SUMS];
+			tcp_store8_split<fitq_residual>(&value[span][TCP_VECTOR_VALUES * half], scale, out + column,
+							out + intermediate + column, sums);
+			if constexpr (fitq_residual)
+				tcp_step_sums<TCP_STEP_PARTNER>(sums, (lane & TCP_STEP_PARTNER) == 0,
+								steps[column / TC_MOE_TILE]);
 		}
 	}
 #pragma unroll
@@ -708,12 +786,35 @@ __device__ __forceinline__ void tcp_down_row(float *gate_row, const float *up_ro
 			const int k = tail_base + TC_MOE_TRANSFORM * block + lane + TC_MOE_WARP * index;
 			const float scaled = __fmul_rn(tail_value[block][index], scale);
 			const __half high = __float2half_rn(scaled);
+			const __half low = __float2half_rn(__fsub_rn(scaled, __half2float(high)));
 			out[k] = high;
-			out[intermediate + k] = __float2half_rn(__fsub_rn(scaled, __half2float(high)));
+			out[intermediate + k] = low;
+			/* a step's lanes j and j + 1 hold its k 2t and 2t + 1 (j = 2t: their pair sums), lanes j + 8
+			 * and j + 9 its k 2t + 8 and 2t + 9 */
+			if constexpr (fitq_residual) {
+				const float high_value = __half2float(high), low_value = __half2float(low);
+				const float high_pair = __fadd_rn(
+					high_value, __shfl_xor_sync(TC_MOE_FULL_MASK, high_value, TCP_STEP_PARTNER));
+				const float low_pair = __fadd_rn(
+					low_value, __shfl_xor_sync(TC_MOE_FULL_MASK, low_value, TCP_STEP_PARTNER));
+				const float high_k8 =
+					__shfl_down_sync(TC_MOE_FULL_MASK, high_pair, TCP_TAIL_STEP_PARTNER);
+				const float low_k8 =
+					__shfl_down_sync(TC_MOE_FULL_MASK, low_pair, TCP_TAIL_STEP_PARTNER);
+				const int j = lane & TCP_TAIL_STEP_MASK;
+				if (j < TCP_TAIL_STEP_PARTNER && (j & TCP_STEP_PARTNER) == 0)
+					steps[k / TC_MOE_TILE][j / TCP_WORD_VALUES] =
+						__fadd_rn(__fadd_rn(high_pair, high_k8), __fadd_rn(low_pair, low_k8));
+			}
 		}
 	}
 	if (lane == 0)
 		*unscale = tcp_power_of_two(-exponent);
+	if constexpr (fitq_residual) {
+		__syncwarp();
+		tcp_row_residual<intermediate / TC_MOE_TILE>(steps, lane, residual);
+		__syncwarp(); /* steps is rewritten by the warp's next position */
+	}
 }
 
 /* ---- 2 and 4: the expert GEMM of one block item (route tile, projection, column block) ----
@@ -725,12 +826,16 @@ __device__ __forceinline__ void tcp_down_row(float *gate_row, const float *up_ro
 template <int K, int N, int projections, int first_projection,
 	  int tiles_per_warp, int bits_x2, bool mixed_widths = false,
 	  bool partial_columns = false, bool two_blocks = false,
-	  int codebook_of_weights = EXL3_CODEBOOK_MUL1>
+	  int codebook_of_weights = EXL3_CODEBOOK_MUL1, bool operand_residuals = false>
 struct tcp_shape {
 	static constexpr int k = K, n = N, projection_count = projections, first = first_projection;
 	static constexpr int tpw = tiles_per_warp, bits = bits_x2;
-	/* A4NX: the A fragment of the integer values, each output times EXL3_A4NX_SCALE after its 2^-e */
+	/* A4NX: the A fragment of the integer values, each output times EXL3_A4NX_SCALE after its 2^-e; FITQ: q - 128,
+	 * each row's operand sum times 1.64453125 added before its 2^-e, then times the output's row scale */
 	static constexpr int codebook = codebook_of_weights;
+	/* FITQ's _rs forms: that residual as the operand launches wrote it (tcp_row_residual), not summed here */
+	static constexpr bool residuals = operand_residuals;
+	static_assert(!operand_residuals || codebook_of_weights == EXL3_CODEBOOK_FITQ, "FITQ's residuals");
 	static constexpr bool mixed = mixed_widths;
 	/* two_blocks (--exl3_tcp_two_blocks): the kernel at two blocks a multiprocessor (128 registers), its k16 steps
 	 * of a K chunk in a loop rather than unrolled (no spill): each output's MMA and add order unchanged */
@@ -761,17 +866,18 @@ struct tcp_shape {
 /* two n16 tiles a warp where the intermediate allows (256-column blocks), one at 640 */
 template <int hidden, int intermediate, int bits_x2, int projections, int first,
 	  bool mixed = false, bool two_blocks = false,
-	  int codebook = EXL3_CODEBOOK_MUL1>
+	  int codebook = EXL3_CODEBOOK_MUL1, bool residuals = false>
 using tcp_gate_up_shape =
 	tcp_shape<hidden, intermediate, projections, first,
 		  (intermediate % TCP_WIDE_BLOCK_COLUMNS == 0 ? TCP_WIDE_TILES :
 								1),
-		  bits_x2, mixed, false, two_blocks, codebook>;
+		  bits_x2, mixed, false, two_blocks, codebook, residuals>;
 template <int hidden, int intermediate, int bits_x2, bool mixed = false,
-	  bool two_blocks = false, int codebook = EXL3_CODEBOOK_MUL1>
+	  bool two_blocks = false, int codebook = EXL3_CODEBOOK_MUL1,
+	  bool residuals = false>
 using tcp_down_shape =
 	tcp_shape<intermediate, hidden, 1, TCP_DOWN_PROJECTION, TCP_WIDE_TILES,
-		  bits_x2, mixed, false, two_blocks, codebook>;
+		  bits_x2, mixed, false, two_blocks, codebook, residuals>;
 
 struct tcp_gemm {
 	const int32_t *table;
@@ -780,8 +886,10 @@ struct tcp_gemm {
 	int64_t first_tile, end_tile; /* the route tiles the launch takes (a part's: the route table's) */
 	const __half *operand;    /* [position][projection][hi, lo][k] */
 	const float *unscale;     /* [position][projection] */
+	const float *residual;    /* FITQ's _rs forms: [position][projection], the rows' centre residuals */
 	float *out;               /* [projection][position][n] */
 	int64_t out_projection;   /* FP32 elements between the projections' outputs */
+	int lane_stream; /* FITQ: the trellis as exl3_tc_lane_stream_word places it (exl3_tcp_record.lane_stream) */
 };
 
 template <typename shape>
@@ -826,14 +934,41 @@ __device__ __forceinline__ void tcp_mma(const uint32_t (&a)[TC_MOE_FRAGMENT_WORD
 	      "f"(c[1]), "f"(c[TC_MOE_LANE_COLUMNS]), "f"(c[TC_MOE_LANE_COLUMNS + 1]));
 }
 
+/* FITQ at two blocks a multiprocessor: the epilogue's block-uniform state, kept in shared memory across the K loop
+ * (tcp_run_tile), not in registers */
+struct tcp_epilogue_state {
+	const float *row_scales, *unscale, *residual;
+	float *out; /* the projection's outputs */
+	int column_block, first, rows, projection_index;
+};
+/* its slot, one a kernel: a function of its own, so that the forms that keep nothing there allocate nothing */
+__device__ __forceinline__ struct tcp_epilogue_state *tcp_epilogue_slot()
+{
+	__shared__ struct tcp_epilogue_state slot;
+	return &slot;
+}
+
 /* The K loop and epilogue for `groups` 8-row groups of a tile from group first_group: the ldmatrix of group g + 1
  * before the MMAs of group g; each B fragment serves the warp's tiles_per_warp n16 tiles. `load` issues the next
  * chunk's copies. Groups are independent rows, each summed in increasing k: two passes over a tile's groups give the
- * bits of one. */
+ * bits of one. FITQ: row_scales, the matrix's [n]. */
 template <int groups, int first_group, typename shape, typename load_type>
 __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t shared, load_type &load, int rows,
-					     int first, int projection_index, int column_block, int tile_chunks)
+					     int first, int projection_index, int column_block, int tile_chunks,
+					     const float *row_scales)
 {
+	constexpr bool fitq = shape::codebook == EXL3_CODEBOOK_FITQ;
+	static_assert(!fitq || !shape::mixed, "FITQ: the base forms");
+	constexpr bool sums_rows = fitq && !shape::residuals; /* FITQ without the operand launches' residuals */
+	/* FITQ at two blocks: every thread reads the epilogue's tile state back from shared memory after the loop's
+	 * barriers (tcp_gemm_body's thread 0 left it there), so that no register holds it across the loop (128
+	 * registers, no spill) */
+	constexpr bool keeps_state = fitq && shape::compact_steps;
+	float row_sums[groups]; /* sums_rows: a lane's part of its operand row's sum (hi + lo) */
+	(void)row_sums;
+#pragma unroll
+	for (int group = 0; group < groups; group++)
+		row_sums[group] = 0.0f;
 	const int chunks = shape::mixed ? tile_chunks : shape::chunks; /* a mixed down tile's own K chunks */
 	constexpr int tpw = shape::tpw;
 	typedef tc_moe_ring<shape::bits, shape::codebook> ring;
@@ -858,10 +993,15 @@ __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t 
 	{
 		const tc_moe_window<shape::bits, shape::codebook> window(lane);
 		shift = window.shift;
+		/* the lane stream: a tile's word w at its place (w + 1) % tile_words in shared memory, as in the
+		 * stream */
+		static_assert(!fitq || ring::words * TC_MOE_WORD_BYTES == shape::tile_bytes, "a FITQ ring: its tile");
 #pragma unroll
 		for (int index = 0; index < ring::load_words; index++)
 			word_lane[index] = shared + shape::stage_weights + tpw * warp * shape::tile_bytes +
-					   TC_MOE_WORD_BYTES * window.word[index];
+					   TC_MOE_WORD_BYTES * (fitq && p.lane_stream != 0 ?
+									(window.word[index] + 1) % ring::words :
+									window.word[index]);
 	}
 #pragma unroll
 	for (int stage = 0; stage < TCP_STAGES - 1; stage++) {
@@ -892,6 +1032,9 @@ __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t 
 						tc_moe_a4nx_mask<shape::bits>(
 							lane),
 						a[j]);
+				} else if constexpr (fitq) {
+					tc_moe_fitq_fragment<shape::bits>(
+						words, shift, lane, a[j]);
 				} else {
 					tc_moe_fragment<shape::bits>(
 						words, shift, a[j]);
@@ -909,6 +1052,16 @@ __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t 
 									 TC_MOE_HALFWORD_BYTES,
 						      b[(group + 1) & 1]);
 				const uint32_t(&fragment)[TCP_B_MATRICES] = b[group & 1];
+				if constexpr (sums_rows)
+					row_sums[group] = __fadd_rn(
+						row_sums[group],
+						__fadd_rn(
+							tc_moe_half_sum(make_uint2(
+								fragment[TCP_B_HI_K0],
+								fragment[TCP_B_HI_K8])),
+							tc_moe_half_sum(make_uint2(
+								fragment[TCP_B_LO_K0],
+								fragment[TCP_B_LO_K8]))));
 #pragma unroll
 				for (int j = 0; j < tpw; j++) {
 					float d[TC_MOE_MMA_RESULTS];
@@ -932,8 +1085,31 @@ __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t 
 		}
 		read = tcp_next_stage<shape>(read);
 	}
+	const float *unscale = p.unscale, *residuals = p.residual;
+	float *outputs = p.out + projection_index * p.out_projection; /* the projection's */
+	if constexpr (keeps_state) {
+		const struct tcp_epilogue_state state = *tcp_epilogue_slot();
+		row_scales = state.row_scales;
+		unscale = state.unscale;
+		residuals = state.residual;
+		outputs = state.out;
+		column_block = state.column_block;
+		first = state.first;
+		rows = state.rows;
+		projection_index = state.projection_index;
+	}
 	/* lane holds output columns 16 tile + lane / 4 (+ 8) of rows 8 g + 2 (lane % 4) (+ 1) */
 	const int quad = lane & TC_MOE_QUAD_MASK;
+	/* sums_rows: each operand row's sum from its four lanes (lane 4 r + t: row r of the group) */
+	if constexpr (sums_rows) {
+#pragma unroll
+		for (int group = 0; group < groups; group++)
+#pragma unroll
+			for (int distance = 1; distance < TC_MOE_QUAD_LANES; distance <<= 1)
+				row_sums[group] = __fadd_rn(row_sums[group],
+							    __shfl_xor_sync(TC_MOE_FULL_MASK, row_sums[group],
+									    distance));
+	}
 #pragma unroll
 	for (int j = 0; j < tpw; j++) {
 		const int column = (column_block * shape::block_tiles + tpw * warp + j) * TC_MOE_TILE +
@@ -944,20 +1120,33 @@ __device__ __forceinline__ void tcp_run_tile(const struct tcp_gemm &p, uint32_t 
 			for (int pair = 0; pair < TC_MOE_LANE_COLUMNS; pair++) {
 				const int row =
 					TCP_ROW_GROUP * (first_group + group) + TC_MOE_LANE_COLUMNS * quad + pair;
+				float residual = 0.0f; /* FITQ: the centre's residual times the row's sum */
+				(void)residual;
+				if constexpr (sums_rows)
+					residual = __fmul_rn(TC_MOE_FITQ_CENTRE_RESIDUAL,
+							     __shfl_sync(TC_MOE_FULL_MASK, row_sums[group],
+									 (TC_MOE_LANE_COLUMNS * quad + pair)
+										 << TC_MOE_COLUMN_SHIFT));
 				if (row < rows) {
 					const int64_t position = first + row;
 					const float scale =
-						p.unscale[position *
-								  shape::projection_count +
-							  projection_index];
-					float *out = p.out +
-						     projection_index *
-							     p.out_projection +
-						     position * shape::n +
-						     column;
+						unscale[position * shape::projection_count + projection_index];
+					float *out = outputs + position * shape::n + column;
 					/* each store as mul1's code has it (4823caa8's instructions), A4NX's times its
 					 * scale */
-					if constexpr (shape::codebook ==
+					if constexpr (fitq) {
+						if constexpr (shape::residuals)
+							residual = residuals[position * shape::projection_count +
+									     projection_index];
+						out[0] = __fmul_rn(
+							__fmul_rn(__fadd_rn(sum[j][group][pair], residual), scale),
+							__ldg(row_scales + column));
+						out[TC_MOE_HALF_OUTPUTS] = __fmul_rn(
+							__fmul_rn(__fadd_rn(sum[j][group][TC_MOE_LANE_COLUMNS + pair],
+									    residual),
+								  scale),
+							__ldg(row_scales + column + TC_MOE_HALF_OUTPUTS));
+					} else if constexpr (shape::codebook ==
 						      EXL3_CODEBOOK_A4NX) {
 						out[0] = __fmul_rn(
 							__fmul_rn(sum[j][group]
@@ -1053,6 +1242,20 @@ __device__ __forceinline__ void tcp_gemm_body(const struct tcp_gemm &p, int64_t 
 	const int64_t weight_chunk = shape::mixed ? (int64_t)TCP_K_STEPS * tiles_n * shape::tile_bytes :
 						    shape::weight_chunk;
 	const unsigned char *trellis = trellis_of(tile.x, shape::first + projection_index);
+	const float *const row_scales = shape::codebook == EXL3_CODEBOOK_FITQ ?
+						tc_moe_fitq_row_scales(trellis, shape::k, shape::n, shape::bits) :
+						nullptr;
+	/* FITQ at two blocks: the tile's epilogue state in shared memory, for tcp_run_tile after its K loop */
+	if constexpr (shape::codebook == EXL3_CODEBOOK_FITQ && shape::compact_steps)
+		if (threadIdx.x == 0)
+			*tcp_epilogue_slot() = tcp_epilogue_state{ row_scales,
+								   p.unscale,
+								   p.residual,
+								   p.out + projection_index * p.out_projection,
+								   column_block,
+								   tile.y,
+								   rows,
+								   projection_index };
 	const __half *operand = p.operand + (int64_t)tile.y * shape::row_halves +
 				(int64_t)projection_index * TC_MOE_HI_LO_ROWS * shape::k;
 	/* a stage's cp.async work: operand vectors tid + 256 i (rows r0 and r0 + 32 of both parts), trellis vectors
@@ -1078,6 +1281,16 @@ __device__ __forceinline__ void tcp_gemm_body(const struct tcp_gemm &p, int64_t 
 				       (chunk_index ^ (r0 & TCP_ROW_GROUP_MASK)) * TCP_VECTOR_BYTES;
 	const bool weight_last_live = tid + (weight_copies - 1) * TCP_GEMM_THREADS < weight_vectors;
 	const unsigned char *weight_source[weight_copies];
+	/* FITQ's lane stream (p.lane_stream): the column block's stage words one contiguous run of its 8-tile blocks,
+	 * each vector to its tile's slot of the natural stage (k16 step, tile) at its chunk's places */
+	constexpr bool fitq = shape::codebook == EXL3_CODEBOOK_FITQ;
+	constexpr int stream_block_vectors = EXL3_TC_LANE_LANES * shape::tile_bytes / TCP_VECTOR_BYTES;
+	static_assert(!fitq || (shape::block_tiles % EXL3_TC_LANE_BLOCK_N_TILES == 0 &&
+				TCP_K_STEPS == EXL3_TC_LANE_BAND_K_TILES),
+		      "a stage's lane stream: whole blocks of a band");
+	const bool stream = fitq && p.lane_stream != 0;
+	uint32_t stream_destination[weight_copies];
+	(void)stream_destination;
 #pragma unroll
 	for (int copy = 0; copy < weight_copies; copy++) {
 		const int vector = copy + 1 < weight_copies || weight_last_live ? tid + copy * TCP_GEMM_THREADS : tid;
@@ -1086,6 +1299,21 @@ __device__ __forceinline__ void tcp_gemm_body(const struct tcp_gemm &p, int64_t 
 			((int64_t)(vector / step_vectors) * tiles_n + (int64_t)column_block * shape::block_tiles) *
 				shape::tile_bytes +
 			(vector % step_vectors) * TCP_VECTOR_BYTES;
+		if constexpr (fitq) {
+			const int block = vector / stream_block_vectors, rest = vector % stream_block_vectors;
+			const int lane = rest % EXL3_TC_LANE_LANES;
+			stream_destination[copy] =
+				shared + shape::stage_weights +
+				((lane % EXL3_TC_LANE_BAND_K_TILES) * shape::block_tiles +
+				 block * EXL3_TC_LANE_BLOCK_N_TILES + lane / EXL3_TC_LANE_BAND_K_TILES) *
+					shape::tile_bytes +
+				rest / EXL3_TC_LANE_LANES * TCP_VECTOR_BYTES;
+			if (stream)
+				weight_source[copy] = trellis +
+						      (int64_t)column_block * shape::block_tiles * TCP_K_STEPS *
+							      shape::tile_bytes +
+						      vector * TCP_VECTOR_BYTES;
+		}
 	}
 	const uint32_t weight_destination = shared + shape::stage_weights + tid * TCP_VECTOR_BYTES;
 	uint32_t stage = 0;
@@ -1101,7 +1329,9 @@ __device__ __forceinline__ void tcp_gemm_body(const struct tcp_gemm &p, int64_t 
 #pragma unroll
 		for (int copy = 0; copy < weight_copies; copy++) {
 			if (copy + 1 < weight_copies || weight_last_live)
-				tcp_copy16(weight_destination + stage + copy * TCP_GEMM_THREADS * TCP_VECTOR_BYTES,
+				tcp_copy16((stream ? stream_destination[copy] :
+						     weight_destination + copy * TCP_GEMM_THREADS * TCP_VECTOR_BYTES) +
+						   stage,
 					   weight_source[copy], TCP_VECTOR_BYTES);
 			weight_source[copy] += weight_chunk;
 		}
@@ -1112,7 +1342,9 @@ __device__ __forceinline__ void tcp_gemm_body(const struct tcp_gemm &p, int64_t 
 	const int groups = (rows + TCP_ROW_GROUP_MASK) >> TCP_ROW_GROUP_SHIFT;
 	if constexpr (shape::tpw == TCP_WIDE_TILES) {
 		/* two tiles a warp keep sum[2][8][4]: a tile of more than 4 groups runs as two passes of at most 4, so
-		 * no register spills; the rewind restarts the K pipeline from the tile's first chunk */
+		 * no register spills; the rewind restarts the K pipeline from the tile's first chunk (FITQ at two
+		 * blocks: each source stepped back over the pass's chunks, each loaded once; no first source kept) */
+		constexpr bool steps_back = fitq && shape::compact_steps;
 		const __half *const source0_first = source0, *const source1_first = source1;
 		const unsigned char *weight_first[weight_copies];
 #pragma unroll
@@ -1121,18 +1353,19 @@ __device__ __forceinline__ void tcp_gemm_body(const struct tcp_gemm &p, int64_t 
 		auto rewind = [&]() {
 			tcp_wait<0>();
 			__syncthreads();
-			source0 = source0_first;
-			source1 = source1_first;
+			source0 = steps_back ? source0 - shape::chunks * TCP_K_CHUNK : source0_first;
+			source1 = steps_back ? source1 - shape::chunks * TCP_K_CHUNK : source1_first;
 #pragma unroll
 			for (int copy = 0; copy < weight_copies; copy++)
-				weight_source[copy] = weight_first[copy];
+				weight_source[copy] = steps_back ? weight_source[copy] - shape::chunks * weight_chunk :
+								   weight_first[copy];
 			stage = 0;
 		};
 		switch (groups) {
 #define TCP_GROUPS(count)                                                                                    \
 	case count:                                                                                          \
 		tcp_run_tile<count, 0, shape>(p, shared, load, rows, tile.y, projection_index, column_block, \
-					      tile_chunks);                                                  \
+					      tile_chunks, row_scales);                                      \
 		break;
 			TCP_GROUPS(TCP_ONE_GROUP) TCP_GROUPS(TCP_TWO_GROUPS) TCP_GROUPS(TCP_THREE_GROUPS)
 			TCP_GROUPS(TCP_FOUR_GROUPS)
@@ -1140,10 +1373,10 @@ __device__ __forceinline__ void tcp_gemm_body(const struct tcp_gemm &p, int64_t 
 #define TCP_GROUPS(count)                                                                                              \
 	case count:                                                                                                    \
 		tcp_run_tile<TCP_PASS_GROUPS, 0, shape>(p, shared, load, rows, tile.y, projection_index, column_block, \
-							tile_chunks);                                                  \
+							tile_chunks, row_scales);                                      \
 		rewind();                                                                                              \
 		tcp_run_tile<count - TCP_PASS_GROUPS, TCP_PASS_GROUPS, shape>(p, shared, load, rows, tile.y,           \
-							projection_index, column_block, tile_chunks);                  \
+							projection_index, column_block, tile_chunks, row_scales);      \
 		break;
 			TCP_GROUPS(TCP_FIVE_GROUPS) TCP_GROUPS(TCP_SIX_GROUPS) TCP_GROUPS(TCP_SEVEN_GROUPS)
 			TCP_GROUPS(TCP_EIGHT_GROUPS)
@@ -1156,7 +1389,7 @@ __device__ __forceinline__ void tcp_gemm_body(const struct tcp_gemm &p, int64_t 
 #define TCP_GROUPS(count)                                                                                    \
 	case count:                                                                                          \
 		tcp_run_tile<count, 0, shape>(p, shared, load, rows, tile.y, projection_index, column_block, \
-					      tile_chunks);                                                  \
+					      tile_chunks, row_scales);                                      \
 		break;
 			TCP_GROUPS(TCP_ONE_GROUP) TCP_GROUPS(TCP_TWO_GROUPS) TCP_GROUPS(TCP_THREE_GROUPS)
 			TCP_GROUPS(TCP_FOUR_GROUPS) TCP_GROUPS(TCP_FIVE_GROUPS) TCP_GROUPS(TCP_SIX_GROUPS)

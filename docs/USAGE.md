@@ -137,13 +137,98 @@ Two options name the model instead of the positional files; omitting both keeps 
 - `--placement=tp4_a4nx` (new in v0.0.10-beta) is GPU split TP4_A4NX: TP4_EXL3's engine, recipes and auto-batching
   on the four CMPs over an A4NX map (codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw, 2.2 bits a weight, 4 sessions of
   1M where the 2.9 bpw map fits one). Choosing the split is the map's opt-in, so `--exl3_unrated_map` is not needed; a
-  map without A4NX matrices (the 2.9 bpw map) is refused on it, naming `--placement=tp4_exl3`. Its own defaults:
+  map without A4NX matrices (the 2.9 bpw map) is refused on it, naming `--placement=tp4_exl3`. It also serves a
+  hybrid A4NX map (descriptor `format_version` 3, `original_layers`), such as the 3.0 bpw delta pack
+  Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB: its 7 MXFP4 layers run the original routed experts on the
+  CMPs, its layers of two widths (w1 and w3 at 2.5 bits, w2 at 3) the tensor-core MoE's split entries
+  ([MODEL_DATA.md](models/deepseek_v41_flash/MODEL_DATA.md)); PP5_A4NX takes only a hybrid map whose original layers
+  are the PRO's, and every other split refuses one. The 3.0 bpw map takes 221.8 GB of the four CMPs (the 2.2 bpw map
+  163.7 GB), cards 1 and 3 the most (58.5 GB of weights each: they hold the 640-column chunks), so at 1M it serves one
+  session, and only with `--wide_rows=1024` (at the default 2,048 wide rows not even one fits); at 64K it serves five,
+  on thin steps (its BATCH fit holds two). On the 435-case golden corpus at 6 rows (I8X2, full reference) its top-1
+  agreement is 96.58 % (2.2 bpw map 93.89 %, TP4_EXL3's 2.9 bpw map 96.20 %), NLL 0.110272 (exact 0.074156), PPL
+  1.116582 (1.0368x of exact; 2.2 bpw 1.0996x, 2.9 bpw 1.0446x), KL mean 0.0365; on the 54-case selection 97.17 % (2.2
+  bpw 94.31 %, 2.9 bpw 96.81 %), NLL 0.104631 (exact 0.080001, 2.2 bpw 0.159080). Measured on an R&D build
+  on 5 December 2026: at 1M
+  (`--wide_rows=1024`) it prefills 256K at 3,773 tok/s and 1M at 3,594 tok/s, decodes at 107.5 tok/s after the 1M prompt
+  and at 264.9 tok/s at Fraser C1; at 64K (5 sessions, whose step graphs fill cards 1 and 3, so their later segments run
+  eager) structured donor decode is 355.7 tok/s at C1 and 352.9 tok/s in all at C8 (thin steps), Fraser C1 239.1 tok/s
+  (first token 1,384 ms) and strict cold prefill 3,922 tok/s (the 2.2 bpw map in the same window, 8 sessions on BATCH:
+  381.5, 1,005.1, 278.8 and 3,715 tok/s). Its own defaults:
   `--exl3_tc_form=1` (I8X2 decode operands), `--numerics=relaxed` (exact is refused: the split has no reference
-  recipe) and, with `--model_dir`, the folder's `a4nx.exl3map`. It is fast and lossy against TP4_EXL3's 2.9 bpw map:
+  recipe) and, with `--model_dir`, the folder's `a4nx.exl3map`. On the 2.2 bpw map it is fast and lossy against
+  TP4_EXL3's 2.9 bpw map:
   on the 435-case golden corpus at 6 rows (full reference, FP16 operands) top-1 93.89 % (2.9 bpw: 96.20 %), NLL
   0.169101, PPL 1.184240 (1.0996x of exact; 2.9 bpw 1.0446x), KL mean 0.0937; its I8X2 operands are within noise of FP16
   operands on the 54-case selection (NLL 0.159080 against 0.159054). Its axis table is TP4_EXL3's on the A4NX map, and
   exactness=exact is held. It is an opt-in split, never another split's default.
+
+- `--placement=tp4_fitq` (new in v0.0.11-beta; R&D, opt-in, never a default) is GPU split TP4_FITQ:
+  TP4_A4NX's
+  settings over a FITQ map (FITQ 1.0 routed experts, weight format 7, encoded in tree from the original pack:
+  [MODEL_DATA.md](models/deepseek_v41_flash/MODEL_DATA.md)). Choosing the split is the map's opt-in; a map without FITQ
+  matrices is refused on it. Its own defaults: `--exl3_tc_moe=1` (the other expert paths refuse a FITQ layer),
+  `--exl3_tc_form=1`, `--numerics=relaxed` (exact is refused) and, with `--model_dir`, the folder's `fitq.exl3map`. Its
+  axis table is TP4_A4NX's on the FITQ map. The in-tree t3 map (about 2.9 bits a weight, plain squared error) on the
+  54-case golden selection at 6 rows: NLL 0.139644 (exact 0.080001), top-1 95.13 % (TP4_A4NX's 2.2 bpw map 0.159080 /
+  94.31 %, TP4_EXL3's 2.9 bpw map 0.115053 / 96.79 %); it fits one session of 1M and, at 65,536 tokens, 10 on thin
+  steps and 8 on BATCH with its fallback knobs ([SERVING.md](models/deepseek_v41_flash/SERVING.md) 5.3b).
+- `--placement=pp5_a4nx` (new in v0.0.11-beta, opt-in) is GPU split PP5_A4NX: PP5's pipeline, plan and recipes over
+  a hybrid map
+  whose CMP layers' routed experts are A4NX and whose PRO layers keep the original format (the PRO has no A4NX
+  kernels; [MODEL_DATA.md](models/deepseek_v41_flash/MODEL_DATA.md) makes the map, `make_virtual_pack.py
+  --original-layers 30-39`). An A4NX layer's experts run on the tensor cores at the full intermediate (2,304 columns, no
+  TP slice): a decode step's from its job table with `--exl3_tc_form`'s operand (I8X2 by default on the split, read
+  without `--exl3_tc_moe`; 0 or 1 alone, as the full intermediate takes FP16 or I8X2: 2 and 3 are refused at the
+  parse), a prefill chunk's from the wide router's picks; the attention, the shared experts and the PRO keep PP5's
+  arithmetic.
+  Choosing the split is the map's opt-in; `--model_dir`'s default is the folder's `pp5_a4nx.exl3map`, and only a hybrid
+  A4NX map is admitted (a map without `original_layers` is refused, naming why). A layout (`--layout`) must keep the
+  map's original layers on the PRO: an A4NX layer on the PRO is refused when its program is prepared. Its axis table
+  is PP5's over the hybrid map; exactness=exact is held (no reference recipe). Without `--layout` the layout follows
+  the map's original tail, its original layers that run to layer 39, and startup prints the one it takes (`layout: ...
+  for the map's original layers from 30 (D30, in place of the axis layout)`): `29-39` keeps the axis table's layouts
+  (R5, PP5's default, in the base), `30-39` takes D30 (focus=prefill: P30), `31-39` B31 and `32-39` P32. Any other tail
+  is refused, naming `--layout`, and a `--layout` the user gives is kept. Each layout is `vision: card 0; embedding:
+  card 0; ` + its layers + `; head: card 4; draft head: card 4`, with the layers:
+
+  | Name | Layers (cards 0, 1, 2, 3; the PRO, card 4) |
+  |---|---|
+  | D30 | `layers 0..6: card 0; layers 7..13: card 1; layers 14..21: card 2; layers 22..29: card 3; layers 30..39: card 4` |
+  | P30 | `layers 0..5: card 0; layers 6..11: card 1; layers 12..17: card 2; layers 18..29: card 3; layers 30..39: card 4` |
+  | B31 | `layers 0..7: card 0; layers 8..15: card 1; layers 16..23: card 2; layers 24..30: card 3; layers 31..39: card 4` |
+  | P32 | `layers 0..7: card 0; layers 8..15: card 1; layers 16..21: card 2; layers 22..31: card 3; layers 32..39: card 4` |
+
+  On the 2.2 bpw checkpoint ([MODEL_DATA.md](models/deepseek_v41_flash/MODEL_DATA.md) makes the three maps; the
+  balanced one is the folder's `pp5_a4nx.exl3map`), at 1M:
+
+  | Map (layout) | Role | Sessions | 256K prefill | 4 x 128K prefill / decode | 1M prefill / decode | Fraser C1 / C4 / C6 / all sessions | Golden top-1 |
+  |---|---|---|---|---|---|---|---|
+  | `30-39` (D30) | balanced | 11 | 4,210 | 4,186 / 289.6 | 3,897 / 90.1 | 176.1 / 444.4 / 456.0 / 469.5 | 54 cases: 95.05 % |
+  | `30-39` (P30, focus=prefill) | prefill | 11 | 4,695 | 4,667 / 266.6 | 4,346 / 92.6 | 173.2 / 367.1 / 376.3 / 385.9 | 54 cases: 95.05 % |
+  | `32-39` (P32) | capacity | 22 | 3,398 | 3,454 / 300.6 | 2,972 / 89.3 | 169.9 / 426.8 / 453.0 / 472.5 | 435 cases: 94.22 % |
+  | `29-39` (R5) | quality | 6 | 3,942 | 3,922 / 275.9 | 3,657 / 90.9 | 169.8 / 414.4 / 428.6 / 428.6 | 54: 95.30 %, 435: 94.65 % |
+
+  All in tok/s (the prefill rates and decode in all; Fraser in all), measured on R&D builds on 5 and 6 December 2026;
+  PP5 on the
+  original weights in the same window, 6 sessions: 4,789, 4,799 / 288.7, 4,366 / 89.3 and 176.7 / 427.8 / 444.3.
+  Golden at 6 rows, I8X2, full reference. The balanced map's top-1 on the 54 cases is 0.25 pp under the quality
+  map's, about one paired standard error (0.23 pp); NLL 0.145680, KL mean 0.0682 (`29-39` 0.141560; `32-39` 0.149407,
+  0.0718; exact 0.080001). On all 435 cases `29-39` has NLL 0.151512, PPL 1.163592 (1.0804x of exact), KL mean 0.0769,
+  and `32-39` 0.160043, 1.173561 (1.0897x), 0.0848 (exact NLL 0.074156). P30's card 3 holds 12 layers, the
+  pipeline's slowest stage, so its decode in all trails D30's; its prefill leads. The quality map's texts at 4 sessions
+  equal its texts at one (T=0), and on the 30-39 map D30's texts equal P30's. With all 22 sessions of the capacity
+  serve busy (21 short Fraser streams, then a 956,353-token prompt in the last), the long prompt's answer is found,
+  its first token after 558 s (1,713 tok/s of prefill beside 21 decoders, which keep about 112 tok/s in all).
+  TP4_A4NX on the same checkpoint has golden-435 top-1 93.89 %, PP5 on the original weights 98.21 % on the 54 cases.
+  The commands:
+
+  ```sh
+  anemone serve --placement=pp5_a4nx "$DATA/tokenizer.bin" "$DATA/pp5_a4nx.exl3map"                  # balanced: D30
+  anemone serve --placement=pp5_a4nx --focus=prefill "$DATA/tokenizer.bin" "$DATA/pp5_a4nx.exl3map"  # P30
+  anemone serve --placement=pp5_a4nx "$DATA/tokenizer.bin" "$DATA/pp5_a4nx_32.exl3map"               # capacity: P32
+  anemone serve --placement=pp5_a4nx "$DATA/tokenizer.bin" "$DATA/pp5_a4nx_29.exl3map"               # quality: R5
+  ```
 
 - `--weights=original|exl3` names the weight family. Without `--placement` it selects the family's default GPU split
   (original: PP5; EXL3: TP4_EXL3). Without an axis flag startup prints `weights exl3 -> GPU split TP4_EXL3 (default
@@ -526,11 +611,11 @@ Select the `anemone` provider/model in Codex and keep the server alias consisten
 
 DeepSeek-V4.1-Flash's split bases: [SERVING.md](models/deepseek_v41_flash/SERVING.md#axes-split-bases).
 
-**No axis flag is balanced everywhere.** A generate or serve without axis flags runs its split's all-balanced row: the base. The owner's rule, 1M context per session (`--context_tokens=1048576`) and on serve `--session_slots=max`, is the raw defaults, and no axis set pins either. `--session_slots=max` (serve only) parses as 8 for every parse-time default and admission check; a max that resolves to one session then takes the defaults of `--session_slots=1` (each serve's pipeline depth with the device draft, TP4_EXL3's draft depth policy), so one session runs what an explicit count of one runs, however it was reached (TP4_EXL3 at 1M: the measured one-slot recipe, fixed draft depth); at the planning step the engine's own host fit takes the most sessions, by bisection over 1..1024 (SERVING_SLOTS_MOST, a bound on the index arithmetic, not a cap), whose placement fits the cards' budgets (PP5: the placement passes, no routed expert in host memory, the plan and every arena within its card's budget; the TP splits: the TP plan, each trial made and released, then made once at the count found). Max and 1M context are also the raw defaults (owner, 9 Nov: "allow as many as 1M context can fit"; "if a user wants only 256K, then you can multiply sessions by 4x"): at 1M, measured 16 Nov 2026 on v0.0.3-alpha, a plain default serve of each split on the reference machine (the placement, the tables, the pack or map and its verified copies, no other option; no other engine on the cards) fits PP5 5 sessions, TP4_PRO 1 and TP4_EXL3 1 with the 2.9 bpw map (2 with the opt-in 2.68 bpw map), each start printing `session slots: max -> N of 1048576 tokens each`. Measured 16 Nov 2026 on v0.0.3-alpha (each serve's own `session slots: max -> N` line on the reference machine, nothing else on the cards; PP5's cards, free/budget MiB in its card order: 64438/64182 64597/64341 64597/64341 64597/64341 96621/96365), the sessions that fit are in the table below. PP5 grows less than the context shrinks: its first card binds, and there a session also takes 80 MiB of image embeddings and 32 MiB of window rings whatever its context. An explicit `--session_slots=N` the cards do not hold is refused before any load, with the most that fit at that context and the longest context at which N fit; nothing is shrunk. Only memory makes a count not fit: a refusal of the placement or the plan (a layout, a DSpark card rule) is reported by its own step at one session, and a context that is not a multiple of 16 tokens is refused at parse. A TP4_EXL3 BATCH serve's fit bisects 1 to 8 sessions (its round table's), its BATCH arena and step graphs counted, and its refusal gives the most that fit and the longest context of its count; a serve with BATCH knobs takes `--session_slots=max` or a count up to 8 (original BATCH: exactly 8). At the resolved count each BATCH program's draft walks are clamped to the sessions, and programs larger than the first that holds a whole step of every session are not prepared. A knob that serves one session (`--official_reference`; `--prefill_prefix_stable`, `--prefix_reuse_exact` or `--session_fork` without `--prefill_first` or `--prefill_order`) given without `--session_slots` takes one session and says so (`serve: <knob> serves one session...: --session_slots defaults to 1`); with an explicit count above 1, or max, it is refused, named. A PP5 serve of several sessions with any device draft (`--draft=dspark` or `--draft=hybrid`) and no explicit depth takes five flights. **Speed above saturation: the aggregate is shared.** PP5 saturates at about C4-C5 (one drawing session a flight; C4 to C8 aggregates prose 415 to 416, code 506 to 511, structured 806 to 812 tok/s) and TP4_EXL3 at about C8; above that the aggregate stays at the saturated rate and each session gets aggregate / C (PP5 prose about 26 tok/s a session at C16, 13 at C32), with TTFT growing with the decoders that share the cards. Sessions take their turns round robin, so none starves. Startup prints `session slots: max -> N of C tokens each; cards (free/budget MiB): ...` (with N = 1, only where one session would not fit under the one-session defaults or they refuse a given knob, such as `--tp_pipeline_overlap` without `--pipeline_steps`, also `(multi-session defaults kept: <reason>)`), and refuses when not even one session fits: the context is never shrunk. Every serve start also prints `N session(s) fit at C tokens of context on this split; a shorter --context_tokens gives more` (with an explicit count, `; serving S (--session_slots)` before the advice; where a split's served bound holds the count, as TP4_PRO's 6 sessions and 1.5M session tokens do, the line ends `this GPU split serves at most N at this context (its served bound)` in place of the advice). TP4_EXL3 concurrency=multiple's BATCH set serves up to 8 sessions, so a serve with `--session_slots` above 8 runs the row's concurrency=balanced row (thin steps) and that line begins `concurrency=multiple:` and ends `; BATCH serves at most 8`; `--context_tokens=65536 --session_slots=8` runs BATCH as measured. A concurrency=balanced TP4_EXL3 serve (the default) whose thin fit resolves at most 8 sessions prints `concurrency=balanced: N session(s) fit with thin steps ...: the command runs again with it, to serve as many as BATCH fits (at least F)` and runs the same command again in the same process (exec, before any weight or Engram table loads) with concurrency=multiple's BATCH set, which serves as many sessions as it fits, up to 8, when that is at least F (the thin count, at least 2: `concurrency=balanced: BATCH serves M sessions (its floor F: ...)`), else the command runs again with thin steps; an explicit `--session_slots=1`, concurrency=single, explicit BATCH knobs or an explicit `--pipeline_steps` other than 1 keep thin steps with no rerun. The rerun's environment word `ANEMONE_CONCURRENCY_AUTO` is internal, bound to the process and cleared once read; set by hand it is refused. An explicit `--session_slots=N` or `--context_tokens` wins; with an explicit context, max is the most sessions at that context. **`--axes=off`** runs the raw engine defaults with nothing inserted (the pre-stage-3 no-axis behaviour, used by gates and references that pin their own argv); it refuses together with any axis flag. tp5, tp2_pp2_pro and tp2_single_single_pro have no table: without axis flags they keep their raw defaults, and any axis flag refuses there. An axis cannot silently replace your checkpoint.
+**No axis flag is balanced everywhere.** A generate or serve without axis flags runs its split's all-balanced row: the base. The owner's rule, 1M context per session (`--context_tokens=1048576`) and on serve `--session_slots=max`, is the raw defaults, and no axis set pins either. `--session_slots=max` (serve only) parses as 8 for every parse-time default and admission check; a max that resolves to one session then takes the defaults of `--session_slots=1` (each serve's pipeline depth with the device draft, TP4_EXL3's draft depth policy), so one session runs what an explicit count of one runs, however it was reached (TP4_EXL3 at 1M: the measured one-slot recipe, fixed draft depth); and while only one session's command is live, a thin serve of several sessions on TP4_EXL3 or TP4_A4NX drafts at that fixed depth too ([`--draft_lone_fixed`](#knob-draft_lone_fixed), default 1); at the planning step the engine's own host fit takes the most sessions, by bisection over 1..1024 (SERVING_SLOTS_MOST, a bound on the index arithmetic, not a cap), whose placement fits the cards' budgets (PP5: the placement passes, no routed expert in host memory, the plan and every arena within its card's budget; the TP splits: the TP plan, each trial made and released, then made once at the count found). Max and 1M context are also the raw defaults (owner, 9 Nov: "allow as many as 1M context can fit"; "if a user wants only 256K, then you can multiply sessions by 4x"): at 1M, measured 16 Nov 2026 on v0.0.3-alpha, a plain default serve of each split on the reference machine (the placement, the tables, the pack or map and its verified copies, no other option; no other engine on the cards) fits PP5 5 sessions, TP4_PRO 1 and TP4_EXL3 1 with the 2.9 bpw map (2 with the opt-in 2.68 bpw map), each start printing `session slots: max -> N of 1048576 tokens each`. Measured 16 Nov 2026 on v0.0.3-alpha (each serve's own `session slots: max -> N` line on the reference machine, nothing else on the cards; PP5's cards, free/budget MiB in its card order: 64438/64182 64597/64341 64597/64341 64597/64341 96621/96365), the sessions that fit are in the table below. PP5 grows less than the context shrinks: its first card binds, and there a session also takes 80 MiB of image embeddings and 32 MiB of window rings whatever its context. An explicit `--session_slots=N` the cards do not hold is refused before any load, with the most that fit at that context and the longest context at which N fit; nothing is shrunk. Only memory makes a count not fit: a refusal of the placement or the plan (a layout, a DSpark card rule) is reported by its own step at one session, and a context that is not a multiple of 16 tokens is refused at parse. A TP4_EXL3 BATCH serve's fit bisects 1 to 8 sessions (its round table's), its BATCH arena and step graphs counted, and its refusal gives the most that fit and the longest context of its count; a serve with BATCH knobs takes `--session_slots=max` or a count up to 8 (original BATCH: exactly 8). At the resolved count each BATCH program's draft walks are clamped to the sessions, and programs larger than the first that holds a whole step of every session are not prepared. A knob that serves one session (`--official_reference`; `--prefill_prefix_stable`, `--prefix_reuse_exact` or `--session_fork` without `--prefill_first` or `--prefill_order`) given without `--session_slots` takes one session and says so (`serve: <knob> serves one session...: --session_slots defaults to 1`); with an explicit count above 1, or max, it is refused, named. A PP5 serve of several sessions with any device draft (`--draft=dspark` or `--draft=hybrid`) and no explicit depth takes five flights. **Speed above saturation: the aggregate is shared.** PP5 saturates at about C4-C5 (one drawing session a flight; C4 to C8 aggregates prose 415 to 416, code 506 to 511, structured 806 to 812 tok/s) and TP4_EXL3 at about C8; above that the aggregate stays at the saturated rate and each session gets aggregate / C (PP5 prose about 26 tok/s a session at C16, 13 at C32), with TTFT growing with the decoders that share the cards. Sessions take their turns round robin, so none starves. Startup prints `session slots: max -> N of C tokens each; cards (free/budget MiB): ...` (with N = 1, only where one session would not fit under the one-session defaults or they refuse a given knob, such as `--tp_pipeline_overlap` without `--pipeline_steps`, also `(multi-session defaults kept: <reason>)`), and refuses when not even one session fits: the context is never shrunk. When the run's wide steps are wider than 1,024 rows and `--wide_rows=1024` would fit, the refusal says so and how many sessions it holds (TP4_A4NX on the 3.0 bpw map at 1M: `--wide_rows=1024 fits 1`), since the step arrays and graphs of the wider steps alone can decide the fit. Every serve start also prints `N session(s) fit at C tokens of context on this split; a shorter --context_tokens gives more` (with an explicit count, `; serving S (--session_slots)` before the advice; where a split's served bound holds the count, as TP4_PRO's 6 sessions and 1.5M session tokens do, the line ends `this GPU split serves at most N at this context (its served bound)` in place of the advice). TP4_EXL3 concurrency=multiple's BATCH set serves up to 8 sessions, so a serve with `--session_slots` above 8 runs the row's concurrency=balanced row (thin steps) and that line begins `concurrency=multiple:` and ends `; BATCH serves at most 8`; `--context_tokens=65536 --session_slots=8` runs BATCH as measured. A concurrency=balanced TP4_EXL3 serve (the default) whose thin fit resolves at most 8 sessions prints `concurrency=balanced: N session(s) fit with thin steps ...: the command runs again with it, to serve as many as BATCH fits (at least F)` and runs the same command again in the same process (exec, before any weight or Engram table loads) with concurrency=multiple's BATCH set, which serves as many sessions as it fits, up to 8, when that is at least F (the thin count, at least 2: `concurrency=balanced: BATCH serves M sessions (its floor F: ...)`), else the command runs again with thin steps; an explicit `--session_slots=1`, concurrency=single, explicit BATCH knobs or an explicit `--pipeline_steps` other than 1 keep thin steps with no rerun. The rerun's environment word `ANEMONE_CONCURRENCY_AUTO` is internal, bound to the process and cleared once read; set by hand it is refused. An explicit `--session_slots=N` or `--context_tokens` wins; with an explicit context, max is the most sessions at that context. **`--axes=off`** runs the raw engine defaults with nothing inserted (the pre-stage-3 no-axis behaviour, used by gates and references that pin their own argv); it refuses together with any axis flag. tp5, tp2_pp2_pro and tp2_single_single_pro have no table: without axis flags they keep their raw defaults, and any axis flag refuses there. An axis cannot silently replace your checkpoint.
 
 The sessions that fit on each of DeepSeek-V4.1-Flash's splits: [SERVING.md](models/deepseek_v41_flash/SERVING.md#axes-sessions-that-fit).
 
-A recipe may yield one of its knobs to the axis that owns it: the recipe's measured value runs wherever that axis's set of the row gives none. The PP5 multiple recipe yields its draft knobs this way, so its fixed policy 0 stays on every multiple row without focus=decode. Every TP4_PRO row that is not held runs the base (pipeline depth 2, as many serving slots as fit on serve), with the card order it pins (`--card_order=0,1,3,4,2`): the TP model needs the SM_120 PRO at stage 4, and the engine's default order 0,1,2,3,4 puts it at ordinal 2 on the reference workstation (TP4_EXL3 keeps its automatic CMP-only selector). Every TP4_EXL3 row that is not held runs THIN (single, balanced; a balanced serve whose thin fit resolves at most 8 sessions reruns with BATCH, which serves as many as it fits when that is at least the thin count and 2) or BATCH (multiple; on serve up to `--session_slots=8`, above it THIN), and focus=decode adds layer drafting on each of them. A declared cross-axis bound is applied at composition, and startup prints it after its key on the `axes from` line: a cap clamps a knob that another source sets above its bound (`--rows` caps the verified draft depth at rows - 1), and a floor raises one below what another source needs (on TP4_EXL3 BATCH, sharded draft rows need draft layers, so `--tp_draft_layers` is raised to 1: "--tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)"). AXES.md lists every row with an applied bound. Bounds act on the final values, explicit ones included, and change only inserted knobs: an explicit `--tp_draft_shards=1` keeps the raise and `--tp_draft_shards=0` removes it, and an explicit `--rows` caps an inserted depth at its own value less 1; the note then says "from the user". On TP4_EXL3 the draft's shards need the target head's and its tensor-parallel layers need the draft's shards, so two caps follow an explicit 0: `--tp_head_shards=0` lowers the inserted `--tp_draft_shards` to 0 ("--tp_draft_shards 1 -> 0 (bounded by --tp_head_shards=0 from the user)"), and a final `--tp_draft_shards` of 0, given or so lowered, lowers an inserted `--tp_draft_layers` to 0; a bound reads its bounding knob after that knob's own bounds, so the BATCH floor then raises nothing. An explicit bounded knob is never altered and is validated as usual. Known difference from a development build of 8 Nov 2026 (accepted at the stage 3 review, 9 Nov 2026): `generate` on TP4_EXL3 with category=balanced and concurrency=multiple takes no `--batch_step_us` price (a development build of 8 Nov 2026 inserted 19500), while serve's measured BATCH plan gets the CLI's own menu, and no generate speed is claimed. Category=code runs fixed policy 0 without a menu in both commands (per-split x3); a development build of 8 Nov 2026 did the same on code/multiple/decode, while on code/multiple ttft and prefill it ran batch_adaptive's menu.
+A recipe may yield one of its knobs to the axis that owns it: the recipe's measured value runs wherever that axis's set of the row gives none. The PP5 multiple recipe yields its draft knobs this way, so its fixed policy 0 stays on every multiple row without focus=decode. Every TP4_PRO row that is not held runs the base (pipeline depth 2, as many serving slots as fit on serve), with the card order it pins (`--card_order=0,1,3,4,2`): the TP model needs the SM_120 PRO at stage 4, and the engine's default order 0,1,2,3,4 puts it at ordinal 2 on the reference workstation (TP4_EXL3 keeps its automatic CMP-only selector). Every TP4_EXL3 row that is not held runs THIN (single, balanced; a balanced serve whose thin fit resolves at most 8 sessions reruns with BATCH, which serves as many as it fits when that is at least the thin count and 2) or BATCH (multiple; on serve up to `--session_slots=8`, above it THIN), and focus=decode adds layer drafting on each of them. A declared cross-axis bound is applied at composition, and startup prints it after its key on the `axes from` line: a cap clamps a knob that another source sets above its bound (`--rows` caps the verified draft depth at rows - 1), and a floor raises one below what another source needs (on TP4_EXL3 BATCH, sharded draft rows keep their draft layers, so `--tp_draft_layers` is raised to 1: "--tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)"). AXES.md lists every row with an applied bound. Bounds act on the final values, explicit ones included, and change only inserted knobs: an explicit `--tp_draft_shards=1` keeps the raise and `--tp_draft_shards=0` removes it, and an explicit `--rows` caps an inserted depth at its own value less 1; the note then says "from the user". On TP4_EXL3 the draft's shards need the target head's and its tensor-parallel layers need the draft's shards, so two caps follow an explicit 0: `--tp_head_shards=0` lowers the inserted `--tp_draft_shards` to 0 ("--tp_draft_shards 1 -> 0 (bounded by --tp_head_shards=0 from the user)"), and a final `--tp_draft_shards` of 0, given or so lowered, lowers an inserted `--tp_draft_layers` to 0; a bound reads its bounding knob after that knob's own bounds, so the BATCH floor then raises nothing. An explicit bounded knob is never altered and is validated as usual. Known difference from a development build of 8 Nov 2026 (accepted at the stage 3 review, 9 Nov 2026): `generate` on TP4_EXL3 with category=balanced and concurrency=multiple takes no `--batch_step_us` price (a development build of 8 Nov 2026 inserted 19500), while serve's measured BATCH plan gets the CLI's own menu, and no generate speed is claimed. Category=code runs fixed policy 0 without a menu in both commands (per-split x3); a development build of 8 Nov 2026 did the same on code/multiple/decode, while on code/multiple ttft and prefill it ran batch_adaptive's menu.
 
 DeepSeek-V4.1-Flash's split for original-weight single-user decode: [SERVING.md](models/deepseek_v41_flash/SERVING.md#axes-original-single-user-decode).
 
@@ -879,7 +964,7 @@ Use this within the named subsystem and retain a startup/result receipt when cha
 
 #### `--session_slots`
 
-**Type/range:** unsigned32 decimal scalar, or `max`; parser 1..1024 (SERVING_SLOTS_MOST); semantic values: 1..1024 and max. **Default:** max on serve: as many sessions of the context as the cards hold; on TP4_PRO at most 6 sessions and 1.5M session tokens in all (an explicit count above that is refused at startup, and so is a start whose first card keeps under 1280 MiB free after the arenas; RELEASE_NOTES.md's Limits) (the fit by bisection; parsing and its defaults see 8). On TP4_EXL3 and TP4_A4NX (since v0.0.10-beta) a concurrency=balanced serve (the default: no concurrency axis, or `--concurrency=balanced`) whose thin fit holds at most 8 sessions asks, before any thread, card or weight is opened, how many sessions the concurrency=multiple BATCH set fits (a forked child that runs the fit alone, at 2,048 and at 1,024 wide rows); where that is at least the thin count and 2, the command runs again once with that set and serves that many sessions (TP4_A4NX at 1M: 4 on BATCH at 2,048 rows; the 2.9 bpw map at 1M: BATCH fits none, so it stays one thin session). Where thin fits more than 8 sessions, the serve stays thin. A BATCH set the command's own knobs refuse (the BATCH row's `--prefill_order=3` with `--prefix_reuse_exact`, `--session_fork` or `--prefill_prefix_stable`) holds none: thin steps, no rerun. A late, failed or crashed fit oracle leads to the BATCH rerun all the same, which runs the command a third time with thin steps where BATCH is refused or holds fewer than its floor; a line says so at each step. **Commands:** serve. **Placement:** all placements/recipes.
+**Type/range:** unsigned32 decimal scalar, or `max`; parser 1..1024 (SERVING_SLOTS_MOST); semantic values: 1..1024 and max. **Default:** max on serve: as many sessions of the context as the cards hold; on TP4_PRO at most 6 sessions and 1.5M session tokens in all (an explicit count above that is refused at startup, and so is a start whose first card keeps under 1280 MiB free after the arenas; RELEASE_NOTES.md's Limits) (the fit by bisection; parsing and its defaults see 8). On TP4_EXL3 and TP4_A4NX (since v0.0.10-beta) a concurrency=balanced serve (the default: no concurrency axis, or `--concurrency=balanced`) whose thin fit holds at most 8 sessions asks, before any thread, card or weight is opened, how many sessions the concurrency=multiple BATCH set fits (a forked child that runs the fit alone, at 2,048 and at 1,024 wide rows); where that is at least the thin count and 2, the command runs again once with that set and serves that many sessions (TP4_A4NX at 1M: 4 on BATCH at 2,048 rows; the 2.9 bpw map at 1M: BATCH fits none, so it stays one thin session). Where thin fits more than 8 sessions, the serve stays thin. An explicit count from 2 to 8 that thin steps do not hold takes the same fit oracles before its refusal: where one holds the count (the set at 2,048 or 1,024 wide rows, then with the row's fallback knobs), the command runs again with it and serves the count (TP4_A4NX at 8 x 65,536 on the 3.0 bpw A4NX map: thin steps hold 5, BATCH with `--tp_draft_layers=0` 8); where none does, the refusal stands, after a line naming the best fit, its sessions and route. A BATCH set the command's own knobs refuse (the BATCH row's `--prefill_order=3` with `--prefix_reuse_exact`, `--session_fork` or `--prefill_prefix_stable`) holds none: thin steps, no rerun. A late, failed or crashed fit oracle leads to the BATCH rerun all the same, which runs the command a third time with thin steps where BATCH is refused or holds fewer than its floor; a line says so at each step. **Commands:** serve. **Placement:** all placements/recipes.
 
 **Mechanics.** Allocate this many independent active session slots. An explicit count the cards do not hold is refused before any load with the most that fit and the longest context of that count; a serve with BATCH knobs runs at most 8 (max: the fit's count up to 8; original BATCH exactly 8).
 
@@ -943,9 +1028,9 @@ Use this within the named subsystem and retain a startup/result receipt when cha
 
 **Type/range:** text/enum; <=4096-byte statements joined by semicolon+space: <units>: card <c> or experts kept: <units>: <n>. **Default:** automatic fill **Commands:** load, generate, serve. **Placement:** all placements/recipes.
 
-**Mechanics.** Override PP5 unit placement.
+**Mechanics.** Override the pipeline splits' (PP5, PP5_A4NX) unit placement.
 
-**Use and interactions.** PP5 only. Units are embedding/vision/head/draft head or layers a..b, c (up to16 ranges/statement); exact spaces required. Each stage must be assigned once, ranges must exist in order, card indices and kept counts must fit, and card budgets may not be exceeded (placement.h:16..35). Admission: G0.
+**Use and interactions.** PP5 and PP5_A4NX only. Units are embedding/vision/head/draft head or layers a..b, c (up to16 ranges/statement); exact spaces required. Each stage must be assigned once, ranges must exist in order, card indices and kept counts must fit, and card budgets may not be exceeded (placement.h:16..35). Admission: G0.
 
 **Precision class:** order-changing. **Four-axis mapping:** Category: orthogonal to content. Exactness: preserve the selected recipe subject to the stated cache/layout/diagnostic gates. Concurrency: resource/namespace policy, not an automatic single/multiple choice. Focus: operational startup, capacity, cache or observation as described. Shipped resolver writes: `original_pp_depth8`: `vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4` (all/generate); `original_pp_depth5`: `vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts the pinned card layout in section 9.7 for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
@@ -1373,7 +1458,7 @@ Native help describes the selected path as: `--prefill_decode_rounds=1..64 (ordi
 
 **Use and interactions.** The measured output-stability recipe is `--prefill_prompt_chunks=1 --prefill_first=0 --prefill_order=0` on TP4_EXL3 BF16 BATCH. It removes the observed transition where prompt position 128 enters BATCH48 and the next FULL128 chunk starts at 129, selecting different reduction forms. The guard is a scheduling change with no model/kernel/arithmetic change; it is not the rejected `--tp_batch_invariant` arithmetic prototype. Other placements/shapes receive no new identity or cost qualification from these measurements.
 
-**TP THIN (7 Dec 2026).** Without reserved prefill (`--prefill_order=0`, `--prefill_first=0` and no decode cap, THIN's defaults), a decoders' THIN step at 0 took a prompt's FULL/WIDE chunk rows and ran them in the 8-row thin program's forms rather than the chunk's, so a prompt admitted beside decoding sessions parted from its solo text (TP4_A4NX at 65,536 tokens; in R&D, an R&D build on a 3.0 bpw A4NX map this release does not load, 5 thin sessions: 6/6 late streams diverged, 10/10 admitted at once matched; on the release branch's pre-fix executable, the 2.2 bpw map at 42 thin sessions with `--tp_parallel_launch=1`: 2 of 16 streams sent 3 s apart matched at 0, 16 of 16 at 1; BATCH 48/48). At 1 a chunk-ready prompt's next step is its own chunk: chunks take turns by owner, no prompt waits for another to finish, and a prompt's last rows and logits row still share thin steps with the decoders. The host test `prefill_interleave_test` gives each row the value of its program's form and parts from solo at 0, keeping solo bits at 1.
+**TP THIN (7 Dec 2026).** Without reserved prefill (`--prefill_order=0`, `--prefill_first=0` and no decode cap, THIN's defaults), a decoders' THIN step at 0 took a prompt's FULL/WIDE chunk rows and ran them in the 8-row thin program's forms rather than the chunk's, so a prompt admitted beside decoding sessions parted from its solo text (TP4_A4NX at 65,536 tokens; in R&D, an R&D build on the 3.0 bpw A4NX map, which v0.0.10-beta does not load, 5 thin sessions: 6/6 late streams diverged, 10/10 admitted at once matched; on v0.0.10-beta's pre-fix executable, the 2.2 bpw map at 42 thin sessions with `--tp_parallel_launch=1`: 2 of 16 streams sent 3 s apart matched at 0, 16 of 16 at 1; BATCH 48/48). At 1 a chunk-ready prompt's next step is its own chunk: chunks take turns by owner, no prompt waits for another to finish, and a prompt's last rows and logits row still share thin steps with the decoders. The host test `prefill_interleave_test` gives each row the value of its program's form and parts from solo at 0, keeping solo bits at 1.
 
 **TP THIN measured (7 Dec 2026, R&D builds, the same build at 1 and, in brackets, 0).** On the 3.0 bpw map (5 thin sessions), 16 of 16 streams sent 3 s apart equal to solo at 1 (2 of 16), among them all 6 admitted late and all 8 overlapping a decoding session, the single-session control's text equal at 227.8 tok/s (228.8), late streams' first token 28-35 s (41-59 s), overlapping 1.4-1.6 s (2.4-11.9 s). Cost, Fraser T=0 streams of 2,048 tokens, tokens over the batch's wall from its first send (the median of 3 batches sent at once, the mean of 2 sent 3 s apart), with the 90th-percentile first token over their streams: on the 3.0 bpw map, C4 at once 206.4 tok/s (206.6), 5.49 s (5.46 s); C5 at once 205.4 (205.5), 6.87 s (6.81 s); C4 sent 3 s apart 206.0 (179.1), 1.56 s (8.96 s), 8/8 equal to solo (2/8); on the 2.2 bpw map with `--card_memory_kept_free_mib=1024` (40 thin sessions, every step graph kept), C8 at once 216.5 (216.5), 10.47 s (10.41 s), 24/24 equal (24/24); C8 sent 3 s apart 216.2 (178.9), 1.70 s (16.23 s), 16/16 (2/16); single sessions 8/8 equal at 0 and 1 on both maps.
 
@@ -1465,6 +1550,19 @@ Use this in a controlled proposal/verification experiment; retain a fixed-policy
 **Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
 **Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
+
+
+<a id="knob-draft_lone_fixed"></a>
+
+#### `--draft_lone_fixed`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** generate, serve. **Placement:** the splits whose several sessions take the rate draft objective (TP4_EXL3, TP4_A4NX), thin steps, no `--draft_policy`.
+
+**Mechanics.** Several sessions draft at the rate objective (the most tokens a microsecond, about 4.0 tokens a step at Fraser C1); one session at the fixed depth (about 4.7). With 1, a step whose only live command is one session's drafts at the fixed depth, as a one-session serve does; 0 keeps the rate objective whatever the live sessions. Each step's make-up counts the live commands, so a command that arrives changes the next step: the step in flight ends as planned (at most its draft rows), and the arriving prompt takes the next step's rows as before (no head-of-line blocking). BATCH keeps its own step plan (its measured step costs), and an explicit `--draft_policy` its own policy.
+
+**Precision class:** draft-only: the verified tokens are the target's at any depth. **Four-axis mapping:** Concurrency: balanced (thin steps of several sessions); no axis row inserts it (a default). Focus: decode.
+
+**Measured effect.** An R&D build, TP4_A4NX on the 2.2 bpw map at 64K, 8 sessions on thin steps (`--pipeline_steps=2`), 6 December 2026: Fraser C1 273.2 tok/s at 4.70 tokens a step (248.1 at 3.76 with `--draft_lone_fixed=0`), C8 214.4 tok/s in all (216.4; batches 214.0-218.4 against 215.1-217.9); T=0 texts equal with and without it (10/10, C1 and C4). Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`lone_session`, `proposals_taken`) and `source/engine/cli/cli_options.c` (`draft_lone_fixed_applied`).
 
 
 <a id="knob-speculative"></a>
@@ -1792,6 +1890,21 @@ collective waits for a card not yet enqueued, the exchange's deadline trap (befo
 
 Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
 
+<a id="knob-tp_pipeline_timer_slack"></a>
+
+#### `--tp_pipeline_timer_slack`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP placements at `--pipeline_steps` 2 or more (TP4_FITQ's single and balanced rows; `--tp_pipeline_overlap`'s TP4_PRO workers); inert in BATCH, at depth 1 and on PP.
+
+**Mechanics.** 1: the TP group coordinator (THIN at `--pipeline_steps` 2 or more) and `--tp_pipeline_overlap`'s
+workers sleep with the card workers' 1 us timer slack, so their polls of a card's wait see a step's end on time;
+0 keeps the process's 50 us. The same launches and the same bits either way.
+
+**Use and interactions.** The default on every axis; 0 is the fallback. Measured on an R&D build, TP4_FITQ's single
+row at
+65,536 tokens (7 Dec 2026, C1, ABBA): 268.60 -> 268.98 tok/s (17.575 -> 17.554 ms/step), the first token
+1405.9 -> 1402.5 ms, texts identical. Admission: G0; T.
+
 **Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
 **Measured effect.** Measured through this knob on the release branch's pre-fix executable, whose startup did not start the launchers by itself (7 Dec 2026): TP4_A4NX's 2.2 bpw map at 65,536 tokens with `--session_slots=max` (42 thin sessions, card 0's step graphs full, its later segments eager), Fraser T=0: at 1 it served 8 single-session requests and two batches of 8 sent 3 s apart without the exchange's deadline trap that stopped 0 at its first request, and the 8 single-session texts equal the same executable's with every step graph kept (40 sessions, `--card_memory_kept_free_mib=1024`), 8 of 8. Since v0.0.10-beta the startup starts the launchers itself whenever a TP split runs segments eager. Source: `source/engine/cli/cli_options.c` and `cli_engine_start.c`.
@@ -1917,7 +2030,7 @@ Use this to compare a specific numerical form against a pinned control. A matchi
 
 **Mechanics.** Choose admitted startup numerical policy.
 
-**Use and interactions.** Explicit exact refuses relaxed CMP order; relaxed/fast default to relaxed CMP order only for PP5. TP placements retain reference CMP order and refuse explicit relaxed. Exact is admitted only for PP5, TP4_PRO and TP4_EXL3; TP4_A4NX defaults to relaxed. Admission: G0.
+**Use and interactions.** Explicit exact refuses relaxed CMP order; relaxed/fast default to relaxed CMP order only for PP5. TP placements retain reference CMP order and refuse explicit relaxed. Exact is admitted only for PP5, PP5_A4NX, TP4_PRO and TP4_EXL3; TP4_A4NX and TP4_FITQ default to relaxed. Admission: G0.
 
 **Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `relaxed` (all/generate); `batch_adaptive`: `relaxed` (all/generate); `batch_session`: `relaxed` (all/generate); `thin_fixed`: `relaxed` (all/generate); `batch_compromise`: `relaxed` (all/generate); `original_tp_serial2`: `exact` (all/generate); `original_pp_depth8`: `exact` (all/generate); `original_pp_depth5`: `exact` (all/generate); `thin_full_layers`: `relaxed` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `exact` for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
@@ -1928,11 +2041,11 @@ Use this to compare a specific numerical form against a pinned control. A matchi
 
 #### `--placement`
 
-**Type/range:** text/enum; pp5 / tp4_pro / tp4_exl3 / tp4_a4nx / tp2_pp2_pro / tp2_single_single_pro. **Default:** pp5 **Commands:** load, generate, serve. **Placement:** all placements/recipes.
+**Type/range:** text/enum; pp5 / tp4_pro / tp4_exl3 / tp4_a4nx / tp4_fitq / pp5_a4nx / tp2_pp2_pro / tp2_single_single_pro. **Default:** pp5 **Commands:** load, generate, serve. **Placement:** all placements/recipes.
 
 **Mechanics.** Choose prepared weight/state placement.
 
-**Use and interactions.** tp5 parses in policy helper but is refused by admission. PP5 permits layout; TP layouts refuse it. Native PRO output depends on its layers. `tp4_a4nx` runs TP4_EXL3's engine on an A4NX map alone (section 3.4): lossy against the 2.9 bpw map, `--exl3_tc_form=1` and relaxed numerics its defaults, no exact recipe. Admission: G0.
+**Use and interactions.** tp5 parses in policy helper but is refused by admission. PP5 and PP5_A4NX permit layout; TP layouts refuse it. Native PRO output depends on its layers. `tp4_a4nx` runs TP4_EXL3's engine on an A4NX map alone (section 3.4): lossy against the 2.9 bpw map, `--exl3_tc_form=1` and relaxed numerics its defaults, no exact recipe. `tp4_fitq` (R&D) does the same on a FITQ map alone, with `--exl3_tc_moe=1`. `pp5_a4nx` runs PP5's pipeline over a hybrid A4NX map (section 3.4): lossy, `--exl3_tc_form=1` its default. Admission: G0.
 
 **Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `tp4_exl3` (all/generate); `batch_adaptive`: `tp4_exl3` (all/generate); `batch_session`: `tp4_exl3` (all/generate); `thin_fixed`: `tp4_exl3` (all/generate); `batch_compromise`: `tp4_exl3` (all/generate); `original_tp_serial2`: `tp4_pro` (all/generate); `original_pp_depth8`: `pp5` (all/generate); `original_pp_depth5`: `pp5` (all/generate); `thin_full_layers`: `tp4_exl3` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `pp5` for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
@@ -2725,7 +2838,7 @@ Only the old-name column is retained for migration lookup. Headings, assignments
 
 `CUDA_DEVICE_ORDER` belongs to the CUDA driver, and the engine leaves it as it is: the engine numbers the cards by PCI address (domain, bus, device) itself, so `--card_order` and `--layout` name the same cards whatever the variable says. Earlier releases numbered them as the driver does, fastest first by default, which made the RTX PRO 6000 card 0 and refused a PP5 start with `not even one session ... fits`. The engine renumbers the visible cards by PCI address and ignores the order of a `CUDA_VISIBLE_DEVICES` list too: `--card_order` orders the cards, and when the engine's numbering differs from the driver's, startup prints one line, `cards: numbered by PCI address, not in the driver's order: cards 0 to N-1 are its ordinals ...`. Which cards a `CUDA_VISIBLE_DEVICES` list of ordinals selects is still read in the driver's numbering, fastest first unless `CUDA_DEVICE_ORDER=PCI_BUS_ID`: give such a list with that setting, or name the cards by UUID.
 
-The production source has exactly four literal `getenv` names. They are diagnostic interfaces; there is no environment-based alternative spelling for every CLI knob. The scan receipt is getenv_locations.txt. Presence tests count even an empty value or string0 as enabled. No engine default reads a user key from an environment variable; `ANEMONE_API_KEY` in this manual belongs to HTTP clients.
+The production source has exactly six literal `getenv` diagnostic names (the four below the renaming table, `DIAG_MOE_STATS` and `DIAG_MOE_ROWS`). They are diagnostic interfaces; there is no environment-based alternative spelling for every CLI knob. The scan receipt is getenv_locations.txt. Presence tests count even an empty value or string0 as enabled. No engine default reads a user key from an environment variable; `ANEMONE_API_KEY` in this manual belongs to HTTP clients.
 
 <a id="knob-diag_state_digests"></a>
 
@@ -2739,6 +2852,28 @@ DIAG_STATE_DIGESTS=1 anemone generate --placement=tp4_exl3 --numerics=relaxed --
 ```
 
 Check: `env_DIAG_STATE_DIGESTS` — environment supplied and argv parsed; diagnostic computation was not executed. Receipt: examples.json.
+
+<a id="knob-diag_moe_stats"></a>
+
+#### `DIAG_MOE_STATS`
+
+**Type/range/default:** a file path; absent by default. **Mechanics/use:** generate, capture and serve, on a TP4 split whose routed experts run the tensor-core MoE (`--exl3_tc_moe=1`: TP4_EXL3, TP4_A4NX, TP4_FITQ). The plan reserves each card's sums of every layer (about 354 MB a card) and every prefill call of more than 64 rows adds, per routed pair, its route weight squared times each rotated input squared to its expert's sums: the gate/up input (the hidden row times the gate's signs, then H128) and the down input (the card's slice of the intermediate). The sums are zeroed behind the engine's start and written to the path behind the generation (serve: behind the requests, once a signal stops the server), card by card (`exl3_tcp_stats_words` floats a layer: `source/engine/library/exl3/exl3_tc_records.h`). `tools/models/deepseek_v41_flash/convert/fitq_moe_stats.py` reads the file: its spread report and error budget, and the column weights of `fitq_encode.py --stats` (MODEL_DATA.md). **Precision and axes:** observation only: the step's own launches and their bits are unchanged, one more launch behind each prefill call's last; no axis sets it. **Measured effect:** none claimed (a diagnostic; its atomics add time to prefill). Source: `source/engine/library/exl3/kernel_exl3_tcp_moe.cuh` (`exl3_tcp_stats`), `source/models/deepseek_v41_flash/plan/ds41f_state_dump.c`.
+
+
+```sh
+DIAG_MOE_STATS=calib.f32 anemone generate --placement=tp4_fitq --context_tokens=65536 --generated_tokens=16 calib.json tokenizer.bin fitq.exl3map
+```
+
+<a id="knob-diag_moe_rows"></a>
+
+#### `DIAG_MOE_ROWS`
+
+**Type/range/default:** a list of decoder layers, `l0,l1,...`, then optionally `:slots`; absent by default; read only with `DIAG_MOE_STATS`. **Mechanics/use:** TP4 rank r records the prefill rows of the list's layers r, r + 4, r + 8, ...: the same launch behind each prefill call claims a slot a live row (65,536 slots a rank without `:slots`, about 674 MB reserved; `:slots` sets the rank's count, 10,288 bytes a slot; shared evenly by its layers, the rows past them dropped) and copies its FFN input (bfloat16, the hidden width) and its routes (expert, route weight). Each layer's rows go behind the generation to `<DIAG_MOE_STATS path>.layer<l>` (`exl3_tcp_row_bytes` a row, any order: `source/engine/library/exl3/exl3_tc_records.h`). `tools/models/deepseek_v41_flash/convert/fitq_ldlq.py --rows <layer>:<file>` forms each expert's input Hessians from them (MODEL_DATA.md). Only prefill calls on the wide path are recorded, and the decoder layers (20 on) of a prompt's front steps never run: a prompt within its cone and margin, with `--prefill_margin=3967 --prefill_cone_skip=0` (about 6,000 tokens), runs every row through every layer; longer calibration text goes in several such prompts: requests to one `serve` (its rows written at its stop) load the map once for all of them. SIGUSR1 to that `serve` writes the sums and rows so far without a stop, at the engine's next idle point (no request running; requests that arrive meanwhile wait), to `<path>.dump<n>` and `<path>.dump<n>.layer<l>` (n from 1), zeroes them, then creates the empty marker `<path>.dump<n>.done` (a line `moe dump <n>: ...` on stderr either way): a script renames the files once the marker exists, so one `serve` takes a whole corpus in arena-sized rounds. **Precision and axes:** observation only, as `DIAG_MOE_STATS`. **Measured effect:** none claimed. Source: as `DIAG_MOE_STATS`.
+
+
+```sh
+DIAG_MOE_STATS=calib.f32 DIAG_MOE_ROWS=$(seq -s, 0 39) anemone generate --placement=tp4_fitq --context_tokens=65536 --prefill_margin=3967 --prefill_cone_skip=0 --generated_tokens=4 calib_1.json tokenizer.bin fitq.exl3map
+```
 
 #### Test and measurement programs are separate executables
 
@@ -2822,6 +2957,24 @@ anemone capture --placement=tp4_exl3 --capture_rows=6 \
   OUT of another plan, a key listed twice and a set or case folder that is a link (nothing is removed through one) are
   refused. The scorer refuses a capture that has not finished every planned case, a case listed twice and a golden
   whose `MANIFEST.json` is not the one captured.
+- **Reduced on the cards: `--capture_store=topk64|scores`.** Instead of writing every row, the cards that hold the
+  head's parts reduce each landed row in place after the step (kernel_capture_score: the part's largest logit, its
+  sums in double, its top 64 or the reference's tokens' logits) and the host combines the parts in double:
+  `topk64` writes each case's `topk64.bin` in golden_score.py's compact layout (top 64 tokens and log probabilities,
+  logsumexp, the scored token's log probability, the top-1 margin, the tail), 800 bytes a position, not 517,120;
+  `scores` with `--capture_reference=REF` (a `topk64` capture, or any folder of `cases/<set>/<id>/topk64.bin` with
+  the case's `prompt_ids.json` and `token_ids.json`) writes `scores.bin`, each position's KL against REF's row over
+  its top 64 and tail bucket (score_compact's, before its clamp at 0), the scored token's NLL, logsumexp and both
+  top 1s, and adds `kl_sum`, `nll_sum` and `top1_equal` to the case's `cases.jsonl` line. Each case's
+  `metadata.json` names the store and its file's SHA-256 (`logits_sha256` null; `reference_sha256` for scores). The
+  witnesses are the same. `scores` needs `--capture_rows` below the thin program's rows (its input goes up to a row
+  the step did not land), so it is not for the exact PP5 route; `topk64` is.
+
+```sh
+anemone capture --capture_store=topk64 ... --capture_out=REF TABLES PACK            # the reference, once
+anemone capture --capture_store=scores --capture_reference=REF ... --capture_out=OUT TABLES MAP
+```
+
 - **Scope:** one session, cold prompts (no prefix reuse, fork or snapshot), T=0 heads; not BATCH heads, not the
   offloaded head, not a speed measurement. The record's NLL, perplexity and top-1 agreement weight every position
   equally (tools/golden_score.md).
@@ -2947,6 +3100,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | Knob | Context | Availability |
 | --- | --- | --- |
 | [`--adopt`](#knob-adopt-replicate) | replicate | main |
+| [`--a4nx_decode_pointer_steps`](models/deepseek_v41_flash/SERVING.md#knob-a4nx_decode_pointer_steps) | main CLI | main |
 | [`--attention_pool_fp4`](models/deepseek_v41_flash/SERVING.md#knob-attention_pool_fp4) | main CLI | main |
 | [`--batch_context_slabs`](models/deepseek_v41_flash/SERVING.md#knob-batch_context_slabs) | main CLI | main |
 | [`--batch_core_once`](models/deepseek_v41_flash/SERVING.md#knob-batch_core_once) | main CLI | main |
@@ -2980,6 +3134,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--draft_block`](#knob-draft_block) | main CLI | main |
 | [`--draft_calibration`](#knob-draft_calibration) | main CLI | main |
 | [`--draft_learned_acceptance`](#knob-draft_learned_acceptance) | main CLI | main |
+| [`--draft_lone_fixed`](#knob-draft_lone_fixed) | main CLI | main |
 | [`--draft_policy`](#knob-draft_policy) | main CLI | main |
 | [`--draft_positions`](#knob-draft_positions) | main CLI | main |
 | [`--draft_probe_rounds`](#knob-draft_probe_rounds) | main CLI | main |
@@ -3003,6 +3158,11 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--exl3_tc_product_blocks`](models/deepseek_v41_flash/SERVING.md#knob-exl3_tc_product_blocks) | main CLI | main |
 | [`--exl3_tcp_two_blocks`](models/deepseek_v41_flash/SERVING.md#knob-exl3_tcp_two_blocks) | main CLI | main |
 | [`--exl3_wide_entry`](models/deepseek_v41_flash/SERVING.md#knob-exl3_wide_entry) | main CLI | main |
+| [`--fitq_decode_k_order`](models/deepseek_v41_flash/SERVING.md#knob-fitq_decode_k_order) | main CLI | main |
+| [`--fitq_decode_pointer_passes`](models/deepseek_v41_flash/SERVING.md#knob-fitq_decode_pointer_passes) | main CLI | main |
+| [`--fitq_decode_two_blocks`](models/deepseek_v41_flash/SERVING.md#knob-fitq_decode_two_blocks) | main CLI | main |
+| [`--fitq_prefill_row_sums`](models/deepseek_v41_flash/SERVING.md#knob-fitq_prefill_row_sums) | main CLI | main |
+| [`--fitq_shared_operand_rows`](models/deepseek_v41_flash/SERVING.md#knob-fitq_shared_operand_rows) | main CLI | main |
 | [`--floor_gib`](#knob-floor_gib-replicate) | replicate | main |
 | [`--focus`](#knob-focus) | main CLI | main |
 | [`--format`](#knob-format-stats) | stats | main |
@@ -3078,6 +3238,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--reader_threads_per_copy`](#knob-reader_threads_per_copy) | main CLI | main |
 | [`--reasoning_effort`](#knob-reasoning_effort) | main CLI | main |
 | [`--rows`](#knob-rows) | main CLI | main |
+| [`--sampler_top_k_single`](models/deepseek_v41_flash/SERVING.md#knob-sampler_top_k_single) | main CLI | main |
 | [`--seed`](#knob-seed) | main CLI | main |
 | [`--session_directory`](#knob-session_directory) | main CLI | main |
 | [`--session_fork`](#knob-session_fork) | main CLI | main |
@@ -3128,6 +3289,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--tp_parallel_launch`](#knob-tp_parallel_launch) | main CLI | main |
 | [`--tp_piece_rings`](models/deepseek_v41_flash/SERVING.md#knob-tp_piece_rings) | main CLI | main |
 | [`--tp_pipeline_overlap`](#knob-tp_pipeline_overlap) | main CLI | main |
+| [`--tp_pipeline_timer_slack`](#knob-tp_pipeline_timer_slack) | main CLI | main |
 | [`--tp_pool_chunk`](models/deepseek_v41_flash/SERVING.md#knob-tp_pool_chunk) | main CLI | main |
 | [`--tp_pool_gather`](models/deepseek_v41_flash/SERVING.md#knob-tp_pool_gather) | main CLI | main |
 | [`--tp_queries_piece`](models/deepseek_v41_flash/SERVING.md#knob-tp_queries_piece) | main CLI | main |
@@ -3151,3 +3313,5 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`DIAG_DRAFT_SKIP_FFN`](models/deepseek_v41_flash/SERVING.md#knob-diag_draft_skip_ffn) | environment | main diagnostic |
 | [`DIAG_DRAFT_STAGES`](models/deepseek_v41_flash/SERVING.md#knob-diag_draft_stages) | environment | main diagnostic |
 | [`DIAG_STATE_DIGESTS`](#knob-diag_state_digests) | environment | main diagnostic |
+| [`DIAG_MOE_STATS`](#knob-diag_moe_stats) | environment | main diagnostic |
+| [`DIAG_MOE_ROWS`](#knob-diag_moe_rows) | environment | main diagnostic |

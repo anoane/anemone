@@ -1,0 +1,15 @@
+# tools/convert/fixtures/a4nx_encode.txt: written by its reference test's --write (make encoder_fixtures)
+a4nx exact bits_x2 6 bell 1 tiles	e6675f0db52cc8d3be398fd71f82adef3b8d2aee7eb213401f67bb275cda10ef
+a4nx exact bits_x2 6 ties 1 tiles	df4469e40b3f169d20038bac0278462694e9619cdfb166af669695478ed0bf24
+a4nx exact bits_x2 5 bell 1 tiles	cd99f3af5554cd5535e030dfafedaaa87fcb8886647570293b3822036d0dd272
+a4nx beam 32 bits_x2 4 bell 2 tiles	6ea16317865f2396da1d3f4a5e808c057258438ce21f36748609f86ac9739ef0
+a4nx beam 32 bits_x2 4 ties 1 tiles	8c33a0e7ae2e99394c8092cdafb3d2533fe0a9dd66d3fb575b8c0a643fbf3473
+a4nx beam 192 bits_x2 4 bell 2 tiles	e3726d9906e1af0bc0a212348f96bad9c716bc79e75c415d6348b7fe263afb0f
+a4nx beam 192 bits_x2 4 ties 1 tiles	8c33a0e7ae2e99394c8092cdafb3d2533fe0a9dd66d3fb575b8c0a643fbf3473
+a4nx beam 32 bits_x2 5 bell 2 tiles	8de4991b1827113325e7b193d490ae6bcb61301282834a73227509b7c83f8aca
+a4nx beam 32 bits_x2 5 ties 1 tiles	54e97435a099b39c9505f545166aa4643bde8480b7cff1c7b063d1f6e2d10877
+a4nx beam 160 bits_x2 5 bell 2 tiles	8e080b2b95a19a544d76dd8b67a594e302b4c2c3b7e1431ae43e89f8ee892597
+a4nx beam 160 bits_x2 5 ties 1 tiles	07043edb1773f0b35e2a7b18d0c8b67746b22c167a4d46c759385468ae45301e
+a4nx beam 192 bits_x2 5 bell 2 tiles	bf6551c9d6291451a2e32ea23346db7b3c423915718a499683ccffd1deaad355
+a4nx tile targets of 16 x 16 bell weights times 1/4	198fc25fce5393307d6ebd7614f4f91440400966ee6554a6221521351f66c505
+a4nx target units of 64 bell values times 16	0dc636a255e81f594d87894d12b1eacc99b04f0a004978e3cef8162094f88cc8

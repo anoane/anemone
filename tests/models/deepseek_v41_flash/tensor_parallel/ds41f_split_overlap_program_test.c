@@ -7,7 +7,12 @@
  * its pipeline (mode 5: the attention in halves, a layer's last sums beside the next layer's first half, as a side
  * run in place of the copies' own runs on the main run; every side run resumed and joined once), and its 2,048-row
  * programs (halves of 1,024 rows, a wide launch each), and without TP draft layers (the window kernel then prepared
- * for chunk_core's window writes on every card). */
+ * for chunk_core's window writes on every card). On the hybrid map (the 3.0 bpw A4NX delta pack's layout: 7 original
+ * layers, 27 split layers of w1 and w3 at K2.5 and w2 at K3), with the joint down mode at 2,048 rows, every card's thin
+ * program runs each original layer's routed experts by the original narrow kernels and each other layer's on the TC
+ * MoE (a split layer's by the _dk3 operands), its wide and full programs (the wide one's walk: layers 0 to 20's
+ * front) each original layer's halves by the ordered wide kernels and each split layer's prefill call by the _dk3 down
+ * rows. */
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -69,6 +74,14 @@ static bool index_span; /* --tp_index_span=1 for the next programs_prepare */
 static bool balance_weighted; /* --tp_gather_balance=3 for the next programs_prepare */
 static uint32_t skinny_bf16; /* --dense_skinny_bf16 for the next programs_prepare */
 static bool core_compact_halves; /* --tp_core_compact_halves=1 for the next programs_prepare */
+static bool
+	hybrid; /* the hybrid map (DS41F_TEST_MODEL_V41_CHANGE_HYBRID) for the next programs_prepare */
+/* the hybrid map's original layers and split layers (ds41f_test_pack.c), and those a wide program's walk takes (layers
+ * 0 to 19 and layer 20's front: 9 original; 0-8 and 10-19 split) */
+#define HYBRID_ORIGINAL_LAYERS 7u
+#define HYBRID_SPLIT_LAYERS 27u
+#define HYBRID_WIDE_ORIGINAL_LAYERS 1u
+#define HYBRID_WIDE_SPLIT_LAYERS 19u
 /* --tp_core_compact_halves=1: a split layer's two halves' tp2_join copies of the core values into wo_a's rows less */
 #define CORE_COMPACT_LAYER_LAUNCHES 2u
 /* --tp_queries_piece=1: a 1,024-row half's span queries less its piece's, and wq_b's heads copy into the full rows */
@@ -103,12 +116,35 @@ static void branches(const struct execution_program *program,
 			marks[card][program->cards[card].launches[index].branch]++;
 }
 
+/* The launches of card's part of program whose kernel's function name starts with prefix */
+static uint32_t named_launches(const struct execution_program *program,
+			       uint32_t card, const char *prefix)
+{
+	uint32_t count = 0;
+	for (uint32_t index = 0; index < program->cards[card].launch_count;
+	     index++) {
+		struct test_host_memory_backend_kernel kernel;
+		count += test_host_memory_backend_kernel_of(
+				 card,
+				 program->cards[card].launches[index].kernel,
+				 &kernel) &&
+					 strncmp(kernel.function_name, prefix,
+						 strlen(prefix)) == 0 ?
+				 1u :
+				 0u;
+	}
+	return count;
+}
+
 static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 			     uint32_t wide_rows,
 			     struct execution_program *programs[SPLIT_PROGRAMS])
 {
 	struct pack_record *pack = NULL;
-	const struct ds41f_test_model_v41_change change = { .kind = DS41F_TEST_MODEL_V41_CHANGE_EXL3 };
+	const struct ds41f_test_model_v41_change change = {
+		.kind = hybrid ? DS41F_TEST_MODEL_V41_CHANGE_HYBRID :
+				 DS41F_TEST_MODEL_V41_CHANGE_EXL3
+	};
 	if (ds41f_test_model_v41_draft_pack_open(change, &pack) != STATUS_OK) {
 		printf("split_overlap_program_test: the fixture did not open\n");
 		return false;
@@ -879,7 +915,86 @@ int main(void)
 				       joint_widest[index]->cards[card].launch_count,
 			       "gather_balance and pool_chunk: fewer launches on every card");
 		}
+	/* the hybrid map against the EXL3 map, the same recipe (joint down, 2,048 rows, the copy-engine rings) */
+	struct execution_program *hybrid_exl3[SPLIT_PROGRAMS] = { 0 },
+				 *hybrid_map[SPLIT_PROGRAMS] = { 0 };
+	draft_layers = true;
+	const bool exl3_prepared =
+		programs_prepare(DS41F_SPLIT_JOINT_DOWN, rings, true,
+				 SPLIT_WIDEST_ROWS, hybrid_exl3);
+	hybrid = true;
+	const bool hybrid_prepared =
+		exl3_prepared &&
+		programs_prepare(DS41F_SPLIT_JOINT_DOWN, rings, true,
+				 SPLIT_WIDEST_ROWS, hybrid_map);
+	hybrid = false;
+	expect(hybrid_prepared,
+	       "the hybrid map's thin, wide and full programs prepare and the driver takes them");
+	for (uint32_t card = 0; hybrid_prepared && card < SPLIT_CARDS; card++) {
+		const struct execution_program *const thin = hybrid_map[0],
+						      *const exl3_thin =
+							      hybrid_exl3[0];
+		expect(named_launches(thin, card, "expert_gate_up_") ==
+				       named_launches(exl3_thin, card,
+						      "expert_gate_up_") +
+					       HYBRID_ORIGINAL_LAYERS &&
+			       named_launches(exl3_thin, card,
+					      "exl3_tc_operands_short") ==
+				       named_launches(thin, card,
+						      "exl3_tc_operands_short") +
+					       HYBRID_ORIGINAL_LAYERS &&
+			       named_launches(thin, card,
+					      "exl3_tc_operands_short_dk3") ==
+				       HYBRID_SPLIT_LAYERS &&
+			       named_launches(exl3_thin, card,
+					      "exl3_tc_operands_short_d") == 0,
+		       "the hybrid thin program: the original layers' routed experts the original kernels, the split "
+		       "layers' the _dk3 operands");
+		for (uint32_t index = 1; index < SPLIT_PROGRAMS; index++) {
+			const uint32_t original_layers =
+				index == SPLIT_FULL ?
+					HYBRID_ORIGINAL_LAYERS :
+					HYBRID_WIDE_ORIGINAL_LAYERS;
+			const uint32_t split_layers =
+				index == SPLIT_FULL ? HYBRID_SPLIT_LAYERS :
+						      HYBRID_WIDE_SPLIT_LAYERS;
+			expect(named_launches(hybrid_map[index], card,
+					      "expert_ordered_wide_gate_up") ==
+					       named_launches(
+						       hybrid_exl3[index], card,
+						       "expert_ordered_wide_gate_up") +
+						       original_layers *
+							       SPLIT_HALVES &&
+				       named_launches(hybrid_map[index], card,
+						      "exl3_tcp_down_") ==
+					       named_launches(
+						       hybrid_exl3[index], card,
+						       "exl3_tcp_down_") -
+						       original_layers &&
+				       named_launches(hybrid_map[index], card,
+						      "exl3_tcp_down_i640_dk3") +
+						       named_launches(
+							       hybrid_map[index],
+							       card,
+							       "exl3_tcp_down_i512_dk3") ==
+					       split_layers,
+			       "the hybrid wide and full programs: the original layers' halves by the ordered wide "
+			       "kernels, no prefill TC call; the split layers' prefill calls by the _dk3 down rows");
+		}
+		printf("hybrid card %" PRIu32 ": thin launches %" PRIu32
+		       " -> %" PRIu32 ", wide %" PRIu32 " -> %" PRIu32
+		       ", split down rows %" PRIu32 "\n",
+		       card, exl3_thin->cards[card].launch_count,
+		       thin->cards[card].launch_count,
+		       hybrid_exl3[1]->cards[card].launch_count,
+		       hybrid_map[1]->cards[card].launch_count,
+		       named_launches(hybrid_map[1], card,
+				      "exl3_tcp_down_i640_dk3") +
+			       named_launches(hybrid_map[1], card,
+					      "exl3_tcp_down_i512_dk3"));
+	}
 	struct execution_program **const sets[] = {
+		hybrid_exl3,	hybrid_map,
 		whole,		split,
 		engines,	cores,
 		pipelined,	widest,

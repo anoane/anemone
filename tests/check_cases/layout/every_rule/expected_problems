@@ -7,5 +7,6 @@ tests/Bad-Test-Name.c: not a file the build compiles: only tests/[<folders>/]<lo
 tests/named_twice.h: the name of source/alpha/named_twice.h: a name is the tree's once
 tests/one_wide_line_test.c:1: 121 columns, a line has at most 120
 generated/not_a_table.h: not a file the build compiles: only generated/[<folders>/]<lower_case_underscore name>.inc
+tools/convert/one_wide_line.cu:1: 121 columns, a line has at most 120
 include/: a top-level directory this tool does not know: nothing checks what it holds
 kernels/: a top-level directory this tool does not know: nothing checks what it holds

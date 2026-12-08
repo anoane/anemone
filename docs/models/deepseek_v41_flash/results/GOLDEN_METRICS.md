@@ -33,6 +33,7 @@ axes, one session, the default 1,048,576-token context.
 | TP4_EXL3 | 2.9 bpw map | 435 | 66,409 | 0.117827 | 1.125049 | +0.043671 | 63,887 / 66,409 (96.20 %) | 60,753 / 61,643 (98.56 %) | 3,134 / 4,766 (65.76 %) | 0.04045 | 0.7234 | 73.59 |
 | TP4_EXL3 | 2.68 bpw map (opt-in, recorded only) | 435 | 66,409 | 0.118366 | 1.125656 | +0.044210 | 63,860 / 66,409 (96.16 %) | 60,689 / 61,643 (98.45 %) | 3,171 / 4,766 (66.53 %) | 0.04568 | 0.7488 | 105.85 |
 | TP4_EXL3 (TP4_A4NX's engine) | A4NX 2.2 bpw map, FP16 operands (1 Dec 2026) | 435 | 66,409 | 0.169101 | 1.184240 | +0.094945 | 62,353 / 66,409 (93.89 %) | 59,677 / 61,643 (96.81 %) | 2,676 / 4,766 (56.15 %) | 0.09370 | 1.0268 | 117.61 |
+| TP4_FITQ (R&D) | FITQ map, in-tree t3 encode (5 Dec 2026) | 435 | 66,409 | 0.143977 | 1.154858 | +0.069821 | 62,973 / 66,409 (94.83 %) | 60,167 / 61,643 (97.61 %) | 2,806 / 4,766 (58.88 %) | 0.05916 | 0.8764 | 62.54 |
 
 The A4NX row was captured on 1 Dec 2026 on an R&D build of v0.0.10-beta's TP4_EXL3 kernels (its EXL3 kernel modules
 byte-identical to the release's) with `--exl3_unrated_map=1` and FP16 decode operands, before GPU split TP4_A4NX
@@ -40,6 +41,10 @@ existed: the same TP plan, recipes and map as `--placement=tp4_a4nx` but for its
 (`--exl3_tc_form=1`), which are within noise of FP16 operands on the 54-case subset (NLL 0.159080 against 0.159054,
 top-1 94.31 % against 94.35 %). Its loss is most in spark (NLL 0.1702, top-1 93.94 %) and r_reference (top-1
 90.20 %); no R = 1 or per-set row was captured for it.
+
+The TP4_FITQ row (R&D branch rnd/v011-fitq, never a release default) is the FITQ map below the 54-case table
+(`fitq_t3_v1`: t3, t2 on layers 18-22, plain squared error with no Hessian), captured on 5 Dec 2026 on the branch's
+build `5040026c` with its default I8X2 decode operands at context 65,536; no R = 1 or per-set row was captured for it.
 
 ## R = 1 beside R = 6
 | Split | Weights | Cases | Positions | NLL | PPL | ΔNLL | Top-1 | Certain | Uncertain | KL mean | RMS Δlogit | Max \|Δlogit\| |
@@ -94,6 +99,13 @@ same capture tool on source `62b4757`.
 | TP4_PRO original, R = 6, 18 Nov 2026 (`6ecf1bb`) | 0.091271 | 7,737 / 7,878 (98.21 %) | 0.01035 | 0.4415 | 59.28 |
 | TP4_EXL3 2.9 bpw map, R = 6, 18 Nov 2026 (`6ecf1bb`) | 0.115053 | 7,625 / 7,878 (96.79 %) | 0.03298 | 0.7065 | 59.07 |
 | TP4_EXL3 2.68 bpw map, R = 6, 18 Nov 2026 (`6ecf1bb`) | 0.116775 | 7,615 / 7,878 (96.66 %) | 0.03893 | 0.7285 | 81.71 |
+| TP4_FITQ FITQ map (R&D), R = 6, 5 Dec 2026 (`5f18e709`) | 0.139644 | 7,494 / 7,878 (95.13 %) | 0.05145 | 0.8539 | 47.79 |
+
+The TP4_FITQ row (R&D branch rnd/v011-fitq, never a release default) is the FITQ map of
+[MODEL_DATA.md](../MODEL_DATA.md): the in-tree FITQ 1.0 encode of the original pack's routed experts (t3, t2 on layers
+18-22, plain squared error with no Hessian, about 2.9 bits a weight), I8X2 decode operands (the split's default),
+context 65,536. Certain positions 7,116 / 7,277 (97.79 %), uncertain 378 / 601 (62.90 %). On the same cases TP4_A4NX's
+2.2 bpw map with I8X2 operands gives NLL 0.159080, top-1 94.31 %.
 
 The golden scored by itself on the 54: NLL 0.080001, 7,277 certain and 601 uncertain.
 

@@ -23,3 +23,11 @@ path = ".clang-format"
 precedence = "override"
 SPDX-FileCopyrightText = "The Linux kernel contributors"
 SPDX-License-Identifier = "GPL-2.0-only"
+
+# FITQ 1.0's conformance vectors (FORMAT.md 6.8 of github.com/Morrowmake/fitq @ ab9047bd): the expected numbers and
+# short-ring words the test holds are the specification's; the test's code is the project's.
+[[annotations]]
+path = "tests/engine/formats/fitq/fitq_codes_test.c"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Morrowmake (the FITQ 1.0 specification's test vectors)"
+SPDX-License-Identifier = "CC-BY-4.0"

@@ -141,6 +141,7 @@ static uint32_t configured_lookup_min;
 static uint32_t configured_learned_acceptance;
 static uint32_t configured_session_acceptance;
 static uint32_t configured_start_economic;
+static uint32_t configured_lone_fixed;
 static uint32_t configured_ignore_eos;
 static _Atomic uint64_t device_rounds;
 static _Atomic uint32_t device_rejections;
@@ -501,6 +502,7 @@ result_status test_serving_open(uint32_t context_tokens,
 		.draft_learned_acceptance = configured_learned_acceptance,
 		.draft_session_acceptance = configured_session_acceptance,
 		.draft_start_economic = configured_start_economic,
+		.draft_lone_fixed = configured_lone_fixed,
 		.ignore_eos = configured_ignore_eos
 	};
 	const struct fill_record records[TARGET_LAUNCHES] = {
@@ -829,6 +831,11 @@ void test_serving_set_session_acceptance(uint32_t level)
 void test_serving_set_start_economic(bool economic)
 {
 	configured_start_economic = economic ? 1u : 0u;
+}
+
+void test_serving_set_lone_fixed(bool lone_fixed)
+{
+	configured_lone_fixed = lone_fixed ? 1u : 0u;
 }
 
 void test_serving_set_device_confidence(uint32_t low_position)

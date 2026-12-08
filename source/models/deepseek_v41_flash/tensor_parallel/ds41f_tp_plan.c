@@ -96,7 +96,16 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.pool_gather = exl3 && ds41f_tp_pool_gather != 0,
 		.router_first_whole = exl3 && ds41f_tp_router_first_whole != 0,
 		.tcp_two_blocks = exl3 && ds41f_exl3_tcp_two_blocks != 0,
+		.tcp_row_sums = exl3 && ds41f_fitq_prefill_row_sums != 0,
 		.tc_form = exl3 ? ds41f_exl3_tc_form : EXL3_TC_FORM_F16,
+		.fitq_k_order = exl3 ? ds41f_fitq_k_order(values) :
+				       EXL3_TC_FRAGMENT_ORDER,
+		.fitq_two_blocks = exl3 && ds41f_fitq_decode_two_blocks != 0,
+		.fitq_pointer_passes = exl3 &&
+				       ds41f_fitq_decode_pointer_passes != 0,
+		.a4nx_pointer_steps = exl3 &&
+				      ds41f_a4nx_decode_pointer_steps != 0,
+		.fitq_shared_rows = exl3 && ds41f_fitq_shared_operand_rows != 0,
 		.queries_piece = exl3 && ds41f_tp_queries_piece != 0,
 		.index_span = exl3 && ds41f_tp_index_span != 0,
 		.core_compact_halves = exl3 &&
@@ -165,6 +174,19 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 			       DS41F_TP_LAYOUT_HYBRID :
 			       DS41F_TP_LAYOUT_PAIRS
 	};
+	/* the lane stream repacks the FITQ layers' trellis words at load (ds41f_tp_model.c): every reader of them then
+	 * the TC MoE's I8X2 lane-stream products or its prefill's stream calls (ds41f_fitq_k_order's conditions) */
+	if (description.fitq_k_order == EXL3_TC_LANE_STREAM &&
+	    (!description.exl3_tc_moe ||
+	     description.tc_form != EXL3_TC_FORM_I8X2 ||
+	     description.exl3_expert_rotation != 0 ||
+	     description.exact_output_shards)) {
+		LOG_ERROR(
+			"--fitq_decode_k_order=3 (the lane stream) needs --exl3_tc_moe=1 with --exl3_tc_form=1 "
+			"(I8X2), no --exl3_expert_rotation, and the BF16 ring: the other forms read the natural "
+			"trellis");
+		return STATUS_INVALID_ARGUMENT;
+	}
 	for (uint32_t card = 0; card < request->card_count; card++)
 		description.cards[card] = request->descriptions[card];
 	struct ds41f_tp2_model *model = NULL;
@@ -255,6 +277,15 @@ ds41f_tensor_load(struct ds41f_tp2_model *model,
 			      model->gpu_result.tensors_uploaded,
 			      model->gpu_result.extents_verified,
 			      model->host_result.extents_verified);
+	/* --fitq_shared_operand_rows: the FITQ layers whose routed gate and up suh all match take the shared operand
+	 * rows, the others the per-pair ones (ds41f_tp_model.c) */
+	if (status == STATUS_OK && model->fitq_layers_compared != 0)
+		(void)fprintf(
+			request->out,
+			"TP FITQ shared operand rows: %" PRIu32 " of %" PRIu32
+			" FITQ layers (their routed gate and up suh all equal; the others per pair)\n",
+			model->fitq_shared_suh_layers,
+			model->fitq_layers_compared);
 	/* per card: the sum over its loaded ranges of their on-card digests at their offsets (tp_load.h) */
 	for (uint32_t card = 0;
 	     card < request->card_count && status == STATUS_OK; card++)

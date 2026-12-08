@@ -90,6 +90,8 @@
 /* Relaxed load admits routed folds per layer after checking every resident expert matrix. Host-expert layers
  * retain reference order. Reference load does no expert scale downloads; PRO selection does not read admission.
  * Failed downloads fail load and retain unfinished staging until card close. */
+#define DS41F_MOE_ROWS_CAPACITY \
+	65536u /* DIAG_MOE_ROWS: a card's row slots (without :slots), a 64K-token prompt's, shared by its layers */
 /* A card: per walk layer the offsets of what ds41f_plan.h's contract lists, the expert table first. */
 struct ds41f_card {
 	uint64_t array_offset[DS41F_ARRAY_COUNT];
@@ -109,7 +111,14 @@ struct ds41f_card {
 	uint64_t official_scratch_offset; /* exact recipe only; shared by serial layer passes */
 	uint64_t front_scratch_offset; /* serial thin fronts; zero counters at each thin visit */
 	uint64_t exl3_scratch_offset; /* cold EXL3 routed passes; NOWHERE for native weights */
+	/* PP5_A4NX (DS41F_PP_EXL3_TC): the tensor-core MoE's workspaces at the full intermediate, a thin step's
+	 * (exl3_tc.h) and a chunk's prefill form's; zero ranges elsewhere */
+	struct linear_range exl3_tc_workspace, exl3_tcp_workspace;
 	uint64_t producer_arrivals_offset; /* behind front scratch; zero after every producer */
+	uint64_t moe_stats_offset; /* DIAG_MOE_STATS: per layer exl3_tcp_stats_words (exl3_tc_records.h); 0: none */
+	uint64_t moe_rows_offset; /* DIAG_MOE_ROWS: its layers' rows in layer order, moe_rows_stride apart; 0: none */
+	uint64_t moe_rows_layers; /* bit l: it records layer l's rows */
+	uint64_t moe_rows_stride; /* a layer's region: the count header and moe_rows_slots rows */
 	uint64_t slots_byte_count; /* 0 for none; the image lies behind them */
 	uint64_t image_byte_count;
 	unsigned char *image; /* the plan's; NULL for none */
@@ -117,7 +126,7 @@ struct ds41f_card {
 	uint32_t holders; /* bit h: a holder h (enum ds41f_holder) */
 	uint32_t engram_tables; /* bit t: it runs the n-gram layer of table t */
 	uint32_t slot_count;
-	uint32_t reserved_zero;
+	uint32_t moe_rows_slots; /* a layer's: the rank's slots (DS41F_MOE_ROWS_CAPACITY or :slots) over its layers */
 };
 
 /* The walk layers whose state the card holds: its layers, and on the draft's card the draft's stages. */
@@ -126,6 +135,20 @@ static inline uint64_t ds41f_walk_layers(const struct ds41f_card *card)
 	return card->layers | ((card->holders >> DS41F_HOLDER_DRAFT & 1u) != 0 ?
 				       DS41F_DRAFT_LAYERS :
 				       0);
+}
+
+/* DIAG_MOE_ROWS: where a card records a layer's rows (its count header first); 0: it does not */
+static inline uint64_t ds41f_moe_rows_region(const struct ds41f_card *card,
+					     uint32_t layer)
+{
+	const uint64_t below = (1ull << layer) - 1u;
+	return card->moe_rows_offset != 0 &&
+			       (card->moe_rows_layers >> layer & 1u) != 0 ?
+		       card->moe_rows_offset +
+			       (uint64_t)__builtin_popcountll(
+				       card->moe_rows_layers & below) *
+				       card->moe_rows_stride :
+		       0;
 }
 
 /* Per walk layer: a draft stage's members are those of a layer that has no source, index or n-gram table. */
@@ -149,11 +172,23 @@ struct ds41f_plan {
 	uint64_t slot_byte_count;
 	uint32_t host_expert_count[DS41F_WALK_LAYERS];
 	uint32_t exl3_bits
-		[DS41F_WALK_LAYERS]; /* zero for original-format routed weights */
+		[DS41F_WALK_LAYERS]; /* zero for original-format routed weights; else the gate's and up's
+						  stored width */
+	uint32_t exl3_down_bits
+		[DS41F_WALK_LAYERS]; /* of an EXL3 layer: its down matrices' stored width (exl3_bits but where its w2
+					is at another width, a split layer) */
 	uint32_t exl3_codebook
-		[DS41F_WALK_LAYERS]; /* of an EXL3 layer: enum exl3_codebook (mul1 0, A4NX 1) */
+		[DS41F_WALK_LAYERS]; /* of an EXL3 layer: enum exl3_codebook (mul1 0, A4NX 1, FITQ 2) */
+	/* a hybrid map's original-format layer on TP4_EXL3's BF16 recipe (exl3_all_targets): its trunk products read
+	 * BF16 rows as an EXL3 layer's (ds41f_bf16_rows_layer), its routed experts the original ones, sharded as the
+	 * shared expert's */
+	bool original_bf16[DS41F_WALK_LAYERS];
 	bool expert_folds_admitted
 		[DS41F_WALK_LAYERS]; /* every resident expert scale passed at relaxed load */
+	/* a FITQ layer whose routed gate and up matrices all hold the same suh bytes: the TP load's check under
+	 * --fitq_shared_operand_rows (ds41f_tp_model.c), false until it passes; the decode TC MoE's shared operand
+	 * rows */
+	bool exl3_shared_suh[DS41F_WALK_LAYERS];
 	uint64_t pool_session_bytes[DS41F_WALK_LAYERS]; /* of a source; else 0 */
 	uint64_t key_session_bytes[DS41F_WALK_LAYERS];
 	uint32_t layer_card
@@ -163,6 +198,7 @@ struct ds41f_plan {
 	uint32_t card_count;
 	uint32_t pool_records; /* 1: each pool entry the reference's FP4 record (--attention_pool_fp4), of
                                                    DS41F_POOL_ENTRY_BYTES; 0: its FP16 row */
+	uint32_t sampler_top_k_single; /* 1: the samplers' top_k bound in one pass (--sampler_top_k_single) */
 	struct ds41f_model_vision vision;
 	struct ds41f_original_head original_head;
 	/* every TP plan's (its stages', so its canonical's and views'): the arrays ds41f_array_rows narrows hold a
@@ -172,6 +208,14 @@ struct ds41f_plan {
 	 * bounds */
 	bool chunk_attention_arrays;
 };
+
+/* The layer's trunk products read BF16 rows (the BF16 recipe of an EXL3 tensor layer): an EXL3 layer, or a hybrid map's
+ * original layer on TP4_EXL3 (original_bf16) */
+static inline bool ds41f_bf16_rows_layer(const struct ds41f_plan *plan,
+					 uint32_t layer)
+{
+	return plan->exl3_bits[layer] != 0 || plan->original_bf16[layer];
+}
 
 MUST_CHECK result_status
 ds41f_describe(const struct pack_record *pack,
@@ -234,11 +278,20 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 bool ds41f_card_lay_out(struct ds41f_plan *plan, struct ds41f_card *card);
 void ds41f_layer_prefix_of(uint32_t layer,
 			   char prefix[DS41F_LAYER_PREFIX_CAPACITY]);
+/* A map's original tail: the first of the layers up to the last whose routed experts keep the original format
+ * (expert 0's w1 no EXL3 trellis: a hybrid map's original_layers, PP5_A4NX's PRO), DS41F_LAYERS where the last's
+ * are EXL3 */
+uint32_t ds41f_original_tail(const struct pack_record *pack);
 
-/* The model's two limit words (program_limits.model_words): the pinned reference HC rows (0: the existing
- * HC; 1, 3, 4 or 8) and the original serial M1 reference arithmetic (0 or 1); read and written through these. */
+/* The model's three limit words (program_limits.model_words): the pinned reference HC rows (0: the existing
+ * HC; 1, 3, 4 or 8), the original serial M1 reference arithmetic (0 or 1), and a pipeline plan's EXL3 routed
+ * experts on the tensor cores at the full intermediate (0: off; else 1 + the decode form's B operand, enum
+ * exl3_tc_form: GPU split PP5_A4NX); read and written through these. */
 #define DS41F_LIMIT_WORD_HC_ROWS 0u
 #define DS41F_LIMIT_WORD_REFERENCE 1u
+#define DS41F_LIMIT_WORD_PP_EXL3_TC 2u
+#define DS41F_PP_EXL3_TC(limits) \
+	((limits).model_words[DS41F_LIMIT_WORD_PP_EXL3_TC])
 #define DS41F_OFFICIAL_HC_ROWS(limits) \
 	((limits).model_words[DS41F_LIMIT_WORD_HC_ROWS])
 #define DS41F_OFFICIAL_REFERENCE(limits) \

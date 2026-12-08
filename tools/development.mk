@@ -34,12 +34,17 @@ check_generated:
 
 python_tests:
 	$(PYTHON) tools/cli/axes_registry_test.py
+	$(PYTHON) tools/cli/generate_help_test.py
 	$(PYTHON) tools/golden_score_test.py
 	$(PYTHON) tools/golden/golden_capture_score_test.py
 	$(PYTHON) tools/models/deepseek_v41_flash/convert/make_virtual_pack_test.py
 	$(PYTHON) -m unittest discover -s tools/models/deepseek_v41_flash/oracle -p 'test_*.py'
 	$(PYTHON) $(CASES)/quality/structural_test.py
 	$(PYTHON) $(CASES)/quality/slot_width_test.py
+	$(PYTHON) tools/check/sass_equal_test.py
+	$(PYTHON) tools/convert/fitq_file_test.py $(FITQ_VECTORS)
+# python_tests' FITQ_VECTORS: FITQ's conformance vectors folder (Morrowmake/fitq's vectors/, CC-BY-4.0, not in
+# the tree), read where it lies by fitq_file_test.py; unset, its vector test is skipped.
 
 # A failure-injection fixture that includes the implementation under test omits that implementation's ordinary
 # object (QUALITY_OMIT_<case>; snapshot_paths fakes through server_sessions.h's checking seam instead); every case
@@ -89,6 +94,18 @@ release_audit: release
 	$(RELEASE_HAS_NO_HOOKS) $(BUILD)/release
 	$(RELEASE_KERNELS_HAVE_NO_HOOKS) $(REQUIRED_TRAP_ARGUMENTS) $(call KERNEL_MODULES_OF,kernels)
 
+# sass_equal proves that a change meant to leave the machine code alone did (a refactor, a moved flag, a reordering):
+# every kernel of this tree's kernel modules and encoder objects against those below SASS_BASE (the build folder of
+# another tree, say a git archive of the commit before, after its `make kernels encoders`), kernel by kernel and
+# architecture by architecture (tools/check/sass_equal.py). Not a part of check: the base is the caller's.
+SASS_BASE ?=
+.PHONY: sass_equal
+sass_equal: kernels encoders
+	@test -n "$(SASS_BASE)" || { echo "sass_equal: name the build folder to compare with, SASS_BASE=<folder>" >&2; \
+	    exit 2; }
+	$(PYTHON) tools/check/sass_equal.py $(SASS_BASE)/kernels build/kernels
+	$(PYTHON) tools/check/sass_equal.py $(SASS_BASE)/encoders/objects $(ENCODERS)/objects
+
 LAYOUT_LINT := $(PYTHON) tools/check/layout_lint.py
 LAYERING_LINT := $(PYTHON) tools/check/layering_lint.py
 MODEL_WORDS_LINT := $(PYTHON) tools/check/model_words_lint.py
@@ -96,7 +113,7 @@ LITERAL_LINT := $(PYTHON) tools/check/literal_lint.py
 RELEASE_HAS_NO_HOOKS := $(PYTHON) tools/check/release_has_no_hooks.py
 RELEASE_KERNELS_HAVE_NO_HOOKS := $(PYTHON) tools/check/release_kernels_have_no_hooks.py
 ANALYSED_FILES := $(HEADERS) $(HOST_SOURCES) $(PROGRAM_SOURCE) $(TEST_PROGRAM_SOURCES) $(TEST_SUPPORT_SOURCES) \
-    $(MODEL_QUALITY_CASES)
+    $(MODEL_QUALITY_CASES) $(ENCODER_HEADERS) $(ENCODER_C_SOURCES) $(ENCODER_TEST_SUPPORT_SOURCES)
 # a model's quality case is a case of the checking hooks (its #error without them): analysed where they are on, as it
 # is built (debug), and left out of the combinations that compile them out
 analysed_files = $(if $(findstring CHECKING_HOOKS_ENABLED=1,$(HOOKS_$(1))),$(ANALYSED_FILES),\
@@ -110,20 +127,20 @@ HEADER_ALONE := $(CC) $(COMMON_FLAGS) $(TEST_INCLUDE_FLAGS) -fsyntax-only -x c
 CPPCHECK_JOBS ?= $(shell expr $$(nproc) / $(words $(SWITCH_COMBINATIONS)) + 1)
 CPPCHECK_C := $(CPPCHECK) --quiet --language=c --std=c11 --enable=warning,performance,portability \
               --check-level=exhaustive --error-exitcode=1 -j $(CPPCHECK_JOBS) $(SYSTEM_LEVEL) $(MODEL_UNIT_DEFINES) \
-              -Isource -Igenerated -Itests
+              -Isource -Igenerated -Itests -Itools/convert
 CLANG_TIDY_FLAGS := -x c -std=c11 $(SYSTEM_LEVEL) $(INCLUDE_FLAGS) $(TEST_INCLUDE_FLAGS) $(MODEL_UNIT_DEFINES)
 # clang-tidy runs CLANG_TIDY_JOBS processes side by side, a file each (by default as many as cppcheck's); their
 # output keeps no order across files, so a finding is judged by its line.
 CLANG_TIDY_JOBS ?= $(CPPCHECK_JOBS)
 
-# lint proves, for the engine and the tests: no line over 120 columns, no file or directory the build would not
-# compile; no bare number, no escape hatch, no side effect in the argument of a hook, no status without
-# MUST_CHECK. No count of lines: the code is as long as what it needs (STYLE.md).
+# lint proves, for the engine, the tests and the converters' code (ENCODER_CODE_FILES): no line over 120 columns, no
+# file or directory the build would not compile; no bare number, no escape hatch, no side effect in the argument of
+# a hook, no status without MUST_CHECK. No count of lines: the code is as long as what it needs (STYLE.md).
 lint:
 	$(PYTHON) tools/cli/generate_help.py --check
 	$(PYTHON) tools/cli/generate_axes.py --check
 	$(LAYOUT_LINT) .
-	$(LITERAL_LINT) source tests
+	$(LITERAL_LINT) source tests $(ENCODER_CODE_FILES)
 	$(LAYERING_LINT) --includes .
 	$(MODEL_WORDS_LINT) .
 
@@ -267,6 +284,13 @@ self_test: $(BUILD_TYPES) $(CANARY_debug) $(CANARY_thread)
 	$(call shown_failing,invalid case style for union,$(call tidy_case,union_name.c))
 	$(call shown_failing,side effect in ASSERT,$(call tidy_case,assert_side_effect.c))
 	$(call shown_failing,invalid case style for function,$(call tidy_case,name_in_a_header.c))
+# the converters' headers are kept too (HeaderFilterRegex's tools/convert/): the same case copied where neither
+# source/ nor tests/ names a folder of its path
+	@mkdir -p $(SELF_TEST_DIRECTORY)/tools/convert
+	@cp $(CASES)/clang_tidy/name_in_a_header.c $(CASES)/clang_tidy/name_in_a_header.h \
+	    $(SELF_TEST_DIRECTORY)/tools/convert/
+	$(call shown_failing,invalid case style for function,$(CLANG_TIDY) --quiet \
+	    $(SELF_TEST_DIRECTORY)/tools/convert/name_in_a_header.c -- $(CLANG_TIDY_FLAGS) $(HOOKS_debug))
 # the sanitizers: one deliberate fault each, in the builds whose test runs rely on them
 	$(call shown_failing,heap-buffer-overflow,$(CANARY_debug) heap_overflow)
 	$(call shown_failing,signed integer overflow,$(CANARY_debug) signed_overflow)

@@ -39,8 +39,9 @@ Checks: >
 # (non-user code), but clang-tidy still counts them: the reserved identifiers of glibc's headers alone, three times
 # over, were half of the million "warnings generated" a `make check` printed.
 WarningsAsErrors: '*'
-# Diagnostics inside the engine's own headers are kept, wherever the build found them (relative or absolute path).
-HeaderFilterRegex: '(^|/)(source|tests)/'
+# Diagnostics inside the engine's own headers and the converters' (tools/convert/) are kept, wherever the build found
+# them (relative or absolute path).
+HeaderFilterRegex: '(^|/)(source|tests|tools/convert)/'
 CheckOptions:
   - { key: readability-identifier-naming.FunctionCase, value: lower_case }
   - { key: readability-identifier-naming.VariableCase, value: lower_case }

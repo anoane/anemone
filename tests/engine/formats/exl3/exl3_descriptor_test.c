@@ -20,6 +20,8 @@
  *   - format_version 2's codebooks (a codebook a layer and kind): mul1 named as such holds, another word is refused,
  *     and the A4NX pack (test_function_model_a4nx_pack_open) holds only on the opt-in, whatever its quality, and
  *     only under a version 2 descriptor that names it.
+ *   - format_version 3's original_layers: the hybrid pack (test_function_model_hybrid_pack_open) holds on the A4NX
+ *     splits' admissions alone; a layer of EXL3 matrices named there is refused; pp5_a4nx refuses a map of none.
  * The tensor-core MoE's geometry, the registry's entries and a model's established packs are each model's tests'.
  * A failure is one line on the standard error: the case, the status and the line expected.
  */
@@ -51,6 +53,9 @@
 #define MIXED_EXPERT 0u
 #define MIXED_KIND 1u
 #define NO_MIXED_LAYER TEST_FUNCTION_MODEL_LAYERS
+#define HYBRID_ORIGINAL_LAYER \
+	1u /* the hybrid pack's layer of bfloat16 routed matrices */
+#define HYBRID_EXL3_LAYER 0u
 #define SOME_DIGEST \
 	"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 #define HEX_PER_BYTE 2u
@@ -101,8 +106,10 @@ struct refusal_case {
 	const char *line;
 };
 static const struct refusal_case refusals[] = {
-	{ "\"format_version\": 1", "\"format_version\": 3", STATUS_UNSUPPORTED,
-	  "format_version is 3: this build reads 1 and 2" },
+	{ "\"format_version\": 1", "\"format_version\": 4", STATUS_UNSUPPORTED,
+	  "format_version is 4: this build reads 1, 2 and 3" },
+	{ "\"format_version\": 1", "\"format_version\": 3",
+	  STATUS_INVALID_ARGUMENT, "the descriptor has no codebooks" },
 	{ "\"format_version\": 1", "\"format_version\": 2",
 	  STATUS_INVALID_ARGUMENT, "the descriptor has no codebooks" },
 	{ "\"format_version\": 1,", "\"format_version\": 1, \"codebooks\": {},",
@@ -390,24 +397,25 @@ static void capture_end(struct stderr_capture *redirect,
 MUST_CHECK static result_status
 checked(const char *map_path, const struct pack_record *pack,
 	const struct exl3_descriptor_model *checked_model, bool with_tables,
-	bool admits_unrated, char log[TEST_LOG_BYTES])
+	enum exl3_map_admission admission, char log[TEST_LOG_BYTES])
 {
 	struct stderr_capture redirect;
 	if (!capture_start(&redirect, log))
 		return STATUS_INPUT_OUTPUT_ERROR;
 	const result_status status = exl3_descriptor_check(
 		map_path, pack, checked_model, with_tables ? TABLES : NULL,
-		with_tables ? strlen(TABLES) : 0u, admits_unrated);
+		with_tables ? strlen(TABLES) : 0u, admission);
 	capture_end(&redirect, log);
 	return status;
 }
 
-/* The descriptor in text beside the map (none written for NULL), checked: the status and a line in the log */
-static void expect(const char *label, const struct text *text,
-		   const char *map_path, const struct pack_record *pack,
-		   const struct exl3_descriptor_model *checked_model,
-		   bool with_tables, bool admits_unrated, result_status status,
-		   const char *line)
+/* The descriptor in text beside the map (none written for NULL), checked under admission: the status and a line in
+ * the log */
+static void expect_on(const char *label, const struct text *text,
+		      const char *map_path, const struct pack_record *pack,
+		      const struct exl3_descriptor_model *checked_model,
+		      bool with_tables, enum exl3_map_admission admission,
+		      result_status status, const char *line)
 {
 	char log[TEST_LOG_BYTES];
 	cases_run++;
@@ -416,7 +424,7 @@ static void expect(const char *label, const struct text *text,
 		(!text->is_short && file_put(sidecar, text->bytes, text->used));
 	const result_status found =
 		written ? checked(map_path, pack, checked_model, with_tables,
-				  admits_unrated, log) :
+				  admission, log) :
 			  STATUS_INPUT_OUTPUT_ERROR;
 	if (!written || found != status || strstr(log, line) == NULL) {
 		(void)fprintf(
@@ -425,6 +433,18 @@ static void expect(const char *label, const struct text *text,
 			label, (int)found, (int)status, line, log);
 		failures++;
 	}
+}
+
+/* expect_on with the opt-in (EXL3_MAP_UNRATED) or without it (EXL3_MAP_RATED) */
+static void expect(const char *label, const struct text *text,
+		   const char *map_path, const struct pack_record *pack,
+		   const struct exl3_descriptor_model *checked_model,
+		   bool with_tables, bool admits_unrated, result_status status,
+		   const char *line)
+{
+	expect_on(label, text, map_path, pack, checked_model, with_tables,
+		  admits_unrated ? EXL3_MAP_UNRATED : EXL3_MAP_RATED, status,
+		  line);
 }
 
 static void refusal_cases(const struct pack_record *pack)
@@ -1107,6 +1127,130 @@ static void instance_cases(const struct pack_record *pack)
 	pack_close(other);
 }
 
+/* format_version 3: the hybrid pack (A4NX, layer HYBRID_ORIGINAL_LAYER's routed matrices bfloat16) under a descriptor
+ * whose original_layers names that layer, its widths and codebooks the others: served on the A4NX splits alone
+ * (tp4_a4nx and pp5_a4nx), refused elsewhere and where original_layers names a layer of EXL3 matrices; pp5_a4nx refuses
+ * a map of no original layer, tp4_a4nx serves both */
+static void hybrid_cases(void)
+{
+	char head[TEST_PATH_BYTES], widths[TEST_PATH_BYTES],
+		line[TEST_PATH_BYTES],
+		name[TEST_FUNCTION_MODEL_MATRIX_NAME_BYTES];
+	struct pack_record *hybrid = NULL, *a4nx = NULL;
+	struct text *const text = malloc(sizeof(*text));
+	static const struct test_function_model_matrix first = { 0, 0, 0 };
+	if (text == NULL ||
+	    !test_function_model_matrix_name(first, name, sizeof(name)) ||
+	    test_function_model_hybrid_pack_open(TEST_EXPERT_BITS,
+						 HYBRID_ORIGINAL_LAYER,
+						 &hybrid) != STATUS_OK) {
+		failures++;
+		free(text);
+		return;
+	}
+	/* the EXL3 layer's widths and codebooks, the summary of its matrices alone */
+	size_t used = (size_t)snprintf(widths, sizeof(widths), "{\"%u\": {",
+				       HYBRID_EXL3_LAYER);
+	size_t head_used = (size_t)snprintf(
+		head, sizeof(head),
+		"\"format_version\": 3, \"codebooks\": {\"%u\": {",
+		HYBRID_EXL3_LAYER);
+	for (uint32_t kind = 0;
+	     kind < EXL3_DESCRIPTOR_MATRIX_KINDS && used < sizeof(widths) &&
+	     head_used < sizeof(head);
+	     kind++) {
+		used += (size_t)snprintf(widths + used, sizeof(widths) - used,
+					 "%s\"%s\": {\"" TEST_WIDTH
+					 "\": %" PRIu32 "}",
+					 kind != 0 ? ", " : "",
+					 model->matrices[kind].kind,
+					 model->experts_per_layer);
+		head_used += (size_t)snprintf(head + head_used,
+					      sizeof(head) - head_used,
+					      "%s\"%s\": \"a4nx\"",
+					      kind != 0 ? ", " : "",
+					      model->matrices[kind].kind);
+	}
+	if (used < sizeof(widths))
+		(void)snprintf(widths + used, sizeof(widths) - used, "}}");
+	if (head_used < sizeof(head))
+		(void)snprintf(head + head_used, sizeof(head) - head_used,
+			       "}}, \"original_layers\": [%u],",
+			       HYBRID_ORIGINAL_LAYER);
+	char summary[TEST_PATH_BYTES], exl3_summary[TEST_PATH_BYTES];
+	const uint32_t layer_matrices =
+		model->experts_per_layer * EXL3_DESCRIPTOR_MATRIX_KINDS;
+	(void)snprintf(summary, sizeof(summary),
+		       "\"matrices\": {\"" TEST_WIDTH "\": %" PRIu32
+		       "}, \"layers\": {\"" TEST_WIDTH "\": %" PRIu32 "}",
+		       model->layers * layer_matrices, model->layers);
+	(void)snprintf(exl3_summary, sizeof(exl3_summary),
+		       "\"matrices\": {\"" TEST_WIDTH "\": %" PRIu32
+		       "}, \"layers\": {\"" TEST_WIDTH "\": 1}",
+		       layer_matrices);
+	const struct pack_header *const header = pack_header_of(hybrid);
+	descriptor_write_widths(text, header, model->layers, NO_MIXED_LAYER,
+				"null", ESTABLISHED, widths);
+	if (!replaced(text, "\"format_version\": 1,", head) ||
+	    !replaced(text, summary, exl3_summary))
+		failures++;
+	(void)snprintf(line, sizeof(line),
+		       "widths " TEST_WIDTH " %" PRIu32
+		       ", A4NX matrices %" PRIu32
+		       ", 1 layers in the original format",
+		       layer_matrices, layer_matrices);
+	expect_on("the hybrid map on tp4_a4nx", text, map, hybrid, model, true,
+		  EXL3_MAP_A4NX_SPLIT, STATUS_OK, line);
+	expect_on("the hybrid map on pp5_a4nx", text, map, hybrid, model, true,
+		  EXL3_MAP_A4NX_PIPELINE, STATUS_OK, line);
+	expect_on("the hybrid A4NX map on tp4_fitq", text, map, hybrid, model,
+		  true, EXL3_MAP_FITQ_SPLIT, STATUS_UNSUPPORTED,
+		  "GPU split tp4_fitq serves a FITQ map");
+	expect("the hybrid map, opted in", text, map, hybrid, model, true, true,
+	       STATUS_UNSUPPORTED,
+	       "GPU splits tp4_a4nx, pp5_a4nx and tp4_fitq alone serve such a hybrid map");
+	expect("the hybrid map, established", text, map, hybrid, model, true,
+	       false, STATUS_UNSUPPORTED,
+	       "A4NX matrices, served only with " EXL3_DESCRIPTOR_OPT_IN);
+	/* original_layers naming the layer of EXL3 matrices: the pack holds no original matrix there */
+	char wrong[TEST_PATH_BYTES], named[TEST_PATH_BYTES];
+	(void)snprintf(wrong, sizeof(wrong), "\"original_layers\": [%u]",
+		       HYBRID_ORIGINAL_LAYER);
+	(void)snprintf(named, sizeof(named), "\"original_layers\": [%u]",
+		       HYBRID_EXL3_LAYER);
+	if (!replaced(text, wrong, named))
+		failures++;
+	(void)snprintf(
+		line, sizeof(line),
+		"original_layers holds %u, and the pack holds no original matrix %s",
+		HYBRID_EXL3_LAYER, name);
+	expect_on("original_layers naming an EXL3 layer", text, map, hybrid,
+		  model, true, EXL3_MAP_A4NX_SPLIT, STATUS_INVALID_ARGUMENT,
+		  line);
+	pack_close(hybrid);
+	/* the A4NX map of no original layer: tp4_a4nx's, never pp5_a4nx's */
+	if (test_function_model_a4nx_pack_open(TEST_EXPERT_BITS, &a4nx) !=
+	    STATUS_OK) {
+		failures++;
+		free(text);
+		return;
+	}
+	descriptor_write(text, pack_header_of(a4nx), model->layers,
+			 NO_MIXED_LAYER, "null", ESTABLISHED);
+	version_2_head(head, sizeof(head), "a4nx", NULL);
+	if (!replaced(text, "\"format_version\": 1,", head))
+		failures++;
+	expect_on("the A4NX map on tp4_a4nx", text, map, a4nx, model, true,
+		  EXL3_MAP_A4NX_SPLIT, STATUS_OK,
+		  "widths " TEST_WIDTH " 24, A4NX matrices 24, quality");
+	expect_on(
+		"the A4NX map on pp5_a4nx", text, map, a4nx, model, true,
+		EXL3_MAP_A4NX_PIPELINE, STATUS_UNSUPPORTED,
+		"GPU split pp5_a4nx serves a hybrid map whose PRO layers keep the original format");
+	pack_close(a4nx);
+	free(text);
+}
+
 int main(void)
 {
 	struct pack_record *pack = NULL;
@@ -1127,6 +1271,7 @@ int main(void)
 	mixed_cases();
 	codebook_cases();
 	original_case();
+	hybrid_cases();
 	(void)unlink(sidecar);
 	(void)unlink(linked_map);
 	(void)unlink(map);

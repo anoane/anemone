@@ -14,10 +14,16 @@
  *   gemm_{gate_up,gate,up}_i{640,512}_k{3,2}, gemm_down_i{640,512}_k{3,2}: a block an item (tile, projection, column
  *     block);
  *   down_i{640,512}: a warp a sorted position;
+ *   FITQ (--fitq_prefill_row_sums=1, exl3_tcp_record.operand_residuals): operands_rs and down_*_rs also write each
+ *     operand row's centre residual once, which the GEMMs' _rs forms read instead of summing the rows in every column
+ *     block (kernel_exl3_tcp.cuh's tcp_row_residual: the same bits);
  *   combine: a warp a (row, 512 outputs), FP32 out.
  * --exl3_expert_rotation (record.rotation, intermediate 640): each expert 640 or 512 wide (EXL3_TC_MOE_WIDTH_OF), the
  * 640 layout throughout; gemm_*_m640_k{3,2} and down_m640 run each tile or position at its expert's width, bitwise the
  * i640 / i512 forms' per route; route, operands and combine read the width with every record.
+ * Split calls (exl3_tc.h entries' down_bits_x2: a layer's w2 at another width than its w1 and w3):
+ * down_i{640,512,<full>}_d<width> place the down suh at that width (the record's bits_x2 the gate and up matrices');
+ * the down GEMM and the combine take records of the down width.
  */
 #if !defined(EXL3_TC_MOE_ROUTES_PER_ROW) || !defined(EXL3_TC_MOE_EXPERTS) || \
 	!defined(EXL3_TC_MOE_ROUTE_EXPERTS) ||                               \
@@ -48,6 +54,7 @@ static_assert(EXL3_TCP_TILE_ROWS == TCP_TILE_ROWS &&
 struct tcp_parts { /* the record's workspace (exl3_tc_records.h) */
 	__half *operand;
 	float *down_result, *gate_result, *up_result, *unscale;
+	float *residual; /* FITQ's _rs forms: the running launch's operand rows' centre residuals, as unscale */
 	int32_t *table;
 	int64_t pairs, projections;
 };
@@ -63,8 +70,10 @@ tcp_parts_of(const struct exl3_tcp_record &record, unsigned char *arena)
 	parts.gate_result = base + parts.pairs * parts.projections * TC_MOE_HIDDEN;
 	parts.up_result = parts.gate_result + parts.pairs * record.intermediate;
 	parts.unscale = parts.up_result + parts.pairs * record.intermediate;
-	parts.table = (int32_t *)(parts.unscale + (parts.pairs * parts.projections + TCP_ALIGNED_WORDS - 1) /
-							   TCP_ALIGNED_WORDS * TCP_ALIGNED_WORDS);
+	const int64_t row_words =
+		(parts.pairs * parts.projections + TCP_ALIGNED_WORDS - 1) / TCP_ALIGNED_WORDS * TCP_ALIGNED_WORDS;
+	parts.residual = parts.unscale + row_words;
+	parts.table = (int32_t *)(parts.residual + row_words);
 	return parts;
 }
 __device__ __forceinline__ const struct router_pick &
@@ -154,8 +163,8 @@ extern "C" __global__ void __launch_bounds__(TCP_ROUTE_THREADS)
 		parts.pairs, [&](int64_t pair) { return tcp_route_of(record, arena, pair, true); }, parts.table);
 }
 
-extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
-	exl3_tcp_operands(struct exl3_tcp_record record, unsigned char *arena)
+template <bool fitq_residuals>
+__device__ __forceinline__ void tcp_operands(const struct exl3_tcp_record &record, unsigned char *arena)
 {
 	const struct tcp_parts parts = tcp_parts_of(record, arena);
 	const int first = record.pass == EXL3_TCP_UP ? 1 : 0;
@@ -167,13 +176,24 @@ extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
 		const int projection = first + (int)(task % projections);
 		const int64_t pair = sorted[position];
 		const int expert = (int)tcp_pick(record, arena, pair).expert;
-		tcp_operand_row<TC_MOE_HIDDEN>(
+		tcp_operand_row<TC_MOE_HIDDEN, fitq_residuals>(
 			(const __nv_bfloat16 *)(arena + record.hidden_offset) + (pair / PAIRS_PER_ROW) * TC_MOE_HIDDEN,
 			(const __half *)(arena + tcp_suh(record, projection,
 							 tcp_matrix(record, arena, expert, projection),
 							 tcp_width(record, expert))),
-			parts.operand + task * TC_MOE_HI_LO_ROWS * TC_MOE_HIDDEN, parts.unscale + task);
+			parts.operand + task * TC_MOE_HI_LO_ROWS * TC_MOE_HIDDEN, parts.unscale + task,
+			parts.residual + task);
 	}
+}
+extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
+	exl3_tcp_operands(struct exl3_tcp_record record, unsigned char *arena)
+{
+	tcp_operands<false>(record, arena);
+}
+extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
+	exl3_tcp_operands_rs(struct exl3_tcp_record record, unsigned char *arena)
+{
+	tcp_operands<true>(record, arena);
 }
 
 /* A GEMM launch's parameters: the record's pass reads the gate/up operands or the down operand (the gate results'
@@ -189,10 +209,12 @@ tcp_gemm_of(const struct exl3_tcp_record &record, unsigned char *arena)
 	p.experts = EXL3_TC_MOE_EXPERTS;
 	p.operand = down ? (const __half *)parts.gate_result : parts.operand;
 	p.unscale = parts.unscale;
+	p.residual = parts.residual;
 	p.out = down			   ? parts.down_result :
 		record.pass == EXL3_TCP_UP ? parts.up_result :
 					     parts.gate_result;
 	p.out_projection = down ? 0 : parts.up_result - parts.gate_result;
+	p.lane_stream = (int)record.lane_stream;
 	/* a part's tiles: the first half's come first (tcp_route's halves) */
 	p.first_tile = record.part == EXL3_TCP_SECOND_HALF ? parts.table[TCP_TABLE_FIRST_TILES] : 0;
 	p.end_tile = record.part == EXL3_TCP_FIRST_HALF ? parts.table[TCP_TABLE_FIRST_TILES] :
@@ -242,17 +264,15 @@ tcp_gemm_hybrid_launch(const struct exl3_tcp_record &record,
 	{                                                                      \
 		tcp_gemm_launch<shape>(record, arena);                         \
 	}
-#define TCP_GATE_UP(inner, bits, two, codebook)       \
-	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, \
-			  TC_MOE_OPERAND_PROJECTIONS, 0, false, two, codebook>
-#define TCP_GATE(inner, bits, two, codebook)                            \
-	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, 1, 0, false, two, \
-			  codebook>
-#define TCP_UP(inner, bits, two, codebook)                              \
-	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, 1, 1, false, two, \
-			  codebook>
-#define TCP_DOWN(inner, bits, two, codebook) \
-	tcp_down_shape<TC_MOE_HIDDEN, inner, bits, false, two, codebook>
+#define TCP_GATE_UP(inner, bits, two, codebook, residuals)                                      \
+	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, TC_MOE_OPERAND_PROJECTIONS, 0, false, two, codebook, \
+			  residuals>
+#define TCP_GATE(inner, bits, two, codebook, residuals) \
+	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, 1, 0, false, two, codebook, residuals>
+#define TCP_UP(inner, bits, two, codebook, residuals) \
+	tcp_gate_up_shape<TC_MOE_HIDDEN, inner, bits, 1, 1, false, two, codebook, residuals>
+#define TCP_DOWN(inner, bits, two, codebook, residuals) \
+	tcp_down_shape<TC_MOE_HIDDEN, inner, bits, false, two, codebook, residuals>
 /* --exl3_expert_rotation: experts of 640 or 512 columns at the 640 shapes */
 #define TCP_GATE_UP_MIXED(bits, two, codebook)                        \
 	tcp_gate_up_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, \
@@ -267,56 +287,65 @@ tcp_gemm_hybrid_launch(const struct exl3_tcp_record &record,
 	tcp_down_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, bits, true, two, \
 		       codebook>
 /* the 640 hybrid (tcp_gemm_hybrid_item): two 256-column blocks of two tiles a warp, then 128 columns of one */
-#define TCP_GEMM_HYBRID(name, projections, first, bits, codebook, two, blocks) \
-	extern "C" __global__ void __launch_bounds__(TCP_GEMM_THREADS, blocks) \
-		name(struct exl3_tcp_record record, unsigned char *arena)      \
-	{                                                                      \
-		tcp_gemm_hybrid_launch<                                        \
-			tcp_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE,        \
-				  projections, first, TCP_WIDE_TILES, bits,    \
-				  false, true, two, codebook>,                 \
-			tcp_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE,        \
-				  projections, first, 1, bits, false, false,   \
-				  two, codebook> >(record, arena);             \
+#define TCP_GEMM_HYBRID(name, projections, first, bits, codebook, two, blocks, residuals)                        \
+	extern "C" __global__ void __launch_bounds__(TCP_GEMM_THREADS, blocks)                                     \
+		name(struct exl3_tcp_record record, unsigned char *arena)                                          \
+	{                                                                                                          \
+		tcp_gemm_hybrid_launch<tcp_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, projections, first,         \
+						 TCP_WIDE_TILES, bits, false, true, two, codebook, residuals>,     \
+				       tcp_shape<TC_MOE_HIDDEN, TCP_WIDE_INTERMEDIATE, projections, first, 1, bits, \
+						 false, false, two, codebook, residuals> >(record, arena);         \
 	}
 /* a width's forms (width: its entry part, bits: its bits_x2), each at one or two blocks a multiprocessor; mul1's
  * exl3_tcp_gemm_<projection>_<shape>_<width><suffix>, A4NX's exl3_tcp_gemm_<projection>_<shape>_a4nx_<width><suffix> */
-#define TCP_GEMM_WIDTH(width, bits, codebook, part, suffix, two, blocks)       \
-	TCP_GEMM(exl3_tcp_gemm_gate_up_i640_##part##width##suffix,             \
-		 TCP_GATE_UP(TCP_WIDE_INTERMEDIATE, bits, two, codebook),      \
-		 blocks)                                                       \
-	TCP_GEMM(exl3_tcp_gemm_gate_i640_##part##width##suffix,                \
-		 TCP_GATE(TCP_WIDE_INTERMEDIATE, bits, two, codebook), blocks) \
-	TCP_GEMM(exl3_tcp_gemm_up_i640_##part##width##suffix,                  \
-		 TCP_UP(TCP_WIDE_INTERMEDIATE, bits, two, codebook), blocks)   \
-	TCP_GEMM(exl3_tcp_gemm_down_i640_##part##width##suffix,                \
-		 TCP_DOWN(TCP_WIDE_INTERMEDIATE, bits, two, codebook), blocks) \
-	TCP_GEMM(exl3_tcp_gemm_gate_up_i512_##part##width##suffix,             \
-		 TCP_GATE_UP(TCP_NARROW_INTERMEDIATE, bits, two, codebook),    \
-		 blocks)                                                       \
-	TCP_GEMM(exl3_tcp_gemm_gate_i512_##part##width##suffix,                \
-		 TCP_GATE(TCP_NARROW_INTERMEDIATE, bits, two, codebook),       \
-		 blocks)                                                       \
-	TCP_GEMM(exl3_tcp_gemm_up_i512_##part##width##suffix,                  \
-		 TCP_UP(TCP_NARROW_INTERMEDIATE, bits, two, codebook), blocks) \
-	TCP_GEMM(exl3_tcp_gemm_down_i512_##part##width##suffix,                \
-		 TCP_DOWN(TCP_NARROW_INTERMEDIATE, bits, two, codebook),       \
-		 blocks)                                                       \
-	TCP_GEMM(exl3_tcp_gemm_gate_up_m640_##part##width##suffix,             \
-		 TCP_GATE_UP_MIXED(bits, two, codebook), blocks)               \
-	TCP_GEMM(exl3_tcp_gemm_gate_m640_##part##width##suffix,                \
-		 TCP_GATE_MIXED(bits, two, codebook), blocks)                  \
-	TCP_GEMM(exl3_tcp_gemm_up_m640_##part##width##suffix,                  \
-		 TCP_UP_MIXED(bits, two, codebook), blocks)                    \
-	TCP_GEMM(exl3_tcp_gemm_down_m640_##part##width##suffix,                \
-		 TCP_DOWN_MIXED(bits, two, codebook), blocks)                  \
-	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_up_h640_##part##width##suffix,      \
-			TC_MOE_OPERAND_PROJECTIONS, 0, bits, codebook, two,    \
-			blocks)                                                \
-	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_h640_##part##width##suffix, 1, 0,   \
-			bits, codebook, two, blocks)                           \
-	TCP_GEMM_HYBRID(exl3_tcp_gemm_up_h640_##part##width##suffix, 1, 1,     \
-			bits, codebook, two, blocks)
+#define TCP_GEMM_WIDTH(width, bits, codebook, part, suffix, two, blocks)                                             \
+	TCP_GEMM(exl3_tcp_gemm_gate_up_i640_##part##width##suffix,                                                   \
+		 TCP_GATE_UP(TCP_WIDE_INTERMEDIATE, bits, two, codebook, false), blocks)                             \
+	TCP_GEMM(exl3_tcp_gemm_gate_i640_##part##width##suffix,                                                      \
+		 TCP_GATE(TCP_WIDE_INTERMEDIATE, bits, two, codebook, false), blocks)                                \
+	TCP_GEMM(exl3_tcp_gemm_up_i640_##part##width##suffix,                                                        \
+		 TCP_UP(TCP_WIDE_INTERMEDIATE, bits, two, codebook, false), blocks)                                  \
+	TCP_GEMM(exl3_tcp_gemm_down_i640_##part##width##suffix,                                                      \
+		 TCP_DOWN(TCP_WIDE_INTERMEDIATE, bits, two, codebook, false), blocks)                                \
+	TCP_GEMM(exl3_tcp_gemm_gate_up_i512_##part##width##suffix,                                                   \
+		 TCP_GATE_UP(TCP_NARROW_INTERMEDIATE, bits, two, codebook, false), blocks)                           \
+	TCP_GEMM(exl3_tcp_gemm_gate_i512_##part##width##suffix,                                                      \
+		 TCP_GATE(TCP_NARROW_INTERMEDIATE, bits, two, codebook, false), blocks)                              \
+	TCP_GEMM(exl3_tcp_gemm_up_i512_##part##width##suffix,                                                        \
+		 TCP_UP(TCP_NARROW_INTERMEDIATE, bits, two, codebook, false), blocks)                                \
+	TCP_GEMM(exl3_tcp_gemm_down_i512_##part##width##suffix,                                                      \
+		 TCP_DOWN(TCP_NARROW_INTERMEDIATE, bits, two, codebook, false), blocks)                              \
+	TCP_GEMM(exl3_tcp_gemm_gate_up_m640_##part##width##suffix, TCP_GATE_UP_MIXED(bits, two, codebook), blocks)   \
+	TCP_GEMM(exl3_tcp_gemm_gate_m640_##part##width##suffix, TCP_GATE_MIXED(bits, two, codebook), blocks)         \
+	TCP_GEMM(exl3_tcp_gemm_up_m640_##part##width##suffix, TCP_UP_MIXED(bits, two, codebook), blocks)             \
+	TCP_GEMM(exl3_tcp_gemm_down_m640_##part##width##suffix, TCP_DOWN_MIXED(bits, two, codebook), blocks)         \
+	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_up_h640_##part##width##suffix, TC_MOE_OPERAND_PROJECTIONS, 0, bits,       \
+			codebook, two, blocks, false)                                                                \
+	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_h640_##part##width##suffix, 1, 0, bits, codebook, two, blocks, false)     \
+	TCP_GEMM_HYBRID(exl3_tcp_gemm_up_h640_##part##width##suffix, 1, 1, bits, codebook, two, blocks, false)
+/* FITQ's: the base forms (no rotation), exl3_tcp_gemm_<projection>_<shape>_fitq_<width><suffix>; residuals: the _rs
+ * forms, which read the operand launches' row residuals */
+#define TCP_GEMM_BASE_WIDTH(width, bits, codebook, part, suffix, two, blocks, residuals)                             \
+	TCP_GEMM(exl3_tcp_gemm_gate_up_i640_##part##width##suffix,                                                   \
+		 TCP_GATE_UP(TCP_WIDE_INTERMEDIATE, bits, two, codebook, residuals), blocks)                         \
+	TCP_GEMM(exl3_tcp_gemm_gate_i640_##part##width##suffix,                                                      \
+		 TCP_GATE(TCP_WIDE_INTERMEDIATE, bits, two, codebook, residuals), blocks)                            \
+	TCP_GEMM(exl3_tcp_gemm_up_i640_##part##width##suffix,                                                        \
+		 TCP_UP(TCP_WIDE_INTERMEDIATE, bits, two, codebook, residuals), blocks)                              \
+	TCP_GEMM(exl3_tcp_gemm_down_i640_##part##width##suffix,                                                      \
+		 TCP_DOWN(TCP_WIDE_INTERMEDIATE, bits, two, codebook, residuals), blocks)                            \
+	TCP_GEMM(exl3_tcp_gemm_gate_up_i512_##part##width##suffix,                                                   \
+		 TCP_GATE_UP(TCP_NARROW_INTERMEDIATE, bits, two, codebook, residuals), blocks)                       \
+	TCP_GEMM(exl3_tcp_gemm_gate_i512_##part##width##suffix,                                                      \
+		 TCP_GATE(TCP_NARROW_INTERMEDIATE, bits, two, codebook, residuals), blocks)                          \
+	TCP_GEMM(exl3_tcp_gemm_up_i512_##part##width##suffix,                                                        \
+		 TCP_UP(TCP_NARROW_INTERMEDIATE, bits, two, codebook, residuals), blocks)                            \
+	TCP_GEMM(exl3_tcp_gemm_down_i512_##part##width##suffix,                                                      \
+		 TCP_DOWN(TCP_NARROW_INTERMEDIATE, bits, two, codebook, residuals), blocks)                          \
+	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_up_h640_##part##width##suffix, TC_MOE_OPERAND_PROJECTIONS, 0, bits,       \
+			codebook, two, blocks, residuals)                                                            \
+	TCP_GEMM_HYBRID(exl3_tcp_gemm_gate_h640_##part##width##suffix, 1, 0, bits, codebook, two, blocks, residuals) \
+	TCP_GEMM_HYBRID(exl3_tcp_gemm_up_h640_##part##width##suffix, 1, 1, bits, codebook, two, blocks, residuals)
 #define TCP_GEMM_FORMS(suffix, two, blocks)                                 \
 	EXL3_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_WIDTH, EXL3_CODEBOOK_MUL1, ,    \
 		    suffix, two, blocks)                                    \
@@ -324,6 +353,36 @@ tcp_gemm_hybrid_launch(const struct exl3_tcp_record &record,
 			 a4nx_, suffix, two, blocks)
 TCP_GEMM_FORMS(, false, 1)
 TCP_GEMM_FORMS(_b2, true, TCP_GEMM_TWO_BLOCKS)
+/* FITQ: _rs, the operand launches' residuals (--fitq_prefill_row_sums=1), the GEMM summing no row, at one block a
+ * multiprocessor or two (_rs_b2, --exl3_tcp_two_blocks: the epilogue's tile state in shared memory across the K loop,
+ * tcp_run_tile); the forms that sum each row keep one block (the sums take the registers two blocks lack) */
+EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_BASE_WIDTH, EXL3_CODEBOOK_FITQ, fitq_, , false, 1, false)
+EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_BASE_WIDTH, EXL3_CODEBOOK_FITQ, fitq_, _rs, false, 1, true)
+EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_BASE_WIDTH, EXL3_CODEBOOK_FITQ, fitq_, _rs_b2, true,
+		 TCP_GEMM_TWO_BLOCKS, true)
+#undef TCP_GEMM_BASE_WIDTH
+/* the full intermediate (EXL3_TC_MOE_FULL_SLICE, a literal: a pipeline stage's whole experts, no TP slice), A4NX at
+ * one block a multiprocessor: exl3_tcp_gemm_<projection>_i<full>_a4nx_<width>, and exl3_tcp_down_i<full> below */
+#ifdef EXL3_TC_MOE_FULL_SLICE
+#define TCP_FULL_PASTE(first, second, third) first##second##third
+#define TCP_FULL_NAME(first, second, third) TCP_FULL_PASTE(first, second, third)
+#define TCP_GEMM_FULL(width, bits, codebook)                                 \
+	TCP_GEMM(TCP_FULL_NAME(exl3_tcp_gemm_gate_up_i,                      \
+			       EXL3_TC_MOE_FULL_SLICE, _a4nx_##width),       \
+		 TCP_GATE_UP(EXL3_TC_MOE_FULL_SLICE, bits, false, codebook, false), \
+		 1)                                                          \
+	TCP_GEMM(TCP_FULL_NAME(exl3_tcp_gemm_gate_i, EXL3_TC_MOE_FULL_SLICE, \
+			       _a4nx_##width),                               \
+		 TCP_GATE(EXL3_TC_MOE_FULL_SLICE, bits, false, codebook, false), 1) \
+	TCP_GEMM(TCP_FULL_NAME(exl3_tcp_gemm_up_i, EXL3_TC_MOE_FULL_SLICE,   \
+			       _a4nx_##width),                               \
+		 TCP_UP(EXL3_TC_MOE_FULL_SLICE, bits, false, codebook, false), 1)   \
+	TCP_GEMM(TCP_FULL_NAME(exl3_tcp_gemm_down_i, EXL3_TC_MOE_FULL_SLICE, \
+			       _a4nx_##width),                               \
+		 TCP_DOWN(EXL3_TC_MOE_FULL_SLICE, bits, false, codebook, false), 1)
+EXL3_A4NX_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_FULL, EXL3_CODEBOOK_A4NX)
+#undef TCP_GEMM_FULL
+#endif
 #undef TCP_GEMM_WIDTH
 #undef TCP_GEMM_FORMS
 #undef TCP_GEMM_HYBRID
@@ -337,7 +396,19 @@ TCP_GEMM_FORMS(_b2, true, TCP_GEMM_TWO_BLOCKS)
 #undef TCP_UP_MIXED
 #undef TCP_DOWN_MIXED
 
-template <int intermediate, bool mixed>
+/* tcp_suh of a call's down matrix: at the record's width, or a split entry's down_bits_x2 (its _d<width> entries) */
+template <int down_bits_x2>
+__device__ __forceinline__ uint64_t tcp_down_suh(
+	const struct exl3_tcp_record &record, uint64_t matrix, uint32_t width)
+{
+	return down_bits_x2 == 0 ?
+		       tcp_suh(record, TCP_DOWN_PROJECTION, matrix, width) :
+		       matrix + (uint64_t)width * TC_MOE_HIDDEN *
+					(uint32_t)down_bits_x2 /
+					TCP_BITS_X2_A_BYTE;
+}
+
+template <int intermediate, bool mixed, int down_bits_x2 = 0, bool fitq_residuals = false>
 __device__ __forceinline__ void
 tcp_down_launch(const struct exl3_tcp_record &record, unsigned char *arena)
 {
@@ -356,14 +427,16 @@ tcp_down_launch(const struct exl3_tcp_record &record, unsigned char *arena)
 		const uint64_t gate = tcp_matrix(record, arena, expert, 0), up = tcp_matrix(record, arena, expert, 1);
 		const uint64_t down = tcp_matrix(record, arena, expert, TCP_DOWN_PROJECTION);
 		const uint32_t width = mixed ? tcp_width(record, expert) : (uint32_t)intermediate;
-		tcp_down_row<intermediate, mixed>(parts.gate_result + position * intermediate,
-						  parts.up_result + position * intermediate,
-						  (const __half *)(arena + tcp_svh(record, 0, gate, width)),
-						  (const __half *)(arena + tcp_svh(record, 1, up, width)),
-						  (const __half *)(arena +
-								   tcp_suh(record, TCP_DOWN_PROJECTION, down, width)),
-						  record.activation_limit, parts.unscale + position,
-						  width != intermediate);
+		tcp_down_row<intermediate, mixed, fitq_residuals>(
+			parts.gate_result + position * intermediate,
+			parts.up_result + position * intermediate,
+			(const __half *)(arena +
+					 tcp_svh(record, 0, gate, width)),
+			(const __half *)(arena + tcp_svh(record, 1, up, width)),
+			(const __half *)(arena + tcp_down_suh<down_bits_x2>(
+							 record, down, width)),
+			record.activation_limit, parts.unscale + position,
+			width != intermediate, parts.residual + position);
 	}
 }
 extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)
@@ -381,6 +454,73 @@ extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)
 {
 	tcp_down_launch<TCP_WIDE_INTERMEDIATE, true>(record, arena);
 }
+/* a split call's down rows (exl3_tc.h entries' down_bits_x2: the record's bits_x2 the gate and up matrices', the down
+ * suh at the entry's width), each TC width: exl3_tcp_down_i{640,512}_d<width> */
+#define TCP_SPLIT_DOWN(width, bits_x2, ...)                                    \
+	extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)    \
+		exl3_tcp_down_i640_d##width(struct exl3_tcp_record record,     \
+					    unsigned char *arena)              \
+	{                                                                      \
+		tcp_down_launch<TCP_WIDE_INTERMEDIATE, false, bits_x2>(record, \
+								       arena); \
+	}                                                                      \
+	extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)    \
+		exl3_tcp_down_i512_d##width(struct exl3_tcp_record record,     \
+					    unsigned char *arena)              \
+	{                                                                      \
+		tcp_down_launch<TCP_NARROW_INTERMEDIATE, false, bits_x2>(      \
+			record, arena);                                        \
+	}
+EXL3_WIDTHS(EXL3_TC_WIDTH, TCP_SPLIT_DOWN, )
+#undef TCP_SPLIT_DOWN
+/* FITQ's with the row residuals (--fitq_prefill_row_sums=1): exl3_tcp_down_i{640,512}_rs, a split call's
+ * exl3_tcp_down_i{640,512}_d<width>_rs */
+extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)
+	exl3_tcp_down_i640_rs(struct exl3_tcp_record record, unsigned char *arena)
+{
+	tcp_down_launch<TCP_WIDE_INTERMEDIATE, false, 0, true>(record, arena);
+}
+extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)
+	exl3_tcp_down_i512_rs(struct exl3_tcp_record record, unsigned char *arena)
+{
+	tcp_down_launch<TCP_NARROW_INTERMEDIATE, false, 0, true>(record, arena);
+}
+#define TCP_SPLIT_DOWN_RESIDUALS(width, bits_x2, ...)                                                   \
+	extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)                             \
+		exl3_tcp_down_i640_d##width##_rs(struct exl3_tcp_record record, unsigned char *arena)   \
+	{                                                                                               \
+		tcp_down_launch<TCP_WIDE_INTERMEDIATE, false, bits_x2, true>(record, arena);            \
+	}                                                                                               \
+	extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)                             \
+		exl3_tcp_down_i512_d##width##_rs(struct exl3_tcp_record record, unsigned char *arena)   \
+	{                                                                                               \
+		tcp_down_launch<TCP_NARROW_INTERMEDIATE, false, bits_x2, true>(record, arena);          \
+	}
+EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TCP_SPLIT_DOWN_RESIDUALS, )
+#undef TCP_SPLIT_DOWN_RESIDUALS
+#ifdef EXL3_TC_MOE_FULL_SLICE
+extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)
+	TCP_FULL_NAME(exl3_tcp_down_i,
+		      EXL3_TC_MOE_FULL_SLICE, )(struct exl3_tcp_record record,
+						unsigned char *arena)
+{
+	tcp_down_launch<EXL3_TC_MOE_FULL_SLICE, false>(record, arena);
+}
+/* a split call's at each A4NX width of its down matrices: exl3_tcp_down_i<full>_d<width> */
+#define TCP_FULL_SPLIT_DOWN(width, bits_x2, ...)                            \
+	extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS) \
+		TCP_FULL_NAME(exl3_tcp_down_i, EXL3_TC_MOE_FULL_SLICE,      \
+			      _d##width)(struct exl3_tcp_record record,     \
+					 unsigned char *arena)              \
+	{                                                                   \
+		tcp_down_launch<EXL3_TC_MOE_FULL_SLICE, false, bits_x2>(    \
+			record, arena);                                     \
+	}
+EXL3_A4NX_WIDTHS(EXL3_TC_WIDTH, TCP_FULL_SPLIT_DOWN, )
+#undef TCP_FULL_SPLIT_DOWN
+#undef TCP_FULL_NAME
+#undef TCP_FULL_PASTE
+#endif
 
 extern "C" __global__ void __launch_bounds__(EXL3_TCP_COMBINE_THREADS)
 	exl3_tcp_combine(struct exl3_tcp_record record, unsigned char *arena)
@@ -412,4 +552,88 @@ extern "C" __global__ void __launch_bounds__(EXL3_TCP_COMBINE_THREADS)
 			return true;
 		},
 		(float *)(arena + record.output_offset) + first * TC_MOE_HIDDEN);
+}
+
+/* DIAG_MOE_STATS (struct exl3_tcp_stats_record): behind the call's last launch, a block a sorted position adds
+ * w^2 v^2 to its expert's sums, w its route weight: v the gate/up operand (the hidden row times the gate's suh, H128;
+ * tcp_input_span, the operands' values before their 2^e) and the down operand (its split row in the gate results'
+ * region times its 2^-e, both kept since the down launch). DIAG_MOE_ROWS: then the call's rows and routes. */
+extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
+	exl3_tcp_stats(struct exl3_tcp_stats_record stats, unsigned char *arena)
+{
+	const struct exl3_tcp_record &record = stats.call;
+	const struct tcp_parts parts = tcp_parts_of(record, arena);
+	const int32_t *sorted = parts.table + TCP_TABLE_COUNTS;
+	float *const sums = (float *)(arena + stats.stats_offset);
+	float *const down_sums = sums + (int64_t)EXL3_TC_MOE_EXPERTS * TC_MOE_HIDDEN;
+	float *const route_sums = down_sums + (int64_t)EXL3_TC_MOE_EXPERTS * EXL3_TCP_STATS_DOWN_COLUMNS;
+	const int lane = threadIdx.x & TC_MOE_LANE_MASK, warp = threadIdx.x >> TC_MOE_WARP_SHIFT;
+	const int lane_column =
+		TC_MOE_TRANSFORM * (lane >> TCP_GROUP_SHIFT) + TCP_VECTOR_VALUES * (lane & TCP_GROUP_LANE_MASK);
+	for (int64_t position = blockIdx.x; position < parts.table[TCP_TABLE_ROUTED]; position += gridDim.x) {
+		const int64_t pair = sorted[position];
+		const struct router_pick pick = tcp_pick(record, arena, pair);
+		const int expert = (int)pick.expert;
+		const float weight = pick.route_weight * pick.route_weight;
+		const __nv_bfloat16 *const row =
+			(const __nv_bfloat16 *)(arena + record.hidden_offset) + (pair / PAIRS_PER_ROW) * TC_MOE_HIDDEN;
+		const uint64_t gate = tcp_matrix(record, arena, expert, 0);
+		const __half *const suh = (const __half *)(arena + tcp_suh(record, 0, gate, tcp_width(record, expert)));
+		float *const gate_up = sums + (int64_t)expert * TC_MOE_HIDDEN;
+#pragma unroll
+		for (int span = 0; span < TCP_SPANS_PER_WARP; span++) {
+			float value[TCP_GROUP_VALUES];
+			tcp_input_span<TC_MOE_HIDDEN>(row, suh, tcp_aligned(row) && tcp_aligned(suh),
+						      TCP_SPANS_PER_WARP * warp + span, lane_column, lane, value);
+#pragma unroll
+			for (int index = 0; index < TCP_GROUP_VALUES; index++)
+				atomicAdd(gate_up + TCP_SPAN_VALUES * (TCP_SPANS_PER_WARP * warp + span) +
+						  TCP_HALF_BLOCK * (index / TCP_VECTOR_VALUES) + lane_column +
+						  index % TCP_VECTOR_VALUES,
+					  weight * value[index] * value[index]);
+		}
+		const __half *const down = (const __half *)(parts.gate_result + position * record.intermediate);
+		const __half *const down_low = down + record.intermediate;
+		const float unscale = parts.unscale[position];
+		float *const down_expert = down_sums + (int64_t)expert * EXL3_TCP_STATS_DOWN_COLUMNS;
+		for (int column = threadIdx.x; column < (int)tcp_width(record, expert); column += blockDim.x) {
+			const float value = (__half2float(down[column]) + __half2float(down_low[column])) * unscale;
+			atomicAdd(down_expert + column, weight * value * value);
+		}
+		if (threadIdx.x == 0) {
+			atomicAdd(route_sums + EXL3_TCP_STATS_ROUTE_WORDS * expert, 1.0f);
+			atomicAdd(route_sums + EXL3_TCP_STATS_ROUTE_WORDS * expert + 1, weight);
+		}
+	}
+	if (stats.rows_offset == 0)
+		return;
+	/* DIAG_MOE_ROWS: a block a live row (the cone's skipped rows take no route: tcp_route_of), its slot claimed by
+	 * one atomic (the slots' order is the claims') */
+	constexpr int row_words = (TC_MOE_HIDDEN * EXL3_TC_BF16_BYTES + PAIRS_PER_ROW * EXL3_TCP_ROW_PICK_BYTES) /
+				  EXL3_TC_WORD_BYTES;
+	constexpr int hidden_words = TC_MOE_HIDDEN * EXL3_TC_BF16_BYTES / EXL3_TC_WORD_BYTES;
+	unsigned long long *const count = (unsigned long long *)(arena + stats.rows_offset);
+	uint32_t *const slots = (uint32_t *)(arena + stats.rows_offset + EXL3_TCP_ROWS_HEADER_BYTES);
+	const struct step_row_record *const step_rows =
+		(const struct step_row_record *)(arena + record.step_offset + STEP_BLOCK_BYTES_VALUE);
+	__shared__ unsigned long long slot;
+	for (int64_t row = blockIdx.x; row < record.row_count; row += gridDim.x) {
+		if (record.cone_layer != 0 &&
+		    STEP_ROW_CONE_SKIPS(step_rows[row].flags, record.cone_layer - EXL3_TC_MOE_CONE_FIRST_LAYER))
+			continue; /* the block's own row: the same branch in every thread */
+		if (threadIdx.x == 0)
+			slot = atomicAdd(count, 1ull);
+		__syncthreads();
+		if (slot < stats.rows_capacity) {
+			const uint32_t *const hidden =
+				(const uint32_t *)(arena + record.hidden_offset) + row * hidden_words;
+			const uint32_t *const picks =
+				(const uint32_t *)(arena + record.picks_offset) +
+				row * (row_words - hidden_words);
+			uint32_t *const out = slots + slot * row_words;
+			for (int word = threadIdx.x; word < row_words; word += blockDim.x)
+				out[word] = word < hidden_words ? hidden[word] : picks[word - hidden_words];
+		}
+		__syncthreads();
+	}
 }

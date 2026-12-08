@@ -25,6 +25,9 @@ MODEL, PREFIX = first_model()
 MODEL_FACTS = json.loads((ROOT / "tools/models" / MODEL / "cli/generators.json").read_text())  # its names and sources
 MODEL_OUTPUT = ROOT / f"generated/models/{MODEL}/options/{PREFIX}_knobs.inc"  # the model's rows
 OWNERS = ("engine", MODEL)  # the Owner column's values, the order `help knobs` prints them in
+# ISO C's least string literal a compiler must take (bytes, the NUL apart): past it the release build's
+# -Werror=overlength-strings refuses the help entry's joined literal.
+HELP_ENTRY_MOST_BYTES = 4095
 
 
 def generate():
@@ -105,8 +108,23 @@ def generate():
         emitted = "\n".join(lines)
         for old, name in renamed_environment.items():
             emitted = re.sub(r'\b' + re.escape(old) + r'\b', name, emitted)
+        too_long = overlength_entries(emitted)
+        if too_long:
+            raise ValueError(f"help entries past {HELP_ENTRY_MOST_BYTES} bytes, ISO C's string literal limit "
+                             "(shorten their KNOBS.md rows): " +
+                             ", ".join(f"{name} {size} B" for name, size in too_long))
         outputs.append(emitted)
     return outputs, len(rows), len(actual)
+
+
+def overlength_entries(emitted):
+    """Each help entry of a generated file whose joined literal (its UTF-8 bytes, as the compiler counts them)
+    passes HELP_ENTRY_MOST_BYTES: its knob's name and its size. The file's literals pair up, name then text."""
+    literals = [value for kind, value in c_content(emitted) if kind == "literal"]
+    if len(literals) % 2:
+        raise ValueError("generated knob help: a help entry without its text")
+    sizes = [(name, len(text.encode())) for name, text in zip(literals[::2], literals[1::2])]
+    return [(name, size) for name, size in sizes if size > HELP_ENTRY_MOST_BYTES]
 
 
 def c_content(source):

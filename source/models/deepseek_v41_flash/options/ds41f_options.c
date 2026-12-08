@@ -23,6 +23,7 @@
 #include "engine/program/step_records.h"
 #include "models/model_options.h"
 #include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
+#include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/options/ds41f_knobs.inc"
 
 uint32_t ds41f_tp_code_wire;
@@ -59,6 +60,32 @@ uint32_t ds41f_exl3_tcp_two_blocks =
 /* the decode TC MoE's B operand on an A4NX map (exl3_tc_records.h enum exl3_tc_form): 0 FP16 (the default), 1 I8X2, 2
  * I8, 3 I8_SPLIT, the experimental INT8 forms (lossy: INT8 activations; not paired, no rotation) */
 uint32_t ds41f_exl3_tc_form;
+/* FITQ's I8X2 decode products' k order (exl3_tc_records.h enum exl3_tc_k_order): 3 the lane stream (the default),
+ * lane tiles over the trellis repacked at load (ds41f_tp_model.c); 2 lane tiles, a lane's whole tile into m16n8k32
+ * MMAs; 1 the natural order, no step decoded twice; 0 the fragment order; the same bits. _given: the user's count of
+ * it (knob_defaults; an explicit 3 that a load cannot meet refuses to start, the default takes lane tiles there) */
+uint32_t ds41f_fitq_decode_k_order = EXL3_TC_LANE_STREAM;
+uint32_t ds41f_fitq_decode_k_order_given;
+/* the lane stream's decode products (k order 3): 1 (the default) two blocks a multiprocessor
+ * (exl3_tc_entries.two_blocks: the passes rolled, 128 registers), 0 one; the other k orders ignore it; the same bits */
+uint32_t ds41f_fitq_decode_two_blocks = 1;
+/* the lane stream's two-block decode products: 1 (the default) their passes at running pointers
+ * (exl3_tc_entries.pointer_passes, _i8x2r_b2p), 0 the passes' addresses from the pass index (_i8x2r_b2); one block
+ * and the other k orders ignore it; the same bits */
+uint32_t ds41f_fitq_decode_pointer_passes = 1;
+/* A4NX's I8X2 decode products: 1 (the default) their ring steps two a turn at running pointers
+ * (exl3_tc_entries.pointer_passes, _i8x2p), 0 the steps' addresses from the step index (_i8x2); A4NX's other forms and
+ * the other codebooks ignore it; the same bits */
+uint32_t ds41f_a4nx_decode_pointer_steps = 1;
+/* FITQ's I8X2 decode TC MoE in the lane forms (k orders 2 and 3): 1 (the default) one gate/up operand row a row on a
+ * layer whose routed gate and up matrices all hold the same suh (the TP load's check, ds41f_plan.exl3_shared_suh), one
+ * a (pair, projection) on every other layer; 0 one a (pair, projection) everywhere; the same bits */
+uint32_t ds41f_fitq_shared_operand_rows = 1;
+/* FITQ's prefill TC MoE: 1 (the default) each operand row's sum once, in its operand launch (the GEMMs' _rs forms), 0
+ * in every GEMM column block; the same bits */
+uint32_t ds41f_fitq_prefill_row_sums = 1;
+/* the plans' DS41F_LIMIT_WORD_PP_EXL3_TC, set with the knobs' defaults (knob_defaults): PP5_A4NX's 1 + its form */
+static uint32_t ds41f_pp_exl3_tc;
 uint32_t ds41f_tp_queries_piece =
 	1; /* tp4_exl3: a wide program's queries over each piece with wq_b (the same bits;
 					 ri05 30K -77 ms); 0: a span at a time from the heads copied into the full
@@ -147,6 +174,11 @@ uint32_t ds41f_tp_wire_bf16; /* TP-only explicit wire cast; PP retains its origi
 /* PP5: the attention pools' entries as the reference's 288-byte FP4 records (ds41f_attention_state_records.h), lossy
  * (exactness=fast); 0: FP16 entries */
 uint32_t ds41f_attention_pool_fp4;
+/* the samplers' top_k bound, the k-th largest key, in one pass (sampler_records.h top_k_single): the keys at or above
+ * the k-th largest of the threads' own largest keys, sorted, the four shards' lists once exchanged; the same key, so
+ * the same bits; default 1 on every split (7 Dec 2026: top_k=20 decodes at the top_k=0 rate); 0: the 64-pass
+ * bisection (a 4-rank exchange each on shards) */
+uint32_t ds41f_sampler_top_k_single = 1;
 
 /* Its knobs' rows of the cli's option scan, scanned after the engine's: each its name with the "=", its variable
  * above, its range, how many values it takes and the commands that take it (common/option_table.h) */
@@ -187,6 +219,18 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  TAKEN_BY_ALL },
 	{ "--exl3_tc_form=", &ds41f_exl3_tc_form, 0, EXL3_TC_FORMS - 1u, 1,
 	  TAKEN_BY_ALL },
+	{ "--fitq_decode_k_order=", &ds41f_fitq_decode_k_order, 0,
+	  EXL3_TC_K_ORDERS - 1u, 1, TAKEN_BY_ALL },
+	{ "--fitq_decode_two_blocks=", &ds41f_fitq_decode_two_blocks, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--fitq_decode_pointer_passes=", &ds41f_fitq_decode_pointer_passes, 0,
+	  1, 1, TAKEN_BY_ALL },
+	{ "--a4nx_decode_pointer_steps=", &ds41f_a4nx_decode_pointer_steps, 0,
+	  1, 1, TAKEN_BY_ALL },
+	{ "--fitq_prefill_row_sums=", &ds41f_fitq_prefill_row_sums, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--fitq_shared_operand_rows=", &ds41f_fitq_shared_operand_rows, 0, 1,
+	  1, TAKEN_BY_ALL },
 	{ "--tp_queries_piece=", &ds41f_tp_queries_piece, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--tp_index_span=", &ds41f_tp_index_span, 0, 1, 1, TAKEN_BY_ALL },
@@ -273,6 +317,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--official_reference=", &ds41f_official_reference, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--attention_pool_fp4=", &ds41f_attention_pool_fp4, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--sampler_top_k_single=", &ds41f_sampler_top_k_single, 0, 1, 1,
 	  TAKEN_BY_ALL }
 };
 
@@ -719,8 +765,11 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 		{ (ds41f_tp_head_shards != 0 || ds41f_tp_head_stream != 0) &&
 			  !gpu_split_tp4_exl3_engine(values->split),
 		  "--tp_head_shards and --tp_head_stream", "TP4_EXL3's alone" },
-		{ ds41f_tp_draft_shards != 0 && ds41f_tp_head_shards == 0,
-		  "--tp_draft_shards", "needs --tp_head_shards=1" },
+		{ ds41f_tp_draft_shards != 0 && (ds41f_tp_head_shards == 0 ||
+						 (ds41f_batch_draft_rows != 0 &&
+						  ds41f_batch_wide_head == 0)),
+		  "--tp_draft_shards",
+		  "needs --tp_head_shards=1 (with --batch_draft_rows=1: also --batch_wide_head=1)" },
 		{ ds41f_tp_decode_round_once != 0 &&
 			  (!gpu_split_tp4_exl3_engine(values->split) ||
 			   ds41f_tp_wire_bf16 == 0 ||
@@ -737,6 +786,14 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 				   DS41F_EXL3_EXPERT_REFERENCE_PARTS),
 		  "--exl3_expert_rotation",
 		  "needs TP4_EXL3 with the BF16 wire, --exl3_tc_moe=1 and the reference expert parts" },
+		/* PP5_A4NX's routed experts run at the full intermediate, where the TC MoE takes FP16 or I8X2 alone
+		 * (exl3_tc.c): refused here, never at the program build after the load */
+		{ values->split == GPU_SPLIT_PP5_A4NX &&
+			  ds41f_exl3_tc_form != EXL3_TC_FORM_F16 &&
+			  ds41f_exl3_tc_form != EXL3_TC_FORM_I8X2,
+		  "--exl3_tc_form",
+		  "PP5_A4NX takes 0 (FP16) or 1 (I8X2): its routed experts run at the full intermediate, where the TC "
+		  "MoE has no I8 or I8_SPLIT form" },
 		{ ds41f_tp_draft_layers != 0 &&
 			  (ds41f_tp_draft_shards == 0 ||
 			   ds41f_tp_wire_bf16 == 0 ||
@@ -776,6 +833,27 @@ static bool tensor_core_moe_selected(const struct engine_option_values *values)
 {
 	return gpu_split_tp4_exl3_engine(values->split) &&
 	       ds41f_tp_wire_bf16 != 0 && ds41f_exl3_tc_moe != 0;
+}
+
+/* the lane stream's first condition this command misses, or NULL: it repacks the FITQ map's trellis at load, so its
+ * every reader must be the TC MoE's I8X2 products or their prefill (ds41f_tp_model.c) */
+static const char *lane_stream_unmet(const struct engine_option_values *values)
+{
+	return ds41f_tp_wire_bf16 == 0 ? "the BF16 ring (--tp_wire_bf16=1)" :
+	       !tensor_core_moe_selected(values) ? "--exl3_tc_moe=1" :
+	       ds41f_exl3_tc_form != EXL3_TC_FORM_I8X2 ?
+						   "--exl3_tc_form=1 (I8X2)" :
+	       ds41f_exl3_expert_rotation != 0 ? "no --exl3_expert_rotation" :
+						 NULL;
+}
+
+uint32_t ds41f_fitq_k_order(const struct engine_option_values *values)
+{
+	const bool stream = ds41f_fitq_decode_k_order == EXL3_TC_LANE_STREAM;
+	if (stream && (!gpu_splits[values->split].fitq_map ||
+		       lane_stream_unmet(values) != NULL))
+		return EXL3_TC_LANE_TILES;
+	return ds41f_fitq_decode_k_order;
 }
 
 /* Exact cold-boundary eligibility is an actual recipe capability, independent of the selected same-session policy:
@@ -872,6 +950,25 @@ static bool startup_status(const struct engine_option_values *values, FILE *out,
 				" decode rows<=8 and DSpark\n");
 		return false;
 	}
+	/* the lane stream on a FITQ split: an explicit 3 it cannot meet refuses, the default names what it misses */
+	const bool stream_asked = split->fitq_map &&
+				  ds41f_fitq_decode_k_order ==
+					  EXL3_TC_LANE_STREAM;
+	const char *const stream_unmet =
+		stream_asked ? lane_stream_unmet(values) : NULL;
+	if (stream_unmet != NULL && ds41f_fitq_decode_k_order_given != 0) {
+		(void)fprintf(
+			errors,
+			"--fitq_decode_k_order=3 (the lane stream) needs %s: the other forms read the natural"
+			" trellis\n",
+			stream_unmet);
+		return false;
+	}
+	if (stream_unmet != NULL)
+		(void)fprintf(
+			out,
+			"FITQ decode products: lane tiles (2), the lane stream (the default, 3) needs %s\n",
+			stream_unmet);
 	return true;
 }
 
@@ -987,13 +1084,21 @@ static void knob_defaults(const struct engine_option_values *values,
 			    &ds41f_original_wide_experts &&
 		    given_counts[row] == 0 && wide_experts_recipe(values))
 			ds41f_original_wide_experts = 1;
-		/* TP4_A4NX's own decode TC MoE operand: I8X2 (1 Dec 2026: release54 at R=6 equal to FP16's, C1
-		 * +1.6..6.9 %, C8 +7..13 %), unless given */
+		/* the A4NX splits' own decode TC MoE operand: I8X2 (1 Dec 2026: release54 at R=6 equal to FP16's,
+		 * C1 +1.6..6.9 %, C8 +7..13 %), unless given; TP4_FITQ's the same (its codes integers as A4NX's) */
 		if (ds41f_number_options[row].numbers == &ds41f_exl3_tc_form &&
 		    given_counts[row] == 0 &&
-		    values->split == GPU_SPLIT_TP4_A4NX)
+		    (gpu_splits[values->split].a4nx_map ||
+		     gpu_splits[values->split].fitq_map))
 			ds41f_exl3_tc_form = EXL3_TC_FORM_I8X2;
+		if (ds41f_number_options[row].numbers ==
+		    &ds41f_fitq_decode_k_order)
+			ds41f_fitq_decode_k_order_given = given_counts[row];
 	}
+	/* PP5_A4NX: its A4NX layers' routed experts on the tensor cores at the full intermediate, with that operand */
+	ds41f_pp_exl3_tc = values->split == GPU_SPLIT_PP5_A4NX ?
+				   1u + ds41f_exl3_tc_form :
+				   0u;
 }
 
 /* Off TP4_EXL3, where its defaults were measured: --batch_core_once's earlier default unless given */
@@ -1020,6 +1125,7 @@ static void limits_words(struct program_limits *limits)
 {
 	limits->official_hc_rows = ds41f_official_hc_rows;
 	limits->official_reference = ds41f_official_reference;
+	DS41F_PP_EXL3_TC(*limits) = ds41f_pp_exl3_tc;
 }
 
 static uint32_t expert_rotation(void)
@@ -1041,6 +1147,59 @@ static const char *layout_needed(const char **knob_out)
 		return NULL;
 	*knob_out = "--original_head_offload";
 	return HEAD_OFFLOAD_LAYOUT;
+}
+
+/* PP5_A4NX's measured layouts by its map's original tail (v011-a4nx-models, 5-6 Dec 2026, on the base's card order:
+ * logical card 4 the PRO), the PRO holding the tail and the CMPs the A4NX layers. The axis table's layouts (R5, L4,
+ * Z8) keep the PRO's layers from PP5_A4NX_AXIS_TAIL. Tail 30: D30 (CMPs 7/7/8/8; Fraser C4 444.4 tok/s in all,
+ * 256K prefill 4,210) is the base, P30 (6/6/6/12; C4 367.1, 256K prefill 4,695) focus=prefill's; B31 (the 3.0 bpw
+ * checkpoint's 14 sessions of 1M) and P32 (22 sessions) the bases of 31 and 32. */
+#define PP5_A4NX_AXIS_TAIL 29u
+#define MAP_LAYOUT(layers)                           \
+	"vision: card 0; embedding: card 0; " layers \
+	": card 4; head: card 4; draft head: card 4"
+struct map_tail_layout {
+	uint32_t tail;
+	bool focus_prefill; /* after the tail's base */
+	const char *name, *text;
+};
+static const struct map_tail_layout map_tail_layouts[] = {
+	{ 30u, false, "D30",
+	  MAP_LAYOUT(
+		  "layers 0..6: card 0; layers 7..13: card 1; layers 14..21: card 2; layers 22..29: card 3; "
+		  "layers 30..39") },
+	{ 30u, true, "P30",
+	  MAP_LAYOUT(
+		  "layers 0..5: card 0; layers 6..11: card 1; layers 12..17: card 2; layers 18..29: card 3; "
+		  "layers 30..39") },
+	{ 31u, false, "B31",
+	  MAP_LAYOUT(
+		  "layers 0..7: card 0; layers 8..15: card 1; layers 16..23: card 2; layers 24..30: card 3; "
+		  "layers 31..39") },
+	{ 32u, false, "P32",
+	  MAP_LAYOUT(
+		  "layers 0..7: card 0; layers 8..15: card 1; layers 16..21: card 2; layers 22..31: card 3; "
+		  "layers 32..39") },
+};
+static bool map_layout(const struct pack_record *pack, bool focus_prefill,
+		       uint32_t *tail_out, const char **layout_out,
+		       const char **name_out)
+{
+	*tail_out = ds41f_original_tail(pack);
+	*layout_out = *name_out = NULL;
+	for (size_t index = 0;
+	     index < sizeof(map_tail_layouts) / sizeof(map_tail_layouts[0]);
+	     index++) {
+		const struct map_tail_layout *const entry =
+			&map_tail_layouts[index];
+		if (entry->tail == *tail_out &&
+		    (*layout_out == NULL ||
+		     entry->focus_prefill == focus_prefill)) {
+			*layout_out = entry->text;
+			*name_out = entry->name;
+		}
+	}
+	return *tail_out == PP5_A4NX_AXIS_TAIL || *layout_out != NULL;
 }
 
 /* BATCH's step costs: the measured ones, on the recipe and the BATCH programs they were measured on */
@@ -1103,4 +1262,5 @@ const struct model_options_operations ds41f_options_operations = {
 	.limits_words = limits_words,
 	.expert_rotation = expert_rotation,
 	.layout_needed = layout_needed,
+	.map_layout = map_layout,
 };

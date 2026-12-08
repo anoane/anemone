@@ -29,6 +29,27 @@ make host_tests TEST_BUILD=thread
 make host_tests TEST_BUILD=profile
 ```
 
+The encoders' libraries (`tools/convert/*.cu` with their CPU references: FITQ's searches,
+the exact Hessians and the refit's sums, the EXL3 tile quantizer and the A4NX tile search)
+are shared libraries the converters drive through ctypes:
+
+```sh
+make -j3 encoders   # build/encoders/lib{fitq_trellis_cuda,exl3_encode,a4nx_encode}.so
+```
+
+Their CPU references have host tests in `tests/tools/convert/`, run with the
+engine's in the four builds: each compares the outputs of fixed inputs with the
+SHA-256 digests of `tools/convert/fixtures/<encoder>.txt`. After a deliberate
+change of a reference's outputs, write the fixtures again on x86-64:
+
+```sh
+make -j32 encoder_fixtures   # each reference test of the release build with --write
+```
+
+Their card tests (`tests/tools/convert/<encoder>_card_test.c`) hold each card
+search to its CPU reference bit for bit on every card the process sees, knob
+settings and refusals included; `make card_tests` runs them with the others.
+
 These optional commands are separate from a release-only verification. Native
 host tests exclude GPU card tests. GPU tests and measurement probes require
 explicitly reserved devices and the operator's own execution guard; they do not
@@ -57,6 +78,14 @@ PyTorch, clang-tidy or cppcheck. `make check` aggregates these broader checks an
 pass clean: the lints and both analysers report nothing, with no suppression and
 no list of accepted findings but the two named debts of [STYLE.md](STYLE.md) (D-L4, D-l5) ([CONTRIBUTING.md](../CONTRIBUTING.md)). Release
 builds and native test results have their own measured scope.
+
+`make python_tests FITQ_VECTORS=<FITQ's vectors folder>` also reads FITQ's
+conformance vectors where they lie (`tools/convert/fitq_file_test.py`).
+
+`make sass_equal SASS_BASE=<another tree's build folder>` compares the machine
+code of every kernel module and encoder object with that build's, kernel by
+kernel and architecture by architecture (`tools/check/sass_equal.py`): a change
+meant to leave the kernels alone proves it.
 
 `make -j3 analysis` runs its three hook combinations side by side. In each,
 cppcheck runs `CPPCHECK_JOBS` processes (by default a third of the processors,

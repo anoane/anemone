@@ -35,6 +35,19 @@
  *     argmax, the draw's logit the row's at the draw bit for bit. A failure fails the case and the run, naming it.
  *   - A refusal or a case's failure is one line on stderr ("capture refused: WHY", "capture: case KEY failed (STATUS):
  *     position K: WHY"), in every build: a product output, as the cli's.
+ *   - The stores (--capture_store): logits (the default, above), or one reduced on the cards (capture_score_records.h,
+ *     cli_capture_score.h; no logit reaches the host): topk64 writes topk64.bin, the case's compact reference
+ *     (golden_score.py's layout, golden_logprob the case token's), and scores writes scores.bin, each position scored
+ *     against REF/cases/<set>/<id>/topk64.bin of --capture_reference=REF (read and checked at the case's start;
+ *     REF's prompt_ids.json and token_ids.json must be the case's, every position). Neither writes logits.f32; each
+ *     row is the same witness, its argmax, finiteness and draw bits the parts' reductions'; metadata.json's capture
+ *     object adds the store and the file's digest (logits_sha256 null), scores the reference's too, and the case's
+ *     cases.jsonl line names its file's digest (scores: the reference's, the sums of the clamped KL and of the NLL,
+ *     the top-1 agreements). scores needs --capture_rows below the thin program's rows (--rows): its input (the
+ *     reference's top tokens) goes to a logits row the step did not land; each part's row holds its answer over its
+ *     first bytes.
+ *     A case's metadata.json may also say mode teacher_forced_text (a text's own tokens, no greedy run): the capture
+ *     is the same.
  */
 #ifndef CLI_GOLDEN_CAPTURE_H
 #define CLI_GOLDEN_CAPTURE_H
@@ -58,12 +71,19 @@ enum golden_capture_given {
 	CAPTURE_REQUIRED = 7,
 	CAPTURE_ROWS_GIVEN = 8,
 	CAPTURE_POSITIONS_GIVEN = 16,
-	CAPTURE_FREE_GIVEN = 32
+	CAPTURE_FREE_GIVEN = 32,
+	CAPTURE_REFERENCE_GIVEN = 64,
+	CAPTURE_STORE_GIVEN = 128
+};
+enum golden_capture_store {
+	CAPTURE_STORE_LOGITS,
+	CAPTURE_STORE_SCORES,
+	CAPTURE_STORE_TOPK64
 };
 /* The options as parse took them: NULL or 0 until given. rows 0: speculative_depth + 1 (1 without speculation). */
 struct golden_capture_options {
-	const char *golden, *cases, *out;
-	uint32_t rows, positions, free_run, given;
+	const char *golden, *cases, *out, *reference;
+	uint32_t rows, positions, free_run, store, given;
 };
 extern struct golden_capture_options golden_capture_options;
 
@@ -72,8 +92,11 @@ extern struct golden_capture_options golden_capture_options;
 bool golden_capture_option_taken(const char *argument, bool *is_valid_out);
 
 /* Where a capture reads the cards and OUT's disk: by default (NULL) the driver's arena (step_arena_read) and committed
- * tokens (step_history_token, slot 0), statvfs, and the landed rows as the engine gives them (rows_seen NULL); its
- * host test reads through its own and changes a row the witnesses see. */
+ * tokens (step_history_token, slot 0), statvfs, the landed rows as the engine gives them (rows_seen NULL), and the
+ * scorer on each part's card (step_arena_run: in CAPTURE_SCORE_SCORES its input, uint32 [row_count][TOP_K], in the
+ * part's logits row scratch_row, one the step did not land); its host test reads through its own, changes a row the
+ * witnesses see and reduces the rows it reads on the host. */
+struct capture_score_row;
 struct golden_capture_io {
 	MUST_CHECK result_status (*arena_read)(void *context, uint32_t card,
 					       uint64_t offset,
@@ -85,6 +108,12 @@ struct golden_capture_io {
 	const struct step_row_record *(*rows_seen)(
 		void *context, const struct step_row_record *rows,
 		uint32_t step_row_count);
+	/* rows [first_row, first_row + row_count) of a part reduced: rows_out [row_count] */
+	MUST_CHECK result_status (*rows_scored)(
+		void *context, const struct sampler_logits_part *part,
+		uint32_t first_row, uint32_t row_count, uint32_t scratch_row,
+		uint32_t mode, const uint32_t *input, const uint32_t *scored,
+		struct capture_score_row *rows_out);
 	void *context;
 };
 
@@ -93,7 +122,7 @@ struct golden_capture_run {
 		*engine; /* one slot, speculative_depth as described */
 	struct step_driver *driver;
 	const struct execution_program *
-		program; /* a thin program of the driver's: the samplers' logits parts */
+		program; /* the driver's thin program of the most rows: the samplers' logits parts */
 	const struct golden_capture_io *io;
 	int argument_count;
 	char *const *arguments; /* the expanded argv: digested and recorded */

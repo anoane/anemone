@@ -583,13 +583,19 @@ def validate_splits(registry, domains):
                                           not isinstance(slots, int) or slots < 1):
                     raise ValueError(f"only a concurrency set applies at a serving slot count, a positive count: "
                                      f"{label}")
+                fallback = entry.get("fallback_settings")
+                if fallback is not None and (slots is None or not isinstance(fallback, list) or not fallback or
+                                             any(not isinstance(argument, str) or not argument.startswith("--") or
+                                                 "=" not in argument for argument in fallback)):
+                    raise ValueError(f"only a set with a serving slot count takes fallback knobs, --key=value words: "
+                                     f"{label}")
                 if holds.get(axis, {}).get(value):
                     raise ValueError(f"a held axis value cannot carry a knob set: {label}")
                 if not isinstance(entry.get("evidence"), str) or not entry["evidence"].strip():
                     raise ValueError(f"a knob set needs its evidence pointer: {label}")
                 if "strategy" in entry:
                     if (set(entry) - {"strategy", "drop", "yields", "evidence", "requires", "applies_with",
-                                      "applies_up_to_session_slots"} or
+                                      "applies_up_to_session_slots", "fallback_settings"} or
                             entry["strategy"] not in strategies or not isinstance(entry.get("drop"), list) or
                             not isinstance(entry.get("yields", []), list)):
                         raise ValueError(f"a recipe set names a strategy and the knobs it drops: {label}")
@@ -604,7 +610,8 @@ def validate_splits(registry, domains):
                 elif "same_as" not in entry and (  # a repeated set is checked as its own value
                         set(entry) - {"settings", "serve_settings", "generate_settings", "numerical_class",
                                       "error_class", "evidence", "requires", "applies_with",
-                                      "applies_up_to_session_slots", "measured_loss", "substitutes"} or
+                                      "applies_up_to_session_slots", "fallback_settings", "measured_loss",
+                                      "substitutes"} or
                         not isinstance(entry.get("error_class"), str) or
                         any(option_key(argument) == "--placement" for argument in argument_tokens(entry["settings"]))):
                     raise ValueError(f"an inline set needs settings, a class and no placement: {label}")
@@ -1062,6 +1069,11 @@ def make_choices(registry):
             # above it the row runs its concurrency=balanced row (cli_axes.c). 0: none.
             slots_most = next((entry["applies_up_to_session_slots"] for _, _, entry in used
                                if entry.get("applies_up_to_session_slots")), 0)
+            # That set's fallback knobs (cli_run.c batch_auto_after_fit), on a row where no other source gives their keys
+            fallback = next((entry["fallback_settings"] for _, _, entry in used if entry.get("fallback_settings")), [])
+            others = {option_key(argument) for _, _, entry in used if not entry.get("fallback_settings")
+                      for argument in command_arguments(entry, True)}
+            batch_fallback = "" if {option_key(argument) for argument in fallback} & others else "\n".join(fallback)
             clamps = row.get("clamps", {True: [], False: []})
             notes = list(dict.fromkeys(clamp_note(record) for record in clamps[True] + clamps[False]))
             if notes:
@@ -1078,7 +1090,7 @@ def make_choices(registry):
                                 status=row["status"], numerical_class=numerical_class,
                                 sources=sources(used, True), generate_sources=sources(used, False),
                                 clamps=lines[True], generate_clamps=lines[False], bounds=notes,
-                                serve_slots_most=slots_most,
+                                serve_slots_most=slots_most, batch_fallback=batch_fallback,
                                 inactive=list(dict.fromkeys(inactive_sources(used, True) +
                                                             inactive_sources(used, False)))))
     return choices
@@ -1179,7 +1191,8 @@ def header_text(registry, choices, registry_sha256):
                   "\t  " + ", ".join(pointers[:3]) + ",",
                   "\t  " + ", ".join(pointers[3:6]) + ",",
                   "\t  " + ", ".join(pointers[6:9]) + ",",
-                  "\t  " + ", ".join(pointers[9:]) + f", {choice['serve_slots_most']}u }},"]
+                  "\t  " + ", ".join(pointers[9:]) + f", {choice['serve_slots_most']}u,",
+                  f"\t  {json.dumps(choice['batch_fallback'])} }},"]
     lines += ["};", "", "static const struct axis_base axis_bases[] = {"]
     for split in SPLITS:
         base = split_base(registry, split)
@@ -1264,6 +1277,10 @@ def split_tables(registry):
                                   " takes this set where its thin fit resolves at most"
                                   f" {entry['applies_up_to_session_slots']} sessions and the set fits at least as"
                                   " many and 2)")
+                    if entry.get("fallback_settings"):
+                        knobs += ("; where the set holds fewer, its fit with " +
+                                  " ".join(f"`{argument}`" for argument in entry["fallback_settings"]) +
+                                  " (on rows where no other value gives those knobs)")
                     columns = route_parameters(dict(
                         settings=[f"--placement={split}", *entry["settings"]], serve_settings=entry["serve_settings"],
                         generate_settings=[f"--placement={split}", *entry["generate_settings"]]
@@ -1366,7 +1383,10 @@ def markdown_text(registry, choices, registry_sha256):
               "resolves at most that many sessions and the set fits at least as many and 2, then serves as many",
               "as the set fits (cli_run.c batch_auto_after_fit):", ""]
     lines += [f"- {split.upper()} {axis}={value}: up to `--session_slots="
-              f"{entry['applies_up_to_session_slots']}`"
+              f"{entry['applies_up_to_session_slots']}`" +
+              ("; where the set holds fewer than its floor, its fit with " +
+               " ".join(f"`{argument}`" for argument in entry["fallback_settings"]) +
+               " (rows where no other value gives those knobs)" if entry.get("fallback_settings") else "")
               for split, spec in registry["splits"].items() for axis, values in spec["sets"].items()
               for value, entry in values.items() if entry.get("applies_up_to_session_slots")] or ["- none"]
     lines += ["", "Recipe knobs yielded to the axis that owns them:", ""]

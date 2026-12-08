@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "engine/input/image/request_images.h"
@@ -777,6 +778,19 @@ static uint32_t forced_proposals(const struct inference_engine *engine,
 	return most;
 }
 
+/* Whether one session's command is live (admitted and not finished): the others' slots idle */
+#define LONE_SESSION_COUNT_STOP \
+	2u /* a second live command: not lone, the count stops */
+static bool lone_session(const struct inference_engine *engine)
+{
+	uint32_t live = 0;
+	for (uint32_t slot = 0; slot < engine->description.session_slot_count &&
+				live < LONE_SESSION_COUNT_STOP;
+	     slot++)
+		live += engine->cursors[slot].is_ready ? 1u : 0u;
+	return live == 1u;
+}
+
 /* The proposals of an owner whose rows in the step so far end with anchor_position: none unless that row draws; else
  * the drafter's, at most the description's draft positions, the rows left in the step and as many as leave the
  * anchor's draw and theirs within the command's limit and the context (a round never runs past its last token), and
@@ -848,15 +862,21 @@ static uint32_t proposals_taken(struct inference_engine *engine,
 							[mode][position][bin]);
 			policy = &session_policy;
 		}
+		/* draft_lone_fixed: one live session drafts at the fixed depth, as a one-session serve does */
+		const bool lone_fixed =
+			engine->description.draft_lone_fixed != 0 &&
+			policy->depth_policy == DRAFT_DEPTH_RATE &&
+			lone_session(engine);
 		uint32_t economic_depth =
-			engine->draft_positions == 0 ? 0 :
-			step_planned		     ? most :
-				       draft_depth(policy,
-						   cursor->draft_confidence,
-						   most, sampled);
+			engine->draft_positions == 0 ?
+				0 :
+			step_planned || lone_fixed ?
+				most :
+				draft_depth(policy, cursor->draft_confidence,
+					    most, sampled);
 		if (engine->description.draft_session_acceptance ==
 			    SESSION_COST_MODE &&
-		    one_owner && !step_planned &&
+		    one_owner && !step_planned && !lone_fixed &&
 		    policy->depth_policy == DRAFT_DEPTH_RATE &&
 		    engine->draft_positions != 0 && most != 0)
 			economic_depth = session_cost_depth(engine, cursor,
@@ -3178,6 +3198,19 @@ static void flights_advanced(struct inference_engine *engine,
 	}
 }
 
+/* engine_idle_call's condition, on the monotonic clock its deadlines read */
+static bool idle_wake_made(struct inference_engine *engine)
+{
+	pthread_condattr_t monotonic;
+	if (pthread_condattr_init(&monotonic) != 0)
+		return false;
+	const bool is_made =
+		pthread_condattr_setclock(&monotonic, CLOCK_MONOTONIC) == 0 &&
+		pthread_cond_init(&engine->idle_wake, &monotonic) == 0;
+	(void)pthread_condattr_destroy(&monotonic);
+	return is_made;
+}
+
 static void *stepping_thread(void *argument)
 {
 	struct inference_engine *const engine = argument;
@@ -3187,7 +3220,8 @@ static void *stepping_thread(void *argument)
 	}
 	(void)pthread_mutex_lock(&engine->lock);
 	while (!engine->is_ending) {
-		while (engine->command_count != 0) {
+		while (engine->command_count != 0 &&
+		       engine->idle_function == NULL) {
 			const struct queued_command queued =
 				engine->commands[engine->command_first];
 			const struct session_command *const session =
@@ -3332,6 +3366,21 @@ static void *stepping_thread(void *argument)
 				selected = session_slot;
 				break;
 			}
+		}
+		if (selected == slot_count && engine->idle_function != NULL &&
+		    !engine->idle_began && engine->flight_count == 0) {
+			const engine_idle_function function =
+				engine->idle_function;
+			void *const context = engine->idle_context;
+			/* engine_idle_call's: an idle point, the cards its function's */
+			engine->idle_began = true;
+			(void)pthread_mutex_unlock(&engine->lock);
+			const result_status status = function(context);
+			(void)pthread_mutex_lock(&engine->lock);
+			engine->idle_status = status;
+			engine->idle_ended = true;
+			(void)pthread_cond_broadcast(&engine->idle_wake);
+			continue;
 		}
 		if (selected == slot_count) {
 			(void)pthread_cond_wait(&engine->wake, &engine->lock);
@@ -3739,6 +3788,7 @@ result_status engine_create(struct step_driver *driver,
 	if (engine->event_descriptor >= 0 &&
 	    pthread_mutex_init(&engine->lock, NULL) == 0) {
 		if (pthread_cond_init(&engine->wake, NULL) == 0) {
+			const bool has_idle_wake = idle_wake_made(engine);
 			sigset_t sent_signals, before;
 			bool is_masked = sigfillset(&sent_signals) == 0;
 			for (uint32_t index = 0;
@@ -3753,13 +3803,17 @@ result_status engine_create(struct step_driver *driver,
 			is_masked = is_masked &&
 				    pthread_sigmask(SIG_SETMASK, &sent_signals,
 						    &before) == 0;
-			is_running =
-				is_masked && !FAULT_POINT(engine_resources) &&
-				pthread_create(&engine->thread, NULL,
-					       stepping_thread, engine) == 0;
+			is_running = has_idle_wake && is_masked &&
+				     !FAULT_POINT(engine_resources) &&
+				     pthread_create(&engine->thread, NULL,
+						    stepping_thread,
+						    engine) == 0;
 			if (is_masked) {
 				(void)pthread_sigmask(SIG_SETMASK, &before,
 						      NULL);
+			}
+			if (!is_running && has_idle_wake) {
+				(void)pthread_cond_destroy(&engine->idle_wake);
 			}
 			if (!is_running) {
 				(void)pthread_cond_destroy(&engine->wake);

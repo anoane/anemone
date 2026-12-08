@@ -534,3 +534,115 @@ result_status step_arena_read(struct step_driver *driver, uint32_t card,
 				  driver->failure;
 	return status;
 }
+
+/* The driver's card for front-end work, or NULL (a missing argument, no such card, a card not open). */
+static struct device_card *front_card(const struct step_driver *driver,
+				      uint32_t card)
+{
+	return driver != NULL && card < driver->programs[0]->card_count ?
+		       driver->cards[card] :
+		       NULL;
+}
+
+result_status step_kernel_prepare(struct step_driver *driver, uint32_t card,
+				  const char *kernel_file_name,
+				  const char *function_name,
+				  uint32_t argument_byte_count,
+				  uint32_t *kernel_out)
+{
+	if (front_card(driver, card) == NULL || kernel_file_name == NULL ||
+	    function_name == NULL || kernel_out == NULL ||
+	    driver->backend->kernel_prepare == NULL) {
+		LOG_ERROR(
+			"step: a kernel not prepared: no driver, name or handle, or no such card");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	return driver->failure != OK ?
+		       driver->failure :
+		       driver->backend->kernel_prepare(
+			       driver->cards[card], kernel_file_name,
+			       function_name, argument_byte_count, kernel_out);
+}
+
+result_status step_arena_run(struct step_driver *driver, uint32_t card,
+			     const struct step_arena_work *work)
+{
+	if (driver != NULL && driver->failure != OK)
+		return driver->failure;
+	const uint64_t arena =
+		front_card(driver, card) != NULL ?
+			driver->programs[0]->cards[card].arena_byte_count :
+			0;
+	const uint64_t staging = STEP_SESSION_STAGING_BYTES;
+	const uint64_t upload_room =
+		work != NULL && work->upload_count <= staging ?
+			(work->upload_count + BACKEND_STAGING_ALIGNMENT_BYTES -
+			 1u) / BACKEND_STAGING_ALIGNMENT_BYTES *
+				BACKEND_STAGING_ALIGNMENT_BYTES :
+			UINT64_MAX;
+	const uint64_t pieces = work != NULL ? work->download_pieces : 0,
+		       count = work != NULL ? work->download_count : 0;
+	/* the last piece's offset, checked against the arena in 64 bits */
+	uint64_t last = work != NULL ? work->download_offset : 0;
+	if (pieces > 1u)
+		last = work->download_stride < count ||
+				       work->download_offset > arena ||
+				       work->download_stride >
+					       (arena - work->download_offset) /
+						       (pieces - 1u) ?
+			       UINT64_MAX :
+			       work->download_offset +
+				       (pieces - 1u) * work->download_stride;
+	if (arena == 0 || work == NULL ||
+	    (work->upload_count != 0 && work->upload == NULL) ||
+	    (work->launch_count != 0 && work->launches == NULL) ||
+	    (pieces != 0 && count != 0 && work->download_out == NULL) ||
+	    work->upload_offset > arena ||
+	    work->upload_count > arena - work->upload_offset ||
+	    work->download_offset > arena || last > arena ||
+	    count > arena - last || upload_room > staging ||
+	    (count != 0 && pieces > (staging - upload_room) / count) ||
+	    !step_pipeline_is_idle(driver)) {
+		LOG_ERROR(
+			"step: arena work refused: no driver or work, no such card, a range beyond its arena or the "
+			"staging, or steps in flight");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	result_status status = driver->session_block != NULL ?
+				       OK :
+				       driver->backend->staging_allocate(
+					       STEP_SESSION_STAGING_BYTES,
+					       (void **)&driver->session_block);
+	unsigned char *const upload = driver->session_block;
+	unsigned char *const download = upload != NULL ? upload + upload_room :
+							 NULL;
+	status = status == OK && upload == NULL ? STATUS_OUT_OF_MEMORY : status;
+	if (status == OK && work->upload_count != 0) {
+		memcpy(upload, work->upload, work->upload_count);
+		status = step_copy_begin(driver, card, work->upload_offset,
+					 upload, work->upload_count, false);
+	}
+	if (status == OK && work->launch_count != 0) {
+		driver->uncovered_work[card] = true;
+		status = driver->backend->launch_run(driver->cards[card],
+						     work->launches,
+						     work->launch_count);
+	}
+	for (uint64_t piece = 0; status == OK && count != 0 && piece < pieces;
+	     piece++)
+		status = step_copy_begin(driver, card,
+					 work->download_offset +
+						 piece * work->download_stride,
+					 download + piece * count, count, true);
+	/* what was queued is waited for, whatever failed after it */
+	const result_status waited = upload != NULL ? card_wait(driver, card) :
+						      OK;
+	status = status != OK ? status : waited;
+	if (status == OK && count != 0 && pieces != 0)
+		memcpy(work->download_out, download, pieces * count);
+	driver->failure = status == STATUS_DEVICE_ERROR ||
+					  status == STATUS_TIMED_OUT ?
+				  status :
+				  driver->failure;
+	return status;
+}

@@ -14,7 +14,9 @@
 #define SHARE_WORD_BYTES 16u
 
 static_assert(DS41F_DRAFT_SHARE_STEP % SHARE_WORD_BYTES == 0 &&
+		      DS41F_HIDDEN_ROW_BYTES % SHARE_WORD_BYTES == 0 &&
 		      DS41F_DRAFT_SHARE_VIEWS % SHARE_WORD_BYTES == 0 &&
+		      DS41F_DRAFT_SHARE_BATCH_AT % SHARE_WORD_BYTES == 0 &&
 		      STEP_BLOCK_BYTES_VALUE + LINEAR_MAXIMUM_ROWS *
 						       STEP_ROW_BYTES_VALUE <=
 			      DS41F_DRAFT_SHARE_PART_BYTES,
@@ -61,14 +63,20 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_SHARE_THREADS) draft_sh
 	const uint32_t part = blockIdx.x % DS41F_DRAFT_SHARE_BLOCKS_PER_RANK;
 	unsigned char *const area = (unsigned char *)((
 		const uint64_t *)(arena + arguments.peer_table_offset))[target];
+	/* batch_rows: each rank verifies its own steps */
+	const bool rows_alone = arguments.batch_rows != 0;
 	const uint32_t row_words =
-		arguments.positions * DS41F_HIDDEN_ROW_BYTES / SHARE_WORD_BYTES;
+		(rows_alone ? arguments.batch_rows : arguments.positions) *
+		DS41F_HIDDEN_ROW_BYTES / SHARE_WORD_BYTES;
 	const uint32_t step_words =
-		(STEP_BLOCK_BYTES_VALUE +
-		 arguments.positions * STEP_ROW_BYTES_VALUE) /
-		SHARE_WORD_BYTES;
-	const uint32_t view_words =
-		arguments.positions * STEP_DRAFT_VIEW_BYTES / SHARE_WORD_BYTES;
+		rows_alone ? 0u :
+			     (STEP_BLOCK_BYTES_VALUE +
+			      arguments.positions * STEP_ROW_BYTES_VALUE) /
+				     SHARE_WORD_BYTES;
+	const uint32_t view_words = rows_alone ? 0u :
+						 arguments.positions *
+							 STEP_DRAFT_VIEW_BYTES /
+							 SHARE_WORD_BYTES;
 	const uint32_t lanes = DS41F_DRAFT_SHARE_BLOCKS_PER_RANK * blockDim.x;
 	for (uint32_t word = part * blockDim.x + threadIdx.x;
 	     word < row_words + step_words + view_words; word += lanes) {
@@ -84,9 +92,13 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_SHARE_THREADS) draft_sh
 						   arguments.views_offset)) +
 			index;
 		uint4 *const target_word =
-			(uint4 *)(area + (is_row  ? 0u :
-					  is_step ? DS41F_DRAFT_SHARE_STEP :
-						    DS41F_DRAFT_SHARE_VIEWS)) +
+			(uint4 *)(area +
+				  (is_row ?
+					   (rows_alone ?
+						    DS41F_DRAFT_SHARE_BATCH_AT :
+						    0u) :
+				   is_step ? DS41F_DRAFT_SHARE_STEP :
+					     DS41F_DRAFT_SHARE_VIEWS)) +
 			index;
 		*target_word = *source;
 	}

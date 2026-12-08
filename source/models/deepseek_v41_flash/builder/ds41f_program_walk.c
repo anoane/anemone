@@ -462,8 +462,11 @@ program_prepare_mode(const struct ds41f_plan *plan,
 				return STATUS_UNSUPPORTED;
 		}
 	}
-	/* Ordinary PP-wide EXL3 experts are not qualified by the exact TP slab composition. */
-	for (uint32_t card = 0; card < plan->card_count && is_wide; card++) {
+	/* Ordinary PP-wide EXL3 experts are not qualified by the exact TP slab composition; PP5_A4NX's chunks take the
+	 * prefill form at the full intermediate (DS41F_PP_EXL3_TC). */
+	for (uint32_t card = 0; card < plan->card_count && is_wide &&
+				DS41F_PP_EXL3_TC(plan->limits) == 0;
+	     card++) {
 		if (ds41f_card_has_exl3(plan, card))
 			return STATUS_UNSUPPORTED;
 	}
@@ -500,7 +503,7 @@ program_prepare_mode(const struct ds41f_plan *plan,
 					  DS41F_CARD_MOST_LAUNCHES;
 		for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
 			if ((plan->cards[card].layers >> layer & 1u) != 0 &&
-			    plan->exl3_bits[layer] != 0)
+			    ds41f_bf16_rows_layer(plan, layer))
 				launch_capacity[card] +=
 					DS41F_EXL3_ATTENTION_EXTRA_LAUNCHES *
 					slabs;

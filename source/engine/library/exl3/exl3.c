@@ -26,6 +26,7 @@ const char *exl3_codebook_part(uint32_t codebook)
 {
 	return codebook == EXL3_CODEBOOK_MUL1 ? "" :
 	       codebook == EXL3_CODEBOOK_A4NX ? "a4nx_" :
+	       codebook == EXL3_CODEBOOK_FITQ ? "fitq_" :
 						NULL;
 }
 

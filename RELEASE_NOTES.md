@@ -1,6 +1,251 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.11-beta
+
+Anemone v0.0.11-beta adds an exact one-pass top-k sampler, with which sampling at top_k=20 decodes at the top_k=0 rate
+on every GPU split; GPU split PP5_A4NX, PP5's pipeline over a hybrid A4NX map; hybrid A4NX maps on TP4_A4NX, the 3.0
+bpw delta pack among them; and the in-tree encoders: FITQ 1.0 read and written from its specification, the FITQ encoder
+and its card searches, exact card Hessians, the EXL3 tile quantizer and the A4NX tile search, each held to a CPU
+reference by host and card tests, written from scratch with no dependency. The A4NX and FITQ decode products run at
+running pointers by default, with the same bits. On every configuration v0.0.10-beta served, each new default gives
+the same bits as the code it replaces or changes drafts only; PP5_A4NX and TP4_FITQ are lossy and opt-in.
+
+### Changes
+- **Exact top-k in one pass** (`--sampler_top_k_single`, default 1 on every split; `=0` restores the 64-pass bisection).
+  top_k keeps a row's k largest sampler keys. The bisection found the k-th largest in 64 passes over the vocabulary, and
+  on vocabulary shards (`--tp_head_shards=1`, TP4_EXL3's and TP4_A4NX's balanced rows) each pass added a four-rank
+  exchange. The one pass takes the k-th largest of the threads' own largest keys as a lower bound, collects the keys at
+  or above it, sorts them and takes rank k-1: the same cutoff key, so the same weights, tokens and logits. On shards
+  each card sends its k largest keys to every card once. More keys than threads, k above 1,024 (above 256 on shards) or
+  one card's overflowing list takes the bisection. Greedy rows and top_k=0 are unchanged. A sampler launch at top_k=20
+  takes 180 us on a CMP (1,836 with the bisection), 90 us on the PRO (1,412) and a sharded call 91 us (1,090) in the
+  card tests of an R&D build; decode under Measured. The per-thread-maximum bound is a design after Morrowmake
+  TensorFold (Apache-2.0), design only; no code copied.
+- **GPU split PP5_A4NX** (`--placement=pp5_a4nx`, opt-in, lossy). PP5's pipeline, plan and recipes over a hybrid map
+  whose CMP layers' routed experts are A4NX and whose PRO layers keep the original format (the PRO has no A4NX
+  kernels; `make_virtual_pack.py --original-layers`, [MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)).
+  An A4NX layer's experts run on the CMPs' tensor cores at the full intermediate, with `--exl3_tc_form`'s operand (I8X2
+  by default on the split); the attention, the shared experts and the PRO keep PP5's arithmetic. Without `--layout`
+  the layout follows the map's original tail (`29-39` R5, `30-39` D30 or P30 under `--focus=prefill`, `31-39` B31,
+  `32-39` P32; any other tail is refused, naming `--layout`), and an A4NX layer that a layout puts on the PRO is
+  refused. exactness=exact is held (no reference recipe). Only a hybrid A4NX map is admitted. On the 2.2 bpw checkpoint
+  it serves 11 sessions of 1M on the `30-39` map, 22 on `32-39` and 6 on `29-39` (Measured, R&D builds).
+- **Hybrid A4NX maps on TP4_A4NX.** A map descriptor of `format_version` 3 names the layers whose routed experts stay
+  original (`original_layers`), and a layer may hold w2 at another width than w1 and w3 (the tensor-core MoE's split
+  entries). TP4_A4NX serves such maps, among them the 3.0 bpw delta pack
+  [Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB)
+  (7 original layers, w1 and w3 at 2.5 bits with w2 at 3 on most others): on the 435-case golden corpus at 6 rows its
+  top-1 agreement with the exact reference is 96.58 % (the 2.2 bpw map 93.89 %, TP4_EXL3's 2.9 bpw map 96.20 %), its
+  perplexity 1.0368x of exact (1.0996x, 1.0446x). At 1M it fits one session, and only with `--wide_rows=1024`; a
+  `--session_slots=max` refusal now names the sessions that `--wide_rows=1024` holds. `make_virtual_pack.py
+  --digest-cache` digests only the extents a changed map moves. v0.0.10-beta reads descriptors of format 1 and 2 only.
+- **Sharded BATCH draft rows without TP draft layers, and TP4_A4NX's BATCH fallback.** BATCH with
+  `--batch_draft_rows=1` and `--tp_draft_shards=1` no longer needs `--tp_draft_layers=1`: the result card shares the
+  batched draft's final rows and every rank verifies and cuts its own, and `--batch_draft_wide` 2 and 3 take the result
+  card's draft layers over all its rows (drafts only). TP4_A4NX's concurrency=multiple set is tried again with
+  `--tp_draft_layers=0` where the set alone holds fewer sessions than its floor, as TP4_FITQ's: on the 3.0 bpw map at
+  65,536 tokens it holds 8 sessions on BATCH (the set alone 2, thin steps 5) and one at 1M. On the 2.2 bpw map the set
+  holds 8 alone, so nothing changes there.
+- **A concurrency=balanced serve at an explicit `--session_slots` count** from 2 to 8 whose thin steps the cards do not
+  hold now asks the BATCH fit, its fallback knobs included, before refusing; the first that holds the count runs the
+  command again on BATCH. Where none holds it, a line names the best fit before the refusal.
+- **Lone-session drafting** (`--draft_lone_fixed`, default 1; 0 keeps the rate objective). On TP4_EXL3 and TP4_A4NX
+  thin steps of several sessions draft at the rate objective; a step whose only live command is one session's now
+  drafts at the fixed depth, as a one-session serve does. Drafts only: the verified tokens are the target's.
+- **A4NX decode at running pointers** (`--a4nx_decode_pointer_steps`, default 1; `=0` restores the former kernel).
+  The A4NX I8X2 decode tensor-core MoE products run their ring steps two a loop turn at running pointers (no
+  per-step predicate or address from the step index): 161.5, 163 and 164.5 instructions a k step at K2, K2.5 and K3
+  with one n8 group (174, 180 and 180), 177, 180.5 and 180.5 with two (241, 205 and 205). The same bits: every case of
+  the A4NX forms card test equals the former kernel's byte for byte.
+- **FITQ 1.0 and GPU split TP4_FITQ** (`--placement=tp4_fitq`, R&D, opt-in, never a default). The engine reads FITQ 1.0
+  routed experts (weight format 7) from the format's specification ([FORMAT.md of
+  github.com/Morrowmake/fitq](https://github.com/Morrowmake/fitq/blob/ab9047bd0d7e08dc67aaf22bc1521372d42b0604/FORMAT.md),
+  CC-BY-4.0; its conformance vectors in `tests/engine/formats/fitq/fitq_codes_test.c`). TP4_FITQ is TP4_A4NX's settings
+  over a FITQ map: the tensor-core MoE alone, I8X2 decode operands, relaxed numerics, no exact recipe. Its decode
+  products take the lane stream by default (`--fitq_decode_k_order=3`: lane tiles over the trellis repacked in place at
+  load), at two blocks a multiprocessor (`--fitq_decode_two_blocks=1`), their passes at running pointers
+  (`--fitq_decode_pointer_passes=1`), and one gate/up operand row a row where every routed expert of a layer holds the
+  same gate and up input signs (`--fitq_shared_operand_rows=1`); its prefill sums each operand row once
+  (`--fitq_prefill_row_sums=1`) and its prefill GEMMs then run at two blocks (`--exl3_tcp_two_blocks=1`). Each gives the
+  same bits, and its 0 (2, 1 or 0 for the k order) is the fallback. The FITQ decode kernels' design is after Morrowmake
+  TensorFold (Apache-2.0), design only; no code copied.
+- **The in-tree encoders** (`make encoders`: `build/encoders/lib{fitq_trellis_cuda,exl3_encode,a4nx_encode}.so`, for
+  sm_80 and sm_120). FITQ: `fitq_encode.py` (the trellis search, a beam of windows a step, a code per layer and kind
+  with `--plan`) and `fitq_ldlq.py` (block LDLQ from the engine's own captured routed rows, `DIAG_MOE_ROWS`: input
+  Hessians on the cards' tensor cores, or as exact integer sums, or with their factor in one card call from the exact
+  Gram (`ozaki_gram`); a closed-form row-scale refit (`--refit`), whose sums the library also forms on the cards
+  (`fitq_refit`); the cooperative beam kernel `fitq_beam`, bit-identical to its normative CPU reference; resume record
+  by record, deadlines, one recipe a file). A row decoded worse than all zeros is refused, after the scale-floor check
+  of Morrowmake/fitq's trellis.py. `fitq_file.py` sizes a file's sign words with integer arithmetic and bounds a side at
+  2^40; its test checks the specification's vectors (`make python_tests FITQ_VECTORS=<their folder>`). EXL3: the tile
+  quantizer (`exl3_encode`, exact by default). A4NX: the tile search (`a4nx_encode`, exact or a wide beam). Every card
+  search has a C11 CPU reference: host tests (96 cases) compare the references' outputs with SHA-256 fixtures in the
+  four builds, and card tests hold each card search to its reference bit for bit on every visible card. No library is
+  linked and no source is vendored.
+- **Golden capture reduced on the cards** (`anemone capture --capture_store=topk64|scores`, `--capture_reference`):
+  800 bytes a position instead of 517,120, or each position's KL, NLL and top-1 against a reference capture.
+
+### Measured
+Every row before the last table ran in R&D on 5-7 Dec 2026, on builds of the release branch's development line (each
+comparison within one build), not on the release executable; the last table is executable 857e4e81's (source
+`283fcb7b`), whose hot path is text-identical to the release executable's (Release check, P-asm).
+
+T=1, top_k=20, seed 1234, each split's balanced serve (C8: eight streams at once, all), with
+`--sampler_top_k_single=1` and, in brackets, `=0` (the bisection, v0.0.10-beta's sampler); every text identical at
+both values, top_k=0 on the same build in the last column:
+
+| Decode at T=1, top_k=20 (tok/s), R&D build | C1 | C8, all | C1 at top_k=0 |
+| --- | ---: | ---: | ---: |
+| TP4_EXL3 | 122.0 (91.1) | 260.4 (221.4) | 122.2 |
+| TP4_A4NX | 121.8 (86.5) | 311.9 (256.8) | 127.3 |
+| PP5 | 90.3 (67.6) | 237.2 (126.8) | 89.7 |
+
+PP5_A4NX on the 2.2 bpw checkpoint at 1M, R&D builds, 5-6 Dec 2026 (prefill and decode in all; Fraser T=0 in all;
+golden top-1 agreement with the exact reference at 6 rows, I8X2); PP5 on the original weights in the same window, 6
+sessions: 4,789, 4,799 / 288.7, 4,366 / 89.3 and 176.7 / 427.8 / 444.3:
+
+| PP5_A4NX map (layout) | Sessions of 1M | 256K prefill (tok/s) | 4 x 128K prefill / decode (tok/s) | 1M prefill / decode (tok/s) | Fraser C1 / C4 / C6 (tok/s) | Golden top-1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `30-39` (D30), balanced | 11 | 4,210 | 4,186 / 289.6 | 3,897 / 90.1 | 176.1 / 444.4 / 456.0 | 54 cases: 95.05 % |
+| `30-39` (P30), `--focus=prefill` | 11 | 4,695 | 4,667 / 266.6 | 4,346 / 92.6 | 173.2 / 367.1 / 376.3 | 54 cases: 95.05 % |
+| `32-39` (P32) | 22 | 3,398 | 3,454 / 300.6 | 2,972 / 89.3 | 169.9 / 426.8 / 453.0 | 435 cases: 94.22 % |
+| `29-39` (R5) | 6 | 3,942 | 3,922 / 275.9 | 3,657 / 90.9 | 169.8 / 414.4 / 428.6 | 435 cases: 94.65 % |
+
+TP4_A4NX on the 3.0 bpw map, 8 sessions of 65,536 tokens on BATCH with `--tp_draft_layers=0` (R&D build, 7 Dec
+2026, Fraser T=0, the same texts); in brackets the former fallback form (`--tp_draft_shards=0 --tp_draft_layers=0
+--batch_draft_wide=1`): C1 260.7 tok/s at 16.93 ms a step (248.1, 17.80), C4 444.2 in all (426.4), C8 563.2 in all
+(539.7). `--draft_lone_fixed` on TP4_A4NX's 2.2 bpw map at 65,536 tokens, 8 sessions on thin steps (R&D build, 6 Dec
+2026): Fraser C1 273.2 tok/s at 4.70 tokens a step (248.1 at 3.76 with 0), C8 214.4 tok/s in all (216.4, within its
+batches' spread), T=0 texts equal 10 of 10.
+
+The decode kernels on a CMP 170HX (R&D builds, card tests, 7 Dec 2026, every output byte-identical to the fallback's):
+
+| Kernel, K2 / K2.5 / K3 | Default | Fallback, in brackets |
+| --- | --- | --- |
+| FITQ products (gate/up and down), 8 rows, `--fitq_decode_pointer_passes` (us) | 152.9 / 178.2 / 193.7 | (155.7 / 183.8 / 198.4) |
+| FITQ products, 64 rows, `--fitq_decode_pointer_passes` (us) | 812.3 / 926.3 / 1,113.3 | (825.3 / 957.6 / 1,131.2) |
+| FITQ decode call, 64 rows at K2, `--fitq_shared_operand_rows` (us) | 892.9 | (928.5) |
+| A4NX I8X2 products, a k step with one n8 group, `--a4nx_decode_pointer_steps` (instructions) | 161.5 / 163 / 164.5 | (174 / 180 / 180) |
+
+The A4NX call's time, each against the same card's reference call in its own pair (the card's clock moved between
+pairs), fell by 10.0, 6.9 and 8.5 % at K2, K2.5 and K3 (3.4 to 16.0 % a case, none slower). The rows measured on
+857e4e81 (source `283fcb7b`), whose hot path is text-identical to the release executable 162a65ea, on 8 Dec 2026:
+
+| PP5 balanced, 1M, `--session_slots=max` | v0.0.11-beta, 857e4e81 (v0.0.10-beta's release executable in brackets) |
+| --- | ---: |
+| 1M prefill, one cold needle (tok/s) | 4,374.5 (4,368.9) |
+| 1M decode after it, 1,024 tokens (tok/s) | 89.5 (90.1) |
+| Four 1M prompts at once: prefill, all (tok/s) | 4,399.2 (4,382.2) |
+| Four 1M prompts: first turns (s) | 930.1 (933.7) |
+| Four 1M prompts: decode after it, all (tok/s) | 248.8 (260.9) |
+| Needles found | 4 of 4 (4 of 4) |
+
+The 1M decode row is the mean of two runs of each executable in one lease, in mirrored order (88.5 and 90.4 tok/s;
+v0.0.10-beta's 91.2 and 89.0): single runs of one executable vary by about ±1.2 % there, and every run's prefill gave
+4,366 to 4,379 tok/s. The other rows are a single run of each executable, 857e4e81's on 8 December and v0.0.10-beta's on
+7 December, with no same-lease A/B.
+
+### Fixes
+- **`make lint` let through a help entry the release build refuses.** The release build compiles the native help with
+  `-Werror=overlength-strings`, and an entry over 4,095 bytes (ISO C's literal limit) passed the help generator's check
+  and the lints, then failed `make release`. The generator now measures each entry as the compiler joins it and names
+  every entry over the limit, so `make lint` fails first.
+- **The static analysis' findings of the FITQ and axes code:** a 3-bit fine group's word offset is widened before its
+  multiply; the BATCH fallback's argument copies pass explicit pointer casts; the serve's dump thread is joined from the
+  path it started on. The program limits and the cards compare as bytes with no padding in either.
+- **Test-only:** the golden capture test sizes its kept reference path for its suffix (gcc 14's debug and thread builds
+  refused it), the TC MoE card tests' offsets are widened and their sizes checked, the rerun expansion's words outlive
+  the call, and the slot-width check takes a bitset word's bit by its `*_BITS_PER_WORD` constant.
+- **The release review's fixes:**
+  - PP5_A4NX refuses `--exl3_tc_form=2` and `3` at the parse, naming the knob, the split and why (its full
+    intermediate takes FP16 or I8X2); they parsed and failed after the load with an unnamed status.
+  - The help and the knob catalogue on the new splits: `--exl3_tc_form`'s I8X2 default on TP4_A4NX, TP4_FITQ and
+    PP5_A4NX (read on PP5_A4NX without `--exl3_tc_moe`), `--placement`'s `tp4_fitq` and `pp5_a4nx`, exact numerics on
+    PP5_A4NX, `--layout` on both pipeline splits.
+  - `fitq_encode.py` resumes only a file whose header meta is this run's (another `--sign-seed`, plan or converter mixed
+    its experts with the stored signs), as `fitq_ldlq.py` does; `fitq_sidecar.py` records each shard's inputs in its
+    metadata, refuses a shard of other inputs, of no record or a base's link, and removes a failed shard's temporary
+    file.
+  - `fitq_ldlq.py` refuses a `--group` size below 1, which spun or raised.
+  - The Ozaki moduli: a bound past 2^128 is refused before the shift, which wrapped from 2^21 rows at b 53 and gave
+    too few moduli.
+
+### Upgrade from v0.0.10-beta
+Replace the executable. The model data, the 2.9 and 2.2 bpw maps and their descriptors and the storage profiles of
+v0.0.10-beta are unchanged, and its documented commands parse (8 of 8 on the release executable). The new defaults:
+- `--sampler_top_k_single=1` everywhere: sampling with 0 < top_k < vocabulary gives v0.0.10-beta's tokens, faster;
+  `--sampler_top_k_single=0` gives its bisection.
+- `--a4nx_decode_pointer_steps=1` on TP4_A4NX: the same bits.
+- `--draft_lone_fixed=1` and `--batch_draft_wide`'s whole-row draft layers without TP draft layers change drafts
+  only; `--tp_pipeline_timer_slack=1` changes when a TP coordinator's poll wakes, not what it runs.
+- TP4_A4NX's BATCH fallback (`--tp_draft_layers=0`) is tried only where its set alone holds fewer sessions than its
+  floor, which the 2.2 bpw map never does; a concurrency=balanced serve at an explicit `--session_slots` that
+  v0.0.10-beta refused may now run on BATCH.
+Hybrid A4NX maps and PP5_A4NX need a map made with this release's `make_virtual_pack.py`; FITQ maps need the
+encoders (`make encoders`, [MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)).
+
+### Limits
+- Beta software. The exact profile stays bounded to one session of 512 tokens. Vision is experimental.
+- **PP5_A4NX and TP4_A4NX's hybrid maps are lossy and opt-in** (Measured, the golden rows); PP5_A4NX has no exact
+  recipe, and its rows ran on R&D builds.
+- **TP4_FITQ is R&D:** opt-in, never a default, no exact recipe, measured on R&D builds only. On the 54-case golden
+  selection at 6 rows the in-tree t3 map (about 2.9 bits a weight, plain squared error) has NLL 0.139644 and top-1
+  95.13 % (TP4_EXL3's 2.9 bpw map 0.115053 and 96.79 %).
+- The EXL3 tile quantizer and the A4NX tile search are libraries with their tests: no converter of this release writes
+  an EXL3 or A4NX map with them yet.
+- The new decode kernels' rows are kernel and card-test rows; their serve rates are the release check's.
+- Carried from v0.0.10-beta: TP4_A4NX's 2.2 bpw map is lossy (93.89 % top-1 on the 435-case corpus) and has no exact
+  recipe; PP5's fast tier is lossy; auto-batching runs the command again once; `--prefill_order=4` applies only with
+  the TP4_EXL3 and TP4_A4NX BATCH recipe; the 2.68 bpw EXL3 map serves only on `--exl3_unrated_map=1`; TP4_PRO serves
+  at most 6 sessions and 1.5M session tokens; 18 static-analysis findings known since v0.0.8-alpha remain in the
+  quality-check programs under `tests/check_cases/quality/`.
+
+### Known debts (for v0.0.12)
+- Carried from v0.0.10-beta: `anemone generate`'s exit status after a device error; TP4_PRO's fault when card 0 keeps
+  under about 1 GiB after the arenas; BATCH's limit of 8 sessions; the auto-batching's forked fit and second start; a
+  BATCH-only knob refused without `--concurrency=multiple`; the fixed draft block; PP5's fast tier's unmeasured rows;
+  the PR layout's own golden capture; a stale `ANEMONE_CONCURRENCY_AUTO`; and the items v0.0.10-beta carried from
+  v0.0.9-beta.
+
+### Release check
+The release executable (SHA-256 `162a65eab0ef457fc224db42ffcc020041c2b6ab1e11a14992fd18323ed866ac`, source
+`8c2ea295124957f6f73c74ac45b0e001a61a1a95`, which prints `Anemone v0.0.11-beta`) was checked on the reference machine
+before the tag, on 7 and 8 Dec 2026. The card tests, the golden set, identity and the 1M rows ran on executable
+857e4e81 (source `283fcb7b`, the release source without the review's fixes), whose hot path is text-identical to the
+release executable's (P-asm below).
+- **CPU:** the base check at `4b66bf2a`, the release source without its version, help-text and review commits: every
+  part of `make check` passed, run alone, 19 of 19 steps exit 0, none skipped; host tests 192 of 192 in the release,
+  debug, thread and profile builds; cppcheck 0 findings (820, 822 and 820 files) and clang-tidy 0 findings (816, 817
+  and 815 files). Rechecks at `283fcb7b` and at the release source: the lint (the help and axes generators included),
+  the header check, the release, debug and profile builds with host tests 192 of 192 each, the python tests, cppcheck
+  and clang-tidy (0 findings; at `283fcb7b` 820, 822 and 820 files and 818, 818 and 816 files) passed; at the release
+  source a rebuild afterwards compiles nothing.
+- **Repro:** a clean `make release` of a `git archive` export of the release source (`env -i`, an empty `HOME`, no
+  visible GPU) gives the SHA-256 above: 124 CUDA modules, no warning.
+- **Server profiles:** the release executable (no separate helper) parses the release's
+  SERVER_PROFILE_COMMANDS.json, 8 of 8: the five arrays without data paths and three with their maps (EXL3 balanced,
+  TP4_A4NX balanced and the EXL3 guard).
+- **P-asm** against 857e4e81: 847 functions each, 843 identical; the 4 that differ are option and refusal code,
+  `ds41f_tensor_refusals`, `model_refusals_none` and `model_written_none` (the refusal limit, 8 to 12) and
+  `parse_arguments` (the `--numerics` text); the knob catalogues and usage lines differ as data. The hot set is
+  text-identical. 857e4e81 against v0.0.10-beta's release executable (prefix 07c85f5e): 829 and 847 functions, 544
+  identical, 283 differ, 2 only in v0.0.10-beta's and 20 only in 857e4e81; of the hot set, 51 functions differ in
+  struct field offsets (+8 bytes) and 1 in padding alone.
+- **On the release executable:** `--placement=pp5_a4nx` refuses `--exl3_tc_form=2` and `=3` while parsing (form 1
+  parses); the three cold replays are equal to their records; the TP4_A4NX C1 texts are 8 of 8 equal to 857e4e81's, with
+  0 device errors.
+- **Card tests:** the release build's share of `make card_tests`, 76 of 76 programs exit 0.
+- **Golden:** the 54 release prompts on PP5, 54 of 54 at L4 (FP16 pools) and 54 of 54 on the fast tier, equal to
+  v0.0.10-beta's records.
+- **Identity:** against v0.0.10-beta's release executable, every request equal. TP4_A4NX at 65,536 x max, 8 of 8 C1
+  and its staggered batches equal to C1; with `--step_graphs=0` it serves, its batch 8 of 8. TP4_EXL3 2.9 bpw, 8 of 8
+  C1, its staggered batch equal to C1. PP5 Fraser at T=0 3 of 3 and the image prompt, TP4_PRO 3 of 3, TP4_EXL3 3 of 3,
+  TP4_EXL3 at 65,536 x 8 7 of 7 (BATCH 8) and TP4_A4NX at 1M 7 of 7 (BATCH 4); both start with at least those
+  sessions. Served cold (cached_tokens 0), TP4_EXL3 at 1M and the TP4_EXL3 and TP4_A4NX commands at 65,536 x 8 give
+  v0.0.10-beta's recorded tokens.
+- **1M prefill and decode:** PP5 balanced on 857e4e81, the table under Measured.
+
 ## v0.0.10-beta
 
 Anemone v0.0.10-beta adds GPU split TP4_A4NX, an opt-in split that serves the 2.2 bpw A4NX map of

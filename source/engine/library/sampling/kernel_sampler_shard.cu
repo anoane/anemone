@@ -8,6 +8,8 @@
  *     the row from the local area, each with one 16-byte access; every thread takes the largest of the four keys.
  *   - A block reads its row's session settings from this card's copy, once its word is the step's sequence (the
  *     holder's sampler_settings_push, below, writes every copy at the start of the step).
+ *   - top_k_single: the cutoff from the four cards' k largest keys of their shards, one list each (shard_top_k_single),
+ *     else (or when a card's keys did not fit) the bisection's 64 exchanges; the same key either way.
  *   - Every card writes the same answers; nothing depends on timing but the waits, which end or trap.
  */
 #include "kernel_sampler.cuh"
@@ -20,6 +22,10 @@
 static_assert(SHARD_RANKS <= THREADS_PER_WARP &&
 		      SAMPLER_SHARD_RECORD_BYTES == sizeof(uint4),
 	      "a lane a rank; a record one 16-byte access");
+static_assert(SHARD_RANKS *SAMPLER_SHARD_TOP_K_MOST <= SAMPLER_THREADS &&
+		      SAMPLER_SHARD_TOP_K_KEY_BYTES ==
+			      sizeof(unsigned long long),
+	      "the four lists' keys, one a thread");
 
 __device__ static __forceinline__ void shard_record_store(uint4 *slot,
 							  uint4 record)
@@ -158,6 +164,101 @@ shard_exchange(const struct sampler_shard_arguments *arguments,
 	__syncthreads(); /* nobody rewrites the slots before every thread read them */
 }
 
+/* The list of (source rank, row) in a top-k area at base. */
+__device__ static __forceinline__ unsigned char *
+shard_top_k_list(unsigned char *base, uint32_t source, uint32_t row)
+{
+	return base + ((uint64_t)source * LINEAR_MAXIMUM_ROWS + row) *
+			      SAMPLER_SHARD_TOP_K_LIST_BYTES;
+}
+
+/* top_k_single: the row's k-th largest key over the four shards (sampler_shard_records.h), in every thread; 0 when a
+ * card's keys did not fit, on every card alike (the bisection then). keys [SAMPLER_THREADS], found, bound and spills
+ * are the block's shared words. */
+__device__ static unsigned long long
+shard_top_k_single(const struct sampler_shard_arguments *arguments,
+		   unsigned char *arena, uint64_t use, uint32_t row,
+		   uint32_t top_k, const float4 *logit_loads,
+		   unsigned long long thread_best, unsigned long long *keys,
+		   uint32_t *found, unsigned long long *bound, uint32_t *spills)
+{
+	const unsigned long long ranked = sampler_top_keys(
+		logit_loads, arguments->shard_size, arguments->first_token,
+		top_k, thread_best, keys, found, bound);
+	const uint32_t spilled =
+		*found > SAMPLER_THREADS ? SAMPLER_SHARD_TOP_K_SPILLED : 0u;
+	const uint64_t *const peers =
+		(const uint64_t *)(arena + arguments->top_k_peers_offset);
+	if (threadIdx.x < top_k && spilled == 0) {
+		for (uint32_t rank = 0; rank < SHARD_RANKS; rank++) {
+			unsigned long long *const slot =
+				(unsigned long long
+					 *)(shard_top_k_list(
+						    (unsigned char *)peers[rank],
+						    arguments->rank, row) +
+					    SAMPLER_SHARD_TOP_K_HEADER_BYTES) +
+				threadIdx.x;
+			asm volatile(
+				"st.volatile.global.u64 [%0], %1;" ::"l"(slot),
+				"l"(ranked)
+				: "memory");
+		}
+		__threadfence_system();
+	}
+	if (threadIdx.x == 0)
+		*spills = 0;
+	__syncthreads(); /* every key of this rank's lists before their words */
+	const unsigned long long word =
+		(use + 1u) * SAMPLER_SHARD_TOP_K_WORD_STRIDE + spilled;
+	if (threadIdx.x < SHARD_RANKS) {
+		unsigned char *const list =
+			shard_top_k_list((unsigned char *)peers[threadIdx.x],
+					 arguments->rank, row);
+		asm volatile("st.release.sys.global.u64 [%0], %1;" ::"l"(list),
+			     "l"(word)
+			     : "memory");
+		const unsigned char *const own = shard_top_k_list(
+			arena + arguments->top_k_offset, threadIdx.x, row);
+		const long long start = clock64();
+		unsigned long long seen;
+		do {
+			asm volatile("ld.acquire.sys.global.u64 %0, [%1];"
+				     : "=l"(seen)
+				     : "l"(own)
+				     : "memory");
+			if (seen / SAMPLER_SHARD_TOP_K_WORD_STRIDE !=
+				    use + 1u &&
+			    (unsigned long long)(clock64() - start) >
+				    arguments->deadline_cycles)
+				asm volatile("trap;");
+		} while (seen / SAMPLER_SHARD_TOP_K_WORD_STRIDE != use + 1u);
+		if ((seen & SAMPLER_SHARD_TOP_K_SPILLED) != 0)
+			atomicOr(spills, 1u);
+	}
+	__syncthreads();
+	if (*spills != 0)
+		return 0;
+	unsigned long long key = 0;
+	if (threadIdx.x < SHARD_RANKS * top_k) {
+		const unsigned long long *const slot =
+			(const unsigned long long
+				 *)(shard_top_k_list(
+					    arena + arguments->top_k_offset,
+					    threadIdx.x / top_k, row) +
+				    SAMPLER_SHARD_TOP_K_HEADER_BYTES) +
+			threadIdx.x % top_k;
+		asm volatile("ld.volatile.global.u64 %0, [%1];"
+			     : "=l"(key)
+			     : "l"(slot)
+			     : "memory");
+	}
+	const unsigned long long sorted = sampler_sort_descending(key, keys);
+	if (threadIdx.x == top_k - 1u)
+		*bound = sorted;
+	__syncthreads();
+	return *bound;
+}
+
 extern "C" __global__ void __launch_bounds__(SAMPLER_THREADS, 1)
 	sampler_shard(struct sampler_shard_arguments arguments,
 		      unsigned char *arena)
@@ -165,8 +266,9 @@ extern "C" __global__ void __launch_bounds__(SAMPLER_THREADS, 1)
 	__shared__ unsigned long long warp_keys[SAMPLER_WARPS],
 		rank_keys[SHARD_RANKS];
 	__shared__ float rank_logits[SHARD_RANKS];
-	__shared__ uint32_t kept_count;
-	__shared__ unsigned long long kept_mass;
+	__shared__ uint32_t kept_count, top_k_found, top_k_spills;
+	__shared__ unsigned long long kept_mass, top_k_keys[SAMPLER_THREADS],
+		top_k_bound;
 	const struct step_block *const step =
 		(const struct step_block *)(arena + arguments.step_offset);
 	const struct step_row_record row =
@@ -240,6 +342,7 @@ extern "C" __global__ void __launch_bounds__(SAMPLER_THREADS, 1)
 						     first + local + place));
 		}
 	}
+	const unsigned long long thread_best = best;
 	best = sampler_block_maximum(best, warp_keys);
 	const uint64_t use =
 		step->sequence * SAMPLER_SHARD_CALLS + arguments.call;
@@ -263,7 +366,18 @@ extern "C" __global__ void __launch_bounds__(SAMPLER_THREADS, 1)
 	if (session.temperature > 0.0f && isfinite(scaled_largest)) {
 		unsigned long long cutoff = 0;
 		if (session.top_k != 0 &&
-		    session.top_k < arguments.vocabulary_size) {
+		    session.top_k < arguments.vocabulary_size &&
+		    arguments.top_k_single != 0 &&
+		    session.top_k <= SAMPLER_SHARD_TOP_K_MOST)
+			cutoff = shard_top_k_single(&arguments, arena, use,
+						    blockIdx.y, session.top_k,
+						    logit_loads, thread_best,
+						    top_k_keys, &top_k_found,
+						    &top_k_bound,
+						    &top_k_spills);
+		/* every key is above 0: a cutoff of 0 is none yet */
+		if (session.top_k != 0 &&
+		    session.top_k < arguments.vocabulary_size && cutoff == 0) {
 			for (uint32_t remaining = SAMPLER_KEY_BITS;
 			     remaining != 0; remaining--) {
 				const unsigned long long trial =

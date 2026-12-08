@@ -446,7 +446,7 @@ static void test_rows(struct test_linear_card *card,
 						     VOCABULARY,
 						     SESSIONS,
 						     ROWS,
-						     0 };
+						     0, 0 };
     bool ran = sampler_prepare(card, kernels, &description, &launch) && test_linear_card_load(card);
     if (ran) {
         if (broken == BROKEN_LOGIT) {          /* a logit above the largest, on the card alone */
@@ -515,7 +515,7 @@ static void test_rows(struct test_linear_card *card,
 							   VOCABULARY,
 							   SESSIONS,
 							   1,
-							   0 };
+							   0, 0 };
 		const struct step_row_result among_eight =
 			answer_of(card, layout.result, row);
 		const bool draws = row == ROW_CUT || row == ROW_ALL;
@@ -733,7 +733,7 @@ static void test_draws(struct test_linear_card *card,
 							     vocabulary_size,
 							     1,
 							     ROWS,
-							     0 };
+							     0, 0 };
 	    sound = sampler_prepare(card, kernels, &description,
 				    &launches[launch]);
     }
@@ -899,7 +899,7 @@ static void test_replay(struct test_linear_card *card,
 							 VOCABULARY,
 							 1,
 							 ROWS,
-							 0 };
+							 0, 0 };
 	bool sound = memory_was_had(rows_logits != NULL) &&
 		     test_linear_card_has_room(card) &&
 		     test_linear_card_put(card, sessions, 0, &greedy,

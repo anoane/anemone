@@ -16,12 +16,34 @@ MUST_CHECK result_status exl3_tc_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch launches_out[EXL3_TC_LAUNCHES]);
 
-/* Which entries a call launches: its matrices' codebook (enum exl3_codebook) and its TC products' B operand (enum
- * exl3_tc_form; the prefill takes FP16 only). The records leave them out, their bytes 4823caa8's, so that mul1's
- * entries keep their instructions; the functions without _entries are mul1's with FP16. */
+/* Which entries a call launches: its matrices' codebook (enum exl3_codebook), its TC products' B operand (enum
+ * exl3_tc_form; the prefill takes FP16 only) and its down matrices' bits_x2 (0: the record's; another TC width: a split
+ * call, a layer's w2 at another width than its w1 and w3, on a TP rank's slice or the full intermediate, without
+ * rotation: the _d<width> operands, activation and prefill down rows, the down products and the combine at that
+ * width). The records leave
+ * them out, their bytes 4823caa8's, so that mul1's entries keep their instructions; the functions without _entries are
+ * mul1's with FP16. */
 struct exl3_tc_entries {
 	uint32_t codebook;
 	uint32_t form;
+	uint32_t down_bits_x2;
+	/* FITQ's I8X2 products: enum exl3_tc_k_order (0, the fragment order, elsewhere); the lane stream also the
+	 * prefill's (exl3_tcp_record.lane_stream) */
+	uint32_t k_order;
+	/* 1 (--fitq_decode_two_blocks=1): the lane stream's products two blocks a multiprocessor (_i8x2r_b2: the passes
+	 * rolled, 128 registers, the same sums); 0 one block (_i8x2r); the other k orders ignore it */
+	uint32_t two_blocks;
+	/* 1 (--fitq_shared_operand_rows=1 on a layer whose routed gate and up matrices all hold the same suh, the
+	 * host's check at load): one gate/up operand row a row of the call instead of one a (pair, projection), and
+	 * the gate/up products reading it (the _s entries: lane tiles and the lane stream, not split by rotation); the
+	 * same bytes as each pair's own, so the same sums. 0 elsewhere. */
+	uint32_t shared_gate_up_rows;
+	/* 1 (--fitq_decode_pointer_passes=1) with two_blocks: the lane stream's products _i8x2r_b2p, the passes at
+	 * running pointers, a loop of a constant count, two passes a turn where they fit and the column sums by dp4a
+	 * (the same MMAs and sums); 0 _i8x2r_b2; one block and the other k orders ignore it. A4NX's I8X2: 1 its
+	 * products _i8x2p, the ring's steps two a turn at running pointers while their refills lie within the item
+	 * (the same MMAs in the same order); 0 _i8x2; A4NX's other forms ignore it. */
+	uint32_t pointer_passes;
 };
 /* The forms of a call: exl3_tc_prepare's (long from EXL3_TC_LONG_PAIRS pairs), _short's, _paired's */
 enum exl3_tc_call_forms {
@@ -30,8 +52,9 @@ enum exl3_tc_call_forms {
 	EXL3_TC_PAIRED_FORMS,
 	EXL3_TC_CALL_FORMS
 };
-/* exl3_tc_prepare, _short or _paired (forms) for the entries of a codebook and form: an INT8 form takes A4NX's base
- * forms only (no rotation, not paired; STATUS_UNSUPPORTED otherwise) */
+/* exl3_tc_prepare, _short or _paired (forms) for the entries of a codebook and form: an INT8 form takes A4NX's or
+ * FITQ's base forms only (no rotation, not paired; FITQ not I8_SPLIT; STATUS_UNSUPPORTED otherwise); FITQ has no TCP
+ * rotation; the natural k order and lane tiles FITQ's I8X2 only (STATUS_UNSUPPORTED otherwise) */
 MUST_CHECK result_status exl3_tc_prepare_entries(
 	const struct exl3_tc_record *record, struct exl3_tc_entries entries,
 	enum exl3_tc_call_forms forms, const struct exl3_moe_geometry *geometry,
@@ -92,5 +115,26 @@ MUST_CHECK result_status exl3_tcp_prepare_entries(
 	struct device_card *card,
 	struct kernel_launch launches_out[EXL3_TCP_MOST_LAUNCHES],
 	uint32_t *launch_count_out);
+/* The lane stream's repacking (EXL3_TC_LANE_STREAM, exl3_tc_records.h struct exl3_tc_stream_record): one launch over
+ * the gate and up or the down matrices of every expert in the offsets table, in place, once a load; the decode's
+ * lane-stream products and a stream call's prefill read them after it */
+MUST_CHECK result_status exl3_tc_lane_stream_prepare(
+	const struct exl3_tc_stream_record *record,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
+	const struct backend_operations *backend, struct device_card *card,
+	struct kernel_launch *launch_out);
+/* The load's check for exl3_tc_entries.shared_gate_up_rows: true when each of row_count FP16 suh rows of inputs values
+ * (one after another: a layer's routed gate and up matrices') holds the bytes of the first; false for none, NULL rows
+ * or no inputs */
+bool exl3_tc_suh_rows_shared(const uint16_t *rows, uint32_t row_count,
+			     uint32_t inputs);
+/* Diagnostics: the launch that adds a prepared call's routed operands to a layer's sums at stats_offset and, with
+ * rows_offset, its rows to the slots there (struct exl3_tcp_stats_record), put behind the call's last launch */
+MUST_CHECK result_status exl3_tcp_stats_prepare(
+	const struct exl3_tcp_record *record, uint64_t stats_offset,
+	uint64_t rows_offset, uint64_t rows_capacity,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
+	const struct backend_operations *backend, struct device_card *card,
+	struct kernel_launch *launch_out);
 
 #endif

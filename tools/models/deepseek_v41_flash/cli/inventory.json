@@ -192,6 +192,54 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "fitq_decode_k_order",
+    "variable": "&ds41f_fitq_decode_k_order",
+    "least": "0",
+    "most": "EXL3_TC_K_ORDERS - 1u",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "fitq_decode_two_blocks",
+    "variable": "&ds41f_fitq_decode_two_blocks",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "fitq_decode_pointer_passes",
+    "variable": "&ds41f_fitq_decode_pointer_passes",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "a4nx_decode_pointer_steps",
+    "variable": "&ds41f_a4nx_decode_pointer_steps",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "fitq_prefill_row_sums",
+    "variable": "&ds41f_fitq_prefill_row_sums",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "fitq_shared_operand_rows",
+    "variable": "&ds41f_fitq_shared_operand_rows",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "tp_queries_piece",
     "variable": "&ds41f_tp_queries_piece",
     "least": "0",
@@ -562,6 +610,14 @@
   {
     "name": "attention_pool_fp4",
     "variable": "&ds41f_attention_pool_fp4",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "sampler_top_k_single",
+    "variable": "&ds41f_sampler_top_k_single",
     "least": "0",
     "most": "1",
     "count": "1",

@@ -7,10 +7,23 @@ Any EXL3 checkpoint of the model is admitted when every routed expert checks out
 config.json and quantization_config.json: each matrix's shape, dtypes, stored width, codebook, and the experts
 and matrices of every layer. A matrix's codebook is its marker tensor's: <key>.mul1 (EXL3's default, any width the
 engine decodes: K2, K2.5, K3, K4) or <key>.a4nx (A4NX, WEIGHT_FORMAT_EXL3_A4NX: K2, K2.5, K3; <key>.q4nx in checkpoints
-written before its rename); <key>.q4n (the L = 16 variant) and any other codebook are refused. Beside the map,
+written before its rename) or <key>.fitq (FITQ 1.0's SyAv codes t2, t2p5, t3, WEIGHT_FORMAT_EXL3_FITQ: K2, K2.5, K3,
+with <key>.srow, its F32 row scales[outputs], after svh: fitq_sidecar.py's); <key>.q4n (the L = 16 variant) and any
+other codebook are refused. Beside the map,
 <map>.descriptor.json records its provenance, width table and quality status: none (served only on an explicit
 opt-in), recorded (an NLL/PPL capture) or established (a qualification); format_version 1 when every matrix is mul1,
-2 with a codebook a (layer, kind) when any is A4NX (the engine serves A4NX only on the opt-in).
+2 with a codebook a (layer, kind) when any is A4NX or FITQ (the engine serves them only on an opt-in or their split).
+--original-layers keeps the routed experts of those layers in the native pack's original format (their extents as
+they are): a hybrid map for GPU split pp5_a4nx, whose PRO (no A4NX kernels) holds them, or tp4_a4nx or tp4_fitq (the
+CMPs' original-weight experts); its descriptor is format_version 3, version 2 with original_layers, and its widths name
+the other layers alone. A checkpoint whose quantization_config.json names the layers it leaves original
+(source_expert_layers) takes those, and may keep more original (pp5_a4nx: the PRO's layers). A matrix's stored width is
+its own: a layer may hold several (w1 and w3
+at one, w2 at another). A quantization_config.json without tensor_storage (the per-layer delta packs) takes the widths
+it is checked against from the checkpoint's manifest (--exl3-manifest: a4nx_shards, a layer's bpw_proj of w1, w3,
+w2, or a uniform layer's shard file rate). --digest-cache keeps the expert extents' digests by their pieces (each
+source file by its real path, size and modification time) across runs: maps that share most extents (one layer
+changed, a sensitivity probe's) digest each extent once.
 """
 import argparse
 import concurrent.futures
@@ -48,7 +61,9 @@ CODEBOOKS = {
     'mul1': (2, 'mul1', (32, 40, 48, 64)),  # WEIGHT_FORMAT_EXL3
     'a4nx': (6, 'a4nx', (32, 40, 48)),  # WEIGHT_FORMAT_EXL3_A4NX
     'q4nx': (6, 'a4nx', (32, 40, 48)),  # A4NX before its rename
+    'fitq': (7, 'fitq', (32, 40, 48)),  # WEIGHT_FORMAT_EXL3_FITQ
 }
+ROW_SCALES = {'fitq': ('srow', 'F32', '<f4', 4)}  # a codebook's tensor after svh: suffix, dtype, numpy dtype, bytes
 REFUSED_CODEBOOKS = ('q4n', 'mcg')
 # A routed expert's matrices in the native pack: layers.<layer>.ffn.experts.<expert>.<kind>.weight, two of them
 # (intermediate, hidden) and one (hidden, intermediate) in (outputs, inputs).
@@ -57,7 +72,10 @@ EXPERT_MATRICES = 3
 WIDENING_MATRICES = 2  # (intermediate, hidden): gate and up
 GEOMETRY_KEYS = ('hidden_size', 'moe_intermediate_size', 'n_routed_experts', 'num_hidden_layers')
 DESCRIPTOR_FORMAT_VERSION = 1  # every matrix mul1
-A4NX_DESCRIPTOR_FORMAT_VERSION = 2  # with codebooks, a codebook a (layer, kind)
+A4NX_DESCRIPTOR_FORMAT_VERSION = 2  # with codebooks, a codebook a (layer, kind) (A4NX or FITQ)
+HYBRID_DESCRIPTOR_FORMAT_VERSION = 3  # with original_layers: the layers whose routed experts stay original
+MANIFEST_KINDS = ('w1', 'w3', 'w2')  # a delta pack's manifest: a layer's bpw_proj, gate, up and down
+UNIFORM_SHARD = re.compile(r'L(\d+)-(\d+(?:\.\d+)?)\.safetensors')  # a uniform layer's shard: its rate, no bpw_proj
 SPACES = ' \t\n\v\f\r'  # a text of only these is none, as the engine's descriptor reader holds (exl3_descriptor.c)
 HASH_CHUNK_BYTES = 64 * 1024 * 1024
 HEADER = struct.Struct('<8sQII40s')
@@ -105,6 +123,37 @@ def width_name(tile_words):
     return f'K{tile_words / TILE_WORDS_PER_K:g}'
 
 
+def layer_set(text):
+    """'29-39' or '29-31,35': the layers, each once."""
+    layers = set()
+    for part in text.split(','):
+        first, _, last = part.strip().partition('-')
+        if not first.isdigit() or (last and not last.isdigit()):
+            raise argparse.ArgumentTypeError(f'{text!r}: layers as FIRST-LAST[,FIRST-LAST]')
+        layers.update(range(int(first), int(last or first) + 1))
+    return sorted(layers)
+
+
+def manifest_storage(path):
+    """tensor_storage's entries of a delta pack's routed matrices from its manifest: each a4nx_shards layer's bpw_proj
+    (MANIFEST_KINDS' order), or for a uniform layer (bpw_proj null) its shard file's rate (L<layer>-<rate>.safetensors),
+    as every expert's matrix of that kind has it; the markers name their codebooks"""
+    storage = {}
+    for shard in json.loads(path.read_bytes()).get('a4nx_shards', []):
+        widths = shard.get('bpw_proj')
+        uniform = UNIFORM_SHARD.fullmatch(pathlib.PurePosixPath(str(shard.get('file'))).name)
+        if widths is None and uniform is not None and int(uniform[1]) == shard.get('layer'):
+            widths = [float(uniform[2])] * len(MANIFEST_KINDS)
+        if (not isinstance(shard.get('layer'), int) or not isinstance(widths, list) or
+                len(widths) != len(MANIFEST_KINDS)):
+            raise ValueError(f'{path}: a4nx_shards entry {shard!r} has no layer and bpw_proj of {MANIFEST_KINDS} (or a '
+                             f'uniform shard file L<layer>-<rate>.safetensors)')
+        storage[shard['layer']] = dict(zip(MANIFEST_KINDS, widths))
+    if not storage:
+        raise ValueError(f'{path}: no a4nx_shards')
+    return storage
+
+
 def main():
     global NATIVE, HYBRID, DEST
     parser = argparse.ArgumentParser(description=__doc__)
@@ -125,6 +174,16 @@ def main():
                              "has no quality record, and it is served only on an explicit opt-in")
     parser.add_argument('--quality-established', metavar='REFERENCE',
                         help='what established the map\'s quality without a capture (a qualification, by its records)')
+    parser.add_argument('--original-layers', type=layer_set, default=[], metavar='FIRST-LAST[,...]',
+                        help="layers whose routed experts keep the native pack's original format (pp5_a4nx's PRO "
+                             "layers, or the layers a delta pack leaves original): a hybrid map")
+    parser.add_argument('--exl3-manifest', type=pathlib.Path,
+                        help="a delta pack's manifest.json: the widths each layer's routed matrices are checked "
+                             "against, where quantization_config.json has no tensor_storage")
+    parser.add_argument('--digest-cache', type=pathlib.Path,
+                        help='a JSON file of expert extents\' digests by their pieces (each source file by its real '
+                             'path, size and modification time), read and extended: maps that share most extents (a '
+                             'layer changed, say) digest each once')
     args = parser.parse_args()
     if args.quality_record is not None and args.quality_established is not None:
         parser.error('a map\'s quality is recorded or established, not both')
@@ -153,8 +212,21 @@ def main():
     geometry = expert_geometry(config)
     hidden, intermediate = geometry['hidden_size'], geometry['moe_intermediate_size']
     layer_count, expert_count = geometry['num_hidden_layers'], geometry['n_routed_experts']
+    original_layers = set(args.original_layers)
+    if any(layer >= layer_count for layer in original_layers) or len(original_layers) == layer_count:
+        parser.error(f'--original-layers: some of the {layer_count} layers config.json gives, not all')
     quantization_bytes = args.exl3_config.read_bytes()
-    storage = json.loads(quantization_bytes)['tensor_storage']
+    quantization = json.loads(quantization_bytes)
+    storage = quantization.get('tensor_storage')
+    layer_storage = None  # a delta pack's: layer -> kind -> bits_per_weight
+    if storage is None:
+        if args.exl3_manifest is None:
+            parser.error(f'{args.exl3_config}: no tensor_storage: give the checkpoint\'s manifest (--exl3-manifest)')
+        storage, layer_storage = {}, manifest_storage(args.exl3_manifest)
+    source_layers = quantization.get('source_expert_layers')
+    if source_layers is not None and not set(source_layers) <= original_layers:
+        parser.error(f'--original-layers {sorted(original_layers)}: the checkpoint leaves layers {source_layers} '
+                     f'original (quantization_config.json source_expert_layers): each must be one of them')
     expert_matrices = {}  # (layer, expert) -> {kind: (outputs, inputs)}
     widths = {}  # layer -> kind -> width name -> matrices
     codebooks = {}  # layer -> kind -> the descriptor's codebook word
@@ -188,7 +260,10 @@ def main():
         selected = grouped[extent_index]
         is_expert = bool(selected) and all(names[i].startswith('layers.') and '.ffn.experts.' in names[i]
                                            for i in selected)
-        if not is_expert:
+        kept = is_expert and int(names[selected[0]].split('.')[1]) in original_layers
+        if kept and any(int(names[i].split('.')[1]) not in original_layers for i in selected):
+            raise ValueError(f'extent {extent_index}: routed experts of an original layer and another')
+        if not is_expert or kept:
             pieces.append((new_offset, extent[1], extent[0], 1, 0))
             extent[0] = new_offset
             new_offset += extent[1]
@@ -221,7 +296,8 @@ def main():
             if tile_words not in decoded_widths:
                 raise ValueError(f'{prefix}: {codebook_word} K={tile_words / 16:g} is not supported (supported: '
                                  f'{", ".join(f"{w / 16:g}" for w in decoded_widths)})')
-            entry = storage.get(prefix, {})
+            entry = storage.get(prefix, {}) if layer_storage is None else {
+                'quant_format': 'exl3', 'bits_per_weight': layer_storage.get(int(parts[1]), {}).get(parts[3])}
             if (entry.get('quant_format'), (entry.get('bits_per_weight') or 0) * 16) != ('exl3', tile_words) or (
                     codebook_word == 'mul1' and entry.get('mul1_multiplier') != MUL1_MULTIPLIER):
                 raise ValueError(('quantization_config disagrees with the trellis', prefix, tile_words, entry))
@@ -236,6 +312,9 @@ def main():
             tensor[11], tensor[12] = weight_format, STORED_WIDTHS[tile_words]
             specs = [('trellis', 'I16', [inputs//16, outputs//16, tile_words]),
                      ('suh', 'F16', [inputs]), ('svh', 'F16', [outputs])]
+            row_scales = ROW_SCALES.get(codebook_word)
+            if row_scales is not None:
+                specs.append((row_scales[0], row_scales[1], [outputs]))
             marker_name = prefix + '.' + markers[0]
             marker_shard = index[marker_name]
             payload_begin, marker_header = shard_header(marker_shard)
@@ -247,6 +326,8 @@ def main():
             matrix_bytes = 0
             for suffix, dtype, shape in specs:
                 key = prefix + '.' + suffix
+                if key not in index:
+                    raise ValueError(f'{key}: not in the checkpoint ({codebook_word} matrices hold it)')
                 shard = index[key]
                 payload_begin, header = shard_header(shard)
                 desc = header[key]
@@ -261,13 +342,14 @@ def main():
                 if suffix != 'trellis':
                     with open(path, 'rb') as stream:
                         stream.seek(payload_begin + begin)
-                        values = np.frombuffer(stream.read(length), dtype='<f2')
+                        values = np.frombuffer(stream.read(length), dtype='<f4' if dtype == 'F32' else '<f2')
                     if not np.all(np.isfinite(values)):
-                        raise ValueError('nonfinite Hadamard vectors')
+                        raise ValueError('nonfinite Hadamard vectors or row scales')
                 matrix_pieces.append((extent_bytes + matrix_bytes, length, payload_begin + begin,
                                       path_index[path], 0))
                 matrix_bytes += length
-            expected = outputs * inputs * tile_words // 128 + 2 * (inputs + outputs)
+            expected = outputs * inputs * tile_words // 128 + 2 * (inputs + outputs) + (
+                0 if row_scales is None else row_scales[3] * outputs)
             if matrix_bytes != expected:
                 raise ValueError('matrix length')
             tensor[1] = matrix_bytes
@@ -282,14 +364,28 @@ def main():
         new_offset += extent[1]
     kinds = dict(next(iter(expert_matrices.values()), {}))
     widening = sum(shape == (intermediate, hidden) for shape in kinds.values())
-    if (len(expert_matrices) != layer_count * expert_count or len(kinds) != EXPERT_MATRICES or
+    exl3_layers = layer_count - len(original_layers)
+    if (len(expert_matrices) != exl3_layers * expert_count or len(kinds) != EXPERT_MATRICES or
             widening != WIDENING_MATRICES or any(matrices != kinds for matrices in expert_matrices.values()) or
-            changed != layer_count * expert_count * EXPERT_MATRICES):
+            changed != exl3_layers * expert_count * EXPERT_MATRICES):
         raise ValueError(f'{changed} EXL3 matrices at {len(expert_matrices)} experts: config.json gives {layer_count} '
-                         f'layers of {expert_count} experts, each with the same {EXPERT_MATRICES} matrices '
-                         f'({WIDENING_MATRICES} of them (intermediate, hidden))')
-    print(f'Validated {changed} EXL3 matrices, digesting {len(jobs)} expert extents', flush=True)
+                         f'layers ({len(original_layers)} kept original) of {expert_count} experts, each with the '
+                         f'same {EXPERT_MATRICES} matrices ({WIDENING_MATRICES} of them (intermediate, hidden))')
     source_fds = [None] + [os.open(path, os.O_RDONLY) for path in paths[1:]]
+    identities = [None] + [f'{os.path.realpath(path)}:{os.fstat(fd).st_size}:{os.fstat(fd).st_mtime_ns}'
+                           for path, fd in zip(paths[1:], source_fds[1:])]
+    def extent_key(job):  # an extent's bytes by their pieces, each source file by its identity
+        _, base, count, fragments = job
+        return hashlib.sha256(json.dumps([count, [(pos - base, length, offset, identities[file_id])
+                                                  for pos, length, offset, file_id, _ in fragments]]).encode()).hexdigest()
+    cache = json.loads(args.digest_cache.read_text()) if args.digest_cache and args.digest_cache.exists() else {}
+    keys = {job[0]: extent_key(job) for job in jobs} if args.digest_cache else {}
+    for job in jobs:
+        if keys.get(job[0]) in cache:
+            extents[job[0]][2] = cache[keys[job[0]]]
+    pending = [job for job in jobs if keys.get(job[0]) not in cache]
+    print(f'Validated {changed} EXL3 matrices, digesting {len(pending)} expert extents '
+          f'({len(jobs) - len(pending)} from the cache)', flush=True)
     def extent_digest(job):
         extent_index, base, count, fragments = job
         data = bytearray(count)
@@ -300,12 +396,18 @@ def main():
             data[pos-base:pos-base+length] = payload
         return extent_index, digest(data)
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        for done, (extent_index, checksum) in enumerate(pool.map(extent_digest, jobs), 1):
+        for done, (extent_index, checksum) in enumerate(pool.map(extent_digest, pending), 1):
             extents[extent_index][2] = checksum
+            if args.digest_cache:
+                cache[keys[extent_index]] = checksum
             if done % 1024 == 0:
-                print(f'digested {done}/{len(jobs)}, {time.monotonic()-started:.1f}s', flush=True)
+                print(f'digested {done}/{len(pending)}, {time.monotonic()-started:.1f}s', flush=True)
     for fd in source_fds[1:]:
         os.close(fd)
+    if args.digest_cache:
+        temporary_cache = args.digest_cache.with_name(f'{args.digest_cache.name}.{os.getpid()}.tmp')
+        temporary_cache.write_text(json.dumps(cache))
+        temporary_cache.rename(args.digest_cache)
     for i, extent in enumerate(extents):
         pack.EXTENT_RECORD.pack_into(tables, extent_begin + i*32, *extent)
     for i, tensor in enumerate(tensors):
@@ -337,6 +439,8 @@ def main():
     result = {'changed_matrices': changed, 'expert_extents': len(jobs), 'virtual_bytes': new_offset,
               'manifest_bytes': DEST.stat().st_size, 'sources': paths[1:], 'segments': len(pieces),
               'sha256': hashlib.sha256(DEST.read_bytes()).hexdigest(), 'elapsed_seconds': time.monotonic()-started}
+    if args.exl3_manifest is not None:
+        result['manifest_sha256'] = file_sha256(args.exl3_manifest)
     DEST.with_suffix('.exl3map.json').write_text(json.dumps(result, indent=2)+'\n')
     matrices_by_width, layers_by_width = {}, {}
     for layer_widths in widths.values():
@@ -352,9 +456,10 @@ def main():
                    'sha256': file_sha256(args.quality_record)}
     if args.quality_established is not None:
         quality = {'status': 'established', 'reference': args.quality_established}
-    a4nx = any(word == 'a4nx' for layer_codebooks in codebooks.values() for word in layer_codebooks.values())
+    a4nx = any(word != 'mul1' for layer_codebooks in codebooks.values() for word in layer_codebooks.values())
     descriptor = {
-        'format_version': A4NX_DESCRIPTOR_FORMAT_VERSION if a4nx else DESCRIPTOR_FORMAT_VERSION,
+        'format_version': (HYBRID_DESCRIPTOR_FORMAT_VERSION if original_layers else
+                           A4NX_DESCRIPTOR_FORMAT_VERSION if a4nx else DESCRIPTOR_FORMAT_VERSION),
         'map': {'file': DEST.name, 'sha256': result['sha256'], 'manifest_bytes': result['manifest_bytes'],
                 'logical_bytes': new_offset, 'pack_header_digest': head[11],
                 'native_pack_header_digest': native_header_digest},
@@ -371,8 +476,10 @@ def main():
         'widths_summary': {'matrices': matrices_by_width, 'layers': layers_by_width},
         'quality': quality,
     }
-    if a4nx:
+    if a4nx or original_layers:
         descriptor['codebooks'] = {str(layer): dict(sorted(codebooks[layer].items())) for layer in sorted(codebooks)}
+    if original_layers:
+        descriptor['original_layers'] = sorted(original_layers)
     temporary = descriptor_path.with_name(descriptor_path.name + '.tmp')
     with temporary.open('x') as stream:
         stream.write(json.dumps(descriptor, indent=1) + '\n')

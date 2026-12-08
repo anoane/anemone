@@ -121,13 +121,18 @@ MUST_CHECK bool prompt_failed_to_generate(const uint32_t *token_ids,
 	return status != STATUS_OK && step_failed("run a step", status);
 }
 
-/* capture: the cases of golden_capture_options through the engine, on the driver's first thin program's parts. */
+/* capture: the cases of golden_capture_options through the engine, on the parts of the driver's thin program of the
+ * most rows (--rows): the one a capture's full steps run (the first is the 1-row one). */
 MUST_CHECK bool capture_failed(int argument_count, char **arguments)
 {
 	const struct execution_program *thin = NULL;
-	for (uint32_t index = 0; index < program_count && thin == NULL; index++)
-		thin = programs[index]->kind == PROGRAM_THIN ? programs[index] :
-							       NULL;
+	for (uint32_t index = 0; index < program_count; index++)
+		thin = programs[index]->kind == PROGRAM_THIN &&
+				       (thin == NULL ||
+					programs[index]->row_count >
+						thin->row_count) ?
+			       programs[index] :
+			       thin;
 	const char *const map = copy_count != 0	   ? copy_paths[0] :
 				model_pack != NULL ? model_pack->path :
 						     "";

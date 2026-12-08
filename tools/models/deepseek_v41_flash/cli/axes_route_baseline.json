@@ -2,7 +2,7 @@
   "SPDX_License_Identifier": "AGPL-3.0-or-later",
   "schema": 2,
   "source_commit": "5ea26e720c79f85f0d78d8c62a6a3324243756d5",
-  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: the per-split run of 9 Nov 2026). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them. Re-recorded at v0.0.9-beta (30 Nov 2026): PP5's base takes the balanced recipe's measured settings over its route (the R5 layout, the draft set of session acceptance 6, draft block 7 and 7 positions, the diagonal order and the arrival gate on front steps), focus=decode adds its recipe's L4 layout and focus=prefill its recipe's Z8 layout and schedule (route arms balanced_r5, decode_l4, prefill_z8; PP5 at pipeline depth 5 with 6 serving slots at 1M, outputs identical to v0.0.8-alpha's release executable's). Each row this changed keeps its v0.0.8 values under v008 and names v009_basis: the arm whose measured recipe it is (concurrency=balanced rows), or unmeasured (concurrency=single, whose 6 rows clamp the draft block; concurrency=multiple, the depth-8 recipe under the base's schedule and the focus layouts). PP5's base also serves with prompt chunks (--prefill_prompt_chunks=1, 30 Nov 2026): the same 96 rows take their new signature, keep their v0.0.8 values and v009_basis, and name v009_serve_basis: prompt_chunks_r5 (the base rows, R5), prompt_chunks_l4 (focus=decode, L4) or unmeasured (focus=prefill's Z8, concurrency single and multiple). Re-recorded for GPU split TP4_A4NX (2 Dec 2026): GPU split TP4_A4NX's rows are added, each a new route (tp4_a4nx_basis new_split) on TP4_EXL3's engine and recipes over the A4NX map with the split's I8X2 default; their measured arms are the A4NX R&D and TP4_EXL3 auto-batching runs of 1-2 Dec 2026 (TP4_EXL3 on the A4NX map with --exl3_unrated_map=1 --exl3_tc_form=1), and exactness=exact is held (no reference recipe). Re-recorded at v0.0.10 (2 Dec 2026): PP5 gains an exactness=fast set, the pool's FP4 records (--attention_pool_fp4=1, lossy with its measured loss) and, under focus=prefill, the PR layout that spends the memory they free in place of Z8. Each PP5 fast row this changed keeps its v0.0.9-beta values under v009_fp16 and names v010_basis: a lossy arm (lossy_arms: fast_base, fast_prefill, fast_multiple; outputs differ by design, their loss measured) or unmeasured (concurrency=single, focus=decode, and concurrency=multiple with focus=decode or prefill). Of a lossy arm, evidence_sha256 is its arm record's and source_commit the build's commit.",
+  "scope": "Test-only route and hold envelope per GPU split, recorded at the per-split axis tables (8 Nov 2026: baselines are raw engine defaults, explicit --placement pins the split) and re-recorded at stage 2 (category=code depth 7, focus=decode arm 1, TP4_PRO decode rows 6, clamped bounds). Each row stage 2 changed keeps its stage-1 values and names its basis: a route arm below or unmeasured (stage 2's GPU confirmation set covers them). The TP splits' concurrency=balanced repeats the single set until stage 3, so TP4_PRO's balanced rows take their single rows' bases (stage 2 changes no TP4_EXL3 row). The recipes yield their draft knobs (and TP4_PRO's rows) to the stage-2 sets, so each recipe row no stage-2 set reaches is the recipe as measured. A later route-family or schedule change needs recorded native comparison; modifiers also need route-local evidence. Re-recorded at stage 3 (each split's base recipe over the raw defaults; the owner's concurrency=balanced rule; the TP4_EXL3 exact-shaping set): each row stage 3 changed keeps its stage-2 values under stage2 and names stage3_basis (q4_on, r7c_g3, same_parsed_configuration, or unmeasured: the per-split run of 9 Nov 2026). Relabelled (stage 3 review D1): same_parsed_configuration is only TP4_EXL3's single rows, whose serve at the default 1M context fits one session and so takes --session_slots=1's defaults, the stage-2 row's parse (U6 arm A5); TP4_PRO's single rows serve the most sessions that fit (two at 1M) where stage 2 served one, so they are unmeasured (U6). Re-recorded for unbounded sessions (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit; no axis set pins --context_tokens or --session_slots): each row this changed keeps its stage-3 values under stage3 and names unbounded_basis unbounded_defaults (unmeasured until U6). The raw defaults themselves (U5a: 1M context on both commands, serve --session_slots=max) change the geometry of every row that pins neither, without changing its route signature; U6 measures them. Re-recorded at v0.0.9-beta (30 Nov 2026): PP5's base takes the balanced recipe's measured settings over its route (the R5 layout, the draft set of session acceptance 6, draft block 7 and 7 positions, the diagonal order and the arrival gate on front steps), focus=decode adds its recipe's L4 layout and focus=prefill its recipe's Z8 layout and schedule (route arms balanced_r5, decode_l4, prefill_z8; PP5 at pipeline depth 5 with 6 serving slots at 1M, outputs identical to v0.0.8-alpha's release executable's). Each row this changed keeps its v0.0.8 values under v008 and names v009_basis: the arm whose measured recipe it is (concurrency=balanced rows), or unmeasured (concurrency=single, whose 6 rows clamp the draft block; concurrency=multiple, the depth-8 recipe under the base's schedule and the focus layouts). PP5's base also serves with prompt chunks (--prefill_prompt_chunks=1, 30 Nov 2026): the same 96 rows take their new signature, keep their v0.0.8 values and v009_basis, and name v009_serve_basis: prompt_chunks_r5 (the base rows, R5), prompt_chunks_l4 (focus=decode, L4) or unmeasured (focus=prefill's Z8, concurrency single and multiple). Re-recorded for GPU split TP4_A4NX (2 Dec 2026): GPU split TP4_A4NX's rows are added, each a new route (tp4_a4nx_basis new_split) on TP4_EXL3's engine and recipes over the A4NX map with the split's I8X2 default; their measured arms are the A4NX R&D and TP4_EXL3 auto-batching runs of 1-2 Dec 2026 (TP4_EXL3 on the A4NX map with --exl3_unrated_map=1 --exl3_tc_form=1), and exactness=exact is held (no reference recipe). Re-recorded at v0.0.10 (2 Dec 2026): PP5 gains an exactness=fast set, the pool's FP4 records (--attention_pool_fp4=1, lossy with its measured loss) and, under focus=prefill, the PR layout that spends the memory they free in place of Z8. Each PP5 fast row this changed keeps its v0.0.9-beta values under v009_fp16 and names v010_basis: a lossy arm (lossy_arms: fast_base, fast_prefill, fast_multiple; outputs differ by design, their loss measured) or unmeasured (concurrency=single, focus=decode, and concurrency=multiple with focus=decode or prefill). Of a lossy arm, evidence_sha256 is its arm record's and source_commit the build's commit. Re-recorded for GPU split PP5_A4NX (2 Dec 2026): GPU split PP5_A4NX's rows are added, each a new route (pp5_a4nx_basis new_split) on PP5's pipeline and recipes over its hybrid map (the CMPs' layers A4NX on the tensor cores at the full intermediate, the PRO's original) with the split's I8X2 default; exactness=exact is held (no reference recipe) and its fast rows are its balanced rows (no fast set). Re-recorded for GPU split TP4_FITQ (5 Dec 2026, R&D branch rnd/v011-fitq, never a release default): GPU split TP4_FITQ's rows are added, each a new route (tp4_fitq_basis new_split): TP4_A4NX's sets with --placement=tp4_fitq on a FITQ map (weight format 7), unmeasured; exactness=exact is held (no reference recipe).",
   "rows": [
     {
       "split": "pp5",
@@ -17325,6 +17325,5766 @@
         null
       ],
       "tp4_a4nx_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "03759a921d684a77bd7806a30acbb828494ed4be43e9c51ee3142777d89d1dae",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "03759a921d684a77bd7806a30acbb828494ed4be43e9c51ee3142777d89d1dae",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "654176318d6e7b998729760a5c0d4e559a54e4623c7845c8cffc5430d5260218",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "654176318d6e7b998729760a5c0d4e559a54e4623c7845c8cffc5430d5260218",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "e8e30315b40028879820e87cee2eb46a970ea6a36e89bad8dd8d21ba9d0b76ba",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "e8e30315b40028879820e87cee2eb46a970ea6a36e89bad8dd8d21ba9d0b76ba",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "vision",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "4bd33ba13b97ea96008e0821a63abaa50fa89661b19778efc665eeae04c12361",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "4bd33ba13b97ea96008e0821a63abaa50fa89661b19778efc665eeae04c12361",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4",
+      "session_values": [
+        "0",
+        null
+      ],
+      "tp4_fitq_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "ed591116c108617987b7356bc8e57b1634c4d1ebf760320989c0276bd40cb1ef",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "ed591116c108617987b7356bc8e57b1634c4d1ebf760320989c0276bd40cb1ef",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "49be4b755e16049a1e876f815738076a37aa0339619dea4fdb9ef4bcd34076f6",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "6113a6052e3f7d4b07ed38c603a0fee0854c4d80452811d4ec7c19f2e01ecaf2",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "00d7d74e169761ffabcc78aff9742e0590ac661c3600b78cb8ea5a8d8e6037a0",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "00d7d74e169761ffabcc78aff9742e0590ac661c3600b78cb8ea5a8d8e6037a0",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "cb71618a55d560ead7c785e969d933a83c39c88366c986de834eb95b12de97f8",
+      "session_values": [
+        "6",
+        "6"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "0f6df8da5f5d117f14e083a73ffa2b849a66e2b530eff37a51422ab7dc42a539",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "dac0f3b87c2509f23cdbdbcabc2f8ba59cd3d40b66dbae24043c428d6894282a",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "dac0f3b87c2509f23cdbdbcabc2f8ba59cd3d40b66dbae24043c428d6894282a",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "e71b7d7ae5b6d90ab1be23a93f9434b78644f94a6aff82d74f1e2979c2600645",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "703839b425353b231651527794529ac13e656060ebcb59b0eb74d41550f77fc7",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "ed591116c108617987b7356bc8e57b1634c4d1ebf760320989c0276bd40cb1ef",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "ed591116c108617987b7356bc8e57b1634c4d1ebf760320989c0276bd40cb1ef",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "49be4b755e16049a1e876f815738076a37aa0339619dea4fdb9ef4bcd34076f6",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "6113a6052e3f7d4b07ed38c603a0fee0854c4d80452811d4ec7c19f2e01ecaf2",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "00d7d74e169761ffabcc78aff9742e0590ac661c3600b78cb8ea5a8d8e6037a0",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "00d7d74e169761ffabcc78aff9742e0590ac661c3600b78cb8ea5a8d8e6037a0",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "cb71618a55d560ead7c785e969d933a83c39c88366c986de834eb95b12de97f8",
+      "session_values": [
+        "6",
+        "6"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "0f6df8da5f5d117f14e083a73ffa2b849a66e2b530eff37a51422ab7dc42a539",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "dac0f3b87c2509f23cdbdbcabc2f8ba59cd3d40b66dbae24043c428d6894282a",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "dac0f3b87c2509f23cdbdbcabc2f8ba59cd3d40b66dbae24043c428d6894282a",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "e71b7d7ae5b6d90ab1be23a93f9434b78644f94a6aff82d74f1e2979c2600645",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "703839b425353b231651527794529ac13e656060ebcb59b0eb74d41550f77fc7",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "77189701092c6a88cafc1df8fd26bc1ea52788acc54b5041dc6364671fff3bcb",
+      "session_values": [
+        "6",
+        "6"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "71436ddd995f4c7305632035d113fe7e212f6fa72d24810d43b514eef2158b5c",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "77189701092c6a88cafc1df8fd26bc1ea52788acc54b5041dc6364671fff3bcb",
+      "session_values": [
+        "6",
+        "6"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "71436ddd995f4c7305632035d113fe7e212f6fa72d24810d43b514eef2158b5c",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "77189701092c6a88cafc1df8fd26bc1ea52788acc54b5041dc6364671fff3bcb",
+      "session_values": [
+        "6",
+        "6"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "71436ddd995f4c7305632035d113fe7e212f6fa72d24810d43b514eef2158b5c",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "77189701092c6a88cafc1df8fd26bc1ea52788acc54b5041dc6364671fff3bcb",
+      "session_values": [
+        "6",
+        "6"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "71436ddd995f4c7305632035d113fe7e212f6fa72d24810d43b514eef2158b5c",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "vision",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "single",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "single",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "single",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "single",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "multiple",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "multiple",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "multiple",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "multiple",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "balanced",
+        "balanced"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "balanced",
+        "ttft"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "balanced",
+        "decode"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "exact",
+        "balanced",
+        "prefill"
+      ],
+      "held": true,
+      "route_sha256": null,
+      "session_values": [
+        null,
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "77189701092c6a88cafc1df8fd26bc1ea52788acc54b5041dc6364671fff3bcb",
+      "session_values": [
+        "6",
+        "6"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "71436ddd995f4c7305632035d113fe7e212f6fa72d24810d43b514eef2158b5c",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "c583f344dbf8abb94b2a5fb5dad8fbc71d433e4a9f66589dc1a41babe6112821",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "d84d2a3f52f6866b09349894a1b143ac38bb1b9ac2d590ef3586456ab088ace0",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "a65596e04767824787f5219a43d23c9db51aff4c8c13074f05551ab9dd538449",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "e1f379b9b6bf30f7bfbdb2607f9f5413b9eb4b0de0b6b3e1bd669fed3cac7508",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "77189701092c6a88cafc1df8fd26bc1ea52788acc54b5041dc6364671fff3bcb",
+      "session_values": [
+        "6",
+        "6"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "71436ddd995f4c7305632035d113fe7e212f6fa72d24810d43b514eef2158b5c",
+      "session_values": [
+        "0",
+        "0"
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "held": false,
+      "route_sha256": "203ffd82ffe04a71b36fac3f2346685663d8de3a69195b2a7b77182c785fa565",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "held": false,
+      "route_sha256": "6f9232b35099695e74469b02270b2ba0e8b47f50ecb9c8fda29d86f0b516ef07",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
+    },
+    {
+      "split": "pp5_a4nx",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "held": false,
+      "route_sha256": "1252e5db3dd0c86c6e6bf5adb11041718a816b302173b7398f2d7b1e44ebe5b4",
+      "session_values": [
+        "6",
+        null
+      ],
+      "pp5_a4nx_basis": "new_split"
     }
   ],
   "route_arms": {

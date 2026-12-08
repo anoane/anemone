@@ -173,6 +173,14 @@ struct inference_engine {
 	uint8_t cone_layers_of_behind[STEP_WIDE_MOST_ROWS];
 	struct engine_model_numbers
 		model; /* create's model numbers, copied; appended, it moves no member */
+	/* engine_idle_call's, under the lock: the function the stepping thread runs at its next idle point and its
+	 * context (NULL: none asked), whether it began and ended, its status, and the condition (monotonic clock) its
+	 * caller waits on. Appended, it moves no member. */
+	engine_idle_function idle_function;
+	void *idle_context;
+	result_status idle_status;
+	bool idle_began, idle_ended;
+	pthread_cond_t idle_wake;
 };
 
 /* Product timestamps; zero if the monotonic clock fails. No optional timing hooks. */

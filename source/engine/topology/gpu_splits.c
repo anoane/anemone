@@ -49,11 +49,24 @@ const struct gpu_split gpu_splits[GPU_SPLITS] = {
 				 .group_ranks = GPU_SPLIT_TP4_RANKS,
 				 .weights_family = WEIGHTS_EXL3,
 				 .a4nx_map = true },
+	[GPU_SPLIT_TP4_FITQ] = { .name = "tp4_fitq",
+				 .shape = GPU_SPLIT_TENSOR,
+				 .card_count = MACHINE_CMP_CARDS,
+				 .group_ranks = GPU_SPLIT_TP4_RANKS,
+				 .weights_family = WEIGHTS_EXL3,
+				 .fitq_map = true },
+	/* PP5 over a hybrid map: the CMPs' layers A4NX, the PRO's in the original format (its original_layers) */
+	[GPU_SPLIT_PP5_A4NX] = { .name = "pp5_a4nx",
+				 .shape = GPU_SPLIT_PIPELINE,
+				 .card_count = MACHINE_MOST_CARDS,
+				 .weights_family = WEIGHTS_EXL3,
+				 .a4nx_map = true },
 };
 
 bool gpu_split_tp4_exl3_engine(enum gpu_split_code split)
 {
-	return split == GPU_SPLIT_TP4_EXL3 || split == GPU_SPLIT_TP4_A4NX;
+	return split == GPU_SPLIT_TP4_EXL3 || split == GPU_SPLIT_TP4_A4NX ||
+	       split == GPU_SPLIT_TP4_FITQ;
 }
 
 const struct gpu_split *gpu_split_named(const char *name)

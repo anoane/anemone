@@ -327,6 +327,11 @@ struct engine_description_record {
 	 * round); 0: it is a forced probe of one draft (rounds_since_device_draft starts at the probe interval).
 	 * Drafts only */
 	uint32_t draft_start_economic;
+	/* 1: while one session's command is live (scheduler_flights.c lone_session), the rate objective drafts at the
+	 * fixed depth, the policy a one-session serve takes (the cli sets it only where several sessions chose the
+	 * rate objective: --draft_lone_fixed, no --draft_policy, no BATCH); 0: the rate objective whatever the live
+	 * sessions. Each step's make-up reads it, so a command that arrives takes the next step; drafts only */
+	uint32_t draft_lone_fixed;
 	/* 1: the BATCH step plan cuts its list of drafts (most probable first) only between drafts of unequal reach,
 	 * so drafts of equal reach (identical commands' at the same place) are verified all or none and identical
 	 * commands keep identical depths; 0: anywhere (the earlier owner's draft first). Drafts only */
@@ -450,6 +455,17 @@ MUST_CHECK result_status engine_session_state(struct inference_engine *engine,
  * engine or a slot the engine does not have. First users: a matched stop sequence, and a client that went away. */
 MUST_CHECK result_status engine_cancel(struct inference_engine *engine,
 				       uint32_t session_slot);
+/* function(context) on the stepping thread at its next idle point: no command running, no step in flight, the cards
+ * the engine's alone; commands submitted meanwhile wait until it returns (none is taken while it is asked). Blocks
+ * until it ran, and returns its status; STATUS_TIMED_OUT, withdrawn, if no idle point came within
+ * wait_limit_nanoseconds (once begun it is waited for: its own waits bound it); STATUS_BUSY_VALUE while another call
+ * is asked or the engine ends; the engine's failure once it failed. One caller at a time; never beside
+ * engine_destroy. First user: serve's mid-serve dump of diagnostic sums (DIAG_MOE_STATS, SIGUSR1). */
+typedef MUST_CHECK result_status (*engine_idle_function)(void *context);
+MUST_CHECK result_status engine_idle_call(struct inference_engine *engine,
+					  engine_idle_function function,
+					  void *context,
+					  uint64_t wait_limit_nanoseconds);
 /* Takes the next event if one is waiting; event_available_out says whether it did. */
 MUST_CHECK result_status engine_next_event(struct inference_engine *engine,
 					   struct generation_event *event_out,

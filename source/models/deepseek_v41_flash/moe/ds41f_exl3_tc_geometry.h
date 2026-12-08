@@ -36,6 +36,12 @@
  * is even, 3 to 5 where (e + rotation) % 3 is 0 (ds41f_exl3_tc_rotation_of). Its workspace and operand rows keep the
  * 640 layout; each routed chunk's product is bitwise the base kernels' at its width, the rank's partial groups other
  * chunks (another order of the TP sum). */
+/* A pipeline stage's whole experts (PP5_A4NX: no TP slice): the full intermediate, and its down products' K steps a
+ * slice of the short forms' two slices and of the long forms' one, literals for the kernels' names
+ * (kernel_exl3_tc_moe.cuh, kernel_exl3_tcp_moe.cuh: EXL3_TC_MOE_FULL_SLICE) */
+#define DS41F_EXL3_TC_FULL_SLICE 2304
+#define DS41F_EXL3_TC_FULL_SHORT_STEPS 72
+#define DS41F_EXL3_TC_FULL_LONG_STEPS 144
 #define DS41F_EXL3_TC_NARROWER 128u
 #define DS41F_EXL3_TC_MIXED_WIDTH 640u
 #define DS41F_EXL3_TC_ROTATION_FOUR_WAY 1u
@@ -104,6 +110,7 @@ ds41f_exl3_tc_rotation_of(uint32_t mode, uint32_t rank, uint32_t layer)
 	  .route_experts = DS41F_EXL3_TCP_ROUTE_EXPERTS,                      \
 	  .wide_slice = DS41F_EXL3_TC_MIXED_WIDTH,                            \
 	  .narrow_slice = DS41F_EXL3_TC_MIXED_WIDTH - DS41F_EXL3_TC_NARROWER, \
+	  .full_slice = DS41F_EXL3_TC_FULL_SLICE,                             \
 	  .most_rotation = DS41F_EXL3_TC_MOST_ROTATION,                       \
 	  .cone_first_layer = DS41F_DECODER_FIRST_LAYER,                      \
 	  .layers = DS41F_LAYERS }

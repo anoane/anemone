@@ -232,7 +232,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         omitted)."""
         pinned = '--card_order=0,1,3,4,2'
         for row in GENERATOR.make_choices(GENERATOR.validate_registry(registry())):
-            if row['hold'] or row['split'] in ('tp4_exl3', 'tp4_a4nx'):  # the EXL3 family's four CMPs
+            if row['hold'] or row['split'] in ('tp4_exl3', 'tp4_a4nx', 'tp4_fitq'):  # the EXL3 family's four CMPs
                 continue
             for field in ('settings', 'generate_settings'):
                 self.assertIn(pinned, (row[field] or row['settings']).splitlines(), (row['split'], row['values']))
@@ -387,7 +387,8 @@ class AxisNumericalContractTest(unittest.TestCase):
         sources = {('tp4_pro', ('code', tier, concurrency, 'decode')): 'focus=decode'
                    for tier in ('balanced', 'fast') for concurrency in ('single', 'balanced')}
         # PP5's single rows clamp only category=code's depth 7 (1 Dec 2026: the base's draft is the route's, depth 5)
-        sources.update({('pp5', ('code', tier, 'single', focus)): 'concurrency=single'
+        sources.update({(split, ('code', tier, 'single', focus)): 'concurrency=single'
+                        for split in ('pp5', 'pp5_a4nx')  # PP5_A4NX's table is PP5's (2 Dec 2026)
                         for tier in ('balanced', 'fast') for focus in ('balanced', 'ttft', 'decode', 'prefill')})
         self.assertEqual(clamped, set(sources))
         for key in clamped:
@@ -441,7 +442,7 @@ class AxisNumericalContractTest(unittest.TestCase):
                 GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
         raised = {key for key, row in rows.items() if any('required by' in note for note in row['bounds'])}
         self.assertEqual(raised, {(split, (category, tier, 'multiple', focus))
-                                  for split in ('tp4_exl3', 'tp4_a4nx')
+                                  for split in ('tp4_exl3', 'tp4_a4nx', 'tp4_fitq')
                                   for category in ('code', 'prose', 'structured', 'balanced')
                                   for tier in ('balanced', 'fast') for focus in ('balanced', 'ttft', 'prefill')})
         for key in raised:
@@ -659,7 +660,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         # concurrency=single and balanced run THIN, the base (balanced adds the owner's serving rule)
         self.assertEqual(rows['tp4_exl3', ('code', 'balanced', 'balanced', 'ttft')]['settings'].splitlines(),
                          ['--draft_policy=0', *thin])
-        # BATCH's sharded draft rows need draft layers: a focus without layer drafting is raised to 1.
+        # BATCH's sharded draft rows keep their draft layers: a focus without layer drafting is raised to 1.
         prefill = rows['tp4_exl3', ('prose', 'balanced', 'multiple', 'prefill')]
         # prose and structured keep the BATCH step menu; code (fixed prices) and the balanced category have none
         self.assertEqual(prefill['settings'].splitlines(), menu + batch + ['--tp_draft_layers=1'])
@@ -970,7 +971,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         rows = {(row['split'], row['values']): row for row in
                 GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
         for (split, values), row in rows.items():
-            batch = split in ('tp4_exl3', 'tp4_a4nx') and values[2] == 'multiple' and not row['hold']
+            batch = split in ('tp4_exl3', 'tp4_a4nx', 'tp4_fitq') and values[2] == 'multiple' and not row['hold']
             self.assertEqual(row['serve_slots_most'], 8 if batch else 0, (split, values))
             if batch:
                 self.assertIn('--batch_rows=8,8,12,12,16,24,32,48', row['settings'].splitlines())
@@ -983,6 +984,23 @@ class AxisNumericalContractTest(unittest.TestCase):
             data['splits']['tp4_exl3']['sets']['concurrency']['multiple'].pop('applies_up_to_session_slots')
             data['splits']['tp4_exl3']['sets'][axis][value]['applies_up_to_session_slots'] = slots
             with self.assertRaisesRegex(ValueError, 'only a concurrency set applies at a serving slot count'):
+                GENERATOR.validate_registry(data)
+
+    def test_batch_fallback_leaves_draft_layers_to_focus_decode(self):
+        """TP4_FITQ's BATCH set holds 7 sessions at 65536 where its draft layers run on every rank (5 Dec), and
+        TP4_A4NX's 2 on the a4nx30 map (7 Dec), so their fits are tried again with --tp_draft_layers=0 (7 Dec; FITQ's
+        before, also --tp_draft_shards=0) (cli_run.c batch_auto_after_fit): on every unheld TP4_FITQ and TP4_A4NX
+        multiple row but focus=decode's, whose --tp_draft_layers=1 gives the key; no other split has fallback knobs.
+        Only a set with a serving slot count may carry them, as --key=value words."""
+        fallback = '--tp_draft_layers=0'
+        for row in GENERATOR.make_choices(GENERATOR.validate_registry(registry())):
+            batch = (row['split'] in ('tp4_fitq', 'tp4_a4nx') and row['values'][2] == 'multiple' and
+                     row['values'][3] != 'decode' and not row['hold'])
+            self.assertEqual(row['batch_fallback'], fallback if batch else '', (row['split'], row['values']))
+        for split, words in (('tp4_exl3', ['--tp_draft_shards']), ('tp4_fitq', [])):
+            data = registry()
+            data['splits'][split]['sets']['concurrency']['multiple']['fallback_settings'] = words
+            with self.assertRaisesRegex(ValueError, 'only a set with a serving slot count takes fallback knobs'):
                 GENERATOR.validate_registry(data)
 
     def test_route_guard_refuses_unmeasured_family_and_hold_changes(self):
@@ -1038,7 +1056,8 @@ class AxisNumericalContractTest(unittest.TestCase):
                 self.assertIn(source['numerical_class'], ('same_bits', 'draft_only'))
                 for field in (*GENERATOR.STRATEGY_FIELDS, 'error_class', 'strategy', 'sources'):
                     self.assertEqual(row[field], source[field])
-        self.assertEqual((reused, fast_rows), (128, 48))  # TP4_PRO, TP4_EXL3 and TP4_A4NX reuse; PP5's own
+        self.assertEqual((reused, fast_rows), (224, 48))  # TP4_PRO, TP4_EXL3, TP4_A4NX, TP4_FITQ and PP5_A4NX reuse;
+        # PP5's own
 
     def test_retained_records_cannot_be_admitted_or_omit_scope(self):
         for field, value in [('selectable', True), ('hold', ''), ('fallback', ''),
@@ -1123,7 +1142,9 @@ class AxisNumericalContractTest(unittest.TestCase):
         self.assertTrue(rejected["raw_only"])
         rows = GENERATOR.make_choices(GENERATOR.validate_registry(data))
         for row in rows:
-            if row["family"] == "exl3" and row["values"][2] == "single" and not row["hold"]:
+            # PP5_A4NX's map is EXL3, its pipeline and draft policy PP5's
+            if (row["family"] == "exl3" and row["split"] != "pp5_a4nx" and row["values"][2] == "single"
+                    and not row["hold"]):
                 self.assertNotIn("--draft_policy=1", row["settings"].split("\n"))
         data["splits"]["tp4_exl3"]["sets"]["concurrency"]["single"] = {"strategy": "thin_cost_policy1", "drop": [],
                                                                         "evidence": "x"}

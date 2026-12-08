@@ -1,0 +1,16 @@
+# tools/convert/fixtures/fitq_trellis.txt: written by its reference test's --write (make encoder_fixtures)
+fitq_trellis kS 8 keep 8 plain bell 2 tiles	b5bca5d35c01b5790879cc21c69f46cff0e7108f6079e3462d8cf7ea63adc88a
+fitq_trellis kS 8 keep 16 plain bell 2 tiles	86f98f62ce00c731ef832b95f4dcd5dff0215f2da87c61e8d32072b3aca9458e
+fitq_trellis kS 8 keep 16 lookahead bell 2 tiles	8d8c180a79730cdd7bd26ea61f546b55e9074308d4d593d7e416199155b3a874
+fitq_trellis kS 8 keep 16 tail bell 2 tiles	d293bf2ffa88ba84a70b5a8cc4b6157ca3693603818210d2a8a3bece1275be03
+fitq_trellis kS 8 keep 16 plain ties 2 tiles	f43cd5d8d2648ca91bdd4af5ef3a3b2670e50634fc5504ac0f4d7c49d872118d
+fitq_trellis kS 10 keep 8 plain bell 2 tiles	3c8175a4883bd5d16949c22667fbfda40330ea4fa1d12c61b6c9807398abc6da
+fitq_trellis kS 10 keep 16 plain bell 2 tiles	d6565f619a025bb04d05ceab2252b0e8ba5922507c0fe06f9985a3823ddd2de6
+fitq_trellis kS 10 keep 16 lookahead bell 2 tiles	d6565f619a025bb04d05ceab2252b0e8ba5922507c0fe06f9985a3823ddd2de6
+fitq_trellis kS 10 keep 16 tail bell 2 tiles	d6565f619a025bb04d05ceab2252b0e8ba5922507c0fe06f9985a3823ddd2de6
+fitq_trellis kS 10 keep 16 plain ties 2 tiles	99a4326b372c80ed3a215be4a0cff13250c66cf32ed07c5493de4b79f24f7619
+fitq_trellis kS 12 keep 8 plain bell 2 tiles	fed91cdb9c0bcbe9216068ee22a1fd5a4cbc1dd6cff957e854214e1a570c68fb
+fitq_trellis kS 12 keep 16 plain bell 2 tiles	2bf811995e473fe87e78123bf2061eb452920c3fa8189281e93e072845db474e
+fitq_trellis kS 12 keep 16 lookahead bell 2 tiles	2bf811995e473fe87e78123bf2061eb452920c3fa8189281e93e072845db474e
+fitq_trellis kS 12 keep 16 tail bell 2 tiles	2bf811995e473fe87e78123bf2061eb452920c3fa8189281e93e072845db474e
+fitq_trellis kS 12 keep 16 plain ties 2 tiles	e6c6e5198ccddc53366c94d050efe6ca436ed2cf380229666a71210b637117ba

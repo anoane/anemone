@@ -83,6 +83,8 @@
 #include "engine/runtime/scheduler/serving_cursor.h"
 #include "models/deepseek_v41_flash/support/ds41f_subset_placement.h"
 #include "models/model_registry.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
+#include "engine/library/exl3/exl3_tc_records.h"
 
 #define DEFAULT_KEPT_FREE_MIB 1024u                 /* first_token_plan.md 1.3, as the batches keep */
 #define MOST_MIB 1048576u                           /* a TiB: above any card */
@@ -1253,6 +1255,139 @@ static void test_session_fit_head_offload(const struct pack_record *pack)
 	free(card_of_unit);
 }
 
+/* PP5_A4NX's layout by its hybrid map's original tail (ds41f_options.c map_layout), on the test pack's hybrid maps
+ * (the PRO's layers original from the tail, the others A4NX): 29 keeps the axis layouts (R5 in the base), 30 takes
+ * D30 (focus=prefill: P30), 31 B31, 32 P32; 33 and a map whose last layer is A4NX (the 3.0 bpw delta pack's) are
+ * refused. Each layout keeps the tail on the PRO, and at 1M on production's budgets the sessions fit grow as the PRO
+ * keeps fewer layers (measured 6, 11 and 22 on the 2.2 bpw maps of tails 29, 30 and 32). */
+#define MAP_TAIL_DELTA_PACK \
+	0u /* the change's value: the delta pack's layout, no tail */
+#define MAP_TAIL_VISION \
+	"vision: card 0; " /* the test pack has no vision units */
+#define MAP_TAIL_PRO_TEXT_BYTES 32u
+static const char *const map_tail_r5_text =
+	"embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; "
+	"layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4";
+static void test_session_fit_map_tails(void)
+{
+	struct map_tail_case {
+		uint32_t value, tail;
+		const char *base,
+			*prefill; /* the layouts' names; NULL: the axis layouts */
+		bool is_taken;
+	};
+	static const struct map_tail_case cases[] = { { 29u, 29u, NULL, NULL, true },
+		      { 30u, 30u, "D30", "P30", true },
+		      { 31u, 31u, "B31", "B31", true },
+		      { 32u, 32u, "P32", "P32", true },
+		      { 33u, 33u, NULL, NULL, false },
+		      { MAP_TAIL_DELTA_PACK, DS41F_LAYERS, NULL, NULL,
+			false } };
+	const uint32_t pro_card = FIVE_CARDS - 1u;
+	const struct options options =
+		production_options(pro_card, DS41F_DRAFT_BLOCK, NULL);
+	uint64_t budget[BACKEND_MAXIMUM_CARDS] = { 0 };
+	for (uint32_t card = 0; card < options.card_count; card++)
+		budget[card] = options.free_bytes[card] -
+			       BACKEND_CUDA_MEMORY_RESERVED_BYTES;
+	struct program_limits limits = {
+		.context_token_limit = options.context_tokens,
+		.row_capacity = options.wide_rows,
+		.session_capacity = 1u,
+		.state_width = STATE_WIDTH_16,
+		.linear_profile = LINEAR_PROFILE_PRECISION,
+		.linear_order = (enum linear_order_code)options.order,
+		.cmp_order = CMP_ORDER_REFERENCE,
+		.draft_positions = options.draft_positions
+	};
+	DS41F_PP_EXL3_TC(limits) = 1u + EXL3_TC_FORM_I8X2;
+	uint32_t sessions_before = 0, sessions_axis = 0;
+	for (uint32_t index = 0; index < COUNT_OF(cases); index++) {
+		struct pack_record *pack = NULL;
+		context_text = "PP5_A4NX's layout by its map's original tail";
+		expect(ds41f_test_model_v41_draft_pack_open(
+			       (struct ds41f_test_model_v41_change){
+				       DS41F_TEST_MODEL_V41_CHANGE_HYBRID, NULL,
+				       cases[index].value },
+			       &pack) == STATUS_OK,
+		       "the hybrid pack opens");
+		if (pack == NULL)
+			continue;
+		uint32_t tail = 0, prefill_tail = 0;
+		const char *layout = NULL, *name = NULL, *prefill_layout = NULL,
+			   *prefill_name = NULL;
+		const bool is_taken = ds41f_options_operations.map_layout(
+			pack, false, &tail, &layout, &name);
+		const bool is_prefill_taken =
+			ds41f_options_operations.map_layout(pack, true,
+							    &prefill_tail,
+							    &prefill_layout,
+							    &prefill_name);
+		const bool names_match =
+			(name == NULL ?
+				 cases[index].base == NULL :
+				 cases[index].base != NULL &&
+					 strcmp(name, cases[index].base) ==
+						 0) &&
+			(prefill_name == NULL ?
+				 cases[index].prefill == NULL :
+				 cases[index].prefill != NULL &&
+					 strcmp(prefill_name,
+						cases[index].prefill) == 0);
+		expect(tail == cases[index].tail && prefill_tail == tail &&
+			       is_taken == cases[index].is_taken &&
+			       is_prefill_taken == is_taken && names_match &&
+			       (layout == NULL) == (name == NULL),
+		       "the tail, the layout of each focus and the refusal are the table's");
+		char pro_text[MAP_TAIL_PRO_TEXT_BYTES];
+		(void)snprintf(pro_text, sizeof(pro_text),
+			       "layers %" PRIu32 "..39: card %" PRIu32, tail,
+			       pro_card);
+		const char *const fit_text =
+			layout != NULL ? layout + strlen(MAP_TAIL_VISION) :
+			is_taken       ? map_tail_r5_text :
+					 NULL;
+		expect(layout == NULL ||
+			       (strncmp(layout, MAP_TAIL_VISION,
+					strlen(MAP_TAIL_VISION)) == 0 &&
+				strstr(layout, pro_text) != NULL),
+		       "the layout keeps the map's original tail on the PRO");
+		const uint32_t unit_count = pack_header_of(pack)->unit_count;
+		uint32_t *const card_of_unit =
+			calloc(unit_count, sizeof(*card_of_unit));
+		if (fit_text != NULL && card_of_unit != NULL) {
+			const struct session_fit_cards cards = {
+				.model = model_registry_program(
+					pack_header_of(pack)->model_name),
+				.pack = pack,
+				.layout_text = fit_text,
+				.budget_bytes_of_card = budget,
+				.card_count = options.card_count,
+				.unit_count = unit_count,
+				.card_of_unit = card_of_unit
+			};
+			result_status refusal = STATUS_INVALID_ARGUMENT;
+			const uint32_t most = session_fit_most(
+				&cards, &limits, SERVING_SLOTS_MOST, &refusal);
+			expect(refusal == STATUS_OK &&
+				       most >= sessions_before && most != 0,
+			       "sessions of 1M fit, no fewer as the PRO keeps fewer layers");
+			sessions_axis = tail == cases[0].tail ? most :
+								sessions_axis;
+			sessions_before = most;
+			(void)printf("SESSIONS pp5_a4nx original from %" PRIu32
+				     " (%s) max=%" PRIu32 " of %" PRIu32
+				     " tokens on production's five cards\n",
+				     tail, name != NULL ? name : "R5", most,
+				     limits.context_token_limit);
+		}
+		free(card_of_unit);
+		pack_close(pack);
+	}
+	expect(sessions_before > sessions_axis,
+	       "the PRO's fewest layers fit more sessions than R5's");
+}
+
 /* Every refusal of the options, and the command lines it takes. */
 static void test_options(void)
 {
@@ -1353,6 +1488,7 @@ int main(int argument_count, char **arguments)
         test_session_fit(pack);
 	test_session_fit_head_offload(pack);
     }
+    test_session_fit_map_tails();
     test_options();
     pack_close(pack);
     test_memory_storage_reset();

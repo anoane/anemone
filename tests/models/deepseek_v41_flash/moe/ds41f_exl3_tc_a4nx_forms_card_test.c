@@ -7,10 +7,12 @@
  * of the 384 with weights. A case (rows, intermediate, width) runs mul1's call and A4NX's call in each form by the
  * short forms (exl3_tc_prepare_short) and, from EXL3_TC_LONG_PAIRS pairs on, by the default ones (exl3_tc_prepare):
  *   - each INT8 form's rows against A4NX's FP16 rows of the same forms: the largest difference relative to the largest
- *     magnitude and the rms relative difference within the form's bounds; I8_SPLIT's rows I8's, bit for bit;
+ *     magnitude and the rms relative difference within the form's bounds; I8_SPLIT's rows I8's and I8X2's at running
+ *     pointers (exl3_tc_entries.pointer_passes) I8X2's, bit for bit;
  *   - then each A4NX call as a graph against mul1's, sampled in turn on the card's clock (card_timing.h): TIME lines
  *     (microseconds a call: mul1's, the form's, mul1's less the form's) and LAUNCH lines of the two product launches.
- * Rows 8, 16, 32 and 64; intermediate 640 and 512; K2, K2.5 and K3, the card opened again for each width (its graphs,
+ * Rows 1, 8, 16, 32 and 64 of the 384 experts and 8 and 64 of FEW_EXPERTS (jobs of up to 8 rows: two n8 groups);
+ * intermediate 640 and 512; K2, K2.5 and K3, the card opened again for each width (its graphs,
  * BACKEND_MAXIMUM_GRAPHS). It needs the cards free (gpu_run).
  */
 #include <math.h>
@@ -39,6 +41,8 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 
 #define HIDDEN DS41F_EXL3_TC_HIDDEN
 #define EXPERTS DS41F_EXL3_TCP_EXPERTS
+#define FEW_EXPERTS \
+	8u /* a case's few experts: each a run of rows, jobs of up to 8 */
 #define PAIRS DS41F_EXL3_TC_PAIRS_PER_ROW
 #define MOST_ROWS 64u
 #define EXPERT_SETS 96u
@@ -74,13 +78,16 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define MOST_RELATIVE_ONE_PLANE 0.15
 #define MOST_RMS_ONE_PLANE 0.1
 
-/* A case's calls: mul1's (FP16), then A4NX's in each form */
+/* A case's calls: mul1's (FP16), then A4NX's in each form, then I8X2 at running pointers */
 static const uint32_t forms[] = { EXL3_TC_FORM_F16, EXL3_TC_FORM_I8X2,
-				  EXL3_TC_FORM_I8, EXL3_TC_FORM_I8_SPLIT };
-static const char *const form_names[EXL3_TC_FORMS] = { "f16", "i8x2", "i8",
-						       "i8s" };
+				  EXL3_TC_FORM_I8, EXL3_TC_FORM_I8_SPLIT,
+				  EXL3_TC_FORM_I8X2 };
+static const char *const call_names[] = { "mul1", "f16", "i8x2",
+					  "i8",	  "i8s", "i8x2p" };
+#define I8X2_CALL 2u
 #define I8_CALL 3u /* calls 3 and 4: I8 and I8_SPLIT, the same sums */
 #define I8_SPLIT_CALL 4u
+#define POINTER_CALL 5u /* I8X2 at running pointers: I8X2's sums */
 #define FORM_COUNT ((uint32_t)(sizeof(forms) / sizeof(forms[0])))
 #define CALLS (1u + FORM_COUNT)
 #define A4NX_F16_CALL 1u
@@ -90,6 +97,7 @@ static const char *const prepare_names[PREPARES] = { "short", "default" };
 struct test_case {
 	uint32_t rows, inner,
 		width; /* width: the stored width (exl3_records.h) */
+	uint32_t experts; /* the experts the rows pick from */
 };
 
 static uint64_t matrix_bytes(uint64_t input, uint64_t output, uint32_t width)
@@ -122,7 +130,7 @@ static void matrix_fill(unsigned char *stored, uint64_t input, uint64_t output,
 
 /* each row's six distinct experts (ascending) and their weights */
 static void picks_fill(uint32_t (*picks)[PAIRS], float (*weights)[PAIRS],
-		       uint32_t rows, uint64_t stream)
+		       uint32_t rows, uint32_t experts, uint64_t stream)
 {
 	for (uint32_t row = 0; row < rows; row++) {
 		uint32_t count = 0;
@@ -133,7 +141,7 @@ static void picks_fill(uint32_t (*picks)[PAIRS], float (*weights)[PAIRS],
 						   (uint64_t)(row *
 							      DRAW_STRIDE) +
 							   draw) %
-					   EXPERTS);
+					   experts);
 			bool taken = false;
 			for (uint32_t slot = 0; slot < count; slot++)
 				taken = taken || picks[row][slot] == expert;
@@ -194,7 +202,8 @@ static void jobs_fill(struct expert_job_record *jobs, uint32_t capacity,
 
 /* the form's rows against A4NX's FP16 rows: the largest difference over the largest magnitude, the rms relative */
 static bool rows_agree(const float *candidate, const float *reference,
-		       uint32_t rows, uint32_t form, uint32_t prepare)
+		       uint32_t rows, uint32_t form, const char *name,
+		       uint32_t prepare)
 {
 	double largest = 0.0, difference = 0.0, squares = 0.0, magnitudes = 0.0;
 	for (uint64_t value = 0; value < (uint64_t)rows * HIDDEN; value++) {
@@ -212,7 +221,7 @@ static bool rows_agree(const float *candidate, const float *reference,
 					      sqrt(squares);
 	(void)printf(
 		"form %s (%s forms): largest relative difference %.3e, rms relative %.3e\n",
-		form_names[form], prepare_names[prepare], relative, rms);
+		name, prepare_names[prepare], relative, rms);
 	const bool one_plane = form == EXL3_TC_FORM_I8 ||
 			       form == EXL3_TC_FORM_I8_SPLIT;
 	return test_linear_expect(
@@ -226,8 +235,9 @@ static bool rows_agree(const float *candidate, const float *reference,
 static bool case_run(struct test_linear_card *card,
 		     const struct test_case *test, uint64_t stream)
 {
-	test_linear_context("rows %u, intermediate %u, stored width %u",
-			    test->rows, test->inner, test->width);
+	test_linear_context(
+		"rows %u of %u experts, intermediate %u, stored width %u",
+		test->rows, test->experts, test->inner, test->width);
 	test_linear_card_clear(card);
 	const uint64_t gate_up = matrix_bytes(HIDDEN, test->inner, test->width);
 	const uint64_t expert = DOWN_MATRIX * gate_up +
@@ -255,7 +265,7 @@ static bool case_run(struct test_linear_card *card,
 	static struct expert_job_record jobs_table[MOST_ROWS * PAIRS];
 	static uint16_t rows[MOST_ROWS * HIDDEN];
 	static float outputs[PREPARES][CALLS][MOST_ROWS * HIDDEN];
-	picks_fill(picks, weights, test->rows, stream);
+	picks_fill(picks, weights, test->rows, test->experts, stream);
 	for (uint32_t row = 0; row < test->rows; row++)
 		test_linear_values(rows + (size_t)row * HIDDEN, HIDDEN,
 				   stream * ROW_STREAM_STRIDE + row,
@@ -305,7 +315,12 @@ static bool case_run(struct test_linear_card *card,
 			const struct exl3_tc_entries entries = {
 				call == 0 ? EXL3_CODEBOOK_MUL1 :
 					    EXL3_CODEBOOK_A4NX,
-				call == 0 ? EXL3_TC_FORM_F16 : forms[call - 1u]
+				call == 0 ? EXL3_TC_FORM_F16 : forms[call - 1u],
+				0,
+				EXL3_TC_FRAGMENT_ORDER,
+				0,
+				0,
+				call == POINTER_CALL ? 1u : 0u
 			};
 			passed =
 				test_linear_expect_status(
@@ -334,7 +349,7 @@ static bool case_run(struct test_linear_card *card,
 			passed = rows_agree(outputs[prepare][call],
 					    outputs[prepare][A4NX_F16_CALL],
 					    test->rows, forms[call - 1u],
-					    prepare) &&
+					    call_names[call], prepare) &&
 				 passed;
 	for (uint32_t prepare = 0; prepare < prepares && passed; prepare++)
 		passed = test_linear_expect(
@@ -342,6 +357,12 @@ static bool case_run(struct test_linear_card *card,
 					outputs[prepare][I8_CALL],
 					output_bytes),
 			"I8_SPLIT's rows are I8's, bit for bit");
+	for (uint32_t prepare = 0; prepare < prepares && passed; prepare++)
+		passed = test_linear_expect(
+			bytes_identical(outputs[prepare][POINTER_CALL],
+					outputs[prepare][I8X2_CALL],
+					output_bytes),
+			"I8X2's rows at running pointers are I8X2's, bit for bit");
 	/* graph 0 of a call: the whole call; 1 and 2: its gate/up and its down products alone */
 	static uint32_t graphs[PREPARES][CALLS][TIMED_PARTS];
 	static const uint32_t parts[TIMED_PARTS] = { 0, GATE_UP_LAUNCH,
@@ -385,8 +406,7 @@ static bool case_run(struct test_linear_card *card,
 					TIME_SAMPLES, samples, savings);
 				if (!passed)
 					break;
-				const char *const name =
-					form_names[forms[call - 1u]];
+				const char *const name = call_names[call];
 				(void)printf(
 					"%s rows=%u intermediate=%u bits_x2=%u forms=%s form=%s",
 					part == 0 ? "TIME" : "LAUNCH",
@@ -413,7 +433,8 @@ static bool case_run(struct test_linear_card *card,
 int main(void)
 {
 	static const uint32_t widths[] = { EXL3_K2, EXL3_K2_5, EXL3_K3 };
-	static const uint32_t row_counts[] = { 8, 16, 32, 64 };
+	static const uint32_t row_counts[] = { 1, 8, 16, 32, 64 };
+	static const uint32_t few_row_counts[] = { 8, 64 };
 	static const uint32_t inners[] = { 640, 512 };
 	uint64_t stream = FIRST_STREAM;
 	for (uint32_t width = 0; width < sizeof(widths) / sizeof(widths[0]);
@@ -430,7 +451,19 @@ int main(void)
 			     inner++) {
 				const struct test_case test = {
 					row_counts[rows], inners[inner],
-					widths[width]
+					widths[width], EXPERTS
+				};
+				(void)case_run(&card, &test, stream++);
+			}
+		for (uint32_t rows = 0;
+		     rows < sizeof(few_row_counts) / sizeof(few_row_counts[0]);
+		     rows++)
+			for (uint32_t inner = 0;
+			     inner < sizeof(inners) / sizeof(inners[0]);
+			     inner++) {
+				const struct test_case test = {
+					few_row_counts[rows], inners[inner],
+					widths[width], FEW_EXPERTS
 				};
 				(void)case_run(&card, &test, stream++);
 			}

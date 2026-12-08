@@ -147,7 +147,8 @@ sample_launch(const struct ds41f_plan *plan,
 		DS41F_VOCABULARY_VALUE,
 		plan->limits.session_capacity,
 		rows,
-		0
+		0,
+		plan->sampler_top_k_single
 	};
 	struct sampler_kernels_record kernels;
 	result_status status =

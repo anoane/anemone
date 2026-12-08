@@ -7,6 +7,7 @@
 #include <float.h>
 #include <inttypes.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,20 +52,114 @@
 
 #define PIPE_ENDS 2 /* of a pipe: read, write */
 #define STOP_SIGNALS 3 /* of serve: SIGINT, SIGTERM, SIGHUP */
+#define DUMP_SIGNAL \
+	SIGUSR1 /* serve with DIAG_MOE_STATS: the sums and rows so far written, the serve going on */
+#define DUMP_PATH_BYTES 4096u
+#define DUMP_IDLE_WAIT_NANOSECONDS \
+	600000000000ull /* ten minutes: the engine's idle point for a dump, at most */
 static int stop_pipe[PIPE_ENDS] = {
 	-1, -1
 }; /* serve's: a signal writes, the server polls, serve closes */
+static int dump_pipe[PIPE_ENDS] = {
+	-1, -1
+}; /* DUMP_SIGNAL writes, the dump thread reads */
+static const char *dump_path; /* DIAG_MOE_STATS's, while the dump thread runs */
 
-/* serve's signals: one byte into the pipe the server polls. */
+/* serve's signals: one byte into the pipe the server polls (DUMP_SIGNAL's into the dump thread's). */
 static void stop_requested(int signal_number)
 {
 	const int saved_errno = errno;
 	const unsigned char byte = (unsigned char)signal_number;
-	const ssize_t written =
-		write(stop_pipe[1], &byte,
-		      sizeof(byte)); /* a full pipe already says it */
+	const ssize_t written = write(
+		signal_number == DUMP_SIGNAL ? dump_pipe[1] : stop_pipe[1],
+		&byte, sizeof(byte)); /* a full pipe already says it */
 	(void)written;
 	errno = saved_errno;
+}
+
+MUST_CHECK static result_status dump_at_idle(void *path)
+{
+	return moe_stats_written(path);
+}
+
+/* The dump thread (serve with DIAG_MOE_STATS): each DUMP_SIGNAL, at the engine's next idle point, the sums and rows so
+ * far to path.dump<n> and path.dump<n>.layer<l> (n from 1), zeroed, then the empty marker path.dump<n>.done once they
+ * are whole; a line on stderr either way. Ends at the pipe's end. */
+static void *dumps_written(void *argument)
+{
+	(void)argument;
+	unsigned char byte = 0;
+	for (uint32_t sequence = 1; sequence < UINT32_MAX; sequence++) {
+		ssize_t count = 0;
+		do
+			count = read(dump_pipe[0], &byte, sizeof(byte));
+		while (count < 0 && errno == EINTR);
+		if (count != 1)
+			break;
+		char name[DUMP_PATH_BYTES], marker[DUMP_PATH_BYTES];
+		const int length = snprintf(name, sizeof(name),
+					    "%s.dump%" PRIu32, dump_path,
+					    sequence),
+			  marker_length = snprintf(marker, sizeof(marker),
+						   "%s.done", name);
+		result_status status =
+			length > 0 && (size_t)length < sizeof(name) &&
+					marker_length > 0 &&
+					(size_t)marker_length < sizeof(marker) ?
+				engine_idle_call(engine, dump_at_idle, name,
+						 DUMP_IDLE_WAIT_NANOSECONDS) :
+				STATUS_INVALID_ARGUMENT;
+		FILE *const done = status == STATUS_OK ? fopen(marker, "wb") :
+							 NULL;
+		status = status == STATUS_OK &&
+					 (done == NULL || fclose(done) != 0) ?
+				 STATUS_INPUT_OUTPUT_ERROR :
+				 status;
+		(void)fprintf(stderr, "moe dump %" PRIu32 ": %s\n", sequence,
+			      status == STATUS_OK ? marker :
+						    status_text(status));
+	}
+	return NULL;
+}
+
+/* dumps_started's undone: DUMP_SIGNAL's handler given back (before; NULL: not taken), the pipe's write end closed (a
+ * late DUMP_SIGNAL writes nowhere), the thread joined at the pipe's end, the read end closed; false if the handler
+ * could not be given back */
+static bool dumps_ended(pthread_t *thread, const struct sigaction *before)
+{
+	const bool is_restored = before == NULL ||
+				 sigaction(DUMP_SIGNAL, before, NULL) == 0;
+	const int write_end = dump_pipe[1];
+	dump_pipe[1] = -1;
+	(void)close(write_end);
+	(void)pthread_join(*thread, NULL);
+	(void)close(dump_pipe[0]);
+	dump_pipe[0] = -1;
+	return is_restored;
+}
+
+/* DIAG_MOE_STATS: the dump pipe, its thread and DUMP_SIGNAL's handler (action); false, nothing left, if one could not
+ * be had. Without it: true, none. */
+static bool dumps_started(const struct sigaction *action,
+			  struct sigaction *before, pthread_t *thread)
+{
+	dump_path = getenv("DIAG_MOE_STATS");
+	if (dump_path == NULL)
+		return true;
+	if (pipe2(dump_pipe, O_CLOEXEC) != 0)
+		return false;
+	bool is_started = fcntl(dump_pipe[1], F_SETFL, O_NONBLOCK) == 0 &&
+			  pthread_create(thread, NULL, dumps_written, NULL) ==
+				  0;
+	if (is_started && sigaction(DUMP_SIGNAL, action, before) != 0) {
+		(void)dumps_ended(thread, NULL);
+		return false;
+	}
+	for (uint32_t end = 0; !is_started && end < PIPE_ENDS; end++) {
+		(void)close(dump_pipe[end]);
+		dump_pipe[end] = -1;
+	}
+	return is_started;
 }
 
 /* serve: the stop pipe and its signals, the line that says the server is up, the requests until a signal; then the
@@ -82,6 +177,12 @@ MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer)
 		is_ready = sigaction(stop_signals[taken], &action,
 				     &before[taken]) == 0;
 	}
+	struct sigaction dump_before;
+	pthread_t dump_thread;
+	is_ready = is_ready &&
+		   dumps_started(&action, &dump_before, &dump_thread);
+	/* the dump thread runs (dump_thread holds it) only where dumps_started took DIAG_MOE_STATS's path */
+	const bool has_dumps = is_ready && dump_path != NULL;
 	if (is_ready) {
 		(void)printf("serving %s on %s port %" PRIu32 "\n",
 			     pack_header_of(pack)->model_name, bind_address,
@@ -96,7 +197,8 @@ MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer)
 		info_status == STATUS_OK ?
 			server_run(server, engine, tokenizer, stop_pipe[0]) :
 			info_status;
-	bool is_restored = true;
+	bool is_restored = !has_dumps || !is_ready ||
+			   dumps_ended(&dump_thread, &dump_before);
 	for (uint32_t index = 0; index < taken; index++) {
 		is_restored = sigaction(stop_signals[index], &before[index],
 					NULL) == 0 &&

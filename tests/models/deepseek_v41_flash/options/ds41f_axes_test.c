@@ -29,9 +29,9 @@
 #define TEST_LOG_CAPACITY 16384u
 #define TEST_OPTION_START 2u
 #define TEST_EXTRA_CAPACITY 3u
-#define TEST_SPLITS 4u
+#define TEST_SPLITS 6u
 #define TEST_SPLIT_NAMES \
-	"pp5, tp4_pro, tp4_exl3, tp4_a4nx" /* the tables, as a refusal names them */
+	"pp5, tp4_pro, tp4_exl3, tp4_a4nx, tp4_fitq, pp5_a4nx" /* the tables, as a refusal names them */
 #define TEST_PLACEMENT_BYTES 64u
 #define TEST_BATCH_FIRST_STEP_US 19500u
 #define TEST_OPTION_ORDERS 2u
@@ -134,8 +134,9 @@ static const char *const focus_values[] = { "balanced", "ttft", "decode",
 					    "prefill" };
 static const char *const axis_names[TEST_AXES] = { "category", "exactness",
 						   "concurrency", "focus" };
-static const char *const split_names[TEST_SPLITS] = { "pp5", "tp4_pro",
-						      "tp4_exl3", "tp4_a4nx" };
+static const char *const split_names[TEST_SPLITS] = { "pp5",	  "tp4_pro",
+						      "tp4_exl3", "tp4_a4nx",
+						      "tp4_fitq", "pp5_a4nx" };
 static unsigned axis_cases_run;
 
 enum test_destination {
@@ -411,15 +412,30 @@ static bool row_value(const struct axis_choice *choice, enum test_axis axis,
 	return strcmp(choice->value[axis], value) == 0;
 }
 
+/* PP5's table, or PP5_A4NX's: PP5's over its hybrid map (2 Dec 2026), its rows PP5's on its own split */
+static bool pp5_table(const struct axis_choice *choice)
+{
+	return strcmp(choice->gpu_split, "pp5") == 0 ||
+	       strcmp(choice->gpu_split, "pp5_a4nx") == 0;
+}
+static enum gpu_split_code pp5_split_of(const struct axis_choice *choice)
+{
+	return strcmp(choice->gpu_split, "pp5_a4nx") == 0 ? GPU_SPLIT_PP5_A4NX :
+							    GPU_SPLIT_PP5;
+}
+
 /* Which rows the registry must hold: vision everywhere, exact outside the PP5
  * reference's one session and multiple on the one-slot TP4_PRO split. */
 static bool row_held(const struct axis_choice *choice)
 {
 	const bool exact = row_value(choice, TEST_EXACTNESS, "exact");
-	/* exact runs PP5's reference and TP4_EXL3's exact shaping, one session each; TP4_A4NX has none */
+	/* exact runs PP5's reference and TP4_EXL3's exact shaping, one session each; TP4_A4NX, TP4_FITQ and PP5_A4NX
+	 * have none */
 	return row_value(choice, TEST_CATEGORY, "vision") ||
 	       (exact && (strcmp(choice->gpu_split, "tp4_pro") == 0 ||
 			  strcmp(choice->gpu_split, "tp4_a4nx") == 0 ||
+			  strcmp(choice->gpu_split, "tp4_fitq") == 0 ||
+			  strcmp(choice->gpu_split, "pp5_a4nx") == 0 ||
 			  !row_value(choice, TEST_CONCURRENCY, "single"))) ||
 	       (strcmp(choice->gpu_split, "tp4_pro") == 0 &&
 		row_value(choice, TEST_CONCURRENCY, "multiple"));
@@ -430,7 +446,7 @@ static bool row_held(const struct axis_choice *choice)
 static bool original_recipe_row(const struct axis_choice *choice)
 {
 	return !row_value(choice, TEST_EXACTNESS, "exact") &&
-	       ((strcmp(choice->gpu_split, "pp5") == 0 &&
+	       ((pp5_table(choice) &&
 		 row_value(choice, TEST_CONCURRENCY, "multiple")) ||
 		(strcmp(choice->gpu_split, "tp4_pro") == 0 &&
 		 !row_value(choice, TEST_CONCURRENCY, "multiple")));
@@ -438,11 +454,13 @@ static bool original_recipe_row(const struct axis_choice *choice)
 
 /* v0.0.9-beta's PP5 rows: the base's R5 layout, focus=decode's L4 and focus=prefill's Z8; the depth-8 recipe
  * (concurrency=multiple) keeps its L4 unless focus=prefill gives Z8; the exact reference keeps L4. v0.0.10's fast
- * rows: PR in place of focus=prefill's; the base's R5, focus=decode's and the recipe's L4 kept. */
+ * rows: PR in place of focus=prefill's; the base's R5, focus=decode's and the recipe's L4 kept. PP5_A4NX has no fast
+ * set: its fast rows are its balanced rows. */
 static const char *pp5_layout(const struct axis_choice *choice)
 {
 	const bool prefill = row_value(choice, TEST_FOCUS, "prefill");
-	const bool fast = row_value(choice, TEST_EXACTNESS, "fast");
+	const bool fast = strcmp(choice->gpu_split, "pp5") == 0 &&
+			  row_value(choice, TEST_EXACTNESS, "fast");
 	if (row_value(choice, TEST_EXACTNESS, "exact"))
 		return TEST_ORIGINAL_LAYOUT;
 	if (prefill)
@@ -469,7 +487,7 @@ static bool pool_matches(const struct axis_choice *choice)
  * defaults (0). */
 static bool pipeline_schedule_matches(const struct axis_choice *choice)
 {
-	const bool pp5 = strcmp(choice->gpu_split, "pp5") == 0 &&
+	const bool pp5 = pp5_table(choice) &&
 			 !row_value(choice, TEST_EXACTNESS, "exact");
 	const bool prefill = pp5 && row_value(choice, TEST_FOCUS, "prefill");
 	return pipeline_order == (pp5 ? STEP_PIPELINE_ORDER_DIAGONAL :
@@ -555,8 +573,7 @@ static bool original_draft_geometry(const struct axis_choice *choice,
 {
 	const bool decode = row_value(choice, TEST_FOCUS, "decode");
 	const bool code = row_value(choice, TEST_CATEGORY, "code");
-	const bool pp5_base = strcmp(choice->gpu_split, "pp5") == 0 &&
-			      !original_recipe_row(choice);
+	const bool pp5_base = pp5_table(choice) && !original_recipe_row(choice);
 	const bool tp = strcmp(choice->gpu_split, "tp4_pro") == 0;
 	const uint32_t rows = decode && tp ? TEST_TP_DECODE_ROWS : route_rows;
 	const bool clamped = code && rows != 0u &&
@@ -584,7 +601,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 	const bool serving = strcmp(command, "serve") == 0;
 	if (ds41f_original_head_offload == DS41F_HEAD_MODE_BANKED &&
 	    strcmp(choice->value[TEST_EXACTNESS], "exact") != 0)
-		return execution_placement == GPU_SPLIT_PP5 &&
+		return execution_placement == pp5_split_of(choice) &&
 		       ds41f_original_head_offload == DS41F_HEAD_MODE_BANKED &&
 		       pro_emulation == 0u && ds41f_official_reference == 0u &&
 		       ds41f_official_hc_rows == 0u &&
@@ -615,7 +632,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       original_card_classes_match() &&
 		       banked_head_kernels_present();
 	if (row_value(choice, TEST_EXACTNESS, "exact"))
-		return execution_placement == GPU_SPLIT_PP5 &&
+		return execution_placement == pp5_split_of(choice) &&
 		       numerics == NUMERICS_EXACT &&
 		       cmp_order == CMP_ORDER_REFERENCE &&
 		       linear_order == LINEAR_ORDER_REFERENCE &&
@@ -645,7 +662,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 	 * block (5, 5 positions) with acceptance 6 (D56, 1 Dec 2026), the CLI's draft policy and pipeline depth (five
 	 * flights for a multi-session serve) and the base's pipeline schedule (pipeline_schedule_matches). */
 	if (!original_recipe_row(choice))
-		return execution_placement == GPU_SPLIT_PP5 &&
+		return execution_placement == pp5_split_of(choice) &&
 		       numerics == NUMERICS_EXACT &&
 		       cmp_order == CMP_ORDER_REFERENCE &&
 		       linear_order == LINEAR_ORDER_REFERENCE &&
@@ -682,7 +699,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 				       TEST_ORIGINAL_DECODE_PIPELINE;
 	bool passed =
 		execution_placement ==
-			(multiple ? GPU_SPLIT_PP5 : GPU_SPLIT_TP4_PRO) &&
+			(multiple ? pp5_split_of(choice) : GPU_SPLIT_TP4_PRO) &&
 		numerics == NUMERICS_EXACT &&
 		cmp_order == CMP_ORDER_REFERENCE &&
 		linear_order == LINEAR_ORDER_REFERENCE &&
@@ -722,7 +739,7 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 {
 	if (metrics != 0u)
 		return false;
-	if (strcmp(choice->weight_family, "original") == 0)
+	if (strcmp(choice->weight_family, "original") == 0 || pp5_table(choice))
 		return original_tuple_geometry(choice, command);
 	/* Exact is the exact-shaping set (q4's exact-FP32 arm), none of the THIN base: exact numerics, the reference
 	 * order, the FP32 wire, DSpark at eight rows, pipeline depth 1, one session. */
@@ -764,9 +781,11 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 	/* The recipes' --prefix_reuse=0 pinned their measurement protocol. */
 	if (serving)
 		passed = passed && prefix_reuse == 1u;
-	/* TP4_A4NX's own decode TC MoE operand: I8X2 (ds41f_options.c knob_defaults); TP4_EXL3's FP16 */
+	/* TP4_A4NX's and TP4_FITQ's own decode TC MoE operand: I8X2 (ds41f_options.c knob_defaults); TP4_EXL3's FP16 */
 	passed = passed && ds41f_exl3_tc_form ==
-				   (execution_placement == GPU_SPLIT_TP4_A4NX ?
+				   (execution_placement == GPU_SPLIT_TP4_A4NX ||
+						    execution_placement ==
+							    GPU_SPLIT_TP4_FITQ ?
 					    EXL3_TC_FORM_I8X2 :
 					    EXL3_TC_FORM_F16);
 	passed = passed && numerics == NUMERICS_RELAXED &&
@@ -1886,8 +1905,8 @@ static bool clamp_cases(void)
 		  NULL,
 		  0u,
 		  false },
-		/* TP4_EXL3 BATCH: sharded draft rows need draft layers, so a
-		 * focus without layer drafting is raised to 1. */
+		/* TP4_EXL3 BATCH: sharded draft rows keep their draft layers, so
+		 * a focus without layer drafting is raised to 1. */
 		{ { "--placement=tp4_exl3", TEST_EXL3_TTFT_TUPLE },
 		  TEST_PARSES,
 		  LINEAR_MAXIMUM_ROWS,
@@ -2654,6 +2673,7 @@ static bool compatible_fast_plans(const struct axis_choice *choices,
 				balanced->generate_settings) == 0 &&
 			 strcmp(fast->error_class, balanced->error_class) == 0;
 		if (strcmp(fast->weight_family, "exl3") == 0 &&
+		    strcmp(fast->gpu_split, "pp5_a4nx") != 0 &&
 		    strcmp(fast->value[TEST_CATEGORY], "code") == 0 &&
 		    strcmp(fast->value[TEST_CONCURRENCY], "single") == 0 &&
 		    strcmp(fast->value[TEST_FOCUS], "decode") == 0) {
@@ -4173,6 +4193,36 @@ static bool context_granule_cases(void)
  * TP4_EXL3's measured BATCH serve (multiple, 64K, eight slots) on cards that hold everything fits eight; on cards of a
  * MiB it fits none, for memory. */
 #define TEST_REFUSAL_BYTES 1024u
+/* sessions_refused's line (stderr) into text (bytes long): whether it was captured. */
+static bool refusal_captured(const struct slot_fit *fit,
+			     const struct program_limits *limits,
+			     const uint64_t *budget_bytes_of_card,
+			     bool best_named, char *text, size_t bytes)
+{
+	FILE *const capture = tmpfile();
+	(void)fflush(stderr);
+	const int saved = dup(STDERR_FILENO);
+	bool passed = capture != NULL && saved >= 0 &&
+		      dup2(fileno(capture), STDERR_FILENO) == STDERR_FILENO;
+	if (passed)
+		(void)sessions_refused(fit, limits, budget_bytes_of_card,
+				       best_named);
+	(void)fflush(stderr);
+	passed = saved >= 0 && dup2(saved, STDERR_FILENO) == STDERR_FILENO &&
+		 passed;
+	text[0] = '\0';
+	if (capture != NULL) {
+		passed = fseek(capture, 0L, SEEK_SET) == 0 && passed;
+		clearerr(capture);
+		const size_t got = fread(text, 1u, bytes - 1u, capture);
+		text[got] = '\0';
+		(void)fclose(capture);
+	}
+	if (saved >= 0)
+		(void)close(saved);
+	return passed;
+}
+
 static bool batch_fit_case(void)
 {
 	char program[] = "anemone", serve[] = "serve",
@@ -4226,35 +4276,28 @@ static bool batch_fit_case(void)
 		tensor_fit_room(&split, tiny);
 	passed = passed && slots_most(&fit, &limits, &refusal) == 0u &&
 		 refusal == STATUS_OK;
-	FILE *const capture = tmpfile();
-	(void)fflush(stderr);
-	const int saved = dup(STDERR_FILENO);
-	passed = passed && capture != NULL && saved >= 0 &&
-		 dup2(fileno(capture), STDERR_FILENO) == STDERR_FILENO;
-	if (passed)
-		(void)sessions_refused(&fit, &limits, tiny);
-	(void)fflush(stderr);
-	passed = saved >= 0 && dup2(saved, STDERR_FILENO) == STDERR_FILENO &&
-		 passed;
-	char text[TEST_REFUSAL_BYTES] = { 0 };
-	if (capture != NULL) {
-		passed = fseek(capture, 0L, SEEK_SET) == 0 && passed;
-		clearerr(capture);
-		const size_t bytes =
-			fread(text, 1u, sizeof(text) - 1u, capture);
-		text[bytes] = '\0';
-		(void)fclose(capture);
-	}
-	if (saved >= 0)
-		(void)close(saved);
+	char text[TEST_REFUSAL_BYTES] = { 0 },
+	     named[TEST_REFUSAL_BYTES] = { 0 };
+	passed = passed && refusal_captured(&fit, &limits, tiny, false, text,
+					    sizeof(text));
+	/* after a line naming the best fit (cli_run.c batch_auto_explicit, which BATCH may give): thin steps' most as
+	 * theirs alone, with no word that --session_slots=max takes them */
+	passed = passed && refusal_captured(&fit, &limits, tiny, true, named,
+					    sizeof(named));
 	passed = passed &&
 		 strstr(text,
 			"session slots: 8 sessions of 65536 tokens do not "
 			"fit the cards; at this context 0 fit") != NULL &&
-		 strstr(text, SESSION_SLOTS_MAX_OPTION) != NULL;
+		 strstr(text, SESSION_SLOTS_MAX_OPTION) != NULL &&
+		 strstr(named,
+			"session slots: 8 sessions of 65536 tokens do not "
+			"fit the cards; at this context 0 fit with thin "
+			"steps;") != NULL &&
+		 strstr(named, SESSION_SLOTS_MAX_OPTION) == NULL;
 	if (!passed)
-		(void)fprintf(stderr, "BATCH fit: most %" PRIu32 " (%s); %s",
-			      roomy_most, status_text(refusal), text);
+		(void)fprintf(stderr,
+			      "BATCH fit: most %" PRIu32 " (%s); %s; %s",
+			      roomy_most, status_text(refusal), text, named);
 	free(card_of_unit);
 	if (pack != NULL)
 		pack_close(pack);
@@ -4296,20 +4339,19 @@ static bool fit_line_matches(uint32_t most, uint32_t served,
 	return passed && strcmp(text, expected) == 0;
 }
 
-/* A concurrency=balanced TP4_EXL3 serve (this forked child's environment): its first run inserts the thin row and
- * names the multiple row's BATCH set for cli_run.c's rerun (batch_auto), unless the user's words give one slot, more
- * than BATCH's 8, a pipeline depth BATCH refuses or BATCH knobs; the rerun word "batch:N:PID" inserts the BATCH set
- * with N to hold (batch_floor), "thin:PID" the thin row with no further rerun. The word is read once and cleared; one
- * that is not this process's (no PID, another's), out of range, or on a command it does not apply to is refused
- * (expanded false). word: its text, a closing "PID" standing for this process's PID. */
-static bool batch_auto_case(const char *word, const char *extra, bool expands,
-			    const struct axis_choice *choice,
-			    const struct axis_choice *auto_row, unsigned floor)
+/* axis_expand of "anemone serve PLACEMENT [EXTRA] tables weights" (this forked child's environment) with the rerun
+ * word (NULL: none; a closing "PID" stands for this process's PID): whether it expanded, the word read and cleared. */
+static bool rerun_expand(const char *placement_word, const char *word,
+			 const char *extra,
+			 struct axis_arguments_record *expanded)
 {
-	char program[] = "anemone", serve[] = "serve",
-	     placement[] = "--placement=tp4_exl3", tables[] = "tables",
-	     weights[] = "weights", given[TEST_OPTION_BYTES] = "",
-	     made[TEST_OPTION_BYTES] = "";
+	/* static: the expansion's values point into these words, which its callers read after the return
+	 * (expanded_value); the next call rewrites them */
+	static char program[] = "anemone", serve[] = "serve",
+		    placement[TEST_OPTION_BYTES], tables[] = "tables",
+		    weights[] = "weights", given[TEST_OPTION_BYTES],
+		    made[TEST_OPTION_BYTES];
+	(void)snprintf(placement, sizeof(placement), "%s", placement_word);
 	(void)snprintf(given, sizeof(given), "%s", extra != NULL ? extra : "");
 	if (word != NULL) {
 		const size_t stem =
@@ -4324,33 +4366,291 @@ static bool batch_auto_case(const char *word, const char *extra, bool expands,
 			(void)snprintf(made + stem, sizeof(made) - stem, "%ld",
 				       (long)getpid());
 	}
-	char *arguments[] = {
-		program, serve, placement, given, tables, weights
-	};
-	char *plain[] = { program, serve, placement, tables, weights };
+	static char *arguments[] = { program, serve,  placement,
+				     given,   tables, weights };
+	static char *plain[] = { program, serve, placement, tables, weights };
 	if (word != NULL ? setenv(AXIS_BATCH_AUTO_ENVIRONMENT, made, 1) != 0 :
 			   unsetenv(AXIS_BATCH_AUTO_ENVIRONMENT) != 0)
 		return false;
-	struct axis_arguments_record expanded = { 0 };
 	const bool expanded_ok =
 		extra != NULL ?
 			axis_expand(
 				(int)(sizeof(arguments) / sizeof(arguments[0])),
-				arguments, &expanded) :
+				arguments, expanded) :
 			axis_expand((int)(sizeof(plain) / sizeof(plain[0])),
-				    plain, &expanded);
+				    plain, expanded);
+	const bool cleared = getenv(AXIS_BATCH_AUTO_ENVIRONMENT) == NULL;
+	(void)unsetenv(AXIS_BATCH_AUTO_ENVIRONMENT);
+	return expanded_ok && cleared;
+}
+
+/* A concurrency=balanced TP4_EXL3 serve: its first run inserts the thin row and names the multiple row's BATCH set for
+ * cli_run.c's rerun (batch_auto), unless the user's words give one slot, more than BATCH's 8, a pipeline depth BATCH
+ * refuses or BATCH knobs; the rerun word "batch:N:PID" inserts the BATCH set with N to hold (batch_floor), "thin:PID"
+ * the thin row with no further rerun. The word is read once and cleared; one that is not this process's (no PID,
+ * another's), out of range, or on a command it does not apply to is refused (expanded false). */
+static bool batch_auto_case(const char *word, const char *extra, bool expands,
+			    const struct axis_choice *choice,
+			    const struct axis_choice *auto_row, unsigned floor)
+{
+	struct axis_arguments_record expanded = { 0 };
+	const bool expanded_ok =
+		rerun_expand("--placement=tp4_exl3", word, extra, &expanded);
 	const bool passed = expanded_ok == expands &&
-			    getenv(AXIS_BATCH_AUTO_ENVIRONMENT) == NULL &&
 			    (!expands || (expanded.choice == choice &&
 					  expanded.batch_auto == auto_row &&
 					  expanded.batch_floor == floor &&
+					  !expanded.batch_fallback &&
 					  expanded.slots_unmet == NULL));
 	axis_arguments_free(&expanded);
-	(void)unsetenv(AXIS_BATCH_AUTO_ENVIRONMENT);
 	if (!passed)
 		(void)fprintf(stderr, "failed BATCH auto: %s %s\n",
-			      word != NULL ? made : "(first run)",
+			      word != NULL ? word : "(first run)",
 			      extra != NULL ? extra : "");
+	return passed;
+}
+
+/* The expansion's value of a knob (its last word), else NULL. */
+static const char *expanded_value(const struct axis_arguments_record *expanded,
+				  const char *key)
+{
+	const char *value = NULL;
+	for (int index = 0; index < expanded->count; index++)
+		if (strncmp(expanded->values[index], key, strlen(key)) == 0)
+			value = expanded->values[index] + strlen(key);
+	return value;
+}
+
+/* TP4_FITQ's and TP4_A4NX's BATCH sets have a fallback knob (axes.json fallback_settings: --tp_draft_layers=0 since
+ * 7 Dec), their fits' retry where the set alone holds fewer than the floor (5 Dec, FITQ: 7 sessions at 65536; 7 Dec,
+ * A4NX's a4nx30 map: 2): a concurrency=balanced first run
+ * names it open (batch_fallback: its fallback oracles run) unless the user's words give its key; the rerun words
+ * "batchfallback:N:PID" and "batchfallbackwide:N:PID" insert the BATCH set with it as a given word (the set's
+ * --tp_draft_shards=1 kept, no layers raised; the wide one at 2048 rows); where it is not open, or on TP4_EXL3, which
+ * has none, those words are refused. */
+static bool batch_fallback_cases(void)
+{
+	static const struct {
+		const char *placement, *word, *extra;
+		bool expands, fallback, wide;
+	} cases[] = {
+		{ "--placement=tp4_fitq", NULL, NULL, true, true, false },
+		{ "--placement=tp4_fitq", NULL, "--tp_draft_layers=0", true,
+		  false, false },
+		{ "--placement=tp4_fitq", NULL, "--focus=decode", true, false,
+		  false },
+		{ "--placement=tp4_exl3", NULL, NULL, true, false, false },
+		{ "--placement=tp4_a4nx", NULL, NULL, true, true, false },
+		{ "--placement=tp4_a4nx", NULL, "--focus=decode", true, false,
+		  false },
+		{ "--placement=tp4_fitq", "batchfallback:8:PID", NULL, true,
+		  true, false },
+		{ "--placement=tp4_a4nx", "batchfallback:8:PID", NULL, true,
+		  true, false },
+		/* an explicit count thin steps do not hold, rerun for it (cli_run.c batch_auto_explicit) */
+		{ "--placement=tp4_a4nx", "batchfallback:8:PID",
+		  "--session_slots=8", true, true, false },
+		{ "--placement=tp4_fitq", "batchfallbackwide:8:PID", NULL, true,
+		  true, true },
+		{ "--placement=tp4_fitq", "batch:8:PID", NULL, true, false,
+		  false },
+		{ "--placement=tp4_fitq", "batchfallback:8:PID",
+		  "--tp_draft_layers=1", false, false, false },
+		{ "--placement=tp4_fitq", "batchfallback:8:PID",
+		  "--focus=decode", false, false, false },
+		{ "--placement=tp4_exl3", "batchfallback:8:PID", NULL, false,
+		  false, false },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		struct axis_arguments_record expanded = { 0 };
+		const bool expanded_ok =
+			rerun_expand(cases[index].placement, cases[index].word,
+				     cases[index].extra, &expanded);
+		const bool rerun = cases[index].word != NULL;
+		const char *const shards =
+			expanded_value(&expanded, "--tp_draft_shards=");
+		const char *const layers =
+			expanded_value(&expanded, "--tp_draft_layers=");
+		const char *const wide =
+			expanded_value(&expanded, "--wide_rows=");
+		const bool case_passed =
+			expanded_ok == cases[index].expands &&
+			(!cases[index].expands ||
+			 (expanded.batch_fallback == cases[index].fallback &&
+			  (rerun ? expanded.batch_floor == TEST_BATCH_SESSIONS &&
+					   expanded.batch_auto == NULL :
+				   expanded.batch_auto != NULL) &&
+			  (!rerun || !cases[index].fallback ||
+			   (shards != NULL && strcmp(shards, "1") == 0 &&
+			    layers != NULL && strcmp(layers, "0") == 0)) &&
+			  (!rerun ||
+			   (wide != NULL &&
+			    strcmp(wide, cases[index].wide ? "2048" : "1024") ==
+				    0))));
+		axis_arguments_free(&expanded);
+		if (!case_passed)
+			(void)fprintf(stderr,
+				      "failed BATCH fallback: %s %s %s\n",
+				      cases[index].placement,
+				      rerun ? cases[index].word : "(first run)",
+				      cases[index].extra != NULL ?
+					      cases[index].extra :
+					      "");
+		passed = case_passed && passed;
+	}
+	return passed;
+}
+
+/* The BATCH fit oracles' order (cli_fit.c batch_oracle_taken, batch_oracle_best): the oracle a rerun takes for a count
+ * (a thin fit's floor, or an explicit count thin steps do not hold) and the best fit a refusal names. Answers in
+ * enum oracle_kind's order (wide rows, the set's, the fallback knobs at wide rows, at the set's), -1: none. */
+struct batch_oracle_case {
+	const char *name;
+	int64_t held[ORACLES];
+	uint32_t sessions, thin_most, taken, best_kind;
+	int64_t best;
+};
+
+static bool batch_oracle_cases(void)
+{
+	static const struct batch_oracle_case cases[] = {
+		/* a4nx30 at 8 x 65,536 (leases 4-5): thin steps 5, the set 2 (0 at wide rows), --tp_draft_layers=0 8 */
+		{ "a4nx30 explicit 8",
+		  { 0, 2, 4, 8 },
+		  8u,
+		  5u,
+		  ORACLE_FALLBACK,
+		  ORACLE_FALLBACK,
+		  8 },
+		{ "a4nx30 thin floor 5",
+		  { 0, 2, 4, 8 },
+		  5u,
+		  5u,
+		  ORACLE_FALLBACK,
+		  ORACLE_FALLBACK,
+		  8 },
+		/* 2.2 bpw at 8 x 65,536 (v0.0.10-beta's start, lease 6): thin steps hold 42, the set 8 at both rows */
+		{ "a4nx22 floor 8",
+		  { 8, 8, -1, -1 },
+		  8u,
+		  8u,
+		  ORACLE_WIDE,
+		  ORACLES,
+		  8 },
+		/* the set before its fallback knobs; among equal bests the earlier route */
+		{ "set holds",
+		  { 4, 8, 8, 8 },
+		  8u,
+		  3u,
+		  ORACLE_SET,
+		  ORACLE_SET,
+		  8 },
+		/* none holds the count: the best fit is the fallback's 6, or thin steps' own 5 */
+		{ "impossible",
+		  { 0, 2, 4, 6 },
+		  8u,
+		  5u,
+		  ORACLES,
+		  ORACLE_FALLBACK,
+		  6 },
+		{ "impossible, thin best",
+		  { 0, 2, -1, -1 },
+		  8u,
+		  5u,
+		  ORACLES,
+		  ORACLES,
+		  5 },
+		/* no answer from the set's oracle: its rows (the rerun's own fit decides), past a short wide answer */
+		{ "no answers",
+		  { -1, -1, -1, -1 },
+		  8u,
+		  5u,
+		  ORACLE_SET,
+		  ORACLES,
+		  5 },
+		{ "set unanswered",
+		  { 4, -1, 8, 8 },
+		  8u,
+		  5u,
+		  ORACLE_SET,
+		  ORACLE_FALLBACK_WIDE,
+		  8 },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		uint32_t best_kind = ORACLES + 1u;
+		const int64_t best = batch_oracle_best(
+			cases[index].held, cases[index].thin_most, &best_kind);
+		const bool case_passed =
+			batch_oracle_taken(cases[index].held,
+					   cases[index].sessions) ==
+				cases[index].taken &&
+			best == cases[index].best &&
+			best_kind == cases[index].best_kind;
+		if (!case_passed)
+			(void)fprintf(stderr, "failed BATCH oracle order: %s\n",
+				      cases[index].name);
+		passed = case_passed && passed;
+	}
+	return passed;
+}
+
+/* The BATCH rerun's axes line names the sessions it holds (cli_axes.c axis_log): after a first run at max, the thin
+ * fit's; after an explicit --session_slots thin steps do not hold (cli_run.c batch_auto_explicit), the count it asks
+ * for. Each expected line whole, with its end. */
+struct rerun_line_case {
+	const char *placement, *word, *extra, *expected;
+};
+
+static bool rerun_line_cases(void)
+{
+	static const struct rerun_line_case cases[] = {
+		{ "--placement=tp4_a4nx", "batchfallback:8:PID",
+		  "--session_slots=8",
+		  "axes concurrency=balanced: the multiple row's BATCH set, rerun for the 8 sessions --session_slots "
+		  "asks for, with its fallback knobs as given ones (the set alone holds fewer)\n" },
+		{ "--placement=tp4_a4nx", "batchfallback:5:PID", NULL,
+		  "axes concurrency=balanced: the multiple row's BATCH set, rerun for the thin fit's 5 sessions, with "
+		  "its fallback knobs as given ones (the set alone holds fewer)\n" },
+		{ "--placement=tp4_exl3", "batch:8:PID", "--session_slots=8",
+		  "axes concurrency=balanced: the multiple row's BATCH set, rerun for the 8 sessions --session_slots "
+		  "asks for\n" },
+		{ "--placement=tp4_exl3", "batch:4:PID", NULL,
+		  "axes concurrency=balanced: the multiple row's BATCH set, rerun for the thin fit's 4 sessions\n" },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		struct axis_arguments_record expanded = { 0 };
+		char *log_text = NULL;
+		size_t log_bytes = 0;
+		bool case_passed = rerun_expand(cases[index].placement,
+						cases[index].word,
+						cases[index].extra, &expanded);
+		FILE *const log =
+			case_passed ? open_memstream(&log_text, &log_bytes) :
+				      NULL;
+		if (log != NULL) {
+			axis_log(&expanded, log);
+			case_passed = fclose(log) == 0 && case_passed;
+		}
+		case_passed = case_passed && log_text != NULL &&
+			      strstr(log_text, cases[index].expected) != NULL;
+		if (!case_passed)
+			(void)fprintf(stderr, "failed rerun line: %s %s: %s",
+				      cases[index].word,
+				      cases[index].extra != NULL ?
+					      cases[index].extra :
+					      "",
+				      log_text != NULL ? log_text :
+							 "(no log)\n");
+		free(log_text);
+		axis_arguments_free(&expanded);
+		passed = case_passed && passed;
+	}
 	return passed;
 }
 
@@ -4506,7 +4806,9 @@ static bool batch_slots_note_case(void)
 	pack = NULL;
 	axis_arguments_free(&expanded);
 	axis_arguments_free(&expanded_above);
-	return passed && batch_auto_cases(thin, batch);
+	return passed && batch_auto_cases(thin, batch) &&
+	       batch_fallback_cases() && batch_oracle_cases() &&
+	       rerun_line_cases();
 }
 
 static bool batch_slots_note_cases(void)
@@ -4524,7 +4826,8 @@ static bool batch_slots_note_cases(void)
 }
 
 /* A refusal group given too little room, or none, writes none of its rows and says so (MODEL_GROUP_NO_ROOM), which
- * the cli refuses: the tensor group (its eight rows, MODEL_GROUP_MOST_REFUSALS) into room for one, and into NULL. */
+ * the cli refuses: the tensor group (its nine rows, room for MODEL_GROUP_MOST_REFUSALS) into room for one, and into
+ * NULL. */
 static bool refusal_group_room_cases(void)
 {
 	const struct engine_option_values values = { 0 };

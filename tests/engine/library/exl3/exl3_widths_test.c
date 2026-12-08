@@ -57,6 +57,16 @@
 #define NO_WIDTH_K8_SIXTEENTHS 128u
 #define TC_BEYOND_WIDTHS 17u /* bits_x2 past K8 */
 #define TC_JOB_CAPACITY 1u /* any: the width is refused first */
+#define SUH_EXPERTS 384u /* a layer's routed experts in the TC MoE geometry */
+#define SUH_PROJECTIONS \
+	2u /* gate (w1) and up (w3), in the order the TP load reads them */
+#define SUH_ROWS (SUH_EXPERTS * SUH_PROJECTIONS)
+#define SUH_PLUS_ONE 0x3C00u /* FP16 +1: FITQ's suh are signs */
+#define SUH_MINUS_ONE 0xBC00u
+#define SUH_PLUS_ZERO 0x0000u
+#define SUH_MINUS_ZERO 0x8000u
+#define SUH_SEED 0x5047u
+#define SUH_ODD_EXPERT 211u /* the one differing expert */
 
 struct width_case {
 	uint32_t stored;
@@ -420,6 +430,70 @@ static void tensor_core_check(void)
 	expect(kernel_requests == 0, "before any kernel", EXL3_K4);
 }
 
+/* The TP load's suh check (exl3_tc_suh_rows_shared over a layer's gate and up suh, [expert][gate, up][hidden]): a layer
+ * whose suh are one sign row everywhere is shared; one expert's gate or up off by a single value, w1 against w3 (each
+ * shared across the experts, not with each other), and +0 against -0 are not; the refusals */
+static void shared_suh_check(void)
+{
+	uint16_t *const rows =
+		malloc((size_t)SUH_ROWS * EXPERT_HIDDEN * sizeof(*rows));
+	if (rows == NULL) {
+		expect(false, "the suh rows' memory", 0u);
+		return;
+	}
+	uint64_t state = SUH_SEED;
+	for (uint32_t input = 0; input < EXPERT_HIDDEN; input++)
+		rows[input] = (splitmix_next(&state) & 1u) != 0 ?
+				      SUH_MINUS_ONE :
+				      SUH_PLUS_ONE;
+	for (uint32_t row = 1; row < SUH_ROWS; row++)
+		memcpy(rows + (size_t)row * EXPERT_HIDDEN, rows,
+		       (size_t)EXPERT_HIDDEN * sizeof(*rows));
+	expect(exl3_tc_suh_rows_shared(rows, SUH_ROWS, EXPERT_HIDDEN),
+	       "a layer of one suh row is shared", 0u);
+	for (uint32_t projection = 0; projection < SUH_PROJECTIONS;
+	     projection++) {
+		/* the row's last value */
+		uint16_t *const value =
+			rows +
+			((size_t)SUH_ODD_EXPERT * SUH_PROJECTIONS + projection +
+			 1u) * EXPERT_HIDDEN -
+			1u;
+		*value ^= SUH_MINUS_ONE ^ SUH_PLUS_ONE;
+		expect(!exl3_tc_suh_rows_shared(rows, SUH_ROWS, EXPERT_HIDDEN),
+		       projection == 0 ? "one expert's gate suh differing" :
+					 "one expert's up suh differing",
+		       0u);
+		*value ^= SUH_MINUS_ONE ^ SUH_PLUS_ONE;
+	}
+	for (uint32_t expert = 0; expert < SUH_EXPERTS; expert++) {
+		uint16_t *const up = rows + ((size_t)expert * SUH_PROJECTIONS +
+					     1u) * EXPERT_HIDDEN;
+		up[0] ^= SUH_MINUS_ONE ^ SUH_PLUS_ONE;
+	}
+	expect(!exl3_tc_suh_rows_shared(rows, SUH_ROWS, EXPERT_HIDDEN),
+	       "w1 against w3: each shared across the experts", 0u);
+	for (uint32_t expert = 0; expert < SUH_EXPERTS; expert++) {
+		uint16_t *const up = rows + ((size_t)expert * SUH_PROJECTIONS +
+					     1u) * EXPERT_HIDDEN;
+		up[0] ^= SUH_MINUS_ONE ^ SUH_PLUS_ONE;
+	}
+	expect(exl3_tc_suh_rows_shared(rows, SUH_ROWS, EXPERT_HIDDEN),
+	       "shared again once restored", 0u);
+	for (uint32_t row = 0; row < SUH_ROWS; row++)
+		rows[(size_t)row * EXPERT_HIDDEN] =
+			row == SUH_ROWS - 1u ? SUH_MINUS_ZERO : SUH_PLUS_ZERO;
+	expect(!exl3_tc_suh_rows_shared(rows, SUH_ROWS, EXPERT_HIDDEN),
+	       "+0 against -0: bytes, not values", 0u);
+	expect(exl3_tc_suh_rows_shared(rows, 1u, EXPERT_HIDDEN) &&
+		       !exl3_tc_suh_rows_shared(NULL, SUH_ROWS,
+						EXPERT_HIDDEN) &&
+		       !exl3_tc_suh_rows_shared(rows, 0u, EXPERT_HIDDEN) &&
+		       !exl3_tc_suh_rows_shared(rows, SUH_ROWS, 0u),
+	       "one row shared; none, NULL rows and no inputs refused", 0u);
+	free(rows);
+}
+
 int main(void)
 {
 	table_check();
@@ -431,9 +505,10 @@ int main(void)
 	}
 	refusal_check();
 	tensor_core_check();
+	shared_suh_check();
 	(void)printf(
 		"EXL3 widths %s: stored widths 0-%u, S(i) and lane windows, known states, bytes, shards, slices "
-		"and refusals of K2, K2.5, K3, K4\n",
+		"and refusals of K2, K2.5, K3, K4; the load's suh check\n",
 		failures == 0 ? "PASS" : "FAIL", STORED_WIDTH_SCAN - 1u);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

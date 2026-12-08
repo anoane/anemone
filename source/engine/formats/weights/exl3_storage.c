@@ -110,6 +110,57 @@ result_status exl3_matrix_slice_copy(const struct exl3_matrix_slice *slice,
 	return STATUS_OK;
 }
 
+result_status exl3_codebook_slice_prepare(const struct exl3_matrix_slice *slice,
+					  uint32_t codebook,
+					  struct exl3_slice_sizes *sizes_out)
+{
+	struct exl3_slice_sizes sizes;
+	if (sizes_out == NULL || codebook >= EXL3_CODEBOOKS ||
+	    exl3_matrix_slice_prepare(slice, &sizes) != STATUS_OK ||
+	    !exl3_codebook_width_supported(codebook, slice->bits_per_weight))
+		return STATUS_INVALID_ARGUMENT;
+	sizes.source_bytes +=
+		exl3_row_scale_bytes(codebook, slice->output_size);
+	sizes.packed_bytes +=
+		exl3_row_scale_bytes(codebook, slice->output_count);
+	*sizes_out = sizes;
+	return STATUS_OK;
+}
+
+result_status exl3_codebook_slice_copy(const struct exl3_matrix_slice *slice,
+				       uint32_t codebook, const void *source,
+				       size_t source_bytes, void *destination,
+				       size_t destination_bytes)
+{
+	if (slice == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	const struct exl3_matrix_slice description = *slice;
+	struct exl3_slice_sizes sizes;
+	if (exl3_codebook_slice_prepare(&description, codebook, &sizes) !=
+		    STATUS_OK ||
+	    sizes.source_bytes > source_bytes ||
+	    sizes.packed_bytes > destination_bytes)
+		return STATUS_INVALID_ARGUMENT;
+	const result_status status =
+		exl3_matrix_slice_copy(&description, source, source_bytes,
+				       destination, destination_bytes);
+	const uint64_t row_scales =
+		exl3_row_scale_bytes(codebook, description.output_count);
+	if (status != STATUS_OK || row_scales == 0)
+		return status;
+	/* the row scales follow svh in both: the source's whole, the slice's outputs */
+	const uint32_t bits_x2 = exl3_bits_x2(description.bits_per_weight);
+	memcpy((unsigned char *)destination +
+		       exl3_matrix_bytes(description.input_count,
+					 description.output_count, bits_x2),
+	       (const unsigned char *)source +
+		       exl3_matrix_bytes(description.input_size,
+					 description.output_size, bits_x2) +
+		       exl3_row_scale_bytes(codebook, description.output_begin),
+	       (size_t)row_scales);
+	return STATUS_OK;
+}
+
 MUST_CHECK result_status exl3_stored_byte_count(
 	const struct matrix_shape_record *shape, uint64_t *byte_count_out)
 {
@@ -153,5 +204,23 @@ MUST_CHECK result_status exl3_a4nx_stored_byte_count(
 					   shape->bits_per_weight))
 		return STATUS_UNSUPPORTED;
 	*byte_count_out = byte_count;
+	return STATUS_OK;
+}
+
+MUST_CHECK result_status exl3_fitq_stored_byte_count(
+	const struct matrix_shape_record *shape, uint64_t *byte_count_out)
+{
+	uint64_t byte_count = 0;
+	const result_status status =
+		byte_count_out == NULL ?
+			STATUS_INVALID_ARGUMENT :
+			exl3_stored_byte_count(shape, &byte_count);
+	if (status != STATUS_OK)
+		return status;
+	if (!exl3_codebook_width_supported(EXL3_CODEBOOK_FITQ,
+					   shape->bits_per_weight))
+		return STATUS_UNSUPPORTED;
+	*byte_count_out = byte_count + exl3_row_scale_bytes(EXL3_CODEBOOK_FITQ,
+							    shape->output_size);
 	return STATUS_OK;
 }

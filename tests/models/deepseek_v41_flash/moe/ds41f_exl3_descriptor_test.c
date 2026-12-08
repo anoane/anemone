@@ -111,8 +111,10 @@ struct refusal_case {
 	const char *line;
 };
 static const struct refusal_case refusals[] = {
-	{ "\"format_version\": 1", "\"format_version\": 3", STATUS_UNSUPPORTED,
-	  "format_version is 3: this build reads 1 and 2" },
+	{ "\"format_version\": 1", "\"format_version\": 4", STATUS_UNSUPPORTED,
+	  "format_version is 4: this build reads 1, 2 and 3" },
+	{ "\"format_version\": 1", "\"format_version\": 3",
+	  STATUS_INVALID_ARGUMENT, "the descriptor has no codebooks" },
 	{ "\"format_version\": 1", "\"format_version\": 2",
 	  STATUS_INVALID_ARGUMENT, "the descriptor has no codebooks" },
 	{ "\"format_version\": 1,", "\"format_version\": 1, \"codebooks\": {},",

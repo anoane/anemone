@@ -96,6 +96,10 @@ MUST_CHECK result_status test_function_model_mixed_pack_open(
 /* test_function_model_pack_open's pack with its routed matrices of the A4NX codebook (WEIGHT_FORMAT_EXL3_A4NX) */
 MUST_CHECK result_status test_function_model_a4nx_pack_open(
 	uint32_t expert_bits, struct pack_record **pack_out);
+/* that A4NX pack with layer's routed matrices bfloat16 (a hybrid map's original layer); STATUS_INVALID_ARGUMENT for a
+ * layer the pack does not hold */
+MUST_CHECK result_status test_function_model_hybrid_pack_open(
+	uint32_t expert_bits, uint32_t layer, struct pack_record **pack_out);
 MUST_CHECK bool
 test_function_model_matrix_name(struct test_function_model_matrix matrix,
 				char *name, size_t capacity);

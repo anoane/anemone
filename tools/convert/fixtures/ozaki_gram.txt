@@ -1,0 +1,10 @@
+# tools/convert/fixtures/ozaki_gram.txt: written by its reference test's --write (make encoder_fixtures)
+ozaki moduli of b 8 30 40 47 53 at rows 1 16 .. 2^20	1e4c91fca3007a6b2aabe7c86194ceb6ee705009e75ef46355b0593a5c961bd7
+ozaki gram of 40 weighted bell rows of 24 columns at b 30	dc127a0b4795c5ad666f98acdfff10fbee53eab9bd0f6ce5d26aa2927a78c69a
+ozaki gram of 40 weighted bell rows of 24 columns at b 47	dc127a0b4795c5ad666f98acdfff10fbee53eab9bd0f6ce5d26aa2927a78c69a
+ozaki rotated gram of 40 weighted bell rows of 128 columns at b 40	526c95f83ec21412344bc2744367442c99d1938b70e3aa4064436b481329d397
+ozaki factor of the rotated gram plus 4 I, ridge 0.01, b 53	6afe77023526d9a1a86b878f09be5b09e648ec6c573a6f7e5e5b13980c1317bf
+ozaki product of 8 and 6 weighted bell rows of depth 40 at b 40	ef557bbbd3e4ad9e16e5050284c372acea6b3f3961eee6d9e1528cd99be257d8
+ozaki down rows of 8 bfloat16 rows, hidden 64, intermediate 32, limit 7, b 40	9fa39e86bf9b7298db88ea379dfbd601a3cc5639e7230c76214ad43b6c54adee
+ozaki w13 of two E2M1 matrices 32 x 64 in place order	967941b503e800f2ff02b5441beae03741f7ba3c324a812c849d89cb329ad186
+ozaki exp, swiglu, bf16 and blend on grids of 81	76df4312d476f0cced056d582126362d513ec5d0d0257c1d6c3703c0b0fa89b6

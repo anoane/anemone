@@ -21,6 +21,8 @@ enum gpu_split_code {
 	GPU_SPLIT_TP2_SINGLE_SINGLE_PRO,
 	GPU_SPLIT_TP4_EXL3,
 	GPU_SPLIT_TP4_A4NX, /* TP4_EXL3's engine on an A4NX map, its own split (v0.0.10-beta) */
+	GPU_SPLIT_TP4_FITQ, /* TP4_EXL3's engine on a FITQ map, its own split (R&D, never a release default) */
+	GPU_SPLIT_PP5_A4NX, /* PP5 with the CMPs' layers on an A4NX map, the PRO's original (owner, 2 Dec 2026) */
 	GPU_SPLITS /* the splits' count: a row each in gpu_splits[], in the codes' order */
 };
 #define GPU_SPLIT_PIPELINE 0u /* layers in sequence over the cards */
@@ -42,13 +44,14 @@ struct gpu_split {
 	uint32_t group_ranks;
 	bool tail_on_pro; /* a tail stage, the head and the draft on the PRO card */
 	enum weights_family weights_family; /* WEIGHTS_ORIGINAL or WEIGHTS_EXL3 */
-	bool a4nx_map; /* it serves an A4NX map only, and that map's choice is its opt-in (tp4_a4nx) */
+	bool a4nx_map; /* it serves an A4NX map only, and that map's choice is its opt-in (tp4_a4nx, pp5_a4nx) */
+	bool fitq_map; /* it serves a FITQ map only, and that map's choice is its opt-in (tp4_fitq) */
 };
 
 extern const struct gpu_split gpu_splits[GPU_SPLITS];
 
-/* Whether split runs TP4_EXL3's engine (its TP plan, programs and recipes): tp4_exl3, and tp4_a4nx, the same engine
- * on an A4NX map. */
+/* Whether split runs TP4_EXL3's engine (its TP plan, programs and recipes): tp4_exl3, and tp4_a4nx and tp4_fitq,
+ * the same engine on an A4NX or a FITQ map. */
 bool gpu_split_tp4_exl3_engine(enum gpu_split_code split);
 
 /* The split --placement names, or NULL for a name no split has (and for NULL). */

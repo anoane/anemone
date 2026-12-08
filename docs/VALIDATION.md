@@ -2,7 +2,44 @@
 # Validation and evidence boundaries
 
 The reference platform is Linux x86-64, CUDA 13.5 V13.5.37, GCC 14.2.0 and GNU Make 4.4.1. The engine targets the GPU
-configurations in [README](../README.md). The v0.0.10-beta release executable, built from source
+configurations in [README](../README.md). The v0.0.11-beta release executable, built from source
+`8c2ea295124957f6f73c74ac45b0e001a61a1a95`, has SHA256:
+
+```text
+162a65eab0ef457fc224db42ffcc020041c2b6ab1e11a14992fd18323ed866ac
+```
+
+A fresh checkout of that source runs the [BUILD.md](../BUILD.md) commands and every part of `make check` with an empty
+environment (`HOME` an empty folder) and no visible GPU. At `4b66bf2a`, the release source without its version,
+help-text and review commits, every part passed, 19 of 19 steps with none skipped; at `283fcb7b` and again at the
+release source the lint (the help and axes generators included), header check, release, debug and profile host suites,
+python tests, cppcheck and clang-tidy ran again and passed, and at the release source a rebuild afterwards compiled
+nothing. It compiles 124 CUDA modules of the release kernel set (62 each for sm_80 and sm_120a, no warning;
+v0.0.10-beta's 122) and runs 192 native host programs in each of the four builds (v0.0.10-beta's 184, the FITQ code
+test, the capture-score test and the six encoders' CPU-reference tests) and 933 header compilations (311 headers in the
+release, debug and profile builds; v0.0.10-beta's 876); no tracked file changes. The card tests number 76 programs
+(v0.0.10-beta's 63, the one-pass sampler's two, the capture scores', three tensor-core MoE tests (FITQ, the full
+intermediate, the split entries) and the encoders' seven, each holding a card search to its CPU reference). The
+encoders' libraries (`make encoders`) are not part of the release executable. Host tests use loopback fixtures; no model
+is loaded.
+
+The release executable's own checks are the release notes' Release check: every part of `make check`, the same
+executable from a clean export of the source (equal), the server-profile parser check (8 of 8) and a GPU run on it
+(`--placement=pp5_a4nx` refuses `--exl3_tc_form=2` and `=3` while parsing, form 1 parses; the three cold replays equal;
+TP4_A4NX C1 texts 8 of 8 equal to 857e4e81's). The gates ran on executable 857e4e81 (source `283fcb7b`), whose hot path
+is text-identical to the release executable 162a65ea (P-asm: 847 functions each, 843 identical, the 4 that differ being
+option and refusal code; the knob catalogues and usage lines differ as data): P-asm against v0.0.10-beta's release
+executable (544 of the 827 shared functions identical; of the hot set, 51 differ in struct field offsets and one in
+padding alone), the release build's card-test share (76 of 76 programs), the golden set on PP5 at L4 and on the fast
+tier (54 of 54 each, equal to v0.0.10-beta's records), identity on PP5, TP4_PRO, TP4_EXL3 and TP4_A4NX against
+v0.0.10-beta's release executable (every request equal), and PP5 at 1M. PP5's 1M decode was measured in one lease
+against v0.0.10-beta's release executable, two runs of each in mirrored order (89.5 against 90.1 tok/s): single runs of
+one executable vary by about ±1.2 % there. The four 1M prompts' row is one run of each executable, on 8 and 7 December
+(decode 248.8 against 260.9 tok/s, 256 tokens a session; v0.0.9-beta's release executable gave 266.8 and 285.8 tok/s on
+that test on two days). The release notes' other measured rows ran in R&D on builds of the release branch's development
+line (5-7 December 2026), each named so; they stand for the code they measured, not for the release executable.
+
+The v0.0.10-beta record is kept as history. Its release executable, built from source
 `f4d79d13d47e49d1c5f685193c662a03a7f47648`, has SHA256:
 
 ```text
@@ -174,7 +211,11 @@ empty HOME, private networking and no GPU device nodes. Host tests used private
 loopback fixtures; no model was loaded. The separate optional instrumentation
 audits use the source programs in `tools/check/`.
 
-v0.0.10-beta is published as one source snapshot commit, tagged `v0.0.10-beta`, on top of the v0.0.9-beta snapshot.
+v0.0.11-beta is published as one source snapshot commit, tagged `v0.0.11-beta`, on top of the v0.0.10-beta snapshot.
+Its tree is release source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` with this record and the other documentation
+changed. The BUILD.md commands read none of these files, so a build of the snapshot gives the release executable above.
+
+v0.0.10-beta was published as one source snapshot commit, tagged `v0.0.10-beta`, on top of the v0.0.9-beta snapshot.
 Its tree is release source `f4d79d13d47e49d1c5f685193c662a03a7f47648` with this record and the other documentation (the
 release notes, README, BUILD, INSTALL, USAGE and the server-profile and comparison pages) and the parser-check data
 `docs/models/deepseek_v41_flash/SERVER_PROFILE_COMMANDS.json` changed. The BUILD.md commands read none of these files,

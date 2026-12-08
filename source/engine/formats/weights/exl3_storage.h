@@ -61,18 +61,28 @@
 #define EXL3_HALF_BYTES 2u
 
 /* The codebook of an EXL3 matrix: what its trellis states stand for. The bytes, tiles, rings, suh and svh are the
- * same for both; a matrix of WEIGHT_FORMAT_EXL3 is mul1, one of WEIGHT_FORMAT_EXL3_A4NX is A4NX. Kernel records
- * carry it (exl3_records.h) and the kernels' entries are stamped per codebook.
+ * same for all; a matrix of WEIGHT_FORMAT_EXL3 is mul1, one of WEIGHT_FORMAT_EXL3_A4NX is A4NX, one of
+ * WEIGHT_FORMAT_EXL3_FITQ is FITQ. Kernel records carry it (exl3_records.h) and the kernels' entries are stamped per
+ * codebook.
  *   mul1: a 16-bit window of the ring a weight, cyclic (exl3_window_end), one FP16 value of the byte sum of its hash.
  *   A4NX: 64 states of 32 - 2 bits_x2 bits a tile, each the window ending at ring bit (s + 1) 2 bits_x2 with zeros
  *   before the tile (no wrap); state s's value c (0..3) is the sum of the two nibbles of byte c of s * 0x83DCD12D,
  *   less 15: an integer -15..15, the weight at input 2 t + (c & 1) + 8 (c >> 1), output g + 8 j of the tile for
  *   s = 2 (4 g + t) + j (the m16n8k16 A fragment, as mul1's order), and the weight is that integer times
- *   EXL3_A4NX_SCALE = 1 / sqrt(42.5). Stored widths 2, 2.5 and 3 (bits_x2 4, 5, 6). */
+ *   EXL3_A4NX_SCALE = 1 / sqrt(42.5). Stored widths 2, 2.5 and 3 (bits_x2 4, 5, 6).
+ *   FITQ (FITQ 1.0's t2, t2p5, t3, FORMAT.md 6.2 of github.com/Morrowmake/fitq @ ab9047bd; the host's decoder is
+ *   engine/formats/fitq/fitq_codes.h): a tile is one tail-biting ring of 64 steps of kS = 2 bits_x2 bits, MSB-first
+ *   in its little-endian uint32 words; step t's 32-bit window ends just before ring bit (t + 1) kS (cyclic), and its
+ *   value word r = (h & 0x87878787) x 0x11 + h, h = window x K[t % 4], holds values 4 t + v (byte v, 0..255) at the
+ *   tile's output (4 t + v) / 16, input (4 t + v) % 16. The tile grid is EXL3's ([input/16][output/16], the FITQ
+ *   file's row-major grid transposed at the map's making), suh and svh the FITQ sign vectors as FP16 +-1, and after
+ *   svh FP32 row scales[output] (the record's unit times its FP16 s_row): weight = (q - 32347 / 256) row scale.
+ *   Stored widths 2, 2.5 and 3 (t2, t2p5, t3: bits_x2 4, 5, 6). */
 enum exl3_codebook {
 	EXL3_CODEBOOK_MUL1 = 0,
 	EXL3_CODEBOOK_A4NX = 1,
-	EXL3_CODEBOOKS = 2
+	EXL3_CODEBOOK_FITQ = 2,
+	EXL3_CODEBOOKS = 3
 };
 #define EXL3_A4NX_SCALE \
 	0x1.3a261cp-3f /* 1 / sqrt(42.5) rounded to FP32 (0x3e1d130e) */
@@ -83,6 +93,17 @@ enum exl3_codebook {
 	ROW(k3, EXL3_BITS_X2_K3, TC, __VA_ARGS__)
 #define EXL3_A4NX_SUPPORTED_BITS_X2 \
 	(0u EXL3_A4NX_WIDTHS(EXL3_EVERY_WIDTH, EXL3_WIDTH_BIT, ))
+/* FITQ's centre (32347 / 256, every SyAv code type's), its numerator, and a row scale's bytes */
+#define EXL3_FITQ_CENTRE_NUMERATOR 32347
+#define EXL3_FITQ_CENTRE_DENOMINATOR 256
+#define EXL3_FITQ_ROW_SCALE_BYTES 4u
+/* The FITQ widths this build decodes (t2, t2p5, t3), in the order every kernel family instantiates them */
+#define EXL3_FITQ_WIDTHS(ROW, ...)                    \
+	ROW(k2, EXL3_BITS_X2_K2, TC, __VA_ARGS__)     \
+	ROW(k2_5, EXL3_BITS_X2_K2_5, TC, __VA_ARGS__) \
+	ROW(k3, EXL3_BITS_X2_K3, TC, __VA_ARGS__)
+#define EXL3_FITQ_SUPPORTED_BITS_X2 \
+	(0u EXL3_FITQ_WIDTHS(EXL3_EVERY_WIDTH, EXL3_WIDTH_BIT, ))
 
 /* bits_x2 of a stored width; 0 for a value that is no width the format defines (whole 1-8, half 1.5-7.5) */
 EXL3_WIDTH_FUNCTION uint32_t exl3_bits_x2(uint32_t stored_width)
@@ -101,7 +122,7 @@ EXL3_WIDTH_FUNCTION bool exl3_width_supported(uint32_t stored_width)
 	return bits_x2 != 0 && ((EXL3_SUPPORTED_BITS_X2 >> bits_x2) & 1u) != 0;
 }
 
-/* A stored width the codebook's entries decode: every EXL3 width for mul1, 2, 2.5 and 3 for A4NX */
+/* A stored width the codebook's entries decode: every EXL3 width for mul1, 2, 2.5 and 3 for A4NX and FITQ */
 EXL3_WIDTH_FUNCTION bool exl3_codebook_width_supported(uint32_t codebook,
 						       uint32_t stored_width)
 {
@@ -112,7 +133,20 @@ EXL3_WIDTH_FUNCTION bool exl3_codebook_width_supported(uint32_t codebook,
 		       bits_x2 != 0 &&
 			       ((EXL3_A4NX_SUPPORTED_BITS_X2 >> bits_x2) &
 				1u) != 0 :
+	       codebook == EXL3_CODEBOOK_FITQ ?
+		       bits_x2 != 0 &&
+			       ((EXL3_FITQ_SUPPORTED_BITS_X2 >> bits_x2) &
+				1u) != 0 :
 		       false;
+}
+
+/* The bytes after a matrix's suh and svh: FITQ's FP32 row scales[output], none for mul1 and A4NX */
+EXL3_WIDTH_FUNCTION uint64_t exl3_row_scale_bytes(uint32_t codebook,
+						  uint64_t outputs)
+{
+	return codebook == EXL3_CODEBOOK_FITQ ?
+		       outputs * EXL3_FITQ_ROW_SCALE_BYTES :
+		       0u;
 }
 
 /* Code bytes of an inputs x outputs trellis: 16 x 16 tiles of 16 bits_x2 bytes (inputs, outputs whole tiles) */
@@ -128,7 +162,7 @@ EXL3_WIDTH_FUNCTION uint64_t exl3_code_bytes(uint64_t inputs, uint64_t outputs,
 
 /* Rows are input channels and columns are output channels. Origins and extents
  * preserve whole independent 128-channel transforms. Packed codes remain
- * [input/16][output/16][16*K] uint16, followed by suh[input], svh[output]. */
+ * [input/16][output/16][16*K] uint16, followed by suh[input], svh[output] (FITQ: and its row scales[output]). */
 struct exl3_matrix_slice {
 	uint32_t input_size;
 	uint32_t output_size;
@@ -162,6 +196,14 @@ exl3_matrix_slice_prepare(const struct exl3_matrix_slice *slice,
 MUST_CHECK result_status exl3_matrix_slice_copy(
 	const struct exl3_matrix_slice *slice, const void *source,
 	size_t source_bytes, void *destination, size_t destination_bytes);
+/* The two for a codebook's matrix (enum exl3_codebook): FITQ's row scales sliced with svh; mul1 and A4NX as above */
+MUST_CHECK result_status exl3_codebook_slice_prepare(
+	const struct exl3_matrix_slice *slice, uint32_t codebook,
+	struct exl3_slice_sizes *sizes_out);
+MUST_CHECK result_status exl3_codebook_slice_copy(
+	const struct exl3_matrix_slice *slice, uint32_t codebook,
+	const void *source, size_t source_bytes, void *destination,
+	size_t destination_bytes);
 
 _Static_assert(sizeof(struct exl3_matrix_slice) == EXL3_MATRIX_SLICE_BYTES,
 	       "EXL3 matrix slice ABI");
@@ -171,19 +213,33 @@ MUST_CHECK result_status exl3_stored_byte_count(
  * another EXL3 width is STATUS_UNSUPPORTED */
 MUST_CHECK result_status exl3_a4nx_stored_byte_count(
 	const struct matrix_shape_record *shape, uint64_t *byte_count_out);
+/* mul1's bytes and the FP32 row scales, for the FITQ widths only (as A4NX's: another width is STATUS_UNSUPPORTED) */
+MUST_CHECK result_status exl3_fitq_stored_byte_count(
+	const struct matrix_shape_record *shape, uint64_t *byte_count_out);
 
-/* Whether a format is an EXL3 trellis (mul1 or A4NX), and its codebook (EXL3_CODEBOOKS for any other) */
+/* Whether a format is an EXL3 trellis (mul1, A4NX or FITQ), and its codebook (EXL3_CODEBOOKS for any other) */
 static inline bool exl3_format_is_trellis(enum weight_format_code format)
 {
 	return format == WEIGHT_FORMAT_EXL3 ||
-	       format == WEIGHT_FORMAT_EXL3_A4NX;
+	       format == WEIGHT_FORMAT_EXL3_A4NX ||
+	       format == WEIGHT_FORMAT_EXL3_FITQ;
 }
 static inline uint32_t exl3_codebook_of_format(enum weight_format_code format)
 {
 	return format == WEIGHT_FORMAT_EXL3 ? (uint32_t)EXL3_CODEBOOK_MUL1 :
 	       format == WEIGHT_FORMAT_EXL3_A4NX ?
 					      (uint32_t)EXL3_CODEBOOK_A4NX :
+	       format == WEIGHT_FORMAT_EXL3_FITQ ?
+					      (uint32_t)EXL3_CODEBOOK_FITQ :
 					      (uint32_t)EXL3_CODEBOOKS;
+}
+/* The weight format of a codebook (WEIGHT_FORMAT_NONE for none) */
+static inline enum weight_format_code exl3_format_of_codebook(uint32_t codebook)
+{
+	return codebook == EXL3_CODEBOOK_MUL1 ? WEIGHT_FORMAT_EXL3 :
+	       codebook == EXL3_CODEBOOK_A4NX ? WEIGHT_FORMAT_EXL3_A4NX :
+	       codebook == EXL3_CODEBOOK_FITQ ? WEIGHT_FORMAT_EXL3_FITQ :
+						WEIGHT_FORMAT_NONE;
 }
 #endif
 

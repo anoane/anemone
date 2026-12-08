@@ -216,6 +216,8 @@ enum numerics_code numerics = NUMERICS_EXACT;
 uint32_t exl3_unrated_map; /* 1: an EXL3 pack with no quality record is served: its descriptor's none, or no descriptor
 			   * and a pack the model does not list (exl3_descriptor.h) */
 uint32_t tp_parallel_launch; /* TP: each card's graphs of a step's group launched from a thread of its own */
+uint32_t tp_pipeline_timer_slack =
+	1; /* TP: the group and overlap workers sleep with the card workers' 1 us slack (step.h's group slack) */
 /* BATCH (tp4_v3's host half, tp4_v3_b's programs): --batch_rows=R[,R...] (9 to 64 each) prepares BATCH programs of
  * those rows in place of the thin ones; with the queue's depth 1 (step_pipeline_start(driver, 1)); a row count
  * may repeat with --batch_verifiers (another count of draft walks: e.g. BATCH-8 of one for C1 and of two for C2) */
@@ -296,6 +298,9 @@ uint32_t draft_session_acceptance; /* a session's acceptances scaled by its own 
  * other bits while the BF16 ring's owners follow a row's place in the step (with --tp_ring_column_owners=1, the
  * default: the same); 0: the probe round */
 uint32_t draft_start_economic = 1;
+/* while one session is live, the rate objective several sessions chose drafts at the fixed depth, as a one-session
+ * serve does (scheduler_flights.c; draft_lone_fixed_applied); 0: the rate objective whatever the live sessions */
+uint32_t draft_lone_fixed = 1;
 uint32_t batch_plan_ties; /* the BATCH step plan cuts only between drafts of unequal reach (drafts only) */
 uint32_t wide_rows; /* 0: no wide steps; else a wide program of so many rows (model_program.h) */
 uint32_t step_rows = 1;
@@ -457,6 +462,17 @@ void parse_given_words(int count, char *const *values)
 	given_words = values;
 }
 
+/* A --layout word among the user's own (parse_given_words) */
+static bool layout_given(void)
+{
+	bool is_given = false;
+	for (int index = 0; index < given_word_count; index++)
+		is_given = is_given ||
+			   strncmp(given_words[index],
+				   "--layout=", strlen("--layout=")) == 0;
+	return is_given;
+}
+
 /* The layout the model's chosen knobs plan on alone (model_options_operations' layout_needed): it takes the place of an
  * axis layout or of none, with a line; a layout the user gave (parse_given_words) that is another is refused. True
  * when nothing refuses. */
@@ -470,12 +486,7 @@ static bool layout_as_needed(void)
 	if (needed == NULL || execution_placement != GPU_SPLIT_PP5 ||
 	    (layout_text != NULL && strcmp(layout_text, needed) == 0))
 		return true;
-	bool is_given = false; /* a --layout word among the user's own */
-	for (int index = 0; index < given_word_count; index++)
-		is_given = is_given ||
-			   strncmp(given_words[index],
-				   "--layout=", strlen("--layout=")) == 0;
-	if (is_given) {
+	if (layout_given()) {
 		(void)fprintf(
 			stderr,
 			"refused: --layout: %s plans on this layout alone: %s\n",
@@ -487,6 +498,36 @@ static bool layout_as_needed(void)
 		      "layout: %s for %s (in place of the axis layout)\n",
 		      needed, knob);
 	return true;
+}
+
+result_status map_layout_as_needed(const struct pack_record *map_pack,
+				   const char *focus)
+{
+	uint32_t tail = 0;
+	const char *tail_layout = NULL, *name = NULL;
+	if (execution_placement != GPU_SPLIT_PP5_A4NX ||
+	    model_options()->map_layout == NULL || layout_given())
+		return STATUS_OK;
+	if (!model_options()->map_layout(
+		    map_pack, focus != NULL && strcmp(focus, "prefill") == 0,
+		    &tail, &tail_layout, &name)) {
+		(void)fprintf(
+			stderr,
+			"refused: --layout: no PP5_A4NX layout is measured for a map whose original tail starts at "
+			"layer %" PRIu32
+			": give --layout, the PRO holding only the map's original layers\n",
+			tail);
+		return STATUS_UNSUPPORTED;
+	}
+	if (tail_layout != NULL) {
+		layout_text = tail_layout;
+		(void)fprintf(
+			stderr,
+			"layout: %s for the map's original layers from %" PRIu32
+			" (%s, in place of the axis layout)\n",
+			tail_layout, tail, name);
+	}
+	return STATUS_OK;
 }
 
 /* True when no refusal holds; else false, the first that holds named (each condition is evaluated: none has a side
@@ -1056,6 +1097,18 @@ void session_defaults(uint32_t sessions)
 			several && tensor_placement_selected() ? 1u : 0u;
 }
 
+uint32_t draft_lone_fixed_applied(void)
+{
+	return draft_lone_fixed != 0 && !draft_policy_was_given &&
+			       batch_rows[0] == 0 &&
+			       draft_policy.depth_policy == DRAFT_DEPTH_RATE &&
+			       model_options()
+				       ->splits[execution_placement]
+				       .draft_rate_when_several ?
+		       1u :
+		       0u;
+}
+
 /* False for a command line the usage does not describe. */
 bool parse_arguments(int argument_count, char **arguments)
 {
@@ -1135,6 +1188,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_ALL },
 		{ "--tp_parallel_launch=", &tp_parallel_launch, 0, 1, 1,
 		  TAKEN_BY_ALL },
+		{ "--tp_pipeline_timer_slack=", &tp_pipeline_timer_slack, 0, 1,
+		  1, TAKEN_BY_ALL },
 		{ "--batch_rows=", batch_rows, 1, PROGRAM_BATCH_MOST_ROWS,
 		  PROGRAM_BATCH_COSTS, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--batch_step_us=", batch_step_us, 0, DRAFT_MOST_COST_US,
@@ -1155,6 +1210,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--batch_plan_ties=", &batch_plan_ties, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_start_economic=", &draft_start_economic, 0, 1, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--draft_lone_fixed=", &draft_lone_fixed, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--chunks_in_flight=", &chunks_in_flight, 1,
 		  STEP_PIPELINE_MOST, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
@@ -1860,10 +1917,13 @@ bool parse_arguments(int argument_count, char **arguments)
 	if (startup_policy_prepare(&policy_request, &policy) != STATUS_OK)
 		return parse_refused(
 			"--numerics",
-			"exact needs the reference CMP order and runs on PP5, TP4_PRO and TP4_EXL3 alone (the TP2 and "
-			"TP5 splits take relaxed or fast)");
-	if (execution_placement != GPU_SPLIT_PP5 && layout_text != NULL)
-		return parse_refused("--layout", "PP5's alone");
+			"exact needs the reference CMP order and runs on PP5, PP5_A4NX, TP4_PRO and TP4_EXL3 alone "
+			"(the TP2 and TP5 splits, TP4_A4NX and TP4_FITQ take relaxed or fast)");
+	if (gpu_splits[execution_placement].shape != GPU_SPLIT_PIPELINE &&
+	    layout_text != NULL)
+		return parse_refused(
+			"--layout",
+			"the pipeline splits' (PP5, PP5_A4NX) alone");
 	if (!layout_as_needed())
 		return false;
 	numerics = policy.numerics;

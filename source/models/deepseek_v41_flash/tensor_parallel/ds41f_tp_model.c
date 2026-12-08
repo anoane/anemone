@@ -8,6 +8,9 @@
 #include <sys/mman.h>
 
 #include "common/hooks.h"
+#include "engine/formats/weights/exl3_storage.h"
+#include "engine/library/exl3/exl3_tc.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 
 #define TP2_MODEL_CARDS DS41F_TP2_PROGRAM_CARDS
 #define TP2_MODEL_PRO DS41F_TP2_PRO_CARD
@@ -141,7 +144,7 @@ description_fits(const struct ds41f_tp2_model_description *description)
 	     !description->batch) ||
 	    (description->batch_draft_rows &&
 	     (!description->batch ||
-	      (description->draft_shards && !description->draft_layers))) ||
+	      (description->draft_shards && !description->batch_wide_head))) ||
 	    (description->head_stream &&
 	     description->tensor_layout != DS41F_TP_LAYOUT_QUAD_ALL) ||
 	    description->wide_exchange > DS41F_TP_EXCHANGE_CE_RINGS ||
@@ -259,7 +262,15 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.router_first_whole =
 				model->description.router_first_whole,
 			.tcp_two_blocks = model->description.tcp_two_blocks,
+			.tcp_row_sums = model->description.tcp_row_sums,
 			.tc_form = model->description.tc_form,
+			.fitq_k_order = model->description.fitq_k_order,
+			.fitq_two_blocks = model->description.fitq_two_blocks,
+			.fitq_pointer_passes =
+				model->description.fitq_pointer_passes,
+			.a4nx_pointer_steps =
+				model->description.a4nx_pointer_steps,
+			.fitq_shared_rows = model->description.fitq_shared_rows,
 			.queries_piece = model->description.queries_piece,
 			.index_span = model->description.index_span,
 			.core_compact_halves =
@@ -350,7 +361,9 @@ MUST_CHECK static result_status metadata_merge(struct ds41f_tp2_model *model)
 			     sizeof(canonical->layer_tensors[layer]));
 		canonical->experts[layer] = stage->experts[layer];
 		canonical->exl3_bits[layer] = stage->exl3_bits[layer];
+		canonical->exl3_down_bits[layer] = stage->exl3_down_bits[layer];
 		canonical->exl3_codebook[layer] = stage->exl3_codebook[layer];
+		canonical->original_bf16[layer] = stage->original_bf16[layer];
 		(void)memcpy(canonical->expert_tables[layer],
 			     stage->expert_tables[layer],
 			     sizeof(canonical->expert_tables[layer]));
@@ -756,8 +769,9 @@ peer_tables_attach(const struct ds41f_tp2_model *model,
 	return STATUS_OK;
 }
 
-/* head_shards (sampler_shard_records.h): each rank's table of the four ranks' exchange areas; the result card's table
- * of the four ranks' settings copies (its settings push writes them). */
+/* head_shards (sampler_shard_records.h): each rank's table of the four ranks' exchange areas (and with
+ * --sampler_top_k_single their top-k areas); the result card's table of the four ranks' settings copies (its settings
+ * push writes them). */
 result_status ds41f_tp2_model_sampler_peers_attach(
 	const struct ds41f_tp2_model *model,
 	const struct ds41f_tp2_model_load_request *request)
@@ -797,6 +811,15 @@ result_status ds41f_tp2_model_sampler_peers_attach(
 					local->sampler_peers.byte_offset +
 						(DS41F_TP4_RANKS + rank) *
 							sizeof(uint64_t));
+			if (status == STATUS_OK &&
+			    local->sampler_top_k_peers.byte_count != 0)
+				status = request->backend->peer_connect(
+					request->cards[card],
+					request->cards[rank],
+					model->stages[rank]
+						->sampler_top_k.byte_offset,
+					local->sampler_top_k_peers.byte_offset +
+						rank * sizeof(uint64_t));
 		}
 		for (uint32_t rank = 0; rank < DS41F_TP4_RANKS &&
 					status == STATUS_OK && card == result;
@@ -844,6 +867,162 @@ static void *host_load_run(void *context)
 	host->status = tp_host_load_run(&host->request, &host->result);
 	TIMER_END(tp_model_host_load);
 	return NULL;
+}
+
+/* --fitq_decode_k_order=3 (EXL3_TC_LANE_STREAM, ds41f_tensor_create's conditions): each card's FITQ layers' expert
+ * matrices repacked in place to the lane stream (exl3_tc_lane_stream_prepare), gate and up then down a layer, once,
+ * behind the arena's initialisation (the expert tables on the card): the decode's lane-stream products and the
+ * prefill's stream calls read them after it */
+MUST_CHECK static result_status
+lane_stream_repack(const struct ds41f_tp2_model *model,
+		   const struct ds41f_tp2_model_load_request *request)
+{
+	static const struct exl3_moe_geometry geometry =
+		DS41F_EXL3_MOE_GEOMETRY;
+	result_status status = STATUS_OK;
+	for (uint32_t card = 0;
+	     card < model->canonical->card_count && status == STATUS_OK;
+	     card++) {
+		const struct ds41f_tp2_stage_description *const stage =
+			&model->stages[card]->description;
+		if (stage->fitq_k_order != EXL3_TC_LANE_STREAM)
+			continue;
+		const struct ds41f_plan *const view = model->views[card];
+		const uint64_t walked =
+			((DS41F_BIT(stage->target_layer_count) - 1u)
+			 << stage->first_target_layer) |
+			(stage->include_head_and_draft || stage->draft_layers ?
+				 DS41F_DRAFT_LAYERS :
+				 0);
+		for (uint32_t layer = 0;
+		     layer < DS41F_WALK_LAYERS && status == STATUS_OK;
+		     layer++) {
+			if ((walked & DS41F_BIT(layer)) == 0 ||
+			    view->exl3_bits[layer] == 0 ||
+			    view->exl3_codebook[layer] != EXL3_CODEBOOK_FITQ)
+				continue;
+			const uint32_t inner =
+				(uint32_t)view
+					->layer_tensors[layer]
+						       [DS41F_TENSOR_SHARED_GATE]
+					.shape.output_size;
+			const struct exl3_tc_stream_record records[] = {
+				{ view->cards[card].expert_table_offset[layer],
+				  0u, EXL3_TC_PROJECTIONS, inner,
+				  exl3_bits_x2(view->exl3_bits[layer]),
+				  geometry.experts },
+				{ view->cards[card].expert_table_offset[layer],
+				  EXL3_TC_PROJECTIONS, 1u, inner,
+				  exl3_bits_x2(view->exl3_down_bits[layer]),
+				  geometry.experts }
+			};
+			struct kernel_launch
+				launches[sizeof(records) / sizeof(records[0])];
+			for (uint32_t launch = 0;
+			     launch < sizeof(records) / sizeof(records[0]) &&
+			     status == STATUS_OK;
+			     launch++)
+				status = exl3_tc_lane_stream_prepare(
+					&records[launch], &geometry,
+					model->canonical->cards[card]
+						.arena_byte_count,
+					request->backend, request->cards[card],
+					&launches[launch]);
+			status =
+				status != STATUS_OK ?
+					status :
+					request->backend->launch_run(
+						request->cards[card], launches,
+						(uint32_t)(sizeof(launches) /
+							   sizeof(launches[0])));
+		}
+		status = status != STATUS_OK ?
+				 status :
+				 request->backend->launch_wait(
+					 request->cards[card],
+					 request->wait_limit_nanoseconds);
+	}
+	return status;
+}
+
+/* --fitq_shared_operand_rows with the lane forms (I8X2 at k order 2 or 3): each FITQ layer's routed gate and up suh (w1
+ * and w3 of every expert) read back from the layer's first card behind the load, BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT
+ * copies at a time into the staging block, and their bytes compared with the first (exl3_tc_suh_rows_shared). A layer
+ * where all match is marked on the canonical plan, every view and every stage plan (ds41f_plan.exl3_shared_suh); every
+ * other layer keeps the per-pair operands. Each card's copy of a matrix's suh is the pack's one range, so one card's
+ * bytes answer for the layer. */
+MUST_CHECK static result_status
+shared_suh_compare(struct ds41f_tp2_model *model,
+		   const struct ds41f_tp2_model_load_request *request,
+		   void *staging)
+{
+	const struct ds41f_tp2_model_description *const description =
+		&model->description;
+	if (!description->fitq_shared_rows || !description->exl3_tc_moe ||
+	    description->tc_form != EXL3_TC_FORM_I8X2 ||
+	    (description->fitq_k_order != EXL3_TC_LANE_TILES &&
+	     description->fitq_k_order != EXL3_TC_LANE_STREAM))
+		return STATUS_OK;
+	const uint64_t row_bytes = (uint64_t)DS41F_HIDDEN * sizeof(uint16_t);
+	result_status status = STATUS_OK;
+	for (uint32_t layer = 0;
+	     layer < DS41F_WALK_LAYERS && status == STATUS_OK; layer++) {
+		const uint32_t card = model->canonical->layer_card[layer];
+		if (card >= model->canonical->card_count ||
+		    model->views[card]->exl3_bits[layer] == 0 ||
+		    model->views[card]->exl3_codebook[layer] !=
+			    EXL3_CODEBOOK_FITQ)
+			continue;
+		const struct ds41f_plan *const view = model->views[card];
+		const uint32_t experts = layer < DS41F_LAYERS ?
+						 DS41F_EXPERTS :
+						 DS41F_DRAFT_EXPERTS,
+			       rows = experts * EXL3_TC_PROJECTIONS;
+		/* the card's gate and up matrices: trellis, then suh[hidden] (exl3_storage.h) */
+		const uint64_t code_bytes = exl3_code_bytes(
+			DS41F_HIDDEN,
+			view->layer_tensors[layer][DS41F_TENSOR_SHARED_GATE]
+				.shape.output_size,
+			exl3_bits_x2(view->exl3_bits[layer]));
+		if ((uint64_t)rows * row_bytes > model->output_workspace_bytes)
+			return STATUS_INVALID_ARGUMENT;
+		uint64_t ticket = 0;
+		for (uint32_t row = 0; row < rows && status == STATUS_OK;
+		     row++) {
+			const uint64_t matrix =
+				view->expert_tables[layer]
+						   [row / EXL3_TC_PROJECTIONS]
+						   [row % EXL3_TC_PROJECTIONS ==
+								    0 ?
+							    DS41F_TENSOR_GATE :
+							    DS41F_TENSOR_UP];
+			status = request->backend->download_begin(
+				request->cards[card], matrix + code_bytes,
+				(unsigned char *)staging + row * row_bytes,
+				row_bytes, &ticket);
+			if (status == STATUS_OK &&
+			    ((row + 1u) % BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT ==
+				     0 ||
+			     row + 1u == rows))
+				status = request->backend->upload_wait(
+					request->cards[card], ticket,
+					request->wait_limit_nanoseconds);
+		}
+		if (status != STATUS_OK)
+			break;
+		const bool shared =
+			exl3_tc_suh_rows_shared(staging, rows, DS41F_HIDDEN);
+		model->fitq_layers_compared++;
+		model->fitq_shared_suh_layers += shared ? 1u : 0u;
+		model->canonical->exl3_shared_suh[layer] = shared;
+		for (uint32_t each = 0; each < model->canonical->card_count;
+		     each++) {
+			model->views[each]->exl3_shared_suh[layer] = shared;
+			model->stages[each]->model->exl3_shared_suh[layer] =
+				shared;
+		}
+	}
+	return status;
 }
 
 result_status
@@ -956,6 +1135,14 @@ ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 	if (status == STATUS_OK && model->description.head_shards)
 		status = ds41f_tp2_model_sampler_peers_attach(model, request);
 	TIMER_END(tp_model_sampler_peers);
+	TIMER_BEGIN(tp_model_shared_suh);
+	if (status == STATUS_OK)
+		status = shared_suh_compare(model, request, output);
+	TIMER_END(tp_model_shared_suh);
+	TIMER_BEGIN(tp_model_lane_stream);
+	if (status == STATUS_OK)
+		status = lane_stream_repack(model, request);
+	TIMER_END(tp_model_lane_stream);
 	TIMER_END(tp_model_initialise);
 	/* Every attempted card is drained even when a different card failed. Failed waits are not retirement. */
 	for (uint32_t card = 0; card < model->canonical->card_count; card++) {

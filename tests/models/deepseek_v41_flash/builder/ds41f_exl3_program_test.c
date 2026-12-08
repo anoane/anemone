@@ -25,6 +25,7 @@
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 
 #define EXL3_CARDS DS41F_TP4_RANKS
@@ -1333,7 +1334,9 @@ static void check_batch(const struct pack_record *pack, bool shards,
 						draft_wides +=
 							arguments.flags == 0 &&
 							arguments.output_size ==
-								DS41F_VOCABULARY_VALUE;
+								(drafts ?
+									 shard :
+									 DS41F_VOCABULARY_VALUE);
 						draft_rows_seen = arguments.row_count;
 					}
 				}
@@ -1430,10 +1433,20 @@ static void check_batch(const struct pack_record *pack, bool shards,
 			uint32_t batch_walks = rows[index] / (positions + 1u) < sessions ?
 						       rows[index] / (positions + 1u) : sessions;
 			batch_walks = batch_walks == 0 ? 1u : batch_walks;
-			const uint32_t uses = slabs + (drafts ? batch_walks * positions : 0u);
-			expect(samplers == (samples ? slabs : 0u) && results == samplers &&
-				       (!shards || calls == (uses >= EXL3_MASK_BITS ? ~0ull : (1ull << uses) - 1u)) &&
-				       shares == (drafts ? batch_walks : 0u) && wides == (wide && samples ? 1u : 0u),
+			/* the batched draft with draft shards: one share a step, one sampler use a position */
+			const uint32_t draft_walks = rows_draft ? 1u :
+								  batch_walks;
+			const uint32_t uses =
+				slabs + (drafts ? draft_walks * positions : 0u);
+			expect(samplers == (samples ? slabs : 0u) &&
+				       results == samplers &&
+				       (!shards ||
+					calls == (uses >= EXL3_MASK_BITS ?
+							  ~0ull :
+							  (1ull << uses) -
+								  1u)) &&
+				       shares == (drafts ? draft_walks : 0u) &&
+				       wides == (wide && samples ? 1u : 0u),
 			       "every sampling card samples each slab into the slab's own result area; with draft "
 			       "shards "
 			       "each verifier's share or wait and sampler uses behind the slabs'");
@@ -1444,24 +1457,39 @@ static void check_batch(const struct pack_record *pack, bool shards,
 				       rings >=
 					       (exact ? 0u : EXL3_SUBLAYERS * DS41F_LAYERS),
 			       "a BATCH program sums its rows by one ring a sublayer, the attention as the FFN");
-			expect(batched_markovs == (rows_draft && card == 0 ? positions : 0u),
+			/* draft shards: every rank its cut of the batched draft (its verifies, Markov biases, head) */
+			const bool drafts_here = card == 0 ||
+						 (drafts && rows_draft);
+			expect(batched_markovs == (rows_draft && drafts_here ?
+							   positions :
+							   0u),
 			       "the batched draft: one Markov bias a position over every slot");
 			/* fewer verifiers than slots: the head of their own rows, then each position's logits to its
-			 * slot (one verifier in place; more where the rows fit behind the slots' in the area's 56) */
+			 * slot (one verifier in place; more where the rows fit behind the slots' in the area's 56
+			 * rows of the whole vocabulary: four times as many of a draft shard's cut) */
 			const uint32_t own_rows = batch_walks * positions;
 			const uint32_t slot_rows =
 				positions * DS41F_DRAFT_BATCH_SLOTS;
-			const bool own = batch_walks == 1u ||
-					 (batch_walks < DS41F_DRAFT_BATCH_SLOTS &&
-					  slot_rows + own_rows <=
-						  DS41F_BATCH_DRAFT_ROWS);
-			expect(draft_wides == (wide && rows_draft && card == 0 ? 1u : 0u) &&
+			const bool own =
+				batch_walks == 1u ||
+				(batch_walks < DS41F_DRAFT_BATCH_SLOTS &&
+				 (uint64_t)(slot_rows + own_rows) *
+						 (drafts ?
+							  shard :
+							  DS41F_VOCABULARY_VALUE) <=
+					 (uint64_t)DS41F_BATCH_DRAFT_ROWS *
+						 DS41F_VOCABULARY_VALUE);
+			expect(draft_wides == (wide && rows_draft &&
+							       drafts_here ?
+						       1u :
+						       0u) &&
 				       (draft_wides == 0 ||
-					draft_rows_seen == (own ? own_rows : slot_rows)),
+					draft_rows_seen ==
+						(own ? own_rows : slot_rows)),
 			       "batch_wide_head with the batched draft: one wide draft head over every position's 8 "
 			       "slots, "
 			       "or one verifier's own rows");
-			verifiers = card != 0 ? 0u : batch_walks;
+			verifiers = drafts_here ? batch_walks : 0u;
 			bool distinct = true;
 			for (uint32_t first = 0;
 			     first < verifies && first < LINEAR_MAXIMUM_ROWS;
@@ -1471,7 +1499,10 @@ static void check_batch(const struct pack_record *pack, bool shards,
 				     second < LINEAR_MAXIMUM_ROWS;
 				     second++)
 					distinct = distinct && draft_steps[first] != draft_steps[second];
-			expect(verifies == verifiers && confidences == verifiers && (distinct || rows_draft),
+			expect(verifies == verifiers &&
+				       confidences ==
+					       (card == 0 ? verifiers : 0u) &&
+				       (distinct || rows_draft),
 			       "one draft walk a verifier, each with its own draft arrays, its confidence the round "
 			       "table's");
 		}
@@ -1516,7 +1547,7 @@ static void check_batch(const struct pack_record *pack, bool shards,
 		uint32_t count = 0;
 		bool prepared = true;
 		for (uint32_t index = 0; index < SET; index++) {
-			if ((drafts || !rows_draft) && index != 0 && index < first_chunked)
+			if (!rows_draft && index != 0 && index < first_chunked)
 				continue;
 			prepared = ds41f_tp_program_prepare(
 					   &build, &test_host_memory_backend,
@@ -1559,6 +1590,112 @@ static void check_batch(const struct pack_record *pack, bool shards,
 		if (cards[card] != NULL)
 			test_host_memory_backend.card_close(cards[card], EXL3_WAIT_NS);
 	}
+}
+
+/* --batch_draft_wide without draft_layers (the result card's own draft layers): at C8 K5 (40 draft rows, 5 slabs)
+ * the draft's products over all its rows prepare with every handle on its card and take fewer result-card launches
+ * than a slab at a time; ranks 1-3 (draft shards: the shared rows) are unchanged; one slab (8 rows) is the same. */
+static uint32_t alone_wide_launches(const struct pack_record *pack, bool drafts,
+				    uint32_t draft_wide, uint32_t rows,
+				    uint32_t *other_ranks)
+{
+	struct ds41f_tp2_model_description description = {
+		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+			    STEP_WIDE_LEAST_ROWS,
+			    EXL3_C8_SESSIONS,
+			    STATE_WIDTH_16,
+			    LINEAR_PROFILE_PRECISION,
+			    LINEAR_ORDER_FIXED,
+			    CMP_ORDER_REFERENCE,
+			    DS41F_DRAFT_BLOCK,
+			    { { 0, 0 } } },
+		.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
+		.wire_format = ORDERED_PUSH_BF16,
+		.exl3_fast_products = true,
+		.exl3_wide_entry = true,
+		.wide_exchange = true,
+		.replicated_embedding = true,
+		.head_shards = true,
+		.draft_shards = drafts,
+		.batch = true,
+		.batch_wide_head = true,
+		.batch_draft_rows = true,
+		.batch_draft_wide = draft_wide
+	};
+	struct device_card *cards[EXL3_CARDS] = { 0 };
+	struct card_description_record reported[EXL3_CARDS] = { 0 };
+	test_host_memory_backend_reset(EXL3_CARDS, EXL3_CARD_BYTES);
+	bool opened = true;
+	for (uint32_t card = 0; card < EXL3_CARDS; card++) {
+		reported[card].arithmetic_class = ARITHMETIC_CLASS_SM_80;
+		reported[card].memory_total_bytes =
+			reported[card].memory_free_bytes = EXL3_REPORTED_BYTES;
+		description.cards[card] = reported[card];
+		test_host_memory_backend_set_arithmetic_class(
+			card, ARITHMETIC_CLASS_SM_80);
+		opened = test_host_memory_backend.card_open(
+				 card, EXL3_CARD_BYTES, &cards[card]) ==
+				 STATUS_OK &&
+			 opened;
+	}
+	struct ds41f_tp2_model *model = NULL;
+	struct ds41f_tp2_program_description build = { 0 };
+	struct execution_program *program = NULL;
+	struct step_companion_program companions = { 0 };
+	const bool prepared =
+		opened &&
+		ds41f_tp2_model_create(pack, &description, &model) ==
+			STATUS_OK &&
+		ds41f_tp2_model_program_description(model, &build) ==
+			STATUS_OK &&
+		ds41f_tp_program_prepare(&build, &test_host_memory_backend,
+					 cards, reported, PROGRAM_BATCH, rows,
+					 &program, &companions) == STATUS_OK &&
+		program != NULL;
+	expect(prepared, "alone wide: the BATCH program prepares");
+	if (program != NULL)
+		check_handles(program, "alone wide");
+	const uint32_t launches =
+		program != NULL ? program->cards[0].launch_count : 0;
+	*other_ranks = 0;
+	for (uint32_t card = 1; program != NULL && card < EXL3_CARDS; card++)
+		*other_ranks += program->cards[card].launch_count;
+	free(program);
+	ds41f_tp2_model_destroy(model);
+	for (uint32_t card = 0; card < EXL3_CARDS; card++) {
+		if (cards[card] != NULL)
+			test_host_memory_backend.card_close(cards[card],
+							    EXL3_WAIT_NS);
+	}
+	return launches;
+}
+
+static void check_batch_alone_wide(const struct pack_record *pack, bool drafts)
+{
+	uint32_t others_slabs = 0, others_wide = 0, others_thin = 0,
+		 others_thin_wide = 0;
+	const uint32_t slabs = alone_wide_launches(
+		pack, drafts, 0, EXL3_BATCH_ROWS, &others_slabs);
+	const uint32_t wide = alone_wide_launches(
+		pack, drafts, DS41F_DEFAULT_BATCH_DRAFT_WIDE, EXL3_BATCH_ROWS,
+		&others_wide);
+	const uint32_t thin = alone_wide_launches(
+		pack, drafts, 0, LINEAR_MAXIMUM_ROWS, &others_thin);
+	const uint32_t thin_wide = alone_wide_launches(
+		pack, drafts, DS41F_DEFAULT_BATCH_DRAFT_WIDE,
+		LINEAR_MAXIMUM_ROWS, &others_thin_wide);
+	if (!(wide != 0 && wide < slabs && others_wide == others_slabs &&
+	      thin == thin_wide && others_thin == others_thin_wide))
+		(void)fprintf(
+			stderr,
+			"alone wide (drafts %d): result card %u launches a slab at a time, %u wide; "
+			"8 rows %u, %u; other ranks %u, %u\n",
+			drafts, slabs, wide, thin, thin_wide, others_slabs,
+			others_wide);
+	expect(wide != 0 && wide < slabs && others_wide == others_slabs,
+	       "alone wide: the result card's draft over all its rows takes fewer launches, other ranks the same");
+	expect(thin == thin_wide && others_thin == others_thin_wide,
+	       "alone wide: one slab is the same program");
 }
 
 /* exact_dense (ds41f_tp_stage.h): wq_b, wo_a and wo_b load as output shards on every rank; every program kind
@@ -1820,6 +1957,44 @@ static void check_draft_layers(const struct pack_record *pack,
 	}
 }
 
+/* The hybrid map off the BF16 recipe's TC MoE: the exact recipe refuses its original layers, the BF16 recipe without
+ * the TC MoE its split layers (w2 at another width than w1 and w3), before anything loads */
+static void check_hybrid_refusals(const struct pack_record *hybrid)
+{
+	for (uint32_t exact = 0; exact <= 1u; exact++) {
+		struct ds41f_tp2_model_description description = {
+			.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
+				    LINEAR_MAXIMUM_ROWS,
+				    EXL3_SESSIONS,
+				    STATE_WIDTH_16,
+				    LINEAR_PROFILE_PRECISION,
+				    LINEAR_ORDER_FIXED,
+				    CMP_ORDER_REFERENCE,
+				    exact != 0 ? EXL3_DRAFT : DS41F_DRAFT_BLOCK,
+				    { { 0, 0 } } },
+			.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL,
+			.exact_output_shards = exact != 0,
+			.wire_format = exact != 0 ? 0u : ORDERED_PUSH_BF16,
+			.exl3_product_order = EXL3_REFERENCE_ORDER
+		};
+		for (uint32_t card = 0; card < EXL3_CARDS; card++) {
+			description.cards[card].arithmetic_class =
+				ARITHMETIC_CLASS_SM_80;
+			description.cards[card].memory_total_bytes =
+				description.cards[card].memory_free_bytes =
+					EXL3_REPORTED_BYTES;
+		}
+		struct ds41f_tp2_model *model = NULL;
+		expect(ds41f_tp2_model_create(hybrid, &description, &model) ==
+				       STATUS_UNSUPPORTED &&
+			       model == NULL,
+		       exact != 0 ?
+			       "the exact recipe refuses the hybrid map's original layers" :
+			       "the BF16 recipe without the TC MoE refuses the hybrid map's split layers");
+		ds41f_tp2_model_destroy(model);
+	}
+}
+
 int main(void)
 {
 	struct pack_record *pack = NULL;
@@ -1864,6 +2039,11 @@ int main(void)
 		check_batch(pack, true, true, true, false, EXL3_SESSIONS, EXL3_DRAFT, true);
 		check_batch(pack, false, false, false, true, EXL3_SESSIONS, EXL3_DRAFT, true);
 		check_batch(pack, true, false, true, true, EXL3_SESSIONS, EXL3_DRAFT, true);
+		/* draft shards with the batched draft rows: the result card shares the rows, every rank cuts them */
+		check_batch(pack, true, true, true, true, EXL3_SESSIONS,
+			    EXL3_DRAFT, true);
+		check_batch(pack, true, true, true, true, EXL3_SESSIONS,
+			    EXL3_DRAFT, false);
 		/* the C8 cell: eight sessions, eight verifier walks at 64 rows (the segment table's most) */
 		check_batch(pack, true, true, false, false, EXL3_C8_SESSIONS, EXL3_DRAFT, true);
 		check_batch(pack, false, false, false, false, EXL3_C8_SESSIONS, EXL3_DRAFT, true);
@@ -1878,11 +2058,32 @@ int main(void)
 		check_batch(pack, true, true, false, false, EXL3_C8_SESSIONS,
 			    DS41F_DRAFT_BLOCK, false);
 		check_batch(pack, true, false, true, true, EXL3_C8_SESSIONS, EXL3_DRAFT_K6, false);
+		check_batch(pack, true, true, true, true, EXL3_C8_SESSIONS,
+			    DS41F_DRAFT_BLOCK, false);
+		check_batch(pack, true, true, true, true, EXL3_C8_SESSIONS,
+			    EXL3_DRAFT, true);
+		check_batch_alone_wide(pack, false);
+		check_batch_alone_wide(pack, true);
 		check_draft_layers(pack, LINEAR_MAXIMUM_ROWS, false, false);
 		check_draft_layers(pack, STEP_WIDE_LEAST_ROWS, false, true);
 		check_draft_layers(pack, STEP_WIDE_LEAST_ROWS, true, false);
 		check_draft_layers(pack, STEP_WIDE_LEAST_ROWS, true, true);
 	}
 	pack_close(pack);
+	/* the hybrid map (the 3.0 bpw A4NX delta pack's layout: original layers, split layers): the same thin, wide,
+	 * full and BATCH programs on the BF16 recipe with the TC MoE */
+	struct pack_record *hybrid = NULL;
+	const struct ds41f_test_model_v41_change hybrid_change = {
+		.kind = DS41F_TEST_MODEL_V41_CHANGE_HYBRID
+	};
+	const result_status hybrid_opened =
+		ds41f_test_model_v41_draft_pack_open(hybrid_change, &hybrid);
+	expect(hybrid_opened == STATUS_OK, "the hybrid map's fixture opens");
+	if (hybrid_opened == STATUS_OK) {
+		check_hybrid_refusals(hybrid);
+		check_draft_layers(hybrid, STEP_WIDE_LEAST_ROWS, false, true);
+		check_draft_layers(hybrid, STEP_WIDE_LEAST_ROWS, true, true);
+	}
+	pack_close(hybrid);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

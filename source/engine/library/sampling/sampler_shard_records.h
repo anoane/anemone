@@ -39,6 +39,16 @@
  * stage areas:2560 bytes total; a card's peer table holds the address of each rank's area (its own too), so the areas
  * may lie at different offsets. Settings copy of every card: the word (uint64) at 0, the slots (sampler_records.h's
  * session settings, STEP_SESSION_BYTES each) from SAMPLER_SETTINGS_SLOTS_OFFSET.
+ *   - top_k_single (sampler_records.h's one pass), k at most SAMPLER_SHARD_TOP_K_MOST (on every card alike, whatever
+ *     its shard): each card's k largest keys of its shard (kernel_sampler.cuh's sampler_top_keys) to every card's
+ *     top-k area, one list a source rank and row: the keys, a system fence, then the list's word (st.release.sys): 2
+ *     (u + 1), plus 1 when its keys did not fit (every card then takes the bisection); never 0, so a fresh area's
+ *     zeros match no use. A card reads the four lists of its row in its own area once their words are its use's
+ *     (ld.acquire.sys, deadline, trap), and the k-th largest of their 4 k keys is the cutoff: the row's k largest keys
+ *     are among them. A list is rewritten only by a later use's call, whose entry phase every card passed after it
+ *     read this one. Top-k area of every card: [source rank 4][row 8] lists of SAMPLER_SHARD_TOP_K_LIST_BYTES (the
+ *     word, 8 bytes of zeros, the keys), appended after the entry phase; its peer table, the four ranks' areas (its
+ *     own too).
  */
 #ifndef SAMPLER_SHARD_RECORDS_H
 #define SAMPLER_SHARD_RECORDS_H
@@ -73,7 +83,24 @@
 #define SAMPLER_SHARD_PEER_TABLE_WORDS (2u * TP_GROUP_MOST_RANKS)
 #define SAMPLER_SHARD_PEER_TABLE_BYTES \
 	((size_t)SAMPLER_SHARD_PEER_TABLE_WORDS * sizeof(uint64_t))
-#define SAMPLER_SHARD_ARGUMENT_BYTES 80u
+#define SAMPLER_SHARD_ARGUMENT_BYTES 104u
+#define SAMPLER_SHARD_TOP_K_MOST \
+	256u /* the one pass's k at most on shards: the four lists' keys, one a thread */
+#define SAMPLER_SHARD_TOP_K_HEADER_BYTES \
+	16u /* a list's word and 8 bytes of zeros */
+#define SAMPLER_SHARD_TOP_K_KEY_BYTES 8u
+#define SAMPLER_SHARD_TOP_K_LIST_BYTES      \
+	(SAMPLER_SHARD_TOP_K_HEADER_BYTES + \
+	 SAMPLER_SHARD_TOP_K_MOST * SAMPLER_SHARD_TOP_K_KEY_BYTES)
+#define SAMPLER_SHARD_TOP_K_BYTES                    \
+	(TP_GROUP_MOST_RANKS * LINEAR_MAXIMUM_ROWS * \
+	 SAMPLER_SHARD_TOP_K_LIST_BYTES)
+#define SAMPLER_SHARD_TOP_K_PEER_TABLE_BYTES \
+	((size_t)TP_GROUP_MOST_RANKS * sizeof(uint64_t))
+#define SAMPLER_SHARD_TOP_K_SPILLED \
+	1u /* a list word's bit: its keys did not fit */
+#define SAMPLER_SHARD_TOP_K_WORD_STRIDE \
+	2u /* a list word: (u + 1) times this, plus SPILLED */
 #define SAMPLER_SHARD_CALLS \
 	64u /* a step's launches at most: a BATCH step's slabs, then each verifier's
                                            draft positions (a thin step: the target's, then one a position) */
@@ -136,6 +163,10 @@ struct sampler_shard_arguments {
 	uint32_t session_capacity;
 	uint32_t rank; /* below TP_GROUP_MOST_RANKS */
 	uint32_t call; /* below SAMPLER_SHARD_CALLS */
+	uint64_t top_k_offset; /* top_k_single: this card's top-k area */
+	uint64_t top_k_peers_offset; /* top_k_single: uint64 addresses of the ranks' top-k areas */
+	uint32_t top_k_single; /* nonzero: top_k's bound in one pass (--sampler_top_k_single) */
+	uint32_t reserved_zero;
 };
 RECORD_HAS(sampler_shard_arguments, SAMPLER_SHARD_ARGUMENT_BYTES);
 

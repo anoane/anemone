@@ -19,6 +19,12 @@
  * which takes every     rank's record of that step, which a rank publishes behind its draft launches of the step
  * before. A share area (each receiving rank): the rows, bfloat16 [8][5,120], at 0; the step area's copy (block, 8 rows)
  * at DS41F_DRAFT_SHARE_STEP; the views' copies at DS41F_DRAFT_SHARE_VIEWS; the word at DS41F_DRAFT_SHARE_WORD.
+ *   - batch_rows (a BATCH program's batched draft, ds41f_tp_stage.h's batch_draft_rows without draft_layers): one
+ *     share a step, verifier 0 (a step with any DRAFTS row), of the batched draft's normed rows alone (verifier-major,
+ *     at most DS41F_DRAFT_SHARE_BATCH_ROWS) at DS41F_DRAFT_SHARE_BATCH_AT, behind the area: over the receiver's thin
+ *     draft's cut logits, which a program of batched draft rows never writes, so no area grows; the same word. Every
+ *     rank writes its own draft step area and views by its own verifies (the same step area and slab results on
+ *     every rank, sampler_shard_records.h).
  */
 #ifndef DS41F_DRAFT_SHARE_RECORDS_H
 #define DS41F_DRAFT_SHARE_RECORDS_H
@@ -45,6 +51,10 @@
 	(DS41F_DRAFT_SHARE_VIEWS + LINEAR_MAXIMUM_ROWS * STEP_DRAFT_VIEW_BYTES)
 #define DS41F_DRAFT_SHARE_AREA_BYTES \
 	(DS41F_DRAFT_SHARE_WORD + DS41F_DRAFT_SHARE_PART_BYTES)
+#define DS41F_DRAFT_SHARE_BATCH_ROWS \
+	56u /* batch_rows: a batched draft's most rows (ds41f_tp_stage.h's DS41F_BATCH_DRAFT_ROWS) */
+#define DS41F_DRAFT_SHARE_BATCH_AT \
+	DS41F_DRAFT_SHARE_AREA_BYTES /* batch_rows: the rows' place, behind the area (the thin draft's cut logits) */
 #define DS41F_DRAFT_SHARE_DEADLINE_CYCLES \
 	20000000000ull /* about 13 s of a CMP's clock: a draft is ms */
 #define DS41F_DRAFT_SHARE_ARGUMENT_BYTES 64u
@@ -55,7 +65,7 @@
 /* ds41f_draft_share, draft_share: grid DS41F_DRAFT_SHARE_RANKS x DS41F_DRAFT_SHARE_BLOCKS_PER_RANK of
  * DS41F_DRAFT_SHARE_THREADS; block group r copies to rank r (none to the sender's own rank). */
 struct ds41f_draft_share_arguments {
-	uint64_t rows_offset; /* local: bfloat16 [positions][5,120], the draft's normed rows */
+	uint64_t rows_offset; /* local: bfloat16 [positions, or batch_rows][5,120], the draft's normed rows */
 	uint64_t draft_step_offset; /* local: the draft's step area, its block and positions rows */
 	uint64_t views_offset; /* local: the draft's views, positions of STEP_DRAFT_VIEW_BYTES */
 	uint64_t peer_table_offset; /* local: uint64 [DS41F_DRAFT_SHARE_RANKS], the addresses of the ranks' areas */
@@ -64,7 +74,7 @@ struct ds41f_draft_share_arguments {
 	uint32_t positions; /* 1 to STEP_DRAFT_MOST */
 	uint32_t rank; /* the sender's */
 	uint32_t verifier; /* below DS41F_DRAFT_SHARE_VERIFIERS */
-	uint32_t reserved_zero;
+	uint32_t batch_rows; /* batch_rows: this many rows alone, no step area or views (0: positions rows and both) */
 };
 
 /* draft_share_wait: grid 1 of DS41F_DRAFT_SHARE_WAIT_THREADS. */

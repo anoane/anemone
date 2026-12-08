@@ -95,6 +95,7 @@ sampler_prepare_entry(const struct sampler_description *description,
 	    .result_offset = description->result.byte_offset,
 	    .vocabulary_size = vocabulary_size,
 	    .session_capacity = description->session_capacity,
+	    .top_k_single = description->top_k_single != 0 ? 1u : 0u,
     };
     prepare_launch_fill(launch_out, kernels->sampler, 1, row_count,
 			SAMPLER_THREADS, 0, &record, SAMPLER_ARGUMENT_BYTES);

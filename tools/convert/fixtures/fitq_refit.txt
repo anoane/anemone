@@ -1,0 +1,3 @@
+# tools/convert/fixtures/fitq_refit.txt: written by its reference test's --write (make encoder_fixtures)
+fitq_refit K 64: U and 16 rows' across, own and energy	89fe4c4ce6cf905d1141f9ee9f43a86dd27b15114ac0a3650a45b08b407749c3
+fitq_refit K 48: U and 16 rows' across, own and energy	4fee22fbb8919263974b714beeefe77d5479e0c2f8c6a74821f34de4384bc080

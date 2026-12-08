@@ -566,7 +566,7 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 	const bool tensor_slab_front =
 		b->tensor_layer != NULL &&
 		(b->tensor_layer->exact_output_shards ||
-		 b->plan->exl3_bits[b->tensor_layer->layer_index] != 0);
+		 ds41f_bf16_rows_layer(b->plan, b->tensor_layer->layer_index));
 	if ((b->slab_count == 1u || tensor_slab_front) &&
 	    b->plan->cards[card].layers != 0) {
 		status = DS41F_THEN(ds41f_site_front_kernels_prepare(

@@ -21,6 +21,10 @@
 	"model" /* --exl3_map's default: model.exl3map */
 #define CLI_MODEL_FOLDER_A4NX_MAP \
 	"a4nx" /* its default on a GPU split of an A4NX map (tp4_a4nx): a4nx.exl3map */
+#define CLI_MODEL_FOLDER_FITQ_MAP \
+	"fitq" /* its default on a GPU split of a FITQ map (tp4_fitq): fitq.exl3map */
+#define CLI_MODEL_FOLDER_PP5_A4NX_MAP \
+	"pp5_a4nx" /* pp5_a4nx's: its hybrid map (the PRO's layers original), pp5_a4nx.exl3map */
 
 enum model_file {
 	CLI_MODEL_FILE_TABLES,

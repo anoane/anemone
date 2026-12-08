@@ -115,9 +115,17 @@ static bool tp2_program_exl3_layer_is_valid(
 	const struct ds41f_plan *const canonical = description->canonical,
 				       *const view = description->views[card];
 	struct exl3_output_shard_plan expected;
-	const uint32_t bits = canonical->exl3_bits[layer];
-	if (bits == 0 || bits != view->exl3_bits[layer] ||
+	const uint32_t bits = canonical->exl3_bits[layer],
+		       down_bits = canonical->exl3_down_bits[layer];
+	const bool original = canonical->original_bf16[layer];
+	/* an EXL3 layer, or (the BF16 recipe) a hybrid map's original layer: the same on the canonical, the view and
+	 * the stage */
+	if ((bits == 0) != original || bits != view->exl3_bits[layer] ||
 	    bits != stage->model->exl3_bits[layer] ||
+	    down_bits != view->exl3_down_bits[layer] ||
+	    down_bits != stage->model->exl3_down_bits[layer] ||
+	    original != view->original_bf16[layer] ||
+	    original != stage->model->original_bf16[layer] ||
 	    canonical->exl3_codebook[layer] != view->exl3_codebook[layer] ||
 	    canonical->exl3_codebook[layer] !=
 		    stage->model->exl3_codebook[layer])
@@ -130,7 +138,8 @@ static bool tp2_program_exl3_layer_is_valid(
 		       memcmp(&empty, &stage->exl3_shards[layer],
 			      sizeof(empty)) == 0;
 	}
-	if (exl3_output_shard_prepare(DS41F_HIDDEN, DS41F_EXPERT_INNER, bits,
+	if (original || down_bits != bits ||
+	    exl3_output_shard_prepare(DS41F_HIDDEN, DS41F_EXPERT_INNER, bits,
 				      DS41F_TP4_RANKS, card,
 				      stage->description.exl3_product_order,
 				      &expected) != DS41F_OK ||

@@ -121,6 +121,7 @@ MUST_CHECK static result_status program_build(struct card_program *made,
 	    VOCABULARY,
 	    1,
 	    row_count,
+	    0,
 	    0
     };
     const uint32_t last = card_count - 1u;

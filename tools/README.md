@@ -12,6 +12,7 @@ Hex and JSON fixture inputs are data with their generator source included.
 | `cli/` | Axis/option registries and explicit Python help generators. |
 | `check/` | Optional Python lint and release instrumentation audits. |
 | `convert/`, `models/deepseek_v41_flash/model_data.sh` | CPU model/tokenizer/pack preparation; dependencies in MODEL_DATA. |
+| `convert/*.cu`, `convert/*_reference.c` | The encoders' card searches and their CPU references, `make encoders`: `build/encoders/lib{fitq_trellis_cuda,exl3_encode,a4nx_encode}.so` for ctypes. The references' host tests: `tests/tools/convert/`, against `convert/fixtures/` (`make encoder_fixtures`). |
 | `golden_score.py` | Portable aligned F32 conditional-head scorer; Python and NumPy. |
 | `golden/` | Optional capture/fixture preparation source; caller-supplied models/reference data. |
 | `measure/` | Optional C/CUDA/Python measurement probes, built from their source. |

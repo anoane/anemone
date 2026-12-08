@@ -4,7 +4,13 @@
 experts. The map builds from config.json and quantization_config.json alone (an unknown index with its provenance),
 twice to the same bytes, with its descriptor; each disagreement is refused, and nothing is written then. An A4NX
 checkpoint (its .a4nx or .q4nx markers) builds with format 6 matrices and a version 2 descriptor naming each (layer,
-kind)'s codebook; a Q4N marker, A4NX at K4 and two codebooks in a (layer, kind) are refused."""
+kind)'s codebook; a Q4N marker, A4NX at K4 and two codebooks in a (layer, kind) are refused. A FITQ checkpoint (its
+.fitq markers and .srow row scales) builds with format 7 matrices of 4 bytes an output more; one without its row
+scales is refused. A layer of two widths (w1 and w3 at one, w2 at another) is described a (layer, kind) and counted
+mixed. A delta pack (some layers only, its quantization_config.json naming the others source_expert_layers, its widths
+in a manifest) builds a format_version 3 hybrid map with --original-layers and --exl3-manifest, also keeping more layers
+original than it names (pp5_a4nx's PRO layers); original layers without one it names, no manifest or a manifest that
+disagrees with the trellis are refused."""
 import hashlib
 import json
 import pathlib
@@ -25,7 +31,8 @@ HIDDEN, INTERMEDIATE, LAYERS, EXPERTS = 32, 16, 2, 2
 KINDS = (('w1', INTERMEDIATE, HIDDEN), ('w2', HIDDEN, INTERMEDIATE), ('w3', INTERMEDIATE, HIDDEN))
 TILE_WORDS = {0: 48, 1: 40}  # layer 0 at K3, layer 1 at K2.5
 NATIVE_EXPERT_FORMAT = 3
-EXL3_FORMAT, A4NX_FORMAT = 2, 6  # the pack's weight formats (weight_format_seam.h)
+EXL3_FORMAT, A4NX_FORMAT, FITQ_FORMAT = 2, 6, 7  # the pack's weight formats (weight_format_seam.h)
+ROW_SCALE_BYTES = 4  # a FITQ matrix's F32 row scale an output
 TENSOR_FORMAT_FIELD = 11  # a tensor record's weight format (pack.TENSOR_RECORD)
 MUL1_MULTIPLIER = 0x83DCD12D
 HALF_ONE = b'\x00\x3c'
@@ -58,28 +65,32 @@ def native_pack(path):
     path.write_bytes(header.ljust(BLOCK, b'\0') + table_bytes.ljust(tables_byte_count, b'\0'))
 
 
-def hybrid_checkpoint(folder, config_text, storage_bits, markers=None, tile_words=None):
+def hybrid_checkpoint(folder, config_text, storage_bits, markers=None, tile_words=None, row_scales=True,
+                      layers=range(LAYERS)):
     """config.json, one safetensors shard with every expert's trellis, suh, svh and codebook marker (markers: a
-    matrix prefix's marker suffix, mul1 for any other), and its index; tile_words: a layer's widths instead"""
+    matrix prefix's marker suffix, mul1 for any other), FITQ's srow when row_scales, and its index; tile_words: a
+    layer's widths instead (a width, or one a kind); layers: the layers it holds"""
     markers, tile_words = markers or {}, tile_words or TILE_WORDS
     folder.mkdir()
     entries, payload, weight_map, storage = {}, bytearray(), {}, {}
-    for layer in range(LAYERS):
+    for layer in layers:
         for expert in range(EXPERTS):
             for kind, outputs, inputs in KINDS:
                 prefix = f'layers.{layer}.ffn.experts.{expert}.{kind}'
-                tiles = [inputs // 16, outputs // 16, tile_words[layer]]
+                words = tile_words[layer] if isinstance(tile_words[layer], int) else tile_words[layer][kind]
+                tiles = [inputs // 16, outputs // 16, words]
                 marker = markers.get(prefix, 'mul1')
-                for suffix, dtype, shape, data in (
-                        ('trellis', 'I16', tiles, bytes(2 * tiles[0] * tiles[1] * tiles[2])),
-                        ('suh', 'F16', [inputs], HALF_ONE * inputs), ('svh', 'F16', [outputs], HALF_ONE * outputs),
-                        (marker, 'I32', [], struct.pack('<I', MUL1_MULTIPLIER))):
+                tensors = [('trellis', 'I16', tiles, bytes(2 * tiles[0] * tiles[1] * tiles[2])),
+                           ('suh', 'F16', [inputs], HALF_ONE * inputs), ('svh', 'F16', [outputs], HALF_ONE * outputs),
+                           (marker, 'I32', [], struct.pack('<I', MUL1_MULTIPLIER))]
+                if marker == 'fitq' and row_scales:
+                    tensors.append(('srow', 'F32', [outputs], struct.pack('<f', 0.25) * outputs))
+                for suffix, dtype, shape, data in tensors:
                     entries[prefix + '.' + suffix] = {'dtype': dtype, 'shape': shape,
                                                       'data_offsets': [len(payload), len(payload) + len(data)]}
                     weight_map[prefix + '.' + suffix] = 'experts.safetensors'
                     payload += data
-                storage[prefix] = {'quant_format': 'exl3', 'bits_per_weight': storage_bits.get(
-                    prefix, tile_words[layer] / 16)}
+                storage[prefix] = {'quant_format': 'exl3', 'bits_per_weight': storage_bits.get(prefix, words / 16)}
                 if marker == 'mul1':
                     storage[prefix]['mul1_multiplier'] = MUL1_MULTIPLIER
     header = json.dumps(entries).encode()
@@ -96,12 +107,15 @@ class VirtualPackTest(unittest.TestCase):
         native_pack(self.folder / 'original.anemone')
 
     def build(self, output_name, *options, checkpoint='checkpoint', config_text=None, storage_bits=None,
-              markers=None, tile_words=None):
-        """The tool's run on CHECKPOINT (made on first use) into OUTPUT_NAME.exl3map."""
+               markers=None, tile_words=None, row_scales=True, layers=range(LAYERS), quantization_update=None):
+        """The tool's run on CHECKPOINT (made on first use) into OUTPUT_NAME.exl3map; quantization_update's members
+        replace quantization_config.json's (None: removed)"""
         hybrid, quantization_path = self.folder / checkpoint, self.folder / (checkpoint + '.quantization_config.json')
         if not hybrid.exists():
             quantization = hybrid_checkpoint(hybrid, dict(GEOMETRY, **(config_text or {})), storage_bits or {},
-                                             markers, tile_words)
+                                             markers, tile_words, row_scales, layers)
+            for key, value in (quantization_update or {}).items():
+                quantization.pop(key) if value is None else quantization.__setitem__(key, value)
             quantization_path.write_text(json.dumps(quantization))
         output = self.folder / (output_name + '.exl3map')
         done = subprocess.run([sys.executable, '-I', str(TOOL), '--native', str(self.folder / 'original.anemone'),
@@ -114,6 +128,19 @@ class VirtualPackTest(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(message, done.stderr)
         self.assertFalse(output.exists() or output.with_name(output.name + '.descriptor.json').exists())
+
+    def test_digest_cache_gives_the_same_map(self):
+        cache = self.folder / 'digests.json'
+        outputs = []
+        for name in ('uncached', 'cached', 'again'):
+            done, output = self.build(name, '--exl3-source', SOURCE,
+                                      *(('--digest-cache', str(cache)) if name != 'uncached' else ()))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            outputs.append((done.stdout, output.read_bytes()))
+        self.assertIn('(0 from the cache)', outputs[1][0])
+        self.assertIn('digesting 0 expert extents', outputs[2][0])
+        self.assertEqual(outputs[0][1], outputs[1][1])
+        self.assertEqual(outputs[0][1], outputs[2][1])
 
     def test_builds_from_config_with_descriptor(self):
         record = self.folder / 'capture.json'
@@ -161,7 +188,8 @@ class VirtualPackTest(unittest.TestCase):
         self.refused('sourceless', 'needs the checkpoint\'s provenance', '--exl3-source', ' \t')
         self.refused('wide', 'expert geometry', '--exl3-source', SOURCE, config_text={'hidden_size': 2 * HIDDEN})
         self.refused('short', 'not a routed expert', '--exl3-source', SOURCE, config_text={'n_routed_experts': 1})
-        self.refused('more', 'layers of 3 experts', '--exl3-source', SOURCE, config_text={'n_routed_experts': 3})
+        self.refused('more', 'kept original) of 3 experts', '--exl3-source', SOURCE,
+                     config_text={'n_routed_experts': 3})
         self.refused('nameless', 'no positive integer num_hidden_layers', '--exl3-source', SOURCE,
                      config_text={'num_hidden_layers': None})
         self.refused('bits', 'quantization_config disagrees with the trellis', '--exl3-source', SOURCE,
@@ -196,13 +224,129 @@ class VirtualPackTest(unittest.TestCase):
         self.assertEqual(mul1['format_version'], 1)
         self.assertNotIn('codebooks', mul1)
 
+    def map_formats(self, output):
+        """the map's tensors' weight formats by name"""
+        manifest = output.read_bytes()
+        tables = manifest[manifest.index(b'ANEMONE\0'):]
+        head = pack.HEADER_RECORD.unpack_from(tables, 0)
+        extent_count, unit_count, tensor_count = head[7:10]
+        tensor_begin = BLOCK + extent_count * 32 + unit_count * 8
+        name_begin = tensor_begin + tensor_count * 64
+        records = [pack.TENSOR_RECORD.unpack_from(tables, tensor_begin + index * 64) for index in range(tensor_count)]
+        return {bytes(tables[name_begin + r[3]:name_begin + r[3] + r[4]]).decode(): r[TENSOR_FORMAT_FIELD]
+                for r in records}
+
+    def test_mixed_widths(self):
+        """w1 and w3 at K2.5, w2 at K3 in layer 0 (the 3.0 bpw delta pack's 2.5d3.0 layers)"""
+        split = {0: {'w1': 40, 'w2': 48, 'w3': 40}, 1: 48}
+        done, output = self.build('split', '--exl3-source', SOURCE, checkpoint='split', tile_words=split,
+                                  markers=self.a4nx_markers())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        descriptor = json.loads(output.with_name(output.name + '.descriptor.json').read_text())
+        self.assertEqual(descriptor['widths']['0'], {'w1': {'K2.5': EXPERTS}, 'w2': {'K3': EXPERTS},
+                                                     'w3': {'K2.5': EXPERTS}})
+        self.assertEqual(descriptor['widths_summary'],
+                         {'matrices': {'K2.5': 4, 'K3': 8}, 'layers': {'mixed': 1, 'K3': 1}})
+
+    def delta(self, name, *options, **changes):
+        """the delta pack: layer 1 alone, A4NX, w1 and w3 at K2.5 and w2 at K3 (uniform=True: K3, the manifest's
+        bpw_proj null and the rate in its shard file's name); layer 0 left original"""
+        manifest = self.folder / (name + '.manifest.json')
+        uniform = changes.pop('uniform', False)
+        entry = {'file': 'shards/L01-3.0.safetensors', 'layer': 1, 'bpw_proj': None} if uniform else {
+            'file': 'shards/L01-2.5d3.0.safetensors', 'layer': 1, 'bpw_proj': changes.pop('bpw_proj', [2.5, 2.5, 3.0])}
+        if uniform:
+            changes['tile_words'] = {1: 48}
+        manifest.write_text(json.dumps({'format': 'synthetic', 'mxfp4_layers': [0], 'a4nx_shards': [entry]}))
+        checkpoint = dict(checkpoint=name, layers=(1,), markers=self.a4nx_markers(layers=(1,)),
+                          tile_words={1: {'w1': 40, 'w2': 48, 'w3': 40}},
+                          quantization_update={'tensor_storage': None, 'source_expert_layers': [0]})
+        checkpoint.update(changes)
+        return self.build(name, '--exl3-source', SOURCE, '--exl3-manifest', str(manifest), *options, **checkpoint)
+
+    def test_delta_pack(self):
+        done, output = self.delta('delta', '--original-layers', '0')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        descriptor = json.loads(output.with_name(output.name + '.descriptor.json').read_text())
+        self.assertEqual(descriptor['format_version'], 3)
+        self.assertEqual(descriptor['original_layers'], [0])
+        self.assertEqual(list(descriptor['widths']), ['1'])
+        self.assertEqual(descriptor['codebooks'], {'1': {kind: 'a4nx' for kind, *_ in sorted(KINDS)}})
+        self.assertEqual(descriptor['widths_summary'], {'matrices': {'K2.5': 4, 'K3': 2}, 'layers': {'mixed': 1}})
+        formats = self.map_formats(output)
+        for (layer, expert, (kind, *_)) in ((l, e, k) for l in range(LAYERS) for e in range(EXPERTS) for k in KINDS):
+            self.assertEqual(formats[f'layers.{layer}.ffn.experts.{expert}.{kind}.weight'],
+                             NATIVE_EXPERT_FORMAT if layer == 0 else A4NX_FORMAT)
+        result = json.loads(output.with_suffix('.exl3map.json').read_text())
+        self.assertEqual(result['manifest_sha256'],
+                         hashlib.sha256((self.folder / 'delta.manifest.json').read_bytes()).hexdigest())
+
+    def test_delta_pack_more_original(self):
+        """a checkpoint of both layers that names none original, layer 0 kept original (a PRO layer's)"""
+        done, output = self.delta('more', '--original-layers', '0', layers=(0, 1),
+                                  markers=self.a4nx_markers(layers=(0, 1)),
+                                  tile_words={0: {'w1': 40, 'w2': 48, 'w3': 40}, 1: {'w1': 40, 'w2': 48, 'w3': 40}},
+                                  quantization_update={'tensor_storage': None, 'source_expert_layers': []})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        descriptor = json.loads(output.with_name(output.name + '.descriptor.json').read_text())
+        self.assertEqual(descriptor['original_layers'], [0])
+        self.assertEqual(list(descriptor['widths']), ['1'])
+        formats = self.map_formats(output)
+        for expert in range(EXPERTS):
+            self.assertEqual(formats[f'layers.0.ffn.experts.{expert}.w2.weight'], NATIVE_EXPERT_FORMAT)
+            self.assertEqual(formats[f'layers.1.ffn.experts.{expert}.w2.weight'], A4NX_FORMAT)
+
+    def test_delta_pack_uniform(self):
+        done, output = self.delta('uniform', '--original-layers', '0', uniform=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        descriptor = json.loads(output.with_name(output.name + '.descriptor.json').read_text())
+        self.assertEqual(descriptor['widths_summary'], {'matrices': {'K3': 6}, 'layers': {'K3': 1}})
+
+    def test_delta_pack_refusals(self):
+        self.refused_delta('other', 'the checkpoint leaves layers [0] original', '--original-layers', '1')
+        self.refused_delta('none', 'the checkpoint leaves layers [0] original')
+        self.refused_delta('disagrees', 'quantization_config disagrees with the trellis', '--original-layers', '0',
+                           bpw_proj=[3.0, 3.0, 3.0])
+        self.refused('unlisted', 'no tensor_storage', '--exl3-source', SOURCE, '--original-layers', '0', layers=(1,),
+                     markers=self.a4nx_markers(layers=(1,)), quantization_update={'tensor_storage': None})
+
+    def refused_delta(self, name, message, *options, **changes):
+        done, output = self.delta(name, *options, **changes)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(message, done.stderr)
+        self.assertFalse(output.exists() or output.with_name(output.name + '.descriptor.json').exists())
+
     def test_a4nx_refusals(self):
-        self.refused('q4n', 'one of mul1, a4nx, q4nx is supported', '--exl3-source', SOURCE,
+        self.refused('q4n', 'one of mul1, a4nx, q4nx, fitq is supported', '--exl3-source', SOURCE,
                      markers=self.a4nx_markers('q4n', layers=(0,)))
         self.refused('k4', 'a4nx K=4 is not supported', '--exl3-source', SOURCE, markers=self.a4nx_markers(),
                      tile_words={0: 64, 1: 40})
         mixed = {f'layers.0.ffn.experts.1.{kind}': 'a4nx' for kind, *_ in KINDS}
         self.refused('mixed', 'one codebook a (layer, kind)', '--exl3-source', SOURCE, markers=mixed)
+
+    def test_fitq(self):
+        done, output = self.build('fitq', '--exl3-source', SOURCE, checkpoint='fitq',
+                                  markers=self.a4nx_markers('fitq'))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        descriptor = json.loads(output.with_name(output.name + '.descriptor.json').read_text())
+        self.assertEqual(descriptor['format_version'], 2)
+        self.assertEqual(descriptor['codebooks'], {str(layer): {kind: 'fitq' for kind, *_ in sorted(KINDS)}
+                                                   for layer in range(LAYERS)})
+        manifest = output.read_bytes()
+        tables = manifest[manifest.index(b'ANEMONE\0'):]
+        head = pack.HEADER_RECORD.unpack_from(tables, 0)
+        extent_count, unit_count, tensor_count = head[7:10]
+        tensor_begin = BLOCK + extent_count * 32 + unit_count * 8
+        records = [pack.TENSOR_RECORD.unpack_from(tables, tensor_begin + index * 64) for index in range(tensor_count)]
+        experts = [record for record in records if record[TENSOR_FORMAT_FIELD] != 0]
+        self.assertEqual({record[TENSOR_FORMAT_FIELD] for record in experts}, {FITQ_FORMAT})
+        for record in experts:
+            outputs, inputs = record[7:9]
+            bits_x2 = 6 if record[12] == 3 else 5
+            self.assertEqual(record[1], outputs * inputs * bits_x2 // 16 + 2 * (inputs + outputs) +
+                             ROW_SCALE_BYTES * outputs)
+        self.refused('fitq_no_row_scales', "srow", '--exl3-source', SOURCE, markers=self.a4nx_markers('fitq'),
+                     row_scales=False)
 
 
 if __name__ == '__main__':

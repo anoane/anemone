@@ -25,6 +25,10 @@ struct axis_domain {
 #define AXIS_BATCH_AUTO_BATCH_WIDE "batchwide:"
 #define AXIS_BATCH_WIDE_SETTING \
 	"--wide_rows=2048" /* thin's prefill rows, in place of the BATCH set's 1024 */
+/* "batchfallback:N:PID" and "batchfallbackwide:N:PID": the same with the row's fallback knobs (struct axis_choice
+ * batch_fallback) as the user's own, where only they hold the thin fit's sessions (cli_run.c) */
+#define AXIS_BATCH_AUTO_BATCH_FALLBACK "batchfallback:"
+#define AXIS_BATCH_AUTO_BATCH_FALLBACK_WIDE "batchfallbackwide:"
 #define AXIS_BATCH_AUTO_THIN "thin:"
 #define AXIS_BATCH_AUTO_SEPARATOR ':'
 #define AXIS_BATCH_AUTO_LEAST_SESSIONS 2u /* one session keeps thin steps */
@@ -40,10 +44,15 @@ struct axis_arguments_record {
 	 * concurrency=balanced serve's first run, its split's multiple row whose BATCH set the run may take once its
 	 * thin fit resolves at most that row's most sessions (cli_run.c batch_auto_after_fit), else NULL. */
 	const struct axis_choice *choice, *slots_unmet, *batch_auto;
-	/* The rerun with that BATCH set (AXIS_BATCH_AUTO_ENVIRONMENT "batch:N"): N, the thin fit's sessions it must
-	 * hold (else the command runs again with thin steps); 0: not that rerun. */
+	/* The rerun with that BATCH set (AXIS_BATCH_AUTO_ENVIRONMENT "batch:N"): N, the sessions it must hold (else the
+	 * command runs again with thin steps): the thin fit's, or the count the user's --session_slots asks for
+	 * (batch_count_asked: cli_run.c batch_auto_explicit); 0: not that rerun. */
 	unsigned batch_floor;
+	bool batch_count_asked;
 	bool batch_wide; /* that rerun (or the oracle's child) at AXIS_BATCH_WIDE_SETTING's rows */
+	/* that rerun (or the oracle's child) with batch_auto's fallback knobs as the user's own; on a first run with
+	 * batch_auto: its row has fallback knobs the user's words leave to it (the fallback oracles may run) */
+	bool batch_fallback;
 	const char *selected[AXIS_COUNT];
 	unsigned selected_count, inserted_count;
 	const char *weight_family, *gpu_split;
@@ -56,7 +65,7 @@ bool axis_expand(int count, char **values,
 		 struct axis_arguments_record *result);
 /* In the BATCH fit oracle's child alone (cli_run.c): its axis_expand then takes the BATCH set a concurrency=balanced
  * first run would name (batch_auto), with no rerun of its own. */
-void axis_batch_oracle(bool wide);
+void axis_batch_oracle(bool wide, bool fallback);
 void axis_arguments_free(struct axis_arguments_record *arguments);
 /* Whether word is one an axis inserted: a word of a live expansion's storage (from axis_expand to
  * axis_arguments_free), never one of the user's own words, which keep their own memory. */

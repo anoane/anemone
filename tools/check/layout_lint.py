@@ -5,8 +5,8 @@
     layout_lint.py <the tree's root>
 
 Reported:
-  - a line of an engine or test file wider than 120 columns (a tab reaches the next multiple of 8), a file that is
-    not UTF-8 text;
+  - a line of an engine or test file, or of a converter's C or CUDA file (tools/convert/: make encoders), wider than
+    120 columns (a tab reaches the next multiple of 8), a file that is not UTF-8 text;
   - in source/ and tests/: a file that is not a lower_case_underscore name ending .c, .h, .cu or .cuh (in source/ a
     module.mk too), and in generated/ one that is not a lower_case_underscore name ending .inc: the build compiles
     nothing else, so nothing would check it. tests/check_cases/ is not looked into;
@@ -43,6 +43,8 @@ CHECKED_DIRECTORIES = (("source", CODE_NAME, ".c, .h, .cu or .cuh, or module.mk"
                        ("tests", CODE_NAME, ".c, .h, .cu or .cuh", True),
                        ("generated", TABLE_NAME, ".inc", False))
 CASES_DIRECTORY = "tests/check_cases"
+# the directories whose C and CUDA files have their lines checked and nothing else (their other files aside)
+LINES_ONLY_DIRECTORIES = ("tools/convert",)
 KNOWN_TOP_LEVEL_DIRECTORIES = ("source", "tests", "tools", "build", "docs", "generated", "LICENSES", ".git",
                                ".github")
 
@@ -125,6 +127,10 @@ def main():
                 lines_checked(root, path, problems)
             engine_count += 1 if top == "source" else 0
             test_count += 1 if top == "tests" else 0
+    for top in LINES_ONLY_DIRECTORIES:
+        for path in files_under(root, top):
+            if CODE_NAME.fullmatch(os.path.basename(path)):
+                lines_checked(root, path, problems)
     for name in sorted(os.listdir(root)):
         if os.path.isdir(os.path.join(root, name)) and name not in KNOWN_TOP_LEVEL_DIRECTORIES:
             problems.append(f"{name}/: a top-level directory this tool does not know: nothing checks what it holds")

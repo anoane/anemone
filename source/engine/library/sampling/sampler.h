@@ -40,6 +40,7 @@ struct sampler_description {
 	uint32_t session_capacity;
 	uint32_t row_count;
 	uint32_t reserved_zero;
+	uint32_t top_k_single; /* nonzero: top_k's bound in one pass (sampler_records.h) */
 };
 MUST_CHECK result_status sampler_prepare_entry(
 	const struct sampler_description *description,

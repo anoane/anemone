@@ -17,6 +17,8 @@
 #include "engine/program/program_records.h"
 #include "engine/topology/gpu_splits.h"
 
+struct pack_record;
+
 /* --speculative: no draft, the lookup drafter, the device draft or both */
 enum speculative_mode {
 	SPECULATIVE_OFF,
@@ -61,7 +63,7 @@ struct engine_option_values {
  * state and values, in their order, their count returned (MODEL_GROUP_NO_ROOM for a missing argument, or too little
  * room, which the cli refuses, so that no group's rows are ever dropped); the cli evaluates each group where its rows
  * stood among the engine's, so every refusal is printed as before */
-#define MODEL_GROUP_MOST_REFUSALS 8u /* the most rows of one group */
+#define MODEL_GROUP_MOST_REFUSALS 12u /* the most rows of one group */
 #define MODEL_GROUP_NO_ROOM \
 	UINT32_MAX /* a group's count: none written, the command line refused */
 typedef uint32_t (*model_refusals)(const struct engine_option_values *values,
@@ -106,6 +108,10 @@ struct axis_choice {
 	 * to it: BATCH's 8); above it its concurrency=balanced row runs (thin steps for as many sessions as fit). 0: at
 	 * any count. */
 	unsigned serve_slots_most;
+	/* With serve_slots_most: knobs (one --key=value a line) a concurrency=balanced serve's fit of this set takes as
+	 * the user's own where the set holds fewer sessions than its floor (cli_run.c batch_auto_after_fit); "": none,
+	 * as on a row where another axis value gives one of their keys. */
+	const char *batch_fallback;
 };
 
 /* One declared cross-axis bound (axes.json cross_axis_bounds). A cap holds
@@ -306,6 +312,13 @@ struct model_options_operations {
 	/* optional (NULL: none): the PP5 layout its chosen knobs plan on alone, with the knob (*knob_out), or NULL; the
 	 * cli runs it in place of an axis layout or none, and refuses another layout the user gave */
 	const char *(*layout_needed)(const char **knob_out);
+	/* optional (NULL: none): PP5_A4NX's layout for the hybrid map in pack, by its original tail (its first layer in
+	 * *tail_out): *layout_out that tail's measured layout (focus_prefill: focus=prefill's where one is measured),
+	 * its name in *name_out, or NULL on the tail the axis table's layouts keep on the PRO; false where no layout is
+	 * measured for the tail. The cli runs it in place of an axis layout or none, never of the user's. */
+	bool (*map_layout)(const struct pack_record *pack, bool focus_prefill,
+			   uint32_t *tail_out, const char **layout_out,
+			   const char **name_out);
 };
 
 #endif

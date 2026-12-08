@@ -223,13 +223,11 @@ routed_of(const struct ds41f_builder *b, uint32_t layer, uint32_t job_count,
 	}
 	if (b->plan->exl3_bits[layer] != 0) {
 		experts_out->weight_format =
-			b->plan->exl3_codebook[layer] == EXL3_CODEBOOK_A4NX ?
-				WEIGHT_FORMAT_EXL3_A4NX :
-				WEIGHT_FORMAT_EXL3;
+			exl3_format_of_codebook(b->plan->exl3_codebook[layer]);
 		experts_out->gate_up_shape.bits_per_weight =
 			b->plan->exl3_bits[layer];
 		experts_out->down_shape.bits_per_weight =
-			b->plan->exl3_bits[layer];
+			b->plan->exl3_down_bits[layer];
 		const uint32_t product_slices =
 			b->tensor_layer != NULL &&
 					b->tensor_layer->exl3_shard != NULL ?
@@ -598,10 +596,127 @@ enum tcp_emit {
 	TCP_EMIT_SECOND_HALF
 };
 
+/* PP5_A4NX (DS41F_PP_EXL3_TC): a pipeline stage's whole experts of an A4NX layer on the tensor cores at the full
+ * intermediate (no TP slice), each row's route-weighted sum FP32 into the row sums the site's post reads: a thin step's
+ * from its job table (exl3_tc.h, the limit word's B operand form), a chunk's from the wide router's picks (the prefill
+ * form, FP16). A class-80 card's alone: the PRO has no A4NX kernels, so its layers keep the original format. A split
+ * layer (experts_place: its w2 at another width than w1 and w3) takes the down width's entries (down_bits_x2). */
+MUST_CHECK static result_status
+pp_exl3_tc_launches(struct ds41f_builder *b, uint32_t layer,
+		    const struct linear_routed_experts_description *experts,
+		    bool is_wide)
+{
+	const struct ds41f_card *const card = &b->plan->cards[b->card];
+	const uint32_t form = DS41F_PP_EXL3_TC(b->plan->limits) - 1u;
+	if (b->arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
+	    b->plan->exl3_codebook[layer] != EXL3_CODEBOOK_A4NX) {
+		LOG_ERROR(
+			"program_prepare: layer %" PRIu32
+			"'s routed experts are EXL3 (%s) on card %" PRIu32
+			", which runs no A4NX tensor-core MoE: PP5_A4NX keeps the A4NX map on the CMPs, a PRO layer in "
+			"the original format (the map's original_layers)",
+			layer,
+			b->plan->exl3_codebook[layer] == EXL3_CODEBOOK_A4NX ?
+				"A4NX" :
+				"mul1",
+			b->card);
+		return STATUS_UNSUPPORTED;
+	}
+	const uint32_t bits_x2 = exl3_bits_x2(b->plan->exl3_bits[layer]);
+	const uint32_t down_bits_x2 =
+		b->plan->exl3_down_bits[layer] != b->plan->exl3_bits[layer] ?
+			exl3_bits_x2(b->plan->exl3_down_bits[layer]) :
+			0u;
+	if (!is_wide) {
+		const struct exl3_tc_record tc = {
+			.jobs_offset = experts->jobs.byte_offset,
+			.hidden_offset = DS41F_ARRAY(HIDDEN).byte_offset,
+			.workspace_offset = card->exl3_tc_workspace.byte_offset,
+			.output_offset = experts->row_output.byte_offset,
+			.row_count = b->rows,
+			.job_capacity = experts->job_count,
+			.intermediate = DS41F_EXL3_TC_FULL_SLICE,
+			.bits_x2 = bits_x2,
+			.activation_limit = SWIGLU_LIMIT
+		};
+		struct kernel_launch launches[EXL3_TC_LAUNCHES];
+		result_status status =
+			card->exl3_tc_workspace.byte_count <
+						exl3_tc_workspace_bytes(
+							(uint64_t)b->rows *
+								DS41F_EXL3_TC_PAIRS_PER_ROW,
+							tc.intermediate,
+							DS41F_EXL3_TC_HIDDEN) ||
+					experts->pairs_per_row !=
+						DS41F_EXL3_TC_PAIRS_PER_ROW ?
+				STATUS_INVALID_ARGUMENT :
+				exl3_tc_prepare_entries(
+					&tc,
+					(struct exl3_tc_entries){
+						EXL3_CODEBOOK_A4NX, form,
+						down_bits_x2,
+						EXL3_TC_FRAGMENT_ORDER, 0, 0,
+						0 },
+					EXL3_TC_DEFAULT_FORMS,
+					&exl3_moe_geometry, b->arena,
+					b->backend, b->cards[b->card],
+					launches);
+		for (uint32_t launch = 0;
+		     launch < EXL3_TC_LAUNCHES && status == DS41F_OK; launch++)
+			status = ds41f_put(b, &launches[launch]);
+		return status;
+	}
+	const struct exl3_tcp_record tcp = {
+		.picks_offset = DS41F_ARRAY(ROUTER_PICKS).byte_offset,
+		.expert_offsets_offset = card->expert_table_offset[layer],
+		.hidden_offset = DS41F_ARRAY(HIDDEN).byte_offset,
+		.workspace_offset = card->exl3_tcp_workspace.byte_offset,
+		.output_offset = experts->row_output.byte_offset,
+		.row_count = b->rows,
+		.intermediate = DS41F_EXL3_TC_FULL_SLICE,
+		.bits_x2 = bits_x2,
+		.activation_limit = SWIGLU_LIMIT,
+		/* a full program's decoder layer: the rows the engine's prefill cone marks past it take no route */
+		.step_offset = DS41F_ARRAY(STEP).byte_offset,
+		.cone_layer =
+			b->made->program.kind == PROGRAM_FULL &&
+					layer >= DS41F_DECODER_FIRST_LAYER ?
+				layer :
+				0u
+	};
+	struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
+	uint32_t count = 0;
+	result_status status =
+		card->exl3_tcp_workspace.byte_count <
+				exl3_tcp_workspace_bytes(
+					b->rows, tcp.intermediate,
+					DS41F_EXL3_TC_HIDDEN,
+					DS41F_EXL3_TC_PAIRS_PER_ROW,
+					DS41F_EXL3_TCP_ROUTE_EXPERTS) ?
+			STATUS_INVALID_ARGUMENT :
+			exl3_tcp_prepare_entries(
+				&tcp,
+				(struct exl3_tc_entries){
+					EXL3_CODEBOOK_A4NX, EXL3_TC_FORM_F16,
+					down_bits_x2, EXL3_TC_FRAGMENT_ORDER, 0,
+					0, 0 },
+				EXL3_TCP_DEFAULT_FORM, &exl3_moe_geometry,
+				b->arena, b->backend, b->cards[b->card],
+				launches, &count);
+	for (uint32_t launch = 0; launch < count && status == DS41F_OK;
+	     launch++)
+		status = ds41f_put(b, &launches[launch]);
+	return status;
+}
+
 MUST_CHECK static result_status
 exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
-		     const struct linear_routed_experts_description *experts)
+		     const struct linear_routed_experts_description *experts,
+		     bool is_wide)
 {
+	if (b->tensor_layer == NULL && DS41F_PP_EXL3_TC(b->plan->limits) != 0 &&
+	    layer < DS41F_LAYERS)
+		return pp_exl3_tc_launches(b, layer, experts, is_wide);
 	/* a PRO (class 120, emulated or native) runs whole matrices only: every tensor-parallel form is the CMPs' */
 	const bool is_pro = b->arithmetic_class == ARITHMETIC_CLASS_SM_120 ||
 			    b->arithmetic_class ==
@@ -649,21 +764,76 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 		const uint32_t intermediate =
 			rotation != 0 ? DS41F_EXL3_TC_MIXED_WIDTH :
 					experts->gate_up_shape.output_size;
-		/* the layer's codebook chooses the TC and TCP entries (exl3_tc.h), the FP16 form */
+		/* the layer's codebook chooses the TC and TCP entries (exl3_tc.h), the FP16 form; a split layer (its w2
+		 * at another width) the down width's */
+		const uint32_t down_bits_x2 =
+			b->plan->exl3_down_bits[layer] !=
+					b->plan->exl3_bits[layer] ?
+				exl3_bits_x2(b->plan->exl3_down_bits[layer]) :
+				0u;
 		const struct exl3_tc_entries entries = {
-			b->plan->exl3_codebook[layer], EXL3_TC_FORM_F16
+			b->plan->exl3_codebook[layer],
+			EXL3_TC_FORM_F16,
+			down_bits_x2,
+			EXL3_TC_FRAGMENT_ORDER,
+			0,
+			0,
+			0
 		};
-		/* the decode TC MoE's B operand: --exl3_tc_form (TP4_EXL3's stage description) on an A4NX layer without
-		 * rotation, the INT8 forms' scope (exl3_tc.c); FP16 elsewhere */
-		const struct exl3_tc_entries tc_entries = {
-			entries.codebook,
-			b->tp_description == NULL ||
-					entries.codebook !=
-						EXL3_CODEBOOK_A4NX ||
-					rotation != 0 ?
+		/* the decode TC MoE's B operand: --exl3_tc_form (TP4_EXL3's stage description) on an A4NX or FITQ layer
+		 * without rotation, the INT8 forms' scope (exl3_tc.c; FITQ: I8_SPLIT is I8); FP16 elsewhere */
+		const bool fitq_layer = entries.codebook == EXL3_CODEBOOK_FITQ;
+		const uint32_t given_form =
+			b->tp_description == NULL ?
 				EXL3_TC_FORM_F16 :
 				b->tp_description->stages[b->card]
-					->description.tc_form
+					->description.tc_form;
+		const uint32_t tc_form =
+			(entries.codebook != EXL3_CODEBOOK_A4NX &&
+			 !fitq_layer) || rotation != 0 ?
+				EXL3_TC_FORM_F16 :
+			fitq_layer && given_form == EXL3_TC_FORM_I8_SPLIT ?
+				EXL3_TC_FORM_I8 :
+				given_form;
+		/* --fitq_decode_k_order: FITQ's I8X2 products' k order (the same bits); the fragment order elsewhere */
+		const uint32_t k_order =
+			fitq_layer && tc_form == EXL3_TC_FORM_I8X2 &&
+					b->tp_description != NULL ?
+				b->tp_description->stages[b->card]
+					->description.fitq_k_order :
+				EXL3_TC_FRAGMENT_ORDER;
+		const struct exl3_tc_entries tc_entries = {
+			entries.codebook, tc_form, down_bits_x2, k_order,
+			/* --fitq_decode_two_blocks: the lane stream's only */
+			b->tp_description != NULL &&
+					b->tp_description->stages[b->card]
+						->description.fitq_two_blocks ?
+				1u :
+				0u,
+			/* --fitq_shared_operand_rows, the lane forms, a layer whose routed gate and up suh the load
+			 * found all equal (ds41f_plan.exl3_shared_suh): one gate/up operand row a row */
+			b->tp_description != NULL &&
+					b->tp_description->stages[b->card]
+						->description.fitq_shared_rows &&
+					b->plan->exl3_shared_suh[layer] &&
+					(k_order == EXL3_TC_LANE_TILES ||
+					 k_order == EXL3_TC_LANE_STREAM) ?
+				1u :
+				0u,
+			/* --fitq_decode_pointer_passes on a FITQ layer (the lane stream's at two blocks only),
+			 * --a4nx_decode_pointer_steps on an A4NX layer (I8X2 only) */
+			b->tp_description != NULL &&
+					(fitq_layer ?
+						 b->tp_description
+							 ->stages[b->card]
+							 ->description
+							 .fitq_pointer_passes :
+						 b->tp_description
+							 ->stages[b->card]
+							 ->description
+							 .a4nx_pointer_steps) ?
+				1u :
+				0u
 		};
 		if (b->tensor_layer != NULL && b->tensor_layer->exl3_tc_moe &&
 		    b->rows <= ds41f_tc_most_rows(b)) {
@@ -714,6 +884,7 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 						ds41f_batch_thin_bits_of(b) &&
 								tc_entries.form ==
 									EXL3_TC_FORM_F16 &&
+								!fitq_layer &&
 								b->batch_tc_paired !=
 									0 &&
 								b->rows >=
@@ -755,7 +926,18 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 		    b->rows <= EXL3_TCP_CHUNK_ROWS &&
 		    b->tensor_layer->exl3_tcp_workspace.byte_count != 0) {
 			/* exl3_tc_moe, a chunk of more than 64 rows: GNmac's prefill MoE from the wide router's
-			 * picks */
+			 * picks; the lane stream's layers its stream calls (the trellis repacked at load) */
+			const struct exl3_tc_entries tcp_entries = {
+				entries.codebook,
+				entries.form,
+				entries.down_bits_x2,
+				tc_entries.k_order == EXL3_TC_LANE_STREAM ?
+					EXL3_TC_LANE_STREAM :
+					EXL3_TC_FRAGMENT_ORDER,
+				0,
+				0,
+				0
+			};
 			const struct exl3_tcp_record tcp = {
 				.picks_offset =
 					DS41F_ARRAY(ROUTER_PICKS).byte_offset,
@@ -796,6 +978,15 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 								->description
 								.tcp_two_blocks ?
 						1u :
+						0u,
+				/* --fitq_prefill_row_sums: FITQ's rows summed once (FITQ only) */
+				.operand_residuals =
+					b->tp_description != NULL &&
+							b->tp_description
+								->stages[b->card]
+								->description
+								.tcp_row_sums ?
+						1u :
 						0u
 			};
 			struct kernel_launch
@@ -811,7 +1002,7 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 							DS41F_EXL3_TCP_ROUTE_EXPERTS) ?
 					STATUS_INVALID_ARGUMENT :
 					exl3_tcp_prepare_entries(
-						&tcp, entries,
+						&tcp, tcp_entries,
 						EXL3_TCP_DEFAULT_FORM,
 						&exl3_moe_geometry, b->arena,
 						b->backend, b->cards[b->card],
@@ -843,11 +1034,46 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 			     launch < end && tcp_status == DS41F_OK; launch++)
 				tcp_status =
 					ds41f_put(b, &tcp_launches[launch]);
+			/* DIAG_MOE_STATS: the layer's sums behind the call's last launch */
+			const uint64_t stats =
+				b->plan->cards[b->card].moe_stats_offset;
+			struct kernel_launch stats_launch;
+			if (tcp_status == DS41F_OK && stats != 0 &&
+			    end == tcp_count) {
+				const struct ds41f_card *const plan_card =
+					&b->plan->cards[b->card];
+				const uint64_t rows =
+					ds41f_moe_rows_region(plan_card, layer);
+				tcp_status = exl3_tcp_stats_prepare(
+					&tcp,
+					stats + layer *
+							exl3_tcp_stats_words(
+								DS41F_EXPERTS,
+								DS41F_EXL3_TC_HIDDEN) *
+							sizeof(float),
+					rows,
+					rows != 0 ? plan_card->moe_rows_slots :
+						    0,
+					&exl3_moe_geometry, b->arena,
+					b->backend, b->cards[b->card],
+					&stats_launch);
+				tcp_status =
+					tcp_status == DS41F_OK ?
+						ds41f_put(b, &stats_launch) :
+						tcp_status;
+			}
 			return tcp_status;
 		}
-		if (rotation !=
-		    0) /* the other forms take every expert at the rank's one width */
+		/* the other forms take every expert at the rank's one width, and every matrix at the layer's one */
+		if (rotation != 0 || down_bits_x2 != 0)
 			return STATUS_UNSUPPORTED;
+		if (fitq_layer) { /* FITQ has the tensor-core forms only */
+			LOG_ERROR(
+				"program_prepare: layer %" PRIu32
+				" is FITQ: its experts need --exl3_tc_moe=1, at most %u rows a chunk",
+				layer, EXL3_TCP_CHUNK_ROWS);
+			return STATUS_UNSUPPORTED;
+		}
 		struct kernel_launch launches[EXL3_EXPERT_LAUNCHES];
 		/* exl3_fast_products: kernel_exl3_wide's transforms and products, the same words (exl3.h) */
 		const bool fast = b->tensor_layer != NULL &&
@@ -890,6 +1116,7 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 	/* exl3_wide_entry: a chunk of more than 8 rows in one call; its gathers a slab of 8 rows at a time */
 	const bool wide = b->rows > LINEAR_MAXIMUM_ROWS;
 	if (shard == NULL || !tensor->exact_output_shards ||
+	    b->plan->exl3_down_bits[layer] != b->plan->exl3_bits[layer] ||
 	    tensor->bf16_ring || tensor->original_code_wire ||
 	    tensor->rank_count != DS41F_TP4_RANKS ||
 	    shard->rank != tensor->rank ||
@@ -1199,7 +1426,7 @@ routed_launches(struct ds41f_builder *b, uint32_t layer,
 		return status;
 	}
 	if (b->plan->exl3_bits[layer] != 0)
-		return exl3_routed_launches(b, layer, experts);
+		return exl3_routed_launches(b, layer, experts, is_wide);
 	struct kernel_launch launches[EXPERT_RELAXED_WIDE_LAUNCH_COUNT];
 	uint32_t count = 0;
 	const struct expert_relaxed_description description = {
@@ -1396,7 +1623,8 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 				  b->rows <= b->tensor_layer->ring_rows;
 	b->shared_sum_fused = false;
 	status = b->plan->exl3_bits[layer] != 0 ?
-			 DS41F_THEN(exl3_routed_launches(b, layer, &experts)) :
+			 DS41F_THEN(exl3_routed_launches(b, layer, &experts,
+							 false)) :
 		 exact_shards ?
 			 DS41F_THEN(exact_routed_launches(b, &experts)) :
 			 DS41F_THEN(routed_launches(b, layer, &experts, false));
@@ -1480,11 +1708,19 @@ MUST_CHECK static result_status draft_wide_ffn(struct ds41f_builder *b,
 	const struct ds41f_tensor *const weights =
 		b->plan->layer_tensors[layer];
 	const void *const table = expert_table_of(b, layer);
+	/* no TP (the result card's own draft layers): the shared expert over all rows first, from their chunk
+	 * quantization; then a slab at a time, behind its routed experts, the thin join (their pairs' sums, the slab's
+	 * rows of the shared expert's output, the post) */
+	const bool alone = b->tensor_layer == NULL;
 	struct kernel_launch site[DS41F_HYPER_SITE_LAUNCH_COUNT];
-	if (table == NULL || b->tensor_layer == NULL)
+	if (table == NULL)
 		return STATUS_INVALID_ARGUMENT;
 	ds41f_draft_slab_select(b, slabs);
 	result_status status = ds41f_site_begin(b, weights, true, site);
+	status = alone ? DS41F_THEN(ds41f_quantize(b, DS41F_ARRAY(HIDDEN),
+						   DS41F_HIDDEN)) :
+			 status;
+	status = alone ? DS41F_THEN(shared_launches(b, layer, true)) : status;
 	for (uint32_t slab = 0; slab < slabs && status == DS41F_OK; slab++) {
 		ds41f_draft_slab_select(b, slab);
 		status = FAULT_POINT(model_v41_draft_slab_dense) ?
@@ -1521,8 +1757,20 @@ MUST_CHECK static result_status draft_wide_ffn(struct ds41f_builder *b,
 		status = DS41F_THEN(ds41f_router_select_prepare(
 			&router, b->arena, &b->router, ds41f_slots(b, 1)));
 		status = DS41F_THEN(routed_launches(b, layer, &experts, false));
+		const struct ds41f_expert_join_description join = {
+			DS41F_ARRAY(PAIR_OUTPUT),    DS41F_ARRAY(SHARED_OUTPUT),
+			DS41F_ARRAY(STREAMS),	     DS41F_ARRAY(POST),
+			DS41F_ARRAY(COMB),	     DS41F_ARRAY(ROW_SUMS),
+			DS41F_DRAFT_EXPERTS_PER_ROW, b->rows
+		};
+		status = alone ? DS41F_THEN(ds41f_expert_join_prepare(
+					 &join, b->arena, &b->fused,
+					 ds41f_slots(b, 1))) :
+				 status;
 	}
 	ds41f_draft_slab_select(b, slabs);
+	if (alone)
+		return status;
 	status = DS41F_THEN(shared_launches(b, layer, true));
 	status = DS41F_THEN(ds41f_tensor_complete_slabs(
 		b, 1, DS41F_ARRAY(SHARED_OUTPUT), DS41F_ARRAY(ROW_SUMS)));
@@ -1587,8 +1835,10 @@ MUST_CHECK static result_status exl3_wide_ffn_launches(struct ds41f_builder *b,
 MUST_CHECK result_status ds41f_wide_ffn_launches(struct ds41f_builder *b,
 						 uint32_t layer)
 {
+	/* a hybrid map's original layer on the BF16 recipe (original_bf16): the same phases, its routed experts the
+	 * original ones (ds41f_exl3_wide_ffn_phases) */
 	if (b->tensor_layer != NULL && b->tensor_layer->exl3_wide_entry &&
-	    b->plan->exl3_bits[layer] != 0 &&
+	    ds41f_bf16_rows_layer(b->plan, layer) &&
 	    (b->tensor_layer->exact_output_shards ||
 	     b->tensor_layer->bf16_ring))
 		return exl3_wide_ffn_launches(b, layer);
@@ -1598,7 +1848,7 @@ MUST_CHECK result_status ds41f_wide_ffn_launches(struct ds41f_builder *b,
 				   b->plan->exl3_bits[layer] == 0;
 	if (b->tensor_layer != NULL && !original_wide &&
 	    (b->tensor_layer->exact_output_shards ||
-	     b->plan->exl3_bits[layer] != 0)) {
+	     ds41f_bf16_rows_layer(b->plan, layer))) {
 		result_status exact_status = DS41F_OK;
 		for (uint32_t slab = 0;
 		     slab < b->slab_count && exact_status == DS41F_OK; slab++) {
@@ -1903,11 +2153,14 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 	 * (ffn_launches');
      * without, and launches_untrimmed off, first in the chain where its one ring takes the step (the combine then adds
      * the routed sums into its rows, as the branch's does: the same bits, no join launch) */
+	/* (a hybrid map's original layer: its routed experts' pair arrays are the shared expert's, so it stays behind
+	 * them) */
+	const bool exl3 = b->plan->exl3_bits[layer] != 0;
 	const bool shared_ahead =
 		phases == FFN_PHASES && !b->tensor_layer->exact_output_shards &&
-		b->tensor_layer->exl3_tc_moe && b->rows <= EXL3_TC_MOST_ROWS &&
-		ds41f_piece_count_of(b) == 1u && status == DS41F_OK &&
-		shared_wide_mma(b, layer);
+		b->tensor_layer->exl3_tc_moe && exl3 &&
+		b->rows <= EXL3_TC_MOST_ROWS && ds41f_piece_count_of(b) == 1u &&
+		status == DS41F_OK && shared_wide_mma(b, layer);
 	const bool side_shared = shared_ahead &&
 				 b->tensor_layer->graph_branches >=
 					 GRAPH_BRANCHES_BATCH;
@@ -2025,18 +2278,23 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 		b->tensor_layer->ring_rows > LINEAR_MAXIMUM_ROWS &&
 		b->chunk_rows <= b->tensor_layer->ring_rows;
 	b->shared_sum_fused = false;
-	status = (phases & DS41F_FFN_EXPERTS) != 0 ?
-			 DS41F_THEN(exl3_routed_launches(b, layer, &experts)) :
-			 status;
+	/* a hybrid map's original layer: the original routed experts over the wide router's table (its tiles from
+	 * EXPERT_ORDERED_MINIMUM_ROWS rows), the sharded shapes of routed_of */
+	status = (phases & DS41F_FFN_EXPERTS) == 0 ? status :
+		 exl3 ? DS41F_THEN(exl3_routed_launches(b, layer, &experts,
+							true)) :
+			DS41F_THEN(routed_launches(b, layer, &experts, true));
 	/* mode 7: a part of the joint call with the halves' route (exl3_routed_launches' tcp_emit) */
 	b->tcp_emit =
 		(phases & DS41F_FFN_EXPERTS_FRONT) != 0 ? TCP_EMIT_FRONT :
 		(phases & DS41F_FFN_DOWN_FIRST) != 0	? TCP_EMIT_FIRST_HALF :
 		(phases & DS41F_FFN_DOWN_SECOND) != 0	? TCP_EMIT_SECOND_HALF :
 							  TCP_EMIT_ALL;
-	status = b->tcp_emit != TCP_EMIT_ALL ?
-			 DS41F_THEN(exl3_routed_launches(b, layer, &experts)) :
-			 status;
+	/* (the joint call's parts are the EXL3 TC prefill MoE's: split_layer keeps an original layer's halves apart) */
+	status = b->tcp_emit == TCP_EMIT_ALL ? status :
+		 exl3 ? DS41F_THEN(exl3_routed_launches(b, layer, &experts,
+							true)) :
+			STATUS_INVALID_ARGUMENT;
 	b->tcp_emit = TCP_EMIT_ALL;
 	const bool shared_sum = b->shared_sum_fused;
 	b->shared_sum_requested = b->shared_sum_fused = false;

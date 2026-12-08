@@ -130,6 +130,9 @@ static int name_order(const void *first, const void *second)
 
 /* The routed matrices' format: mul1 EXL3, or A4NX for the A4NX pack (test_function_model_a4nx_pack_open) */
 static enum weight_format_code routed_format = WEIGHT_FORMAT_EXL3;
+/* The layer whose routed matrices stay bfloat16 (the hybrid pack's, test_function_model_hybrid_pack_open); none at
+ * TEST_FUNCTION_MODEL_LAYERS */
+static uint32_t original_layer = TEST_FUNCTION_MODEL_LAYERS;
 
 /* A tensor of outputs by inputs (0 inputs: a vector), bfloat16 or of an EXL3 width; false when its format has no size
  * for the shape */
@@ -217,6 +220,8 @@ static bool tensors_list(uint32_t expert_bits,
 						   stage + 1u + expert,
 						   matrix->outputs,
 						   matrix->inputs,
+						   layer == original_layer ?
+							   0u :
 						   is_other ? other_bits :
 							      expert_bits);
 			}
@@ -416,6 +421,19 @@ result_status test_function_model_a4nx_pack_open(uint32_t expert_bits,
 	const result_status status =
 		widths_pack_open(expert_bits, false, NULL, 0, pack_out);
 	routed_format = WEIGHT_FORMAT_EXL3;
+	return status;
+}
+
+result_status
+test_function_model_hybrid_pack_open(uint32_t expert_bits, uint32_t layer,
+				     struct pack_record **pack_out)
+{
+	if (layer >= TEST_FUNCTION_MODEL_LAYERS)
+		return STATUS_INVALID_ARGUMENT;
+	original_layer = layer;
+	const result_status status =
+		test_function_model_a4nx_pack_open(expert_bits, pack_out);
+	original_layer = TEST_FUNCTION_MODEL_LAYERS;
 	return status;
 }
 

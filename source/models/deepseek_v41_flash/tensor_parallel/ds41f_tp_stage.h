@@ -135,7 +135,11 @@ struct ds41f_tp2_stage_description {
 				      its rows as a BATCH program's target layers (the wide forms' thin bits), state
 				      writes, cores and routed experts a slab at a time; 3, also its window writes
 				      and block core once over all its rows (each verifier's block whole, as the
-				      reference's: other drafts where the slab walk cut a block; drafts only) */
+				      reference's: other drafts where the slab walk cut a block; drafts only). Without
+				      draft_layers, 2 and 3 take the result card's own draft layers over all its
+				      rows the same way with no TP sum (the shared expert over all rows, its routed
+				      experts and thin join a slab at a time: other forms, drafts only); 1 has no
+				      sum to share */
 	uint32_t core_heads; /* default 0 (the measured rule): the attention core's reference-order blocks of at
 				most so many heads (8, 16): more blocks of fewer heads, the same bits
 				(ds41f_attention_core_records.h) */
@@ -236,8 +240,11 @@ struct ds41f_tp2_stage_description {
 	   area */
 	bool draft_layers;
 	bool batch; /* default off, exl3_all_targets or original_batch: BATCH programs and slab result areas */
-	bool batch_draft_rows; /* default off, with batch and no draft shards: the verifiers' drafts as one draft of
-				  their rows in slabs (one weight pass a slab), not a walk a verifier */
+	bool batch_draft_rows; /* default off, with batch (draft shards: and batch_wide_head): the verifiers'
+				  drafts as one draft of their rows in slabs (one weight pass a slab), not a walk a
+				  verifier; with draft_shards and no draft_layers the result card shares the rows
+				  (ds41f_draft_share_records.h's batch_rows) and every rank verifies and cuts
+				  them itself */
 	bool batch_context_slabs; /* default off, with batch: a BATCH step's draft context (main_proj, main_norm, the
 				     wkv products) a slab of 8 rows at a time, by the thin steps' forms, not one piece
 				     of its rows */
@@ -289,9 +296,30 @@ struct ds41f_tp2_stage_description {
 	 * a multiprocessor, 128 registers, the k16 steps not unrolled): every output's MMA and add order the same, the
 	 * same bits */
 	bool tcp_two_blocks;
-	/* --exl3_tc_form, exl3_tc_moe on an A4NX map: the decode TC MoE's B operand (exl3_tc_records.h enum
+	/* --fitq_prefill_row_sums (default on), exl3_tc_moe on a FITQ layer: its prefill calls' operand launches sum
+	 * each operand row once and its GEMMs read the residual (exl3_tcp_record.operand_residuals: the _rs forms), not
+	 * every column block summing the row; the same bits */
+	bool tcp_row_sums;
+	/* --exl3_tc_form, exl3_tc_moe on an A4NX or FITQ map: the decode TC MoE's B operand (exl3_tc_records.h enum
 	 * exl3_tc_form; FP16 0, the default; an INT8 form is lossy, its products not paired) */
 	uint32_t tc_form;
+	/* --fitq_decode_k_order, tc_form I8X2 on a FITQ layer: its decode products' k order (exl3_tc_records.h enum
+	 * exl3_tc_k_order; lane tiles 2, the default; the natural order 1 and the fragment order 0 the same bits) */
+	uint32_t fitq_k_order;
+	/* --fitq_decode_two_blocks (default on), fitq_k_order the lane stream: its decode products at two blocks a
+	 * multiprocessor (exl3_tc_entries.two_blocks, _i8x2r_b2: the passes rolled, 128 registers); the same bits */
+	bool fitq_two_blocks;
+	/* --fitq_decode_pointer_passes (default on), fitq_two_blocks: the products' passes at running pointers
+	 * (exl3_tc_entries.pointer_passes, _i8x2r_b2p); the same bits */
+	bool fitq_pointer_passes;
+	/* --a4nx_decode_pointer_steps (default on), tc_form I8X2 on an A4NX layer: the decode products' ring steps two
+	 * a turn at running pointers (exl3_tc_entries.pointer_passes, _i8x2p); the same bits */
+	bool a4nx_pointer_steps;
+	/* --fitq_shared_operand_rows (default on), tc_form I8X2 at a lane k order on a FITQ layer: the load compares
+	 * the layer's routed gate and up suh (ds41f_plan.exl3_shared_suh) and, where all match, its decode calls take
+	 * one gate/up operand row a row (exl3_tc_entries.shared_gate_up_rows), elsewhere one a (pair, projection); the
+	 * same bits */
+	bool fitq_shared_rows;
 	bool router_first_whole; /* default off, split_overlap's pipeline: the first half's router scores over its
 				    rows on every rank (router_scores), not a quarter each gathered: its gather's copies
 				    would share the copy engines with the second half's attention sums beside it; each
@@ -461,7 +489,8 @@ struct ds41f_tp2_stage_plan {
 	/* batch, the result card: the round table (a round a session slot) and the draft areas of verifiers 1 ..
 	   session capacity - 1 (verifier 0 takes the draft arrays), v41_batch_draft_* below */
 	struct linear_range batch_rounds, batch_drafts;
-	/* batch_draft_rows, the result card: one draft of every verifier's rows (ds41f_dspark_records.h's BATCHED):
+	/* batch_draft_rows, the result card (draft_layers or draft_shards: every rank): one draft of every verifier's
+	   rows (ds41f_dspark_records.h's BATCHED):
 	   slab blocks, views, results, Markov, collapse and logits of DS41F_BATCH_DRAFT_ROWS rows, v41_batch_rows_* */
 	struct linear_range batch_rows;
 	struct linear_range
@@ -496,6 +525,9 @@ struct ds41f_tp2_stage_plan {
 	bool vision_excluded;
 	struct linear_range
 		sampler_entry; /* 512-byte optional barrier, appended after every inherited stage area */
+	/* head_shards with --sampler_top_k_single: the top-k lists' area and its peer table (the four ranks' areas),
+	 * appended after the entry phase (sampler_shard_records.h); else empty */
+	struct linear_range sampler_top_k, sampler_top_k_peers;
 };
 
 /* A BATCH verifier's draft area (model_program.h's BATCH; positions P): its draft step area, views, results, Markov

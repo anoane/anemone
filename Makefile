@@ -32,10 +32,12 @@ STRIP := strip
 # name names (a kernel module, a test program) depend on neither its folder nor a rename. source/main.c is the
 # program, $(BUILD)/<build>/anemone; every other .c below source/ is linked into it and into every test program.
 # A <name>_test.c below tests/ holds a main and becomes the test program <name>_test; any other .c below tests/ is
-# linked into every test program. A test named <name>_card_test needs the cards: `make tests` builds it and
+# linked into every test program, but below tests/tools/convert/: the converters' tests, which alone link those and the
+# converters' C files (Encoder libraries). A test named <name>_card_test needs the cards: `make tests` builds it and
 # `make card_tests` runs it. tests/check_cases/ holds the checks' own cases, which these lists leave out.
 BUILD ?= build
 CASES := tests/check_cases
+ENCODER_TESTS := tests/tools/convert
 find_files = $(sort $(foreach entry,$(wildcard $(1)/*),$(call find_files,$(entry),$(2)) $(filter $(2),$(entry))))
 include tools/build/link_order.mk
 # a file's key: the basename it had before a rename (tools/build/link_order.mk), else its own, then '!', which sorts
@@ -73,9 +75,18 @@ MODEL_QUALITY_CASES := $(foreach model,$(MODELS),$(MODEL_QUALITY_CASES_$(model))
 TEST_PROGRAM_SOURCES := $(call by_name,$(call in_build,$(filter-out $(CASES)/%,$(call find_files,tests,%_test.c))) \
     $(foreach folder,$(MODEL_TEST_DIRECTORIES),$(call find_files,$(folder),%_test.c)))
 TEST_SUPPORT_SOURCES := $(call by_name,$(call in_build,$(filter-out $(TEST_PROGRAM_SOURCES) $(CASES)/% \
-    $(MODEL_QUALITY_CASES),\
+    $(MODEL_QUALITY_CASES) $(ENCODER_TESTS)/%,\
     $(call find_files,tests,%.c))))
 KERNEL_SOURCES := $(call by_name,$(call in_build,$(call find_files,source,%.cu)))
+# The converters' code (tools/convert/, `make encoders`): its headers, C files (the CPU references) and CUDA files,
+# checked as the engine's: lint takes the three, header_check the headers, analysis the C files and headers (as the
+# engine's own kernel files, the CUDA ones are not analysed). Their tests: those below ENCODER_TESTS, with the
+# folder's other .c files.
+ENCODER_HEADERS := $(sort $(wildcard tools/convert/*.h))
+ENCODER_C_SOURCES := $(sort $(wildcard tools/convert/*.c))
+ENCODER_CODE_FILES := $(ENCODER_HEADERS) $(ENCODER_C_SOURCES) $(sort $(wildcard tools/convert/*.cu))
+ENCODER_TEST_SOURCES := $(filter $(ENCODER_TESTS)/%,$(TEST_PROGRAM_SOURCES))
+ENCODER_TEST_SUPPORT_SOURCES := $(filter-out $(ENCODER_TEST_SOURCES),$(call find_files,$(ENCODER_TESTS),%.c))
 # The models of MODELS as one C list (tools/build/write_model_list.sh: <prefix>_model_entry each, in MODELS' order),
 # and their PROMPT_FORMATS and PRETOKENIZERS as two more, linked into every program as the kernel table is:
 # models/model_registry.h, models/model_prompt.h and engine/input/tokenizer/tokenizer.h read them. One file for the
@@ -107,10 +118,11 @@ WARNINGS := -Wall -Wextra -Wpedantic -Wconversion -Wdouble-promotion -Wshadow -W
 # Linux is the only platform: direct reads and what the kernel tells about a drive are behind this level.
 SYSTEM_LEVEL := -D_GNU_SOURCE
 # The include roots: an engine header is spelled from source/ (engine/runtime/step/step.h), a generated table from
-# generated/, and in a test's object a test header from tests/ (support/step_fixture.h); a header beside its
-# includer is spelled bare. -isystem: the CUDA driver interface, a C header that only backend_cuda.c includes.
+# generated/, and in a test's object a test header from tests/ (support/step_fixture.h) or a converter's from
+# tools/convert/ (fitq_trellis.h); a header beside its includer is spelled bare. -isystem: the CUDA driver interface, a
+# C header that only backend_cuda.c includes.
 INCLUDE_FLAGS := -iquote source -iquote generated -isystem $(CUDA_DIRECTORY)/include
-TEST_INCLUDE_FLAGS := -iquote tests
+TEST_INCLUDE_FLAGS := -iquote tests -iquote tools/convert
 # -ffp-contract=off: a result never depends on what the compiler chose to fuse. A fused multiply-add is written
 # fma() where it is wanted.
 COMMON_FLAGS := -std=c11 $(SYSTEM_LEVEL) $(INCLUDE_FLAGS) -march=$(HOST_ARCHITECTURE) -ffp-contract=off -pthread \
@@ -204,11 +216,15 @@ $(BUILD)/$(1)/$(basename $(notdir $(2))): $(BUILD)/$(1)/$(2:.c=.o) $$(ENGINE_OBJ
 endef
 $(foreach build_type,$(BUILD_TYPES),$(foreach test,$(TEST_PROGRAM_SOURCES),\
     $(eval $(call TEST_PROGRAM_RULE,$(build_type),$(test)))))
+# A converter's test links its folder's other .c files and the converters' C files as well.
+$(foreach build_type,$(BUILD_TYPES),$(foreach test,$(ENCODER_TEST_SOURCES),\
+    $(eval $(BUILD)/$(build_type)/$(basename $(notdir $(test))): \
+        $(patsubst %.c,$(BUILD)/$(build_type)/%.o,$(ENCODER_TEST_SUPPORT_SOURCES) $(ENCODER_C_SOURCES)))))
 TEST_PROGRAMS := $(foreach build_type,$(BUILD_TYPES),$(TEST_PROGRAMS_$(build_type)))
 -include $(foreach build_type,$(BUILD_TYPES),$(patsubst %.c,$(BUILD)/$(build_type)/%.d,\
     $(HOST_SOURCES) $(PROGRAM_SOURCE) $(BUILD)/$(KERNEL_SET_$(build_type))/kernel_images.c $(MODEL_LIST) \
     $(TEST_PROGRAM_SOURCES) \
-    $(TEST_SUPPORT_SOURCES) $(CANARY_SOURCE)))
+    $(TEST_SUPPORT_SOURCES) $(ENCODER_TEST_SUPPORT_SOURCES) $(ENCODER_C_SOURCES) $(CANARY_SOURCE)))
 
 # ---- Kernels ---------------------------------------------------------------------------------------------------
 # Device code only. Each .cu below source/ becomes one module per architecture, named by its file's name
@@ -315,6 +331,62 @@ kernels: $(KERNEL_MODULES)
 # wrote names sources that moved, and is never read.
 -include $(KERNEL_MODULES:=.d)
 
+# ---- Encoder libraries -----------------------------------------------------------------------------------------
+# The converters' searches and sums on the cards (tools/convert/), which their Python drives through ctypes: one
+# shared library each, $(BUILD)/encoders/lib<name>.so, for both card classes. libfitq_trellis_cuda.so: FITQ's trellis
+# and beam searches, the exact Hessians and factors (ozaki_gram) and the refit's sums (fitq_ldlq.py's --library);
+# libexl3_encode.so: the EXL3 tile quantizer; liba4nx_encode.so: the A4NX tile search. Each carries its CPU
+# reference (the normative form of its kernels). The kernels are built as their identity with the references was
+# proved on the cards: nvcc's default contraction, for the targets of sm_80 and sm_120 (the FP16 numerics of EXL3
+# take nvcc's fused products as exllamav3 does; every exact sum writes its fused multiply-adds), their spills as
+# proved (the widest searches' local arrays; the assembler's report, .report, beside each object). The references
+# are C11 without contraction (-ffp-contract=off): their sums are those the kernels write. `make encoders` builds the
+# three.
+ENCODERS := $(BUILD)/encoders
+ENCODER_LIBRARIES := fitq_trellis_cuda exl3_encode a4nx_encode
+ENCODER_SOURCES_fitq_trellis_cuda := fitq_trellis.cu fitq_beam.cu ozaki_gram.cu fitq_refit.cu ozaki_gram_reference.c \
+    fitq_refit_reference.c
+ENCODER_SOURCES_exl3_encode := exl3_encode.cu exl3_encode_reference.c
+ENCODER_SOURCES_a4nx_encode := a4nx_encode.cu a4nx_encode_reference.c
+ENCODER_TARGETS := -gencode arch=compute_80,code=sm_80 -gencode arch=compute_120,code=sm_120
+ENCODER_NVCC_FLAGS := -O3 -std=c++17 $(ENCODER_TARGETS) -Werror all-warnings \
+                      -Xcompiler -fPIC,-ffp-contract=off,-Wall,-Wextra,-Werror \
+                      -Xptxas -v
+ENCODER_C_FLAGS := -std=c11 -O3 -fPIC -ffp-contract=off $(SYSTEM_LEVEL) $(WARNINGS)
+ENCODER_LIBRARY_FILES := $(patsubst %,$(ENCODERS)/lib%.so,$(ENCODER_LIBRARIES))
+encoder_objects = $(patsubst %,$(ENCODERS)/objects/%.o,$(ENCODER_SOURCES_$(1)))
+$(ENCODERS)/objects/%.cu.o: tools/convert/%.cu Makefile
+	@mkdir -p $(dir $@)
+	$(NVCC) $(ENCODER_NVCC_FLAGS) -MMD -MP -MF $(@:.o=.d) -c $< -o $@ > $(@:.o=.report) 2>&1 || \
+	    { cat $(@:.o=.report); exit 1; }
+$(ENCODERS)/objects/%.c.o: tools/convert/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(ENCODER_C_FLAGS) $(DEPENDENCY_FLAGS) -c $< -o $@
+$(foreach library,$(ENCODER_LIBRARIES),\
+    $(eval $(ENCODERS)/lib$(library).so: $(call encoder_objects,$(library)) Makefile))
+$(ENCODER_LIBRARY_FILES):
+	$(NVCC) -shared $(ENCODER_TARGETS) $(filter %.o,$^) -o $@
+.PHONY: encoders
+encoders: $(ENCODER_LIBRARY_FILES)
+-include $(foreach library,$(ENCODER_LIBRARIES),$(patsubst %.o,%.d,$(call encoder_objects,$(library))))
+# A converter's card test (<name>_card_test below ENCODER_TESTS: the cards against the CPU references, bit for bit)
+# links the encoders' CUDA objects as well, as `make encoders` builds them, and the CUDA runtime, statically, as the
+# libraries do.
+ENCODER_CARD_TEST_PROGRAMS := $(foreach build_type,$(BUILD_TYPES),\
+    $(patsubst %.c,$(BUILD)/$(build_type)/%,$(notdir $(filter %_card_test.c,$(ENCODER_TEST_SOURCES)))))
+ENCODER_CUDA_OBJECTS := $(patsubst tools/convert/%.cu,$(ENCODERS)/objects/%.cu.o,$(sort $(wildcard tools/convert/*.cu)))
+$(ENCODER_CARD_TEST_PROGRAMS): $(ENCODER_CUDA_OBJECTS)
+$(ENCODER_CARD_TEST_PROGRAMS): private LIBRARIES += -L$(CUDA_DIRECTORY)/lib64 -lcudart_static -lstdc++ -ldl -lrt \
+    -lpthread
+# The converters' host tests (ENCODER_TESTS) compare the CPU references' outputs with tools/convert/fixtures/ (a file
+# an encoder, a SHA-256 a case: encoder_fixture.h) in the four builds; `make encoder_fixtures` writes the fixtures,
+# each host test of the release build run with --write.
+.PHONY: encoder_fixtures
+encoder_fixtures: $(foreach test,$(filter-out %_card_test.c,$(ENCODER_TEST_SOURCES)),\
+    $(BUILD)/release/$(basename $(notdir $(test))))
+	@mkdir -p tools/convert/fixtures
+	@set -e; for test_program in $^; do $$test_program --write; done
+
 # ---- The compile-time firewall ------------------------------------------------------------------------------
 # A model's objects (host, test and tool, below its folders) and its kernel modules (named by its prefix) define its
 # unit macro; so do its guests' objects, modules and quality case programs. Private: a guest program's prerequisites
@@ -373,8 +445,8 @@ HEADER_CHECK_TARGETS := $(addprefix header_check_,$(SWITCH_COMBINATIONS))
 .PHONY: $(HEADER_CHECK_TARGETS)
 header_check: $(HEADER_CHECK_TARGETS)
 $(HEADER_CHECK_TARGETS): header_check_%:
-	@echo "header_check ($*): $(words $(HEADERS)) headers, each compiled alone"
-	@set -e; for header in $(HEADERS); do unit=; case $$header in $(UNIT_HEADER_CASES) esac; \
+	@echo "header_check ($*): $(words $(HEADERS) $(ENCODER_HEADERS)) headers, each compiled alone"
+	@set -e; for header in $(HEADERS) $(ENCODER_HEADERS); do unit=; case $$header in $(UNIT_HEADER_CASES) esac; \
 	    $(HEADER_ALONE) $(HOOKS_$*) $$unit $$header; done
 
 tests: host_tests

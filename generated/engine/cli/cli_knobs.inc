@@ -8,7 +8,7 @@ static const struct knob_help cli_knobs[] = {
 	{ "--version",
 	  "  values: standalone flag\n"
 	  "  default: absent\n"
-	  "  meaning: Print v0.0.10-beta, author attribution and the existing license identifier, then "
+	  "  meaning: Print v0.0.11-beta, author attribution and the existing license identifier, then "
 	  "exit without loading a model.\n"
 	  "  commands: standalone\n"
 	  "  placement/recipe: no model, weights or cards\n"
@@ -490,6 +490,29 @@ static const struct knob_help cli_knobs[] = {
 	  "without the exchange's deadline trap that stopped 0 at its first request, and the 8 "
 	  "single-session texts equal the same executable's with every step graph kept (40 sessions, "
 	  "--card_memory_kept_free_mib=1024), 8 of 8.\n" },
+	{ "--tp_pipeline_timer_slack",
+	  "  values: 0..1\n"
+	  "  default: 1\n"
+	  "  meaning: Let the TP group coordinator (THIN at --pipeline_steps 2 or more) and "
+	  "--tp_pipeline_overlap's workers sleep with the card workers' 1 us timer slack; 0 keeps the "
+	  "process's 50 us.\n"
+	  "  commands: load, generate, serve\n"
+	  "  placement/recipe: TP placements at --pipeline_steps 2 or more (TP4_FITQ's single and balanced"
+	  " rows; --tp_pipeline_overlap's TP4_PRO workers, unmeasured there); inert in BATCH, at depth 1 "
+	  "and on PP (its card workers always had 1 us)\n"
+	  "  exactness: same bits (the same launches; only when a poll's sleep ends)\n"
+	  "  gates: G0; T\n"
+	  "  interactions: The default on every axis; 0 is the fallback. Axis mapping: focus; every focus "
+	  "value on every split gives the default 1 (decode and the first token both measured no worse), "
+	  "so no axis set inserts it. A coordinator polling a card's wait with the process's slack can see"
+	  " a step's end up to 50 us late.\n"
+	  "  measured effect/source: source/engine/runtime/step/step_pipeline.c (group_worker, "
+	  "overlap_worker), step.h's group slack. 7 Dec 2026, TP4_FITQ on the LDLQ-encoded map, "
+	  "--concurrency=single (THIN, --pipeline_steps=2, --wide_rows=2048) at 65,536 tokens, C1 over 3 "
+	  "fixed Fraser T=0 nonces, ABBA (0, 1, 1, 0) in one run: 268.60 -> 268.98 tok/s (17.575 -> 17.554"
+	  " ms/step, 4.72 tokens/step both), the first token 1405.9 -> 1402.5 ms; each nonce as fast or "
+	  "faster with 1 (275.7/276.1 -> 276.2/276.2, 267.1/267.5 -> 267.7/267.8, 262.4/262.8 -> "
+	  "263.0/263.0 tok/s); texts identical.\n" },
 	{ "--batch_rows",
 	  "  values: 1..64; comma list, at most8\n"
 	  "  default: none (THIN)\n"
@@ -677,6 +700,23 @@ static const struct knob_help cli_knobs[] = {
 	  "named implementation path.\n"
 	  "  measured effect/source: source/engine/cli/cli_options.c; Unmeasured isolated effect. Source "
 	  "implementation/CLI contract only.\n" },
+	{ "--draft_lone_fixed",
+	  "  values: 0..1\n"
+	  "  default: 1\n"
+	  "  meaning: While one session's command is live, draft at the fixed depth where several sessions"
+	  " chose the rate objective (the one-session default); 0 keeps the rate objective.\n"
+	  "  commands: generate, serve\n"
+	  "  placement/recipe: the splits whose several sessions take the rate objective (TP4_EXL3, "
+	  "TP4_A4NX) on thin steps, without --draft_policy; ignored on BATCH and elsewhere\n"
+	  "  exactness: draft-only with target-bit invariance across verification widths/forms; "
+	  "conditional sum order otherwise\n"
+	  "  gates: G0; D\n"
+	  "  interactions: Read at each step's make-up: an arriving command takes the next step; prefill "
+	  "never waits on it.\n"
+	  "  measured effect/source: source/engine/cli/cli_options.c draft_lone_fixed_applied, "
+	  "source/engine/runtime/scheduler/scheduler_flights.c lone_session. TP4_A4NX 2.2 bpw 64K x 8 "
+	  "thin, 6 Dec 2026: Fraser C1 273.2 tok/s, 4.70 tokens a step (0: 248.1, 3.76); C8 214.4 in all "
+	  "(0: 216.4, within its batches' spread); T=0 texts equal 10/10 (the A4NX maps' validation run).\n" },
 	{ "--chunks_in_flight",
 	  "  values: 1..8\n"
 	  "  default: 1\n"
@@ -799,8 +839,8 @@ static const struct knob_help cli_knobs[] = {
 	  "requests1024/1/waiters0/order2. Other explicit policies remain selectable.\n"
 	  "  measured effect/source: Gxp31 waiter512/4:0.470s max content gap, worst TTFT ratio1.07907 "
 	  "including all three arrivals; C8 E2E368.24tok/s. Fixed1024/1/waiters0 selected with "
-	  "ratio1.07868 and pilot C8 E2E373.41. These are joint policies, not an isolated waiter gain "
-	  "(packet R&D log, 5 Nov 2026 19:14).\n" },
+	  "ratio1.07868 and pilot C8 E2E373.41. These are joint policies, not an isolated waiter gain (R&D"
+	  " log, 5 Nov 2026 19:14).\n" },
 	{ "--prefill_decode_rounds",
 	  "  values: 1..64\n"
 	  "  default: 1\n"
@@ -814,7 +854,7 @@ static const struct knob_help cli_knobs[] = {
 	  "restores rounds1/waiters0/order0 unless overridden.\n"
 	  "  measured effect/source: Gxp33 fixed1024/1:0.477757s maximum gap, together short/long "
 	  "TTFT3.92157/15.38475s, short post-first completion7.76530s. Gxp26 actual default:0.476522s gap;"
-	  " refs/mixed/decode identity pass. Joint-policy scope (packet R&D log, 5 Nov 2026 19:14).\n" },
+	  " refs/mixed/decode identity pass. Joint-policy scope (R&D log, 5 Nov 2026 19:14).\n" },
 	{ "--prefill_chunk_rows",
 	  "  values: parser0..4096; nonzero multiple256 and <=wide_rows; measured scope<=2048\n"
 	  "  default: 0\n"
@@ -827,8 +867,8 @@ static const struct knob_help cli_knobs[] = {
 	  "  interactions: Requires chunks_in_flight1, prefill_fast_plan0; reject with P exact reuse until"
 	  " combined proof.\n"
 	  "  measured effect/source: Fixed-cap solo references pass. M7d86c45 default passes three "
-	  "reference fixtures and15/15mixed texts; this is not blanket proof of every cap/placement "
-	  "(packet R&D log, 5 Nov 2026 19:14).\n" },
+	  "reference fixtures and15/15mixed texts; this is not blanket proof of every cap/placement (R&D "
+	  "log, 5 Nov 2026 19:14).\n" },
 	{ "--prefill_decode_rows",
 	  "  values: parser0..4096; nonzero multiple256 and <=wide_rows; measured scope<=2048\n"
 	  "  default: auto:1024 only for qualified BATCH serve;0 otherwise\n"
@@ -844,8 +884,7 @@ static const struct knob_help cli_knobs[] = {
 	  "  measured effect/source: M7d86c45/gxp26 actual default1024/1/waiters0/order2:0.476522s gap; "
 	  "Fraser C1/C4/C8 TTFT1569.6/4106.4/7631.6ms; aggregate E2E205.09/317.50/373.37tok/s versus old "
 	  "order2 C4/C8 320.79/384.30. Both reference widths,15/15mixed and141/141decode pairs pass; "
-	  "THIN/generate unchanged. Joint policy, not an isolated cap gain (packet R&D log, 5 Nov 2026 "
-	  "19:14).\n" },
+	  "THIN/generate unchanged. Joint policy, not an isolated cap gain (R&D log, 5 Nov 2026 19:14).\n" },
 	{ "--prefill_cone_skip",
 	  "  values: 0 none;1 dead decoder core/MoE/wide trunk;2 last-row cone;3 mode1 with every trunk\n"
 	  "  default: 1\n"
@@ -1077,7 +1116,10 @@ static const struct knob_help cli_knobs[] = {
 	  "count up to 8, and a count above 8 is refused (original BATCH: exactly 8). A "
 	  "concurrency=balanced TP4_EXL3 serve whose thin fit resolves at most 8 sessions runs again, "
 	  "before any weight loads, with concurrency=multiple's BATCH set, which serves as many as it fits"
-	  " where that is at least the thin count and 2.\n"
+	  " where that is at least the thin count and 2; an explicit count from 2 to 8 that thin steps do "
+	  "not hold runs again with that set where its fit holds the count (its fallback knobs too, e.g. "
+	  "TP4_A4NX at 8 x 65,536 on a4nx30: thin 5, BATCH with --tp_draft_layers=0 8), and only where "
+	  "neither does is it refused, with a line naming the best fit (its sessions and route).\n"
 	  "  commands: serve\n"
 	  "  placement/recipe: all placements/recipes\n"
 	  "  exactness: same bits\n"
@@ -1678,23 +1720,26 @@ static const struct knob_help cli_knobs[] = {
 	  "  gates: G0\n"
 	  "  interactions: Explicit exact refuses relaxed CMP order; relaxed/fast default to relaxed CMP "
 	  "order only for PP5. TP placements retain reference CMP order and refuse explicit relaxed. Exact"
-	  " is admitted only for PP5, TP4_PRO and TP4_EXL3.\n"
+	  " is admitted only for PP5, PP5_A4NX, TP4_PRO and TP4_EXL3.\n"
 	  "  measured effect/source: source/engine/cli/cli_policy.c; the R&D pipeline notes of 5 Nov 2026."
 	  " Unmeasured isolated effect.\n" },
 	{ "--placement",
-	  "  values: pp5 / tp4_pro / tp4_exl3 / tp4_a4nx / tp2_pp2_pro / tp2_single_single_pro\n"
+	  "  values: pp5 / tp4_pro / tp4_exl3 / tp4_a4nx / tp4_fitq / pp5_a4nx / tp2_pp2_pro / "
+	  "tp2_single_single_pro\n"
 	  "  default: pp5\n"
 	  "  meaning: Choose prepared weight/state placement.\n"
 	  "  commands: load, generate, serve\n"
 	  "  placement/recipe: all placements/recipes\n"
-	  "  exactness: sum order; tp4_a4nx lossy (its A4NX map, I8X2 decode operands)\n"
+	  "  exactness: sum order; tp4_a4nx, tp4_fitq and pp5_a4nx lossy (their A4NX or FITQ maps, I8X2 "
+	  "decode operands)\n"
 	  "  gates: G0\n"
-	  "  interactions: tp5 parses in policy helper but is refused by admission. PP5 permits layout; TP"
-	  " layouts refuse it. Native PRO output depends on its layers. tp4_a4nx (v0.0.10-beta): "
-	  "tp4_exl3's engine, recipes and auto-batching on an A4NX map only (a map without A4NX matrices "
-	  "refused), the map's choice its opt-in (no --exl3_unrated_map), --exl3_tc_form=1 its default, "
-	  "--model_dir's default map a4nx.exl3map, no exact reference; golden 435 at R=6 with FP16 "
-	  "operands: top-1 93.89 %, NLL 0.169101, PPL 1.0996x of exact (2.9 bpw map: 96.20 %, 1.0446x).\n"
+	  "  interactions: tp5 parses in policy helper but is refused by admission. PP5 and PP5_A4NX "
+	  "permit layout; TP layouts refuse it. Native PRO output depends on its layers. tp4_a4nx "
+	  "(v0.0.10-beta): tp4_exl3's engine, recipes and auto-batching on an A4NX map only (a map without"
+	  " A4NX matrices refused), the map's choice its opt-in (no --exl3_unrated_map), --exl3_tc_form=1 "
+	  "its default, --model_dir's default map a4nx.exl3map, no exact reference; golden 435 at R=6 with"
+	  " FP16 operands: top-1 93.89 %, NLL 0.169101, PPL 1.0996x of exact (2.9 bpw map: 96.20 %, "
+	  "1.0446x).\n"
 	  "  measured effect/source: source/engine/cli/cli_policy.c; COMPARISON_MATRIX.md recipe epochs; "
 	  "no isolated effect.\n" },
 	{ "--weights",
@@ -1992,19 +2037,63 @@ static const struct knob_help cli_knobs[] = {
 	  "  measured effect/source: B3 (16 Nov 2026): source/engine/cli/cli_golden_capture.c, "
 	  "tests/engine/cli/cli_golden_capture_test.c and parse_refusal_test.c; no isolated cost measured "
 	  "(capture only).\n" },
+	{ "--capture_store",
+	  "  values: logits, scores or topk64\n"
+	  "  default: logits\n"
+	  "  meaning: What each case keeps. logits: logits.f32, the head's F32 rows. topk64: topk64.bin in"
+	  " golden_score.py's compact layout (each position's top 64 tokens and log probabilities, "
+	  "logsumexp, the scored token's log probability, the top-1 margin, the tail), reduced on the "
+	  "cards that hold the head's parts and combined in double on the host. scores: scores.bin, each "
+	  "position's KL against --capture_reference's compact row (its top 64 and tail bucket), the "
+	  "scored token's NLL, logsumexp and both top 1s, with kl_sum, nll_sum and top1_equal in "
+	  "cases.jsonl. topk64 and scores write no logits.\n"
+	  "  commands: capture only\n"
+	  "  placement/recipe: capture [generate's options and axis flags] --capture_golden=ROOT "
+	  "--capture_cases=KEYS --capture_out=OUT [--capture_store=scores --capture_reference=REF] TABLES "
+	  "PACK, or --model_dir=FOLDER; every split and map generate takes, one session\n"
+	  "  exactness: same bits (output only: the cards reduce the landed rows after the step)\n"
+	  "  gates: logits, scores or topk64; once; scores with --capture_reference and --capture_rows "
+	  "below the thin program's rows, --rows (the scorer's input goes to a row the step did not land)\n"
+	  "  interactions: metadata.json names the store and holds its file's SHA-256 (logits_sha256 "
+	  "null).\n"
+	  "  measured effect/source: FITQ dev-set scoring (7 Dec 2026): "
+	  "source/engine/library/sampling/kernel_capture_score.cu, source/engine/cli/cli_capture_score.c "
+	  "and cli_golden_capture.c, tests/engine/cli/cli_capture_score_test.c, cli_golden_capture_test.c,"
+	  " parse_refusal_test.c and tests/engine/library/sampling/capture_score_card_test.c; positions "
+	  "per second measured in the golden 435 validation run.\n" },
+	{ "--capture_reference",
+	  "  values: folder path\n"
+	  "  default: none\n"
+	  "  meaning: The compact reference the scores are taken against: REF/cases/<set>/<id>/topk64.bin "
+	  "(a topk64 capture's, or golden_score.py's), read and checked as read_compact checks it, with "
+	  "prompt_ids.json and token_ids.json the case's.\n"
+	  "  commands: capture only\n"
+	  "  placement/recipe: capture [generate's options and axis flags] --capture_golden=ROOT "
+	  "--capture_cases=KEYS --capture_out=OUT [--capture_store=scores --capture_reference=REF] TABLES "
+	  "PACK, or --model_dir=FOLDER; every split and map generate takes, one session\n"
+	  "  exactness: same bits (output only)\n"
+	  "  gates: with --capture_store=scores only; a nonempty path; once; each case's topk64.bin of all"
+	  " its positions before the first card\n"
+	  "  interactions: Its SHA-256 in each case's metadata.json and cases.jsonl line "
+	  "(reference_sha256).\n"
+	  "  measured effect/source: FITQ dev-set scoring (7 Dec 2026): "
+	  "source/engine/library/sampling/kernel_capture_score.cu, source/engine/cli/cli_capture_score.c "
+	  "and cli_golden_capture.c, tests/engine/cli/cli_capture_score_test.c, cli_golden_capture_test.c,"
+	  " parse_refusal_test.c and tests/engine/library/sampling/capture_score_card_test.c; positions "
+	  "per second measured in the golden 435 validation run.\n" },
 	{ "--layout",
 	  "  values: <=4096-byte statements joined by semicolon+space: <units>: card <c> or experts kept: "
 	  "<units>: <n>\n"
 	  "  default: automatic fill\n"
-	  "  meaning: Override PP5 unit placement.\n"
+	  "  meaning: Override the pipeline splits' (PP5, PP5_A4NX) unit placement.\n"
 	  "  commands: load, generate, serve\n"
 	  "  placement/recipe: all placements/recipes\n"
 	  "  exactness: sum order\n"
 	  "  gates: G0\n"
-	  "  interactions: PP5 only. Units are embedding/vision/head/draft head or layers a..b, c (up to16"
-	  " ranges/statement); exact spaces required. Each stage must be assigned once, ranges must exist "
-	  "in order, card indices and kept counts must fit, and card budgets may not be exceeded "
-	  "(placement.h:16..35).\n"
+	  "  interactions: PP5 and PP5_A4NX only. Units are embedding/vision/head/draft head or layers "
+	  "a..b, c (up to16 ranges/statement); exact spaces required. Each stage must be assigned once, "
+	  "ranges must exist in order, card indices and kept counts must fit, and card budgets may not be "
+	  "exceeded (placement.h:16..35).\n"
 	  "  measured effect/source: source/engine/cli/cli_options.c custom parser and named "
 	  "implementation gates. Unmeasured isolated effect.\n" },
 	{ "--live_stats_format",
@@ -2602,7 +2691,7 @@ static const struct knob_help cli_knobs[] = {
 	  "options. Preserve the dedicated help when merging topic routing.\n"
 	  "  measured effect/source: M7d86c45/xp04: all required reference/boot/mixed/decode gates pass; "
 	  "table retains scoped pilot tradeoffs and final default. M12qualified BATCH1024 only; S "
-	  "qualification independent (packet R&D log, 5 Nov 2026 19:14).\n" },
+	  "qualification independent (R&D log, 5 Nov 2026 19:14).\n" },
 	{ "--prefill_prefix_stable",
 	  "  values: 0 or1\n"
 	  "  default: 0\n"

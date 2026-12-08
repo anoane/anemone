@@ -225,6 +225,30 @@ bool batch_serving(void)
 	       (model_options()->batch_selected(&values) || batch_rows[0] != 0);
 }
 
+/* cli_state.h */
+uint32_t batch_oracle_taken(const int64_t held[ORACLES], uint32_t sessions)
+{
+	uint32_t taken = 0;
+	while (taken < ORACLES && held[taken] < (int64_t)sessions &&
+	       !(taken == ORACLE_SET && held[ORACLE_SET] < 0))
+		taken++;
+	return taken;
+}
+
+/* cli_state.h */
+int64_t batch_oracle_best(const int64_t held[ORACLES], uint32_t thin_most,
+			  uint32_t *kind_out)
+{
+	int64_t best = thin_most;
+	*kind_out = ORACLES;
+	for (uint32_t kind = 0; kind < ORACLES; kind++)
+		if (held[kind] > best) {
+			best = held[kind];
+			*kind_out = kind;
+		}
+	return best;
+}
+
 /* The model's own BATCH, which runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (its programs'). */
 static bool batch_count_fixed(void)
 {
@@ -503,23 +527,53 @@ void sessions_fit_report(uint32_t most, uint32_t served,
 	(void)putchar('\n');
 }
 
-/* Not even one session of the context fits: refused, the context never shrunk. True (failed). */
-bool sessions_max_refused(const struct program_limits *limits)
+#define WIDE_ROWS_NARROWER \
+	1024u /* the refusal's trial: wide steps of half the default rows, whose step arrays and graphs are smaller */
+
+/* Not even one session of the context fits: refused, the context never shrunk. When the run's wide steps are wider
+ * than WIDE_ROWS_NARROWER, the same fit is tried there (the trial's plans alone see that --wide_rows) and the refusal
+ * names the sessions it holds. True (failed). */
+bool sessions_max_refused(const struct slot_fit *fit,
+			  const struct program_limits *limits)
 {
-	(void)fprintf(stderr,
-		      "session slots: max: not even one session of %" PRIu32
-		      " tokens fits the cards; the context is never shrunk "
-		      "(give a smaller --context_tokens or --session_slots)\n",
-		      limits->context_token_limit);
+	uint32_t narrower = 0;
+	if (wide_rows > WIDE_ROWS_NARROWER) {
+		const uint32_t run_wide_rows = wide_rows;
+		wide_rows = WIDE_ROWS_NARROWER;
+		struct program_limits trial = *limits;
+		trial.row_capacity = effective_row_capacity();
+		result_status refusal = STATUS_OK;
+		narrower = slots_most(fit, &trial, &refusal);
+		narrower = refusal == STATUS_OK ? narrower : 0u;
+		wide_rows = run_wide_rows;
+	}
+	if (narrower != 0)
+		(void)fprintf(
+			stderr,
+			"session slots: max: not even one session of %" PRIu32
+			" tokens fits the cards at --wide_rows=%" PRIu32
+			"; --wide_rows=%u fits %" PRIu32
+			" (narrower prefill steps); the context is never shrunk\n",
+			limits->context_token_limit, wide_rows,
+			WIDE_ROWS_NARROWER, narrower);
+	else
+		(void)fprintf(
+			stderr,
+			"session slots: max: not even one session of %" PRIu32
+			" tokens fits the cards; the context is never shrunk "
+			"(give a smaller --context_tokens or --session_slots)\n",
+			limits->context_token_limit);
 	return true;
 }
 
 /* An explicit --session_slots=N that the cards do not hold at the context: refused before any load, with the fit's
  * numbers (the most that fit at this context, the longest context of N, each card's free memory and budget); the
- * count and the context are never shrunk. True (failed). */
+ * count and the context are never shrunk. best_named: a line before it named the best fit (cli_run.c
+ * batch_auto_explicit: BATCH may hold more than thin steps, and --session_slots=max then takes BATCH), so the most
+ * at this context is thin steps' alone, not what max takes. True (failed). */
 bool sessions_refused(const struct slot_fit *fit,
 		      const struct program_limits *limits,
-		      const uint64_t *budget_bytes_of_card)
+		      const uint64_t *budget_bytes_of_card, bool best_named)
 {
 	result_status most_refusal = STATUS_OK, context_refusal = STATUS_OK;
 	const bool batch =
@@ -533,10 +587,10 @@ bool sessions_refused(const struct slot_fit *fit,
 		      limits->session_capacity, limits->context_token_limit);
 	if (!batch)
 		(void)fprintf(
-			stderr,
-			"; at this context %" PRIu32
-			" fit (--session_slots=max, the default, takes them)",
-			most);
+			stderr, "; at this context %" PRIu32 " fit%s", most,
+			best_named ?
+				" with thin steps" :
+				" (--session_slots=max, the default, takes them)");
 	if (context != 0)
 		(void)fprintf(stderr,
 			      "; %" PRIu32

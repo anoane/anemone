@@ -217,6 +217,24 @@ MUST_CHECK static result_status state_dump(enum model_state_dump what,
 			       CARD_WAIT_LIMIT_NANOSECONDS, what, path, stderr);
 }
 
+/* DIAG_MOE_STATS=path (generate, capture, serve): the routed experts' prefill sums from zero behind the engine's
+ * start, then to path behind the generation or the served requests (state_dump's MODEL_DUMP_MOE_STATS) */
+static bool moe_stats_failed(bool write)
+{
+	const char *const path = getenv("DIAG_MOE_STATS");
+	return path != NULL &&
+	       step_failed(write ? "write the MoE stats" : "zero the MoE stats",
+			   state_dump(MODEL_DUMP_MOE_STATS,
+				      write ? path : NULL));
+}
+
+/* serve's mid-serve dump (DIAG_MOE_STATS, SIGUSR1: cli_serve.c), at the engine's idle point: the sums and rows so far
+ * to path and path.layer<l> as behind the requests, then zeroed */
+result_status moe_stats_written(const char *path)
+{
+	return state_dump(MODEL_DUMP_MOE_STATS, path);
+}
+
 #define BATCH_AUTO_EXECUTABLE \
 	"/proc/self/exe" /* the rerun's program: this one, whatever path started it */
 #define BATCH_AUTO_WORD_BYTES 64u /* "batch:N:PID" */
@@ -226,24 +244,43 @@ MUST_CHECK static result_status state_dump(enum model_state_dump what,
  * pristine: each expands and parses the command with the split's BATCH set (axis_batch_oracle), one at
  * AXIS_BATCH_WIDE_SETTING's rows and one at the set's own, runs this program's own steps up to the TP fit with the
  * cards the parent describes (through a pipe: a child opens no card and no socket and writes to no output of the
- * parent's) and writes the most sessions BATCH holds. The parent, once its thin fit resolved, reruns with BATCH (an
- * exec) only where an oracle says BATCH holds at least max(thin, 2), at the wide rows where those hold them: a start
- * BATCH cannot widen stays in this process. A child whose BATCH expansion or parse is refused answers 0 (BATCH holds
- * none: thin steps, no rerun). A late, failed or crashed oracle leaves today's path (the exec at the set's rows, then
- * the BATCH floor's fallback), and a line says so. --- */
+ * parent's) and writes the most sessions BATCH holds (at an explicit count it does not hold: the most it does). Where
+ * the row has fallback knobs the user's words leave to it (struct axis_choice batch_fallback, a TP4_FITQ BATCH's
+ * --tp_draft_shards=0), two more children fit the set with them, at the same two rows. The parent, once its thin fit
+ * resolved, reruns with BATCH (an exec) only where an oracle says BATCH holds at least max(thin, 2): at the wide rows
+ * where those hold them, else the set's, else with the fallback knobs (wide rows first) where the set alone holds
+ * fewer: a start BATCH cannot widen stays in this process. An explicit count thin steps do not hold takes the same
+ * order, the count as its floor, before its refusal (batch_auto_explicit). A child whose BATCH expansion or parse is
+ * refused answers 0 (BATCH holds none: thin steps, no rerun). A late, failed or crashed oracle of the set leaves
+ * today's path (the exec at the set's rows, then the BATCH floor's fallback), and a line says so. --- */
 #define BATCH_ORACLE_SLACK_SECONDS \
 	10.0 /* the parent's wait for an answer past its own time from the fork to its thin fit */
 #define ORACLE_STATUS_LINE_BYTES 256u /* a line of /proc/self/status */
 #define ORACLE_DECIMAL_BASE 10
 #define ORACLE_PIPE_ENDS 2 /* a pipe's read and write ends */
 #define ORACLE_MS_PER_SECOND 1000.0
-enum oracle_kind { ORACLE_WIDE, ORACLE_SET, ORACLES };
+#define ORACLE_LINE_BYTES \
+	96u /* a line's part naming the fallback oracles' answers */
+/* each oracle's rerun word and route (cli_state.h enum oracle_kind) */
+static const char *const rerun_words[ORACLES] = {
+	AXIS_BATCH_AUTO_BATCH_WIDE, AXIS_BATCH_AUTO_BATCH,
+	AXIS_BATCH_AUTO_BATCH_FALLBACK_WIDE, AXIS_BATCH_AUTO_BATCH_FALLBACK
+};
+static const char *const oracle_routes[ORACLES] = {
+	"BATCH (concurrency=multiple's set) at --wide_rows=2048",
+	"BATCH (concurrency=multiple's set)",
+	"BATCH (concurrency=multiple's set) with its fallback knobs at --wide_rows=2048",
+	"BATCH (concurrency=multiple's set) with its fallback knobs"
+};
 struct batch_oracle {
 	pid_t pid; /* the child (parent side), else 0 */
 	int cards_fd,
 		answer_fd; /* the cards' pipe end and the answer's, each side its own */
 };
-static struct batch_oracle oracles[ORACLES] = { { 0, -1, -1 }, { 0, -1, -1 } };
+static struct batch_oracle oracles[ORACLES] = { { 0, -1, -1 },
+						{ 0, -1, -1 },
+						{ 0, -1, -1 },
+						{ 0, -1, -1 } };
 static struct batch_oracle oracle_self = {
 	0, -1, -1
 }; /* in a child: its own pipe ends */
@@ -318,7 +355,10 @@ static bool oracle_fork(enum oracle_kind kind, int argument_count,
 		oracle_is_child = true;
 		oracle_self =
 			(struct batch_oracle){ 0, cards_pipe[0], answer[1] };
-		axis_batch_oracle(kind == ORACLE_WIDE);
+		axis_batch_oracle(kind == ORACLE_WIDE ||
+					  kind == ORACLE_FALLBACK_WIDE,
+				  kind == ORACLE_FALLBACK_WIDE ||
+					  kind == ORACLE_FALLBACK);
 		struct axis_arguments_record batch = { 0 };
 		/* a refused BATCH set (its expansion or a refusal before the fit) holds none */
 		if (!axis_expand(argument_count, arguments, &batch) ||
@@ -350,7 +390,9 @@ void batch_oracle_start(int argument_count, char **arguments,
 	(void)fflush(stderr);
 	oracle_started = monotonic_seconds();
 	bool started = one_thread;
-	for (uint32_t kind = 0; started && kind < ORACLES; kind++)
+	const uint32_t kinds = thin->batch_fallback ? ORACLES :
+						      ORACLE_FALLBACK_WIDE;
+	for (uint32_t kind = 0; started && kind < kinds; kind++)
 		started = oracle_fork((enum oracle_kind)kind, argument_count,
 				      arguments);
 	if (!started)
@@ -461,6 +503,19 @@ static void batch_auto_rerun(const struct axis_arguments_record *axis_arguments,
 		strerror(errno));
 }
 
+/* The fallback oracles' answers, as a line's part ("" where neither answered) */
+static void fallback_held_text(const int64_t held[ORACLES],
+			       char text[ORACLE_LINE_BYTES])
+{
+	text[0] = '\0';
+	if (held[ORACLE_FALLBACK] >= 0 || held[ORACLE_FALLBACK_WIDE] >= 0)
+		(void)snprintf(text, ORACLE_LINE_BYTES,
+			       "; with its fallback knobs %" PRId64 ", %" PRId64
+			       " at --wide_rows=2048",
+			       held[ORACLE_FALLBACK],
+			       held[ORACLE_FALLBACK_WIDE]);
+}
+
 /* A concurrency=balanced serve's first run, once its thin fit resolved sessions (cli_axes.c batch_auto): up to its
  * split's multiple row's most (TP4_EXL3 BATCH's 8), the command runs again with that row's BATCH set, which then serves
  * as many sessions as it fits (the owner's rule), at least the thin fit's and 2 (batch_auto_floor); more than BATCH
@@ -477,44 +532,100 @@ batch_auto_after_fit(const struct axis_arguments_record *axis_arguments,
 	const uint32_t floor = sessions > AXIS_BATCH_AUTO_LEAST_SESSIONS ?
 				       sessions :
 				       AXIS_BATCH_AUTO_LEAST_SESSIONS;
-	/* the BATCH fit oracles' answers: at the wide rows where they hold the floor, else the set's; under the floor
-	 * at both, thin steps here and no rerun */
+	/* the BATCH fit oracles' answers: the first that holds the floor, the wide rows before the set's and the set
+	 * alone before its fallback knobs; the set's rows where its oracle gave no answer; none: thin steps here and no
+	 * rerun */
 	int64_t held[ORACLES];
 	oracle_answers_read(true, held);
-	const bool wide = held[ORACLE_WIDE] >= (int64_t)floor;
-	if (!wide && held[ORACLE_SET] >= 0 &&
-	    held[ORACLE_SET] < (int64_t)floor) {
+	const uint32_t taken = batch_oracle_taken(held, floor);
+	char fallback_held[ORACLE_LINE_BYTES];
+	fallback_held_text(held, fallback_held);
+	if (taken == ORACLES) {
 		(void)printf(
 			"concurrency=balanced: %" PRIu32
 			" session(s) fit with thin steps; BATCH holds %" PRId64
 			" (its fit oracle, %" PRId64
-			" at --wide_rows=2048), under its floor of %" PRIu32
+			" at --wide_rows=2048%s), under its floor of %" PRIu32
 			": thin steps, no rerun\n",
-			sessions, held[ORACLE_SET], held[ORACLE_WIDE], floor);
+			sessions, held[ORACLE_SET], held[ORACLE_WIDE],
+			fallback_held, floor);
 		return;
 	}
-	if (!wide && held[ORACLE_SET] < 0)
+	if (taken == ORACLE_SET && held[ORACLE_SET] < 0)
 		(void)printf(
 			"concurrency=balanced: no answer from the BATCH fit oracle: the command runs again with "
 			"BATCH, which runs thin steps again below its floor\n");
 	(void)printf(
 		"concurrency=balanced: %" PRIu32
 		" session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's "
-		"set%s) steps them together: the command runs again with it, to serve as many as BATCH fits (at least "
-		"%" PRIu32 "; its fit oracle: %" PRId64 ", %" PRId64
-		" at --wide_rows=2048)\n",
-		sessions, wide ? ", at --wide_rows=2048" : "", floor,
-		held[ORACLE_SET], held[ORACLE_WIDE]);
-	batch_auto_rerun(axis_arguments,
-			 wide ? AXIS_BATCH_AUTO_BATCH_WIDE :
-				AXIS_BATCH_AUTO_BATCH,
-			 floor);
+		"set%s%s) steps them together: the command runs again with it, to serve as many as BATCH fits (at "
+		"least %" PRIu32 "; its fit oracle: %" PRId64 ", %" PRId64
+		" at --wide_rows=2048%s)\n",
+		sessions,
+		taken == ORACLE_WIDE || taken == ORACLE_FALLBACK_WIDE ?
+			", at --wide_rows=2048" :
+			"",
+		taken >= ORACLE_FALLBACK_WIDE ?
+			", with its fallback knobs (the set alone holds fewer)" :
+			"",
+		floor, held[ORACLE_SET], held[ORACLE_WIDE], fallback_held);
+	batch_auto_rerun(axis_arguments, rerun_words[taken], floor);
 }
 
-/* The BATCH rerun (batch_floor: the thin fit's sessions, at least 2), once its own fit planned (planned) sessions:
- * fewer, or a refused plan, run the command again with thin steps (the first run's), so the default never serves
- * fewer sessions, one session on BATCH, or a refusal; else a line says so. Returns only when that exec failed (the
- * plan's outcome then stands). */
+/* A concurrency=balanced serve's first run at an explicit --session_slots its thin steps do not hold (cli_axes.c
+ * batch_auto: 2 to its multiple row's most): the BATCH fit oracles, taken as batch_auto_after_fit takes them with the
+ * count as the floor, so the first that holds it reruns the command with BATCH, which serves the count. None holds it:
+ * a line names the best fit (thin steps' most or an oracle's: its sessions and route), and the refusal follows.
+ * Returns only when no rerun took place: true when that line was printed (the refusal then names thin steps' count as
+ * theirs alone, cli_fit.c sessions_refused). */
+static bool
+batch_auto_explicit(const struct axis_arguments_record *axis_arguments,
+		    uint32_t sessions, uint32_t thin_most)
+{
+	const struct axis_choice *const batch =
+		axis_arguments != NULL ? axis_arguments->batch_auto : NULL;
+	if (batch == NULL || batch_serving() ||
+	    sessions < AXIS_BATCH_AUTO_LEAST_SESSIONS ||
+	    sessions > batch->serve_slots_most)
+		return false;
+	int64_t held[ORACLES];
+	oracle_answers_read(true, held);
+	const uint32_t taken = batch_oracle_taken(held, sessions);
+	char fallback_held[ORACLE_LINE_BYTES];
+	fallback_held_text(held, fallback_held);
+	if (taken < ORACLES) {
+		(void)printf(
+			"concurrency=balanced: %" PRIu32
+			" sessions do not fit with thin steps (%" PRIu32
+			" do); %s %s: the command runs again with it (its fit oracle: %" PRId64
+			", %" PRId64 " at --wide_rows=2048%s)\n",
+			sessions, thin_most, oracle_routes[taken],
+			held[taken] < 0 ?
+				"gave no answer (below the count the rerun runs thin steps again, which refuse it)" :
+				"holds them",
+			held[ORACLE_SET], held[ORACLE_WIDE], fallback_held);
+		batch_auto_rerun(axis_arguments, rerun_words[taken], sessions);
+		return false;
+	}
+	uint32_t best_kind = ORACLES;
+	const int64_t best = batch_oracle_best(held, thin_most, &best_kind);
+	(void)fprintf(stderr,
+		      "concurrency=balanced: %" PRIu32
+		      " sessions fit neither with thin steps (%" PRIu32
+		      ") nor with BATCH (its fit oracle: %" PRId64 ", %" PRId64
+		      " at --wide_rows=2048%s): the best fit is %" PRId64
+		      " session(s), with %s\n",
+		      sessions, thin_most, held[ORACLE_SET], held[ORACLE_WIDE],
+		      fallback_held, best,
+		      best_kind == ORACLES ? "thin steps" :
+					     oracle_routes[best_kind]);
+	return true;
+}
+
+/* The BATCH rerun (batch_floor: the thin fit's sessions, at least 2, or the count --session_slots asks for), once its
+ * own fit planned (planned) sessions: fewer, or a refused plan, run the command again with thin steps (the first
+ * run's), so the default never serves fewer sessions, one session on BATCH, or a refusal; else a line says so. Returns
+ * only when that exec failed (the plan's outcome then stands). */
 static void batch_auto_floor(const struct axis_arguments_record *axis_arguments,
 			     result_status planned, uint32_t sessions)
 {
@@ -523,10 +634,12 @@ static void batch_auto_floor(const struct axis_arguments_record *axis_arguments,
 	if (floor == 0u)
 		return;
 	if (planned == STATUS_OK && sessions >= floor) {
-		(void)printf(
-			"concurrency=balanced: BATCH serves %" PRIu32
-			" sessions (its floor %u: the thin fit's, at least 2)\n",
-			sessions, floor);
+		(void)printf("concurrency=balanced: BATCH serves %" PRIu32
+			     " sessions (its floor %u: %s)\n",
+			     sessions, floor,
+			     axis_arguments->batch_count_asked ?
+				     "the count --session_slots asks for" :
+				     "the first run's sessions, at least 2");
 		return;
 	}
 	(void)printf(
@@ -830,6 +943,15 @@ int run_program(int argument_count, char **arguments,
 				front_end_files[TABLES_FILE],
 				front_end_byte_counts[TABLES_FILE]));
 	if (!failed)
+		failed = step_failed(
+			"take the map's layout",
+			map_layout_as_needed(
+				pack,
+				axis_arguments != NULL ?
+					axis_arguments
+						->selected[AXIS_FOCUS_VALUE] :
+					NULL));
+	if (!failed)
 		failed = !turbo_load_copies(pack_header_of(pack));
 
 	for (uint32_t copy = 0;
@@ -969,7 +1091,7 @@ int run_program(int argument_count, char **arguments,
 		    !tensor_placement_selected() &&
 		    session_fit(&fit_cards, &limits) == STATUS_OUT_OF_MEMORY)
 			failed = sessions_refused(&fit, &limits,
-						  budget_bytes_of_card);
+						  budget_bytes_of_card, false);
 		if (tensor_placement_selected()) {
 			const result_status planned =
 				failed ? STATUS_OK :
@@ -979,26 +1101,44 @@ int run_program(int argument_count, char **arguments,
 							 tensor_served_sessions(
 								 &limits));
 			fitting = limits.session_capacity;
-			if (oracle_is_child) /* the BATCH fit oracle: its answer, then its end */
-				oracle_answer(!failed && planned == STATUS_OK ?
-						      fitting :
-						      0u);
+			/* the BATCH fit oracle: its answer (at an explicit count it does not hold, the most it
+			 * does), then its end */
+			if (oracle_is_child)
+				oracle_answer(
+					failed		     ? 0u :
+					planned == STATUS_OK ? fitting :
+					planned == STATUS_OUT_OF_MEMORY &&
+							fitted_most < fitting ?
+							       fitted_most :
+							       0u);
 			if (!failed && is_serving)
 				batch_auto_floor(axis_arguments, planned,
 						 fitting);
+			/* an explicit count thin steps do not hold: BATCH's rerun where its oracle holds it, else a
+			 * line naming the best fit */
+			const bool best_named =
+				!failed && is_serving && !session_slots_max &&
+				planned == STATUS_OUT_OF_MEMORY &&
+				batch_auto_explicit(axis_arguments,
+						    session_slots, fitted_most);
 			failed = failed ||
 				 (is_serving && !session_slots_max &&
 				  planned == STATUS_OUT_OF_MEMORY &&
 				  sessions_refused(&fit, &limits,
-						   budget_bytes_of_card)) ||
+						   budget_bytes_of_card,
+						   best_named)) ||
 				 (session_slots_max &&
 				  planned == STATUS_OUT_OF_MEMORY &&
-				  sessions_max_refused(&limits)) ||
+				  sessions_max_refused(
+					  &(const struct slot_fit){
+						  NULL, bytes_kept_free,
+						  card_of_unit },
+					  &limits)) ||
 				 step_failed("plan TP2 shards and state",
 					     planned);
 		} else if (!failed && session_slots_max && fitting == 0u &&
 			   fit_refusal == STATUS_OK) {
-			failed = sessions_max_refused(&limits);
+			failed = sessions_max_refused(&fit, &limits);
 		}
 		if (!failed && session_slots_max) {
 			limits.session_capacity = fitting != 0u ? fitting : 1u;
@@ -1381,12 +1521,15 @@ int run_program(int argument_count, char **arguments,
 		engine_description.draft_session_acceptance =
 			draft_session_acceptance;
 		engine_description.draft_start_economic = draft_start_economic;
+		engine_description.draft_lone_fixed =
+			draft_lone_fixed_applied();
 		engine_description.batch_plan_ties = batch_plan_ties;
 		engine_description.prefix_cold_plan_qualified =
 			prefix_cold_plan_is_qualified() ? 1u : 0u;
 		failed = is_generating &&
 			 (engine_failed_to_start(&engine_description) ||
 			  stats_metadata_bound(card_of_unit) != STATUS_OK ||
+			  moe_stats_failed(false) ||
 			  (is_serving	? requests_failed(tokenizer) :
 			   is_capturing ? capture_failed(argument_count,
 							 arguments) :
@@ -1398,6 +1541,7 @@ int run_program(int argument_count, char **arguments,
 			  step_failed("dump the draft rings",
 				      state_dump(MODEL_DUMP_DRAFT_RING,
 						 dump_draft_ring)));
+		failed = failed || (is_generating && moe_stats_failed(true));
 		failed = failed ||
 			 (is_generating && !is_serving &&
 			  getenv("DIAG_STATE_DIGESTS") != NULL &&

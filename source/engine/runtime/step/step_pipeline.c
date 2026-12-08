@@ -721,6 +721,10 @@ static void *group_worker(void *argument)
 	struct step_driver *const driver = start->driver;
 	struct step_pipeline *const pipeline = driver->pipeline;
 	uint64_t next = 1u, seen = 0, since = monotonic_nanoseconds();
+	if (driver->schedule.group_slack == STEP_GROUP_SLACK_FINE)
+		(void)prctl(
+			PR_SET_TIMERSLACK, WORKER_TIMER_SLACK_NANOSECONDS, 0, 0,
+			0); /* its card waits' polls see a step's end on time */
 	(void)pthread_mutex_lock(&pipeline->lock);
 	while (!pipeline->is_ending && pipeline->failure == OK) {
 		if (next > pipeline->submitted) {
@@ -807,6 +811,9 @@ static void *overlap_worker(void *argument)
 	const bool tail = start->card != 0;
 	const uint32_t cards = tail ? 1u << PREFIX_CARDS : PREFIX_MASK;
 	uint64_t next = 1u, seen = 0, since = monotonic_nanoseconds();
+	if (driver->schedule.group_slack == STEP_GROUP_SLACK_FINE)
+		(void)prctl(PR_SET_TIMERSLACK, WORKER_TIMER_SLACK_NANOSECONDS,
+			    0, 0, 0); /* as group_worker's */
 	(void)pthread_mutex_lock(&pipeline->lock);
 	while (!pipeline->is_ending && pipeline->failure == OK) {
 		if (next > pipeline->submitted) {
@@ -1350,6 +1357,7 @@ step_pipeline_schedule_choose(struct step_driver *driver,
 	    (uint32_t)schedule->arrival > STEP_PIPELINE_ARRIVAL_ALL ||
 	    (uint32_t)schedule->retire > STEP_PIPELINE_RETIRE_MARK ||
 	    (uint32_t)schedule->side_copies > STEP_SIDE_COPIES_ALL ||
+	    (uint32_t)schedule->group_slack > STEP_GROUP_SLACK_PROCESS ||
 	    driver->pipeline != NULL)
 		return STATUS_INVALID_ARGUMENT;
 	driver->schedule = *schedule;

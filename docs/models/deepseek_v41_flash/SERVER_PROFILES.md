@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.10-beta
+# Server profiles for Anemone v0.0.11-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -8,9 +8,9 @@ The `6ecf1bb` parser contains them, but its pass over the four arrays neither
 enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
-balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below passed the real axis
-resolver and argument parser at source
-`f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta). Four separate functional
+balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
+real axis resolver and argument parser at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta):
+8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
 smokes, at source `6b9e276fe4da6750be46c874e5fb5c0ee2a46871` and with that source's
 arrays, started these three servers plus the optional guard: all 12 health, model-listing
 and tiny T0 Chat requests returned HTTP 200. Every Chat request completed eight
@@ -37,7 +37,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.10-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.11-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -518,7 +518,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--wide_rows](../../USAGE.md#knob-wide_rows): 0..4096. Prepare a wide prefill program of this many rows; zero disables it. | 0 | 0 | 1024 | 1024 |
 | [--rows](../../USAGE.md#knob-rows): 1..8. Set ordinary THIN step row capacity (and proposal capacity minus one). | 1 | 1 | 8 | 8 |
 | [--context_tokens](../../USAGE.md#knob-context_tokens) `C`: 1..1048576, a multiple of 16. Allocate the maximum prompt-plus-generation context per slot. | 1048576 | 512 | 65536 | 65536 |
-| [--layout](../../USAGE.md#knob-layout): &lt;=4096-byte statements joined by semicolon+space: &lt;units&gt;: card &lt;c&gt; or experts kept: &lt;units&gt;: &lt;n&gt;. Override PP5 unit placement. | unset | PP5 map | PP5 map | unset (I) |
+| [--layout](../../USAGE.md#knob-layout): &lt;=4096-byte statements joined by semicolon+space: &lt;units&gt;: card &lt;c&gt; or experts kept: &lt;units&gt;: &lt;n&gt;. Override the pipeline splits' (PP5, PP5_A4NX) unit placement. | unset | PP5 map | PP5 map | unset (I) |
 
 ### Original weights and PRO arithmetic
 
@@ -766,7 +766,9 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta), the release
+At source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta), the release executable runs the same
+check: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
+arrays with their maps). At source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta), the release
 executable itself ran the five arrays of [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json)
 with nonexistent data paths, and the EXL3 and TP4_A4NX arrays again with their prepared
 maps: each parsed and stopped with exit 1 at its first

@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "engine/input/image/request_images.h"
@@ -52,10 +53,68 @@ void engine_destroy(struct inference_engine *engine)
 	(void)pthread_cond_signal(&engine->wake);
 	(void)pthread_mutex_unlock(&engine->lock);
 	(void)pthread_join(engine->thread, NULL);
+	(void)pthread_cond_destroy(&engine->idle_wake);
 	(void)pthread_cond_destroy(&engine->wake);
 	(void)pthread_mutex_destroy(&engine->lock);
 	(void)close(engine->event_descriptor);
 	free(engine);
+}
+
+#define NANOSECONDS_PER_SECOND 1000000000ull
+
+/* deadline, wait_limit_nanoseconds from now on the monotonic clock (engine_idle_call's waits) */
+static struct timespec deadline_after(uint64_t wait_limit_nanoseconds)
+{
+	const uint64_t now = engine_now_ns();
+	const uint64_t until = now > UINT64_MAX - wait_limit_nanoseconds ?
+				       UINT64_MAX :
+				       now + wait_limit_nanoseconds;
+	return (struct timespec){
+		.tv_sec = (time_t)(until / NANOSECONDS_PER_SECOND),
+		.tv_nsec = (long)(until % NANOSECONDS_PER_SECOND)
+	};
+}
+
+result_status engine_idle_call(struct inference_engine *engine,
+			       engine_idle_function function, void *context,
+			       uint64_t wait_limit_nanoseconds)
+{
+	if (engine == NULL || function == NULL) {
+		return STATUS_INVALID_ARGUMENT;
+	}
+	(void)pthread_mutex_lock(&engine->lock);
+	const result_status refused =
+		engine->failure != OK ? engine->failure :
+		engine->is_ending || engine->idle_function != NULL ?
+					STATUS_BUSY_VALUE :
+					OK;
+	if (refused != OK) {
+		(void)pthread_mutex_unlock(&engine->lock);
+		return refused;
+	}
+	engine->idle_function = function;
+	engine->idle_context = context;
+	engine->idle_began = false;
+	engine->idle_ended = false;
+	(void)pthread_cond_signal(&engine->wake);
+	struct timespec deadline = deadline_after(wait_limit_nanoseconds);
+	while (!engine->idle_ended) {
+		if (pthread_cond_timedwait(&engine->idle_wake, &engine->lock,
+					   &deadline) == ETIMEDOUT) {
+			if (!engine->idle_began) {
+				break; /* withdrawn: no idle point came */
+			}
+			deadline = deadline_after(wait_limit_nanoseconds);
+		}
+	}
+	const result_status status = engine->idle_ended ? engine->idle_status :
+							  STATUS_TIMED_OUT;
+	engine->idle_function = NULL;
+	engine->idle_context = NULL;
+	(void)pthread_cond_signal(
+		&engine->wake); /* the commands it held back are taken */
+	(void)pthread_mutex_unlock(&engine->lock);
+	return status;
 }
 
 const struct engine_model_numbers *

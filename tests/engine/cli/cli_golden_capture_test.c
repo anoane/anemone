@@ -10,15 +10,21 @@
  * remaining rows and the floor are refused (at the floor it runs); each witness failure (a row's position, its input
  * token, a logit not finite, a draw not the argmax, a logit's bits, the conditioning) fails its case, and every
  * refusal and failure is named on stderr; --capture_positions keeps the first positions (truncated) and
- * --capture_free=1 writes an ordinary command's tokens and logit bits. CAPTURE_MANIFEST.json and a case's
- * metadata.json are held byte for byte to the texts the test builds from its own digests (under ASan their buffers
- * start as its malloc pattern, malloc_fill_byte, so a text left unterminated is read past its end and reported in the
- * log), witness.json to each row's position and input
- * token; each digest that cannot be made (the executable, the keys file, the pack header, the golden's MANIFEST.json),
- * a key listed twice and a set or case folder that is a link are refused with their line, before any text is built
- * or anything is removed (the link's target keeps its files). The last capture, of case c0 alone (the greedy case),
- * stays in $TMPDIR/golden_capture_test.PID/ for tools/golden_score.py and tools/golden/golden_capture_score.py (the
- * batch scores it).
+ * --capture_free=1 writes an ordinary command's tokens and logit bits. --capture_store=topk64, and scores against a REF
+ * of rows near the golden's, reduce the rows through the io's rows_scored (capture_score_reference.h's host reduction)
+ * over one, two and four parts: each position's compact row and scores are the whole golden row's
+ * (test_capture_compact_whole, test_capture_scores_whole), their digests in metadata.json (which names the store) and
+ * cases.jsonl, no logits.f32, the scores' input in no landed row; each witness fails the reduced rows as the gathered;
+ * scores without REF, REF without scores, scores at the thin program's rows, an io that reduces none and a REF file
+ * missing are refused, and a REF that does not hold (its mass, its tokens) fails its case, named.
+ * CAPTURE_MANIFEST.json and a case's metadata.json are held byte for byte to the texts the test builds from its own
+ * digests (under ASan their buffers start as its malloc pattern, malloc_fill_byte, so a text left unterminated is read
+ * past its end and reported in the log), witness.json to each row's position and input token; each digest that cannot
+ * be made (the executable, the keys file, the pack header, the golden's MANIFEST.json), a key listed twice and a set or
+ * case folder that is a link are refused with their line, before any text is built or anything is removed (the link's
+ * target keeps its files). The last capture, of case c0 alone (the greedy case), stays in
+ * $TMPDIR/golden_capture_test.PID/ for tools/golden_score.py and tools/golden/golden_capture_score.py (the batch scores
+ * it).
  */
 #include <fcntl.h>
 #include <math.h>
@@ -36,6 +42,8 @@
 #include "engine/program/step_records.h"
 #include "engine/runtime/scheduler/scheduler_internal.h"
 #include "engine/cli/cli_golden_capture.h"
+#include "engine/cli/cli_capture_score.h"
+#include "engine/library/sampling/capture_score_reference.h"
 #include "support/serving_fixture.h"
 #include "common/sha256.h"
 
@@ -47,6 +55,8 @@
 #define ROWS 8u
 #define DEPTH 4u
 #define PATH_BYTES 4096u
+#define KEPT_SUFFIX ".kept" /* a file set aside beside its own name */
+#define KEPT_PATH_BYTES (PATH_BYTES + sizeof(KEPT_SUFFIX) - 1u)
 #define ROOT_BYTES 512u /* the test's folder: room for every path below it */
 #define FOLDER_BYTES (2u * ROOT_BYTES)
 #define CASE_NAME_BYTES 32u
@@ -80,6 +90,21 @@
 #define ARGV_BYTES \
 	"anemone\0capture" /* the capture's argv, each word NUL-ended */
 #define ARGV_BYTE_COUNT (sizeof(ARGV_BYTES))
+#define STORE_TOLERANCE \
+	1e-12 /* relative to 1 + |x|: double sums in another order */
+#define REFERENCE_STEP \
+	0.25f /* REF's rows: the golden's, each logit moved by a few steps */
+#define REFERENCE_RANGE 9u
+#define REFERENCE_HALF (REFERENCE_RANGE / 2u)
+
+/* A scores.bin's double arrays, then its two int32 arrays. */
+enum score_field {
+	SCORE_DIVERGENCE,
+	SCORE_NLL,
+	SCORE_LOGSUMEXP,
+	SCORE_DOUBLES
+};
+enum score_id { SCORE_TOP1, SCORE_REFERENCE_TOP1, SCORE_IDS };
 
 enum fault {
 	NO_FAULT,
@@ -117,6 +142,15 @@ static bool stderr_open;
 static uint32_t held_cases =
 	CASES; /* the cases captured_held holds: the first ones */
 static char said[TEXT_BYTES];
+/* the on-card stores: the next capture's store and reference, its thin program (NULL: none), an io that reduces no
+ * rows; REF and its rows; the reductions whose scores input lies in a landed row or past the thin rows */
+static uint32_t store_option = CAPTURE_STORE_LOGITS;
+static const char *reference_option;
+static const struct execution_program *program_option;
+static bool reduces_none;
+static char reference_root[FOLDER_BYTES];
+static struct capture_compact_position reference_rows[CASES][GOLDEN];
+static uint32_t scratch_misplaced;
 
 static void expect(bool condition, const char *what)
 {
@@ -150,6 +184,13 @@ static bool written(const char *path, const void *bytes, size_t count)
 	const bool is_written = file != NULL &&
 				fwrite(bytes, 1, count, file) == count;
 	return file != NULL && fclose(file) == 0 && is_written;
+}
+
+/* path + KEPT_SUFFIX in kept: whether it fits */
+static bool kept_name(char *kept, size_t kept_bytes, const char *path)
+{
+	const int length = snprintf(kept, kept_bytes, "%s" KEPT_SUFFIX, path);
+	return length >= 0 && (size_t)length < kept_bytes;
 }
 
 static char *read_all(const char *path, size_t *count_out)
@@ -395,6 +436,38 @@ static bool free_read(void *context, const char *path, uint64_t *bytes_out)
 	return true;
 }
 
+/* The cards' reduction on the host: each part's rows read as the arena read reads them (the faults with them),
+ * reduced by capture_score_reference.h; the scores' scratch row held to no landed row and below the thin rows. */
+MUST_CHECK static result_status
+rows_reduced_read(void *context, const struct sampler_logits_part *part,
+		  uint32_t first_row, uint32_t row_count, uint32_t scratch_row,
+		  uint32_t mode, const uint32_t *input, const uint32_t *scored,
+		  struct capture_score_row *rows_out)
+{
+	static float own[ROWS][V];
+	const uint64_t row_bytes = (uint64_t)part->token_count * sizeof(float);
+	scratch_misplaced +=
+		mode == CAPTURE_SCORE_SCORES &&
+				(scratch_row >= ROWS ||
+				 (scratch_row >= first_row &&
+				  scratch_row < first_row + row_count)) ?
+			1u :
+			0u;
+	const result_status status =
+		row_count > ROWS ?
+			STATUS_INVALID_ARGUMENT :
+			bits_read(context, part->card,
+				  part->offset + first_row * row_bytes,
+				  row_count * row_bytes, own);
+	for (uint32_t row = 0; row < row_count && status == STATUS_OK; row++)
+		test_capture_score_row(
+			&own[0][0] + (size_t)row * part->token_count,
+			part->token_count, part->first_token, mode,
+			input + (size_t)row * CAPTURE_SCORE_TOP_K, scored[row],
+			&rows_out[row]);
+	return status;
+}
+
 /* The rows the witnesses see: the engine's, with the position or the input token of case position FAULT_ROW's row
  * spoilt. */
 static const struct step_row_record *
@@ -422,8 +495,13 @@ rows_spoilt(void *context, const struct step_row_record *rows,
 /* A capture of the golden's cases in keys at rows a step through the test's io; what it says on stderr in said. */
 MUST_CHECK static result_status capture(uint32_t rows, const char *keys)
 {
-	const struct golden_capture_io io = { bits_read, history_read,
-					      free_read, rows_spoilt, NULL };
+	const struct golden_capture_io io = {
+		.arena_read = bits_read,
+		.history_token = history_read,
+		.free_bytes = free_read,
+		.rows_seen = rows_spoilt,
+		.rows_scored = reduces_none ? NULL : rows_reduced_read
+	};
 	static char program[] = "anemone", command[] = "capture";
 	static char *arguments[] = { program, command };
 	golden_capture_options =
@@ -433,11 +511,14 @@ MUST_CHECK static result_status capture(uint32_t rows, const char *keys)
 						 .rows = rows,
 						 .positions = positions_option,
 						 .free_run = free_option,
+						 .reference = reference_option,
+						 .store = store_option,
 						 .given = CAPTURE_REQUIRED };
 	landed_reads = 0;
 	const struct golden_capture_run run = {
 		.engine = engine,
 		.driver = engine->driver,
+		.program = program_option,
 		.io = &io,
 		.argument_count =
 			(int)(sizeof(arguments) / sizeof(arguments[0])),
@@ -696,6 +777,312 @@ static void free_run_held(void)
 	       "case 1's free run");
 }
 
+/* The head in count parts of equal width, part p on card p at (p + 1) MiB. */
+static void parts_split(uint32_t count)
+{
+	part_count = count;
+	for (uint32_t part = 0; part < part_count; part++)
+		parts[part] = (struct sampler_logits_part){
+			(uint64_t)(part + 1u) << PART_OFFSET_SHIFT, part,
+			part * (V / part_count), V / part_count, 0
+		};
+}
+
+/* REF: per case the golden's prompt and tokens and a topk64.bin of rows near the golden's, each logit moved by a few
+ * steps (reference_rows), for the scores to score the golden's rows against. */
+static void reference_made(void)
+{
+	char path[PATH_BYTES], text[TEXT_BYTES];
+	static float moved[V];
+	(void)snprintf(reference_root, sizeof(reference_root), "%s/reference",
+		       root);
+	(void)snprintf(path, sizeof(path), "%s/cases", reference_root);
+	expect(mkdir(reference_root, DIRECTORY_MODE) == 0 &&
+		       mkdir(path, DIRECTORY_MODE) == 0,
+	       "REF's folders");
+	(void)snprintf(path, sizeof(path), "%s/cases/set", reference_root);
+	expect(mkdir(path, DIRECTORY_MODE) == 0, "REF's set");
+	for (uint32_t index = 0; index < CASES; index++) {
+		(void)snprintf(path, sizeof(path), "%s/cases/set/c%u",
+			       reference_root, index);
+		expect(mkdir(path, DIRECTORY_MODE) == 0, "a REF case folder");
+		(void)snprintf(path, sizeof(path),
+			       "%s/cases/set/c%u/prompt_ids.json",
+			       reference_root, index);
+		ids_text(prompts[index], PROMPT, text);
+		expect(written(path, text, strlen(text)), "REF's prompt");
+		(void)snprintf(path, sizeof(path),
+			       "%s/cases/set/c%u/token_ids.json",
+			       reference_root, index);
+		ids_text(continuations[index], GOLDEN, text);
+		expect(written(path, text, strlen(text)), "REF's tokens");
+		for (uint32_t k = 0; k < GOLDEN; k++) {
+			for (uint32_t column = 0; column < V; column++)
+				moved[column] =
+					golden_logits[index][k][column] +
+					(float)((int32_t)((k * V + column +
+							   index) %
+							  REFERENCE_RANGE) -
+						(int32_t)REFERENCE_HALF) *
+						REFERENCE_STEP;
+			test_capture_compact_whole(moved, V,
+						   continuations[index][k],
+						   &reference_rows[index][k]);
+		}
+		size_t count = 0;
+		unsigned char *const bytes = capture_compact_file(
+			reference_rows[index], GOLDEN, V, &count);
+		(void)snprintf(path, sizeof(path),
+			       "%s/cases/set/c%u/topk64.bin", reference_root,
+			       index);
+		expect(bytes != NULL && written(path, bytes, count),
+		       "REF's topk64.bin");
+		free(bytes);
+	}
+}
+
+static bool near(double got, double wanted)
+{
+	return fabs(got - wanted) <= STORE_TOLERANCE * (1.0 + fabs(wanted));
+}
+
+/* Whether a topk64.bin holds case index's whole golden rows' compact rows. */
+static bool compact_held(const unsigned char *bytes, size_t count,
+			 uint32_t index)
+{
+	static struct capture_compact_position got[GOLDEN];
+	bool same = capture_compact_read(bytes, count, GOLDEN, V, GOLDEN,
+					 got) == NULL;
+	for (uint32_t k = 0; k < GOLDEN && same; k++) {
+		struct capture_compact_position whole;
+		test_capture_compact_whole(golden_logits[index][k], V,
+					   continuations[index][k], &whole);
+		same = memcmp(got[k].top_ids, whole.top_ids,
+			      sizeof(whole.top_ids)) == 0 &&
+		       near(got[k].logsumexp, whole.logsumexp) &&
+		       near(got[k].scored_logprob, whole.scored_logprob) &&
+		       got[k].top1_margin == whole.top1_margin &&
+		       near(got[k].tail_logprob, whole.tail_logprob);
+		for (uint32_t rank = 0; rank < CAPTURE_SCORE_TOP_K; rank++)
+			same = same && near(got[k].top_logprobs[rank],
+					    whole.top_logprobs[rank]);
+	}
+	return same;
+}
+
+/* Whether a scores.bin holds case index's whole golden rows' scores against REF's rows. */
+static bool scores_held(const unsigned char *bytes, size_t count,
+			uint32_t index)
+{
+	const size_t ids_at = CAPTURE_FILE_HEADER_BYTES +
+			      (size_t)SCORE_DOUBLES * GOLDEN * sizeof(double);
+	bool same = count == capture_scores_bytes(GOLDEN) &&
+		    memcmp(bytes, "ANEMSCOR", strlen("ANEMSCOR")) == 0;
+	for (uint32_t k = 0; k < GOLDEN && same; k++) {
+		struct capture_score_position whole;
+		double numbers[SCORE_DOUBLES];
+		int32_t ids[SCORE_IDS];
+		test_capture_scores_whole(golden_logits[index][k], V,
+					  continuations[index][k],
+					  &reference_rows[index][k], &whole);
+		for (uint32_t field = 0; field < SCORE_DOUBLES; field++)
+			memcpy(&numbers[field],
+			       bytes + CAPTURE_FILE_HEADER_BYTES +
+				       ((size_t)field * GOLDEN + k) *
+					       sizeof(double),
+			       sizeof(double));
+		for (uint32_t field = 0; field < SCORE_IDS; field++)
+			memcpy(&ids[field],
+			       bytes + ids_at +
+				       ((size_t)field * GOLDEN + k) *
+					       sizeof(int32_t),
+			       sizeof(int32_t));
+		same = near(numbers[SCORE_DIVERGENCE], whole.divergence) &&
+		       near(numbers[SCORE_NLL], whole.nll) &&
+		       near(numbers[SCORE_LOGSUMEXP], whole.logsumexp) &&
+		       ids[SCORE_TOP1] == (int32_t)whole.top1 &&
+		       ids[SCORE_REFERENCE_TOP1] ==
+			       (int32_t)whole.reference_top1;
+	}
+	return same;
+}
+
+/* --capture_store=topk64, then scores against REF, over one, two and four parts: each position's compact row the
+ * whole golden row's and its scores the whole row's against REF's (test_capture_compact_whole and
+ * test_capture_scores_whole, within STORE_TOLERANCE, IDs exact); no logits.f32; the file's digest (and REF's) in
+ * metadata.json, which names the store, and in cases.jsonl; the scores' input in no landed row. */
+static void stores_held(const char *keys)
+{
+	static const uint32_t splits[] = { 1, 2, 4 };
+	static const uint32_t stores[] = { CAPTURE_STORE_TOPK64,
+					   CAPTURE_STORE_SCORES };
+	static const char *const names[] = { "topk64", "scores" };
+	char path[PATH_BYTES], text[TEXT_BYTES], key[CASE_NAME_BYTES],
+		hex[DIGEST_HEX], reference_hex[DIGEST_HEX];
+	struct stat facts;
+	scratch_misplaced = 0;
+	for (uint32_t split = 0; split < sizeof(splits) / sizeof(splits[0]);
+	     split++)
+		for (uint32_t store = 0;
+		     store < sizeof(stores) / sizeof(stores[0]); store++) {
+			const bool scores = stores[store] ==
+					    CAPTURE_STORE_SCORES;
+			context_text = names[store];
+			parts_split(splits[split]);
+			store_option = stores[store];
+			reference_option = scores ? reference_root : NULL;
+			(void)snprintf(out, sizeof(out), "%s/out_%s%u", root,
+				       names[store], split);
+			expect(capture(DEPTH, keys) == STATUS_OK,
+			       "the capture runs");
+			(void)snprintf(path, sizeof(path), "%s/cases.jsonl",
+				       out);
+			size_t lines_count = 0;
+			char *const lines = read_all(path, &lines_count);
+			for (uint32_t index = 0; index < CASES; index++) {
+				(void)snprintf(key, sizeof(key), "set/c%u",
+					       index);
+				(void)snprintf(path, sizeof(path),
+					       "%s/cases/%s/%s.bin", out, key,
+					       names[store]);
+				size_t count = 0;
+				unsigned char *const bytes =
+					(unsigned char *)read_all(path, &count);
+				expect(bytes != NULL &&
+					       (scores ? scores_held(bytes,
+								     count,
+								     index) :
+							 compact_held(bytes,
+								      count,
+								      index)),
+				       "each position's numbers are the whole row's");
+				hex_of_bytes(bytes != NULL ?
+						     bytes :
+						     (const unsigned char *)"",
+					     count, hex);
+				free(bytes);
+				(void)snprintf(path, sizeof(path),
+					       "%s/cases/%s/topk64.bin",
+					       reference_root, key);
+				hex_of_file(path, reference_hex);
+				(void)snprintf(
+					text, sizeof(text),
+					"\"logits_sha256\":null,\"%s_sha256\":\"%s\"%s%s%s,"
+					"\"witnessed_positions\"",
+					names[store], hex,
+					scores ? ",\"reference_sha256\":\"" :
+						 "",
+					scores ? reference_hex : "",
+					scores ? "\"" : "");
+				expect(file_holds(key, "metadata.json", text),
+				       "metadata.json: the store's digest");
+				(void)snprintf(
+					text, sizeof(text),
+					",\"map\":\"test\",\"store\":\"%s\",",
+					names[store]);
+				expect(file_holds(key, "metadata.json", text),
+				       "metadata.json: the store named");
+				(void)snprintf(text, sizeof(text),
+					       "\"%s_sha256\":\"%s\"",
+					       names[store], hex);
+				expect(lines != NULL &&
+					       strstr(lines, text) != NULL,
+				       "cases.jsonl: the store's digest");
+				(void)snprintf(path, sizeof(path),
+					       "%s/cases/%s/logits.f32", out,
+					       key);
+				expect(stat(path, &facts) != 0,
+				       "no logits.f32");
+			}
+			expect(!scores ||
+				       (lines != NULL &&
+					strstr(lines, "\"kl_sum\":") != NULL &&
+					strstr(lines, "\"top1_equal\":") !=
+						NULL),
+			       "cases.jsonl: the scores' sums");
+			free(lines);
+		}
+	expect(scratch_misplaced == 0,
+	       "the scores' input in a row the step did not land");
+	store_option = CAPTURE_STORE_LOGITS;
+	reference_option = NULL;
+}
+
+/* The stores' refusals before any text, and a case whose reference does not hold failing with it named. */
+static void store_refusals(const char *keys)
+{
+	char path[PATH_BYTES], moved[KEPT_PATH_BYTES];
+	static struct execution_program thin;
+	parts_split(1u);
+	store_option = CAPTURE_STORE_SCORES;
+	refused(keys,
+		"capture refused: --capture_store=scores and --capture_reference=REF go together",
+		"scores without a reference");
+	store_option = CAPTURE_STORE_LOGITS;
+	reference_option = reference_root;
+	refused(keys,
+		"capture refused: --capture_store=scores and --capture_reference=REF go together",
+		"a reference without scores");
+	store_option = CAPTURE_STORE_SCORES;
+	thin.row_count = DEPTH;
+	program_option = &thin;
+	refused(keys,
+		"capture refused: --capture_store=scores needs --capture_rows below the thin program's rows",
+		"scores at the thin program's rows");
+	program_option = NULL;
+	store_option = CAPTURE_STORE_TOPK64;
+	reference_option = NULL;
+	reduces_none = true;
+	refused(keys, "capture refused: the capture's io reduces no rows",
+		"an io that reduces no rows");
+	reduces_none = false;
+	store_option = CAPTURE_STORE_SCORES;
+	reference_option = reference_root;
+	(void)snprintf(path, sizeof(path), "%s/cases/set/c1/topk64.bin",
+		       reference_root);
+	expect(kept_name(moved, sizeof(moved), path) &&
+		       rename(path, moved) == 0,
+	       "REF's c1 topk64.bin away");
+	refused(keys,
+		"capture refused: a case's reference topk64.bin is missing or not its case's size",
+		"a reference missing");
+	/* c1's reference of its size, its last tail 0 (a probability of 1): the mass is not 1 */
+	size_t count = 0;
+	char *const bytes = read_all(moved, &count);
+	const double certain = 0.0;
+	if (bytes != NULL && count >= sizeof(certain))
+		memcpy(bytes + count - sizeof(certain), &certain,
+		       sizeof(certain));
+	expect(bytes != NULL && written(path, bytes, count),
+	       "REF's c1 topk64.bin spoilt");
+	free(bytes);
+	(void)snprintf(out, sizeof(out), "%s/out_reference_spoilt", root);
+	expect(capture(DEPTH, keys) != STATUS_OK &&
+		       strstr(said, "capture: case set/c1 failed (") != NULL &&
+		       strstr(said,
+			      "the reference: a row whose mass is not 1") !=
+			       NULL,
+	       "a reference whose mass is not 1 fails its case");
+	expect(unlink(path) == 0 && rename(moved, path) == 0,
+	       "REF's c1 topk64.bin back");
+	(void)snprintf(path, sizeof(path), "%s/cases/set/c1/token_ids.json",
+		       reference_root);
+	expect(kept_name(moved, sizeof(moved), path) &&
+		       rename(path, moved) == 0 &&
+		       written(path, "[1]", strlen("[1]")),
+	       "REF's c1 tokens not the case's");
+	(void)snprintf(out, sizeof(out), "%s/out_reference_tokens", root);
+	expect(capture(DEPTH, keys) != STATUS_OK &&
+		       strstr(said,
+			      "the reference: its prompt or tokens are not the case's") !=
+			       NULL,
+	       "a reference of other tokens fails its case");
+	expect(unlink(path) == 0 && rename(moved, path) == 0,
+	       "REF's c1 tokens back");
+	store_option = CAPTURE_STORE_LOGITS;
+	reference_option = NULL;
+}
+
 int main(void)
 {
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
@@ -731,17 +1118,17 @@ int main(void)
 	for (uint32_t split = 0; split < sizeof(splits) / sizeof(splits[0]);
 	     split++) {
 		context_text = "a capture gathered from parts";
-		part_count = splits[split];
-		for (uint32_t part = 0; part < part_count; part++)
-			parts[part] = (struct sampler_logits_part){
-				(uint64_t)(part + 1u) << PART_OFFSET_SHIFT,
-				part, part * (V / part_count), V / part_count, 0
-			};
+		parts_split(splits[split]);
 		(void)snprintf(out, sizeof(out), "%s/out%u", root, split);
 		expect(capture(DEPTH, keys) == STATUS_OK, "the capture runs");
 		captured_held(GOLDEN);
 		texts_held(keys, DEPTH);
 	}
+	reference_made();
+	stores_held(keys);
+	parts_split(MOST_PARTS);
+	(void)snprintf(out, sizeof(out), "%s/out%u", root,
+		       (unsigned)(sizeof(splits) / sizeof(splits[0]) - 1u));
 	stderr_open = false;
 	context_text = "resume";
 	expect(capture(DEPTH, keys) == STATUS_OK && landed_reads == 0,
@@ -910,20 +1297,28 @@ int main(void)
 		"position 0: the draw's logit is not the row's at the draw, bit for bit",
 		"position 12: the conditioning is not the prompt and the golden tokens but the last"
 	};
-	part_count = 1;
-	parts[0] = (struct sampler_logits_part){ 1u << PART_OFFSET_SHIFT, 0, 0,
-						 V, 0 };
-	for (fault = POSITION; fault < FAULTS; fault++) {
-		context_text = fault_names[fault];
-		(void)snprintf(out, sizeof(out), "%s/out_fault%u", root,
-			       (unsigned)fault);
-		expect(capture(1u, keys) != STATUS_OK,
-		       "the witness fails the case");
-		expect(strstr(said, "capture: case set/c0 failed (") != NULL &&
-			       strstr(said, fault_names[fault]) != NULL,
-		       "the failure is named on stderr");
-	}
+	parts_split(1u);
+	/* each witness, of the gathered rows and of the reduced ones */
+	static const uint32_t fault_stores[] = { CAPTURE_STORE_LOGITS,
+						 CAPTURE_STORE_TOPK64 };
+	for (uint32_t store = 0;
+	     store < sizeof(fault_stores) / sizeof(fault_stores[0]); store++)
+		for (fault = POSITION; fault < FAULTS; fault++) {
+			context_text = fault_names[fault];
+			store_option = fault_stores[store];
+			(void)snprintf(out, sizeof(out), "%s/out_fault%u_%u",
+				       root, (unsigned)fault, store);
+			expect(capture(1u, keys) != STATUS_OK,
+			       "the witness fails the case");
+			expect(strstr(said, "capture: case set/c0 failed (") !=
+					       NULL &&
+				       strstr(said, fault_names[fault]) != NULL,
+			       "the failure is named on stderr");
+		}
 	fault = NO_FAULT;
+	store_option = CAPTURE_STORE_LOGITS;
+	context_text = "the stores' refusals";
+	store_refusals(keys);
 	context_text = "--capture_positions";
 	positions_option = TRUNCATED;
 	(void)snprintf(out, sizeof(out), "%s/out_positions", root);

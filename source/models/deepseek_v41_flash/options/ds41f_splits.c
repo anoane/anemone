@@ -6,7 +6,7 @@
 #include "ds41f_options.h"
 
 /* startup_policy_prepare and startup_policy_admit: PP5 is admitted at either CMP order, the TP splits at the
- * reference order (TP5 is not admitted); exact numerics are served on PP5, TP4_PRO and TP4_EXL3; without
+ * reference order (TP5 is not admitted); exact numerics are served on PP5, PP5_A4NX, TP4_PRO and TP4_EXL3; without
  * --cmp_order the TP splits take the reference order, PP5 and TP5 the relaxed one; TP4_A4NX takes relaxed numerics
  * without --numerics; a serve of several sessions
  * with the device draft runs PP5's flights or the TP depth, TP4_EXL3 takes the rate objective there, and PP5
@@ -53,6 +53,21 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				 .pipeline_steps_several =
 					 DS41F_TP_MULTI_PIPELINE_STEPS,
 				 .draft_rate_when_several = true },
+	/* the same on a FITQ map (R&D): lossy, relaxed without --numerics */
+	[GPU_SPLIT_TP4_FITQ] = { .admitted_at_reference = true,
+				 .relaxed_default = true,
+				 .cmp_order_default = CMP_ORDER_REFERENCE,
+				 .pipeline_steps_several =
+					 DS41F_TP_MULTI_PIPELINE_STEPS,
+				 .draft_rate_when_several = true },
+	/* PP5's pipeline over a hybrid map (the CMPs' routed experts A4NX, the PRO's original): PP5's policy, its
+	 * attention and shared experts PP5's arithmetic */
+	[GPU_SPLIT_PP5_A4NX] = { .admitted = true,
+				 .admits_exact = true,
+				 .cmp_order_default = CMP_ORDER_RELAXED,
+				 .pipeline_steps_several =
+					 DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS,
+				 .engram_step_io_default = true },
 };
 
 _Static_assert(DS41F_LADDER_FINE_COUNT <= MODEL_LADDER_FINE_MOST,

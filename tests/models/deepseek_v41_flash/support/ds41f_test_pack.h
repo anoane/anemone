@@ -82,11 +82,21 @@ extern const struct ds41f_test_model_v41_tensor *const ds41f_test_model_v41_draf
 extern const struct ds41f_test_model_v41_tensor *const ds41f_test_model_v41_draft_global_tensors;
 
 /* What a test changes in the pack before it is written: a tensor taken out, given another element type, number of
- * outputs or weight format (bits 0 for none), moved into another unit; or the pack names another model. */
-enum ds41f_test_model_v41_change_kind { DS41F_TEST_MODEL_V41_CHANGE_NONE, DS41F_TEST_MODEL_V41_CHANGE_REMOVE,
-                                  DS41F_TEST_MODEL_V41_CHANGE_ELEMENT, DS41F_TEST_MODEL_V41_CHANGE_OUTPUTS,
-                                  DS41F_TEST_MODEL_V41_CHANGE_FORMAT, DS41F_TEST_MODEL_V41_CHANGE_UNIT,
-                                  DS41F_TEST_MODEL_V41_CHANGE_MODEL, DS41F_TEST_MODEL_V41_CHANGE_EXL3 };
+ * outputs or weight format (bits 0 for none), moved into another unit; or the pack names another model; or the hybrid
+ * map's routed experts (_HYBRID: the 3.0 bpw A4NX delta pack's layers, its original layers E2M1, its split layers K2.5
+ * for w1 and w3 and K3 for w2; with a value, PP5_A4NX's: the layers from the value on original, the others A4NX of one
+ * width each, K2 and K2.5). */
+enum ds41f_test_model_v41_change_kind {
+	DS41F_TEST_MODEL_V41_CHANGE_NONE,
+	DS41F_TEST_MODEL_V41_CHANGE_REMOVE,
+	DS41F_TEST_MODEL_V41_CHANGE_ELEMENT,
+	DS41F_TEST_MODEL_V41_CHANGE_OUTPUTS,
+	DS41F_TEST_MODEL_V41_CHANGE_FORMAT,
+	DS41F_TEST_MODEL_V41_CHANGE_UNIT,
+	DS41F_TEST_MODEL_V41_CHANGE_MODEL,
+	DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	DS41F_TEST_MODEL_V41_CHANGE_HYBRID
+};
 struct ds41f_test_model_v41_change {
     enum ds41f_test_model_v41_change_kind kind;
     const char *name;                           /* the whole name of the tensor it changes */

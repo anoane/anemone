@@ -67,7 +67,10 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 	const struct ds41f_tensor *const weights = plan->layer_tensors[layer];
 	const bool is_draft = layer >= DS41F_DRAFT_FIRST_LAYER;
 	const bool is_thin = b->slab_count == 1u;
-	const bool is_exl3 = b->plan->exl3_bits[layer] != 0;
+	/* an EXL3 tensor layer's BF16 recipe (a hybrid map's original layer on TP4_EXL3 too: ds41f_bf16_rows_layer);
+	 * PP5_A4NX's layers keep the original attention (only their routed experts are EXL3: DS41F_PP_EXL3_TC) */
+	const bool is_exl3 = ds41f_bf16_rows_layer(b->plan, layer) &&
+			     DS41F_PP_EXL3_TC(b->plan->limits) == 0;
 	/* draft_bf16_rows: a draft layer's wq_a, wkv, wq_b and wo_b of its BF16 rows, as an EXL3 layer's
 	 * (drafts
 	 * only) */

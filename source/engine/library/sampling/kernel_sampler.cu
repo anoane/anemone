@@ -10,6 +10,8 @@
  *     the low one added to the high one, both by 32-bit integer atomics (64-bit ones would spin). Warp 0 finds the
  *     highest lane whose runs of bins from it up reach the target, which walks its run down.
  *   - The first pass writes e_t to weights; the later passes and the race read it back in the thread that wrote it.
+ *   - top_k's bound, the k-th largest key: top_k_single's one pass (kernel_sampler.cuh's sampler_top_keys) when k is
+ *     at most SAMPLER_THREADS and its keys fit, else 64 passes of a bisection, the same key.
  *   - Every thread of a block reaches each of its barriers: a block leaves early only as a whole.
  *   - The mixer is that of pack_digest.h, its constants repeated word for word.
  */
@@ -34,7 +36,8 @@ extern "C" __global__ void __launch_bounds__(SAMPLER_THREADS, 1)
 {
 	__shared__ unsigned long long warp_keys[SAMPLER_WARPS], target, above;
 	__shared__ uint32_t low_bins[SAMPLER_BINS], high_bins[SAMPLER_BINS],
-		prefix, kept_count;
+		prefix, kept_count, top_k_found;
+	__shared__ unsigned long long top_k_keys[SAMPLER_THREADS], top_k_bound;
 	const struct step_block *const step =
 		(const struct step_block *)(arena + arguments.step_offset);
 	const struct step_row_record row =
@@ -88,6 +91,7 @@ extern "C" __global__ void __launch_bounds__(SAMPLER_THREADS, 1)
 				   sampler_key(values[place], token + place));
 		}
 	}
+	const unsigned long long thread_best = best;
 	best = sampler_block_maximum(best, warp_keys);
 	const float inverse =
 		1.0f / fmaxf(session.temperature, SAMPLER_TEMPERATURE_FLOOR);
@@ -95,7 +99,21 @@ extern "C" __global__ void __launch_bounds__(SAMPLER_THREADS, 1)
 		logits[UINT32_MAX - (uint32_t)best] * inverse;
 	if (session.temperature > 0.0f && isfinite(scaled_largest)) {
 		unsigned long long cutoff = 0;
-		if (session.top_k != 0 && session.top_k < vocabulary) {
+		if (session.top_k != 0 && session.top_k < vocabulary &&
+		    arguments.top_k_single != 0 &&
+		    session.top_k <= SAMPLER_THREADS) {
+			const unsigned long long ranked = sampler_top_keys(
+				logit_loads, vocabulary, 0, session.top_k,
+				thread_best, top_k_keys, &top_k_found,
+				&top_k_bound);
+			if (threadIdx.x == session.top_k - 1u)
+				top_k_bound = ranked; /* 0: too many keys */
+			__syncthreads();
+			cutoff = top_k_bound;
+		}
+		/* every key is above 0: a cutoff of 0 is none yet */
+		if (session.top_k != 0 && session.top_k < vocabulary &&
+		    cutoff == 0) {
 			for (uint32_t remaining = SAMPLER_KEY_BITS;
 			     remaining != 0; remaining--) {
 				const unsigned long long trial =

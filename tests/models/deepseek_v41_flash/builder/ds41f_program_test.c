@@ -4216,7 +4216,8 @@ test_official_reference(const struct model_program_operations *model,
 						head.output_size,
 						1,
 						1,
-						0
+						0,
+						plan->sampler_top_k_single
 					};
 					struct kernel_launch expected = { 0 };
 					expect_status(

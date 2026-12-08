@@ -185,7 +185,11 @@ sampler_shard_launch(struct ds41f_builder *b, struct linear_range step,
 		DS41F_VOCABULARY_VALUE,
 		b->plan->limits.session_capacity,
 		rank,
-		call
+		call,
+		stage->sampler_top_k.byte_offset,
+		stage->sampler_top_k_peers.byte_offset,
+		b->plan->sampler_top_k_single,
+		0
 	};
 	if (rows == 0 || rows > LINEAR_MAXIMUM_ROWS ||
 	    rank >= TP_GROUP_MOST_RANKS || call >= SAMPLER_SHARD_CALLS ||
@@ -199,7 +203,12 @@ sampler_shard_launch(struct ds41f_builder *b, struct linear_range step,
 		    (uint64_t)SAMPLER_SHARD_DEFAULT_EXCHANGE_BYTES ||
 	    stage->sampler_entry.byte_count <
 		    (uint64_t)SAMPLER_SHARD_ENTRY_BYTES ||
-	    stage->sampler_peers.byte_count < SAMPLER_SHARD_PEER_TABLE_BYTES)
+	    stage->sampler_peers.byte_count < SAMPLER_SHARD_PEER_TABLE_BYTES ||
+	    (b->plan->sampler_top_k_single != 0 &&
+	     (stage->sampler_top_k.byte_count <
+		      (uint64_t)SAMPLER_SHARD_TOP_K_BYTES ||
+	      stage->sampler_top_k_peers.byte_count <
+		      SAMPLER_SHARD_TOP_K_PEER_TABLE_BYTES)))
 		return STATUS_INVALID_ARGUMENT;
 	struct kernel_launch launch;
 	prepare_launch_fill(&launch, b->sampler_shard_kernel, 1, rows,
@@ -411,7 +420,8 @@ MUST_CHECK result_status ds41f_batch_wide_head_launches(
 				DS41F_VOCABULARY_VALUE,
 				(uint32_t)sessions,
 				b->rows,
-				0
+				0,
+				b->plan->sampler_top_k_single
 			};
 			status = sampler_prepare_entry(&sampler, b->arena,
 						       &b->sampler,
@@ -454,7 +464,8 @@ MUST_CHECK result_status ds41f_head_launches(struct ds41f_builder *b)
 		DS41F_VOCABULARY_VALUE,
 		(uint32_t)sessions,
 		b->rows,
-		0
+		0,
+		b->plan->sampler_top_k_single
 	};
 	result_status status = ds41f_hyper_final_prepare(
 		&final, b->arena, &b->hyper, ds41f_slots(b, 1));
@@ -1022,7 +1033,8 @@ MUST_CHECK result_status ds41f_draft_walk(struct ds41f_builder *b)
 			DS41F_VOCABULARY_VALUE,
 			limits->session_capacity,
 			1u,
-			0
+			0,
+			b->plan->sampler_top_k_single
 		};
 		status = ds41f_draft_markov_bias_prepare(
 			&markov, b->arena, &b->draft, ds41f_slots(b, 1));
@@ -1053,6 +1065,53 @@ MUST_CHECK result_status ds41f_draft_walk(struct ds41f_builder *b)
 	b->draft_tail_begun = true;
 	ds41f_segment_add(b, SEGMENT_NO_LAYER, first_launch);
 	return status;
+}
+
+/* batch_draft_rows with draft_shards alone: the result card's final rows (verifier-major, rows of them) into every
+ * other rank's share area, or that rank's wait for them (ds41f_draft_share_records.h's batch_rows: one share a step,
+ * verifier 0). */
+MUST_CHECK static result_status batch_rows_share(struct ds41f_builder *b,
+						 struct linear_range hidden,
+						 uint32_t rows, bool receives)
+{
+	const struct ds41f_tp2_stage_plan *const stage = b->head_stage;
+	const uint64_t step =
+		b->plan->cards[b->card].array_offset[DS41F_ARRAY_STEP];
+	const uint32_t positions = b->plan->limits.draft_positions;
+	const struct ds41f_draft_share_wait_arguments wait = {
+		stage->draft_area.byte_offset, step,
+		DS41F_DRAFT_SHARE_DEADLINE_CYCLES, positions, 0
+	};
+	const struct ds41f_draft_share_arguments share = {
+		hidden.byte_offset,
+		0,
+		0,
+		stage->draft_peers.byte_offset,
+		stage->draft_counters.byte_offset,
+		step,
+		positions,
+		stage->description.rank,
+		0,
+		rows
+	};
+	if (rows == 0 || rows > DS41F_DRAFT_SHARE_BATCH_ROWS ||
+	    (receives &&
+	     stage->draft_area.byte_count <
+		     DS41F_DRAFT_SHARE_BATCH_AT +
+			     (uint64_t)rows * DS41F_HIDDEN_ROW_BYTES))
+		return STATUS_INVALID_ARGUMENT;
+	struct kernel_launch launch;
+	if (receives)
+		prepare_launch_fill(&launch, b->draft_share_kernel, 1, 1,
+				    DS41F_DRAFT_SHARE_WAIT_THREADS, 0, &wait,
+				    sizeof(wait));
+	else
+		prepare_launch_fill(&launch, b->draft_share_kernel,
+				    DS41F_DRAFT_SHARE_RANKS *
+					    DS41F_DRAFT_SHARE_BLOCKS_PER_RANK,
+				    1, DS41F_DRAFT_SHARE_THREADS, 0, &share,
+				    sizeof(share));
+	return ds41f_put(b, &launch);
 }
 
 /* batch_draft_rows, a BATCH program's draft on the result card (ds41f_dspark_records.h's BATCHED): one verify launch a
@@ -1087,11 +1146,23 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 		stage->batch_results.byte_offset,
 		(uint64_t)b->batch_slabs * PROGRAM_BATCH_SLAB_RESULT_BYTES
 	};
+	/* draft_shards without draft_layers: the result card shares the final rows, every other rank receives
+	 * them behind its own verifies (ds41f_draft_share_records.h's batch_rows); both cut the head, Markov bias
+	 * and sampler as draft_layers' ranks */
+	const bool shares = !b->draft_layers && b->head_stage != NULL &&
+			    b->head_stage->description.draft_shards;
+	const bool receives = shares && b->card != b->plan->result_card;
+	const bool vocabulary_cut = b->draft_layers || shares;
+	/* batch_draft_wide 2 without draft_layers: the result card's own draft layers over all the rows
+	 * (draft_wide_layer's form with no TP sum), the wide forms prepared (draft_wide_kernels) */
+	const bool alone_wide = !b->draft_layers && !receives && slabs > 1u &&
+				b->draft_wide_kernels;
 	/* batch_draft_wide 3 over several slabs: the step block of all rows too (draft_wide_layer's window and
 	 * core) */
 	const bool wide_step = b->batch_draft_wide >= DRAFT_WIDE_CORES &&
-			       slabs > 1u && b->draft_layers;
-	ds41f_draft_swap(b, true);
+			       slabs > 1u && (b->draft_layers || alone_wide);
+	if (!receives)
+		ds41f_draft_swap(b, true);
 	ds41f_chunk_select(b);
 	result_status status = DS41F_OK;
 	for (uint32_t verifier = 0; verifier < verifiers && status == DS41F_OK;
@@ -1138,8 +1209,9 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 			(uint64_t)LINEAR_MAXIMUM_ROWS * DS41F_HIDDEN_ROW_BYTES \
 		};                                                             \
 	} while (0)
-	status = DS41F_THEN(ds41f_batch_draft_scratch(b));
-	for (uint32_t slab = 0; slab < slabs && status == DS41F_OK; slab++) {
+	status = receives ? status : DS41F_THEN(ds41f_batch_draft_scratch(b));
+	for (uint32_t slab = 0; slab < slabs && status == DS41F_OK && !receives;
+	     slab++) {
 		BATCH_DRAFT_SLAB(slab);
 		status = ds41f_step_launches(b, false);
 		status = DS41F_THEN(ds41f_step_launches(b, true));
@@ -1150,8 +1222,8 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 	b->draft_slab_count = slabs;
 	b->draft_rows = rows;
 	b->draft_wide_step = wide_step;
-	for (uint32_t stage_index = 0;
-	     stage_index < DS41F_DRAFT_STAGES && status == DS41F_OK;
+	for (uint32_t stage_index = 0; stage_index < DS41F_DRAFT_STAGES &&
+				       status == DS41F_OK && !receives;
 	     stage_index++) {
 		const uint32_t layer = DS41F_DRAFT_FIRST_LAYER + stage_index;
 		/* batch_draft_wide: each site's TP sum and post once over every slab's rows (one BF16
@@ -1168,7 +1240,8 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 			       !b->tensor_layer->exact_output_shards &&
 			       rows <= b->tensor_layer->ring_rows;
 		}
-		if (once && b->batch_draft_wide >= DS41F_DRAFT_WIDE_PRODUCTS) {
+		if (alone_wide || (once && b->batch_draft_wide >=
+						   DS41F_DRAFT_WIDE_PRODUCTS)) {
 			status = ds41f_draft_wide_layer(b, layer);
 			continue;
 		}
@@ -1212,7 +1285,8 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
      * slots
      * gated by its view, or with batch_wide_head one wide head over them all (the head read once); a position at a time
      * its Markov bias over every slot and one sampler over its view; then each verifier's confidence */
-	for (uint32_t slab = 0; slab < slabs && status == DS41F_OK; slab++) {
+	for (uint32_t slab = 0; slab < slabs && status == DS41F_OK && !receives;
+	     slab++) {
 		BATCH_DRAFT_SLAB(slab);
 		const struct ds41f_hyper_final_description final = {
 			DS41F_ARRAY(STREAMS),
@@ -1236,7 +1310,17 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 		ds41f_batch_rows_bytes(DS41F_BATCH_ROWS_HIDDEN)
 	};
 	ds41f_rows_select(b, 0, 0, rows);
-	const struct linear_range hidden = DS41F_ARRAY(HIDDEN);
+	const struct linear_range hidden =
+		receives ?
+			(struct linear_range){
+				b->head_stage->draft_area.byte_offset +
+					DS41F_DRAFT_SHARE_BATCH_AT,
+				(uint64_t)rows * hidden_row_bytes
+			} :
+			DS41F_ARRAY(HIDDEN);
+	status = shares ? DS41F_THEN(
+				  batch_rows_share(b, hidden, rows, receives)) :
+			  status;
 	/* batch_wide_head with fewer verifiers than slots: the draft's final rows (verifier-major) are the head's
 	 * rows
      * alone, then each position's logits row to its slot (position j of verifier v: row 8 j + v); the slots past
@@ -1276,11 +1360,11 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 	const uint64_t slots_logits_bytes =
 		(uint64_t)slot_count * logits_row_bytes;
 	ds41f_rows_select(b, 0, 0, slot_count);
-	/* draft_layers: every rank its cut of the vocabulary (its rows of the head, its Markov bias, the sampler
-	 * shard) */
+	/* draft_layers or draft_shards: every rank its cut of the vocabulary (its rows of the head, its Markov
+	 * bias, the sampler shard) */
 	const uint32_t shard = DS41F_VOCABULARY_VALUE / TP_GROUP_MOST_RANKS;
-	const uint32_t vocabulary = b->draft_layers ? shard :
-						      DS41F_VOCABULARY_VALUE;
+	const uint32_t vocabulary = vocabulary_cut ? shard :
+						     DS41F_VOCABULARY_VALUE;
 	/* the moves in pieces of a shard's columns (a join's widest rows): one piece for a cut, four for the whole */
 	const uint64_t row_bytes = (uint64_t)vocabulary * sizeof(float),
 		       piece_bytes = (uint64_t)shard * sizeof(float);
@@ -1290,7 +1374,7 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 				 behind + rows * row_bytes <= logits.byte_count;
 	if (behind_head) {
 		status = DS41F_THEN(head_wide_product(
-			b, b->draft_layers ? head_cut_first(b) : 0u, vocabulary,
+			b, vocabulary_cut ? head_cut_first(b) : 0u, vocabulary,
 			rows, hidden, 0, 0,
 			(struct linear_range){ logits.byte_offset + behind,
 					       rows * row_bytes },
@@ -1328,8 +1412,8 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 						  ds41f_slots(b, 1));
 		}
 	} else if (own_rows_head && verifiers == 1u) {
-		const uint32_t cut_first = b->draft_layers ? head_cut_first(b) :
-							     0u;
+		const uint32_t cut_first = vocabulary_cut ? head_cut_first(b) :
+							    0u;
 		status = DS41F_THEN(head_wide_product(b, cut_first, vocabulary,
 						      positions, hidden, 0, 0,
 						      logits, false));
@@ -1388,11 +1472,11 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 						  ds41f_slots(b, 1));
 		}
 		status = DS41F_THEN(head_wide_product(
-			b, b->draft_layers ? head_cut_first(b) : 0u, vocabulary,
+			b, vocabulary_cut ? head_cut_first(b) : 0u, vocabulary,
 			positions * slot_count, hidden_slots, 0, 0, logits,
 			false));
 	}
-	if (b->draft_layers && !stage->description.batch_wide_head)
+	if (vocabulary_cut && !stage->description.batch_wide_head)
 		return STATUS_INVALID_ARGUMENT;
 	for (uint32_t position = 0;
 	     position < positions && status == DS41F_OK &&
@@ -1415,16 +1499,16 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 	const struct linear_range markov_head =
 		b->plan->draft_globals[DS41F_TENSOR_DRAFT_MARKOV_HEAD].stored;
 	const uint64_t skipped =
-		b->draft_layers ? (uint64_t)b->head_stage->description.rank *
-					  shard * DS41F_DRAFT_MARKOV_ROW_BYTES :
-				  0u;
+		vocabulary_cut ? (uint64_t)b->head_stage->description.rank *
+					 shard * DS41F_DRAFT_MARKOV_ROW_BYTES :
+				 0u;
 	const uint64_t cut =
 		(uint64_t)vocabulary * DS41F_DRAFT_MARKOV_ROW_BYTES;
 	if (skipped > markov_head.byte_count ||
 	    cut > markov_head.byte_count - skipped)
 		return STATUS_INVALID_ARGUMENT;
 	for (uint32_t position = 0;
-	     position < positions && status == DS41F_OK && b->draft_layers;
+	     position < positions && status == DS41F_OK && vocabulary_cut;
 	     position++) {
 		const uint64_t cut_logits_bytes =
 			(uint64_t)slot_count * vocabulary * sizeof(float);
@@ -1461,7 +1545,7 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 			b->batch_slabs + position));
 	}
 	for (uint32_t position = 0;
-	     position < positions && status == DS41F_OK && !b->draft_layers;
+	     position < positions && status == DS41F_OK && !vocabulary_cut;
 	     position++) {
 		const struct ds41f_draft_markov_bias_description markov = {
 			view0,
@@ -1495,7 +1579,8 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 			DS41F_VOCABULARY_VALUE,
 			limits->session_capacity,
 			slot_count,
-			0
+			0,
+			b->plan->sampler_top_k_single
 		};
 		status = ds41f_draft_markov_bias_prepare(
 			&markov, b->arena, &b->draft, ds41f_slots(b, 1));
@@ -1526,8 +1611,9 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 	}
 	b->reads_draft_step = false;
 	ds41f_chunk_select(b);
-	ds41f_draft_swap(b, false);
-	if (!b->draft_tail_begun) /* draft_layers: one draft tail, a segment a rank */
+	if (!receives)
+		ds41f_draft_swap(b, false);
+	if (!b->draft_tail_begun) /* draft_layers, draft_shards: one draft tail, a segment a rank */
 		b->made->program.draft_segment_first =
 			b->made->program.segment_count;
 	b->draft_tail_begun = true;

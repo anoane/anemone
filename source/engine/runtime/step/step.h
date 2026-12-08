@@ -229,6 +229,9 @@ MUST_CHECK result_status step_pipeline_start(struct step_driver *driver,
  *     download and an upload stream a card, through a device mailbox region each (backend_seam.h's side copies),
  *     opened when the pipeline starts; ALL: every copy of such a hand-off. A card that refuses its mailbox keeps its
  *     copies on its stream (step_side_copy_cards).
+ *   - group slack FINE (the zero record's): the TP group coordinator and the overlap's workers sleep with the card
+ *     workers' 1 us timer slack, so their polls of a card's wait see a step's end on time; PROCESS keeps the
+ *     process's (50 us unless set). Only those workers read it.
  * The gate, the retire mark and the side copies need an ordinary pipeline and the backend's mark_passed (side copies:
  * its side_* calls): without them (TP groups, the overlap's workers, BATCH, no pipeline) they do nothing. The outputs
  * are the same bits under every schedule. Refused, the driver unchanged: NULL, a value out of its range and a started
@@ -251,11 +254,13 @@ enum step_side_copies {
 	STEP_SIDE_COPIES_LARGE,
 	STEP_SIDE_COPIES_ALL
 };
+enum step_group_slack { STEP_GROUP_SLACK_FINE, STEP_GROUP_SLACK_PROCESS };
 struct step_pipeline_schedule {
 	enum step_pipeline_order order;
 	enum step_pipeline_arrival arrival;
 	enum step_pipeline_retire retire;
 	enum step_side_copies side_copies;
+	enum step_group_slack group_slack;
 };
 MUST_CHECK result_status
 step_pipeline_schedule_choose(struct step_driver *driver,
@@ -330,6 +335,40 @@ MUST_CHECK result_status step_session_load(struct step_driver *driver,
 MUST_CHECK result_status step_arena_read(struct step_driver *driver,
 					 uint32_t card, uint64_t offset,
 					 uint64_t byte_count, void *bytes_out);
+/* Front-end work on a card's arena (anemone capture's scorer), for the submitter's thread with no step in flight (as
+ * step_arena_read): upload_count bytes of upload go up to the arena at upload_offset, the launches run (their kernels
+ * step_kernel_prepare's on this card), then download_pieces pieces of download_count bytes come down into
+ * download_out one after the other, the first from download_offset and each download_stride bytes after the one
+ * before; queued on the card in that order, through the session block, then waited for. A count of 0 moves or runs
+ * nothing that way. Refused (STATUS_INVALID_ARGUMENT, logged, nothing queued) as step_arena_read refuses, and a NULL
+ * table or buffer under a count, a piece beyond the arena, a stride below the count with more than one piece, and the
+ * bytes moved (the upload's rounded up to the staging alignment) above STEP_SESSION_STAGING_BYTES; a launch the
+ * backend refuses is its status, after what was queued is waited for; a card's error fails the driver as a step's
+ * does. The step's arrays stay as the work leaves them: the caller writes only bytes the next step writes before it
+ * reads them. */
+struct step_arena_work {
+	uint64_t upload_offset;
+	const void *upload;
+	uint64_t upload_count;
+	const struct kernel_launch *launches;
+	uint32_t launch_count;
+	uint32_t download_pieces;
+	uint64_t download_offset;
+	uint64_t download_count; /* of each piece */
+	uint64_t download_stride;
+	void *download_out;
+};
+MUST_CHECK result_status step_arena_run(struct step_driver *driver,
+					uint32_t card,
+					const struct step_arena_work *work);
+/* A kernel for step_arena_run, prepared on the driver's card (backend_seam.h's kernel_prepare and its refusals); a
+ * NULL argument or no such card is STATUS_INVALID_ARGUMENT, logged; a failed driver answers its failure. */
+MUST_CHECK result_status step_kernel_prepare(struct step_driver *driver,
+					     uint32_t card,
+					     const char *kernel_file_name,
+					     const char *function_name,
+					     uint32_t argument_byte_count,
+					     uint32_t *kernel_out);
 /* Quiescent same-card copies into independent destination ranges on every holding card. The caller owns the
  * source read lease and canonical-prefix proof. A checkpoint source additionally requires an actually captured
  * checkpoint at token_count; its window is copied separately, never manufactured from ordinary state.

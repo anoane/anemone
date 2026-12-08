@@ -232,6 +232,14 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "tp_pipeline_timer_slack",
+    "variable": "&tp_pipeline_timer_slack",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "batch_rows",
     "variable": "batch_rows",
     "least": "1",
@@ -306,6 +314,14 @@
   {
     "name": "draft_start_economic",
     "variable": "&draft_start_economic",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "draft_lone_fixed",
+    "variable": "&draft_lone_fixed",
     "least": "0",
     "most": "1",
     "count": "1",

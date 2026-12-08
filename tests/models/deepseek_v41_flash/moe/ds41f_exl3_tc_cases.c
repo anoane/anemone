@@ -302,7 +302,9 @@ bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,
 		.bits_x2 = exl3_bits_x2(test->width),
 		.activation_limit = ACTIVATION_LIMIT
 	};
-	const struct exl3_tc_entries entries = { test->codebook, test->form };
+	const struct exl3_tc_entries entries = {
+		test->codebook, test->form, 0, EXL3_TC_FRAGMENT_ORDER, 0, 0, 0
+	};
 	/* the tensor-core MoE takes no K4 (EXL3_TC_SUPPORTED_BITS_X2): it refuses, unsupported, and the case checks the
 	 * engine's products and the reconstruction alone */
 	const bool tensor_cores = exl3_tc_width_supported(tc.bits_x2);

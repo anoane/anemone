@@ -83,7 +83,7 @@ static bool split_applies(const struct ds41f_builder *b, uint32_t layer)
 	       tensor->wide_exchange != DS41F_TP_EXCHANGE_OWNER_RINGS &&
 	       !tensor->bf16_slab_rings &&
 	       tensor->ring_rows <= LINEAR_MAXIMUM_ROWS &&
-	       b->plan->exl3_bits[layer] != 0 && !b->vision_active &&
+	       ds41f_bf16_rows_layer(b->plan, layer) && !b->vision_active &&
 	       b->made->program.kind != PROGRAM_BATCH &&
 	       b->half_rows > EXL3_TC_MOST_ROWS && !ds41f_tail_program(b) &&
 	       b->chunk_rows >= tensor->split_least_rows &&
@@ -422,8 +422,11 @@ MUST_CHECK static result_status split_layer(struct ds41f_builder *b,
 		{ 0, 0, DS41F_FFN_POST, LAUNCH_JOIN },
 		{ 1, 0, DS41F_FFN_SUM | DS41F_FFN_POST, LAUNCH_CHAIN }
 	};
-	const bool joint = mode == DS41F_SPLIT_JOINT,
-		   joint_down = mode == DS41F_SPLIT_JOINT_DOWN;
+	/* the joint modes' one routed-expert call over the chunk is the EXL3 TC MoE's: a hybrid map's original layer
+	 * (original_bf16) takes the halves' parts, its routed experts a half at a time */
+	const bool exl3 = b->plan->exl3_bits[layer] != 0;
+	const bool joint = mode == DS41F_SPLIT_JOINT && exl3,
+		   joint_down = mode == DS41F_SPLIT_JOINT_DOWN && exl3;
 	const struct split_step *const parts = joint_down ? joint_down_parts :
 					       joint	  ? joint_parts :
 							    halves_parts;

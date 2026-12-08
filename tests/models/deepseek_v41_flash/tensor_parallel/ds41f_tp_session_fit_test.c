@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * ds41f_tp_session_fit_test: serve's --session_slots=max on the TP splits (TP4_PRO, TP4_EXL3), through the cli's own
- * parse, pack open and tensor_plan_prepare / tensor_plan_fit, host only: no card is opened (CUDA_VISIBLE_DEVICES
- * may be empty).
+ * ds41f_tp_session_fit_test: serve's --session_slots=max on the TP splits (TP4_PRO, TP4_EXL3, TP4_A4NX, TP4_FITQ),
+ * through the cli's own parse, pack open and tensor_plan_prepare / tensor_plan_fit, host only: no card is opened
+ * (CUDA_VISIBLE_DEVICES may be empty).
  * Each card's arena is split into what grows with the sessions and what does not, at N = 1..8 sessions of the
  * no-axis serve's context (1,048,576 tokens), on cards of a stated free memory.
  *
- *     ds41f_tp_session_fit_test --placement=tp4_pro|tp4_exl3 --card_free_mib=N,N,... <tables> <pack or EXL3 map>
- *         [--knob=value ...]
+ *     ds41f_tp_session_fit_test --placement=tp4_pro|tp4_exl3|tp4_a4nx|tp4_fitq --card_free_mib=N,N,... <tables>
+ *         <pack or map> [--knob=value ...]
  *
  *   - The command is the split's no-axis serve (its all-balanced row: the base, 1M context, --session_slots=max),
  *     with the given knobs (at most FIT_MOST_KNOBS) beside it, for example --tp_attention_owner=1.
@@ -19,7 +19,7 @@
  *     the sessions (checked), so a card holds (budget - fixed) / growth, a BATCH serve at most its 8 (its budget
  *     also less its step graphs, DS41F_TP_BATCH_GRAPH_BYTES of its rows). tensor_plan_fit from one more, on the
  *     cards' budgets, must resolve to it. A knob --context_tokens=N gives the fit at that context;
- *     --concurrency=multiple the TP4_EXL3 BATCH set's.
+ *     --concurrency=multiple the split's BATCH set's.
  *   - Without arguments, as `make check` runs it: the same on the model's tables (ds41f_test_pack.h) at production's
  *     free memory, where each arena must be its fixed part plus N times its per-session growth, and that growth must
  *     be at least the per-session attention state the plan names; TP4_PRO also with --tp_attention_owner=1, where
@@ -520,12 +520,16 @@ int main(int argument_count, char **arguments)
 	    (strcmp(arguments[FIT_ARGUMENT_PLACEMENT], "--placement=tp4_pro") !=
 		     0 &&
 	     strcmp(arguments[FIT_ARGUMENT_PLACEMENT],
-		    "--placement=tp4_exl3") != 0) ||
+		    "--placement=tp4_exl3") != 0 &&
+	     strcmp(arguments[FIT_ARGUMENT_PLACEMENT],
+		    "--placement=tp4_a4nx") != 0 &&
+	     strcmp(arguments[FIT_ARGUMENT_PLACEMENT],
+		    "--placement=tp4_fitq") != 0) ||
 	    strncmp(arguments[FIT_ARGUMENT_FREE], prefix, strlen(prefix)) !=
 		    0) {
 		(void)fprintf(
 			stderr,
-			"usage: ds41f_tp_session_fit_test --placement=tp4_pro|tp4_exl3 "
+			"usage: ds41f_tp_session_fit_test --placement=tp4_pro|tp4_exl3|tp4_a4nx|tp4_fitq "
 			"--card_free_mib=N,N,... <tables> <pack> [--knob=value ...]\n");
 		return FIT_WRONG_USAGE;
 	}

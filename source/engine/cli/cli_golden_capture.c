@@ -19,9 +19,11 @@
 
 #include "common/hooks.h"
 #include "engine/library/block_scaled_linear/linear.h"
+#include "engine/library/sampling/capture_score.h"
 #include "engine/library/sampling/sampler.h"
 #include "engine/runtime/step/step.h"
 #include "engine/program/step_records.h"
+#include "cli_capture_score.h"
 #include "cli_state.h"
 #include "engine/formats/exl3/exl3_descriptor.h"
 #include "common/json.h"
@@ -60,6 +62,12 @@
 #define FLOAT_BITS_TEXT "0x%08" PRIx32
 #define NULL_TEXT "null"
 #define EXECUTABLE "/proc/self/exe"
+#define STORES 3u /* golden_capture_store's */
+#define JSONL_LINE_BYTES (2u * LINE_BYTES) /* a key, two digests and the sums */
+
+static const char *const store_names[STORES] = { "logits", "scores", "topk64" };
+static const char *const store_files[STORES] = { "logits.f32", "scores.bin",
+						 "topk64.bin" };
 
 struct golden_capture_options golden_capture_options;
 
@@ -82,7 +90,20 @@ struct capture_sink {
 	float *rows, *part; /* [LINEAR_MAXIMUM_ROWS][V], a part's rows */
 	uint32_t *drawn, *step_rows, *row_in_step, *logit_bits, *conditioning;
 	uint32_t *position, *input_token; /* each row's, as it landed */
+	/* the on-card stores: the thin program's rows, the case's reference (scores) and each position's answer */
+	uint32_t store, thin_rows;
+	struct capture_compact_position *reference, *compact;
+	struct capture_score_position *scores;
+	struct capture_score_row *scored; /* [part][LINEAR_MAXIMUM_ROWS] */
+	uint32_t *input; /* [LINEAR_MAXIMUM_ROWS][CAPTURE_SCORE_TOP_K] */
 	char failure[FAILURE_BYTES];
+};
+
+/* The default io's context: the driver, its thin program and the scorer's kernel on each card. */
+struct capture_driver {
+	struct step_driver *driver;
+	const struct execution_program *program;
+	uint32_t kernels[BACKEND_MAXIMUM_CARDS];
 };
 
 /* The run's digests as hex, each "null" until made. */
@@ -115,17 +136,34 @@ bool golden_capture_option_taken(const char *argument, bool *is_valid_out)
 			{ "--capture_free=", &golden_capture_options.free_run,
 			  0, 1, CAPTURE_FREE_GIVEN } };
 	struct golden_capture_options *const own = &golden_capture_options;
-	const char **const texts[] = { &own->golden, &own->cases, &own->out };
+	const char *store = NULL;
+	const char **const texts[] = { &own->golden, &own->cases, &own->out,
+				       &own->reference, &store };
 	static const char *const names[] = {
-		"--capture_golden=", "--capture_cases=", "--capture_out="
+		"--capture_golden=", "--capture_cases=", "--capture_out=",
+		"--capture_reference=", "--capture_store="
+	};
+	static const uint32_t text_bits[] = {
+		CAPTURE_GOLDEN_GIVEN, CAPTURE_CASES_GIVEN, CAPTURE_OUT_GIVEN,
+		CAPTURE_REFERENCE_GIVEN, CAPTURE_STORE_GIVEN
 	};
 	*is_valid_out = true;
 	for (uint32_t index = 0; index < sizeof(names) / sizeof(names[0]);
 	     index++)
 		if (option_text(argument, names[index], texts[index])) {
 			*is_valid_out = *texts[index][0] != '\0' &&
-					(own->given & (1u << index)) == 0;
-			own->given |= 1u << index;
+					(own->given & text_bits[index]) == 0;
+			own->given |= text_bits[index];
+			for (uint32_t kind = 0; store != NULL && kind < STORES;
+			     kind++)
+				own->store = strcmp(store, store_names[kind]) ==
+							     0 ?
+						     kind :
+						     own->store;
+			*is_valid_out =
+				*is_valid_out &&
+				(store == NULL ||
+				 strcmp(store, store_names[own->store]) == 0);
 			return true;
 		}
 	for (uint32_t index = 0; index < sizeof(numbers) / sizeof(numbers[0]);
@@ -375,8 +413,10 @@ static const char *metadata_refusal(const char *text, size_t count,
 					 &inner)) {
 				mode = mode ||
 				       (member_is(inner_key, "mode") &&
-					member_is(inner,
-						  "autoregressive_greedy"));
+					(member_is(inner,
+						   "autoregressive_greedy") ||
+					 member_is(inner,
+						   "teacher_forced_text")));
 				matched += member_is(inner_key,
 						     "prompt_ids_sha256") &&
 					   member_is(inner, prompt_hex);
@@ -391,7 +431,7 @@ static const char *metadata_refusal(const char *text, size_t count,
 	*vocabulary_out = (uint32_t)vocabulary;
 	return schema != SCHEMA_VERSION ? "schema_version is not 1" :
 	       nonzero_temperature != 0 ? "temperature is not 0" :
-	       !mode			? "mode is not autoregressive_greedy" :
+	       !mode ? "mode is neither autoregressive_greedy nor teacher_forced_text" :
 	       positions != own->golden_positions ?
 		       "generated_positions is not the continuation's count" :
 	       !hashes ?
@@ -563,7 +603,75 @@ static struct capture_case *cases_read(uint32_t *count_out,
 	return cases;
 }
 
-/* Each part's rows of the step, gathered into rows [row_count][V] at their columns, then each row checked and kept. */
+/* The scorer's reduction of each part's landed rows into sink->scored; in scores its input, the reference's top
+ * tokens of each row's case position, goes to the highest logits row the step did not land (below the landed rows
+ * when they reach the top: --capture_rows is below the thin program's rows). */
+MUST_CHECK static result_status
+rows_reduced(struct capture_sink *sink, uint32_t first_row, uint32_t row_count)
+{
+	const struct capture_case *const own = sink->own;
+	const bool scores = sink->store == CAPTURE_STORE_SCORES;
+	const uint32_t top_k = capture_compact_top_k(sink->vocabulary_size);
+	const uint32_t scratch_row = !scores ? 0 :
+				     first_row + row_count < sink->thin_rows ?
+					       sink->thin_rows - 1u :
+					       first_row - 1u;
+	uint32_t scored[LINEAR_MAXIMUM_ROWS] = { 0 };
+	for (uint32_t row = 0; row < row_count; row++) {
+		const uint32_t k = sink->landed + row;
+		scored[row] = own->ids[own->prompt_count + k];
+		for (uint32_t rank = 0; rank < CAPTURE_SCORE_TOP_K; rank++)
+			sink->input[(size_t)row * CAPTURE_SCORE_TOP_K + rank] =
+				scores && rank < top_k ?
+					(uint32_t)sink->reference[k]
+						.top_ids[rank] :
+					UINT32_MAX;
+	}
+	result_status status = OK;
+	for (uint32_t part = 0; part < sink->part_count && status == OK; part++)
+		status = sink->io->rows_scored(
+			sink->io->context, &sink->parts[part], first_row,
+			row_count, scratch_row,
+			scores ? CAPTURE_SCORE_SCORES : CAPTURE_SCORE_REFERENCE,
+			sink->input, scored,
+			sink->scored + (size_t)part * LINEAR_MAXIMUM_ROWS);
+	return status;
+}
+
+/* A landed row's parts combined into its position's answer (scores or compact) and its witness facts; NULL, or why
+ * it fails (none for a logit that is not finite: the witness names it). */
+static const char *row_combined(struct capture_sink *sink, uint32_t row,
+				uint32_t *argmax_out, bool *finite_out,
+				uint32_t *bits_out)
+{
+	const struct capture_case *const own = sink->own;
+	const uint32_t k = sink->landed;
+	struct capture_score_part parts[BACKEND_MAXIMUM_CARDS];
+	struct capture_score_landed landed = { 0 };
+	for (uint32_t part = 0; part < sink->part_count; part++)
+		parts[part] = (struct capture_score_part){
+			sink->parts[part].first_token,
+			sink->parts[part].token_count,
+			&sink->scored[(size_t)part * LINEAR_MAXIMUM_ROWS + row]
+		};
+	const uint32_t scored = own->ids[own->prompt_count + k];
+	const char *const failure =
+		sink->store == CAPTURE_STORE_SCORES ?
+			capture_scores_combined(parts, sink->part_count,
+						sink->vocabulary_size, scored,
+						&sink->reference[k],
+						&sink->scores[k], &landed) :
+			capture_compact_combined(parts, sink->part_count,
+						 sink->vocabulary_size, scored,
+						 &sink->compact[k], &landed);
+	*argmax_out = landed.top1;
+	*finite_out = landed.non_finite == 0;
+	*bits_out = landed.top1_bits;
+	return landed.non_finite != 0 ? NULL : failure;
+}
+
+/* Each part's rows of the step, gathered into rows [row_count][V] at their columns (or reduced on the cards), then each
+ * row checked and kept. */
 MUST_CHECK static result_status
 rows_landed(void *context, const struct step_row_record *rows,
 	    const struct step_row_result *results, uint32_t step_row_count,
@@ -575,14 +683,15 @@ rows_landed(void *context, const struct step_row_record *rows,
 					   step_row_count);
 	const struct capture_case *const own = sink->own;
 	const uint32_t vocabulary = sink->vocabulary_size;
+	const bool is_logits = sink->store == CAPTURE_STORE_LOGITS;
 	result_status status =
 		row_count == 0 || row_count > LINEAR_MAXIMUM_ROWS ||
 				first_row + row_count > step_row_count ||
 				sink->landed + row_count > own->positions ?
 			STATUS_INVALID_ARGUMENT :
 			OK;
-	for (uint32_t part = 0; part < sink->part_count && status == OK;
-	     part++) {
+	for (uint32_t part = 0;
+	     is_logits && part < sink->part_count && status == OK; part++) {
 		const struct sampler_logits_part *const own_part =
 			&sink->parts[part];
 		const uint64_t row_bytes =
@@ -597,6 +706,9 @@ rows_landed(void *context, const struct step_row_record *rows,
 			       sink->part + (size_t)row * own_part->token_count,
 			       row_bytes);
 	}
+	status = status == OK && !is_logits ?
+			 rows_reduced(sink, first_row, row_count) :
+			 status;
 	const char *failure = status == OK ? NULL :
 					     "the rows could not be read";
 	for (uint32_t row = 0; row < row_count && failure == NULL; row++) {
@@ -605,19 +717,27 @@ rows_landed(void *context, const struct step_row_record *rows,
 			&rows[first_row + row];
 		const struct step_row_result *const row_result =
 			&results[first_row + row];
-		const float *const logits =
-			sink->rows + (size_t)row * vocabulary;
 		uint32_t argmax = 0, bits = 0, drawn_bits = 0;
 		bool finite = true;
-		for (uint32_t column = 0; column < vocabulary; column++) {
-			finite = finite && isfinite(logits[column]);
-			argmax = logits[column] > logits[argmax] ? column :
-								   argmax;
-		}
 		const uint32_t drawn = (uint32_t)row_result->token_id;
+		const char *combined = NULL;
+		if (is_logits) {
+			const float *const logits =
+				sink->rows + (size_t)row * vocabulary;
+			for (uint32_t column = 0; column < vocabulary;
+			     column++) {
+				finite = finite && isfinite(logits[column]);
+				argmax = logits[column] > logits[argmax] ?
+						 column :
+						 argmax;
+			}
+			if (drawn < vocabulary)
+				memcpy(&bits, &logits[drawn], sizeof(bits));
+		} else {
+			combined = row_combined(sink, row, &argmax, &finite,
+						&bits);
+		}
 		memcpy(&drawn_bits, &row_result->logit, sizeof(drawn_bits));
-		if (drawn < vocabulary)
-			memcpy(&bits, &logits[drawn], sizeof(bits));
 		failure =
 			(uint32_t)step_row->position !=
 					own->prompt_count - 1u + k ?
@@ -631,15 +751,21 @@ rows_landed(void *context, const struct step_row_record *rows,
 				"the draw is not the row's lowest-ID argmax" :
 			bits != drawn_bits ?
 				"the draw's logit is not the row's at the draw, bit for bit" :
-				NULL;
+				combined;
 		const size_t bytes = (size_t)vocabulary * sizeof(float);
-		failure = failure == NULL && (write(sink->logits_descriptor,
-						    logits,
-						    bytes) != (ssize_t)bytes ||
-					      sha256_feed(&sink->digest, logits,
-							  bytes) != OK) ?
-				  "logits.f32 could not be written" :
-				  failure;
+		failure =
+			failure == NULL && is_logits &&
+					(write(sink->logits_descriptor,
+					       sink->rows +
+						       (size_t)row * vocabulary,
+					       bytes) != (ssize_t)bytes ||
+					 sha256_feed(&sink->digest,
+						     sink->rows +
+							     (size_t)row *
+								     vocabulary,
+						     bytes) != OK) ?
+				"logits.f32 could not be written" :
+				failure;
 		sink->drawn[k] = drawn;
 		sink->position[k] = (uint32_t)step_row->position;
 		sink->input_token[k] = (uint32_t)step_row->token_id;
@@ -675,12 +801,61 @@ MUST_CHECK static result_status driver_arena_read(void *context, uint32_t card,
 						  uint64_t byte_count,
 						  void *bytes_out)
 {
-	return step_arena_read(context, card, offset, byte_count, bytes_out);
+	const struct capture_driver *const own = context;
+	return step_arena_read(own->driver, card, offset, byte_count,
+			       bytes_out);
 }
 
 static uint32_t driver_history_token(void *context, uint32_t position)
 {
-	return step_history_token(context, 0, position);
+	const struct capture_driver *const own = context;
+	return step_history_token(own->driver, 0, position);
+}
+
+/* The scorer on the part's card: the input up to row scratch_row of its logits (scores), the launch over the landed
+ * rows, each row's answer down from the row's first bytes. */
+MUST_CHECK static result_status
+driver_rows_scored(void *context, const struct sampler_logits_part *part,
+		   uint32_t first_row, uint32_t row_count, uint32_t scratch_row,
+		   uint32_t mode, const uint32_t *input, const uint32_t *scored,
+		   struct capture_score_row *rows_out)
+{
+	const struct capture_driver *const own = context;
+	const uint64_t row_bytes = (uint64_t)part->token_count * sizeof(float);
+	const bool scores = mode == CAPTURE_SCORE_SCORES;
+	struct capture_score_description description = {
+		.logits = { part->offset + first_row * row_bytes,
+			    row_count * row_bytes },
+		.input = { part->offset + scratch_row * row_bytes, row_bytes },
+		.first_token = part->first_token,
+		.token_count = part->token_count,
+		.row_count = row_count,
+		.mode = mode
+	};
+	struct kernel_launch launch = { 0 };
+	if (row_count > LINEAR_MAXIMUM_ROWS ||
+	    part->card >= own->program->card_count)
+		return STATUS_INVALID_ARGUMENT;
+	memcpy(description.scored, scored, row_count * sizeof(*scored));
+	const result_status status = capture_score_prepare_entry(
+		&description, own->program->cards[part->card].arena_byte_count,
+		own->kernels[part->card], &launch);
+	const struct step_arena_work work = {
+		.upload_offset = description.input.byte_offset,
+		.upload = input,
+		.upload_count = scores ? (uint64_t)row_count *
+						 CAPTURE_SCORE_INPUT_BYTES :
+					 0,
+		.launches = &launch,
+		.launch_count = 1,
+		.download_pieces = row_count,
+		.download_offset = description.logits.byte_offset,
+		.download_count = CAPTURE_SCORE_ROW_BYTES,
+		.download_stride = row_bytes,
+		.download_out = rows_out
+	};
+	return status != OK ? status :
+			      step_arena_run(own->driver, part->card, &work);
 }
 
 static bool disk_free_bytes(void *context, const char *path,
@@ -748,11 +923,11 @@ static bool numbers_text(char *text, size_t capacity, size_t *length,
 	return *length < capacity;
 }
 
-/* The case's JSON files beside its logits, in folder. */
+/* The case's JSON files beside its store's file, in folder; stored the capture object's members of that file. */
 static bool case_files_written(const char *folder,
 			       const struct capture_case *own,
 			       const struct capture_sink *sink,
-			       const char *capture_json, const char *logits_hex)
+			       const char *capture_json, const char *stored)
 {
 	char prompt_hex[HEX_BYTES], continuation_hex[HEX_BYTES],
 		conditioning_hex[HEX_BYTES], path[PATH_BYTES];
@@ -811,13 +986,13 @@ static bool case_files_written(const char *folder,
 			",\"temperature\":0,\"alignment\":{\"mode\":\"teacher_forced\","
 			"\"prompt_ids_sha256\":\"%s\",\"continuation_ids_sha256\":\"%s\","
 			"\"conditioning_ids_sha256\":\"%s\"},\"capture\":{%s,"
-			"\"truncated\":%s,\"logits_sha256\":\"%s\",\"witnessed_positions\":%" PRIu32
+			"\"truncated\":%s,%s,\"witnessed_positions\":%" PRIu32
 			"}}\n",
 			sink->vocabulary_size, own->positions, prompt_hex,
 			continuation_hex, conditioning_hex, capture_json,
 			own->positions < own->golden_positions ? "true" :
 								 "false",
-			logits_hex, sink->landed);
+			stored, sink->landed);
 		is_written = length < capacity &&
 			     (size_t)snprintf(path, sizeof(path),
 					      "%s/metadata.json",
@@ -828,11 +1003,17 @@ static bool case_files_written(const char *folder,
 	return is_written;
 }
 
-static const char *const capture_files[] = {
-	"logits.f32",	  "metadata.json",	   "prompt_ids.json",
-	"token_ids.json", "conditioning_ids.json", "native_drawn_ids.json",
-	"witness.json",	  "free_token_ids.json",   "free_logits.json"
-};
+static const char *const capture_files[] = { "logits.f32",
+					     "scores.bin",
+					     "topk64.bin",
+					     "metadata.json",
+					     "prompt_ids.json",
+					     "token_ids.json",
+					     "conditioning_ids.json",
+					     "native_drawn_ids.json",
+					     "witness.json",
+					     "free_token_ids.json",
+					     "free_logits.json" };
 
 /* Whether path is a folder itself (lstat: a link is not), or nothing. */
 static bool folder_or_none(const char *path)
@@ -980,6 +1161,111 @@ ordinary_written(const struct golden_capture_run *run,
 	return status;
 }
 
+/* The case's compact reference (scores): REF/cases/KEY/topk64.bin read, checked and digested, its prompt and tokens
+ * the case's; NULL, or why not. */
+static const char *reference_read(const struct capture_case *own,
+				  struct capture_sink *sink,
+				  char hex[HEX_BYTES])
+{
+	char folder[PATH_BYTES], path[PATH_BYTES];
+	size_t count = 0;
+	uint32_t prompt_count = 0, token_count = 0;
+	unsigned char digest[SHA256_DIGEST_BYTES];
+	const bool named =
+		(size_t)snprintf(folder, sizeof(folder), "%s/cases/%s",
+				 golden_capture_options.reference,
+				 own->key) < sizeof(folder) &&
+		(size_t)snprintf(path, sizeof(path), "%s/topk64.bin", folder) <
+			sizeof(path);
+	uint32_t *const prompt =
+		named ? ids_read(folder, "prompt_ids.json", &prompt_count) :
+			NULL;
+	uint32_t *const tokens =
+		named ? ids_read(folder, "token_ids.json", &token_count) : NULL;
+	unsigned char *const bytes =
+		named ? (unsigned char *)file_bytes(path, &count) : NULL;
+	const char *refusal =
+		prompt == NULL || tokens == NULL || bytes == NULL ?
+			"its topk64.bin, prompt_ids.json or token_ids.json is not readable" :
+		prompt_count != own->prompt_count ||
+				token_count != own->golden_positions ||
+				memcmp(prompt, own->ids,
+				       prompt_count * sizeof(*prompt)) != 0 ||
+				memcmp(tokens, own->ids + own->prompt_count,
+				       token_count * sizeof(*tokens)) != 0 ?
+			"its prompt or tokens are not the case's" :
+			capture_compact_read(bytes, count,
+					     own->golden_positions,
+					     sink->vocabulary_size,
+					     own->positions, sink->reference);
+	refusal = refusal == NULL && sha256_of(bytes, count, digest) != OK ?
+			  "its topk64.bin is not digested" :
+			  refusal;
+	if (refusal == NULL)
+		hex_of(digest, hex);
+	free(prompt);
+	free(tokens);
+	free(bytes);
+	return refusal;
+}
+
+/* Whether REF/cases/KEY/topk64.bin is a file of the case's every position (scores, before the first card). */
+static bool reference_sized(const struct capture_case *own, uint32_t vocabulary)
+{
+	char path[PATH_BYTES];
+	struct stat facts;
+	return (size_t)snprintf(path, sizeof(path), "%s/cases/%s/topk64.bin",
+				golden_capture_options.reference,
+				own->key) < sizeof(path) &&
+	       stat(path, &facts) == 0 && S_ISREG(facts.st_mode) &&
+	       (uint64_t)facts.st_size ==
+		       capture_compact_bytes(own->golden_positions, vocabulary);
+}
+
+/* An on-card store's file of the case's positions written into path and digested. */
+static bool store_written(const char *path, const struct capture_sink *sink,
+			  uint32_t positions, char hex[HEX_BYTES])
+{
+	size_t count = 0;
+	unsigned char digest[SHA256_DIGEST_BYTES];
+	unsigned char *const bytes =
+		sink->store == CAPTURE_STORE_SCORES ?
+			capture_scores_file(sink->scores, positions,
+					    sink->vocabulary_size, &count) :
+			capture_compact_file(sink->compact, positions,
+					     sink->vocabulary_size, &count);
+	const bool is_written = bytes != NULL &&
+				file_written(path, bytes, count) &&
+				sha256_of(bytes, count, digest) == OK;
+	free(bytes);
+	if (is_written)
+		hex_of(digest, hex);
+	return is_written;
+}
+
+/* The scores' sums of the case (score_compact's clamp at 0 on each KL) as JSON members, and its agreements. */
+static void scores_summed(const struct capture_sink *sink, uint32_t positions,
+			  char *text, size_t capacity, double *divergence_out,
+			  double *nll_out, uint32_t *agreements_out)
+{
+	double divergence = 0.0, nll = 0.0;
+	uint32_t agreements = 0;
+	for (uint32_t k = 0; k < positions; k++) {
+		const struct capture_score_position *const own =
+			&sink->scores[k];
+		divergence += own->divergence > 0.0 ? own->divergence : 0.0;
+		nll += own->nll;
+		agreements += own->top1 == own->reference_top1 ? 1u : 0u;
+	}
+	(void)snprintf(
+		text, capacity,
+		",\"kl_sum\":%.17g,\"nll_sum\":%.17g,\"top1_equal\":%" PRIu32,
+		divergence, nll, agreements);
+	*divergence_out = divergence;
+	*nll_out = nll;
+	*agreements_out = agreements;
+}
+
 /* One case: the forced command streaming into OUT/cases/KEY.partial, then its files, the rename and its line. */
 MUST_CHECK static result_status
 case_captured(const struct golden_capture_run *run,
@@ -988,8 +1274,12 @@ case_captured(const struct golden_capture_run *run,
 {
 	const struct golden_capture_options *const options =
 		&golden_capture_options;
+	const bool is_logits = options->store == CAPTURE_STORE_LOGITS;
 	char partial[PATH_BYTES], final[PATH_BYTES], set[PATH_BYTES],
-		path[PATH_BYTES], logits_hex[HEX_BYTES] = "", line[LINE_BYTES];
+		path[PATH_BYTES], file_hex[HEX_BYTES] = "",
+				  reference_hex[HEX_BYTES] = "",
+				  line[JSONL_LINE_BYTES], stored[LINE_BYTES],
+				  sums[LINE_BYTES] = "";
 	unsigned char digest[SHA256_DIGEST_BYTES];
 	const char *const slash = strchr(own->key, '/');
 	const bool named =
@@ -1001,8 +1291,8 @@ case_captured(const struct golden_capture_run *run,
 		(size_t)snprintf(set, sizeof(set), "%s/cases/%.*s",
 				 options->out, (int)(slash - own->key),
 				 own->key) < sizeof(set) &&
-		(size_t)snprintf(path, sizeof(path), "%s/logits.f32", partial) <
-			sizeof(path);
+		(size_t)snprintf(path, sizeof(path), "%s/%s", partial,
+				 store_files[options->store]) < sizeof(path);
 	result_status status =
 		named &&
 				(mkdir(set, DIRECTORY_MODE) == 0 ||
@@ -1014,11 +1304,20 @@ case_captured(const struct golden_capture_run *run,
 	sink->landed = 0;
 	sink->failure[0] = '\0';
 	sink->logits_descriptor =
-		status == OK ?
+		status == OK && is_logits ?
 			open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
 			     FILE_MODE) :
 			-1;
 	sha256_begin(&sink->digest);
+	const char *const unread =
+		status == OK && options->store == CAPTURE_STORE_SCORES ?
+			reference_read(own, sink, reference_hex) :
+			NULL;
+	if (unread != NULL) {
+		(void)snprintf(sink->failure, sizeof(sink->failure),
+			       "the reference: %s", unread);
+		status = STATUS_INVALID_ARGUMENT;
+	}
 	const struct generation_command_record command = {
 		.new_token_ids = own->ids,
 		.new_token_count = own->prompt_count,
@@ -1030,7 +1329,7 @@ case_captured(const struct golden_capture_run *run,
 		own->ids + own->prompt_count, own->positions, rows, rows_landed,
 		sink
 	};
-	status = status == OK && sink->logits_descriptor < 0 ?
+	status = status == OK && is_logits && sink->logits_descriptor < 0 ?
 			 STATUS_INPUT_OUTPUT_ERROR :
 			 status;
 	status = status != OK ?
@@ -1042,22 +1341,43 @@ case_captured(const struct golden_capture_run *run,
 	status = status == OK && sink->landed != own->positions ?
 			 STATUS_DEVICE_ERROR :
 			 status;
-	status = status == OK && (fsync(sink->logits_descriptor) != 0 ||
+	status = status == OK && is_logits &&
+				 (fsync(sink->logits_descriptor) != 0 ||
 				  sha256_finish(&sink->digest, digest) != OK) ?
 			 STATUS_INPUT_OUTPUT_ERROR :
 			 status;
 	if (sink->logits_descriptor >= 0 && close(sink->logits_descriptor) != 0)
 		status = status == OK ? STATUS_INPUT_OUTPUT_ERROR : status;
-	if (status == OK)
-		hex_of(digest, logits_hex);
+	if (status == OK && is_logits)
+		hex_of(digest, file_hex);
+	status = status == OK && !is_logits &&
+				 !store_written(path, sink, own->positions,
+						file_hex) ?
+			 STATUS_INPUT_OUTPUT_ERROR :
+			 status;
+	double divergence = 0.0, nll = 0.0;
+	uint32_t agreements = 0;
+	if (options->store == CAPTURE_STORE_SCORES)
+		scores_summed(sink, own->positions, sums, sizeof(sums),
+			      &divergence, &nll, &agreements);
+	if (is_logits)
+		(void)snprintf(stored, sizeof(stored),
+			       "\"logits_sha256\":\"%s\"", file_hex);
+	else
+		(void)snprintf(
+			stored, sizeof(stored),
+			"\"logits_sha256\":null,\"%s_sha256\":\"%s\"%s%s%s",
+			store_names[options->store], file_hex,
+			reference_hex[0] != '\0' ? ",\"reference_sha256\":\"" :
+						   "",
+			reference_hex, reference_hex[0] != '\0' ? "\"" : "");
 	status = status == OK && options->free_run != 0 ?
 			 ordinary_written(run, own, partial,
 					  sink->drawn + own->positions,
 					  sink->logit_bits + own->positions) :
 			 status;
 	status = status == OK && (!case_files_written(partial, own, sink,
-						      capture_json,
-						      logits_hex) ||
+						      capture_json, stored) ||
 				  rename(partial, final) != 0 ||
 				  !directory_synced(set)) ?
 			 STATUS_INPUT_OUTPUT_ERROR :
@@ -1071,13 +1391,18 @@ case_captured(const struct golden_capture_run *run,
 				    O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
 				    FILE_MODE) :
 			     -1;
-	const int length = snprintf(line, sizeof(line),
-				    "{\"case\":\"%s\",\"positions\":%" PRIu32
-				    ",\"logits_sha256\":\"%s\"}\n",
-				    own->key, own->positions,
-				    status == OK ? logits_hex : "");
+	const int length = snprintf(
+		line, sizeof(line),
+		"{\"case\":\"%s\",\"positions\":%" PRIu32
+		",\"%s_sha256\":\"%s\"%s%s%s%s}\n",
+		own->key, own->positions,
+		is_logits ? "logits" : store_names[options->store],
+		status == OK ? file_hex : "",
+		reference_hex[0] != '\0' ? ",\"reference_sha256\":\"" : "",
+		reference_hex, reference_hex[0] != '\0' ? "\"" : "", sums);
 	status =
 		status == OK && (jsonl < 0 || length <= 0 ||
+				 (size_t)length >= sizeof(line) ||
 				 write(jsonl, line, (size_t)length) != length ||
 				 fsync(jsonl) != 0) ?
 			STATUS_INPUT_OUTPUT_ERROR :
@@ -1092,9 +1417,18 @@ case_captured(const struct golden_capture_run *run,
 			      own->key, status_text(status),
 			      sink->failure[0] != '\0' ? ": " : "",
 			      sink->failure);
+	else if (options->store == CAPTURE_STORE_SCORES)
+		(void)printf("capture %s: %" PRIu32
+			     " positions, scores %s, mean KL %.6g, NLL %.6g, "
+			     "top-1 %" PRIu32 "\n",
+			     own->key, own->positions, file_hex,
+			     divergence / own->positions, nll / own->positions,
+			     agreements);
 	else
-		(void)printf("capture %s: %" PRIu32 " positions, logits %s\n",
-			     own->key, own->positions, logits_hex);
+		(void)printf("capture %s: %" PRIu32 " positions, %s %s\n",
+			     own->key, own->positions,
+			     is_logits ? "logits" : store_names[options->store],
+			     file_hex);
 	return status;
 }
 
@@ -1222,6 +1556,17 @@ static const char *digests_refusal(const struct golden_capture_run *run,
 	return NULL;
 }
 
+/* The bytes the store writes for a case's positions. */
+static uint64_t store_bytes(uint32_t positions, uint32_t vocabulary)
+{
+	const uint32_t store = golden_capture_options.store;
+	return store == CAPTURE_STORE_SCORES ?
+		       capture_scores_bytes(positions) :
+	       store == CAPTURE_STORE_TOPK64 ?
+		       capture_compact_bytes(positions, vocabulary) :
+		       (uint64_t)positions * vocabulary * sizeof(float);
+}
+
 /* A JSON string member of a digest: "hex", or null. */
 static const char *digest_quote(const char *hex)
 {
@@ -1235,15 +1580,24 @@ result_status golden_capture_run(const struct golden_capture_run *run)
 		&golden_capture_options;
 	struct engine_description_record description = { 0 };
 	struct sampler_logits_part parts[BACKEND_MAXIMUM_CARDS];
-	struct capture_sink sink = { .logits_descriptor = -1 };
+	struct capture_sink sink = { .logits_descriptor = -1,
+				     .store = options->store };
 	uint32_t count = 0, vocabulary = 0, part_count = 0, most_positions = 0,
 		 most_tokens = 0, most_part = 0;
 	uint64_t remaining = 0;
-	const struct golden_capture_io driver_io = { driver_arena_read,
-						     driver_history_token,
-						     disk_free_bytes, NULL,
-						     run->driver };
+	struct capture_driver driver_context = { run->driver,
+						 run->program,
+						 { 0 } };
+	const struct golden_capture_io driver_io = {
+		.arena_read = driver_arena_read,
+		.history_token = driver_history_token,
+		.free_bytes = disk_free_bytes,
+		.rows_scored = driver_rows_scored,
+		.context = &driver_context
+	};
 	sink.io = run->io != NULL ? run->io : &driver_io;
+	sink.thin_rows = run->program != NULL ? run->program->row_count :
+						LINEAR_MAXIMUM_ROWS;
 	const char *refusal = NULL;
 	for (char **variable = environ;
 	     variable != NULL && *variable != NULL && refusal == NULL;
@@ -1276,6 +1630,45 @@ result_status golden_capture_run(const struct golden_capture_run *run)
 				      description.speculative_depth + 1u;
 	if (refusal == NULL && rows > description.speculative_depth + 1u)
 		refusal = "--capture_rows is above speculative_depth + 1";
+	refusal =
+		refusal != NULL ?
+			refusal :
+		(options->store == CAPTURE_STORE_SCORES) !=
+				(options->reference != NULL) ?
+			"--capture_store=scores and --capture_reference=REF go together" :
+		options->store == CAPTURE_STORE_SCORES &&
+				rows >= sink.thin_rows ?
+			"--capture_store=scores needs --capture_rows below the thin program's rows" :
+		options->store != CAPTURE_STORE_LOGITS &&
+				sink.io->rows_scored == NULL ?
+			"the capture's io reduces no rows" :
+			NULL;
+	/* the scorer on each card that holds a part, each part one it takes (with room for the scores' input) */
+	for (uint32_t part = 0;
+	     refusal == NULL && options->store != CAPTURE_STORE_LOGITS &&
+	     run->io == NULL && part < part_count;
+	     part++) {
+		const uint32_t tokens = parts[part].token_count;
+		refusal =
+			tokens < CAPTURE_SCORE_LEAST_TOKENS ||
+					tokens > CAPTURE_SCORE_MOST_TOKENS ||
+					tokens % SAMPLER_TOKENS_PER_LOAD_VALUE !=
+						0 ||
+					parts[part].card >=
+						BACKEND_MAXIMUM_CARDS ||
+					(uint64_t)tokens * sizeof(float) <
+						(uint64_t)rows *
+							CAPTURE_SCORE_INPUT_BYTES ?
+				"a logits part the capture scorer does not take" :
+			step_kernel_prepare(
+				run->driver, parts[part].card,
+				KERNEL_FILE_CAPTURE_SCORE, KERNEL_CAPTURE_SCORE,
+				CAPTURE_SCORE_ARGUMENT_BYTES,
+				&driver_context.kernels[parts[part].card]) !=
+					OK ?
+				"the capture scorer's kernel is not prepared" :
+				NULL;
+	}
 	struct capture_digests digests = { NULL_TEXT, NULL_TEXT, NULL_TEXT,
 					   NULL_TEXT, NULL_TEXT, NULL_TEXT,
 					   NULL_TEXT };
@@ -1305,6 +1698,13 @@ result_status golden_capture_run(const struct golden_capture_run *run)
 							 .context_token_limit) ?
 				"a case's prompt and positions but the last exceed --context_tokens" :
 				refusal;
+		refusal =
+			refusal == NULL &&
+					options->store ==
+						CAPTURE_STORE_SCORES &&
+					!reference_sized(own, vocabulary) ?
+				"a case's reference topk64.bin is missing or not its case's size" :
+				refusal;
 		most_positions = own->positions > most_positions ?
 					 own->positions :
 					 most_positions;
@@ -1319,8 +1719,7 @@ result_status golden_capture_run(const struct golden_capture_run *run)
 	uint64_t positions = 0;
 	for (uint32_t index = 0; refusal == NULL && index < count; index++) {
 		positions += cases[index].positions;
-		remaining += (uint64_t)cases[index].positions * vocabulary *
-			     sizeof(float);
+		remaining += store_bytes(cases[index].positions, vocabulary);
 	}
 	/* the capture object every metadata.json holds, and CAPTURE_MANIFEST.json: NUL-terminated in new buffers */
 	char *const capture_json =
@@ -1361,6 +1760,10 @@ result_status golden_capture_run(const struct golden_capture_run *run)
 		       "weights", run->weights != NULL ? run->weights : "");
 		quoted(capture_json, CAPTURE_JSON_BYTES, &capture_length, "map",
 		       run->map != NULL ? run->map : "");
+		if (options->store != CAPTURE_STORE_LOGITS)
+			quoted(capture_json, CAPTURE_JSON_BYTES,
+			       &capture_length, "store",
+			       store_names[options->store]);
 		refusal = capture_length >= CAPTURE_JSON_BYTES ?
 				  "the recorded options are too long" :
 				  NULL;
@@ -1388,10 +1791,10 @@ result_status golden_capture_run(const struct golden_capture_run *run)
 	free(manifest);
 	remaining = 0;
 	for (uint32_t index = 0; refusal == NULL && index < count; index++)
-		remaining += cases[index].is_done ?
-				     0u :
-				     (uint64_t)cases[index].positions *
-					     vocabulary * sizeof(float);
+		remaining +=
+			cases[index].is_done ?
+				0u :
+				store_bytes(cases[index].positions, vocabulary);
 	uint64_t free_bytes = 0;
 	refusal =
 		refusal == NULL &&
@@ -1412,10 +1815,28 @@ result_status golden_capture_run(const struct golden_capture_run *run)
 	sink.parts = parts;
 	sink.part_count = part_count;
 	sink.vocabulary_size = vocabulary;
-	sink.rows = malloc((size_t)LINEAR_MAXIMUM_ROWS * vocabulary *
-			   sizeof(float));
-	sink.part =
-		malloc((size_t)LINEAR_MAXIMUM_ROWS * most_part * sizeof(float));
+	const bool is_logits = options->store == CAPTURE_STORE_LOGITS;
+	sink.rows = is_logits ? malloc((size_t)LINEAR_MAXIMUM_ROWS *
+				       vocabulary * sizeof(float)) :
+				NULL;
+	sink.part = is_logits ? malloc((size_t)LINEAR_MAXIMUM_ROWS * most_part *
+				       sizeof(float)) :
+				NULL;
+	sink.reference =
+		options->store == CAPTURE_STORE_SCORES ?
+			calloc(most_positions, sizeof(*sink.reference)) :
+			NULL;
+	sink.scores = options->store == CAPTURE_STORE_SCORES ?
+			      calloc(most_positions, sizeof(*sink.scores)) :
+			      NULL;
+	sink.compact = options->store == CAPTURE_STORE_TOPK64 ?
+			       calloc(most_positions, sizeof(*sink.compact)) :
+			       NULL;
+	sink.scored =
+		calloc((size_t)BACKEND_MAXIMUM_CARDS * LINEAR_MAXIMUM_ROWS,
+		       sizeof(*sink.scored));
+	sink.input = calloc((size_t)LINEAR_MAXIMUM_ROWS * CAPTURE_SCORE_TOP_K,
+			    sizeof(*sink.input));
 	/* the draws and bits hold a free run's behind the forced ones */
 	sink.drawn = calloc(RUNS * (size_t)most_positions, sizeof(uint32_t));
 	sink.logit_bits =
@@ -1425,16 +1846,22 @@ result_status golden_capture_run(const struct golden_capture_run *run)
 	sink.position = calloc(most_positions, sizeof(uint32_t));
 	sink.input_token = calloc(most_positions, sizeof(uint32_t));
 	sink.conditioning = calloc(most_tokens, sizeof(uint32_t));
-	result_status status = sink.rows == NULL || sink.part == NULL ||
-					       sink.drawn == NULL ||
-					       sink.logit_bits == NULL ||
-					       sink.step_rows == NULL ||
-					       sink.row_in_step == NULL ||
-					       sink.position == NULL ||
-					       sink.input_token == NULL ||
-					       sink.conditioning == NULL ?
-				       STATUS_OUT_OF_MEMORY :
-				       OK;
+	result_status status =
+		(is_logits && (sink.rows == NULL || sink.part == NULL)) ||
+				(options->store == CAPTURE_STORE_SCORES &&
+				 (sink.reference == NULL ||
+				  sink.scores == NULL)) ||
+				(options->store == CAPTURE_STORE_TOPK64 &&
+				 sink.compact == NULL) ||
+				sink.scored == NULL || sink.input == NULL ||
+				sink.drawn == NULL || sink.logit_bits == NULL ||
+				sink.step_rows == NULL ||
+				sink.row_in_step == NULL ||
+				sink.position == NULL ||
+				sink.input_token == NULL ||
+				sink.conditioning == NULL ?
+			STATUS_OUT_OF_MEMORY :
+			OK;
 	uint32_t captured = 0, skipped = 0;
 	for (uint32_t index = 0; status == OK && index < count; index++) {
 		skipped += cases[index].is_done ? 1u : 0u;
@@ -1450,6 +1877,11 @@ result_status golden_capture_run(const struct golden_capture_run *run)
 			     captured, skipped, rows, digests.plan);
 	free(sink.rows);
 	free(sink.part);
+	free(sink.reference);
+	free(sink.scores);
+	free(sink.compact);
+	free(sink.scored);
+	free(sink.input);
 	free(sink.drawn);
 	free(sink.logit_bits);
 	free(sink.step_rows);

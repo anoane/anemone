@@ -26,19 +26,20 @@
  *       [outputs, inputs];
  *       widths: for each layer (its decimal, 0 to layers - 1, once each) and each kind, the count of matrices of each
  *       width ("K3", "K2.5": the converter's names), equal to what the pack's records give: every routed matrix
- *       (the model's expert_tensor_name of its layer, expert and kind) is an EXL3 matrix (mul1 or A4NX,
+ *       (the model's expert_tensor_name of its layer, expert and kind) is an EXL3 matrix (mul1, A4NX or FITQ,
  *       exl3_storage.h) of its kind's shape, and the pack holds no other EXL3 matrix. Every width is one the build
  *       decodes, as the pack's open has checked (pack.h);
- *       codebooks (version 2): for each layer and kind, the word ("mul1", "a4nx") of the one codebook its matrices
- *       hold; version 1 names none, and every routed matrix must be mul1;
+ *       codebooks (version 2): for each layer and kind, the word ("mul1", "a4nx", "fitq") of the one codebook its
+ *       matrices hold; version 1 names none, and every routed matrix must be mul1;
  *       widths_summary: those counts summed by width ("matrices"), and the layers by their one width, "mixed" for a
  *       layer of more than one ("layers");
  *       quality: {"status": "none"}, only with admits_unrated, refused otherwise, naming the map; {"status":
  *       "established", "reference": text}; or {"status": "recorded", "record": an absolute path, "sha256": that
  *       file's, which is read and checked}. A descriptor's quality decides whether or not its pack is listed. A pack
- *       of any A4NX matrix is served only with admits_unrated, whatever its quality (STATUS_UNSUPPORTED).
- *   - On success one line gives the sidecar, its sha256, the quantiser's source, the widths, the A4NX matrices (when
- *     any) and the quality. The sidecar and a recorded capture are read once, and nothing of them is kept.
+ *       of any A4NX or FITQ matrix is served only with admits_unrated or on its codebook's split, whatever its quality
+ *       (STATUS_UNSUPPORTED).
+ *   - On success one line gives the sidecar, its sha256, the quantiser's source, the widths, the A4NX or FITQ matrices
+ *     (when any) and the quality. The sidecar and a recorded capture are read once, and nothing of them is kept.
  */
 #ifndef EXL3_DESCRIPTOR_H
 #define EXL3_DESCRIPTOR_H
@@ -84,7 +85,9 @@ struct exl3_moe_geometry {
 	const char *tc_module;
 	const char *tcp_module;
 	uint32_t hidden, routes_per_row, most_pairs, experts, route_experts;
-	uint32_t wide_slice, narrow_slice, most_rotation;
+	uint32_t wide_slice, narrow_slice;
+	uint32_t full_slice; /* a pipeline stage's whole experts' intermediate (no TP slice); 0: none */
+	uint32_t most_rotation;
 	uint32_t cone_first_layer, layers;
 };
 
@@ -106,11 +109,16 @@ struct exl3_descriptor_model {
 /* What a map's check admits beyond the established and recorded maps: nothing (EXL3_MAP_RATED), a map of no quality
  * record (EXL3_MAP_UNRATED: --exl3_unrated_map=1, no quality claim), or an A4NX map only, which its GPU split's choice
  * opts into (EXL3_MAP_A4NX_SPLIT: tp4_a4nx, whose measured quality its help states): a map without an A4NX matrix,
- * or without a descriptor that counts them, is refused there. A bool true or false is UNRATED or RATED. */
+ * or without a descriptor that counts them, is refused there, a hybrid map (original_layers, format_version 3: the
+ * layers whose routed experts keep the original format) admitted; a FITQ map only likewise (EXL3_MAP_FITQ_SPLIT:
+ * tp4_fitq, R&D), a hybrid one admitted; EXL3_MAP_A4NX_PIPELINE (pp5_a4nx) an A4NX map, a hybrid map only (its PRO's
+ * layers the original ones). The other admissions refuse a hybrid map. A bool true or false is UNRATED or RATED. */
 enum exl3_map_admission {
 	EXL3_MAP_RATED,
 	EXL3_MAP_UNRATED,
-	EXL3_MAP_A4NX_SPLIT
+	EXL3_MAP_A4NX_SPLIT,
+	EXL3_MAP_FITQ_SPLIT,
+	EXL3_MAP_A4NX_PIPELINE
 };
 
 /* map_path: the map as the run names it; tables: the front end's tables when the command read them, else NULL. */

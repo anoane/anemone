@@ -42,24 +42,27 @@ void wrong_usage(void)
 			"usage: anemone capture [generate's options and axis flags] --capture_golden=ROOT"
 			" --capture_cases=KEYS --capture_out=OUT [--capture_rows=1..8 (default"
 			" speculative_depth + 1)] [--capture_positions=N (default all)] [--capture_free=0|1]"
+			" [--capture_store=logits|topk64|scores] [--capture_reference=REF (with scores)]"
 			" TABLES PACK | --model_dir=FOLDER\n",
 			stderr);
 	/* Separate usage strings stay within ISO C99's 4095-byte literal limit. */
 	(void)fputs(
 		"usage: anemone load|generate|serve [--model=FOLDER (default the build's first model)]"
 		" [--card_order=1,0,2]"
-		" [--numerics=exact|relaxed|fast (default exact, tp4_a4nx relaxed;"
+		" [--numerics=exact|relaxed|fast (default exact, tp4_a4nx and tp4_fitq relaxed;"
 		" relaxed/fast enable fixed alternate CMP sums)]"
-		" [--placement=pp5|tp4_pro|tp4_exl3|tp4_a4nx|tp2_pp2_pro|tp2_single_single_pro"
+		" [--placement=pp5|tp4_pro|tp4_exl3|tp4_a4nx|tp4_fitq|pp5_a4nx|tp2_pp2_pro|tp2_single_single_pro"
 		" (default pp5; TP experimental; tp4_a4nx: tp4_exl3's engine on an A4NX map, fast and lossy:"
-		" golden 435 at R=6 top-1 93.89 %, PPL 1.0996x of exact; anemone help axes)]",
+		" golden 435 at R=6 top-1 93.89 %, PPL 1.0996x of exact; tp4_fitq: the same engine on a FITQ map,"
+		" R&D; pp5_a4nx: PP5 over a hybrid map, the CMPs' layers A4NX, the PRO's original; anemone help"
+		" axes)]",
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_PLACEMENT);
 	(void)fputs(
 		" [--weights=original|exl3 (default: what --placement and the pack imply; alone, exl3 selects"
 		" tp4_exl3; a conflicting --placement or pack refuses)]"
 		" [--model_dir=FOLDER (tokenizer.bin and original.anemone or NAME.exl3map (--exl3_map; tp4_a4nx's"
-		" default a4nx.exl3map)"
+		" default a4nx.exl3map, tp4_fitq's fitq.exl3map, pp5_a4nx's pp5_a4nx.exl3map)"
 		" from FOLDER, in place of the tables and pack arguments; links are followed to regular files)]"
 		" [--exl3_map=NAME (with --model_dir and the EXL3 map: NAME.exl3map in FOLDER, default model;"
 		" one folder holds several maps of one model)]"
@@ -71,7 +74,10 @@ void wrong_usage(void)
 	(void)fputs(
 		" [--tp_parallel_launch=0|1 (default 0; TP: the cards' graphs of"
 		" a step's group launched from a thread a card, not in turn; the same launches a card, the same"
-		" bits; on whenever TP segments run eager: --step_graphs=0 or a card whose graphs filled)]",
+		" bits; on whenever TP segments run eager: --step_graphs=0 or a card whose graphs filled)]"
+		" [--tp_pipeline_timer_slack=0|1 (default 1; TP at --pipeline_steps 2 or more: the group and"
+		" overlap workers sleep with the card workers' 1 us timer slack, so a step's end is seen on time;"
+		" 0 keeps the process's 50 us; the same bits)]",
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_PARALLEL_LAUNCH);
 	(void)fputs(
@@ -183,6 +189,8 @@ void wrong_usage(void)
 		" [--draft_session_acceptance=0..11 (default 0)]"
 		" [--draft_start_economic=0|1 (default 1; 1: a"
 		" command's first device-draft round at the policy's depth, not a probe of one draft)]"
+		" [--draft_lone_fixed=0|1 (default 1; 1: while one session is live, the rate objective several"
+		" sessions chose drafts at the fixed depth, as one session does)]"
 		" --speculative=0|1|2|3 (default 0; with --rows=2 or more) --draft=lookup|dspark|hybrid"
 		" --draft_block=5..7 (default 5)"
 		" --draft_positions=1..%u (default %u, at most --rows less 1)"

@@ -11,6 +11,8 @@
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/exl3/exl3.h"
+#include "engine/formats/weights/exl3_storage.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "models/deepseek_v41_flash/draft/ds41f_dspark_records.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_draft_share_records.h"
 #include "engine/library/sampling/sampler_shard_records.h"
@@ -418,13 +420,43 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 		has_exl3 = has_exl3 ||
 			   ((card->layers & DS41F_BIT(layer)) != 0 &&
 			    plan->exl3_bits[layer] != 0);
+	/* PP5_A4NX: the tensor-core MoE's workspaces at the full intermediate, a thin step's rows (exl3_tc.h) and a
+	 * chunk's (the prefill form, at most EXL3_TCP_CHUNK_ROWS), in place of the cold passes' scratch */
+	const bool tensor_cores = has_exl3 &&
+				  DS41F_PP_EXL3_TC(plan->limits) != 0;
 	card->exl3_scratch_offset =
-		has_exl3 ?
+		has_exl3 && !tensor_cores ?
 			ds41f_take(&next, exl3_scratch_byte_count(
 						  plan->limits.row_capacity *
 							  DS41F_EXPERTS_PER_ROW,
 						  DS41F_HIDDEN)) :
 			PROGRAM_NOWHERE;
+	const uint64_t thin_rows = ds41f_slab_rows(plan->limits.row_capacity),
+		       chunk_rows = plan->limits.row_capacity <
+						    EXL3_TCP_CHUNK_ROWS ?
+					    plan->limits.row_capacity :
+					    EXL3_TCP_CHUNK_ROWS;
+	const uint64_t tc_bytes =
+		tensor_cores ? exl3_tc_workspace_bytes(
+				       thin_rows * DS41F_EXL3_TC_PAIRS_PER_ROW,
+				       DS41F_EXL3_TC_FULL_SLICE,
+				       DS41F_EXL3_TC_HIDDEN) :
+			       0u;
+	const uint64_t tcp_bytes =
+		tensor_cores && plan->limits.row_capacity >=
+					STEP_WIDE_LEAST_ROWS ?
+			exl3_tcp_workspace_bytes(chunk_rows,
+						 DS41F_EXL3_TC_FULL_SLICE,
+						 DS41F_EXL3_TC_HIDDEN,
+						 DS41F_EXL3_TC_PAIRS_PER_ROW,
+						 DS41F_EXL3_TCP_ROUTE_EXPERTS) :
+			0u;
+	card->exl3_tc_workspace = (struct linear_range){
+		tc_bytes != 0 ? ds41f_take(&next, tc_bytes) : 0, tc_bytes
+	};
+	card->exl3_tcp_workspace = (struct linear_range){
+		tcp_bytes != 0 ? ds41f_take(&next, tcp_bytes) : 0, tcp_bytes
+	};
 	card->arena_byte_count = next;
 	return next != UINT64_MAX;
 }
@@ -445,6 +477,30 @@ void ds41f_layer_prefix_of(uint32_t layer,
 		       is_draft ? layer - DS41F_DRAFT_FIRST_LAYER : layer);
 }
 
+uint32_t ds41f_original_tail(const struct pack_record *pack)
+{
+	uint32_t tail = DS41F_LAYERS;
+	for (bool original = true; original && tail > 0;
+	     tail -= original ? 1u : 0u) {
+		char prefix[DS41F_LAYER_PREFIX_CAPACITY],
+			name[DS41F_NAME_CAPACITY];
+		ds41f_layer_prefix_of(tail - 1u, prefix);
+		const int length = snprintf(
+			name, sizeof(name), "%sffn.experts.0.%s", prefix,
+			ds41f_expert_rules[DS41F_TENSOR_GATE].name);
+		const uint32_t found =
+			length > 0 && length < DS41F_NAME_CAPACITY ?
+				pack_find_tensor(pack, name, (uint32_t)length) :
+				PACK_NOT_FOUND;
+		original = found != PACK_NOT_FOUND &&
+			   !exl3_format_is_trellis(
+				   (enum weight_format_code)pack_tensors_of(
+					   pack)[found]
+					   .weight_format);
+	}
+	return tail;
+}
+
 /* The routed experts of a walk layer, before the cards are laid out: the entries of its expert table, those on its
  * card spanning plan->experts, those in host memory numbered by tag behind the slots at the end of the card's weights.
  * A draft stage's lie on its card: the draft runs no expert pause. */
@@ -459,6 +515,53 @@ MUST_CHECK static result_status experts_place(const struct pack_record *pack,
 	char layer_prefix[DS41F_LAYER_PREFIX_CAPACITY],
 		prefix[DS41F_NAME_CAPACITY];
 	ds41f_layer_prefix_of(layer, layer_prefix);
+	/* the layer's routed format, its first expert's (an EXL3 map's layers are EXL3, mul1 or A4NX, or the original
+	 * format: PP5_A4NX's hybrid map); every matrix of the layer must have it (tensor_place) */
+	struct ds41f_tensor_rule rules[DS41F_EXPERT_MATRICES];
+	memcpy(rules, ds41f_expert_rules, sizeof(rules));
+	const struct pack_tensor *expert_zero[DS41F_EXPERT_MATRICES] = { NULL };
+	for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES && !is_draft;
+	     matrix++) {
+		char name[DS41F_NAME_CAPACITY];
+		const int length = snprintf(name, sizeof(name),
+					    "%sffn.experts.0.%s", layer_prefix,
+					    ds41f_expert_rules[matrix].name);
+		const uint32_t found =
+			length > 0 && length < DS41F_NAME_CAPACITY ?
+				pack_find_tensor(pack, name, (uint32_t)length) :
+				PACK_NOT_FOUND;
+		expert_zero[matrix] = found == PACK_NOT_FOUND ?
+					      NULL :
+					      &pack_tensors_of(pack)[found];
+	}
+	const struct pack_tensor *const gate = expert_zero[DS41F_TENSOR_GATE],
+					*const down =
+						expert_zero[DS41F_TENSOR_DOWN];
+	if (gate != NULL &&
+	    exl3_format_is_trellis(
+		    (enum weight_format_code)gate->weight_format)) {
+		/* the gate's format and width every matrix's, w2 at its own width: a split layer (its w2 at another
+		 * width than w1 and w3) PP5_A4NX's tensor-core MoE alone, the other pipeline forms one width */
+		const uint32_t down_bits =
+			down != NULL &&
+					down->weight_format ==
+						gate->weight_format &&
+					DS41F_PP_EXL3_TC(plan->limits) != 0 ?
+				down->bits_per_weight :
+				gate->bits_per_weight;
+		plan->exl3_bits[layer] = gate->bits_per_weight;
+		plan->exl3_down_bits[layer] = down_bits;
+		plan->exl3_codebook[layer] = exl3_codebook_of_format(
+			(enum weight_format_code)gate->weight_format);
+		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
+		     matrix++) {
+			rules[matrix].weight_format = gate->weight_format;
+			rules[matrix].bits_per_weight =
+				matrix == DS41F_TENSOR_DOWN ?
+					down_bits :
+					gate->bits_per_weight;
+		}
+	}
 	for (uint32_t expert = 0;
 	     expert < (is_draft ? DS41F_DRAFT_EXPERTS : DS41F_EXPERTS);
 	     expert++) {
@@ -471,9 +574,9 @@ MUST_CHECK static result_status experts_place(const struct pack_record *pack,
 			       expert);
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
 		     matrix++) {
-			const result_status status = tensor_place(
-				pack, layout, prefix,
-				&ds41f_expert_rules[matrix], &places[matrix]);
+			const result_status status =
+				tensor_place(pack, layout, prefix,
+					     &rules[matrix], &places[matrix]);
 			if (status != STATUS_OK) {
 				return status;
 			}
@@ -886,6 +989,8 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 	if (status == STATUS_OK) {
 		plan->limits = *limits;
 		plan->pool_records = ds41f_attention_pool_fp4 != 0 ? 1u : 0u;
+		plan->sampler_top_k_single =
+			ds41f_sampler_top_k_single != 0 ? 1u : 0u;
 		status = plan_build(pack, layout, plan);
 	}
 	if (status == STATUS_OK) {

@@ -18,26 +18,26 @@ env -i PATH=/usr/local/cuda/bin:/usr/bin:/bin make -j32 header_check
 sha256sum build/release/anemone
 ```
 
-The release executable is `build/release/anemone`. The v0.0.10-beta reference
-executable SHA256 (source `f4d79d13d47e49d1c5f685193c662a03a7f47648`) with the
+The release executable is `build/release/anemone`. The v0.0.11-beta reference
+executable SHA256 (source `8c2ea295124957f6f73c74ac45b0e001a61a1a95`) with the
 recorded toolchain and flags is:
 
 ```text
-07c85f5ea2c1b43ca199298c9ea8ee287fc98ce854f44f1314e333159ce99bb2
+162a65eab0ef457fc224db42ffcc020041c2b6ab1e11a14992fd18323ed866ac
 ```
 
 Compilation and native host/header checks need no weights or GPU context.
 Release compilation uses native C/CUDA helpers and pinned inputs, with no Python,
 Git checkout, package download or code-generation overlay prerequisite. It
-compiles 122 CUDA modules for the selected class-80/class-120 targets; host tests
-run 184 programs excluding `_card_test`, and header checks cover 876 compilations.
+compiles 124 CUDA modules for the selected class-80/class-120 targets; host tests
+run 192 programs excluding `_card_test`, and header checks cover 933 compilations.
 The command above gives `make host_tests` an empty `HOME`, so that no test reads
 or writes the operator's own. The suite also passes without one: `anemone
 autotune` names a missing default profile (no `XDG_CONFIG_HOME` or `HOME`) and its
 own option refusals first, where v0.0.3-alpha printed the usage alone and a case of
 `replica_prepare_test` failed under `env -i`.
-The `v0.0.10-beta` tag marks the published source snapshot. Its build inputs are
-those of the release source `f4d79d13` named above, which is not in the
+The `v0.0.11-beta` tag marks the published source snapshot. Its build inputs are
+those of the release source named above, which is not in the
 published repository; [VALIDATION.md](docs/VALIDATION.md) gives the scope.
 
 `CUDA_DIRECTORY` defaults to `/usr/local/cuda`; override it for another installed
@@ -58,6 +58,8 @@ GCC vectorizer changed program-builder behavior; this is a correctness setting.
 | `make header_check` | Header-alone checks under the three hook combinations. |
 | `make release_audit` | Host/module instrumentation audits; optional Python/binutils checks. |
 | `make check_generated` | Explicit CLI/vision regeneration consistency. |
+| `make encoders` | The encoders' shared libraries, `build/encoders/lib{fitq_trellis_cuda,exl3_encode,a4nx_encode}.so` (sm_80 and sm_120), for the model converters; optional. |
+| `make encoder_fixtures` | Rewrite the encoders' CPU-reference fixtures after a deliberate change of their outputs (x86-64). |
 | `make clean` | Remove generated build output. |
 
 The full development sources, generators, numeric fixtures and Python checks are
@@ -66,9 +68,17 @@ included in both the public checkout and source archive. They are described in
 Optional checks have their own dependencies. `make check` runs lint, header_check,
 analysis, layering, no_models, second_model, guests_empty, the host suites in all
 four builds, python_tests, release_audit and
-self_test, and must pass clean. For v0.0.10-beta every part was run on the reference
-machine and passed: the lints and `make analysis` report nothing, and every host suite
-passes in release, debug, thread and profile.
+self_test, and must pass clean. For v0.0.11-beta every part was run on the reference
+machine at source `4b66bf2a`, the release source without its version and help-text commit, and passed,
+19 of 19 steps with none skipped: the host suites 192 of 192 in each of the four builds, cppcheck and clang-tidy 0
+findings; at the release source the lint, header check, release, debug and profile host suites (192 of 192 each),
+python tests, cppcheck and clang-tidy ran again and passed.
+
+`make -j3 encoders` builds the encoders' card searches with their CPU references.
+The release build does not need them; the FITQ converters load `build/encoders/libfitq_trellis_cuda.so`
+([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)). Their host tests
+run with the engine's in the four builds, and their card tests with `make card_tests`
+([DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 
 Models and tokenizer preparation are separate CPU operations documented in
 [MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md). Starting inference, deploying services

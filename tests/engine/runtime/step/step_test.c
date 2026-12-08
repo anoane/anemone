@@ -30,6 +30,21 @@
 #define PIECES_ARENA_BYTES \
 	(STEP_SESSION_STAGING_BYTES + ARENA_BYTES) /* more than a piece */
 #define PIECES_OFFSET 3u /* an odd offset: the read takes two pieces from it */
+#define RUN_UPLOAD_OFFSET 4096u
+#define RUN_UPLOAD_BYTES 1024u
+#define RUN_FILL_SKIP 512u /* the fill from this far into the upload */
+#define RUN_FILL_WORDS 64u
+#define RUN_FILL_VALUE 0x5EEDF00Du
+#define RUN_PIECES \
+	8u /* pieces 0-3 of the upload, 4-5 of the fill, 6-7 of the upload */
+#define RUN_PIECE_BYTES 64u
+#define RUN_PIECE_STRIDE 128u
+#define RUN_CHANGED_REFUSALS 7u /* works one change from the work that runs */
+#define RUN_REFUSALS (RUN_CHANGED_REFUSALS + 3u)
+#define RUN_BACKEND_REFUSALS 2u
+#define STAGING_REFUSALS 2u
+#define RUN_PREPARE_REFUSALS 4u
+#define NOT_PREPARED 7u /* a kernel handle the card never gave */
 #define PIECES_HAND_OFFS 2u /* the pool's and card 1's streams to the last */
 #define PATTERN_MULTIPLIER 2654435761u /* Knuth's: no two pieces alike */
 #define PATTERN_SHIFT 24u
@@ -1541,34 +1556,41 @@ static void test_interleaved_pipeline(void)
 		bool sides_everywhere, card_0_refuses;
 	} schedules[] = {
 		{ { STEP_PIPELINE_ORDER_OLDEST, STEP_PIPELINE_ARRIVAL_QUEUED,
-		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF },
+		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF,
+		    STEP_GROUP_SLACK_FINE },
 		  false,
 		  false },
 		{ { STEP_PIPELINE_ORDER_DIAGONAL, STEP_PIPELINE_ARRIVAL_FRONT,
-		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_LARGE },
+		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_LARGE,
+		    STEP_GROUP_SLACK_FINE },
 		  false,
 		  false },
 		{ { STEP_PIPELINE_ORDER_DIAGONAL, STEP_PIPELINE_ARRIVAL_ALL,
-		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_OFF },
+		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_OFF,
+		    STEP_GROUP_SLACK_FINE },
 		  true,
 		  false },
 		{ { STEP_PIPELINE_ORDER_OLDEST, STEP_PIPELINE_ARRIVAL_ALL,
-		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_ALL },
+		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_ALL,
+		    STEP_GROUP_SLACK_FINE },
 		  false,
 		  false },
 		{ { STEP_PIPELINE_ORDER_DIAGONAL, STEP_PIPELINE_ARRIVAL_QUEUED,
-		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_OFF },
+		    STEP_PIPELINE_RETIRE_MARK, STEP_SIDE_COPIES_OFF,
+		    STEP_GROUP_SLACK_FINE },
 		  true,
 		  true },
 		{ { STEP_PIPELINE_ORDER_OLDEST, STEP_PIPELINE_ARRIVAL_QUEUED,
-		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF },
+		    STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF,
+		    STEP_GROUP_SLACK_FINE },
 		  true,
 		  false },
 	};
 	/* side copies one past their last value, written as its bytes: no enumerator has it */
 	struct step_pipeline_schedule out_of_range = {
 		STEP_PIPELINE_ORDER_DIAGONAL, STEP_PIPELINE_ARRIVAL_QUEUED,
-		STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF
+		STEP_PIPELINE_RETIRE_DRAIN, STEP_SIDE_COPIES_OFF,
+		STEP_GROUP_SLACK_FINE
 	};
 	const uint32_t past_side_copies = (uint32_t)STEP_SIDE_COPIES_ALL + 1u;
 	_Static_assert(sizeof(out_of_range.side_copies) ==
@@ -1576,6 +1598,15 @@ static void test_interleaved_pipeline(void)
 		       "the side copies' enumeration is 32 bits");
 	(void)memcpy(&out_of_range.side_copies, &past_side_copies,
 		     sizeof(past_side_copies));
+	/* and the group slack one past its last value, the same way */
+	struct step_pipeline_schedule slack_out_of_range = { 0 };
+	const uint32_t past_group_slack =
+		(uint32_t)STEP_GROUP_SLACK_PROCESS + 1u;
+	_Static_assert(sizeof(slack_out_of_range.group_slack) ==
+			       sizeof(past_group_slack),
+		       "the group slack's enumeration is 32 bits");
+	(void)memcpy(&slack_out_of_range.group_slack, &past_group_slack,
+		     sizeof(past_group_slack));
 	struct interleaved made;
 	struct step_row_record rows[INTERLEAVED_STEPS][ROW_CAPACITY];
 	struct step_row_result results[ROW_CAPACITY];
@@ -1613,6 +1644,10 @@ static void test_interleaved_pipeline(void)
 							    &out_of_range),
 			      STATUS_INVALID_ARGUMENT,
 			      "a schedule out of its range is refused");
+		expect_status(step_pipeline_schedule_choose(
+				      driver, &slack_out_of_range),
+			      STATUS_INVALID_ARGUMENT,
+			      "a group slack out of its range is refused");
 		expect_status(step_pipeline_schedule_choose(driver, schedule),
 			      STATUS_OK, "a schedule is chosen");
 		expect_status(step_pipeline_start(driver, depth), STATUS_OK,
@@ -2210,6 +2245,27 @@ static void test_arena_read_pieces(void)
 			      "a card the programs have but did not open");
 		expect(capture_end() == TEST_LOG_EXPECTED_LINES(1u),
 		       "a line for the refusal");
+		/* arena work: an upload the staging holds, and no room left for a piece; an upload above it */
+		const struct step_arena_work full = {
+			.upload = pattern,
+			.upload_count = STEP_SESSION_STAGING_BYTES,
+			.download_pieces = 1,
+			.download_count = 1,
+			.download_out = bytes
+		};
+		struct step_arena_work above = full;
+		above.upload_count++;
+		above.download_pieces = 0;
+		capture_begin();
+		expect_status(step_arena_run(driver, 1, &full),
+			      STATUS_INVALID_ARGUMENT,
+			      "work whose bytes exceed the staging");
+		expect_status(step_arena_run(driver, 1, &above),
+			      STATUS_INVALID_ARGUMENT,
+			      "an upload above the staging");
+		expect(capture_end() ==
+			       TEST_LOG_EXPECTED_LINES(STAGING_REFUSALS),
+		       "a line for each refusal");
 	}
 	step_driver_destroy(driver);
 	for (uint32_t card = 1; card < CARDS; card++) {
@@ -2219,6 +2275,194 @@ static void test_arena_read_pieces(void)
 	if (pattern != NULL)
 		test_host_memory_backend.staging_free(pattern);
 	free(bytes);
+}
+
+/* The fill kernel as arena work sees it: the record's words of its value from its offset. */
+static bool arena_fill_stand_in(const struct kernel_launch *launch,
+				uint32_t card_index, unsigned char *arena,
+				uint64_t arena_byte_count, void *context)
+{
+	struct fill_record record;
+	memcpy(&record, launch->argument, sizeof(record));
+	(void)card_index;
+	(void)context;
+	if (record.arena_byte_offset > arena_byte_count ||
+	    record.word_count > (arena_byte_count - record.arena_byte_offset) /
+					sizeof(uint32_t))
+		return false;
+	for (uint64_t word = 0; word < record.word_count; word++)
+		memcpy(arena + record.arena_byte_offset +
+			       word * sizeof(uint32_t),
+		       &record.value, sizeof(record.value));
+	return true;
+}
+
+/* step_arena_run on the last card after a step: the upload lands, the launch runs behind it and the pieces come down
+ * behind both, each from its stride; the arena keeps what the work left. Its refusals and step_kernel_prepare's (each
+ * logged, the output untouched), a launch the backend refuses, a step in flight, and a card's error that fails the
+ * driver. */
+static void test_arena_run(void)
+{
+	struct fixture fixture;
+	struct step_row_result results[ROW_CAPACITY];
+	unsigned char upload[RUN_UPLOAD_BYTES], expected[RUN_UPLOAD_BYTES],
+		pieces[RUN_PIECES * RUN_PIECE_BYTES];
+	uint32_t kernel = BACKEND_NO_KERNEL;
+	context_text = "arena work";
+	fixture_build(&fixture, cards_open());
+	struct step_driver *driver = driver_of(&fixture, PROGRAMS);
+	const struct step_row_record rows[ARENA_READ_ROWS] = {
+		{ 0, 1, 0, 0 }, { 1, POSITION_TWO, 0, STEP_ROW_LOGITS }
+	};
+	step_expecting(driver, rows, ARENA_READ_ROWS, ROW_CAPACITY);
+	expect_status(test_host_memory_backend_set_stand_in(
+			      KERNEL_FILE_FILL, KERNEL_FILL_WORDS,
+			      arena_fill_stand_in, NULL),
+		      STATUS_OK, "the fill as arena work sees it");
+	expect_status(step_kernel_prepare(driver, LAST_CARD, KERNEL_FILE_FILL,
+					  KERNEL_FILL_WORDS, FILL_RECORD_BYTES,
+					  &kernel),
+		      STATUS_OK, "the fill kernel on the last card");
+	for (uint32_t index = 0; index < RUN_UPLOAD_BYTES; index++)
+		upload[index] = (unsigned char)((index * PATTERN_MULTIPLIER) >>
+						PATTERN_SHIFT);
+	memcpy(expected, upload, sizeof(expected));
+	for (uint32_t word = 0; word < RUN_FILL_WORDS; word++) {
+		const uint32_t value = RUN_FILL_VALUE;
+		memcpy(expected + RUN_FILL_SKIP + word * sizeof(uint32_t),
+		       &value, sizeof(value));
+	}
+	const struct fill_record record = { RUN_UPLOAD_OFFSET + RUN_FILL_SKIP,
+					    RUN_FILL_WORDS, RUN_FILL_VALUE, 0 };
+	struct kernel_launch launch = { .kernel = kernel,
+					.grid = { 1, 1, 1 },
+					.block = { FILL_THREADS_PER_BLOCK_VALUE,
+						   1, 1 },
+					.argument_byte_count = sizeof(record) };
+	memcpy(launch.argument, &record, sizeof(record));
+	const struct step_arena_work work = {
+		.upload_offset = RUN_UPLOAD_OFFSET,
+		.upload = upload,
+		.upload_count = RUN_UPLOAD_BYTES,
+		.launches = &launch,
+		.launch_count = 1,
+		.download_pieces = RUN_PIECES,
+		.download_offset = RUN_UPLOAD_OFFSET,
+		.download_count = RUN_PIECE_BYTES,
+		.download_stride = RUN_PIECE_STRIDE,
+		.download_out = pieces
+	};
+	memset(pieces, POISON_BYTE, sizeof(pieces));
+	expect_status(step_arena_run(driver, LAST_CARD, &work), STATUS_OK,
+		      "the work runs");
+	bool held = true;
+	for (uint32_t piece = 0; piece < RUN_PIECES; piece++)
+		held = held &&
+		       memcmp(pieces + (size_t)piece * RUN_PIECE_BYTES,
+			      expected + (size_t)piece * RUN_PIECE_STRIDE,
+			      RUN_PIECE_BYTES) == 0;
+	expect(held,
+	       "each piece holds its stride's bytes: the upload's, then the fill's over them");
+	expect(memcmp(arena_of(LAST_CARD) + RUN_UPLOAD_OFFSET, expected,
+		      sizeof(expected)) == 0,
+	       "the arena keeps what the work left");
+	/* the refusals: each one change from the work that runs */
+	struct step_arena_work refused[RUN_CHANGED_REFUSALS];
+	for (uint32_t index = 0; index < RUN_CHANGED_REFUSALS; index++)
+		refused[index] = work;
+	uint32_t count = 0;
+	refused[count++].upload = NULL;
+	refused[count++].launches = NULL;
+	refused[count++].download_out = NULL;
+	refused[count++].upload_offset = ARENA_BYTES - 1u;
+	refused[count].download_stride = ARENA_BYTES / (RUN_PIECES - 1u);
+	refused[count++].download_offset =
+		RUN_PIECE_STRIDE; /* the last piece beyond */
+	refused[count++].download_stride = RUN_PIECE_BYTES - 1u;
+	refused[count++].download_offset = TOO_FAR;
+	memset(pieces, POISON_BYTE, sizeof(pieces));
+	capture_begin();
+	for (uint32_t index = 0; index < count; index++)
+		expect_status(step_arena_run(driver, LAST_CARD,
+					     &refused[index]),
+			      STATUS_INVALID_ARGUMENT, "work refused");
+	expect_status(step_arena_run(driver, CARDS, &work),
+		      STATUS_INVALID_ARGUMENT, "a card the programs lack");
+	expect_status(step_arena_run(driver, LAST_CARD, NULL),
+		      STATUS_INVALID_ARGUMENT, "no work");
+	expect_status(step_arena_run(NULL, LAST_CARD, &work),
+		      STATUS_INVALID_ARGUMENT, "no driver");
+	expect(capture_end() == TEST_LOG_EXPECTED_LINES(RUN_REFUSALS),
+	       "a line for each refusal");
+	bool untouched = true;
+	for (uint32_t index = 0; index < sizeof(pieces); index++)
+		untouched = untouched && pieces[index] == POISON_BYTE;
+	expect(untouched, "a refusal writes nothing out");
+	capture_begin();
+	expect_status(step_kernel_prepare(NULL, 0, KERNEL_FILE_FILL,
+					  KERNEL_FILL_WORDS, FILL_RECORD_BYTES,
+					  &kernel),
+		      STATUS_INVALID_ARGUMENT, "no driver");
+	expect_status(step_kernel_prepare(driver, CARDS, KERNEL_FILE_FILL,
+					  KERNEL_FILL_WORDS, FILL_RECORD_BYTES,
+					  &kernel),
+		      STATUS_INVALID_ARGUMENT, "no such card");
+	expect_status(step_kernel_prepare(driver, 0, NULL, KERNEL_FILL_WORDS,
+					  FILL_RECORD_BYTES, &kernel),
+		      STATUS_INVALID_ARGUMENT, "no kernel file");
+	expect_status(step_kernel_prepare(driver, 0, KERNEL_FILE_FILL,
+					  KERNEL_FILL_WORDS, FILL_RECORD_BYTES,
+					  NULL),
+		      STATUS_INVALID_ARGUMENT, "no handle");
+	expect(capture_end() == TEST_LOG_EXPECTED_LINES(RUN_PREPARE_REFUSALS),
+	       "a line for each refusal");
+	capture_begin();
+	expect(step_kernel_prepare(driver, 0, "kernel_none", KERNEL_FILL_WORDS,
+				   FILL_RECORD_BYTES, &kernel) != STATUS_OK,
+	       "a kernel no build has: the backend's answer");
+	launch.kernel = NOT_PREPARED;
+	expect(step_arena_run(driver, LAST_CARD, &work) != STATUS_OK,
+	       "a launch the backend refuses: its answer");
+	expect(capture_end() == TEST_LOG_EXPECTED_LINES(RUN_BACKEND_REFUSALS),
+	       "the backend's line for each");
+	expect_status(step_arena_run(driver, LAST_CARD,
+				     &(struct step_arena_work){ 0 }),
+		      STATUS_OK, "then work of nothing runs");
+	step_driver_destroy(driver);
+	driver = NULL;
+	expect_status(step_driver_create(&test_host_memory_backend, cards,
+					 fixture.pointers, PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
+		      STATUS_OK, "a driver on the backend itself");
+	expect_status(step_pipeline_start(driver, FRONT_DEPTH), STATUS_OK,
+		      "a pipeline starts");
+	expect_status(step_submit(driver, rows, ARENA_READ_ROWS), STATUS_OK,
+		      "a step goes in flight");
+	capture_begin();
+	launch.kernel = kernel;
+	expect_status(step_arena_run(driver, LAST_CARD, &work),
+		      STATUS_INVALID_ARGUMENT, "work with a step in flight");
+	expect(capture_end() == TEST_LOG_EXPECTED_LINES(1u),
+	       "a line for the refusal");
+	expect_status(step_finish(driver, results), STATUS_OK,
+		      "the step lands");
+	step_driver_destroy(driver);
+	struct backend_operations failing = checked_backend;
+	failing.download_begin = failing_download_begin;
+	driver = NULL;
+	expect_status(step_driver_create(&failing, cards, fixture.pointers,
+					 PROGRAMS, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
+		      STATUS_OK, "a driver whose downloads fail");
+	expect_status(step_arena_run(driver, LAST_CARD, &work),
+		      STATUS_DEVICE_ERROR, "a card's error fails the work");
+	expect_status(step_arena_run(driver, LAST_CARD, &work),
+		      STATUS_DEVICE_ERROR,
+		      "and the driver answers its failure");
+	step_driver_destroy(driver);
+	cards_close();
 }
 
 /* DRAFTS is a separate run, downloaded with the target result in one bounded span, while an ordinary step skips
@@ -2458,6 +2702,7 @@ int main(void)
 	test_snapshots();
 	test_arena_read();
 	test_arena_read_pieces();
+	test_arena_run();
 	test_interleaved_steps();
 	test_interleaved_pipeline();
 	test_interleaved_lease();

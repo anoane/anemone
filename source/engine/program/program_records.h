@@ -46,7 +46,9 @@ struct placement_record {
  * plan, on a placement that can run them (else UNSUPPORTED); with 0 the plan is that of a model without one. */
 enum state_width_code { STATE_WIDTH_8 = 8, STATE_WIDTH_16 = 16 };
 #define PROGRAM_LIMIT_WORDS \
-	2u /* a model's own limit words: what only its programs read */
+	3u /* a model's own limit words: what only its programs read */
+#define PROGRAM_LIMIT_NAMED_WORDS \
+	2u /* the first of them, which generic users still spell by name (program_limits' official fields) */
 /* The most session slots a server takes: a bound on slot index arithmetic and allocation sizes, not a serving cap
  * (the fit or --session_slots gives the count). */
 #define SERVING_SLOTS_MOST 1024u
@@ -67,6 +69,10 @@ struct program_limits {
 						    * experimental original-weight thin PP only */
 			uint32_t official_reference; /* 0: retained programs; 1: original serial M1
 						      * reference arithmetic. */
+			/* the rest, through the model's accessors only: the named words span model_words whole, so
+			 * the union holds no padding and the limits compare as bytes */
+			uint32_t other_model_words[PROGRAM_LIMIT_WORDS -
+						   PROGRAM_LIMIT_NAMED_WORDS];
 		};
 	};
 };

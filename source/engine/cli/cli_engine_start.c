@@ -647,7 +647,11 @@ engine_failed_to_start(const struct engine_description_record *description)
 					.retire = (enum step_pipeline_retire)
 						pipeline_retire,
 					.side_copies = (enum step_side_copies)
-						side_copies }))) ||
+						side_copies,
+					.group_slack =
+						tp_pipeline_timer_slack != 0 ?
+							STEP_GROUP_SLACK_FINE :
+							STEP_GROUP_SLACK_PROCESS }))) ||
 	       ((pipeline_steps > 1 || batch_rows[0] != 0) &&
 		step_failed(
 			"start the step pipeline",

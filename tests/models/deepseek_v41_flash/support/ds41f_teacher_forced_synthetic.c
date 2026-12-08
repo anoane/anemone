@@ -687,7 +687,7 @@ void ds41f_test_synthetic_program_build(struct ds41f_test_synthetic_program *mad
 						      0,       0,   0, HIDDEN };
 	const struct sampler_arguments sampler = {
 		STEP, SESSIONS, LOGITS, HIDDEN, RESULT, DS41F_VOCABULARY_VALUE,
-		1
+		1, 0, 0
 	};
 	const struct fill_record own = { 0, 0, 0, 0 };
 	struct kernel_launch *const first = made->launches[0],

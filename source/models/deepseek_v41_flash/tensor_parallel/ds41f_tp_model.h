@@ -82,6 +82,9 @@ struct ds41f_tp2_model_description {
 	bool exl3_fast_products; /* EXL3 tensor layers: kernel_exl3_wide's transforms/products (identical words) */
 	bool exl3_wide_entry; /* EXL3 tensor layers, chunked steps: the experts once over the chunk (both recipes) */
 	bool exl3_tc_moe; /* default off, BF16 recipe EXL3 tensor layers: GNmac's tensor-core MoE (exl3_tc.h) */
+	bool tcp_row_sums; /* FITQ's prefill TC MoE: each operand row summed once (ds41f_tp_stage.h) */
+	bool fitq_shared_rows; /* the lane forms' shared gate/up operand rows where the load's suh check passes
+				  (ds41f_tp_stage.h) */
 	uint32_t exl3_tc_product_blocks; /* decode TC product grid: 0 keeps the measured geometry */
 	uint32_t exl3_expert_rotation; /* default 0, with exl3_tc_moe: per-expert chunk rotation 1 or 2
 					  (ds41f_exl3_tc_geometry.h) */
@@ -92,6 +95,8 @@ struct ds41f_tp2_model_description {
 	bool trunk_mma_thin_splits; /* with trunk_mma: the _64 form's splits the thin form's (ds41f_tp_stage.h) */
 	bool router_mma; /* default off, BF16 recipe: a BATCH step's router by split-K MMAs (ds41f_tp_stage.h) */
 	bool router_mma_wide; /* with router_mma: prefill (wide) steps' routers too (ds41f_tp_stage.h) */
+	bool fitq_pointer_passes; /* FITQ's two-block decode products: passes at running pointers (ds41f_tp_stage.h) */
+	bool a4nx_pointer_steps; /* A4NX's I8X2 decode products: ring steps at running pointers (ds41f_tp_stage.h) */
 	uint32_t gather_balance; /* a chunk's gathered index scans and router rows on the narrower ranks
 				    (ds41f_tp_stage.h) */
 	bool pool_chunk; /* a chunk's pool entries and keys ahead of its slabs' scans (ds41f_tp_stage.h) */
@@ -99,6 +104,8 @@ struct ds41f_tp2_model_description {
 	bool router_first_whole; /* the first half's router on every rank, not gathered (ds41f_tp_stage.h) */
 	bool tcp_two_blocks; /* the prefill TC MoE's GEMMs at two blocks a multiprocessor (ds41f_tp_stage.h) */
 	uint32_t tc_form; /* the decode TC MoE's B operand (ds41f_tp_stage.h) */
+	uint32_t fitq_k_order; /* FITQ's I8X2 decode products' k order (ds41f_tp_stage.h) */
+	bool fitq_two_blocks; /* the lane stream's decode products at two blocks a multiprocessor (ds41f_tp_stage.h) */
 	bool queries_piece; /* a wide program's queries over each piece with wq_b, not a span at a time
 			       (ds41f_tp_stage.h) */
 	bool index_span; /* a chunk's index scans over spans of rows, not a slab at a time (ds41f_tp_stage.h) */
@@ -176,6 +183,9 @@ struct ds41f_tp2_model {
 	uint64_t output_workspace_bytes;
 	struct tp_load_copies
 		copies; /* load_threads != 0: what each copy delivered (tp_load.h) */
+	/* --fitq_shared_operand_rows: the FITQ layers the load compared, and those of them whose routed gate and up suh
+	 * all match (ds41f_plan.exl3_shared_suh) */
+	uint32_t fitq_layers_compared, fitq_shared_suh_layers;
 	bool load_attempted;
 	bool ready;
 };

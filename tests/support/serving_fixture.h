@@ -110,6 +110,8 @@ void test_serving_set_learned_acceptance(bool learned);
 void test_serving_set_session_acceptance(uint32_t level);
 /* Before open, kept until set again: the engine's draft_start_economic. */
 void test_serving_set_start_economic(bool economic);
+/* Before open, kept until set again: the engine's draft_lone_fixed. */
+void test_serving_set_lone_fixed(bool lone_fixed);
 void test_serving_set_device_round_fault(bool wrong_emitted);
 uint64_t test_serving_device_rounds(void);
 uint32_t test_serving_device_rejections(void);

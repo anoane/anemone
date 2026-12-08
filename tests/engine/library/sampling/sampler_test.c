@@ -49,7 +49,7 @@
 #define LAYOUT_ALIGNMENT 64u
 #define MISALIGNMENT 8u                         /* half the alignment of an offset */
 #define RANGE_COUNT 5u
-#define RECORD_BYTES 48u                        /* by hand: five offsets and two counts */
+#define RECORD_BYTES 56u                        /* by hand: five offsets, two counts, the one-pass flag, a zero */
 #define BLOCK_THREADS 1024u
 #define TOO_MANY_ROWS 9u
 #define SOME_TOKENS 1000u
@@ -303,7 +303,8 @@ launch_by_hand(uint32_t kernel, const struct sampler_description *description)
     const uint64_t offsets[RANGE_COUNT] = {description->step.byte_offset, description->sessions.byte_offset,
                                            description->logits.byte_offset, description->weights.byte_offset,
                                            description->result.byte_offset};
-    const uint32_t counts[] = {description->vocabulary_size, description->session_capacity};
+    const uint32_t counts[] = {description->vocabulary_size, description->session_capacity,
+                               description->top_k_single != 0 ? 1u : 0u, 0u};
     struct kernel_launch launch;
     memset(&launch, 0, sizeof(launch));
     launch.kernel = kernel;
@@ -363,6 +364,8 @@ static void test_launches(struct device_card *card,
 					&description, row_count,
 					vocabularies[vocabulary_index],
 					session_capacities[sessions_index]);
+				description.top_k_single =
+					row_count & 1u; /* odd row counts: the one-pass flag */
 				const struct kernel_launch expected =
 					launch_by_hand(kernels->sampler,
 						       &description);

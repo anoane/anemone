@@ -81,7 +81,8 @@ enum model_stats_head {
 /* The dumps of a generate's diagnostics, behind the generation (the model's state_dump) */
 enum model_state_dump {
 	MODEL_DUMP_DRAFT_RING, /* --dump_draft_ring: the device draft's rings to a file, its weights' digests */
-	MODEL_DUMP_STATE_DIGESTS /* DIAG_STATE_DIGESTS: the digest of every block of session 0's state */
+	MODEL_DUMP_STATE_DIGESTS, /* DIAG_STATE_DIGESTS: the digest of every block of session 0's state */
+	MODEL_DUMP_MOE_STATS /* DIAG_MOE_STATS=path: the routed experts' operand sums to path, then zero (NULL: zero) */
 };
 
 struct model_program_operations {

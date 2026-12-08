@@ -74,6 +74,8 @@
 #define BEYOND_THE_QUEUE 300u                           /* more tokens than the engine's queue of events holds */
 #define QUEUE_WAIT_NANOSECONDS 100000000ull             /* time for the engine to fill its queue and wait */
 #define STEP_DELAY_NANOSECONDS 2000000ull
+#define IDLE_WAIT_NANOSECONDS \
+	10000000000ull /* engine_idle_call's wait for an idle point behind a command */
 #define POLL_MILLISECONDS 5000
 #define FAULT_PLACES 3u                                 /* engine_resources: the memory, the descriptor, the thread */
 #define ENGINE_EVENT_CAPACITY 256u                      /* what the engine's queue holds (scheduler.c) */
@@ -661,6 +663,88 @@ static void test_busy_and_cancel(struct inference_engine *engine)
 				    0u;
 	}
     expect(taken == BEYOND_THE_QUEUE + 1u && in_order == BEYOND_THE_QUEUE, "every event comes, in order");
+}
+
+/* engine_idle_call's function: its calls and the steps the fixture had run at the last */
+static struct {
+	uint32_t calls;
+	uint64_t steps_at_call;
+} idle_watch;
+
+MUST_CHECK static result_status idle_watched(void *context)
+{
+	(void)context;
+	idle_watch.calls++;
+	idle_watch.steps_at_call = test_serving_step_count();
+	return STATUS_INPUT_OUTPUT_ERROR; /* its status comes back */
+}
+
+/* until the fixture ran a step past steps_before: a submitted command runs */
+static void idle_call_running(uint64_t steps_before)
+{
+	for (uint32_t look = 0;
+	     look < MOST_LOOKS && test_serving_step_count() == steps_before;
+	     look++)
+		pause_for(STEP_DELAY_NANOSECONDS);
+}
+
+static void test_idle_call(struct inference_engine *engine)
+{
+	static struct generation_event events[MOST_EVENTS];
+	context_text = "an idle call";
+	idle_watch.calls = 0; /* each run of the cases */
+	expect(engine_idle_call(NULL, idle_watched, NULL,
+				QUEUE_WAIT_NANOSECONDS) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       engine_idle_call(engine, NULL, NULL,
+					QUEUE_WAIT_NANOSECONDS) ==
+			       STATUS_INVALID_ARGUMENT &&
+		       idle_watch.calls == 0,
+	       "refused without an engine or a function");
+	expect(engine_idle_call(engine, idle_watched, NULL,
+				QUEUE_WAIT_NANOSECONDS) ==
+			       STATUS_INPUT_OUTPUT_ERROR &&
+		       idle_watch.calls == 1u,
+	       "an idle engine runs it once and returns its status");
+
+	context_text = "an idle call behind a command";
+	test_serving_set_step_delay(STEP_DELAY_NANOSECONDS);
+	struct generation_command_record command =
+		command_of(PROMPT_TOKENS, TWO, SCRIPT_ENDLESS);
+	uint64_t steps_before = test_serving_step_count();
+	expect(engine_submit(engine, &command) == STATUS_OK, "submitted");
+	idle_call_running(
+		steps_before); /* else none takes it before the call */
+	expect(engine_idle_call(engine, idle_watched, NULL,
+				IDLE_WAIT_NANOSECONDS) ==
+			       STATUS_INPUT_OUTPUT_ERROR &&
+		       idle_watch.calls == TWO,
+	       "it runs once the command is done");
+	const uint32_t count = events_until_final(engine, events);
+	expect(count == TWO + 1u &&
+		       events[TWO].event_kind ==
+			       GENERATION_EVENT_FINISHED_AT_LIMIT &&
+		       idle_watch.steps_at_call >=
+			       steps_before + PROMPT_STEPS &&
+		       idle_watch.steps_at_call == test_serving_step_count(),
+	       "every step of the command ran before it, none after");
+
+	context_text = "an idle call that finds no idle point";
+	command = command_of(PROMPT_TOKENS, ENDLESS_TOKENS, SCRIPT_ENDLESS);
+	steps_before = test_serving_step_count();
+	expect(engine_submit(engine, &command) == STATUS_OK, "submitted");
+	idle_call_running(steps_before);
+	expect(engine_idle_call(engine, idle_watched, NULL,
+				STEP_DELAY_NANOSECONDS) == STATUS_TIMED_OUT &&
+		       idle_watch.calls == TWO,
+	       "withdrawn at its deadline, not run");
+	expect(engine_cancel(engine, 0) == STATUS_OK, "cancelled");
+	expect(events_until_final(engine, events) != 0, "the command ends");
+	test_serving_set_step_delay(0);
+	command = command_of(PROMPT_TOKENS, TWO, 0);
+	expect(engine_submit(engine, &command) == STATUS_OK &&
+		       events_until_final(engine, events) == TWO + 1u,
+	       "a later command runs");
 }
 
 static void test_destroy_and_faults(void)
@@ -3322,6 +3406,81 @@ static void test_start_economic(void)
     test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
+/* The first count commands, one a slot, on a new engine as last set: each slot's events until its final, and in
+ * full_out each slot's device-draft rounds of the full draft block. */
+static void lone_run(uint32_t count,
+		     const struct generation_command_record *commands,
+		     struct generation_event (*events)[MOST_EVENTS],
+		     uint32_t *counts, uint64_t *full_out)
+{
+	struct inference_engine *const engine =
+		drafting_engine(SPECULATIVE_CONTEXT, NULL);
+	uint32_t finals = 0, final_slot = SESSIONS;
+	memset(counts, 0, SESSIONS * sizeof(*counts));
+	for (uint32_t slot = 0; slot < count && engine != NULL; slot++)
+		expect(engine_submit(engine, &commands[slot]) == STATUS_OK,
+		       "submitted");
+	while (engine != NULL && finals < count &&
+	       event_filed(engine, events, counts, &final_slot))
+		finals += final_slot < SESSIONS ? 1u : 0u;
+	for (uint32_t slot = 0; slot < count; slot++)
+		full_out[slot] =
+			engine != NULL ?
+				engine->cursors[slot]
+					.statistics
+					.depth_rounds[TEST_MODEL_DRAFT_BLOCK] :
+				0;
+	test_serving_close();
+}
+
+/* --draft_lone_fixed (front_end_seam.h), under a rate policy whose table drafts nothing, in a pipeline of two steps
+ * (several sessions' device drafts need one): one live session drafts full-depth rounds with the knob and none
+ * without it; of two, the shorter (never alone) none and the longer full-depth rounds once alone. Every session's
+ * events those of plain decoding either way. */
+static void test_lone_fixed(void)
+{
+	static struct generation_event reference[SESSIONS][MOST_EVENTS],
+		events[SESSIONS][MOST_EVENTS];
+	uint32_t reference_counts[SESSIONS], counts[SESSIONS];
+	uint64_t full[SESSIONS];
+	struct draft_policy_record rate;
+	draft_policy_default(&rate);
+	rate.depth_policy = DRAFT_DEPTH_RATE;
+	memset(rate.acceptance, 0, sizeof(rate.acceptance));
+	const struct generation_command_record commands[TWO] = {
+		function_command(0, 0, SPECULATIVE_PROMPT, COPY_LIMIT),
+		function_command(1, 0, SPECULATIVE_PROMPT, SESSION_LIMIT)
+	};
+	context_text = "draft_lone_fixed: one live session at the fixed depth";
+	test_serving_set_function_model(true, COPY_PERIOD);
+	test_serving_set_draft_policy(&rate, 0);
+	for (uint32_t sessions = 1; sessions <= TWO; sessions++) {
+		test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
+		test_serving_set_engine(sessions, 1, SPECULATIVE_ROWS, 0);
+		lone_run(sessions, commands, reference, reference_counts, full);
+		test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
+		test_serving_set_engine(sessions, TWO, SPECULATIVE_ROWS,
+					TEST_MODEL_DRAFT_BLOCK);
+		for (uint32_t lone = 0; lone < TWO; lone++) {
+			test_serving_set_lone_fixed(lone != 0);
+			lone_run(sessions, commands, events, counts, full);
+			for (uint32_t slot = 0; slot < sessions; slot++)
+				expect(events_match(events[slot], counts[slot],
+						    reference[slot],
+						    reference_counts[slot]),
+				       "the lone session's depth changes no event");
+			expect(sessions == 1 ?
+				       (full[0] != 0) == (lone != 0) :
+				       full[0] == 0 &&
+					       (full[1] != 0) == (lone != 0),
+			       "full-depth rounds only while one session is live and only with the knob");
+		}
+	}
+	test_serving_set_lone_fixed(false);
+	test_serving_set_draft_policy(NULL, 0);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
+}
+
 static void test_device_draft_probe_intervals(void)
 {
 	static const uint32_t intervals[] = { 1, TWO,
@@ -3838,6 +3997,7 @@ static void run_engine_cases(bool metrics_enabled)
     test_commands(engine);
     test_refusals(engine);
     test_busy_and_cancel(engine);
+    test_idle_call(engine);
     test_serving_close();
     test_ignore_end_token();
     test_context_end();
@@ -3875,6 +4035,7 @@ static void run_engine_cases(bool metrics_enabled)
     test_session_acceptance();
     test_session_position_policy();
     test_start_economic();
+    test_lone_fixed();
     test_device_draft_probe_intervals();
     test_hybrid_match_length();
     struct draft_policy_record fixed_policy;
