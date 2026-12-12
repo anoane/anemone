@@ -19,11 +19,12 @@
 	(DS41F_VISION_MAXIMUM_LAUNCHES + 1u) /* the tower's and the merge */
 
 _Static_assert(
-	DS41F_VISION_MAXIMUM_IMAGES == IMAGE_MAX_IMAGES &&
+	DS41F_VISION_MAXIMUM_SPANS <= MODEL_IMAGE_RESIDENT_MOST &&
 		DS41F_VISION_SESSION_METADATA_BYTES <=
 			MODEL_IMAGE_SESSION_MOST_BYTES &&
 		sizeof(struct ds41f_vision_session) <=
-			DS41F_VISION_SESSION_METADATA_BYTES,
+			DS41F_VISION_SESSION_METADATA_BYTES &&
+		DS41F_IMAGE_MAX_TOKENS == DS41F_VISION_MAXIMUM_TOKENS,
 	"the engine's spans and record buffer hold the vision session record");
 
 struct model_encoder {
@@ -45,7 +46,9 @@ encoder_describe(const struct model_plan *model_plan)
 				    sizeof(uint16_t),
 		.quantum = DS41F_VISION_PASSES_PER_LAYER,
 		.context_token_limit = plan->limits.context_token_limit,
-		.session_capacity = plan->limits.session_capacity
+		.session_capacity = plan->limits.session_capacity,
+		.embedding_rows = DS41F_VISION_SESSION_ROWS,
+		.resident_most = DS41F_VISION_MAXIMUM_SPANS
 	};
 }
 
@@ -97,12 +100,13 @@ static bool encoder_image_admitted(const struct image_plan *image)
 		 image->token_count > DS41F_IMAGE_MAX_TOKENS);
 }
 
-/* One image into shared scratch, its merged rows into the session's own embeddings (image_started's launches) */
+/* One image into shared scratch, its merged rows into the session's own embeddings from embedding_row
+ * (image_started's launches) */
 MUST_CHECK static result_status
 encoder_image_prepare(struct model_encoder *encoder,
 		      const struct model_plan *model_plan,
 		      const struct image_plan *image, uint32_t slot,
-		      uint32_t image_index, uint32_t *launch_count_out)
+		      uint32_t embedding_row, uint32_t *launch_count_out)
 {
 	const struct ds41f_plan *const plan = (const void *)model_plan;
 	const struct ds41f_model_vision *const planned = &plan->vision;
@@ -124,11 +128,14 @@ encoder_image_prepare(struct model_encoder *encoder,
 		.byte_offset =
 			planned->session_embeddings.byte_offset +
 			(uint64_t)slot * planned->session_embedding_stride +
-			(uint64_t)image_index * DS41F_IMAGE_MAX_TOKENS *
-				DS41F_HIDDEN_ROW_BYTES,
+			(uint64_t)embedding_row * DS41F_HIDDEN_ROW_BYTES,
 		.byte_count =
 			(uint64_t)image->token_count * DS41F_HIDDEN_ROW_BYTES
 	};
+	if (status == STATUS_OK &&
+	    (embedding_row > DS41F_VISION_SESSION_ROWS ||
+	     image->token_count > DS41F_VISION_SESSION_ROWS - embedding_row))
+		status = STATUS_INVALID_ARGUMENT; /* past the session's rows */
 	if (status == STATUS_OK) {
 		status = ds41f_vision_merge_prepare(
 			&planned->weights, &planned->encoded, &output,
@@ -144,13 +151,19 @@ encoder_image_prepare(struct model_encoder *encoder,
 static void encoder_session_write(const struct model_image_session *session,
 				  unsigned char *bytes)
 {
-	struct ds41f_vision_session record = { .image_count =
-						       session->image_count };
-	for (uint32_t index = 0; index < session->image_count; index++)
+	struct ds41f_vision_session record = {
+		.image_count = session->image_count <
+					       DS41F_VISION_MAXIMUM_SPANS ?
+				       session->image_count :
+				       DS41F_VISION_MAXIMUM_SPANS
+	};
+	for (uint32_t index = 0; index < record.image_count; index++)
 		record.spans[index] = (struct ds41f_vision_span){
 			.token_begin = session->spans[index].token_begin,
-			.token_count = session->spans[index].token_count,
-			.embedding_row = index * DS41F_IMAGE_MAX_TOKENS
+			.token_count =
+				(uint16_t)session->spans[index].token_count,
+			.embedding_row =
+				(uint16_t)session->spans[index].embedding_row
 		};
 	memcpy(bytes, &record, sizeof(record));
 }

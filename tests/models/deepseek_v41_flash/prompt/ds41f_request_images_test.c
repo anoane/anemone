@@ -13,6 +13,8 @@
 #include <string.h>
 
 #include "common/hooks.h"
+#include "engine/server/api/server_messages.h"
+#include "engine/server/api/server_responses.h"
 #include "engine/input/image/request_images.h"
 #include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
 
@@ -34,8 +36,9 @@ image_sources(const struct model_prompt_spans *trusted,
 	for (uint32_t index = 0;
 	     index < trusted->image_count && index < IMAGE_MAX_IMAGES; index++)
 		sources[index] = (struct chat_image_source){
-			trusted->images[index].url_begin,
-			trusted->images[index].url_end
+			.url_begin = trusted->images[index].url_begin,
+			.url_end = trusted->images[index].url_end,
+			.raw_base64 = trusted->images[index].raw_base64
 		};
 	return trusted->image_count;
 }
@@ -113,7 +116,7 @@ static void test_prepare_failures(void)
 	const uint32_t source_count = image_sources(&trusted, sources);
 	/* no case reaches a processor: each image is refused at its decode */
 	expect(chat_images_prepare(messages, strlen(messages), sources,
-				   source_count, NULL, &images,
+				   source_count, false, NULL, &images,
 				   &refusal) != 0 &&
 		       !refusal.internal && refusal.code != NULL &&
 		       images.count == 0,
@@ -124,8 +127,8 @@ static void test_prepare_failures(void)
 		expect(fault_arm("chat_memory", occurrence),
 		       "arm image prepare allocation failure");
 		const uint32_t failed = chat_images_prepare(
-			messages, strlen(messages), sources, source_count, NULL,
-			&images, &refusal);
+			messages, strlen(messages), sources, source_count,
+			false, NULL, &images, &refusal);
 		expect(failed != 0 && refusal.internal && images.count == 0,
 		       "every image prepare allocation failure sets HTTP500 and releases partial inputs");
 		expect(fault_disarm() == occurrence,
@@ -136,8 +139,152 @@ static void test_prepare_failures(void)
 	free(trusted.spans);
 }
 
+#define SMALL_PNG \
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQbP4JAAI2AY4gGeTjAAAAAElFTkSuQmCC"
+#define SMALL_WEBP "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQwUY0v/+BiOh/AAA="
+#define WEBP_BLOCK                                                                                                 \
+	"{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/webp\",\"data\":\"" SMALL_WEBP \
+	"\"}}"
+#define WEBP_URI "data:image/webp;base64," SMALL_WEBP
+#define CLIENT_TOKENS 8u
+
+static MUST_CHECK result_status pixel_plan(uint32_t width, uint32_t height,
+					   struct image_plan *out)
+{
+	if (width != 1 || height != 1)
+		return STATUS_INVALID_ARGUMENT;
+	*out = (struct image_plan){ .width = width,
+				    .height = height,
+				    .patch_elements = 1,
+				    .token_count = 1 };
+	return STATUS_OK;
+}
+
+static MUST_CHECK result_status pixel_check(const struct image_rgb *image,
+					    const struct image_plan *plan,
+					    uint16_t *patches, size_t capacity)
+{
+	static const uint8_t expected[] = { 17, 131, 249 };
+	if (plan->patch_elements != capacity || capacity != 1 ||
+	    memcmp(image->pixels, expected, sizeof(expected)) != 0)
+		return STATUS_INVALID_ARGUMENT;
+	patches[0] = 1;
+	return STATUS_OK;
+}
+
+static void test_client_requests(void)
+{
+	/* A pair of tool results in the client that produced the 400, with synthetic pixels. */
+	static const struct {
+		const char *body;
+		uint32_t route, count;
+	} cases[] = {
+		{ "{\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":["
+		  "{\"id\":\"first\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},"
+		  "{\"id\":\"next\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},"
+		  "{\"role\":\"tool\",\"tool_call_id\":\"first\",\"content\":[{\"type\":\"image_url\","
+		  "\"image_url\":{\"url\":\"data:image/png;base64," SMALL_PNG
+		  "\",\"detail\":\"auto\"}}]},"
+		  "{\"role\":\"tool\",\"tool_call_id\":\"next\",\"content\":[{\"type\":\"image_url\","
+		  "\"image_url\":{\"url\":\"" WEBP_URI "\"}}]}]}",
+		  0, TWO_IMAGES },
+		{ "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\","
+		  "\"image_url\":\"DATA:IMAGE/JPG;charset=latin1;BASE64,"
+		  "UklGRh4AAABXRUJQ\\nVlA4TBEAAAAvAAAAAAfQwUY0v_-BiOh_AAA\"}," WEBP_BLOCK
+		  "]}]}",
+		  0, TWO_IMAGES },
+		{ "{\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"see\"},"
+		  "{\"type\":\"input_image\",\"image_url\":\"" WEBP_URI
+		  "\",\"detail\":\"high\"}]}]}",
+		  CHAT_ROUTE_RESPONSES, 1 },
+		{ "{\"model\":\"anemone\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":["
+		  "{\"type\":\"text\",\"text\":\"one\"}," WEBP_BLOCK
+		  ",{\"type\":\"text\",\"text\":\"two\"}]}]}",
+		  CHAT_ROUTE_MESSAGES, 1 },
+		{ "{\"model\":\"anemone\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"ask\"},"
+		  "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\","
+		  "\"id\":\"i\",\"name\":\"read\",\"input\":{}}]},"
+		  "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\","
+		  "\"tool_use_id\":\"i\",\"content\":[" WEBP_BLOCK "]}]}]}",
+		  CHAT_ROUTE_MESSAGES, 1 }
+	};
+	const struct chat_request defaults = {
+		.format = &ds41f_prompt_format_v41_1017,
+		.max_tokens = CLIENT_TOKENS,
+		.is_seeded = true
+	};
+	const struct image_processor processor = { pixel_plan, pixel_check };
+	const struct model_prompt_options options = { .reasoning_effort =
+							      TEST_EFFORT };
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		struct chat_request request = { 0 };
+		struct chat_refusal refusal = { 0 };
+		struct byte_buffer converted = { 0 };
+		_Alignas(struct json_bytes) char scratch[TEXT_CAPACITY] = { 0 };
+		struct json_scratch workspace = { scratch, sizeof(scratch), 0,
+						  false };
+		const char *body = cases[index].body;
+		const size_t length = strlen(body);
+		uint32_t status = 0;
+		if (cases[index].route == CHAT_ROUTE_MESSAGES)
+			status = server_messages_read(body, length, true,
+						      &defaults, &request,
+						      &converted, &workspace,
+						      &refusal);
+		else if (cases[index].route == CHAT_ROUTE_RESPONSES)
+			status = server_responses_read(body, length, "anemone",
+						       NULL, &defaults,
+						       &request, &converted,
+						       &refusal);
+		else
+			status = chat_request_read(body, length, "anemone",
+						   NULL, &defaults, &request,
+						   &refusal);
+		expect(status == 0 &&
+			       request.image_count == cases[index].count &&
+			       !request.remote_images,
+		       "client image admission");
+		if (status == 0) {
+			const char *messages =
+				(converted.bytes ? converted.bytes : body) +
+				request.messages_begin;
+			const size_t size =
+				request.messages_end - request.messages_begin;
+			struct model_prompt_spans spans = { 0 };
+			size_t written = 0;
+			struct image_refusal problem = { 0 };
+			struct chat_images images = { 0 };
+			struct chat_image_source sources[IMAGE_MAX_IMAGES] = {
+				{ 0 }
+			};
+			result_status result = ds41f_chat_template_render_spans(
+				messages, size, NULL, 0, &options, scratch,
+				sizeof(scratch), &written, &spans);
+			expect(result == STATUS_OK &&
+				       spans.image_count == cases[index].count,
+			       "client images survive rendering");
+			if (result == STATUS_OK) {
+				const uint32_t count =
+					image_sources(&spans, sources);
+				expect(chat_images_prepare(
+					       messages, size, sources, count,
+					       false, &processor, &images,
+					       &problem) == 0 &&
+					       images.count ==
+						       cases[index].count,
+				       "client image pixels reach preprocessing");
+			}
+			chat_images_destroy(&images);
+			free(spans.spans);
+		}
+		byte_buffer_free(&converted);
+	}
+}
+
 int main(void)
 {
+	test_client_requests();
 	test_template_order();
 	test_prepare_failures();
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

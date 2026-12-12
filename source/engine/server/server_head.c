@@ -25,6 +25,25 @@
 #define DELETE_BYTE 0x7F
 #define MOST_LENGTH_DIGITS 19u                      /* of a Content-Length: below 2^63 */
 #define DECIMAL_BASE 10
+#define CHUNKED "chunked"
+#define HEX_BASE 16u
+#define HEX_LETTER_VALUE 10u /* of 'a' and 'A' */
+
+/* Where a chunked body's reading is (RFC 9112 7.1): a size's digits, its extensions, the LF of its line, the
+ * chunk's data, the CRLF after it, a trailer line's first byte, its rest, its LF, the last LF, and whole. */
+enum chunk_phase {
+	CHUNK_SIZE,
+	CHUNK_EXTENSION,
+	CHUNK_SIZE_LF,
+	CHUNK_DATA,
+	CHUNK_DATA_CR,
+	CHUNK_DATA_LF,
+	CHUNK_TRAILER_START,
+	CHUNK_TRAILER,
+	CHUNK_TRAILER_LF,
+	CHUNK_LAST_LF,
+	CHUNK_WHOLE
+};
 
 static bool is_token_byte(char byte)
 {
@@ -61,7 +80,8 @@ static uint32_t head_refusal(const char *bytes, struct server_head *head,
 			NULL;
 	uint32_t refusal = 0, field_count = 0, host_count = 0,
 		 route = sizeof(paths) / sizeof(paths[0]);
-	bool has_length = false, has_credential = false, has_version = false;
+	bool has_length = false, has_credential = false, has_version = false,
+	     has_coding = false;
 	if (target_end == NULL ||
 	    memchr(target_end + 1, ' ', (size_t)(line_end - target_end - 1)) !=
 		    NULL ||
@@ -150,7 +170,11 @@ static uint32_t head_refusal(const char *bytes, struct server_head *head,
 					     HTTP_CONTENT_TOO_LARGE :
 					     0;
 	    } else if (is_named(line, name_bytes, "transfer-encoding")) {
-		    refusal = HTTP_NOT_IMPLEMENTED;
+		    head->is_chunked = is_named(value, value_bytes, CHUNKED);
+		    refusal = has_coding || !is_1_1 ? HTTP_BAD_REQUEST :
+			      head->is_chunked	    ? 0 :
+							      HTTP_NOT_IMPLEMENTED;
+		    has_coding = true;
 	    } else if (is_named(line, name_bytes, "expect")) {
 		    const bool is_continue =
 			    is_named(value, value_bytes, "100-continue");
@@ -212,19 +236,144 @@ static uint32_t head_refusal(const char *bytes, struct server_head *head,
     head->route = route;
     return refusal != 0				     ? refusal :
 	   is_1_1 && host_count == 0		     ? HTTP_BAD_REQUEST :
+	   has_coding && has_length ? HTTP_BAD_REQUEST : /* framed twice: a smuggling shape */
 	   route == sizeof(paths) / sizeof(paths[0]) ? HTTP_NOT_FOUND :
 	   !is_named(bytes, (size_t)(method_end - bytes), methods[route]) ?
 						       HTTP_METHOD_NOT_ALLOWED :
 	   (route == CHAT_ROUTE_COMPLETIONS || route == CHAT_ROUTE_RESPONSES ||
 	    route == CHAT_ROUTE_MESSAGES) &&
-			   !has_length ?
+			   !has_length && !head->is_chunked ?
 						       HTTP_LENGTH_REQUIRED :
 	   route == CHAT_ROUTE_MESSAGES && !has_version ? HTTP_BAD_REQUEST :
 	   route != CHAT_ROUTE_COMPLETIONS && route != CHAT_ROUTE_RESPONSES &&
 			   route != CHAT_ROUTE_MESSAGES &&
-			   head->body_byte_count != 0 ?
+			   (head->body_byte_count != 0 || head->is_chunked) ?
 							  HTTP_BAD_REQUEST :
 							  0;
+}
+
+static uint32_t hex_value(char byte)
+{
+	return byte >= '0' && byte <= '9' ? (uint32_t)(byte - '0') :
+	       byte >= 'a' && byte <= 'f' ?
+		(uint32_t)(byte - 'a') + HEX_LETTER_VALUE :
+	       byte >= 'A' && byte <= 'F' ?
+		(uint32_t)(byte - 'A') + HEX_LETTER_VALUE :
+		HEX_BASE;
+}
+
+/* A byte a field may hold: visible, a space or a tab */
+static bool is_field_byte(char byte)
+{
+	return ((unsigned char)byte >= ' ' && byte != DELETE_BYTE) ||
+	       byte == '\t';
+}
+
+/* One framing byte of a chunked body: false when it breaks the framing */
+static bool chunk_byte_read(struct server_head *head, char byte)
+{
+	const uint32_t phase = head->chunk_phase;
+	const bool sized = phase == CHUNK_SIZE && head->chunk_line_bytes > 1u;
+	if ((phase == CHUNK_SIZE && hex_value(byte) < HEX_BASE) ||
+	    (phase == CHUNK_EXTENSION && byte != '\r' && is_field_byte(byte)) ||
+	    ((phase == CHUNK_TRAILER_START || phase == CHUNK_TRAILER) &&
+	     byte != '\r' && is_field_byte(byte))) {
+		/* a size's digit (summed by the caller), an extension's or a trailer field's byte (ignored) */
+		head->chunk_phase = phase == CHUNK_TRAILER_START ?
+					    (uint8_t)CHUNK_TRAILER :
+					    head->chunk_phase;
+		return true;
+	}
+	const bool line_end = byte == '\r' &&
+			      (sized || phase == CHUNK_EXTENSION ||
+			       phase == CHUNK_DATA_CR || phase == CHUNK_TRAILER ||
+			       phase == CHUNK_TRAILER_START);
+	const bool line_feed = byte == '\n' &&
+			       (phase == CHUNK_SIZE_LF || phase == CHUNK_DATA_LF ||
+				phase == CHUNK_TRAILER_LF ||
+				phase == CHUNK_LAST_LF);
+	static const uint8_t after_end[] = {
+		[CHUNK_SIZE] = CHUNK_SIZE_LF,
+		[CHUNK_EXTENSION] = CHUNK_SIZE_LF,
+		[CHUNK_DATA_CR] = CHUNK_DATA_LF,
+		[CHUNK_TRAILER] = CHUNK_TRAILER_LF,
+		[CHUNK_TRAILER_START] = CHUNK_LAST_LF
+	};
+	if (sized && (byte == ';' || byte == ' ' || byte == '\t')) {
+		head->chunk_phase = CHUNK_EXTENSION;
+	} else if (line_end) {
+		head->chunk_phase = after_end[phase];
+	} else if (line_feed) {
+		head->chunk_phase =
+			phase == CHUNK_SIZE_LF ?
+				(head->chunk_left != 0 ? CHUNK_DATA :
+							 CHUNK_TRAILER_START) :
+			phase == CHUNK_DATA_LF	  ? CHUNK_SIZE :
+			phase == CHUNK_TRAILER_LF ? CHUNK_TRAILER_START :
+						    CHUNK_WHOLE;
+		/* a size line's count starts again; the trailer section's runs on */
+		head->chunk_line_bytes = phase == CHUNK_SIZE_LF ||
+						 phase == CHUNK_DATA_LF ?
+						 0 :
+						 head->chunk_line_bytes;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+uint32_t server_chunked_read(struct server_head *head, char *body,
+			     const char *raw, size_t count,
+			     uint64_t most_bytes)
+{
+	for (size_t cursor = 0;
+	     cursor < count && head->chunk_phase != CHUNK_WHOLE;) {
+		if (head->chunk_phase == CHUNK_DATA) {
+			const size_t taken = head->chunk_left < count - cursor ?
+						     head->chunk_left :
+						     count - cursor;
+			memmove(body + head->body_byte_count, raw + cursor,
+				taken);
+			head->body_byte_count += taken;
+			head->chunk_left -= (uint32_t)taken;
+			head->chunk_phase = head->chunk_left == 0 ?
+						    (uint8_t)CHUNK_DATA_CR :
+						    (uint8_t)CHUNK_DATA;
+			cursor += taken;
+			continue;
+		}
+		const char byte = raw[cursor++];
+		const bool counted = head->chunk_phase == CHUNK_SIZE ||
+				     head->chunk_phase == CHUNK_EXTENSION ||
+				     head->chunk_phase == CHUNK_TRAILER_START ||
+				     head->chunk_phase == CHUNK_TRAILER;
+		if (counted && head->chunk_line_bytes >= SERVER_MOST_HEAD_BYTES)
+			return HTTP_BAD_REQUEST;
+		head->chunk_line_bytes =
+			(uint16_t)(head->chunk_line_bytes + (counted ? 1u : 0u));
+		const uint32_t digit = head->chunk_phase == CHUNK_SIZE ?
+					       hex_value(byte) :
+					       HEX_BASE;
+		const uint64_t most = most_bytes < UINT32_MAX ? most_bytes :
+								UINT32_MAX,
+			       room = most - head->body_byte_count;
+		if (digit < HEX_BASE &&
+		    (head->chunk_left > room / HEX_BASE ||
+		     head->chunk_left * HEX_BASE + digit > room))
+			return HTTP_CONTENT_TOO_LARGE;
+		head->chunk_left = digit < HEX_BASE ?
+					   head->chunk_left * HEX_BASE + digit :
+					   head->chunk_left;
+		if (!chunk_byte_read(head, byte))
+			return HTTP_BAD_REQUEST;
+	}
+	return 0;
+}
+
+bool server_body_whole(const struct server_head *head, size_t received)
+{
+	return head->is_chunked ? head->chunk_phase == CHUNK_WHOLE :
+				  received >= head->body_byte_count;
 }
 
 bool server_head_read_options(const char *bytes, size_t byte_count,

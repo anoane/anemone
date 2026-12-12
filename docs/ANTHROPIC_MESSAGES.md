@@ -72,7 +72,15 @@ annotation. This annotation records the prior native effort; it is not an
 Anthropic cryptographic signature or Claude provenance. Thinking SSE includes
 thinking and signature deltas. Usage includes actual reasoning-token counts.
 
-Images, documents, nonempty citations, cache directives, persistent state,
+On vision-capable placements, user content and tool results accept image
+blocks alongside text. For example, replace the ellipsis in
+`{"type":"image","source":{"type":"base64","media_type":"image/webp","data":"…"}}`
+with base64 bytes, or give `{"type":"url","url":"https://…"}` as the source. The
+bytes decide the format, not `media_type`. See [image formats and limits](USAGE.md).
+
+`cache_control` is accepted and ignored on the request, system and content
+blocks and tools: the server manages cache lifetime itself.
+Documents, nonempty citations, persistent state,
 metadata, beta features, null controls, redacted/encrypted thinking, thinking
 display summaries and unknown fields remain unsupported. There is no
 `max_tokens:0` prompt-cache warming.

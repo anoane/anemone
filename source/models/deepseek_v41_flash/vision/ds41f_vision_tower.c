@@ -271,7 +271,7 @@ result_status ds41f_model_vision_arena(struct ds41f_model_vision *vision,
 				      DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH *
 				      DS41F_VISION_BFLOAT16_BYTES;
 	prepared.session_embedding_stride =
-		output_bytes * DS41F_VISION_MAXIMUM_IMAGES;
+		output_bytes * DS41F_VISION_SESSION_IMAGES;
 	if (!take(&prepared.scratch, &next, scratch.byte_count) ||
 	    !take(&prepared.patches, &next, patch_bytes) ||
 	    !take(&prepared.encoded, &next, output_bytes) ||

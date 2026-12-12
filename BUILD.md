@@ -18,25 +18,25 @@ env -i PATH=/usr/local/cuda/bin:/usr/bin:/bin make -j32 header_check
 sha256sum build/release/anemone
 ```
 
-The release executable is `build/release/anemone`. The v0.0.11-beta reference
-executable SHA256 (source `8c2ea295124957f6f73c74ac45b0e001a61a1a95`) with the
+The release executable is `build/release/anemone`. The v0.0.12-beta reference
+executable SHA256 (source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52`) with the
 recorded toolchain and flags is:
 
 ```text
-162a65eab0ef457fc224db42ffcc020041c2b6ab1e11a14992fd18323ed866ac
+1cdf50c68c9b8968d7c9e523b40ecb47f4066f712a3757c463218a06fd8d485e
 ```
 
 Compilation and native host/header checks need no weights or GPU context.
 Release compilation uses native C/CUDA helpers and pinned inputs, with no Python,
 Git checkout, package download or code-generation overlay prerequisite. It
-compiles 124 CUDA modules for the selected class-80/class-120 targets; host tests
-run 192 programs excluding `_card_test`, and header checks cover 933 compilations.
+compiles 127 CUDA modules for the selected class-80/class-120 targets; host tests
+run 196 programs excluding `_card_test`, and header checks cover 954 compilations.
 The command above gives `make host_tests` an empty `HOME`, so that no test reads
 or writes the operator's own. The suite also passes without one: `anemone
 autotune` names a missing default profile (no `XDG_CONFIG_HOME` or `HOME`) and its
 own option refusals first, where v0.0.3-alpha printed the usage alone and a case of
 `replica_prepare_test` failed under `env -i`.
-The `v0.0.11-beta` tag marks the published source snapshot. Its build inputs are
+The `v0.0.12-beta` tag marks the published source snapshot. Its build inputs are
 those of the release source named above, which is not in the
 published repository; [VALIDATION.md](docs/VALIDATION.md) gives the scope.
 
@@ -68,11 +68,9 @@ included in both the public checkout and source archive. They are described in
 Optional checks have their own dependencies. `make check` runs lint, header_check,
 analysis, layering, no_models, second_model, guests_empty, the host suites in all
 four builds, python_tests, release_audit and
-self_test, and must pass clean. For v0.0.11-beta every part was run on the reference
-machine at source `4b66bf2a`, the release source without its version and help-text commit, and passed,
-19 of 19 steps with none skipped: the host suites 192 of 192 in each of the four builds, cppcheck and clang-tidy 0
-findings; at the release source the lint, header check, release, debug and profile host suites (192 of 192 each),
-python tests, cppcheck and clang-tidy ran again and passed.
+self_test, and must pass clean. For v0.0.12-beta every part was run on the reference
+machine at the release source with the release documentation and passed: the host suites 196 of 196 in each of the
+four builds, cppcheck and clang-tidy 0 findings.
 
 `make -j3 encoders` builds the encoders' card searches with their CPU references.
 The release build does not need them; the FITQ converters load `build/encoders/libfitq_trellis_cuda.so`

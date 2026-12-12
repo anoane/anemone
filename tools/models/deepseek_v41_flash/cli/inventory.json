@@ -216,6 +216,22 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "fitq_decode_lean_items",
+    "variable": "&ds41f_fitq_decode_lean_items",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "fitq_decode_activate_ahead",
+    "variable": "&ds41f_fitq_decode_activate_ahead",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "a4nx_decode_pointer_steps",
     "variable": "&ds41f_a4nx_decode_pointer_steps",
     "least": "0",

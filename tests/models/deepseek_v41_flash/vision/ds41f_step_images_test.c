@@ -23,7 +23,7 @@
 #define TEST_SESSIONS 2u
 #define TEST_WIDE_SESSIONS \
 	64u /* a plan of more slots than a word's bits: the slot table is sized at attach */
-#define TEST_CONTEXT 32u
+#define TEST_CONTEXT 256u
 #define TEST_ARENA_BYTES (300ull * 1024ull * 1024ull)
 #define TEST_WEIGHT_BYTES (96ull * 1024ull * 1024ull)
 #define TEST_WAIT_NS 1000000000ull
@@ -37,6 +37,15 @@
 #define TEST_ADVANCE_LIMIT (TEST_LAUNCHES_PER_IMAGE * TEST_IMAGE_COUNT)
 #define TEST_TWO 2u
 #define TEST_STAGING_PROBE_BYTES 256u
+#define TEST_WINDOW_IMAGES 40u /* more than the record's resident spans */
+#define TEST_WINDOW_STRIDE 5u /* an image's 4 tokens and a text token */
+#define TEST_WINDOW_GAP 1u /* the text token after an image */
+#define TEST_WINDOW_REFILL \
+	20u /* the image the session's position reaches at a refill */
+#define TEST_WINDOW_READ \
+	35u /* the image a new request's kept history reaches */
+#define TEST_WINDOW_ROWS 10u /* the small ring: two images of 4 rows */
+#define TEST_WINDOW_ADVANCES (TEST_LAUNCHES_PER_IMAGE * TEST_WINDOW_IMAGES + 1u)
 
 static unsigned failures;
 static void image_runtime_require(bool condition, const char *name)
@@ -130,7 +139,7 @@ static bool image_runtime_plan(struct ds41f_plan *plan)
 				       .byte_count = output_bytes };
 	next = image_runtime_align(next + output_bytes);
 	plan->vision.session_embedding_stride =
-		output_bytes * DS41F_IMAGE_MAX_TOKENS * IMAGE_MAX_IMAGES;
+		output_bytes * DS41F_VISION_SESSION_ROWS;
 	plan->vision.session_embeddings = (struct linear_range){
 		.byte_offset = next,
 		.byte_count =
@@ -233,8 +242,10 @@ static void image_runtime_preflight(struct step_driver *driver,
 	bad.images[1].plan.width = 0;
 	image_runtime_refused(driver, &bad, "empty pixel width");
 }
-/* This fixture owns a synthetic driver directly; both immutable program tables name its no-op program. */
-static void image_runtime_typed_rows(struct step_driver *driver)
+/* This fixture owns a synthetic driver directly; both immutable program tables name its no-op program. Slot's
+ * images resident (encoded and in its window) or not yet. */
+static void image_runtime_typed_rows(struct step_driver *driver, uint32_t slot,
+				     bool resident)
 {
 	static uint32_t next[TEST_SESSIONS] = { 0 };
 	static uint32_t counts[TEST_SESSIONS] = { TEST_CONTEXT, TEST_CONTEXT };
@@ -246,10 +257,20 @@ static void image_runtime_typed_rows(struct step_driver *driver)
 	const uint64_t work = test_host_memory_backend_work_count();
 	struct step_row_record row = { .position = TEST_FIRST_BEGIN,
 				       .token_id = DS41F_IMAGE_TOKEN,
+				       .session_slot = slot,
 				       .flags = STEP_ROW_IMAGE };
 	image_runtime_require(
-		step_rows_check(driver, &row, 1, true) == STATUS_OK,
-		"typed image row with reference token is admitted");
+		step_rows_check(driver, &row, 1, true) ==
+			(resident ? STATUS_OK : STATUS_INVALID_ARGUMENT),
+		resident ?
+			"typed image row with reference token is admitted" :
+			"a row of an image not yet in the window is refused");
+	if (!resident) {
+		driver->next_positions = NULL;
+		driver->token_counts = NULL;
+		driver->image_programs = NULL;
+		return;
+	}
 	row.flags = 0;
 	image_runtime_require(
 		step_rows_check(driver, &row, 1, true) ==
@@ -304,7 +325,7 @@ static void image_runtime_run(struct step_driver *driver,
 {
 	bool finished = true;
 	const uint64_t before = test_host_memory_backend_work_count();
-	result_status status = step_images_advance(driver, 0, &finished);
+	result_status status = step_images_advance(driver, 0, 0, &finished);
 	image_runtime_require(status == STATUS_OK && !finished,
 			      "first encoder quantum stays pending");
 	(void)image_runtime_quantum(before);
@@ -320,14 +341,14 @@ static void image_runtime_run(struct step_driver *driver,
 	status = step_images_begin(driver, 0, inputs);
 	image_runtime_require(status == STATUS_BUSY_VALUE,
 			      "owning slot cannot restart partial image");
-	status = step_images_advance(driver, 1, &finished);
+	status = step_images_advance(driver, 1, 0, &finished);
 	image_runtime_require(status == STATUS_BUSY_VALUE && !finished,
 			      "other session waits for scratch owner");
 	image_runtime_require(test_host_memory_backend_work_count() ==
 				      owner_work,
 			      "busy changes no work");
 	step_images_cancel(driver, 0);
-	status = step_images_advance(driver, 0, &finished);
+	status = step_images_advance(driver, 0, 0, &finished);
 	image_runtime_require(status == STATUS_OK && finished,
 			      "cancel then advance is finished");
 	image_runtime_require(
@@ -341,7 +362,7 @@ static void image_runtime_run(struct step_driver *driver,
 	while (!finished && advances < TEST_ADVANCE_LIMIT) {
 		const uint64_t first_work =
 			test_host_memory_backend_work_count();
-		status = step_images_advance(driver, 1, &finished);
+		status = step_images_advance(driver, 1, 0, &finished);
 		image_runtime_require(status == STATUS_OK,
 				      "next owner advances");
 		if (status != STATUS_OK)
@@ -365,21 +386,166 @@ static void image_runtime_run(struct step_driver *driver,
 	if (status == STATUS_OK)
 		test_host_memory_backend.staging_free(probe);
 	const uint64_t ended_work = test_host_memory_backend_work_count();
-	status = step_images_advance(driver, 1, &finished);
+	status = step_images_advance(driver, 1, 0, &finished);
 	image_runtime_require(status == STATUS_OK && finished &&
 				      test_host_memory_backend_work_count() ==
 					      ended_work,
 			      "finished advancement has no work");
 }
-/* VALUE EQUIVALENCE: the encoder's device record of a session's spans, byte for byte the record step_images_begin
- * uploaded before the encoder moved to the model (struct ds41f_vision_session: the count, zeroed words, each span
- * with its embedding row index * DS41F_IMAGE_MAX_TOKENS, the rest zero), for every image count and assorted spans */
+/* A session's images through its window: the images a refill encodes, the rows it may then take */
+/* The images a refill encodes, counted from a restarted work log: a window's launches outgrow the log's entries */
+static uint32_t window_encoded(struct step_driver *driver, uint32_t position)
+{
+	uint32_t launches = 0;
+	bool finished = false;
+	test_host_memory_backend_log_restart();
+	for (uint32_t advances = 0;
+	     !finished && advances < TEST_WINDOW_ADVANCES; ++advances) {
+		const uint64_t first = test_host_memory_backend_work_count();
+		const result_status status =
+			step_images_advance(driver, 0, position, &finished);
+		image_runtime_require(status == STATUS_OK, "window advance");
+		if (status != STATUS_OK)
+			break;
+		const uint64_t end = test_host_memory_backend_work_count();
+		for (uint64_t index = first; index < end; ++index) {
+			struct test_host_memory_backend_work work;
+			launches +=
+				test_host_memory_backend_work_at(index,
+								 &work) &&
+						work.kind ==
+							TEST_HOST_MEMORY_BACKEND_LAUNCH ?
+					1u :
+					0u;
+		}
+	}
+	image_runtime_require(finished, "the window completes");
+	return launches / TEST_LAUNCHES_PER_IMAGE;
+}
+static uint32_t window_begin(uint32_t image)
+{
+	return TEST_FIRST_BEGIN + image * TEST_WINDOW_STRIDE;
+}
+/* The slot's device record: its resident spans, each its position, count and embedding row */
+static bool window_record(const struct step_driver *driver,
+			  const struct ds41f_plan *plan, uint32_t count,
+			  const uint32_t *images, const uint16_t *rows)
+{
+	struct ds41f_vision_session record;
+	const unsigned char *const arena =
+		test_host_memory_backend_arena_of(driver->cards[0]);
+	if (arena == NULL)
+		return false;
+	memcpy(&record, arena + plan->vision.session_metadata.byte_offset,
+	       sizeof(record));
+	bool equal = record.image_count == count;
+	for (uint32_t index = 0; index < count && equal; ++index)
+		equal = record.spans[index].token_begin ==
+				window_begin(images[index]) &&
+			record.spans[index].token_count == TEST_SPAN_TOKENS &&
+			record.spans[index].embedding_row == rows[index];
+	return equal;
+}
+static struct model_encoder_description
+window_small_describe(const struct model_plan *plan)
+{
+	struct model_encoder_description description =
+		ds41f_encoder_operations.describe(plan);
+	description.embedding_rows = TEST_WINDOW_ROWS;
+	return description;
+}
+static void image_runtime_window(struct step_driver *driver,
+				 const struct ds41f_plan *plan, uint8_t *bytes,
+				 uint16_t *patches)
+{
+	static struct chat_images inputs;
+	inputs = image_runtime_inputs(bytes, patches);
+	inputs.count = TEST_WINDOW_IMAGES;
+	for (uint32_t index = 0; index < TEST_WINDOW_IMAGES; ++index) {
+		inputs.images[index] = inputs.images[0];
+		inputs.images[index].token_begin = window_begin(index);
+	}
+	/* the record's 30 spans bound a window of small images; a refill lets go of the read ones */
+	image_runtime_require(
+		step_images_begin(driver, 0, &inputs) == STATUS_OK &&
+			window_encoded(driver, 0) == DS41F_VISION_MAXIMUM_SPANS,
+		"a window of the record's spans");
+	const uint32_t first_absent = window_begin(DS41F_VISION_MAXIMUM_SPANS);
+	image_runtime_require(
+		!step_images_short(driver, 0, 0, first_absent) &&
+			step_images_short(driver, 0, 0, first_absent + 1u) &&
+			step_images_short(driver, 0, first_absent, 1u) &&
+			step_image_row(driver, 0,
+				       first_absent - 1u - TEST_WINDOW_GAP) ==
+				STEP_IMAGE_RESIDENT &&
+			step_image_row(driver, 0, first_absent) ==
+				STEP_IMAGE_ABSENT &&
+			step_image_row(driver, 0, first_absent - 1u) ==
+				STEP_IMAGE_TEXT,
+		"rows past the window wait for a refill");
+	image_runtime_require(
+		window_encoded(driver, window_begin(TEST_WINDOW_REFILL)) ==
+				TEST_WINDOW_IMAGES -
+					DS41F_VISION_MAXIMUM_SPANS &&
+			!step_images_short(driver, 0,
+					   window_begin(TEST_WINDOW_REFILL),
+					   TEST_CONTEXT) &&
+			step_image_row(driver, 0, window_begin(0)) ==
+				STEP_IMAGE_ABSENT &&
+			step_image_row(driver, 0,
+				       window_begin(TEST_WINDOW_IMAGES - 1u)) ==
+				STEP_IMAGE_RESIDENT,
+		"a refill lets go of the read images and takes the rest");
+	image_runtime_require(
+		step_images_begin(driver, 0, &inputs) == STATUS_OK &&
+			window_encoded(driver,
+				       window_begin(TEST_WINDOW_READ)) ==
+				TEST_WINDOW_IMAGES - TEST_WINDOW_READ &&
+			step_image_row(driver, 0, window_begin(0)) ==
+				STEP_IMAGE_ABSENT,
+		"images wholly before the session's position are never encoded");
+	/* a ring of 10 rows: two images of 4, the third wraps to row 0 once the first is read */
+	static struct model_encoder_operations small;
+	small = ds41f_encoder_operations;
+	small.describe = window_small_describe;
+	step_images_free(driver, false);
+	static const uint32_t first_images[] = { 0, 1 },
+			      wrapped_images[] = { 1, TEST_TWO },
+			      later_images[] = { TEST_TWO, TEST_TWO + 1u };
+	static const uint16_t first_rows[] = { 0, TEST_SPAN_TOKENS },
+			      wrapped_rows[] = { TEST_SPAN_TOKENS, 0 },
+			      later_rows[] = { 0, TEST_SPAN_TOKENS };
+	image_runtime_require(
+		step_images_attach(driver, &small, (const void *)plan,
+				   ARITHMETIC_CLASS_SM_80) == STATUS_OK &&
+			step_images_begin(driver, 0, &inputs) == STATUS_OK &&
+			window_encoded(driver, 0) == TEST_TWO &&
+			window_record(driver, plan, TEST_TWO, first_images,
+				      first_rows) &&
+			window_encoded(driver, window_begin(1)) == 1u &&
+			window_record(driver, plan, TEST_TWO, wrapped_images,
+				      wrapped_rows) &&
+			window_encoded(driver, window_begin(TEST_TWO)) == 1u &&
+			window_record(driver, plan, TEST_TWO, later_images,
+				      later_rows),
+		"the ring wraps and keeps prompt order");
+	step_images_free(driver, false);
+	image_runtime_require(
+		step_images_attach(driver, &ds41f_encoder_operations,
+				   (const void *)plan,
+				   ARITHMETIC_CLASS_SM_80) == STATUS_OK,
+		"attach the official window again");
+}
+/* VALUE EQUIVALENCE: the encoder's device record of a session's resident spans, byte for byte (struct
+ * ds41f_vision_session: the count, zeroed words, each span with its 16-bit count and embedding row, the rest zero),
+ * for every resident count and assorted spans */
 #define TEST_SPAN_SPACING \
 	3u /* an image's span this many images' tokens after the last's */
-#define TEST_SPAN_GROWTH 77u /* tokens each later image adds */
+#define TEST_SPAN_GROWTH 33u /* tokens each later image adds */
+#define TEST_SPAN_ROWS 256u /* rows each later image starts after the last */
 static void session_record_cases(void)
 {
-	for (uint32_t count = 0; count <= IMAGE_MAX_IMAGES; count++) {
+	for (uint32_t count = 0; count <= DS41F_VISION_MAXIMUM_SPANS; count++) {
 		struct model_image_session session = { .image_count = count };
 		struct ds41f_vision_session before = { .image_count = count };
 		for (uint32_t index = 0; index < count; index++) {
@@ -387,13 +553,17 @@ static void session_record_cases(void)
 						       DS41F_IMAGE_MAX_TOKENS +
 					       count,
 				       tokens = 1u + index * TEST_SPAN_GROWTH +
-						count;
-			session.spans[index] =
-				(struct model_image_span){ begin, tokens };
-			before.spans[index] = (struct ds41f_vision_span){
+						count,
+				       row = index * TEST_SPAN_ROWS;
+			session.spans[index] = (struct model_image_span){
 				.token_begin = begin,
 				.token_count = tokens,
-				.embedding_row = index * DS41F_IMAGE_MAX_TOKENS
+				.embedding_row = row
+			};
+			before.spans[index] = (struct ds41f_vision_span){
+				.token_begin = begin,
+				.token_count = (uint16_t)tokens,
+				.embedding_row = (uint16_t)row
 			};
 		}
 		unsigned char
@@ -432,7 +602,7 @@ int main(void)
 	image_runtime_require(status == STATUS_OK &&
 				      !step_images_supported(&driver),
 			      "absent tower attach no-op");
-	status = step_images_advance(&driver, 0, &finished);
+	status = step_images_advance(&driver, 0, 0, &finished);
 	image_runtime_require(status == STATUS_OK && finished,
 			      "absent tower advance no-op");
 	status = step_images_begin(&driver, 0, NULL);
@@ -522,19 +692,21 @@ int main(void)
 							  position) == expected,
 				      "exact typed span masks");
 	}
-	image_runtime_typed_rows(&driver);
+	image_runtime_typed_rows(&driver, 0, false);
 	image_runtime_run(&driver, plan, &inputs);
+	image_runtime_typed_rows(&driver, 1, true);
 	status = step_images_begin(&driver, 0, NULL);
 	image_runtime_require(status == STATUS_OK &&
 				      !step_image_position(&driver, 0,
 							   TEST_FIRST_BEGIN),
 			      "new text request clears old image mask");
 	finished = false;
-	status = step_images_advance(&driver, 0, &finished);
+	status = step_images_advance(&driver, 0, 0, &finished);
 	image_runtime_require(status == STATUS_OK && finished,
 			      "text request finishes without encoder");
+	image_runtime_window(&driver, plan, &original, patches);
 	finished = false;
-	status = step_images_advance(&driver, TEST_SESSIONS, &finished);
+	status = step_images_advance(&driver, TEST_SESSIONS, 0, &finished);
 	image_runtime_require(status == STATUS_INVALID_ARGUMENT && !finished,
 			      "invalid slot leaves scalar untouched");
 	test_host_memory_backend_fail_upload(0, driver.last_ticket[0] + 1u);
@@ -546,7 +718,7 @@ int main(void)
 	finished = false;
 	image_runtime_require(
 		step_images_begin(&driver, 0, &inputs) == STATUS_DEVICE_ERROR &&
-			step_images_advance(&driver, 0, &finished) ==
+			step_images_advance(&driver, 0, 0, &finished) ==
 				STATUS_DEVICE_ERROR &&
 			!finished &&
 			test_host_memory_backend_work_count() == failed_work,

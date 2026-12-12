@@ -103,7 +103,7 @@ static void unescaped(struct reader *reader, struct byte_buffer *target,
 	reader->scratch.used = saved;
 }
 
-/* Content parts retain Chat's blank-line separators. Images and hosted tool items require a separate adapter. */
+/* Content parts retain Chat's blank-line separators. Mixed image arrays keep their source spans below. */
 static void content(struct reader *reader, struct byte_buffer *target,
 		    struct json_value value, const char *part_type)
 {
@@ -142,6 +142,30 @@ static void input_content_json(struct reader *reader, struct json_value value)
 	if (kind(value, '"')) {
 		raw(reader->body, value);
 		return;
+	}
+	if (kind(value, '[')) {
+		struct json_value part = { 0 };
+		bool images = false, valid = true;
+		for (size_t cursor = value.begin;
+		     json_next(value, &cursor, NULL, &part);) {
+			const struct json_value type =
+				member(reader, part, "type");
+			if (word(reader, type, "input_image") ||
+			    word(reader, type, "image_url") ||
+			    word(reader, type, "image"))
+				images = true;
+			else if (!word(reader, type, "input_text") ||
+				 !kind(member(reader, part, "text"), '"'))
+				valid = false;
+		}
+		if (images) {
+			if (valid)
+				raw(reader->body, value);
+			else
+				refuse(reader,
+				       "expected an input_image or an input_text with a text string");
+			return;
+		}
 	}
 	struct byte_buffer flattened = { 0 };
 	content(reader, &flattened, value, "input_text");

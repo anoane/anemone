@@ -54,6 +54,10 @@
 #define RESPONSES_BODY_CAPACITY 2048u
 #define REQUEST_CAPACITY 4096u
 #define HEAD_CAPACITY (SERVER_MOST_HEAD_BYTES + 1u)
+#define CHUNK_TEST_CAP 10u /* test_chunked's most body bytes */
+#define CHUNK_TEST_WAYS 2u /* whole, then a byte at a time */
+#define CHUNK_FIRST_BYTES \
+	16u /* test_exchanges' chunked body: its first chunk */
 #define FIRST_PORT 20000u
 #define PORT_SPREAD 20000u
 #define PORT_ATTEMPTS 64u
@@ -279,9 +283,9 @@ static void test_heads(void)
 		  true, 400, 0, 0, NULL },
 		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n",
 		  true, 400, 0, 0, NULL },
-		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 33554433\r\n\r\n",
+		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 67092481\r\n\r\n",
 		  true, 413, 0, 0, NULL },
-		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 33554432\r\n\r\n",
+		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 67092480\r\n\r\n",
 		  true, 0, CHAT_ROUTE_COMPLETIONS, CHAT_MOST_BODY_BYTES, NULL },
 		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n\r\n", true,
 		  411, 0, 0, NULL },
@@ -290,7 +294,21 @@ static void test_heads(void)
 		{ "GET /health HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
 		  true, 0, CHAT_ROUTE_HEALTH, 0, NULL },
 		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+		  true, 0, CHAT_ROUTE_COMPLETIONS, 0, NULL },
+		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\ntransfer-encoding: Chunked\r\n\r\n",
+		  true, 0, CHAT_ROUTE_COMPLETIONS, 0, NULL },
+		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
 		  true, 501, 0, 0, NULL },
+		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"
+		  "Transfer-Encoding: chunked\r\n\r\n",
+		  true, 400, 0, 0, NULL },
+		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"
+		  "Content-Length: 5\r\n\r\n",
+		  true, 400, 0, 0, NULL },
+		{ "POST /v1/chat/completions HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+		  true, 400, 0, 0, NULL },
+		{ "GET /health HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+		  true, 400, 0, 0, NULL },
 		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n",
 		  true, 0, CHAT_ROUTE_COMPLETIONS, BODY_LENGTH_SAID, NULL },
 		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nExpect: later\r\nContent-Length: 5\r\n\r\n",
@@ -369,6 +387,96 @@ static void test_heads(void)
 		       head.refusal == 0 && !head.expects_continue,
 	       "HTTP/1.0: ignored, and no 417");
 	expect(!server_head_read(NULL, 1, &head), "no bytes: nothing yet");
+}
+
+/* server_chunked_read, whole and a byte at a time in place as the server reads: extensions and trailers ignored,
+ * bad framing 400, a body above the cap 413 (the cap itself taken), bytes after the end ignored */
+static void test_chunked(void)
+{
+	static const struct {
+		const char *wire, *body;
+		uint32_t refusal;
+		bool whole;
+	} cases[] = {
+		{ "5\r\nhello\r\n0\r\n\r\n", "hello", 0, true },
+		{ "2;name=value\r\nhe\r\n3 ; x=\"y\"\r\nllo\r\n0\r\nTrailer: t\r\nOther: u\r\n\r\n",
+		  "hello", 0, true },
+		{ "A\r\n0123456789\r\n00\r\n\r\nafter", "0123456789", 0, true },
+		{ "8\r\n12345678\r\n2\r\n90\r\n0\r\n\r\n", "1234567890", 0,
+		  true },
+		{ "5\r\nhel", "hel", 0, false },
+		{ "5\r\nhello\r\n0\r\n", "hello", 0, false },
+		{ "\r\n", "", HTTP_BAD_REQUEST, false },
+		{ ";x\r\n", "", HTTP_BAD_REQUEST, false },
+		{ "5\nhello\r\n0\r\n\r\n", "", HTTP_BAD_REQUEST, false },
+		{ "5\r\nhelloX\r\n", "hello", HTTP_BAD_REQUEST, false },
+		{ "g\r\n", "", HTTP_BAD_REQUEST, false },
+		{ "5\r\nhello\r\n0\r\nbad\nfield\r\n\r\n", "hello",
+		  HTTP_BAD_REQUEST, false },
+		{ "5;\x01\r\nhello\r\n0\r\n\r\n", "", HTTP_BAD_REQUEST, false },
+		{ "B\r\n", "", HTTP_CONTENT_TOO_LARGE, false },
+		{ "8\r\n12345678\r\n3\r\n", "12345678", HTTP_CONTENT_TOO_LARGE,
+		  false },
+		{ "000000000000000000000000000000000000000b\r\n", "",
+		  HTTP_CONTENT_TOO_LARGE, false },
+		{ "ffffffffffffffffffffffff\r\n", "", HTTP_CONTENT_TOO_LARGE,
+		  false }
+	};
+	static char buffer[HEAD_CAPACITY + CHUNK_TEST_CAP];
+	for (uint32_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const size_t length = strlen(cases[index].wire);
+		for (uint32_t bytewise = 0; bytewise < CHUNK_TEST_WAYS;
+		     bytewise++) {
+			struct server_head head = { .is_chunked = true };
+			uint32_t refusal = 0;
+			context_text = cases[index].wire;
+			if (bytewise == 0) {
+				memcpy(buffer, cases[index].wire, length);
+				refusal = server_chunked_read(&head, buffer,
+							      buffer, length,
+							      CHUNK_TEST_CAP);
+			}
+			for (size_t at = 0;
+			     bytewise != 0 && at < length && refusal == 0;
+			     at++) {
+				buffer[head.body_byte_count] =
+					cases[index].wire[at];
+				refusal = server_chunked_read(
+					&head, buffer,
+					buffer + head.body_byte_count, 1,
+					CHUNK_TEST_CAP);
+			}
+			expect(refusal == cases[index].refusal,
+			       "the chunked refusal");
+			expect(refusal != 0 || server_body_whole(&head, 0) ==
+						       cases[index].whole,
+			       "whole only after the last chunk and the trailer section");
+			expect(refusal != 0 ||
+				       (head.body_byte_count ==
+						strlen(cases[index].body) &&
+					memcmp(buffer, cases[index].body,
+					       head.body_byte_count) == 0),
+			       "the decoded data");
+		}
+	}
+	context_text = "a size line above the head's most bytes";
+	struct server_head head = { .is_chunked = true };
+	memset(buffer, '0', HEAD_CAPACITY);
+	expect(server_chunked_read(&head, buffer, buffer, HEAD_CAPACITY,
+				   CHUNK_TEST_CAP) == HTTP_BAD_REQUEST,
+	       "a bounded size line");
+	context_text = "framing read from elsewhere once the buffer is full";
+	head = (struct server_head){ .is_chunked = true };
+	static const char data[] = "a\r\n0123456789", end[] = "\r\n0\r\n\r\n";
+	expect(server_chunked_read(&head, buffer, data, strlen(data),
+				   CHUNK_TEST_CAP) == 0 &&
+		       server_chunked_read(&head, buffer, end, strlen(end),
+					   CHUNK_TEST_CAP) == 0 &&
+		       server_body_whole(&head, 0) &&
+		       head.body_byte_count == CHUNK_TEST_CAP &&
+		       memcmp(buffer, "0123456789", CHUNK_TEST_CAP) == 0,
+	       "a body at the cap ends from a separate piece");
 }
 
 static void test_keys(void)
@@ -974,6 +1082,33 @@ static void test_exchanges(const struct text_tokenizer *tokenizer)
 			       NULL &&
 		       strstr(response, usage) != NULL,
 	       "the script's text, its usage");
+	context_text = "a chunked body answers as its whole one";
+	static const char whole[] =
+		"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"seed\":0}";
+	(void)snprintf(
+		request, sizeof(request),
+		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+		"%x;piece=1\r\n%.*s\r\n%zx\r\n%s\r\n0\r\nTrailer-Field: t\r\n\r\n",
+		CHUNK_FIRST_BYTES, (int)CHUNK_FIRST_BYTES, whole,
+		strlen(whole) - CHUNK_FIRST_BYTES, whole + CHUNK_FIRST_BYTES);
+	(void)exchange(request, response);
+	expect(strstr(response,
+		      "\"content\":\"Hi\"},\"finish_reason\":\"stop\"") !=
+			       NULL &&
+		       strstr(response, usage) != NULL,
+	       "the same text and usage");
+	(void)exchange(
+		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+		"ffffffff\r\n",
+		response);
+	expect(strncmp(response, "HTTP/1.1 413 ", strlen("HTTP/1.1 413 ")) == 0,
+	       "a chunk above the body cap is 413 at its size line");
+	(void)exchange(
+		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+		"2\r\n{}X",
+		response);
+	expect(strncmp(response, "HTTP/1.1 400 ", strlen("HTTP/1.1 400 ")) == 0,
+	       "broken framing is 400");
 	context_text = "a streamed answer";
 	(void)exchange(
 		chat(request,
@@ -3580,6 +3715,7 @@ int main(void)
 	}
 	bad_call_script[strlen(BAD_CALL_SCRIPT)] = END;
 	test_heads();
+	test_chunked();
 	test_keys();
 	test_identity_metadata();
 	test_open_refusals();

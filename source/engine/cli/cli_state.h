@@ -306,7 +306,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.11-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.12-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -367,6 +367,8 @@ extern uint32_t tp_pipeline_timer_slack;
 extern bool numerics_was_given;
 extern uint32_t prefix_reuse_exact;
 extern uint32_t cache_scope;
+extern uint32_t image_allow_private;
+extern uint32_t image_download;
 extern uint32_t anthropic_messages;
 extern uint32_t session_fork;
 extern uint32_t session_grace_seconds;

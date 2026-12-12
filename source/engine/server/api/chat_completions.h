@@ -7,7 +7,7 @@
  *   - A request is a JSON object as json.h reads it (UTF-8, at most JSON_MAXIMUM_DEPTH deep), no object of it
  *     with a key twice. Read: model (absent, or the engine's model name: else 404), messages (1 to
  *     CHAT_MOST_MESSAGES; roles system, developer, user, assistant and tool; content a string, null,
- *     or text/image_url parts; user and tool images accept bounded PNG/JPEG base64 data URLs (request_images.h);
+ *     or text and image parts. User and tool images follow request_images.h.
  *     developer renders exactly as system;
  *     reasoning_content, tool_calls and tool_call_id kept as the template renders them; name ignored), tools (an
  *     array the template renders on the first message; empty: none), tool_choice ("auto", or "none": the tools are
@@ -77,7 +77,8 @@
 #include "models/model_prompt.h"
 
 #define CHAT_MOST_BODY_BYTES \
-	33554432u /* 32 MiB: a million-token history, escaped, with room */
+	67092480u /* 64 MiB less the 16 KiB head sharing its buffer: a million-token \
+		     history with screenshots in base64 */
 #define CHAT_MOST_OUTPUT_BYTES \
 	BYTE_BUFFER_MOST_BYTES /* 64 MiB of one response or request */
 #define CHAT_MOST_MESSAGES 4096u
@@ -143,7 +144,8 @@ struct chat_request {
 	uint32_t draft_usage; /* enum chat_draft_usage */
 	float temperature;
 	float top_p;
-	uint32_t image_count; /* fully validated URLs, before any image decoding */
+	uint16_t image_count; /* at most IMAGE_MAX_IMAGES */
+	bool remote_images;
 	uint32_t stop_count;
 	uint32_t stop_byte_counts[CHAT_MOST_STOPS];
 	char stops[CHAT_MOST_STOPS][CHAT_MOST_STOP_BYTES];

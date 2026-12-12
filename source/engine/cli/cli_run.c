@@ -790,6 +790,8 @@ int run_program(int argument_count, char **arguments,
 			.storage_replica_info_bytes =
 				storage_replica_info_bytes,
 			.bind_address = bind_address,
+			.image_allow_private = image_allow_private != 0,
+			.image_download_off = image_download == 0,
 			.anthropic_messages = anthropic_messages != 0,
 			.key_file = key_file,
 			.stats_users = stats_users,

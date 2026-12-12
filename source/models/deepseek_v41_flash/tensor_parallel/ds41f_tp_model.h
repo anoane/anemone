@@ -96,6 +96,8 @@ struct ds41f_tp2_model_description {
 	bool router_mma; /* default off, BF16 recipe: a BATCH step's router by split-K MMAs (ds41f_tp_stage.h) */
 	bool router_mma_wide; /* with router_mma: prefill (wide) steps' routers too (ds41f_tp_stage.h) */
 	bool fitq_pointer_passes; /* FITQ's two-block decode products: passes at running pointers (ds41f_tp_stage.h) */
+	bool fitq_lean_items; /* with fitq_pointer_passes: lean items (ds41f_tp_stage.h) */
+	bool fitq_activate_ahead; /* FITQ's lane-order decode activations: the short ones ahead (ds41f_tp_stage.h) */
 	bool a4nx_pointer_steps; /* A4NX's I8X2 decode products: ring steps at running pointers (ds41f_tp_stage.h) */
 	uint32_t gather_balance; /* a chunk's gathered index scans and router rows on the narrower ranks
 				    (ds41f_tp_stage.h) */

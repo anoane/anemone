@@ -73,6 +73,13 @@ _Static_assert(DS41F_DRAFT_SHARE_BATCH_ROWS == DS41F_BATCH_DRAFT_ROWS &&
 	3u /* draft_layers' ranks 1-3: main_proj, main_norm and the draft's norm */
 /* the stage's TC MoE workspaces: of the widest records (exl3_tc_records.h: rotated records keep the 640 layout) */
 #define TC_WIDEST_INTERMEDIATE 640u
+#ifndef DS41F_SAME_WIDTH_GROUPS
+#define DS41F_SAME_WIDTH_GROUPS 0
+#endif
+#define SAME_WIDTH_SECOND_EXPERTS \
+	0xAAAAAAAAAAAAAAAAull /* ds41f_tp_same_width_groups: a mask word's odd experts */
+
+bool ds41f_tp_same_width_groups = DS41F_SAME_WIDTH_GROUPS != 0;
 
 /* head_shards' ranks 1-3: the final norm and their rows of the head (ds41f_tp_stage.h). */
 static bool
@@ -490,22 +497,27 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 	return STATUS_OK;
 }
 
-/* The layer's routed-expert widths and codebook, from the pack: every expert matrix EXL3 (mul1 or A4NX) of one
- * codebook, every gate and up matrix of one width and every down matrix of one (plan->exl3_bits, ->exl3_down_bits,
- * ->exl3_codebook; the pack's open refused a width this build does not decode), or none EXL3 (bits 0). A refusal names
- * the first matrix that breaks it, before anything loads. */
+/* The layer's routed-expert widths and codebook, from the pack: every expert matrix EXL3 (mul1, A4NX or FITQ) of one
+ * codebook, or none EXL3 (bits 0); each expert's gate and up matrices of one width and its down matrix of one (the
+ * pack's open refused a width this build does not decode); at most DS41F_EXL3_WIDTH_PAIRS (gate and up, down) width
+ * pairs a layer: expert 0's (plan->exl3_bits, ->exl3_down_bits) and a second (->exl3_second_bits,
+ * ->exl3_second_down_bits; ->exl3_second_experts the experts that hold it; zero for a layer of one pair). A refusal
+ * names the first matrix that breaks it, before anything loads. */
 MUST_CHECK static result_status
 tp2_stage_exl3_discover(const struct pack_record *pack, uint32_t layer,
-			uint32_t *bits_out, uint32_t *down_bits_out,
-			uint32_t *codebook_out)
+			struct ds41f_plan *model)
 {
-	uint32_t widths[DS41F_EXPERT_MATRICES] = { 0 },
-		 layer_codebook = EXL3_CODEBOOK_MUL1;
+	uint32_t pairs[DS41F_EXL3_WIDTH_PAIRS]
+		      [DS41F_EXPERT_MATRICES] = { { 0 } },
+		     pair_count = 0, layer_codebook = EXL3_CODEBOOK_MUL1;
 	bool any_exl3 = false;
+	(void)memset(model->exl3_second_experts[layer], 0,
+		     sizeof(model->exl3_second_experts[layer]));
 	for (uint32_t expert = 0; expert < DS41F_EXPERTS; expert++) {
+		uint32_t widths[DS41F_EXPERT_MATRICES] = { 0 };
+		char name[DS41F_NAME_CAPACITY];
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
 		     matrix++) {
-			char name[DS41F_NAME_CAPACITY];
 			const int length = snprintf(
 				name, sizeof(name),
 				"layers.%u.ffn.experts.%u.%s", layer, expert,
@@ -520,21 +532,13 @@ tp2_stage_exl3_discover(const struct pack_record *pack, uint32_t layer,
 				&pack_tensors_of(pack)[found];
 			const bool trellis = exl3_format_is_trellis(
 				(enum weight_format_code)tensor->weight_format);
-			const uint32_t width =
-				trellis ? tensor->bits_per_weight : 0u;
+			widths[matrix] = trellis ? tensor->bits_per_weight : 0u;
 			const uint32_t codebook =
 				trellis ?
 					exl3_codebook_of_format(
 						(enum weight_format_code)
 							tensor->weight_format) :
 					(uint32_t)EXL3_CODEBOOK_MUL1;
-			/* the up matrix takes the gate's width, the down matrix its own */
-			const uint32_t kind = matrix == DS41F_TENSOR_UP ?
-						      DS41F_TENSOR_GATE :
-						      matrix;
-			const bool first = expert == 0 &&
-					   (matrix == DS41F_TENSOR_GATE ||
-					    matrix == DS41F_TENSOR_DOWN);
 			if (expert == 0 && matrix == 0) {
 				any_exl3 = trellis;
 				layer_codebook = codebook;
@@ -551,26 +555,57 @@ tp2_stage_exl3_discover(const struct pack_record *pack, uint32_t layer,
 					any_exl3 ? "" : ", not EXL3");
 				return STATUS_UNSUPPORTED;
 			}
-			if (first) {
-				widths[kind] = width;
-			} else if (width != widths[kind]) {
-				LOG_ERROR(
-					"%s: stored EXL3 width %" PRIu32
-					" differs from layer %" PRIu32
-					"'s first %s matrix (%" PRIu32
-					"): a layer's widths are its gate and up matrices' one and its down matrices' "
-					"one in this build",
-					name, width, layer,
-					kind == DS41F_TENSOR_DOWN ? "down" :
-								    "gate",
-					widths[kind]);
-				return STATUS_UNSUPPORTED;
-			}
 		}
+		/* the up matrix takes the gate's width, the down matrix its own */
+		if (widths[DS41F_TENSOR_UP] != widths[DS41F_TENSOR_GATE]) {
+			LOG_ERROR(
+				"layers.%u.ffn.experts.%u: up width %" PRIu32
+				" differs from its gate's %" PRIu32
+				": an expert's gate and up matrices are one width in this build",
+				layer, expert, widths[DS41F_TENSOR_UP],
+				widths[DS41F_TENSOR_GATE]);
+			return STATUS_UNSUPPORTED;
+		}
+		uint32_t pair = 0;
+		while (pair < pair_count &&
+		       (pairs[pair][DS41F_TENSOR_GATE] !=
+				widths[DS41F_TENSOR_GATE] ||
+			pairs[pair][DS41F_TENSOR_DOWN] !=
+				widths[DS41F_TENSOR_DOWN]))
+			pair++;
+		if (pair == DS41F_EXL3_WIDTH_PAIRS) {
+			LOG_ERROR(
+				"layers.%u.ffn.experts.%u: widths %" PRIu32
+				" (gate and up) and %" PRIu32
+				" (down), a third pair after %" PRIu32
+				"/%" PRIu32 " and %" PRIu32 "/%" PRIu32
+				": a layer holds at most two (gate and up, down) width pairs in this build",
+				layer, expert, widths[DS41F_TENSOR_GATE],
+				widths[DS41F_TENSOR_DOWN],
+				pairs[0][DS41F_TENSOR_GATE],
+				pairs[0][DS41F_TENSOR_DOWN],
+				pairs[1][DS41F_TENSOR_GATE],
+				pairs[1][DS41F_TENSOR_DOWN]);
+			return STATUS_UNSUPPORTED;
+		}
+		if (pair == pair_count) {
+			(void)memcpy(pairs[pair], widths, sizeof(widths));
+			pair_count++;
+		}
+		model->exl3_second_experts[layer][expert / DS41F_WORD_BITS] |=
+			(uint64_t)(pair == 1u) << (expert % DS41F_WORD_BITS);
 	}
-	*bits_out = widths[DS41F_TENSOR_GATE];
-	*down_bits_out = widths[DS41F_TENSOR_DOWN];
-	*codebook_out = layer_codebook;
+	if (ds41f_tp_same_width_groups && any_exl3 && pair_count == 1u) {
+		(void)memcpy(pairs[1], pairs[0], sizeof(pairs[0]));
+		for (uint32_t word = 0; word < DS41F_EXPERT_WORDS; word++)
+			model->exl3_second_experts[layer][word] =
+				SAME_WIDTH_SECOND_EXPERTS;
+	}
+	model->exl3_bits[layer] = pairs[0][DS41F_TENSOR_GATE];
+	model->exl3_down_bits[layer] = pairs[0][DS41F_TENSOR_DOWN];
+	model->exl3_second_bits[layer] = pairs[1][DS41F_TENSOR_GATE];
+	model->exl3_second_down_bits[layer] = pairs[1][DS41F_TENSOR_DOWN];
+	model->exl3_codebook[layer] = layer_codebook;
 	return STATUS_OK;
 }
 
@@ -708,6 +743,29 @@ static uint64_t moe_rows_layers(uint32_t card)
 	return layers;
 }
 
+#ifdef DIAG_FULL_STEP_ROWS
+/* -DDIAG_FULL_STEP_ROWS, a stage without prefill calls (rows <= EXL3_TC_MOST_ROWS): DIAG_MOE_ROWS's regions for its
+ * full programs' TC calls (exl3_tc_rows), behind its TC workspace; no sums region (prefill calls only fill it) */
+static void tp2_stage_full_step_rows(struct ds41f_card *card, uint32_t rank,
+				     uint64_t *next)
+{
+	card->moe_rows_layers =
+		getenv("DIAG_MOE_STATS") != NULL ? moe_rows_layers(rank) : 0;
+	const uint32_t rows_layers =
+		(uint32_t)__builtin_popcountll(card->moe_rows_layers);
+	card->moe_rows_slots =
+		rows_layers != 0 ? moe_rows_capacity() / rows_layers : 0;
+	card->moe_rows_stride =
+		EXL3_TCP_ROWS_HEADER_BYTES +
+		(uint64_t)card->moe_rows_slots *
+			exl3_tcp_row_bytes(DS41F_EXL3_TC_HIDDEN,
+					   DS41F_EXL3_TC_PAIRS_PER_ROW);
+	if (rows_layers != 0)
+		card->moe_rows_offset =
+			ds41f_take(next, rows_layers * card->moe_rows_stride);
+}
+#endif
+
 MUST_CHECK static result_status
 tp2_stage_exl3_tc_workspace(struct ds41f_tp2_stage_plan *stage)
 {
@@ -778,12 +836,47 @@ tp2_stage_exl3_tc_workspace(struct ds41f_tp2_stage_plan *stage)
 			card->moe_rows_offset = ds41f_take(
 				&next, rows_layers * card->moe_rows_stride);
 	}
+#ifdef DIAG_FULL_STEP_ROWS
+	else
+		tp2_stage_full_step_rows(card, stage->description.card, &next);
+#endif
 	stage->exl3_tail_workspace =
 		!overlay ?
 			stage->exl3_tc_workspace :
 			(struct linear_range){
 				stage->exl3_tc_workspace.byte_offset, tail_bytes
 			};
+	/* a mixed-width layer's expert groups (moe_groups.h): their job tables for the largest TC call, picks and the
+	 * second group's row sums for the largest TCP call (a TC call's groups share its workspace) */
+	bool mixed = false;
+	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
+		mixed = mixed || ds41f_exl3_layer_mixed(stage->model, layer);
+	const uint64_t tc_rows = overlay && tail_rows > rows ? tail_rows : rows,
+		       tcp_rows = prefill_rows > EXL3_TC_MOST_ROWS ?
+					  prefill_rows :
+					  0u;
+	const uint64_t job_bytes =
+		mixed ? linear_jobs_byte_count(tc_rows *
+					       MOE_DISPATCH_MOST_PICKS) :
+			0u;
+	const uint64_t pick_bytes =
+		mixed ? tcp_rows * MOE_DISPATCH_MOST_PICKS * ROUTER_PICK_BYTES :
+			0u;
+	for (uint32_t group = 0; group < MOE_GROUPS; group++) {
+		stage->exl3_group_jobs[group] = (struct linear_range){
+			job_bytes != 0 ? ds41f_take(&next, job_bytes) : 0u,
+			job_bytes
+		};
+		stage->exl3_group_picks[group] = (struct linear_range){
+			pick_bytes != 0 ? ds41f_take(&next, pick_bytes) : 0u,
+			pick_bytes
+		};
+	}
+	const uint64_t sums_bytes =
+		mixed ? tcp_rows * DS41F_HIDDEN * sizeof(float) : 0u;
+	stage->exl3_group_sums = (struct linear_range){
+		sums_bytes != 0 ? ds41f_take(&next, sums_bytes) : 0u, sums_bytes
+	};
 	if (overlay && (stage->exl3_tcp_workspace.byte_offset !=
 				stage->exl3_tc_workspace.byte_offset + bytes ||
 			stage->exl3_tail_workspace.byte_offset + tail_bytes >
@@ -1142,10 +1235,7 @@ result_status ds41f_tp2_stage_plan_create(
 		char prefix[DS41F_LAYER_PREFIX_CAPACITY];
 		ds41f_layer_prefix_of(layer, prefix);
 		if (layer < DS41F_LAYERS) {
-			status = tp2_stage_exl3_discover(
-				pack, layer, &model->exl3_bits[layer],
-				&model->exl3_down_bits[layer],
-				&model->exl3_codebook[layer]);
+			status = tp2_stage_exl3_discover(pack, layer, model);
 			const bool exl3 = model->exl3_bits[layer] != 0,
 				   split = model->exl3_down_bits[layer] !=
 					   model->exl3_bits[layer];
@@ -1184,6 +1274,31 @@ result_status ds41f_tp2_stage_plan_create(
 					" (--exl3_tc_moe takes K2, K2.5 and K3)",
 					layer, model->exl3_bits[layer],
 					model->exl3_down_bits[layer]);
+				status = STATUS_UNSUPPORTED;
+			}
+			/* a mixed-width layer (a second width pair): TP4_FITQ's tensor-core MoE alone, a call each
+			 * pair's experts (moe_groups.h) */
+			if (status == STATUS_OK &&
+			    model->exl3_second_bits[layer] != 0 &&
+			    (!description->exl3_tc_moe ||
+			     description->exact_output_shards ||
+			     description->rank_count != DS41F_TP4_RANKS ||
+			     description->exl3_expert_rotation != 0 ||
+			     model->exl3_codebook[layer] !=
+				     EXL3_CODEBOOK_FITQ ||
+			     !exl3_tc_width_supported(exl3_bits_x2(
+				     model->exl3_second_bits[layer])) ||
+			     !exl3_tc_width_supported(exl3_bits_x2(
+				     model->exl3_second_down_bits[layer])))) {
+				LOG_ERROR(
+					"layers.%u.ffn.experts: two (gate and up, down) width pairs, %" PRIu32
+					"/%" PRIu32 " (expert 0's) and %" PRIu32
+					"/%" PRIu32
+					": a mixed-width layer is served by TP4_FITQ's tensor-core MoE alone",
+					layer, model->exl3_bits[layer],
+					model->exl3_down_bits[layer],
+					model->exl3_second_bits[layer],
+					model->exl3_second_down_bits[layer]);
 				status = STATUS_UNSUPPORTED;
 			}
 			if (status == STATUS_OK && exl3 &&
@@ -1260,10 +1375,10 @@ result_status ds41f_tp2_stage_plan_create(
 						exl3_format_of_codebook(
 							model->exl3_codebook[layer]);
 					rule.bits_per_weight =
-						matrix == DS41F_TENSOR_DOWN ?
-							model->exl3_down_bits
-								[layer] :
-							model->exl3_bits[layer];
+						ds41f_exl3_matrix_bits(model,
+								       layer,
+								       expert,
+								       matrix);
 				}
 				/* exl3_expert_rotation: the chunk of ds41f_exl3_tc_chunk_of (exl3_tc_records.h) */
 				const uint32_t chunk_rank =

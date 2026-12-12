@@ -16,6 +16,7 @@
 #define MIN_THINKING_BUDGET 1024u
 #define ADAPTIVE_DIVISOR 4u
 #define ADAPTIVE_HIGH_SHARE 3u
+#define CACHE_CONTROL "cache_control"
 struct reader {
 	struct json_scratch scratch;
 	struct byte_buffer *body;
@@ -64,6 +65,7 @@ static void refuse(struct reader *reader, const char *message)
 			(struct chat_refusal){ .status = HTTP_BAD_REQUEST,
 					       .message = message };
 }
+/* cache_control is a hint wherever it appears and is ignored: cache lifetime is server managed */
 static void fields(struct reader *reader, struct json_value object,
 		   const char *allowed)
 {
@@ -77,7 +79,8 @@ static void fields(struct reader *reader, struct json_value object,
 		const size_t saved = reader->scratch.used;
 		const struct json_bytes name =
 			json_unescape(&reader->scratch, key);
-		bool found = false;
+		bool found = name.count == strlen(CACHE_CONTROL) &&
+			     memcmp(name.data, CACHE_CONTROL, name.count) == 0;
 		for (const char *begin = allowed; *begin != '\0';) {
 			const char *end = strchr(begin, '|');
 			end = end != NULL ? end : begin + strlen(begin);
@@ -225,6 +228,59 @@ static void start_message(struct reader *reader)
 	text(reader, reader->body, reader->has_message ? "," : "");
 	reader->has_message = true;
 }
+/* Keep the text-only normalization byte-for-byte. A mixed turn uses the Chat array, omitting
+ * tool results which already have their own messages. Text and image sources retain wire order. */
+static bool mixed_content(struct reader *reader, struct json_value content,
+			  bool error)
+{
+	struct json_value block = { 0 };
+	bool images = false;
+	uint32_t blocks = 0;
+	for (size_t cursor = content.begin;
+	     kind(content, '[') && json_next(content, &cursor, NULL, &block);) {
+		if (++blocks > CHAT_MOST_MESSAGES) {
+			refuse(reader, "too many content blocks");
+			return true;
+		}
+		if (word(reader, member(reader, block, "type"), "image"))
+			images = true;
+	}
+	if (!images)
+		return false;
+	text(reader, reader->body, "[");
+	if (error)
+		text(reader, reader->body,
+		     "{\"type\":\"text\",\"text\":\"Error: \"}");
+	bool comma = error;
+	for (size_t cursor = content.begin;
+	     json_next(content, &cursor, NULL, &block);) {
+		const struct json_value type = member(reader, block, "type");
+		if (word(reader, type, "tool_result") &&
+		    reader->pending_count == 0)
+			continue;
+		if (word(reader, type, "image"))
+			fields(reader, block, "type|source");
+		else if (word(reader, type, "text")) {
+			fields(reader, block, "type|text|citations");
+			const struct json_value citations =
+				member(reader, block, "citations");
+			if (!kind(member(reader, block, "text"), '"') ||
+			    (citations.text != NULL && !kind(citations, 'n') &&
+			     !empty_array(citations)))
+				refuse(reader,
+				       "expected a text block without citations");
+		} else {
+			refuse(reader, "expected text and image blocks");
+			return true;
+		}
+		if (comma)
+			text(reader, reader->body, ",");
+		raw(reader, reader->body, block);
+		comma = true;
+	}
+	text(reader, reader->body, "]");
+	return true;
+}
 static void tool_result(struct reader *reader, struct json_value block)
 {
 	fields(reader, block, "type|tool_use_id|content|is_error");
@@ -247,13 +303,16 @@ static void tool_result(struct reader *reader, struct json_value block)
 	if (kind(error, 't'))
 		text(reader, &result, "Error: ");
 	const struct json_value content = member(reader, block, "content");
-	if (content.text != NULL)
-		plain_content(reader, &result, content);
+
 	start_message(reader);
 	text(reader, reader->body, "{\"role\":\"tool\",\"tool_call_id\":");
 	raw(reader, reader->body, id);
 	text(reader, reader->body, ",\"content\":");
-	string(reader, reader->body, result.bytes, result.count);
+	if (!mixed_content(reader, content, kind(error, 't'))) {
+		if (content.text != NULL)
+			plain_content(reader, &result, content);
+		string(reader, reader->body, result.bytes, result.count);
+	}
 	text(reader, reader->body, "}");
 	reader->body->is_short = reader->body->is_short || result.is_short;
 	byte_buffer_free(&result);
@@ -302,6 +361,8 @@ static void message(struct reader *reader, struct json_value item,
 				 * text, ahead of them, as Chat carries the answer */
 				append_string(reader, &flattened,
 					      member(reader, block, "text"));
+				has_text = true;
+			} else if (!assistant && word(reader, type, "image")) {
 				has_text = true;
 			} else if (assistant &&
 				   word(reader, type, "thinking")) {
@@ -392,7 +453,9 @@ static void message(struct reader *reader, struct json_value item,
 		text(reader, reader->body,
 		     assistant ? "{\"role\":\"assistant\",\"content\":" :
 				 "{\"role\":\"user\",\"content\":");
-		string(reader, reader->body, flattened.bytes, flattened.count);
+		if (assistant || !mixed_content(reader, content, false))
+			string(reader, reader->body, flattened.bytes,
+			       flattened.count);
 		if (has_thinking) {
 			text(reader, reader->body, ",\"reasoning_content\":");
 			string(reader, reader->body, reasoning.bytes,

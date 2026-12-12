@@ -38,6 +38,13 @@
 /* with a value, PP5_A4NX's hybrid map: layers from the value on original (the PRO's), the CMPs' layers A4NX of one
  * width each, K2.5 on TEST_EXL3_K2_LAYERS and K2 on the others (the 2.2 bpw map's two widths) */
 #define TEST_HYBRID_PIPELINE_ORIGINAL(first) (~UINT64_C(0) << (first))
+/* the mixed-width map (DS41F_TEST_MODEL_V41_CHANGE_MIXED): its layers of two width pairs and the experts its defects
+ * change (layer 2's) */
+#define TEST_MIXED_LAYERS UINT64_C(0xC)
+#define TEST_MIXED_DEFECT_LAYER 2u
+#define TEST_MIXED_THIRD_EXPERT 2u
+#define TEST_MIXED_UP_EXPERT 1u
+#define TEST_UP_NAME "w3.weight"
 
 enum {
 	BF16 = PACK_ELEMENT_BFLOAT16,
@@ -582,6 +589,24 @@ static uint64_t round_up(uint64_t value, uint64_t unit)
     return (value + unit - 1u) / unit * unit;
 }
 
+/* The mixed-width map's stored width of a layer's expert matrix by name, its defect enum ds41f_test_mixed_defect's */
+static uint32_t mixed_bits(uint32_t defect, uint32_t layer, uint32_t expert,
+			   const char *name)
+{
+	const bool down = strcmp(name, TEST_HYBRID_DOWN_NAME) == 0;
+	const bool second = defect != DS41F_TEST_MIXED_ONE_PAIR &&
+			    (TEST_MIXED_LAYERS >> layer & 1u) != 0 &&
+			    (expert & 1u) != 0; /* an odd expert */
+	const bool defect_layer = layer == TEST_MIXED_DEFECT_LAYER;
+	if (defect_layer && defect == DS41F_TEST_MIXED_THIRD_PAIR &&
+	    expert == TEST_MIXED_THIRD_EXPERT && down)
+		return TEST_EXL3_K2_BITS;
+	if (defect_layer && defect == DS41F_TEST_MIXED_UP_APART &&
+	    expert == TEST_MIXED_UP_EXPERT && strcmp(name, TEST_UP_NAME) == 0)
+		return TEST_EXL3_K3_BITS;
+	return second && !down ? TEST_EXL3_K2_5_BITS : TEST_EXL3_K3_BITS;
+}
+
 /* Every tensor of the model (with has_draft its draft head's too) with the change, sorted by name; their count, or 0
  * for no memory. */
 static uint32_t tensors_list(struct ds41f_test_model_v41_change change, bool has_draft,
@@ -675,6 +700,14 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change, bool has
 					     1u) != 0 ?
 						    TEST_EXL3_K2_BITS :
 						    TEST_EXL3_K3_BITS;
+			    }
+			    if (change.kind ==
+				DS41F_TEST_MODEL_V41_CHANGE_MIXED) {
+				    tensors[count].spec.weight_format =
+					    WEIGHT_FORMAT_EXL3_FITQ;
+				    tensors[count].spec.bits_per_weight =
+					    mixed_bits(change.value, layer,
+						       expert, spec->name);
 			    }
 			    (void)snprintf(tensors[count].name, NAME_CAPACITY,
 					   "layers.%" PRIu32

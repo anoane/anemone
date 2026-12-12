@@ -229,7 +229,9 @@ static void encoder_cases(const struct model_plan *program_plan)
 	const struct image_plan image = { 0 };
 	uint32_t launches = 1u;
 	const struct model_image_session session = {
-		.image_count = 1u, .spans = { { SPAN_BEGIN, SPAN_TOKENS } }
+		.image_count = 1u,
+		.spans = { { .token_begin = SPAN_BEGIN,
+			     .token_count = SPAN_TOKENS } }
 	};
 	unsigned char record[MODEL_IMAGE_SESSION_MOST_BYTES] = { 0 };
 	expect(encoder->create(NULL, NULL, ARITHMETIC_CLASS_SM_80, &created) ==

@@ -15,6 +15,7 @@
 #include "engine/library/collectives/ordered_push.h"
 #include "engine/storage/load/tp_load.h"
 #include "engine/formats/exl3/exl3_format.h"
+#include "engine/library/moe/moe_groups_records.h"
 
 #define DS41F_TP2_RANKS 2u
 #define DS41F_TP4_RANKS 4u
@@ -57,6 +58,10 @@ struct ds41f_tp2_layer_plan {
 	struct linear_range exl3_tc_workspace, exl3_tcp_workspace;
 	struct linear_range
 		exl3_tail_workspace; /* ds41f_tp_stage.h tail_overlay: tail programs' TC MoE */
+	/* ds41f_tp_stage.h: a mixed-width layer's expert groups' job tables, picks and second row sums */
+	struct linear_range exl3_group_jobs[MOE_GROUPS],
+		exl3_group_picks[MOE_GROUPS];
+	struct linear_range exl3_group_sums;
 	struct linear_range
 		trunk_mma_partials; /* ds41f_tp_stage.h: trunk_mma's _64 partials */
 	struct linear_range

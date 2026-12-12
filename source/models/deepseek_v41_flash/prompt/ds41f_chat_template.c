@@ -18,6 +18,7 @@
 
 #include "common/hooks.h"
 #include "common/json.h"
+#include "engine/input/image/request_images.h"
 
 #define DSML "｜DSML｜"
 #define BEGIN_OF_SENTENCE "<｜begin▁of▁sentence｜>"
@@ -72,13 +73,43 @@ static const char *const task_names[TASK_COUNT] = {"", "action", "query", "autho
 static const char *const task_tokens[TASK_COUNT] = {"", "<｜action｜>", "<｜query｜>", "<｜authority｜>",
                                                      "<｜domain｜>", "<｜title｜>", "<｜read_url｜>"};
 /* The members the template reads, of any object: a message, a tool, a call, its function, a content part. */
-enum field { FIELD_ROLE, FIELD_CONTENT, FIELD_REASONING, FIELD_TOOL_CALLS, FIELD_TOOL_CALL_ID, FIELD_TOOLS,
-             FIELD_RESPONSE_FORMAT, FIELD_TASK, FIELD_CONTENT_BLOCKS, FIELD_WITHOUT_END_OF_SENTENCE,
-             FIELD_FUNCTION, FIELD_NAMESPACE, FIELD_NAME, FIELD_ARGUMENTS, FIELD_IDENTIFIER, FIELD_TYPE, FIELD_TEXT,
-             FIELD_IMAGE_URL, FIELD_URL, FIELD_COUNT };
-static const char *const field_names[FIELD_COUNT] = {"role", "content", "reasoning_content", "tool_calls",
-    "tool_call_id", "tools", "response_format", "task", "content_blocks", "wo_eos", "function", "namespace", "name",
-    "arguments", "id", "type", "text", "image_url", "url"};
+enum field {
+	FIELD_ROLE,
+	FIELD_CONTENT,
+	FIELD_REASONING,
+	FIELD_TOOL_CALLS,
+	FIELD_TOOL_CALL_ID,
+	FIELD_TOOLS,
+	FIELD_RESPONSE_FORMAT,
+	FIELD_TASK,
+	FIELD_CONTENT_BLOCKS,
+	FIELD_WITHOUT_END_OF_SENTENCE,
+	FIELD_FUNCTION,
+	FIELD_NAMESPACE,
+	FIELD_NAME,
+	FIELD_ARGUMENTS,
+	FIELD_IDENTIFIER,
+	FIELD_TYPE,
+	FIELD_TEXT,
+	FIELD_COUNT
+};
+static const char *const field_names[FIELD_COUNT] = { "role",
+						      "content",
+						      "reasoning_content",
+						      "tool_calls",
+						      "tool_call_id",
+						      "tools",
+						      "response_format",
+						      "task",
+						      "content_blocks",
+						      "wo_eos",
+						      "function",
+						      "namespace",
+						      "name",
+						      "arguments",
+						      "id",
+						      "type",
+						      "text" };
 
 struct entry {                                    /* a message as the encoder renders it, after its merges */
     struct json_value first;                      /* the first message of the array merged into it */
@@ -365,18 +396,13 @@ static void write_parts(struct context *context, struct json_value parts, size_t
 	 (*count)++) {
 	    read_fields(context, part, fields);
 	    write_text(context, *count > 0 ? PARAGRAPH : "");
-	    if (is_string_of(context, fields[FIELD_TYPE], "image_url")) {
+	    struct chat_image_source source = { 0 };
+	    if (chat_image_part_read(&context->scratch, part,
+				     fields[FIELD_TYPE], &source)) {
 		    if (context->trusted != NULL &&
 			!context->is_checking_only) {
 			    struct model_prompt_spans *const trusted =
 				    context->trusted;
-			    struct json_value image[FIELD_COUNT] = { { 0 } };
-			    read_fields(context, fields[FIELD_IMAGE_URL],
-					image);
-			    const struct json_value url =
-				    is_kind(fields[FIELD_IMAGE_URL], '"') ?
-					    fields[FIELD_IMAGE_URL] :
-					    image[FIELD_URL];
 			    if (trusted->image_count ==
 					MODEL_PROMPT_MOST_IMAGES ||
 				context->writer->length >
@@ -386,9 +412,11 @@ static void write_parts(struct context *context, struct json_value parts, size_t
 			    } else {
 				    trusted->images[trusted->image_count++] =
 					    (struct model_prompt_image){
-						    url.begin, url.end,
+						    source.url_begin,
+						    source.url_end,
 						    (uint32_t)context->writer
-							    ->length
+							    ->length,
+						    source.raw_base64
 					    };
 			    }
 		    }
@@ -710,28 +738,28 @@ static uint32_t index_of(struct context *context, struct json_value value, const
  * placeholder, an image with its source; any other kind of part is refused (the contract says why). */
 static void check_parts(struct context *context, struct json_value parts)
 {
-    struct json_value part = {0}, fields[FIELD_COUNT] = {{0}}, image[FIELD_COUNT] = {{0}};
-    for (size_t cursor = parts.begin; json_next(parts, &cursor, NULL, &part);) {
-	    read_fields(context, part, fields);
-	    read_fields(context, fields[FIELD_IMAGE_URL], image);
-	    const bool is_image =
-		    is_string_of(context, fields[FIELD_TYPE], "image_url");
-	    if (!is_image &&
-		(!is_string_of(context, fields[FIELD_TYPE], "text") ||
-		 (fields[FIELD_TEXT].text != NULL &&
-		  (!is_kind(fields[FIELD_TEXT], '"') ||
-		   (context->trusted == NULL &&
-		    holds(context, fields[FIELD_TEXT], IMAGE_PLACEHOLDER,
-			  false)))))) {
-		    refuse(context,
-			   "a content part is text without the image placeholder, or an image");
-	    } else if (is_image &&
-		       !(is_kind(fields[FIELD_IMAGE_URL], '"') ?
-				 is_truthy(context, fields[FIELD_IMAGE_URL]) :
-				 is_truthy(context, image[FIELD_URL]))) {
-		    refuse(context, "an image has a source");
-	    }
-    }
+	struct json_value part = { 0 }, fields[FIELD_COUNT] = { { 0 } };
+	for (size_t cursor = parts.begin;
+	     json_next(parts, &cursor, NULL, &part);) {
+		read_fields(context, part, fields);
+		struct chat_image_source source = { 0 };
+		if (chat_image_part_read(&context->scratch, part,
+					 fields[FIELD_TYPE], &source)) {
+			if (source.url_end == 0)
+				refuse(context, "an image has a source");
+		} else if ((!is_string_of(context, fields[FIELD_TYPE],
+					  "text") &&
+			    !is_string_of(context, fields[FIELD_TYPE],
+					  "input_text")) ||
+			   (fields[FIELD_TEXT].text != NULL &&
+			    (!is_kind(fields[FIELD_TEXT], '"') ||
+			     (context->trusted == NULL &&
+			      holds(context, fields[FIELD_TEXT],
+				    IMAGE_PLACEHOLDER, false))))) {
+			refuse(context,
+			       "a content part is text without the image placeholder, or an image");
+		}
+	}
 }
 
 /* The checks of every message, process_image_messages' and merge_tool_messages', and the merges. */

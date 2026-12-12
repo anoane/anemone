@@ -73,6 +73,14 @@ uint32_t ds41f_fitq_decode_two_blocks = 1;
  * (exl3_tc_entries.pointer_passes, _i8x2r_b2p), 0 the passes' addresses from the pass index (_i8x2r_b2); one block
  * and the other k orders ignore it; the same bits */
 uint32_t ds41f_fitq_decode_pointer_passes = 1;
+/* the pointer passes' lean items: 1 (the default) a hi lane and its lo partner each finishing half the outputs from
+ * one 32-bit exchange a sum (exl3_tc_entries.pointer_passes EXL3_TC_LEAN_ITEMS, _i8x2r_b2pl), 0 the pointer
+ * passes' own epilogue; without the pointer passes ignored; the same bits */
+uint32_t ds41f_fitq_decode_lean_items = 1;
+/* FITQ's lane-order decode activations: 1 (the default) a call of at most 74 pairs its short ones ahead, each warp its
+ * own pair lookup and every slice's partials in flight at once (exl3_tc_entries.activate_ahead, the _i8x2l_a entries),
+ * 0 the base activations; the fragment and natural orders ignore it; the same bits */
+uint32_t ds41f_fitq_decode_activate_ahead = 1;
 /* A4NX's I8X2 decode products: 1 (the default) their ring steps two a turn at running pointers
  * (exl3_tc_entries.pointer_passes, _i8x2p), 0 the steps' addresses from the step index (_i8x2); A4NX's other forms and
  * the other codebooks ignore it; the same bits */
@@ -224,6 +232,10 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--fitq_decode_two_blocks=", &ds41f_fitq_decode_two_blocks, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--fitq_decode_pointer_passes=", &ds41f_fitq_decode_pointer_passes, 0,
+	  1, 1, TAKEN_BY_ALL },
+	{ "--fitq_decode_lean_items=", &ds41f_fitq_decode_lean_items, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--fitq_decode_activate_ahead=", &ds41f_fitq_decode_activate_ahead, 0,
 	  1, 1, TAKEN_BY_ALL },
 	{ "--a4nx_decode_pointer_steps=", &ds41f_a4nx_decode_pointer_steps, 0,
 	  1, 1, TAKEN_BY_ALL },

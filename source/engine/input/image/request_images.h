@@ -2,12 +2,12 @@
 /*
  * request_images.h: bounded data URLs and the request-owned vision inputs in rendered prompt order.
  *
- * URL validation accepts only PNG/JPEG base64 data URLs with canonical padding, never a path or remote URL.
- * A NULL decoded buffer checks the entire URL and its decoded byte bound without decoding or allocating.
+ * The decoder validates base64 without allocating when decoded is NULL. A zero count means an HTTP(S)
+ * source, fetched only in prepare after validation of all sources. Raw base64 is for typed image blocks.
  * Prepare receives a checked template result's image sources and the same messages JSON, and the model's processor
  * (NULL: a model without one, which refuses a decodable image as unsupported). It decodes and preprocesses only after
- * request_read has checked every image's bytes and the total count. Success transfers all input buffers to the
- * caller; destroy releases them. On failure the output record is untouched and refusal names the image error.
+ * request_read checks inline sizes, URL syntax and the image count. Success transfers buffers to the
+ * caller. Destroy releases them. On failure the output is untouched and refusal names the image error.
  * Expand replaces each trusted image token (the model's, image_token) by its planned span, all positions retaining
  * it. Literal payload spellings do not produce that added token. The image spans are in order and token_begin is
  * their first position. It validates all capacity/count bounds before changing either the token array or image
@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "image.h"
+#include "common/json.h"
 #include "common/status.h"
 
 #define CHAT_IMAGE_IDENTITY_BYTES 32u
@@ -28,7 +29,10 @@
 #define CHAT_IMAGE_URL_REMOTE "remote_image_url"
 #define CHAT_IMAGE_FORMAT_UNSUPPORTED "unsupported_image_format"
 #define CHAT_IMAGE_BYTES_LIMIT "image_bytes_limit"
+#define CHAT_IMAGE_PIXELS_LIMIT "image_pixels_limit"
 #define CHAT_IMAGE_COUNT_LIMIT "image_count_limit"
+#define CHAT_IMAGE_SCANS_LIMIT "image_scans_limit"
+#define CHAT_IMAGE_MEMORY_LIMIT "image_memory_limit"
 #define CHAT_IMAGE_ROLE_INVALID "image_role_not_allowed"
 #define CHAT_IMAGE_DATA_INVALID "invalid_image_data"
 
@@ -40,9 +44,12 @@ struct image_refusal {
 	const char *message;
 	const char *code;
 };
-/* One image of a rendered prompt: its data URL's JSON string in the messages (url_begin .. url_end, quotes included) */
+/* One image of a rendered prompt: the URL or raw payload, including JSON quotes (none: url_end 0, with the
+ * refusal its part names, or NULL) */
 struct chat_image_source {
 	size_t url_begin, url_end;
+	bool raw_base64;
+	const char *refusal;
 };
 
 struct chat_image_input {
@@ -58,18 +65,31 @@ struct chat_images {
 	uint32_t count;
 };
 
-MUST_CHECK uint32_t chat_image_url_decode(const char *url, size_t url_bytes,
-					  uint8_t *decoded,
-					  size_t decoded_capacity,
-					  size_t *byte_count_out,
-					  struct image_refusal *refusal_out);
-MUST_CHECK uint32_t chat_images_prepare(const char *messages_json,
-					size_t messages_byte_count,
-					const struct chat_image_source *sources,
-					uint32_t source_count,
+bool chat_image_part_read(struct json_scratch *scratch, struct json_value part,
+			  struct json_value type,
+			  struct chat_image_source *source);
+MUST_CHECK uint32_t chat_image_source_decode(const char *url, size_t url_bytes,
+					     bool raw, uint8_t *decoded,
+					     size_t decoded_capacity,
+					     size_t *byte_count_out,
+					     struct image_refusal *refusal_out);
+/* Load owns the original bytes. Process adds patches, refusing a request whose originals and patches together pass
+ * IMAGE_MAX_REQUEST_BYTES before allocating the patches that would. Both run on an image worker, never on the
+ * server's polling thread. Always destroy after a successful load. */
+MUST_CHECK uint32_t chat_images_load(const char *messages_json,
+				     size_t messages_byte_count,
+				     const struct chat_image_source *sources,
+				     uint32_t source_count, bool allow_private,
+				     struct chat_images *images_out,
+				     struct image_refusal *refusal_out);
+MUST_CHECK uint32_t chat_images_process(struct chat_images *images,
 					const struct image_processor *processor,
-					struct chat_images *images_out,
 					struct image_refusal *refusal_out);
+MUST_CHECK uint32_t chat_images_prepare(
+	const char *messages_json, size_t messages_byte_count,
+	const struct chat_image_source *sources, uint32_t source_count,
+	bool allow_private, const struct image_processor *processor,
+	struct chat_images *images_out, struct image_refusal *refusal_out);
 MUST_CHECK result_status chat_images_expand(struct chat_images *images,
 					    uint32_t image_token,
 					    uint32_t *tokens,

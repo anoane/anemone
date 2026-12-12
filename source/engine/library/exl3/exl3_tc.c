@@ -34,6 +34,12 @@
 /* the short down's inputs a step of each of its slices */
 #define TC_SHORT_DOWN_K (TC_STEP_K * EXL3_TC_DOWN_SLICES)
 #define TC_GATE_UP_LONG_SLICES 8u /* the long path's (EXL3_TC_GATE_UP_SLICES the short's) */
+/* exl3_tc_entries.activate_ahead: the short activations ahead up to this many pairs, a pair a multiprocessor (CMP
+ * 170HX: 74). An ahead block holds every slice's partials in registers, one resident a multiprocessor at the wide
+ * width: past it, some multiprocessors take two pairs in turn and the base activations are faster. */
+#define TC_AHEAD_PAIRS 74u
+_Static_assert(TC_AHEAD_PAIRS <= EXL3_TC_LONG_PAIRS,
+	       "ahead activations (_a) are short forms only");
 /* exl3_tc's launches, in their order (EXL3_TC_LAUNCHES) */
 enum tc_launch {
 	TC_OPERANDS_LAUNCH,
@@ -42,6 +48,9 @@ enum tc_launch {
 	TC_DOWN_LAUNCH,
 	TC_COMBINE_LAUNCH
 };
+_Static_assert(TC_COMBINE_LAUNCH == EXL3_TC_COMBINE_LAUNCH &&
+		       TC_COMBINE_LAUNCH + 1u == EXL3_TC_LAUNCHES,
+	       "the combine: the last launch");
 
 struct tc_region {
 	uint64_t offset, bytes;
@@ -187,13 +196,25 @@ tc_prepare(const struct exl3_tc_record *record,
 		    NULL ||
 	    exl3_codebook_part(entries.codebook) == NULL ||
 	    forms >= EXL3_TC_CALL_FORMS || record->job_capacity == 0 ||
-	    record->pass != 0 || !(record->activation_limit >= 0.0f) ||
+	    record->pass > EXL3_TC_KEEP_PAIRS ||
+	    (record->pass == EXL3_TC_KEEP_PAIRS &&
+	     geometry->tc_keep_module == NULL) ||
+	    !(record->activation_limit >= 0.0f) ||
 	    record->rotation > geometry->most_rotation ||
 	    (record->rotation != 0 &&
 	     record->intermediate != geometry->wide_slice) ||
 	    record->shared_sum > 1u || entries.form >= EXL3_TC_FORMS ||
 	    entries.k_order >= EXL3_TC_K_ORDERS || entries.two_blocks > 1u ||
-	    entries.shared_gate_up_rows > 1u || entries.pointer_passes > 1u)
+	    entries.shared_gate_up_rows > 1u ||
+	    entries.pointer_passes > EXL3_TC_LEAN_ITEMS ||
+	    entries.activate_ahead > 1u ||
+	    (entries.activate_ahead != 0u &&
+	     entries.k_order != EXL3_TC_LANE_TILES &&
+	     entries.k_order != EXL3_TC_LANE_STREAM) ||
+	    (entries.pointer_passes == EXL3_TC_LEAN_ITEMS &&
+	     (entries.codebook != EXL3_CODEBOOK_FITQ ||
+	      entries.k_order != EXL3_TC_LANE_STREAM ||
+	      entries.two_blocks == 0)))
 		return STATUS_INVALID_ARGUMENT;
 	const uint32_t down_bits_x2 = tc_down_bits_x2(record->bits_x2, entries);
 	if (!exl3_tc_width_supported(record->bits_x2) ||
@@ -287,13 +308,16 @@ tc_prepare(const struct exl3_tc_record *record,
 	tc_split_part(record->bits_x2, down_bits_x2, split);
 	/* the natural k order's products _i8x2n; lane tiles' products, operands and activation _i8x2l (their operand
 	 * bytes in the natural k order), the lane stream's products _i8x2r (two blocks _i8x2r_b2, at running pointers
-	 * _i8x2r_b2p); A4NX's I8X2 at running pointers _i8x2p */
+	 * _i8x2r_b2p, with lean items _i8x2r_b2pl); A4NX's I8X2 at running pointers _i8x2p */
 	const bool a4nx_pointers = entries.codebook == EXL3_CODEBOOK_A4NX &&
 				   entries.form == EXL3_TC_FORM_I8X2 &&
 				   entries.pointer_passes != 0;
 	const char *const order =
 		entries.k_order == EXL3_TC_NATURAL_ORDER ? "n" :
-		two_blocks ? (entries.pointer_passes != 0 ? "r_b2p" : "r_b2") :
+		two_blocks ? (entries.pointer_passes == EXL3_TC_LEAN_ITEMS ?
+				      "r_b2pl" :
+			      entries.pointer_passes != 0 ? "r_b2p" :
+							    "r_b2") :
 		entries.k_order == EXL3_TC_LANE_STREAM ? "r" :
 		lane_tiles			       ? "l" :
 		a4nx_pointers			       ? "p" :
@@ -301,21 +325,25 @@ tc_prepare(const struct exl3_tc_record *record,
 	const char *const operand_order = lane_tiles ? "l" : "";
 	/* shared gate/up operand rows: the operands' and gate/up products' _s entries (exl3_tc_entries) */
 	const char *const shared = entries.shared_gate_up_rows != 0 ? "_s" : "";
+	/* EXL3_TC_KEEP_PAIRS: the operands' _k entries (the pair table kept), the keep-pairs module's */
 	(void)snprintf(operands, sizeof(operands),
-		       "exl3_tc_operands_%s%s%s%s%s%s",
+		       "exl3_tc_operands_%s%s%s%s%s%s%s",
 		       is_long ? "long" : "short", mixed ? "_m" : "", split,
-		       form_operands, operand_order, shared);
+		       form_operands, operand_order, shared,
+		       record->pass == EXL3_TC_KEEP_PAIRS ? "_k" : "");
 	(void)snprintf(gate_up, sizeof(gate_up),
 		       "exl3_tc_products_t%u%s_%s%s%s%s%s%s",
 		       is_long ? TC_GATE_UP_LONG_STEPS : TC_GATE_UP_SHORT_STEPS,
 		       paired ? "x2" : "", codebook_part, bits,
 		       mixed ? "_m" : "", form_products, order, shared);
-	(void)snprintf(activation, sizeof(activation),
-		       "exl3_tc_activate_s%u_%c%u%s%s%s",
-		       is_long ? TC_GATE_UP_LONG_SLICES :
-				 EXL3_TC_GATE_UP_SLICES,
-		       mixed ? 'm' : 'i', record->intermediate, split,
-		       form_operands, operand_order);
+	(void)snprintf(
+		activation, sizeof(activation),
+		"exl3_tc_activate_s%u_%c%u%s%s%s%s",
+		is_long ? TC_GATE_UP_LONG_SLICES : EXL3_TC_GATE_UP_SLICES,
+		mixed ? 'm' : 'i', record->intermediate, split, form_operands,
+		operand_order,
+		entries.activate_ahead != 0u && pairs <= TC_AHEAD_PAIRS ? "_a" :
+									  "");
 	if (mixed)
 		(void)snprintf(down_name, sizeof(down_name),
 			       "exl3_tc_products_t%un%u_%s%s", down_steps,
@@ -326,7 +354,9 @@ tc_prepare(const struct exl3_tc_record *record,
 			       paired ? "x2" : "", codebook_part, down_bits,
 			       form_products, order);
 	struct kernel_launch launches[EXL3_TC_LAUNCHES];
-	struct exl3_tc_record down = *record;
+	/* the operands take the call's pass (EXL3_TC_KEEP_PAIRS: their _k entry), the others their own */
+	struct exl3_tc_record call = *record, down = *record;
+	call.pass = 0u;
 	down.pass = 1u;
 	down.bits_x2 = down_bits_x2;
 	/* GNmac's geometry: an operand block a (pair, projection) behind block 0 (shared operand rows: a row), an
@@ -334,18 +364,20 @@ tc_prepare(const struct exl3_tc_record *record,
 	const uint64_t operand_items = entries.shared_gate_up_rows != 0 ?
 					       record->row_count :
 					       pairs * EXL3_TC_PROJECTIONS;
-	result_status status = tc_launch(record, geometry->tc_module, operands,
-					 1u + (uint32_t)operand_items,
-					 EXL3_TC_OPERAND_THREADS, 0, backend,
-					 card, &launches[TC_OPERANDS_LAUNCH]);
+	const bool keep_pairs = record->pass == EXL3_TC_KEEP_PAIRS;
+	result_status status = tc_launch(
+		record,
+		keep_pairs ? geometry->tc_keep_module : geometry->tc_module,
+		operands, 1u + (uint32_t)operand_items, EXL3_TC_OPERAND_THREADS,
+		0, backend, card, &launches[TC_OPERANDS_LAUNCH]);
 	if (status == OK)
-		status = tc_launch(record, geometry->tc_module, gate_up,
+		status = tc_launch(&call, geometry->tc_module, gate_up,
 				   product_blocks, EXL3_TC_PRODUCT_THREADS,
 				   products_shared_bytes, backend, card,
 				   &launches[TC_GATE_UP_LAUNCH]);
 	if (status == OK)
 		status = tc_launch(
-			record, geometry->tc_module, activation,
+			&call, geometry->tc_module, activation,
 			pairs < EXL3_TC_ACTIVATE_GRID ? (uint32_t)pairs :
 							EXL3_TC_ACTIVATE_GRID,
 			LINEAR_THREADS_PER_WARP *
@@ -357,7 +389,7 @@ tc_prepare(const struct exl3_tc_record *record,
 				   down_shared_bytes, backend, card,
 				   &launches[TC_DOWN_LAUNCH]);
 	if (status == OK)
-		status = tc_launch(record, geometry->tc_module,
+		status = tc_launch(&call, geometry->tc_module,
 				   is_long ? "exl3_tc_combine_s1" :
 					     "exl3_tc_combine_s2",
 				   tc_blocks((uint64_t)record->row_count *
@@ -373,9 +405,14 @@ tc_prepare(const struct exl3_tc_record *record,
 }
 
 /* mul1 with FP16: the entries of every call before A4NX */
-static const struct exl3_tc_entries tc_mul1_entries = {
-	EXL3_CODEBOOK_MUL1, EXL3_TC_FORM_F16, 0, EXL3_TC_FRAGMENT_ORDER, 0, 0, 0
-};
+static const struct exl3_tc_entries tc_mul1_entries = { EXL3_CODEBOOK_MUL1,
+							EXL3_TC_FORM_F16,
+							0,
+							EXL3_TC_FRAGMENT_ORDER,
+							0,
+							0,
+							0,
+							0 };
 
 result_status exl3_tc_prepare(
 	const struct exl3_tc_record *record,
@@ -832,3 +869,41 @@ result_status exl3_tc_lane_stream_prepare(
 			       EXL3_TC_STREAM_THREADS, band_bytes, backend,
 			       card, launch_out);
 }
+
+#ifdef DIAG_FULL_STEP_ROWS
+#define TC_ROWS_REGIONS 3u /* the slots, the hidden rows, the job table */
+result_status exl3_tc_rows_prepare(const struct exl3_tc_rows_record *record,
+				   const struct exl3_moe_geometry *geometry,
+				   uint64_t arena_byte_count,
+				   const struct backend_operations *backend,
+				   struct device_card *card,
+				   struct kernel_launch *launch_out)
+{
+	if (record == NULL || geometry == NULL ||
+	    geometry->tcp_module == NULL || backend == NULL ||
+	    backend->kernel_prepare == NULL || card == NULL ||
+	    launch_out == NULL || record->row_count == 0 ||
+	    record->rows_offset == 0 || record->rows_capacity == 0 ||
+	    record->job_capacity >
+		    (uint64_t)record->row_count * geometry->routes_per_row)
+		return STATUS_INVALID_ARGUMENT;
+	const struct tc_region regions[TC_ROWS_REGIONS] = {
+		{ record->rows_offset,
+		  EXL3_TCP_ROWS_HEADER_BYTES +
+			  record->rows_capacity *
+				  exl3_tcp_row_bytes(geometry->hidden,
+						     geometry->routes_per_row) },
+		{ record->hidden_offset, (uint64_t)record->row_count *
+						 geometry->hidden *
+						 EXL3_TC_BF16_BYTES },
+		{ record->jobs_offset,
+		  (uint64_t)record->job_capacity *
+			  sizeof(struct expert_job_record) }
+	};
+	if (!tc_regions_valid(regions, TC_ROWS_REGIONS, arena_byte_count))
+		return STATUS_INVALID_ARGUMENT;
+	return tc_launch_bytes(record, sizeof(*record), geometry->tcp_module,
+			       "exl3_tc_rows", 1u, EXL3_TCP_OPERAND_THREADS, 0,
+			       backend, card, launch_out);
+}
+#endif

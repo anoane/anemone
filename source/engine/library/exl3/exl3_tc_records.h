@@ -14,6 +14,13 @@
 /* the kernels: a model's build of kernel_exl3_tc_moe.cuh, the module its geometry names (exl3_tc.h), whose numbers
  * (the hidden width, routes a row, routed pairs of one call) the geometry holds */
 #define EXL3_TC_LAUNCHES 5u
+#define EXL3_TC_COMBINE_LAUNCH \
+	4u /* the last; a call before an EXL3_TC_KEEP_PAIRS one puts the ones before it */
+/* exl3_tc_record.pass of a call (0 else): its operands keep the workspace's pair table that a call before it of the
+ * same rows and intermediate filled, without that call's combine (a mixed-width layer's expert groups: the first
+ * group's launches before the combine, then the second's at its widths, whose one combine sums every route of both
+ * in slot order, an ungrouped call's arithmetic); the operands' _k entries, the others' code unchanged */
+#define EXL3_TC_KEEP_PAIRS 1u
 #define EXL3_TC_MOST_ROWS \
 	64u /* the engine's calls: decode-sized steps (GNmac: 1-64 rows) */
 #define EXL3_TC_LONG_PAIRS \
@@ -46,7 +53,7 @@ struct exl3_tc_record {
 	uint32_t intermediate;     /* 640 or 512 */
 	uint32_t bits_x2;          /* 6 (K3) or 4 (K2) */
 	float activation_limit;    /* the SwiGLU limit; 0: none */
-	uint32_t pass;             /* the products launches: 0 gate and up, 1 down; the others 0 */
+	uint32_t pass; /* products: 0 gate and up, 1 down; operands: 0 or EXL3_TC_KEEP_PAIRS; others 0 */
 	uint32_t rotation; /* 0, or the instance's mixed widths at its wide slice (its EXL3_TC_MOE_WIDTH_OF) */
 	/* 0: the combine writes each row's sum FP32 at output_offset; 1: it adds the sum to the shared expert's
 	 * bfloat16 rows at shared_offset ([row_count][hidden], read and written in place) and rounds to bfloat16 (the
@@ -321,6 +328,23 @@ EXL3_TC_LAYOUT static inline uint64_t exl3_tcp_row_bytes(uint64_t hidden,
 {
 	return hidden * EXL3_TC_BF16_BYTES + routes * EXL3_TCP_ROW_PICK_BYTES;
 }
+#ifdef DIAG_FULL_STEP_ROWS
+/* DIAG_FULL_STEP_ROWS builds alone (exl3_tc_rows_prepare; DIAG_MOE_ROWS): a call of the decode TC MoE also lands
+ * its prompt rows in the slots of exl3_tcp_stats_record's layout (the count, then rows_capacity slots of
+ * exl3_tcp_row_bytes: the bfloat16 hidden row, then its struct router_pick routes, each column of the call's job
+ * table at its pair's slot: thin programs keep no picks), in row order from one claim. A decoder layer's rows the
+ * prefill cone leaves alone (cone_layer, as exl3_tcp_record's) are not recorded. */
+struct exl3_tc_rows_record {
+	uint64_t hidden_offset;
+	uint64_t jobs_offset; /* the call's: struct expert_job_record [job_capacity] */
+	uint64_t step_offset;
+	uint64_t rows_offset;
+	uint64_t rows_capacity;
+	uint32_t row_count;
+	uint32_t cone_layer;
+	uint32_t job_capacity;
+};
+#endif
 /* The route table's tiles at most over route_experts (every route's: an expert a half, twice the experts). */
 EXL3_TC_LAYOUT static inline uint64_t
 exl3_tcp_tile_capacity(uint64_t pairs, uint64_t route_experts)

@@ -85,7 +85,10 @@ extern const struct ds41f_test_model_v41_tensor *const ds41f_test_model_v41_draf
  * outputs or weight format (bits 0 for none), moved into another unit; or the pack names another model; or the hybrid
  * map's routed experts (_HYBRID: the 3.0 bpw A4NX delta pack's layers, its original layers E2M1, its split layers K2.5
  * for w1 and w3 and K3 for w2; with a value, PP5_A4NX's: the layers from the value on original, the others A4NX of one
- * width each, K2 and K2.5). */
+ * width each, K2 and K2.5); or the mixed-width map's (_MIXED: FITQ, K3, the odd experts of layers 2 and 3 at a
+ * second pair, K2.5 for w1 and w3 and K3 for w2; value DS41F_TEST_MIXED_THIRD_PAIR: layer 2's expert 2 at a third,
+ * K3 and K2; DS41F_TEST_MIXED_UP_APART: layer 2's expert 1's w3 at K3, its w1 at K2.5; DS41F_TEST_MIXED_ONE_PAIR:
+ * every expert at K3, a single-width FITQ map). */
 enum ds41f_test_model_v41_change_kind {
 	DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	DS41F_TEST_MODEL_V41_CHANGE_REMOVE,
@@ -95,7 +98,14 @@ enum ds41f_test_model_v41_change_kind {
 	DS41F_TEST_MODEL_V41_CHANGE_UNIT,
 	DS41F_TEST_MODEL_V41_CHANGE_MODEL,
 	DS41F_TEST_MODEL_V41_CHANGE_EXL3,
-	DS41F_TEST_MODEL_V41_CHANGE_HYBRID
+	DS41F_TEST_MODEL_V41_CHANGE_HYBRID,
+	DS41F_TEST_MODEL_V41_CHANGE_MIXED
+};
+enum ds41f_test_mixed_defect {
+	DS41F_TEST_MIXED_TWO_PAIRS,
+	DS41F_TEST_MIXED_THIRD_PAIR,
+	DS41F_TEST_MIXED_UP_APART,
+	DS41F_TEST_MIXED_ONE_PAIR
 };
 struct ds41f_test_model_v41_change {
     enum ds41f_test_model_v41_change_kind kind;

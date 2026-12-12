@@ -42,9 +42,18 @@ struct exl3_tc_entries {
 	 * running pointers, a loop of a constant count, two passes a turn where they fit and the column sums by dp4a
 	 * (the same MMAs and sums); 0 _i8x2r_b2; one block and the other k orders ignore it. A4NX's I8X2: 1 its
 	 * products _i8x2p, the ring's steps two a turn at running pointers while their refills lie within the item
-	 * (the same MMAs in the same order); 0 _i8x2; A4NX's other forms ignore it. */
+	 * (the same MMAs in the same order); 0 _i8x2; A4NX's other forms ignore it. EXL3_TC_LEAN_ITEMS
+	 * (--fitq_decode_lean_items=1) with FITQ's two blocks: the pointer passes' _i8x2r_b2pl, lean items (a hi lane
+	 * and its lo partner each finishing half the outputs from one 32-bit exchange a sum: the same bits). */
 	uint32_t pointer_passes;
+	/* 1 (--fitq_decode_activate_ahead=1) with lane tiles or the lane stream: a call of few pairs (exl3_tc.c) the
+	 * short forms' activations _a, each warp its own pair lookup and every slice's partials in flight at once
+	 * (one block a multiprocessor: the registers to hold them; the same bits); more pairs, or 0, the base
+	 * activations. */
+	uint32_t activate_ahead;
 };
+#define EXL3_TC_LEAN_ITEMS \
+	2u /* exl3_tc_entries.pointer_passes: FITQ's pointer passes with lean items */
 /* The forms of a call: exl3_tc_prepare's (long from EXL3_TC_LONG_PAIRS pairs), _short's, _paired's */
 enum exl3_tc_call_forms {
 	EXL3_TC_DEFAULT_FORMS,
@@ -136,5 +145,14 @@ MUST_CHECK result_status exl3_tcp_stats_prepare(
 	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch *launch_out);
+#ifdef DIAG_FULL_STEP_ROWS
+/* Diagnostics, DIAG_FULL_STEP_ROWS builds alone: the launch that lands a full program's decode TC MoE call's rows in
+ * the slots at record->rows_offset (struct exl3_tc_rows_record), put behind the call's launches */
+MUST_CHECK result_status exl3_tc_rows_prepare(
+	const struct exl3_tc_rows_record *record,
+	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
+	const struct backend_operations *backend, struct device_card *card,
+	struct kernel_launch *launch_out);
+#endif
 
 #endif

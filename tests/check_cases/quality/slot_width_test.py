@@ -65,6 +65,15 @@ KINDS = {
                                           # word, 1 to 31 (fitq_ring_pad_bits_zero, fitq_codes.c)
                                           'pad'),
 }
+# The decoders' field widths and table indices have local meanings. Keep generic names such as width and
+# type scoped to their translation units. The lexical matcher includes the closing ] of the cache array.
+IMAGE_SHIFTS = {
+    'source/engine/input/image/image_bitmap.c': {'GIF_MAX_BITS', 'width', 'frame->initial_bits'},
+    # Huffman code lengths, magnitude categories, end-of-band runs, successive-approximation bits, table bits
+    'source/engine/input/image/image_jpeg.c': {'JPEG_FAST_BITS', 'size', 'run', 'shift', 'decoder->successive_low'},
+    'source/engine/input/image/image_vp8.c': {'vp8_bits'},
+    'source/engine/input/image/image_vp8l.c': {'CACHE_MAX_SHIFT', 'CACHE_MAX_SHIFT]', 'cache_bits', 'BYTE_BITS', 'type'},
+}
 SESSION_SLOT = ('slot', 'session_slot', 'row->session_slot', 'owner')
 # The session-slot shifts allowed: BATCH round tables only (slot < STEP_BATCH_MAXIMUM_SESSIONS <= 32), by file.
 BATCH_SITES = Counter({('source/engine/runtime/scheduler/scheduler_flights.c', 'row->session_slot'): 1,
@@ -86,7 +95,7 @@ for directory in ('source', ):
                 continue  # a constant, or the bit of a bitset word (index % its word's bits): any width
             if amount in SESSION_SLOT:
                 session_sites[(str(path), amount)] += 1
-            elif amount not in classified:
+            elif amount not in classified and amount not in IMAGE_SHIFTS.get(str(path), ()):
                 problems.append(f'{path}:{line}: shift by {amount} is not classified')
         for match in BIT_READ.finditer(clean):
             if match[1] in SESSION_SLOT:

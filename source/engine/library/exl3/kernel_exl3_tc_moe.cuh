@@ -4,7 +4,8 @@
  * TP rank's intermediate slice (exl3_tc_records.h; arithmetic: kernel_exl3_tc.cuh, GNmac's `moe_out_v2_try`). Device
  * code only, sm_80: the body of a model's module, whose unit defines EXL3_TC_MOE_HIDDEN, EXL3_TC_MOE_ROUTES_PER_ROW,
  * EXL3_TC_MOE_WIDE_SLICE, EXL3_TC_MOE_NARROW_SLICE and EXL3_TC_MOE_WIDTH_OF(intermediate, rotation, expert) and
- * includes it once (a generic kernel body). A job is a route tile: one expert, at most 8 of its pairs
+ * includes it once (a generic kernel body); a unit also defining EXL3_TC_MOE_KEEP_PAIRS_MODULE builds the operands'
+ * EXL3_TC_KEEP_PAIRS twins alone (operands_*_k). A job is a route tile: one expert, at most 8 of its pairs
  * (pair = row x 6 + slot) with their weights, the expert's three matrices by arena offset. Kernels:
  *   operands_{short,long}: block 0 counts the jobs (the table holds the routed experts ascending, the empty jobs last)
  *     and lays out each pair's down svh and weight for the combine; the others form one (pair, projection) gate/up
@@ -52,6 +53,8 @@
 #define TC_SHARED_ALIGNMENT 16
 #define TC_GROUP_HALVES 2 /* a paired item's column group, half by half */
 #define TC_PRODUCT_BLOCKS_PER_MULTIPROCESSOR 2
+#define TC_ACTIVATE_AHEAD_BLOCKS \
+	1 /* an ahead activation's blocks a multiprocessor (tc_activate) */
 /* FITQ's FP16 products: one block a multiprocessor (its decode's six ring words, FP32 sums and column sums take over
  * 128 registers); its INT8 forms two, as every other codebook's (two n8 groups: the column group's halves in turn) */
 #define TC_PRODUCT_BLOCKS_OF(codebook) \
@@ -177,6 +180,49 @@ tc_routed_entry(const struct expert_job_record *jobs, uint32_t job_capacity,
 	return is_routed;
 }
 
+/* tc_routed_entry with each warp scanning the jobs' row counts for itself: no shared slot and no barrier (the same
+ * job and row in every warp, the row counts from L1 after the first warp's reads); false past the routed pairs. */
+__device__ __forceinline__ bool
+tc_routed_entry_warp(const struct expert_job_record *jobs,
+		     uint32_t job_capacity, int64_t routed, uint32_t *job_out,
+		     uint32_t *row_out)
+{
+	const uint32_t lane = threadIdx.x & TC_MOE_LANE_MASK;
+	int64_t before = 0; /* the routed pairs of the jobs scanned so far */
+	int32_t job_found = -1, row_found = 0;
+	for (uint32_t first = 0; first < job_capacity && job_found < 0;
+	     first += TC_MOE_WARP) {
+		const uint32_t job = first + lane;
+		const int64_t rows =
+			job < job_capacity ? (int64_t)jobs[job].row_count : 0;
+		/* inclusive scan of the warp's row counts */
+		int64_t through = rows;
+		for (int distance = 1; distance < TC_MOE_WARP;
+		     distance *= TC_SCAN_GROWTH) {
+			const int64_t other = __shfl_up_sync(TC_MOE_FULL_MASK,
+							     through, distance);
+			through += lane >= (uint32_t)distance ? other : 0;
+		}
+		const bool holds = rows != 0 &&
+				   routed >= before + through - rows &&
+				   routed < before + through;
+		const uint32_t ballot = __ballot_sync(TC_MOE_FULL_MASK, holds);
+		if (ballot != 0u) {
+			const int source = __ffs((int)ballot) - 1;
+			const int64_t start =
+				__shfl_sync(TC_MOE_FULL_MASK,
+					    before + through - rows, source);
+			job_found = (int32_t)(first + (uint32_t)source);
+			row_found = (int32_t)(routed - start);
+		}
+		before +=
+			__shfl_sync(TC_MOE_FULL_MASK, through, TC_MOE_WARP - 1);
+	}
+	*job_out = (uint32_t)(job_found >= 0 ? job_found : 0);
+	*row_out = (uint32_t)row_found;
+	return job_found >= 0;
+}
+
 /* ---- operands: block 0 counts the jobs and lays out the pairs; the others a routed (pair, projection) each ---- */
 /* The width of a job's expert: record.intermediate, or a mixed form's per-expert width. */
 template <bool mixed>
@@ -200,9 +246,11 @@ tc_down_bits_x2(const struct exl3_tc_record &record)
 /* shared_rows (exl3_tc_entries.shared_gate_up_rows: every routed gate and up matrix of the layer holds the same suh,
  * the host's check at load): one operand row a row of the call, from the first job's gate suh (the table holds the
  * routed experts first), at the row's first pair's gate place (tc_moe_operand_place); each pair's gate and up operand
- * would be this row, bit for bit. */
-template <int scale_k, int split, bool mixed, int form, int down_bits_x2 = 0,
-	  int order = EXL3_TC_FRAGMENT_ORDER, bool shared_rows = false>
+ * would be this row, bit for bit. keep_pairs (the _k entries, a call of pass EXL3_TC_KEEP_PAIRS): the pair table of
+ * the call before it stays; the other entries clear it, their code unchanged. */
+template <bool keep_pairs, int scale_k, int split, bool mixed, int form,
+	  int down_bits_x2 = 0, int order = EXL3_TC_FRAGMENT_ORDER,
+	  bool shared_rows = false>
 __device__ __forceinline__ void tc_operands(const struct exl3_tc_record &record,
 					    unsigned char *arena)
 {
@@ -213,8 +261,10 @@ __device__ __forceinline__ void tc_operands(const struct exl3_tc_record &record,
 		__shared__ int32_t first_empty;
 		if (threadIdx.x == 0)
 			first_empty = (int32_t)record.job_capacity;
-		for (int64_t pair = threadIdx.x; pair < w.pairs; pair += blockDim.x)
-			w.by_pair[pair].is_routed = 0u;
+		if constexpr (!keep_pairs)
+			for (int64_t pair = threadIdx.x; pair < w.pairs;
+			     pair += blockDim.x)
+				w.by_pair[pair].is_routed = 0u;
 		__syncthreads();
 		for (uint32_t job = threadIdx.x; job < record.job_capacity; job += blockDim.x) {
 			const uint32_t rows = jobs[job].row_count;
@@ -278,74 +328,90 @@ __device__ __forceinline__ void tc_operands(const struct exl3_tc_record &record,
 	}
 }
 
-#define TC_OPERANDS(scale_k, split, mixed, form, name)                     \
+/* Every operands entry, in the order the module has always defined them: ENTRY(name, tc_operands' template arguments
+ * after keep_pairs). The base entries: exl3_tc_operands_{short,long}[_m] at F16, _<form> at the experimental INT8
+ * forms (enum exl3_tc_form); a split call's at each TC width of its down matrices: _d<width>[_<form>]; lane tiles'
+ * (FITQ's I8X2 bytes in the natural k order, tc_moe_lane_item), one width and a split call's at each FITQ width of its
+ * down matrices: [_d<width>]_i8x2l, with shared gate/up operand rows (tc_operands' shared_rows) _i8x2l_s. */
+#define TC_SPLIT_OPERANDS_WIDTH(width, bits_x2, form, suffix, ENTRY)   \
+	ENTRY(exl3_tc_operands_short_d##width##suffix, TC_MOE_HIDDEN,  \
+	      EXL3_TC_GATE_UP_SLICES, false, form, bits_x2)            \
+	ENTRY(exl3_tc_operands_long_d##width##suffix, TC_LONG_SCALE_K, \
+	      TC_LONG_SPLIT, false, form, bits_x2)
+#define TC_LANE_OPERANDS(scale_k, split, down_bits_x2, shared_rows, name,   \
+			 ENTRY)                                             \
+	ENTRY(name, scale_k, split, false, EXL3_TC_FORM_I8X2, down_bits_x2, \
+	      EXL3_TC_LANE_TILES, shared_rows)
+#define TC_LANE_OPERANDS_WIDTH(width, bits_x2, ENTRY)                          \
+	TC_LANE_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, bits_x2,       \
+			 false, exl3_tc_operands_short_d##width##_i8x2l,       \
+			 ENTRY)                                                \
+	TC_LANE_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, bits_x2, false,       \
+			 exl3_tc_operands_long_d##width##_i8x2l, ENTRY)        \
+	TC_LANE_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, bits_x2, true, \
+			 exl3_tc_operands_short_d##width##_i8x2l_s, ENTRY)     \
+	TC_LANE_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, bits_x2, true,        \
+			 exl3_tc_operands_long_d##width##_i8x2l_s, ENTRY)
+#define TC_OPERANDS_LIST(ENTRY)                                                \
+	ENTRY(exl3_tc_operands_short, TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES,   \
+	      false, EXL3_TC_FORM_F16)                                         \
+	ENTRY(exl3_tc_operands_long, TC_LONG_SCALE_K, TC_LONG_SPLIT, false,    \
+	      EXL3_TC_FORM_F16)                                                \
+	ENTRY(exl3_tc_operands_short_m, TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, \
+	      true, EXL3_TC_FORM_F16)                                          \
+	ENTRY(exl3_tc_operands_long_m, TC_LONG_SCALE_K, TC_LONG_SPLIT, true,   \
+	      EXL3_TC_FORM_F16)                                                \
+	ENTRY(exl3_tc_operands_short_i8x2, TC_MOE_HIDDEN,                      \
+	      EXL3_TC_GATE_UP_SLICES, false, EXL3_TC_FORM_I8X2)                \
+	ENTRY(exl3_tc_operands_long_i8x2, TC_LONG_SCALE_K, TC_LONG_SPLIT,      \
+	      false, EXL3_TC_FORM_I8X2)                                        \
+	ENTRY(exl3_tc_operands_short_i8, TC_MOE_HIDDEN,                        \
+	      EXL3_TC_GATE_UP_SLICES, false, EXL3_TC_FORM_I8)                  \
+	ENTRY(exl3_tc_operands_long_i8, TC_LONG_SCALE_K, TC_LONG_SPLIT, false, \
+	      EXL3_TC_FORM_I8)                                                 \
+	EXL3_WIDTHS(EXL3_TC_WIDTH, TC_SPLIT_OPERANDS_WIDTH, EXL3_TC_FORM_F16,  \
+		    , ENTRY)                                                   \
+	EXL3_WIDTHS(EXL3_TC_WIDTH, TC_SPLIT_OPERANDS_WIDTH, EXL3_TC_FORM_I8X2, \
+		    _i8x2, ENTRY)                                              \
+	EXL3_WIDTHS(EXL3_TC_WIDTH, TC_SPLIT_OPERANDS_WIDTH, EXL3_TC_FORM_I8,   \
+		    _i8, ENTRY)                                                \
+	TC_LANE_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, 0, false,      \
+			 exl3_tc_operands_short_i8x2l, ENTRY)                  \
+	TC_LANE_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, 0, false,             \
+			 exl3_tc_operands_long_i8x2l, ENTRY)                   \
+	TC_LANE_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, 0, true,       \
+			 exl3_tc_operands_short_i8x2l_s, ENTRY)                \
+	TC_LANE_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, 0, true,              \
+			 exl3_tc_operands_long_i8x2l_s, ENTRY)                 \
+	EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TC_LANE_OPERANDS_WIDTH, ENTRY)
+#ifdef EXL3_TC_MOE_KEEP_PAIRS_MODULE
+/* the keep-pairs module (the model's second unit of this body): the operands entries' EXL3_TC_KEEP_PAIRS twins alone,
+ * name_k; the module above keeps every kernel as it was */
+#define TC_KEEP_PAIRS_OPERANDS(name, ...)                                    \
+	extern "C" __global__ void __launch_bounds__(TC_MOE_ROUTE_THREADS)   \
+		name##_k(struct exl3_tc_record record, unsigned char *arena) \
+	{                                                                    \
+		tc_operands<true, __VA_ARGS__>(record, arena);               \
+	}
+TC_OPERANDS_LIST(TC_KEEP_PAIRS_OPERANDS)
+#undef TC_KEEP_PAIRS_OPERANDS
+#undef TC_OPERANDS_LIST
+#undef TC_LANE_OPERANDS_WIDTH
+#undef TC_LANE_OPERANDS
+#undef TC_SPLIT_OPERANDS_WIDTH
+#else
+#define TC_OPERANDS(name, ...)                                             \
 	extern "C" __global__ void __launch_bounds__(TC_MOE_ROUTE_THREADS) \
 		name(struct exl3_tc_record record, unsigned char *arena)   \
 	{                                                                  \
-		tc_operands<scale_k, split, mixed, form>(record, arena);   \
+		tc_operands<false, __VA_ARGS__>(record, arena);            \
 	}
-TC_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, false, EXL3_TC_FORM_F16,
-	    exl3_tc_operands_short)
-TC_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, false, EXL3_TC_FORM_F16,
-	    exl3_tc_operands_long)
-TC_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, true, EXL3_TC_FORM_F16,
-	    exl3_tc_operands_short_m)
-TC_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, true, EXL3_TC_FORM_F16,
-	    exl3_tc_operands_long_m)
-/* the experimental INT8 forms' operands (enum exl3_tc_form): exl3_tc_operands_{short,long}_<form> */
-#define TC_OPERANDS_FORM(form, suffix)                                  \
-	TC_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, false, form, \
-		    exl3_tc_operands_short##suffix)                     \
-	TC_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, false, form,        \
-		    exl3_tc_operands_long##suffix)
-TC_OPERANDS_FORM(EXL3_TC_FORM_I8X2, _i8x2)
-TC_OPERANDS_FORM(EXL3_TC_FORM_I8, _i8)
-#undef TC_OPERANDS_FORM
+TC_OPERANDS_LIST(TC_OPERANDS)
 #undef TC_OPERANDS
-/* a split call's operands at each TC width of its down matrices: exl3_tc_operands_{short,long}_d<width>[_<form>] */
-#define TC_SPLIT_OPERANDS(scale_k, split, form, down_bits_x2, name)            \
-	extern "C" __global__ void __launch_bounds__(TC_MOE_ROUTE_THREADS)     \
-		name(struct exl3_tc_record record, unsigned char *arena)       \
-	{                                                                      \
-		tc_operands<scale_k, split, false, form, down_bits_x2>(record, \
-								       arena); \
-	}
-#define TC_SPLIT_OPERANDS_WIDTH(width, bits_x2, form, suffix)               \
-	TC_SPLIT_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, form,      \
-			  bits_x2, exl3_tc_operands_short_d##width##suffix) \
-	TC_SPLIT_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, form, bits_x2,    \
-			  exl3_tc_operands_long_d##width##suffix)
-EXL3_WIDTHS(EXL3_TC_WIDTH, TC_SPLIT_OPERANDS_WIDTH, EXL3_TC_FORM_F16, )
-EXL3_WIDTHS(EXL3_TC_WIDTH, TC_SPLIT_OPERANDS_WIDTH, EXL3_TC_FORM_I8X2, _i8x2)
-EXL3_WIDTHS(EXL3_TC_WIDTH, TC_SPLIT_OPERANDS_WIDTH, EXL3_TC_FORM_I8, _i8)
-#undef TC_SPLIT_OPERANDS_WIDTH
-#undef TC_SPLIT_OPERANDS
-/* lane tiles' operands: FITQ's I8X2 bytes in the natural k order (tc_moe_lane_item), one width and a split call's at
- * each FITQ width of its down matrices: exl3_tc_operands_{short,long}[_d<width>]_i8x2l */
-#define TC_LANE_OPERANDS(scale_k, split, down_bits_x2, shared_rows, name)                               \
-	extern "C" __global__ void __launch_bounds__(TC_MOE_ROUTE_THREADS)                                \
-		name(struct exl3_tc_record record, unsigned char *arena)                                  \
-	{                                                                                                 \
-		tc_operands<scale_k, split, false, EXL3_TC_FORM_I8X2, down_bits_x2, EXL3_TC_LANE_TILES,   \
-			    shared_rows>(record, arena);                                                  \
-	}
-TC_LANE_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, 0, false,
-		 exl3_tc_operands_short_i8x2l)
-TC_LANE_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, 0, false, exl3_tc_operands_long_i8x2l)
-/* a call's shared gate/up operand rows (tc_operands' shared_rows): exl3_tc_operands_{short,long}[_d<width>]_i8x2l_s */
-TC_LANE_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, 0, true, exl3_tc_operands_short_i8x2l_s)
-TC_LANE_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, 0, true, exl3_tc_operands_long_i8x2l_s)
-#define TC_LANE_OPERANDS_WIDTH(width, bits_x2, unused)                                                         \
-	TC_LANE_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, bits_x2, false,                                \
-			 exl3_tc_operands_short_d##width##_i8x2l)                                              \
-	TC_LANE_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, bits_x2, false, exl3_tc_operands_long_d##width##_i8x2l) \
-	TC_LANE_OPERANDS(TC_MOE_HIDDEN, EXL3_TC_GATE_UP_SLICES, bits_x2, true,                                 \
-			 exl3_tc_operands_short_d##width##_i8x2l_s)                                            \
-	TC_LANE_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, bits_x2, true,                                        \
-			 exl3_tc_operands_long_d##width##_i8x2l_s)
-EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TC_LANE_OPERANDS_WIDTH, )
+#undef TC_OPERANDS_LIST
 #undef TC_LANE_OPERANDS_WIDTH
 #undef TC_LANE_OPERANDS
+#undef TC_SPLIT_OPERANDS_WIDTH
 
 /* a products loop's item index: lane tiles' calls (decode rows, a TC call's jobs) count their items in 32 bits; a
  * 64-bit index and its division call spilled under the 128-register cap */
@@ -354,6 +420,36 @@ template <bool narrow_index> struct tc_item_index {
 };
 template <> struct tc_item_index<true> {
 	typedef int type;
+};
+
+/* n / d for 0 <= n < 2^31 and d fixed across the items' loop: the high word of n times floor(2^32 / d) + 1 is the
+ * quotient or one more (n (m - 2^32 / d) / 2^32 < 1 / 2), one less where the remainder came out negative; d a power
+ * of two: m = 2^32 / d, exact; d = 1: n. The same quotient and remainder as the division. multiplied false: the
+ * division itself (no multiplier held across the loop). */
+template <bool multiplied> struct tc_divisor {
+	uint32_t divisor, multiplier;
+	__device__ __forceinline__ explicit tc_divisor(uint32_t d)
+		: divisor(d)
+		, multiplier(multiplied && d > 1u ? UINT32_MAX / d + 1u : 0u)
+	{
+	}
+	__device__ __forceinline__ uint32_t quotient(uint32_t n,
+						     uint32_t &remainder) const
+	{
+		if constexpr (!multiplied) {
+			const uint32_t q = n / divisor;
+			remainder = n - q * divisor;
+			return q;
+		}
+		uint32_t q = divisor > 1u ? __umulhi(n, multiplier) : n;
+		int rest = (int)(n - q * divisor);
+		if (rest < 0) {
+			q -= 1u;
+			rest += (int)divisor;
+		}
+		remainder = (uint32_t)rest;
+		return q;
+	}
 };
 
 /* ---- products: warp items (job, projection, K slice, column group), column groups fastest ----
@@ -369,7 +465,8 @@ template <> struct tc_item_index<true> {
 template <int k_steps, int narrow_k_steps, int bits_x2, int codebook,
 	  bool mixed, int item_slices = 1, int form = EXL3_TC_FORM_F16,
 	  int order = EXL3_TC_FRAGMENT_ORDER, bool rolled = false,
-	  bool shared_rows = false, bool pointer_passes = false>
+	  bool shared_rows = false, bool pointer_passes = false,
+	  bool lean_items = false>
 __device__ __forceinline__ void tc_products(const struct exl3_tc_record &record,
 					    unsigned char *arena)
 {
@@ -402,7 +499,8 @@ __device__ __forceinline__ void tc_products(const struct exl3_tc_record &record,
 	const struct tc_workspace w = tc_workspace_of(record, arena);
 	const struct expert_job_record *jobs =
 		(const struct expert_job_record *)(arena + record.jobs_offset);
-	const bool down = record.pass != 0u;
+	/* shared rows: the gate/up pass alone (a constant pass) */
+	const bool down = !shared_rows && record.pass != 0u;
 	struct tc_moe_products p;
 	p.k_tiles = (int)((down ? record.intermediate : TC_MOE_HIDDEN) / TC_MOE_TILE);
 	p.n_tiles = (int)((down ? TC_MOE_HIDDEN : record.intermediate) / TC_MOE_TILE);
@@ -420,23 +518,64 @@ __device__ __forceinline__ void tc_products(const struct exl3_tc_record &record,
 						       tc_moe_step_bytes(column_tiles, bits_x2);
 	float *const stash = (float *)(products_rings + tc_moe_ring_bytes(column_tiles, bits_x2) +
 				       (threadIdx.x >> TC_MOE_WARP_SHIFT) * tc_moe_stash_bytes<column_tiles>());
-	const int slices = p.k_tiles / k_steps / item_slices, column_groups = p.n_tiles / column_tiles;
+	/* lean items of shared rows at the short slices (gate/up: the hidden width's 16): adjacent slices an item, its
+	 * slices a turn of tc_moe_lane_item's (one item's digits, places and first loads for them): at most
+	 * TC_MOE_LANE_ITEM_SLICES, halved while the items would fill less than TC_MOE_LANE_FILL_NUMERATOR /
+	 * TC_MOE_LANE_FILL_DENOMINATOR of the warps (a call of 1 row: one slice an item; 2 rows: two; 4 rows on:
+	 * four) */
+	constexpr int lane_slices = lane_tiles && lean_items && shared_rows &&
+						    k_steps == TWENTY_K_STEPS ?
+					    TC_MOE_LANE_ITEM_SLICES :
+					    1;
+	static_assert(
+		EXL3_TC_MOE_HIDDEN / TC_MOE_TILE / k_steps % lane_slices == 0,
+		"slices an item: whole items of the hidden width's slices");
+	const int column_groups = p.n_tiles / column_tiles;
 	typedef typename tc_item_index<lane_tiles>::type item_index;
+	const item_index warps =
+		(item_index)gridDim.x * (TC_MOE_LANE_THREADS / TC_MOE_WARP);
+	int item_lane_slices = lane_slices;
+	while (item_lane_slices > 1 &&
+	       (item_index)(*w.count) * p.projections * (p.k_tiles / k_steps) *
+			       column_groups * TC_MOE_LANE_FILL_DENOMINATOR <
+		       warps * TC_MOE_LANE_FILL_NUMERATOR * item_lane_slices)
+		item_lane_slices >>= 1;
+	const int slices = p.k_tiles / k_steps / item_slices / item_lane_slices;
 	const item_index per_job =
 		(item_index)p.projections * slices * column_groups;
 	const item_index items = (item_index)(*w.count) * per_job;
-	const item_index warps =
-		(item_index)gridDim.x * (TC_MOE_LANE_THREADS / TC_MOE_WARP);
 	constexpr int load = tc_moe_uses_ring(column_tiles, bits_x2) ? TC_MOE_LOAD_RING : TC_MOE_LOAD_WORDS;
+	/* K3: the division (the multiplier, held across the items' loop, spills K3's shared rows at 128 registers) */
+	const tc_divisor<bits_x2 != EXL3_BITS_X2_K3> column_divisor(
+		(uint32_t)column_groups);
 	for (item_index item = (item_index)blockIdx.x *
 				       (TC_MOE_LANE_THREADS / TC_MOE_WARP) +
 			       (threadIdx.x >> TC_MOE_WARP_SHIFT);
 	     item < items; item += warps) {
-		const struct expert_job_record &job = jobs[item / per_job];
-		int rest = (int)(item % per_job);
-		const int column_group = rest % column_groups;
-		rest /= column_groups;
-		const int slice = rest % slices * item_slices, projection_index = rest / slices;
+		int job_index, column_group, slice, projection_index;
+		if constexpr (lane_tiles && shared_rows) {
+			/* shared rows (gate/up alone): unsigned digits, the column group's (the runtime divisor, by
+			 * the loop's multiplier) first, the slice count and projections constants; the same items
+			 * (the other lane forms keep three: K3's b2p would spill) */
+			uint32_t group_digit;
+			const unsigned int run = column_divisor.quotient(
+						   (uint32_t)item, group_digit),
+					   rest = run / (unsigned int)slices;
+			column_group = (int)group_digit;
+			slice = (int)(run - rest * (unsigned int)slices) *
+				item_slices * item_lane_slices;
+			projection_index =
+				(int)(rest % (unsigned int)p.projections);
+			job_index = (int)(rest / (unsigned int)p.projections);
+		} else {
+			job_index = (int)(item / per_job);
+			int rest = (int)(item % per_job);
+			column_group = rest % column_groups;
+			rest /= column_groups;
+			slice = rest % slices * item_slices;
+			projection_index = rest / slices;
+		}
+		const struct expert_job_record &job = jobs[job_index];
 		const int projection = p.first_projection + projection_index;
 		const uint64_t matrix = projection == 0 ? job.gate_offset :
 					projection == 1 ? job.up_offset :
@@ -486,11 +625,14 @@ __device__ __forceinline__ void tc_products(const struct exl3_tc_record &record,
 			if (rows <= TC_MOE_GROUP_ROWS)
 				tc_moe_lane_item<1, k_steps, bits_x2,
 						 TC_MOE_LANE_OUTPUT_PAIRS,
-						 stream, rolled, shared_pairs, pointer_passes>(
+						 stream, rolled, shared_pairs,
+						 pointer_passes, lean_items,
+						 lane_slices>(
 					p, projection_index, slice, row_of,
 					rows, trellis, tiles_n,
 					column_group * column_tiles, lane, 0,
-					output, row_scales);
+					output, row_scales,
+					item_lane_slices - 1);
 			else { /* two n8 groups: each tile's outputs in two stretches, a loop's turns (one stretch's
 				  code) */
 				constexpr int pairs = TC_MOE_LANE_OUTPUT_PAIRS /
@@ -498,15 +640,17 @@ __device__ __forceinline__ void tc_products(const struct exl3_tc_record &record,
 #pragma unroll 1
 				for (int half = 0; half < TC_GROUP_HALVES;
 				     half++)
-					tc_moe_lane_item<TC_MOE_ROUTE_GROUPS,
-							 k_steps, bits_x2,
-							 pairs, stream, rolled,
-							 shared_pairs, pointer_passes>(
+					tc_moe_lane_item<
+						TC_MOE_ROUTE_GROUPS, k_steps,
+						bits_x2, pairs, stream, rolled,
+						shared_pairs, pointer_passes,
+						lean_items, lane_slices>(
 						p, projection_index, slice,
 						row_of, rows, trellis, tiles_n,
 						column_group * column_tiles,
 						lane, pairs * half, output,
-						row_scales);
+						row_scales,
+						item_lane_slices - 1);
 			}
 		} else if (tc_moe_one_plane(form) ||
 			   rows <= TC_MOE_GROUP_ROWS) /* one plane: 8 rows a group */
@@ -712,6 +856,34 @@ EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TC_PRODUCTS_STREAM_B2_WIDTH, fitq_)
 EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TC_PRODUCTS_SHARED_WIDTH, fitq_)
 #undef TC_PRODUCTS_SHARED_WIDTH
 #undef TC_PRODUCTS_SHARED
+/* lean items (exl3_tc_entries.pointer_passes EXL3_TC_LEAN_ITEMS): the pointer passes with tc_moe_lane_item's
+ * lean_items, exl3_tc_products_t{20,40,16,32}_fitq_<width>_i8x2r_b2pl, the shared operand rows'
+ * gate/up exl3_tc_products_t{20,40}_fitq_<width>_i8x2r_b2pl_s */
+#define TC_PRODUCTS_LEAN(k_steps, bits_x2, shared, name)                      \
+	extern "C" __global__ void __launch_bounds__(                         \
+		TC_MOE_LANE_THREADS, TC_PRODUCT_BLOCKS_PER_MULTIPROCESSOR)    \
+		name(struct exl3_tc_record record, unsigned char *arena)      \
+	{                                                                     \
+		tc_products<k_steps, k_steps, bits_x2, EXL3_CODEBOOK_FITQ,    \
+			    false, 1, EXL3_TC_FORM_I8X2, EXL3_TC_LANE_STREAM, \
+			    true, shared, true, true>(record, arena);         \
+	}
+#define TC_PRODUCTS_LEAN_WIDTH(width, bits_x2, part)                        \
+	TC_PRODUCTS_LEAN(TWENTY_K_STEPS, bits_x2, false,                    \
+			 exl3_tc_products_t20_##part##width##_i8x2r_b2pl)   \
+	TC_PRODUCTS_LEAN(FORTY_K_STEPS, bits_x2, false,                     \
+			 exl3_tc_products_t40_##part##width##_i8x2r_b2pl)   \
+	TC_PRODUCTS_LEAN(SIXTEEN_K_STEPS, bits_x2, false,                   \
+			 exl3_tc_products_t16_##part##width##_i8x2r_b2pl)   \
+	TC_PRODUCTS_LEAN(THIRTY_TWO_K_STEPS, bits_x2, false,                \
+			 exl3_tc_products_t32_##part##width##_i8x2r_b2pl)   \
+	TC_PRODUCTS_LEAN(TWENTY_K_STEPS, bits_x2, true,                     \
+			 exl3_tc_products_t20_##part##width##_i8x2r_b2pl_s) \
+	TC_PRODUCTS_LEAN(FORTY_K_STEPS, bits_x2, true,                      \
+			 exl3_tc_products_t40_##part##width##_i8x2r_b2pl_s)
+EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TC_PRODUCTS_LEAN_WIDTH, fitq_)
+#undef TC_PRODUCTS_LEAN_WIDTH
+#undef TC_PRODUCTS_LEAN
 /* two slices an item (exl3_tc_prepare_paired): gate/up t20x2, down t20x2 (640) or t16x2 (512) */
 #define TC_PRODUCTS_PAIRED(k_steps, bits_x2, codebook, name)               \
 	extern "C" __global__ void __launch_bounds__(                      \
@@ -732,9 +904,12 @@ EXL3_A4NX_WIDTHS(EXL3_TC_WIDTH, TC_PRODUCTS_PAIRED_WIDTH, EXL3_CODEBOOK_A4NX,
 #undef TC_PRODUCTS_PAIRED_WIDTH
 #undef TC_PRODUCTS_PAIRED
 
-/* ---- activation: a routed pair each, the jobs in table order ---- */
-template <int slices, int row_blocks, bool mixed, int form,
-	  int down_bits_x2 = 0, int order = EXL3_TC_FRAGMENT_ORDER>
+/* ---- activation: a routed pair each, the jobs in table order ----
+ * ahead: each warp's own lookup (tc_routed_entry_warp: tc_moe_activate_pair's closing barrier keeps its peaks' slot
+ * for the next pair) and every slice's partials in flight at once, for an entry of TC_ACTIVATE_AHEAD_BLOCKS blocks a
+ * multiprocessor (the registers to hold them); the same sums. */
+template <int slices, int row_blocks, bool mixed, int form, int down_bits_x2 = 0,
+	  int order = EXL3_TC_FRAGMENT_ORDER, bool ahead = false>
 __device__ __forceinline__ void tc_activate(const struct exl3_tc_record &record,
 					    unsigned char *arena)
 {
@@ -749,12 +924,17 @@ __device__ __forceinline__ void tc_activate(const struct exl3_tc_record &record,
 					1;
 	for (int64_t routed = blockIdx.x; routed < w.pairs; routed += gridDim.x) {
 		uint32_t job_index, row;
-		if (!tc_routed_entry(jobs, record.job_capacity, routed, &job_index, &row))
+		if constexpr (ahead) {
+			if (!tc_routed_entry_warp(jobs, record.job_capacity,
+						  routed, &job_index, &row))
+				break; /* uniform a block: past the routed pairs */
+		} else if (!tc_routed_entry(jobs, record.job_capacity, routed,
+					    &job_index, &row))
 			break; /* uniform a block: past the routed pairs */
 		const struct expert_job_record &job = jobs[job_index];
 		const uint32_t width = tc_job_width<mixed>(record, job); /* the matrices' own shape */
 		tc_moe_activate_pair<slices, row_blocks, mixed, form,
-				     down_bits_x2, order>(
+				     down_bits_x2, order, ahead>(
 			job.pair_index[row], inner, w.gate, w.up,
 			w.pairs * inner,
 			(const __half *)(arena + tc_svh_offset(job.gate_offset,
@@ -836,7 +1016,8 @@ EXL3_WIDTHS(EXL3_TC_WIDTH, TC_SPLIT_ACTIVATE_WIDTH, EXL3_TC_FORM_I8, _i8)
 #undef TC_SPLIT_ACTIVATE_WIDTH
 #undef TC_SPLIT_ACTIVATE
 /* lane tiles' activations: the down operand's I8X2 bytes in the natural k order (tc_moe_lane_item), one width and a
- * split call's at each FITQ width of its down matrices: exl3_tc_activate_s{16,8}_i{640,512}[_d<width>]_i8x2l */
+ * split call's at each FITQ width of its down matrices: exl3_tc_activate_s{16,8}_i{640,512}[_d<width>]_i8x2l, and
+ * the short ones ahead (exl3_tc_entries.activate_ahead: a call of few pairs, so latency): ..._s16_..._i8x2l_a */
 #define TC_LANE_ACTIVATE(slices, inner, down_bits_x2, name)              \
 	extern "C" __global__ void __launch_bounds__(                    \
 		TC_MOE_WARP *(inner / TC_MOE_TRANSFORM))                 \
@@ -846,6 +1027,16 @@ EXL3_WIDTHS(EXL3_TC_WIDTH, TC_SPLIT_ACTIVATE_WIDTH, EXL3_TC_FORM_I8, _i8)
 			    EXL3_TC_FORM_I8X2, down_bits_x2,             \
 			    EXL3_TC_LANE_TILES>(record, arena);          \
 	}
+#define TC_LANE_ACTIVATE_AHEAD(inner, down_bits_x2, name)                     \
+	extern "C" __global__ void __launch_bounds__(                         \
+		TC_MOE_WARP *(inner / TC_MOE_TRANSFORM),                      \
+		TC_ACTIVATE_AHEAD_BLOCKS)                                     \
+		name(struct exl3_tc_record record, unsigned char *arena)      \
+	{                                                                     \
+		tc_activate<EXL3_TC_GATE_UP_SLICES, inner / TC_MOE_TRANSFORM, \
+			    false, EXL3_TC_FORM_I8X2, down_bits_x2,           \
+			    EXL3_TC_LANE_TILES, true>(record, arena);         \
+	}
 #define TC_LANE_ACTIVATE_WIDTH(width, bits_x2, part)                       \
 	TC_LANE_ACTIVATE(EXL3_TC_GATE_UP_SLICES, TC_WIDE_INTERMEDIATE,     \
 			 bits_x2, exl3_tc_activate_s16_i640##part##_i8x2l) \
@@ -854,13 +1045,18 @@ EXL3_WIDTHS(EXL3_TC_WIDTH, TC_SPLIT_ACTIVATE_WIDTH, EXL3_TC_FORM_I8, _i8)
 	TC_LANE_ACTIVATE(EXL3_TC_GATE_UP_SLICES, TC_NARROW_INTERMEDIATE,   \
 			 bits_x2, exl3_tc_activate_s16_i512##part##_i8x2l) \
 	TC_LANE_ACTIVATE(TC_LONG_GATE_UP_SLICES, TC_NARROW_INTERMEDIATE,   \
-			 bits_x2, exl3_tc_activate_s8_i512##part##_i8x2l)
+			 bits_x2, exl3_tc_activate_s8_i512##part##_i8x2l)  \
+	TC_LANE_ACTIVATE_AHEAD(TC_WIDE_INTERMEDIATE, bits_x2,              \
+			       exl3_tc_activate_s16_i640##part##_i8x2l_a)  \
+	TC_LANE_ACTIVATE_AHEAD(TC_NARROW_INTERMEDIATE, bits_x2,            \
+			       exl3_tc_activate_s16_i512##part##_i8x2l_a)
 TC_LANE_ACTIVATE_WIDTH(, 0, )
 #define TC_LANE_SPLIT_ACTIVATE_WIDTH(width, bits_x2, unused) \
 	TC_LANE_ACTIVATE_WIDTH(width, bits_x2, _d##width)
 EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TC_LANE_SPLIT_ACTIVATE_WIDTH, )
 #undef TC_LANE_SPLIT_ACTIVATE_WIDTH
 #undef TC_LANE_ACTIVATE_WIDTH
+#undef TC_LANE_ACTIVATE_AHEAD
 #undef TC_LANE_ACTIVATE
 
 /* ---- the full intermediate: a pipeline stage's whole experts (no TP slice), A4NX's base forms, FP16 and I8X2 ----
@@ -1045,3 +1241,5 @@ extern "C" __global__ void __launch_bounds__(EXL3_TC_STREAM_THREADS)
 		words[vector] = packed;
 	}
 }
+
+#endif /* EXL3_TC_MOE_KEEP_PAIRS_MODULE */

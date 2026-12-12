@@ -10,7 +10,10 @@
  *     another method 405.
  *   - A head is CRLF lines of printable ASCII (a tab inside a value), at most SERVER_MOST_HEAD_BYTES (431) and
  *     SERVER_MOST_HEAD_FIELDS fields; HTTP/1.1 names its Host once; a POST has one Content-Length, at most
- *     CHAT_MOST_BODY_BYTES (413; 411 without one), a GET none; Transfer-Encoding is 501; Expect is only
+ *     CHAT_MOST_BODY_BYTES (413; 411 without one), or an HTTP/1.1 "Transfer-Encoding: chunked" alone, decoded as it
+ *     arrives to the same cap (RFC 9112 7.1: CRLF lines, size lines of at most SERVER_MOST_HEAD_BYTES, extensions and
+ *     trailer fields ignored; bad framing 400, above the cap 413); a GET none; another coding is 501, chunked with a
+ *     Content-Length, twice or from HTTP/1.0 400; Expect is only
  *     100-continue (417), answered when the head is read, and ignored from HTTP/1.0 (RFC 9110 10.1.1), which gets no
  *     100. The request must be whole SERVER_READ_SECONDS after the connection (408); output that makes no
  *     progress for SERVER_WRITE_SECONDS ends the connection, and so does output above
@@ -129,12 +132,16 @@ enum server_cache_scope {
 
 /* A request head, as server_head_read finds it. */
 struct server_head {
-	uint64_t body_byte_count;
+	uint64_t body_byte_count; /* Content-Length's, or a chunked body's bytes decoded so far */
 	size_t head_byte_count; /* through the empty line */
 	size_t key_begin,
 		key_end; /* the bearer credential among the head's bytes; equal: none */
 	uint32_t route; /* enum chat_route, once nothing refuses it */
 	uint32_t refusal; /* 0, or the status that answers the request */
+	uint32_t chunk_left; /* a chunked body's: its size line's value, then the chunk's bytes still to come */
+	uint16_t chunk_line_bytes; /* the current size line's, or the trailer section's */
+	uint8_t chunk_phase; /* server_head.c's enum chunk_phase */
+	bool is_chunked;
 	bool expects_continue;
 	bool metrics_protocol_error; /* metrics-only field framing failure; false when disabled */
 	bool messages_legacy_sampling;
@@ -145,6 +152,8 @@ struct server_head {
 #define SERVER_PREFIX_COLD_PLAN 2u
 
 struct server_options {
+	bool image_allow_private;
+	bool image_download_off; /* --image_download=0: HTTP(S) image URLs refused, as v0.0.11-beta did */
 	bool anthropic_messages; /* default-off bounded POST /v1/messages adapter */
 	const char *
 		storage_replica_info; /* immutable startup snapshot; NULL/0: none */
@@ -212,6 +221,14 @@ MUST_CHECK result_status server_run(struct http_server *server,
  * be, head_out then saying what it is. */
 bool server_head_read(const char *bytes, size_t byte_count,
 		      struct server_head *head_out);
+/* A chunked body as it arrives: count bytes at raw (at or after body + body_byte_count in the same buffer, or
+ * elsewhere), their data moved down to body + body_byte_count. 0 while the body is not whole or once it is (bytes
+ * after its end are ignored), else the refusal: 400 for bad framing, 413 above most_bytes. */
+uint32_t server_chunked_read(struct server_head *head, char *body,
+			     const char *raw, size_t count,
+			     uint64_t most_bytes);
+/* Whether the body is whole: received bytes after the head of a Content-Length, a chunked body's last chunk read */
+bool server_body_whole(const struct server_head *head, size_t received);
 /* The same parser with optional /metrics recognition; false leaves it an ordinary unknown path. */
 bool server_head_read_options(const char *bytes, size_t byte_count,
 			      bool metrics_enabled, bool messages_enabled,

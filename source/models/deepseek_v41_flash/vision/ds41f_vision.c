@@ -626,8 +626,7 @@ result_status ds41f_vision_step_merge_prepare(
 	const uint32_t width = DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH;
 	const uint32_t copies = DS41F_VISION_MAXIMUM_COPIES;
 	const uint64_t embedding_bytes = (uint64_t)sessions *
-					 DS41F_VISION_MAXIMUM_IMAGES *
-					 DS41F_VISION_MAXIMUM_TOKENS * width *
+					 DS41F_VISION_SESSION_ROWS * width *
 					 DS41F_VISION_BFLOAT16_BYTES;
 	const uint64_t output_bytes =
 		(uint64_t)rows * copies * width * DS41F_VISION_BFLOAT16_BYTES;

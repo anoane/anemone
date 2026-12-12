@@ -39,6 +39,7 @@ static bool token_ends_generation(const struct inference_engine *engine,
 #define PROMPT_CHUNK_SNAPSHOT_SALT \
 	0x4e3750524f4d5032ull /* prompt program selection and retained turns identify state */
 #define NANOSECONDS_PER_MICROSECOND 1000u
+#define BINARY_SEARCH_RADIX 2u
 #define BATCH_COST_WEIGHT \
 	8u /* a BATCH program's cost moves an eighth of the way to each step it took */
 #define ACCEPTANCE_PRIOR_REACHED \
@@ -297,17 +298,23 @@ static uint32_t command_flags(const struct command_cursor *cursor,
 				cursor->command.generated_token_limit != 0 ?
 					       STEP_ROW_LOGITS :
 					       0;
+	/* the last image that begins at or before position, if any: its rows are image rows */
 	const struct chat_images *const images = cursor->command.images;
-	for (uint32_t index = 0; images != NULL && index < images->count;
-	     index++) {
-		const struct chat_image_input *const image =
-			&images->images[index];
-		if (position >= image->token_begin &&
-		    position - image->token_begin < image->plan.token_count) {
-			flags |= STEP_ROW_IMAGE;
-		}
+	uint32_t low = 0, high = images != NULL ? images->count : 0;
+	while (low < high) {
+		const uint32_t middle =
+			low + (high - low) / BINARY_SEARCH_RADIX;
+		if (images->images[middle].token_begin <= position)
+			low = middle + 1u;
+		else
+			high = middle;
 	}
-	return flags;
+	const struct chat_image_input *const image =
+		low != 0 ? &images->images[low - 1u] : NULL;
+	return image != NULL && position - image->token_begin <
+					image->plan.token_count ?
+		       flags | STEP_ROW_IMAGE :
+		       flags;
 }
 
 /* The count of tokens read at which a command ends at the context's end: the token drawn at the last position is the
@@ -3358,6 +3365,20 @@ static void *stepping_thread(void *argument)
 			}
 			continue;
 		}
+		/* A prompt whose next step's rows could reach an image its window does not hold yet refills it first
+		 * (step_images.h), so no flight takes such a row */
+		for (uint32_t session_slot = 0; session_slot < slot_count;
+		     session_slot++) {
+			struct command_cursor *const cursor =
+				engine->cursors + session_slot;
+			cursor->images_pending =
+				cursor->images_pending ||
+				(cursor->is_ready && cursor->images_started &&
+				 step_images_short(engine->driver, session_slot,
+						   cursor->position +
+							   cursor->in_flight,
+						   engine->row_capacity));
+		}
 		uint32_t selected = slot_count;
 		for (uint32_t distance = 0; distance < slot_count; distance++) {
 			const uint32_t session_slot =
@@ -3452,6 +3473,7 @@ static void *stepping_thread(void *argument)
 				if (image_status == OK) {
 					image_status = step_images_advance(
 						engine->driver, selected,
+						selected_cursor->position,
 						&finished);
 				}
 				if (image_status != OK &&
@@ -3460,7 +3482,18 @@ static void *stepping_thread(void *argument)
 					engine_driver_failed(engine,
 							     image_status);
 				}
-				selected_cursor->images_pending = !finished;
+				/* A complete window that cannot hold the next step's images fails this command alone
+				 * (step_images.c's window holds more than a step's rows of the model's images), on its
+				 * next turn here */
+				if (finished &&
+				    step_images_short(engine->driver, selected,
+						      selected_cursor->position,
+						      engine->row_capacity))
+					selected_cursor->status =
+						STATUS_UNSUPPORTED;
+				selected_cursor->images_pending =
+					!finished ||
+					selected_cursor->status != OK;
 			}
 		} else if (flies) {
 			flights_advanced(engine, selected);

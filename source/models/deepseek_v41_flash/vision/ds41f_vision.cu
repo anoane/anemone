@@ -1167,8 +1167,8 @@ vision_step_merge(struct ds41f_vision_arguments arguments, unsigned char *arena)
 			 *)(arena + arguments.weights_offset +
 			    (uint64_t)value.session_slot *
 				    DS41F_VISION_SESSION_METADATA_BYTES);
-	for (uint32_t image = 0; image < session->image_count &&
-				 image < DS41F_VISION_MAXIMUM_IMAGES;
+	for (uint32_t image = 0;
+	     image < session->image_count && image < DS41F_VISION_MAXIMUM_SPANS;
 	     image++) {
 		const struct ds41f_vision_span span = session->spans[image];
 		if ((uint32_t)value.position >= span.token_begin &&
@@ -1176,8 +1176,7 @@ vision_step_merge(struct ds41f_vision_arguments arguments, unsigned char *arena)
 			    span.token_count) {
 			const uint64_t embedding_row =
 				(uint64_t)value.session_slot *
-					DS41F_VISION_MAXIMUM_IMAGES *
-					DS41F_VISION_MAXIMUM_TOKENS +
+					DS41F_VISION_SESSION_ROWS +
 				span.embedding_row + (uint32_t)value.position -
 				span.token_begin;
 			((uint16_t *)(arena +

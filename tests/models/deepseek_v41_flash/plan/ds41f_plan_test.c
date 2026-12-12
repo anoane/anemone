@@ -911,6 +911,11 @@ static void test_tensor_refusals(void)
 		DS41F_TEST_MODEL_V41_LAYER_UNIT(LAYERS_PER_CARD) },
 	      STATUS_UNSUPPORTED,
 	      "expert 0 of layer 5 is neither" },
+	    /* a mixed-width map (two width pairs a layer): TP4's alone */
+	    { { DS41F_TEST_MODEL_V41_CHANGE_MIXED, NULL,
+		DS41F_TEST_MIXED_TWO_PAIRS },
+	      STATUS_UNSUPPORTED,
+	      "a mixed-width layer is not served by this GPU split" },
     };
     ds41f_test_model_v41_five_cards(card_of_unit, UNIT_COUNT, 0);
     for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {

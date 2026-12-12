@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * model_encoder.h: what the step driver shares with a model's image encoder (the step side):
- * each session's image spans as the engine keeps them (8 bytes a span, read on the hot path), the encoder's device
+ * a session's resident image spans (the window of its images whose embeddings its rows hold), the encoder's device
  * areas and sizes, its kernels and launches (opaque), an image's admission and launches, and a session's device
  * record, which the model's kernels read.
  */
@@ -19,22 +19,26 @@ struct model_plan;
 struct model_encoder; /* the model's encoder on a card: its kernels and an image's launches */
 
 #define MODEL_IMAGE_SESSION_MOST_BYTES \
-	256u /* a session's device record at most (the upload's buffer) */
+	512u /* a session's device record at most (the upload's buffer on the host) */
+#define MODEL_IMAGE_RESIDENT_MOST \
+	30u /* resident spans a session's record holds at most */
 
-/* One image's tokens in a session: the prompt positions token_begin .. token_begin + token_count - 1 */
+/* One resident image's tokens in a session: the prompt positions token_begin .. token_begin + token_count - 1, their
+ * embeddings at the session's rows embedding_row onward */
 struct model_image_span {
-	uint32_t token_begin, token_count;
+	uint32_t token_begin, token_count, embedding_row;
 };
 
-/* A session's images as the engine keeps them, in prompt order */
+/* A session's resident images, in prompt order */
 struct model_image_session {
 	uint32_t image_count;
-	struct model_image_span spans[IMAGE_MAX_IMAGES];
+	struct model_image_span spans[MODEL_IMAGE_RESIDENT_MOST];
 };
 
 /* The encoder of a plan: whether it has one, its sessions' device records (slot s at session_offset + s *
  * session_bytes), its patches' device area and an image's patch bytes at most (the staging), the launches an advance
- * runs at most, and the plan's context limit and sessions */
+ * runs at most, the plan's context limit and sessions, and the window a session's embeddings hold: embedding_rows
+ * rows (an image's token_count rows, back to back) of at most resident_most images */
 struct model_encoder_description {
 	bool enabled;
 	uint64_t session_offset;
@@ -42,6 +46,7 @@ struct model_encoder_description {
 	uint64_t patches_offset, patch_bytes_most;
 	uint32_t quantum;
 	uint32_t context_token_limit, session_capacity;
+	uint32_t embedding_rows, resident_most;
 };
 
 struct model_encoder_operations {
@@ -57,13 +62,13 @@ struct model_encoder_operations {
 		const struct model_encoder *encoder);
 	/* whether an image's plan fits the model's grid (its patches, its downsampled grid and its tokens) */
 	bool (*image_admitted)(const struct image_plan *image);
-	/* image image_index of session slot: its launches (the tower and the merge into the session's rows), their
-	 * count written to launch_count_out */
+	/* an image of session slot: its launches (the tower and the merge into the session's rows from embedding_row),
+	 * their count written to launch_count_out */
 	MUST_CHECK result_status (*image_prepare)(
 		struct model_encoder *encoder, const struct model_plan *plan,
 		const struct image_plan *image, uint32_t slot,
-		uint32_t image_index, uint32_t *launch_count_out);
-	/* a session's device record from its spans, into bytes (session_bytes of them, zeroed by the caller) */
+		uint32_t embedding_row, uint32_t *launch_count_out);
+	/* a session's device record from its resident spans, into bytes (session_bytes of them, zeroed by caller) */
 	void (*session_write)(const struct model_image_session *session,
 			      unsigned char *bytes);
 	/* request time: its image processor (engine/input/image/image.h), which a request's preparation calls */

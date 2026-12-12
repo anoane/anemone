@@ -59,7 +59,12 @@
 #define DS41F_VISION_LINEAR_K_PARTITION_MASK 0x3FFF00u
 #define DS41F_VISION_NORM_BFLOAT16_WEIGHT 2u
 #define DS41F_VISION_MAXIMUM_COPIES 4u
-#define DS41F_VISION_MAXIMUM_IMAGES 8u
+#define DS41F_VISION_SESSION_IMAGES \
+	8u /* a session's embedding rows hold this many images of the most tokens */
+#define DS41F_VISION_SESSION_ROWS \
+	8192u /* DS41F_VISION_SESSION_IMAGES of DS41F_VISION_MAXIMUM_TOKENS */
+#define DS41F_VISION_MAXIMUM_SPANS \
+	30u /* resident spans: the 16-byte head and 8-byte spans fill the record */
 #define DS41F_VISION_SESSION_METADATA_BYTES 256u
 #define DS41F_VISION_SPAN_RESERVED_WORDS 3u
 #define DS41F_MODULE_VISION "ds41f_vision"
@@ -78,18 +83,20 @@ enum ds41f_vision_operation {
 	DS41F_VISION_OPERATIONS
 };
 
+/* A resident image: its prompt positions token_begin onward, its embeddings at the session's rows embedding_row onward
+ * (both below 2^16: DS41F_VISION_MAXIMUM_TOKENS and DS41F_VISION_SESSION_ROWS) */
 struct ds41f_vision_span {
 	uint32_t token_begin;
-	uint32_t token_count;
-	uint32_t embedding_row;
-	uint32_t reserved_zero;
+	uint16_t token_count;
+	uint16_t embedding_row;
 };
 
-/* One entry per engine slot, at SESSION_METADATA_BYTES stride; unused bytes stay zero. */
+/* One entry per engine slot, at SESSION_METADATA_BYTES stride; unused bytes stay zero. The resident images in prompt
+ * order, a window over the request's (step_images.c). */
 struct ds41f_vision_session {
 	uint32_t image_count;
 	uint32_t reserved_zero[DS41F_VISION_SPAN_RESERVED_WORDS];
-	struct ds41f_vision_span spans[DS41F_VISION_MAXIMUM_IMAGES];
+	struct ds41f_vision_span spans[DS41F_VISION_MAXIMUM_SPANS];
 };
 
 struct ds41f_vision_arguments {
@@ -114,10 +121,26 @@ struct ds41f_vision_arguments {
 static_assert(sizeof(struct ds41f_vision_arguments) ==
 		      DS41F_VISION_ARGUMENT_BYTES,
 	      "vision record");
+static_assert(sizeof(struct ds41f_vision_session) ==
+			      DS41F_VISION_SESSION_METADATA_BYTES &&
+		      DS41F_VISION_SESSION_ROWS ==
+			      DS41F_VISION_SESSION_IMAGES *
+				      DS41F_VISION_MAXIMUM_TOKENS &&
+		      DS41F_VISION_SESSION_ROWS <= UINT16_MAX + 1u &&
+		      DS41F_VISION_MAXIMUM_TOKENS <= UINT16_MAX,
+	      "a session's record is full and its spans' rows fit 16 bits");
 #else
 _Static_assert(sizeof(struct ds41f_vision_arguments) ==
 		       DS41F_VISION_ARGUMENT_BYTES,
 	       "vision record");
+_Static_assert(sizeof(struct ds41f_vision_session) ==
+			       DS41F_VISION_SESSION_METADATA_BYTES &&
+		       DS41F_VISION_SESSION_ROWS ==
+			       DS41F_VISION_SESSION_IMAGES *
+				       DS41F_VISION_MAXIMUM_TOKENS &&
+		       DS41F_VISION_SESSION_ROWS <= UINT16_MAX + 1u &&
+		       DS41F_VISION_MAXIMUM_TOKENS <= UINT16_MAX,
+	       "a session's record is full and its spans' rows fit 16 bits");
 #endif
 
 #endif

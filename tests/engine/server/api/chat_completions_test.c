@@ -487,7 +487,7 @@ static void test_harness_fields(void)
 		{ "\"tools\":[{\"type\":\"custom\",\"custom\":{\"name\":\"read\"}}]",
 		  "tools" },
 		{ "\"tools\":[{\"function\":{\"name\":\"read\"},\"cache_control\":{\"type\":\"ephemeral\"}}]",
-		  "tools" },
+		  NULL },
 		{ "\"messages\":[{\"role\":\"assistant\",\"content\":\"x\",\"reasoning_content\":\"\"}]",
 		  NULL },
 		{ "\"messages\":[{\"role\":\"assistant\",\"content\":\"x\",\"reasoning_details\":[]}]",
@@ -504,9 +504,14 @@ static void test_harness_fields(void)
 		  "role" },
 		{ "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\","
 		  "\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}]",
-		  "cache_control" },
+		  NULL },
+		{ "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\","
+		  "\"cache_control\":null}]}]",
+		  NULL },
 		{ "\"messages\":[{\"role\":\"user\",\"content\":\"x\",\"cache_control\":{\"type\":\"ephemeral\"}}]",
-		  "cache_control" },
+		  NULL },
+		{ "\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"5m\"}",
+		  NULL },
 	};
 	char body[TEXT_CAPACITY];
 	for (uint32_t index = 0; index < sizeof(cases) / sizeof(cases[0]);

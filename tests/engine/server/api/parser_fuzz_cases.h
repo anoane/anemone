@@ -97,6 +97,30 @@ static const char test_seed_20[] =
 	"{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":"
 	"\"toolu_1\",\"content\":\"sunny\"}]}],\"thinking\":{\"type\":\"enabled\","
 	"\"budget_tokens\":1024}}";
+static const char test_seed_21[] =
+	"POST /v1/chat/completions HTTP/1.1\r\nHost: test\r\nTransfer-Encodin"
+	"g: chunked\r\n\r\n2;x=y\r\n{}\r\n0\r\nT: v\r\n\r\n";
+static const char test_seed_22[] =
+	"POST /v1/messages HTTP/1.1\r\nHost: test\r\nanthropic-version: 2023-"
+	"06-01\r\nTransfer-Encoding: chunked\r\n\r\nA\r\n0123456789\r\n00\r\n"
+	"\r\n";
+static const char test_seed_23[] =
+	"POST /v1/responses HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chu"
+	"nked\r\n\r\n401\r\n";
+static const char test_seed_24[] =
+	"{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\""
+	":\"hi\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}],"
+	"\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"type\":\"fun"
+	"ction\",\"function\":{\"name\":\"t\",\"parameters\":{\"type\":\"objec"
+	"t\"}},\"cache_control\":{\"type\":\"ephemeral\"}}]}";
+static const char test_seed_25[] =
+	"{\"model\":\"anemone\",\"max_tokens\":16,\"cache_control\":{\"type\":"
+	"\"ephemeral\"},\"system\":[{\"type\":\"text\",\"text\":\"s\",\"cache_c"
+	"ontrol\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"t\",\"input_"
+	"schema\":{\"type\":\"object\"},\"cache_control\":{\"type\":\"ephemera"
+	"l\",\"ttl\":\"5m\"}}],\"messages\":[{\"role\":\"user\",\"content\":[{\"t"
+	"ype\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral"
+	"\"}}]}]}";
 static const struct test_parser_seed test_parser_seeds[] = {
 	{ FUZZ_HTTP, test_seed_0, sizeof(test_seed_0) - 1u },
 	{ FUZZ_HTTP, test_seed_1, sizeof(test_seed_1) - 1u },
@@ -119,6 +143,11 @@ static const struct test_parser_seed test_parser_seeds[] = {
 	{ FUZZ_TEMPLATE, test_seed_18, sizeof(test_seed_18) - 1u },
 	{ FUZZ_MESSAGES, test_seed_19, sizeof(test_seed_19) - 1u },
 	{ FUZZ_MESSAGES, test_seed_20, sizeof(test_seed_20) - 1u },
+	{ FUZZ_HTTP, test_seed_21, sizeof(test_seed_21) - 1u },
+	{ FUZZ_HTTP, test_seed_22, sizeof(test_seed_22) - 1u },
+	{ FUZZ_HTTP, test_seed_23, sizeof(test_seed_23) - 1u },
+	{ FUZZ_CHAT, test_seed_24, sizeof(test_seed_24) - 1u },
+	{ FUZZ_MESSAGES, test_seed_25, sizeof(test_seed_25) - 1u },
 };
 #endif
 #endif

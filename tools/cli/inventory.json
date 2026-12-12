@@ -496,6 +496,22 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "image_allow_private",
+    "variable": "&image_allow_private",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "image_download",
+    "variable": "&image_download",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "anthropic_messages",
     "variable": "&anthropic_messages",
     "least": "0",

@@ -234,6 +234,9 @@ uint32_t prefix_reuse_exact;
 uint32_t prefix_reuse =
 	1u; /* serve: ordinary prefix reuse unless explicitly disabled */
 uint32_t cache_scope = SERVER_CACHE_SESSION;
+uint32_t image_allow_private;
+uint32_t image_download =
+	1u; /* serve: fetch HTTP(S) image URLs unless explicitly disabled */
 uint32_t anthropic_messages;
 uint32_t session_fork; /* experimental independent same-owner clones; qualification required */
 #define DEFAULT_SESSION_GRACE_SECONDS 30u
@@ -1257,6 +1260,10 @@ bool parse_arguments(int argument_count, char **arguments)
 		  SERVER_PREFIX_COLD_PLAN, 1, TAKEN_BY_SERVE },
 		{ "--cache_scope=", &cache_scope, SERVER_CACHE_SESSION,
 		  SERVER_CACHE_GLOBAL, 1, TAKEN_BY_SERVE },
+		{ "--image_allow_private=", &image_allow_private, 0, 1, 1,
+		  TAKEN_BY_SERVE },
+		{ "--image_download=", &image_download, 0, 1, 1,
+		  TAKEN_BY_SERVE },
 		{ "--anthropic_messages=", &anthropic_messages, 0, 1, 1,
 		  TAKEN_BY_SERVE },
 		{ "--session_fork=", &session_fork, 0, 1, 1, TAKEN_BY_SERVE },

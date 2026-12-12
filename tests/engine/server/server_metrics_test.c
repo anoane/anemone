@@ -240,9 +240,12 @@ static void test_http_protocol_boundary(void)
 		  HTTP_BAD_REQUEST },
 		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nBad\r\nHost: y\r\n\r\n",
 		  HTTP_BAD_REQUEST },
-		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nBad\r\n\r\n",
+		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\nBad\r\n\r\n",
 		  HTTP_NOT_IMPLEMENTED },
-		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nBad\r\nTransfer-Encoding: chunked\r\n\r\n",
+		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nBad\r\nTransfer-Encoding: gzip\r\n\r\n",
+		  HTTP_BAD_REQUEST },
+		/* chunked framing is accepted: the first failing line is the next one */
+		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nBad\r\n\r\n",
 		  HTTP_BAD_REQUEST },
 		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nExpect: other\r\nBad\r\n\r\n",
 		  HTTP_EXPECTATION_FAILED },
@@ -258,8 +261,10 @@ static void test_http_protocol_boundary(void)
 		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nBad\r\nAuthorization: Bearer a\r\n"
 		  "Authorization: Bearer b\r\nContent-Length: 2\r\n\r\n{}",
 		  HTTP_BAD_REQUEST },
+		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\nContent-Length: 1x\r\n\r\n",
+		  HTTP_NOT_IMPLEMENTED },
 		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Length: 1x\r\n\r\n",
-		  HTTP_NOT_IMPLEMENTED }
+		  HTTP_BAD_REQUEST }
 	};
 	struct connection *const connection = &server->connections[0];
 	/* Existing children make the byte comparison cover every counter, histogram and epoch. */
@@ -348,13 +353,16 @@ static void test_http_protocol_boundary(void)
 		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nExpect: other\r\n\r\n",
 		  HTTP_EXPECTATION_FAILED, HTTP_EXPECTATION_FAILED,
 		  CHAT_ROUTE_MODELS },
-		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n",
 		  HTTP_NOT_IMPLEMENTED, HTTP_NOT_IMPLEMENTED,
 		  CHAT_ROUTE_MODELS },
+		/* a chunked body on a route that takes none */
+		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+		  HTTP_BAD_REQUEST, HTTP_BAD_REQUEST, CHAT_ROUTE_MODELS },
 		{ "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n{",
 		  0, HTTP_BAD_REQUEST, CHAT_ROUTE_COMPLETIONS },
 		/* Well-formed fields after an application refusal keep it counted. */
-		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nX-A: b\r\n\r\n",
+		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\nX-A: b\r\n\r\n",
 		  HTTP_NOT_IMPLEMENTED, HTTP_NOT_IMPLEMENTED,
 		  CHAT_ROUTE_MODELS },
 		{ "GET /v1/models HTTP/1.1\r\nHost: x\r\nHost: y\r\nContent-Length: 0\r\n\r\n",

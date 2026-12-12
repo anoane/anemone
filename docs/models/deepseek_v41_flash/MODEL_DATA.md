@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.11-beta
+# Model data for Anemone v0.0.12-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -296,6 +296,36 @@ whose entries the sidecar links from the whole encode's and `--original-layers` 
 "$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" --hybrid "$DATA/hybrid_fitq_b" --exl3-config "$DATA/sidecar_fitq_b/quantization_config.json" --exl3-source "anemone tools/models/deepseek_v41_flash/convert/fitq_encode.py (FITQ 1.0: the 3.0 bpw A4NX layout, keep 16)" --original-layers 9,24-26,28,29,35 --digest-cache "$DATA/digests.json" --output "$DATA/fitq.exl3map"
 ```
 
+**Offline FITQ expert allocation (experimental).** `fitq_allocate.py` selects gate/up records for TP4_FITQ
+with at most two widths in each layer. Supply completed `fitq_ldlq.py --refit` files and their adjacent `.done`
+logs from one calibration. Each expert needs a t2p5 gate/up record and exactly one alternative, either t2 or t3.
+Pass the gate/up files to both commands. Pass the fixed t3 down file to the sidecar only. For example, with
+these three gate/up files covering layers 0 and 1 and a previously built sidecar for the other layers, run
+
+```sh
+convert=tools/models/deepseek_v41_flash/convert
+"$PYTHON" "$convert/fitq_allocate.py" --fitq base.fitq --fitq cold.fitq --fitq hot.fitq \
+    --probes probes.jsonl --out choices.json
+"$PYTHON" "$convert/fitq_sidecar.py" --fitq down.fitq --fitq base.fitq --fitq cold.fitq --fitq hot.fitq \
+    --selection choices.json --payload --layers 0-1 --base "$DATA/sidecar_fitq" --out "$DATA/sidecar_mix"
+```
+
+The probe file holds one JSON object per gate/up layer and domain. See `fitq_allocate.py --help` for the
+fields. Measure both perturbations separately on the same calibration targets with FP32 activations.
+The encoder's logs supply the per-expert route counts and Hessian-weighted errors. They cannot supply
+the probe KLs. Use `--proxy-only` in place of `--probes` for an initial check with equal layer sensitivity.
+
+The planner subtracts the common KL floor using the two-point slope, normalizes by each domain's median
+positive slope and combines 70% domain mean with 30% worst domain. Within a layer it weights each expert
+by the square root of its route count plus one, optionally multiplied by the square root of its normalized
+per-hit energy. The chosen substitutions minimize the resulting weighted error at the original aggregate
+gate/up trellis size. The JSON file pins the selected FITQ headers by signature. The sidecar checks the
+width and byte constraints again before writing. Run the existing hybrid and virtual pack steps on that
+sidecar and compare logical bytes, model quality and 1M capacity separately. The proxy uses calibration
+rows and gives no held-out quality guarantee. These offline controls leave all serving axes unchanged.
+Design credit goes to [Morrowmake FITQ](https://github.com/Morrowmake/fitq) and
+[TensorFold](https://github.com/ashhart/TensorFold), Apache-2.0, design only.
+
 A hybrid map for GPU split PP5_A4NX (`--placement=pp5_a4nx`). The RTX PRO 6000 has no A4NX kernels, so PP5_A4NX keeps
 the PRO's layers in the original format: `make_virtual_pack.py --original-layers 30-39` (or `29-39`, `32-39`, each a
 layout's PRO layers) keeps those layers' routed-expert extents as the original pack holds them and maps every other
@@ -406,6 +436,55 @@ the ordinary pack reader and fails. Regenerate the map whenever referenced
 paths change. A relocated map legitimately has a different SHA256. Rebuilding
 with unchanged source paths produces the reference hash below; changing only
 the hybrid directory preserved all bytes outside the fixed-width path records.
+
+## Offline FITQ calibration experiment
+
+`tools/models/deepseek_v41_flash/convert/fitq_calibration.py` prepares an independent experiment. It leaves existing
+calibration mixtures, serving defaults, encoder input Hessians and evaluation sets unchanged. Credit to
+[Morrowmake FITQ](https://github.com/Morrowmake/fitq/tree/e89c43d91a996bf6ae8dadc754654ce517911b5f/fitq/text)
+and [TensorFold](https://github.com/ashhart/TensorFold), Apache-2.0, design only. All data is caller supplied.
+
+The three CPU stages use the Python standard library. Each accepts JSON lines, refuses existing output directories
+and writes `MANIFEST.json` last. Only use completed outputs. Keep prompts, replies, token IDs and case folders outside
+the source tree. Check both seeds and generated answers against every held-out set before using them. The tool has
+no access to the held-out sets. The example uses two domains with small illustrative quotas.
+
+```sh
+tool=tools/models/deepseek_v41_flash/convert/fitq_calibration.py
+"$PYTHON" -I "$tool" plan seeds.jsonl --out plan
+# Generate complete replies separately from plan/prompts.jsonl and apply the overlap check.
+"$PYTHON" -I "$tool" select attempts.jsonl --prompts plan/prompts.jsonl \
+    --pairs code=4 --pairs tools=3 --max-tokens 8192 --out selected
+# Export one complete, trusted, tokenized conversation per selected item.
+"$PYTHON" -I "$tool" targets rendered.jsonl --items selected/capture_items.jsonl \
+    --tokenizer "$OFFICIAL/tokenizer.json" --out targets
+```
+
+1. Each seed has a distinct string `id`, a `domain`, optional `subdomain`, Chat `messages` and optional `tools`.
+   Plan extra seeds for backfill. Within each domain the plan alternates effort 0 (thinking off) and 50 (low),
+   sorting subdivisions by name and prompts by SHA-256 of `fitq-calibration-v1:` followed by the ID. Reordering
+   the input lines gives the same prompts. Preserve the plan through generation.
+2. Each attempt repeats the planned ID, domain, effort, messages and tools. Add `reply` with `content`, optional
+   `reasoning_content` and optional `tool_calls`, `usage` with `prompt_tokens` and `completion_tokens`, `finish_reason`
+   and `rejected` (null if the generation checks, including the loop check, passed). Completed replies with a
+   final answer or calls qualify. Low requires reasoning. Off requires none. The per-document limit applies to
+   the sum of usage counts. Overlong replies are skipped whole. The selection takes one from each available
+   subdivision before taking seconds, separately within each domain and effort. A pair means one document of each
+   effort. A shortage fails the selection. Add missing attempts from the same plan. The result is a capture list
+   with the final assistant turn appended, the original tool definitions and effort, and `tokens` for reservation.
+3. Each rendered row needs the same `id`, `item_sha256` (SHA-256 of its exact capture-list line excluding newline)
+   and `token_ids` of the complete conversation including the last end-of-sentence marker. Use the engine's
+   `ds41f_chat_template_render_spans` and `tokenizer_encode_spans` with the item's effort and tools. The caller must
+   supply this export. Chat usage counts alone cannot determine the positions. Each row is one document without
+   stitching or padding. Literal marker text in user content must be encoded as payload. The digest binds the
+   declared item and the manifest records the token file's hash. The exporter is trusted for the actual tokenization.
+
+`masks.jsonl` gives half-open logit intervals. An assistant token span `[a,b)` selects logits `[a-1,b-1)`.
+Retained reasoning and final answers including serialized tool calls have separate spans. Role headers, reasoning
+delimiters, sentence boundaries, tool results and prompts are conditioning context only. Each span is also a
+`teacher_forced_text` case with its complete prefix. Use `--capture_golden=targets --capture_cases=targets/keys.txt`
+for a separate sensitivity run with `anemone capture`. These masks cannot be applied by row number to unordered
+MoE dumps. The tool measures neither model quality nor conversion time.
 
 ## Runtime inventory and layout
 

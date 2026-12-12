@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.11-beta
+# Server profiles for Anemone v0.0.12-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,8 +9,8 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta):
-8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
+real axis resolver and argument parser at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta):
+8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
 smokes, at source `6b9e276fe4da6750be46c874e5fb5c0ee2a46871` and with that source's
 arrays, started these three servers plus the optional guard: all 12 health, model-listing
 and tiny T0 Chat requests returned HTTP 200. Every Chat request completed eight
@@ -37,7 +37,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.11-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.12-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -766,8 +766,10 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta), the release executable runs the same
+At source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta), the release executable runs the same
 check: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
+arrays with their maps). At source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta), the release executable
+ran it too: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
 arrays with their maps). At source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta), the release
 executable itself ran the five arrays of [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json)
 with nonexistent data paths, and the EXL3 and TP4_A4NX arrays again with their prepared

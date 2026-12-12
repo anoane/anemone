@@ -13,7 +13,7 @@ records only), only the search's targets moved.
                  [--card-hessians | --integer-hessians | --fused-factor]
                  [--lookahead] [--tail KEEP:STEPS] [--search-kernel auto|tile|beam] [--beam-kernel fast|committed]
                  [--out-sign-seed N] [--rot-in-blocks M] [--deadline T] [--serial-refit] [--same-bits-as COMMIT]
-                 [--rows-each-kind]
+                 [--rows-each-kind] [--finished-rows MANIFEST]
 
 A rows dump holds, per prefill row of its layer (any order), the FFN input (bfloat16 [5120]) and its 6 routes
 (uint32 expert, float32 weight). Per expert e of the layer, in each record's rotated input basis (the record's input
@@ -79,6 +79,11 @@ when its meta is the file's (the converter's commit included): a rebuild from sc
 --same-bits-as COMMIT: a converter (and library) of another commit resumes a file COMMIT wrote, its header keeping
 COMMIT's converter and library (a change that leaves every bit as it was, shown by a sha256 test of its records
 against COMMIT's).
+--finished-rows MANIFEST (resume only; more: joined): dumps deleted after their layers finished, one '<bytes> <path>'
+line each and a closing 'files N rows R bytes B' line, the capture's: the recipe's rows keep them at their bytes, so
+every other dump must still be as the file's recipe pinned it; each listed path must be gone, in a --rows-dir folder,
+and its layer finished in the file (every planned record in its .done log, each re-read from the file at its sha256),
+else the run refuses before any call.
 
 Exploration options (off by default: the bits above): --lookahead: the search's closure lookahead (fitq_trellis.c's;
 fitq_cuda_lookahead). --tail KEEP:STEPS: with the lookahead, pass 2's beam widened to KEEP windows over the STEPS
@@ -97,6 +102,7 @@ import math
 import multiprocessing
 import os
 import pathlib
+import re
 import shutil
 import sys
 import threading
@@ -188,13 +194,56 @@ def card_rotated(sums, signs):
     return full
 
 
-def rows_identity(rows, most_rows):
-    """the capture a recipe reads: its dump files by layer, name and size, hashed (the rows are those bytes)"""
-    lines = sorted(f"{layer} {pathlib.Path(path).name} {os.path.getsize(path)}" for layer, paths in rows.items()
-                   for path in paths)
-    return {"files": len(lines), "folders": sorted({pathlib.Path(path).parent.name for paths in rows.values()
-                                                    for path in paths}),
+def rows_identity(rows, most_rows, finished=None):
+    """the capture a recipe reads: its dump files by layer, name and size, hashed (the rows are those bytes);
+    finished: {layer: [(path, bytes)]}, dumps deleted after their layers finished (--finished-rows), at their bytes"""
+    sized = [(layer, path, os.path.getsize(path)) for layer, paths in rows.items() for path in paths] + [
+        (layer, path, size) for layer, listed in (finished or {}).items() for path, size in listed]
+    lines = sorted(f"{layer} {pathlib.Path(path).name} {size}" for layer, path, size in sized)
+    return {"files": len(lines), "folders": sorted({pathlib.Path(path).parent.name for _, path, _ in sized}),
             "manifest_sha256": hashlib.sha256("\n".join(lines).encode("ascii")).hexdigest(), "most_rows": most_rows}
+
+
+def finished_rows(manifests, folders):
+    """--finished-rows: {layer: [(path, bytes)]} of the manifests' deleted dumps, each gone and in a --rows-dir
+    folder, each manifest's closing line its count and bytes; a ValueError names the first fault"""
+    finished, seen = {}, set()
+    for manifest in manifests:
+        lines = pathlib.Path(manifest).read_text().split("\n")
+        while lines and not lines[-1]:
+            lines.pop()
+        closing = re.fullmatch(r"files (\d+) rows \d+ bytes (\d+)", lines.pop() if lines else "")
+        listed = [re.fullmatch(r"(\d+) (\S+)", line) for line in lines]
+        if closing is None or None in listed or int(closing[1]) != len(listed) or int(closing[2]) != sum(
+                int(entry[1]) for entry in listed):
+            raise ValueError(f"{manifest}: not '<bytes> <path>' lines closed by 'files N rows R bytes B' of them")
+        for entry in listed:
+            path, name = entry[2], pathlib.Path(entry[2]).name
+            dump = re.fullmatch(r"L(\d+)(?:\.r\d+)?", name)
+            if dump is None or path in seen or os.path.lexists(path) or str(pathlib.Path(path).parent) not in folders:
+                raise ValueError(f"{manifest}: {path}: a dump name, listed once, gone, in a --rows-dir folder")
+            seen.add(path)
+            finished.setdefault(int(dump[1]), []).append((path, int(entry[1])))
+    return finished
+
+
+def check_finished(writer, path, done, layers, plan, experts):
+    """--finished-rows: every planned record of these layers in the .done log and re-read from the file at its
+    sha256 (over its parts, as the header's tensor_sha256); exits naming the first fault"""
+    with open(path, "rb", buffering=0) as handle:
+        for layer in sorted(layers):
+            if not any((layer, kind) in plan for kind in fitq_encode.KINDS):
+                sys.exit(f"{path}: --finished-rows: layer {layer} is not in the plan")
+            for kind in fitq_encode.KINDS:
+                for expert in experts if (layer, kind) in plan else []:
+                    name = fitq_encode.RECORD.format(layer=layer, expert=expert, kind=kind)
+                    digest = hashlib.sha256()
+                    for part in sorted(writer.tensors[name]["parts"]):
+                        offset, size = writer.tensors[name]["parts"][part]
+                        digest.update(os.pread(handle.fileno(), size, writer.payload_offset + offset))
+                    if done.get(name) != digest.hexdigest():
+                        sys.exit(f"{path}: --finished-rows: layer {layer}'s {name} "
+                                 f"{'differs from its .done sha256' if name in done else 'is not done'}")
 
 
 def file_sha256(path):
@@ -716,6 +765,8 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--rows", action="append", default=[], help="<layer>:<DIAG_MOE_ROWS dump> (more: joined)")
     parser.add_argument("--rows-dir", action="append", default=[], help="a folder of L<layer>[.r*] dumps (more: joined)")
+    parser.add_argument("--finished-rows", action="append", default=[], metavar="MANIFEST",
+                        help="dumps deleted after their layers finished (resume only; the module's text)")
     parser.add_argument("--layers", help="the layers to encode (default: every layer with rows)")
     parser.add_argument("--narrow", default=fitq_encode.DEFAULT_NARROW)
     parser.add_argument("--middle", default="", help="layers at t2p5")
@@ -774,17 +825,24 @@ def main():
                                                                                          set()))
         except ValueError as error:
             parser.error(str(error))
+    try:
+        finished = finished_rows(arguments.finished_rows, {str(pathlib.Path(folder)) for folder in arguments.rows_dir})
+    except ValueError as error:
+        parser.error(f"--finished-rows {error}")
+    if finished and not os.path.exists(arguments.out):
+        parser.error("--finished-rows: a resume's only (no file to resume)")
     if arguments.layers is not None:
         chosen = set(fitq_encode.numbers(arguments.layers))
-        if chosen - set(rows):
-            parser.error(f"--layers {sorted(chosen - set(rows))}: no rows")
+        if chosen - set(rows) - set(finished) or set(finished) - chosen:
+            parser.error(f"--layers {sorted(chosen - set(rows) - set(finished))}: no rows; --finished-rows "
+                         f"{sorted(set(finished) - chosen)}: not chosen")
         rows = {layer: paths for layer, paths in rows.items() if layer in chosen}
     arguments.rows = rows
     arguments.group = [(int(card), int(size)) for card, _, size in (text.partition(":") for text in arguments.group)]
     if any(size < 1 for _, size in arguments.group):
         parser.error("--group <card>:<experts a call>: at least 1 expert a call")
     arguments.stats = None
-    layers, experts = sorted(arguments.rows), fitq_encode.numbers(arguments.experts)
+    layers, experts = sorted(set(arguments.rows) | set(finished)), fitq_encode.numbers(arguments.experts)
     narrow, middle = set(fitq_encode.numbers(arguments.narrow)), set(fitq_encode.numbers(arguments.middle))
     if not layers or narrow & middle:
         parser.error("--rows names the layers; --narrow and --middle share none")
@@ -840,7 +898,8 @@ def main():
         "fitq_cuda_down_gram_integer), mirrored and rotated in float64 on the host" if arguments.integer_hessians else
         "card: float sums of bfloat16 halves on the cards' tensor cores (fitq_cuda_input_gram, fitq_cuda_down_gram)"
         if arguments.card_hessians else "host: float32 BLAS sums")
-    meta["recipe"]["rows"] = None if arguments.identity else rows_identity(arguments.rows, arguments.most_rows)
+    meta["recipe"]["rows"] = None if arguments.identity else rows_identity(arguments.rows, arguments.most_rows,
+                                                                           finished)
     meta["recipe"]["library"] = {"name": pathlib.Path(arguments.library).name, "sha256": file_sha256(arguments.library)}
     meta["recipe"]["host"] = {"numpy": numpy.__version__, "blas_threads": BLAS_THREADS}
     plain_meta = json.loads(json.dumps(meta))
@@ -871,6 +930,7 @@ def main():
                     log.write(json.dumps({"name": name, "sha256": digest}) + "\n")
         os.close(out)
         done[path] = fitq_encode.done_records(path + fitq_encode.DONE_SUFFIX)
+        check_finished(writer, path, done[path], finished, arguments.plan, experts)
     os.makedirs(arguments.out + LAYER_CACHE_SUFFIX, exist_ok=True)
     context = multiprocessing.get_context("fork")
     failed = []

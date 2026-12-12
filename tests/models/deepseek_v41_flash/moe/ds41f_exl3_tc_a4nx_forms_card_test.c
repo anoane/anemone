@@ -320,7 +320,8 @@ static bool case_run(struct test_linear_card *card,
 				EXL3_TC_FRAGMENT_ORDER,
 				0,
 				0,
-				call == POINTER_CALL ? 1u : 0u
+				call == POINTER_CALL ? 1u : 0u,
+				0
 			};
 			passed =
 				test_linear_expect_status(

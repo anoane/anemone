@@ -59,6 +59,8 @@ extern uint32_t ds41f_fitq_decode_k_order;
 extern uint32_t ds41f_fitq_decode_k_order_given;
 extern uint32_t ds41f_fitq_decode_two_blocks;
 extern uint32_t ds41f_fitq_decode_pointer_passes;
+extern uint32_t ds41f_fitq_decode_lean_items;
+extern uint32_t ds41f_fitq_decode_activate_ahead;
 extern uint32_t ds41f_a4nx_decode_pointer_steps;
 extern uint32_t ds41f_fitq_prefill_row_sums;
 extern uint32_t ds41f_fitq_shared_operand_rows;
@@ -120,7 +122,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 78u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 80u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

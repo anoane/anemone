@@ -227,6 +227,23 @@ brackets):
 At 1M (one session): a 1,022,973-token prompt prefills at 3,353 tok/s (needle found), decode runs at 10.4 ms a
 token, and Fraser C1 at 220.4 tok/s.
 
+**The public v3 hybrid map** ([mattbelli/ds41-flash-3x80gb](https://github.com/mattbelli/ds41-flash-3x80gb) v3: the
+original MXFP4 routed experts on layers 9, 24-26, 28 and 29, t3 on 14 layers and t2p5dt3 on 20, from the
+[Mbelli1 FITQ 3.0 bpw](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-FITQ-3.0bpw) checkpoints, made into a
+map with `make_virtual_pack.py --original-layers 9,24-26,28,29`) is larger than the in-tree t3 map. On the reference
+machine (12 Dec 2026) it fits one session of 524,288 tokens with `--wide_rows=1024`, or two of 262,144 (thin fit 1,
+BATCH 2); at 1M the default `--wide_rows=2048` leaves ranks 1 and 3 2,178 MiB short and rank 0 142 MiB short, and the
+serve is refused (`not even one session of 1048576 tokens fits the cards; the context is never shrunk`). Ranks 1 and 3
+hold 10,972 MiB more expert blocks than rank 2 (the intermediate split's 5/4/5/4 blocks), and rank 0 the embedding,
+head and draft. Its rates against vLLM on the same weights are in [RELEASE_NOTES.md](../../../RELEASE_NOTES.md#measured).
+
+**Mixed-width layers.** A FITQ layer whose experts hold two (gate and up, down) width pairs (`fitq_allocate.py`'s maps,
+[MODEL_DATA.md](MODEL_DATA.md)) serves on TP4_FITQ as two expert groups, each call at its own widths: decode splits the
+job table by group and both calls share one combine (every route of a row summed in slot order and rounded once, as
+an ungrouped call does), prefill adds the second group's row sums into the first's. Only a map with a mixed layer
+plans the groups' tables, so a single-width map keeps its arenas and programs. Every other split and recipe refuses a
+mixed layer before anything loads.
+
 
 ### 5.4 TP5: deliberate main refusals
 
@@ -1039,6 +1056,36 @@ Use this only in the corresponding product family; compare numerical records and
 **Precision class:** same bits (each item's MMAs in the same order, exact integer sums). **Four-axis mapping:** no axis maps it; it is the default on every split and axis value.
 
 **Measured effect.** sm_80 SASS (7 Dec 2026): a one-group pass of 256 weights a lane, K2/K2.5/K3, 278/297/298 instructions (`_i8x2r_b2` 307/340/344), a two-group pass 172/203/181.5 (172/218/185); every other kernel's SASS unchanged. R&D build, CMP 170HX card test (7 Dec 2026), every row count's output byte-identical to the fragment order's; sustained products (gate/up and down, back to back), `_i8x2r_b2`'s in brackets: 1 row 24.6/26.7/27.0 us (24.7/27.2/29.4), 8 rows 152.9/178.2/193.7 (155.7/183.8/198.4), 64 rows 812.3/926.3/1113.3 (825.3/957.6/1131.2); the decode call at 8 rows 170.5/188.5/202.7 (173.2/195.6/208.0), 64 rows 861.9/969.3/1160.5 (873.7/1005.1/1177.5). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c`, `source/engine/library/exl3/kernel_exl3_tc.cuh`.
+
+
+<a id="knob-fitq_decode_lean_items"></a>
+
+#### `--fitq_decode_lean_items`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_FITQ THIN/BATCH with `--exl3_tc_moe=1` where `--fitq_decode_k_order` is 3, `--fitq_decode_two_blocks` is 1 and `--fitq_decode_pointer_passes` is 1; the other forms and maps never read it.
+
+**Mechanics.** The pointer passes' decode products run as lean items (`_i8x2r_b2pl`): a hi lane and its lo partner each finish half of the outputs they share from one 32-bit exchange a sum (254 hi + lo as one integer), the halves' pair stored as one 8-byte store; the quad is read again from `%laneid`, so no lane constant is held across the items' loop. A one-row job skips the (group, pair) turns its rows never reach and an odd quad finishes the upper half of its even neighbour's pairs; shared operand rows take their column sums from the operands kernel; the short slices run up to four to an item (fewer while the items would fill less than 4/5 of the warps); K2 runs two passes a loop turn at an odd pass count too. 0 keeps the pointer passes' own epilogue (each plane's 64-bit value exchanged, stores from the hi lanes).
+
+**Use and interactions.** The default on every axis (no axis changes it); 0 is the fallback. Admission: G0; T.
+
+**Precision class:** same bits (the same integers and rounding steps). **Four-axis mapping:** no axis maps it; it is the default on every split and axis value.
+
+**Measured effect.** R&D builds, CMP 170HX card tests (9-10 Dec 2026), shared rows, sustained gate/up: K2.5 15.2 to 13.1 us at one row, 28.7 to 26.6 at two, 111.7 to 104.5 at eight, 156.9 to 149.6 at twelve; K3 at twelve rows 178.3 to 169.6; K2 one row 13.0 to 12.6 and 32 rows 289.3 to 287.5 (two passes a turn). The FITQ card test's identity lines (501) and pointer-pass lines (18) the same.
+
+
+<a id="knob-fitq_decode_activate_ahead"></a>
+
+#### `--fitq_decode_activate_ahead`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_FITQ THIN/BATCH with `--exl3_tc_moe=1` on a FITQ map's layers where `--fitq_decode_k_order` is 2 or 3 (lane tiles, the lane stream), for a decode call of at most 74 pairs (12 rows); larger calls and the long forms keep the base activations.
+
+**Mechanics.** The short lane-order activations run as `_i8x2l_a`: each warp scans the job table for its own pair (no shared slot, no barrier pair) and loads all 16 slices' partials at once (the base: 8 a chunk), at one block a multiprocessor by launch bounds so that the partials stay in registers (200-204, no spill). The same additions in the same order. The base entries stay byte-equal (SASS against the base tree: 385 entries the same, 8 new).
+
+**Use and interactions.** The default on every axis (no axis changes it); 0 is the fallback. Admission: G0; T.
+
+**Precision class:** same bits (the same additions in the same order). **Four-axis mapping:** no axis maps it; it is the default on every split and axis value.
+
+**Measured effect.** R&D build, CMP 170HX (10 Dec 2026): K2.5 activation 15.84 us against 18.69 at 12 rows (72 pairs); the decode call, two runs each alternated, K2/K2.5/K3 at 1 row 38.5/40.6/39.2 us against 39.2/41.5/40.9, 4 rows 91.5/100.3/107.7 against 93.7/102.3/109.8, 8 rows 152.1/169.9/183.3 against 154.8/170.9/184.4, 12 rows 210.1/239.6/271.0 against 211.0/239.1/271.8; from 13 rows the same kernels. The FITQ card test's output memcmp-equal to the fragment order's (90 identity lines).
 
 
 <a id="knob-fitq_prefill_row_sums"></a>
@@ -2086,6 +2133,8 @@ Copy32, snapshot v5, TP5/M25 and pending O query/dense-shard controls are branch
 - [`--fitq_decode_k_order`](#knob-fitq_decode_k_order) — **Default:** 3. **Meaning:** Choose the k order of FITQ's I8X2 decode TC MoE products: the lane stream, lane tiles, the natural or the fragment order; same bits.
 - [`--fitq_decode_two_blocks`](#knob-fitq_decode_two_blocks) — **Default:** 1. **Meaning:** Launch FITQ's lane-stream decode TC MoE products at two blocks per multiprocessor; same bits.
 - [`--fitq_decode_pointer_passes`](#knob-fitq_decode_pointer_passes) — **Default:** 1. **Meaning:** Run the passes of FITQ's two-block lane-stream decode products at running pointers; same bits.
+- [`--fitq_decode_lean_items`](#knob-fitq_decode_lean_items) — **Default:** 1. **Meaning:** Run the pointer passes' FITQ decode TC MoE products with lean items; same bits.
+- [`--fitq_decode_activate_ahead`](#knob-fitq_decode_activate_ahead) — **Default:** 1. **Meaning:** Run the short lane-order FITQ decode TC MoE activations of a call of at most 74 pairs ahead; same bits.
 - [`--fitq_prefill_row_sums`](#knob-fitq_prefill_row_sums) — **Default:** 1. **Meaning:** Sum each FITQ prefill TC MoE operand row once, in its operand launch; same bits.
 - [`--a4nx_decode_pointer_steps`](#knob-a4nx_decode_pointer_steps) — **Default:** 1. **Meaning:** Run the ring steps of A4NX's I8X2 decode TC MoE products two a turn at running pointers; same bits.
 - [`--exl3_tc_moe`](#knob-exl3_tc_moe) — **Default:** 0. **Meaning:** Use GNmac-style tensor-core EXL3 routed MoE products. Check: `knob_exl3_tc_moe` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.

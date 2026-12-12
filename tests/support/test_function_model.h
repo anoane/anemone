@@ -73,6 +73,8 @@
 #define TEST_FUNCTION_MODEL_MATRIX_NAME_BYTES 64u
 #define TEST_FUNCTION_MODEL_IMAGE_PATCH_BYTES \
 	256u /* an image plan's patches: the staging an attach takes */
+#define TEST_FUNCTION_MODEL_IMAGE_ROWS \
+	4096u /* a session's embedding window: rows of no tower, which no image reaches */
 /* the units: the embedding, a layer's stage unit and experts, the head */
 #define TEST_FUNCTION_MODEL_UNITS_PER_LAYER (1u + TEST_FUNCTION_MODEL_EXPERTS)
 #define TEST_FUNCTION_MODEL_UNIT_COUNT \

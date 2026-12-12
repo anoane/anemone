@@ -439,24 +439,31 @@ static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 	if (compressed == NULL)
 		return STATUS_OUT_OF_MEMORY;
 	size_t compressed_count = 0;
-	bool seen_header = false, seen_end = false, ended_data = false;
+	bool seen_header = false, ended_data = false;
 	result_status status = CORRUPT;
 	for (size_t position = PNG_SIGNATURE_BYTES; position < count;) {
-		if (count - position < PNG_CHUNK_OVERHEAD)
-			goto cleanup;
+		/* A chunk cut short after the image data ends the file (the data must still inflate whole) */
+		if (count - position < PNG_CHUNK_OVERHEAD ||
+		    image_u32(data + position) >
+			    count - position - PNG_CHUNK_OVERHEAD) {
+			if (compressed_count == 0)
+				goto cleanup;
+			break;
+		}
 		uint32_t length = image_u32(data + position);
 		uint32_t type =
 			image_u32(data + position + PNG_CHUNK_TYPE_BYTES);
-		if (length > count - position - PNG_CHUNK_OVERHEAD ||
-		    (type & PNG_RESERVED_MASK) != 0 ||
-		    image_crc(data + position + PNG_CHUNK_TYPE_BYTES,
-			      (size_t)length + PNG_CHUNK_TYPE_BYTES) !=
-			    image_u32(data + position +
-				      (size_t)PAIR * PNG_CHUNK_TYPE_BYTES +
-				      length))
+		if ((type & PNG_RESERVED_MASK) != 0)
 			goto cleanup;
 		const uint8_t *chunk =
 			data + position + (size_t)PAIR * PNG_CHUNK_TYPE_BYTES;
+		/* libpng's default: a critical chunk's CRC must match; an ancillary chunk that fails is ignored */
+		const bool intact =
+			image_crc(data + position + PNG_CHUNK_TYPE_BYTES,
+				  (size_t)length + PNG_CHUNK_TYPE_BYTES) ==
+			image_u32(chunk + length);
+		if (!intact && (type & PNG_CRITICAL_MASK) == 0)
+			goto cleanup;
 		if (type == PNG_CHUNK_IHDR) {
 			if (seen_header || position != PNG_SIGNATURE_BYTES)
 				goto cleanup;
@@ -475,10 +482,7 @@ static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 			memcpy(compressed + compressed_count, chunk, length);
 			compressed_count += length;
 		} else if (type == PNG_CHUNK_IEND) {
-			if (length != 0 || compressed_count == 0 ||
-			    position + PNG_CHUNK_OVERHEAD != count)
-				goto cleanup;
-			seen_end = true;
+			break; /* bytes after IEND are ignored, as libpng does */
 		} else {
 			if ((type & PNG_CRITICAL_MASK) == 0)
 				goto cleanup;
@@ -487,7 +491,8 @@ static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 		}
 		position += (size_t)length + PNG_CHUNK_OVERHEAD;
 	}
-	if (!seen_end)
+	/* A missing IEND is tolerated: the image data must still inflate to every scanline, checksum included */
+	if (compressed_count == 0)
 		goto cleanup;
 	static const uint8_t pass_x[] = { 0, 4, 0, 2, 0, 1, 0 };
 	static const uint8_t pass_y[] = { 0, 0, 4, 0, 2, 0, 1 };
@@ -597,11 +602,7 @@ static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 				unsigned first = image_png_sample(
 					current, column * channels, depth);
 				if (color == PNG_INDEXED) {
-					if (first >= palette_entries) {
-						free(raw);
-						free(pixels);
-						goto cleanup;
-					}
+					/* an index past the palette is black (palette is zeroed beyond its entries) */
 					memcpy(pixel,
 					       palette + (size_t)first * TRIPLE,
 					       TRIPLE);
@@ -652,23 +653,262 @@ cleanup:
 }
 
 #include "image_jpeg.h"
-MUST_CHECK
-result_status image_decode(const void *bytes, size_t byte_count,
-			   struct image_rgb *image_out)
+#include "image_webp.h"
+#include "image_bitmap.h"
+
+#define FORMAT_TAG_OFFSET 8u
+#define FORMAT_TAG_BYTES 4u
+enum image_kind {
+	KIND_UNKNOWN,
+	KIND_PNG,
+	KIND_JPEG,
+	KIND_WEBP,
+	KIND_GIF,
+	KIND_BMP,
+	KIND_NAMED
+};
+
+/* Formats the engine does not decode, recognized by their leading bytes (ISO BMFF brands at offset 8) */
+struct image_signature {
+	size_t offset;
+	const char *bytes;
+	size_t count;
+	const char *refusal;
+};
+#define SIGNATURE(offset, text, refusal) \
+	{ offset, text, sizeof(text) - 1u, refusal }
+static const struct image_signature unsupported_signatures[] = {
+	SIGNATURE(0u, "II*\0", "unsupported image format TIFF"),
+	SIGNATURE(0u, "MM\0*", "unsupported image format TIFF"),
+	SIGNATURE(FORMAT_TAG_OFFSET, "avif", "unsupported image format AVIF"),
+	SIGNATURE(FORMAT_TAG_OFFSET, "avis", "unsupported image format AVIF"),
+	SIGNATURE(FORMAT_TAG_OFFSET, "heic",
+		  "unsupported image format HEIF/HEIC"),
+	SIGNATURE(FORMAT_TAG_OFFSET, "heix",
+		  "unsupported image format HEIF/HEIC"),
+	SIGNATURE(FORMAT_TAG_OFFSET, "hevc",
+		  "unsupported image format HEIF/HEIC"),
+	SIGNATURE(FORMAT_TAG_OFFSET, "heim",
+		  "unsupported image format HEIF/HEIC"),
+	SIGNATURE(FORMAT_TAG_OFFSET, "heis",
+		  "unsupported image format HEIF/HEIC"),
+	SIGNATURE(FORMAT_TAG_OFFSET, "mif1",
+		  "unsupported image format HEIF/HEIC"),
+	SIGNATURE(FORMAT_TAG_OFFSET, "msf1",
+		  "unsupported image format HEIF/HEIC"),
+	SIGNATURE(FORMAT_TAG_BYTES, "jP  ",
+		  "unsupported image format JPEG 2000"),
+	SIGNATURE(0u, "\xff\x4f\xff\x51", "unsupported image format JPEG 2000"),
+	SIGNATURE(0u, "\xff\x0a", "unsupported image format JPEG XL"),
+	SIGNATURE(FORMAT_TAG_BYTES, "JXL ", "unsupported image format JPEG XL"),
+	SIGNATURE(0u, "\0\0\1\0", "unsupported image format ICO"),
+	SIGNATURE(0u, "%PDF-", "unsupported image format PDF"),
+	SIGNATURE(0u, "<svg", "unsupported image format SVG"),
+	SIGNATURE(0u, "<?xml", "unsupported image format SVG or XML"),
+};
+
+static enum image_kind detect_format(const uint8_t *data, size_t count,
+				     const char **refusal_out)
 {
 	static const uint8_t png_signature[PNG_SIGNATURE_BYTES] = { 137, 80, 78,
 								    71,	 13, 10,
 								    26,	 10 };
-	const uint8_t *data = bytes;
-	if (data == NULL || image_out == NULL || byte_count == 0 ||
+	if (count >= sizeof(png_signature) &&
+	    memcmp(data, png_signature, sizeof(png_signature)) == 0)
+		return KIND_PNG;
+	if (count >= PAIR && data[0] == BYTE_MAXIMUM &&
+	    data[1] == JPEG_SIGNATURE_SECOND)
+		return KIND_JPEG;
+	if (count >= FORMAT_TAG_OFFSET + FORMAT_TAG_BYTES &&
+	    memcmp(data, "RIFF", FORMAT_TAG_BYTES) == 0 &&
+	    memcmp(data + FORMAT_TAG_OFFSET, "WEBP", FORMAT_TAG_BYTES) == 0)
+		return KIND_WEBP;
+	if (count >= strlen("GIF89a") &&
+	    (memcmp(data, "GIF87a", strlen("GIF87a")) == 0 ||
+	     memcmp(data, "GIF89a", strlen("GIF89a")) == 0))
+		return KIND_GIF;
+	if (count >= PAIR && memcmp(data, "BM", PAIR) == 0)
+		return KIND_BMP;
+	for (size_t index = 0;
+	     index <
+	     sizeof(unsupported_signatures) / sizeof(unsupported_signatures[0]);
+	     ++index) {
+		const struct image_signature *signature =
+			&unsupported_signatures[index];
+		if (count >= signature->offset + signature->count &&
+		    memcmp(data + signature->offset, signature->bytes,
+			   signature->count) == 0) {
+			*refusal_out = signature->refusal;
+			return KIND_NAMED;
+		}
+	}
+	return KIND_UNKNOWN;
+}
+
+#define GIF_SCREEN_OFFSET 6u
+#define BMP_WIDTH_OFFSET 18u
+#define PNG_WIDTH_OFFSET 16u
+#define WEBP_CHUNK_OFFSET 12u
+#define WEBP_PAYLOAD_OFFSET 20u
+#define WEBP_CANVAS_OFFSET 24u
+#define WEBP_FIELD_BYTES 3u
+#define WEBP_KEY_FRAME_BYTES 6u
+#define WEBP_DIMENSION_MASK 16383u
+#define WEBP_LOSSLESS_DIMENSION_BITS 14u
+#define WORD_BYTES 4u
+
+static uint32_t little_endian_value(const uint8_t *bytes, unsigned count)
+{
+	uint32_t value = 0;
+	for (unsigned index = count; index > 0; --index)
+		value = (value << BYTE_BITS) | bytes[index - 1u];
+	return value;
+}
+
+/* The dimensions a recognized header declares, past the engine's limits (a header too short declares none) */
+bool image_oversized(const uint8_t *data, size_t count)
+{
+	const char *refusal = NULL;
+	uint64_t width = 0, height = 0;
+	uint32_t jpeg_width = 0, jpeg_height = 0;
+	const enum image_kind kind =
+		data == NULL ? KIND_UNKNOWN :
+			       detect_format(data, count, &refusal);
+	switch (kind) {
+	case KIND_PNG:
+		if (count >= PNG_WIDTH_OFFSET + PAIR * WORD_BYTES) {
+			width = image_u32(data + PNG_WIDTH_OFFSET);
+			height =
+				image_u32(data + PNG_WIDTH_OFFSET + WORD_BYTES);
+		}
+		break;
+	case KIND_JPEG:
+		if (image_jpeg_dimensions(data, count, &jpeg_width,
+					  &jpeg_height)) {
+			width = jpeg_width;
+			height = jpeg_height;
+		}
+		break;
+	case KIND_GIF:
+		if (count >= GIF_SCREEN_OFFSET + PAIR * PAIR) {
+			width = little_endian_value(data + GIF_SCREEN_OFFSET,
+						    PAIR);
+			height = little_endian_value(
+				data + GIF_SCREEN_OFFSET + PAIR, PAIR);
+		}
+		break;
+	case KIND_BMP:
+		if (count >= BMP_WIDTH_OFFSET + PAIR * WORD_BYTES) {
+			const uint32_t rows = little_endian_value(
+				data + BMP_WIDTH_OFFSET + WORD_BYTES,
+				WORD_BYTES);
+			width = little_endian_value(data + BMP_WIDTH_OFFSET,
+						    WORD_BYTES);
+			/* a top-down bitmap stores its height negated */
+			height = rows > INT32_MAX ?
+					 (uint64_t)UINT32_MAX - rows + 1u :
+					 rows;
+		}
+		break;
+	case KIND_WEBP:
+		if (count >= WEBP_CANVAS_OFFSET + PAIR * WEBP_FIELD_BYTES &&
+		    memcmp(data + WEBP_CHUNK_OFFSET, "VP8X", WORD_BYTES) == 0) {
+			width = 1u +
+				little_endian_value(data + WEBP_CANVAS_OFFSET,
+						    WEBP_FIELD_BYTES);
+			height = 1u +
+				 little_endian_value(data + WEBP_CANVAS_OFFSET +
+							     WEBP_FIELD_BYTES,
+						     WEBP_FIELD_BYTES);
+		} else if (count >= WEBP_PAYLOAD_OFFSET + WEBP_KEY_FRAME_BYTES +
+					    WORD_BYTES &&
+			   memcmp(data + WEBP_CHUNK_OFFSET, "VP8 ",
+				  WORD_BYTES) == 0) {
+			const uint8_t *size = data + WEBP_PAYLOAD_OFFSET +
+					      WEBP_KEY_FRAME_BYTES;
+			width = little_endian_value(size, PAIR) &
+				WEBP_DIMENSION_MASK;
+			height = little_endian_value(size + PAIR, PAIR) &
+				 WEBP_DIMENSION_MASK;
+		} else if (count >= WEBP_PAYLOAD_OFFSET + 1u + WORD_BYTES &&
+			   memcmp(data + WEBP_CHUNK_OFFSET, "VP8L",
+				  WORD_BYTES) == 0) {
+			const uint32_t fields = little_endian_value(
+				data + WEBP_PAYLOAD_OFFSET + 1u, WORD_BYTES);
+			width = 1u + (fields & WEBP_DIMENSION_MASK);
+			height =
+				1u + ((fields >> WEBP_LOSSLESS_DIMENSION_BITS) &
+				      WEBP_DIMENSION_MASK);
+		}
+		break;
+	case KIND_NAMED:
+	case KIND_UNKNOWN:
+		break;
+	}
+	return width > IMAGE_MAX_DIMENSION || height > IMAGE_MAX_DIMENSION ||
+	       width * height > IMAGE_MAX_PIXELS;
+}
+
+bool image_over_scans(const uint8_t *bytes, size_t count)
+{
+	const char *refusal = NULL;
+	return bytes != NULL &&
+	       detect_format(bytes, count, &refusal) == KIND_JPEG &&
+	       image_jpeg_over_scans(bytes, count);
+}
+
+const char *image_decode_error(const uint8_t *bytes, size_t count,
+			       result_status status)
+{
+	const char *refusal =
+		"unknown image format, expected PNG, JPEG, WebP, GIF or BMP";
+	const enum image_kind kind =
+		bytes == NULL ? KIND_UNKNOWN :
+				detect_format(bytes, count, &refusal);
+	if (status != STATUS_OK && image_oversized(bytes, count))
+		return "image dimensions exceed the engine's limits (32768 pixels a side, 33554432 pixels)";
+	switch (kind) {
+	case KIND_PNG:
+		return "corrupt or unsupported PNG";
+	case KIND_JPEG:
+		return status == STATUS_UNSUPPORTED ?
+			       image_jpeg_unsupported(bytes, count) :
+			       "corrupt or truncated JPEG";
+	case KIND_WEBP:
+		return "corrupt or unsupported WebP";
+	case KIND_GIF:
+		return "corrupt GIF";
+	case KIND_BMP:
+		return "corrupt or unsupported BMP (24 or 32 bits a pixel, uncompressed)";
+	case KIND_NAMED:
+	case KIND_UNKNOWN:
+		break;
+	}
+	return refusal;
+}
+
+result_status image_decode(const void *bytes, size_t byte_count,
+			   struct image_rgb *image_out)
+{
+	if (bytes == NULL || image_out == NULL || byte_count == 0 ||
 	    byte_count > IMAGE_MAX_BYTES)
 		return STATUS_INVALID_ARGUMENT;
-	if (byte_count >= PNG_SIGNATURE_BYTES &&
-	    memcmp(data, png_signature, PNG_SIGNATURE_BYTES) == 0)
-		return image_png(data, byte_count, image_out);
-	if (byte_count >= PAIR && data[0] == BYTE_MAXIMUM &&
-	    data[1] == JPEG_SIGNATURE_SECOND)
-		return image_jpeg_decode(data, byte_count, image_out);
+	const char *refusal = NULL;
+	switch (detect_format(bytes, byte_count, &refusal)) {
+	case KIND_PNG:
+		return image_png(bytes, byte_count, image_out);
+	case KIND_JPEG:
+		return image_jpeg_decode(bytes, byte_count, image_out);
+	case KIND_WEBP:
+		return image_webp_decode(bytes, byte_count, image_out);
+	case KIND_GIF:
+		return image_gif_decode(bytes, byte_count, image_out);
+	case KIND_BMP:
+		return image_bmp_decode(bytes, byte_count, image_out);
+	case KIND_NAMED:
+	case KIND_UNKNOWN:
+		return STATUS_UNSUPPORTED;
+	}
 	return STATUS_UNSUPPORTED;
 }
 void image_rgb_destroy(struct image_rgb *image)

@@ -12,7 +12,8 @@
  * program runs each original layer's routed experts by the original narrow kernels and each other layer's on the TC
  * MoE (a split layer's by the _dk3 operands), its wide and full programs (the wide one's walk: layers 0 to 20's
  * front) each original layer's halves by the ordered wide kernels and each split layer's prefill call by the _dk3 down
- * rows. */
+ * rows. Without split_overlap, on the owner rings and on the copy-engine rings, a wide program whose router refuses
+ * its table (an entry moved off the alignment) is refused: the ring sums behind the router keep its refusal. */
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -76,6 +77,12 @@ static uint32_t skinny_bf16; /* --dense_skinny_bf16 for the next programs_prepar
 static bool core_compact_halves; /* --tp_core_compact_halves=1 for the next programs_prepare */
 static bool
 	hybrid; /* the hybrid map (DS41F_TEST_MODEL_V41_CHANGE_HYBRID) for the next programs_prepare */
+static bool
+	router_moved; /* the next programs_prepare: its wide program alone, a router entry moved */
+/* router_moved's entry: expert 0's up matrix in layer 2's table on card 0 (a layer of the wide walk's routed experts),
+ * one byte off the alignment */
+#define MOVED_ROUTER_LAYER 2u
+#define MOVED_ROUTER_BYTES 1u
 /* the hybrid map's original layers and split layers (ds41f_test_pack.c), and those a wide program's walk takes (layers
  * 0 to 19 and layer 20's front: 9 original; 0-8 and 10-19 split) */
 #define HYBRID_ORIGINAL_LAYERS 7u
@@ -234,6 +241,31 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 		pack_close(pack);
 		return false;
 	}
+	if (router_moved) {
+		const struct ds41f_card *const card =
+			&build.canonical->cards[0];
+		unsigned char *const entry =
+			card->image +
+			(card->expert_table_offset[MOVED_ROUTER_LAYER] -
+			 card->state_offset - card->slots_byte_count) +
+			(size_t)DS41F_TENSOR_UP * sizeof(uint64_t);
+		uint64_t kept = 0;
+		(void)memcpy(&kept, entry, sizeof(kept));
+		const uint64_t moved = kept + MOVED_ROUTER_BYTES;
+		(void)memcpy(entry, &moved, sizeof(moved));
+		struct execution_program *refused = NULL;
+		struct step_companion_program companions = { 0 };
+		const result_status prepared = ds41f_tp_program_prepare(
+			&build, &test_host_memory_backend, cards, reported,
+			PROGRAM_WIDE, wide_rows, &refused, &companions);
+		(void)memcpy(entry, &kept, sizeof(kept));
+		expect(prepared != STATUS_OK,
+		       "a wide program whose router refuses its table is refused on a ring exchange");
+		free(prepared == STATUS_OK ? refused : NULL);
+		ds41f_tp2_model_destroy(model);
+		pack_close(pack);
+		return true;
+	}
 	const enum program_kind kinds[SPLIT_PROGRAMS] = { PROGRAM_THIN,
 							  PROGRAM_WIDE,
 							  PROGRAM_FULL };
@@ -320,6 +352,15 @@ int main(void)
 		printf("split_overlap_program_test: the programs did not prepare\n");
 		return 1;
 	}
+	/* the router's refusal kept across the owner rings' and the copy-engine rings' sums */
+	struct execution_program *unprepared[SPLIT_PROGRAMS] = { 0 };
+	router_moved = true;
+	expect(programs_prepare(0, DS41F_TP_EXCHANGE_OWNER_RINGS, false,
+				SPLIT_WIDE_ROWS, unprepared) &&
+		       programs_prepare(0, rings, false, SPLIT_WIDE_ROWS,
+					unprepared),
+	       "the models of the moved router entry are made");
+	router_moved = false;
 	draft_layers = false;
 	if (!programs_prepare(DS41F_SPLIT_PIPELINE, rings, true,
 			      SPLIT_WIDE_ROWS, drafted)) {

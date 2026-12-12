@@ -15,6 +15,8 @@
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 
 #define DS41F_MODULE_EXL3_TC "ds41f_exl3_tc"
+#define DS41F_MODULE_EXL3_TC_KEEP \
+	"ds41f_exl3_tc_keep" /* the operands' EXL3_TC_KEEP_PAIRS twins */
 #define DS41F_MODULE_EXL3_TCP "ds41f_exl3_tcp"
 #define DS41F_EXL3_TC_HIDDEN DS41F_HIDDEN
 #define DS41F_EXL3_TC_PAIRS_PER_ROW DS41F_EXPERTS_PER_ROW
@@ -102,6 +104,7 @@ ds41f_exl3_tc_rotation_of(uint32_t mode, uint32_t rank, uint32_t layer)
  * mixed forms' widths, and the cone's layers (a row's cone from the first decoder layer) */
 #define DS41F_EXL3_MOE_GEOMETRY                                               \
 	{ .tc_module = DS41F_MODULE_EXL3_TC,                                  \
+	  .tc_keep_module = DS41F_MODULE_EXL3_TC_KEEP,                        \
 	  .tcp_module = DS41F_MODULE_EXL3_TCP,                                \
 	  .hidden = DS41F_EXL3_TC_HIDDEN,                                     \
 	  .routes_per_row = DS41F_EXL3_TC_PAIRS_PER_ROW,                      \

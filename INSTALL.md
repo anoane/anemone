@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Install and serve Anemone v0.0.11-beta
+# Install and serve Anemone v0.0.12-beta
 
 The owner recommends running `anemone autotune` once before serving, and again
 after hardware changes. Engine-native preparation copies replicas, tunes load
@@ -13,7 +13,7 @@ and configuration example on this page is not run in the snapshot test.**
 That test compiles and runs host tests only; it does not load model weights,
 start a model-serving endpoint, install a service or run the HTTP examples below.
 In the v0.0.2-alpha snapshot test, host tests exercised synthetic HTTP fixtures
-inside an isolated network namespace; the v0.0.11-beta reference build runs the
+inside an isolated network namespace; the v0.0.12-beta reference build runs the
 [BUILD.md](BUILD.md) commands directly on the host, where they use loopback.
 The listed serving recipes were checked through the real axis resolver/parser;
 that check does not start a model, allocate its memory or install a service.
@@ -25,9 +25,9 @@ depend on assigned layers. The serve-only prompt-chunk identity result is
 separate from the measured solo golden baseline and has no independent golden
 quality score. The [snapshot record](docs/VALIDATION.md) identifies current packaging
 and the versioned build/source identities; previous measurements retain their dates.
-The v0.0.11-beta release executable is built from source
-`8c2ea295124957f6f73c74ac45b0e001a61a1a95`; [BUILD.md](BUILD.md) records its expected
-SHA256. The v0.0.10-beta executable (source `f4d79d1`), the v0.0.9-beta executable (source `587896d`), the v0.0.8-alpha executable (source `e4cd84e`), the v0.0.7-alpha executable (source `440bba1`), the v0.0.6-alpha executable (source `5047a71`), the v0.0.5-alpha executable (source `d208e01`), the v0.0.4-alpha executable (source `6ecf1bb`), the v0.0.3-alpha executable (source `f57d813`), the v0.0.2-alpha `spdx_04`
+The v0.0.12-beta release executable is built from source
+`8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52`; [BUILD.md](BUILD.md) records its expected
+SHA256. The v0.0.11-beta executable (source `8c2ea29`), the v0.0.10-beta executable (source `f4d79d1`), the v0.0.9-beta executable (source `587896d`), the v0.0.8-alpha executable (source `e4cd84e`), the v0.0.7-alpha executable (source `440bba1`), the v0.0.6-alpha executable (source `5047a71`), the v0.0.5-alpha executable (source `d208e01`), the v0.0.4-alpha executable (source `6ecf1bb`), the v0.0.3-alpha executable (source `f57d813`), the v0.0.2-alpha `spdx_04`
 executable (engine/help source `1b0731a36b7482477b96d7a28b27c93e4dd49e3f`) and the
 earlier parser and benchmark receipts retain their own epochs.
 
@@ -187,6 +187,10 @@ curl -fsS http://127.0.0.1:8321/health
 curl -fsS http://127.0.0.1:8321/v1/models
 curl -fsS http://127.0.0.1:8321/v1/chat/completions -H 'Content-Type: application/json' --data-binary '{"model":"anemone","messages":[{"role":"user","content":"Hello"}],"max_tokens":32,"temperature":0}'
 ```
+
+Image URLs in requests are downloaded by the server (new in v0.0.12-beta) through
+`/usr/bin/curl`, with names resolved by `/usr/bin/getent`; install both for remote
+images, or pass `--image_download=0` to refuse image URLs (inline images need neither).
 
 With an operator-managed key file, all routes except health require the configured
 credential. Key material is absent from this archive; follow the manual's named

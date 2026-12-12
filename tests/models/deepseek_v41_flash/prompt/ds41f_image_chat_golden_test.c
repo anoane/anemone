@@ -43,8 +43,9 @@ image_sources(const struct model_prompt_spans *trusted,
 	for (uint32_t index = 0;
 	     index < trusted->image_count && index < IMAGE_MAX_IMAGES; index++)
 		sources[index] = (struct chat_image_source){
-			trusted->images[index].url_begin,
-			trusted->images[index].url_end
+			.url_begin = trusted->images[index].url_begin,
+			.url_end = trusted->images[index].url_end,
+			.raw_base64 = trusted->images[index].raw_base64
 		};
 	return trusted->image_count;
 }
@@ -153,7 +154,7 @@ static void compare_case(const struct text_tokenizer *tokenizer,
 	const bool prepared =
 		rendered == STATUS_OK &&
 		chat_images_prepare(messages, messages_bytes, sources,
-				    image_sources(&trusted, sources),
+				    image_sources(&trusted, sources), false,
 				    &ds41f_image_processor, &images,
 				    &refusal) == 0;
 	expect(prepared,

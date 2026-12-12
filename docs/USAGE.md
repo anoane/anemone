@@ -163,7 +163,7 @@ Two options name the model instead of the positional files; omitting both keeps 
   operands on the 54-case selection (NLL 0.159080 against 0.159054). Its axis table is TP4_EXL3's on the A4NX map, and
   exactness=exact is held. It is an opt-in split, never another split's default.
 
-- `--placement=tp4_fitq` (new in v0.0.11-beta; R&D, opt-in, never a default) is GPU split TP4_FITQ:
+- `--placement=tp4_fitq` (new in v0.0.11-beta; R&D, opt-in, lossy, never a default) is GPU split TP4_FITQ:
   TP4_A4NX's
   settings over a FITQ map (FITQ 1.0 routed experts, weight format 7, encoded in tree from the original pack:
   [MODEL_DATA.md](models/deepseek_v41_flash/MODEL_DATA.md)). Choosing the split is the map's opt-in; a map without FITQ
@@ -172,7 +172,10 @@ Two options name the model instead of the positional files; omitting both keeps 
   axis table is TP4_A4NX's on the FITQ map. The in-tree t3 map (about 2.9 bits a weight, plain squared error) on the
   54-case golden selection at 6 rows: NLL 0.139644 (exact 0.080001), top-1 95.13 % (TP4_A4NX's 2.2 bpw map 0.159080 /
   94.31 %, TP4_EXL3's 2.9 bpw map 0.115053 / 96.79 %); it fits one session of 1M and, at 65,536 tokens, 10 on thin
-  steps and 8 on BATCH with its fallback knobs ([SERVING.md](models/deepseek_v41_flash/SERVING.md) 5.3b).
+  steps and 8 on BATCH with its fallback knobs ([SERVING.md](models/deepseek_v41_flash/SERVING.md) 5.3b). The public
+  v3 hybrid map (six layers' routed experts in the original MXFP4) is larger: one session of 524,288 tokens with
+  `--wide_rows=1024`, or two of 262,144, not 1M. Since v0.0.12-beta a layer whose experts hold two width pairs
+  (`fitq_allocate.py`'s maps) serves as two expert groups; every other split refuses such a layer.
 - `--placement=pp5_a4nx` (new in v0.0.11-beta, opt-in) is GPU split PP5_A4NX: PP5's pipeline, plan and recipes over
   a hybrid map
   whose CMP layers' routed experts are A4NX and whose PRO layers keep the original format (the PRO has no A4NX
@@ -324,7 +327,7 @@ The default listener is numeric address `127.0.0.1`, port **8321**. Serve is HTT
 | `GET /v1/anemone/stats` | Live counters, subject to authentication and stats-user policy. |
 | `GET /metrics` | Prometheus 0.0.4 text when [`--metrics=1`](#knob-metrics); same stats authentication/ACL, anonymous without a key file. Disabled requests follow unknown-path behavior. See [metrics](METRICS.md). |
 
-A POST needs one `Content-Length`; curl supplies it for the fixed inline JSON examples. Chunked `Transfer-Encoding` is refused (501). The maximum request body is 32 MiB, header bytes 16,384, header fields 64, and message count 4,096. Output/request rendering buffers are bounded at 64 MiB. A prompt must leave room for at least one generated token within the slot context. Queue exhaustion returns 503 with `Retry-After`, not a silent fallback to a smaller model. See `source/engine/server/server.h`, `source/engine/server/api/chat_completions.h`.
+A POST needs one `Content-Length` or HTTP/1.1 `Transfer-Encoding: chunked` (not both; chunk extensions and trailers are read and ignored); curl supplies a length for the fixed inline JSON examples. Other transfer codings are refused (501). The maximum request body, counted as decoded bytes for a chunked body, is 67,092,480 bytes (64 MiB less the head), header bytes 16,384, header fields 64, and message count 4,096. Output/request rendering buffers are bounded at 64 MiB. A prompt must leave room for at least one generated token within the slot context. Queue exhaustion returns 503 with `Retry-After`, not a silent fallback to a smaller model. See `source/engine/server/server.h`, `source/engine/server/api/chat_completions.h`.
 
 ### 6.2 Chat Completions and streaming
 
@@ -338,7 +341,12 @@ curl -N -sS -H "Authorization: Bearer $ANEMONE_API_KEY" -H 'Content-Type: applic
 Check: `http_chat_stream` — the 6 November 2026 build's native HTTP body reader accepted the body; curl was not sent. Receipt: examples.json.
 
 
-Chat accepts system, developer, user, assistant and tool roles. Developer renders as system. Content can be text, null or supported text/image parts. PNG/JPEG base64 image data URLs have additional validation; successful text-placement admission does not establish vision qualification for an axis tuple. Prior assistant `reasoning_content`, tool calls and tool result IDs must be retained when the application needs the same rendered history.
+Chat accepts system, developer, user, assistant and tool roles. Developer renders as system. Content can be text, null or supported text/image parts. Vision requires an image-capable model and placement. Prior assistant `reasoning_content`, tool calls and tool result IDs must be retained when the application needs the same rendered history.
+
+User and tool content arrays can interleave text and images, in order, across any number of turns. Chat accepts `{"type":"image_url","image_url":{"url":"…","detail":"auto"}}` or the URL string directly in `image_url`; `detail`, `format`, `cache_control` and other hints beside the URL are ignored. Responses accepts `{"type":"input_image","image_url":"…"}`, also inside a `function_call_output` array. Messages accepts [image blocks](ANTHROPIC_MESSAGES.md) with `base64` or `url` sources, in user content and in tool results. A `file_id` or `file` source is refused by name (the engine holds no files). The engine recognizes the bytes, never the declared type: PNG (every color type and depth, interlaced, an APNG's default image), JPEG with 8-bit samples (baseline, extended and progressive, any subsampling, restart markers; no EXIF rotation, as the model's reference processor), lossy and lossless WebP (an animation's first frame), GIF (the first frame) and uncompressed 24/32-bit BMP. Transparency is dropped and color kept, as Pillow's `convert("RGB")`. Arithmetic-coded, lossless and 12-bit JPEG, TIFF, HEIF/HEIC, AVIF, JPEG 2000, JPEG XL, ICO, PDF and SVG are refused with `unsupported_image_format` and their name. Base64 data URLs accept mixed case, `image/jpg` and any other type, parameters before `;base64`, whitespace in the payload, missing padding and the URL-safe alphabet; a typed base64 source may also hold a whole data URL.
+
+The limits are 256 images per request (`image_count_limit`), 16 MiB per encoded image (`image_bytes_limit`), 32,768 pixels a side and 33,554,432 pixels per image (`image_pixels_limit`), 256 scans per JPEG (`image_scans_limit`), and 2 GiB of a request's original bytes and prepared patches in host memory (`image_memory_limit`), all 400. Images cost no extra VRAM or session slots, but host RAM: each holds up to about 10.8 MB of patches (9,216 x 588 BF16 values) besides its encoded bytes until its request's prefill ends. The request body may hold up to 67,092,480 bytes (64 MiB less the 16 KiB head), so a long history can carry several screenshots in base64; above that the answer is 413. A session holds the embeddings of eight largest images (8,192 rows) on card 0 at most; a longer image history is encoded in prompt order just before the prefill chunks that read it, the rows of finished images are reused, and images in a reused prompt prefix are not encoded again, with the same outputs as the whole set at once. Four worker threads download, decode and prepare images; no image is decoded on the server's poller. Up to 16 image requests are held, four running and the rest waiting in arrival order; the next is 503 with `Retry-After`. HTTP and HTTPS image URLs are downloaded by default (new in v0.0.12-beta; v0.0.11-beta refused them with `remote_image_url`): the server makes these outbound requests through the Linux host's `/usr/bin/curl` and resolves names with `/usr/bin/getent`, so both must be installed for remote images. Inline images need neither. [`--image_download=0`](#knob-image_download) refuses image URLs by name as v0.0.11-beta did. All downloads for a request share eight seconds. Each URL allows three redirects, with a fresh destination check at each hop. If a connection fails, the downloader can try other validated addresses within the same deadline. Proxies and client credentials are disabled. Keep [`--image_allow_private=0`](#knob-image_allow_private) (the default on every axis) to reject local and private destinations. Setting it to 1 lets clients request images on networks reachable by the server, including loopback.
+
 
 The key request controls are:
 
@@ -359,6 +367,7 @@ The key request controls are:
 | `store` | False only; no durable response-object service. |
 | `service_tier` | `auto` or `default` only. |
 | `anemone_draft_usage` | `none`, `compact`, `full`; overrides the response draft-statistics verbosity. |
+| `cache_control` | Accepted and ignored on the request, a message, a content part and a tool: the server manages cache lifetime. |
 
 Streaming Chat emits a role chunk, text/reasoning/tool deltas, a finish chunk, optional usage, then `[DONE]`. A failure after the response head emits an error and no `[DONE]`; clients must not count an interrupted stream as completion. Completion tokens and reasoning tokens come from native token-phase accounting, not characters or an external tokenizer. Stops or EOS normally finish `stop`; the configured output limit finishes `length`; properly emitted closed calls finish `tool_calls` unless the limit was reached.
 
@@ -2138,6 +2147,36 @@ Native help describes the selected path as: `--session_grace_seconds=0..3600 (de
 **Measured effect.** Merged default30. Q namespace/affinity and merged smoke proofs are aggregate service-policy evidence; isolated latency/capacity effect unmeasured. Orthogonal to the four axes; no automatic mapping. Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
 
 
+<a id="knob-image_allow_private"></a>
+
+#### `--image_allow_private`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 0. **Commands:** serve. **Placement:** serve: all admitted placements; image URLs only.
+
+**Mechanics.** 0 refuses an image URL whose destination is loopback, private, link-local, unique-local, shared, multicast, reserved, documentation (2001:db8::/32, 3fff::/20 and the IPv4 test nets), 6to4, the IETF protocol block 2001::/23 or an address mapped onto one of these; 1 admits every destination the server reaches, loopback included. Names resolve through `/usr/bin/getent`; each resolved address is checked, the connection pinned to a checked address, and every redirect (three at most) checked again.
+
+**Use and interactions.** Set 1 only where every client may make the server fetch from its networks. Without effect under `--image_download=0`. Admission: G0.
+
+**Precision class:** same bits; request admission policy. **Four-axis mapping:** no axis maps it; 0 on every axis.
+
+**Measured effect.** None (an admission check). Source: `source/engine/input/image/image_fetch.c`.
+
+
+<a id="knob-image_download"></a>
+
+#### `--image_download`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** serve. **Placement:** serve: all admitted placements; image URLs only.
+
+**Mechanics.** 1 downloads HTTP(S) image URLs on the image workers through `/usr/bin/curl` (public destinations unless `--image_allow_private=1`; eight seconds a request, three redirects, no proxy or client credentials). 0 refuses a request with an image URL by name before any work (400, `remote_image_url`), as v0.0.11-beta refused every image URL; data URLs and base64 sources are unaffected.
+
+**Use and interactions.** New in v0.0.12-beta. Set 0 on a server that must make no outbound requests, or on a host without `/usr/bin/curl` and `/usr/bin/getent`. Admission: G0.
+
+**Precision class:** same bits; request admission policy. **Four-axis mapping:** no axis maps it; 1 on every axis.
+
+**Measured effect.** None (an admission check). Source: `source/engine/server/server.c`.
+
+
 <a id="knob-session_save_tokens"></a>
 
 #### `--session_save_tokens`
@@ -3158,7 +3197,9 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--exl3_tc_product_blocks`](models/deepseek_v41_flash/SERVING.md#knob-exl3_tc_product_blocks) | main CLI | main |
 | [`--exl3_tcp_two_blocks`](models/deepseek_v41_flash/SERVING.md#knob-exl3_tcp_two_blocks) | main CLI | main |
 | [`--exl3_wide_entry`](models/deepseek_v41_flash/SERVING.md#knob-exl3_wide_entry) | main CLI | main |
+| [`--fitq_decode_activate_ahead`](models/deepseek_v41_flash/SERVING.md#knob-fitq_decode_activate_ahead) | main CLI | main |
 | [`--fitq_decode_k_order`](models/deepseek_v41_flash/SERVING.md#knob-fitq_decode_k_order) | main CLI | main |
+| [`--fitq_decode_lean_items`](models/deepseek_v41_flash/SERVING.md#knob-fitq_decode_lean_items) | main CLI | main |
 | [`--fitq_decode_pointer_passes`](models/deepseek_v41_flash/SERVING.md#knob-fitq_decode_pointer_passes) | main CLI | main |
 | [`--fitq_decode_two_blocks`](models/deepseek_v41_flash/SERVING.md#knob-fitq_decode_two_blocks) | main CLI | main |
 | [`--fitq_prefill_row_sums`](models/deepseek_v41_flash/SERVING.md#knob-fitq_prefill_row_sums) | main CLI | main |
@@ -3173,6 +3214,8 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--hybrid_lookup_min`](#knob-hybrid_lookup_min) | main CLI | main |
 | [`--hybrid_lookup_prior`](#knob-hybrid_lookup_prior) | main CLI | main |
 | [`--ignore_eos`](#knob-ignore_eos) | main CLI | main |
+| [`--image_allow_private`](#knob-image_allow_private) | main CLI | main |
+| [`--image_download`](#knob-image_download) | main CLI | main |
 | [`--interval_ms`](#knob-interval_ms-stats) | stats | main |
 | [`--key_file`](#knob-key_file) | main CLI | main |
 | [`--key_file`](#knob-key_file-stats) | stats | main |

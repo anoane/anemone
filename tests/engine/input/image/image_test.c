@@ -54,6 +54,12 @@
 #define TEST_EXPECTED_GREEN 131u
 #define TEST_EXPECTED_BLUE 249u
 #define TEST_HUFFMAN_WIDTH 4u
+#define TEST_PNG_END_BYTES 12u /* IEND: decoded data is whole without it */
+#define TEST_JPEG_END_BYTES 2u /* EOI: decoded data is whole without it */
+#define TEST_JPEG_PROGRESSIVE 0xc2u
+#define TEST_JPEG_LATER_SCAN_BYTES \
+	13u /* the AC scan and EOI: a prefix with the DC scan decodes, as libjpeg does */
+#define TEST_JPEG_FRAME_MARKER 1u
 
 static unsigned failures;
 static void image_test_require(bool condition, const char *case_name)
@@ -151,12 +157,18 @@ static size_t image_test_huffman_png(uint8_t *output)
 	length += image_test_chunk(output + length, "IEND", NULL, 0);
 	return length;
 }
-static size_t image_test_jpeg(uint8_t *output)
+/* A 1x1 gray JPEG with one-code Huffman tables (the code 0: DC difference 0, AC end of block). The progressive
+ * form sends the same block in a DC scan and an AC scan (an end-of-band run of one). */
+static size_t image_test_jpeg(uint8_t *output, bool progressive)
 {
 	static const uint8_t frame[] = { 0xff, 0xc0, 0, 11, 8,	  0, 1,
 					 0,    1,    1, 1,  0x11, 0 };
 	static const uint8_t scan[] = { 0xff, 0xda, 0, 8,    1,	   1,	0,
 					0,    63,   0, 0x3f, 0xff, 0xd9 };
+	static const uint8_t progressive_scans[] = {
+		0xff, 0xda, 0, 8, 1, 1, 0, 0,  0, 0,	0x7f, 0xff,
+		0xda, 0,    8, 1, 1, 0, 1, 63, 0, 0x7f, 0xff, 0xd9
+	};
 	static const uint8_t start[] = { 0xff, 0xd8, 0xff,
 					 0xdb, 0,    TEST_JPEG_DQT_BYTES,
 					 0 };
@@ -167,6 +179,9 @@ static size_t image_test_jpeg(uint8_t *output)
 	memset(output + position, 1, TEST_JPEG_COEFFICIENTS);
 	position += TEST_JPEG_COEFFICIENTS;
 	memcpy(output + position, frame, sizeof(frame));
+	if (progressive)
+		output[position + TEST_JPEG_FRAME_MARKER] =
+			TEST_JPEG_PROGRESSIVE;
 	position += sizeof(frame);
 	memcpy(output + position, huffman_start, sizeof(huffman_start));
 	position += sizeof(huffman_start);
@@ -177,12 +192,25 @@ static size_t image_test_jpeg(uint8_t *output)
 		position += TEST_WORD_BITS - 1u;
 		output[position++] = 0;
 	}
-	memcpy(output + position, scan, sizeof(scan));
-	return position + sizeof(scan);
+	const uint8_t *scans = progressive ? progressive_scans : scan;
+	const size_t scan_bytes = progressive ? sizeof(progressive_scans) :
+						sizeof(scan);
+	memcpy(output + position, scans, scan_bytes);
+	return position + scan_bytes;
 }
-static void image_test_truncations(const uint8_t *bytes, size_t length)
+/* Every prefix fails but those that drop only the end marker (tail bytes): their data is whole, as libpng and
+ * libjpeg read them, and they decode. */
+static void image_test_truncations(const uint8_t *bytes, size_t length,
+				   size_t tail)
 {
-	for (size_t count = 0; count < length; ++count) {
+	for (size_t count = length - tail; count < length; ++count) {
+		struct image_rgb image = { 0 };
+		result_status status = image_decode(bytes, count, &image);
+		image_test_require(status == STATUS_OK,
+				   "missing end marker accepted");
+		image_rgb_destroy(&image);
+	}
+	for (size_t count = 0; count < length - tail; ++count) {
 		struct image_rgb sentinel = { .pixels = NULL,
 					      .width = TEST_BAD_WIDTH,
 					      .height = 1 };
@@ -243,7 +271,7 @@ static void image_test_intrinsic(void)
 			"PNG RGB values");
 		image_rgb_destroy(&image);
 	}
-	image_test_truncations(bytes, length);
+	image_test_truncations(bytes, length, TEST_PNG_END_BYTES);
 	image_test_mutations(bytes, length);
 	bytes[TEST_PNG_CRC_OFFSET] ^= TEST_CORRUPT_MASK;
 	status = image_decode(bytes, length, &image);
@@ -256,8 +284,12 @@ static void image_test_intrinsic(void)
 		image_test_crc(bytes + TEST_PNG_IHDR_OFFSET - TEST_QUAD,
 			       TEST_PNG_HEADER_BYTES + TEST_QUAD));
 	status = image_decode(bytes, length, &image);
-	image_test_require(status == STATUS_INVALID_ARGUMENT,
-			   "dimension bound before inflate");
+	image_test_require(
+		status == STATUS_INVALID_ARGUMENT &&
+			image_oversized(bytes, length) &&
+			strstr(image_decode_error(bytes, length, status),
+			       "limits") != NULL,
+		"dimension bound before inflate, named as a limit");
 	length = image_test_png(bytes);
 	bytes[TEST_PNG_IDAT_DATA + TEST_PNG_ZLIB_BYTES - 1u] ^= 1u;
 	image_test_u32be(bytes + TEST_PNG_IDAT_DATA + TEST_PNG_ZLIB_BYTES,
@@ -319,37 +351,54 @@ static void image_test_intrinsic(void)
 		image_test_require(copied, "PNG back-reference RGB values");
 		image_rgb_destroy(&image);
 	}
-	image_test_truncations(bytes, length);
+	image_test_truncations(bytes, length, TEST_PNG_END_BYTES);
 	image_test_mutations(bytes, length);
-	length = image_test_jpeg(bytes);
-	status = image_decode(bytes, length, &image);
-	image_test_require(status == STATUS_OK && image.width == 1 &&
-				   image.height == 1,
-			   "baseline JPEG decode");
-	if (status == STATUS_OK) {
-		image_test_require(image.pixels[0] == TEST_JPEG_GRAY &&
+	memcpy(bytes + length, "trailer", sizeof("trailer"));
+	status = image_decode(bytes, length + sizeof("trailer"), &image);
+	image_test_require(status == STATUS_OK, "bytes after IEND ignored");
+	image_rgb_destroy(&image);
+	for (unsigned progressive = 0; progressive <= 1u; ++progressive) {
+		length = image_test_jpeg(bytes, progressive != 0);
+		status = image_decode(bytes, length, &image);
+		image_test_require(status == STATUS_OK && image.width == 1 &&
+					   image.height == 1 &&
+					   image.pixels[0] == TEST_JPEG_GRAY &&
 					   image.pixels[1] == TEST_JPEG_GRAY &&
 					   image.pixels[TEST_PAIR] ==
 						   TEST_JPEG_GRAY,
-				   "JPEG DC and grayscale");
+				   "baseline and progressive JPEG gray");
+		image_rgb_destroy(&image);
+		if (progressive != 0)
+			image_test_truncations(
+				bytes, length - TEST_JPEG_LATER_SCAN_BYTES, 0);
+		else
+			image_test_truncations(bytes, length,
+					       TEST_JPEG_END_BYTES);
+		image_test_mutations(bytes, length);
+		memcpy(bytes + length, "trailer", sizeof("trailer"));
+		status =
+			image_decode(bytes, length + sizeof("trailer"), &image);
+		image_test_require(status == STATUS_OK,
+				   "bytes after EOI ignored");
 		image_rgb_destroy(&image);
 	}
-	image_test_truncations(bytes, length);
-	image_test_mutations(bytes, length);
-	length = image_test_jpeg(bytes);
+	length = image_test_jpeg(bytes, false);
 	bytes[TEST_JPEG_DHT_COUNT_OFFSET] = TEST_JPEG_BAD_HUFFMAN_COUNT;
 	status = image_decode(bytes, length, &image);
 	image_test_require(status == STATUS_INVALID_ARGUMENT,
 			   "oversubscribed JPEG Huffman table");
-	length = image_test_jpeg(bytes);
+	length = image_test_jpeg(bytes, false);
+	/* A marker inside entropy data ends the segment: the scan reads zero bits after it, as libjpeg does */
 	bytes[length - TEST_JPEG_ENTROPY_FROM_END] = TEST_BYTE_MAXIMUM;
 	status = image_decode(bytes, length, &image);
-	image_test_require(status == STATUS_INVALID_ARGUMENT,
+	image_test_require(status == STATUS_OK &&
+				   image.pixels[0] == TEST_JPEG_GRAY,
 			   "marker inside JPEG entropy");
+	image_rgb_destroy(&image);
 	status = image_decode(bytes, IMAGE_MAX_BYTES + 1u, &image);
 	image_test_require(status == STATUS_INVALID_ARGUMENT,
 			   "byte bound before read");
-	status = image_decode("GIF89a", sizeof("GIF89a") - 1u, &image);
+	status = image_decode("noformat", sizeof("noformat") - 1u, &image);
 	image_test_require(status == STATUS_UNSUPPORTED, "unknown format");
 	status = image_decode(NULL, 1, &image);
 	image_test_require(status == STATUS_INVALID_ARGUMENT, "null bytes");

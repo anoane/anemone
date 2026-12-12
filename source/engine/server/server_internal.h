@@ -12,6 +12,9 @@
 #include "engine/runtime/scheduler/serving_cursor.h"
 #include "server_metrics.h"
 
+#define IMAGE_WORKERS 4u /* requests whose images download or decode at once */
+#define IMAGE_JOBS \
+	16u /* requests whose images a worker prepares or that wait for one, in order; past them, 503 */
 #define NO_CONNECTION UINT32_MAX /* no connection's index */
 /* a waiting connection's snapshot prerequisite: its slot, READY + its slot once done, or none (any slot count) */
 #define WAITING_SNAPSHOT_READY SERVING_SLOTS_MOST
@@ -45,6 +48,7 @@ struct cache_fork_hint {
 enum phase {
 	PHASE_FREE,
 	PHASE_READING,
+	PHASE_IMAGES,
 	PHASE_WAITING,
 	PHASE_GENERATING,
 	PHASE_SENDING,
@@ -131,6 +135,10 @@ struct slot_history {
 };
 
 struct http_server {
+	struct image_job *image_jobs[IMAGE_JOBS];
+	uint64_t image_jobs_admitted; /* the next job's place in the order the waiting ones start */
+	bool image_allow_private;
+	bool image_download_off;
 	bool anthropic_messages;
 	uint32_t reasoning_end_token;
 	const char *storage_replica_info;

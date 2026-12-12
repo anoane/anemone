@@ -4,7 +4,7 @@
 fitq, WEIGHT_FORMAT_EXL3_FITQ): CPU only, one safetensors shard a layer, its index and quantization_config.json.
 
     fitq_sidecar.py --fitq <file.fitq> [--fitq <file.fitq> ...] --out <folder> [--layers 0-39]
-                    [--base <EXL3 checkpoint>] [--payload]
+                    [--base <EXL3 checkpoint>] [--payload] [--selection <fitq_allocate.py output>]
 
 Every routed matrix of DeepSeek-V4.1-Flash (layers.<l>.ffn.experts.<e>.gate_up [2 I, D] and .down [D, I], FORMAT.md
 8.2) must be a packed record of code t2, t2p5 or t3 with rot_in = rot_out = 128 (the engine's H128 on both sides).
@@ -16,7 +16,9 @@ layers.<l>.ffn.experts.<e>.<w>, of:
   .srow F32 [outputs]: fl32(unit x fl32(s_row)), the unit folded into the row scale (FORMAT.md 9.4);
   .fitq I32 []: the codebook's marker (0x83DCD12D, as every codebook's).
 Several --fitq files join: each record from the last file that holds it (a partial file's, fitq_encode.py --plan,
-over a whole one's), its input signs from that file. Each file's header and container are checked first
+over a whole one's), its input signs from that file. --selection overrides that order for every gate_up of its
+listed layers by the selected files' FITQ signatures. Include those files and the fixed t3 down records in --fitq.
+Each file's header and container are checked first
 (fitq_file.read_header); --payload checks every record's sha256.
 --layers: only these layers from the file; the others' routed experts from --base, an EXL3 checkpoint (its index's
 and quantization_config.json's entries, its shards linked), so a map of some FITQ layers serves before the whole
@@ -53,6 +55,7 @@ SAFETENSORS_ALIGNMENT = 8
 SAFETENSORS_METADATA = "__metadata__"
 INPUTS_KEY = "fitq_inputs"  # a shard's __metadata__ entry: layer_inputs' digest of what it was written from
 TEMPORARY_SUFFIX = ".tmp"
+SELECTION_FORMAT = "fitq-gate-up/1"
 
 
 def signs_as_halves(words, count):
@@ -81,6 +84,37 @@ def checked_record(records, layer, expert, kind):
         raise fitq_file.FitqError(f"{name}: sign_in {record['sign_in']!r} is no signs record of "
                                   f"{record['shape'][1]}")
     return name, source, record
+
+
+def select_gate_up(records, sources, layers, selection):
+    """Apply a complete allocation to its layers. Recheck the two-group and equal-trellis-byte contracts."""
+    by_signature = {source["header"]["meta"]["signature"]: source for source in sources}
+    chosen = selection.get("gate_up") if isinstance(selection, dict) else None
+    if not isinstance(chosen, dict) or not chosen or selection.get("format") != SELECTION_FORMAT:
+        raise fitq_file.FitqError(f"expected a {SELECTION_FORMAT} selection")
+    if not set(chosen) <= set(map(str, layers)):
+        raise fitq_file.FitqError("selection contains a layer outside --layers")
+    updates, extra_words = {}, 0
+    for key, signatures in chosen.items():
+        if not isinstance(signatures, list) or len(signatures) != EXPERTS:
+            raise fitq_file.FitqError(f"layer {key}: expected one signature per expert")
+        layer, codes = int(key), set()
+        for expert, signature in enumerate(signatures):
+            name = RECORD.format(layer=layer, expert=expert, kind="gate_up")
+            source = by_signature.get(signature) if isinstance(signature, str) else None
+            if source is None or name not in source["tensors"] or source["tensors"][name]["kind"] != "packed":
+                raise fitq_file.FitqError(f"{name}: selected FITQ record missing")
+            updates[name] = (source, source["tensors"][name])
+            _, _, record = checked_record(updates, layer, expert, "gate_up")
+            if checked_record(records, layer, expert, "down")[2]["code"] != "t3":
+                raise fitq_file.FitqError(f"{name}: allocation requires t3 down")
+            codes.add(record["code"])
+            extra_words += fitq_file.stream_words(record["code"]) - fitq_file.stream_words("t2p5")
+        if len(codes) > 2:
+            raise fitq_file.FitqError(f"layer {key}: more than two expert widths")
+    if extra_words:
+        raise fitq_file.FitqError("selection changes gate_up trellis bytes")
+    records.update(updates)
 
 
 def layer_tensors(records, layer):
@@ -188,6 +222,7 @@ def main():
     parser.add_argument("--payload", action="store_true", help="check every record's sha256 first")
     parser.add_argument("--layers", default=f"0-{LAYERS - 1}")
     parser.add_argument("--base", type=pathlib.Path, help="the EXL3 checkpoint of the other layers")
+    parser.add_argument("--selection", type=pathlib.Path, help="gate_up choices from fitq_allocate.py")
     arguments = parser.parse_args()
     layers = numbers(arguments.layers)
     if sorted(set(layers)) != layers or not set(layers) <= set(range(LAYERS)) or (
@@ -196,11 +231,17 @@ def main():
     sources = []
     for path in arguments.fitq:
         header, payload, _ = fitq_file.read_header(path)
+        if arguments.selection is not None and fitq_file.check_records(header["tensors"]):
+            raise fitq_file.FitqError(f"{path}: selection requires packed and signs records only")
         if arguments.payload:
             fitq_file.check_payload(path, header, payload)
-        sources.append({"path": path, "header": header, "tensors": header["tensors"], "payload": payload,
-                        "handle": os.open(path, os.O_RDONLY)})
+        sources.append({"path": path, "header": header, "tensors": header["tensors"], "payload": payload})
     records = joined(sources)
+    if arguments.selection is not None:
+        selection = arguments.selection.read_bytes()
+        select_gate_up(records, sources, layers, json.loads(selection, object_pairs_hook=fitq_file.unique_object))
+    for source in sources:
+        source["handle"] = os.open(source["path"], os.O_RDONLY)
     arguments.out.mkdir(exist_ok=True)
     for layer in range(LAYERS):  # an earlier run's interrupted shard
         (arguments.out / (SHARD.format(layer=layer) + TEMPORARY_SUFFIX)).unlink(missing_ok=True)
@@ -246,6 +287,8 @@ def main():
               "weights_sha256": named([source["header"]["meta"]["weights_sha256"] for source in sources]),
               "signature": named([source["header"]["meta"]["signature"] for source in sources]), "layers": layers,
               "base": None if arguments.base is None else str(arguments.base.resolve())}
+    if arguments.selection is not None:
+        source["selection_sha256"] = hashlib.sha256(selection).hexdigest()
     (arguments.out / "model.safetensors.index.json").write_text(
         json.dumps({"metadata": {"fitq": source}, "weight_map": weight_map}, indent=1) + "\n")
     (arguments.out / "quantization_config.json").write_text(

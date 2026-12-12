@@ -217,15 +217,21 @@ class MessagesContract(unittest.TestCase):
                             {'stream': None}, {'stop_sequences': None}, {'stop_sequences': ['']}, {'metadata': {}},
                             {'messages': []}, {'messages': [{'role': 'system', 'content': 'x'}]},
                             {'messages': [{'role': 'user', 'content': [{'type': 'image', 'source': {}}]}]},
-                            {'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': 'x', 'cache_control': {}}]}]},
                             {'tools': [dict(TOOL, strict=True)]}, {'tool_choice': {'type': 'any'}}, {'unknown': False}):
                 status, _, wire = request(port, dict(BASE, **changes))
                 self.assertEqual(status, 400, changes)
                 self.assertEqual(json.loads(wire)['error']['type'], 'invalid_request_error')
             self.assertEqual(request(port, dict(BASE, model='unavailable-model'))[0], 404)
             self.assertEqual(request(port, dict(BASE, thinking={'type': 'disabled'}))[0], 200)
-            for suffix, status in ((b'Content-Length: 0\r\n', 400), (b'Transfer-Encoding: chunked\r\n', 501),
-                                   (b'Content-Length: 33554433\r\n', 413), (b'', 411),
+            # cache_control is a hint wherever a client puts it: accepted and ignored
+            cached = {'type': 'ephemeral', 'ttl': '1h'}
+            hinted = dict(BASE, system=[{'type': 'text', 'text': 's', 'cache_control': cached}],
+                          messages=[{'role': 'user', 'content': [{'type': 'text', 'text': 'x', 'cache_control': cached}]}],
+                          tools=[dict(TOOL, cache_control=cached)], cache_control=cached)
+            self.assertEqual(request(port, hinted)[0], 200)
+            for suffix, status in ((b'Content-Length: 0\r\n', 400), (b'Transfer-Encoding: gzip\r\n', 501),
+                                   (b'Transfer-Encoding: chunked\r\n\r\n0\r\n', 400),
+                                   (b'Content-Length: 67092481\r\n', 413), (b'', 411),
                                    (b'Content-Length: 0\r\nanthropic-version: 2023-06-01\r\n', 400),
                                    (b'Content-Length: 0\r\nx-api-key: duplicate-placeholder\r\n', 400)):
                 with socket.create_connection(('127.0.0.1', port), timeout=5) as sock:

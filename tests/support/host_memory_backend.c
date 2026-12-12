@@ -1298,6 +1298,13 @@ uint64_t test_host_memory_backend_work_count(void)
     return count;
 }
 
+void test_host_memory_backend_log_restart(void)
+{
+    (void)pthread_mutex_lock(&backend_mutex);
+    work_count = 0;
+    (void)pthread_mutex_unlock(&backend_mutex);
+}
+
 bool test_host_memory_backend_work_at(uint64_t work_index, struct test_host_memory_backend_work *work_out)
 {
     bool is_logged = false;

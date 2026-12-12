@@ -27,7 +27,7 @@
 #include "engine/input/tokenizer/tokenizer.h"
 
 /* Request images a prompt may carry (IMAGE_MAX_IMAGES) */
-#define MODEL_PROMPT_MOST_IMAGES 8u
+#define MODEL_PROMPT_MOST_IMAGES 256u
 /* The engine's own wire text: a Messages thinking block's signature is it and the turn's effort in decimal digits,
  * which a format's template reads back from a replayed turn */
 #define MODEL_PROMPT_SIGNATURE_PREFIX "anemone-v1-effort-"
@@ -67,6 +67,7 @@ struct model_prompt_options {
 struct model_prompt_image {
 	size_t url_begin, url_end;
 	uint32_t prompt_byte_offset;
+	bool raw_base64;
 };
 
 /* Owned result of render_spans; free(spans) after encoding. No prompt or JSON bytes are borrowed. */

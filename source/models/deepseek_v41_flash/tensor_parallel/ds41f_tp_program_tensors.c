@@ -104,6 +104,11 @@ void ds41f_tp2_program_tensor_fill(
 	tensor->exl3_tc_workspace = stage->exl3_tc_workspace;
 	tensor->exl3_tcp_workspace = stage->exl3_tcp_workspace;
 	tensor->exl3_tail_workspace = stage->exl3_tail_workspace;
+	memcpy(tensor->exl3_group_jobs, stage->exl3_group_jobs,
+	       sizeof(tensor->exl3_group_jobs));
+	memcpy(tensor->exl3_group_picks, stage->exl3_group_picks,
+	       sizeof(tensor->exl3_group_picks));
+	tensor->exl3_group_sums = stage->exl3_group_sums;
 	tensor->trunk_mma_partials = stage->trunk_mma_partials;
 	tensor->trunk_mma_set_partials = stage->trunk_mma_set_partials;
 	tensor->tail_sets = stage->description.tail_sets;

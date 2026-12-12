@@ -240,6 +240,8 @@ void wrong_usage(void)
 		"       serve caches: [--cache_scope=0|1|2 (default 0: API user plus session/cache signals;"
 		" 1: API user; 2: global)] [--session_grace_seconds=0..3600"
 		" (default 30; 0 disables affinity grace)]"
+		" [--image_allow_private=0|1 (default 0)]"
+		" [--image_download=0|1 (default 1)]"
 		" [--anthropic_messages=0|1 (default 0; bounded Messages API)]"
 		" [--session_fork=0|1 (default 0; exact same-owner independent slot clone, cache_scope=0)]"
 		" [--session_save_tokens=N (default 1024)] [--session_load_tokens=N (default 256)]"

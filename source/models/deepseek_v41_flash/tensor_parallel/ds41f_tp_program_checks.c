@@ -106,6 +106,19 @@ bool ds41f_tp2_program_exl3_all(
 	       description->stages[0]->description.exl3_all_targets;
 }
 
+/* a mixed-width layer's second width pair and its experts: the same on two plans */
+static bool tp2_program_second_pair_equal(const struct ds41f_plan *one,
+					  const struct ds41f_plan *other,
+					  uint32_t layer)
+{
+	return one->exl3_second_bits[layer] == other->exl3_second_bits[layer] &&
+	       one->exl3_second_down_bits[layer] ==
+		       other->exl3_second_down_bits[layer] &&
+	       memcmp(one->exl3_second_experts[layer],
+		      other->exl3_second_experts[layer],
+		      sizeof(one->exl3_second_experts[layer])) == 0;
+}
+
 static bool tp2_program_exl3_layer_is_valid(
 	const struct ds41f_tp2_program_description *description, uint32_t card,
 	uint32_t layer)
@@ -128,7 +141,9 @@ static bool tp2_program_exl3_layer_is_valid(
 	    original != stage->model->original_bf16[layer] ||
 	    canonical->exl3_codebook[layer] != view->exl3_codebook[layer] ||
 	    canonical->exl3_codebook[layer] !=
-		    stage->model->exl3_codebook[layer])
+		    stage->model->exl3_codebook[layer] ||
+	    !tp2_program_second_pair_equal(canonical, view, layer) ||
+	    !tp2_program_second_pair_equal(canonical, stage->model, layer))
 		return false;
 	if (!stage->description.exact_output_shards) {
 		const struct exl3_output_shard_plan empty = { 0 };

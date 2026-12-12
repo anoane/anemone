@@ -312,6 +312,13 @@ struct ds41f_tp2_stage_description {
 	/* --fitq_decode_pointer_passes (default on), fitq_two_blocks: the products' passes at running pointers
 	 * (exl3_tc_entries.pointer_passes, _i8x2r_b2p); the same bits */
 	bool fitq_pointer_passes;
+	/* --fitq_decode_lean_items (default on), fitq_pointer_passes: the pointer passes' items with a hi lane and its
+	 * lo partner each finishing half the outputs (EXL3_TC_LEAN_ITEMS, _i8x2r_b2pl); the same bits */
+	bool fitq_lean_items;
+	/* --fitq_decode_activate_ahead (default on), fitq_k_order lane tiles or the lane stream: a call of at most 74
+	 * pairs its short decode activations ahead, each warp its own pair lookup and every slice's partials in flight
+	 * at once (exl3_tc_entries.activate_ahead, _i8x2l_a); the same bits */
+	bool fitq_activate_ahead;
 	/* --a4nx_decode_pointer_steps (default on), tc_form I8X2 on an A4NX layer: the decode products' ring steps two
 	 * a turn at running pointers (exl3_tc_entries.pointer_passes, _i8x2p); the same bits */
 	bool a4nx_pointer_steps;
@@ -499,6 +506,12 @@ struct ds41f_tp2_stage_plan {
 		exl3_tcp_workspace; /* exl3_tc_moe: the prefill form's, chunks of 65-2,048 rows */
 	struct linear_range
 		exl3_tail_workspace; /* tail_rows: a tail program's TC MoE calls' (tail_overlay) */
+	/* exl3_tc_moe, a stage of a mixed-width layer (ds41f_exl3_layer_mixed): each expert group's job table and
+	 * router picks (moe_groups.h) and the second group's row sums, sized for the stage's largest TC call (the
+	 * jobs) and TCP call (the picks and sums); none else */
+	struct linear_range exl3_group_jobs[MOE_GROUPS],
+		exl3_group_picks[MOE_GROUPS];
+	struct linear_range exl3_group_sums;
 	/* trunk_mma, steps of more than 8 rows: the _64 form's float32 partials [split][row][output], at most 64 rows
 	   of DS41F_TRUNK_MMA_THIN_PARTIAL_VALUES (splits times outputs) */
 	struct linear_range trunk_mma_partials;
@@ -598,6 +611,11 @@ static inline uint64_t ds41f_batch_rows_offset(uint32_t part)
 		offset += ds41f_batch_aligned(ds41f_batch_rows_bytes(before));
 	return offset;
 }
+
+/* A test's check of the mixed-width path, never a knob: every EXL3 layer of one width pair served as two expert
+ * groups at that pair, the odd experts the second (the grouped path against the ungrouped one on any map). Off; the
+ * host tests set it; a test build of the program sets it with make TEST_DEFINES=-DDS41F_SAME_WIDTH_GROUPS=1. */
+extern bool ds41f_tp_same_width_groups;
 
 MUST_CHECK result_status
 ds41f_tp2_stage_plan_create(const struct pack_record *pack,

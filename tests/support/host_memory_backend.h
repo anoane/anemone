@@ -165,6 +165,8 @@ uint32_t test_host_memory_backend_most_uploads_in_flight(uint32_t card_index);  
 bool test_host_memory_backend_kernel_of(uint32_t card_index, uint32_t kernel,
                                         struct test_host_memory_backend_kernel *kernel_out);
 uint64_t test_host_memory_backend_work_count(void);                  /* begun since reset, logged or not */
+/* The work log starts over, for a test whose work outgrows it; cards, staging and kernels are untouched. */
+void test_host_memory_backend_log_restart(void);
 /* The entry of the log at that index; false, and work_out untouched, beyond the entries logged. */
 bool test_host_memory_backend_work_at(uint64_t work_index, struct test_host_memory_backend_work *work_out);
 

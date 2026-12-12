@@ -41,9 +41,10 @@ REQUIRED_TRAPS_ds41f_draft_share := draft_share_wait
 REQUIRED_TRAPS_ds41f_tp_exchange = $(TP_EXCHANGE_REQUIRED_TRAPS)
 # the relaxed trunk instance (linear/ds41f_trunk_relaxed.cu) uses class 80's operands, as its body
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/linear/ds41f_trunk_relaxed.cu
-# the EXL3 tensor-core MoE instances (moe/ds41f_exl3_tc.cu, moe/ds41f_exl3_tcp.cu), sm_80 only as their bodies; the
-# prefill body's required traps
+# the EXL3 tensor-core MoE instances (moe/ds41f_exl3_tc.cu, its keep-pairs twins moe/ds41f_exl3_tc_keep.cu,
+# moe/ds41f_exl3_tcp.cu), sm_80 only as their bodies; the prefill body's required traps
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tc.cu
+SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tc_keep.cu
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tcp.cu
 REQUIRED_TRAPS_ds41f_exl3_tcp = $(EXL3_TCP_REQUIRED_TRAPS)
 NATIVE_KERNEL_SOURCES += source/models/deepseek_v41_flash/indexer/ds41f_index_scan.cu

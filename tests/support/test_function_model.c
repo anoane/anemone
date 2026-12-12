@@ -884,7 +884,9 @@ encoder_describe(const struct model_plan *model_plan)
 		.patch_bytes_most = TEST_FUNCTION_MODEL_IMAGE_PATCH_BYTES,
 		.quantum = ENCODER_QUANTUM,
 		.context_token_limit = plan->limits.context_token_limit,
-		.session_capacity = plan->limits.session_capacity
+		.session_capacity = plan->limits.session_capacity,
+		.embedding_rows = TEST_FUNCTION_MODEL_IMAGE_ROWS,
+		.resident_most = MODEL_IMAGE_RESIDENT_MOST
 	};
 }
 
@@ -924,13 +926,13 @@ MUST_CHECK static result_status
 encoder_image_prepare(struct model_encoder *encoder,
 		      const struct model_plan *plan,
 		      const struct image_plan *image, uint32_t slot,
-		      uint32_t image_index, uint32_t *launch_count_out)
+		      uint32_t embedding_row, uint32_t *launch_count_out)
 {
 	(void)encoder;
 	(void)plan;
 	(void)image;
 	(void)slot;
-	(void)image_index;
+	(void)embedding_row;
 	*launch_count_out = 0;
 	return STATUS_UNSUPPORTED;
 }

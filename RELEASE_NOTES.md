@@ -1,6 +1,312 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.12-beta
+
+Anemone v0.0.12-beta accepts the image requests real clients send: every image form of Chat Completions, Responses
+and Anthropic Messages, images by content (progressive JPEG, WebP, GIF and BMP besides PNG and baseline JPEG), HTTP(S)
+image URLs downloaded by the server (new; `--image_download=0` refuses them as v0.0.11-beta did), up to 256 images a
+request at no extra VRAM or session cost, `cache_control` anywhere, and chunked request bodies, with each refusal
+named. It also brings initial FITQ support: TP4_FITQ (`--placement=tp4_fitq`, R&D, opt-in, lossy) serves the
+public FITQ 3.0 bpw checkpoints on the four CMPs, ahead of vLLM on the same weights at one stream, with faster FITQ
+decode kernels by default (the same bits). The FITQ encoder's best map and the kernel board against TensorFold are
+recorded as they stand, with the work left for v0.0.13. On every configuration v0.0.11-beta served, each new default
+gives the same bits; requests v0.0.11-beta refused may now be served.
+
+### Changes
+- **Image inputs from real clients.** v0.0.11-beta answered 400 to image requests that common clients send as a
+  matter of course: an `image_url` object with hints beside the URL, an Anthropic `url` source, a `cache_control` on a
+  block, a progressive JPEG (most phone and web screenshots), a ninth image in a long history, or a chunked body.
+  Each such answer refused a valid request. Now:
+  - **Request forms.** Chat takes `{"type":"image_url","image_url":{"url":…}}` with `detail`, `format`,
+    `cache_control` or any other hint beside the URL (ignored), or the URL string directly in `image_url`; Responses
+    takes `input_image`, also inside a `function_call_output`; Messages takes image blocks with `base64` or `url`
+    sources in user content and in tool results, `media_type` optional. A typed base64 source may hold a whole data
+    URL, and data URLs take mixed case, `image/jpg` or any other type, parameters before `;base64`, whitespace,
+    missing padding and the URL-safe alphabet. Image order is kept across tool turns.
+  - **Formats by content.** The bytes decide the format, never the declared type. PNG: every color type and depth,
+    interlaced, an APNG's default image; bytes after IEND, a missing IEND, ancillary chunks with bad CRCs and palette
+    indices past the palette are accepted as libpng accepts them. JPEG with 8-bit samples: baseline, extended and
+    progressive frames, every subsampling (libjpeg's fancy upsampling for 2x1, 2x2 and 1x2, replication for other
+    whole ratios), restart markers after any padding, bytes after EOI or a missing EOI, CMYK read as Pillow reads it;
+    with a 64-bit bit reader and table Huffman decode, a 3840x2160 baseline JPEG decodes in 319 ms on one core of the
+    reference machine (v0.0.11-beta 570 ms). WebP lossy and lossless (an animation's first frame), with bytes after
+    RIFF and any pad byte; GIF (the first frame); uncompressed 24- and 32-bit BMP. No EXIF rotation, as the model's
+    reference processor.
+  - **Named refusals and limits.** Arithmetic-coded, lossless, hierarchical and 12-bit JPEG, TIFF, HEIF/HEIC, AVIF,
+    JPEG 2000, JPEG XL, ICO, PDF and SVG answer `unsupported_image_format` with their name; a `file_id` or `file`
+    source is refused by name (the engine holds no files). The limits, each a 400 with its own code: 256 images a
+    request (`image_count_limit`), 16 MiB an encoded image (`image_bytes_limit`), 32,768 pixels a side and 33,554,432
+    pixels an image (`image_pixels_limit`, before any decode work), 384 MiB of decompressed rows an image, 256 scans a
+    JPEG (`image_scans_limit`, before any decode work; libjpeg's progressive scripts use 10), and 2 GiB of a request's
+    original bytes and prepared patches in host memory (`image_memory_limit`). The body takes up to 67,092,480 bytes
+    (64 MiB less the head; 413 above).
+  - **HTTP(S) image URLs are downloaded (new).** v0.0.11-beta refused every `http://` and `https://` image URL
+    (`remote_image_url`); the server now downloads them through the host's `/usr/bin/curl`, resolving names with
+    `/usr/bin/getent`, so it makes outbound requests for its clients. New knobs: `--image_download=0` refuses image URLs
+    by name as v0.0.11-beta did (default 1), and `--image_allow_private=1` admits local and private destinations
+    (default 0: refused, with the IETF protocol block 2001::/23, 6to4 and the documentation ranges 2001:db8::/32 and
+    3fff::/20). Each destination is pinned and checked again at every redirect (three at most, eight seconds a
+    request); proxies and client credentials are disabled. Inline images need neither program.
+  - **Decoding off the poller.** Four worker threads download, decode and prepare images; no image is decoded on the
+    server's polling thread. Up to 16 image requests are held, four running and the rest waiting in arrival order;
+    the next is 503 with `Retry-After`.
+- **Up to 256 images a request at no extra VRAM or session cost** (was 8). A session's 8,192 embedding rows on card 0
+  become a ring: images are encoded in prompt order just before the prefill steps that read them, the rows of images
+  already read are reused, and images in a reused prompt prefix are not encoded again. The session's 256-byte device
+  record holds 30 resident spans of 8 bytes. Up to eight images fill the ring from row 0 as before, so their answers
+  are unchanged; a long coding history with dozens of screenshots serves in one request. Host memory: each image
+  holds up to about 10.8 MB of patches (9,216 x 588 BF16 values) besides its encoded bytes until its request's
+  prefill ends, at most 2 GiB a request (`image_memory_limit`).
+- **`cache_control` is accepted and ignored** on a Chat request, a message, a content part and a tool, and anywhere in
+  a Messages body: the server manages cache lifetime itself. `prompt_cache_retention` is still refused.
+- **Chunked request bodies.** A POST may carry HTTP/1.1 `Transfer-Encoding: chunked` instead of a `Content-Length`;
+  chunk extensions and trailers are read and ignored, the decoded bytes count toward the same 67,092,480-byte cap,
+  and the body is decoded in place. Other transfer codings stay 501; chunked together with `Content-Length` is 400.
+- **TP4_FITQ: initial support** (`--placement=tp4_fitq`, R&D, opt-in, lossy, never a default). TP4_FITQ serves FITQ 1.0
+  maps on the four CMPs with TP4_A4NX's settings, among them the hybrid of
+  [mattbelli/ds41-flash-3x80gb](https://github.com/mattbelli/ds41-flash-3x80gb) v3 (original MXFP4 routed experts on
+  layers 9, 24-26, 28 and 29; t3 from
+  [Mbelli1/DeepSeek-V4.1-Flash-1017-FITQ-3.0bpw](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-FITQ-3.0bpw)
+  on 14 layers; t2p5dt3 from
+  [Mbelli1/DeepSeek-V4.1-Flash-1017-FITQ-3.0bpw-3x80GB](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-FITQ-3.0bpw-3x80GB)
+  on 20), built with `make_virtual_pack.py --original-layers`. On the same weights and the same four CMPs it decodes
+  faster than vLLM at one stream and answers first in a fraction of the time (Measured). Its fit on that map: one
+  session of 524,288 tokens with `--wide_rows=1024`, or two of 262,144; **not yet 1M** (the in-tree t3 map, which is
+  smaller, fits one session of 1M). Ranks 1 and 3 hold 10,972 MiB more expert blocks than rank 2 (the intermediate
+  split 5/4/5/4), and rank 0 holds the embedding, head and draft; balancing them is the v0.0.13 fit work. Two decode
+  changes, both the default and both the same bits:
+  - `--fitq_decode_lean_items` (default 1): the pointer passes' lane-stream products as lean items, a hi lane and its
+    lo partner each finishing half the outputs they share from one 32-bit exchange a sum; a one-row job skips the
+    turns its rows never reach, shared rows take their column sums from the operands kernel, and short slices run up
+    to four to an item. CMP 170HX, gate/up at K2.5: 15.2 to 13.1 us at one row, 111.7 to 104.5 at eight, 156.9 to
+    149.6 at twelve; K3 at twelve rows 178.3 to 169.6 (card tests, R&D builds). `=0` keeps the pointer passes' own
+    epilogue.
+  - `--fitq_decode_activate_ahead` (default 1): a decode call of at most 74 pairs (12 rows) runs its activations
+    with each warp looking up its own pair and every slice's partials loaded at once: K2.5 activation 15.84 us against
+    18.69 at 12 rows; the whole decode call at 12 rows 210.1 / 239.6 / 271.0 us at K2 / K2.5 / K3 against 211.0 /
+    239.1 / 271.8. `=0` keeps the base activations.
+- **Mixed-width FITQ layers on TP4_FITQ.** A layer's routed experts may hold two (gate and up, down) width pairs:
+  expert 0's and a second pair with a mask of the experts that hold it (`exl3_second_bits`, `exl3_second_down_bits`,
+  `exl3_second_experts`). TP4_FITQ's tensor-core MoE serves such a layer as two expert groups, each call at its own
+  widths: in decode the job table is split by group and both calls share one combine, which sums every route of a row
+  in slot order and rounds once, as an ungrouped call does (a split of one width pair into two groups gives the
+  ungrouped call's bits); in prefill the second group's row sums are added into the first's. The groups' job tables,
+  picks and row sums are planned only for a map with a mixed layer, so single-width maps keep their arenas, programs
+  and kernels unchanged. Every other split and recipe refuses a mixed layer before anything loads (the PP plan, TP
+  without the TC MoE, the exact recipe, rotation, a codebook other than FITQ, widths the TC entries lack), and a layer
+  with a third pair or an expert whose up width differs from its gate's is refused. This is the path that serves the
+  encoder's allocated maps.
+- **FITQ width allocation and calibration tools (experimental, offline).** `fitq_allocate.py` picks, for each expert of
+  a layer, between a t2p5 gate/up record and one alternative (t2 or t3) at the selection's original aggregate gate/up
+  trellis size (bytes may move between layers), from per-expert route counts, Hessian-weighted errors and optional
+  two-point sensitivity probes; `fitq_sidecar.py --selection` writes the chosen records and checks the width and byte
+  constraints again ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)). `fitq_calibration.py` selects
+  complete off and low effort pairs within each calibration domain and binds assistant logit masks to the rendered
+  conversations for separate sensitivity runs. Neither changes a serving axis.
+- **FITQ encoder tools.** `fitq_ldlq.py --finished-rows MANIFEST` resumes a run after the captured rows of finished
+  layers were deleted to free disk: each listed dump must be gone and its layer finished in the file (every planned
+  record re-read at its SHA-256), every other dump must match the pinned manifest. The search, the Hessians and the
+  records' bits are unchanged. Builds with `-DDIAG_FULL_STEP_ROWS` (never a release build) record every prompt row
+  through every layer with its six routes behind the decode tensor-core MoE too, for calibration captures longer than
+  the prefill cone. Design credit for the FITQ tools: Morrowmake FITQ and TensorFold, Apache-2.0, design only; no
+  upstream source included. Where the encoder stands against the public checkpoints:
+  [FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md).
+
+### Measured
+On the reference machine on 12 December 2026 (UTC), the CMPs at 150 W: the release executable (SHA-256 prefix 1cdf50c6)
+and, in brackets, v0.0.11-beta's release executable (162a65ea), each in its own lease, through one client with the same
+prompts and settings (T=0, thinking off; MIA's structured, code and prose answers (400, 48 and 400 tokens) at one, four
+and eight streams, five runs at one stream and three at four and eight; a 50K-token cold prefill, the median of three; a
+generator decoding while another session reads 50K tokens; decode of 256 tokens after a filled context). The
+filled-context rows are single runs on prompts with a fresh nonce, whose texts and draft acceptance differ between runs:
+they vary by up to about 20 %. Every MIA text is identical between the two executables: 33 of 33 on PP5 and 33 of 33 on
+each TP4_FITQ serve.
+
+Original PP5 with production's argv (6 sessions of 1M, DSpark 5, cards 0, 1, 3 and 4 the CMPs and card 2 the PRO):
+
+| Original PP5, 6 sessions of 1M | v0.0.12-beta (v0.0.11-beta) |
+| --- | ---: |
+| One stream, structured (tok/s) | 247.9 (248.4) |
+| Four streams, structured per stream / all (tok/s) | 204.6 / 798.9 (205.3 / 801.6) |
+| Four streams, structured median first token (ms) | 41 (41) |
+| Eight streams, structured per stream / all (tok/s) | 135.0 / 679.5 (135.6 / 682.1) |
+| Eight streams, structured median first token (ms) | 40 (39) |
+| One stream, structured first token (ms) | 15 (15) |
+| One stream, code (tok/s) | 190.6 (191.0) |
+| Four streams, code per stream / all (tok/s) | 143.8 / 499.9 (144.0 / 500.6) |
+| Four streams, code median first token (ms) | 43 (43) |
+| Eight streams, code per stream / all (tok/s) | 90.2 / 417.9 (99.4 / 453.0) |
+| Eight streams, code median first token (ms) | 101 (58) |
+| One stream, code first token (ms) | 19 (19) |
+| One stream, prose (tok/s) | 129.6 (129.7) |
+| Four streams, prose per stream / all (tok/s) | 106.8 / 422.5 (107.3 / 424.5) |
+| Four streams, prose median first token (ms) | 43 (43) |
+| Eight streams, prose per stream / all (tok/s) | 71.1 / 362.9 (71.5 / 364.4) |
+| Eight streams, prose median first token (ms) | 60 (58) |
+| One stream, prose first token (ms) | 19 (19) |
+| One stream, accepted drafts a step (of 5), structured / code / prose | 4.96 / 3.70 / 2.04 (4.96 / 3.70 / 2.04, from a later v0.0.11-beta lease) |
+| 50K cold prefill (tok/s) | 4,315 (4,326) |
+| A generator alone / during a 50K read (tok/s); the reader | 93.3 / 9.2; 3,339 tok/s (15.0 s) (93.3 / 9.2; 3,346 tok/s (15.0 s)) |
+| Decode after 129,024 tokens filled (tok/s; first token s; prompt tokens) | 88.6; 28.7; 129,052 (84.3; 28.6; 129,052) |
+| Decode after 522,240 tokens filled (tok/s; first token s; prompt tokens) | 93.6; 125.3; 522,267 (92.0; 125.3; 522,270) |
+| Decode after 1,046,528 tokens filled (tok/s; first token s; prompt tokens) | 85.4; 284.7; 1,046,559 (88.0; 284.9; 1,046,559) |
+
+The eight-stream code runs last under a second each (48-token answers): the three runs gave 370.5, 452.4 and 417.9 tok/s
+in all (v0.0.11-beta 370.0, 453.0 and 453.2).
+
+TP4_FITQ (`--placement=tp4_fitq`) on the v3 hybrid map (SHA-256 prefix bfead3e9;
+[SERVING.md](docs/models/deepseek_v41_flash/SERVING.md#53b-tp4_fitq-a-fitq-map-rd)), the four CMPs only: at 262,144 tokens
+(the fit: 1 session on thin steps, 2 on BATCH, chosen at startup) and at 524,288 with `--wide_rows=1024` (1 session);
+at 1M it is refused. The last column is vLLM on the same weights and the same four CMPs:
+[mattbelli/ds41-flash-3x80gb](https://github.com/mattbelli/ds41-flash-3x80gb) v4 (e024db92: vLLM 0.35.0 with the CMP
+kernels of kprinssu/vllm-170hx), TP4 at 1,048,576 tokens (TP must divide the 64 heads, so the PRO stays idle; vLLM's
+paged pool holds 1,214,129 tokens shared by its 4 sequences), its serve flags with DSpark 5, the KV offload lowered
+from its 32 GiB to 16 GiB (this host's /dev/shm; the cold nonce prompts never reach it), measured the same day with
+the same client:
+
+| TP4_FITQ, v3 map | 2 sessions of 256K | 1 session of 512K | vLLM, same weights, TP4 1M |
+| --- | ---: | ---: | ---: |
+| One stream, structured (tok/s) | 387.4 (379.4) | 384.6 (377.0) | 364.4 |
+| Four streams, structured per stream / all (tok/s) | 256.7 / 504.8 (250.5 / 492.5) | 383.6 / 380.3 (376.1 / 372.8) | 184.4 / 671.9 |
+| Four streams, structured median first token (ms) | 814 (834) | 1,588 (1,621) | 215 |
+| Eight streams, structured per stream / all (tok/s) | 256.2 / 504.1 (249.7 / 491.2) | 382.8 / 379.6 (375.1 / 372.1) | 181.5 / 678.3 |
+| Eight streams, structured median first token (ms) | 2,401 (2,464) | 3,697 (3,770) | 1,339 |
+| One stream, structured first token (ms) | 14 (14) | 12 (12) | 128 |
+| One stream, code (tok/s) | 306.2 (300.4) | 295.3 (290.5) | 279.6 |
+| Four streams, code per stream / all (tok/s) | 206.7 / 370.5 (204.3 / 366.2) | 294.4 / 274.9 (289.1 / 270.2) | 128.4 / 300.8 |
+| Four streams, code median first token (ms) | 153 (155) | 276 (281) | 225 |
+| Eight streams, code per stream / all (tok/s) | 207.4 / 372.2 (205.2 / 368.1) | 293.8 / 275.0 (288.8 / 270.0) | 130.8 / 347.8 |
+| Eight streams, code median first token (ms) | 408 (414) | 622 (635) | 462 |
+| One stream, code first token (ms) | 15 (15) | 15 (15) | 108 |
+| One stream, prose (tok/s) | 198.0 (194.7) | 203.8 (199.8) | 179.2 |
+| Four streams, prose per stream / all (tok/s) | 152.1 / 299.3 (149.9 / 294.8) | 203.6 / 202.6 (199.8 / 198.8) | 94.8 / 357.5 |
+| Four streams, prose median first token (ms) | 1,360 (1,379) | 2,975 (3,034) | 217 |
+| Eight streams, prose per stream / all (tok/s) | 151.2 / 299.7 (148.8 / 295.0) | 203.4 / 202.4 (199.4 / 198.5) | 90.1 / 336.3 |
+| Eight streams, prose median first token (ms) | 4,022 (4,086) | 6,928 (7,065) | 2,456 |
+| One stream, prose first token (ms) | 15 (15) | 15 (15) | 111 |
+| One stream, accepted drafts a step (of 5), structured / code / prose | 4.96 / 3.70 / 1.83 (4.96 / 3.70 / 1.83) | 4.96 / 3.70 / 2.24 (4.96 / 3.70 / 2.24) | 4.97 / 3.80 / 2.02 |
+| 50K cold prefill (tok/s) | 3,264 (3,257) | 3,355 (3,353) | 4,276 |
+| A generator alone / during a 50K read (tok/s); the reader | 123.1 / 7.2; 3,085 tok/s (16.2 s) (120.7 / 7.6; 3,078 tok/s (16.3 s)) | - (one session) | 122.3 / 14.8; 1,658 tok/s (30.2 s) |
+| Decode after 129,024 tokens filled (tok/s; first token s; prompt tokens) | 128.5; 38.1; 129,050 (133.0; 38.1; 129,052) | 134.0; 37.1; 129,053 (135.9; 37.2; 129,055) | 114.3; 34.9; 129,054 |
+| Decode after 522,240 tokens filled (tok/s; first token s; prompt tokens) | - | 127.0; 151.3; 522,270 (137.2; 151.5; 522,270) | 83.7; 228.3; 522,269 |
+
+The 512K column holds one session, so its 50K reader waits for the generator and the mixed-load row does not apply
+(for v0.0.11-beta either). Each decode step at the measured acceptance (one plus the accepted drafts, divided by
+tok/s), structured / code / prose: TP4_FITQ at 256K 15.4 / 15.3 / 14.3 ms, vLLM 16.4 / 17.2 / 16.9, PP5 24.0 / 24.7 /
+23.5. One-stream accepted drafts a step: TP4_FITQ 4.96 / 3.70 / 1.83 at 256K (prose 2.24 at 512K), vLLM 4.97 / 3.80 /
+2.02. TP4_FITQ leads vLLM at one stream (rates and first tokens), on decode and the first token after 522K filled,
+on decode after 129K filled, on the 50K reader during a generator's decode (3,085 against 1,658 tok/s), and on code
+at four and eight streams (370.5 / 372.2 against 300.8 / 347.8 tok/s in all; first tokens 153 / 408 against 225 /
+462 ms). vLLM leads on structured and prose output at four and eight streams (rates and first tokens: TP4_FITQ holds
+one or two sessions and the other streams queue), on the 50K prefill (4,276 against 3,264 to 3,355 tok/s), on the
+first token after 129K filled (34.9 against 37.1 to 38.1 s), on the generator during a 50K read (14.8 against 7.2
+tok/s), and it serves 1M. TP4_FITQ's one-stream rates rose from v0.0.11-beta by the default lean items and
+activations ahead (the same texts).
+
+The FITQ decode kernels against TensorFold and the encoder's quality against the public FITQ maps:
+[FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md).
+
+### Fixes
+- **A refused step inside a wide FFN phase was dropped.** In `ds41f_exl3_wide_ffn_phases`, the branches that sum a
+  chunk's routed and shared rows over the owner rings or the copy-engine rings (the default `--tp_wide_exchange`) set
+  their status directly instead of chaining it: a step that failed before them (the shared launches, the router's wide
+  select, the quantization or the routed launches) was logged and then overwritten, and the program was prepared
+  without its launches. Both branches now chain their call; a successful preparation emits the same launches as
+  before. `ds41f_split_overlap_program_test` refuses a wide program whose router table is misaligned on both rings.
+- **Test-only:** the full TC MoE card test's job fill checks its capacity before reading the next job (the debug
+  build's undefined-behaviour sanitizer stopped it past the table), and the image window test counts its encodes from
+  a restarted host work log (40 images' launches outgrow the log's 16,384 entries).
+
+### Upgrade from v0.0.11-beta
+Replace the executable. The model data, every map and descriptor and the storage profiles of v0.0.11-beta are
+unchanged, and its documented commands parse. The new defaults:
+- `--fitq_decode_lean_items=1` and `--fitq_decode_activate_ahead=1` on TP4_FITQ: the same bits.
+- Image requests: everything v0.0.11-beta accepted gives the same answer (up to eight images fill the ring from row 0
+  as before); requests it refused with 400 or 501 (the forms above, a ninth image, a chunked body, `cache_control`) are
+  now served. A client that relied on a refusal for any of them now gets an answer. v0.0.11-beta prepared every
+  image on its polling thread; v0.0.12-beta prepares them on four workers, and past 16 image requests in preparation
+  at once the next is 503 with `Retry-After`.
+- HTTP(S) image URLs: v0.0.11-beta refused them (`remote_image_url`); v0.0.12-beta downloads them by default, to
+  public destinations only, so the server makes outbound HTTP(S) requests for its clients through `/usr/bin/curl` and
+  `/usr/bin/getent`. `--image_download=0` keeps v0.0.11-beta's refusal; `--image_allow_private=1` admits local and
+  private destinations. Both knobs are new.
+
+### Limits
+- Beta software. The exact profile stays bounded to one session of 512 tokens. Vision is experimental.
+- **TP4_FITQ is R&D, opt-in and lossy**, with no exact recipe. On the v3 hybrid map it fits one session of 512K (with
+  `--wide_rows=1024`) or two of 256K, not 1M; its 50K prefill trails vLLM's on the same weights (Measured).
+- **The FITQ encoder does not yet beat the public v3 map** at equal bytes on KL or top-1 (it does on NLL):
+  [FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md).
+- **The FITQ decode call trails TensorFold's MoE step** at every row count and width except one row at K2.5 and
+  t2p5dt3, where it ties (one row at K2: 38.5 against 35.5 us; K3: 40.8 against 36.8):
+  [FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md#decode-kernels).
+- `prompt_cache_retention` and Messages `metadata` are still refused.
+- Carried from v0.0.11-beta: PP5_A4NX and TP4_A4NX's hybrid maps are lossy and opt-in; the EXL3 tile quantizer and
+  the A4NX tile search are libraries with their tests (no converter writes an EXL3 or A4NX map with them yet);
+  TP4_A4NX's 2.2 bpw map is lossy (93.89 % top-1 on the 435-case corpus) and has no exact recipe; PP5's fast tier is
+  lossy; auto-batching runs the command again once; `--prefill_order=4` applies only with the TP4_EXL3 and TP4_A4NX
+  BATCH recipe; the 2.68 bpw EXL3 map serves only on `--exl3_unrated_map=1`; TP4_PRO serves at most 6 sessions and
+  1.5M session tokens; 18 static-analysis findings known since v0.0.8-alpha remain in the quality-check programs under
+  `tests/check_cases/quality/`.
+
+### Known debts (for v0.0.13)
+- TP4_FITQ at 1M: balance the expert blocks over the ranks and move rank 0's embedding, head or draft.
+- The FITQ decode glue (operands, activation and combine) and the gate/up main loop against TensorFold, and the
+  encoder's equal-byte map against v3 (the plans in FITQ_STATUS.md).
+- Carried from v0.0.11-beta: `anemone generate`'s exit status after a device error; TP4_PRO's fault when card 0 keeps
+  under about 1 GiB after the arenas; BATCH's limit of 8 sessions; the auto-batching's forked fit and second start; a
+  BATCH-only knob refused without `--concurrency=multiple`; the fixed draft block; PP5's fast tier's unmeasured rows;
+  the PR layout's own golden capture; a stale `ANEMONE_CONCURRENCY_AUTO`; and the items carried before.
+
+### Release check
+The release executable (SHA-256 `1cdf50c68c9b8968d7c9e523b40ecb47f4066f712a3757c463218a06fd8d485e`, source
+`8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52`, which prints `Anemone v0.0.12-beta`) was checked on the reference machine
+before the tag, on 12 December 2026. The card shares in debug and profile and the compute-sanitizer pairs ran on the
+candidate before the review's fixes (SHA-256 prefix bdb5b5aa, source `fa063653`). The changes since touch the server,
+the image input, the option table and its generated knob catalogue (`--image_download`), their tests, the tools' knob
+catalogue, the REUSE metadata, the documentation and the model-less build's warnings (`make no_models` leaves
+`-Wnull-dereference` out; every other build's command lines are unchanged, and the release executable is the same file):
+no kernel, model, runtime or loader source. Because the option table lies outside the server and image code, the card
+tests' release share was run again after that change (source `1a1b14f6`; the release source after it changes only the
+model-less build's flags, and a dry run of the release, debug, profile and thread builds, the encoders and the card
+tests prints the same commands at both). Every other row ran on the release executable or its build tree.
+- **CPU:** every part of `make check` at the release source with the release documentation passed: host tests 196 of
+  196 in the release, debug, thread and profile builds; the header check, 318 headers in each of three builds; cppcheck
+  and clang-tidy 0 findings; the python tests, the FITQ calibration and allocation tests among them. No tracked file
+  changed. The image decoders under libFuzzer with the address and undefined-behavior sanitizers: four corpora (JPEG,
+  PNG, WebP, other) of 1,000,000 runs each, no finding.
+- **Repro:** a clean `make release` of a `git archive` export of the release source (`env -i`, an empty `HOME`, no
+  visible GPU) gives the SHA-256 above: 127 CUDA modules, no warning.
+- **Server profiles:** the release executable parses the release's SERVER_PROFILE_COMMANDS.json, 8 of 8: the five
+  arrays without data paths and three with their maps (EXL3 balanced, TP4_A4NX balanced and the EXL3 guard).
+- **Card tests:** the release build's share of `make card_tests` at source `1a1b14f6`, 77 of 77 programs exit 0. On the
+  candidate before the review's fixes: the release share (77 of 77 programs exit 0), the profile share (77 of 77), the
+  debug share with address and undefined-behavior checking (77 of 77), and compute-sanitizer's memory check on 26 card
+  and program pairs (the image routing, index select, vision and vision merge tests on all five cards, the relaxed trunk
+  on the four CMPs, the TC MoE expert groups on two), 26 of 26 with no error.
+- **Live requests:** the release executable with production's launch arguments on its own port and a throwaway key, 78
+  of 78 checks: the six text prompts and an image prompt equal to v0.0.11-beta's at T=0; the image matrix with
+  `cache_control` on every message, part, tool and request (eleven images across the formats, six request forms, a
+  Responses tool output, an image history plain, chunked and streamed, eight images), its 21 answers equal to an earlier
+  build's without `cache_control`; nine, forty and a hundred images served, the health route answering within 0.104 s
+  throughout the forty; 257 images, HEIF, 16 MiB, a `file_id` source, a loopback URL and the documentation ranges
+  3fff::/20 and 2001:db8::/32 refused by name; bodies at and over the caps, chunked and malformed; two remote HTTPS
+  images (WebP and JPEG) downloaded and answered; text, history and forty-image requests through a TLS reverse proxy;
+  and Messages bodies with `--anthropic_messages=1`.
+- **README columns:** the PP5 and TP4_FITQ columns under Measured ran on the release executable in one lease, with
+  v0.0.11-beta's release executable in brackets (the same day, client and commands); the MIA texts are equal to
+  v0.0.11-beta's, 33 of 33 on PP5 and 33 of 33 on each TP4_FITQ serve. PP5 ran with production's launch arguments (6
+  sessions of 1M): one, four and eight streams, the 50K prefill and mixed load, and decode after 129K, 522K and a fresh
+  1,046,559-token prompt.
+- **Service start:** started as the reference machine's service starts it (its wrapper and launch arguments, the lease
+  holding the cards): ready in 25 s, then health, models, a text, an image and four concurrent text requests at the
+  server's sampling (T=1, top_p=1), each 200, and a clean stop. Fraser's bench (10 runs, T=0, thinking off, 2,048
+  tokens, one stream, a fresh nonce each run) at 524,288 tokens: median 175.3 tok/s (5.70 ms a token), best 181.7, first
+  token 1,345 ms, 38.5 steps a second; v0.0.11-beta's release executable in the same lease 179.7 tok/s (5.57 ms), best
+  187.3, 1,349 ms, 38.3 steps a second. The medians differ by draft acceptance on the fresh prompts (4.56 against 4.72
+  tokens a step).
+
 ## v0.0.11-beta
 
 Anemone v0.0.11-beta adds an exact one-pass top-k sampler, with which sampling at top_k=20 decodes at the top_k=0 rate

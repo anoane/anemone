@@ -8,7 +8,7 @@ static const struct knob_help cli_knobs[] = {
 	{ "--version",
 	  "  values: standalone flag\n"
 	  "  default: absent\n"
-	  "  meaning: Print v0.0.11-beta, author attribution and the existing license identifier, then "
+	  "  meaning: Print v0.0.12-beta, author attribution and the existing license identifier, then "
 	  "exit without loading a model.\n"
 	  "  commands: standalone\n"
 	  "  placement/recipe: no model, weights or cards\n"
@@ -2742,10 +2742,35 @@ static const struct knob_help cli_knobs[] = {
 	  "not bound hardware drift. 1M readiness fails before token0. Manual/default0/HOLD; no active "
 	  "axes, default or legacy-speed parity. Full window exit1 remains separate from completed306 "
 	  "leaves (R&D log, 5 Nov 2026 13:10,13:28; results/gxc38v4/small_copy_report.json).\n" },
+	{ "--image_allow_private",
+	  "  values: 0 or 1\n"
+	  "  default: 0\n"
+	  "  meaning: Allow private and loopback HTTP(S) image destinations.\n"
+	  "  commands: serve\n"
+	  "  placement/recipe: All admitted serving recipes\n"
+	  "  exactness: No change to model arithmetic\n"
+	  "  gates: Explicit operator opt-in only\n"
+	  "  interactions: Category, exactness, concurrency and focus all leave this policy off. Redirects"
+	  " use the same policy as the first URL.\n"
+	  "  measured effect/source: Host admission policy in source/engine/input/image/image_fetch.c. No "
+	  "speed claim.\n" },
+	{ "--image_download",
+	  "  values: 0 or 1\n"
+	  "  default: 1\n"
+	  "  meaning: Fetch HTTP(S) image URLs (public destinations unless --image_allow_private=1) "
+	  "through /usr/bin/getent and /usr/bin/curl; 0 refuses them as v0.0.11-beta did "
+	  "(remote_image_url).\n"
+	  "  commands: serve\n"
+	  "  placement/recipe: All admitted serving recipes\n"
+	  "  exactness: No change to model arithmetic\n"
+	  "  gates: Operator policy\n"
+	  "  interactions: Category, exactness, concurrency and focus all leave this policy on.\n"
+	  "  measured effect/source: Host admission policy in source/engine/server/server.c and "
+	  "source/engine/input/image/image_fetch.c. No speed claim.\n" },
 	{ "--anthropic_messages",
 	  "  values: 0 or 1\n"
 	  "  default: 0\n"
-	  "  meaning: Enable the bounded Anthropic Messages text and client-tool endpoint.\n"
+	  "  meaning: Enable the bounded Anthropic Messages text, image and client-tool endpoint.\n"
 	  "  commands: serve\n"
 	  "  placement/recipe: All otherwise admitted serving recipes\n"
 	  "  exactness: Protocol adapter; no arithmetic selection or exactness qualification\n"

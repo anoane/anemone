@@ -103,6 +103,9 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.fitq_two_blocks = exl3 && ds41f_fitq_decode_two_blocks != 0,
 		.fitq_pointer_passes = exl3 &&
 				       ds41f_fitq_decode_pointer_passes != 0,
+		.fitq_lean_items = exl3 && ds41f_fitq_decode_lean_items != 0,
+		.fitq_activate_ahead = exl3 &&
+				       ds41f_fitq_decode_activate_ahead != 0,
 		.a4nx_pointer_steps = exl3 &&
 				      ds41f_a4nx_decode_pointer_steps != 0,
 		.fitq_shared_rows = exl3 && ds41f_fitq_shared_operand_rows != 0,

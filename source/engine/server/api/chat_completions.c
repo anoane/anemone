@@ -119,6 +119,7 @@ enum member {
 	MEMBER_SESSION_ID,
 	MEMBER_CONVERSATION_ID,
 	MEMBER_USER_ID,
+	MEMBER_CACHE_CONTROL, /* ignored, as on parts, messages and tools */
 	MEMBER_COUNT
 };
 static const char *const member_names[MEMBER_COUNT] = { "model",
@@ -150,7 +151,8 @@ static const char *const member_names[MEMBER_COUNT] = { "model",
 							"safety_identifier",
 							"session_id",
 							"conversation_id",
-							"user_id" };
+							"user_id",
+							"cache_control" };
 static const char *const legacy_function_names[] = {"functions", "function_call"};
 /* The API's level words, in enum model_prompt_effort_level's order: the format gives each its effort. */
 static const char *const effort_names[] = {"none", "off", "minimal", "low", "medium", "high", "xhigh", "max"};
@@ -218,56 +220,50 @@ static bool is_null(struct json_value value)
 }
 
 /* Scan source objects without decoding images; all count and byte limits precede any image work. */
-static void image_part_read(struct reading *reading, struct json_value key, struct json_value source)
+static void image_part_read(struct reading *reading, struct json_value key,
+			    struct chat_image_source source)
 {
-    struct json_value url = source, member = {0}, value = {0};
-    if (source.text != NULL && source.text[source.begin] == '{') {
-        url = (struct json_value){0};
-	for (size_t cursor = source.begin;
-	     json_next(source, &cursor, &member, &value);) {
-		if (json_string_is(&reading->scratch, member, "url")) {
-			url = value;
-		} else if (!json_string_is(&reading->scratch, member,
-					   "detail") &&
-			   !is_null(value)) {
-			refuse(reading, BAD_REQUEST,
-			       "image_url supports only url and detail",
-			       member);
+	if (source.url_end == 0) {
+		refuse(reading, BAD_REQUEST,
+		       source.refusal != NULL ?
+			       source.refusal :
+			       "expected an image URL, or a base64 image source with its data",
+		       key);
+		if (reading->refusal->code == NULL)
+			reading->refusal->code = CHAT_IMAGE_URL_INVALID;
+		return;
+	}
+	const struct json_value url = { key.text, source.url_begin,
+					source.url_end };
+	if (reading->request->image_count == IMAGE_MAX_IMAGES) {
+		refuse(reading, BAD_REQUEST,
+		       "the request carries more than 256 images (IMAGE_MAX_IMAGES)",
+		       key);
+		if (reading->refusal->code == NULL) {
+			reading->refusal->code = CHAT_IMAGE_COUNT_LIMIT;
 		}
+		return;
 	}
-    }
-    if (url.text == NULL || url.text[url.begin] != '"') {
-        refuse(reading, BAD_REQUEST, "image_url has a string URL", key);
-        if (reading->refusal->code == NULL) {
-		reading->refusal->code = CHAT_IMAGE_URL_INVALID;
+	const size_t mark = reading->scratch.used;
+	const struct json_bytes bytes = json_unescape(&reading->scratch, url);
+	size_t decoded_bytes = 0;
+	struct image_refusal refusal = { 0 };
+	const uint32_t status = chat_image_source_decode(
+		bytes.data, bytes.count, source.raw_base64, NULL, 0,
+		&decoded_bytes, &refusal);
+	reading->scratch.used = mark;
+	if (status != 0) {
+		refuse(reading,
+		       refusal.internal ? HTTP_SERVER_ERROR : HTTP_BAD_REQUEST,
+		       refusal.message, key);
+		if (reading->refusal->code == NULL) {
+			reading->refusal->code = refusal.code;
+		}
+	} else {
+		reading->request->image_count++;
+		if (!decoded_bytes)
+			reading->request->remote_images = true;
 	}
-        return;
-    }
-    if (reading->request->image_count == IMAGE_MAX_IMAGES) {
-	    refuse(reading, BAD_REQUEST,
-		   "the request exceeds ANEMONE_IMAGE_MAX_IMAGES", key);
-	    if (reading->refusal->code == NULL) {
-		    reading->refusal->code = CHAT_IMAGE_COUNT_LIMIT;
-	    }
-	    return;
-    }
-    const size_t mark = reading->scratch.used;
-    const struct json_bytes bytes = json_unescape(&reading->scratch, url);
-    size_t decoded_bytes = 0;
-    struct image_refusal refusal = { 0 };
-    const uint32_t status = chat_image_url_decode(bytes.data, bytes.count, NULL,
-						  0, &decoded_bytes, &refusal);
-    reading->scratch.used = mark;
-    if (status != 0) {
-	    refuse(reading,
-		   refusal.internal ? HTTP_SERVER_ERROR : HTTP_BAD_REQUEST,
-		   refusal.message, key);
-	    if (reading->refusal->code == NULL) {
-		    reading->refusal->code = refusal.code;
-	    }
-    } else {
-        reading->request->image_count++;
-    }
 }
 
 static void parts_read(struct reading *reading, struct json_value key, struct json_value parts, bool images_allowed)
@@ -275,7 +271,8 @@ static void parts_read(struct reading *reading, struct json_value key, struct js
     struct json_value part = {0}, part_key = {0}, value = {0};
     for (size_t cursor = parts.begin; reading->refusal->status == 0 &&
 				      json_next(parts, &cursor, NULL, &part);) {
-	    struct json_value type = { 0 }, source = { 0 };
+	    struct json_value type = { 0 };
+	    struct chat_image_source source = { 0 };
 	    if (part.text[part.begin] != '{') {
 		    refuse(reading, BAD_REQUEST, "a content part is an object",
 			   key);
@@ -283,23 +280,12 @@ static void parts_read(struct reading *reading, struct json_value key, struct js
 	    }
 	    for (size_t inner = part.begin;
 		 json_next(part, &inner, &part_key, &value);) {
+		    /* cache_control, detail and other hints are ignored: cache lifetime is server managed */
 		    if (json_string_is(&reading->scratch, part_key, "type")) {
 			    type = value;
-		    } else if (json_string_is(&reading->scratch, part_key,
-					      "image_url")) {
-			    source = value;
-		    } else if (json_string_is(&reading->scratch, part_key,
-					      "cache_control") &&
-			       !is_null(value)) {
-			    refuse(reading, BAD_REQUEST,
-				   "content cache_control is not supported: cache lifetime is server managed",
-				   part_key);
 		    }
 	    }
-	    if (reading->refusal->status != 0) {
-		    return;
-	    }
-	    if (json_string_is(&reading->scratch, type, "image_url")) {
+	    if (chat_image_part_read(&reading->scratch, part, type, &source)) {
 		    if (!images_allowed) {
 			    refuse(reading, BAD_REQUEST,
 				   "images are allowed only in user messages and tool results",
@@ -311,16 +297,18 @@ static void parts_read(struct reading *reading, struct json_value key, struct js
 		    } else {
 			    image_part_read(reading, key, source);
 		    }
-	    } else if (!json_string_is(&reading->scratch, type, "text")) {
+	    } else if (!json_string_is(&reading->scratch, type, "text") &&
+		       !json_string_is(&reading->scratch, type, "input_text")) {
 		    refuse(reading, BAD_REQUEST,
-			   "a content part is text or image_url", key);
+			   "expected a text or image content part", key);
 	    }
     }
 }
 
 static void messages_read(struct reading *reading, struct json_value key, struct json_value messages)
 {
-    static const char *const known[] = {"role", "content", "reasoning_content", "name", "tool_calls", "tool_call_id"};
+    static const char *const known[] = {"role",	  "content",	  "reasoning_content", "name",
+					    "tool_calls", "tool_call_id", "cache_control"};
     static const char *const roles[] = {"system", "developer", "user", "assistant", "tool"};
     struct json_value message = {0}, member = {0}, value = {0};
     uint32_t message_count = 0;
@@ -450,12 +438,6 @@ static void tools_read(struct reading *reading, struct json_value key, struct js
 			!json_string_is(&reading->scratch, value, "function")) {
 			    refuse(reading, BAD_REQUEST,
 				   "tools supports function tools only", key);
-		    } else if (json_string_is(&reading->scratch, member,
-					      "cache_control") &&
-			       !is_null(value)) {
-			    refuse(reading, BAD_REQUEST,
-				   "tools cache_control is not supported: cache lifetime is server managed",
-				   key);
 		    } else if (json_string_is(&reading->scratch, member,
 					      "function") &&
 			       value.text[value.begin] == '{') {

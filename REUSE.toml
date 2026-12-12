@@ -24,6 +24,18 @@ precedence = "override"
 SPDX-FileCopyrightText = "The Linux kernel contributors"
 SPDX-License-Identifier = "GPL-2.0-only"
 
+# RFC 6386's fixed VP8 tables (sections 11.5, 13.4, 13.5 and 14.1: mode, coefficient-update and default token
+# probabilities, quantizer steps), code components of an RFC of that era under the Simplified BSD License; the
+# decoder's code is the project's.
+[[annotations]]
+path = "source/engine/input/image/image_vp8.c"
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+  "2026 Fabiano Anemone <fabiano.anemone@gmail.com>",
+  "IETF Trust and the persons identified as the document authors (RFC 6386's tables)",
+]
+SPDX-License-Identifier = "AGPL-3.0-or-later AND BSD-2-Clause"
+
 # FITQ 1.0's conformance vectors (FORMAT.md 6.8 of github.com/Morrowmake/fitq @ ab9047bd): the expected numbers and
 # short-ring words the test holds are the specification's; the test's code is the project's.
 [[annotations]]

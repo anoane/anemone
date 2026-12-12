@@ -92,6 +92,12 @@
  * Failed downloads fail load and retain unfinished staging until card close. */
 #define DS41F_MOE_ROWS_CAPACITY \
 	65536u /* DIAG_MOE_ROWS: a card's row slots (without :slots), a 64K-token prompt's, shared by its layers */
+#define DS41F_EXL3_WIDTH_PAIRS \
+	2u /* a mixed-width layer's (gate and up, down) width pairs: expert 0's and a second */
+#define DS41F_WORD_BITS 64u /* an expert mask's word */
+/* a layer's expert mask, a bit an expert */
+#define DS41F_EXPERT_WORDS \
+	((DS41F_EXPERTS + DS41F_WORD_BITS - 1u) / DS41F_WORD_BITS)
 /* A card: per walk layer the offsets of what ds41f_plan.h's contract lists, the expert table first. */
 struct ds41f_card {
 	uint64_t array_offset[DS41F_ARRAY_COUNT];
@@ -179,6 +185,11 @@ struct ds41f_plan {
 					is at another width, a split layer) */
 	uint32_t exl3_codebook
 		[DS41F_WALK_LAYERS]; /* of an EXL3 layer: enum exl3_codebook (mul1 0, A4NX 1, FITQ 2) */
+	/* a mixed-width EXL3 layer: the second (gate and up, down) width pair its experts hold (expert 0's is
+	 * exl3_bits and exl3_down_bits), zero for a layer of one pair, and the experts that hold it, a bit an expert */
+	uint32_t exl3_second_bits[DS41F_WALK_LAYERS];
+	uint32_t exl3_second_down_bits[DS41F_WALK_LAYERS];
+	uint64_t exl3_second_experts[DS41F_WALK_LAYERS][DS41F_EXPERT_WORDS];
 	/* a hybrid map's original-format layer on TP4_EXL3's BF16 recipe (exl3_all_targets): its trunk products read
 	 * BF16 rows as an EXL3 layer's (ds41f_bf16_rows_layer), its routed experts the original ones, sharded as the
 	 * shared expert's */
@@ -215,6 +226,45 @@ static inline bool ds41f_bf16_rows_layer(const struct ds41f_plan *plan,
 					 uint32_t layer)
 {
 	return plan->exl3_bits[layer] != 0 || plan->original_bf16[layer];
+}
+
+/* An expert of a mixed-width layer that holds its second width pair */
+static inline bool ds41f_exl3_second_expert(const struct ds41f_plan *plan,
+					    uint32_t layer, uint32_t expert)
+{
+	return (plan->exl3_second_experts[layer][expert / DS41F_WORD_BITS] >>
+		(expert % DS41F_WORD_BITS)) &
+	       1u;
+}
+
+/* The stored width of a width pair's matrices (DS41F_TENSOR_GATE, _UP or _DOWN): pair 0 expert 0's, 1 the second */
+static inline uint32_t ds41f_exl3_pair_bits(const struct ds41f_plan *plan,
+					    uint32_t layer, uint32_t pair,
+					    uint32_t matrix)
+{
+	return matrix == DS41F_TENSOR_DOWN ?
+		       (pair != 0 ? plan->exl3_second_down_bits[layer] :
+				    plan->exl3_down_bits[layer]) :
+		       (pair != 0 ? plan->exl3_second_bits[layer] :
+				    plan->exl3_bits[layer]);
+}
+
+/* The stored width of an EXL3 expert matrix (DS41F_TENSOR_GATE, _UP or _DOWN): its expert's pair's */
+static inline uint32_t ds41f_exl3_matrix_bits(const struct ds41f_plan *plan,
+					      uint32_t layer, uint32_t expert,
+					      uint32_t matrix)
+{
+	return ds41f_exl3_pair_bits(
+		plan, layer,
+		ds41f_exl3_second_expert(plan, layer, expert) ? 1u : 0u,
+		matrix);
+}
+
+/* A mixed-width layer: its experts in two (gate and up, down) width pairs */
+static inline bool ds41f_exl3_layer_mixed(const struct ds41f_plan *plan,
+					  uint32_t layer)
+{
+	return layer < DS41F_WALK_LAYERS && plan->exl3_second_bits[layer] != 0;
 }
 
 MUST_CHECK result_status

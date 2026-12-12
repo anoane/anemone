@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Image work belongs to the engine worker's prefill. Attach is load-only and never opens a card.
- * Begin borrows immutable request buffers until final TAKEN, resets the slot's typed spans, and
- * validates the complete request before any upload. Advance executes at most one encoder-layer
- * quantum, then returns so other sessions may decode. One image owns shared scratch until it ends.
- * Call only with no pipeline flights; BUSY means another slot owns scratch and changes no state.
+ * Begin borrows immutable request buffers until final TAKEN, resets the slot's typed spans and its window (none
+ * resident), and validates the complete request before any upload. Advance refills the slot's window (step_images.c)
+ * from position, the session's next row: at most one encoder-layer quantum a call, then it returns so other sessions
+ * may decode; finished once the window is complete and its record written. One image owns shared scratch until it
+ * ends. Call only with no pipeline flights; BUSY means another slot owns scratch (no image of this slot started).
+ * Short: whether the session's rows next .. next + rows - 1 reach an image not yet encoded (a refill is due); a row
+ * of an image outside the window is STEP_IMAGE_ABSENT, which the step refuses.
  * All driver waits retain its deadline and poison/quarantine rules. No allocation on advancement.
  * Attach receives logical card zero's selected arithmetic class, after the caller's native/emulation choice.
  * An absent tower (or a model without an encoder) is a no-op and performs no numerical-policy or device queries.
@@ -28,8 +31,15 @@ MUST_CHECK result_status step_images_begin(struct step_driver *driver,
 					   uint32_t slot,
 					   const struct chat_images *images);
 MUST_CHECK result_status step_images_advance(struct step_driver *driver,
-					     uint32_t slot, bool *finished_out);
+					     uint32_t slot, uint32_t position,
+					     bool *finished_out);
+bool step_images_short(const struct step_driver *driver, uint32_t slot,
+		       uint32_t next, uint32_t rows);
 void step_images_cancel(struct step_driver *driver, uint32_t slot);
+/* A session position's kind: text, a row of a resident image, or of one outside the window */
+enum step_image_row { STEP_IMAGE_TEXT, STEP_IMAGE_RESIDENT, STEP_IMAGE_ABSENT };
+enum step_image_row step_image_row(const struct step_driver *driver,
+				   uint32_t slot, uint32_t position);
 bool step_image_position(const struct step_driver *driver, uint32_t slot,
 			 uint32_t position);
 void step_images_free(struct step_driver *driver, bool staging_is_read);

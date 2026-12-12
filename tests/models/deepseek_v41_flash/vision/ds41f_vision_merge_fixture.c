@@ -100,8 +100,7 @@ bool ds41f_test_vision_merge_fixture_prepare(
 			fixture.model_encoded[image] = take(&next, row_bytes);
 		}
 		fixture.embeddings = take(
-			&next, (uint64_t)DS41F_VISION_MAXIMUM_IMAGES *
-				       DS41F_VISION_MAXIMUM_TOKENS * row_bytes);
+			&next, (uint64_t)DS41F_VISION_SESSION_ROWS * row_bytes);
 		fixture.metadata =
 			take(&next, DS41F_VISION_SESSION_METADATA_BYTES);
 		fixture.step =
@@ -208,7 +207,8 @@ void ds41f_test_vision_merge_fixture_fill(
 			.token_begin = MERGE_MODEL_FIRST_POSITION +
 				       image * MERGE_MODEL_SPAN_TOKENS,
 			.token_count = MERGE_MODEL_SPAN_TOKENS,
-			.embedding_row = image * DS41F_VISION_MAXIMUM_TOKENS
+			.embedding_row =
+				(uint16_t)(image * DS41F_VISION_MAXIMUM_TOKENS)
 		};
 	}
 	memset(arena + fixture->metadata.byte_offset, 0,

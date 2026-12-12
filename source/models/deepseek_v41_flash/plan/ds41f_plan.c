@@ -501,6 +501,29 @@ uint32_t ds41f_original_tail(const struct pack_record *pack)
 	return tail;
 }
 
+/* An EXL3 expert matrix stored at another width than expert 0's (a mixed-width map, TP4's alone): refused by name */
+static bool expert_width_mixed(const struct pack_record *pack,
+			       const char *prefix, uint32_t matrix,
+			       const struct pack_tensor *zero)
+{
+	char name[DS41F_NAME_CAPACITY];
+	const int length = snprintf(name, sizeof(name), "%s%s", prefix,
+				    ds41f_expert_rules[matrix].name);
+	const uint32_t found =
+		zero != NULL && length > 0 && length < DS41F_NAME_CAPACITY ?
+			pack_find_tensor(pack, name, (uint32_t)length) :
+			PACK_NOT_FOUND;
+	if (found == PACK_NOT_FOUND ||
+	    pack_tensors_of(pack)[found].bits_per_weight ==
+		    zero->bits_per_weight)
+		return false;
+	LOG_ERROR("%s: EXL3 width %" PRIu32 ", expert 0's %" PRIu32
+		  ": a mixed-width layer is not served by this GPU split",
+		  name, pack_tensors_of(pack)[found].bits_per_weight,
+		  zero->bits_per_weight);
+	return true;
+}
+
 /* The routed experts of a walk layer, before the cards are laid out: the entries of its expert table, those on its
  * card spanning plan->experts, those in host memory numbered by tag behind the slots at the end of the card's weights.
  * A draft stage's lie on its card: the draft runs no expert pause. */
@@ -574,6 +597,10 @@ MUST_CHECK static result_status experts_place(const struct pack_record *pack,
 			       expert);
 		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
 		     matrix++) {
+			if (plan->exl3_bits[layer] != 0 &&
+			    expert_width_mixed(pack, prefix, matrix,
+					       expert_zero[matrix]))
+				return STATUS_UNSUPPORTED;
 			const result_status status =
 				tensor_place(pack, layout, prefix,
 					     &rules[matrix], &places[matrix]);

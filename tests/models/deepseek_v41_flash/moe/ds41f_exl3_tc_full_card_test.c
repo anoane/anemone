@@ -223,7 +223,7 @@ static void jobs_fill(struct expert_job_record *jobs, uint32_t capacity,
 				picks[pair].route_weight;
 			at->row_count++;
 		}
-		if (jobs[job].row_count != 0)
+		if (job < capacity && jobs[job].row_count != 0)
 			job++;
 	}
 }
@@ -413,6 +413,7 @@ static bool case_run(struct test_linear_card *card,
 				EXL3_TC_FRAGMENT_ORDER,
 				0,
 				0,
+				0,
 				0
 			};
 			counts[call] = EXL3_TC_LAUNCHES;
@@ -445,7 +446,7 @@ static bool case_run(struct test_linear_card *card,
 					(struct exl3_tc_entries){
 						EXL3_CODEBOOK_A4NX,
 						EXL3_TC_FORM_F16, 0,
-						EXL3_TC_FRAGMENT_ORDER, 0, 0,
+						EXL3_TC_FRAGMENT_ORDER, 0, 0, 0,
 						0 },
 					EXL3_TCP_DEFAULT_FORM,
 					&exl3_moe_geometry,

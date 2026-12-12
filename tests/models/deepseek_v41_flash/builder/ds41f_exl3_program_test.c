@@ -2085,5 +2085,21 @@ int main(void)
 		check_draft_layers(hybrid, STEP_WIDE_LEAST_ROWS, true, true);
 	}
 	pack_close(hybrid);
+	/* the mixed-width map (FITQ, layers 2 and 3 of two width pairs: ds41f_mixed_width_test): the same thin, wide,
+	 * full and BATCH programs on the TC MoE with its shared experts' branches */
+	struct pack_record *mixed = NULL;
+	const struct ds41f_test_model_v41_change mixed_change = {
+		.kind = DS41F_TEST_MODEL_V41_CHANGE_MIXED,
+		.value = DS41F_TEST_MIXED_TWO_PAIRS
+	};
+	const result_status mixed_opened =
+		ds41f_test_model_v41_draft_pack_open(mixed_change, &mixed);
+	expect(mixed_opened == STATUS_OK,
+	       "the mixed-width map's fixture opens");
+	if (mixed_opened == STATUS_OK) {
+		check_draft_layers(mixed, STEP_WIDE_LEAST_ROWS, false, true);
+		check_draft_layers(mixed, STEP_WIDE_LEAST_ROWS, true, true);
+	}
+	pack_close(mixed);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

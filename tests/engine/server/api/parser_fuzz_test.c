@@ -20,11 +20,39 @@
 #define FUZZ_SCRATCH_SLACK 4096u
 #define FUZZ_REASONING_EFFORT 50u
 #define FUZZ_PATH_BYTES 4096u
+#define FUZZ_CHUNK_PIECES 7u /* the most bytes of a piece of a chunked body */
+#define FUZZ_CHUNK_MOST_BYTES \
+	1024u /* a chunked body's cap: small enough to reach 413 */
 #define FUZZ_STABLE_TURNS_BIT 2u /* input bits that pick template options */
 #define FUZZ_KEEPS_THINKING_BIT 4u
 #ifndef PARSER_FUZZ_TARGET
 #define PARSER_FUZZ_TARGET FUZZ_HTTP
 #endif
+
+/* A chunked body's decoding, in place: whole, or in pieces of 1 to FUZZ_CHUNK_PIECES bytes each received where the
+ * decoded bytes end (as server.c reads them) */
+static uint32_t chunked_decoded(struct server_head *head, char *body,
+				const char *raw, size_t count, bool pieces)
+{
+	size_t taken = 0;
+	uint32_t status = 0;
+	while (status == 0 && taken < count &&
+	       !server_body_whole(head, (size_t)head->body_byte_count)) {
+		const size_t piece =
+			!pieces ? count - taken :
+				  1u + (size_t)(unsigned char)raw[taken] %
+						  FUZZ_CHUNK_PIECES;
+		const size_t length = piece < count - taken ? piece :
+							      count - taken;
+		/* the piece arrives right after the decoded bytes */
+		memmove(body + head->body_byte_count, raw + taken, length);
+		status = server_chunked_read(head, body,
+					     body + head->body_byte_count,
+					     length, FUZZ_CHUNK_MOST_BYTES);
+		taken += length;
+	}
+	return status;
+}
 
 static void test_http(const char *bytes, size_t count)
 {
@@ -35,9 +63,42 @@ static void test_http(const char *bytes, size_t count)
 	if (complete && (head.head_byte_count > count ||
 			 head.head_byte_count > SERVER_MOST_HEAD_BYTES ||
 			 head.key_begin > head.key_end ||
-			 head.key_end > head.head_byte_count)) {
+			 head.key_end > head.head_byte_count ||
+			 (head.refusal == 0 && head.is_chunked &&
+			  head.body_byte_count != 0))) {
 		abort();
 	}
+	if (!complete || head.refusal != 0 || !head.is_chunked)
+		return;
+	/* a chunked body decodes to the same bytes and verdict whole and in pieces, within its cap */
+	const size_t body_count = count - head.head_byte_count;
+	char *const whole = malloc(body_count + 1u), *const split = malloc(
+							     body_count + 1u);
+	struct server_head whole_head = head, split_head = head;
+	const uint32_t whole_status =
+		whole == NULL ? 0 :
+				chunked_decoded(&whole_head, whole,
+						bytes + head.head_byte_count,
+						body_count, false);
+	const uint32_t split_status =
+		split == NULL ? 0 :
+				chunked_decoded(&split_head, split,
+						bytes + head.head_byte_count,
+						body_count, true);
+	const bool differs =
+		whole != NULL && split != NULL &&
+		(whole_status != split_status ||
+		 (whole_status == 0 &&
+		  (whole_head.body_byte_count != split_head.body_byte_count ||
+		   whole_head.chunk_phase != split_head.chunk_phase ||
+		   memcmp(whole, split, (size_t)whole_head.body_byte_count) !=
+			   0)) ||
+		 whole_head.body_byte_count > FUZZ_CHUNK_MOST_BYTES ||
+		 whole_head.body_byte_count > body_count);
+	free(whole);
+	free(split);
+	if (differs)
+		abort();
 }
 
 static void test_chat(const char *bytes, size_t count)

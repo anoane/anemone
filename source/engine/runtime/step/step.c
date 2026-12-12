@@ -309,8 +309,11 @@ static uint32_t first_wrong_row(struct step_driver *driver,
 		    position >= limits->context_token_limit ||
 		    step_row->token_id < 0 ||
 		    (step_row->flags & ~(uint32_t)STEP_ROW_FLAGS) != 0 ||
-		    (((step_row->flags & STEP_ROW_IMAGE) != 0) !=
-		     step_image_position(driver, slot, position)) ||
+		    /* an image's row only while its embeddings are resident */
+		    step_image_row(driver, slot, position) !=
+			    ((step_row->flags & STEP_ROW_IMAGE) != 0 ?
+				     STEP_IMAGE_RESIDENT :
+				     STEP_IMAGE_TEXT) ||
 		    ((step_row->flags & STEP_ROW_IMAGE) != 0 &&
 		     (uint32_t)step_row->token_id !=
 			     driver->model.image_token_id) ||

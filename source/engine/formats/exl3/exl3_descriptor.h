@@ -83,6 +83,8 @@ struct exl3_established_pack {
  * the prefill form's cone layers from cone_first_layer (its kernels skip a row's cone relative to it) to layers - 1. */
 struct exl3_moe_geometry {
 	const char *tc_module;
+	/* the decode form's operands of pass EXL3_TC_KEEP_PAIRS (their _k entries); NULL: none */
+	const char *tc_keep_module;
 	const char *tcp_module;
 	uint32_t hidden, routes_per_row, most_pairs, experts, route_experts;
 	uint32_t wide_slice, narrow_slice;

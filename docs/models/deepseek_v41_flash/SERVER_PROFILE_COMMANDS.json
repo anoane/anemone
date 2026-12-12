@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "source_commit": "8c2ea295124957f6f73c74ac45b0e001a61a1a95",
-  "release": "v0.0.11-beta",
-  "binary_sha256": "162a65eab0ef457fc224db42ffcc020041c2b6ab1e11a14992fd18323ed866ac",
-  "parser_helper_sha256": "162a65eab0ef457fc224db42ffcc020041c2b6ab1e11a14992fd18323ed866ac",
+  "source_commit": "8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52",
+  "release": "v0.0.12-beta",
+  "binary_sha256": "1cdf50c68c9b8968d7c9e523b40ecb47f4066f712a3757c463218a06fd8d485e",
+  "parser_helper_sha256": "1cdf50c68c9b8968d7c9e523b40ecb47f4066f712a3757c463218a06fd8d485e",
   "scope": "Real axis resolver/parser checks only. At source_commit, the release executable itself ran them (binary_sha256; parser_helper_sha256 names the same file, as no separate helper was used): each profile's argv, with its environment, argv[0] replaced and both data paths nonexistent, and the two EXL3 arrays again with a prepared 2.9 bpw map and the TP4_A4NX array with a prepared A4NX map, parsed (parser_exit 0; a refused parse exits 2) and stopped with exit 1 at the first front-end step, \"open the tables and the socket\", before any model, GPU backend, socket or server start. The smoke_requests of the four earlier profiles last ran against servers at source 6b9e276 (SERVER_PROFILES.md); a4nx_balanced's are not yet run as smoke requests; GPU health/request execution is recorded separately in the comparison matrix.",
   "transport_adaptation": "Replace argv[0] and the two trailing data paths for the chosen install; the map's embedded absolute source paths must remain valid. Record transport substitutions, preserve numerical flags, and validate target backend card ordering before launching. No authentication/key-file input is included.",
   "base_url": "http://127.0.0.1:8321",

@@ -2,7 +2,37 @@
 # Validation and evidence boundaries
 
 The reference platform is Linux x86-64, CUDA 13.5 V13.5.37, GCC 14.2.0 and GNU Make 4.4.1. The engine targets the GPU
-configurations in [README](../README.md). The v0.0.11-beta release executable, built from source
+configurations in [README](../README.md). The v0.0.12-beta release executable, built from source
+`8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52`, has SHA256:
+
+```text
+1cdf50c68c9b8968d7c9e523b40ecb47f4066f712a3757c463218a06fd8d485e
+```
+
+A fresh checkout of that source runs the [BUILD.md](../BUILD.md) commands and every part of `make check` with an empty
+environment (`HOME` an empty folder) and no visible GPU. At the release source with the release documentation every
+part passed, and a clean `make release` of an export of the release source gives the SHA256 above. It compiles 127
+CUDA modules of the release kernel set (64 for sm_80 and 63 for sm_120a, no warning; v0.0.11-beta's 124, and the
+mixed-width layers' expert-group module for both classes and tensor-core keep-pairs module for sm_80) and runs 196
+native host programs in each of the four builds (v0.0.11-beta's 192, and the bitmap, VP8 and WebP image tests and the
+mixed-width test) and 954 header compilations (318 headers in the release, debug and profile builds; v0.0.11-beta's
+933); no tracked file changes. The card tests number 77 programs (v0.0.11-beta's 76, and the tensor-core MoE expert
+groups test). The encoders' libraries (`make encoders`) are not part of the release executable. Host tests use loopback
+fixtures; no model is loaded.
+
+The release executable's own checks are the release notes' Release check, each run on the release executable or its
+build tree on 12 December 2026: every part of `make check`, the same executable from a clean export of the source
+(equal), the server-profile parser check (8 of 8), the card tests' release share (77 of 77 programs exit 0; on the
+candidate before the review's fixes the release, profile and debug shares, 77 of 77 each, and 26 compute-sanitizer pairs
+with no error), the live request matrix (78 of 78), the service start and Fraser's bench. The README's v0.0.12-beta
+columns ran on the release executable, with v0.0.11-beta's release executable in brackets, measured the same day with
+the same client and commands; the MIA texts are equal to v0.0.11-beta's, 33 of 33 on PP5 and on each TP4_FITQ serve.
+Single long-context decode runs vary by up to about 20 % (each prompt carries a fresh nonce). The FITQ kernel and
+quality rows of the release notes and [FITQ_STATUS.md](models/deepseek_v41_flash/results/FITQ_STATUS.md) ran in R&D on
+builds of the release branch's development line (the kernel board on source `ea49bf6d`), each named there; they stand
+for the code they measured.
+
+The v0.0.11-beta record is kept as history. Its release executable, built from source
 `8c2ea295124957f6f73c74ac45b0e001a61a1a95`, has SHA256:
 
 ```text
@@ -211,7 +241,12 @@ empty HOME, private networking and no GPU device nodes. Host tests used private
 loopback fixtures; no model was loaded. The separate optional instrumentation
 audits use the source programs in `tools/check/`.
 
-v0.0.11-beta is published as one source snapshot commit, tagged `v0.0.11-beta`, on top of the v0.0.10-beta snapshot.
+v0.0.12-beta is published as one source snapshot commit, tagged `v0.0.12-beta`, on top of the v0.0.11-beta snapshot.
+Its tree is release source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` with this record and the other documentation
+changed (the release notes, README, BUILD, INSTALL, USAGE, the serving and FITQ pages and the parser-check data). The
+BUILD.md commands read none of these files, so a build of the snapshot gives the release executable above.
+
+v0.0.11-beta was published as one source snapshot commit, tagged `v0.0.11-beta`, on top of the v0.0.10-beta snapshot.
 Its tree is release source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` with this record and the other documentation
 changed. The BUILD.md commands read none of these files, so a build of the snapshot gives the release executable above.
 

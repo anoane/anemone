@@ -23,6 +23,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,12 +51,14 @@ _Static_assert(MODEL_PROMPT_MOST_IMAGES == IMAGE_MAX_IMAGES,
 #define KEY_CHARACTERS "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/="
 #define READ_PIECE_BYTES 65536u                     /* the most one recv asks for */
 #define DRAIN_BYTES 4096u
+#define CHUNK_SPARE_BYTES 64u /* a chunked body's framing read past a full buffer, a piece at a time */
 #define LISTEN_BACKLOG 64
 #define MILLISECONDS_PER_SECOND 1000.0
 #define NANOSECONDS_PER_SECOND 1e9
 #define IDENTIFIER_CAPACITY 48u
 #define CONNECTION_MOST_BYTES \
-	27248u /* v0.0.5-alpha's 27232 and two requests' formats: every place of the connection table is one */
+	27256u /* v0.0.5-alpha's 27232, two requests' formats and a chunked body's framing: every place of the
+		  connection table is one */
 #define CACHE_LEAST_SHARED_BYTES 256u              /* common template markers alone do not identify a conversation */
 #define CACHE_SHARED_FRACTION 2u                  /* a shared system prompt must cover at least half the request */
 #define STOP_POLL 0u                                /* the places of the poll array before the connections */
@@ -303,9 +306,133 @@ static void converted_erased(struct connection *connection)
 	byte_buffer_free(&connection->responses_input);
 }
 
+_Static_assert(SERVER_MOST_HEAD_BYTES <=
+		       BYTE_BUFFER_MOST_BYTES - CHAT_MOST_BODY_BYTES,
+	       "a request's head and body share one byte buffer");
+
+/* A worker owns a copy of the message spans: it downloads, decodes and preprocesses a request's images (the
+ * model's processor is pure); no image is decoded on the polling thread. Only the polling thread touches
+ * connection_index, started and tokens. IMAGE_WORKERS jobs run at once and the rest of IMAGE_JOBS wait, started in
+ * admission order as workers free. A disconnect drops a waiting job at once and a running one's index, so reuse of a
+ * connection never reuses a result. The tokenizer and queue remain on the poller. A job holds its messages copy, at
+ * most IMAGE_MAX_REQUEST_BYTES of originals and patches, and while it decodes one image, at most
+ * IMAGE_MAX_DECOMPRESSED_BYTES of planes and its RGB result. */
+#define IMAGE_POLL_SECONDS 0.005
+#define IMAGE_DOWNLOADS_OFF \
+	"image downloads are off on this server (--image_download=0); send the image as a data URL"
+struct image_job {
+	pthread_t thread;
+	uint64_t order;
+	uint32_t connection_index, token_count, source_count;
+	uint32_t *tokens;
+	bool started;
+	bool allow_private;
+	const struct image_processor *processor;
+	struct chat_image_source sources[IMAGE_MAX_IMAGES];
+	struct chat_images *images;
+	struct image_refusal refusal;
+	uint32_t status;
+	size_t message_bytes;
+	char messages[];
+};
+
+static void image_job_destroy(struct image_job *job)
+{
+	explicit_bzero(job->messages, job->message_bytes);
+	free(job->tokens);
+	chat_images_destroy(job->images);
+	free(job->images);
+	free(job);
+}
+
+static void *load_images(void *opaque)
+{
+	struct image_job *job = opaque;
+	job->status = chat_images_load(job->messages, job->message_bytes,
+				       job->sources, job->source_count,
+				       job->allow_private, job->images,
+				       &job->refusal);
+	if (job->status == 0)
+		job->status = chat_images_process(job->images, job->processor,
+						  &job->refusal);
+	return NULL;
+}
+
+static uint32_t image_jobs_running(const struct http_server *server)
+{
+	uint32_t running = 0;
+	for (uint32_t slot = 0; slot < IMAGE_JOBS; slot++)
+		running += server->image_jobs[slot] &&
+					   server->image_jobs[slot]->started ?
+				   1u :
+				   0u;
+	return running;
+}
+
+static bool image_job_run(struct image_job *job)
+{
+	job->started = pthread_create(&job->thread, NULL, load_images, job) ==
+		       0;
+	return job->started;
+}
+
+static uint32_t image_job_start(struct http_server *server, uint32_t index,
+				const char *messages, size_t size,
+				uint32_t count,
+				const struct chat_image_source *sources,
+				uint32_t tokens)
+{
+	uint32_t slot = 0;
+	while (slot < IMAGE_JOBS && server->image_jobs[slot])
+		slot++;
+	if (slot == IMAGE_JOBS)
+		return HTTP_UNAVAILABLE;
+	if (size > CHAT_MOST_BODY_BYTES || count > IMAGE_MAX_IMAGES ||
+	    tokens == 0)
+		return HTTP_SERVER_ERROR;
+	struct image_job *job = FAULT_POINT(server_memory) ?
+					NULL :
+					calloc(1, sizeof(*job) + size);
+	if (!job)
+		return HTTP_SERVER_ERROR;
+	job->images = calloc(1, sizeof(*job->images));
+	job->tokens = malloc((size_t)tokens * sizeof(*job->tokens));
+	if (!job->images || !job->tokens) {
+		image_job_destroy(job);
+		return HTTP_SERVER_ERROR;
+	}
+	job->connection_index = index;
+	job->message_bytes = size;
+	job->token_count = tokens;
+	job->source_count = count;
+	job->allow_private = server->image_allow_private;
+	job->processor = server->image_processor;
+	memcpy(job->messages, messages, size);
+	memcpy(job->sources, sources, count * sizeof(*sources));
+	memcpy(job->tokens, server->encoded, tokens * sizeof(*job->tokens));
+	job->order = server->image_jobs_admitted++;
+	if (image_jobs_running(server) < IMAGE_WORKERS && !image_job_run(job)) {
+		image_job_destroy(job);
+		return HTTP_SERVER_ERROR;
+	}
+	server->image_jobs[slot] = job;
+	server->connections[index].phase = PHASE_IMAGES;
+	return 0;
+}
+
 static void connection_close(struct http_server *server, uint32_t index)
 {
     struct connection *const connection = &server->connections[index];
+    if (connection->phase == PHASE_IMAGES)
+	    for (uint32_t slot = 0; slot < IMAGE_JOBS; slot++) {
+		    struct image_job *job = server->image_jobs[slot];
+		    if (job && job->connection_index == index && job->started) {
+			    job->connection_index = NO_CONNECTION;
+		    } else if (job && job->connection_index == index) {
+			    server->image_jobs[slot] = NULL;
+			    image_job_destroy(job);
+		    }
+	    }
     if (server->metrics.enabled)
 	    server_metrics_http_done(server, connection, monotonic_seconds());
     server_stats_disconnected(server, connection, monotonic_seconds());
@@ -734,155 +861,35 @@ request_cache(struct http_server *server, size_t prompt_bytes,
 		   NULL;
 }
 
-/* A chat request whose body is whole: refused, or encoded into the queue, and the queue's first submitted if no
- * command runs. False when the connection is to be closed. */
-static bool chat_answered(struct http_server *server,
-			  struct connection *connection, uint32_t index,
-			  double now)
+static bool finish_chat(struct http_server *server,
+			struct connection *connection, uint32_t index,
+			double now, struct chat_refusal refusal,
+			result_status rendered, result_status encoded,
+			uint32_t token_count)
 {
 	const char *const original_body =
 		connection->input.bytes + connection->head.head_byte_count;
-	const char *body = original_body;
-	const bool responses = connection->head.route == CHAT_ROUTE_RESPONSES;
-	const bool messages = connection->head.route == CHAT_ROUTE_MESSAGES;
-	const struct chat_request *const request = &connection->request;
+	const struct chat_request *request = &connection->request;
+	const char *body = (request->is_responses || request->is_messages) ?
+				   connection->responses_input.bytes :
+				   original_body;
 	const uint32_t context = server->description.context_token_limit;
-	struct chat_refusal refusal = { 0 };
-	struct json_scratch messages_scratch = {
-		.bytes = server->prompt,
-		.capacity = (size_t)context * TOKENIZER_MAXIMUM_TOKEN_BYTES
-	};
-	size_t prompt_bytes = 0;
-	uint32_t token_count = 0;
-	/* A request refused while it waited may leave its tool names. */
-	converted_erased(connection);
-	if (server->engine_failed) {
+	if (!refusal.status && server->engine_failed)
 		refusal = (struct chat_refusal){ HTTP_SERVER_ERROR,
 						 CHAT_ENGINE_FAILED, NULL, 0,
 						 0 };
-	} else if ((messages ?
-			    server_messages_read(
-				    original_body,
-				    connection->head.body_byte_count,
-				    connection->head.messages_legacy_sampling,
-				    &server->defaults, &connection->request,
-				    &connection->responses_input,
-				    &messages_scratch, &refusal) :
-		    responses ?
-			    server_responses_read_fields(
-				    original_body,
-				    connection->head.body_byte_count,
-				    server->description.model_name,
-				    server->model_alias, &server->defaults,
-				    &connection->request,
-				    &connection->responses_input,
-				    &connection->responses_fields, &refusal) :
-			    chat_request_read(
-				    body, connection->head.body_byte_count,
-				    server->description.model_name,
-				    server->model_alias, &server->defaults,
-				    &connection->request, &refusal)) == 0) {
-		body = (responses || messages) ?
-			       connection->responses_input.bytes :
-			       original_body;
-		if (server_cache_namespace_read(server, connection, &refusal) !=
-		    0) {
-			return refusal_sent(server, connection, &refusal,
-					    original_body, now);
-		}
-		const struct model_prompt_options options = {
-			.reasoning_effort =
-				request->reasoning_effort != 0 ?
-					request->reasoning_effort :
-					request->format->effort_highest,
-			.is_thinking = request->reasoning_effort != 0,
-			.drops_thinking = !request->is_messages,
-			.stable_turns = request->is_messages
-		};
-		struct model_prompt_spans trusted = { 0 };
-		const result_status rendered = request->format->render_spans(
-			body + request->messages_begin,
-			request->messages_end - request->messages_begin,
-			request->tools_end > request->tools_begin ?
-				body + request->tools_begin :
-				NULL,
-			request->tools_end - request->tools_begin, &options,
-			server->prompt,
-			(size_t)context * TOKENIZER_MAXIMUM_TOKEN_BYTES,
-			&prompt_bytes, &trusted);
-		struct tokenizer_cache *const cache =
-			rendered == OK ?
-				request_cache(server, prompt_bytes,
-					      &connection->cache_namespace) :
-				NULL;
-		result_status encoded =
-			rendered != OK ? rendered :
-			cache != NULL  ? tokenizer_encode_cached_spans(
-						 cache, server->prompt,
-						 prompt_bytes, trusted.spans,
-						 trusted.count, server->encoded,
-						 context, &token_count) :
-					 tokenizer_encode_spans(
-						 server->tokenizer,
-						 server->prompt, prompt_bytes,
-						 trusted.spans, trusted.count,
-						 server->encoded, context,
-						 &token_count);
-		if (encoded == OK && trusted.image_count != 0) {
-			connection->images =
-				calloc(1, sizeof(*connection->images));
-			if (connection->images == NULL) {
-				refusal.status = HTTP_SERVER_ERROR;
-			} else {
-				struct image_refusal image_refusal = { 0 };
-				struct chat_image_source
-					sources[IMAGE_MAX_IMAGES] = { { 0 } };
-				for (uint32_t image = 0;
-				     image < trusted.image_count &&
-				     image < IMAGE_MAX_IMAGES;
-				     image++)
-					sources[image] =
-						(struct chat_image_source){
-							trusted.images[image]
-								.url_begin,
-							trusted.images[image]
-								.url_end
-						};
-				const uint32_t image_status =
-					chat_images_prepare(
-						body + request->messages_begin,
-						request->messages_end -
-							request->messages_begin,
-						sources, trusted.image_count,
-						server->image_processor,
-						connection->images,
-						&image_refusal);
-				if (image_status != 0) {
-					refusal = (struct chat_refusal){
-						image_refusal.internal ?
-							HTTP_SERVER_ERROR :
-							HTTP_BAD_REQUEST,
-						image_refusal.message,
-						image_refusal.code, 0, 0
-					};
-				} else {
-					encoded = chat_images_expand(
-						connection->images,
-						server->image_token_id,
-						server->encoded, context,
-						&token_count);
-					if (encoded == OK) {
-						encoded = chat_images_identity(
-							connection->images,
-							server->description
-								.image_math_identity,
-							connection
-								->image_identity);
-					}
-				}
-			}
-		}
-		free(trusted.spans);
+	if (!refusal.status && connection->images) {
+		encoded = chat_images_expand(connection->images,
+					     server->image_token_id,
+					     server->encoded, context,
+					     &token_count);
+		if (encoded == OK)
+			encoded = chat_images_identity(
+				connection->images,
+				server->description.image_math_identity,
+				connection->image_identity);
+	}
+	if (refusal.status == 0) {
 		if (encoded == OK && request->thinking_adaptive_share != 0 &&
 		    token_count < context) {
 			const uint32_t room = context - token_count;
@@ -949,30 +956,254 @@ static bool chat_answered(struct http_server *server,
 		return refusal_sent(server, connection, &refusal, original_body,
 				    now);
 	}
-    memcpy(connection->token_ids, server->encoded, (size_t)token_count * sizeof(uint32_t));
-    connection->token_count = token_count;
-    /* Generation settings own their strings; Responses echoes have separate connection-owned storage. */
-    /* The body goes; the answer resolves its calls' names against the declared ones. */
-    struct byte_buffer names = { 0 };
-    if (!request->is_calls_reference &&
-	request->tools_end > request->tools_begin) {
-	    chat_tool_names_kept(body + request->tools_begin,
-				 request->tools_end - request->tools_begin,
-				 &names);
-    }
-    explicit_bzero(connection->input.bytes, connection->input.count);
-    converted_erased(connection);
-    connection->responses_input = names;
-    byte_buffer_free(&connection->input);
-    byte_buffer_free(&connection->answer.output);
-    connection->phase = PHASE_WAITING;
-    connection->waiting_snapshot_slot = NO_WAITING_SNAPSHOT;
-    connection->fork_attempted = false;
-    connection->fork_prepared = false;
-    server_stats_queued(server, connection, now);
-    server->waiting[server->waiting_count++] = index;
-    next_started(server, now);                        /* closes the connection itself if it cannot answer */
-    return true;
+	memcpy(connection->token_ids, server->encoded,
+	       (size_t)token_count * sizeof(uint32_t));
+	connection->token_count = token_count;
+	/* Generation settings own their strings; Responses echoes have separate connection-owned storage. */
+	/* The body goes; the answer resolves its calls' names against the declared ones. */
+	struct byte_buffer names = { 0 };
+	if (!request->is_calls_reference &&
+	    request->tools_end > request->tools_begin) {
+		chat_tool_names_kept(body + request->tools_begin,
+				     request->tools_end - request->tools_begin,
+				     &names);
+	}
+	explicit_bzero(connection->input.bytes, connection->input.count);
+	converted_erased(connection);
+	connection->responses_input = names;
+	byte_buffer_free(&connection->input);
+	byte_buffer_free(&connection->answer.output);
+	connection->phase = PHASE_WAITING;
+	connection->waiting_snapshot_slot = NO_WAITING_SNAPSHOT;
+	connection->fork_attempted = false;
+	connection->fork_prepared = false;
+	server_stats_queued(server, connection, now);
+	server->waiting[server->waiting_count++] = index;
+	next_started(
+		server,
+		now); /* closes the connection itself if it cannot answer */
+	return true;
+}
+
+static struct chat_refusal image_error(struct image_refusal reason)
+{
+	return (struct chat_refusal){ reason.internal ? HTTP_SERVER_ERROR :
+							HTTP_BAD_REQUEST,
+				      reason.message, reason.code, 0, 0 };
+}
+
+/* A finished job's images and tokens to its connection, which finish_chat answers or queues (with the job's refusal,
+ * or else the one given) */
+static void image_job_answer(struct http_server *server, struct image_job *job,
+			     struct chat_refusal refusal)
+{
+	const uint32_t index = job->connection_index;
+	if (index == NO_CONNECTION)
+		return;
+	struct connection *connection = &server->connections[index];
+	connection->images = job->images;
+	job->images = NULL;
+	memcpy(server->encoded, job->tokens,
+	       job->token_count * sizeof(*job->tokens));
+	if (job->status)
+		refusal = image_error(job->refusal);
+	if (!finish_chat(server, connection, index, monotonic_seconds(),
+			 refusal, OK, OK, job->token_count))
+		connection_close(server, index);
+}
+
+/* Never wait for a remote host or decode on the poller. The waiting jobs take the freed workers, oldest first.
+ * Shutdown (no nearest) drops the waiting jobs and joins the bounded running ones before freeing the tables. */
+static void image_jobs_finish(struct http_server *server, double now,
+			      double *nearest)
+{
+	for (uint32_t slot = 0; slot < IMAGE_JOBS; slot++) {
+		struct image_job *job = server->image_jobs[slot];
+		if (!job || (!job->started && nearest))
+			continue;
+		const int joined =
+			!job->started ? 0 :
+			nearest	      ? pthread_tryjoin_np(job->thread, NULL) :
+					pthread_join(job->thread, NULL);
+		if (joined != 0) {
+			if (nearest && *nearest > now + IMAGE_POLL_SECONDS)
+				*nearest = now + IMAGE_POLL_SECONDS;
+			continue;
+		}
+		server->image_jobs[slot] = NULL;
+		if (nearest)
+			image_job_answer(server, job,
+					 (struct chat_refusal){ 0 });
+		image_job_destroy(job);
+	}
+	for (uint32_t running = image_jobs_running(server);
+	     nearest && running < IMAGE_WORKERS;) {
+		uint32_t oldest = IMAGE_JOBS;
+		for (uint32_t slot = 0; slot < IMAGE_JOBS; slot++) {
+			const struct image_job *job = server->image_jobs[slot];
+			if (job && !job->started &&
+			    (oldest == IMAGE_JOBS ||
+			     job->order < server->image_jobs[oldest]->order))
+				oldest = slot;
+		}
+		if (oldest == IMAGE_JOBS)
+			break;
+		struct image_job *job = server->image_jobs[oldest];
+		if (image_job_run(job)) {
+			running++;
+			if (*nearest > now + IMAGE_POLL_SECONDS)
+				*nearest = now + IMAGE_POLL_SECONDS;
+			continue;
+		}
+		server->image_jobs[oldest] = NULL;
+		image_job_answer(server, job,
+				 (struct chat_refusal){ HTTP_SERVER_ERROR, NULL,
+							NULL, 0, 0 });
+		image_job_destroy(job);
+	}
+}
+
+/* A chat request whose body is whole: refused, or encoded into the queue, and the queue's first submitted if no
+ * command runs. False when the connection is to be closed. */
+static bool chat_answered(struct http_server *server,
+			  struct connection *connection, uint32_t index,
+			  double now)
+{
+	const char *const original_body =
+		connection->input.bytes + connection->head.head_byte_count;
+	const char *body = original_body;
+	const bool responses = connection->head.route == CHAT_ROUTE_RESPONSES;
+	const bool messages = connection->head.route == CHAT_ROUTE_MESSAGES;
+	const struct chat_request *const request = &connection->request;
+	const uint32_t context = server->description.context_token_limit;
+	struct chat_refusal refusal = { 0 };
+	struct json_scratch messages_scratch = {
+		.bytes = server->prompt,
+		.capacity = (size_t)context * TOKENIZER_MAXIMUM_TOKEN_BYTES
+	};
+	size_t prompt_bytes = 0;
+	result_status rendered = OK, encoded = OK;
+	uint32_t token_count = 0;
+	/* A request refused while it waited may leave its tool names. */
+	converted_erased(connection);
+	if (server->engine_failed) {
+		refusal = (struct chat_refusal){ HTTP_SERVER_ERROR,
+						 CHAT_ENGINE_FAILED, NULL, 0,
+						 0 };
+	} else if ((messages ?
+			    server_messages_read(
+				    original_body,
+				    connection->head.body_byte_count,
+				    connection->head.messages_legacy_sampling,
+				    &server->defaults, &connection->request,
+				    &connection->responses_input,
+				    &messages_scratch, &refusal) :
+		    responses ?
+			    server_responses_read_fields(
+				    original_body,
+				    connection->head.body_byte_count,
+				    server->description.model_name,
+				    server->model_alias, &server->defaults,
+				    &connection->request,
+				    &connection->responses_input,
+				    &connection->responses_fields, &refusal) :
+			    chat_request_read(
+				    body, connection->head.body_byte_count,
+				    server->description.model_name,
+				    server->model_alias, &server->defaults,
+				    &connection->request, &refusal)) == 0) {
+		body = (responses || messages) ?
+			       connection->responses_input.bytes :
+			       original_body;
+		if (server_cache_namespace_read(server, connection, &refusal) !=
+		    0) {
+			return refusal_sent(server, connection, &refusal,
+					    original_body, now);
+		}
+		const struct model_prompt_options options = {
+			.reasoning_effort =
+				request->reasoning_effort != 0 ?
+					request->reasoning_effort :
+					request->format->effort_highest,
+			.is_thinking = request->reasoning_effort != 0,
+			.drops_thinking = !request->is_messages,
+			.stable_turns = request->is_messages
+		};
+		struct model_prompt_spans trusted = { 0 };
+		rendered = request->format->render_spans(
+			body + request->messages_begin,
+			request->messages_end - request->messages_begin,
+			request->tools_end > request->tools_begin ?
+				body + request->tools_begin :
+				NULL,
+			request->tools_end - request->tools_begin, &options,
+			server->prompt,
+			(size_t)context * TOKENIZER_MAXIMUM_TOKEN_BYTES,
+			&prompt_bytes, &trusted);
+		struct tokenizer_cache *const cache =
+			rendered == OK ?
+				request_cache(server, prompt_bytes,
+					      &connection->cache_namespace) :
+				NULL;
+		encoded = rendered != OK ?
+				  rendered :
+			  cache != NULL ?
+				  tokenizer_encode_cached_spans(
+					  cache, server->prompt, prompt_bytes,
+					  trusted.spans, trusted.count,
+					  server->encoded, context,
+					  &token_count) :
+				  tokenizer_encode_spans(
+					  server->tokenizer, server->prompt,
+					  prompt_bytes, trusted.spans,
+					  trusted.count, server->encoded,
+					  context, &token_count);
+		if (encoded == OK &&
+		    trusted.image_count != request->image_count) {
+			refusal.status = HTTP_BAD_REQUEST;
+			refusal.message =
+				"the prompt cannot preserve all image sources";
+		} else if (encoded == OK && trusted.image_count != 0) {
+			struct chat_image_source sources[IMAGE_MAX_IMAGES] = {
+				{ 0 }
+			};
+			for (uint32_t image = 0; image < trusted.image_count &&
+						 image < IMAGE_MAX_IMAGES;
+			     image++)
+				sources[image] = (struct chat_image_source){
+					.url_begin =
+						trusted.images[image].url_begin,
+					.url_end =
+						trusted.images[image].url_end,
+					.raw_base64 =
+						trusted.images[image].raw_base64
+				};
+			const char *messages_json =
+				body + request->messages_begin;
+			const size_t size =
+				request->messages_end - request->messages_begin;
+			/* Downloading and decoding take a worker, never the poller: a job waits for one in order, and
+			 * past IMAGE_JOBS the request is refused (503, Retry-After) */
+			if (request->remote_images &&
+			    server->image_download_off)
+				refusal = (struct chat_refusal){
+					HTTP_BAD_REQUEST, IMAGE_DOWNLOADS_OFF,
+					CHAT_IMAGE_URL_REMOTE, 0, 0
+				};
+			else
+				refusal.status = image_job_start(
+					server, index, messages_json, size,
+					trusted.image_count, sources,
+					token_count);
+			if (!refusal.status) {
+				free(trusted.spans);
+				return true;
+			}
+		}
+		free(trusted.spans);
+	}
+	return finish_chat(server, connection, index, now, refusal, rendered,
+			   encoded, token_count);
 }
 
 /* What the head decides alone: a refusal, a missing key, a GET, a full queue; a chat request goes on to read its
@@ -1037,8 +1268,8 @@ static bool head_answered(struct http_server *server,
     if (head->route == CHAT_ROUTE_COMPLETIONS ||
 	head->route == CHAT_ROUTE_RESPONSES ||
 	head->route == CHAT_ROUTE_MESSAGES) {
-	    const bool is_early = connection->input.count <
-				  head->head_byte_count + head->body_byte_count;
+	    const bool is_early = !server_body_whole(
+		    head, connection->input.count - head->head_byte_count);
 	    byte_buffer_write(output, CONTINUE_RESPONSE,
 			      head->expects_continue && is_early ?
 				      strlen(CONTINUE_RESPONSE) :
@@ -1095,37 +1326,68 @@ static bool request_bytes_read(struct http_server *server,
 			       double now)
 {
 	struct byte_buffer *const input = &connection->input;
+	struct server_head *const head = &connection->head;
+	const bool chunked = connection->is_head_read && head->is_chunked;
+	/* a chunked body reads as much as the buffer holds, decoded in place as it comes */
 	const size_t wanted =
-		connection->is_head_read ?
-			connection->head.head_byte_count +
-				(size_t)connection->head.body_byte_count :
-			SERVER_MOST_HEAD_BYTES;
+		!connection->is_head_read ? SERVER_MOST_HEAD_BYTES :
+		chunked			  ? BYTE_BUFFER_MOST_BYTES :
+					    head->head_byte_count +
+					    (size_t)head->body_byte_count;
 	const size_t piece = input->count >= wanted ? 0 :
 			     wanted - input->count < READ_PIECE_BYTES ?
 						      wanted - input->count :
 						      READ_PIECE_BYTES;
-	char *const room = piece != 0 ? byte_buffer_room(input, piece) : NULL;
+	/* a body of the most bytes behind a head of the most fills the buffer: its framing's end is read here */
+	char spare[CHUNK_SPARE_BYTES];
+	char *const room = piece != 0 ? byte_buffer_room(input, piece) :
+			   chunked    ? spare :
+					NULL;
 	const ssize_t received =
-		room != NULL ? recv(connection->descriptor, room, piece, 0) : 0;
+		room != NULL ? recv(connection->descriptor, room,
+				    room == spare ? sizeof(spare) : piece, 0) :
+			       0;
 	if (room == NULL || received == 0) {
 		return false; /* memory refused, or the client went away */
 	}
     if (received < 0) {
         return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
     }
-    input->count += (size_t)received;
+    input->count += room == spare ? 0 : (size_t)received;
     bool is_open = true;
+    uint32_t framing = 0;
     if (!connection->is_head_read &&
 	(memchr(room, '\n', (size_t)received) != NULL ||
 	 input->count >= SERVER_MOST_HEAD_BYTES)) {
 	    connection->is_head_read = server_head_read_options(
 		    input->bytes, input->count, server->metrics.enabled,
-		    server->anthropic_messages, &connection->head);
+		    server->anthropic_messages, head);
 	    is_open = !connection->is_head_read ||
 		      head_answered(server, connection, now);
+	    /* the body bytes that came with the head */
+	    if (is_open && connection->is_head_read && head->is_chunked &&
+		connection->phase == PHASE_READING) {
+		    char *const body = input->bytes + head->head_byte_count;
+		    framing = server_chunked_read(
+			    head, body, body,
+			    input->count - head->head_byte_count,
+			    CHAT_MOST_BODY_BYTES);
+		    input->count = head->head_byte_count +
+				   (size_t)head->body_byte_count;
+	    }
+    } else if (chunked && connection->phase == PHASE_READING) {
+	    framing = server_chunked_read(
+		    head, input->bytes + head->head_byte_count, room,
+		    (size_t)received, CHAT_MOST_BODY_BYTES);
+	    input->count =
+		    head->head_byte_count + (size_t)head->body_byte_count;
+    }
+    if (is_open && framing != 0) {
+	    const struct chat_refusal refused = { framing, NULL, NULL, 0, 0 };
+	    return refusal_sent(server, connection, &refused, NULL, now);
     }
     if (is_open && connection->phase == PHASE_READING && connection->is_head_read &&
-        input->count >= connection->head.head_byte_count + connection->head.body_byte_count) {
+	server_body_whole(head, input->count - head->head_byte_count)) {
         is_open = chat_answered(server, connection, index, now);
     }
     return is_open;
@@ -1599,6 +1861,8 @@ result_status server_open(const struct server_options *options,
                                                              : default_user_depth != 0 ? default_user_depth : 1u;
     server->last_waiting_user = UINT32_MAX;
     server->defaults = options->defaults;
+    server->image_allow_private = options->image_allow_private;
+    server->image_download_off = options->image_download_off;
     server->anthropic_messages = options->anthropic_messages;
     server->model_alias = options->model_alias;
     server->disable_prefix_reuse = options->disable_prefix_reuse;
@@ -1945,7 +2209,8 @@ result_status server_run(struct http_server *server,
         double now = monotonic_seconds(), nearest = INFINITY;
 	server_stats_sample(server, now);
 	nearest = server->live_sample_seconds;
-        uint32_t poll_count = POLLS_BEFORE_CONNECTIONS;
+	image_jobs_finish(server, now, &nearest);
+	uint32_t poll_count = POLLS_BEFORE_CONNECTIONS;
         for (uint32_t index = 0; index < server->connection_limit; index++) {
             const struct connection *const connection = &server->connections[index];
             const bool is_reading = connection->phase == PHASE_READING || connection->phase == PHASE_DRAINING;
@@ -2042,6 +2307,7 @@ result_status server_run(struct http_server *server,
 			 status;
     }
     server_stopped(server, event_descriptor);
+    image_jobs_finish(server, monotonic_seconds(), NULL);
     server_stats_close(server);
     server_sessions_kept_at_end(server, event_descriptor);
     server_sessions_close(server);

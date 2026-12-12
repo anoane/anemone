@@ -637,3 +637,96 @@ extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
 		__syncthreads();
 	}
 }
+
+#ifdef DIAG_FULL_STEP_ROWS
+/* a row no prompt token owns (past the step's rows, padded, or a draft's proposal), or a decoder layer's row the
+ * prefill cone leaves alone (exl3_tcp_stats' rule) */
+__device__ __forceinline__ bool
+tc_row_skipped(const struct exl3_tc_rows_record &rows,
+	       const struct step_block *block,
+	       const struct step_row_record *step_rows, int64_t row)
+{
+	return row >= block->row_count ||
+	       (step_rows[row].flags & (STEP_ROW_PADDED | STEP_ROW_PROPOSED)) !=
+		       0 ||
+	       (rows.cone_layer != 0 &&
+		STEP_ROW_CONE_SKIPS(step_rows[row].flags,
+				    rows.cone_layer -
+					    EXL3_TC_MOE_CONE_FIRST_LAYER));
+}
+/* DIAG_FULL_STEP_ROWS builds alone (struct exl3_tc_rows_record): a decode TC MoE call's live rows and routes in row
+ * order, one block: its first thread counts the live rows and claims their slots at once; each row's skip is the
+ * same branch in every thread. Then each thread a column of the job table: its pair's route at the row's slot. */
+extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
+	exl3_tc_rows(struct exl3_tc_rows_record rows, unsigned char *arena)
+{
+	constexpr int row_words = (TC_MOE_HIDDEN * EXL3_TC_BF16_BYTES +
+				   PAIRS_PER_ROW * EXL3_TCP_ROW_PICK_BYTES) /
+				  EXL3_TC_WORD_BYTES;
+	constexpr int hidden_words =
+		TC_MOE_HIDDEN * EXL3_TC_BF16_BYTES / EXL3_TC_WORD_BYTES;
+	unsigned long long *const count =
+		(unsigned long long *)(arena + rows.rows_offset);
+	uint32_t *const slots = (uint32_t *)(arena + rows.rows_offset +
+					     EXL3_TCP_ROWS_HEADER_BYTES);
+	const struct step_block *const block =
+		(const struct step_block *)(arena + rows.step_offset);
+	const struct step_row_record *const step_rows =
+		(const struct step_row_record *)(arena + rows.step_offset +
+						 STEP_BLOCK_BYTES_VALUE);
+	__shared__ unsigned long long first;
+	if (threadIdx.x == 0) {
+		unsigned long long live = 0;
+		for (int64_t row = 0; row < rows.row_count; row++)
+			live += tc_row_skipped(rows, block, step_rows, row) ?
+					0ull :
+					1ull;
+		first = atomicAdd(count, live);
+	}
+	__syncthreads();
+	unsigned long long slot = first;
+	for (int64_t row = 0; row < rows.row_count; row++) {
+		if (tc_row_skipped(rows, block, step_rows, row))
+			continue;
+		if (slot < rows.rows_capacity) {
+			const uint32_t *const hidden =
+				(const uint32_t *)(arena + rows.hidden_offset) +
+				row * hidden_words;
+			uint32_t *const out = slots + slot * row_words;
+			for (int word = threadIdx.x; word < hidden_words;
+			     word += blockDim.x)
+				out[word] = hidden[word];
+		}
+		slot++;
+	}
+	const struct expert_job_record *const jobs =
+		(const struct expert_job_record *)(arena + rows.jobs_offset);
+	for (uint32_t column = threadIdx.x;
+	     column < rows.job_capacity * LINEAR_MAXIMUM_ROWS;
+	     column += blockDim.x) {
+		const struct expert_job_record &job =
+			jobs[column / LINEAR_MAXIMUM_ROWS];
+		const uint32_t place = column % LINEAR_MAXIMUM_ROWS;
+		const uint32_t pair = job.pair_index[place];
+		const int64_t row = pair / PAIRS_PER_ROW;
+		if (place >= job.row_count || row >= rows.row_count ||
+		    tc_row_skipped(rows, block, step_rows, row))
+			continue;
+		unsigned long long row_slot = first;
+		for (int64_t earlier = 0; earlier < row; earlier++)
+			row_slot += tc_row_skipped(rows, block, step_rows,
+						   earlier) ?
+					    0ull :
+					    1ull;
+		if (row_slot < rows.rows_capacity) {
+			uint32_t *const route = slots + row_slot * row_words +
+						hidden_words +
+						pair % PAIRS_PER_ROW *
+							(EXL3_TCP_ROW_PICK_BYTES /
+							 EXL3_TC_WORD_BYTES);
+			route[0] = job.expert;
+			route[1] = __float_as_uint(job.route_weight[place]);
+		}
+	}
+}
+#endif

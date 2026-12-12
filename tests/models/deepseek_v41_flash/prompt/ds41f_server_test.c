@@ -5,7 +5,8 @@
  * with replayed reasoning, thinking disabled over a positive effort, enabled with no positive effort refused), literal
  * marker text that reaches generation as ordinary pieces, the developer role rendered as the system's, a tool it
  * refuses, calls streamed with mixed whitespace and the tools-only
- * prompt's empty system message, and a DSML block's finish, usage and live counters at EOF, malformed and at a limit.
+ * prompt's empty system message, a DSML block's finish, usage and live counters at EOF, malformed and at a limit, more
+ * image requests at once than image workers, and an image URL with downloads off.
  * The cases moved whole from tests/engine/server/server_test.c, which keeps the format-free ones on the
  * synthetic format.
  */
@@ -23,6 +24,7 @@
 
 #include "common/json.h"
 #include "common/status.h"
+#include "engine/input/image/request_images.h"
 #include "engine/input/tokenizer/tokenizer.h"
 #include "engine/server/server.h"
 #include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
@@ -35,6 +37,10 @@
 #define CONTEXT 4096u
 #define RESPONSE_CAPACITY 262144u
 #define REQUEST_CAPACITY 4096u
+#define IMAGE_REQUESTS 24u /* more than the server's image workers and jobs */
+#define LOOPBACK_IMAGE_BODY                                                                   \
+	"{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}," \
+	"{\"type\":\"image_url\",\"image_url\":{\"url\":\"http://127.0.0.1:9/a.png\"}}]}]}"
 #define FIRST_PORT 20000u
 #define PORT_SPREAD 20000u
 #define PORT_ATTEMPTS 64u
@@ -686,6 +692,59 @@ static void test_calls_block_statistics(void)
 	}
 }
 
+static bool answered_with(const char *response, const char *status,
+			  const char *text)
+{
+	return strncmp(response, status, strlen(status)) == 0 &&
+	       strstr(response, text) != NULL;
+}
+
+/* More image requests at once than workers: each job waits for a worker in admission order, never preparing on the
+ * polling thread, and its worker refuses the loopback URL before any connection; past the jobs a request is 503 */
+static void test_image_jobs(void)
+{
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY];
+	int descriptors[IMAGE_REQUESTS];
+	context_text = "image jobs";
+	(void)chat(request, LOOPBACK_IMAGE_BODY);
+	for (uint32_t index = 0; index < IMAGE_REQUESTS; index++) {
+		descriptors[index] = connected();
+		sent(descriptors[index], request);
+	}
+	uint32_t refused = 0, busy = 0;
+	for (uint32_t index = 0; index < IMAGE_REQUESTS; index++) {
+		(void)received(descriptors[index], response, sizeof(response));
+		expect(descriptors[index] < 0 || close(descriptors[index]) == 0,
+		       "closed");
+		const bool blocked = answered_with(response, "HTTP/1.1 400 ",
+						   CHAT_IMAGE_URL_REMOTE) &&
+				     strstr(response, "blocked") != NULL;
+		const bool unavailable =
+			answered_with(response, "HTTP/1.1 503 ", "Retry-After");
+		refused += blocked ? 1u : 0u;
+		busy += unavailable ? 1u : 0u;
+		expect(blocked || unavailable,
+		       "an image request's answer: its worker's refusal, or 503 past the jobs");
+	}
+	expect(refused != 0 && refused + busy == IMAGE_REQUESTS,
+	       "every image request answered");
+	(void)exchange(chat(request, LOOPBACK_IMAGE_BODY), response);
+	expect(answered_with(response, "HTTP/1.1 400 ", "blocked"),
+	       "the jobs freed: the next image request takes a worker");
+}
+
+/* --image_download=0: an HTTP(S) image URL is refused before any job, as v0.0.11-beta refused it */
+static void test_image_downloads_off(void)
+{
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY];
+	context_text = "image downloads off";
+	(void)exchange(chat(request, LOOPBACK_IMAGE_BODY), response);
+	expect(answered_with(response, "HTTP/1.1 400 ",
+			     CHAT_IMAGE_URL_REMOTE) &&
+		       strstr(response, "--image_download=0") != NULL,
+	       "an image URL is refused by name when downloads are off");
+}
+
 int main(void)
 {
 	uint64_t table_bytes = 0;
@@ -744,6 +803,12 @@ int main(void)
 		test_developer_role(tokenizer);
 		test_streamed_calls(tokenizer);
 		test_calls_block_statistics();
+		test_image_jobs();
+		server_stopped(&running);
+	}
+	options.image_download_off = true;
+	if (server_started(&running, &options)) {
+		test_image_downloads_off();
 		server_stopped(&running);
 	}
 	test_serving_close();
