@@ -197,9 +197,10 @@ uint32_t map_reads = MAP_READS_AUTO;
 uint32_t card_memory_kept_free_mib;
 /* pipeline_steps took its TP default, the model's split table's (pipeline_steps_several) */
 bool pipeline_steps_defaulted;
-/* --pipeline_steps, --draft_policy and --prefill_prompt_chunks were given: session_defaults keeps them */
+/* --pipeline_steps, --draft_policy, --prefill_prompt_chunks and --tp_parallel_launch were given: session_defaults
+ * keeps them */
 static bool pipeline_steps_was_given, draft_policy_was_given,
-	prompt_chunks_was_given;
+	prompt_chunks_was_given, parallel_launch_was_given;
 uint32_t session_slots = 1, step_graphs, pipeline_steps = 1, prefill_cone;
 /* --session_slots=max was given: resolved at the placement step, as cli_state.h says at SESSION_SLOTS_MAX_* */
 bool session_slots_max;
@@ -215,7 +216,14 @@ enum cmp_order_code cmp_order = CMP_ORDER_REFERENCE;
 enum numerics_code numerics = NUMERICS_EXACT;
 uint32_t exl3_unrated_map; /* 1: an EXL3 pack with no quality record is served: its descriptor's none, or no descriptor
 			   * and a pack the model does not list (exl3_descriptor.h) */
-uint32_t tp_parallel_launch; /* TP: each card's graphs of a step's group launched from a thread of its own */
+/* TP: each card's graphs of a step's group launched from a thread of its own (1), only a front step's
+ * (TP_PARALLEL_LAUNCH_FRONT_STEPS), or in turn (0); unset, the split's (session_defaults) */
+uint32_t tp_parallel_launch;
+uint32_t session_pool; /* TP: 0 static arenas, 1 the elastic session pool (step.h) */
+uint32_t session_pool_tokens; /* elastic: the most tokens of sessions the pool backs a card (0: its free memory) */
+uint32_t session_pool_ahead =
+	STEP_POOL_AHEAD_TOKENS; /* the pool's reach past a session's furthest step */
+uint64_t pool_granule_bytes[BACKEND_MAXIMUM_CARDS];
 uint32_t tp_pipeline_timer_slack =
 	1; /* TP: the group and overlap workers sleep with the card workers' 1 us slack (step.h's group slack) */
 /* BATCH (tp4_v3's host half, tp4_v3_b's programs): --batch_rows=R[,R...] (9 to 64 each) prepares BATCH programs of
@@ -244,6 +252,7 @@ uint32_t session_grace_seconds = DEFAULT_SESSION_GRACE_SECONDS;
 uint32_t session_save_tokens = SERVER_DEFAULT_SAVE_TOKENS;
 uint32_t session_load_tokens = SERVER_DEFAULT_LOAD_TOKENS;
 uint32_t session_idle_save_seconds = SERVER_DEFAULT_IDLE_SAVE_SECONDS;
+uint32_t session_directory_mib = SERVER_SESSION_DIRECTORY_MIB;
 uint32_t full_steps =
 	1; /* with wide rows: the rows behind the front in full chunks (model_program.h's FULL) */
 uint32_t chunks_in_flight = DEFAULT_CHUNKS_IN_FLIGHT;
@@ -888,6 +897,7 @@ static const char *const pipeline_arrival_words[] = { "queued", "front",
 						      "all" };
 static const char *const pipeline_retire_words[] = { "drain", "mark" };
 static const char *const side_copies_words[] = { "off", "large", "all" };
+static const char *const session_pool_words[] = { "static", "elastic" };
 _Static_assert(sizeof(pipeline_order_words) / sizeof(pipeline_order_words[0]) ==
 			       STEP_PIPELINE_ORDER_DIAGONAL + 1u &&
 		       sizeof(pipeline_arrival_words) /
@@ -918,8 +928,12 @@ static const struct word_option {
 	{ "--side_copies=", side_copies_words,
 	  sizeof(side_copies_words) / sizeof(side_copies_words[0]),
 	  &side_copies },
+	{ "--session_pool=", session_pool_words,
+	  sizeof(session_pool_words) / sizeof(session_pool_words[0]),
+	  &session_pool },
 };
 #define WORD_OPTIONS (sizeof(word_options) / sizeof(word_options[0]))
+#define PIPELINE_WORD_OPTIONS 4u /* the schedule's words, word_options' first */
 
 static bool take_word(const char *argument, bool *given)
 {
@@ -946,7 +960,7 @@ void pipeline_schedule_report(void)
 	if (tensor_placement_selected() || pipeline_steps <= 1u)
 		return;
 	(void)printf("pipeline: depth %" PRIu32, pipeline_steps);
-	for (size_t option = 0; option < WORD_OPTIONS; option++)
+	for (size_t option = 0; option < PIPELINE_WORD_OPTIONS; option++)
 		(void)printf(
 			" %s%s", word_options[option].name + strlen("--"),
 			word_options[option].words[*word_options[option].value]);
@@ -1069,7 +1083,8 @@ static const char *one_session_knob(void)
  *   split table's pipeline_steps_several (on PP5 and on the TP splits; one flight is refused
  *   there) for several sessions, else 1;
  * - TP4_EXL3's draft depth policy: the rate objective for BATCH or several sessions, else fixed;
- * - --prefill_prompt_chunks: 1 for a THIN serve of several sessions on a TP split, else 0 (PP5's axis base gives 1).
+ * - --prefill_prompt_chunks: 1 for a THIN serve of several sessions on a TP split, else 0 (PP5's axis base gives 1);
+ * - --tp_parallel_launch: TP_PARALLEL_LAUNCH_FRONT_STEPS on a split whose table says so (TP4_FITQ), else 0.
  * parse_arguments takes them for the parsed count (SESSION_SLOTS_MAX_PARSED for max), and the fit again for one
  * session when max resolves to one (single_session_defaults). */
 void session_defaults(uint32_t sessions)
@@ -1098,6 +1113,12 @@ void session_defaults(uint32_t sessions)
 	if (!prompt_chunks_was_given)
 		prefill_prompt_chunks =
 			several && tensor_placement_selected() ? 1u : 0u;
+	/* TP4_FITQ (t3a, t5p, 13 Dec 2026): a 50K first token 0.4 to 1.0 % sooner from a launcher a card; t5n's trace
+	 * put the decode cost (-0.25 to -0.4 % one-stream) on the decode steps' launches, which front steps leave */
+	if (!parallel_launch_was_given)
+		tp_parallel_launch = support->parallel_launch_front ?
+					     TP_PARALLEL_LAUNCH_FRONT_STEPS :
+					     0u;
 }
 
 uint32_t draft_lone_fixed_applied(void)
@@ -1189,8 +1210,13 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--pro_emulation=", &pro_emulation, 0, 1, 1, TAKEN_BY_ALL },
 		{ "--exl3_unrated_map=", &exl3_unrated_map, 0, 1, 1,
 		  TAKEN_BY_ALL },
-		{ "--tp_parallel_launch=", &tp_parallel_launch, 0, 1, 1,
-		  TAKEN_BY_ALL },
+		{ "--tp_parallel_launch=", &tp_parallel_launch, 0,
+		  TP_PARALLEL_LAUNCH_FRONT_STEPS, 1, TAKEN_BY_ALL },
+		{ "--session_pool_ahead=", &session_pool_ahead, 0,
+		  descriptor->context_most, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--session_pool_tokens=", &session_pool_tokens, 0, UINT32_MAX,
+		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--tp_pipeline_timer_slack=", &tp_pipeline_timer_slack, 0, 1,
 		  1, TAKEN_BY_ALL },
 		{ "--batch_rows=", batch_rows, 1, PROGRAM_BATCH_MOST_ROWS,
@@ -1275,6 +1301,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  descriptor->context_most, 1, TAKEN_BY_SERVE },
 		{ "--session_idle_save_seconds=", &session_idle_save_seconds, 1,
 		  SERVER_MOST_IDLE_SAVE_SECONDS, 1, TAKEN_BY_SERVE },
+		{ "--session_directory_mib=", &session_directory_mib, 1,
+		  UINT32_MAX, 1, TAKEN_BY_SERVE },
 		{ "--session_slots=", &session_slots, 1, SERVING_SLOTS_MOST, 1,
 		  TAKEN_BY_SERVE },
 		{ "--queue_depth=", &queue_depth, 1, SERVER_MOST_WAITING, 1,
@@ -1398,6 +1426,7 @@ bool parse_arguments(int argument_count, char **arguments)
 	bool depth_was_given = false;
 	pipeline_steps_was_given = false;
 	prompt_chunks_was_given = false;
+	parallel_launch_was_given = false;
 	bool engram_step_io_was_given = false;
 	bool engram_ram_auto_was_given = false;
 	draft_policy_was_given = false;
@@ -1525,6 +1554,10 @@ bool parse_arguments(int argument_count, char **arguments)
 				prompt_chunks_was_given ||
 				(is_taken && scanned[index]->numbers ==
 						     &prefill_prompt_chunks);
+			parallel_launch_was_given =
+				parallel_launch_was_given ||
+				(is_taken && scanned[index]->numbers ==
+						     &tp_parallel_launch);
 			draft_policy_was_given =
 				draft_policy_was_given ||
 				(is_taken &&

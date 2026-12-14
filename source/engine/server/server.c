@@ -423,6 +423,9 @@ static uint32_t image_job_start(struct http_server *server, uint32_t index,
 static void connection_close(struct http_server *server, uint32_t index)
 {
     struct connection *const connection = &server->connections[index];
+    if (server->pool_held == index) { /* the head the pool held goes */
+	    server->pool_held = NO_CONNECTION;
+    }
     if (connection->phase == PHASE_IMAGES)
 	    for (uint32_t slot = 0; slot < IMAGE_JOBS; slot++) {
 		    struct image_job *job = server->image_jobs[slot];
@@ -583,13 +586,28 @@ static bool waiting_is_full(const struct http_server *server, const char *user)
     return server->waiting_count >= server->queue_depth || count >= server->user_queue_depth;
 }
 
-/* Lifetime username ordinals survive key reloads. The first matching index is that user's FIFO head. */
-uint32_t server_next_waiting(const struct http_server *server,
-			     uint32_t *user_out)
+/* The waiting requests (connection indices) next_started passes in a round: the head the elastic pool holds and those
+ * behind it that need new granules. */
+struct passed_requests {
+	uint32_t count, indices[SERVER_MOST_WAITING];
+};
+
+static bool is_passed(const struct passed_requests *passed, uint32_t index)
 {
-    if (server == NULL || user_out == NULL) {
-	    return SERVER_MOST_WAITING;
-    }
+	for (uint32_t entry = 0; passed != NULL && entry < passed->count;
+	     entry++) {
+		if (passed->indices[entry] == index)
+			return true;
+	}
+	return false;
+}
+
+/* Lifetime username ordinals survive key reloads. The first matching index is that user's FIFO head; a request of
+ * passed (next_started's pool waits) is not, and the user's next one is, unless the passed one is a granted turn. */
+static uint32_t waiting_head(const struct http_server *server,
+			     uint32_t *user_out,
+			     const struct passed_requests *passed)
+{
     const uint32_t count = server->live.user_count;
     const uint32_t first = server->last_waiting_user < count ? (server->last_waiting_user + 1u) % count : 0;
     uint32_t chosen = server->waiting_count, chosen_user = 0;
@@ -599,7 +617,13 @@ uint32_t server_next_waiting(const struct http_server *server,
             const struct connection *const connection = &server->connections[server->waiting[place]];
             if (strcmp(connection->live.user, server->live.users[user].user) == 0) {
                 const uint32_t slot = connection->waiting_snapshot_slot;
-                if (slot >= WAITING_SNAPSHOT_READY && slot < NO_WAITING_SNAPSHOT) {
+                const bool is_granted = slot >= WAITING_SNAPSHOT_READY && slot < NO_WAITING_SNAPSHOT;
+                if (is_passed(passed, server->waiting[place])) {
+                    if (is_granted)
+                        break; /* none of the user's later requests overtakes its granted turn */
+                    continue; /* it waits for the pool's room this round */
+                }
+                if (is_granted) {
 			if (server->active[slot - WAITING_SNAPSHOT_READY]
 					    .token_ids == NULL &&
 			    !server->slot_read_leased[slot -
@@ -629,12 +653,94 @@ uint32_t server_next_waiting(const struct http_server *server,
     return chosen;
 }
 
+uint32_t server_next_waiting(const struct http_server *server,
+			     uint32_t *user_out)
+{
+	return server == NULL || user_out == NULL ?
+		       SERVER_MOST_WAITING :
+		       waiting_head(server, user_out, NULL);
+}
+
+#if CHECKING_HOOKS_ENABLED
+struct server_pool_calls server_pool_calls = { engine_session_room,
+					       engine_session_covered };
+#endif
+
+/* The tokens a head's command reaches: its prompt and its limit, within the context (engine_submit's own reach). */
+static uint32_t room_tokens_of(const struct http_server *server,
+			       const struct connection *connection)
+{
+	const uint32_t context = server->description.context_token_limit;
+	const uint32_t remaining = context - connection->token_count;
+	const uint64_t reach =
+		(uint64_t)connection->token_count +
+		(server->description.session_slot_count > 1 &&
+				 connection->request.max_tokens > remaining ?
+			 remaining :
+			 connection->request.max_tokens);
+	return reach < context ? (uint32_t)reach : context;
+}
+
 /* Round-robin between per-user FIFO heads; only final TAKEN frees an active slot. */
+/* The elastic pool (front_end_seam.h's engine_session_room) before a head takes session_slot: the room its prompt and
+ * limit need (room_tokens). RECLAIM takes back the least recently used idle slots' reserves until they fit: where the
+ * session store keeps snapshots, a session worth a save (server_session_saving_before_drop) is saved first, the head
+ * waiting for it, and its next turn loads it (the same bits); otherwise it is dropped and its next turn prefills again.
+ * RECLAIM left or WAIT: the head waits in turn for a save's or a busy slot's end (next_started); NEVER goes on to
+ * engine_submit's refusal (503). The live statistics count each slot taken back (pool_sessions_reclaimed) and each the
+ * store keeps (spilled). */
+static enum engine_room room_made(struct http_server *server,
+				  uint32_t session_slot, uint32_t room_tokens)
+{
+	enum engine_room room = POOL_CALL(room, engine_session_room)(
+		server->engine, session_slot, room_tokens);
+	const uint32_t count = server->description.session_slot_count;
+	memset(server->pool_tried, 0, count * sizeof(*server->pool_tried));
+	while (room == ENGINE_ROOM_RECLAIM) {
+		uint32_t oldest = count;
+		for (uint32_t other = 0; other < count; other++) {
+			const struct active_command *const active =
+				&server->active[other];
+			const bool idle = other != session_slot &&
+					  !server->pool_tried[other] &&
+					  active->token_ids == NULL &&
+					  active->operation == 0;
+			oldest = idle && (oldest == count ||
+					  server->slot_histories[other]
+							  .last_used <
+						  server->slot_histories[oldest]
+							  .last_used) ?
+					 other :
+					 oldest;
+		}
+		if (oldest == count ||
+		    server_session_saving_before_drop(server, oldest))
+			break;
+		server->pool_tried[oldest] = true;
+		if (engine_session_drop(server->engine, oldest) != OK)
+			continue;
+		const bool spilled = server_session_spilled(server, oldest);
+		server->live.pool_sessions_reclaimed++;
+		server->live.pool_sessions_spilled += spilled ? 1u : 0u;
+		LOG_INFORMATION("server: slot %" PRIu32
+				"'s idle session taken back for slot %" PRIu32
+				"'s %" PRIu32 " tokens (%s)",
+				oldest, session_slot, room_tokens,
+				spilled ? "spilled: its next turn loads it" :
+					  "its next turn prefills again");
+		server->slot_histories[oldest] = (struct slot_history){ 0 };
+		room = POOL_CALL(room, engine_session_room)(
+			server->engine, session_slot, room_tokens);
+	}
+	return room;
+}
+
 static void next_started(struct http_server *server, double now)
 {
+	struct passed_requests passed = { 0 };
 	while (!server->is_stopping && server->waiting_count != 0) {
 		uint32_t user = 0;
-		const uint32_t place = server_next_waiting(server, &user);
+		const uint32_t place = waiting_head(server, &user, &passed);
 		if (place == server->waiting_count) {
 			break; /* each user's FIFO head is waiting on its tagged snapshot prerequisite */
 		}
@@ -654,7 +760,44 @@ static void next_started(struct http_server *server, double now)
 		    session_slot == server->description.session_slot_count) {
 			break;
 		}
-		if (!server->engine_failed &&
+		/* room first: a snapshot load or a fork grows the slot as the command does. While the pool holds a
+		 * head, a request that needs new granules waits behind it (FIFO among them, no reclaim for it); one its
+		 * slot's reserve covers (a resident session's next turn) goes on, its user's or another's, as do the
+		 * requests after it. Decode of the admitted sessions never waits here: their reserves hold their
+		 * limits. */
+		const uint32_t room_tokens = room_tokens_of(server, connection);
+		const bool is_behind =
+			!server->engine_failed &&
+			server->pool_held != NO_CONNECTION &&
+			server->pool_held != index &&
+			!POOL_CALL(covered, engine_session_covered)(
+				server->engine, session_slot, room_tokens);
+		const enum engine_room room =
+			server->engine_failed ?
+				ENGINE_ROOM_FITS :
+			is_behind ?
+				ENGINE_ROOM_WAIT :
+				room_made(server, session_slot, room_tokens);
+		if (room == ENGINE_ROOM_RECLAIM || room == ENGINE_ROOM_WAIT) {
+			if (!is_behind) {
+				server->pool_held_since =
+					server->pool_held == index ?
+						server->pool_held_since :
+						now;
+				server->pool_held = index;
+			}
+			passed.indices[passed.count++] = index;
+			continue;
+		}
+		/* admitted after waiting for room: the live statistics count the wait, and those behind it try again */
+		if (server->pool_held == index) {
+			server->live.pool_held_requests++;
+			server->live.pool_held_seconds +=
+				now - server->pool_held_since;
+			server->pool_held = NO_CONNECTION;
+			passed.count = 0;
+		}
+		if (!server->engine_failed && room != ENGINE_ROOM_NEVER &&
 		    session_slot < server->description.session_slot_count &&
 		    server_session_before_namespace(server, session_slot,
 						    connection, kept)) {
@@ -670,8 +813,8 @@ static void next_started(struct http_server *server, double now)
 			connection->waiting_snapshot_tag = server->active[session_slot].request_tag;
 			continue; /* this head remains queued; another user's request may use a different free slot */
 		}
-		if (!server->engine_failed && kept == 0 &&
-		    connection->request.max_tokens != 0 &&
+		if (!server->engine_failed && room != ENGINE_ROOM_NEVER &&
+		    kept == 0 && connection->request.max_tokens != 0 &&
 		    server_fork_before(server, session_slot, connection)) {
 			if (!continues_snapshot) {
 				server->last_waiting_user = user;
@@ -723,10 +866,15 @@ static void next_started(struct http_server *server, double now)
 			server->engine_failed ?
 				STATUS_DEVICE_ERROR :
 				engine_submit(server->engine, &command);
+		/* the elastic pool's refusal of a head that does not fit even alone (503, with what to change) */
+		const bool pool_full = status == STATUS_BUSY_VALUE &&
+				       room == ENGINE_ROOM_NEVER;
 		const struct chat_refusal refusal = {
-			HTTP_SERVER_ERROR,
-			server->engine_failed ? CHAT_ENGINE_FAILED : NULL, NULL,
-			0, 0
+			pool_full ? HTTP_UNAVAILABLE : HTTP_SERVER_ERROR,
+			server->engine_failed ? CHAT_ENGINE_FAILED :
+			pool_full	      ? CHAT_POOL_FULL :
+						NULL,
+			NULL, 0, 0
 		};
 		if (status != OK) {
 			LOG_ERROR("server: the engine refused a command: %s",
@@ -1860,6 +2008,7 @@ result_status server_open(const struct server_options *options,
     server->user_queue_depth = options->user_queue_depth != 0 ? options->user_queue_depth
                                                              : default_user_depth != 0 ? default_user_depth : 1u;
     server->last_waiting_user = UINT32_MAX;
+    server->pool_held = NO_CONNECTION;
     server->defaults = options->defaults;
     server->image_allow_private = options->image_allow_private;
     server->image_download_off = options->image_download_off;
@@ -2038,6 +2187,7 @@ result_status server_tables(struct http_server *server)
 	server->slot_histories = calloc(slots, sizeof(*server->slot_histories));
 	server->slot_read_leased =
 		calloc(slots, sizeof(*server->slot_read_leased));
+	server->pool_tried = calloc(slots, sizeof(*server->pool_tried));
 	server->active = calloc(slots, sizeof(*server->active));
 	server->connections = calloc(limit, sizeof(*server->connections));
 	server->polls = calloc(POLLS_BEFORE_CONNECTIONS + limit,
@@ -2046,9 +2196,9 @@ result_status server_tables(struct http_server *server)
 	if (FAULT_POINT(server_memory) || server->request_caches == NULL ||
 	    server->request_cache_namespaces == NULL ||
 	    server->slot_histories == NULL ||
-	    server->slot_read_leased == NULL || server->active == NULL ||
-	    server->connections == NULL || server->polls == NULL ||
-	    server->polled == NULL) {
+	    server->slot_read_leased == NULL || server->pool_tried == NULL ||
+	    server->active == NULL || server->connections == NULL ||
+	    server->polls == NULL || server->polled == NULL) {
 		server_tables_free(server);
 		return STATUS_OUT_OF_MEMORY;
 	}
@@ -2065,9 +2215,10 @@ bool server_tables_present(const struct http_server *server)
 	return server != NULL && server->request_caches != NULL &&
 	       server->request_cache_namespaces != NULL &&
 	       server->slot_histories != NULL &&
-	       server->slot_read_leased != NULL && server->active != NULL &&
-	       server->connections != NULL && server->polls != NULL &&
-	       server->polled != NULL && server->connection_limit != 0;
+	       server->slot_read_leased != NULL && server->pool_tried != NULL &&
+	       server->active != NULL && server->connections != NULL &&
+	       server->polls != NULL && server->polled != NULL &&
+	       server->connection_limit != 0;
 }
 
 void server_tables_free(struct http_server *server)
@@ -2076,6 +2227,7 @@ void server_tables_free(struct http_server *server)
 	free(server->request_cache_namespaces);
 	free(server->slot_histories);
 	free(server->slot_read_leased);
+	free(server->pool_tried);
 	free(server->active);
 	free(server->connections);
 	free(server->polls);
@@ -2084,6 +2236,7 @@ void server_tables_free(struct http_server *server)
 	server->request_cache_namespaces = NULL;
 	server->slot_histories = NULL;
 	server->slot_read_leased = NULL;
+	server->pool_tried = NULL;
 	server->active = NULL;
 	server->connections = NULL;
 	server->polls = NULL;

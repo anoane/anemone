@@ -67,7 +67,7 @@ DeepSeek-V4.1-Flash's placements and its PRO arithmetic policy; the machine is i
 | Placement | Cards and division | Weight family | Status in main and intended use |
 | --- | --- | --- | --- |
 | `tp4_exl3` / TP4_EXL3 | All 40 target layers across four CMPs; head/draft ownership follows the selected sharding knobs. PRO excluded. | EXL3 experts plus the prepared non-expert weights | In main, experimental TP admission. The principal EXL3 THIN and BATCH serving path. FP32 wire and BF16 wire are different arithmetic recipes. |
-| `tp4_a4nx` / TP4_A4NX | TP4_EXL3's division over the four CMPs, PRO excluded | An A4NX map (EXL3 bytes, the A4NX codebook: codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw) | In main since v0.0.10-beta, opt-in. TP4_EXL3's engine, recipes and auto-batching; I8X2 decode operands (`--exl3_tc_form=1`) and relaxed numerics by default, no exact recipe. Lossy against the 2.9 bpw map (golden 435 with FP16 operands: top-1 93.89 %, PPL 1.0996x of exact), and 4 sessions of 1M where the 2.9 bpw map fits one. A map without A4NX matrices is refused on it. |
+| `tp4_a4nx` / TP4_A4NX | TP4_EXL3's division over the four CMPs, PRO excluded | An A4NX map (EXL3 bytes, the A4NX codebook: codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw) | In main since v0.0.10-beta, opt-in. TP4_EXL3's engine, recipes and auto-batching; I8X2 decode operands (`--exl3_tc_form=1`) and relaxed numerics by default, no exact recipe. Lossy against the 2.9 bpw map (golden 435 with FP16 operands: top-1 93.89 %, PPL 1.0996x of exact), and 5 sessions of 1M (v0.0.13-beta; 4 on v0.0.10-beta to v0.0.12-beta) where the 2.9 bpw map fits one. A map without A4NX matrices is refused on it. |
 | `tp4_fitq` / TP4_FITQ | TP4_EXL3's division over the four CMPs, PRO excluded | A FITQ map (FITQ 1.0 routed experts, weight format 7, encoded in tree: [MODEL_DATA.md](MODEL_DATA.md)) | R&D, opt-in, never a default (new in v0.0.11-beta). TP4_A4NX's engine settings on a FITQ map: the tensor-core MoE (`--exl3_tc_moe=1`) alone, I8X2 decode operands and relaxed numerics by default, no exact recipe. A map without FITQ matrices is refused on it. |
 | `tp4_pro` / TP4_PRO | Four-CMP TP prefix, layers 0–28; native PRO tail, layers 29–39, head and DSpark | Original packed FP8/FP4 family | In main. A useful original-weight single-session route. A queue depth above one is serial unless the separately gated overlap flag is enabled. Cold prefill runs at about 940 tok/s, about 5× slower than PP5's at 32K tokens (35.1 s against 7.2 s with the tables in RAM), so long prompts favour PP5. |
 | `pp5` / PP5 | Layer pipeline over the selected five cards; automatic fill or an explicit layout | Original packed FP8/FP4 family | In main, and the no-placement default. Pipeline depth and session slots determine how multiple requests occupy the stages. Qualifying multi-session DSpark serve selects depth5 when omitted; the single-slot/generate raw default stays1 and explicit depths are retained. |
@@ -149,7 +149,7 @@ Check: `quick_pp5_generate` — accepted by the 6 November 2026 build's resolver
 
 ### 5.3a TP4_A4NX: the A4NX map, several sessions at 1M
 
-The split's own defaults serve as many 1M sessions as fit: a plain serve fits one session on thin steps, asks how many the BATCH set holds before any weight loads, and runs again once with BATCH (4 sessions at 2,048 wide rows on the reference machine). The map's descriptor must count A4NX matrices; the split is the map's opt-in, so `--exl3_unrated_map` is not given.
+The split's own defaults serve as many 1M sessions as fit: a plain serve fits one session on thin steps, asks how many the BATCH set holds before any weight loads, and runs again once with BATCH, on the reference machine at 1M with its fallback knobs (`--wide_rows=1024`, no `--tp_draft_layers=1`, `--prefill_order=3`: 5 sessions, 14 Dec 2026; v0.0.12-beta 4 at 2,048 rows). The map's descriptor must count A4NX matrices; the split is the map's opt-in, so `--exl3_unrated_map` is not given.
 
 
 ```sh
@@ -232,10 +232,25 @@ original MXFP4 routed experts on layers 9, 24-26, 28 and 29, t3 on 14 layers and
 [Mbelli1 FITQ 3.0 bpw](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-FITQ-3.0bpw) checkpoints, made into a
 map with `make_virtual_pack.py --original-layers 9,24-26,28,29`) is larger than the in-tree t3 map. On the reference
 machine (12 Dec 2026) it fits one session of 524,288 tokens with `--wide_rows=1024`, or two of 262,144 (thin fit 1,
-BATCH 2); at 1M the default `--wide_rows=2048` leaves ranks 1 and 3 2,178 MiB short and rank 0 142 MiB short, and the
-serve is refused (`not even one session of 1048576 tokens fits the cards; the context is never shrunk`). Ranks 1 and 3
-hold 10,972 MiB more expert blocks than rank 2 (the intermediate split's 5/4/5/4 blocks), and rank 0 the embedding,
-head and draft. Its rates against vLLM on the same weights are in [RELEASE_NOTES.md](../../../RELEASE_NOTES.md#measured).
+BATCH 2); at 1M the default `--wide_rows=2048` leaves ranks 1 and 3 2,178 MiB short and rank 0 142 MiB short. Ranks 1
+and 3 hold 10,972 MiB more expert blocks than rank 2 (the intermediate split's 5/4/5/4 blocks), and rank 0 the
+embedding, head and draft. On TP4_EXL3, TP4_A4NX and TP4_FITQ rank 0 is both the embedding card and the result card, so since 13 Dec
+2026 its draft reads rank 0's own `embed.weight` instead of a copy of it (1,262.5 MiB, the same bytes): rank 0 at 1M
+and 2,048 rows +1,121 MiB. Ranks 1 and 3 bind on TP4_FITQ and TP4_EXL3, so no session count changes (TP4_FITQ v3: 1 at
+1M and 512K, 2 at 128K; TP4_EXL3 on the 2.68 bpw map: 2 / 4 / 8 at 1M / 512K / 256K); TP4_PRO's result card is the
+PRO, which keeps its copy. TP4_FITQ's fit ladder ([USAGE.md](../../USAGE.md#71-availability-and-meanings)) serves both without a width knob:
+at 524,288 tokens the serve runs again with `--wide_rows=1024`; at 1M with `--wide_rows=512` (one session). `--focus=prefill` opens its ladder with `--exl3_expert_rotation=1 --tp_draft_layers=1`, which holds 2,048 rows at 1M
+(first token 291.4 s, decode 104.9 tok/s after the fill, R&D build, 13 Dec 2026); `--focus=decode` takes
+`--wide_rows=1024 --tp_replicated_embedding=0 --tp_draft_layers=0` (with these knobs v0.0.12-beta's release executable gave
+first token 337.6 s, decode 118.3 tok/s after the fill and MIA one stream 2.5 % slower, 12 Dec 2026). Each rung keeps the
+outputs of prompts within one chunk: MIA's texts at T=0 are equal at 512 and 1,024 rows, at 1M and 512K, thin and
+BATCH; a longer prompt's chunks round at the rung's rows (a 50K prompt's T=0 text differs at 512, 1,024 and 2,048
+rows, 13 Dec 2026), so under the exact recipe the ladder never changes the width. `--concurrency=multiple` (BATCH,
+1,024 rows) at 512K serves 2 sessions through its own rungs (`--tp_draft_layers=0 --tp_replicated_embedding=0`; MIA
+four streams 496.6 / 365.7 / 295.2 tok/s structured / code / prose, one stream 371.4 / 300.2 / 195.2, 13 Dec 2026). Measured 12 Dec 2026
+(v0.0.12-beta's release executable, one session of 1,048,576 tokens, `--wide_rows=512`): a 1,046,559-token prompt's first token after 371.7 s
+(2,816 tok/s), then 109.2 tok/s decode (vLLM on the same weights: 696.9 s, 50.1 tok/s); MIA one stream 387.7 / 299.1 /
+206.3 tok/s (structured / code / prose). Its rates against vLLM on the same weights are in [RELEASE_NOTES.md](../../../RELEASE_NOTES.md#measured).
 
 **Mixed-width layers.** A FITQ layer whose experts hold two (gate and up, down) width pairs (`fitq_allocate.py`'s maps,
 [MODEL_DATA.md](MODEL_DATA.md)) serves on TP4_FITQ as two expert groups, each call at its own widths: decode splits the
@@ -743,6 +758,21 @@ Use this to test the named state/index work reduction; check live positions, row
 **Measured effect.** ri01 with joint/dead/pool:30K +54ms, Fraser neutral; identical, kept off (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
 
 
+<a id="knob-tp_router_gather_rows"></a>
+
+#### `--tp_router_gather_rows`
+
+**Type/range:** unsigned32 decimal scalar; parser 32..2048; semantic values: 32..2048. **Default:** 1024. **Commands:** load, generate, serve. **Placement:** TP4 split-pipeline wide programs.
+
+**Mechanics.** A wide program's half of at least N rows scores its router a quarter of its rows a rank and gathers the scores (router_gather); a smaller half scores all its rows on every rank. Each row's scores come from the same product either way.
+
+**Use and interactions.** A wide step's halves are half its rows. At 2,048 wide rows every full half (1,024 rows) gathers at the default, so values 512..1,023 act only on steps of fewer rows, such as 1,024-row wide steps: on TP4_FITQ the 1,024-row rungs of the fit ladder and of focus=prefill's ladder carry 512, each followed by a plain 1,024-row rung for a command that gives this knob. Admission: G0; T.
+
+**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads. Exactness: same bits on every recipe. Concurrency: wide (prefill) programs only. Focus: prefill. No axis value sets it; only TP4_FITQ's fit ladders insert it (512, on their 1,024-row rungs).
+
+**Measured effect.** pf29 (TP4_EXL3): 512-row halves +0.9 %, 1,024-row halves -1.1 %, hence the 1,024 default. t3a (TP4_FITQ v3 map, 256K, `--wide_rows=1024`, 1 session, 13 Dec 2026): 512 gave 50K 14.70 s against 14.81 s on the same binary (-0.7 %), probe50k text equal; t5p (512K at the fit rung, ABBA): 14.59 / 14.56 s against 14.74 / 14.74 (-1.1 %), probe50k equal, one-stream decode equal. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+
+
 <a id="knob-tp_queries_piece"></a>
 
 #### `--tp_queries_piece`
@@ -940,9 +970,9 @@ Native help describes the selected path as: `--exl3_tc_product_blocks=0..592 (de
 
 Native help describes the selected path as: `--exl3_expert_rotation=0|1|2 (default 0; with --exl3_tc_moe=1: 1 rank r of layer L holds chunk (r + L + e) % 4 of expert e (Morrow's); 2 rank 0 chunk 0, ranks 1-3 three ways: other TP order-changing)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
-**Use and interactions.** Nonzero requires TP4_EXL3, BF16 wire, TC MoE and four expert parts. Admission: G0; T.
+**Use and interactions.** Nonzero requires TP4_EXL3, BF16 wire, TC MoE and four expert parts. On a FITQ map (TP4_FITQ) each rotated layer's experts run as two expert groups, the 640-column chunks and the 512-column chunks, a whole call each at the decode's form and k order (the lane stream included), the second group's sums added into the first's; the shared expert's sum then joins at the ring. Under the four-way rotation (1) with `--tp_draft_layers=1` the odd layers the rotation leaves (on the v3 FITQ map the original-format layers 9, 25 and 29 and draft layer 41) take the chunk of the rank pair's other rank (the alternation), so the narrow ranks also hold 640-column chunks of some layers; without the draft's layers on every rank, and under the three-way rotation (2), they keep each rank's own chunk. Startup prints which. Admission: G0; T.
 
-**Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+**Precision class:** order-changing. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. No axis set inserts this control; on TP4_FITQ focus=prefill's fit ladder opens with `--exl3_expert_rotation=1 --tp_draft_layers=1` where the base's rows hold not the sessions (never under the exact recipe), and a command that gives it a nonzero value keeps thin steps (no concurrency=balanced BATCH rerun).
 
 **Measured effect.** rb02 rotation2 about1%30K gain with changed numerics; rotation1 OOM on old57.9GB/card recipe. Not a current fit guarantee (R&D logs, 2-3 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
 
@@ -1002,22 +1032,22 @@ Use this only in the corresponding product family; compare numerical records and
 
 #### `--fitq_shared_operand_rows`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..1; semantic values: 0 per pair on every layer; 1 one row a row where the map shares the suh. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_FITQ (a FITQ map's layers) THIN/BATCH with `--exl3_tc_moe=1`, `--exl3_tc_form=1` (I8X2) and `--fitq_decode_k_order` 2 or 3 (lane tiles, the lane stream).
+**Type/range:** unsigned32 decimal scalar; parser 0..2; semantic values: 0 per pair on every layer; 1 one row a row where the map shares the suh; 2 as 1, each row over 8 blocks in calls of at most 16 rows. **Default:** 2. **Commands:** load, generate, serve. **Placement:** TP4_FITQ (a FITQ map's layers) THIN/BATCH with `--exl3_tc_moe=1`, `--exl3_tc_form=1` (I8X2) and `--fitq_decode_k_order` 2 or 3 (lane tiles, the lane stream).
 
-**Mechanics.** The decode TC MoE's gate/up operand of a row is the row's hidden values times the expert's suh, transformed and quantized to I8X2. Where every routed expert of a layer holds the same gate and up suh, that operand is the same bytes for each of the row's pairs and both projections, so the operand launch writes it once a row (at the row's first pair's gate place) and the gate/up products read it there (the `_s` entries), instead of once a (pair, projection). The load reads back each FITQ layer's routed gate and up suh (w1 and w3 of every expert, from the layer's first card) and compares their bytes with the first; a layer where all match takes the `_s` entries, every other layer the per-pair ones. The load prints `TP FITQ shared operand rows: N of M FITQ layers`.
+**Mechanics.** The decode TC MoE's gate/up operand of a row is the row's hidden values times the expert's suh, transformed and quantized to I8X2. Where every routed expert of a layer holds the same gate and up suh, that operand is the same bytes for each of the row's pairs and both projections, so the operand launch writes it once a row (at the row's first pair's gate place) and the gate/up products read it there (the `_s` entries), instead of once a (pair, projection). The load reads back each FITQ layer's routed gate and up suh (w1 and w3 of every expert, from the layer's first card) and compares their bytes with the first; a layer where all match takes the `_s` entries, every other layer the per-pair ones. The load prints `TP FITQ shared operand rows: N of M FITQ layers`. With 2 a call of at most 16 rows writes each shared row with 8 blocks of 160 threads (the `_o8` entries), each its own 640 columns' bytes, steps and column sums; the scale group's peak crosses its blocks through a barrier in module memory (an arrival count that only grows and two peak words by the epoch's parity, so no reset launch), giving the one-block row's bytes. Larger calls and keep-pairs calls take 1's entries.
 
-**Use and interactions.** Automatic: FITQ's encoder draws one gate/up sign_in a layer, so its maps share and take the shared rows; a layer whose experts draw their own sign_in resolves to per pair. 0 forces per pair on every layer (the fallback). Other forms, other k orders and other codebooks never read it. Admission: G0; T.
+**Use and interactions.** Automatic: FITQ's encoder draws one gate/up sign_in a layer, so its maps share and take the shared rows; a layer whose experts draw their own sign_in resolves to per pair. 1 is the fallback for the spread rows and 0 forces per pair on every layer. Other forms, other k orders and other codebooks never read it. Admission: G0; T.
 
 **Precision class:** same bits (the shared row holds each pair's own operand bytes: the same products and sums). **Four-axis mapping:** no axis maps it; it is the default on every split and axis value.
 
-**Measured effect.** An R&D build's CMP 170HX card test (7 Dec 2026): lane tiles, the lane stream and the lane stream at two blocks with the shared rows give the per-pair rows bit for bit at every timed row count and width (K2, K2.5, K3), short and default forms; per-expert suh resolve to the per-pair calls. A call (operands to combine) at K2, the lane stream at two blocks, the card at its power cap, against 0: 64 rows 928.5 -> 892.9 us (the operand launch 86.6 -> 13.0 us; the arms' spread 9.6 us), 141.3 -> 135.8 mJ; 8 rows 181.2 -> 177.1 us (15.5 -> 9.3 us; spread 0.5 us), 27.6 -> 26.9 mJ. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c`, `source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.c`, `source/engine/library/exl3/kernel_exl3_tc_moe.cuh` and the shipped knob catalog.
+**Measured effect.** An R&D build's CMP 170HX card test (7 Dec 2026): lane tiles, the lane stream and the lane stream at two blocks with the shared rows give the per-pair rows bit for bit at every timed row count and width (K2, K2.5, K3), short and default forms; per-expert suh resolve to the per-pair calls. A call (operands to combine) at K2, the lane stream at two blocks, the card at its power cap, against 0: 64 rows 928.5 -> 892.9 us (the operand launch 86.6 -> 13.0 us; the arms' spread 9.6 us), 141.3 -> 135.8 mJ; 8 rows 181.2 -> 177.1 us (15.5 -> 9.3 us; spread 0.5 us), 27.6 -> 26.9 mJ. 2 against 1 (12 Dec 2026, CMP 170HX, the decode call with lean items, sustained, two runs each in a rotating order, K2/K2.5/K3): 1 row 34.11/36.37/38.46 us against 36.31/38.52/39.64, 2 rows 54.68/60.95/65.65 against 56.47/62.14/66.86, 8 rows 147.24/167.34/181.98 against 148.78/167.50/182.69; 12-16 rows -0.2 %, 24-64 rows +0.1 % (hence the bound at 16); output and operand digests equal at 1-64 rows. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c`, `source/models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.c`, `source/engine/library/exl3/kernel_exl3_tc_moe.cuh` and the shipped knob catalog.
 
 
 <a id="knob-fitq_decode_k_order"></a>
 
 #### `--fitq_decode_k_order`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..3; semantic values: 0 the fragment order; 1 the natural order; 2 lane tiles; 3 the lane stream. **Default:** 3. **Commands:** load, generate, serve. **Placement:** TP4_FITQ (a FITQ map's layers) THIN/BATCH with `--exl3_tc_moe=1` and `--exl3_tc_form=1` (I8X2); the lane stream also needs no `--exl3_expert_rotation` and the BF16 ring (`--tp_wire_bf16=1`); other maps never read it.
+**Type/range:** unsigned32 decimal scalar; parser 0..3; semantic values: 0 the fragment order; 1 the natural order; 2 lane tiles; 3 the lane stream. **Default:** 3. **Commands:** load, generate, serve. **Placement:** TP4_FITQ (a FITQ map's layers) THIN/BATCH with `--exl3_tc_moe=1` and `--exl3_tc_form=1` (I8X2); the lane stream also needs the BF16 ring (`--tp_wire_bf16=1`); under `--exl3_expert_rotation` each FITQ layer runs its 640- and 512-column chunks as two expert groups, a call each; other maps never read it.
 
 **Mechanics.** The k order of FITQ's I8X2 decode TC MoE products. Lane tiles: a lane decodes a whole tile into m16n8k32 MMAs. The lane stream: lane tiles over the trellis words repacked in place once a load (after the load's digests, no extra memory), so a warp's loads are 512 contiguous bytes; the prefill reads the stream too. The natural order decodes each trellis step once; the fragment order is the first form. The operand values, activation and combine are the same in every order. The FITQ decode kernels' design is after Morrowmake TensorFold (Apache-2.0), design only; no code copied.
 
@@ -1101,6 +1131,66 @@ Use this only in the corresponding product family; compare numerical records and
 **Precision class:** same bits (the operand launch adds each row in the GEMM's FP32 order). **Four-axis mapping:** no axis maps it; it is the default on every split and axis value.
 
 **Measured effect.** R&D build, CMP 170HX card test (7 Dec 2026): every prefill form's whole output byte-identical with and without; a prefill call at intermediate 640, K2/K2.5/K3, 2,048 rows 10712/10739/9685 us (0: 13001/13094/12313). TP4_FITQ on a block-LDLQ FITQ map, a 253,477-token prompt at a 393,216-token context: 3,859 tok/s at `--wide_rows=2048` (0: 3,579), 3,323 at 1,024 (3,175), the same text; with the two-block GEMMs 4,013 tok/s at 2,048 (one block 3,851). Golden release54 at R=6 byte-identical. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c`, `source/engine/library/exl3/kernel_exl3_tcp.cuh`.
+
+
+<a id="knob-fitq_decode_integer_sums"></a>
+
+#### `--fitq_decode_integer_sums`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..8; semantic values: 0 FP32 slice partials; 1 each scale group's gate/up sums as exact integers; 2 as 1 with the down's whole intermediate too; 3 and 4 as 1 and 2 with a gate/up form chosen for each call's rows and width; 5 as 3 with the down's two slices summed in FP64 and rounded once to FP32 at every row; 6 to 8 research. **Default:** 0; 5 on TP4_FITQ with `--exactness=fast` and `--category=code`. **Commands:** load, generate, serve. **Placement:** TP4_FITQ (a FITQ map's layers) THIN/BATCH with `--exl3_tc_moe=1` at `--fitq_decode_k_order=3` with the pointer passes, lean items and shared operand rows; other forms and maps never read it.
+
+**Mechanics.** A scale group's slices share one step. With 1 the lean items reduce each slice's integer sum into one int64 an output and group, and the activations read one int64 a group instead of the FP32 partials, each times its group's step, summed in group order and finished once in FP64. 2 also runs the lean down items over every slice of the intermediate, their integer sums running on across the slices, and stores one int64 an output, which the combine finishes once in FP64 before the Hadamard. 3 and 4 pick each call's short gate/up form by its rows and width, with 1's and 2's integers and bytes. 5 is 3 with the down arithmetic of TensorFold (Apache-2.0, design only; no upstream source included): from 4 rows the down's two slices are summed in FP64 and rounded once to FP32; under 4 rows the slices' own stores and the combine round the same FP64 sum once to FP32, so a row's bits do not depend on the call's rows. 6 to 8 are 3 with one research node at every row.
+
+**Use and interactions.** TP4_FITQ's `--exactness=fast` with `--category=code` gives 5; every other axis value of every split keeps 0, which is the fallback. `--fitq_decode_half_activation` and `--fitq_decode_down_stash` choose forms of 3's row table. Admission: G0; T.
+
+**Precision class:** 1 to 4 precision up (one rounding of an exact sum a scale group instead of an FP32 rounding a slice), not the same bits as 0; 5 precision down, at noise against 0 (below). **Four-axis mapping:** the exactness axis: TP4_FITQ's fast value with category=code sets 5; no other axis value sets it.
+
+**Measured effect.** TP4_FITQ's v3 map (14 Dec 2026, the elastic pool's 4-slot set, BATCH at `--wide_rows=2048`, both values in one lease; MIA end to end, tok/s in all, 0 in brackets): code 310.5 (303.2) at one stream, 566.4 (545.4) at four, 573.5 (547.3) at eight; prose 178.4 (199.7), 398.8 (430.2) and 398.8 (428.9), with drafts accepted 1.509 against 1.891 a step at one stream; structured 382.6 (387.0), 751.8 (744.1) and 751.7 (744.1). Quality of 5 against 0: on the engine's dev set on TP4_FITQ's v3 map at 6 rows (1,385 cases, 707,735 positions) KL -0.000099 [-0.000387, +0.000213], top-1 +0.001 points [-0.038, +0.038], NLL -0.001600 [-0.002138, -0.001041] (95 % intervals); on the golden corpus's 381 held-out cases on the published model KL +0.000226 ± 0.000249, NLL +0.000315 ± 0.000421, top-1 +0.017 ± 0.042 points. A decode call (operands to combine) of 5's down against 3's row table, call medians over two CMP 170HX cards a width at 150 W (card test build, 13 Dec 2026), K2.5 / K3, µs: 4 rows -1.04 / -1.94, 8 rows -0.78 / -1.29, 16 rows -4.71 / -4.48, 64 rows -12.85 / -14.50. Every 1..64..1 row sweep of 5 gave one digest at K2.5 and K3, and the four CMPs give the same bits (36 of 36 cells). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c`, `source/models/deepseek_v41_flash/builder/ds41f_program_experts.c`, `source/engine/library/exl3/exl3_tc.c`, `source/engine/library/exl3/kernel_exl3_tc.cuh` and the shipped knob catalog.
+
+
+<a id="knob-fitq_decode_half_activation"></a>
+
+#### `--fitq_decode_half_activation`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_FITQ THIN/BATCH with `--exl3_tc_moe=1` on a FITQ map's layers of lane tiles or the lane stream at `--fitq_decode_integer_sums=3` (the row table) with shared operand rows: the short I8X2 lane activations of plain or quad sums, in a call of up to 4 rows; elsewhere never read.
+
+**Mechanics.** Each H128 block's 128 columns are split over two warps (two values a lane instead of four), the Hadamard's last stage through shared memory between the two: the same FP64 operations in the same order. 0 runs one warp a block. It runs where its call time was not slower at both widths: 1 to 4 rows.
+
+**Use and interactions.** The default on every axis (no axis changes it); 0 is the fallback. Admission: G0; T.
+
+**Precision class:** same bits (the same values in the same places). **Four-axis mapping:** the focus axis with every value empty: the default on every split and axis value.
+
+**Measured effect.** R&D builds, CMP 170HX card tests (14 Dec 2026, 4 cards, call median over 2 cards a width, K2.5 / K3, µs against one warp a block): 1 row -0.28 / -1.17, 2 rows -0.30 / -0.63, 4 rows -0.37 / -0.05; a repeat over 4 rounds: 1 row -0.97 / -0.71, 2 rows -0.77 / -0.42, 4 rows -0.25 / -0.40; 16 of 16 gate cells bit-identical (1 to 64 rows), the 1..64..1 row sweeps batch-invariant. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c`, `source/engine/library/exl3/exl3_tc.c`, `source/engine/library/exl3/kernel_exl3_tc.cuh` and the shipped knob catalog.
+
+
+<a id="knob-fitq_decode_down_stash"></a>
+
+#### `--fitq_decode_down_stash`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_FITQ THIN/BATCH with `--exl3_tc_moe=1` on a FITQ map's layers at `--fitq_decode_integer_sums=3` (the row table) with shared operand rows: the short lean down, in a call of 8 rows or more; elsewhere never read.
+
+**Mechanics.** Each warp stages its 512 finished down partials a stretch in shared memory and stores them as whole rows of 16-byte stores. 0 keeps each lane's own 8-byte stores, which wrote 4.1 times the partials' bytes to L2. It runs where its call time was not slower: 8 to 64 rows, both widths.
+
+**Use and interactions.** The default on every axis (no axis changes it); 0 is the fallback. Admission: G0; T.
+
+**Precision class:** same bits (the same values in the same places). **Four-axis mapping:** the focus axis with every value empty: the default on every split and axis value.
+
+**Measured effect.** R&D build, CMP 170HX card test (13 Dec 2026, 4 cards, call median over 2 cards a width, K2.5 / K3, µs against the lanes' own stores): 8 rows -0.20 / -0.54, 16 rows -0.85 / -0.12, 24 rows -0.08 / -1.04, 48 rows -1.42 / -3.19, 64 rows -3.29 / -2.61; 16 of 16 gate cells bit-identical (1 to 64 rows); energy within 1 %. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c`, `source/engine/library/exl3/exl3_tc.c`, `source/engine/library/exl3/kernel_exl3_tc.cuh` and the shipped knob catalog.
+
+
+<a id="knob-exl3_tc_group_combine"></a>
+
+#### `--exl3_tc_group_combine`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..1. **Default:** 1. **Commands:** load, generate, serve. **Placement:** TP4_EXL3, TP4_A4NX and TP4_FITQ THIN/BATCH with `--exl3_tc_moe=1`, and PP5_A4NX's A4NX layers: every codebook and every decode TC MoE combine, in a call of 8 rows or more; prefill never reads it.
+
+**Mechanics.** The combine runs in lane groups: four (row, H128 block) tasks a block, a task's route in 8 lanes of a warp and 16 outputs a lane: the Hadamard's bits 0 to 3 in registers, one swizzled shared transpose, bits 4 to 6 in registers, then the routes summed in slot order in a lane's registers. 0 runs a warp a route, one task a block. Calls under 8 rows run a warp a route at 1 too (at 1 and 2 rows a row's 40 tasks fill only 10 blocks).
+
+**Use and interactions.** The default on every axis (no axis changes it); 0 is the fallback. Admission: G0; T.
+
+**Precision class:** same bits (each route's Hadamard, scales and slot-order sum: the same FP64 operations in the same order). **Four-axis mapping:** the focus axis with every value empty: the default on every split and axis value.
+
+**Measured effect.** R&D build, CMP 170HX card test (14 Dec 2026): 118 of 118 cells bit-identical against a warp a route (1 to 64 rows, K2.5 and K3), the 1..64..1 row sweeps batch-invariant; the call, lane groups less a warp a route, median over 2 cards a width, for two decode forms, µs: K2.5 1 row +1.57 / +1.83, 8 rows -0.18 / -0.51, 16 rows -1.74 / -1.73, 24 rows -2.29 / -1.08, 48 rows -2.87 / -4.64, 64 rows -7.51 / -7.83; K3 1 row +1.29 / +1.34, 8 rows -0.39 / -0.35, 16 rows +0.59 / -0.92, 24 rows -4.98 / -1.02, 48 rows -1.46 / -4.46, 64 rows -6.63 / -9.92; hence lane groups from 8 rows. Golden release54 at R=6 equal to v0.0.12-beta's on TP4_EXL3, TP4_A4NX, TP4_FITQ and PP5_A4NX ([RELEASE_NOTES.md](../../../RELEASE_NOTES.md#measured)). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c`, `source/models/deepseek_v41_flash/builder/ds41f_program_experts.c`, `source/engine/library/exl3/exl3_tc.c`, `source/engine/library/exl3/kernel_exl3_tc_moe.cuh` and the shipped knob catalog.
 
 
 <a id="knob-a4nx_decode_pointer_steps"></a>
@@ -1230,15 +1320,15 @@ Use this to isolate the named launch/transport dependency; compare complete targ
 
 **Mechanics.** Choose wide transport: push, slab rings, owner sums or copy-engine rings.
 
-Native help describes the selected path as: `--tp_wide_exchange=0|1|2|3|4|5 (default 5 with --tp_split_overlap=1: pf19 30K-token prefill 14.80 s against 19.08, identical; 4: the owner sums' bytes moved by copy engines; 5: 4 and the FFN's slab rings as copy-engine owner ring sums; both the same bits; was 2; tp4_exl3 BF16 recipe: a chunked piece's sums: 2 each rank sums its shard of rows, half the push's bytes (pf07: 30K-token prefill 22.05 -> 18.85 s, the same bits); 1 the ordered push by many CTAs; 3: 2 and the FFN's slab rings as one exchange a piece (the same bits, slower: 23.25 s); 0: one CTA)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+Native help describes the selected path as: `--tp_wide_exchange=0|1|2|3|4|5 (default 5 with --tp_split_overlap=1: pf19 tp4_exl3 30K-token prefill 14.80 s against 19.08, identical there; 4: the owner sums' bytes moved by copy engines; 5: 4 and the FFN's slab rings as copy-engine owner ring sums; both the same bits on tp4_exl3; on tp4_fitq 4 gives other prefill bits than 5, probe50k T=0 e2e3efe9 against aecdb0ff; was 2; tp4_exl3 BF16 recipe: a chunked piece's sums: 2 each rank sums its shard of rows, half the push's bytes (pf07: 30K-token prefill 22.05 -> 18.85 s, the same bits); 1 the ordered push by many CTAs; 3: 2 and the FFN's slab rings as one exchange a piece (the same bits, slower: 23.25 s); 0: one CTA)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
 
 Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
 
-**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+**Precision class:** same bits on TP4_EXL3 (pf19, pf07); TP4_FITQ: 4 gives other prefill bits than 5. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
-**Measured effect.** pf19 CE owner sums/overlap: 30K prefill19.08 ->14.80 s; joint recipe (GAP_ANALYSIS.md). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+**Measured effect.** pf19 CE owner sums/overlap (TP4_EXL3): 30K prefill19.08 ->14.80 s; joint recipe (GAP_ANALYSIS.md). TP4_FITQ probe50k T=0 at 1,024 rows (12 Dec 2026): 5 aecdb0ff, 4 e2e3efe9. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
 
 
 <a id="knob-tp_split_overlap"></a>
@@ -1249,15 +1339,15 @@ Use this to isolate the named launch/transport dependency; compare complete targ
 
 **Mechanics.** Overlap layer halves and wide exchange with a chosen split schedule.
 
-Native help describes the selected path as: `--tp_split_overlap=0..7 (default 7: 6 with that call's gate/up tiles over both halves and its down GEMM and combine a half each, the first half's FFN sums beside the second's down, same bits; 6: 5 with one expert call a chunk, same bits; 5: pf25 14.54 -> 12.92 s, identical; tp4_exl3 BF16 recipe: a chunked step's layer from wo_a on in two halves of its rows, each half's sums as a graph side run beside the other half's work (Morrow's PREFILL_REDUCE_OVERLAP on step graphs), the same bits; 2: the halves one behind the other; 3: only the attention's sums beside work; 4: only the FFN's; 5: 1 with the attention in halves too, each layer's last sums beside the next layer's first half, the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+Native help describes the selected path as: `--tp_split_overlap=0..7 (default 7: 6 with that call's gate/up tiles over both halves and its down GEMM and combine a half each, the first half's FFN sums beside the second's down, same bits; 6: 5 with one expert call a chunk, same bits; 5: pf25 14.54 -> 12.92 s, identical; tp4_exl3 BF16 recipe: a chunked step's layer from wo_a on in two halves of its rows, each half's sums as a graph side run beside the other half's work (Morrow's PREFILL_REDUCE_OVERLAP on step graphs), the same bits; 2: the halves one behind the other; 3: only the attention's sums beside work; 4: only the FFN's; 5: 1 with the attention in halves too, each layer's last sums beside the next layer's first half, the same bits; the same bits measured on tp4_exl3: on tp4_fitq the halves move prefill bits, probe50k T=0 at 1,024 rows 7 aecdb0ff, 0 f1b864a4)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
 
 Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
 
-**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+**Precision class:** same bits on TP4_EXL3 (ri01); TP4_FITQ: the halves give other prefill bits than 0. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
-**Measured effect.** ri01 same bits; earlier mode6 rb02 12.370 ->12.057 s (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+**Measured effect.** ri01 same bits (TP4_EXL3); TP4_FITQ probe50k T=0 at 1,024 rows (12-13 Dec 2026): 7 aecdb0ff, 0 f1b864a4; 512 rows: 7 88f98fb5, unsplit e2e3efe9; earlier mode6 rb02 12.370 ->12.057 s (R&D log, 4 Nov 2026). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
 
 
 <a id="knob-tp_split_least_rows"></a>
@@ -1274,9 +1364,9 @@ Native help describes the selected path as: `--tp_split_least_rows=N (default 0;
 
 Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
 
-**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `512` (all/generate); `batch_adaptive`: `512` (all/generate); `batch_session`: `512` (all/generate); `batch_compromise`: `512` (all/generate).
+**Precision class:** same bits on TP4_EXL3 as --tp_split_overlap; TP4_FITQ: a chunk run whole gets other prefill bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. Shipped resolver writes: `batch_fixed`: `512` (all/generate); `batch_adaptive`: `512` (all/generate); `batch_session`: `512` (all/generate); `batch_compromise`: `512` (all/generate).
 
-**Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
+**Measured effect.** Unmeasured isolated effect on TP4_EXL3. TP4_FITQ probe50k T=0 (13 Dec 2026): 1025 at 1,024-row chunks f1b864a4 (19.68 s) against 0's aecdb0ff (14.87 s). Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
 
 
 <a id="knob-tp_launch_trims"></a>
@@ -1304,13 +1394,13 @@ Use this to isolate the named launch/transport dependency; compare complete targ
 
 **Mechanics.** Override full-program split overlap; zero inherits tp_split_overlap.
 
-Native help describes the selected path as: `--tp_full_split_overlap=0..7 (default 0: --tp_split_overlap's; the full steps' mode, the same bits)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+Native help describes the selected path as: `--tp_full_split_overlap=0..7 (default 0: --tp_split_overlap's; the full steps' mode, the same bits where its are)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0; T.
 
 Use this to isolate the named launch/transport dependency; compare complete target/state receipts before calling the overlap same bits.
 
-**Precision class:** same bits. **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
+**Precision class:** same bits where --tp_split_overlap's are (TP4_EXL3). **Four-axis mapping:** Category: all supported workloads unless the named path restricts it. Exactness: the entry's precision class and source gates apply. Concurrency: only the prepared THIN/BATCH/placement forms named here. Focus: target product/transport/runtime cost; no isolated objective gain implied. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
 **Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/models/deepseek_v41_flash/options/ds41f_options.c` and shipped knob catalog.
 
@@ -1882,7 +1972,7 @@ S04's older core2 BATCH recipe measured structured aggregate C1/C2/C4/C8 **335.3
 
 ### 9.3 Long context and 1M
 
-`--context_tokens=1048576` allocates capacity for **prompt plus generation per slot**. It is the default for every session (generate's and each served one's). It does not mean every step processes one million live tokens; serve's default `--session_slots=max` takes as many 1M sessions as the cards hold (6 on PP5 on v0.0.4-alpha, measured 17 Nov 2026, and 12 with `--exactness=fast`, v0.0.10-beta; 1 on TP4_PRO and 1 on TP4_EXL3 with the 2.9 bpw map, measured 16 Nov 2026 on v0.0.3-alpha; 4 on TP4_A4NX, which reruns to BATCH at 2,048 wide rows, v0.0.10-beta; each by a plain default serve on the reference machine; see [section 7.1](../../USAGE.md#71-availability-and-meanings)). Use the following one-slot THIN form as a syntax-checked capacity recipe:
+`--context_tokens=1048576` allocates capacity for **prompt plus generation per slot**. It is the default for every session (generate's and each served one's). It does not mean every step processes one million live tokens; serve's default `--session_slots=max` takes as many 1M sessions as the cards hold (6 on PP5 on v0.0.4-alpha, measured 17 Nov 2026, and 12 with `--exactness=fast`, v0.0.10-beta; 1 on TP4_PRO and 1 on TP4_EXL3 with the 2.9 bpw map, measured 16 Nov 2026 on v0.0.3-alpha; 5 on TP4_A4NX, which reruns to BATCH with its fallback knobs at 1,024 wide rows, v0.0.13-beta (4 at 2,048 rows on v0.0.10-beta to v0.0.12-beta); 1 on TP4_FITQ with the v3 hybrid map at its fit ladder's 1M rung (given explicitly), 13 Dec 2026; each by a plain default serve on the reference machine; see [section 7.1](../../USAGE.md#71-availability-and-meanings)). Use the following one-slot THIN form as a syntax-checked capacity recipe:
 
 
 ```sh
@@ -2116,6 +2206,7 @@ Copy32, snapshot v5, TP5/M25 and pending O query/dense-shard controls are branch
 - [`--tp_pool_chunk`](#knob-tp_pool_chunk) — **Default:** 1. **Meaning:** Prepare pooled entries/keys before chunk-slab scans. Check: `knob_tp_pool_chunk` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--tp_pool_gather`](#knob-tp_pool_gather) — **Default:** 1. **Meaning:** Partition pooled-source compressor rows over ranks and gather results. Check: `knob_tp_pool_gather` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--tp_router_first_whole`](#knob-tp_router_first_whole) — **Default:** 0. **Meaning:** Compute first-half router rows on every rank without gathering. Check: `knob_tp_router_first_whole` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_router_gather_rows`](#knob-tp_router_gather_rows) — **Default:** 1024. **Meaning:** Gather a half's router rows, a quarter a rank, from halves of at least N rows. Same bits.
 - [`--tp_queries_piece`](#knob-tp_queries_piece) — **Default:** 1. **Meaning:** Project wide-program queries by piece alongside wq_b. Check: `knob_tp_queries_piece` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--tp_index_span`](#knob-tp_index_span) — **Default:** 1. **Meaning:** Scan/select a span of chunk index rows per launch. Check: `knob_tp_index_span` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--tp_core_compact_halves`](#knob-tp_core_compact_halves) — **Default:** 1. **Meaning:** Write split-half core results into compact wo_a rows. Check: `knob_tp_core_compact_halves` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
@@ -2129,7 +2220,7 @@ Copy32, snapshot v5, TP5/M25 and pending O query/dense-shard controls are branch
 - [`--exl3_fast_products`](#knob-exl3_fast_products) — **Default:** 1. **Meaning:** Use wide-kernel EXL3 products instead of the retained chain. Check: `knob_exl3_fast_products` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--exl3_wide_entry`](#knob-exl3_wide_entry) — **Default:** 1. **Meaning:** Run each chunk's EXL3 experts once over the full chunk. Check: `knob_exl3_wide_entry` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--exl3_tc_form`](#knob-exl3_tc_form) — **Default:** 0 (1 on TP4_A4NX, TP4_FITQ and PP5_A4NX). **Meaning:** Choose the decode TC MoE's B operand: FP16 or an INT8 form on A4NX and FITQ layers (0 or 1 alone on PP5_A4NX); lossy.
-- [`--fitq_shared_operand_rows`](#knob-fitq_shared_operand_rows) — **Default:** 1. **Meaning:** Compute FITQ's decode TC MoE gate/up operands once a row on layers whose routed gate and up suh all match (the load's check; the others per pair); same bits.
+- [`--fitq_shared_operand_rows`](#knob-fitq_shared_operand_rows) — **Default:** 2. **Meaning:** Compute FITQ's decode TC MoE gate/up operands once a row on layers whose routed gate and up suh all match (the load's check; the others per pair; 2: each row over 8 blocks in calls of at most 16 rows); same bits.
 - [`--fitq_decode_k_order`](#knob-fitq_decode_k_order) — **Default:** 3. **Meaning:** Choose the k order of FITQ's I8X2 decode TC MoE products: the lane stream, lane tiles, the natural or the fragment order; same bits.
 - [`--fitq_decode_two_blocks`](#knob-fitq_decode_two_blocks) — **Default:** 1. **Meaning:** Launch FITQ's lane-stream decode TC MoE products at two blocks per multiprocessor; same bits.
 - [`--fitq_decode_pointer_passes`](#knob-fitq_decode_pointer_passes) — **Default:** 1. **Meaning:** Run the passes of FITQ's two-block lane-stream decode products at running pointers; same bits.
@@ -2144,7 +2235,7 @@ Copy32, snapshot v5, TP5/M25 and pending O query/dense-shard controls are branch
 - [`--exl3_tcp_two_blocks`](#knob-exl3_tcp_two_blocks) — **Default:** 1. **Meaning:** Launch prefill TC MoE products at two blocks per multiprocessor. Check: `knob_exl3_tcp_two_blocks` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 ### Tensor transport, graphs and overlap
 
-- [`--tp_parallel_launch`](../../USAGE.md#knob-tp_parallel_launch) — **Default:** 0. **Meaning:** Launch each TP card's graph groups from a separate host thread; startup starts these launchers by itself whenever TP segments run eager (`--step_graphs=0`, or a card whose step graphs are full), whatever the knob says (v0.0.10-beta). Check: `knob_tp_parallel_launch` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
+- [`--tp_parallel_launch`](../../USAGE.md#knob-tp_parallel_launch) — **Default:** 2 on TP4_FITQ (a front step's groups only), else 0. **Meaning:** Launch each TP card's graph groups from a separate host thread; startup starts these launchers by itself whenever TP segments run eager (`--step_graphs=0`, or a card whose step graphs are full), whatever the knob says (v0.0.10-beta). Check: `knob_tp_parallel_launch` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--tp_graph_parts`](#knob-tp_graph_parts) — **Default:** 1. **Meaning:** Partition each card's graph behind the prefill cone. Check: `knob_tp_graph_parts` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--tp_ordered_wide`](#knob-tp_ordered_wide) — **Default:** 0. **Meaning:** Use ordered-wide attention trunk products for EXL3 prefill. Check: `knob_tp_ordered_wide` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 - [`--tp_graph_branches`](#knob-tp_graph_branches) — **Default:** 1. **Meaning:** Branch shared-expert work beside routed experts; mode two includes BATCH. Check: `knob_tp_graph_branches` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.

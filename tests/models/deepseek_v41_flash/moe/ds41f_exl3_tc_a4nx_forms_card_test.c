@@ -7,8 +7,9 @@
  * of the 384 with weights. A case (rows, intermediate, width) runs mul1's call and A4NX's call in each form by the
  * short forms (exl3_tc_prepare_short) and, from EXL3_TC_LONG_PAIRS pairs on, by the default ones (exl3_tc_prepare):
  *   - each INT8 form's rows against A4NX's FP16 rows of the same forms: the largest difference relative to the largest
- *     magnitude and the rms relative difference within the form's bounds; I8_SPLIT's rows I8's and I8X2's at running
- *     pointers (exl3_tc_entries.pointer_passes) I8X2's, bit for bit;
+ *     magnitude and the rms relative difference within the form's bounds; I8_SPLIT's rows I8's, I8X2's at running
+ *     pointers (exl3_tc_entries.pointer_passes) I8X2's, and FP16's and I8X2's with the combine a warp a route
+ *     (exl3_tc_entries.warp_combine, --exl3_tc_group_combine=0: the _w entries) the lane groups' rows, bit for bit;
  *   - then each A4NX call as a graph against mul1's, sampled in turn on the card's clock (card_timing.h): TIME lines
  *     (microseconds a call: mul1's, the form's, mul1's less the form's) and LAUNCH lines of the two product launches.
  * Rows 1, 8, 16, 32 and 64 of the 384 experts and 8 and 64 of FEW_EXPERTS (jobs of up to 8 rows: two n8 groups);
@@ -78,16 +79,21 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define MOST_RELATIVE_ONE_PLANE 0.15
 #define MOST_RMS_ONE_PLANE 0.1
 
-/* A case's calls: mul1's (FP16), then A4NX's in each form, then I8X2 at running pointers */
-static const uint32_t forms[] = { EXL3_TC_FORM_F16, EXL3_TC_FORM_I8X2,
-				  EXL3_TC_FORM_I8, EXL3_TC_FORM_I8_SPLIT,
+/* A case's calls: mul1's (FP16), then A4NX's in each form, then I8X2 at running pointers, then FP16 and I8X2 with the
+ * combine a warp a route */
+static const uint32_t forms[] = { EXL3_TC_FORM_F16,  EXL3_TC_FORM_I8X2,
+				  EXL3_TC_FORM_I8,   EXL3_TC_FORM_I8_SPLIT,
+				  EXL3_TC_FORM_I8X2, EXL3_TC_FORM_F16,
 				  EXL3_TC_FORM_I8X2 };
-static const char *const call_names[] = { "mul1", "f16", "i8x2",
-					  "i8",	  "i8s", "i8x2p" };
+static const char *const call_names[] = { "mul1", "f16",   "i8x2", "i8",
+					  "i8s",  "i8x2p", "f16w", "i8x2w" };
 #define I8X2_CALL 2u
 #define I8_CALL 3u /* calls 3 and 4: I8 and I8_SPLIT, the same sums */
 #define I8_SPLIT_CALL 4u
 #define POINTER_CALL 5u /* I8X2 at running pointers: I8X2's sums */
+#define F16_WARP_CALL \
+	6u /* calls 6 and 7: FP16 and I8X2 with the combine a warp a route, their rows */
+#define I8X2_WARP_CALL 7u
 #define FORM_COUNT ((uint32_t)(sizeof(forms) / sizeof(forms[0])))
 #define CALLS (1u + FORM_COUNT)
 #define A4NX_F16_CALL 1u
@@ -321,7 +327,8 @@ static bool case_run(struct test_linear_card *card,
 				0,
 				0,
 				call == POINTER_CALL ? 1u : 0u,
-				0
+				0,
+				call >= F16_WARP_CALL ? 1u : 0u
 			};
 			passed =
 				test_linear_expect_status(
@@ -364,6 +371,18 @@ static bool case_run(struct test_linear_card *card,
 					outputs[prepare][I8X2_CALL],
 					output_bytes),
 			"I8X2's rows at running pointers are I8X2's, bit for bit");
+	for (uint32_t prepare = 0; prepare < prepares && passed; prepare++)
+		passed =
+			test_linear_expect(
+				bytes_identical(outputs[prepare][F16_WARP_CALL],
+						outputs[prepare][A4NX_F16_CALL],
+						output_bytes),
+				"FP16's rows with the combine a warp a route are the lane groups', bit for bit") &&
+			test_linear_expect(
+				bytes_identical(outputs[prepare][I8X2_WARP_CALL],
+						outputs[prepare][I8X2_CALL],
+						output_bytes),
+				"I8X2's rows with the combine a warp a route are the lane groups', bit for bit");
 	/* graph 0 of a call: the whole call; 1 and 2: its gate/up and its down products alone */
 	static uint32_t graphs[PREPARES][CALLS][TIMED_PARTS];
 	static const uint32_t parts[TIMED_PARTS] = { 0, GATE_UP_LAUNCH,

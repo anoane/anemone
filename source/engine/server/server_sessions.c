@@ -99,6 +99,28 @@ static void snapshot_removed(struct session_store *store, uint32_t index)
     snapshot_forgotten(store, index);
 }
 
+/* A load of loaded, a snapshot of a session the elastic pool took back: the marks of that session's snapshots go
+ * (server_session_spilled marks each of its prefixes; one load counts the spill back): every marked snapshot of
+ * loaded's namespace and images whose tokens agree with loaded's over the shorter of the two. */
+static void spill_lineage_cleared(struct session_store *store, uint32_t loaded)
+{
+	const struct snapshot *const own = &store->snapshots[loaded];
+	for (uint32_t index = 0; index < store->snapshot_count; index++) {
+		struct snapshot *const other = &store->snapshots[index];
+		const uint32_t shared = other->token_count < own->token_count ?
+						other->token_count :
+						own->token_count;
+		other->spilled =
+			other->spilled &&
+			!(server_cache_namespace_equal(&other->cache_namespace,
+						       &own->cache_namespace) &&
+			  memcmp(other->image_identity, own->image_identity,
+				 sizeof(own->image_identity)) == 0 &&
+			  memcmp(other->token_ids, own->token_ids,
+				 (size_t)shared * sizeof(uint32_t)) == 0);
+	}
+}
+
 /* A snapshot file's head and tokens, if it fits the store and is whole; invalid files of this version are removed. */
 SESSIONS_STATIC void snapshot_read(struct session_store *store, const char *file_name)
 {
@@ -396,7 +418,11 @@ SESSIONS_STATIC bool session_started(struct http_server *server, uint32_t sessio
     server->active[session_slot] = (struct active_command){
         .connection = NO_CONNECTION, .token_ids = token_ids, .request_tag = request_tag,
         .prompt_token_count = is_save ? history->token_count : token_count, .operation = operation,
-        .descriptor = descriptor, .reach_count = reach_count};
+        .descriptor = descriptor, .reach_count = reach_count,
+        .from_spill = !is_save && store->snapshots[snapshot].spilled};
+    if (!is_save && store->snapshots[snapshot].spilled) { /* one load counts a spill back */
+	    spill_lineage_cleared(store, snapshot);
+    }
     memcpy(server->active[session_slot].image_identity,
            is_save ? history->image_identity : store->snapshots[snapshot].image_identity,
            sizeof(history->image_identity));
@@ -490,6 +516,56 @@ bool server_session_before(struct http_server *server, uint32_t session_slot,
 					    token_count, kept, no_images);
 }
 
+bool server_session_saving_before_drop(struct http_server *server,
+				       uint32_t session_slot)
+{
+	ASSERT(server_tables_present(server));
+	struct session_store *const store = server->store;
+	const struct slot_history *const history =
+		&server->slot_histories[session_slot];
+	if (store == NULL || history->processed_count - history->saved_count <
+				     server->session_save_tokens)
+		return false;
+	if (store->saving_token_ids != NULL)
+		return true;
+	store->saving_spill =
+		session_started(server, session_slot, SESSION_SAVE, 0);
+	return store->saving_spill;
+}
+
+bool server_session_spilled(struct http_server *server, uint32_t session_slot)
+{
+	ASSERT(server_tables_present(server));
+	struct session_store *const store = server->store;
+	const struct slot_history *const history =
+		&server->slot_histories[session_slot];
+	if (store == NULL || history->saved_count == 0)
+		return false;
+	const uint32_t *const token_ids =
+		server->histories +
+		(size_t)session_slot * server->description.context_token_limit;
+	/* every snapshot of a prefix of the session: its next turn loads the one that holds the longest prefix of its
+	 * prompt, which need not be the session's longest (a turn's end holds its decode, the next prompt its text) */
+	bool spilled = false;
+	for (uint32_t index = 0; index < store->snapshot_count; index++) {
+		struct snapshot *const candidate = &store->snapshots[index];
+		const bool holds =
+			candidate->token_count <= history->token_count &&
+			server_cache_namespace_equal(
+				&candidate->cache_namespace,
+				&history->cache_namespace) &&
+			memcmp(candidate->image_identity,
+			       history->image_identity,
+			       sizeof(candidate->image_identity)) == 0 &&
+			memcmp(candidate->token_ids, token_ids,
+			       (size_t)candidate->token_count *
+				       sizeof(uint32_t)) == 0;
+		candidate->spilled = candidate->spilled || holds;
+		spilled = spilled || holds;
+	}
+	return spilled;
+}
+
 /* The first positive reusable granule. Together with token_count it bounds every prefix a snapshot serves. */
 static uint32_t first_kept(const struct session_store *store,
 			   uint32_t reach_count)
@@ -514,8 +590,10 @@ static bool saving_covers(const struct session_store *store, const struct snapsh
 		      (size_t)older->token_count * sizeof(uint32_t)) == 0;
 }
 
-/* A save that ended: its file kept and indexed, what it supersedes and what passes the budget removed; or removed. */
-static void save_ended(struct session_store *store, int descriptor, bool is_saved)
+/* A save that ended: its file kept and indexed, what it supersedes and what passes the budget removed; or removed.
+ * Returns the kept file's bytes, 0 if none. */
+static uint64_t save_ended(struct session_store *store, int descriptor,
+			   bool is_saved)
 {
     char partial[PATH_CAPACITY], whole[PATH_CAPACITY];
     const off_t end = lseek(descriptor, 0, SEEK_CUR);
@@ -563,6 +641,7 @@ static void save_ended(struct session_store *store, int descriptor, bool is_save
     } else if (has_paths) {
         (void)unlink(partial);
     }
+    const uint64_t kept_bytes = is_saved ? (uint64_t)end : 0u;
     uint64_t total = 0;
     for (uint32_t index = 0; index < store->snapshot_count; index++) {
         total += store->snapshots[index].file_bytes;
@@ -575,6 +654,7 @@ static void save_ended(struct session_store *store, int descriptor, bool is_save
         total -= store->snapshots[oldest].file_bytes;
         snapshot_removed(store, oldest);
     }
+    return kept_bytes;
 }
 
 bool server_session_final(struct http_server *server, uint32_t session_slot,
@@ -591,7 +671,11 @@ bool server_session_final(struct http_server *server, uint32_t session_slot,
 		return false;
 	}
     if (active->operation == SESSION_SAVE) {
-	    save_ended(store, active->descriptor, is_saved);
+	    const uint64_t kept_bytes =
+		    save_ended(store, active->descriptor, is_saved);
+	    server->live.pool_spill_bytes += store->saving_spill ? kept_bytes :
+								   0u;
+	    store->saving_spill = false;
 	    history->saved_count =
 		    history->processed_count; /* saved, or given up */
 	    active->token_ids = store->saving_token_ids == active->token_ids ?
@@ -630,6 +714,8 @@ bool server_session_final(struct http_server *server, uint32_t session_slot,
 			    break;
 		    }
 	    }
+	    server->live.pool_spill_loads +=
+		    is_saved && active->from_spill ? 1u : 0u;
 	    *history = (struct slot_history){
 		    .token_count = is_saved ? active->prompt_token_count : 0,
 		    .processed_count = is_saved ? active->prompt_token_count :

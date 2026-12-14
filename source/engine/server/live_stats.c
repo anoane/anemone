@@ -38,8 +38,8 @@
 #define WALL_LAST_SECOND 253402300799.0
 #define REQUEST_RECORD_MOST_BYTES \
 	6768u /* v0.0.5-alpha's 6760 and its request's prompt format: each request and session slot holds one */
-#define SNAPSHOT_MOST_BYTES \
-	74824u /* v0.0.5-alpha's 74760 and its records' prompt formats: each snapshot is copied whole */
+/* v0.0.5-alpha's 74760, its records' prompt formats and the elastic pool's counters: each snapshot is copied whole */
+#define SNAPSHOT_MOST_BYTES 74872u
 
 _Static_assert(sizeof(struct live_request_record) <=
 			       REQUEST_RECORD_MOST_BYTES &&
@@ -939,6 +939,15 @@ result_status live_stats_json_entry(const struct live_snapshot *snapshot,
 	integer(&global, "refused_auth", snapshot->refused_auth);
 	integer(&global, "failed_requests", snapshot->failed_requests);
 	integer(&global, "cancelled_requests", snapshot->cancelled_requests);
+	integer(&global, "pool_sessions_reclaimed",
+		snapshot->pool_sessions_reclaimed);
+	integer(&global, "pool_sessions_spilled",
+		snapshot->pool_sessions_spilled);
+	integer(&global, "pool_spill_bytes", snapshot->pool_spill_bytes);
+	integer(&global, "pool_spill_loads", snapshot->pool_spill_loads);
+	integer(&global, "pool_held_requests", snapshot->pool_held_requests);
+	real(&global, "pool_held_ms",
+	     snapshot->pool_held_seconds * MILLISECONDS_PER_SECOND);
 	integer(&global, "prompt_tokens", engine->prompt_tokens);
 	integer(&global, "cached_tokens", engine->cached_tokens);
 	integer(&global, "generated_tokens", engine->generated_tokens);

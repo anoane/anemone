@@ -27,12 +27,25 @@ struct storage_reader;
 struct execution_program;
 struct step_companion_program;
 
+/* The granule the elastic fit rounds a slot's growing range to (the cards' own at open: the start re-checks with it) */
+#define MODEL_TENSOR_POOL_FIT_GRANULE_BYTES (2ull << 20u)
+
 /* What a TP split's plan is made for: the pack, the cards' descriptions (card_count of them), the limits, the bytes
  * each card keeps free and the engine's parsed values */
 struct model_tensor_request {
 	const struct pack_record *pack;
 	const struct card_description_record *descriptions;
 	uint32_t card_count;
+	/* --session_pool=elastic: a card's arena counts against its free memory without its growing session ranges
+	 * (program_records.h's session_range_grows), which the pool backs as sessions grow, all but every slot's first
+	 * elastic_floor_tokens of them (MODEL_TENSOR_POOL_FIT_GRANULE_BYTES a range a slot more), and the first card
+	 * keeps elastic_first_kept_bytes more free: the pool's budget (step.h) holds every slot's first step at once */
+	bool elastic_sessions;
+	uint32_t elastic_floor_tokens;
+	uint64_t elastic_first_kept_bytes;
+	/* --step_graphs=1: an elastic fit keeps the model's measured step graphs too, which take the pool's budget
+	 * where a static fit's run eager */
+	bool step_graphs;
 	const struct program_limits *limits;
 	uint64_t kept_free_bytes;
 	const struct engine_option_values *values;
@@ -53,11 +66,15 @@ struct model_tensor_load_request {
 	uint64_t wait_limit_nanoseconds;
 	uint32_t load_threads, load_reads_per_copy, load_host_reads_per_copy,
 		load_host_threads, load_copy_split;
+	/* --session_pool=elastic: the cards opened elastic (backend_seam.h's card_open_elastic), the extents of their
+	 * growing session ranges (program_records.h's session_range_grows) left to the pool */
+	bool elastic_sessions;
 	uint64_t load_piece_bytes;
 	const uint32_t *load_copy_weights; /* STORAGE_MAXIMUM_COPIES of them */
 	const void *tables;
 	uint64_t table_bytes;
 	FILE *out;
+	uint64_t *granule_bytes_out; /* with elastic_sessions: each card's granule (card_count entries) */
 };
 
 /* What the engine reads of a tensor model: its host arena and each pack extent's offset in it (NULL until it is

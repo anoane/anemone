@@ -58,6 +58,10 @@
 	8u /* router_mma's splits of the 5,120 inputs (GNmac's router: 8) */
 #define DS41F_TP_EXCHANGE_PUSH \
 	1u /* wide_exchange: tp_exchange.h's wide form */
+/* fitq_integer_sums' values (--fitq_decode_integer_sums 0..8: 0 off, 1 P2, 2 P2i, 3 and 4 those with the row table, 5
+ * 3 with the TensorFold port's FP32 down sums at every row (in the down from 4 rows, in the combine under), 6 to 8 3
+ * with one port node at every row) */
+#define DS41F_FITQ_INTEGER_VALUES 9u
 #define DS41F_SPLIT_OVERLAP 1u /* split_overlap: both sums beside work */
 #define DS41F_SPLIT_SERIAL \
 	2u /* the halves one behind the other, no branch */
@@ -82,6 +86,9 @@
 #define DS41F_GATHER_WIDE_SIXTEENTHS \
 	3u /* GATHER_BALANCE_WEIGHTED: a wider rank's part (a quarter: 4) */
 #define DS41F_GATHER_SIXTEENTHS 16u
+/* router_gather_rows' default: halves of 1,024 rows or more gather their router (pf29 on TP4_EXL3: 512-row halves
+ * +0.9 %, its sync ahead of the experts costing more than a quarter's product saves; 1,024-row halves -1.1 %) */
+#define DS41F_ROUTER_GATHER_ROWS_DEFAULT 1024u
 #define DS41F_TP_EXCHANGE_OWNER_SUMS \
 	2u /* wide_exchange: its owner sums (half the bytes, the same bits) */
 #define DS41F_TP_EXCHANGE_OWNER_RINGS \
@@ -103,6 +110,19 @@
 #define DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW (256ull << 10u)
 #define DS41F_TP_BATCH_GRAPH_BYTES(row_capacity) \
 	((uint64_t)(row_capacity) * DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW)
+/* An elastic fit's thin step graphs on a card (--session_pool=elastic, --step_graphs=1; ds41f_tp_model.c): the
+ * pool's budget is what the graphs leave, so the fit keeps them. TP4_FITQ thin serves' "step graphs: card free MiB"
+ * lines (13-14 Dec 2026): 116-130 MiB a card at 512 rows (4 and 7 x 256K), 268-312 at 1,024 (3 x 128K to 6 x 1M:
+ * they grow with the sessions too), 790-794 at 2,048 (1 x 256K, the cards that held them all): 320 KiB a row to 1,024
+ * rows and 400 above, rounded up; TP4_EXL3 thin takes the same until measured */
+#define DS41F_TP_THIN_GRAPH_NARROW_ROWS 1024u
+#define DS41F_TP_THIN_GRAPH_NARROW_BYTES_PER_ROW (320ull << 10u)
+#define DS41F_TP_THIN_GRAPH_WIDE_BYTES_PER_ROW (400ull << 10u)
+#define DS41F_TP_THIN_GRAPH_BYTES(row_capacity)               \
+	((uint64_t)(row_capacity) *                           \
+	 ((row_capacity) <= DS41F_TP_THIN_GRAPH_NARROW_ROWS ? \
+		  DS41F_TP_THIN_GRAPH_NARROW_BYTES_PER_ROW :  \
+		  DS41F_TP_THIN_GRAPH_WIDE_BYTES_PER_ROW))
 
 /* Whole source/index groups stay together. The unsharded native tail owns later layers. */
 static inline uint32_t ds41f_tp4_attention_owner(uint32_t layer)
@@ -319,18 +339,42 @@ struct ds41f_tp2_stage_description {
 	 * pairs its short decode activations ahead, each warp its own pair lookup and every slice's partials in flight
 	 * at once (exl3_tc_entries.activate_ahead, _i8x2l_a); the same bits */
 	bool fitq_activate_ahead;
+	/* --fitq_decode_integer_sums (default off), fitq_lean_items on a layer of shared operand rows: the short forms'
+	 * gate/up sums as exact integers, finished once in FP64 (1: EXL3_TC_LEAN_INTEGER_SUMS, _sx/_x/_ax); 2 also the
+	 * down's (EXL3_TC_LEAN_INTEGER_DOWN); 3 and 4 those with the row table (EXL3_TC_LEAN_P2_TABLE2 and
+	 * _TABLE2_INTEGER_DOWN: the bits of 1 and 2); 5 3 with the TensorFold port's down slice sum rounded once to
+	 * FP32 at every row (EXL3_TC_LEAN_PORT_BANDS: 7's bits, not 3's; batch-invariant); 6 to 8 3 with one port node
+	 * at every row (the quality bound of its row bands: EXL3_TC_LEAN_PORT_ACTIVATION, _PORT_DOWN_FLOAT,
+	 * _PORT_DOWN_BF16); not the same bits as 0 */
+	uint32_t fitq_integer_sums;
+	/* --fitq_decode_down_stash (default on), fitq_integer_sums 3 (EXL3_TC_LEAN_P2_TABLE2): the short lean down's
+	 * partials staged and stored in whole 16-byte stores from 8 rows on (_ds); off
+	 * EXL3_TC_LEAN_P2_TABLE2_PLAIN_STORES, each lane's own stores; the same bits */
+	bool fitq_down_stash;
+	/* --fitq_decode_half_activation (default on), fitq_integer_sums 3 (EXL3_TC_LEAN_P2_TABLE2) with lane tiles or
+	 * the lane stream: the short lane activations of plain and quad sums up to 4 rows two warps an H128 block
+	 * (_xph / _xqh / _axph / _axqh); off EXL3_TC_LEAN_P2_TABLE2_ONE_WARP, one warp a block; the same bits */
+	bool fitq_half_activation;
+	/* --exl3_tc_group_combine (default on), exl3_tc_moe: the decode combine in lane groups, EXL3_TC_COMBINE_TASKS
+	 * (row, H128 block) tasks a block (exl3_tc_entries.warp_combine 0) in calls of 8 rows or more (fewer: _w);
+	 * off a warp a route, a task a block (the _w entries) at every row; the same bits */
+	bool exl3_group_combine;
 	/* --a4nx_decode_pointer_steps (default on), tc_form I8X2 on an A4NX layer: the decode products' ring steps two
 	 * a turn at running pointers (exl3_tc_entries.pointer_passes, _i8x2p); the same bits */
 	bool a4nx_pointer_steps;
-	/* --fitq_shared_operand_rows (default on), tc_form I8X2 at a lane k order on a FITQ layer: the load compares
-	 * the layer's routed gate and up suh (ds41f_plan.exl3_shared_suh) and, where all match, its decode calls take
-	 * one gate/up operand row a row (exl3_tc_entries.shared_gate_up_rows), elsewhere one a (pair, projection); the
-	 * same bits */
-	bool fitq_shared_rows;
+	/* --fitq_shared_operand_rows (default EXL3_TC_SHARED_ROWS_SPREAD), tc_form I8X2 at a lane k order on a FITQ
+	 * layer: the load compares the layer's routed gate and up suh (ds41f_plan.exl3_shared_suh) and, where all
+	 * match, its decode calls take one gate/up operand row a row (exl3_tc_entries.shared_gate_up_rows, the value: 2
+	 * each row over EXL3_TC_SPREAD_PARTS CTAs in calls of at most EXL3_TC_SPREAD_MOST_ROWS rows), elsewhere one a
+	 * (pair, projection); the same bits */
+	uint32_t fitq_shared_rows;
 	bool router_first_whole; /* default off, split_overlap's pipeline: the first half's router scores over its
 				    rows on every rank (router_scores), not a quarter each gathered: its gather's copies
 				    would share the copy engines with the second half's attention sums beside it; each
 				    row's by the same product: the same bits */
+	uint32_t router_gather_rows; /* --tp_router_gather_rows (0: DS41F_ROUTER_GATHER_ROWS_DEFAULT): a half of at
+				       least so many rows scores its router a quarter of its rows a rank and gathers
+				       them (router_gather); each row's by the same product: the same bits */
 	bool index_span; /* default off, a wide program of pool_chunk: a chunk's (half's) index scans and selections
 			    over up to DS41F_SPAN_ROWS rows a launch (a view's rows from a row on,
 			    ds41f_index_scan.h), not a slab at a time, each row's selection by the kernels a slab's

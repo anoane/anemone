@@ -172,6 +172,62 @@ const struct storage_autotune_context cli_autotune_context = {
 	CARD_WAIT_LIMIT_NANOSECONDS, 1u + STEP_PIPELINE_MOST
 };
 
+/* The engine's own device memory between the fit's read and the arenas, with margin: 11-12 MiB a card measured on
+ * TP4_FITQ (13 Dec 2026) */
+#define ARENA_ROOM_DRIFT_BYTES (64ull << 20u)
+
+/* Before a card's arena opens (card: its place in card_order): its free memory read again. An arena that no longer
+ * fits that free memory less the backend's reserve and --card_memory_kept_free_mib, the engine's own drift since the
+ * fit (ARENA_ROOM_DRIFT_BYTES) allowed (another process took memory since the fit read it), is refused with a line
+ * naming the card and the shortfall, before any weight moves. */
+MUST_CHECK static result_status arena_room_held(uint32_t card,
+						uint64_t arena_bytes)
+{
+	struct card_description_record now;
+	const result_status status =
+		backend_cuda_value.card_describe(card_order[card], &now);
+	if (status != STATUS_OK)
+		return status;
+	const uint64_t kept =
+		now.memory_reserved_bytes +
+		(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
+	const uint64_t free_bytes =
+		now.memory_free_bytes + ARENA_ROOM_DRIFT_BYTES;
+	const uint64_t room = free_bytes > kept ? free_bytes - kept : 0u;
+	if (arena_bytes <= room)
+		return STATUS_OK;
+	(void)fprintf(
+		stderr,
+		"refused: card %" PRIu32 " has %" PRIu64
+		" MiB free before its arena of %" PRIu64
+		" MiB (the fit counted %" PRIu64 " MiB free): %" PRIu64
+		" MiB short after the backend's reserve and --card_memory_kept_free_mib; another process took card"
+		" memory since the fit\n",
+		card, (uint64_t)(now.memory_free_bytes / BYTES_PER_MIB),
+		(uint64_t)(arena_bytes / BYTES_PER_MIB),
+		(uint64_t)(descriptions[card].memory_free_bytes /
+			   BYTES_PER_MIB),
+		(uint64_t)((arena_bytes - room + BYTES_PER_MIB - 1u) /
+			   BYTES_PER_MIB));
+	return STATUS_OUT_OF_MEMORY;
+}
+
+/* Every TP card's arena still fits its card (arena_room_held), read before the first opens */
+MUST_CHECK static result_status tensor_arenas_held(void)
+{
+	result_status status = STATUS_OK;
+	for (uint32_t card = 0; card < card_count && status == STATUS_OK;
+	     card++) {
+		uint64_t arena_bytes = 0;
+		status = instance.operations->arena_byte_count(plan, card,
+							       &arena_bytes);
+		status = status == STATUS_OK ?
+				 arena_room_held(card, arena_bytes) :
+				 status;
+	}
+	return status;
+}
+
 /* The TP split's cards opened and its weights loaded through the model's tensor table, the load's section applied
  * first */
 MUST_CHECK static result_status tensor_cards_load(const void *tables,
@@ -201,7 +257,9 @@ MUST_CHECK static result_status tensor_cards_load(const void *tables,
 					     NULL,
 		.tables = tables,
 		.table_bytes = table_bytes,
-		.out = stdout
+		.out = stdout,
+		.elastic_sessions = session_pool != 0,
+		.granule_bytes_out = pool_granule_bytes
 	};
 	return model_tensor()->load(tensor_model, &request);
 }
@@ -501,6 +559,90 @@ static void batch_auto_rerun(const struct axis_arguments_record *axis_arguments,
 		stderr,
 		"concurrency=balanced: the rerun failed (%s); this run goes on\n",
 		strerror(errno));
+}
+
+/* The split's fit ladder's rerun (cli_fit.c fit_rung_for: rung, NULL for none, and the sessions it holds): the
+ * command's own words with the rung's after the command word, as the user's, in this process as batch_auto_rerun's.
+ * A rung whose keys the command gives is never taken, so a rerun's refusal ends the ladder. Returns only when no
+ * rerun took place. */
+static void fit_rung_rerun(const struct axis_arguments_record *axis_arguments,
+			   const char *rung, uint32_t sessions,
+			   const struct program_limits *limits)
+{
+	if (rung == NULL)
+		return;
+	const int count = axis_arguments->explicit_count;
+	char *const words = strdup(rung);
+	char **const values = (char **)calloc(
+		(size_t)count + FIT_RUNG_WORDS_MOST + 1u, sizeof(*values));
+	if (words == NULL || values == NULL) {
+		(void)fputs(
+			"session slots: the fit ladder has no memory to run again\n",
+			stderr);
+		free(words);
+		free((void *)values);
+		return;
+	}
+	int taken = 0;
+	for (; taken < ARGUMENTS_BEFORE_THE_OPTIONS; taken++)
+		values[taken] = axis_arguments->explicit_values[taken];
+	for (char *word = words; word != NULL; taken++) {
+		values[taken] = word;
+		word = strchr(word, '\n');
+		if (word != NULL)
+			*word++ = '\0';
+	}
+	(void)printf("session slots: %" PRIu32 " session(s) of %" PRIu32
+		     " tokens do not fit the cards at this command's settings;"
+		     " the split's fit ladder holds them with",
+		     sessions, limits->context_token_limit);
+	for (int index = ARGUMENTS_BEFORE_THE_OPTIONS; index < taken; index++)
+		(void)printf(" %s", values[index]);
+	/* other rows round a prompt longer than a chunk at their own chunks (V-S1, 13 Dec 2026); a rung of another TP
+	 * sum order says what it changes */
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	if (fit_rung_order_changing(split, rung))
+		(void)printf(" (%s): the command runs again with it\n",
+			     split->fit_rung_order_note != NULL ?
+				     split->fit_rung_order_note :
+				     "another TP sum order");
+	else
+		(void)printf(
+			" (the same outputs%s): the command runs again with it\n",
+			strstr(rung, "--wide_rows=") != NULL ?
+				" of prompts within one chunk; a longer prompt rounds at these rows" :
+				"");
+	/* a rung word in place of an axis set's own (focus=decode's draft layers, say), said plainly */
+	const char *const focus = axis_arguments->selected[AXIS_FOCUS_VALUE];
+	for (int index = ARGUMENTS_BEFORE_THE_OPTIONS; index < taken; index++)
+		for (int set = 0; set < axis_arguments->count; set++) {
+			const char *const given = axis_arguments->values[set];
+			const size_t key_bytes =
+				strcspn(values[index], "=") + 1u;
+			if (axis_word_inserted(given) &&
+			    strncmp(given, values[index], key_bytes) == 0 &&
+			    strcmp(given, values[index]) != 0)
+				(void)printf(
+					"session slots: %s%s%sthe axes' %s dropped to %s to fit %" PRIu32
+					" tokens\n",
+					focus != NULL ? "focus=" : "",
+					focus != NULL ? focus : "",
+					focus != NULL ? ": " : "", given,
+					values[index],
+					limits->context_token_limit);
+		}
+	for (int index = ARGUMENTS_BEFORE_THE_OPTIONS; index < count; index++)
+		values[taken++] = axis_arguments->explicit_values[index];
+	oracle_stop();
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+	(void)execv(BATCH_AUTO_EXECUTABLE, values);
+	(void)fprintf(stderr,
+		      "session slots: the fit ladder's rerun failed (%s)\n",
+		      strerror(errno));
+	free(words);
+	free((void *)values);
 }
 
 /* The fallback oracles' answers, as a line's part ("" where neither answered) */
@@ -810,7 +952,7 @@ int run_program(int argument_count, char **arguments,
 			.session_idle_save_seconds = session_idle_save_seconds,
 			.session_directory = session_directory,
 			.session_directory_bytes =
-				SERVER_SESSION_DIRECTORY_BYTES,
+				(uint64_t)session_directory_mib * BYTES_PER_MIB,
 			.metrics = metrics != 0,
 			.live_stats_interval_ms = live_stats_interval_ms,
 			.live_stats_json = strcmp(live_stats_format, "json") ==
@@ -850,9 +992,10 @@ int run_program(int argument_count, char **arguments,
 		const struct model_prompt_format *const format =
 			model_registry_format(model_chosen);
 		const struct model_prompt_options options = {
-			.reasoning_effort = reasoning_effort != 0 ?
-						    reasoning_effort :
-						    format->effort_highest,
+			.reasoning_effort =
+				reasoning_effort != 0 ? reasoning_effort :
+				format != NULL	      ? format->effort_highest :
+							0u,
 			.is_thinking = reasoning_effort != 0,
 			.drops_thinking = true
 		};
@@ -868,6 +1011,8 @@ int run_program(int argument_count, char **arguments,
 			 (prompt_token_ids_path == NULL && prompt == NULL) ||
 					 token_ids == NULL ?
 				 STATUS_OUT_OF_MEMORY :
+			 prompt_token_ids_path == NULL && format == NULL ?
+				 STATUS_UNSUPPORTED : /* no model's format */
 			 prompt_token_ids_path != NULL ?
 				 prompt_token_ids_parse(
 					 front_end_files[MESSAGES_FILE],
@@ -1123,6 +1268,18 @@ int run_program(int argument_count, char **arguments,
 				planned == STATUS_OUT_OF_MEMORY &&
 				batch_auto_explicit(axis_arguments,
 						    session_slots, fitted_most);
+			/* sessions the command's settings do not hold (a BATCH serve the user chose: fewer than 2):
+			 * the split's fit ladder's rerun, where a rung holds them */
+			uint32_t rung_sessions = 0;
+			if (!failed && !oracle_is_child)
+				fit_rung_rerun(axis_arguments,
+					       fit_rung_for(planned, fitting,
+							    &limits,
+							    bytes_kept_free,
+							    card_of_unit,
+							    axis_arguments,
+							    &rung_sessions),
+					       rung_sessions, &limits);
 			failed = failed ||
 				 (is_serving && !session_slots_max &&
 				  planned == STATUS_OUT_OF_MEMORY &&
@@ -1262,6 +1419,10 @@ int run_program(int argument_count, char **arguments,
 	if (!failed && head_offload_banked())
 		failed = step_failed("plan original head flight banks",
 				     head_banks_grown(plan));
+	/* an elastic pool's arenas are held at open, their growing ranges not at all (step.h) */
+	if (!failed && tensor_model != NULL && session_pool == 0)
+		failed = step_failed("hold the arenas' room",
+				     tensor_arenas_held());
 	if (!failed && tensor_model != NULL) {
 		failed = step_failed(
 			"load and qualify TP2 arenas",
@@ -1300,6 +1461,9 @@ int run_program(int argument_count, char **arguments,
 							 budget_bytes_of_card
 								 [card] ?
 					 STATUS_OUT_OF_MEMORY :
+					 status;
+			status = status == STATUS_OK && arena_bytes != 0 ?
+					 arena_room_held(card, arena_bytes) :
 					 status;
 			if (status == STATUS_OK && arena_bytes != 0) {
 				status = backend_cuda_value.card_open(

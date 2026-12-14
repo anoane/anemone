@@ -5,6 +5,7 @@ fitq, WEIGHT_FORMAT_EXL3_FITQ): CPU only, one safetensors shard a layer, its ind
 
     fitq_sidecar.py --fitq <file.fitq> [--fitq <file.fitq> ...] --out <folder> [--layers 0-39]
                     [--base <EXL3 checkpoint>] [--payload] [--selection <fitq_allocate.py output>]
+                    [--srow <file> --srow-index <index>]
 
 Every routed matrix of DeepSeek-V4.1-Flash (layers.<l>.ffn.experts.<e>.gate_up [2 I, D] and .down [D, I], FORMAT.md
 8.2) must be a packed record of code t2, t2p5 or t3 with rot_in = rot_out = 128 (the engine's H128 on both sides).
@@ -23,12 +24,18 @@ Each file's header and container are checked first
 --layers: only these layers from the file; the others' routed experts from --base, an EXL3 checkpoint (its index's
 and quantization_config.json's entries, its shards linked), so a map of some FITQ layers serves before the whole
 file is encoded.
+--srow: the row scales in place of each record's s_row: float32 values of every record of --srow-index (fitq_index.py's
+text, (layer, kind, expert) in turn), in its order (a row refit's output); .srow = fl32(unit x the override), the
+product the tool's decode takes, no fp16 rounding: the .fitq stays as it is (FITQ 1.0). Every record of --layers must
+be in the index, from the same file (the --fitq file the join takes) and with the same unit; the override's file and
+sha256 go into both JSON files.
 A shard already in --out is kept only when its header records this run's inputs (INPUTS_KEY: the sha256 of its
-records' and input signs' tensor_sha256), else refused; a shard's temporary file is removed on a failure and at the
-start.
+records' and input signs' tensor_sha256, and with --srow of its override's row scales), else refused; a shard's
+temporary file is removed on a failure and at the start.
 """
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -135,15 +142,50 @@ def layer_tensors(records, layer):
                 yield f"{prefix}.fitq", "I32", [], 4
 
 
-def layer_inputs(records, layer):
+def srow_override(path, index_path):
+    """{record name: (its file's real path, unit, float32 row scales)} of an override: path's float32 values, every
+    record of index_path in turn (fitq_index.py's lines: file NUMBER PATH, then record LAYER KIND EXPERT FILE ROWS
+    COLUMNS KS ROT_IN ROT_OUT CENTRE UNIT ...)."""
+    values = numpy.fromfile(path, dtype=numpy.float32)
+    files, out, first = [], {}, 0
+    for line in pathlib.Path(index_path).read_text().splitlines():
+        fields = line.split()
+        if fields[0] == "file":
+            files.append(os.path.realpath(fields[2]))
+            continue
+        layer, kind, expert, file, rows = map(int, fields[1:6])
+        out[RECORD.format(layer=layer, expert=expert, kind=tuple(MATRICES)[kind])] = (
+            files[file], float(fields[11]), values[first:first + rows])
+        first += rows
+    if first != len(values):
+        raise fitq_file.FitqError(f"{path}: {len(values)} row scales, its index {index_path} {first}")
+    if not (numpy.isfinite(values) & (values > 0)).all():
+        raise fitq_file.FitqError(f"{path}: a row scale is not finite and positive")
+    return out
+
+
+def override_scales(name, source, record, override):
+    """the override's float32 row scales of a record, checked to be this record's: its file, unit and rows"""
+    path, unit, scales = override.get(name, (None, None, numpy.empty(0)))
+    if path != os.path.realpath(source["path"]) or unit != float(record["unit"]) or len(scales) != record["shape"][0]:
+        raise fitq_file.FitqError(f"{name}: the --srow override's record is not this one (its file {path}, unit "
+                                  f"{unit}, {len(scales)} rows; the join's {source['path']}, {record['unit']})")
+    return scales
+
+
+def layer_inputs(records, layer, override=None):
     """The sha256 of what a layer's shard is written from: each matrix's record and input signs, by their files'
-    tensor_sha256 (read_header checked them), so a shard is kept only for the same records."""
+    tensor_sha256 (read_header checked them), and with an override its row scales' sha256, so a shard is kept only
+    for the same records and row scales (without --srow, the digest of the records alone, as before)."""
     digest = hashlib.sha256()
     for expert in range(EXPERTS):
         for kind in ("gate_up", "down"):
             name, source, record = checked_record(records, layer, expert, kind)
             hashes = source["header"]["meta"]["tensor_sha256"]
             digest.update(f"{name} {hashes[name]} {hashes[record['sign_in']]}\n".encode())
+            if override is not None:
+                scales = override_scales(name, source, record, override)
+                digest.update(f"srow {hashlib.sha256(scales.tobytes()).hexdigest()}\n".encode())
     return digest.hexdigest()
 
 
@@ -154,19 +196,20 @@ def recorded_inputs(path):
         return json.loads(stream.read(length)).get(SAFETENSORS_METADATA, {}).get(INPUTS_KEY)
 
 
-def layer_bytes(records, layer):
+def layer_bytes(records, layer, override=None):
     """The bytes of layer_tensors' tensors, in their order, a record at a time (each from its own file)."""
     part = lambda source, record, name, dtype: numpy.frombuffer(  # noqa: E731
         os.pread(source["handle"], record["parts"][name][1], source["payload"] + record["parts"][name][0]),
         dtype=dtype)
     for expert in range(EXPERTS):
         for kind in ("gate_up", "down"):
-            _, source, record = checked_record(records, layer, expert, kind)
+            name, source, record = checked_record(records, layer, expert, kind)
             rows, columns = record["shape"]
             words = fitq_file.stream_words(record["code"])
             grid = part(source, record, "streams", numpy.uint32).reshape(rows // TILE, columns // TILE, words)
-            row_scales = numpy.float32(record["unit"]) * part(source, record, "s_row", numpy.float16).astype(
-                numpy.float32)
+            row_scales = numpy.float32(record["unit"]) * (
+                part(source, record, "s_row", numpy.float16).astype(numpy.float32) if override is None else
+                override_scales(name, source, record, override))
             out_signs = signs_as_halves(part(source, record, "out_signs", numpy.uint32), rows)
             in_signs = signs_as_halves(part(source, source["tensors"][record["sign_in"]], "bits", numpy.uint32),
                                        columns).tobytes()
@@ -223,7 +266,11 @@ def main():
     parser.add_argument("--layers", default=f"0-{LAYERS - 1}")
     parser.add_argument("--base", type=pathlib.Path, help="the EXL3 checkpoint of the other layers")
     parser.add_argument("--selection", type=pathlib.Path, help="gate_up choices from fitq_allocate.py")
+    parser.add_argument("--srow", type=pathlib.Path, help="float32 row scales of every record of --srow-index")
+    parser.add_argument("--srow-index", type=pathlib.Path, help="its records (fitq_index.py)")
     arguments = parser.parse_args()
+    if (arguments.srow is None) != (arguments.srow_index is None):
+        parser.error("--srow and --srow-index go together")
     layers = numbers(arguments.layers)
     if sorted(set(layers)) != layers or not set(layers) <= set(range(LAYERS)) or (
             len(layers) != LAYERS and arguments.base is None):
@@ -240,6 +287,10 @@ def main():
     if arguments.selection is not None:
         selection = arguments.selection.read_bytes()
         select_gate_up(records, sources, layers, json.loads(selection, object_pairs_hook=fitq_file.unique_object))
+    override = None if arguments.srow is None else srow_override(arguments.srow, arguments.srow_index)
+    if override is not None:  # every record checked before a shard is written
+        for layer, expert, kind in itertools.product(layers, range(EXPERTS), MATRICES):
+            override_scales(*checked_record(records, layer, expert, kind), override)
     for source in sources:
         source["handle"] = os.open(source["path"], os.O_RDONLY)
     arguments.out.mkdir(exist_ok=True)
@@ -257,13 +308,13 @@ def main():
                 for matrix, _ in MATRICES[kind]:
                     storage[f"layers.{layer}.ffn.experts.{expert}.{matrix}"] = {
                         "quant_format": "exl3", "bits_per_weight": CODES[code], "codebook": "fitq"}
-        path, inputs = arguments.out / shard, layer_inputs(records, layer)
+        path, inputs = arguments.out / shard, layer_inputs(records, layer, override)
         if path.is_symlink() or path.exists():
             if path.is_symlink() or recorded_inputs(path) != inputs:
                 sys.exit(f"{path}: not this layer's shard of these inputs (another FITQ file's, an older sidecar's or "
                          "a base's link): remove it to write the layer")
         else:
-            write_shard(path, listed, layer_bytes(records, layer), inputs)
+            write_shard(path, listed, layer_bytes(records, layer, override), inputs)
         print(f"layer {layer}: {shard}", flush=True)
     for source in sources:
         os.close(source["handle"])
@@ -289,6 +340,10 @@ def main():
               "base": None if arguments.base is None else str(arguments.base.resolve())}
     if arguments.selection is not None:
         source["selection_sha256"] = hashlib.sha256(selection).hexdigest()
+    if override is not None:
+        with arguments.srow.open("rb") as stream:
+            source["srow"] = {"file": arguments.srow.name, "sha256": hashlib.file_digest(stream, "sha256").hexdigest(),
+                              "index": arguments.srow_index.name}
     (arguments.out / "model.safetensors.index.json").write_text(
         json.dumps({"metadata": {"fitq": source}, "weight_map": weight_map}, indent=1) + "\n")
     (arguments.out / "quantization_config.json").write_text(

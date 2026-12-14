@@ -39,10 +39,20 @@
 #define ARENA_BYTES           \
 	(DRAFT_STATE_OFFSET + \
 	 TEST_SERVING_SLOT_ROOM * TEST_SERVING_STATE_POSITIONS)
+/* test_serving_set_pool's growing range: past the other areas from a granule's start, a token's unit a 64 KiB, a slot
+ * PROGRAM_POOL_LEAST_GROWING_BYTES (so that the pool grows it), on card 0 alone; the model never reads or writes it */
+#define POOL_ALIGNMENT (2ull << 20u)
+#define POOL_OFFSET \
+	((ARENA_BYTES + POOL_ALIGNMENT - 1u) / POOL_ALIGNMENT * POOL_ALIGNMENT)
+#define POOL_STRIDE PROGRAM_POOL_LEAST_GROWING_BYTES
+#define POOL_UNIT_BYTES 65536u
+#define POOL_RANGE_IDENTITY 1u
+/* card 0's granules the counting backend tracks */
+#define POOL_GRANULES_MOST 1024u
 #define STEP_OFFSET 0u
 #define SESSION_OFFSET 1024u
 #define RESULT_OFFSET \
-	2560u /* behind the room's sessions: SESSION_OFFSET + 64 x STEP_SESSION_BYTES */
+	2560u /* behind the room's sessions: SESSION_OFFSET + 72 x STEP_SESSION_BYTES (2,464) */
 #define ROUND_GAP_BYTES \
 	256u /* target result's reserved block before the round */
 #define ROUND_OFFSET (RESULT_OFFSET + ROUND_GAP_BYTES)
@@ -130,6 +140,13 @@ static uint32_t function_end_position = UINT32_MAX;
 static uint32_t ring_positions = TEST_SERVING_STATE_POSITIONS,
 		model_window = TEST_SERVING_WINDOW;
 static bool device_draft;
+/* test_serving_set_pool's, for the next open; the open's arena (ARENA_BYTES, with a pool its range too); card 0's
+ * holds a granule; the host memory backend with those holds counted */
+static uint64_t pool_granule_bytes, pool_budget_bytes;
+static uint32_t pool_ahead_tokens;
+static uint64_t arena_bytes = ARENA_BYTES;
+static uint32_t pool_hold_counts[POOL_GRANULES_MOST];
+static struct backend_operations pool_backend;
 static uint32_t device_block = TEST_MODEL_DRAFT_BLOCK;
 static uint32_t device_rejected_position = TEST_MODEL_DRAFT_BLOCK;
 static uint32_t device_low_confidence = TEST_MODEL_DRAFT_BLOCK;
@@ -315,7 +332,7 @@ static bool model_stand_in(const struct kernel_launch *launch,
 	memcpy(&settings, arena + SESSION_OFFSET, sizeof(settings));
 	memcpy(&first, arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE,
 	       sizeof(first));
-	if (arena_byte_count != ARENA_BYTES || block.row_count == 0 ||
+	if (arena_byte_count != arena_bytes || block.row_count == 0 ||
 	    block.row_count > engine_rows || model_script_count == 0) {
 		return false;
 	}
@@ -472,6 +489,57 @@ static bool model_stand_in(const struct kernel_launch *launch,
 	return true;
 }
 
+/* test_serving_set_pool's backend: card 0's holds counted a granule over the host memory, which backs every byte */
+MUST_CHECK static result_status pool_hold(struct device_card *card,
+					  uint64_t first, uint64_t count)
+{
+	(void)card;
+	if (first + count > POOL_GRANULES_MOST)
+		return STATUS_INVALID_ARGUMENT;
+	for (uint64_t granule = first; granule < first + count; granule++)
+		pool_hold_counts[granule]++;
+	return STATUS_OK;
+}
+
+MUST_CHECK static result_status pool_drop(struct device_card *card,
+					  uint64_t first, uint64_t count)
+{
+	(void)card;
+	if (first + count > POOL_GRANULES_MOST)
+		return STATUS_INVALID_ARGUMENT;
+	for (uint64_t granule = first; granule < first + count; granule++)
+		if (pool_hold_counts[granule] == 0)
+			return STATUS_INVALID_ARGUMENT;
+	for (uint64_t granule = first; granule < first + count; granule++)
+		pool_hold_counts[granule]--;
+	return STATUS_OK;
+}
+
+void test_serving_set_pool(uint64_t granule_bytes, uint64_t budget_bytes,
+			   uint32_t ahead_tokens)
+{
+	pool_granule_bytes = granule_bytes;
+	pool_budget_bytes = budget_bytes;
+	pool_ahead_tokens = ahead_tokens;
+}
+
+uint64_t test_serving_pool_holds(uint32_t slot)
+{
+	uint64_t holds = 0;
+	if (pool_granule_bytes == 0)
+		return 0;
+	const uint64_t first = (POOL_OFFSET + (uint64_t)slot * POOL_STRIDE) /
+			       pool_granule_bytes,
+		       end = (POOL_OFFSET +
+			      ((uint64_t)slot + 1u) * POOL_STRIDE +
+			      pool_granule_bytes - 1u) /
+			     pool_granule_bytes;
+	for (uint64_t granule = first;
+	     granule < end && granule < POOL_GRANULES_MOST; granule++)
+		holds += pool_hold_counts[granule];
+	return holds;
+}
+
 result_status test_serving_open(uint32_t context_tokens,
 				const uint32_t *const *scripts,
 				uint32_t script_count,
@@ -556,7 +624,33 @@ result_status test_serving_open(uint32_t context_tokens,
 					    1,
 					    model_window - 1u,
 					    0 };
-	test_host_memory_backend_reset(card_count, ARENA_BYTES);
+	if (pool_granule_bytes != 0 &&
+	    (is_interleaved || device_draft ||
+	     context_tokens > TEST_SERVING_STATE_POSITIONS ||
+	     (uint64_t)context_tokens * POOL_UNIT_BYTES > POOL_STRIDE ||
+	     (POOL_OFFSET + (uint64_t)slot_count * POOL_STRIDE) /
+			     pool_granule_bytes >
+		     POOL_GRANULES_MOST))
+		return STATUS_INVALID_ARGUMENT;
+	arena_bytes = pool_granule_bytes != 0 ?
+			      POOL_OFFSET + (uint64_t)slot_count * POOL_STRIDE :
+			      ARENA_BYTES;
+	if (pool_granule_bytes != 0) {
+		session_ranges[1] =
+			(struct session_range){ .offset = POOL_OFFSET,
+						.session_stride = POOL_STRIDE,
+						.unit_count = context_tokens,
+						.unit_bytes = POOL_UNIT_BYTES,
+						.unit_tokens = 1,
+						.card = 0,
+						.identity =
+							POOL_RANGE_IDENTITY };
+		memset(pool_hold_counts, 0, sizeof(pool_hold_counts));
+		pool_backend = test_host_memory_backend;
+		pool_backend.arena_hold = pool_hold;
+		pool_backend.arena_drop = pool_drop;
+	}
+	test_host_memory_backend_reset(card_count, arena_bytes);
 	result_status status = STATUS_OK;
 	for (uint32_t card = 0; card < card_count; card++) {
 		test_host_memory_backend_set_arithmetic_class(
@@ -564,7 +658,7 @@ result_status test_serving_open(uint32_t context_tokens,
 		status = status != STATUS_OK ?
 				 status :
 				 test_host_memory_backend.card_open(
-					 card, ARENA_BYTES, &cards[card]);
+					 card, arena_bytes, &cards[card]);
 		status = status != STATUS_OK ?
 				 status :
 				 test_host_memory_backend.kernel_prepare(
@@ -603,7 +697,7 @@ result_status test_serving_open(uint32_t context_tokens,
 			program_cards[program][card] =
 				(struct program_card_record){
 					.launches = launches[program][card],
-					.arena_byte_count = ARENA_BYTES,
+					.arena_byte_count = arena_bytes,
 					.step_offset = STEP_OFFSET,
 					.session_offset =
 						card == 0 ? SESSION_OFFSET :
@@ -655,8 +749,9 @@ result_status test_serving_open(uint32_t context_tokens,
 			.session_range_count =
 				context_tokens > TEST_SERVING_STATE_POSITIONS ?
 					0u :
-				device_draft ? SESSION_RANGES :
-					       1u,
+				device_draft || pool_granule_bytes != 0 ?
+					SESSION_RANGES :
+					1u,
 			.front_segment_count =
 				is_interleaved ? 0 : launch_count - 1u,
 			.cone_rows = cone_rows,
@@ -673,11 +768,20 @@ result_status test_serving_open(uint32_t context_tokens,
 	}
 	status = status != STATUS_OK ?
 			 status :
-			 step_driver_create(&test_host_memory_backend, cards,
-					    pointers,
+			 step_driver_create(pool_granule_bytes != 0 ?
+						    &pool_backend :
+						    &test_host_memory_backend,
+					    cards, pointers,
 					    engine_rows == 1 ? 1u : PROGRAMS,
 					    NULL, &test_step_model_numbers,
 					    WAIT_LIMIT, &driver);
+	const uint64_t
+		pool_granules[BACKEND_MAXIMUM_CARDS] = { pool_granule_bytes },
+		pool_budgets[BACKEND_MAXIMUM_CARDS] = { pool_budget_bytes };
+	status = status != STATUS_OK || pool_granule_bytes == 0 ?
+			 status :
+			 step_pool_attach(driver, pool_granules, pool_budgets,
+					  pool_ahead_tokens);
 	status = status != STATUS_OK || pipeline_depth == 1 ?
 			 status :
 			 step_pipeline_start(driver, pipeline_depth);

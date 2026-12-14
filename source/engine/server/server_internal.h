@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "common/hooks.h"
 #include "server.h"
 #include "live_stats.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
@@ -110,6 +111,7 @@ struct active_command {
 	uint32_t operation; /* 0, or its session command's (front_end_seam.h) */
 	int descriptor; /* a session command's file */
 	uint32_t reach_count; /* a load's: its snapshot's reach */
+	bool from_spill; /* a load's: its snapshot holds a session the elastic pool took back */
 	struct cache_namespace cache_namespace;
 	uint32_t fork_source_slot;
 	bool budgeted_reasoning;
@@ -160,8 +162,13 @@ struct http_server {
 	struct tokenizer_cache **request_caches;
 	struct cache_namespace *request_cache_namespaces;
 	uint32_t next_request_cache; /* rotating replacement on a miss, independent of GPU slot ownership */
+	/* The head the elastic pool holds for room (server.c's next_started): its connection, NO_CONNECTION if none,
+	 * and since when (pool_held_since, monotonic seconds). Dispatch stops at it and picks it again: one head waits
+	 * at a time. */
+	uint32_t pool_held;
 	struct slot_history *slot_histories;
 	bool *slot_read_leased; /* poll-thread donor reservation until the clone final */
+	bool *pool_tried; /* the elastic pool's reclaim (server.c's room_made): the slots it tried for one head */
 	uint64_t commands_started;
 	/* Shared index storage interleaves bounded per-user FIFOs in arrival order; dispatch selects a user's first.
 	 * User ordinals come from lifetime statistics, so removing/reordering keys cannot rebind queued identities. */
@@ -181,6 +188,7 @@ struct http_server {
 	const char *session_directory; /* the options' */
 	uint64_t session_directory_bytes;
 	double idle_since; /* when the last command ended */
+	double pool_held_since; /* when the elastic pool began to hold pool_held's head */
 	struct live_snapshot live;
 	struct engine_stats
 		sampled; /* the poller's copy for the sampler and the metrics, with the run's tables */
@@ -295,7 +303,13 @@ uint32_t server_next_waiting(const struct http_server *server,
 			     uint32_t *user_out);
 /* server_sessions.c's (its top): the store opened at run and closed at its end; before a request takes a slot, a
  * save or a load it starts first (true: the request waits for it); a session command's final event taken (true:
- * it was one); the saves of an idle spell, and the deadline that ends it; every session saved at the end. */
+ * it was one); the saves of an idle spell, and the deadline that ends it; every session saved at the end. Before the
+ * elastic pool drops an idle slot's session (server.c's room_made): true while a save holds the store, this slot's
+ * (started here when at least session_save_tokens of it are in no snapshot) or another's, so the request waits;
+ * false when the slot may go (no store, too little unsaved, or its save ended; a failed one counts as saved). Once
+ * the pool dropped it: whether the store keeps a snapshot of the slot's session for its next turn to load (spilled),
+ * each such snapshot (every prefix of the session) marked so the next load of one counts once in the live
+ * statistics' pool_spill_loads. */
 MUST_CHECK result_status server_sessions_open(struct http_server *server);
 void server_sessions_close(struct http_server *server);
 bool server_session_before(struct http_server *server, uint32_t session_slot,
@@ -309,6 +323,24 @@ bool server_session_before_namespace(struct http_server *server,
 				     uint32_t session_slot,
 				     const struct connection *connection,
 				     uint32_t kept);
+bool server_session_saving_before_drop(struct http_server *server,
+				       uint32_t session_slot);
+bool server_session_spilled(struct http_server *server, uint32_t session_slot);
+/* The elastic pool's questions server.c's dispatch asks (front_end_seam.h): with the checking hooks through
+ * server_pool_calls, which holds the engine's two until a test sets its own (FAULT_POINT's pattern); without them
+ * the engine's directly. */
+#if CHECKING_HOOKS_ENABLED
+struct server_pool_calls {
+	enum engine_room (*room)(struct inference_engine *engine,
+				 uint32_t session_slot, uint32_t token_count);
+	bool (*covered)(struct inference_engine *engine, uint32_t session_slot,
+			uint32_t token_count);
+};
+extern struct server_pool_calls server_pool_calls;
+#define POOL_CALL(member, function) (server_pool_calls.member)
+#else
+#define POOL_CALL(member, function) (function)
+#endif
 bool server_session_final(struct http_server *server, uint32_t session_slot,
 			  const struct generation_event *event);
 void server_sessions_idle(struct http_server *server, double now,

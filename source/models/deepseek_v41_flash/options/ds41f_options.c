@@ -54,6 +54,8 @@ uint32_t ds41f_tp_pool_gather =
 	1; /* tp4_exl3: a pooled source layer's compressor products a quarter of a half's
 				       rows a rank, gathered (the same bits; ri01); 0: every row on every rank */
 uint32_t ds41f_tp_router_first_whole; /* tp4_exl3: the first half's router over its rows on every rank, no gather */
+/* tp4 split pipeline: a half's router scores a quarter of its rows a rank, gathered, from halves of so many rows */
+uint32_t ds41f_tp_router_gather_rows = DS41F_ROUTER_GATHER_ROWS_DEFAULT;
 uint32_t ds41f_exl3_tcp_two_blocks =
 	1; /* the prefill TC MoE's GEMMs at two blocks a multiprocessor (the same bits;
 					    ri03: a 2,048-row call -15%, Fraser first token -17 ms); 0: one block */
@@ -81,18 +83,40 @@ uint32_t ds41f_fitq_decode_lean_items = 1;
  * own pair lookup and every slice's partials in flight at once (exl3_tc_entries.activate_ahead, the _i8x2l_a entries),
  * 0 the base activations; the fragment and natural orders ignore it; the same bits */
 uint32_t ds41f_fitq_decode_activate_ahead = 1;
+/* FITQ's lean decode items on shared operand rows: 1 the short forms' gate/up sums as exact integers (int64 reductions
+ * of every slice's, finished once in FP64 by the activation; EXL3_TC_LEAN_INTEGER_SUMS, the _sx/_x/_ax entries),
+ * 2 (research L5) also the down's int64 sums of the whole intermediate finished once in FP64 by the combine
+ * (EXL3_TC_LEAN_INTEGER_DOWN, _dx and exl3_tc_combine_s*_x), 0 (the default) every slice's FP32 partial summed in FP64
+ * (today's reference); not the same bits */
+uint32_t ds41f_fitq_decode_integer_sums = 0;
+/* FITQ's decode down on the row table's forms (--fitq_decode_integer_sums 3): 1 (the default) the short lean down's
+ * partials staged and stored in whole 16-byte stores from 8 rows on (EXL3_TC_LEAN_P2_TABLE2, _ds), 0 each lane's own
+ * stores (EXL3_TC_LEAN_P2_TABLE2_PLAIN_STORES); the same bits */
+uint32_t ds41f_fitq_decode_down_stash = 1;
+/* FITQ's decode activations on the row table's forms (--fitq_decode_integer_sums 3) with lane tiles or the lane
+ * stream: 1 (the default) the short lane activations of plain and quad sums up to 4 rows two warps an H128 block
+ * (EXL3_TC_LEAN_P2_TABLE2, the _h entries), 0 one warp a block (EXL3_TC_LEAN_P2_TABLE2_ONE_WARP); the same bits */
+uint32_t ds41f_fitq_decode_half_activation = 1;
+/* the decode TC MoE's combine: 1 (the default) in lane groups, EXL3_TC_COMBINE_TASKS (row, H128 block) tasks a block
+ * (exl3_tc_entries.warp_combine 0) in calls of 8 rows or more (exl3_tc.c TC_GROUP_COMBINE_LEAST_ROWS; fewer: _w), 0 a
+ * warp a route, a task a block (the _w entries) at every row; every codebook, TP4_EXL3's stages and PP5_A4NX's word
+ * (DS41F_PP_EXL3_TC_WARP_COMBINE); the same bits */
+uint32_t ds41f_exl3_tc_group_combine = 1;
 /* A4NX's I8X2 decode products: 1 (the default) their ring steps two a turn at running pointers
  * (exl3_tc_entries.pointer_passes, _i8x2p), 0 the steps' addresses from the step index (_i8x2); A4NX's other forms and
  * the other codebooks ignore it; the same bits */
 uint32_t ds41f_a4nx_decode_pointer_steps = 1;
-/* FITQ's I8X2 decode TC MoE in the lane forms (k orders 2 and 3): 1 (the default) one gate/up operand row a row on a
- * layer whose routed gate and up matrices all hold the same suh (the TP load's check, ds41f_plan.exl3_shared_suh), one
- * a (pair, projection) on every other layer; 0 one a (pair, projection) everywhere; the same bits */
-uint32_t ds41f_fitq_shared_operand_rows = 1;
+/* FITQ's I8X2 decode TC MoE in the lane forms (k orders 2 and 3): 1 one gate/up operand row a row on a layer whose
+ * routed gate and up matrices all hold the same suh (the TP load's check, ds41f_plan.exl3_shared_suh), one a (pair,
+ * projection) on every other layer; EXL3_TC_SHARED_ROWS_SPREAD (2, the default) as 1 with each row over
+ * EXL3_TC_SPREAD_PARTS blocks in calls of at most EXL3_TC_SPREAD_MOST_ROWS rows; 0 one a (pair, projection)
+ * everywhere; the same bits */
+uint32_t ds41f_fitq_shared_operand_rows = EXL3_TC_SHARED_ROWS_SPREAD;
 /* FITQ's prefill TC MoE: 1 (the default) each operand row's sum once, in its operand launch (the GEMMs' _rs forms), 0
  * in every GEMM column block; the same bits */
 uint32_t ds41f_fitq_prefill_row_sums = 1;
-/* the plans' DS41F_LIMIT_WORD_PP_EXL3_TC, set with the knobs' defaults (knob_defaults): PP5_A4NX's 1 + its form */
+/* the plans' DS41F_LIMIT_WORD_PP_EXL3_TC, set with the knobs' defaults (knob_defaults): PP5_A4NX's 1 + its form, with
+ * DS41F_PP_EXL3_TC_WARP_COMBINE under --exl3_tc_group_combine=0 */
 static uint32_t ds41f_pp_exl3_tc;
 uint32_t ds41f_tp_queries_piece =
 	1; /* tp4_exl3: a wide program's queries over each piece with wq_b (the same bits;
@@ -223,6 +247,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--tp_pool_gather=", &ds41f_tp_pool_gather, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--tp_router_first_whole=", &ds41f_tp_router_first_whole, 0, 1, 1,
 	  TAKEN_BY_ALL },
+	{ "--tp_router_gather_rows=", &ds41f_tp_router_gather_rows, 32,
+	  DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST, 1, TAKEN_BY_ALL },
 	{ "--exl3_tcp_two_blocks=", &ds41f_exl3_tcp_two_blocks, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--exl3_tc_form=", &ds41f_exl3_tc_form, 0, EXL3_TC_FORMS - 1u, 1,
@@ -237,12 +263,20 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  TAKEN_BY_ALL },
 	{ "--fitq_decode_activate_ahead=", &ds41f_fitq_decode_activate_ahead, 0,
 	  1, 1, TAKEN_BY_ALL },
+	{ "--fitq_decode_integer_sums=", &ds41f_fitq_decode_integer_sums, 0, 8,
+	  1, TAKEN_BY_ALL },
+	{ "--fitq_decode_down_stash=", &ds41f_fitq_decode_down_stash, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--fitq_decode_half_activation=", &ds41f_fitq_decode_half_activation,
+	  0, 1, 1, TAKEN_BY_ALL },
+	{ "--exl3_tc_group_combine=", &ds41f_exl3_tc_group_combine, 0, 1, 1,
+	  TAKEN_BY_ALL },
 	{ "--a4nx_decode_pointer_steps=", &ds41f_a4nx_decode_pointer_steps, 0,
 	  1, 1, TAKEN_BY_ALL },
 	{ "--fitq_prefill_row_sums=", &ds41f_fitq_prefill_row_sums, 0, 1, 1,
 	  TAKEN_BY_ALL },
-	{ "--fitq_shared_operand_rows=", &ds41f_fitq_shared_operand_rows, 0, 1,
-	  1, TAKEN_BY_ALL },
+	{ "--fitq_shared_operand_rows=", &ds41f_fitq_shared_operand_rows, 0,
+	  EXL3_TC_SHARED_ROWS_SPREAD, 1, TAKEN_BY_ALL },
 	{ "--tp_queries_piece=", &ds41f_tp_queries_piece, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--tp_index_span=", &ds41f_tp_index_span, 0, 1, 1, TAKEN_BY_ALL },
@@ -855,8 +889,7 @@ static const char *lane_stream_unmet(const struct engine_option_values *values)
 	       !tensor_core_moe_selected(values) ? "--exl3_tc_moe=1" :
 	       ds41f_exl3_tc_form != EXL3_TC_FORM_I8X2 ?
 						   "--exl3_tc_form=1 (I8X2)" :
-	       ds41f_exl3_expert_rotation != 0 ? "no --exl3_expert_rotation" :
-						 NULL;
+						   NULL;
 }
 
 uint32_t ds41f_fitq_k_order(const struct engine_option_values *values)
@@ -910,6 +943,21 @@ static bool startup_status(const struct engine_option_values *values, FILE *out,
 			ds41f_tp_wire_bf16 != 0 ?
 				"local-K partial products and BF16 ring; approximate" :
 				"full-K products and lossless FP16/FP32 transport");
+		/* the rotation's alternation (ds41f_exl3_tc_expert_chunk): the four-way rotation with the draft's
+		 * layers on every rank */
+		if (ds41f_exl3_expert_rotation != 0)
+			(void)fprintf(
+				out, "TP4 expert rotation %u: %s\n",
+				ds41f_exl3_expert_rotation,
+				ds41f_exl3_expert_rotation !=
+						DS41F_EXL3_TC_ROTATION_FOUR_WAY ?
+					"no alternation under the three-way rotation: the"
+					" original and draft layers keep each rank's own chunk" :
+				ds41f_tp_draft_layers != 0 ?
+					"the odd original and draft layers at the rank pair's"
+					" other chunk (the alternation)" :
+					"no alternation without --tp_draft_layers=1: the"
+					" original and draft layers keep each rank's own chunk");
 	} else if (values->numerics_was_given &&
 		   values->numerics != NUMERICS_EXACT) {
 		if (is_tensor) {
@@ -1108,9 +1156,13 @@ static void knob_defaults(const struct engine_option_values *values,
 			ds41f_fitq_decode_k_order_given = given_counts[row];
 	}
 	/* PP5_A4NX: its A4NX layers' routed experts on the tensor cores at the full intermediate, with that operand */
-	ds41f_pp_exl3_tc = values->split == GPU_SPLIT_PP5_A4NX ?
-				   1u + ds41f_exl3_tc_form :
-				   0u;
+	ds41f_pp_exl3_tc =
+		values->split == GPU_SPLIT_PP5_A4NX ?
+			(1u + ds41f_exl3_tc_form) |
+				(ds41f_exl3_tc_group_combine != 0 ?
+					 0u :
+					 DS41F_PP_EXL3_TC_WARP_COMBINE) :
+			0u;
 }
 
 /* Off TP4_EXL3, where its defaults were measured: --batch_core_once's earlier default unless given */

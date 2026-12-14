@@ -2176,7 +2176,7 @@ done:
 	return (int)status;
 }
 
-/* ---- Input Hessians as integer sums: the same bits on every card (fitq_ldlq.py --integer-hessians; Main, 6 Dec 2026:
+/* ---- Input Hessians as integer sums: the same bits on every card (fitq_ldlq.py --integer-hessians; 6 Dec 2026:
  * an expert's words must never depend on the card that encoded it, and the tensor cores' float sums above differ
  * between the PRO and a CMP). The Ozaki scheme on the integer tensor cores. A value v (gate/up: w x, one float product;
  * down: w SwiGLU(w1 x, w3 x), rounded to float once) is cut, against the power of two 2^p above the largest |v| of its

@@ -382,6 +382,182 @@ MUST_CHECK result_status cuda_event_poll(struct open_card_state *state,
 	return STATUS_DEVICE_ERROR;
 }
 
+/* An elastic arena (backend_seam.h's card_open_elastic): its reserved range, the holds on each granule, and its runs,
+ * each one allocation mapped over granules [first, first + count) (count 0: a free entry); run_of names a granule's
+ * run + 1 (0: unbacked). call is the arena_hold that backed the run, so a refused hold gives back its own runs. */
+struct backing_run {
+	uint64_t first, count, call;
+	CUmemGenericAllocationHandle handle;
+};
+struct arena_backing {
+	uint64_t granule_bytes, granule_count, calls;
+	uint16_t *holds;
+	uint32_t *run_of;
+	struct backing_run *runs;
+	uint32_t run_count,
+		run_capacity; /* entries used (or freed since), entries allocated */
+	CUmemAllocationProp property;
+	CUmemAccessDesc access
+		[BACKEND_MAXIMUM_CARDS]; /* the card's own, then each connected peer's */
+	uint32_t access_count;
+};
+#define MOST_GRANULE_HOLDS UINT16_MAX
+#define FIRST_RUN_CAPACITY 64u
+#define RUN_CAPACITY_GROWTH 2u /* a full run table's growth factor */
+#define CARD_OPEN_CLOSE_NANOSECONDS \
+	10000000000ull /* a refused elastic open's wait for its card */
+
+MUST_CHECK static result_status mark_status(struct open_card_state *state,
+					    bool succeeded);
+
+/* Unmaps run index, gives back its allocation and leaves its granules unbacked. The card's work is done. */
+static void run_free(struct open_card_state *state, uint32_t index)
+{
+	struct arena_backing *const backing = state->backing;
+	struct backing_run *const run = &backing->runs[index];
+	(void)DRIVER_CALL(cuMemUnmap,
+			  state->arena_address +
+				  run->first * backing->granule_bytes,
+			  (size_t)(run->count * backing->granule_bytes));
+	(void)DRIVER_CALL(cuMemRelease, run->handle);
+	for (uint64_t granule = run->first; granule < run->first + run->count;
+	     granule++)
+		backing->run_of[granule] = 0;
+	*run = (struct backing_run){ 0 };
+}
+
+/* Backs granules [first, first + count) with one new run of hold call, zeroed on the card's stream ahead of any later
+ * work of the card (a static arena's state starts as zeros, as the model's arena initialisation leaves it); on a
+ * refusal nothing of it is left. */
+MUST_CHECK static result_status run_back(struct open_card_state *state,
+					 uint64_t first, uint64_t count,
+					 uint64_t call)
+{
+	struct arena_backing *const backing = state->backing;
+	uint32_t index = 0;
+	while (index < backing->run_count && backing->runs[index].count != 0)
+		index++;
+	if (index == backing->run_capacity) {
+		const uint32_t capacity =
+			backing->run_capacity == 0 ?
+				FIRST_RUN_CAPACITY :
+				backing->run_capacity * RUN_CAPACITY_GROWTH;
+		struct backing_run *const runs =
+			capacity <= backing->run_capacity ?
+				NULL :
+				realloc(backing->runs,
+					capacity * sizeof(*runs));
+		if (runs == NULL)
+			return STATUS_OUT_OF_MEMORY;
+		backing->runs = runs;
+		backing->run_capacity = capacity;
+	}
+	const CUdeviceptr address =
+		state->arena_address + first * backing->granule_bytes;
+	const size_t byte_count = (size_t)(count * backing->granule_bytes);
+	CUmemGenericAllocationHandle handle = 0;
+	const CUresult created =
+		FAULT_POINT(backend_cuda_cuMemCreate) ?
+			CUDA_ERROR_OUT_OF_MEMORY :
+			cuMemCreate(&handle, byte_count, &backing->property, 0);
+	if (created == CUDA_ERROR_OUT_OF_MEMORY)
+		return STATUS_OUT_OF_MEMORY;
+	if (!cuda_driver_succeeded("cuMemCreate", created))
+		return STATUS_DEVICE_ERROR;
+	const bool is_mapped =
+		DRIVER_CALL(cuMemMap, address, byte_count, 0, handle, 0);
+	if (!is_mapped ||
+	    !DRIVER_CALL(cuMemSetAccess, address, byte_count, backing->access,
+			 backing->access_count) ||
+	    !DRIVER_CALL(cuMemsetD8Async, address, 0, byte_count,
+			 state->stream)) {
+		(void)(!is_mapped ||
+		       DRIVER_CALL(cuMemUnmap, address, byte_count));
+		(void)DRIVER_CALL(cuMemRelease, handle);
+		return STATUS_DEVICE_ERROR;
+	}
+	backing->runs[index] =
+		(struct backing_run){ first, count, call, handle };
+	backing->run_count += index == backing->run_count ? 1u : 0u;
+	for (uint64_t granule = first; granule < first + count; granule++)
+		backing->run_of[granule] = index + 1u;
+	return STATUS_OK;
+}
+
+/* Gives back every run and the reserved range. The card's work is done. */
+static void backing_release(struct open_card_state *state)
+{
+	struct arena_backing *const backing = state->backing;
+	for (uint32_t index = 0; index < backing->run_count; index++)
+		if (backing->runs[index].count != 0)
+			run_free(state, index);
+	(void)(state->arena_address == 0 ||
+	       DRIVER_CALL(cuMemAddressFree, state->arena_address,
+			   (size_t)(backing->granule_count *
+				    backing->granule_bytes)));
+	free(backing->holds);
+	free(backing->run_of);
+	free(backing->runs);
+	free(backing);
+	state->backing = NULL;
+	state->arena_address = 0;
+}
+
+/* The arena of an opening card: one allocation, or (granule_bytes_out not NULL) a reserved range of granules with no
+ * backing, reached by the card itself until peer_connect adds its peers. */
+static bool arena_obtain(struct open_card_state *state,
+			 uint64_t arena_byte_count, uint64_t *granule_bytes_out)
+{
+	if (granule_bytes_out == NULL)
+		return DRIVER_CALL(cuMemAlloc, &state->arena_address,
+				   (size_t)arena_byte_count);
+	CUdevice device = 0;
+	size_t granule_bytes = 0;
+	struct arena_backing *const backing = calloc(1, sizeof(*backing));
+	bool is_obtained = backing != NULL &&
+			   DRIVER_CALL(cuCtxGetDevice, &device);
+	if (is_obtained) {
+		backing->property = (CUmemAllocationProp){
+			.type = CU_MEM_ALLOCATION_TYPE_PINNED,
+			.location = { .type = CU_MEM_LOCATION_TYPE_DEVICE,
+				      .id = device }
+		};
+		backing->access[0] = (CUmemAccessDesc){
+			{ .type = CU_MEM_LOCATION_TYPE_DEVICE, .id = device },
+			CU_MEM_ACCESS_FLAGS_PROT_READWRITE
+		};
+		backing->access_count = 1;
+		state->backing = backing;
+		is_obtained =
+			DRIVER_CALL(cuMemGetAllocationGranularity,
+				    &granule_bytes, &backing->property,
+				    CU_MEM_ALLOC_GRANULARITY_RECOMMENDED) &&
+			granule_bytes != 0;
+	}
+	if (is_obtained) {
+		backing->granule_bytes = granule_bytes;
+		backing->granule_count =
+			(arena_byte_count + granule_bytes - 1u) / granule_bytes;
+		backing->holds =
+			calloc(backing->granule_count, sizeof(*backing->holds));
+		backing->run_of = calloc(backing->granule_count,
+					 sizeof(*backing->run_of));
+		is_obtained =
+			backing->holds != NULL && backing->run_of != NULL &&
+			DRIVER_CALL(cuMemAddressReserve, &state->arena_address,
+				    (size_t)(backing->granule_count *
+					     granule_bytes),
+				    granule_bytes, 0, 0);
+	}
+	if (is_obtained)
+		*granule_bytes_out = granule_bytes;
+	else if (backing != NULL && state->backing == backing)
+		backing_release(state); /* its runs, range and tables */
+	else
+		free(backing); /* never attached */
+	return is_obtained;
+}
+
 /* Gives back each thing an open card obtained and leaves it closed. Its context is current, nothing is in flight. */
 static void card_release(struct open_card_state *state)
 {
@@ -423,6 +599,8 @@ static void card_release(struct open_card_state *state)
 	cuda_modules_unload(state);
 	(void)(state->sum_address == 0 ||
 	       DRIVER_CALL(cuMemFree, state->sum_address));
+	if (state->backing != NULL)
+		backing_release(state);
 	(void)(state->arena_address == 0 ||
 	       DRIVER_CALL(cuMemFree, state->arena_address));
 	*state = (struct open_card_state){ 0 };
@@ -513,9 +691,11 @@ card_describe(uint32_t card_index,
 	return STATUS_OK;
 }
 
-MUST_CHECK static result_status card_open(uint32_t card_index,
-					  uint64_t arena_byte_count,
-					  struct device_card **card_out)
+/* card_open, or card_open_elastic when granule_bytes_out is not NULL (backend_seam.h). */
+MUST_CHECK static result_status card_open_with(uint32_t card_index,
+					       uint64_t arena_byte_count,
+					       uint64_t *granule_bytes_out,
+					       struct device_card **card_out)
 {
 	struct device_card *const card =
 		&cards[card_index < NO_CARD_INDEX ? card_index : NO_CARD_INDEX];
@@ -532,16 +712,16 @@ MUST_CHECK static result_status card_open(uint32_t card_index,
 			 cuda_module_of(card, state, "kernel_pack_digest",
 					&digest_module);
 	if (status == STATUS_OK) {
-		bool is_obtained =
-			DRIVER_CALL(cuMemAlloc, &state->arena_address,
-				    (size_t)arena_byte_count) &&
-			DRIVER_CALL(cuModuleGetFunction,
-				    &state->digest_function, digest_module,
-				    "kernel_pack_digest") &&
-			DRIVER_CALL(cuMemAlloc, &state->sum_address,
-				    sizeof(uint64_t)) &&
-			DRIVER_CALL(cuStreamCreate, &state->stream,
-				    CU_STREAM_NON_BLOCKING);
+		bool is_obtained = arena_obtain(state, arena_byte_count,
+						granule_bytes_out) &&
+				   DRIVER_CALL(cuModuleGetFunction,
+					       &state->digest_function,
+					       digest_module,
+					       "kernel_pack_digest") &&
+				   DRIVER_CALL(cuMemAlloc, &state->sum_address,
+					       sizeof(uint64_t)) &&
+				   DRIVER_CALL(cuStreamCreate, &state->stream,
+					       CU_STREAM_NON_BLOCKING);
 		for (uint32_t event_index = 0;
 		     is_obtained && event_index < CARD_EVENT_COUNT;
 		     event_index++) {
@@ -570,6 +750,127 @@ MUST_CHECK static result_status card_open(uint32_t card_index,
 	}
 	if (status == STATUS_OK) {
 		*card_out = card;
+	}
+	cuda_card_leave(card);
+	return status;
+}
+
+MUST_CHECK static result_status card_open(uint32_t card_index,
+					  uint64_t arena_byte_count,
+					  struct device_card **card_out)
+{
+	return card_open_with(card_index, arena_byte_count, NULL, card_out);
+}
+
+/* The open elastic card's state with [first, first + count) inside its granules, or NULL (status_out says why). */
+static struct open_card_state *elastic_enter(struct device_card *card,
+					     uint64_t first, uint64_t count,
+					     result_status *status_out)
+{
+	struct open_card_state *const state =
+		cuda_card_enter(card, true, status_out);
+	if (state == NULL)
+		return NULL;
+	const struct arena_backing *const backing = state->backing;
+	*status_out = backing == NULL || count == 0 ||
+				      first > backing->granule_count ||
+				      count > backing->granule_count - first ?
+			      STATUS_INVALID_ARGUMENT :
+		      state->first_failed_ticket != 0 ? STATUS_DEVICE_ERROR :
+							STATUS_OK;
+	if (*status_out != STATUS_OK) {
+		cuda_card_leave(card);
+		return NULL;
+	}
+	return state;
+}
+
+MUST_CHECK static result_status arena_hold(struct device_card *card,
+					   uint64_t first, uint64_t count)
+{
+	result_status status = STATUS_OK;
+	struct open_card_state *const state =
+		elastic_enter(card, first, count, &status);
+	if (state == NULL)
+		return status;
+	struct arena_backing *const backing = state->backing;
+	const uint64_t end = first + count, call = ++backing->calls;
+	for (uint64_t granule = first; granule < end && status == STATUS_OK;
+	     granule++)
+		status = backing->holds[granule] == MOST_GRANULE_HOLDS ?
+				 STATUS_INVALID_ARGUMENT :
+				 STATUS_OK;
+	/* each run of unbacked granules, one allocation */
+	for (uint64_t granule = first; granule < end && status == STATUS_OK;) {
+		uint64_t past = granule;
+		while (past < end && backing->run_of[past] == 0)
+			past++;
+		status = past == granule ?
+				 STATUS_OK :
+				 run_back(state, granule, past - granule, call);
+		granule = past == granule ? granule + 1u : past;
+	}
+	for (uint32_t index = 0;
+	     status != STATUS_OK && index < backing->run_count; index++)
+		if (backing->runs[index].count != 0 &&
+		    backing->runs[index].call == call)
+			run_free(state, index);
+	for (uint64_t granule = first; granule < end && status == STATUS_OK;
+	     granule++)
+		backing->holds[granule]++;
+	status = status == STATUS_DEVICE_ERROR ? mark_status(state, false) :
+						 status;
+	cuda_card_leave(card);
+	return status;
+}
+
+MUST_CHECK static result_status arena_drop(struct device_card *card,
+					   uint64_t first, uint64_t count)
+{
+	result_status status = STATUS_OK;
+	struct open_card_state *const state =
+		elastic_enter(card, first, count, &status);
+	if (state == NULL)
+		return status;
+	struct arena_backing *const backing = state->backing;
+	const uint64_t end = first + count;
+	for (uint64_t granule = first; granule < end && status == STATUS_OK;
+	     granule++)
+		status = backing->holds[granule] == 0 ?
+				 STATUS_INVALID_ARGUMENT :
+				 STATUS_OK;
+	for (uint64_t granule = first; granule < end && status == STATUS_OK;
+	     granule++)
+		backing->holds[granule]--;
+	/* each run the range touches that no hold keeps any more, given back once the card's work is done */
+	bool is_idle = false;
+	for (uint64_t granule = first; granule < end && status == STATUS_OK;) {
+		const uint32_t run_of = backing->run_of[granule];
+		const struct backing_run *const run =
+			run_of == 0 ? NULL : &backing->runs[run_of - 1u];
+		bool is_kept = run == NULL;
+		for (uint64_t member = run == NULL ? 0 : run->first;
+		     run != NULL && !is_kept &&
+		     member < run->first + run->count;
+		     member++)
+			is_kept = backing->holds[member] != 0;
+		const uint64_t past = run == NULL ? granule + 1u :
+						    run->first + run->count;
+		if (!is_kept && !is_idle) {
+			is_idle = DRIVER_CALL(cuStreamSynchronize,
+					      state->stream) &&
+				  (state->side_stream == NULL ||
+				   DRIVER_CALL(cuStreamSynchronize,
+					       state->side_stream)) &&
+				  (state->side_up_stream == NULL ||
+				   DRIVER_CALL(cuStreamSynchronize,
+					       state->side_up_stream));
+			status = is_idle ? STATUS_OK :
+					   mark_status(state, false);
+		}
+		if (!is_kept && status == STATUS_OK)
+			run_free(state, run_of - 1u);
+		granule = past;
 	}
 	cuda_card_leave(card);
 	return status;
@@ -1358,6 +1659,47 @@ MUST_CHECK static result_status mark_passed(struct device_card *card,
 	return status;
 }
 
+/* An elastic arena reached by accessor's card too: its backing now, and (access) every run backed later. */
+MUST_CHECK static result_status
+backing_connect(struct open_card_state *state,
+		const struct device_card *accessor)
+{
+	struct arena_backing *const backing = state->backing;
+	CUdevice device = 0;
+	int available = 0;
+	if (!DRIVER_CALL(cuDeviceGetByPCIBusId, &device,
+			 accessor->description.bus_address) ||
+	    !DRIVER_CALL(cuDeviceCanAccessPeer, &available, device,
+			 backing->access[0].location.id))
+		return mark_status(state, false);
+	if (available == 0)
+		return STATUS_UNSUPPORTED;
+	for (uint32_t index = 0; index < backing->access_count; index++)
+		if (backing->access[index].location.id == device)
+			return STATUS_OK;
+	if (backing->access_count == BACKEND_MAXIMUM_CARDS)
+		return STATUS_UNSUPPORTED;
+	const CUmemAccessDesc access = { { .type = CU_MEM_LOCATION_TYPE_DEVICE,
+					   .id = device },
+					 CU_MEM_ACCESS_FLAGS_PROT_READWRITE };
+	bool is_reached = true;
+	for (uint32_t index = 0; is_reached && index < backing->run_count;
+	     index++) {
+		const struct backing_run *const run = &backing->runs[index];
+		is_reached =
+			run->count == 0 ||
+			DRIVER_CALL(
+				cuMemSetAccess,
+				state->arena_address +
+					run->first * backing->granule_bytes,
+				(size_t)(run->count * backing->granule_bytes),
+				&access, 1);
+	}
+	backing->access[backing->access_count] = access;
+	backing->access_count += is_reached ? 1u : 0u;
+	return mark_status(state, is_reached);
+}
+
 /* Load-time opt-in. Group drain before close/rewrite is the caller's contract; never hold two card locks. */
 MUST_CHECK static result_status peer_connect(struct device_card *accessor,
 					     struct device_card *owner,
@@ -1368,6 +1710,13 @@ MUST_CHECK static result_status peer_connect(struct device_card *accessor,
 	struct open_card_state *state = cuda_card_enter(owner, true, &status);
 	if (state == NULL)
 		return status;
+	if (state->backing != NULL && accessor != owner &&
+	    state->first_failed_ticket == 0)
+		status = backing_connect(state, accessor);
+	if (status != STATUS_OK) {
+		cuda_card_leave(owner);
+		return status;
+	}
 	const CUdeviceptr owner_address = state->arena_address;
 	const uint64_t owner_bytes = state->arena_byte_count;
 	const bool owner_failed = state->first_failed_ticket != 0;
@@ -1555,6 +1904,61 @@ static bool format_supported(uint32_t card_index,
 	       cards[card_index].description.arithmetic_class != 0;
 }
 
+/* backend_seam.h's: the card opened elastic, then each gap between the growing extents held, from the granule of its
+ * first byte to the granule of its last. A refusal closes the card again. */
+MUST_CHECK static result_status
+card_open_elastic(uint32_t card_index, uint64_t arena_byte_count,
+		  const uint64_t (*growing)[BACKEND_EXTENT_WORDS],
+		  uint32_t growing_count, uint64_t *granule_bytes_out,
+		  struct device_card **card_out)
+{
+	if (granule_bytes_out == NULL || card_out == NULL ||
+	    (growing == NULL && growing_count != 0))
+		return STATUS_INVALID_ARGUMENT;
+	uint64_t (*const extents)[BACKEND_EXTENT_WORDS] =
+		calloc((size_t)growing_count + 1u, sizeof(*extents));
+	if (extents == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	for (uint32_t index = 0; index < growing_count; index++) {
+		uint32_t place = index;
+		for (; place > 0 && extents[place - 1u][0] > growing[index][0];
+		     place--) {
+			extents[place][0] = extents[place - 1u][0];
+			extents[place][1] = extents[place - 1u][1];
+		}
+		extents[place][0] = growing[index][0];
+		extents[place][1] = growing[index][1];
+	}
+	uint64_t granule = 0;
+	struct device_card *opened = NULL;
+	result_status status =
+		card_open_with(card_index, arena_byte_count, &granule, &opened);
+	uint64_t from = 0;
+	for (uint32_t index = 0; status == STATUS_OK && index <= growing_count;
+	     index++) {
+		const uint64_t to = index < growing_count &&
+						    extents[index][0] <
+							    arena_byte_count ?
+					    extents[index][0] :
+					    arena_byte_count;
+		if (to > from)
+			status = arena_hold(opened, from / granule,
+					    (to - 1u) / granule -
+						    from / granule + 1u);
+		from = index < growing_count && extents[index][1] > from ?
+			       extents[index][1] :
+			       from;
+	}
+	free(extents);
+	if (status == STATUS_OK) {
+		*granule_bytes_out = granule;
+		*card_out = opened;
+	} else if (opened != NULL) {
+		card_close(opened, CARD_OPEN_CLOSE_NANOSECONDS);
+	}
+	return status;
+}
+
 const struct backend_operations backend_cuda_value = {
 	.name = "cuda",
 	.card_count = card_count,
@@ -1569,6 +1973,7 @@ const struct backend_operations backend_cuda_value = {
 	.digest = digest,
 	.download_begin = download_begin,
 	.kernel_prepare = cuda_kernel_prepare,
+	.kernel_resident_blocks = cuda_kernel_resident_blocks,
 	.launch_run = cuda_launch_run,
 	.launch_wait = cuda_launch_wait,
 	.format_supported = format_supported,
@@ -1581,6 +1986,9 @@ const struct backend_operations backend_cuda_value = {
 	.side_download_begin = side_download_begin,
 	.side_upload_begin = side_upload_begin,
 	.peer_connect = peer_connect,
+	.card_open_elastic = card_open_elastic,
+	.arena_hold = arena_hold,
+	.arena_drop = arena_drop,
 #if TIMING_HOOKS_ENABLED
 	.measure_begin = timer_cuda_measure_begin,
 	.measure_end = timer_cuda_measure_end,

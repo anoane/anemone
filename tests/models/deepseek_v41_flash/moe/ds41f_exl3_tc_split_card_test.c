@@ -296,6 +296,7 @@ static bool call_prepare(const struct test_linear_card *card,
 		0,
 		0,
 		0,
+		0,
 		0
 	};
 	return test_linear_expect_status(
@@ -373,6 +374,7 @@ static bool prefill_case(struct test_linear_card *card,
 						 EXL3_TC_FORM_F16,
 						 exl3_bits_x2(test->down_width),
 						 EXL3_TC_FRAGMENT_ORDER,
+						 0,
 						 0,
 						 0,
 						 0,

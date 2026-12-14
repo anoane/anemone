@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* engine_slots_test: an engine of more session slots than a step's rows and a word's bits (unbounded sessions): 32 and
- * 64 slots on the serving fixture's function model, without and with a pipeline, without and with the lookup drafter,
- * greedy and sampled.
+ * the fixture's room (72) slots on the serving fixture's function model, without and with a pipeline, without and with
+ * the lookup drafter, greedy and sampled.
  *   - Identity: every session's events are those of its solo run (an engine of one slot), submitted all at once, and
  *     submitted in a shuffled order with pauses while every seventh session is cancelled after its first token (a
  *     cancelled one: its solo run's tokens up to the cancel).
@@ -47,7 +47,7 @@
 	7u /* every seventh slot cancelled in the cancelling runs */
 #define CANCEL_OFFSET 3u
 #define ARRIVAL_STRIDE \
-	13u /* coprime with 32 and 64: the staggered submission order */
+	13u /* coprime with 32 and the room's 72: the staggered submission order */
 #define ARRIVAL_GROUP 8u /* staggered: a pause after every eighth submission */
 #define ARRIVAL_PAUSE_NS 200000L
 #define TRACE_CAPACITY 65536u /* drawing-row entries of the fairness runs */
@@ -56,9 +56,12 @@
 #define SAMPLED_EVERY \
 	2u /* every second session samples, the others are greedy */
 #define CONTEXT_TEXT_BYTES 96u
+#define DROPPED_FIRST \
+	64u /* the dropping runs take back slots from here: past the pool's old 64-slot tables */
 _Static_assert(
-	MOST_SLOTS <= SERVING_SLOTS_MOST && MOST_SLOTS > WORD_BITS,
-	"the test's slots pass a 32-bit word and stay within SERVING_SLOTS_MOST");
+	MOST_SLOTS <= SERVING_SLOTS_MOST && MOST_SLOTS > DROPPED_FIRST &&
+		DROPPED_FIRST > WORD_BITS,
+	"the test's slots pass a 32-bit word and 64 slots and stay within SERVING_SLOTS_MOST");
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define ALLOCATIONS_COUNTED false /* the sanitizer owns malloc */
@@ -282,9 +285,11 @@ static struct generation_command_record slot_command(uint32_t slot, uint32_t on)
 }
 
 /* How a run submits and cancels: solo (each command alone on slot 0), staggered (in a shuffled order, pausing
- * between), cancelling (every CANCEL_STRIDE-th slot once its first token comes). */
+ * between), cancelling (every CANCEL_STRIDE-th slot once its first token comes), dropping (once every final came, the
+ * slots from DROPPED_FIRST taken back idle, engine_session_drop, and their commands run again: their events the
+ * second run's). */
 struct run_plan {
-	bool solo, staggered, cancelling;
+	bool solo, staggered, cancelling, dropping;
 };
 
 static bool is_cancelled_slot(uint32_t slot)
@@ -356,13 +361,33 @@ static bool commands_run(uint32_t first, uint32_t count,
 		if (plan->staggered && index % ARRIVAL_GROUP == 0)
 			(void)nanosleep(&pause, NULL);
 	}
-	bool polled = true;
-	while (polled && finals < count) {
+	bool polled = true, dropped = !plan->dropping;
+	uint32_t ending = count;
+	while (polled && finals < ending) {
 		polled = event_filed(engine, descriptor, plan, events, counts,
 				     &finals);
 		expect(!has_tables || engine_stats_counters(engine, &stats) ==
 					      STATUS_OK,
 		       "statistics copied while the sessions run");
+		/* every final came: the slots from DROPPED_FIRST taken back and run again */
+		for (uint32_t slot = DROPPED_FIRST;
+		     !dropped && finals == count && slot < first + count;
+		     slot++) {
+			const struct generation_command_record command =
+				slot_command(slot, slot);
+			counts[slot] = 0;
+			expect(engine_session_drop(engine, slot) == STATUS_OK &&
+				       engine_session_room(
+					       engine, slot,
+					       command.new_token_count +
+						       GENERATED_LIMIT) ==
+					       ENGINE_ROOM_FITS &&
+				       engine_submit(engine, &command) ==
+					       STATUS_OK,
+			       "an idle slot past 64 taken back, and its command admitted again");
+			ending++;
+		}
+		dropped = dropped || finals == count;
 	}
 	expect(polled, "every event within the poll's time");
 	const bool quiet = allocations_now() == created;
@@ -431,7 +456,8 @@ int main(void)
 	static const struct run_plan solo_plan = { .solo = true },
 				     together = { 0 },
 				     arriving = { .staggered = true,
-						  .cancelling = true };
+						  .cancelling = true },
+				     dropping = { .dropping = true };
 	for (uint32_t index = 0; index < MOST_SLOTS * PROMPT_STRIDE; index++)
 		prompt[index] = (index * PROMPT_MULTIPLIER +
 				 index / PROMPT_STRIDE * PROMPT_STEP) %
@@ -517,6 +543,19 @@ int main(void)
 							       solo[slot],
 							       solo_counts[slot]),
 					       "staggered and cancelled: every other session's events its solo run's");
+				/* the slots from DROPPED_FIRST taken back once idle, then run again */
+				if (slots <= DROPPED_FIRST)
+					continue;
+				quiet = commands_run(0, slots, &dropping,
+						     events, counts);
+				expect(!ALLOCATIONS_COUNTED || quiet,
+				       "no allocation after create, dropping");
+				for (uint32_t slot = 0; slot < slots; slot++)
+					expect(events_equal(events[slot],
+							    counts[slot],
+							    solo[slot],
+							    solo_counts[slot]),
+					       "dropped past 64 and run again: every session's events its solo run's");
 			}
 		}
 	}

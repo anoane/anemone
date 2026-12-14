@@ -286,6 +286,19 @@ MUST_CHECK result_status ds41f_arena_byte_count(const struct ds41f_plan *plan,
 MUST_CHECK result_status ds41f_arena_initialise(
 	struct ds41f_plan *plan, const struct backend_operations *backend,
 	struct device_card *const *cards, uint64_t wait_limit_nanoseconds);
+/* An elastic arena's holes on a card (--session_pool=elastic: backend_seam.h's card_open_elastic left its growing
+ * session ranges unbacked): count extents [from, to) of arena bytes, sorted, apart, inside the state behind the
+ * image and on digest words. */
+struct ds41f_arena_holes {
+	const uint64_t (*extents)[BACKEND_EXTENT_WORDS];
+	uint32_t count;
+};
+/* ds41f_arena_initialise, where holes (one entry a card of the plan; NULL: none) leaves each hole untouched: the zeros,
+ * the proof of the arena's last word and the digests take only the bytes between the holes, a stretch at a time. */
+MUST_CHECK result_status ds41f_arena_initialise_holes(
+	struct ds41f_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
+	const struct ds41f_arena_holes *holes);
 
 /* Image-capable counterpart to the ordinary program, prepared only after all text programs. It retains
  * their state metadata, while image-row embedding/routing/gating uses the optional tower's appended state. */
@@ -336,12 +349,17 @@ uint32_t ds41f_original_tail(const struct pack_record *pack);
 /* The model's three limit words (program_limits.model_words): the pinned reference HC rows (0: the existing
  * HC; 1, 3, 4 or 8), the original serial M1 reference arithmetic (0 or 1), and a pipeline plan's EXL3 routed
  * experts on the tensor cores at the full intermediate (0: off; else 1 + the decode form's B operand, enum
- * exl3_tc_form: GPU split PP5_A4NX); read and written through these. */
+ * exl3_tc_form, with DS41F_PP_EXL3_TC_WARP_COMBINE under --exl3_tc_group_combine=0: GPU split PP5_A4NX); read and
+ * written through these. */
 #define DS41F_LIMIT_WORD_HC_ROWS 0u
 #define DS41F_LIMIT_WORD_REFERENCE 1u
 #define DS41F_LIMIT_WORD_PP_EXL3_TC 2u
 #define DS41F_PP_EXL3_TC(limits) \
 	((limits).model_words[DS41F_LIMIT_WORD_PP_EXL3_TC])
+/* the PP_EXL3_TC word's flag above the forms: the decode combine a warp a route (exl3_tc_entries.warp_combine) */
+#define DS41F_PP_EXL3_TC_WARP_COMBINE 0x100u
+#define DS41F_PP_EXL3_TC_FORM(limits) \
+	((DS41F_PP_EXL3_TC(limits) & ~DS41F_PP_EXL3_TC_WARP_COMBINE) - 1u)
 #define DS41F_OFFICIAL_HC_ROWS(limits) \
 	((limits).model_words[DS41F_LIMIT_WORD_HC_ROWS])
 #define DS41F_OFFICIAL_REFERENCE(limits) \

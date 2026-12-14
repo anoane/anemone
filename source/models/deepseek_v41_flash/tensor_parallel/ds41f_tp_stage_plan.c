@@ -199,7 +199,7 @@ static void tp2_stage_holders(struct ds41f_plan *model, uint32_t card_index,
 }
 
 /* chunk_rank: the rank whose inner chunk a routed expert's matrices take (exl3_expert_rotation's
- * ds41f_exl3_tc_chunk_of; the stage's rank otherwise). */
+ * ds41f_exl3_tc_expert_chunk; the stage's rank otherwise). */
 MUST_CHECK static result_status tp2_stage_tensor_add(
 	const struct pack_record *pack, struct ds41f_tp2_stage_plan *stage,
 	struct tp2_stage_pending *pending, uint32_t capacity, const char *name,
@@ -846,15 +846,34 @@ tp2_stage_exl3_tc_workspace(struct ds41f_tp2_stage_plan *stage)
 			(struct linear_range){
 				stage->exl3_tc_workspace.byte_offset, tail_bytes
 			};
-	/* a mixed-width layer's expert groups (moe_groups.h): their job tables for the largest TC call, picks and the
-	 * second group's row sums for the largest TCP call (a TC call's groups share its workspace) */
-	bool mixed = false;
-	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
-		mixed = mixed || ds41f_exl3_layer_mixed(stage->model, layer);
+	/* a grouped layer's expert groups (moe_groups.h): their job tables for the largest TC call, picks and the
+	 * second group's row sums for the largest TCP call (a mixed-width layer's TC call's groups share its
+	 * workspace); a width-grouped layer's (the builder's rotation_grouped: the rank's rotated FITQ layers) also the
+	 * second group's sums of the largest TC call */
+	const struct ds41f_tp2_stage_description *const description =
+		&stage->description;
+	const struct ds41f_plan *const model = stage->model;
+	bool mixed = false, width_groups = false;
+	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
+		mixed = mixed || ds41f_exl3_layer_mixed(model, layer);
+		width_groups =
+			width_groups ||
+			ds41f_exl3_tc_width_grouped(
+				ds41f_exl3_tc_layer_rotation(
+					description->exl3_expert_rotation,
+					description->rank,
+					description->rank_count, layer,
+					model->exl3_bits[layer]),
+				model->exl3_codebook[layer] ==
+					EXL3_CODEBOOK_FITQ);
+	}
 	const uint64_t tc_rows = overlay && tail_rows > rows ? tail_rows : rows,
 		       tcp_rows = prefill_rows > EXL3_TC_MOST_ROWS ?
 					  prefill_rows :
 					  0u;
+	const uint64_t sums_rows =
+		width_groups && tc_rows > tcp_rows ? tc_rows : tcp_rows;
+	mixed = mixed || width_groups;
 	const uint64_t job_bytes =
 		mixed ? linear_jobs_byte_count(tc_rows *
 					       MOE_DISPATCH_MOST_PICKS) :
@@ -873,7 +892,7 @@ tp2_stage_exl3_tc_workspace(struct ds41f_tp2_stage_plan *stage)
 		};
 	}
 	const uint64_t sums_bytes =
-		mixed ? tcp_rows * DS41F_HIDDEN * sizeof(float) : 0u;
+		mixed ? sums_rows * DS41F_HIDDEN * sizeof(float) : 0u;
 	stage->exl3_group_sums = (struct linear_range){
 		sums_bytes != 0 ? ds41f_take(&next, sums_bytes) : 0u, sums_bytes
 	};
@@ -1161,10 +1180,13 @@ result_status ds41f_tp2_stage_plan_create(
 		     tensor++)
 			model->draft_globals[tensor].card =
 				BACKEND_MAXIMUM_CARDS;
+		/* the draft's copy of embed.weight only where the result card holds none (the TP2 layouts' PRO): a TP4
+		 * result card is rank 0, which embeds, so its draft reads its own embed.weight, the same bytes, 1,262.5
+		 * MiB less (13 Dec 2026) */
 		tp2_stage_holders(model, description->card, targets,
 				  description->include_head_and_draft ||
 					  description->draft_layers,
-				  description->include_head_and_draft);
+				  stage->external_draft_embedding);
 		model->cards[description->card].holders |=
 			(uint32_t)(tp2_stage_head_rows(description) ?
 					   DS41F_BIT(DS41F_HOLDER_RESULT) :
@@ -1352,6 +1374,10 @@ result_status ds41f_tp2_stage_plan_create(
 		const uint32_t experts = layer >= DS41F_DRAFT_FIRST_LAYER ?
 						 DS41F_DRAFT_EXPERTS :
 						 DS41F_EXPERTS;
+		const bool rotated_layer = ds41f_exl3_tc_layer_rotated(
+			description->exl3_expert_rotation,
+			description->rank_count, layer,
+			model->exl3_bits[layer]);
 		for (uint32_t expert = 0;
 		     status == STATUS_OK && expert < experts; expert++) {
 			for (uint32_t matrix = 0;
@@ -1380,20 +1406,19 @@ result_status ds41f_tp2_stage_plan_create(
 								       expert,
 								       matrix);
 				}
-				/* exl3_expert_rotation: the chunk of ds41f_exl3_tc_chunk_of (exl3_tc_records.h) */
+				/* exl3_expert_rotation: the chunk of ds41f_exl3_tc_expert_chunk (a rotated layer's per
+				 * expert, the alternation's) */
 				const uint32_t chunk_rank =
-					description->exl3_expert_rotation !=
-								0 &&
-							layer < DS41F_LAYERS &&
-							model->exl3_bits[layer] !=
-								0 &&
-							description->rank_count ==
-								DS41F_TP4_RANKS ?
-						ds41f_exl3_tc_chunk_of(
+					description->rank_count ==
+							DS41F_TP4_RANKS ?
+						ds41f_exl3_tc_expert_chunk(
 							description
 								->exl3_expert_rotation,
+							description
+								->draft_layers,
 							description->rank,
-							layer, expert) :
+							layer, rotated_layer,
+							expert) :
 						description->rank;
 				status = tp2_stage_tensor_add(
 					pack, stage, pending, capacity, name,
@@ -1483,7 +1508,7 @@ result_status ds41f_tp2_stage_plan_create(
 			stage->base_state_byte_count =
 				card->arena_byte_count - card->state_offset;
 			stage->draft_embedding_byte_count =
-				description->include_head_and_draft ?
+				stage->external_draft_embedding ?
 					DS41F_DRAFT_EMBEDDING_BYTES :
 					0;
 			card->image =

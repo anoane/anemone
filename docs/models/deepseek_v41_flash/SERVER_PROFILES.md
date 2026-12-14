@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.12-beta
+# Server profiles for Anemone v0.0.13-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,8 +9,8 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta):
-8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
+real axis resolver and argument parser at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta):
+8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
 smokes, at source `6b9e276fe4da6750be46c874e5fb5c0ee2a46871` and with that source's
 arrays, started these three servers plus the optional guard: all 12 health, model-listing
 and tiny T0 Chat requests returned HTTP 200. Every Chat request completed eight
@@ -37,7 +37,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.12-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.13-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -343,7 +343,11 @@ printed as `session slots: max -> N`; a serve where not even one 1M session fits
 shrunk. No axis set pins the context or the slots, so concurrency=balanced adds nothing, and every serve
 prints `N session(s) fit at C tokens of context on this split; a shorter --context_tokens gives more` (where
 TP4_PRO's served bound holds the count, it ends `this GPU split serves at most N at this context (its served bound)`
-instead). TP4_EXL3
+instead). Since 13 Dec 2026 the line ends with `; card free MiB at the fit 0: F ...`, each card's free memory as the
+fit read it: the fit counts every process's memory, so another process's memory at that moment (another process's
+900 MiB on a CMP took 2 sessions at 128K on TP4_FITQ) shows there. Before the arenas open each card is read again, and a
+card that lost more than the fit's slack plus 64 MiB since the fit refuses the start with a line naming the card and
+the shortfall. TP4_EXL3
 concurrency=multiple runs BATCH on serve up to `--session_slots=8` (max: the fit's count up to 8; measured at
 `--context_tokens=65536 --session_slots=8`); above 8 it runs its concurrency=balanced row, and that line says
 `concurrency=multiple: ...; BATCH serves at most 8` (exactly 8 from 9 Nov to 2 Dec 2026). Since 2 Dec 2026 a
@@ -360,7 +364,14 @@ boundaries; this adds no arithmetic change, accuracy claim or empirical error
 tolerance. On PP5, `--exactness=fast` adds the split's fast set: the pool's FP4
 records (`--attention_pool_fp4=1`: each pool entry as the reference's 288-byte
 record, lossy with its measured loss) and, under focus=prefill, the PR layout
-that spends the memory they free (SERVING.md's tuple map). Held balanced tuples
+that spends the memory they free (SERVING.md's tuple map). On TP4_FITQ,
+`--exactness=fast` with `--category=code` adds `--fitq_decode_integer_sums=5`:
+the FITQ decode MoE's gate/up sums as exact integers and the down's sums rounded
+once to FP32 at every row (lossy against the balanced tuple's sums:
+heldout_dev_v1's KL and top-1 at noise, NLL lower; code +2.4 to +4.8 % end to
+end, while prose lost 7 to 11 % through draft acceptance, so its other
+categories' fast tuples equal their balanced tuples; the knob catalog's row).
+Held balanced tuples
 remain held at fast; other lossy routes still require their own numerical and
 speed gates. Strict original-reference exactness retains its separate execution
 and override contract.
@@ -555,6 +566,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--tp_pool_chunk](SERVING.md#knob-tp_pool_chunk): 0..1. Prepare pooled entries/keys before chunk-slab scans. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_pool_gather](SERVING.md#knob-tp_pool_gather): 0..1. Partition pooled-source compressor rows over ranks and gather results. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_router_first_whole](SERVING.md#knob-tp_router_first_whole): 0..1. Compute first-half router rows on every rank without gathering. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_router_gather_rows](SERVING.md#knob-tp_router_gather_rows): 32..2048. Gather a half's router rows, a quarter a rank, from halves of at least N rows. | 1024 | 1024 (I) | 1024 (I) | 1024 |
 | [--tp_queries_piece](SERVING.md#knob-tp_queries_piece): 0..1. Project wide-program queries by piece alongside wq_b. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_index_span](SERVING.md#knob-tp_index_span): 0..1. Scan/select a span of chunk index rows per launch. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_core_compact_halves](SERVING.md#knob-tp_core_compact_halves): 0..1. Write split-half core results into compact wo_a rows. | 1 | 1 (I) | 1 (I) | 1 |
@@ -623,7 +635,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
-| [--tp_parallel_launch](../../USAGE.md#knob-tp_parallel_launch): 0..1. Launch each TP card's graph groups from a separate host thread. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_parallel_launch](../../USAGE.md#knob-tp_parallel_launch): 0..2. Launch each TP card's graph groups from a separate host thread (2: front steps only; TP4_FITQ's default). | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_graph_parts](SERVING.md#knob-tp_graph_parts): 1..8. Partition each card's graph behind the prefill cone. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_ordered_wide](SERVING.md#knob-tp_ordered_wide): 0..1. Use ordered-wide attention trunk products for EXL3 prefill. | 0 | 0 (I) | 0 (I) | 1 |
 | [--tp_graph_branches](SERVING.md#knob-tp_graph_branches): 0..2. Branch shared-expert work beside routed experts; mode two includes BATCH. | 1 | 1 (I) | 1 (I) | 1 |
@@ -766,8 +778,10 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta), the release executable runs the same
+At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta), the release executable runs the same
 check: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
+arrays with their maps). At source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta), the release executable ran it
+too: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
 arrays with their maps). At source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta), the release executable
 ran it too: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
 arrays with their maps). At source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta), the release

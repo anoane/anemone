@@ -167,13 +167,32 @@ MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits
 					     uint32_t *unit_homes)
 {
 	const struct engine_option_values values = engine_values();
+	/* the elastic pool's budget (cli_engine_start.c's pool_attached): every slot's first step, STEP_POOL_SAFETY_MIB
+	 * more kept free on each card and the split's least on the first */
+	const bool elastic = session_pool != 0;
 	const struct model_tensor_request request = {
 		.pack = pack,
 		.descriptions = descriptions,
 		.card_count = card_count,
 		.limits = limits,
-		.kept_free_bytes = kept_free_bytes,
-		.values = &values
+		.kept_free_bytes = kept_free_bytes +
+				   (elastic ? (uint64_t)STEP_POOL_SAFETY_MIB *
+						      BYTES_PER_MIB :
+					      0),
+		.values = &values,
+		.elastic_sessions = elastic,
+		.step_graphs = step_graphs != 0,
+		.elastic_floor_tokens =
+			elastic ? step_pool_first_reach(
+					  session_pool_ahead,
+					  limits->context_token_limit) :
+				  0,
+		.elastic_first_kept_bytes =
+			elastic ? (uint64_t)model_options()
+						  ->splits[execution_placement]
+						  .card_free_mib_least *
+					  BYTES_PER_MIB :
+				  0
 	};
 	const struct model_tensor_operations *const tensor = model_tensor();
 	struct model_tensor *made = NULL;
@@ -501,7 +520,9 @@ void sessions_max_report(const struct program_limits *limits,
 /* Every serve start: the most sessions of the context the cards hold, so the fitted count is always
  * visible. Where the split's served bound holds that count (served: tensor_served_sessions; UINT32_MAX: none), the
  * line names the bound in place of the advice of a shorter context. Where the selected row's set needs one session
- * count (TP4_EXL3 BATCH's 8) and the serve runs its concurrency=balanced row instead, the line says so. */
+ * count (TP4_EXL3 BATCH's 8) and the serve runs its concurrency=balanced row instead, the line says so. The line ends
+ * with each card's free memory as the fit read it (describe the cards), so a fit that counted another process's
+ * memory shows there. */
 void sessions_fit_report(uint32_t most, uint32_t served,
 			 const struct program_limits *limits,
 			 const struct axis_choice *slots_unmet)
@@ -524,7 +545,170 @@ void sessions_fit_report(uint32_t most, uint32_t served,
 	if (slots_unmet != NULL)
 		(void)printf("; BATCH serves at most %u",
 			     slots_unmet->serve_slots_most);
+	(void)fputs("; card free MiB at the fit", stdout);
+	for (uint32_t card = 0; card < card_count; card++)
+		(void)printf(" %" PRIu32 ": %" PRIu64, card,
+			     (uint64_t)(descriptions[card].memory_free_bytes /
+					BYTES_PER_MIB));
 	(void)putchar('\n');
+}
+
+/* A fit rung's word's number: the engine's --wide_rows or the run's model's option of that key; NULL for any other. */
+static uint32_t *fit_rung_numbers(const char *word, size_t key_bytes)
+{
+	static const char wide_key[] = "--wide_rows=";
+	if (key_bytes == sizeof(wide_key) - 1u &&
+	    strncmp(word, wide_key, key_bytes) == 0)
+		return &wide_rows;
+	const struct model_options_operations *const model = model_options();
+	for (uint32_t index = 0; index < model->option_count; index++)
+		if (model->options[index].most_numbers == 1u &&
+		    strlen(model->options[index].name) == key_bytes &&
+		    strncmp(model->options[index].name, word, key_bytes) == 0)
+			return model->options[index].numbers;
+	return NULL;
+}
+
+/* cli_state.h */
+bool fit_rung_order_changing(const struct model_split_support *split,
+			     const char *rung)
+{
+	const char *const key = split->fit_rung_order_key;
+	for (const char *word = rung; key != NULL && *word != '\0';) {
+		const size_t bytes = strcspn(word, "\n");
+		if (bytes >= strlen(key) &&
+		    strncmp(word, key, strlen(key)) == 0)
+			return true;
+		word += bytes + (word[bytes] == '\n' ? 1u : 0u);
+	}
+	return false;
+}
+
+/* cli_state.h */
+bool fit_rung_exact_skipped(const struct model_split_support *split,
+			    const char *rung)
+{
+	return numerics == NUMERICS_EXACT &&
+	       fit_rung_order_changing(split, rung);
+}
+
+/* cli_state.h */
+const char *fit_rung_held(const struct program_limits *limits,
+			  uint64_t kept_free_bytes, uint32_t *unit_homes,
+			  int count, char *const *values, const char *focus,
+			  uint32_t sessions)
+{
+	static const char wide_key[] = "--wide_rows=";
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	const char *const *rung =
+		batch_serving() ? split->batch_fit_rungs :
+		focus != NULL && strcmp(focus, "prefill") == 0 &&
+				split->prefill_fit_rungs != NULL ?
+				  split->prefill_fit_rungs :
+				  split->fit_rungs;
+	/* the exact recipe's outputs are recorded at one width and one TP sum order: its ladder keeps the command's
+	 * width (each rung's other words) and takes no rung of another order */
+	const bool exact = numerics == NUMERICS_EXACT;
+	static char held_words[FIT_RUNG_BYTES];
+	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes };
+	for (; rung != NULL && *rung != NULL; rung++) {
+		if (fit_rung_exact_skipped(split, *rung))
+			continue;
+		uint32_t *numbers[FIT_RUNG_WORDS_MOST],
+			kept[FIT_RUNG_WORDS_MOST];
+		uint32_t words = 0;
+		size_t written = 0;
+		bool usable = true;
+		for (const char *word = *rung; usable && *word != '\0';) {
+			const size_t bytes = strcspn(word, "\n");
+			const char *const equals = memchr(word, '=', bytes);
+			const size_t key_bytes =
+				equals != NULL ? (size_t)(equals - word) + 1u :
+						 0u;
+			const bool skipped =
+				exact && key_bytes == sizeof(wide_key) - 1u &&
+				strncmp(word, wide_key, key_bytes) == 0;
+			uint32_t *const target =
+				key_bytes != 0u ?
+					fit_rung_numbers(word, key_bytes) :
+					NULL;
+			/* a key the command gives: the user's word stands (so the rerun's words end the ladder) */
+			for (int index = ARGUMENTS_BEFORE_THE_OPTIONS;
+			     usable && !skipped && index < count; index++)
+				usable = strncmp(values[index], word,
+						 key_bytes) != 0;
+			usable = usable &&
+				 (skipped ||
+				  (target != NULL &&
+				   words < FIT_RUNG_WORDS_MOST &&
+				   written + bytes + 1u < sizeof(held_words)));
+			if (usable && !skipped) {
+				numbers[words] = target;
+				kept[words++] = *target;
+				*target = (uint32_t)strtoul(equals + 1, NULL,
+							    DECIMAL_BASE);
+				if (written != 0u)
+					held_words[written++] = '\n';
+				memcpy(held_words + written, word, bytes);
+				written += bytes;
+				held_words[written] = '\0';
+			}
+			word += bytes + (word[bytes] == '\n' ? 1u : 0u);
+		}
+		struct program_limits trial = *limits;
+		trial.row_capacity = effective_row_capacity();
+		trial.session_capacity = sessions;
+		const bool held = usable && words != 0u &&
+				  slots_fit(&fit, &trial) == STATUS_OK;
+		while (words != 0u) {
+			words--;
+			*numbers[words] = kept[words];
+		}
+		if (held)
+			return held_words;
+	}
+	return NULL;
+}
+
+/* cli_state.h */
+const char *fit_rung_for(result_status planned, uint32_t fitted,
+			 const struct program_limits *limits,
+			 uint64_t kept_free_bytes, uint32_t *unit_homes,
+			 const struct axis_arguments_record *axis_arguments,
+			 uint32_t *sessions_out)
+{
+	const bool batch = batch_serving();
+	/* thin steps and BATCH below a count given: that count (one for max); a BATCH serve the user chose, with no
+	 * count, also under BATCH's least, then one where not even that fits */
+	const bool short_of_count = planned == STATUS_OUT_OF_MEMORY;
+	const bool short_of_least = batch && session_slots_max &&
+				    planned == STATUS_OK &&
+				    fitted < AXIS_BATCH_AUTO_LEAST_SESSIONS;
+	*sessions_out = 0;
+	if (axis_arguments == NULL || (!short_of_count && !short_of_least) ||
+	    (batch && axis_arguments->batch_floor != 0u))
+		return NULL;
+	const uint32_t wanted[] = {
+		batch && session_slots_max ? AXIS_BATCH_AUTO_LEAST_SESSIONS :
+					     limits->session_capacity,
+		batch && session_slots_max && short_of_count ? 1u : 0u
+	};
+	for (size_t index = 0;
+	     index < sizeof(wanted) / sizeof(wanted[0]) && wanted[index] != 0u;
+	     index++) {
+		const char *const rung = fit_rung_held(
+			limits, kept_free_bytes, unit_homes,
+			axis_arguments->explicit_count,
+			axis_arguments->explicit_values,
+			axis_arguments->selected[AXIS_FOCUS_VALUE],
+			wanted[index]);
+		if (rung != NULL) {
+			*sessions_out = wanted[index];
+			return rung;
+		}
+	}
+	return NULL;
 }
 
 #define WIDE_ROWS_NARROWER \

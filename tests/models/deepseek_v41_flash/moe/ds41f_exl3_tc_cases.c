@@ -309,6 +309,7 @@ bool ds41f_test_exl3_tc_case_run(struct test_linear_card *card,
 						 0,
 						 0,
 						 0,
+						 0,
 						 0 };
 	/* the tensor-core MoE takes no K4 (EXL3_TC_SUPPORTED_BITS_X2): it refuses, unsupported, and the case checks the
 	 * engine's products and the reconstruction alone */

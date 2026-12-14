@@ -227,9 +227,25 @@
     "name": "tp_parallel_launch",
     "variable": "&tp_parallel_launch",
     "least": "0",
-    "most": "1",
+    "most": "TP_PARALLEL_LAUNCH_FRONT_STEPS",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "session_pool_ahead",
+    "variable": "&session_pool_ahead",
+    "least": "0",
+    "most": "descriptor->context_most",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "session_pool_tokens",
+    "variable": "&session_pool_tokens",
+    "least": "0",
+    "most": "UINT32_MAX",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
     "name": "tp_pipeline_timer_slack",
@@ -556,6 +572,14 @@
     "variable": "&session_idle_save_seconds",
     "least": "1",
     "most": "ANEMONE_SERVER_MOST_IDLE_SAVE_SECONDS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "session_directory_mib",
+    "variable": "&session_directory_mib",
+    "least": "1",
+    "most": "UINT32_MAX",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },

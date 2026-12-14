@@ -2,7 +2,46 @@
 # Validation and evidence boundaries
 
 The reference platform is Linux x86-64, CUDA 13.5 V13.5.37, GCC 14.2.0 and GNU Make 4.4.1. The engine targets the GPU
-configurations in [README](../README.md). The v0.0.12-beta release executable, built from source
+configurations in [README](../README.md). The v0.0.13-beta release executable, built from source
+`519227b876b268abc206d9ac9838c420af19131d`, has SHA256:
+
+```text
+54a8abafa4270465988b480b4382068726bc5806d75b7ecf5a2600e1fdcc19cf
+```
+
+A fresh checkout of that source runs the [BUILD.md](../BUILD.md) commands and every part of `make check` with an empty
+environment (`HOME` an empty folder) and no visible GPU. At the release source every part of `make check` passed on 14
+December 2026 (`env -i`, no visible GPU), and a clean `make release` of an export of the release source gave the SHA256
+above; the published source's code is the release source's (only documentation differs). It compiles 127 CUDA modules of
+the release kernel set (64 for sm_80 and 63 for sm_120a, no warning; the same as v0.0.12-beta) and runs 198 native host
+programs in each of the four builds (v0.0.12-beta's 196, and the step pool and engine pool tests) and 954 header
+compilations (318 headers in the release, debug and profile builds; the same as v0.0.12-beta). The card tests number 77
+programs (the same as v0.0.12-beta). The encoders' libraries (`make encoders`) are not part of the release executable.
+Host tests use loopback fixtures; no model is loaded.
+
+The release executable's own checks are the release notes' Release check, run on 14 December 2026: every part of `make
+check` at the release source; the release executable from a clean export of the release source (its parent source
+`1ade694c` built the same file); the server-profile parser check (8 of 8); the golden release54 identity at 6 rows
+against v0.0.12-beta's release executable on six GPU splits, 54 of 54 cases equal on each of PP5, TP4_PRO, TP4_EXL3,
+TP4_A4NX, PP5_A4NX and TP4_FITQ (TP4_FITQ at v0.0.12-beta's own fit, `--context_tokens=524288 --wide_rows=1024`); the
+live request matrix L1-L7 on build `3f8b7ac0`, whose kernel code is the release's (the T=0 and seeded T=1 texts equal to
+v0.0.12-beta's, 4 of 4 each, on PP5, TP4_EXL3, TP4_A4NX and TP4_FITQ, TP4_FITQ's on the v3 and rf03 maps against
+v0.0.12-beta at its own 512K fit; TP4_PRO's too, against v0.0.12-beta's in a later lease the same day). No speed run
+used the release executable itself. The README's v0.0.13-beta rows, TP4_FITQ's, ran on build `3f8b7ac0`, with
+v0.0.12-beta's release executable at its own 512K fit in brackets (1 session, `--wide_rows=1024`; its fill brackets at
+522,240 tokens), measured the same day with the same client and commands, and its vLLM column on 12 and 13 December
+2026. The README's other measurement rows are earlier releases', each section naming its build: v0.0.12-beta's PP5 table
+(12 December 2026) and v0.0.11-beta's measurement, benchmark and Fraser tables (8 December 2026, v0.0.10-beta in
+brackets); its session counts for TP4_A4NX and TP4_FITQ are v0.0.13-beta's startup fits (14 December 2026; TP4_A4NX's
+command resolves to 5 sessions against 4 on v0.0.12-beta). The release notes' Measured section holds the other splits'
+v0.0.13-beta runs. The 1M rows use one fixed text, one run each: repeats of that text decode within 0.3 % (TP4_A4NX, 14
+December 2026), while a different text or knob set changes the tokens a round and so the decode rate (TP4_A4NX: 126.8 to
+135.8 tok/s over four texts). The FITQ kernel and quality rows of the release notes and
+[FITQ_STATUS.md](models/deepseek_v41_flash/results/FITQ_STATUS.md) ran in R&D on builds of the release branch's
+development line (the kernel board on source `9b862940`, whose kernel code is the release's), each named there; they
+stand for the code they measured.
+
+The v0.0.12-beta record is kept as history. Its release executable, built from source
 `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52`, has SHA256:
 
 ```text
@@ -240,6 +279,13 @@ hashes were checked before and after. These checks used an isolated Linux tree,
 empty HOME, private networking and no GPU device nodes. Host tests used private
 loopback fixtures; no model was loaded. The separate optional instrumentation
 audits use the source programs in `tools/check/`.
+
+v0.0.13-beta is published as one source snapshot commit, tagged `v0.0.13-beta`, on top of the v0.0.12-beta snapshot. Its
+tree is release source `519227b876b268abc206d9ac9838c420af19131d` with this record and the other documentation changed
+(README.md, RELEASE_NOTES.md, BUILD.md, INSTALL.md, docs/USAGE.md, docs/VALIDATION.md and, under
+docs/models/deepseek_v41_flash/, MODEL_DATA.md, SERVER_PROFILES.md, SERVER_PROFILE_COMMANDS.json, SERVING.md and
+results/FITQ_STATUS.md). The BUILD.md commands read none of the documentation, so a build of the snapshot gives the
+release executable above.
 
 v0.0.12-beta is published as one source snapshot commit, tagged `v0.0.12-beta`, on top of the v0.0.11-beta snapshot.
 Its tree is release source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` with this record and the other documentation

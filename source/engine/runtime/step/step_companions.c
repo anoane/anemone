@@ -179,7 +179,7 @@ struct step_launchers {
 	pthread_cond_t posted, finished;
 	uint64_t generation;
 	uint32_t pending, thread_count;
-	bool quit;
+	bool quit, front_only;
 	struct launcher_job jobs[BACKEND_MAXIMUM_CARDS];
 	pthread_t threads[BACKEND_MAXIMUM_CARDS];
 	uint32_t thread_cards[BACKEND_MAXIMUM_CARDS];
@@ -242,7 +242,8 @@ void step_launchers_stop(struct step_driver *driver)
 	}
 }
 
-result_status step_launchers_start(struct step_driver *driver)
+result_status step_launchers_start(struct step_driver *driver,
+				   bool front_steps_only)
 {
 	if (driver == NULL || driver->companion_segments == NULL ||
 	    driver->launchers != NULL)
@@ -251,6 +252,7 @@ result_status step_launchers_start(struct step_driver *driver)
 	if (launchers == NULL)
 		return STATUS_OUT_OF_MEMORY;
 	launchers->driver = driver;
+	launchers->front_only = front_steps_only;
 	(void)pthread_mutex_init(&launchers->lock, NULL);
 	(void)pthread_cond_init(&launchers->posted, NULL);
 	(void)pthread_cond_init(&launchers->finished, NULL);
@@ -280,6 +282,23 @@ result_status step_launchers_start(struct step_driver *driver)
 	}
 	driver->launchers = launchers;
 	return OK;
+}
+
+/* Whether a group's members [first, last] go to their cards' launchers: never without them; always when a member
+ * runs eager (one thread enqueueing eager members card after card meets the exchange's deadline trap,
+ * cli_engine_start.c); else unless they take front steps only and the step has no front row (t5n, 13 Dec 2026: four
+ * threads' decode graph launches 1.65 ms a call against 0.18 in turn, the step 17.00 ms against 16.25 traced). */
+static bool group_launched(const struct step_driver *driver,
+			   const uint32_t *graphs, bool is_front,
+			   uint32_t first, uint32_t last)
+{
+	const struct step_launchers *const launchers = driver->launchers;
+	bool launched = launchers != NULL &&
+			(!launchers->front_only || is_front);
+	for (uint32_t member = first;
+	     launchers != NULL && !launched && member <= last; member++)
+		launched = graphs == NULL || graphs[member] == 0;
+	return launched;
 }
 
 /* A group's members [first, last] submitted at once by their cards' launchers; the first failure. */
@@ -357,6 +376,7 @@ MUST_CHECK static result_status segments_enqueue(
 	       program->hand_offs[hand_off].after_segment < first_segment)
 		hand_off++;
 	result_status status = OK;
+	const bool is_front = step_is_front(rows, row_count);
 	for (uint32_t segment = first_segment, last = 0;
 	     segment < segment_count && status == OK; segment = last + 1u) {
 		const uint32_t companion = driver->companion_segments[segment];
@@ -365,7 +385,10 @@ MUST_CHECK static result_status segments_enqueue(
 				step_run_last_companions(
 					program, segment, hand_off,
 					driver->companion_segments);
-		if (paired && driver->launchers != NULL) {
+		const bool launched = paired &&
+				      group_launched(driver, run_graphs,
+						     is_front, segment, last);
+		if (launched) {
 			status = group_enqueue(driver, program, run_graphs,
 					       segment, last);
 		} else {
@@ -373,8 +396,7 @@ MUST_CHECK static result_status segments_enqueue(
 					     segment, paired ? segment : last);
 		}
 		for (uint32_t member = segment + 1u;
-		     paired && driver->launchers == NULL && member <= last;
-		     member++) {
+		     paired && !launched && member <= last; member++) {
 			/* A failed submit may have queued a peer-waiting kernel. Attempt every member before drain. */
 			const result_status peer_status = run_enqueue(
 				driver, program, run_graphs, member, member);

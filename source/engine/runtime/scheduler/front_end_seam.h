@@ -402,6 +402,29 @@ MUST_CHECK result_status engine_prefix_boundary(
 MUST_CHECK result_status
 engine_submit(struct inference_engine *engine,
 	      const struct generation_command_record *command);
+/* With the elastic session pool (--session_pool=elastic): whether a command of session_slot reaching token_count
+ * tokens (its prompt and its limit) fits each card beside every other slot's reserve (ENGINE_ROOM_FITS; always without
+ * the pool), once the idle slots' reserves are taken back (ENGINE_ROOM_RECLAIM: engine_session_drop), once the busy
+ * slots end too (ENGINE_ROOM_WAIT) or never (ENGINE_ROOM_NEVER). engine_submit refuses one that does not fit with
+ * STATUS_BUSY_VALUE. */
+enum engine_room {
+	ENGINE_ROOM_FITS,
+	ENGINE_ROOM_RECLAIM,
+	ENGINE_ROOM_WAIT,
+	ENGINE_ROOM_NEVER
+};
+enum engine_room engine_session_room(struct inference_engine *engine,
+				     uint32_t session_slot,
+				     uint32_t token_count);
+/* Whether session_slot's own reserve already covers a command reaching token_count tokens, on every card (always
+ * without the elastic pool): admitting it takes no granule the other slots could need. */
+bool engine_session_covered(struct inference_engine *engine,
+			    uint32_t session_slot, uint32_t token_count);
+/* Takes back an idle slot's elastic pool reserve (STATUS_BUSY_VALUE for a slot with a command or a read lease): the
+ * slot holds no tokens after it, its holds dropped before the next command's first step; a later command keeps none
+ * of it. */
+MUST_CHECK result_status engine_session_drop(struct inference_engine *engine,
+					     uint32_t session_slot);
 /* A forced continuation (teacher forcing, anemone capture): the command's generated tokens are token_ids, committed
  * in place of the draws, which the TOKEN events carry (an event's logit is the draw's where the draw is the token,
  * else 0). Only the limit ends it: the end token never does. With rows above 1, a row that draws behind a generated

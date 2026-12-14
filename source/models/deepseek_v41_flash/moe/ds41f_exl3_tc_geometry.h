@@ -99,6 +99,82 @@ ds41f_exl3_tc_rotation_of(uint32_t mode, uint32_t rank, uint32_t layer)
 				       DS41F_EXL3_TC_THREE_WAY_RANKS :
 		       0u;
 }
+/* The one source of --exl3_expert_rotation's layers (the loader's chunk_rank, the builder's calls, the lane stream's
+ * repack, the shared suh rows): a layer it rotates is an EXL3 target layer (bits its EXL3 bits, 0 for an
+ * original-format layer; the draft's layers are not targets) on four ranks; the rotation of a rank's records in it
+ * (0: a layer it leaves, the three-way rotation's rank 0); a rotated FITQ layer, whose forms the rotated records
+ * refuse (exl3_tc.c), takes two width groups */
+EXL3_TC_LAYOUT static inline bool
+ds41f_exl3_tc_layer_rotated(uint32_t mode, uint32_t rank_count, uint32_t layer,
+			    uint32_t bits)
+{
+	return mode != 0u && rank_count == DS41F_EXL3_TC_FOUR_WAY_RANKS &&
+	       layer < DS41F_LAYERS && bits != 0u;
+}
+EXL3_TC_LAYOUT static inline uint32_t
+ds41f_exl3_tc_layer_rotation(uint32_t mode, uint32_t rank, uint32_t rank_count,
+			     uint32_t layer, uint32_t bits)
+{
+	return ds41f_exl3_tc_layer_rotated(mode, rank_count, layer, bits) ?
+		       ds41f_exl3_tc_rotation_of(mode, rank, layer) :
+		       0u;
+}
+static inline bool ds41f_exl3_tc_width_grouped(uint32_t rotation, bool fitq)
+{
+	return rotation != 0u && fitq;
+}
+/* chunk c's columns: 512 for an even c, 640 for an odd one */
+EXL3_TC_LAYOUT static inline uint32_t ds41f_exl3_tc_chunk_width(uint32_t chunk)
+{
+	return (chunk & 1u) != 0u ?
+		       DS41F_EXL3_TC_MIXED_WIDTH :
+		       DS41F_EXL3_TC_MIXED_WIDTH - DS41F_EXL3_TC_NARROWER;
+}
+/* The chunk a routed expert of `layer` takes on rank `rank` of four under rotation `mode` (the loader's chunk_rank in
+ * ds41f_tp_stage_plan.c; every width a consumer derives comes from it): a rotated layer's (ds41f_exl3_tc_layer_rotated)
+ * ds41f_exl3_tc_chunk_of; under the four-way rotation with the draft's layers on every rank (draft_layers,
+ * ds41f_tp_stage.h), an odd layer the rotation leaves (an original-format target layer, a draft layer: 9, 25, 29 and
+ * 41 on v3) its rank pair's other chunk (rank ^ 1), so those layers' 640-column chunks alternate between the narrow
+ * and the wide rank of a pair (the alternation); the rank's own otherwise. Without draft_layers rank 0 also holds the
+ * whole draft, and the three-way rotation keeps rank 0 at its 512 columns: no alternation. */
+EXL3_TC_LAYOUT static inline uint32_t
+ds41f_exl3_tc_expert_chunk(uint32_t mode, bool draft_layers, uint32_t rank,
+			   uint32_t layer, bool rotated_layer, uint32_t expert)
+{
+	return mode != 0u && rotated_layer ?
+		       ds41f_exl3_tc_chunk_of(mode, rank, layer, expert) :
+	       mode == DS41F_EXL3_TC_ROTATION_FOUR_WAY && draft_layers &&
+			       (layer & 1u) != 0u ?
+		       rank ^ 1u :
+		       rank;
+}
+/* A width-grouped layer's two groups (moe_groups_records.h): set bits the narrow experts of records at `rotation`
+ * (ds41f_exl3_tc_width), the second group at 512 columns, the clear bits the first at 640; each group a call of its
+ * own without rotation */
+#define DS41F_EXL3_TC_GROUP_WIDE 0u
+#define DS41F_EXL3_TC_GROUP_NARROW 1u
+#define DS41F_EXL3_TC_MASK_WORD_BITS 64u /* a group mask's word */
+static inline void ds41f_exl3_tc_narrow_mask(uint32_t rotation,
+					     uint32_t experts, uint64_t *mask,
+					     uint32_t words)
+{
+	for (uint32_t word = 0; word < words; word++)
+		mask[word] = 0;
+	for (uint32_t expert = 0;
+	     expert < experts && expert / DS41F_EXL3_TC_MASK_WORD_BITS < words;
+	     expert++)
+		if (ds41f_exl3_tc_width(DS41F_EXL3_TC_MIXED_WIDTH, rotation,
+					expert) != DS41F_EXL3_TC_MIXED_WIDTH)
+			mask[expert / DS41F_EXL3_TC_MASK_WORD_BITS] |=
+				(uint64_t)1u
+				<< (expert % DS41F_EXL3_TC_MASK_WORD_BITS);
+}
+static inline uint32_t ds41f_exl3_tc_group_width(uint32_t group)
+{
+	return group == DS41F_EXL3_TC_GROUP_WIDE ?
+		       DS41F_EXL3_TC_MIXED_WIDTH :
+		       DS41F_EXL3_TC_MIXED_WIDTH - DS41F_EXL3_TC_NARROWER;
+}
 
 /* the initialiser of the model's struct exl3_moe_geometry (exl3_tc.h): its two modules, the numbers above, the
  * mixed forms' widths, and the cone's layers (a row's cone from the first decoder layer) */

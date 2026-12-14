@@ -1,6 +1,405 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.13-beta
+
+Anemone v0.0.13-beta publishes its own FITQ model,
+[anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw):
+the in-tree encoder's best map at exactly the byte budget of the public v3 map, served on GPU split TP4_FITQ (R&D,
+opt-in, lossy). TP4_FITQ now serves one session of the full 1M context: its fit ladder finds the wide rows that fit. The
+FITQ decode call's operands and combine are reworked with the same bits, and `--fitq_decode_integer_sums` (new) sums its
+gate/up slices as exact integers; value 5 is TP4_FITQ's set for `--exactness=fast` with `--category=code`. The elastic
+session pool (`--session_pool=elastic`, opt-in on the TP splits) admits requests by their live tokens and gives a slot's
+granules back at its next command's first step (see Limits). On TP4_A4NX's 2.2 bpw map 5 sessions of 1M fit
+(v0.0.12-beta 4). The defaults keep v0.0.12-beta's bits: golden release54 at 6 rows, 54 of 54 on each of six splits
+(TP4_FITQ at v0.0.12-beta's 512K fit with `--wide_rows=1024`). Where the startup fit now picks another knob set
+(TP4_A4NX at 1M), the 1M fill's T=0 text follows that set; at the same settings and request history it is
+v0.0.12-beta's.
+### Changes
+- **The published FITQ model.** The routed experts of 34 of the 40 MoE layers in FITQ 1.0 codes, in Anemone's EXL3
+  layout (36 files, 163,070,325,018 bytes, each file's SHA-256 in `SHA256SUMS`), served with the official checkpoint
+  at the v3 map's 434,862,387,200 bytes and layer widths; layers 9, 24-26, 28 and 29 keep their original experts.
+  Recipe: block LDLQ on a 502-conversation self-calibration capture across six domains joined with an earlier capture,
+  the card beam search, then an end-to-end row-scale refit (the model card gives the build commands:
+  `make_hybrid.py`, then `make_virtual_pack.py --original-layers 9,24-26,28,29`; the map rebuilt from the published
+  files alone has the measured map's served bytes, segments, sources and descriptor, apart from the map's own name and
+  the two JSON files' SHA-256). Its quality against v3 at equal bytes, on three sets that are not combined
+  ([FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md#measured-quality)):
+  - **Engine dev set** (1,385 windows, 707,735 positions, scored on TP4_FITQ against the original model's PP5 output,
+    KL over the reference's 64 most likely tokens and a tail bin): KL 0.05750 against v3's 0.05579 (A4NX 3.0 0.06712,
+    at its own bytes on TP4_A4NX), top-1 agreement 92.045 % against 92.221 %, NLL 1.746614 against 1.750802. v3 leads
+    on KL and top-1, the published model on NLL.
+  - **fresh92 held-out half** (46 sequences, 61,328 positions; the encoder's own BF16 forward with full-vocabulary KL;
+    the set that chose this map among the cycle's candidates): KL 0.033447 against 0.044179, top-1 94.914 % against
+    94.037 %.
+  - **Public golden corpus** (381 held-out cases, 58,531 positions, full vocabulary against the exact model): KL
+    0.027879 against 0.029063 (-0.001184 ± 0.000593), NLL 0.100696 against 0.100088 and top-1 97.041 % against
+    97.084 %, both at noise. A4NX 3.0: 0.037615, 0.111031 and 96.504 %.
+- **FITQ map tools.** `fitq_index.py` lists a map's records in the order its row scales follow; `fitq_sidecar.py
+  --srow --srow-index` writes float32 refit row scales into the sidecar with no FP16 rounding; `srow_transfer.py`
+  carries a refit onto partly re-encoded records; `map_plan_check.py` checks a map against the TP4 stage plan's width
+  rules on the CPU before any card is used.
+- **TP4_FITQ at 1M: the fit ladder.** Where a TP split's settings hold not even one session of the context (or fewer
+  than `--session_slots` asks for), the split's fit ladder is tried before the refusal: the first rung whose trial
+  plan holds the sessions, and none of whose keys the command gives, runs the command again in the same process, and
+  the line before the rerun names the rung (an explicit `--wide_rows` keeps the refusal). TP4_FITQ's rungs:
+  `--wide_rows=1024` (with `--tp_router_gather_rows=512`, then without), `--wide_rows=512`, then each with
+  `--tp_replicated_embedding=0`. A default serve at 1M runs one session at 512 wide rows, at 512K one at 1,024 rows.
+  v0.0.12-beta's serve refused 1M on this map unless given `--wide_rows=512`; its own fit was one session of 512K at
+  1,024 rows. The 512 wide rows cost prefill: a 50K cold prefill runs at 2,863 tok/s on the published model at 1M
+  against 3,359 at v0.0.12-beta's 512K fit (Measured); keeping 1,024 rows at 1M is a v0.0.15 item. A rung keeps the
+  outputs of prompts within one chunk; a longer prompt's chunks follow the rung's rows, so under the exact recipe the
+  ladder never changes the width.
+  - `--focus=prefill` opens its ladder with the four-way rotation, `--exl3_expert_rotation=1 --tp_draft_layers=1`, which
+    holds 2,048 rows at 1M (the unrotated odd layers take the rank pair's other chunk): on the v3 map (R&D build, 13 Dec
+    2026) a 1,046,554-token first token after 291.4 s, and decode after it 104.9 tok/s (v0.0.12-beta's release
+    executable at 1,024 rows without the embedding replicated: 337.6 s, 12 Dec 2026); it changes the TP sum order and
+    costs one-stream decode 5 to 7 %, so it is a rung only, never taken under the exact recipe.
+  - `--focus=decode` serves its 1M session at `--wide_rows=1024 --tp_replicated_embedding=0 --tp_draft_layers=0`, the
+    draft's layers dropped to fit (the startup line says so): decode after a 1,046,559-token fill 118.3 tok/s against
+    109.2 at 512 rows, first token 34 s sooner (single runs with these knobs on v0.0.12-beta's release executable,
+    12 Dec 2026). It also inserts `--prefill_decode_rows=2048 --prefill_decode_rounds=1`: a decode round between a
+    prompt's chunks, a cap equal to the wide rows, so the same bits; beside two cold 50K prompts a decoding stream ran
+    2.50-2.77 tok/s against 1.43-1.69 (65,536 x 3 thin slots, 14 Dec 2026).
+  - A BATCH serve chosen with `--concurrency=multiple` that holds fewer than 2 sessions takes the split's BATCH rungs
+    (`--tp_draft_layers=0`, then with `--tp_replicated_embedding=0`): 2 sessions at 256K and 512K, 1 at 1M.
+- **The TP4 draft reads rank 0's own embedding.** On TP4_EXL3, TP4_A4NX and TP4_FITQ rank 0 is both the embedding
+  card and the result card; its draft now reads rank 0's `embed.weight` instead of a 1,262.5 MiB copy (the same
+  bytes). Rank 0 gains 1,262.5 MiB; ranks 1 and 3 bind on TP4_FITQ and TP4_EXL3, so no session count changes there.
+  TP4_PRO's result card is the PRO, which keeps its copy.
+- **Front steps from per-card launchers on TP4_FITQ** (`--tp_parallel_launch=2`, the split's default; 0 elsewhere).
+  Value 1 took a 50K first token in 15.08 s against 15.23 (256K, 2,048 rows) and 13.50 against 13.54 (1M,
+  focus=prefill), and decoded 0.25 to 0.4 % slower: graph launches from four threads took 1.65 ms a call against 0.18
+  in turn. Value 2 launches a front (prefill) step's groups from the launchers and decode's graph steps in turn. The
+  same launches reach each card in the same order: the same bits.
+- **`--tp_router_gather_rows`** (new, default 1024): a wide step's half of at least N rows scores its router a quarter
+  of its rows a rank and gathers the scores. TP4_FITQ's 1,024-row rung carries 512: a 50K first token at 512K in
+  14.59 s against 14.74, the same bits.
+- **The fit line names each card's free memory**, as the fit read it (`; card free MiB at the fit 0: F ...`), and each
+  card is read again before the arenas open: a card that lost more than the fit's slack plus 64 MiB since the fit
+  refuses the start with a line naming the card and the shortfall, before any weight moves.
+- **The elastic session pool** (`--session_pool=elastic`, opt-in, the TP splits only; PP5 refuses it; static stays the
+default on every split and axis value). Each session's growing pool and key tiles are backed in 2 MiB granules of a
+fixed virtual range as the session grows (`--session_pool_ahead`, default 8,192 tokens ahead of its furthest step), with
+the static arena's layout, strides, programs and graphs, so the same kernels read the same addresses: the same bits (T=0
+and seeded T=1 texts equal static's on every TP split at 1M). A request is admitted where its prompt and `max_tokens`
+fit the free granules beside the other sessions' reserves; short of that the least recently used idle sessions are taken
+back, then the request waits its turn, and one that cannot fit even alone gets 503 with the pool's message. What a slot
+holds past its next command's kept tokens returns to the pool at that command's first step, or when the command ends
+before one, on every TP split; what a taken-back session held returns at the next such point on any slot, or before a
+session load, fork or save runs. A session taken back is dropped (its next turn prefills again) unless the serve has a
+`--session_directory`, which spills it there first and loads it with the same bits (on /dev/shm a host-RAM spill). `GET
+/v1/anemone/stats` counts `pool_sessions_reclaimed`, `pool_sessions_spilled`, `pool_spill_bytes`, `pool_spill_loads`,
+`pool_held_requests` and `pool_held_ms`. `--session_pool_tokens` caps a card's pool (test only). The fit plans the
+elastic slots by their first steps, not by the context, so at 1M the pool holds less than one context-length request on
+three of the four TP splits (Measured, Limits).
+- **FITQ decode kernels on TP4_FITQ, the same bits on the default path** (`--fitq_decode_integer_sums=0`):
+  - a shared operand row's work spread over 8 CTAs, in calls of at most 16 rows (`--fitq_shared_operand_rows=2`, the
+    new default; 1 is the fallback);
+  - the lean products' passes at a compile-time constant count;
+  - the combine's H128 lane levels as one FP64 add, with the combine's loads first;
+  - from 8 rows the combine in lane groups: four (row, H128 block) tasks a block and 8 lanes a route, the routes
+    summed in slot order (`--exl3_tc_group_combine`, default 1, on every decode TC MoE combine: TP4_EXL3, TP4_A4NX,
+    TP4_FITQ and PP5_A4NX's A4NX layers; 0 is the fallback, a warp a route).
+- **`--fitq_decode_integer_sums`** (new; 0 to 8; default 0):
+  - 1: the gate/up sums of each scale group as exact integers, finished once in FP64; 2: 1 and the down's whole
+    intermediate too;
+  - 3 and 4: 1 and 2 with a gate/up form chosen for each call's rows and width, the same bits as 1 and 2. Their forms
+    run two warps an H128 block up to 4 rows (`--fitq_decode_half_activation`, default 1), staged 16-byte down stores
+    from 8 rows (`--fitq_decode_down_stash`, default 1), the quad sums' activations at six blocks a multiprocessor,
+    the weight words loaded past L1 and the plain integer sums as one pass loop;
+  - 5: 3 with the down arithmetic of TensorFold (Apache-2.0, design only; no upstream source included): the down's
+    two slices summed in FP64 and rounded once to FP32 at every row. A row's bits do not depend on the call's rows
+    (every 1..64..1 row sweep gave one digest at K2.5 and K3), and the four CMPs give the same bits (36 of 36 cells);
+  - 6 to 8: research.
+- **Value 5 on TP4_FITQ's code set.** `--exactness=fast` with `--category=code` adds `--fitq_decode_integer_sums=5`:
+  code ran 2.4 % faster end to end at one stream, 3.9 % at four and 4.8 % at eight, with the same drafts accepted.
+  Prose accepts fewer drafts at value 5 (1.509 against 1.891 a step at one stream) and ran 7.0 to 10.7 % slower, so
+  every other category's fast set keeps 0, as do the balanced sets; exactness=exact stays held on TP4_FITQ. The loss
+  is at noise against value 0 (Measured).
+
+### Measured
+On the reference machine on 14 December 2026 (UTC), the CMPs at their 150 W cap: measured on build 3f8b7ac0, its kernels
+the release's. In brackets v0.0.12-beta's release executable (1cdf50c6), each build in the same lease (TP4_PRO's bracket
+in a later lease the same day), through one client with the same prompts and settings (T=0, thinking off), at the
+default 1M context with `--session_slots=max`: MIA's structured, code and prose answers at one, four and eight streams
+(three runs); a 50K-token cold prefill (the median of three); a generator decoding while one or two other sessions read
+50K tokens each; a fixed 1,046,556-token prompt's first token and the 256-token decode after it (one run each: such rows
+vary by up to about 20 % between runs). Four identity prompts at T=0 and at seeded T=1 (top_p 1) give v0.0.12-beta's
+texts, one stream and four, on every split with a bracket.
+
+| At 1M, `--session_slots=max` | Original PP5 | TP4_EXL3, 2.68 bpw map | TP4_A4NX, 2.2 bpw map | TP4_PRO |
+| --- | ---: | ---: | ---: | ---: |
+| Sessions of 1M; ready (s) | 6; 28 (6; 30) | 2; 48 (2; 51) | 5; 51 (4; 55) | 1; 34 (1; 33) |
+| One stream, structured / code / prose (tok/s) | 248.1 / 190.7 / 129.6 (247.9 / 190.7 / 129.5) | 315.2 / 219.1 / 151.5 (314.9 / 219.3 / 152.6) | 378.4 / 258.1 / 186.6 (384.8 / 262.9 / 203.8) | 283.0 / 214.2 / 147.3 (284.2 / 214.8 / 147.0) |
+| One stream, first token (ms) | 15 / 19 / 19 (15 / 19 / 19) | 15 / 17 / 17 (15 / 17 / 17) | 14 / 16 / 15 (14 / 15 / 15) | 16 / 20 / 20 (16 / 20 / 20) |
+| Four streams, per stream (tok/s) | 205.1 / 143.6 / 106.9 (204.6 / 143.5 / 106.9) | 223.1 / 169.9 / 120.1 (223.0 / 169.7 / 120.1) | 192.3 / 134.1 / 107.0 (197.6 / 141.2 / 121.4) | 282.6 / 214.1 / 146.7 (283.8 / 214.4 / 146.9) |
+| Four streams, all (tok/s) | 800.7 / 499.4 / 423.4 (798.7 / 500.5 / 422.7) | 438.8 / 295.4 / 238.5 (438.8 / 290.5 / 238.7) | 756.1 / 511.2 / 424.4 (777.4 / 525.1 / 481.1) | 280.2 / 200.5 / 146.0 (281.3 / 200.8 / 146.3) |
+| Four streams, median first token (ms) | 41 / 44 / 42 (41 / 43 / 43) | 937 / 187 / 1,644 (938 / 187 / 1,644) | 39 / 41 / 39 (37 / 40 / 38) | 2,154 / 378 / 4,123 (2,147 / 378 / 4,122) |
+| Eight streams, per stream (tok/s) | 135.4 / 99.4 / 71.4 (135.1 / 99.3 / 71.2) | 222.5 / 169.6 / 117.3 (222.5 / 172.0 / 117.2) | 166.1 / 114.5 / 83.3 (197.5 / 144.6 / 121.4) | 282.1 / 215.1 / 146.8 (282.4 / 214.2 / 146.9) |
+| Eight streams, all (tok/s) | 680.9 / 452.9 / 363.8 (679.8 / 452.2 / 363.2) | 437.9 / 293.5 / 235.3 (437.9 / 292.2 / 235.5) | 718.5 / 492.9 / 386.5 (777.6 / 543.6 / 482.2) | 279.8 / 201.6 / 146.2 (280.0 / 200.8 / 146.4) |
+| Eight streams, median first token (ms) | 39 / 59 / 60 (39 / 58 / 58) | 2,763 / 515 / 5,002 (2,763 / 514 / 4,996) | 49 / 52 / 50 (1,053 / 364 / 1,681) | 5,016 / 850 / 9,585 (5,008 / 854 / 9,589) |
+| One stream, accepted drafts a step (of 5) | 4.96 / 3.70 / 2.04 (4.96 / 3.70 / 2.04) | 4.96 / 3.27 / 1.65 (4.96 / 3.27 / 1.65) | 4.96 / 3.09 / 1.76 (4.96 / 3.09 / 2.06) | 4.96 / 3.70 / 2.21 (4.96 / 3.70 / 2.21) |
+| 50K cold prefill (tok/s) | 4,322 (4,314) | 3,238 (3,235) | 3,477 (3,747) | 933 (934) |
+| A generator alone / during one 50K read (tok/s); the reader (s) | 93.3 / 9.2; 14.9 (93.3 / 9.2; 14.9) | 117.5 / 7.5; 16.6 (119.0 / 7.4; 16.5) | 124.7 / 8.0; 15.3 (139.6 / 8.4; 15.2) | 93.9 / - (93.9 / -) (one session: the reader waits) |
+| During two 50K reads at once (tok/s); the readers (s) | 6.0; 23.4 / 23.3 (6.0; 23.4 / 23.3) | 7.2; 16.5 / 33.1 (7.2; 16.6 / 33.1) | 7.5; 30.5 / 30.6 (7.9; 30.3 / 30.3) | - (one session: the readers wait) |
+| 1M fill (1,046,556 tokens): first token (s) | 284.2 (284.6) | 321.2 (321.1) | 303.3 (281.9) | not measured |
+| Decode after the fill (tok/s); tokens a round | 77.3; 1.515 (77.2; 1.515) | 94.9; 1.652 (96.6; 1.662) | 126.8; 2.016 (134.3; 2.163) | not measured |
+| The fill's T=0 text | equal | equal | differs (the fallback knobs; see below) | - |
+
+Each cell is structured / code / prose where it holds three values. TP4_EXL3 ran the 2.68 bpw map
+(`--exl3_unrated_map=1`, no quality claim): the reference machine's copy of the 2.9 bpw map was not available for
+this release, so TP4_EXL3's default map was not measured. Its second reader waits for a session (2 sessions, one held
+by the generator). TP4_PRO holds one session, so its streams and readers queue; its 1M fill was not measured.
+
+TP4_A4NX holds 5 sessions where v0.0.12-beta held 4: the thin fit holds 5, its BATCH set alone fewer, so the serve runs
+again on BATCH with the set's fallback knobs (`--wide_rows=1024`, no `--tp_draft_layers=1`, `--prefill_order=3`), where
+v0.0.12-beta ran `--wide_rows=2048 --tp_draft_layers=1`. That set costs the rows above: prose drafts accepted 1.76 a
+step against 2.06, the 50K prefill 3,477 against 3,747 tok/s at 1,024 wide rows against 2,048, the fill's first token
+303.3 s against 281.9. The cost of the one- and four-stream rates is not isolated (the set or the build). The
+v0.0.11-beta note that the 2.2 bpw map's BATCH set "holds 8 alone" applies at 65,536 tokens. TP4_A4NX's 1M T=0 fill text
+is deterministic: two exact repeats gave the same text. It is the same on v0.0.12-beta and v0.0.13-beta at the same
+settings and request history. It changes with `--wide_rows`/`--tp_draft_layers` and with the requests the server served
+before it (a prefix-cache hit shifts the chunk plan), so compare 1M fills on a fresh server with the same settings.
+
+TP4_FITQ on the published model and on the v3 map, each its default static 1M fit of one session at 512 wide rows,
+with v0.0.12-beta's executable at its own fit (one session of 524,288 tokens, `--wide_rows=1024`) in brackets; the
+last column is vLLM on the v3 weights and the same four CMPs:
+[mattbelli/ds41-flash-3x80gb](https://github.com/mattbelli/ds41-flash-3x80gb) v4 (e024db92: vLLM 0.35.0 with the CMP
+kernels of kprinssu/vllm-170hx), TP4 at 1,048,576 tokens (TP must divide the 64 heads, so the PRO stays idle; its
+paged pool holds 1,214,129 tokens shared by its 4 sequences), its serve flags with DSpark 5 and the KV offload lowered
+from its 32 GiB to 16 GiB, measured on 12-13 December 2026 with the same client and not measured again:
+
+| TP4_FITQ, 1 session of 1M | Anemone, the published model | Anemone, v3 | vLLM 0.35.0, v3 weights |
+| --- | ---: | ---: | ---: |
+| Ready (s) | 43 (47) | 38 (38) | |
+| One stream, structured / code / prose (tok/s) | 384.5 / 296.3 / 196.0 (383.2 / 297.0 / 196.1) | 385.0 / 296.1 / 204.3 (384.1 / 296.4 / 204.0) | 364.4 / 279.6 / 179.2 |
+| One stream, first token (ms) | 12 / 15 / 15 (12 / 15 / 14) | 12 / 15 / 15 (12 / 15 / 15) | 128 / 108 / 111 |
+| Four streams, all (tok/s) | 380.5 / 275.8 / 194.9 (379.5 / 275.1 / 194.5) | 381.1 / 275.7 / 203.1 (380.3 / 275.5 / 202.7) | 671.9 / 300.8 / 357.5 |
+| Four streams, median first token (ms) | 1,588 / 275 / 3,093 (1,592 / 276 / 3,101) | 1,585 / 275 / 2,968 (1,588 / 276 / 2,975) | 215 / 225 / 217 |
+| Eight streams, all (tok/s) | 380.1 / 276.2 / 194.9 (379.4 / 276.9 / 194.7) | 380.4 / 275.5 / 203.0 (379.7 / 275.6 / 202.6) | 678.3 / 347.8 / 336.3 |
+| Eight streams, median first token (ms) | 3,693 / 621 / 7,196 (3,700 / 619 / 7,201) | 3,686 / 622 / 6,909 (3,695 / 621 / 6,924) | 1,339 / 462 / 2,456 |
+| One stream, accepted drafts a step (of 5) | 4.96 / 3.70 / 2.12 (4.96 / 3.70 / 2.12) | 4.96 / 3.70 / 2.24 (4.96 / 3.70 / 2.24) | 4.97 / 3.80 / 2.02 |
+| 50K cold prefill (tok/s) | 2,863 (3,359) | 2,870 (3,360) | 4,276 |
+| A generator alone (tok/s) | 131.4 (130.9) | 130.9 (130.7) | 122.3 |
+| A generator during a 50K read (tok/s) | - (one session: the reader waits) | - (one session: the reader waits) | 14.8 (reader 30.2 s) |
+| 1M fill: first token (s) | 367.5 (151.3 at 522,240 tokens) | 366.6 (151.2 at 522,240 tokens) | 696.9 |
+| Decode after the fill (tok/s); tokens a round | 114.2; 2.133 (120.4; 2.116 at 522,240 tokens) | 105.5; 1.969 (131.4; 2.286 at 522,240 tokens) | 50.1 |
+| Identity: T=0 / seeded T=1, four prompts | 4 of 4 / 4 of 4 equal | 4 of 4 / 4 of 4 equal | |
+
+Each cell is structured / code / prose where it holds three values. Against v0.0.12-beta the one-, four- and
+eight-stream rows are equal within 0.5 %. The 1M fill now serves (first token 367.5 s on the published model, then
+114.2 tok/s), where v0.0.12-beta's own fit held 522,240 tokens of prompt. The 50K cold prefill is slower, 2,863
+against 3,359 tok/s on the published model (2,870 against 3,360 on v3): the 1M fit leaves room for 512 wide rows, where
+v0.0.12-beta's 512K fit used 1,024; keeping 1,024 rows at 1M is a v0.0.15 item.
+
+The published model against v3: the same bits a weight and layout (both map files 10,518,176 bytes, their
+descriptors differing only in source, quantization config and digests); structured and code at every stream count, the
+50K prefill, the 1M fill's first token and a lone generator within 0.4 %. Its prose runs 4.1 % slower at one stream
+(196.0 against 204.3 tok/s, drafts accepted 2.12 against 2.24 a step), as on v0.0.12-beta (196.1 against 204.0): the
+two maps write different texts, so their drafts differ. Decode after the 1M fill: 114.2 against 105.5 tok/s (one run
+each).
+
+On the same weights (Anemone's v3 column against vLLM), Anemone leads at one stream (385.0 / 296.1 / 204.3 against
+364.4 / 279.6 / 179.2 tok/s; first tokens 12-15 ms against 108-128), on the 1M fill's first token (366.6 against 696.9
+s) and on decode after it (105.5 against 50.1 tok/s). vLLM leads at four streams (671.9 / 300.8 / 357.5 against 381.1
+/ 275.7 / 203.1 tok/s in all) and at eight (678.3 / 347.8 / 336.3 against 380.4 / 275.5 / 203.0), because Anemone
+holds one 1M session and the other streams queue while vLLM's paged pool shares its tokens among four sequences; and
+on the 50K cold prefill (4,276 against 2,870 tok/s), because the 1M fit leaves 512 wide rows. A one-session column has
+no generator-during-a-read figure: its reader waits for the generator to finish.
+
+**`--fitq_decode_integer_sums=5` against 0** on TP4_FITQ's v3 map (the elastic pool's 4-slot set, BATCH at
+`--wide_rows=2048`, both in one lease; MIA end to end, tok/s in all):
+
+| Category | One stream | Four streams | Eight streams | Accepted drafts a step, one / four streams |
+| --- | --- | --- | --- | --- |
+| code | 310.5 (303.2) | 566.4 (545.4) | 573.5 (547.3) | 3.700 / 3.700 (3.700 / 3.700) |
+| structured | 382.6 (387.0) | 751.8 (744.1) | 751.7 (744.1) | 4.955 / 4.955 (4.955 / 4.955) |
+| prose | 178.4 (199.7) | 398.8 (430.2) | 398.8 (428.9) | 1.509 / 1.494 (1.891 / 1.912) |
+
+Quality of value 5 against 0: on the dev set above on TP4_FITQ's v3 map at 6 rows (1,385 cases, 707,735 positions, a
+32,768-token context), paired deltas with 95 % intervals, KL -0.000099 [-0.000387, +0.000213], top-1 +0.001 points
+[-0.038, +0.038], NLL -0.001600 [-0.002138, -0.001041]; on the golden corpus's 381 held-out cases on the published
+model, KL 0.028105 (0.027879), NLL 0.101011 (0.100696) and top-1 97.058 % (97.041 %): KL +0.000226 ± 0.000249, NLL
++0.000315 ± 0.000421 and top-1 +0.017 ± 0.042 points, all at noise.
+
+A decode call (operands to combine) of value 5's down against value 3's row table before its staged down stores, call
+medians over two CMP 170HX cards a width at 150 W (card test build, 13 Dec 2026), in µs: 4 rows -1.04 at K2.5 and
+-1.94 at K3; 8 rows -0.78 and -1.29; 16 rows -4.71 and -4.48; 24 rows -6.49 and -7.99; 48 rows -11.53 and -13.62; 64
+rows -12.85 and -14.50. Energy was lower in 11 of 12 cells. Value 5's form under 4 rows is timed on the board below.
+
+The FITQ decode call against TensorFold at
+[aef8bcb6b](https://github.com/ashhart/TensorFold/tree/aef8bcb6b414225d9859a079ccb47596ec7c3677) (its head 0f14daaf1
+has the same FITQ kernel files), absolute µs a call on a CMP 170HX at 150 W (card 0, 14 Dec 2026; each run's FITQ card
+test gave its 90 identity lines the same), v0.0.12-beta in brackets; TensorFold's step is its whole MoE step. The
+whole board is in [FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md#decode-kernels):
+
+| Width | Rows | Call, default | Call, value 5 | TensorFold step | Gate/up, default | TensorFold gate/up |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| K2.5 | 1 | 36.4 (38.6) | 36.3 | 39.2 | 13.1 (13.1) | 21.7 |
+| K2.5 | 4 | 97.4 (99.7) | 89.4 | 85.6 | 53.7 (53.8) | 48.7 |
+| K2.5 | 16 | 325.1 (328.4) | 297.4 | 302.3 | 206.9 (207.2) | 192.9 |
+| K2.5 | 64 | 906.2 (910.4) | 877.9 | 842.3 | 576.2 (573.7) | 537.9 |
+| K3 | 1 | 38.5 (40.8) | 38.2 | 36.7 | 13.1 (13.1) | 17.9 |
+| K3 | 4 | 104.3 (107.0) | 93.4 | 98.9 | 59.2 (59.6) | 59.3 |
+| K3 | 16 | 358.2 (360.0) | 334.8 | 333.6 | 224.0 (225.7) | 214.9 |
+| K3 | 64 | 1,076.5 (1,086.8) | 1,037.5 | 991.7 | 689.0 (690.7) | 644.8 |
+
+On the 240 cells (five columns, four widths with t2p5dt3, twelve row counts) the default path leads 61, ties 6 and
+trails 173 (v0.0.12-beta: 50, 13, 177); value 5 leads 106, ties 19 and trails 115. The call leads TensorFold's step at
+one row at K2.5 and t2p5dt3 on the default path, at 9 cells at value 5.
+
+**The elastic session pool** against static on each TP split at 1M with `--session_slots=max` (build 3f8b7ac0, before
+the release's give-back fix, which changes when granules return to the pool, not the kernels, addresses or bits; not
+measured again; each split's two arms in one lease, except TP4_FITQ's v3 map, whose static row is the table's above).
+T=0 and seeded T=1 texts of the four identity prompts, one stream and four, equal static's on every split:
+
+| Split | Slots, static / elastic | A 1,046,528-token prompt on elastic | Four streams, all, structured / code / prose (tok/s): elastic (static) |
+| --- | --- | --- | --- |
+| TP4_FITQ, v3 map | 1 / 4 (BATCH at `--wide_rows=2048`) | 503 after about 2 s (pool 607 MiB on cards 1 and 3) | 744.1 / 545.4 / 430.2 (381.1 / 275.7 / 203.1) |
+| TP4_A4NX, 2.2 bpw map | 5 / 62 | admitted | 376.3 / 248.8 / 159.7 (757.4 / 511.7 / 422.8) |
+| TP4_EXL3, 2.68 bpw map | 2 / 25 | 503 in 0.213 s (pool 1,967 MiB on cards 1 and 3) | 310.7 / 215.5 / 138.2 (438.9 / 290.6 / 239.7) |
+| TP4_PRO | 1 / 1 (its served bound) | 503 in 0.224 s (pool 3,087 MiB on card 0) | 280.9 / 200.7 / 146.5 (280.8 / 201.0 / 146.4) |
+
+On TP4_FITQ's 4-slot set the pool on cards 1 and 3 held two 50K prompts beside a 4,000-token generator, about 100K live
+tokens in all, where static holds one session of the whole 1M; its 50K cold prefill ran at 3,275 tok/s (2,048 wide rows)
+and a generator 123.9 tok/s alone and 7.1 during a 50K read beside it (reader 16.1 s). TP4_A4NX keeps thin steps past 8
+slots, hence half the four-stream rate. Reclaim on TP4_FITQ (R&D builds of the elastic pool, 14 Dec 2026; 64K x 2, the
+pool capped at one session): with a session directory on /dev/shm or on disk, every taken-back session came back with
+the same texts at T=0 and at seeded T=1, 8 of 8 a tier; dropped, its next turn gave the same T=0 text (4 of 4) and 2 of
+4 seeded T=1 texts differ (FITQ's prefill bits follow the chunk rows, Limits).
+
+**Golden identity:** the defaults keep v0.0.12-beta's bits: golden release54 at 6 rows, 54 of 54 on each of six splits
+(TP4_FITQ at v0.0.12-beta's 512K fit with `--wide_rows=1024`). Each case's logits SHA-256 on the release executable
+(54a8abaf) equals v0.0.12-beta's (1cdf50c6): PP5, TP4_PRO, TP4_EXL3 on the 2.68 bpw map, TP4_A4NX on the
+2.2 bpw map and PP5_A4NX on the `29-39` map with their default commands at 1M, and TP4_FITQ on the v3 map at
+524,288 tokens with `--wide_rows=1024` on both executables.
+
+### Fixes
+- **Concurrent prompts under a decode cap ran one after the other.** With `--prefill_decode_rows` and no prompt head
+  (`--prefill_order=0`), the chunk turn after a decode round followed the decode round's cursor, so one prompt took
+  every chunk while a prompt admitted with it waited for its whole prefill: PP5's production argv with
+  `--prefill_decode_rows=256 --prefill_decode_rounds=1` ended two concurrent 50K prompts 21.7 and 41.1 s after they
+  were sent (23.7 and 23.8 s without the cap). The chunks now keep their own round, with `--prefill_prompt_chunks` 1
+  or 0: each prompt's chunks are its own rows at the same cap, the same bits.
+- **A start could plan against memory another process held at that moment** and serve fewer sessions without saying
+  why (TP4_FITQ at 128K printed 3 sessions where the same command printed 5 a minute later). The fit line now names
+  each card's free memory, and the arenas check their room again (Changes).
+- **The knob catalogue's same-bits claims on TP4_FITQ.** `--tp_split_overlap`, `--tp_split_least_rows`,
+  `--tp_wide_exchange`, `--chunks_in_flight`, `--prefill_chunk_rows` and `--wide_rows` were documented as the same
+  bits on every split; on TP4_FITQ each moves the prefill's bits (a 50K prompt's T=0 text differs: FITQ's prefill
+  bits follow the chunk's rows and halves). The catalogue now names the split each claim was measured on (TP4_EXL3)
+  and TP4_FITQ's measured difference.
+- **The static analysis' findings of this cycle:** the group combine's shared bytes are multiplied in `size_t`
+  (`exl3_tc.c`, a small value, no change in behaviour); the elastic fields of the TP model description and the
+  server's held-request fields fill their structs' alignment holes (layout only).
+- **Test-only:** the slot-width test reads the down combine's lane-group mask as a warp-lane shift.
+
+### Upgrade from v0.0.12-beta
+Replace the executable. The model data, every map and descriptor and the storage profiles of v0.0.12-beta are unchanged,
+and its documented commands parse (the server-profile parser check, 8 of 8 on the release executable). The new defaults:
+- `--fitq_shared_operand_rows=2` and `--tp_parallel_launch=2` on TP4_FITQ, and `--exl3_tc_group_combine=1` on every
+  decode TC MoE combine (TP4_EXL3, TP4_A4NX, TP4_FITQ, PP5_A4NX): the same bits (golden identity above).
+- TP4_FITQ's fit ladder: a serve v0.0.12-beta refused for want of memory now runs at the first rung that fits, which
+  its startup line names. Prompts within one chunk give the same outputs at every rung; a longer prompt's outputs
+  follow the rung's rows. A command that gives `--wide_rows` keeps v0.0.12-beta's refusal.
+- TP4_A4NX's 2.2 bpw map at 1M: 5 sessions on BATCH with its fallback knobs, where v0.0.12-beta served 4 on its BATCH
+  set (Measured; the 1M fill's T=0 text follows the knob set).
+- TP4_FITQ `--exactness=fast` with `--category=code`: `--fitq_decode_integer_sums=5`, lossy at noise; v0.0.12-beta's
+  fast code tuples ran value 0's sums. `--fitq_decode_integer_sums=0` keeps them.
+- `--session_pool`, `--session_pool_ahead`, `--session_pool_tokens`, `--tp_router_gather_rows`,
+  `--fitq_decode_integer_sums`, `--fitq_decode_half_activation`, `--fitq_decode_down_stash` and
+  `--exl3_tc_group_combine` are new; `--fitq_shared_operand_rows` takes 2 and `--tp_parallel_launch` takes 2.
+- `GET /v1/anemone/stats` adds the six `pool_*` counters to its global part.
+
+### Limits
+- Beta software. The exact profile stays bounded to one session of 512 tokens. Vision is experimental.
+- **TP4_FITQ is R&D, opt-in and lossy**, with no exact recipe (exactness=exact is held). At 1M it serves one session
+  at 512 wide rows, and its 50K cold prefill trails v0.0.12-beta's 512K fit and vLLM on the same weights (Measured).
+  vLLM leads at four and eight streams.
+- **The published FITQ model does not beat v3 on every set:** on the engine's dev set v3 leads on KL and top-1 (the
+  published model on NLL); on the fresh92 half and the golden corpus the published model has the lower KL
+  ([FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md#measured-quality)).
+- **Prefill chunk width.** T=0 text is reproducible at a fixed `--wide_rows` and the same request history. `--wide_rows`
+  sets the prefill chunk width, so another value can move chunk boundaries and change the order of the FFN sums, which
+  can move logits. Compare runs at the same `--wide_rows`. Making these bits independent of the chunk width is a v0.0.15
+  item.
+- **The elastic session pool is a knob, static the default.** Elastic admission reserves the prompt
+plus `max_tokens`. A request without `max_tokens`/`max_completion_tokens` reserves the rest of the 1M context, so on
+TP4_FITQ, TP4_EXL3 and TP4_PRO it gets 503, and on TP4_A4NX such requests run only as many at once as the pool holds at
+1M. Clients should send `max_tokens`, or start elastic with an explicit `--generated_tokens`. At 1M with
+`--session_slots=max` the pool refuses a 1M prompt with 503 on TP4_FITQ (its 4 slots share about 100K live tokens on
+cards 1 and 3), TP4_EXL3 and TP4_PRO; TP4_A4NX admits it but runs four streams at about half static's rate. Without
+`--session_directory` a reclaimed session is dropped and its next turn prefills again: on TP4_FITQ the same text at T=0
+but not the same bits at seeded T=1 (a `--session_directory` keeps them). The 503 message asks for fewer `max_tokens`
+even when the prompt alone exceeds the pool. `pool_spill_loads` reads 0 on the RAM and disk spill tiers: those loads are
+counted under `snapshots_loaded`. A load or clone backs a session in one run, so a later keep-trim may free nothing
+physically; that is rare, and a v0.0.15 item. A command admitted on a slot whose earlier session held more keeps that
+slot's granules past its kept tokens until its first step (or its end); any other command that grows first (the command
+whose admission took that slot back, a session load or fork, or another session's prefill or decode steps) can grow into
+that room and fail its allocation: a prompt's or decoder's step then stops the serve, while a session load or fork fails
+alone (a spilled session's snapshot is then deleted and its next turn prefills again; a fork's request starts cold). The
+fix (a waiting command is trimmed wherever the pool gives granules back) is a v0.0.15 item.
+- **Decode beside a concurrent long prefill:** a decode stream next to a concurrent long prefill drops to 7-9 tok/s on
+  every multi-session split, as in v0.0.12-beta; decode fairness is a v0.0.15 item.
+- **`--fitq_decode_integer_sums=5` slows prose** by 7.0 to 10.7 % through draft acceptance, so it applies with
+  category=code alone.
+- **TP4_A4NX's 2.2 bpw map at 1M** serves its 5 sessions on BATCH's fallback knobs: one prose stream 186.6 tok/s
+  (203.8), four prose streams 424.4 in all (481.1), the 50K prefill 3,477 tok/s (3,747), the 1M fill's first token
+  303.3 s (281.9) (Measured).
+- **TP4_EXL3's 2.9 bpw map was not measured for this release**; its rows are the 2.68 bpw map's
+  (`--exl3_unrated_map=1`, no quality claim).
+- **PP5 at eight streams** of 6 sessions gives less in all than at four (680.9 against 800.7 tok/s structured), as on
+  v0.0.12-beta: two streams wait for a session.
+- Carried from v0.0.12-beta: PP5_A4NX and TP4_A4NX's hybrid maps are lossy and opt-in; the EXL3 tile quantizer and
+  the A4NX tile search are libraries with their tests; TP4_A4NX's 2.2 bpw map is lossy (93.89 % top-1 on the 435-case
+  corpus) and has no exact recipe; PP5's fast tier is lossy; auto-batching runs the command again once;
+  `--prefill_order=4` applies only with the TP4_EXL3 and TP4_A4NX BATCH recipe; the 2.68 bpw EXL3 map serves only on
+  `--exl3_unrated_map=1`; TP4_PRO serves at most 6 sessions and 1.5M session tokens; `prompt_cache_retention` and
+  Messages `metadata` are refused; 18 static-analysis findings known since v0.0.8-alpha remain in the quality-check
+  programs under `tests/check_cases/quality/`.
+
+### Known debts (for v0.0.15)
+- **FITQ encoding:** the full one-encode re-map of every layer on the six-domain corpus, one-sided, ending with its own
+  end-to-end row-scale refit (six layers re-encoded alone lowered their layer error but raised the whole model's KL on
+  the fresh92 half without that refit).
+- **The elastic re-fit**: give a waiting command's slot its granules back before another command grows (Limits); keep
+  one full-context range backable on every card beside the first steps, counting the BATCH workspace the slot count
+  brings, then measure the pool as a default again.
+- **Decode fairness** beside a concurrent long prefill on every multi-session split.
+- **TP4_FITQ's prefill at 1M:** find the workspace for 1,024 or more wide rows at 1M (the context stays 1M).
+- **The gate/up main loop's census:** at K2.5 4.92 M instructions outside the loop against TensorFold's 3.64 M (the
+  item-state stores, the post-loop move and reload, the load prologue and the epilogue).
+- **Prefill bits independent of the chunk width** (`--wide_rows`) and of the request history (a prefix-cache hit
+  shifts the chunk plan).
+- Value 5's prose draft acceptance; the 503 message's wording; the `pool_spill_loads` counter;
+  `pool_sessions_reclaimed` also counts empty slots it takes back.
+- Carried from v0.0.12-beta: balancing TP4_FITQ's expert blocks over the ranks; `anemone generate`'s exit status after
+  a device error; TP4_PRO's fault when card 0 keeps under about 1 GiB after the arenas; BATCH's limit of 8 sessions; the
+  auto-batching's forked fit and second start; a BATCH-only knob refused without `--concurrency=multiple`; the fixed
+  draft block; PP5's fast tier's unmeasured rows; the PR layout's own golden capture; a stale
+  `ANEMONE_CONCURRENCY_AUTO`; and the items carried before.
+
+### Release check
+The release executable (SHA-256 `54a8abafa4270465988b480b4382068726bc5806d75b7ecf5a2600e1fdcc19cf`, source
+`519227b876b268abc206d9ac9838c420af19131d`, which prints `Anemone v0.0.13-beta`) was built on the reference machine on
+14 December 2026 (`make -j64 release` in a clean export of that source). The commits after that source change only
+documentation.
+- **CPU:** every part of `make check` at the release source passed in one attempt (`env -i`, no visible GPU): host
+  tests 198 of 198 in the release, debug, thread and profile builds and 128 in the model-less build; the header check,
+  318 headers in each of three builds; cppcheck and clang-tidy 0 findings; the lints and the python tests.
+- **Golden identity:** the release executable against v0.0.12-beta's, 54 of 54 golden cases on each of six splits
+  (Measured).
+- **Card-to-card bits of value 5:** the card test build of source `9b862940` (the `.cu` and `.cuh` files under `source/`
+  differ from the release source's in comments only): the default path and value 5 at K2.5 and K3
+  gave 36 of 36 (width, rows, arm) digests equal on all four CMPs, with no repeat failure; four 1..64..1 row sweeps of
+  value 5 were batch-invariant, their row 0 equal across cards.
+- **Repro and server profiles:** the release executable is a clean-export build (`git archive`) of the release source;
+  its parent source (`1ade694c`, without the two `MUST_CHECK` attributes and the test file's named constants) built the
+  same file. The server-profile parser check passed 8 of 8 on the release executable.
+- **Card tests:** not run again at the release source; its kernel code is the card test build's above, and the release
+  source's changes after it are host code (the elastic pool's give-back), covered by the host tests.
+
 ## v0.0.12-beta
 
 Anemone v0.0.12-beta accepts the image requests real clients send: every image form of Chat Completions, Responses

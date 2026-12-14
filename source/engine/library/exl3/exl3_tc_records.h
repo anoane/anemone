@@ -29,12 +29,28 @@
 #define EXL3_TC_DOWN_SLICES 2u
 #define EXL3_TC_JOB_ROWS 8u /* rows of one job (LINEAR_MAXIMUM_ROWS) */
 #define EXL3_TC_OPERAND_THREADS 640u
+/* exl3_tc_entries.shared_gate_up_rows (exl3_tc.h; --fitq_shared_operand_rows=2): a call of at most
+ * EXL3_TC_SPREAD_MOST_ROWS rows its shared operand rows each over EXL3_TC_SPREAD_PARTS CTAs of EXL3_TC_SPREAD_THREADS
+ * (a warp an H128 block), the same bytes; CMP 170HX (12 Dec 2026): -1.8 us a call at 1 row, -1.3 % at 2-8 rows, -0.2 %
+ * at 12-16, +0.1 % at 24-64 (the row blocks alone already fill the card), hence 16 */
+#define EXL3_TC_SHARED_ROWS_SPREAD 2u
+#define EXL3_TC_SPREAD_PARTS 8u
+#define EXL3_TC_SPREAD_THREADS 160u
+#define EXL3_TC_SPREAD_MOST_ROWS 16u
+/* research (31/32, 13 Dec 2026): the bytes of the next kernel's weights one prefetch block of the spread operands or
+ * the activation puts in L2 (kernel_exl3_tc_moe.cuh tc_prefetch_weights; exl3_tc.c counts the blocks from a budget) */
+#define EXL3_TC_PREFETCH_BLOCK_BYTES 65536u
 #define EXL3_TC_PRODUCT_THREADS 256u
 #define EXL3_TC_PRODUCT_BLOCKS \
 	148u /* CMP 170HX: 74 multiprocessors x 2 resident product blocks */
 #define EXL3_TC_FITQ_PRODUCT_BLOCKS \
 	74u /* FITQ's FP16 products and I8X2 lane tiles: one resident block a multiprocessor (kernel_exl3_tc_moe.cuh) */
-#define EXL3_TC_COMBINE_THREADS 192u /* a warp a route */
+#define EXL3_TC_COMBINE_THREADS \
+	192u /* a warp a route: a task a block (the _w entries) or a lane group a task */
+#define EXL3_TC_COMBINE_TASKS \
+	4u /* (row, H128 block) tasks a combine block: a warp's lane groups (kernel_exl3_tc_moe.cuh) */
+#define EXL3_TC_HALVES_WARPS \
+	2u /* research P8: an H128 block's warps in the activations' _h entries */
 #define EXL3_TC_MOST_BLOCKS 65535u
 #define EXL3_TC_ACTIVATE_GRID \
 	592u /* activation blocks: one wave (74 x 8); they loop */

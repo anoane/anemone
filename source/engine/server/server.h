@@ -115,8 +115,8 @@
 #define SERVER_KEEP_ALIVE ": keep-alive\n\n"
 #define SERVER_LINGER_SECONDS \
 	2.0 /* reading after a response, so that it is not reset */
-#define SERVER_SESSION_DIRECTORY_BYTES \
-	(256ull << 30u) /* the most a session directory's snapshots take */
+#define SERVER_SESSION_DIRECTORY_MIB \
+	262144u /* the most a session directory's snapshots take by default (256 GiB; --session_directory_mib) */
 #define SERVER_DEFAULT_SAVE_TOKENS 1024u
 #define SERVER_DEFAULT_LOAD_TOKENS 256u
 #define SERVER_DEFAULT_IDLE_SAVE_SECONDS 120u

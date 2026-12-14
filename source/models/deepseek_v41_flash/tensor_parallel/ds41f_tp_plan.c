@@ -8,6 +8,7 @@
 #include <inttypes.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -32,8 +33,11 @@
 #include "engine/storage/load/tp_load.h"
 #include "engine/backend/backend_seam.h"
 #include "engine/program/program_records.h"
+#include "models/deepseek_v41_flash/builder/ds41f_builder.h"
 
 #define BYTES_PER_GB 1e9
+#define BYTES_PER_MIB \
+	((uint64_t)1u << 20u) /* the elastic "TP card" line's free MiB */
 #define TP_LOAD_NANOSECONDS_PER_SECOND 1e9 /* the load report's seconds */
 #define ROUTER_MMA_WIDE 2u /* --tp_router_mma=2 */
 
@@ -52,6 +56,11 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 	struct ds41f_tp2_model_description description = {
 		.limits = *request->limits,
 		.kept_free_bytes = request->kept_free_bytes,
+		.elastic_sessions = request->elastic_sessions,
+		.elastic_floor_tokens = request->elastic_floor_tokens,
+		.elastic_first_kept_bytes = request->elastic_first_kept_bytes,
+		.elastic_graphs = request->elastic_sessions &&
+				  request->step_graphs,
 		.wire_format = ds41f_tp_wire_bf16,
 		.exact_output_shards = exl3 ? ds41f_tp_wire_bf16 == 0 :
 					      values->numerics ==
@@ -95,6 +104,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.pool_chunk = exl3 && ds41f_tp_pool_chunk != 0,
 		.pool_gather = exl3 && ds41f_tp_pool_gather != 0,
 		.router_first_whole = exl3 && ds41f_tp_router_first_whole != 0,
+		.router_gather_rows = ds41f_tp_router_gather_rows,
 		.tcp_two_blocks = exl3 && ds41f_exl3_tcp_two_blocks != 0,
 		.tcp_row_sums = exl3 && ds41f_fitq_prefill_row_sums != 0,
 		.tc_form = exl3 ? ds41f_exl3_tc_form : EXL3_TC_FORM_F16,
@@ -106,9 +116,14 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.fitq_lean_items = exl3 && ds41f_fitq_decode_lean_items != 0,
 		.fitq_activate_ahead = exl3 &&
 				       ds41f_fitq_decode_activate_ahead != 0,
+		.fitq_integer_sums = exl3 ? ds41f_fitq_decode_integer_sums : 0u,
+		.fitq_down_stash = exl3 && ds41f_fitq_decode_down_stash != 0,
+		.fitq_half_activation = exl3 &&
+					ds41f_fitq_decode_half_activation != 0,
+		.exl3_group_combine = exl3 && ds41f_exl3_tc_group_combine != 0,
 		.a4nx_pointer_steps = exl3 &&
 				      ds41f_a4nx_decode_pointer_steps != 0,
-		.fitq_shared_rows = exl3 && ds41f_fitq_shared_operand_rows != 0,
+		.fitq_shared_rows = exl3 ? ds41f_fitq_shared_operand_rows : 0u,
 		.queries_piece = exl3 && ds41f_tp_queries_piece != 0,
 		.index_span = exl3 && ds41f_tp_index_span != 0,
 		.core_compact_halves = exl3 &&
@@ -178,16 +193,15 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 			       DS41F_TP_LAYOUT_PAIRS
 	};
 	/* the lane stream repacks the FITQ layers' trellis words at load (ds41f_tp_model.c): every reader of them then
-	 * the TC MoE's I8X2 lane-stream products or its prefill's stream calls (ds41f_fitq_k_order's conditions) */
+	 * the TC MoE's I8X2 lane-stream products or its prefill's stream calls (ds41f_fitq_k_order's conditions);
+	 * --exl3_expert_rotation's FITQ layers a width group a call (the expert groups), repacked a group at a time */
 	if (description.fitq_k_order == EXL3_TC_LANE_STREAM &&
 	    (!description.exl3_tc_moe ||
 	     description.tc_form != EXL3_TC_FORM_I8X2 ||
-	     description.exl3_expert_rotation != 0 ||
 	     description.exact_output_shards)) {
 		LOG_ERROR(
 			"--fitq_decode_k_order=3 (the lane stream) needs --exl3_tc_moe=1 with --exl3_tc_form=1 "
-			"(I8X2), no --exl3_expert_rotation, and the BF16 ring: the other forms read the natural "
-			"trellis");
+			"(I8X2) and the BF16 ring: the other forms read the natural trellis");
 		return STATUS_INVALID_ARGUMENT;
 	}
 	for (uint32_t card = 0; card < request->card_count; card++)
@@ -223,21 +237,71 @@ MUST_CHECK result_status
 ds41f_tensor_load(struct ds41f_tp2_model *model,
 		  const struct model_tensor_load_request *request)
 {
-	result_status status = STATUS_OK;
+	result_status status =
+		request->elastic_sessions &&
+				(request->backend->card_open_elastic == NULL ||
+				 request->granule_bytes_out == NULL) ?
+			STATUS_UNSUPPORTED :
+			STATUS_OK;
+	/* the elastic pool's: each card's growing session ranges, every slot of them */
+	struct session_range *const ranges =
+		request->elastic_sessions && status == STATUS_OK ?
+			calloc((size_t)DS41F_MOST_SESSION_RANGES,
+			       sizeof(*ranges)) :
+			NULL;
+	uint64_t (*const growing)[BACKEND_EXTENT_WORDS] =
+		ranges != NULL ? calloc((size_t)DS41F_MOST_SESSION_RANGES,
+					sizeof(*growing)) :
+				 NULL;
+	status = request->elastic_sessions && growing == NULL &&
+				 status == STATUS_OK ?
+			 STATUS_OUT_OF_MEMORY :
+			 status;
+	const uint32_t range_count =
+		growing != NULL ?
+			ds41f_session_ranges_make(model->canonical, ranges) :
+			0;
 	TIMER_BEGIN(tp_card_open);
 	for (uint32_t card = 0;
 	     card < request->card_count && status == STATUS_OK; card++) {
 		const uint64_t bytes =
 			model->canonical->cards[card].arena_byte_count;
-		(void)fprintf(request->out,
-			      "TP card %" PRIu32 " backend=%" PRIu32
-			      " arena=%" PRIu64 " bytes\n",
-			      card, request->card_order[card], bytes);
-		status = request->backend->card_open(request->card_order[card],
-						     bytes,
-						     &request->cards[card]);
+		const uint32_t growing_count =
+			growing != NULL ?
+				ds41f_tp2_growing_extents(model->canonical,
+							  ranges, range_count,
+							  card, growing) :
+				0;
+		if (request->elastic_sessions)
+			(void)fprintf(request->out,
+				      "TP card %" PRIu32 " backend=%" PRIu32
+				      " arena=%" PRIu64
+				      " bytes (elastic; the fit leaves %" PRIu64
+				      " MiB free before the step graphs)\n",
+				      card, request->card_order[card], bytes,
+				      model->elastic_free_bytes[card] /
+					      BYTES_PER_MIB);
+		else
+			(void)fprintf(request->out,
+				      "TP card %" PRIu32 " backend=%" PRIu32
+				      " arena=%" PRIu64 " bytes\n",
+				      card, request->card_order[card], bytes);
+		status =
+			request->elastic_sessions ?
+				request->backend->card_open_elastic(
+					request->card_order[card], bytes,
+					(const uint64_t (*)[BACKEND_EXTENT_WORDS])
+						growing,
+					growing_count,
+					&request->granule_bytes_out[card],
+					&request->cards[card]) :
+				request->backend->card_open(
+					request->card_order[card], bytes,
+					&request->cards[card]);
 	}
 	TIMER_END(tp_card_open);
+	free(growing);
+	free(ranges);
 	struct ds41f_tp2_model_load_request load = {
 		.external_host_extents = request->external_host_extents,
 		.backend = request->backend,

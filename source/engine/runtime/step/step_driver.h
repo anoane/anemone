@@ -31,6 +31,7 @@ _Static_assert(ATOMIC_LLONG_LOCK_FREE == STEP_ATOMIC_ALWAYS_LOCK_FREE,
 struct step_pipeline; /* step_pipeline.c */
 struct step_launchers; /* step_companions.c */
 struct step_images;
+struct step_pool; /* step_pool.c */
 
 struct step_driver {
 	const struct backend_operations *backend;
@@ -57,7 +58,8 @@ struct step_driver {
 	uint32_t graph_full_cards; /* step_graphs_prepare's cards whose graphs filled (BUSY): later segments eager */
 	uint32_t *companion_segments; /* NULL: ordinary PP; first program's immutable segment-to-peer map */
 	uint64_t companion_identity; /* TP arithmetic recipe; absent from ordinary PP snapshot identity */
-	struct step_launchers *launchers; /* NULL: a group's members submitted in turn on the step's thread */
+	struct step_launchers *
+		launchers; /* NULL: a group's members submitted in turn on the step's thread */
 	uint32_t *histories; /* [session][context limit]; then the per-session counters and sync triples below */
 	uint32_t *token_counts; /* [session] */
 	uint32_t *next_positions; /* [session]: what a step's check expects */
@@ -122,7 +124,27 @@ struct step_driver {
 	atomic_ullong live_wait_started_ns[BACKEND_MAXIMUM_CARDS];
 	/* the model's numbers (program_records.h), copied at create; appended, it moves no member */
 	struct step_model_numbers model;
+	struct step_pool *
+		pool; /* the elastic session pool (step_pool.c); NULL: static arenas */
 };
+
+/* step_pool.c: what a step's rows reach held before it is queued (OK without a pool), and the pool's end. */
+MUST_CHECK result_status step_pool_rows(struct step_driver *driver,
+					const struct step_row_record *rows,
+					uint32_t row_count);
+void step_pool_destroy(struct step_driver *driver);
+
+/* The units of a range for token_count tokens (program_records.h's struct session_range). */
+static inline uint64_t step_range_units(const struct session_range *range,
+					uint32_t token_count)
+{
+	const uint64_t wanted =
+		range->unit_tokens == 0 ?
+			range->unit_count :
+			((uint64_t)token_count + range->unit_tokens - 1u) /
+				range->unit_tokens;
+	return wanted < range->unit_count ? wanted : range->unit_count;
+}
 
 /* step_launchers_start's threads stopped and joined (step_companions.c); nothing without them. */
 void step_launchers_stop(struct step_driver *driver);

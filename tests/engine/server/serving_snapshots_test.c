@@ -16,6 +16,7 @@
 #include "engine/input/image/request_images.h"
 #include "support/test_geometry.h"
 #include "engine/server/server_internal.h"
+#include "engine/server/server_sessions.h"
 #include "support/serving_fixture.h"
 #include "support/engine_model_numbers.h"
 
@@ -103,6 +104,29 @@ static void prefilling(struct inference_engine *engine, uint32_t kept,
 	expect(final_taken(engine, NULL).event_kind ==
 		       GENERATION_EVENT_FINISHED_AT_LIMIT,
 	       "prefill completed");
+}
+
+/* The bytes of the version directory's snapshot files. */
+static uint64_t snapshot_bytes(const char *directory)
+{
+	char path[PATH_BYTES];
+	(void)snprintf(path, sizeof(path), "%s/v4", directory);
+	DIR *const listing = opendir(path);
+	uint64_t bytes = 0;
+	for (const struct dirent *entry = listing != NULL ? readdir(listing) :
+							    NULL;
+	     entry != NULL; entry = readdir(listing)) {
+		struct stat status;
+		(void)snprintf(path, sizeof(path), "%s/v4/%s", directory,
+			       entry->d_name);
+		bytes += strstr(entry->d_name, ".snapshot") != NULL &&
+					 stat(path, &status) == 0 ?
+				 (uint64_t)status.st_size :
+				 0u;
+	}
+	if (listing != NULL)
+		(void)closedir(listing);
+	return bytes;
 }
 
 static void store_opened(struct http_server *server,
@@ -635,6 +659,124 @@ static void test_exact_prefix_policy(void)
 	server_tables_free(&server);
 }
 
+/* The elastic pool's reclaim (server.c's room_made) saves an idle session before it drops it: with no store, or with
+ * too little unsaved, the slot goes at once; a session worth a save is saved first, the request waiting while the save
+ * holds the store; then the slot goes, and the session's next turn loads its snapshot with its own boundary. */
+static void test_saving_before_drop(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_drop_XXXXXX";
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	struct session_state saved = { 0 }, loaded = { 0 };
+	expect(mkdtemp(directory) != NULL, "drop directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "drop engine opens");
+	store_opened(&server, engine, directory);
+	prefilling(engine, 0, FIRST_COUNT);
+	expect(engine_session_state(engine, 0, &saved) == STATUS_OK,
+	       "drop slot state");
+	memcpy(histories, tokens, (size_t)FIRST_COUNT * sizeof(uint32_t));
+	server.slot_histories[0] =
+		(struct slot_history){ .token_count = FIRST_COUNT,
+				       .processed_count = FIRST_COUNT,
+				       .cache_namespace = { .byte_count = 1 },
+				       .reach_count = saved.reach_count };
+	struct session_store *const store = server.store;
+	server.store = NULL;
+	expect(!server_session_saving_before_drop(&server, 0),
+	       "no store: the slot goes at once");
+	server.store = store;
+	expect(server_session_saving_before_drop(&server, 0) &&
+		       server.active[0].token_ids != NULL,
+	       "a session worth a save is saved before its drop");
+	expect(server_session_saving_before_drop(&server, 0),
+	       "the request waits while the save holds the store");
+	if (server.active[0].token_ids != NULL) {
+		store_command_finished(&server);
+	}
+	expect(!server_session_saving_before_drop(&server, 0) &&
+		       snapshots_counted(directory, NULL, NULL) == 1,
+	       "saved: the slot may go, its snapshot kept");
+	expect(server.live.pool_spill_bytes != 0 &&
+		       server.live.pool_spill_bytes ==
+			       snapshot_bytes(directory),
+	       "the save before the drop counts its file's bytes");
+	expect(engine_session_drop(engine, 0) == STATUS_OK,
+	       "the idle session dropped");
+	expect(server_session_spilled(&server, 0),
+	       "the dropped session's snapshot is marked spilled");
+	server.slot_histories[0] =
+		(struct slot_history){ .cache_namespace = { .byte_count = 1 } };
+	expect(!server_session_saving_before_drop(&server, 0) &&
+		       !server_session_spilled(&server, 0),
+	       "a dropped slot has nothing to save or spill");
+	expect(server_session_before(&server, 0, tokens, FIRST_COUNT + 1u, 0) &&
+		       server.active[0].operation == SESSION_LOAD &&
+		       server.active[0].from_spill,
+	       "the dropped session's next turn loads its snapshot");
+	if (server.active[0].token_ids != NULL) {
+		store_command_finished(&server);
+	}
+	expect(engine_session_state(engine, 0, &loaded) == STATUS_OK &&
+		       loaded.decoder_from == saved.decoder_from &&
+		       server.slot_histories[0].from_snapshot &&
+		       server.live.pool_spill_loads == 1,
+	       "the load restores the dropped session's boundary, counted");
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
+}
+
+/* The elastic pool's spill count (server_session_spilled): a dropped session's every prefix snapshot is marked, so
+ * its next turn's load counts once whichever of them it takes (the shorter one here: the turn's prompt ends inside
+ * it), and that load clears every mark of the session: a later load of another of them is no second spill load. */
+static void test_spill_lineage(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_lineage_XXXXXX";
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	expect(mkdtemp(directory) != NULL, "lineage directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "lineage engine opens");
+	store_opened(&server, engine, directory);
+	prefilling(engine, 0, FIRST_COUNT);
+	store_saved(&server, FIRST_COUNT);
+	prefilling(engine, 0, FAR_REACH);
+	prefilling(engine, FIRST_COUNT - TEST_KEPT_GRANULE, FIRST_COUNT);
+	store_saved(&server, FIRST_COUNT);
+	prefilling(engine, FIRST_COUNT - TEST_KEPT_GRANULE, LONGER_COUNT);
+	store_saved(&server, LONGER_COUNT);
+	expect(snapshots_counted(directory, NULL, NULL) == SERVING_PAIR_ROWS,
+	       "two snapshots of one session");
+	expect(engine_session_drop(engine, 0) == STATUS_OK &&
+		       server_session_spilled(&server, 0),
+	       "the dropped session is spilled");
+	server.slot_histories[0] =
+		(struct slot_history){ .cache_namespace = { .byte_count = 1 } };
+	expect(server_session_before(&server, 0, tokens, PREFIX_COUNT + 1u,
+				     0) &&
+		       server.active[0].prompt_token_count == FIRST_COUNT &&
+		       server.active[0].from_spill,
+	       "its next turn loads the shorter snapshot, a spill load");
+	if (server.active[0].token_ids != NULL) {
+		store_command_finished(&server);
+	}
+	bool marked = false;
+	for (uint32_t index = 0;
+	     server.store != NULL && index < server.store->snapshot_count;
+	     index++)
+		marked = marked || server.store->snapshots[index].spilled;
+	expect(server.live.pool_spill_loads == 1 && !marked,
+	       "one spill load counted, and the session's every mark gone: a later load is no second one");
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
+}
+
 int main(void)
 {
 	for (uint32_t position = 0; position < CONTEXT; position++) {
@@ -647,10 +789,13 @@ int main(void)
 	test_version_isolation();
 	test_cancelled_prefill();
 	test_exact_prefix_policy();
+	test_saving_before_drop();
+	test_spill_lineage();
 	if (failures != 0) {
 		return EXIT_FAILURE;
 	}
 	(void)puts(
-		"serving snapshots: coverage, version isolation and cancelled prefill passed");
+		"serving snapshots: coverage, version isolation, cancelled prefill, the save before a drop and the "
+		"spill lineage passed");
 	return EXIT_SUCCESS;
 }

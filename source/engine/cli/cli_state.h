@@ -306,7 +306,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.12-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.13-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -363,6 +363,11 @@ extern struct storage_reader *engram_source_reader;
 extern uint32_t map_reads;
 extern uint32_t exl3_unrated_map;
 extern uint32_t tp_parallel_launch;
+#define TP_PARALLEL_LAUNCH_FRONT_STEPS \
+	2u /* --tp_parallel_launch: a front step's groups from a launcher a card, other graph steps in turn */
+extern uint32_t session_pool, session_pool_ahead, session_pool_tokens;
+extern uint64_t pool_granule_bytes
+	[BACKEND_MAXIMUM_CARDS]; /* each card's, opened elastic */
 extern uint32_t tp_pipeline_timer_slack;
 extern bool numerics_was_given;
 extern uint32_t prefix_reuse_exact;
@@ -375,6 +380,7 @@ extern uint32_t session_grace_seconds;
 extern uint32_t session_save_tokens;
 extern uint32_t session_load_tokens;
 extern uint32_t session_idle_save_seconds;
+extern uint32_t session_directory_mib;
 extern uint32_t prefill_margin;
 extern uint32_t prefill_fast_plan;
 extern uint32_t prefill_order_wait;
@@ -457,7 +463,7 @@ MUST_CHECK result_status engram_ram_fit(void);
 void engram_steps_report(void);
 MUST_CHECK result_status engram_sources_prepare(void);
 MUST_CHECK bool
-engine_failed_to_start(const struct engine_description_record *description);
+engine_failed_to_start(struct engine_description_record *description);
 MUST_CHECK bool prompt_failed_to_generate(const uint32_t *token_ids,
 					  uint32_t token_count);
 MUST_CHECK bool capture_failed(int argument_count, char **arguments);
@@ -476,5 +482,31 @@ void sessions_max_report(const struct program_limits *limits,
 			 const char *kept);
 bool sessions_max_refused(const struct slot_fit *fit,
 			  const struct program_limits *limits);
+/* Whether the ladder's rung gives the split's fit_rung_order_key (another TP sum order): the exact recipe takes no
+ * such rung (fit_rung_held) and its rerun line says the split's fit_rung_order_note. */
+bool fit_rung_order_changing(const struct model_split_support *split,
+			     const char *rung);
+/* Whether fit_rung_held skips the rung: under the exact recipe (numerics=exact), one of another TP sum order. */
+bool fit_rung_exact_skipped(const struct model_split_support *split,
+			    const char *rung);
+/* The split's fit ladder (model_split_support.fit_rungs; prefill_fit_rungs where focus, the selected focus value or
+ * NULL, is prefill; batch_fit_rungs on a BATCH serve): the first rung none of whose keys the command (count words of
+ * values) gives at which a trial plan of limits at sessions sessions holds them, its words (static, until the next
+ * call); NULL when none does. Under the exact recipe (numerics=exact) a rung's --wide_rows word is left out: the
+ * width its outputs were recorded at stays, and a rung of no other word is none; a rung of another TP sum order
+ * (fit_rung_order_changing) is not taken. */
+const char *fit_rung_held(const struct program_limits *limits,
+			  uint64_t kept_free_bytes, uint32_t *unit_homes,
+			  int count, char *const *values, const char *focus,
+			  uint32_t sessions);
+/* Where the TP plan's fit (planned; fitted, its sessions) falls short: thin steps (and a BATCH serve at a count given)
+ * that hold not limits' sessions (one, for --session_slots=max); a BATCH serve the user chose (concurrency=multiple,
+ * not a concurrency=balanced rerun) with no count that holds fewer than 2 (AXIS_BATCH_AUTO_LEAST_SESSIONS), then one
+ * where it holds none: the rung fit_rung_held gives, and the sessions it holds; NULL (sessions 0) for none. */
+const char *fit_rung_for(result_status planned, uint32_t fitted,
+			 const struct program_limits *limits,
+			 uint64_t kept_free_bytes, uint32_t *unit_homes,
+			 const struct axis_arguments_record *axis_arguments,
+			 uint32_t *sessions_out);
 
 #endif

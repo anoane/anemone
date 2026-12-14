@@ -379,8 +379,9 @@ class AxisNumericalContractTest(unittest.TestCase):
 
     def test_a_cross_axis_bound_clamps_every_row_it_meets(self):
         """A declared bound is applied by clamping, per command: 6 rows (TP4_PRO's focus=decode, PP5's
-        concurrency=single) clamp category=code's depth 7 to 5 (r5c lost 10.2 % unclamped); the clamp is in the row's
-        argv, its clamp lines and its evidence."""
+        concurrency=single) clamp category=code's depth 7 to 5 (r5c lost 10.2 % unclamped), and TP4_FITQ's
+        concurrency=multiple rows clamp focus=decode's decode-round cap 2048 to BATCH's 1,024 wide rows (serve only);
+        the clamp is in the row's argv, its clamp lines and its evidence."""
         rows = {(row['split'], row['values']): row for row in
                 GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
         clamped = {key for key, row in rows.items() if any('bounded by' in note for note in row['bounds'])}
@@ -390,8 +391,19 @@ class AxisNumericalContractTest(unittest.TestCase):
         sources.update({(split, ('code', tier, 'single', focus)): 'concurrency=single'
                         for split in ('pp5', 'pp5_a4nx')  # PP5_A4NX's table is PP5's (2 Dec 2026)
                         for tier in ('balanced', 'fast') for focus in ('balanced', 'ttft', 'decode', 'prefill')})
-        self.assertEqual(clamped, set(sources))
-        for key in clamped:
+        decode_caps = {('tp4_fitq', (category, tier, 'multiple', 'decode'))
+                       for category in ('code', 'prose', 'structured', 'balanced') for tier in ('balanced', 'fast')}
+        self.assertEqual(clamped, set(sources) | decode_caps)
+        for key in decode_caps:
+            row = rows[key]
+            note = '--prefill_decode_rows 2048 -> 1024 (bounded by --wide_rows=1024 from concurrency=multiple)'
+            self.assertEqual(row['bounds'], [note])
+            self.assertIn(note, row['evidence'])
+            self.assertIn('--prefill_decode_rows=1024', row['serve_settings'].splitlines())
+            self.assertEqual(row['clamps'], '--prefill_decode_rows=1024 --prefill_decode_rows=2048 --wide_rows=1024 '
+                             'concurrency=multiple bounded')
+            self.assertFalse(row['generate_clamps'])
+        for key in sources:
             row = rows[key]
             code = key[1][0] == 'code'  # category=code gives both knobs first; else the base gives them
             knobs = ('--draft_block', '--draft_positions')
@@ -411,6 +423,10 @@ class AxisNumericalContractTest(unittest.TestCase):
         self.assertEqual(rows['pp5', ('code', 'balanced', 'multiple', 'decode')]['settings'].splitlines()[:2],
                          ['--draft_block=7', '--draft_positions=7'])
         self.assertFalse(rows['tp4_pro', ('prose', 'balanced', 'single', 'decode')]['clamps'])
+        thin = rows['tp4_fitq', ('prose', 'balanced', 'single', 'decode')]
+        self.assertFalse(thin['clamps'])
+        self.assertTrue({'--prefill_decode_rows=2048', '--prefill_decode_rounds=1'} <=
+                        set(thin['serve_settings'].splitlines()))
 
     def test_a_clamp_is_per_command_and_never_inside_one_source(self):
         data = registry()
@@ -816,7 +832,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         focus=prefill), fast_multiple (concurrency=multiple, focus balanced or ttft), each a lossy arm (lossy_arms: the
         outputs differ by design, the loss measured), or unmeasured. No other row changes."""
         baseline = json.loads(ROUTE_BASELINE.read_text())
-        arms = baseline['lossy_arms']
+        arms = {name: arm for name, arm in baseline['lossy_arms'].items() if arm['phase'].startswith("v0.0.10's")}
         changed = [row for row in baseline['rows'] if 'v009_fp16' in row]
         self.assertTrue(all('v010_basis' not in row for row in baseline['rows'] if 'v009_fp16' not in row))
         self.assertEqual(len(changed), 48)
@@ -836,6 +852,29 @@ class AxisNumericalContractTest(unittest.TestCase):
             for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
                 self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
         self.assertEqual(set(arms), {'fast_base', 'fast_prefill', 'fast_multiple'})
+
+    def test_every_v013_change_names_its_basis(self):
+        """v0.0.13 re-recorded the envelope for TP4_FITQ's fast set (--fitq_decode_integer_sums=5, the TensorFold
+        port's down sums at every row, with category=code alone: the release matrix's arm lost prose): each row it
+        changed is a non-held TP4_FITQ code fast row, keeps its v0.0.12 values under v012_fast and names fitq_i5, a
+        lossy arm (the outputs differ by design, the loss measured on heldout_dev_v1; a row's bits do not depend on
+        the call's rows, so the arm covers every route of the set). No other row changes."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        changed = [row for row in baseline['rows'] if 'v012_fast' in row]
+        self.assertTrue(all('v013_basis' not in row for row in baseline['rows'] if 'v012_fast' not in row))
+        self.assertEqual(len(changed), 12)
+        for row in changed:
+            self.assertEqual((row['split'], *row['values'][:2], row['held'], row['v013_basis']),
+                             ('tp4_fitq', 'code', 'fast', False, 'fitq_i5'))
+            self.assertNotEqual(row['v012_fast']['route_sha256'], row['route_sha256'])
+        arm = baseline['lossy_arms']['fitq_i5']
+        self.assertFalse(arm['outputs_identical'])
+        self.assertEqual(arm['knobs'], ['--fitq_decode_integer_sums=5'])
+        fast = registry()['splits']['tp4_fitq']['sets']['exactness']['fast']
+        self.assertEqual((fast['settings'], fast['applies_with']), (arm['knobs'], {'category': ['code']}))
+        self.assertTrue(arm['scope'] and arm['measured_loss'] and arm['route'].startswith('GPU split TP4_FITQ, '))
+        for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+            self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
 
     def test_every_1dec_fix_names_its_basis(self):
         """The 1 Dec 2026 fix re-recorded the envelope: PP5's base runs the route's draft block 5 (5 positions) with
@@ -1028,10 +1067,11 @@ class AxisNumericalContractTest(unittest.TestCase):
     def test_fast_reuses_only_selectable_nonlossy_balanced_plans(self):
         """A fast row is its balanced row where its split has no fast set (TP4_PRO, TP4_EXL3); on PP5 (v0.0.10) it is
         its balanced row and the fast set: the pool's FP4 records, lossy with its measured loss, and the swapped
-        layouts."""
+        layouts; on TP4_FITQ (v0.0.13) with category=code its balanced row and --fitq_decode_integer_sums=5, lossy
+        with its measured loss."""
         rows = GENERATOR.make_choices(GENERATOR.validate_registry(registry()))
         indexed = {(row['split'], row['values']): row for row in rows}
-        reused = fast_rows = 0
+        reused = fast_rows = fitq_rows = 0
         for row in rows:
             category, tier, concurrency, focus = row['values']
             if tier != 'fast':
@@ -1050,14 +1090,26 @@ class AxisNumericalContractTest(unittest.TestCase):
                 self.assertEqual([word for word in words if not word.startswith(('--layout=', '--attention_pool'))],
                                  [word for word in source['settings'].splitlines() if not word.startswith('--layout=')])
                 self.assertEqual(row['serve_settings'], source['serve_settings'])
+            elif row['split'] == 'tp4_fitq' and category == 'code':
+                fitq_rows += 1
+                self.assertFalse(row['hold'])
+                self.assertEqual(row['numerical_class'], 'lossy')
+                self.assertTrue(row['error_class'].startswith('lossy: '))
+                self.assertIn('Measured loss: ', row['evidence'])
+                for field in ('settings', 'generate_settings'):  # serve takes the settings and its own words
+                    words = row[field].splitlines()  # generate's empty where it equals the settings
+                    self.assertEqual(words.count('--fitq_decode_integer_sums=5'), 1 if source[field] else 0, field)
+                    self.assertEqual([word for word in words if word != '--fitq_decode_integer_sums=5'],
+                                     source[field].splitlines(), field)
+                self.assertEqual(row['serve_settings'], source['serve_settings'])
             else:
                 reused += 1
                 self.assertFalse(row['hold'])
                 self.assertIn(source['numerical_class'], ('same_bits', 'draft_only'))
                 for field in (*GENERATOR.STRATEGY_FIELDS, 'error_class', 'strategy', 'sources'):
                     self.assertEqual(row[field], source[field])
-        self.assertEqual((reused, fast_rows), (224, 48))  # TP4_PRO, TP4_EXL3, TP4_A4NX, TP4_FITQ and PP5_A4NX reuse;
-        # PP5's own
+        self.assertEqual((reused, fast_rows, fitq_rows), (212, 48, 12))  # TP4_PRO, TP4_EXL3, TP4_A4NX, PP5_A4NX and
+        # TP4_FITQ's other categories reuse; PP5's and TP4_FITQ's code rows their own
 
     def test_retained_records_cannot_be_admitted_or_omit_scope(self):
         for field, value in [('selectable', True), ('hold', ''), ('fallback', ''),
@@ -1416,6 +1468,26 @@ class RouteParameterTest(unittest.TestCase):
         texts.update({document: (ROOT / document).read_text() for document in ROUTE_TEXTS})
         for document, text in texts.items():
             self.assertEqual(FOLDED_LABEL.findall(text), [], document)
+
+
+
+class LadderNoteTest(unittest.TestCase):
+    def test_each_ladder_is_the_splits_source(self):
+        """AXES.md's ladder line reads the C ladders: TP4_FITQ's focus=prefill ladder opens with the rotation rung,
+        its only rung of another TP sum order, then the fit ladder's two 1,024-row rungs (the router gathered from
+        512-row halves, then plain), and a split without ladders has no line."""
+        ladders, order_key = GENERATOR.split_ladders("tp4_fitq")
+        named = dict(ladders)
+        self.assertEqual(order_key, "--exl3_expert_rotation=")
+        self.assertEqual(named["focus=prefill's"][0], "--exl3_expert_rotation=1 --tp_draft_layers=1")
+        self.assertEqual(named["the fit ladder"][0], "--wide_rows=1024 --tp_router_gather_rows=512")
+        self.assertEqual(named["focus=prefill's"][1:6], named["the fit ladder"][0:2] + [
+            "--wide_rows=1024 --tp_replicated_embedding=0", "--wide_rows=512",
+            "--wide_rows=512 --tp_replicated_embedding=0"])
+        changing = [rung for _, rungs in ladders for rung in rungs if order_key in rung]
+        self.assertEqual(changing, ["--exl3_expert_rotation=1 --tp_draft_layers=1"])
+        self.assertEqual(GENERATOR.split_ladders("tp4_exl3"), ([], None))
+        self.assertEqual(GENERATOR.ladder_note("tp4_exl3"), [])
 
 
 if __name__ == "__main__":

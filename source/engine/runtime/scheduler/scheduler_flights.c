@@ -961,10 +961,11 @@ static uint32_t proposals_taken(struct inference_engine *engine,
 /* prefill_margin (the exact plan, chunks_in_flight 1): the rows a prompt's full region gives up to its front, the
  * first whole multiples of EXACT_PLAN_GRANULE of the reference plan's full rows before that region's tail
  * (scheduler.c's exact plan below), as far as cone + prefill_margin rows stay full rows. Each row keeps its form (a
- * chunk of more than 64 rows): the same bits in the cone, whose rows read no row a front step leaves short of the
- * decoder's layers; the decoder's state then begins later (decoder_from), so a later command that keeps a prefix ending
- * among those rows runs a cone again. The reference front region's own tail stays at its end (front_tail_end). The fast
- * plan (prefill_fast_plan) keeps no tail: its full region is cone + prefill_margin rows. */
+ * chunk of more than 64 rows): the same bits in the cone where engine_exact_chunk_rows' comment says they hold (not
+ * on TP4_FITQ), whose rows read no row a front step leaves short of the decoder's layers; the decoder's state then
+ * begins later (decoder_from), so a later command that keeps a prefix ending among those rows runs a cone again. The
+ * reference front region's own tail stays at its end (front_tail_end). The fast plan (prefill_fast_plan) keeps no
+ * tail: its full region is cone + prefill_margin rows. */
 static uint32_t exact_front_moved(const struct inference_engine *engine,
 				  const struct command_cursor *cursor,
 				  uint32_t end)
@@ -1103,6 +1104,49 @@ static uint32_t controlled_token(struct inference_engine *engine,
 	return controlled;
 }
 
+/* Whether the elastic pool is attached (step_pool_need answers only then). */
+static bool pool_attached(const struct inference_engine *engine)
+{
+	uint64_t need[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 budget[BACKEND_MAXIMUM_CARDS] = { 0 };
+	return step_pool_need(engine->driver, 0, need, budget);
+}
+
+result_status engine_pool_drops_given_back(struct inference_engine *engine)
+{
+	if (!pool_attached(engine))
+		return OK;
+	const uint32_t slot_count = engine->description.session_slot_count;
+	(void)pthread_mutex_lock(&engine->lock);
+	memcpy(engine->pool_trimmed, engine->pool_dropped,
+	       slot_count * sizeof(*engine->pool_dropped));
+	memset(engine->pool_dropped, 0,
+	       slot_count * sizeof(*engine->pool_dropped));
+	(void)pthread_mutex_unlock(&engine->lock);
+	result_status status = OK;
+	for (uint32_t dropped_slot = 0;
+	     dropped_slot < slot_count && status == OK; dropped_slot++)
+		if (engine->pool_trimmed[dropped_slot])
+			status =
+				step_pool_trim(engine->driver, dropped_slot, 0);
+	return status;
+}
+
+/* Before a command's first step (command_advanced, and sampler_ready on the flights path): the elastic pool gives back
+ * what the slots engine_session_drop took back held, and what session_slot held past the kept_token_count tokens its
+ * command keeps. No step of those slots is in flight then. Without a pool, nothing (OK). */
+MUST_CHECK static result_status pool_given_back(struct inference_engine *engine,
+						uint32_t session_slot,
+						uint32_t kept_token_count)
+{
+	if (!pool_attached(engine))
+		return OK;
+	const result_status status = engine_pool_drops_given_back(engine);
+	return status != OK ? status :
+			      step_pool_trim(engine->driver, session_slot,
+					     kept_token_count);
+}
+
 /* The worker stops reading the borrowed prompt BEFORE publishing final. Taking
  * final permits a new command, but never revives a failed shared driver. */
 static void command_finished(struct inference_engine *engine,
@@ -1120,6 +1164,20 @@ static void command_finished(struct inference_engine *engine,
 	};
 	const uint32_t session_slot = cursor->command.session_slot;
 	cursor->is_ready = false;
+	/* A command that ends before its first step (cancelled or failed; its sampler never set, so nothing of its slot
+	 * took off) gives back here what its slot holds past the prefix it keeps, the one reserve published below. */
+	if (!cursor->sampler_was_set && pool_attached(engine)) {
+		(void)pthread_mutex_lock(&engine->lock);
+		const bool has_failed = engine->failure != OK;
+		(void)pthread_mutex_unlock(&engine->lock);
+		const result_status given_back =
+			has_failed ? OK :
+				     pool_given_back(
+					     engine, session_slot,
+					     cursor->command.kept_token_count);
+		if (given_back != OK)
+			engine_driver_failed(engine, given_back);
+	}
 	(void)pthread_mutex_lock(&engine->lock);
 	/* written only when set: no store on its line otherwise */
 	if (engine->forced != NULL)
@@ -1127,6 +1185,8 @@ static void command_finished(struct inference_engine *engine,
 	engine_live_publish(engine);
 	engine->live.slots[session_slot].finish_kind = kind;
 	engine->live.slots[session_slot].finished_ns = engine_now_ns();
+	/* the elastic pool keeps what the slot holds for its next command's prefix */
+	engine->pool_reserves[session_slot] = cursor->position + 1u;
 	engine->slots[session_slot].statistics = cursor->statistics;
 	draft_statistics_add(&engine->statistics, &cursor->statistics);
 	(void)pthread_mutex_unlock(&engine->lock);
@@ -1166,8 +1226,13 @@ static void command_advanced(struct inference_engine *engine,
 		const struct step_session settings = step_session_make(
 			command.sampler_seed, command.sampler_temperature,
 			command.sampler_top_p, command.sampler_top_k);
-		cursor->status = step_session_set(engine->driver, session_slot,
-						  &settings);
+		cursor->status = pool_given_back(engine, session_slot,
+						 command.kept_token_count);
+		cursor->status = cursor->status != OK ?
+					 cursor->status :
+					 step_session_set(engine->driver,
+							  session_slot,
+							  &settings);
 		cursor->sampler_was_set = true;
 		shared_failure = cursor->status != OK;
 	}
@@ -1324,7 +1389,8 @@ static bool row_is_valid(const struct inference_engine *engine,
 	       token < engine->description.vocabulary_size;
 }
 
-/* The owner's sampler settings set on its driver slot, once; false when that fails (the driver then fails). */
+/* The owner's sampler settings set on its driver slot, once, after the elastic pool gives back what the command's
+ * first step frees (pool_given_back); false when either fails (the driver then fails). */
 static bool sampler_ready(struct inference_engine *engine,
 			  uint32_t session_slot)
 {
@@ -1335,8 +1401,13 @@ static bool sampler_ready(struct inference_engine *engine,
 					  cursor->command.sampler_temperature,
 					  cursor->command.sampler_top_p,
 					  cursor->command.sampler_top_k);
-		cursor->status = step_session_set(engine->driver, session_slot,
-						  &settings);
+		cursor->status = pool_given_back(
+			engine, session_slot, cursor->command.kept_token_count);
+		cursor->status = cursor->status != OK ?
+					 cursor->status :
+					 step_session_set(engine->driver,
+							  session_slot,
+							  &settings);
 		cursor->sampler_was_set = cursor->status == OK;
 		if (cursor->status != OK) {
 			engine_driver_failed(engine, cursor->status);
@@ -1347,10 +1418,13 @@ static bool sampler_ready(struct inference_engine *engine,
 
 /* chunks_in_flight 1, the exact plan: the reference plan (1,024-row ladder, two chunks in flight: chunk_rows_of below)
  * runs a region's last 256 + rows % 256 rows (all of them below 512) as 64-row chunks and thin steps, whose forms
- * differ from a larger chunk's (--tp_trunk_mma, --exl3_tc_moe take launches of 64 rows and fewer); a chunk of more
- * than 64 rows gives each row the same bits at any row count. So the rows before that tail go in the largest programs
- * of whole EXACT_PLAN_GRANULE multiples (the tail stays the same from chunk to chunk), then the tail as the reference
- * runs it: the reference's bits in fewer, larger chunks. A ladder without such programs falls back to its largest. */
+ * differ from a larger chunk's (--tp_trunk_mma, --exl3_tc_moe take launches of 64 rows and fewer); on TP4_EXL3, where
+ * it was measured (rc02ab, 2 Nov 2026), a chunk of more than 64 rows gives each row the same bits at any row count.
+ * Not on TP4_FITQ: there a chunk's row count and its split halves move a row's bits (probe50k T=0, 12-13 Dec 2026:
+ * 1,024 rows aecdb0ff, 1,024 unsplit f1b864a4, 512 rows 88f98fb5, 512 unsplit e2e3efe9). So the rows before that tail
+ * go in the largest programs of whole EXACT_PLAN_GRANULE multiples (the tail stays the same from chunk to chunk), then
+ * the tail as the reference runs it: the reference's bits in fewer, larger chunks where that holds. A ladder without
+ * such programs falls back to its largest. */
 uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
 				 enum program_kind kind, uint32_t rows,
 				 bool has_tail)
@@ -2375,6 +2449,24 @@ static bool flight_taken_off(struct inference_engine *engine,
 	const bool decode_wait =
 		slices && !has_decoder &&
 		(starts_burst || engine->decode_rounds_left != 0);
+	/* Sliced prefill without a prompt head (prefill_order 0), with or without prefill_prompt_chunks: the chunk turn
+	 * goes to the next ready prompt from the chunks' own round, never to whichever prompt follows the decoder that
+	 * a decode round's cursor reaches, so concurrent prompts take chunks in turn, not one whole prompt after
+	 * another (owner, 4 Nov 2026: concurrent prefills are never serialised; prefill_interleave_test: the other
+	 * prompt 60 of 6,000 rows behind, 4,000 to 4,392 before). Each prompt's chunks are its own rows at the same
+	 * cap. */
+	const bool chunk_round = slices && head == slot_count;
+	if (chunk_round && !decode_due && !decode_wait)
+		for (uint32_t distance = 0; distance < slot_count; distance++) {
+			const uint32_t session_slot =
+				(engine->chunk_next_slot + distance) %
+				slot_count;
+			if (prompt_chunk_ready(engine, session_slot) &&
+			    !is_cancelled(engine, session_slot)) {
+				first_slot = session_slot;
+				break;
+			}
+		}
 	/* A pipeline may land a flight on the head's turn. Slices supply its next prompt turn independently of that
 	 * cursor; decode_due still gives the decoder its turn between chunks. */
 	const bool head_turn =
@@ -2398,6 +2490,10 @@ static bool flight_taken_off(struct inference_engine *engine,
 		is_wide = wide_flight_taken(engine, session_slot, flight) ||
 			  full_flight_taken(engine, session_slot, flight);
 	}
+	/* the chunks' round: past the chunk's owner */
+	if (is_wide && chunk_round)
+		engine->chunk_next_slot =
+			(flight->rows[0].session_slot + 1u) % slot_count;
 	engine->head_chunks_in_row = is_wide && (head < slot_count || slices) ?
 					     engine->head_chunks_in_row + 1u :
 					     0u;
@@ -3706,7 +3802,10 @@ result_status engine_create(struct step_driver *driver,
 						sizeof(struct session_clone_metrics) +
 						sizeof(struct engine_slot_stats) +
 						sizeof(struct engine_session_stats) +
+						/* taken, pool reserves; read leased, pool dropped and trimmed */
 						sizeof(uint32_t) +
+						sizeof(uint32_t) +
+						sizeof(bool) + sizeof(bool) +
 						sizeof(bool)) +
 				       (size_t)row_capacity *
 					       (STEP_PIPELINE_MOST *
@@ -3798,7 +3897,10 @@ result_status engine_create(struct step_driver *driver,
 	engine->lookups = draft_words != 0 ? lookups : NULL;
 	engine->slot_taken =
 		(uint32_t *)(engine->results + row_capacity) + draft_words;
-	engine->slot_read_leased = (bool *)(engine->slot_taken + slot_count);
+	engine->pool_reserves = engine->slot_taken + slot_count;
+	engine->slot_read_leased = (bool *)(engine->pool_reserves + slot_count);
+	engine->pool_dropped = engine->slot_read_leased + slot_count;
+	engine->pool_trimmed = engine->pool_dropped + slot_count;
 	if (draft_words != 0) {
 		uint32_t *draft_memory =
 			(uint32_t *)(engine->results + row_capacity);

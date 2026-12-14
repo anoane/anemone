@@ -14,9 +14,12 @@
  *     a fixed order (the first group's FP32 rows plus the second's);
  *   - each path twice, the same bits (run-to-run determinism).
  * Cases: FITQ K3 with K2.5 gate and up and K3 down (the test pack's mixed map), at 8 rows (6 live: a thin K5 verify)
- * in F16 and I8X2 and at 64 rows (the prefill form too); and a same-width split (both groups K3, v3's layout), whose
+ * in F16 and I8X2 and at 64 rows (the prefill form too); a same-width split (both groups K3, v3's layout), whose
  * decode route must equal the one call over every expert bit for bit, its prefill path that call within the bounds
- * (the groups' rows rounded to FP32 apart). It needs the cards free (gpu_run).
+ * (the groups' rows rounded to FP32 apart); and a rotation's width split (one width pair, the second group's experts
+ * 128 columns narrower: --exl3_expert_rotation's FITQ layers, ds41f_exl3_tc_narrow_mask), whose decode form runs as
+ * its prefill form: each group a whole call at its width over the card's split, the second's sums added into the
+ * first's, bit for bit the masked calls summed. It needs the cards free (gpu_run).
  */
 #include <math.h>
 #include <stdbool.h>
@@ -93,6 +96,7 @@ struct groups_case {
 	uint32_t form;
 	bool prefill; /* also the prefill form's groups */
 	bool one_width; /* both groups at one width: also against the one call */
+	bool width_split; /* the second group's intermediate 128 narrower */
 };
 static const struct groups_case cases[] = {
 	{ 8,
@@ -101,6 +105,7 @@ static const struct groups_case cases[] = {
 	  { { EXL3_K3, EXL3_K3 }, { EXL3_K2_5, EXL3_K3 } },
 	  F16,
 	  false,
+	  false,
 	  false },
 	{ 8,
 	  6,
@@ -108,6 +113,7 @@ static const struct groups_case cases[] = {
 	  { { EXL3_K3, EXL3_K3 }, { EXL3_K2_5, EXL3_K3 } },
 	  I8X2,
 	  false,
+	  false,
 	  false },
 	{ 64,
 	  64,
@@ -115,6 +121,7 @@ static const struct groups_case cases[] = {
 	  { { EXL3_K3, EXL3_K3 }, { EXL3_K2_5, EXL3_K3 } },
 	  F16,
 	  true,
+	  false,
 	  false },
 	{ 8,
 	  6,
@@ -122,19 +129,53 @@ static const struct groups_case cases[] = {
 	  { { EXL3_K3, EXL3_K3 }, { EXL3_K3, EXL3_K3 } },
 	  F16,
 	  false,
-	  true },
+	  true,
+	  false },
 	{ 64,
 	  64,
 	  512,
 	  { { EXL3_K3, EXL3_K3 }, { EXL3_K3, EXL3_K3 } },
 	  F16,
 	  true,
+	  true,
+	  false },
+	{ 8,
+	  6,
+	  640,
+	  { { EXL3_K2_5, EXL3_K3 }, { EXL3_K2_5, EXL3_K3 } },
+	  F16,
+	  false,
+	  false,
+	  true },
+	{ 8,
+	  6,
+	  640,
+	  { { EXL3_K2_5, EXL3_K3 }, { EXL3_K2_5, EXL3_K3 } },
+	  I8X2,
+	  false,
+	  false,
+	  true },
+	{ 64,
+	  64,
+	  640,
+	  { { EXL3_K2_5, EXL3_K3 }, { EXL3_K2_5, EXL3_K3 } },
+	  F16,
+	  true,
+	  false,
 	  true }
 };
 
 static uint32_t group_of(uint32_t expert)
 {
 	return expert % GROUP_PARITY;
+}
+
+/* a group's intermediate: the case's, the second group's of a width split 128 narrower */
+static uint32_t inner_of(const struct groups_case *test, uint32_t group)
+{
+	return test->width_split && group != 0 ?
+		       test->inner - DS41F_EXL3_TC_NARROWER :
+		       test->inner;
 }
 
 static uint64_t matrix_bytes(uint64_t input, uint64_t output, uint32_t width)
@@ -187,12 +228,12 @@ static bool experts_lay_out(struct test_linear_card *card,
 {
 	for (uint32_t expert = 0; expert < EXPERTS; expert++) {
 		const uint32_t *const widths = test->widths[group_of(expert)];
+		const uint32_t inner = inner_of(test, group_of(expert));
 		const uint64_t gate_bytes =
-			matrix_bytes(HIDDEN, test->inner, widths[0]);
+			matrix_bytes(HIDDEN, inner, widths[0]);
 		const struct linear_range range = test_linear_card_weights(
-			card,
-			DOWN_MATRIX * gate_bytes +
-				matrix_bytes(test->inner, HIDDEN, widths[1]));
+			card, DOWN_MATRIX * gate_bytes +
+				      matrix_bytes(inner, HIDDEN, widths[1]));
 		unsigned char *const stored =
 			test_linear_card_writable(card, range);
 		if (stored == NULL)
@@ -202,9 +243,8 @@ static bool experts_lay_out(struct test_linear_card *card,
 			offsets[expert][matrix] =
 				range.byte_offset + matrix * gate_bytes;
 			matrix_fill(stored + matrix * gate_bytes,
-				    down ? test->inner : HIDDEN,
-				    down ? HIDDEN : test->inner,
-				    widths[down ? 1 : 0],
+				    down ? inner : HIDDEN,
+				    down ? HIDDEN : inner, widths[down ? 1 : 0],
 				    stream + (uint64_t)expert * MATRICES +
 					    matrix);
 		}
@@ -300,6 +340,7 @@ static struct exl3_tc_entries entries_of(const struct groups_case *test,
 					 0,
 					 0,
 					 0,
+					 0,
 					 0 };
 }
 
@@ -320,7 +361,7 @@ static bool tc_call(struct test_linear_card *card,
 		.output_offset = output.byte_offset,
 		.row_count = test->rows,
 		.job_capacity = pairs,
-		.intermediate = test->inner,
+		.intermediate = inner_of(test, group),
 		.bits_x2 = exl3_bits_x2(test->widths[group][0]),
 		.activation_limit = ACTIVATION_LIMIT,
 		.pass = part == TC_SECOND_GROUP ? EXL3_TC_KEEP_PAIRS : 0u
@@ -350,6 +391,25 @@ static bool tc_groups(struct test_linear_card *card,
 		       workspace, output) &&
 	       tc_call(card, test, 1, TC_SECOND_GROUP, jobs[1], hidden,
 		       workspace, output);
+}
+
+/* moe_rows_add over rows [first, first + rows) of sums and addend */
+static bool rows_add(struct test_linear_card *card, struct linear_range sums,
+		     struct linear_range addend, uint32_t first, uint32_t rows);
+
+/* A width split's decode form (ds41f_program_experts.c's rotation groups): each group a whole call at its width over
+ * its table, the first's into output, the second's into sums, then added into the first's */
+static bool
+tc_width_groups(struct test_linear_card *card, const struct groups_case *test,
+		const struct linear_range jobs[MOE_GROUPS],
+		struct linear_range hidden, struct linear_range workspace,
+		struct linear_range output, struct linear_range sums)
+{
+	return tc_call(card, test, 0, TC_WHOLE, jobs[0], hidden, workspace,
+		       output) &&
+	       tc_call(card, test, 1, TC_WHOLE, jobs[1], hidden, workspace,
+		       sums) &&
+	       rows_add(card, output, sums, 0, test->rows);
 }
 
 /* moe_rows_add over rows [first, first + rows) of sums and addend */
@@ -388,7 +448,7 @@ static bool tcp_call(struct test_linear_card *card,
 		.workspace_offset = workspace.byte_offset,
 		.output_offset = output.byte_offset,
 		.row_count = test->rows,
-		.intermediate = test->inner,
+		.intermediate = inner_of(test, group),
 		.bits_x2 = exl3_bits_x2(test->widths[group][0]),
 		.activation_limit = ACTIVATION_LIMIT,
 		.half_rows = half_rows
@@ -502,10 +562,10 @@ static bool case_run(struct test_linear_card *card,
 		     const struct groups_case *test, uint64_t stream)
 {
 	test_linear_context(
-		"rows %u (live %u), intermediate %u, widths %u/%u and %u/%u, form %u",
-		test->rows, test->live, test->inner, test->widths[0][0],
-		test->widths[0][1], test->widths[1][0], test->widths[1][1],
-		test->form);
+		"rows %u (live %u), intermediate %u/%u, widths %u/%u and %u/%u, form %u",
+		test->rows, test->live, test->inner, inner_of(test, 1),
+		test->widths[0][0], test->widths[0][1], test->widths[1][0],
+		test->widths[1][1], test->form);
 	test_linear_card_clear(card);
 	const uint32_t pairs = test->rows * PAIRS;
 	const uint64_t row_bytes = (uint64_t)test->rows * HIDDEN * FLOAT_BYTES,
@@ -600,12 +660,28 @@ static bool case_run(struct test_linear_card *card,
 	uint64_t mask[MOE_GROUP_MASK_WORDS];
 	for (uint32_t word = 0; word < MOE_GROUP_MASK_WORDS; word++)
 		mask[word] = ODD_EXPERTS;
+	/* a width split: the four-way rotation's records whose odd experts are narrow, the builder's mask */
+	uint64_t narrow[MOE_GROUP_MASK_WORDS];
+	ds41f_exl3_tc_narrow_mask(DS41F_EXL3_TC_FOUR_WAY_ODD_NARROW,
+				  MOE_GROUP_MASK_WORDS *
+					  DS41F_EXL3_TC_MASK_WORD_BITS,
+				  narrow, MOE_GROUP_MASK_WORDS);
+	passed = passed &&
+		 (!test->width_split ||
+		  test_linear_expect(
+			  memcmp(narrow, mask, sizeof(mask)) == 0,
+			  "the rotation's narrow mask: the odd experts"));
 	/* the decode form: each group's masked call, summed on the host */
 	const uint64_t values = (uint64_t)test->live * HIDDEN;
 	float *const expected = malloc(values * FLOAT_BYTES),
 		     *const actual = malloc(values * FLOAT_BYTES),
 		     *const single = malloc(values * FLOAT_BYTES);
-	passed = passed && expected != NULL && actual != NULL && single != NULL;
+	if (expected == NULL || actual == NULL || single == NULL) {
+		free(expected);
+		free(actual);
+		free(single);
+		return test_linear_expect(false, "room for the host rows");
+	}
 	/* the decode form: each group's masked call whole, summed on the host; the groups' route over the masked
 	 * tables (the reference) within the bounds of that sum */
 	for (uint32_t group = 0; group < MOE_GROUPS && passed; group++)
@@ -614,14 +690,16 @@ static bool case_run(struct test_linear_card *card,
 				 masked_rows[group]);
 	passed =
 		passed && test_linear_card_fetch(card) &&
-		rows_sum(card, test, masked_rows, single) &&
-		tc_groups(card, test, masked_jobs, hidden, workspace, sums) &&
-		test_linear_card_fetch(card) &&
-		test_linear_card_get(card, sums, 0, expected,
-				     values * FLOAT_BYTES) &&
-		bounds_expect(
-			test, expected, single,
-			"the decode form's groups against the masked calls summed");
+		rows_sum(card, test, masked_rows,
+			 test->width_split ? expected : single) &&
+		(test->width_split ||
+		 (tc_groups(card, test, masked_jobs, hidden, workspace, sums) &&
+		  test_linear_card_fetch(card) &&
+		  test_linear_card_get(card, sums, 0, expected,
+				       values * FLOAT_BYTES) &&
+		  bounds_expect(
+			  test, expected, single,
+			  "the decode form's groups against the masked calls summed")));
 	/* the programs' path: the split, the groups' route; twice, each into a cleared output */
 	struct moe_group_jobs_description split = { .jobs = jobs,
 						    .job_count = pairs };
@@ -635,11 +713,15 @@ static bool case_run(struct test_linear_card *card,
 						&split_launch),
 			 STATUS_OK, "the job split prepares");
 	for (uint32_t run = 0; run < RUNS && passed; run++) {
-		passed = range_clear(card, output) &&
-			 test_linear_card_run(card, &split_launch, 1) &&
-			 tc_groups(card, test, split_jobs, hidden, workspace,
-				   output) &&
-			 test_linear_card_fetch(card);
+		passed =
+			range_clear(card, output) &&
+			test_linear_card_run(card, &split_launch, 1) &&
+			(test->width_split ?
+				 tc_width_groups(card, test, split_jobs, hidden,
+						 workspace, output, sums) :
+				 tc_groups(card, test, split_jobs, hidden,
+					   workspace, output)) &&
+			test_linear_card_fetch(card);
 		for (uint32_t group = 0; group < MOE_GROUPS && passed; group++)
 			passed = test_linear_card_expect_same(
 				card, split_jobs[group], 0, masked_jobs[group],
@@ -649,7 +731,9 @@ static bool case_run(struct test_linear_card *card,
 			passed &&
 			rows_expect(
 				card, test, output, expected,
-				"the decode form's groups: the route over the masked tables");
+				test->width_split ?
+					"the decode form's width groups: the masked calls summed" :
+					"the decode form's groups: the route over the masked tables");
 	}
 	if (passed && test->one_width)
 		passed =

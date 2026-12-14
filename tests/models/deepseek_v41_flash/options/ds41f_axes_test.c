@@ -22,6 +22,7 @@
 #include "engine/cli/cli_state.h"
 #include "models/deepseek_v41_flash/options/ds41f_splits.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
+#include "models/deepseek_v41_flash/options/ds41f_profiles.h"
 #include "engine/cli/cli.h"
 
 #define TEST_ARGUMENT_CAPACITY 96u
@@ -110,6 +111,10 @@ _Static_assert(TEST_BATCH_SESSIONS == SESSION_SLOTS_MAX_PARSED,
 	"layers 1..3, 30..34: card 3; layers 5..9, 35..39: card 4; "            \
 	"head: card 4; draft head: card 4"
 #define TEST_FAST_POOL "--attention_pool_fp4=1" /* PP5's fast set */
+/* TP4_FITQ's fast set with category=code (v0.0.13), its value, and the explicit 0 that overrides it */
+#define TEST_FAST_SUMS "--fitq_decode_integer_sums=5"
+#define TEST_FITQ_FAST_SUMS 5u
+#define TEST_FITQ_SUMS_ZERO "--fitq_decode_integer_sums=0"
 #define TEST_LAYOUT_KEY "--layout="
 #define TEST_ROW_SIDES 2u /* a fast row and its balanced row */
 #define TEST_LAYOUT_OVERRIDE                                                   \
@@ -154,7 +159,9 @@ enum test_destination {
 	TEST_TP_METRICS_ON,
 	TEST_SESSION_OVERRIDE,
 	TEST_BATCH_AT_EIGHT,
-	TEST_BATCH_GEOMETRY /* TEST_BATCH_AT_EIGHT, and the row's whole geometry (ordinary_tuple_geometry) */
+	TEST_BATCH_GEOMETRY, /* TEST_BATCH_AT_EIGHT, and the row's whole geometry (ordinary_tuple_geometry) */
+	TEST_FITQ_SUMS_FAST, /* TP4_FITQ's code fast value 5 of --fitq_decode_integer_sums */
+	TEST_FITQ_SUMS_DEFAULT /* the knob's default 0 */
 };
 
 struct axis_test_case {
@@ -308,6 +315,62 @@ static unsigned set_lines(const char *text, const char *setting)
 	return count;
 }
 
+/* Whether a bound's space-separated key list names the key of bytes bytes */
+static bool key_in_list(const char *list, const char *key, size_t bytes)
+{
+	for (const char *cursor = list; cursor[0] != '\0';) {
+		const size_t length = strcspn(cursor, " ");
+		if (length == bytes && strncmp(cursor, key, bytes) == 0)
+			return true;
+		cursor += length + (cursor[length] == ' ' ? 1u : 0u);
+	}
+	return false;
+}
+
+/* A declared setting as composition inserts it: a declared cap whose bounding knob the user gives lowers it to that
+ * value less the cap's offset, never below its least (cli_axes.c's bound_value; TP4_FITQ focus=decode's
+ * --prefill_decode_rows under an explicit --wide_rows). text holds a lowered setting. */
+static const char *capped_setting(const char *setting, int count,
+				  char *const *arguments,
+				  char text[TEST_OPTION_BYTES])
+{
+	const size_t key_bytes = strcspn(setting, "=");
+	if (setting[key_bytes] != '=')
+		return setting;
+	const unsigned long set =
+		strtoul(setting + key_bytes + 1u, NULL, TEST_DECIMAL_BASE);
+	for (size_t index = 0; index < ds41f_axis_profiles.bound_count;
+	     index++) {
+		const struct axis_bound *const bound =
+			&ds41f_axis_profiles.bounds[index];
+		if (bound->floor ||
+		    !key_in_list(bound->bounded, setting, key_bytes))
+			continue;
+		const size_t bound_bytes = strlen(bound->bound);
+		for (int at = TEST_OPTION_START; at < count; at++) {
+			if (strncmp(arguments[at], bound->bound, bound_bytes) !=
+				    0 ||
+			    arguments[at][bound_bytes] != '=')
+				continue;
+			const unsigned long value =
+				strtoul(arguments[at] + bound_bytes + 1u, NULL,
+					TEST_DECIMAL_BASE);
+			const unsigned long lowered =
+				value >= bound->offset ? value - bound->offset :
+							 0u;
+			const unsigned long cap =
+				lowered > bound->least ? lowered : bound->least;
+			const int written = snprintf(text, TEST_OPTION_BYTES,
+						     "%.*s=%lu", (int)key_bytes,
+						     setting, cap);
+			if (set > cap && written > 0 &&
+			    written < (int)TEST_OPTION_BYTES)
+				return text;
+		}
+	}
+	return setting;
+}
+
 /* Compare the table's complete expansion before main's list parser mutates
  * comma-separated arguments. Every inserted setting must also be logged once. */
 static bool
@@ -372,10 +435,14 @@ declared_settings_match(const struct axis_test_case *test,
 						original_arguments))
 				continue;
 			const unsigned index = TEST_OPTION_START + inserted;
+			char capped_text[TEST_OPTION_BYTES];
+			const char *const inserted_setting =
+				capped_setting(setting, original_count,
+					       original_arguments, capped_text);
 			passed = passed && index < (unsigned)expanded->count &&
-				 strcmp(expanded->values[index], setting) ==
-					 0 &&
-				 set_lines(log_text, setting) == 1u;
+				 strcmp(expanded->values[index],
+					inserted_setting) == 0 &&
+				 set_lines(log_text, inserted_setting) == 1u;
 			inserted++;
 		}
 		free(groups[group]);
@@ -826,12 +893,19 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 			 prefill_order ==
 				 (serving ? PREFILL_ORDER_SHORT_ROWS : 0u);
 	} else {
+		/* TP4_FITQ's focus=decode serve: a decode round between a prompt's chunks (axes.json serve_settings,
+		 * the t5a m2 ABBA of 14 Dec 2026), its rows the THIN wide rows the cap allows */
+		const bool decode_round =
+			serving && execution_placement == GPU_SPLIT_TP4_FITQ &&
+			row_value(choice, TEST_FOCUS, "decode");
 		passed = passed && wide_rows == TEST_THIN_WIDE_ROWS &&
 			 pipeline_steps == TEST_THIN_PIPELINE_STEPS &&
 			 batch_rows[0] == 0u && batch_step_us[0] == 0u &&
 			 session_slots == 1u &&
 			 context_tokens == TEST_OWNER_CONTEXT_TOKENS &&
-			 prefill_decode_rows == 0u;
+			 prefill_decode_rows ==
+				 (decode_round ? TEST_THIN_WIDE_ROWS : 0u) &&
+			 (!decode_round || prefill_decode_rounds == 1u);
 	}
 	return passed;
 }
@@ -876,6 +950,10 @@ static bool destination_matches(enum test_destination destination)
 		       pipeline_steps == 1u && !session_slots_max &&
 		       session_slots == TEST_BATCH_SESSIONS &&
 		       context_tokens == TEST_BATCH_CONTEXT_TOKENS;
+	case TEST_FITQ_SUMS_FAST:
+		return ds41f_fitq_decode_integer_sums == TEST_FITQ_FAST_SUMS;
+	case TEST_FITQ_SUMS_DEFAULT:
+		return ds41f_fitq_decode_integer_sums == 0u;
 	case TEST_TP_METRICS_ON:
 		return metrics == 1u &&
 		       execution_placement == GPU_SPLIT_TP4_PRO &&
@@ -2593,11 +2671,12 @@ static bool isolated_prompt_chunks_cases(void)
 	return passed;
 }
 
-/* A PP5 fast row's argv: its balanced row's but for --layout (fast's swap) and, where pooled, the pool's FP4 records
- * at the end of the settings. */
+/* A fast row's argv: its balanced row's but for --layout (PP5 fast's swap) and, where added is not NULL, the fast
+ * set's knob once among the settings (PP5's pool records, TP4_FITQ's integer sums). */
 static bool settings_but_layout(const char *fast, const char *balanced,
-				bool pooled)
+				const char *added)
 {
+	const bool pooled = added != NULL;
 	char *const copies[] = { strdup(fast), strdup(balanced) };
 	char *kept[TEST_ROW_SIDES][TEST_ARGUMENT_CAPACITY];
 	size_t counts[TEST_ROW_SIDES] = { 0, 0 };
@@ -2618,12 +2697,12 @@ static bool settings_but_layout(const char *fast, const char *balanced,
 		passed = passed && counts[0] == counts[1];
 	size_t fast_index = 0;
 	for (size_t index = 0; passed && index < counts[1]; index++) {
-		if (pooled && strcmp(kept[0][fast_index], TEST_FAST_POOL) == 0)
+		if (pooled && strcmp(kept[0][fast_index], added) == 0)
 			fast_index++;
 		passed = strcmp(kept[0][fast_index++], kept[1][index]) == 0;
 	}
 	if (passed && pooled && fast_index < counts[0])
-		passed = strcmp(kept[0][fast_index], TEST_FAST_POOL) == 0;
+		passed = strcmp(kept[0][fast_index], added) == 0;
 	free(copies[0]);
 	free(copies[1]);
 	return passed;
@@ -2648,30 +2727,43 @@ static bool compatible_fast_plans(const struct axis_choice *choices,
 			passed = passed && fast->hold[0] != '\0';
 			continue;
 		}
-		if (strcmp(fast->gpu_split, "pp5") ==
-		    0) { /* its fast set: the pool's records, the layouts swapped */
+		/* its fast set: PP5's pool records (the layouts swapped), TP4_FITQ's integer sums with category=code */
+		const bool pp5 = strcmp(fast->gpu_split, "pp5") == 0;
+		const char *const category = fast->value[TEST_CATEGORY];
+		const bool on_fitq = strcmp(fast->gpu_split, "tp4_fitq") == 0;
+		const bool code = strcmp(category, "code") == 0;
+		const bool fitq = on_fitq && code;
+		const char *const added = pp5  ? TEST_FAST_POOL :
+					  fitq ? TEST_FAST_SUMS :
+						 NULL;
+		if (added != NULL) {
 			passed = passed && fast->hold[0] == '\0' &&
 				 settings_but_layout(fast->settings,
 						     balanced->settings,
-						     true) &&
+						     added) &&
 				 settings_but_layout(fast->serve_settings,
 						     balanced->serve_settings,
-						     false) &&
+						     NULL) &&
 				 settings_but_layout(
 					 fast->generate_settings,
 					 balanced->generate_settings,
-					 fast->generate_settings[0] != '\0') &&
+					 fast->generate_settings[0] != '\0' ?
+						 added :
+						 NULL) &&
 				 strncmp(fast->error_class,
 					 "lossy: ", strlen("lossy: ")) == 0;
-			continue;
-		}
-		passed = passed && fast->hold[0] == '\0' &&
-			 strcmp(fast->settings, balanced->settings) == 0 &&
-			 strcmp(fast->serve_settings,
-				balanced->serve_settings) == 0 &&
-			 strcmp(fast->generate_settings,
-				balanced->generate_settings) == 0 &&
-			 strcmp(fast->error_class, balanced->error_class) == 0;
+			if (pp5)
+				continue;
+		} else
+			passed = passed && fast->hold[0] == '\0' &&
+				 strcmp(fast->settings, balanced->settings) ==
+					 0 &&
+				 strcmp(fast->serve_settings,
+					balanced->serve_settings) == 0 &&
+				 strcmp(fast->generate_settings,
+					balanced->generate_settings) == 0 &&
+				 strcmp(fast->error_class,
+					balanced->error_class) == 0;
 		if (strcmp(fast->weight_family, "exl3") == 0 &&
 		    strcmp(fast->gpu_split, "pp5_a4nx") != 0 &&
 		    strcmp(fast->value[TEST_CATEGORY], "code") == 0 &&
@@ -2691,6 +2783,42 @@ static bool compatible_fast_plans(const struct axis_choice *choices,
 			passed = isolated_tuple_case(&override) && passed;
 			override.extras_first = true;
 			passed = isolated_tuple_case(&override) && passed;
+		}
+		/* TP4_FITQ: --fitq_decode_integer_sums 5 at code's fast tuple, 0 at its balanced tuple and at another
+		 * category's fast tuple; an explicit 0, before or after the axes, 0 at code's fast tuple */
+		if (on_fitq && (code || strcmp(category, "prose") == 0) &&
+		    strcmp(fast->value[TEST_CONCURRENCY], "single") == 0 &&
+		    strcmp(fast->value[TEST_FOCUS], "decode") == 0) {
+			struct axis_test_case sums = {
+				.choice = fast,
+				.command = "serve",
+				.placement = fast->gpu_split,
+				.expand_expected = true,
+				.parse_expected = true,
+				.placement_expected = true,
+				.batch_expected = true,
+				.destination = code ? TEST_FITQ_SUMS_FAST :
+						      TEST_FITQ_SUMS_DEFAULT
+			};
+			passed = isolated_tuple_case(&sums) && passed;
+			if (code) {
+				sums.extra[0] = TEST_FITQ_SUMS_ZERO;
+				sums.destination = TEST_FITQ_SUMS_DEFAULT;
+				passed = isolated_tuple_case(&sums) && passed;
+				sums.extras_first = true;
+				passed = isolated_tuple_case(&sums) && passed;
+				sums = (struct axis_test_case){
+					.choice = balanced,
+					.command = "serve",
+					.placement = balanced->gpu_split,
+					.expand_expected = true,
+					.parse_expected = true,
+					.placement_expected = true,
+					.batch_expected = true,
+					.destination = TEST_FITQ_SUMS_DEFAULT
+				};
+				passed = isolated_tuple_case(&sums) && passed;
+			}
 		}
 	}
 	size_t retained_count = 0;
@@ -4334,9 +4462,23 @@ static bool fit_line_matches(uint32_t most, uint32_t served,
 	}
 	if (saved >= 0)
 		(void)close(saved);
-	if (passed && strcmp(text, expected) != 0)
+	/* the line ends with each card's free MiB as the fit read it */
+	char wanted[TEST_FIT_LINE_BYTES] = { 0 };
+	int written = snprintf(wanted, sizeof(wanted),
+			       "%.*s; card free MiB at the fit",
+			       (int)(strlen(expected) - 1u), expected);
+	for (uint32_t card = 0; written > 0 && card < card_count; card++)
+		written += snprintf(
+			wanted + written, sizeof(wanted) - (size_t)written,
+			" %" PRIu32 ": %" PRIu64, card,
+			(uint64_t)(descriptions[card].memory_free_bytes /
+				   BYTES_PER_MIB));
+	passed = passed && written > 0 && (size_t)written + 1u < sizeof(wanted);
+	if (passed)
+		wanted[written] = '\n';
+	if (passed && strcmp(text, wanted) != 0)
 		(void)fprintf(stderr, "fit line: %s", text);
-	return passed && strcmp(text, expected) == 0;
+	return passed && strcmp(text, wanted) == 0;
 }
 
 /* axis_expand of "anemone serve PLACEMENT [EXTRA] tables weights" (this forked child's environment) with the rerun
@@ -4500,6 +4642,72 @@ static bool batch_fallback_cases(void)
 					      "");
 		passed = case_passed && passed;
 	}
+	return passed;
+}
+
+/* TP4_FITQ's focus=prefill ladder opens with the four-way rotation's rung, another TP sum order (ds41f_splits.c):
+ * the exact recipe skips it (cli_fit.c fit_rung_exact_skipped) and no other rung of the split's ladders changes the
+ * order. A command whose words give the rotation (that rung's rerun) keeps thin steps: no concurrency=balanced BATCH
+ * rerun is named, and a BATCH rerun word with it is refused; rotation 0 keeps the rerun, and so does TP4_EXL3, whose
+ * ladders hold no such rung. */
+static bool order_rung_cases(void)
+{
+	const struct model_split_support *const split =
+		&ds41f_splits[GPU_SPLIT_TP4_FITQ];
+	const char *const *const ladders[] = { split->fit_rungs,
+					       split->prefill_fit_rungs + 1,
+					       split->batch_fit_rungs };
+	const enum numerics_code kept = numerics;
+	numerics = NUMERICS_EXACT;
+	bool passed =
+		split->prefill_fit_rungs != NULL &&
+		fit_rung_order_changing(split, split->prefill_fit_rungs[0]) &&
+		fit_rung_exact_skipped(split, split->prefill_fit_rungs[0]) &&
+		!fit_rung_exact_skipped(split, split->prefill_fit_rungs[1]);
+	numerics = NUMERICS_RELAXED;
+	passed = passed &&
+		 !fit_rung_exact_skipped(split, split->prefill_fit_rungs[0]);
+	numerics = kept;
+	for (size_t ladder = 0; ladder < sizeof(ladders) / sizeof(ladders[0]);
+	     ladder++)
+		for (const char *const *rung = ladders[ladder];
+		     passed && rung != NULL && *rung != NULL; rung++)
+			passed = !fit_rung_order_changing(split, *rung);
+	static const struct {
+		const char *placement, *word, *extra;
+		bool expands, batch_auto;
+	} cases[] = {
+		{ "--placement=tp4_fitq", NULL, "--exl3_expert_rotation=1",
+		  true, false },
+		{ "--placement=tp4_fitq", NULL, "--exl3_expert_rotation=0",
+		  true, true },
+		{ "--placement=tp4_exl3", NULL, "--exl3_expert_rotation=1",
+		  true, true },
+		{ "--placement=tp4_fitq", "batch:8:PID",
+		  "--exl3_expert_rotation=1", false, false },
+	};
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		struct axis_arguments_record expanded = { 0 };
+		const bool expanded_ok =
+			rerun_expand(cases[index].placement, cases[index].word,
+				     cases[index].extra, &expanded);
+		const bool case_passed = expanded_ok == cases[index].expands &&
+					 (!cases[index].expands ||
+					  (expanded.batch_auto != NULL) ==
+						  cases[index].batch_auto);
+		axis_arguments_free(&expanded);
+		if (!case_passed)
+			(void)fprintf(stderr, "failed order rung: %s %s %s\n",
+				      cases[index].placement,
+				      cases[index].word != NULL ?
+					      cases[index].word :
+					      "(first run)",
+				      cases[index].extra);
+		passed = case_passed && passed;
+	}
+	if (!passed)
+		(void)fputs("failed order rung cases\n", stderr);
 	return passed;
 }
 
@@ -4807,8 +5015,8 @@ static bool batch_slots_note_case(void)
 	axis_arguments_free(&expanded);
 	axis_arguments_free(&expanded_above);
 	return passed && batch_auto_cases(thin, batch) &&
-	       batch_fallback_cases() && batch_oracle_cases() &&
-	       rerun_line_cases();
+	       batch_fallback_cases() && order_rung_cases() &&
+	       batch_oracle_cases() && rerun_line_cases();
 }
 
 static bool batch_slots_note_cases(void)

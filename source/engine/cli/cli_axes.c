@@ -177,6 +177,28 @@ static const char *final_value(const char *option,
 	return NULL;
 }
 
+/* Whether the command gives its split's order-changing rung key (model_split_support.fit_rung_order_key) a nonzero
+ * value, as focus=prefill's TP4_FITQ rotation rung's rerun does: BATCH is unmeasured with it. */
+static bool order_key_given(const struct axis_choice *choice, bool serving,
+			    int count, char *const *values)
+{
+	for (uint32_t split = 0; split < GPU_SPLITS; split++) {
+		const char *const key =
+			model_options()->splits[split].fit_rung_order_key;
+		bool by_user = false;
+		const char *const value =
+			key != NULL && strcmp(gpu_splits[split].name,
+					      choice->gpu_split) == 0 ?
+				final_value(key, choice, serving, count, values,
+					    &by_user) :
+				NULL;
+		if (value != NULL &&
+		    strtoul(value, NULL, AXIS_DECIMAL_BASE) != 0u)
+			return true;
+	}
+	return false;
+}
+
 /* Whether a bound's space-separated key list names key. */
 static bool key_listed(const char *list, const char *key, size_t bytes)
 {
@@ -961,7 +983,8 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		 * sessions and that set then fits at least as many and 2 (cli_run.c batch_auto_after_fit reruns the
 		 * command for it, which serves as many as BATCH fits), or where an explicit count thin steps do not
 		 * hold is one the set holds (batch_auto_explicit); not where the user's own words already choose
-		 * BATCH or a pipeline depth BATCH refuses, or one session */
+		 * BATCH or a pipeline depth BATCH refuses, give an order-changing rung's key (order_key_given), or
+		 * one session */
 		const struct axis_choice *const batch =
 			batch_row(result->choice);
 		bool by_user = false;
@@ -975,6 +998,8 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			!explicit_key("--batch_rows=", count, values) &&
 			!(by_user && depth != NULL &&
 			  strcmp(depth, "1") != 0) &&
+			!order_key_given(result->choice, serving, count,
+					 values) &&
 			(slots == AXIS_SLOTS_FIT ||
 			 (slots >= AXIS_BATCH_AUTO_LEAST_SESSIONS &&
 			  slots <= batch->serve_slots_most));
@@ -982,7 +1007,8 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 		if (!eligible &&
 		    !rerun_unused(
 			    &rerun,
-			    "no BATCH set, one session, explicit BATCH knobs or a pipeline depth BATCH refuses"))
+			    "no BATCH set, one session, explicit BATCH knobs, an order-changing rung's key or a "
+			    "pipeline depth BATCH refuses"))
 			return false;
 		if (eligible && rerun.kind == BATCH_RERUN_BATCH &&
 		    rerun.floor > batch->serve_slots_most &&

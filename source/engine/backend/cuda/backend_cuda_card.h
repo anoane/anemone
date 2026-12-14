@@ -69,6 +69,16 @@ struct peer_word {
     uint64_t byte_count;
 };
 #define KERNEL_FUNCTION_NAME_CAPACITY 64        /* bytes of a kernel's function name, its terminating zero included */
+/* kernel_resident_blocks' answers an open card keeps (the glue's entries: 15) */
+#define RESIDENT_ANSWER_CAPACITY 32u
+
+/* One kernel_resident_blocks answer: asked once per (kernel, block, dynamic shared memory), at a program's build. */
+struct resident_answer {
+	uint32_t kernel;
+	uint32_t block_threads;
+	uint32_t shared_byte_count;
+	uint32_t blocks;
+};
 
 /* The build of one kernel file for the card's architecture, loaded on the card. */
 struct loaded_module {
@@ -88,9 +98,11 @@ struct prepared_kernel {
 };
 
 /* What an open card holds: all zero while it is closed. Guarded by the card's mutex. */
+struct arena_backing; /* an elastic arena's (backend_cuda.c) */
 struct open_card_state {
     CUdeviceptr arena_address;
     uint64_t arena_byte_count;
+    struct arena_backing *backing;              /* an elastic arena's granules and runs; NULL: one allocation */
     CUdeviceptr sum_address;                    /* where the digest kernel leaves its sum */
     CUstream stream;                            /* the copies and the kernels, in the order they began */
     CUevent events[CARD_EVENT_COUNT];           /* the ring of the copies, the digest's, the launch's, the marks */
@@ -112,6 +124,8 @@ struct open_card_state {
     uint32_t graph_count;
     bool graphs_out_of_memory; /* a graph's executable found no card memory: no more graphs (graph_capture BUSY) */
     uint32_t peer_word_count;
+    struct resident_answer resident_answers[RESIDENT_ANSWER_CAPACITY];
+    uint32_t resident_answer_count;
     char kernel_function_names[BACKEND_MAXIMUM_KERNELS]
 			      [KERNEL_FUNCTION_NAME_CAPACITY]; /* by handle */
     bool is_open;
@@ -196,6 +210,11 @@ MUST_CHECK result_status cuda_kernel_prepare(struct device_card *card,
 					     const char *function_name,
 					     uint32_t argument_byte_count,
 					     uint32_t *kernel_out);
+MUST_CHECK result_status cuda_kernel_resident_blocks(struct device_card *card,
+						     uint32_t kernel,
+						     uint32_t block_threads,
+						     uint32_t shared_byte_count,
+						     uint32_t *blocks_out);
 MUST_CHECK result_status cuda_launch_run(struct device_card *card,
 					 const struct kernel_launch *launches,
 					 uint32_t launch_count);

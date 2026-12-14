@@ -17719,12 +17719,21 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17735,12 +17744,21 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17751,12 +17769,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+      "route_sha256": "55d4b5c8865708a01cbc24e326daa7a6ae7012ed0d36955c86be8977afcb11b0",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17767,12 +17794,21 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17783,12 +17819,21 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+      "route_sha256": "5811928b8ba167e8a42b1f7b1a67b0ec685289f2dacd9503bfdd6b68e2879e06",
       "session_values": [
         "0",
         "0"
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17799,12 +17844,21 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+      "route_sha256": "5811928b8ba167e8a42b1f7b1a67b0ec685289f2dacd9503bfdd6b68e2879e06",
       "session_values": [
         "0",
         "0"
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17815,12 +17869,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "03759a921d684a77bd7806a30acbb828494ed4be43e9c51ee3142777d89d1dae",
+      "route_sha256": "b80f91c5fef88ac076a08b6d54be3056b9286b51d85d52f8f2b0c6f1914d055f",
       "session_values": [
         "0",
         "0"
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "03759a921d684a77bd7806a30acbb828494ed4be43e9c51ee3142777d89d1dae",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17831,12 +17894,21 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+      "route_sha256": "5811928b8ba167e8a42b1f7b1a67b0ec685289f2dacd9503bfdd6b68e2879e06",
       "session_values": [
         "0",
         "0"
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d",
+        "session_values": [
+          "0",
+          "0"
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17847,12 +17919,21 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17863,12 +17944,21 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17879,12 +17969,21 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+      "route_sha256": "55d4b5c8865708a01cbc24e326daa7a6ae7012ed0d36955c86be8977afcb11b0",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -17895,12 +17994,21 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+      "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0",
       "session_values": [
         "0",
         null
       ],
-      "tp4_fitq_basis": "new_split"
+      "tp4_fitq_basis": "new_split",
+      "v012_fast": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2",
+        "session_values": [
+          "0",
+          null
+        ]
+      },
+      "v013_basis": "fitq_i5"
     },
     {
       "split": "tp4_fitq",
@@ -23310,7 +23418,2768 @@
       "scope": "The 5-6 Nov donor decode, structured C1 and C8, one pass, 150 W CMPs: C8 aggregate 869.4 tok/s (110.5 per stream) against 774.4-776.4 with --prefill_order=2 and 870.9 on the 6 Nov BATCH argv; prefill_first 0 and prefill_decode_rows 0 alone gave 774.7 / 775.6; every donor text identical (sha256 prefix 4e4e24a20477)."
     }
   },
-  "route_measurements": [],
+  "route_measurements": [
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "505c71f6bfb218e5d355b6b9de8743e898e7b6ddefa11fb1d32bc9c0045590f4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ff07faed14d3aabc43e26946e46b2ddbf747fbe8313ee0fcf19738bd5918ec4e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ff07faed14d3aabc43e26946e46b2ddbf747fbe8313ee0fcf19738bd5918ec4e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03759a921d684a77bd7806a30acbb828494ed4be43e9c51ee3142777d89d1dae"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "542403f31dc9cf7f6cc20aa165f11aebd885f1551e820f896f52a5191c86c289"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ff07faed14d3aabc43e26946e46b2ddbf747fbe8313ee0fcf19738bd5918ec4e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "505c71f6bfb218e5d355b6b9de8743e898e7b6ddefa11fb1d32bc9c0045590f4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "505c71f6bfb218e5d355b6b9de8743e898e7b6ddefa11fb1d32bc9c0045590f4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ff07faed14d3aabc43e26946e46b2ddbf747fbe8313ee0fcf19738bd5918ec4e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ff07faed14d3aabc43e26946e46b2ddbf747fbe8313ee0fcf19738bd5918ec4e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03759a921d684a77bd7806a30acbb828494ed4be43e9c51ee3142777d89d1dae"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "542403f31dc9cf7f6cc20aa165f11aebd885f1551e820f896f52a5191c86c289"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03c6f3077a158c0e49dad2c6dce37e6b3691c13da355d65b2897203c9671515d"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ff07faed14d3aabc43e26946e46b2ddbf747fbe8313ee0fcf19738bd5918ec4e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "505c71f6bfb218e5d355b6b9de8743e898e7b6ddefa11fb1d32bc9c0045590f4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b0d1dcbfb134af14f48c536acf45b7fa956b68c054a2f0bb7bedc8c90496aa9d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba5ddee54e868cdb4a8736f281c73c21f0491e30dac309e62c61fa1d7687fc97"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba5ddee54e868cdb4a8736f281c73c21f0491e30dac309e62c61fa1d7687fc97"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "654176318d6e7b998729760a5c0d4e559a54e4623c7845c8cffc5430d5260218"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "0138fc802a9cd248d9c569fc5f1343ab1510a7d82ed66742b43100cb964914d6"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba5ddee54e868cdb4a8736f281c73c21f0491e30dac309e62c61fa1d7687fc97"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba5ddee54e868cdb4a8736f281c73c21f0491e30dac309e62c61fa1d7687fc97"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba5ddee54e868cdb4a8736f281c73c21f0491e30dac309e62c61fa1d7687fc97"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "654176318d6e7b998729760a5c0d4e559a54e4623c7845c8cffc5430d5260218"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "0138fc802a9cd248d9c569fc5f1343ab1510a7d82ed66742b43100cb964914d6"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "dcaa34807c796d42e8383c1707d2aed4128e974014e5c563e0d40c9a5b16f38b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba5ddee54e868cdb4a8736f281c73c21f0491e30dac309e62c61fa1d7687fc97"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "197d3d72fbe5f283c9a298600c901aec494e2eb0ad1fe98d67d30a13c8d258f6"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "197d3d72fbe5f283c9a298600c901aec494e2eb0ad1fe98d67d30a13c8d258f6"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e8e30315b40028879820e87cee2eb46a970ea6a36e89bad8dd8d21ba9d0b76ba"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ea6f303a5bbb1d4092a7e04db11db9e2126aa42d173cdf5d12aa8a5dc0dec31f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "197d3d72fbe5f283c9a298600c901aec494e2eb0ad1fe98d67d30a13c8d258f6"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "197d3d72fbe5f283c9a298600c901aec494e2eb0ad1fe98d67d30a13c8d258f6"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "197d3d72fbe5f283c9a298600c901aec494e2eb0ad1fe98d67d30a13c8d258f6"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e8e30315b40028879820e87cee2eb46a970ea6a36e89bad8dd8d21ba9d0b76ba"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ea6f303a5bbb1d4092a7e04db11db9e2126aa42d173cdf5d12aa8a5dc0dec31f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e3f1db199937e4af513522f4a9fb4542f4bc04619e193bb9e36593c9637c80f7"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "197d3d72fbe5f283c9a298600c901aec494e2eb0ad1fe98d67d30a13c8d258f6"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "fcb33f0aa97957f055db0a15589842388c14dc6944bee52117e7d423698f4966"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "fcb33f0aa97957f055db0a15589842388c14dc6944bee52117e7d423698f4966"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4bd33ba13b97ea96008e0821a63abaa50fa89661b19778efc665eeae04c12361"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba380bf2725f1b1a036cf857d259b9fadb296d42a103197f35c7c192bea856c3"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "fcb33f0aa97957f055db0a15589842388c14dc6944bee52117e7d423698f4966"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "fcb33f0aa97957f055db0a15589842388c14dc6944bee52117e7d423698f4966"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "fcb33f0aa97957f055db0a15589842388c14dc6944bee52117e7d423698f4966"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4bd33ba13b97ea96008e0821a63abaa50fa89661b19778efc665eeae04c12361"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba380bf2725f1b1a036cf857d259b9fadb296d42a103197f35c7c192bea856c3"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "0499ca605dcf9814c6caed9c81cc349f95cccce1f7119d6e3bb9a4202977504b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "fcb33f0aa97957f055db0a15589842388c14dc6944bee52117e7d423698f4966"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "3f9bdf0c7a8e6b56adfe39095729fe34c101656db7859e94d5560ba09f4437e4"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc61a9b83a6cf0e160eed30356bf6cc3f59e5085ba026c092b56b331c1277754"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "da31224ba9782a9e8f05ea4118063f81aad3497d08601276a5b20d42726480dd",
+      "control_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "candidate_binary_sha256": "8bfe3154e3596367e7bf5e4dad90eac144e517a8f6b089c858acfe4ac22380ce",
+      "source_commit": "04c052a11971883989d4500c881a0168d313bdbd",
+      "scope": "TP4_FITQ's base setting --tp_parallel_launch=2 at every tuple (846834ad), the split's default when unset since 57548cb0: value 2 launches a front (prefill) step's groups from a launcher a card, as value 1 does, and keeps decode graph steps in turn, as off does. Same-binary ABBA (t5p, 13 Dec 2026, one build of 04c052a1): off against --tp_parallel_launch=1 at 256K (the balanced default, 2,048 rows) and at 1M focus=prefill, probe50k and one-stream texts equal in every pair, a 50K first token 1.0 % and 0.4 % sooner; t5n's decode trace (one build of 7f0526be): four threads' decode graph launches 1.65 ms a call against 0.18 ms in turn, the cost value 2 leaves out."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "4f347e605a5a6c68ffe2bfd02e83d1e675343179871d490198f8fb263483f08e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03759a921d684a77bd7806a30acbb828494ed4be43e9c51ee3142777d89d1dae"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc8e57da82d9a37edb21a15f37feea3c25f5b39ecb02f46b07a30b65d09d3c28"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's concurrency=multiple recipe yields its decode-round cap and rounds (1024/1) to focus=decode, whose --prefill_decode_rows=2048 the --wide_rows cap brings to the recipe's 1,024 wide rows: the same final knobs as BATCH's own 1024/1 in another word order (and the base's --tp_parallel_launch=2, its own receipt), so the same command; the cap knobs' thin measurement is t5a (14 Dec 2026, one build of 846834ad)."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "4f347e605a5a6c68ffe2bfd02e83d1e675343179871d490198f8fb263483f08e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "4f347e605a5a6c68ffe2bfd02e83d1e675343179871d490198f8fb263483f08e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "03759a921d684a77bd7806a30acbb828494ed4be43e9c51ee3142777d89d1dae"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "dc8e57da82d9a37edb21a15f37feea3c25f5b39ecb02f46b07a30b65d09d3c28"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's concurrency=multiple recipe yields its decode-round cap and rounds (1024/1) to focus=decode, whose --prefill_decode_rows=2048 the --wide_rows cap brings to the recipe's 1,024 wide rows: the same final knobs as BATCH's own 1024/1 in another word order (and the base's --tp_parallel_launch=2, its own receipt), so the same command; the cap knobs' thin measurement is t5a (14 Dec 2026, one build of 846834ad)."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "4f347e605a5a6c68ffe2bfd02e83d1e675343179871d490198f8fb263483f08e"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "654176318d6e7b998729760a5c0d4e559a54e4623c7845c8cffc5430d5260218"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "173380bfd27edd55fdd17ce708c5f0bfd24602bb7b9cc4d212c390c8ff9a75ec"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's concurrency=multiple recipe yields its decode-round cap and rounds (1024/1) to focus=decode, whose --prefill_decode_rows=2048 the --wide_rows cap brings to the recipe's 1,024 wide rows: the same final knobs as BATCH's own 1024/1 in another word order (and the base's --tp_parallel_launch=2, its own receipt), so the same command; the cap knobs' thin measurement is t5a (14 Dec 2026, one build of 846834ad)."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "654176318d6e7b998729760a5c0d4e559a54e4623c7845c8cffc5430d5260218"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "173380bfd27edd55fdd17ce708c5f0bfd24602bb7b9cc4d212c390c8ff9a75ec"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's concurrency=multiple recipe yields its decode-round cap and rounds (1024/1) to focus=decode, whose --prefill_decode_rows=2048 the --wide_rows cap brings to the recipe's 1,024 wide rows: the same final knobs as BATCH's own 1024/1 in another word order (and the base's --tp_parallel_launch=2, its own receipt), so the same command; the cap knobs' thin measurement is t5a (14 Dec 2026, one build of 846834ad)."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e8e30315b40028879820e87cee2eb46a970ea6a36e89bad8dd8d21ba9d0b76ba"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "be1f9ba406dd098a4d57ac3084ac0fa9596f26f9a3894f7c1eb2000490144760"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's concurrency=multiple recipe yields its decode-round cap and rounds (1024/1) to focus=decode, whose --prefill_decode_rows=2048 the --wide_rows cap brings to the recipe's 1,024 wide rows: the same final knobs as BATCH's own 1024/1 in another word order (and the base's --tp_parallel_launch=2, its own receipt), so the same command; the cap knobs' thin measurement is t5a (14 Dec 2026, one build of 846834ad)."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e8e30315b40028879820e87cee2eb46a970ea6a36e89bad8dd8d21ba9d0b76ba"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "be1f9ba406dd098a4d57ac3084ac0fa9596f26f9a3894f7c1eb2000490144760"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's concurrency=multiple recipe yields its decode-round cap and rounds (1024/1) to focus=decode, whose --prefill_decode_rows=2048 the --wide_rows cap brings to the recipe's 1,024 wide rows: the same final knobs as BATCH's own 1024/1 in another word order (and the base's --tp_parallel_launch=2, its own receipt), so the same command; the cap knobs' thin measurement is t5a (14 Dec 2026, one build of 846834ad)."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4bd33ba13b97ea96008e0821a63abaa50fa89661b19778efc665eeae04c12361"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "32a579b4c683e45f45e7f0fc1d175aaf4fa718219af5730bfebfa8e96278819a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's concurrency=multiple recipe yields its decode-round cap and rounds (1024/1) to focus=decode, whose --prefill_decode_rows=2048 the --wide_rows cap brings to the recipe's 1,024 wide rows: the same final knobs as BATCH's own 1024/1 in another word order (and the base's --tp_parallel_launch=2, its own receipt), so the same command; the cap knobs' thin measurement is t5a (14 Dec 2026, one build of 846834ad)."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "multiple",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4bd33ba13b97ea96008e0821a63abaa50fa89661b19778efc665eeae04c12361"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "32a579b4c683e45f45e7f0fc1d175aaf4fa718219af5730bfebfa8e96278819a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's concurrency=multiple recipe yields its decode-round cap and rounds (1024/1) to focus=decode, whose --prefill_decode_rows=2048 the --wide_rows cap brings to the recipe's 1,024 wide rows: the same final knobs as BATCH's own 1024/1 in another word order (and the base's --tp_parallel_launch=2, its own receipt), so the same command; the cap knobs' thin measurement is t5a (14 Dec 2026, one build of 846834ad)."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "f2dc6d56e5dd1ba4b2e90151018f1ad5306e93192020ecae1032e212b49f65c2"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "4ce2ed288cca7c2915f34b43eddf2386cefe11bd1b8469ddf86aee00a439000c",
+      "control_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "candidate_binary_sha256": "38106572efaed9c255f7e107af390f06ce8ec21b440bc946c04c906aa59a8251",
+      "source_commit": "846834ad319e9f1eb79068dd44105ed0c73dbe08",
+      "scope": "TP4_FITQ's focus=decode adds the decode-round cap at the thin route's 2,048 wide rows with one decode round between a prompt's chunks (--prefill_decode_rows=2048 --prefill_decode_rounds=1, serve), on top of the base's --tp_parallel_launch=2 (its own receipt). A cap equal to the wide rows never binds: the prompts keep their chunks and bits. Same-binary ABBA (t5a, 14 Dec 2026, one build of 846834ad, thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control on the split's balanced row): the 50K probe, the decoding stream, both cold 50K prompts' answers and solo equal in every arm; the decoding stream beside the prompts 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s; the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s."
+    }
+  ],
   "modifier_measurements": [],
   "schema1_envelope": {
     "source_commit": "0220d08b199daef4a7c71ed02a8169229506295a",
@@ -23456,6 +26325,21 @@
       "source_commit": "81ef9765e58070f3c24f223458d93bf61de581c9",
       "outputs_identical": false,
       "measured_loss": "PP5 with 6 rows: the 435-case golden corpus at noise against FP16 pools (dNLL +0.00029, standard error 0.00050); at 1M context +0.0044 nats a token over five documents (2.1 to 2.4 standard errors, about +0.4 % perplexity)"
+    },
+    "fitq_i5": {
+      "id": "TP4_FITQ exactness=fast with category=code: --fitq_decode_integer_sums=5 (P4f) on every code tuple",
+      "evidence_sha256": "45aed081def938c2bc80b1c5f494706f0823314a9e55c376386bb5da7da265a9",
+      "knobs": [
+        "--fitq_decode_integer_sums=5"
+      ],
+      "route": "GPU split TP4_FITQ, capture at 6 rows (fitq_v3 map, a 32,768-token context)",
+      "scope": "heldout_dev_v1's 1,385 cases (771 texts, 707,735 positions) captured with --capture_store=scores against its exact reference on the four CMPs: value 5 on the candidate build against value 0's archived capture (the control build; its 31 dev30 cases byte-identical to a later build's) and value 3's capture. Value 5's arithmetic gives a row the same bits at every row count of a call (qs18d: every 1..64..1 sweep, both widths), so the loss holds on every TP4_FITQ route of the set: draft, BATCH and focus sets change rows, not a row's sums. The set applies with category=code alone, from the release matrix's arm (L2, MIA end to end, 5 against 0 at c1 / c4 / c8, 14 Dec 2026): code +2.4 / +3.9 / +4.8 %, structured -1.1 / +1.0 / +1.0 %, prose -10.7 / -7.3 / -7.0 % (prose's draft acceptance 1.891 to 1.509 a step at c1, 1.912 to 1.494 at c4; code's and structured's the same).",
+      "phase": "v0.0.13's TP4_FITQ fast set, category=code alone (14 Dec 2026, the release matrix's arm)",
+      "control_binary_sha256": "ef0d41277643cd9b7b2e08a1a8e6c6528ae0f1d4295e911996f3ea82b4f79856",
+      "candidate_binary_sha256": "fb9209b8088b575ae67e4f2d857c25990ba40ecd576522c3d403d095f1c81da4",
+      "source_commit": "717200ca840e9b9097472a5b079a91329ddb8ea4",
+      "outputs_identical": false,
+      "measured_loss": "TP4_FITQ with 6 rows, heldout_dev_v1 paired against value 0: KL to the exact reference -0.000099 (95 % [-0.000387, +0.000213]), NLL -0.001600 (95 % [-0.002138, -0.001041]), top-1 +0.001 points (95 % [-0.038, +0.038])"
     }
   }
 }

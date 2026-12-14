@@ -55,6 +55,8 @@
 #define TC_MOE_RING_MOST_BLOCK_BYTES 65536   /* stages halve while a block's rings exceed this */
 #define TC_MOE_ACTIVATION_CHUNK 8            /* gate/up slice partials in flight at once in the activation */
 #define TC_MOE_LONG_ASSIGNMENTS 160          /* from here: long gate/up slices and one down slice */
+#define TC_MOE_LONG_SCALE_K 1280 /* a long gate/up scale group's columns */
+#define TC_MOE_LONG_SPLIT 2 /* its slices */
 #define TC_MOE_COMBINE_MOST_THREADS 1024
 #define TC_MOE_WARP 32
 #define TC_MOE_FULL_MASK 0xffffffffu
@@ -64,6 +66,9 @@
 #define TC_MOE_HALF_WARP 16                  /* a warp reduction's first butterfly distance */
 #define TC_MOE_LANE_VALUES 4                 /* a lane's values of an H128 block: lane + 32 i */
 #define TC_MOE_TRANSFORM_SCALE 0.08838834764831844055 /* 1/sqrt(128) rounded to FP64 */
+#define TC_MOE_TRANSFORM_SCALE_FLOAT \
+	0.0883883476f /* 1/sqrt(128) rounded to FP32 */
+#define TC_MOE_DOUBLE_SIGN_HIGH 0x80000000u /* FP64 sign, high word */
 #define TC_MOE_OPERAND_BLOCKS 2              /* H128 blocks a warp of an operand row */
 #define TC_MOE_OPERAND_PROJECTIONS 2         /* a pair's operand rows: gate and up */
 /* shared rows: a row's column sums at its up place (unused) */
@@ -530,16 +535,23 @@ tc_moe_fitq_row_scales(const void *matrix, int64_t inputs, int64_t outputs,
 }
 
 /* H128 of a warp's 128 values (lane holds lane + 32 i) in FP64: butterflies over the lanes, then over i, then the
- * scale 1/sqrt(128) rounded to FP64. */
+ * scale 1/sqrt(128) rounded to FP64. A lane level's upper lane takes other - v as other + (-v) and its lower lane
+ * v + other as other + v (IEEE subtraction, commutative addition): one unpredicated DADD with the own value's sign
+ * flipped on the upper lanes, the same results bit for bit (signed zeros and NaN included). */
 __device__ __forceinline__ void tc_moe_hadamard(double (&value)[TC_MOE_LANE_VALUES], int lane)
 {
 #pragma unroll
 	for (int distance = 1; distance < TC_MOE_WARP; distance <<= 1) {
-		const bool upper = (lane & distance) != 0;
+		const uint32_t sign_high =
+			(lane & distance) != 0 ? TC_MOE_DOUBLE_SIGN_HIGH : 0u;
 #pragma unroll
 		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
 			const double other = __shfl_xor_sync(TC_MOE_FULL_MASK, value[index], distance);
-			value[index] = upper ? __dsub_rn(other, value[index]) : __dadd_rn(value[index], other);
+			const double own = __hiloint2double(
+				(int)((uint32_t)__double2hiint(value[index]) ^
+				      sign_high),
+				__double2loint(value[index]));
+			value[index] = __dadd_rn(other, own);
 		}
 	}
 #pragma unroll
@@ -559,6 +571,122 @@ __device__ __forceinline__ void tc_moe_hadamard(double (&value)[TC_MOE_LANE_VALU
 #pragma unroll
 	for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
 		value[index] = __dmul_rn(value[index], TC_MOE_TRANSFORM_SCALE);
+}
+
+/* research (P8, 14 Dec 2026): tc_moe_hadamard of count transforms over an H128 block's two warps (halves),
+ * a lane's values lane + 32 (2 half + i): the lane butterflies and the i butterfly in each warp, then the 2-apart one
+ * through the block's exchange (half 0 v + other, half 1 other - v: tc_moe_hadamard's operands), then the scale; the
+ * same results bit for bit. One barrier of the block's two warps (TC_MOE_HALVES_BARRIER + block) for the count
+ * transforms; exchange: this call's own count x TC_MOE_HALVES_SLOTS doubles (a transform's) of the block's
+ * TC_MOE_HALVES_EXCHANGE (gate and up, then the value: another call takes others, so no barrier between them). */
+#define TC_MOE_HALF_VALUES 2 /* a lane's values of an H128 block's half */
+#define TC_MOE_HALVES_BARRIER 1
+#define TC_MOE_GATE_UP 2 /* the activation's first call: gate and up */
+#define TC_MOE_HALVES_SLOTS \
+	(EXL3_TC_HALVES_WARPS * TC_MOE_HALF_VALUES * TC_MOE_WARP)
+#define TC_MOE_HALVES_EXCHANGE ((TC_MOE_GATE_UP + 1) * TC_MOE_HALVES_SLOTS)
+template <int count>
+__device__ __forceinline__ void
+tc_moe_hadamard_halves(double (&value)[count][TC_MOE_HALF_VALUES], int lane,
+		       int half, int block, double *exchange)
+{
+#pragma unroll
+	for (int distance = 1; distance < TC_MOE_WARP; distance <<= 1) {
+		const uint32_t sign_high =
+			(lane & distance) != 0 ? TC_MOE_DOUBLE_SIGN_HIGH : 0u;
+#pragma unroll
+		for (int transform = 0; transform < count; transform++)
+#pragma unroll
+			for (int index = 0; index < TC_MOE_HALF_VALUES;
+			     index++) {
+				const double mine = value[transform][index];
+				const double other = __shfl_xor_sync(
+					TC_MOE_FULL_MASK, mine, distance);
+				const double own = __hiloint2double(
+					(int)((uint32_t)__double2hiint(mine) ^
+					      sign_high),
+					__double2loint(mine));
+				value[transform][index] = __dadd_rn(other, own);
+			}
+	}
+#pragma unroll
+	for (int transform = 0; transform < count; transform++) {
+		const double low = value[transform][0],
+			     high = value[transform][1];
+		value[transform][0] = __dadd_rn(low, high);
+		value[transform][1] = __dsub_rn(low, high);
+#pragma unroll
+		for (int index = 0; index < TC_MOE_HALF_VALUES; index++)
+			exchange[transform * TC_MOE_HALVES_SLOTS +
+				 (half * TC_MOE_HALF_VALUES + index) *
+					 TC_MOE_WARP +
+				 lane] = value[transform][index];
+	}
+	asm volatile("bar.sync %0, %1;" ::"r"(TC_MOE_HALVES_BARRIER + block),
+		     "n"(EXL3_TC_HALVES_WARPS * TC_MOE_WARP)
+		     : "memory");
+#pragma unroll
+	for (int transform = 0; transform < count; transform++)
+#pragma unroll
+		for (int index = 0; index < TC_MOE_HALF_VALUES; index++) {
+			const double other =
+				exchange[transform * TC_MOE_HALVES_SLOTS +
+					 ((half ^ 1) * TC_MOE_HALF_VALUES +
+					  index) *
+						 TC_MOE_WARP +
+					 lane];
+			value[transform][index] = __dmul_rn(
+				half == 0 ? __dadd_rn(value[transform][index],
+						      other) :
+					    __dsub_rn(other,
+						      value[transform][index]),
+				TC_MOE_TRANSFORM_SCALE);
+		}
+}
+
+/* block's exchange of tc_moe_hadamard_halves: a CTA's static shared doubles, row_blocks blocks of
+ * TC_MOE_HALVES_EXCHANGE (an instantiation of the halves entries alone) */
+template <int row_blocks>
+__device__ __forceinline__ double *tc_moe_halves_exchange(int block)
+{
+	__shared__ double exchange[row_blocks * TC_MOE_HALVES_EXCHANGE];
+	return exchange + block * TC_MOE_HALVES_EXCHANGE;
+}
+
+/* research (P1, the ported glue): tc_moe_hadamard in FP32 (TensorFold's FWHT 128: the lane butterflies, the lane's
+ * own, then 1/sqrt(128) rounded to FP32) */
+__device__ __forceinline__ void
+tc_moe_hadamard_float(float (&value)[TC_MOE_LANE_VALUES], int lane)
+{
+#pragma unroll
+	for (int distance = 1; distance < TC_MOE_WARP; distance <<= 1) {
+		const bool upper = (lane & distance) != 0;
+#pragma unroll
+		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+			const float other = __shfl_xor_sync(
+				TC_MOE_FULL_MASK, value[index], distance);
+			value[index] = upper ? __fsub_rn(other, value[index]) :
+					       __fadd_rn(value[index], other);
+		}
+	}
+#pragma unroll
+	for (int distance = 1; distance < TC_MOE_LANE_VALUES; distance <<= 1) {
+		float next[TC_MOE_LANE_VALUES];
+#pragma unroll
+		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+			const float other = value[index ^ distance];
+			next[index] = (index & distance) ?
+					      __fsub_rn(other, value[index]) :
+					      __fadd_rn(value[index], other);
+		}
+#pragma unroll
+		for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+			value[index] = next[index];
+	}
+#pragma unroll
+	for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+		value[index] =
+			__fmul_rn(value[index], TC_MOE_TRANSFORM_SCALE_FLOAT);
 }
 
 /* ---- B operands: FP16 hi and lo rows in MMA lane order, one 2^-e per (row, slice) ---- */
@@ -707,9 +835,11 @@ __device__ __forceinline__ void tc_moe_scan_pair(int first, int second, int &fir
  * block_peaks stay theirs alone and their code as built before the split entries. order: the products' k order
  * (tc_moe_store_bytes). shared_rows: a shared-row entry (tc_operands'), its own instantiation and block_peaks, and
  * I8X2's column sums: each slice's 254 S(hi) + S(lo) of the row's bytes (the integers the products' dp4a parts sum),
- * as int bits at the up place after the row's 2^-e (TC_MOE_COLUMN_SUMS_PLACE). */
+ * as int bits at the up place after the row's 2^-e (TC_MOE_COLUMN_SUMS_PLACE). integer_sums (research P2): unused
+ * here, the integer-sum operands' own instantiation (static block_peaks), so the other entries keep their code. */
 template <int scale_k, int split, int form = EXL3_TC_FORM_F16,
-	  int down_bits_x2 = 0, int order = EXL3_TC_FRAGMENT_ORDER, bool shared_rows = false>
+	  int down_bits_x2 = 0, int order = EXL3_TC_FRAGMENT_ORDER,
+	  bool shared_rows = false, bool integer_sums = false>
 __device__ __forceinline__ void
 tc_moe_operand_row(const __nv_bfloat16 *row, const __half *suh, int64_t pair,
 		   int projection, __half *halves, float *unscale)
@@ -743,7 +873,8 @@ tc_moe_operand_row(const __nv_bfloat16 *row, const __half *suh, int64_t pair,
 		double block[TC_MOE_LANE_VALUES];
 #pragma unroll
 		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
-			const int64_t column = first + lane + TC_MOE_WARP * index;
+			const int64_t column =
+				first + lane + TC_MOE_WARP * index;
 			block[index] =
 				__dmul_rn((double)__bfloat162float(row[column]),
 					  (double)__half2float(suh[column]));
@@ -831,6 +962,188 @@ tc_moe_operand_row(const __nv_bfloat16 *row, const __half *suh, int64_t pair,
 				__int_as_float(slice_totals[threadIdx.x]);
 	}
 	__syncthreads();
+}
+
+/* ---- 1b. a shared operand row over TC_MOE_SPREAD_PARTS CTAs (EXL3_TC_SHARED_ROWS_SPREAD) ----
+ * TC_MOE_SPREAD_THREADS threads a CTA, a warp an H128 block: 640 columns, two short slices of 320 or one long slice
+ * of 640, so each CTA's column sums and steps are its own; the scale group's peak (the row's short, two CTAs' long)
+ * across its CTAs by a barrier in module memory. tc_moe_operand_row's bytes, steps and column sums, bit for bit: the
+ * same values and block peaks, a peak's maximum in any order. The barrier: each (form, row, group) has an arrival
+ * count that only grows (a call adds the group's CTAs, a power of two, so it wraps whole) and two peak words, the
+ * call's by its epoch's parity (the count over the group's CTAs before the call); a CTA posts its peak (atomicMax of
+ * non-negative float bits, never NaN: fmaxf from 0), fences, arrives, and waits for the epoch's last arrival; the
+ * group's first CTA clears the other parity's word for the next call (the call that used it has finished). Zero at
+ * module load; one call at a time on a card's module (the workspace's rule). A CTA waits only for its row's CTAs,
+ * dispatched in block order around it (the scan look-back's forward-progress assumption). */
+#define TC_MOE_SPREAD_PARTS ((int)EXL3_TC_SPREAD_PARTS) /* CTAs a row */
+#define TC_MOE_SPREAD_THREADS \
+	((int)EXL3_TC_SPREAD_THREADS) /* 5 warps, an H128 block each */
+#define TC_MOE_SPREAD_COLUMNS (TC_MOE_HIDDEN / TC_MOE_SPREAD_PARTS)
+#define TC_MOE_SPREAD_MOST_ROWS \
+	((int)EXL3_TC_SPREAD_MOST_ROWS) /* the barrier's rows (larger calls: the row entries) */
+#define TC_MOE_SPREAD_MOST_GROUPS 4 /* a long row's scale groups */
+#define TC_MOE_SPREAD_SLOTS \
+	(TC_MOE_SPREAD_MOST_ROWS * TC_MOE_SPREAD_MOST_GROUPS)
+#define TC_MOE_SPREAD_FORMS \
+	2 /* short, long: their own counts (a call adds 8 or 2 a group) */
+#define TC_MOE_SPREAD_PARITIES 2
+__device__ unsigned int tc_moe_spread_arrivals[TC_MOE_SPREAD_FORMS]
+					      [TC_MOE_SPREAD_SLOTS];
+__device__ unsigned int tc_moe_spread_peaks[TC_MOE_SPREAD_FORMS]
+					   [TC_MOE_SPREAD_PARITIES]
+					   [TC_MOE_SPREAD_SLOTS];
+__device__ __forceinline__ unsigned int
+tc_moe_load_relaxed(const unsigned int *word)
+{
+	unsigned int value;
+	asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];"
+		     : "=r"(value)
+		     : "l"(word)
+		     : "memory");
+	return value;
+}
+__device__ __forceinline__ unsigned int
+tc_moe_load_acquire(const unsigned int *word)
+{
+	unsigned int value;
+	asm volatile("ld.acquire.gpu.global.u32 %0, [%1];"
+		     : "=r"(value)
+		     : "l"(word)
+		     : "memory");
+	return value;
+}
+/* A CTA's barrier (sync_threads 0), or the first sync_threads threads' alone on TC_MOE_ROLE_BARRIER (research I3b: a
+ * role of a product block's first warps while its others go on) */
+#define TC_MOE_ROLE_BARRIER 1
+template <int sync_threads> __device__ __forceinline__ void tc_moe_sync()
+{
+	if constexpr (sync_threads == 0)
+		__syncthreads();
+	else
+		asm volatile("bar.sync %0, %1;" ::"n"(TC_MOE_ROLE_BARRIER),
+			     "n"(sync_threads)
+			     : "memory");
+}
+/* The scale group's peak from each CTA's part_peak (thread 0's), for every thread of the CTA (sync_threads: of its
+ * first sync_threads, tc_moe_sync's). */
+template <int members, bool is_long, int sync_threads = 0>
+__device__ __forceinline__ float tc_moe_spread_peak(float part_peak, int slot,
+						    int member)
+{
+	__shared__ float group_peak;
+	if (threadIdx.x == 0) {
+		unsigned int *const arrivals =
+			&tc_moe_spread_arrivals[is_long][slot];
+		const unsigned int epoch =
+			tc_moe_load_relaxed(arrivals) / members;
+		unsigned int *const peak =
+			&tc_moe_spread_peaks[is_long][epoch & 1u][slot];
+		atomicMax(peak, __float_as_uint(part_peak));
+		__threadfence();
+		atomicAdd(arrivals, 1u);
+		const unsigned int last = (epoch + 1u) * members;
+		while ((int)(tc_moe_load_acquire(arrivals) - last) < 0) {
+		}
+		group_peak = __uint_as_float(tc_moe_load_relaxed(peak));
+		if (member == 0)
+			tc_moe_spread_peaks[is_long][(epoch + 1u) & 1u][slot] =
+				0u;
+	}
+	tc_moe_sync<sync_threads>();
+	return group_peak;
+}
+template <int scale_k, int split, int form, int order, int sync_threads = 0>
+__device__ __forceinline__ void
+tc_moe_operand_part(const __nv_bfloat16 *row, const __half *suh, int64_t pair,
+		    int row_index, int part, __half *halves, float *unscale)
+{
+	constexpr int warps = TC_MOE_SPREAD_THREADS / TC_MOE_WARP,
+		      members = scale_k / TC_MOE_SPREAD_COLUMNS,
+		      groups = TC_MOE_HIDDEN / scale_k,
+		      slice_columns = scale_k / split,
+		      part_slices = TC_MOE_SPREAD_COLUMNS / slice_columns,
+		      slices = groups * split;
+	static_assert(
+		warps * TC_MOE_TRANSFORM == TC_MOE_SPREAD_COLUMNS &&
+			scale_k % TC_MOE_SPREAD_COLUMNS == 0 &&
+			TC_MOE_SPREAD_COLUMNS % slice_columns == 0 &&
+			slice_columns >= TC_MOE_TRANSFORM &&
+			groups <= TC_MOE_SPREAD_MOST_GROUPS &&
+			form == EXL3_TC_FORM_I8X2,
+		"a CTA: whole slices of one scale group, a warp an H128 block in at most two slices");
+	__shared__ float block_peaks[warps];
+	__shared__ int slice_totals[part_slices];
+	const int lane = threadIdx.x & TC_MOE_LANE_MASK,
+		  warp = threadIdx.x >> TC_MOE_WARP_SHIFT;
+	const int first =
+		part * TC_MOE_SPREAD_COLUMNS + warp * TC_MOE_TRANSFORM;
+	const int part_slice = part * part_slices,
+		  first_slice = first / slice_columns - part_slice;
+	if (threadIdx.x < part_slices)
+		slice_totals[threadIdx.x] = 0;
+	float value[TC_MOE_LANE_VALUES];
+	{
+		double block[TC_MOE_LANE_VALUES];
+#pragma unroll
+		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+			const int column = first + lane + TC_MOE_WARP * index;
+			block[index] =
+				__dmul_rn((double)__bfloat162float(row[column]),
+					  (double)__half2float(suh[column]));
+		}
+		tc_moe_hadamard(block, lane);
+#pragma unroll
+		for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+			value[index] = __double2float_rn(block[index]);
+	}
+	const float peak = tc_moe_warp_peak(value);
+	if (lane == 0)
+		block_peaks[warp] = peak;
+	tc_moe_sync<sync_threads>();
+	float part_peak = 0.0f;
+#pragma unroll
+	for (int other = 0; other < warps; other++)
+		part_peak = fmaxf(part_peak, block_peaks[other]);
+	const float group_peak =
+		tc_moe_spread_peak<members, (groups > 1), sync_threads>(
+			part_peak, row_index * groups + part / members,
+			part % members);
+	__half *const high = halves + pair * TC_MOE_OPERAND_PROJECTIONS *
+					      TC_MOE_HI_LO_ROWS * TC_MOE_HIDDEN;
+	int combined[TC_MOE_LANE_VALUES];
+	tc_moe_store_bytes<form, order>(value, lane, first,
+					tc_moe_int8_inverse(group_peak), high,
+					high + TC_MOE_HIDDEN, combined);
+	int parts[TC_MOE_WARP_SLICES] = { 0, 0 };
+#pragma unroll
+	for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+		const bool later =
+			(first + lane + TC_MOE_WARP * index) / slice_columns -
+				part_slice !=
+			first_slice;
+		parts[0] += later ? 0 : combined[index];
+		parts[1] += later ? combined[index] : 0;
+	}
+	const int first_total = __reduce_add_sync(TC_MOE_FULL_MASK, parts[0]),
+		  second_total = __reduce_add_sync(TC_MOE_FULL_MASK, parts[1]);
+	if (lane == 0) {
+		atomicAdd(&slice_totals[first_slice], first_total);
+		if ((first + TC_MOE_TRANSFORM - 1) / slice_columns -
+			    part_slice !=
+		    first_slice)
+			atomicAdd(&slice_totals[first_slice + 1], second_total);
+	}
+	tc_moe_sync<sync_threads>();
+	if (threadIdx.x < part_slices) {
+		unscale[pair * TC_MOE_OPERAND_PROJECTIONS * slices +
+			part_slice + threadIdx.x] =
+			tc_moe_int8_step<form>(group_peak);
+		unscale[(pair * TC_MOE_OPERAND_PROJECTIONS +
+			 TC_MOE_COLUMN_SUMS_PLACE) *
+				slices +
+			part_slice + threadIdx.x] =
+			__int_as_float(slice_totals[threadIdx.x]);
+	}
 }
 
 /* ---- 3 and 5: the lane-tile products ---- */
@@ -1700,6 +2013,172 @@ tc_moe_item(const struct tc_moe_products &p, int projection_index, int slice,
 /* the least share of the warps the items fill with that many slices an item (tc_products') */
 #define TC_MOE_LANE_FILL_NUMERATOR 4
 #define TC_MOE_LANE_FILL_DENOMINATOR 5
+/* integer sums (research P2, tc_moe_lane_item's integer_sums): REDUCED, one int64 an output and scale group by
+ * reductions of every slice's; PLAIN (P2-s4), a lean item's TC_MOE_LANE_ITEM_SLICES slices summed in its registers (the
+ * int32 sums run on across them: 4 slices of 320 k at most 4 x 320 x 128 x 127 in magnitude) and one int64 an output
+ * an item by a plain store at the item's first slice's place (8 bytes over its first two slices' floats); the down's
+ * (L5, EXL3_TC_LEAN_INTEGER_DOWN) every slice of the intermediate an item (2 short, 1 long: at most 640 x 127 x 128),
+ * one int64 an output over the down partials' two slices */
+#define TC_MOE_INTEGER_REDUCED 1
+#define TC_MOE_INTEGER_PLAIN 2
+/* research (P2 quad, 13 Dec 2026): PLAIN's four items of an output set (its slices 0-3, 4-7, 8-11, 12-15) in the four
+ * warps of a block quarter (tc_products' slice digit first), each its int64 sums to shared memory, the quarter's
+ * first warp adding the four and storing one at slice 0: the same integer, a quarter of the stores; the activation
+ * reads one (plain_items 1) */
+#define TC_MOE_INTEGER_QUAD 3
+/* research (P2 quad spread, 13 Dec 2026): the quad with each warp of the quarter finishing a quarter of its outputs
+ * (slot % TC_MOE_QUAD_WARPS its rank): its own sums of them and their places kept in registers, the other three
+ * warps' sums from shared memory (no places: 24 KiB a block, two blocks under the 64 KiB carveout); the same integer,
+ * the same stores spread over the quarter */
+#define TC_MOE_INTEGER_QUAD_SPREAD 4
+/* research (I11, 13 Dec 2026): the quad of one-slice items, under 4 rows (where P2's fill rule would halve its items):
+ * a block quarter's four warps each one slice of an output set's quarter (slices 4 q to 4 q + 3), the quarter's first
+ * warp adding the four and storing one int64 at slice 4 q: PLAIN's four planes (its activation's), the same integer */
+#define TC_MOE_INTEGER_QUAD_ONE 5
+#define TC_MOE_QUAD_WARPS 4
+/* a lane's finished outputs of a lean item: groups x columns x lean pairs x halves (one n8 group of 8 pairs, two of
+ * 4) */
+#define TC_MOE_QUAD_SLOTS 16
+/* the spread quad's slots a warp (its spread_places' four -1) */
+#define TC_MOE_QUAD_WARP_SLOTS 4
+__host__ __device__ constexpr bool tc_moe_plain(int integer_sums)
+{
+	return integer_sums == TC_MOE_INTEGER_PLAIN ||
+	       integer_sums == TC_MOE_INTEGER_QUAD ||
+	       integer_sums == TC_MOE_INTEGER_QUAD_SPREAD ||
+	       integer_sums == TC_MOE_INTEGER_QUAD_ONE;
+}
+/* the quad's forms: an output set's four items in a block quarter, one int64 an output stored */
+__host__ __device__ constexpr bool tc_moe_quad(int integer_sums)
+{
+	return integer_sums == TC_MOE_INTEGER_QUAD ||
+	       integer_sums == TC_MOE_INTEGER_QUAD_SPREAD ||
+	       integer_sums == TC_MOE_INTEGER_QUAD_ONE;
+}
+/* the quad's int64 sums of each warp and the places of each quarter's first warp (-1: none): one copy a block for
+ * both of a kernel's lane items (one n8 group, two) */
+static __shared__ long long tc_moe_quad_sums[TC_MOE_LANE_THREADS / TC_MOE_WARP]
+					    [TC_MOE_QUAD_SLOTS][TC_MOE_WARP];
+static __shared__ int tc_moe_quad_places[TC_MOE_LANE_THREADS / TC_MOE_WARP /
+					 TC_MOE_QUAD_WARPS][TC_MOE_QUAD_SLOTS]
+					[TC_MOE_WARP];
+/* the spread quad's int64 sums of each quarter's slots from the three warps not finishing them (in rank order) */
+static __shared__ long long
+	tc_moe_quad_spread_sums[TC_MOE_LANE_THREADS / TC_MOE_WARP /
+				TC_MOE_QUAD_WARPS][TC_MOE_QUAD_SLOTS]
+			       [TC_MOE_QUAD_WARPS - 1][TC_MOE_WARP];
+/* a block quarter's named barrier (barrier 0 is __syncthreads'): all its warps arrive */
+__device__ __forceinline__ void tc_moe_quad_barrier(int quarter)
+{
+	asm volatile("bar.sync %0, %1;" ::"r"(1 + quarter),
+		     "r"(TC_MOE_QUAD_WARPS * TC_MOE_WARP)
+		     : "memory");
+}
+/* research (P4, 13 Dec 2026, the TensorFold port's down store; tc_moe_lane_item's down_store): PLAIN, each lane's
+ * float2 of its finished outputs; STAGED (_ds), a lean down item's finished outputs into its warp's
+ * tc_moe_down_stash in the stretch's [row][tile][output] order, then stored in whole 16-byte stores (a row's outputs
+ * of a tile contiguous): the same values; SUM_FLOAT (_df) and SUM_BF16 (_db), the short down's two slices an item,
+ * the first slice's outputs kept in the stash and the second's added to them in FP64 (the combine's order), rounded
+ * once to FP32 or bf16 and stored staged at the first slice's place: one value a route output (the one-slice
+ * combines _s1 and _s1_b) */
+#define TC_DOWN_STORE_PLAIN 0
+#define TC_DOWN_STORE_STAGED 1
+#define TC_DOWN_STORE_SUM_FLOAT 2
+#define TC_DOWN_STORE_SUM_BF16 3
+#define TC_MOE_DOWN_STASH_VALUES \
+	(TC_MOE_QUAD_SLOTS * TC_MOE_WARP) /* a lane item's finished outputs */
+#define TC_MOE_DOWN_STASH_TILES 8 /* a lane item's output tiles (lane / 4) */
+#define TC_MOE_DOWN_STORE_VALUES 4 /* the outputs of a 16-byte store (FP32) */
+#define TC_MOE_DOWN_STASH_ALIGNMENT 16 /* its 16-byte loads */
+#define TC_MOE_BFLOAT16_SHIFT \
+	16 /* a bf16's bits: the high half of its FP32's */
+#define TC_MOE_BFLOAT16_HIGH 0xffff0000u /* the high half's bits */
+static __shared__ __align__(TC_MOE_DOWN_STASH_ALIGNMENT)
+float tc_moe_down_stash[TC_MOE_LANE_THREADS / TC_MOE_WARP]
+		       [TC_MOE_DOWN_STASH_VALUES];
+/* a lane's two finished outputs (offset and offset + 1 of the stretch's row) into its warp's stash: STAGED and a
+ * pair's first slice as they are, its second slice added to the first's in FP64 and rounded once (SUM_BF16: the FP32
+ * of the bf16 value) */
+template <int pairs, int down_store>
+__device__ __forceinline__ void
+tc_moe_down_stage(float *stash, int row, int offset, bool first_slice,
+		  const float (&finished)[TC_MOE_OUTPUT_HALVES])
+{
+	constexpr int tile_values = TC_MOE_OUTPUT_HALVES * pairs;
+	float *const place =
+		stash +
+		(row * TC_MOE_DOWN_STASH_TILES + offset / TC_MOE_TILE) *
+			tile_values +
+		offset % TC_MOE_TILE;
+#pragma unroll
+	for (int half = 0; half < TC_MOE_OUTPUT_HALVES; half++) {
+		if (down_store == TC_DOWN_STORE_STAGED || first_slice) {
+			place[half] = finished[half];
+			continue;
+		}
+		const double sum =
+			__dadd_rn((double)place[half], (double)finished[half]);
+		place[half] = down_store == TC_DOWN_STORE_SUM_FLOAT ?
+				      __double2float_rn(sum) :
+				      __bfloat162float(__double2bfloat16(sum));
+	}
+}
+/* research P7 (KEEP, the down's staged stores and the quad spread's sums): the stores' L2 cache policy */
+__device__ __forceinline__ uint64_t tc_moe_evict_last_policy()
+{
+	uint64_t policy;
+	asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;"
+	    : "=l"(policy));
+	return policy;
+}
+/* a stretch's staged outputs of its job's rows, four a lane a turn: FP32 by 16-byte stores at the place given (keep:
+ * with an L2 evict-last policy, research P7), or (SUM_BF16) bf16 by 8-byte stores there (the one-slice combine
+ * _s1_b's) */
+template <int pairs, int down_store, bool keep = false>
+__device__ __forceinline__ void
+tc_moe_down_store(const float *stash, float *output, int row_of, int rows,
+		  int64_t output_stride, int stretch_first, int lane)
+{
+	constexpr int tile_values = TC_MOE_OUTPUT_HALVES * pairs,
+		      row_values = TC_MOE_DOWN_STASH_TILES * tile_values;
+#pragma unroll
+	for (int turn = 0;
+	     turn <
+	     TC_MOE_DOWN_STASH_VALUES / TC_MOE_DOWN_STORE_VALUES / TC_MOE_WARP;
+	     turn++) {
+		const int first = (turn * TC_MOE_WARP + lane) *
+				  TC_MOE_DOWN_STORE_VALUES,
+			  row = first / row_values, within = first % row_values;
+		const int64_t assignment =
+			__shfl_sync(TC_MOE_FULL_MASK, row_of, row);
+		if (row >= rows)
+			continue;
+		const int64_t place = assignment * output_stride +
+				      stretch_first +
+				      within / tile_values * TC_MOE_TILE +
+				      within % tile_values;
+		const float4 values = *(const float4 *)(stash + first);
+		if constexpr (down_store == TC_DOWN_STORE_SUM_BF16)
+			*(uint2 *)((uint16_t *)output + place) = make_uint2(
+				__float_as_uint(values.x) >>
+						TC_MOE_BFLOAT16_SHIFT |
+					(__float_as_uint(values.y) &
+					 TC_MOE_BFLOAT16_HIGH),
+				__float_as_uint(values.z) >>
+						TC_MOE_BFLOAT16_SHIFT |
+					(__float_as_uint(values.w) &
+					 TC_MOE_BFLOAT16_HIGH));
+		else if constexpr (keep)
+			asm volatile(
+				"st.global.L2::cache_hint.v4.f32 [%0], {%1, %2, %3, %4}, %5;" ::
+					"l"(output + place),
+				"f"(values.x), "f"(values.y), "f"(values.z),
+				"f"(values.w), "l"(tc_moe_evict_last_policy())
+				: "memory");
+		else
+			*(float4 *)(output + place) = values;
+	}
+}
 #define TC_MOE_LEAN_LANES \
 	2 /* lean items: a hi lane and its lo partner, each finishing every second pair */
 /* a stretch of `pairs` pairs (steps 8 j to 8 (j + pairs) - 1 of its first j): its windows lie in its tile's words
@@ -1768,6 +2247,152 @@ tc_moe_lane_value_at(const uint32_t (&words)[registers], int step)
 								   TC_MOE_FITQ_PHASE_3);
 	return (hash & TC_MOE_FITQ_SYAV_MASK) * TC_MOE_FITQ_SYAV_SPREAD + hash;
 }
+/* research (idea 2 loads, 13 Dec 2026), tc_moe_lane_item's load_form: the lane stream's words by __ldg (LDG) or past
+ * L1 (ld.global.nc.L1::no_allocate: each weight word read once); PREFETCH also each pass's pass after next to L2 at
+ * its start, DOUBLE the whole next pass into a second register set at its start, SLICE_PREFETCH PF2's L2 prefetch of a
+ * slice's passes from TC_MOE_LANE_PREFETCH_FIRST at its start (not K3); past L1 too, EVICT_FIRST with an L2 evict-first
+ * policy (I2c: the B rows, partials and the next nodes' inputs kept), SECTOR with a 256-byte L2 fetch (I9), and
+ * EVICT_SECTOR both; PREFETCH_NEAR and PREFETCH_FAR PREFETCH's L2 prefetch of the next pass and of the pass four on
+ * (I12's distances, 13 Dec 2026). The same words, MMAs and sums: the same bits */
+#define TC_MOE_LOAD_LDG 0
+#define TC_MOE_LOAD_NO_ALLOCATE 1
+#define TC_MOE_LOAD_PREFETCH 2
+#define TC_MOE_LOAD_DOUBLE 3
+#define TC_MOE_LOAD_SLICE_PREFETCH 4
+#define TC_MOE_LOAD_EVICT_FIRST 5
+#define TC_MOE_LOAD_SECTOR 6
+#define TC_MOE_LOAD_EVICT_SECTOR 7
+#define TC_MOE_LOAD_PREFETCH_NEAR 8
+#define TC_MOE_LOAD_PREFETCH_FAR 9
+/* research diagnostic (13 Dec 2026, ncu13: our r64 gate/up writes 3 % of DRAM's peak all the launch long, theirs 0):
+ * NO_STORE, the LDG loads and the plain (and the quad spread's) sums' stores only where the int64 is
+ * TC_MOE_NO_STORE_KEY (never in practice: the sums stay live, the stores go); wrong outputs, a speed bound of a
+ * write-free gate/up, never a form */
+#define TC_MOE_LOAD_NO_STORE 10
+#define TC_MOE_NO_STORE_KEY (-0x7fffffffffffff0bLL)
+/* research (_sg, 13 Dec 2026: our plain sums' stores are generic ST.E.64): GLOBAL_STORE, the LDG loads and
+ * the plain sums' stores as explicit global stores past L1 (st.global.cg, STG.E.64: no generic address check), the
+ * same values to the same places */
+#define TC_MOE_LOAD_GLOBAL_STORE 11
+/* research (3a, 13 Dec 2026: the store stream, not its bytes): WIDE_STORE, the LDG loads and each
+ * lane's two halves of an output pair (outputs 4 m + 2 q and the next: adjacent int64) as one 16-byte store past L1
+ * (st.global.cg v2.u64): half the store instructions, each a whole 32-byte sector with its lo partner's; the same
+ * values to the same places */
+#define TC_MOE_LOAD_WIDE_STORE 12
+/* research (P7, 13 Dec 2026: the exact lever before P6, the gate/up's int64 sums and the down's partials
+ * kept in L2 for their readers, the activation and the combine): KEEP, LDG's loads with the quad spread's sums' and
+ * the down's staged stores under an L2 evict-last policy; the same values to the same places */
+#define TC_MOE_LOAD_KEEP 13
+/* the load forms that read the lane stream by __ldg */
+__host__ __device__ constexpr bool tc_moe_ldg_form(int load_form)
+{
+	return load_form == TC_MOE_LOAD_LDG ||
+	       load_form == TC_MOE_LOAD_NO_STORE ||
+	       load_form == TC_MOE_LOAD_GLOBAL_STORE ||
+	       load_form == TC_MOE_LOAD_WIDE_STORE ||
+	       load_form == TC_MOE_LOAD_KEEP;
+}
+#define TC_MOE_LOAD_PREFETCH_AHEAD \
+	2 /* PREFETCH: the passes ahead of the one starting */
+#define TC_MOE_LOAD_PREFETCH_NEAR_AHEAD 1
+#define TC_MOE_LOAD_PREFETCH_FAR_AHEAD 4
+/* the L2 prefetch's passes ahead of a load form (0: none) */
+__host__ __device__ constexpr int tc_moe_prefetch_ahead(int load_form)
+{
+	return load_form == TC_MOE_LOAD_PREFETCH ?
+		       TC_MOE_LOAD_PREFETCH_AHEAD :
+	       load_form == TC_MOE_LOAD_PREFETCH_NEAR ?
+		       TC_MOE_LOAD_PREFETCH_NEAR_AHEAD :
+	       load_form == TC_MOE_LOAD_PREFETCH_FAR ?
+		       TC_MOE_LOAD_PREFETCH_FAR_AHEAD :
+		       0;
+}
+#define TC_MOE_LANE_PREFETCH_FIRST \
+	2 /* SLICE_PREFETCH: a slice's first pass its start prefetches to L2 */
+/* the EVICT forms' L2 cache policy (the same instruction each load: the compiler keeps one) */
+__device__ __forceinline__ uint64_t tc_moe_evict_first_policy()
+{
+	uint64_t policy;
+	asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;"
+	    : "=l"(policy));
+	return policy;
+}
+template <int load_form>
+__device__ __forceinline__ uint4 tc_moe_stream_load4(const uint32_t *from)
+{
+	uint4 loaded;
+	if constexpr (tc_moe_ldg_form(load_form))
+		loaded = __ldg((const uint4 *)from);
+	else if constexpr (load_form == TC_MOE_LOAD_EVICT_FIRST)
+		asm("ld.global.nc.L1::no_allocate.L2::cache_hint.v4.u32 {%0, %1, %2, %3}, [%4], %5;"
+		    : "=r"(loaded.x), "=r"(loaded.y), "=r"(loaded.z),
+		      "=r"(loaded.w)
+		    : "l"(from), "l"(tc_moe_evict_first_policy()));
+	else if constexpr (load_form == TC_MOE_LOAD_SECTOR)
+		asm("ld.global.nc.L1::no_allocate.L2::256B.v4.u32 {%0, %1, %2, %3}, [%4];"
+		    : "=r"(loaded.x), "=r"(loaded.y), "=r"(loaded.z),
+		      "=r"(loaded.w)
+		    : "l"(from));
+	else if constexpr (load_form == TC_MOE_LOAD_EVICT_SECTOR)
+		asm("ld.global.nc.L1::no_allocate.L2::cache_hint.L2::256B.v4.u32 {%0, %1, %2, %3}, [%4], %5;"
+		    : "=r"(loaded.x), "=r"(loaded.y), "=r"(loaded.z),
+		      "=r"(loaded.w)
+		    : "l"(from), "l"(tc_moe_evict_first_policy()));
+	else
+		asm("ld.global.nc.L1::no_allocate.v4.u32 {%0, %1, %2, %3}, [%4];"
+		    : "=r"(loaded.x), "=r"(loaded.y), "=r"(loaded.z),
+		      "=r"(loaded.w)
+		    : "l"(from));
+	return loaded;
+}
+template <int load_form>
+__device__ __forceinline__ uint2 tc_moe_stream_load2(const uint32_t *from)
+{
+	uint2 loaded;
+	if constexpr (tc_moe_ldg_form(load_form))
+		loaded = __ldg((const uint2 *)from);
+	else if constexpr (load_form == TC_MOE_LOAD_EVICT_FIRST)
+		asm("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0, %1}, [%2], %3;"
+		    : "=r"(loaded.x), "=r"(loaded.y)
+		    : "l"(from), "l"(tc_moe_evict_first_policy()));
+	else if constexpr (load_form == TC_MOE_LOAD_SECTOR)
+		asm("ld.global.nc.L1::no_allocate.L2::256B.v2.u32 {%0, %1}, [%2];"
+		    : "=r"(loaded.x), "=r"(loaded.y)
+		    : "l"(from));
+	else if constexpr (load_form == TC_MOE_LOAD_EVICT_SECTOR)
+		asm("ld.global.nc.L1::no_allocate.L2::cache_hint.L2::256B.v2.u32 {%0, %1}, [%2], %3;"
+		    : "=r"(loaded.x), "=r"(loaded.y)
+		    : "l"(from), "l"(tc_moe_evict_first_policy()));
+	else
+		asm("ld.global.nc.L1::no_allocate.v2.u32 {%0, %1}, [%2];"
+		    : "=r"(loaded.x), "=r"(loaded.y)
+		    : "l"(from));
+	return loaded;
+}
+template <int load_form>
+__device__ __forceinline__ uint32_t tc_moe_stream_load1(const uint32_t *from)
+{
+	uint32_t loaded;
+	if constexpr (tc_moe_ldg_form(load_form))
+		loaded = __ldg(from);
+	else if constexpr (load_form == TC_MOE_LOAD_EVICT_FIRST)
+		asm("ld.global.nc.L1::no_allocate.L2::cache_hint.u32 %0, [%1], %2;"
+		    : "=r"(loaded)
+		    : "l"(from), "l"(tc_moe_evict_first_policy()));
+	else if constexpr (load_form == TC_MOE_LOAD_SECTOR)
+		asm("ld.global.nc.L1::no_allocate.L2::256B.u32 %0, [%1];"
+		    : "=r"(loaded)
+		    : "l"(from));
+	else if constexpr (load_form == TC_MOE_LOAD_EVICT_SECTOR)
+		asm("ld.global.nc.L1::no_allocate.L2::cache_hint.L2::256B.u32 %0, [%1], %2;"
+		    : "=r"(loaded)
+		    : "l"(from), "l"(tc_moe_evict_first_policy()));
+	else
+		asm("ld.global.nc.L1::no_allocate.u32 %0, [%1];"
+		    : "=r"(loaded)
+		    : "l"(from));
+	return loaded;
+}
 __device__ __forceinline__ void
 tc_moe_imma_k32(const uint32_t (&a)[TC_MOE_FRAGMENT_WORDS], uint32_t b0,
 		uint32_t b1, int (&d)[TC_MOE_MMA_RESULTS])
@@ -1817,7 +2442,8 @@ tc_moe_operand_place(int64_t assignment, int projections, int projection_index)
 template <int groups, int k_steps, int bits_x2,
 	  int pairs = TC_MOE_LANE_OUTPUT_PAIRS, bool stream = false,
 	  bool rolled = false, int shared_pairs = 0, bool pointer_passes = false,
-	  bool lean_items = false, int lane_slices = 1>
+	  bool lean_items = false, int lane_slices = 1, int integer_sums = 0,
+	  int load_form = TC_MOE_LOAD_LDG, int down_store = TC_DOWN_STORE_PLAIN>
 __device__ __forceinline__ void
 tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 		 int slice, int row_of, int rows, const uint16_t *trellis,
@@ -1827,6 +2453,8 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 	constexpr int slots = rolled ? TC_MOE_LANE_THREADS / TC_MOE_WARP : 1;
 	__shared__ struct tc_moe_item_state item_states[slots];
 	__shared__ int item_rows[slots][TC_MOE_WARP];
+	constexpr bool quad_items = tc_moe_quad(integer_sums),
+		       quad_spread = integer_sums == TC_MOE_INTEGER_QUAD_SPREAD;
 	if constexpr (rolled) {
 		const int warp = threadIdx.x >> TC_MOE_WARP_SHIFT;
 		__syncwarp();
@@ -1845,6 +2473,46 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 		      "lean items: the pointer passes' lane stream");
 	static_assert(lane_slices == 1 || (lean_items && rolled),
 		      "slices an item: the lean items' rolled state");
+	static_assert(
+		down_store == TC_DOWN_STORE_PLAIN ||
+			(lean_items && rolled && integer_sums == 0 &&
+			 (down_store == TC_DOWN_STORE_STAGED ||
+			  lane_slices == (int)EXL3_TC_DOWN_SLICES)),
+		"the down stores (research P4): the lean down items; the sums two slices an item");
+	static_assert(
+		load_form != TC_MOE_LOAD_KEEP ||
+			(lean_items && rolled &&
+			 (integer_sums == TC_MOE_INTEGER_QUAD_SPREAD ||
+			  (integer_sums == 0 &&
+			   down_store == TC_DOWN_STORE_STAGED))),
+		"KEEP (research P7): the quad spread's sums, the down's staged stores");
+	static_assert(
+		!integer_sums || (lean_items && (shared_pairs != 0 ||
+						 tc_moe_plain(integer_sums))),
+		"integer sums: the shared rows' lean gate/up items, the lean down items' plain");
+	static_assert(
+		!quad_items ||
+			(lane_slices ==
+				 (integer_sums == TC_MOE_INTEGER_QUAD_ONE ?
+					  1 :
+					  TC_MOE_LANE_ITEM_SLICES) &&
+			 EXL3_TC_GATE_UP_SLICES / TC_MOE_LANE_ITEM_SLICES ==
+				 TC_MOE_QUAD_WARPS &&
+			 TC_MOE_LANE_THREADS / TC_MOE_WARP %
+					 TC_MOE_QUAD_WARPS ==
+				 0),
+		"the quad: the short gate/up's four-slice items (one-slice: I11's), an output set's four in a block "
+		"quarter");
+	static_assert(
+		!tc_moe_plain(integer_sums) ||
+			lane_slices == TC_MOE_LANE_ITEM_SLICES ||
+			(integer_sums == TC_MOE_INTEGER_QUAD_ONE &&
+			 lane_slices == 1) ||
+			(lane_slices == TC_MOE_LONG_SPLIT &&
+			 k_steps * TC_MOE_TILE * TC_MOE_LONG_SPLIT ==
+				 TC_MOE_LONG_SCALE_K) ||
+			shared_pairs == 0,
+		"plain integer sums: the short gate/up's four-slice items, the long's scale groups, the down's slices");
 	constexpr int passes = k_steps / TC_MOE_LANE_PASS_STEPS;
 	constexpr int tile_words = TC_MOE_RING_WORDS_A_BITS_X2 * bits_x2,
 		      span = tc_moe_lane_span(pairs, bits_x2);
@@ -1921,13 +2589,15 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 		uint32_t *const into =
 			words + (stream ? 0 : 1) + load_words * index;
 		if constexpr (load_words == TC_MOE_LANE_WIDE_LOAD) {
-			const uint4 loaded = __ldg((const uint4 *)from);
+			const uint4 loaded =
+				tc_moe_stream_load4<load_form>(from);
 			into[TC_MOE_X] = loaded.x;
 			into[TC_MOE_Y] = loaded.y;
 			into[TC_MOE_Z] = loaded.z;
 			into[TC_MOE_W] = loaded.w;
 		} else {
-			const uint2 loaded = __ldg((const uint2 *)from);
+			const uint2 loaded =
+				tc_moe_stream_load2<load_form>(from);
 			into[0] = loaded.x;
 			into[1] = loaded.y;
 		}
@@ -1936,7 +2606,8 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 		if constexpr (!stream)
 			words[0] = __ldg(before + pass * pass_words);
 		else if constexpr (!whole)
-			words[span] = __ldg(stream_at(pass, after));
+			words[span] = tc_moe_stream_load1<load_form>(
+				stream_at(pass, after));
 	};
 	const auto load_b = [&](int pass, uint4(&into)[groups]) {
 #pragma unroll
@@ -2043,6 +2714,35 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 	(void)slice_follows;
 	/* lane_slices: a slice a turn, its last pass loading the next slice's first */
 	for (;;) {
+		if constexpr (pointer_passes &&
+			      load_form == TC_MOE_LOAD_SLICE_PREFETCH &&
+			      TC_MOE_LANE_PREFETCH_FIRST < passes &&
+			      bits_x2 != EXL3_BITS_X2_K3 &&
+			      (shared_pairs != 0 || lane_slices == 1)) {
+			/* research PF2 (SLICE_PREFETCH): at a slice's start, its passes from TC_MOE_LANE_PREFETCH_FIRST
+			 * on to L2 (the first ones are the register pipeline's), a 128-byte line a lane in turn: a
+			 * pass's block of the column group is the warp's 32 tiles' words in a row (tile_words lines);
+			 * no register held, the same loads and MMAs. Not K3 (12-72 bytes spilled at 128 registers) */
+			constexpr int pass_lines = tile_words,
+				      lines = (passes -
+					       TC_MOE_LANE_PREFETCH_FIRST) *
+					      pass_lines;
+			const char *const block =
+				(const char *)(pass_lane -
+					       lane * EXL3_TC_LANE_CHUNK_WORDS);
+#pragma unroll
+			for (int round = 0; round < lines; round += TC_MOE_WARP)
+				if (round + lane < lines)
+					asm volatile("prefetch.global.L2 [%0];" ::"l"(
+						block +
+						((round + lane) / pass_lines +
+						 TC_MOE_LANE_PREFETCH_FIRST) *
+							pass_words *
+							(int64_t)sizeof(
+								uint32_t) +
+						(round + lane) % pass_lines *
+							TC_MOE_PREFETCH_LINE_BYTES));
+		}
 		if constexpr (pointer_passes) {
 			const auto lane_place = [](int place) {
 				return place / EXL3_TC_LANE_CHUNK_WORDS *
@@ -2050,6 +2750,9 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 					       EXL3_TC_LANE_CHUNK_WORDS +
 				       place % EXL3_TC_LANE_CHUNK_WORDS;
 			};
+			/* load_form PREFETCH: the slice's pass running (its passes after next prefetched) */
+			int pass_index = 0;
+			(void)pass_index;
 			/* a pass on B buffer buffer_tag's, the next pass's words and B loading behind its reads;
 			 * the last pass (next false) loads its own again */
 			const auto pointer_pass = [&](auto buffer_tag,
@@ -2062,63 +2765,150 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 					pass_lane + (next ? pass_words : 0);
 				const int b_step =
 					next ? TC_MOE_LANE_PASS_STEPS : 0;
+				constexpr int prefetch_ahead =
+					tc_moe_prefetch_ahead(load_form);
+				if constexpr (prefetch_ahead != 0) {
+					/* the block of the column group prefetch_ahead passes on (PREFETCH: the pass
+					 * after next) to L2, a line a lane: line `lane` at the block's start + lane x
+					 * 128 bytes, the block at the lane's words less its chunk */
+					static_assert(
+						tile_words <= TC_MOE_WARP,
+						"a pass's block: a line a lane");
+					if (pass_index + prefetch_ahead <
+						    passes &&
+					    lane < tile_words)
+						asm volatile("prefetch.global.L2 [%0];" ::"l"(
+							next_lane +
+							(prefetch_ahead - 1) *
+								pass_words +
+							lane * (TC_MOE_PREFETCH_LINE_BYTES /
+									(int)sizeof(
+										uint32_t) -
+								(int)EXL3_TC_LANE_CHUNK_WORDS)));
+					pass_index++;
+				}
 				if constexpr (whole)
 					words[span] = words[0];
-				if (b_buffers > 1)
+				if constexpr (load_form == TC_MOE_LOAD_DOUBLE) {
+					/* the whole next pass into ahead_words before the pass's MMAs, then
+					 * into words */
+					uint32_t ahead_words[span + 1];
 #pragma unroll
-					for (int group = 0; group < groups;
-					     group++)
-						b_words[ahead][group] = __ldg(
-							pass_b[group] + b_step);
-#pragma unroll
-				for (int j = 0; j < pairs; j++) {
-					pair_products(j, buffer);
+					for (int index = 0; index < loads;
+					     index++) {
+						const uint32_t *const from =
+							next_lane +
+							lane_place(
+								base +
+								load_words *
+									index);
+						uint32_t *const into =
+							ahead_words +
+							load_words * index;
+						if constexpr (
+							load_words ==
+							TC_MOE_LANE_WIDE_LOAD) {
+							const uint4 loaded =
+								tc_moe_stream_load4<
+									load_form>(
+									from);
+							into[TC_MOE_X] =
+								loaded.x;
+							into[TC_MOE_Y] =
+								loaded.y;
+							into[TC_MOE_Z] =
+								loaded.z;
+							into[TC_MOE_W] =
+								loaded.w;
+						} else {
+							const uint2 loaded =
+								tc_moe_stream_load2<
+									load_form>(
+									from);
+							into[0] = loaded.x;
+							into[1] = loaded.y;
+						}
+					}
 					if constexpr (!whole)
-						if (j == before_last)
-							words[span] = __ldg(
+						ahead_words[span] =
+							tc_moe_stream_load1<
+								load_form>(
 								next_lane +
 								lane_place(
 									after));
+					if (b_buffers > 1)
 #pragma unroll
-					for (int index = 0; index < loads;
-					     index++)
-						if (load_last(index) == j) {
-							const uint32_t *const from =
-								next_lane +
-								lane_place(
-									base +
+						for (int group = 0;
+						     group < groups; group++)
+							b_words[ahead][group] =
+								__ldg(pass_b[group] +
+								      b_step);
+#pragma unroll
+					for (int j = 0; j < pairs; j++)
+						pair_products(j, buffer);
+#pragma unroll
+					for (int word = 0;
+					     word < (whole ? span : span + 1);
+					     word++)
+						words[word] = ahead_words[word];
+				} else {
+					if (b_buffers > 1)
+#pragma unroll
+						for (int group = 0;
+						     group < groups; group++)
+							b_words[ahead][group] =
+								__ldg(pass_b[group] +
+								      b_step);
+#pragma unroll
+					for (int j = 0; j < pairs; j++) {
+						pair_products(j, buffer);
+						if constexpr (!whole)
+							if (j == before_last)
+								words[span] = tc_moe_stream_load1<
+									load_form>(
+									next_lane +
+									lane_place(
+										after));
+#pragma unroll
+						for (int index = 0;
+						     index < loads; index++)
+							if (load_last(index) ==
+							    j) {
+								const uint32_t *const from =
+									next_lane +
+									lane_place(
+										base +
+										load_words *
+											index);
+								uint32_t *const into =
+									words +
 									load_words *
-										index);
-							uint32_t *const into =
-								words +
-								load_words *
-									index;
-							if constexpr (
-								load_words ==
-								TC_MOE_LANE_WIDE_LOAD) {
-								const uint4 loaded = __ldg(
-									(const uint4
-										 *)
+										index;
+								if constexpr (
+									load_words ==
+									TC_MOE_LANE_WIDE_LOAD) {
+									const uint4 loaded = tc_moe_stream_load4<
+										load_form>(
 										from);
-								into[TC_MOE_X] =
-									loaded.x;
-								into[TC_MOE_Y] =
-									loaded.y;
-								into[TC_MOE_Z] =
-									loaded.z;
-								into[TC_MOE_W] =
-									loaded.w;
-							} else {
-								const uint2 loaded = __ldg(
-									(const uint2
-										 *)
+									into[TC_MOE_X] =
+										loaded.x;
+									into[TC_MOE_Y] =
+										loaded.y;
+									into[TC_MOE_Z] =
+										loaded.z;
+									into[TC_MOE_W] =
+										loaded.w;
+								} else {
+									const uint2 loaded = tc_moe_stream_load2<
+										load_form>(
 										from);
-								into[0] =
-									loaded.x;
-								into[1] =
-									loaded.y;
+									into[0] =
+										loaded.x;
+									into[1] =
+										loaded.y;
+								}
 							}
-						}
+					}
 				}
 				if (b_buffers == 1)
 #pragma unroll
@@ -2145,7 +2935,45 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 						 (groups > 1 || even)) ?
 					TC_MOE_LANE_TURN_PASSES :
 					1;
-			if constexpr (turn_passes == 1) {
+			/* plain integer sums run the item's slices on in the same sums with no epilogue between
+			 * them, so one loop of the item's passes: a counter of its passes left in place of the
+			 * pass index and the slice_follows read, the item's state moved past its slices once
+			 * after (the same loads, the same MMAs in the same order: the same bits; qb3, 14 Dec
+			 * 2026) */
+			constexpr bool item_passes =
+				turn_passes == 1 && lane_slices > 1 &&
+				tc_moe_plain(integer_sums) &&
+				tc_moe_prefetch_ahead(load_form) == 0 &&
+				load_form != TC_MOE_LOAD_SLICE_PREFETCH;
+			if constexpr (item_passes) {
+				const int warp = threadIdx.x >>
+						 TC_MOE_WARP_SHIFT;
+#pragma unroll 1
+				for (int left = (item_states[warp].left + 1) *
+						passes;
+				     left > 0; left--) {
+					pointer_pass(tc_moe_constant<0>(),
+						     left > 1);
+					if constexpr (b_buffers > 1)
+#pragma unroll
+						for (int group = 0;
+						     group < groups; group++)
+							b_words[0][group] =
+								b_words[b_buffers -
+									1]
+								       [group];
+				}
+				__syncwarp();
+				if (lane == 0) {
+					const int after =
+						item_states[warp].left;
+					item_states[warp].output +=
+						after * p.slice_stride;
+					item_states[warp].slice += after;
+					item_states[warp].left = 0;
+				}
+				__syncwarp();
+			} else if constexpr (turn_passes == 1) {
 #pragma unroll 1
 				for (int pass = 0; pass < passes; pass++) {
 					pointer_pass(tc_moe_constant<0>(),
@@ -2271,9 +3099,56 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 		 * order, the same bits. The lane's quad is read again here (%laneid): lane constants of the epilogue
 		 * derived before it would be held across the items' loop, and K3's long forms would spill. */
 		if constexpr (lean_items) {
+			if constexpr (tc_moe_plain(integer_sums)) {
+				/* plain integer sums: the item's next slice runs on in the same sums (no epilogue, no
+				 * zeroing); the last one finishes the item's */
+				const int warp = threadIdx.x >>
+						 TC_MOE_WARP_SHIFT;
+				if (item_states[warp].left != 0) {
+					__syncwarp();
+					if (lane == 0) {
+						item_states[warp].output +=
+							p.slice_stride;
+						item_states[warp].slice++;
+						item_states[warp].left--;
+					}
+					__syncwarp();
+					continue;
+				}
+			}
 			int lean_lane;
 			asm volatile("mov.u32 %0, %%laneid;" : "=r"(lean_lane));
 			const int lean_quad = lean_lane & TC_MOE_QUAD_MASK;
+			/* the quad: the warp's block quarter, its rank there, and whether it is the quarter's first (it
+			 * stores) */
+			const int lean_warp = threadIdx.x >> TC_MOE_WARP_SHIFT,
+				  lean_quarter = lean_warp / TC_MOE_QUAD_WARPS,
+				  lean_rank = lean_warp % TC_MOE_QUAD_WARPS;
+			const bool lean_lead = lean_rank == 0;
+			/* the spread quad: this warp's own sums and places of the slots it finishes (rank, rank + 4,
+			 * ...; -1: none) */
+			long long spread_kept[TC_MOE_QUAD_SLOTS /
+					      TC_MOE_QUAD_WARPS] = {};
+			int spread_places[TC_MOE_QUAD_SLOTS /
+					  TC_MOE_QUAD_WARPS] = { -1, -1, -1,
+								 -1 };
+			static_assert(TC_MOE_QUAD_SLOTS / TC_MOE_QUAD_WARPS ==
+					      TC_MOE_QUAD_WARP_SLOTS,
+				      "the spread quad: four slots a warp");
+			(void)lean_quarter;
+			(void)lean_rank;
+			(void)lean_lead;
+			(void)spread_kept;
+			(void)spread_places;
+			if constexpr (quad_items && !quad_spread)
+				if (lean_lead)
+#pragma unroll
+					for (int slot = 0;
+					     slot < TC_MOE_QUAD_SLOTS; slot++)
+						tc_moe_quad_places[lean_quarter]
+								  [slot]
+								  [lean_lane] =
+									  -1;
 			const bool high = lean_quad < TC_MOE_HI_QUADS;
 			const int slices = p.k_tiles / k_steps;
 			const int64_t output_stride =
@@ -2290,6 +3165,27 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 			constexpr int pair_step =
 				TC_MOE_OUTPUT_HALVES * TC_MOE_LEAN_LANES;
 			constexpr int lean_pairs = pairs / TC_MOE_LEAN_LANES;
+			/* research (P4): the stretch's first output of the item's tiles, the warp's stash, and whether
+			 * this slice is a sum's first (its outputs kept for the second) */
+			const int stretch_first =
+				first_tile * TC_MOE_TILE +
+				TC_MOE_OUTPUT_HALVES * first_pair;
+			float *down_stash = nullptr;
+			bool first_slice = false;
+			if constexpr (down_store != TC_DOWN_STORE_PLAIN)
+				down_stash = tc_moe_down_stash[lean_warp];
+			if constexpr (down_store >= TC_DOWN_STORE_SUM_FLOAT)
+				first_slice = item_states[lean_warp].left != 0;
+			(void)stretch_first;
+			(void)down_stash;
+			(void)first_slice;
+			static_assert(
+				!quad_items ||
+					groups * TC_MOE_LANE_COLUMNS *
+							lean_pairs *
+							TC_MOE_OUTPUT_HALVES <=
+						TC_MOE_QUAD_SLOTS,
+				"the quad's slots: a lane's finished outputs");
 			static_assert(pairs % TC_MOE_LEAN_LANES == 0,
 				      "lean items: whole pairs of pairs");
 #pragma unroll
@@ -2339,6 +3235,27 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 					 * sums */
 					const auto centre_of =
 						[&]() -> long long {
+						if constexpr (
+							tc_moe_plain(
+								integer_sums) &&
+							stored_columns) {
+							/* the item's slices' stored column sums (this one the last);
+							 * the down's dp4a parts run on across its slices (no zeroing),
+							 * summed below */
+							long long columns = 0;
+#pragma unroll
+							for (int back = 0;
+							     back < lane_slices;
+							     back++)
+								columns += __float_as_int(__ldg(
+									own_unscale +
+									TC_MOE_COLUMN_SUMS_PLACE *
+										slices -
+									back));
+							return (long long)
+								       EXL3_FITQ_CENTRE_NUMERATOR *
+							       columns;
+						}
 						if constexpr (stored_columns)
 							return (long long)
 								       EXL3_FITQ_CENTRE_NUMERATOR *
@@ -2375,6 +3292,9 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 						output +
 						assignment * output_stride +
 						lane_first;
+					/* WIDE_STORE: the first half's int64, stored with the second's */
+					unsigned long long wide_first = 0;
+					(void)wide_first;
 					/* a pair's two outputs from this lane's hi and lo plane sums of them (first:
 					 * the hi lane's own pair, second: the lo lane's) */
 					const auto finish = [&](const float
@@ -2397,6 +3317,138 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 									   second_sum) *
 								EXL3_FITQ_CENTRE_DENOMINATOR -
 							centre;
+						if constexpr (integer_sums) {
+							/* int64 sums at the scale group's first slice's place (the
+							 * short forms' one group: slice 0's; the long forms' four
+							 * groups of TC_MOE_LONG_SPLIT slices); the output's place in
+							 * its row, its row scale's (scales - row_scales) */
+							constexpr int group_slices =
+								tc_moe_plain(
+									integer_sums) ?
+									lane_slices :
+								k_steps * TC_MOE_TILE * TC_MOE_LONG_SPLIT ==
+										TC_MOE_LONG_SCALE_K ?
+									TC_MOE_LONG_SPLIT :
+									(int)EXL3_TC_GATE_UP_SLICES;
+							const int within =
+								group_slices == (int)EXL3_TC_GATE_UP_SLICES ?
+									slice :
+									slice % group_slices;
+							unsigned long long *const sums =
+								(unsigned long long
+									 *)(output -
+									    within *
+										    p.slice_stride);
+							const int64_t place =
+								assignment *
+									output_stride +
+								(scales -
+								 row_scales) +
+								pair_step * m +
+								half;
+							if constexpr (quad_spread) {
+								/* the lane's slot (each warp's the same): its
+								 * finishing warp (rank slot % 4) keeps its sums
+								 * and place, the others store theirs */
+								const int quad_slot =
+									((group * TC_MOE_LANE_COLUMNS +
+									  pair) *
+										 lean_pairs +
+									 m) * TC_MOE_OUTPUT_HALVES +
+									half;
+								const int finisher =
+									quad_slot %
+									TC_MOE_QUAD_WARPS;
+								if (lean_rank ==
+								    finisher) {
+									spread_kept[quad_slot /
+										    TC_MOE_QUAD_WARPS] =
+										whole;
+									if (row <
+									    rows)
+										spread_places[quad_slot /
+											      TC_MOE_QUAD_WARPS] =
+											(int)place;
+								} else
+									tc_moe_quad_spread_sums
+										[lean_quarter]
+										[quad_slot]
+										[lean_rank -
+										 (lean_rank >
+										  finisher)]
+										[lean_lane] =
+											whole;
+							} else if constexpr (
+								quad_items) {
+								/* the lane's slot (each warp's the same);
+								 * the first warp's place */
+								const int quad_slot =
+									((group * TC_MOE_LANE_COLUMNS +
+									  pair) *
+										 lean_pairs +
+									 m) * TC_MOE_OUTPUT_HALVES +
+									half;
+								tc_moe_quad_sums
+									[threadIdx
+										 .x >>
+									 TC_MOE_WARP_SHIFT]
+									[quad_slot]
+									[lean_lane] =
+										whole;
+								if (row < rows &&
+								    lean_lead)
+									tc_moe_quad_places
+										[lean_quarter]
+										[quad_slot]
+										[lean_lane] =
+											(int)place;
+							} else if constexpr (
+								integer_sums ==
+									TC_MOE_INTEGER_PLAIN &&
+								load_form ==
+									TC_MOE_LOAD_WIDE_STORE) {
+								/* the halves in turn (both loops): place - 1
+								 * the first's, even (16-byte aligned) */
+								if (half == 0)
+									wide_first =
+										(unsigned long long)
+											whole;
+								else if (row <
+									 rows)
+									__stcg((ulonglong2
+											*)(sums +
+											   place -
+											   1),
+									       make_ulonglong2(
+										       wide_first,
+										       (unsigned long long)
+											       whole));
+							} else if constexpr (
+								integer_sums ==
+								TC_MOE_INTEGER_PLAIN) {
+								if (row < rows &&
+								    (load_form !=
+									     TC_MOE_LOAD_NO_STORE ||
+								     whole ==
+									     TC_MOE_NO_STORE_KEY)) {
+									if constexpr (
+										load_form ==
+										TC_MOE_LOAD_GLOBAL_STORE)
+										__stcg(sums + place,
+										       (unsigned long long)
+											       whole);
+									else
+										sums[place] =
+											(unsigned long long)
+												whole;
+								}
+							} else if (row < rows)
+								atomicAdd(
+									sums + place,
+									(unsigned long long)
+										whole);
+							return 0.0f;
+						}
 						return __fmul_rn(
 							__fmul_rn(__ll2float_rn(
 									  whole),
@@ -2412,6 +3464,27 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 							       int m,
 							       const float (&finished)
 								       [TC_MOE_OUTPUT_HALVES]) {
+						if constexpr (integer_sums)
+							return; /* finish's reductions */
+						if constexpr (down_store !=
+							      TC_DOWN_STORE_PLAIN) {
+							/* research (P4): staged, stored whole after the loops */
+							if (row < rows)
+								tc_moe_down_stage<
+									pairs,
+									down_store>(
+									down_stash,
+									row,
+									(int)(outputs -
+									      row_output) +
+										lane_first -
+										stretch_first +
+										pair_step *
+											m,
+									first_slice,
+									finished);
+							return;
+						}
 						if (row < rows)
 							*(float2 *)(outputs +
 								    pair_step *
@@ -2514,6 +3587,23 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 						store(row_output, m, finished);
 					}
 				}
+			if constexpr (down_store != TC_DOWN_STORE_PLAIN) {
+				/* research (P4): the stretch's staged outputs stored whole (a sum's at its first
+				 * slice's place); a sum's first slice keeps them for the second */
+				if (!first_slice) {
+					__syncwarp();
+					tc_moe_down_store<
+						pairs, down_store,
+						load_form == TC_MOE_LOAD_KEEP>(
+						down_stash,
+						down_store == TC_DOWN_STORE_STAGED ?
+							output :
+							output - p.slice_stride,
+						row_of, rows, output_stride,
+						stretch_first, lean_lane);
+					__syncwarp();
+				}
+			}
 			if constexpr (lane_slices > 1) {
 				/* the next slice: its partials a slice on, its step and column sums the next slice's */
 				const int warp = threadIdx.x >>
@@ -2530,6 +3620,95 @@ tc_moe_lane_item(const struct tc_moe_products &p, int projection_index,
 					zero_sums();
 					continue;
 				}
+			}
+			if constexpr (quad_spread) {
+				/* the quarter's other three sums of the slots this warp finishes (the same integer),
+				 * one store each at slice 0 (the short forms' one scale group); then the buffers are
+				 * free again */
+				tc_moe_quad_barrier(lean_quarter);
+				unsigned long long *const sums =
+					(unsigned long long
+						 *)(output -
+						    slice % (int)EXL3_TC_GATE_UP_SLICES *
+							    p.slice_stride);
+#pragma unroll
+				for (int kept = 0;
+				     kept <
+				     TC_MOE_QUAD_SLOTS / TC_MOE_QUAD_WARPS;
+				     kept++)
+					if (spread_places[kept] >= 0) {
+						long long total =
+							spread_kept[kept];
+#pragma unroll
+						for (int other = 0;
+						     other <
+						     TC_MOE_QUAD_WARPS - 1;
+						     other++)
+							total += tc_moe_quad_spread_sums
+								[lean_quarter]
+								[kept * TC_MOE_QUAD_WARPS +
+								 lean_rank]
+								[other]
+								[lean_lane];
+						if constexpr (load_form ==
+							      TC_MOE_LOAD_KEEP)
+							asm volatile(
+								"st.global.L2::cache_hint.u64 [%0], %1, %2;" ::
+									"l"(sums +
+									    spread_places
+									    [kept]),
+								"l"(total),
+								"l"(tc_moe_evict_last_policy())
+								: "memory");
+						else if (load_form !=
+								 TC_MOE_LOAD_NO_STORE ||
+							 total ==
+								 TC_MOE_NO_STORE_KEY)
+							sums[spread_places[kept]] =
+								(unsigned long long)
+									total;
+					}
+				tc_moe_quad_barrier(lean_quarter);
+			} else if constexpr (quad_items) {
+				/* the quarter's four items' sums in place: its first warp adds them (the same
+				 * integer) and stores one at its own item's first slice (slice 0; I11's one-slice
+				 * items: 4 q); then the buffers are free again */
+				tc_moe_quad_barrier(lean_quarter);
+				if (lean_lead) {
+					unsigned long long *const sums =
+						(unsigned long long
+							 *)(output -
+							    slice % lane_slices *
+								    p.slice_stride);
+#pragma unroll
+					for (int slot = 0;
+					     slot < TC_MOE_QUAD_SLOTS; slot++) {
+						const int place =
+							tc_moe_quad_places
+								[lean_quarter]
+								[slot]
+								[lean_lane];
+						if (place >= 0) {
+							long long total = tc_moe_quad_sums
+								[lean_warp][slot]
+								[lean_lane];
+#pragma unroll
+							for (int other = 1;
+							     other <
+							     TC_MOE_QUAD_WARPS;
+							     other++)
+								total += tc_moe_quad_sums
+									[lean_warp +
+									 other]
+									[slot]
+									[lean_lane];
+							sums[place] =
+								(unsigned long long)
+									total;
+						}
+					}
+				}
+				tc_moe_quad_barrier(lean_quarter);
 			}
 			return;
 		}
@@ -2604,40 +3783,270 @@ __device__ __forceinline__ double tc_moe_silu(double gate)
 	return gate / __dadd_rn(1.0, exp(-gate));
 }
 
-/* down_bits_x2: the calling entry's, unused here (tc_moe_operand_row's: a split entry's own static warp_peaks) */
+/* the activation's end: the row's peak over its warps (the caller's shared warp_peaks: warps of them), the down
+ * operand's halves or bytes of the lane's rounded values (value i at column first + lane + 32 i), warp 0 its unscales
+ * or steps */
+template <int warps, int form, int order, int sync_threads, int count>
+__device__ __forceinline__ void
+tc_moe_activation_store(const float (&rounded)[count], float *warp_peaks,
+			int lane, int warp, int first, int64_t pair,
+			int64_t intermediate, __half *down_halves,
+			float *down_unscale, int down_slices)
+{
+	const float peak = tc_moe_warp_peak(rounded);
+	if (lane == 0)
+		warp_peaks[warp] = peak;
+	tc_moe_sync<sync_threads>();
+	float row_peak = 0.0f;
+#pragma unroll
+	for (int other = 0; other < warps; other++)
+		row_peak = fmaxf(row_peak, warp_peaks[other]);
+	const int exponent = tc_moe_exponent(row_peak);
+	__half *high = down_halves + pair * TC_MOE_HI_LO_ROWS * intermediate;
+	if constexpr (form == EXL3_TC_FORM_F16)
+		tc_moe_store_halves(rounded, lane, first, exponent, high,
+				    high + intermediate);
+	else
+		tc_moe_store_bytes<form, order>(rounded, lane, first,
+						tc_moe_int8_inverse(row_peak),
+						high, high + intermediate);
+	if (warp == 0 && lane < down_slices)
+		down_unscale[pair * down_slices + lane] =
+			form == EXL3_TC_FORM_F16 ?
+				__uint_as_float(
+					(uint32_t)(TC_MOE_FLOAT_BIAS - exponent)
+					<< TC_MOE_MANTISSA_BITS) :
+				tc_moe_int8_step<form>(row_peak);
+	tc_moe_sync<sync_threads>();
+}
+
+/* down_bits_x2: the calling entry's, unused here (tc_moe_operand_row's: a split entry's own static warp_peaks);
+ * sync_threads: tc_moe_sync's (research I3a: the first sync_threads threads of a down _g block). fp32 (research P1,
+ * the ported activation, 13 Dec 2026; integer sums, one width): TensorFold's activation arithmetic in
+ * FP32, each group's exact sum to FP32 times its step, the groups added, times the row scale / 256, H128 of gate and
+ * up, * svh, the limit, SwiGLU g * (1 / (1 + expf(-g))) * u, * the down's suh, H128: not the FP64 path's bits.
+ * halves (research P8, 14 Dec 2026; integer sums, one width): two warps an H128 block, each half its
+ * TC_MOE_HALF_VALUES values a lane (tc_moe_hadamard_halves), the row's peak over twice the warps: the same bits */
 template <int slices, int row_blocks, bool mixed = false,
 	  int form = EXL3_TC_FORM_F16, int down_bits_x2 = 0,
-	  int order = EXL3_TC_FRAGMENT_ORDER, bool ahead = false>
+	  int order = EXL3_TC_FRAGMENT_ORDER, bool ahead = false,
+	  int integer_sums = 0, int sync_threads = 0, bool fp32 = false,
+	  bool halves = false>
 __device__ __forceinline__ void tc_moe_activate_pair(
 	int64_t pair, int64_t intermediate, const float *gate, const float *up,
 	int64_t slice_stride, const __half *gate_svh, const __half *up_svh,
 	const __half *down_suh, __half *down_halves, float *down_unscale,
-	int down_slices, double limit, int64_t width = 0)
+	int down_slices, double limit, int64_t width = 0,
+	const float *steps = nullptr, const float *gate_rows = nullptr,
+	const float *up_rows = nullptr)
 {
 	constexpr int chunk = ahead || slices < TC_MOE_ACTIVATION_CHUNK ?
 				      slices :
 				      TC_MOE_ACTIVATION_CHUNK;
 	static_assert(slices % chunk == 0, "whole chunks of slices");
-	__shared__ float warp_peaks[row_blocks];
-	const int lane = threadIdx.x & TC_MOE_LANE_MASK, block = threadIdx.x >> TC_MOE_WARP_SHIFT;
-	const int64_t base = (int64_t)block * TC_MOE_TRANSFORM + lane;
-	double value[TC_MOE_LANE_VALUES];
-	if (!mixed || (int64_t)block * TC_MOE_TRANSFORM < width) {
-		float gate_scale[TC_MOE_LANE_VALUES], up_scale[TC_MOE_LANE_VALUES], down_scale[TC_MOE_LANE_VALUES];
+	static_assert(
+		!halves || (integer_sums != 0 && !mixed && !fp32 &&
+			    sync_threads == 0),
+		"halves: integer sums, one width, the FP64 path, a CTA's barriers");
+	constexpr int warps = halves ? (int)EXL3_TC_HALVES_WARPS * row_blocks :
+				       row_blocks,
+		      values = halves ? TC_MOE_HALF_VALUES : TC_MOE_LANE_VALUES;
+	__shared__ float warp_peaks[warps];
+	const int lane = threadIdx.x & TC_MOE_LANE_MASK,
+		  warp = threadIdx.x >> TC_MOE_WARP_SHIFT,
+		  block = halves ? warp >> 1 : warp,
+		  half = halves ? warp & 1 : 0;
+	/* base as before the halves (64-bit block x TC_MOE_TRANSFORM): the other entries' SASS unchanged */
+	const int first_column = block * TC_MOE_TRANSFORM +
+				 half * TC_MOE_HALF_VALUES * TC_MOE_WARP;
+	const int64_t base = (int64_t)block * TC_MOE_TRANSFORM +
+			     half * TC_MOE_HALF_VALUES * TC_MOE_WARP + lane;
+	if constexpr (fp32) {
+		static_assert(integer_sums != 0 && !mixed,
+			      "the ported activation: integer sums, one width "
+			      "(row_blocks H128 blocks: the intermediate)");
+		constexpr int groups = slices == (int)EXL3_TC_GATE_UP_SLICES ?
+					       1 :
+					       TC_MOE_HIDDEN /
+						       TC_MOE_LONG_SCALE_K,
+			      group_slices = slices / groups,
+			      plain_items =
+				      integer_sums == TC_MOE_INTEGER_PLAIN ?
+					      slices / TC_MOE_LANE_ITEM_SLICES :
+					      1;
+		const auto group_value = [&](const float *partials, int group,
+					     int64_t at) {
+			const float *const first =
+				partials + group * group_slices * slice_stride;
+			long long total = __ldg((const long long *)first + at);
+#pragma unroll
+			for (int item = 1; item < plain_items; item++)
+				total += __ldg(
+					(const long long
+						 *)(first +
+						    item * TC_MOE_LANE_ITEM_SLICES *
+							    slice_stride) +
+					at);
+			return __fmul_rn(__ll2float_rn(total),
+					 steps[group * group_slices]);
+		};
+		float gate_value[TC_MOE_LANE_VALUES],
+			up_value[TC_MOE_LANE_VALUES],
+			rounded[TC_MOE_LANE_VALUES];
 #pragma unroll
 		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+			const int64_t at = pair * intermediate + base +
+					   TC_MOE_WARP * index;
+			gate_value[index] = group_value(gate, 0, at);
+			up_value[index] = group_value(up, 0, at);
+#pragma unroll
+			for (int group = 1; group < groups; group++) {
+				gate_value[index] =
+					__fadd_rn(gate_value[index],
+						  group_value(gate, group, at));
+				up_value[index] =
+					__fadd_rn(up_value[index],
+						  group_value(up, group, at));
+			}
+			const int64_t column = base + TC_MOE_WARP * index;
+			gate_value[index] = __fmul_rn(
+				gate_value[index],
+				__fmul_rn(__ldg(gate_rows + column),
+					  1.0f / EXL3_FITQ_CENTRE_DENOMINATOR));
+			up_value[index] = __fmul_rn(
+				up_value[index],
+				__fmul_rn(__ldg(up_rows + column),
+					  1.0f / EXL3_FITQ_CENTRE_DENOMINATOR));
+		}
+		tc_moe_hadamard_float(gate_value, lane);
+		tc_moe_hadamard_float(up_value, lane);
+		const float bound = (float)limit;
+#pragma unroll
+		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+			const int64_t column = base + TC_MOE_WARP * index;
+			float gated = __fmul_rn(gate_value[index],
+						__half2float(gate_svh[column]));
+			float upped = __fmul_rn(up_value[index],
+						__half2float(up_svh[column]));
+			if (bound > 0.0f) {
+				gated = fminf(gated, bound);
+				upped = fminf(fmaxf(upped, -bound), bound);
+			}
+			const float silu = __fmul_rn(
+				gated,
+				__frcp_rn(__fadd_rn(1.0f, expf(-gated))));
+			rounded[index] =
+				__fmul_rn(__fmul_rn(silu, upped),
+					  __half2float(down_suh[column]));
+		}
+		tc_moe_hadamard_float(rounded, lane);
+		tc_moe_activation_store<warps, form, order, sync_threads>(
+			rounded, warp_peaks, lane, warp, first_column, pair,
+			intermediate, down_halves, down_unscale, down_slices);
+		return;
+	}
+	double value[values];
+	if (!mixed || (int64_t)block * TC_MOE_TRANSFORM < width) {
+		float gate_scale[values], up_scale[values], down_scale[values];
+#pragma unroll
+		for (int index = 0; index < values; index++) {
 			gate_scale[index] = __half2float(gate_svh[base + TC_MOE_WARP * index]);
 			up_scale[index] = __half2float(up_svh[base + TC_MOE_WARP * index]);
 			down_scale[index] = __half2float(down_suh[base + TC_MOE_WARP * index]);
 		}
-		double gate_value[TC_MOE_LANE_VALUES], up_value[TC_MOE_LANE_VALUES];
+		double gate_value[values], up_value[values];
+		if constexpr (integer_sums) {
+			/* the exact integer sums of each scale group's slices (the gate/up items' reductions at the
+			 * group's first slice's place, int64: the short forms' one group, the long forms' four), each
+			 * times its group's step, summed in group order, times the output's row scale / 256, in FP64.
+			 * plain: the short forms' four items' int64 sums (at slices 0, 4, 8 and 12) added first, the
+			 * same integer (the quad's: one, at slice 0) */
+			constexpr int
+				groups = slices == (int)EXL3_TC_GATE_UP_SLICES ?
+						 1 :
+						 TC_MOE_HIDDEN /
+							 TC_MOE_LONG_SCALE_K,
+				group_slices = slices / groups;
+			static_assert(!tc_moe_plain(integer_sums) ||
+					      groups == 1,
+				      "plain integer sums: the short forms");
+			constexpr int plain_items =
+				integer_sums == TC_MOE_INTEGER_PLAIN ?
+					slices / TC_MOE_LANE_ITEM_SLICES :
+					1;
+			const auto group_total = [&](const float *partials,
+						     int64_t first,
+						     int64_t at) {
+				long long total = __ldg(
+					(const long long *)(partials + first) +
+					at);
 #pragma unroll
-		for (int first = 0; first < slices; first += chunk) {
-			float gate_part[chunk][TC_MOE_LANE_VALUES], up_part[chunk][TC_MOE_LANE_VALUES];
+				for (int item = 1; item < plain_items; item++)
+					total += __ldg(
+						(const long long
+							 *)(partials + first +
+							    item * TC_MOE_LANE_ITEM_SLICES *
+								    slice_stride) +
+						at);
+				return total;
+			};
+			double gate_sum[values], up_sum[values];
+#pragma unroll
+			for (int group = 0; group < groups; group++) {
+				const double step =
+					(double)steps[group * group_slices];
+				const int64_t first = group * group_slices *
+						      slice_stride; /* floats */
+#pragma unroll
+				for (int index = 0; index < values; index++) {
+					const int64_t at = pair * intermediate +
+							   base +
+							   TC_MOE_WARP * index;
+					const double gate_part = __dmul_rn(
+						(double)group_total(gate, first,
+								    at),
+						step);
+					const double up_part = __dmul_rn(
+						(double)group_total(up, first,
+								    at),
+						step);
+					gate_sum[index] =
+						group == 0 ?
+							gate_part :
+							__dadd_rn(
+								gate_sum[index],
+								gate_part);
+					up_sum[index] =
+						group == 0 ?
+							up_part :
+							__dadd_rn(up_sum[index],
+								  up_part);
+				}
+			}
+#pragma unroll
+			for (int index = 0; index < values; index++) {
+				gate_value[index] = __dmul_rn(
+					gate_sum[index],
+					(double)__ldg(gate_rows + base +
+						      TC_MOE_WARP * index) *
+						(1.0 /
+						 EXL3_FITQ_CENTRE_DENOMINATOR));
+				up_value[index] = __dmul_rn(
+					up_sum[index],
+					(double)__ldg(up_rows + base +
+						      TC_MOE_WARP * index) *
+						(1.0 /
+						 EXL3_FITQ_CENTRE_DENOMINATOR));
+			}
+		}
+#pragma unroll
+		for (int first = 0; first < (integer_sums ? 0 : slices);
+		     first += chunk) {
+			float gate_part[chunk][values], up_part[chunk][values];
 #pragma unroll
 			for (int slice = 0; slice < chunk; slice++) {
 #pragma unroll
-				for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+				for (int index = 0; index < values; index++) {
 					const int64_t at = (first + slice) * slice_stride + pair * intermediate + base +
 							   TC_MOE_WARP * index;
 					gate_part[slice][index] = __ldg(gate + at);
@@ -2645,7 +4054,7 @@ __device__ __forceinline__ void tc_moe_activate_pair(
 				}
 			}
 #pragma unroll
-			for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+			for (int index = 0; index < values; index++) {
 #pragma unroll
 				for (int slice = 0; slice < chunk; slice++) {
 					if (first + slice == 0) {
@@ -2660,10 +4069,27 @@ __device__ __forceinline__ void tc_moe_activate_pair(
 				}
 			}
 		}
-		tc_moe_hadamard(gate_value, lane);
-		tc_moe_hadamard(up_value, lane);
+		if constexpr (halves) {
+			double both[TC_MOE_GATE_UP][values];
 #pragma unroll
-		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+			for (int index = 0; index < values; index++) {
+				both[0][index] = gate_value[index];
+				both[1][index] = up_value[index];
+			}
+			tc_moe_hadamard_halves(
+				both, lane, half, block,
+				tc_moe_halves_exchange<row_blocks>(block));
+#pragma unroll
+			for (int index = 0; index < values; index++) {
+				gate_value[index] = both[0][index];
+				up_value[index] = both[1][index];
+			}
+		} else {
+			tc_moe_hadamard(gate_value, lane);
+			tc_moe_hadamard(up_value, lane);
+		}
+#pragma unroll
+		for (int index = 0; index < values; index++) {
 			double gated = __dmul_rn(gate_value[index], (double)gate_scale[index]);
 			double upped = __dmul_rn(up_value[index], (double)up_scale[index]);
 			value[index] = 0.0;
@@ -2676,79 +4102,134 @@ __device__ __forceinline__ void tc_moe_activate_pair(
 					__dmul_rn(__dmul_rn(tc_moe_silu(gated), upped), (double)down_scale[index]);
 			}
 		}
-		tc_moe_hadamard(value, lane);
+		if constexpr (halves) {
+			double one[1][values];
+#pragma unroll
+			for (int index = 0; index < values; index++)
+				one[0][index] = value[index];
+			tc_moe_hadamard_halves(
+				one, lane, half, block,
+				tc_moe_halves_exchange<row_blocks>(block) +
+					TC_MOE_GATE_UP * TC_MOE_HALVES_SLOTS);
+#pragma unroll
+			for (int index = 0; index < values; index++)
+				value[index] = one[0][index];
+		} else
+			tc_moe_hadamard(value, lane);
 	} else {
 #pragma unroll
-		for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+		for (int index = 0; index < values; index++)
 			value[index] = 0.0; /* a narrow expert's last block: H128 of zeros */
 	}
-	float rounded[TC_MOE_LANE_VALUES];
+	float rounded[values];
 #pragma unroll
-	for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+	for (int index = 0; index < values; index++)
 		rounded[index] = __double2float_rn(value[index]);
-	const float peak = tc_moe_warp_peak(rounded);
-	if (lane == 0)
-		warp_peaks[block] = peak;
-	__syncthreads();
-	float row_peak = 0.0f;
-#pragma unroll
-	for (int warp = 0; warp < row_blocks; warp++)
-		row_peak = fmaxf(row_peak, warp_peaks[warp]);
-	const int exponent = tc_moe_exponent(row_peak);
-	__half *high = down_halves + pair * TC_MOE_HI_LO_ROWS * intermediate;
-	if constexpr (form == EXL3_TC_FORM_F16)
-		tc_moe_store_halves(rounded, lane, block * TC_MOE_TRANSFORM,
-				    exponent, high, high + intermediate);
-	else
-		tc_moe_store_bytes<form, order>(rounded, lane,
-						block * TC_MOE_TRANSFORM,
-						tc_moe_int8_inverse(row_peak),
-						high, high + intermediate);
-	if (block == 0 && lane < down_slices)
-		down_unscale[pair * down_slices + lane] =
-			form == EXL3_TC_FORM_F16 ?
-				__uint_as_float(
-					(uint32_t)(TC_MOE_FLOAT_BIAS - exponent)
-					<< TC_MOE_MANTISSA_BITS) :
-				tc_moe_int8_step<form>(row_peak);
-	__syncthreads();
+	tc_moe_activation_store<warps, form, order, sync_threads>(
+		rounded, warp_peaks, lane, warp, first_column, pair,
+		intermediate, down_halves, down_unscale, down_slices);
 }
 
 /* ---- 4. combine: a route's transformed down output of one H128 output block (one warp) ----
- * The down slice partials summed in slice order (FP64), H128, * svh: the value the route's FMA takes. */
-template <int slices>
-__device__ __forceinline__ void tc_moe_route_values(const float *down, int64_t slice_stride, int64_t pair,
-						    int64_t first_column, const __half *svh, int lane, double *values)
+ * The down slice partials summed in slice order (FP64), H128, * svh: the value the route's FMA takes. The partials
+ * are loaded first (tc_moe_route_partials: in bounds for every pair of the call, a dead route's never used), so their
+ * loads fly while the route's by_pair entry is read. */
+template <int slices, bool bf16 = false>
+__device__ __forceinline__ void
+tc_moe_route_partials(const float *down, int64_t slice_stride, int64_t pair,
+		      int64_t first_column, int lane,
+		      float (&partial)[slices][TC_MOE_LANE_VALUES])
 {
-	float partial[slices][TC_MOE_LANE_VALUES];
 #pragma unroll
 	for (int slice = 0; slice < slices; slice++)
 #pragma unroll
-		for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
+			const int64_t place =
+				slice * slice_stride + pair * TC_MOE_HIDDEN +
+				first_column + lane + TC_MOE_WARP * index;
+			/* research (P4, _db's): one bf16 a route output */
 			partial[slice][index] =
-				down[slice * slice_stride + pair * TC_MOE_HIDDEN +
-				     first_column + lane + TC_MOE_WARP * index];
+				bf16 ? __bfloat162float(__ushort_as_bfloat16(((
+					       const uint16_t *)down)[place])) :
+				       down[place];
+		}
+}
+
+/* a route's values of the lane's outputs (lane + 32 index) in registers (the fused combine's, research I3c); round_once
+ * (the TensorFold port's down arithmetic, P4f, with the slices' own stores: _s2f): the slice sum rounded once to FP32
+ * as the down's SUM_FLOAT stage (tc_moe_down_stage) rounds it, the same value */
+template <int slices, bool round_once = false>
+__device__ __forceinline__ void
+tc_moe_route_value(const float (&partial)[slices][TC_MOE_LANE_VALUES],
+		   int64_t first_column, const __half *svh, int lane,
+		   double (&value)[TC_MOE_LANE_VALUES])
+{
 	float scale[TC_MOE_LANE_VALUES];
 #pragma unroll
 	for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
 		scale[index] = __half2float(svh[first_column + lane + TC_MOE_WARP * index]);
-	double value[TC_MOE_LANE_VALUES];
 #pragma unroll
 	for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
 		value[index] = partial[0][index];
 #pragma unroll
 		for (int slice = 1; slice < slices; slice++)
 			value[index] = __dadd_rn(value[index], (double)partial[slice][index]);
+		if constexpr (round_once)
+			value[index] = (double)__double2float_rn(value[index]);
 	}
 	tc_moe_hadamard(value, lane);
 #pragma unroll
 	for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
-		values[lane + TC_MOE_WARP * index] = __dmul_rn(value[index], (double)scale[index]);
+		value[index] = __dmul_rn(value[index], (double)scale[index]);
+}
+
+template <int slices, bool round_once = false>
+__device__ __forceinline__ void
+tc_moe_route_values(const float (&partial)[slices][TC_MOE_LANE_VALUES],
+		    int64_t first_column, const __half *svh, int lane,
+		    double *values)
+{
+	double value[TC_MOE_LANE_VALUES];
+	tc_moe_route_value<slices, round_once>(partial, first_column, svh, lane,
+					       value);
+#pragma unroll
+	for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+		values[lane + TC_MOE_WARP * index] = value[index];
+}
+
+/* research (L5, EXL3_TC_LEAN_INTEGER_DOWN): a route's int64 down sums (the whole intermediate's an output,
+ * tc_moe_lane_item's plain store), each times the pair's step and the output's FITQ row scale over the centre
+ * denominator in FP64 (the step and row scale's product exact: one rounding an output), then H128, * svh as
+ * tc_moe_route_values */
+__device__ __forceinline__ void
+tc_moe_route_integer_values(const long long (&sums)[TC_MOE_LANE_VALUES],
+			    float step, const float *row_scales,
+			    int64_t first_column, const __half *svh, int lane,
+			    double *values)
+{
+	const double unit =
+		__dmul_rn((double)step, 1.0 / EXL3_FITQ_CENTRE_DENOMINATOR);
+	double value[TC_MOE_LANE_VALUES];
+#pragma unroll
+	for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+		value[index] = __dmul_rn(
+			(double)sums[index],
+			__dmul_rn(unit,
+				  (double)__ldg(row_scales + first_column +
+						lane + TC_MOE_WARP * index)));
+	tc_moe_hadamard(value, lane);
+#pragma unroll
+	for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+		values[lane + TC_MOE_WARP * index] = __dmul_rn(
+			value[index],
+			(double)__half2float(
+				svh[first_column + lane + TC_MOE_WARP * index]));
 }
 
 static inline size_t tc_moe_combine_shared_bytes(int routes)
 {
-	return (size_t)routes * (TC_MOE_TRANSFORM * sizeof(double) + sizeof(float) + sizeof(int));
+	return (size_t)routes * (TC_MOE_TRANSFORM * sizeof(double) +
+				 sizeof(double) + sizeof(int));
 }
 
 #endif

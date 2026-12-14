@@ -1028,6 +1028,25 @@ static bool wait_metric(char *response, const char *name, const char *label,
 	return false;
 }
 
+/* A finished request's finish counter lands before its iteration and latency counters: a bounded rescrape until those
+ * hold its tokens too, so the checks after it read one settled scrape (a counter that never lands still fails them). */
+static void wait_settled(char *response, uint32_t output_tokens)
+{
+	const struct timespec pause = { .tv_nsec = TEST_PAUSE_NS };
+	for (uint32_t attempt = 0; attempt < TEST_POLL_TRIES; attempt++) {
+		if (scrape(response) &&
+		    value_of(response, "vllm:inter_token_latency_seconds_count",
+			     NULL) == output_tokens - 1u &&
+		    value_of(response, "vllm:iteration_tokens_total_sum",
+			     NULL) == value_of(response,
+					       "anemone_prefill_tokens_total",
+					       NULL) +
+					      output_tokens)
+			return;
+		(void)nanosleep(&pause, NULL);
+	}
+}
+
 static struct json_value stats_member(struct json_value object,
 				      const char *name)
 {
@@ -1355,6 +1374,7 @@ int main(int argument_count, char **arguments)
 		expect(wait_metric(response, "anemone_requests_finished_total",
 				   "finished_reason=\"length\"", 1),
 		       "success terminal accounting lands");
+		wait_settled(response, TEST_OUTPUT);
 		expect(value_of(response, "vllm:generation_tokens_total",
 				NULL) == TEST_OUTPUT &&
 			       value_of(response,

@@ -112,11 +112,9 @@ endif
 # ---- Flags -----------------------------------------------------------------------------------------------------
 # The host this build is tuned for. (The check of the processor at start-up comes with the file that holds main.)
 HOST_ARCHITECTURE := znver4
-# -Wnull-dereference: every build but make no_models (see there)
-NULL_DEREFERENCE_WARNING := -Wnull-dereference
 WARNINGS := -Wall -Wextra -Wpedantic -Wconversion -Wdouble-promotion -Wshadow -Wstrict-prototypes \
             -Wmissing-prototypes -Wpointer-arith -Wcast-qual -Wcast-align=strict -Wwrite-strings -Wformat=2 \
-            -Wformat-signedness -Wswitch-enum -Wvla -Walloca $(NULL_DEREFERENCE_WARNING) -Wundef -Werror
+            -Wformat-signedness -Wswitch-enum -Wvla -Walloca -Wnull-dereference -Wundef -Werror
 # Linux is the only platform: direct reads and what the kernel tells about a drive are behind this level.
 SYSTEM_LEVEL := -D_GNU_SOURCE
 # The include roots: an engine header is spelled from source/ (engine/runtime/step/step.h), a generated table from
@@ -438,11 +436,9 @@ endef
 $(foreach model,$(MODELS),$(if $(HOST_TEST_FIXTURE_WRITER_$(model)),$(eval $(call HOST_TEST_FIXTURE_RULES,$(model)))))
 host_test_fixtures: $(foreach model,$(MODELS),$(if $(HOST_TEST_FIXTURE_WRITER_$(model)),host_test_fixtures_$(model)))
 # no_models: the engine with no model at all, in its own build folder (the cubins are shared): the program links with
-# the empty lists, and every host test passes (a part of make check). It leaves -Wnull-dereference out: over the
-# empty lists gcc's link-time view reads the generator's prompt format through NULL, on a path the model-less parser
-# refuses first (no_model_exit)
+# the empty lists, and every host test passes (a part of make check)
 no_models:
-	$(MAKE) MODELS= BUILD=build/no_models NULL_DEREFERENCE_WARNING= release host_tests
+	$(MAKE) MODELS= BUILD=build/no_models release host_tests
 host_tests: $(TEST_BUILD) host_test_fixtures
 	@set -e; for test_program in $(filter-out %_card_test,$(TEST_PROGRAMS_$(TEST_BUILD))); do \
 	    echo "HOST_TEST $$test_program"; $$test_program; done

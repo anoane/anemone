@@ -32,7 +32,8 @@
  *     layer): at each timed row count lane tiles, the lane stream, two blocks, two with the pointer passes and with
  *     them and lean items with
  *     the shared operand rows (exl3_tc_entries.shared_gate_up_rows) against each per pair, the short and the default
- *     forms' rows bit for bit (IDENTITY shared_suh), then TIME shared_suh lines of the default forms. Each call's
+ *     forms' rows bit for bit (IDENTITY shared_suh; and spread over CTAs, IDENTITY shared_suh_spread), then TIME
+ *     shared_suh lines of the default forms. Each call's
  *     operand rows are the TP load's resolution of the words (exl3_tc_suh_rows_shared): before the suh are shared, at
  *     a width's first row count, the per-expert words resolve to the per-pair calls (IDENTITY per_expert_suh).
  * It needs a CMP card free (gpu_run).
@@ -127,18 +128,21 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define MOST_RMS_ONE_PLANE 0.1
 
 static const uint32_t widths[] = { EXL3_K2, EXL3_K2_5, EXL3_K3 };
-/* the decode calls: FP16, I8X2 in the fragment k order, the natural one and lane tiles, I8 */
+/* the decode calls: FP16, I8X2 in the fragment k order, the natural one and lane tiles, I8, and lane tiles with the
+ * combine a warp a route (--exl3_tc_group_combine=0, the _w entries: the fragment order's rows bit for bit) */
 static const struct exl3_tc_entries tc_calls[] = {
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u },
+	  0, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u },
+	  0, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_NATURAL_ORDER, 0u,
-	  0, 0u, 0u },
+	  0, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0,
-	  0u, 0u },
+	  0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u }
+	  0, 0u, 0u, 0u },
+	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0,
+	  0u, 0u, 1u }
 };
 static const char *const order_names[EXL3_TC_K_ORDERS] = {
 	"fragment", "natural", "lane_tiles", "lane_stream"
@@ -689,7 +693,7 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 			const struct exl3_tc_entries entries = {
 				EXL3_CODEBOOK_FITQ,  EXL3_TC_FORM_I8X2, 0u,
 				EXL3_TC_LANE_STREAM, two_blocks,	0,
-				pointer_passes,	     activate_ahead
+				pointer_passes,	     activate_ahead,	0
 			};
 			struct kernel_launch launches[EXL3_TC_LAUNCHES];
 			passed = test_linear_expect_status(
@@ -835,6 +839,7 @@ static bool tcp_stream_case(struct test_linear_card *card, uint32_t rows,
 							 0,
 							 0,
 							 0,
+							 0u,
 							 0u };
 		uint32_t count = 0;
 		passed =
@@ -971,6 +976,7 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 							 0,
 							 0,
 							 0,
+							 0u,
 							 0u };
 		char what[WHAT_BYTES];
 		(void)snprintf(what, sizeof(what),
@@ -1069,6 +1075,7 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 							 0,
 							 0,
 							 0,
+							 0u,
 							 0u };
 		struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 		uint32_t count = 0;
@@ -1138,30 +1145,30 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
  * the same words, then the natural order and lane tiles against the fragment order; the words filled once a width */
 static const struct exl3_tc_entries timed_calls[] = {
 	{ EXL3_CODEBOOK_MUL1, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u },
+	  0, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u },
+	  0, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u },
+	  0, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_NATURAL_ORDER, 0u,
-	  0, 0u, 0u },
+	  0, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0,
-	  0u, 0u },
+	  0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u, 0,
-	  0u, 0u },
+	  0u, 0u, 0u },
 	{ EXL3_CODEBOOK_A4NX, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u },
+	  0, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_A4NX, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u },
+	  0, 0u, 0u, 0u },
 	/* the lane stream at two blocks a multiprocessor, timed against the lane stream at one */
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  0u, 0u },
+	  0u, 0u, 0u },
 	/* the lane stream at two blocks with the pointer passes, timed against it without them */
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  1u, 0u },
+	  1u, 0u, 0u },
 	/* and with lean items, timed against the pointer passes alone */
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  EXL3_TC_LEAN_ITEMS, 0u }
+	  EXL3_TC_LEAN_ITEMS, 0u, 0u }
 };
 static const char *const timed_names[] = {
 	"mul1_f16",	 "fitq_f16",	   "fitq_i8x2",	     "fitq_i8x2n",
@@ -1436,29 +1443,29 @@ static uint32_t suh_resolved(const struct test_linear_card *card,
  * last lean items per pair, then shared with the activations ahead (the _i8x2l_a activations) */
 static const struct exl3_tc_entries shared_calls[] = {
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0u,
-	  0u, 0u },
+	  0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 1u,
-	  0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u,
 	  0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u,
-	  1u, 0u, 0u },
+	  0u, 0u, 0u, 0u },
+	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u,
+	  1u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, 0u, 0u },
+	  0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, 0u, 0u },
+	  1u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, 1u, 0u },
+	  0u, 1u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, 1u, 0u },
+	  1u, 1u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, EXL3_TC_LEAN_ITEMS, 0u },
+	  0u, EXL3_TC_LEAN_ITEMS, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, EXL3_TC_LEAN_ITEMS, 0u },
+	  1u, EXL3_TC_LEAN_ITEMS, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, EXL3_TC_LEAN_ITEMS, 0u },
+	  0u, EXL3_TC_LEAN_ITEMS, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, EXL3_TC_LEAN_ITEMS, 1u }
+	  1u, EXL3_TC_LEAN_ITEMS, 1u, 0u }
 };
 static const char *const shared_names[] = {
 	"fitq_i8x2l",	     "fitq_i8x2l_s",	 "fitq_i8x2r",
@@ -1610,6 +1617,64 @@ static bool shared_timing_case(struct test_linear_card *card, uint32_t rows,
 							&graphs[call]),
 						STATUS_OK,
 						"a shared-suh call is captured as a graph");
+				/* --fitq_shared_operand_rows=2 on the shared words: each operand row over
+				 * EXL3_TC_SPREAD_PARTS CTAs (_o8, calls of at most EXL3_TC_SPREAD_MOST_ROWS rows; the
+				 * shared rows above), the per-pair rows bit for bit */
+				if (passed && second && resolved != 0u) {
+					struct kernel_launch
+						spread_launches[EXL3_TC_LAUNCHES];
+					entries.shared_gate_up_rows =
+						EXL3_TC_SHARED_ROWS_SPREAD;
+					passed =
+						test_linear_expect_status(
+							exl3_tc_prepare_entries(
+								&record,
+								entries,
+								forms[form],
+								&exl3_moe_geometry,
+								card->arena_byte_count,
+								&backend_cuda_value,
+								card->card,
+								spread_launches),
+							STATUS_OK,
+							"a spread shared-suh call prepares") &&
+						test_linear_card_run(
+							card, spread_launches,
+							EXL3_TC_LAUNCHES) &&
+						test_linear_card_fetch(card) &&
+						test_linear_card_get(
+							card, output, 0,
+							tc_output,
+							(uint64_t)rows *
+								HIDDEN *
+								FLOAT_BYTES);
+					const bool same =
+						passed &&
+						memcmp(tc_output,
+						       tc_fragment_output,
+						       (size_t)rows * HIDDEN *
+							       FLOAT_BYTES) ==
+							0;
+					if (passed)
+						(void)printf(
+							"IDENTITY shared_suh_spread rows=%u bits_x2=%u %s %s%s=%s\n",
+							rows,
+							exl3_bits_x2(width),
+							forms[form] == EXL3_TC_SHORT_FORMS ?
+								"short" :
+								"default",
+							shared_names[call],
+							rows <= EXL3_TC_SPREAD_MOST_ROWS ?
+								"_o8" :
+								"",
+							same ? "same" :
+							       "DIFFERENT");
+					passed =
+						passed &&
+						test_linear_expect(
+							same,
+							"the spread call's rows are the per-pair call's, bit for bit");
+				}
 			}
 	}
 	static double samples[TEST_CARD_TIMING_FORMS * TIME_SAMPLES],

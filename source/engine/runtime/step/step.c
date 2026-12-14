@@ -288,7 +288,8 @@ static uint32_t first_wrong_row(struct step_driver *driver,
 				const struct step_row_record *rows,
 				uint32_t row_count)
 {
-	const struct program_limits *const limits = &driver->programs[0]->limits;
+	const struct program_limits *const limits =
+		&driver->programs[0]->limits;
 	/* a front step's rows: all front, none with logits, a program with a front */
 	const uint32_t front = row_count != 0 ? rows[0].flags & STEP_ROW_FRONT :
 						0;
@@ -359,7 +360,11 @@ next_engram_row_ids(const struct step_driver *driver,
 	const uint64_t context =
 		driver->programs[0]->limits.context_token_limit;
 	const uint32_t position = (uint32_t)current->position;
-	const uint32_t older_limit = tables->lookback - 1u;
+	/* the tables' lookback (1 to ENGRAM_MAXIMUM_LOOKBACK), bounded by the arrays' */
+	const uint32_t older_limit =
+		tables->lookback - 1u < ENGRAM_MAXIMUM_LOOKBACK - 1u ?
+			tables->lookback - 1u :
+			ENGRAM_MAXIMUM_LOOKBACK - 1u;
 	const uint32_t older = position < older_limit ? position : older_limit;
 	uint32_t recent[ENGRAM_MAXIMUM_LOOKBACK];
 	uint8_t dead[ENGRAM_MAXIMUM_LOOKBACK];
@@ -380,14 +385,13 @@ next_engram_row_ids(const struct step_driver *driver,
 		       committed * sizeof(*recent));
 	}
 	recent[older] = (uint32_t)current->token_id;
-    for (uint32_t token = 0; token <= older; token++) {
-	    dead[token] = step_image_position(driver, current->session_slot,
-					      position - older + token) ?
-				  1u :
-				  0u;
-    }
-    return engram_row_ids_entry(driver->engram, recent, dead, older,
-				row_ids_out);
+	for (uint32_t token = 0; token <= older; token++)
+		dead[token] = step_image_position(driver, current->session_slot,
+						  position - older + token) ?
+				      1u :
+				      0u;
+	return engram_row_ids_entry(driver->engram, recent, dead, older,
+				    row_ids_out);
 }
 result_status step_row_ids(const struct step_driver *driver,
 			   const struct step_row_record *rows,
@@ -863,6 +867,7 @@ result_status step_result_take(struct step_driver *driver,
 /* The driver's own memory; its engram step record was destroyed first (it writes into the staging). */
 static void driver_free(struct step_driver *driver)
 {
+	step_pool_destroy(driver); /* its holds go with the cards */
 	free((void *)driver->programs);
 	free((void *)driver->image_programs);
 	free((void *)driver->flight_programs);
@@ -1251,10 +1256,12 @@ step_driver_create(const struct backend_operations *backend,
 	for (uint32_t index = 0;
 	     index < first->hand_off_count && driver->hand_off_staging != NULL;
 	     index++) {
-		uint32_t rows = 0; /* the most a program that runs it carries: a wide one runs the front's alone */
+		uint32_t rows =
+			0; /* the most a program that runs it carries: a wide one runs the front's alone */
 		for (uint32_t program = 0; program < program_count; program++) {
 			rows = index < programs[program]->hand_off_count &&
-					       programs[program]->row_count > rows ?
+					       programs[program]->row_count >
+						       rows ?
 				       programs[program]->row_count :
 				       rows;
 		}
@@ -1608,6 +1615,10 @@ result_status step_run_entry(struct step_driver *driver,
 	if (status != OK || results_out == NULL) {
 		/* step_rows_check refuses no results; restated for the analyzer */
 		return status != OK ? status : STATUS_INVALID_ARGUMENT;
+	}
+	status = step_pool_rows(driver, rows, row_count);
+	if (status != OK) {
+		return status;
 	}
 	TIMER_BEGIN(step_run);
 	const uint32_t *run_graphs = NULL;

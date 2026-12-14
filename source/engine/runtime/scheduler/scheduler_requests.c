@@ -54,6 +54,119 @@ result_status engine_draft_statistics(struct inference_engine *engine,
 	return status;
 }
 
+/* A slot whose reserve the pool may take back (engine_session_drop): idle, no read lease, the lock held. */
+static bool pool_idle(const struct inference_engine *engine, uint32_t slot)
+{
+	return engine->slots[slot].phase == SLOT_IDLE &&
+	       !engine->slot_read_leased[slot];
+}
+
+/* Whether session_slot reaching token_count tokens fits each card beside the other slots' reserves: every one
+ * (ENGINE_ROOM_FITS), the busy ones (ENGINE_ROOM_RECLAIM) or none (ENGINE_ROOM_WAIT), the lock held. */
+static bool pool_room(const struct inference_engine *engine,
+		      uint32_t session_slot, uint32_t token_count,
+		      enum engine_room beside)
+{
+	uint64_t need[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 budget[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 used[BACKEND_MAXIMUM_CARDS] = { 0 };
+	if (!step_pool_need(engine->driver, token_count, need, budget))
+		return true;
+	for (uint32_t other = 0; beside != ENGINE_ROOM_WAIT &&
+				 other < engine->description.session_slot_count;
+	     other++) {
+		uint64_t theirs[BACKEND_MAXIMUM_CARDS] = { 0 },
+			 unused[BACKEND_MAXIMUM_CARDS] = { 0 };
+		if (other == session_slot ||
+		    engine->pool_reserves[other] == 0 ||
+		    (beside == ENGINE_ROOM_RECLAIM &&
+		     pool_idle(engine, other)) ||
+		    !step_pool_need(engine->driver,
+				    engine->pool_reserves[other], theirs,
+				    unused))
+			continue;
+		for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++)
+			used[card] += theirs[card];
+	}
+	bool fits = true;
+	for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++)
+		fits = fits && used[card] + need[card] <= budget[card];
+	return fits;
+}
+
+enum engine_room engine_session_room(struct inference_engine *engine,
+				     uint32_t session_slot,
+				     uint32_t token_count)
+{
+	if (engine == NULL ||
+	    session_slot >= engine->description.session_slot_count)
+		return ENGINE_ROOM_NEVER;
+	(void)pthread_mutex_lock(&engine->lock);
+	enum engine_room room = ENGINE_ROOM_FITS;
+	while (room != ENGINE_ROOM_NEVER &&
+	       !pool_room(engine, session_slot, token_count, room))
+		room = (enum engine_room)(room + 1);
+	(void)pthread_mutex_unlock(&engine->lock);
+	return room;
+}
+
+bool engine_session_covered(struct inference_engine *engine,
+			    uint32_t session_slot, uint32_t token_count)
+{
+	if (engine == NULL ||
+	    session_slot >= engine->description.session_slot_count)
+		return false;
+	uint64_t need[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 held[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 budget[BACKEND_MAXIMUM_CARDS] = { 0 };
+	(void)pthread_mutex_lock(&engine->lock);
+	const uint32_t reserve = engine->pool_reserves[session_slot];
+	bool covered =
+		!step_pool_need(engine->driver, token_count, need, budget);
+	if (!covered && reserve != 0 &&
+	    step_pool_need(engine->driver, reserve, held, budget)) {
+		covered = true;
+		for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++)
+			covered = covered && need[card] <= held[card];
+	}
+	(void)pthread_mutex_unlock(&engine->lock);
+	return covered;
+}
+
+result_status engine_session_drop(struct inference_engine *engine,
+				  uint32_t session_slot)
+{
+	if (engine == NULL ||
+	    session_slot >= engine->description.session_slot_count)
+		return STATUS_INVALID_ARGUMENT;
+	(void)pthread_mutex_lock(&engine->lock);
+	const result_status status =
+		pool_idle(engine, session_slot) ? OK : STATUS_BUSY_VALUE;
+	if (status == OK) {
+		struct slot *const slot = &engine->slots[session_slot];
+		slot->token_count = 0;
+		slot->processed_count = 0;
+		slot->decoder_from = 0;
+		slot->reach_count = 0;
+		slot->checkpoint_count = 0;
+		engine->pool_reserves[session_slot] = 0;
+		engine->pool_dropped[session_slot] = true;
+	}
+	(void)pthread_mutex_unlock(&engine->lock);
+	return status;
+}
+
+/* What a command may reach: its prompt and its limit, within the context. */
+static uint32_t command_reach(const struct inference_engine *engine,
+			      const struct generation_command_record *command)
+{
+	const uint64_t reach =
+		(uint64_t)command_end(command) + command->generated_token_limit;
+	return reach < engine->description.context_token_limit ?
+		       (uint32_t)reach :
+		       engine->description.context_token_limit;
+}
+
 /* engine_submit's, and engine_submit_forced's with forced (its own refusals checked). */
 MUST_CHECK static result_status
 command_submitted(struct inference_engine *engine,
@@ -127,6 +240,9 @@ command_submitted(struct inference_engine *engine,
 				command->generated_token_limit != 0 &&
 				command_end(command) == context ?
 				STATUS_INVALID_ARGUMENT :
+		!pool_room(engine, command->session_slot,
+			   command_reach(engine, command), ENGINE_ROOM_FITS) ?
+				STATUS_BUSY_VALUE :
 				OK;
 	if (status == OK &&
 	    engine->slot_generations[command->session_slot] == UINT64_MAX) {
@@ -135,6 +251,10 @@ command_submitted(struct inference_engine *engine,
 	}
 	if (status == OK) {
 		engine->slot_generations[command->session_slot]++;
+		engine->pool_reserves[command->session_slot] =
+			command_reach(engine, command);
+		/* its own first step trims it to what it keeps (pool_given_back) */
+		engine->pool_dropped[command->session_slot] = false;
 		engine->clone_metrics[command->session_slot] =
 			(struct session_clone_metrics){ 0 };
 		engine->live.slots[command->session_slot] =

@@ -44,11 +44,15 @@ struct ds41f_tp2_model_description {
 	struct program_limits limits;
 	struct card_description_record cards[DS41F_TP2_PROGRAM_CARDS];
 	uint64_t kept_free_bytes;
+	uint64_t elastic_first_kept_bytes; /* model_tensor.h's: with elastic_sessions, the first card's more kept */
 	uint32_t wire_format; /* explicit relaxed wire cast, zero retains the initial FP32 recipe */
+	uint32_t elastic_floor_tokens; /* model_tensor.h's: with elastic_sessions, every slot's first tokens counted */
 	bool exact_output_shards, original_code_wire;
 	bool original_wide_experts; /* default off, original exact QUAD: chunk-wide jobs and slab lossless gathers */
 	bool original_batch; /* default off, exact original QUAD: BATCH48, legacy native PRO heads and verifier walks */
 	bool attention_owner; /* default off, exact quad only; lossless residual distribution precedes the FFN */
+	bool elastic_sessions; /* model_tensor.h's: arenas checked without their growing session ranges */
+	bool elastic_graphs; /* with elastic_sessions and --step_graphs=1: thin step graphs kept (ds41f_tp_stage.h) */
 	enum exl3_product_order_code
 		exl3_product_order; /* cold QUAD_ALL only; zero preserves four-part order */
 	bool head_shards; /* default off, QUAD_ALL only: the target head and sampler cut by outputs over the ranks */
@@ -83,8 +87,8 @@ struct ds41f_tp2_model_description {
 	bool exl3_wide_entry; /* EXL3 tensor layers, chunked steps: the experts once over the chunk (both recipes) */
 	bool exl3_tc_moe; /* default off, BF16 recipe EXL3 tensor layers: GNmac's tensor-core MoE (exl3_tc.h) */
 	bool tcp_row_sums; /* FITQ's prefill TC MoE: each operand row summed once (ds41f_tp_stage.h) */
-	bool fitq_shared_rows; /* the lane forms' shared gate/up operand rows where the load's suh check passes
-				  (ds41f_tp_stage.h) */
+	uint32_t fitq_shared_rows; /* the lane forms' shared gate/up operand rows where the load's suh check passes
+				      (ds41f_tp_stage.h) */
 	uint32_t exl3_tc_product_blocks; /* decode TC product grid: 0 keeps the measured geometry */
 	uint32_t exl3_expert_rotation; /* default 0, with exl3_tc_moe: per-expert chunk rotation 1 or 2
 					  (ds41f_exl3_tc_geometry.h) */
@@ -98,6 +102,10 @@ struct ds41f_tp2_model_description {
 	bool fitq_pointer_passes; /* FITQ's two-block decode products: passes at running pointers (ds41f_tp_stage.h) */
 	bool fitq_lean_items; /* with fitq_pointer_passes: lean items (ds41f_tp_stage.h) */
 	bool fitq_activate_ahead; /* FITQ's lane-order decode activations: the short ones ahead (ds41f_tp_stage.h) */
+	uint32_t fitq_integer_sums; /* with fitq_lean_items, shared rows: exact integer sums (ds41f_tp_stage.h) */
+	bool fitq_down_stash; /* the row table's short lean down: partials staged from 8 rows (ds41f_tp_stage.h) */
+	bool fitq_half_activation; /* the row table's short lane activations: two warps a block (ds41f_tp_stage.h) */
+	bool exl3_group_combine; /* the decode combine in lane groups (ds41f_tp_stage.h) */
 	bool a4nx_pointer_steps; /* A4NX's I8X2 decode products: ring steps at running pointers (ds41f_tp_stage.h) */
 	uint32_t gather_balance; /* a chunk's gathered index scans and router rows on the narrower ranks
 				    (ds41f_tp_stage.h) */
@@ -107,6 +115,7 @@ struct ds41f_tp2_model_description {
 	bool tcp_two_blocks; /* the prefill TC MoE's GEMMs at two blocks a multiprocessor (ds41f_tp_stage.h) */
 	uint32_t tc_form; /* the decode TC MoE's B operand (ds41f_tp_stage.h) */
 	uint32_t fitq_k_order; /* FITQ's I8X2 decode products' k order (ds41f_tp_stage.h) */
+	uint32_t router_gather_rows; /* the least half's rows whose router is gathered (ds41f_tp_stage.h) */
 	bool fitq_two_blocks; /* the lane stream's decode products at two blocks a multiprocessor (ds41f_tp_stage.h) */
 	bool queries_piece; /* a wide program's queries over each piece with wq_b, not a span at a time
 			       (ds41f_tp_stage.h) */
@@ -188,6 +197,9 @@ struct ds41f_tp2_model {
 	/* --fitq_shared_operand_rows: the FITQ layers the load compared, and those of them whose routed gate and up suh
 	 * all match (ds41f_plan.exl3_shared_suh) */
 	uint32_t fitq_layers_compared, fitq_shared_suh_layers;
+	/* --session_pool=elastic: what the fit leaves each card free before its step graphs (its arena without the
+	 * growing ranges beyond every slot's first step, and the backend's reserve) */
+	uint64_t elastic_free_bytes[DS41F_TP2_PROGRAM_CARDS];
 	bool load_attempted;
 	bool ready;
 };
@@ -198,7 +210,16 @@ ds41f_tp2_model_create(const struct pack_record *pack,
 		       struct ds41f_tp2_model **model_out);
 void ds41f_tp2_model_destroy(struct ds41f_tp2_model *model);
 
-/* Failure leaves result fields/ready/attachable RAM unpublished; model metadata remains inspectable. */
+/* --session_pool=elastic: card's growing session ranges (program_records.h's session_range_grows, every slot of
+ * them) among ranges (ds41f_session_ranges_make's range_count) as arena extents [from, to), sorted, into extents
+ * (room for range_count); their count. The pool backs them as sessions grow; the rest of the arena is held at open. */
+uint32_t ds41f_tp2_growing_extents(const struct ds41f_plan *plan,
+				   const struct session_range *ranges,
+				   uint32_t range_count, uint32_t card,
+				   uint64_t (*extents)[BACKEND_EXTENT_WORDS]);
+
+/* Failure leaves result fields/ready/attachable RAM unpublished; model metadata remains inspectable. With an elastic
+ * description the arenas' initialise leaves the growing extents to the pool. */
 MUST_CHECK result_status
 ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 		     const struct ds41f_tp2_model_load_request *request);

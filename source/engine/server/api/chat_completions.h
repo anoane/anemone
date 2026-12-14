@@ -95,6 +95,8 @@
 #define CHAT_RETRY_AFTER "5" /* seconds, as the header writes them */
 #define CHAT_ENGINE_FAILED \
 	"the engine failed: this server answers no more requests"
+#define CHAT_POOL_FULL \
+	"the elastic session pool cannot hold this prompt and max_tokens even alone: ask fewer max_tokens"
 
 enum chat_route {
 	CHAT_ROUTE_HEALTH,

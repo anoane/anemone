@@ -1552,16 +1552,20 @@
     "PP5 and TP4_PRO recipes yield the draft block, depth, policy and session acceptance (and TP4_PRO's rows) to category=code and focus=decode: the recipe's measured values (fixed policy 0, which is no Original CLI default) run wherever those sets give none. TP4_EXL3 sets take the CLI draft policy (fixed for one session, as a serve at the default 1M runs, where one fits: cli_fit.c single_session_defaults; rate on BATCH and for several sessions) and the BATCH core default (source/engine/cli/ DEFAULT_BATCH_CORE_ONCE, 3), so a change to those defaults changes those rows; explicit user controls still win.",
     "Legacy original TP4_PRO and PP5 routes existed in main7d86c45. The current table also pins newer O/HC controls to zero and therefore requires the merged main75/S parser. PP5 layouts remain single argv items with embedded spaces; generated settings use newline separators, never shell parsing. S07 cold-prefix measurements are source-scoped separately from inherited O warm results. Generate keeps its one-slot default and pipeline2; serve selects one serial TP slot or eight PP5 slots at measured depth8.",
     "Exactness=exact selects the split's reference recipe as a second baseline: the other three axes add nothing and concurrency must be single or unset. PP5's is the PP THIN serial M1 recipe and TP4_EXL3's the exact-shaping set (exl3_exact_shaping: exact numerics, the reference order and the FP32 wire; reference arithmetic, EXL3: not official-exact); TP4_PRO holds exact. Explicit vision remains held. Recipe arithmetic/placement overrides must retain the admitted exact values.",
-    "Exactness=fast has an empty set on every split, so a fast tuple equals its balanced tuple, with the same argv and exclusions. A lossy knob could enter only the fast set, with admitted receipts.",
+    "Exactness=fast has an empty set on every split but PP5 (the pool's FP4 records) and TP4_FITQ (--fitq_decode_integer_sums=5, with category=code alone), so elsewhere a fast tuple equals its balanced tuple, with the same argv and exclusions. A lossy knob enters only the fast set, with its measured loss.",
     "Retained route proposals below are metadata only: no argv is inserted from them. Each proposal names all four axes, constraints, old fallback and missing gates. An explicit low-level knob from an unintegrated branch is not thereby accepted by this binary.",
     "The banked PP5/session6 route remains raw-only, with its lower TTFT and numerical scope retained. No axis value enables banking.",
     "Each knob belongs to one axis per split (generate_axes.py refuses a second owner), except a recipe's yielded fallback: a yielded knob is set by its recipe and exactly one other axis, whose value wins where it gives one. Session acceptance and the other measured modifiers enter only after their per-split confirmation: focus=decode carries arm 1 (session acceptance 6) on PP5 (r1m) and TP4_PRO (r5s); every other Original non-exact row takes the CLI value 0. No-axis defaults and exact/EXL3 contracts are unchanged.",
     "--load_piece_mib (the load's read size: the PP piece and staging slot, the TP host arena's chunk) changes load time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): its measured value comes from the storage profile's load section (anemone autotune --stage=load), and the knob wins over the profile, the profile over the default (0: 16 MiB).",
     "--engram_io_threads, --engram_spin_us and --engram_io_pin (step I/O's threads a copy, completion spin window and pinning, active only while Engram tables are read from disk) change I/O time and CPU only, with the same bits. They belong to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): serving A/B found the step-I/O variants within noise in tok/s at C1-C8 and in TTFT, so no value has a measured gain to map. Their measured values come from the storage profile's engram section (anemone autotune --stage=engram), and the knob wins over the profile, the profile over the default (2 threads a copy, 200 us, pinned). A per-value split (single from D1, multiple from D2-D8, ttft from P1 and P2) enters only after a serving gain at that value.",
-    "--fitq_shared_operand_rows (FITQ's decode TC MoE gate/up operands once a row on a layer whose routed gate and up suh the load finds all equal, per pair on every other layer) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only FITQ layers read it, its default 1 is automatic (the load's per-layer check) and 0 forces per pair.",
+    "--fitq_shared_operand_rows (FITQ's decode TC MoE gate/up operands once a row on a layer whose routed gate and up suh the load finds all equal, per pair on every other layer) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only FITQ layers read it, its default 2 is automatic (the load's per-layer check; each shared row over 8 blocks in calls of at most 16 rows), 1 takes one block a row and 0 forces per pair.",
     "--fitq_decode_pointer_passes (FITQ's lane-stream decode TC MoE products at two blocks: the passes at running pointers, a loop of a constant count, two passes a turn where they fit and the column sums by dp4a) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only FITQ layers at --fitq_decode_k_order=3 and --fitq_decode_two_blocks=1 read it, and 0 is the fallback.",
     "--fitq_decode_lean_items (the pointer passes' FITQ decode TC MoE products with lean items: a hi lane and its lo partner each finishing half the outputs from one 32-bit exchange a sum) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only FITQ layers at --fitq_decode_k_order=3, --fitq_decode_two_blocks=1 and --fitq_decode_pointer_passes=1 read it, its default 1 holds on every axis value of every split, and 0 is the fallback.",
     "--fitq_decode_activate_ahead (FITQ's lane-order decode TC MoE activations: the short forms' with each warp its own pair lookup and every slice's partials in flight at once, one block a multiprocessor) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only FITQ layers at --fitq_decode_k_order 2 or 3 read it, calls of more than 74 pairs (12 rows) keep the base activations, its default 1 holds on every axis value of every split, and 0 is the fallback.",
+    "--fitq_decode_integer_sums (FITQ's decode TC MoE gate/up sums of each scale group as exact integers on lean items of shared operand rows, finished once a group in FP64) changes decode time and the bits (precision up: one rounding of an exact sum; values 3 and 4 add the row table's gate/up form of each call with 1's and 2's bits; 5 the TensorFold port's FP32 down sums at every row (7's bits, batch-invariant), precision down; 6 to 8 one port node at every row, research: the FP32 activation, the down's slice sum rounded once to FP32 or to bf16, precision down). It belongs to the exactness axis: TP4_FITQ's fast set gives 5 with category=code alone (lossy, measured on heldout_dev_v1: KL and top-1 at noise against 0, NLL lower; end to end code +2.4 to +4.8 %, prose -7.0 to -10.7 % through draft acceptance; 14 Dec 2026); its default 0 holds on every other axis value of every split, and 0 is the fallback.",
+    "--fitq_decode_down_stash (FITQ's decode TC MoE short lean down on the row table's forms: its partials staged through shared memory and stored in whole 16-byte stores from 8 rows on) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only FITQ layers at --fitq_decode_integer_sums 3 read it, calls under 8 rows keep each lane's own stores, its default 1 holds on every axis value of every split, and 0 is the fallback.",
+    "--fitq_decode_half_activation (FITQ's decode TC MoE short lane activations of plain and quad sums on the row table's forms: two warps an H128 block up to 4 rows) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only FITQ layers of lane tiles or the lane stream at --fitq_decode_integer_sums 3 read it, calls over 4 rows keep one warp a block, its default 1 holds on every axis value of every split, and 0 is the fallback.",
+    "--exl3_tc_group_combine (the decode TC MoE combine in lane groups: four (row, H128 block) tasks a block, 8 lanes a route of a task, from 8 rows) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): every TP4_EXL3 and PP5_A4NX decode TC MoE call reads it, calls under 8 rows keep a warp a route, its default 1 holds on every axis value of every split, and 0 is the fallback.",
     "--a4nx_decode_pointer_steps (A4NX's I8X2 decode TC MoE products: the ring steps two a turn at running pointers while their refills lie within the item) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only A4NX layers at --exl3_tc_form=1 read it, and 0 is the fallback."
   ],
   "performance_envelope": {
@@ -3158,7 +3162,10 @@
           "--tp_decode_round_once": null,
           "--official_hc_rows": "0"
         },
-        "evidence": "TP4_FITQ's thin route (R&D, 5 Dec 2026): TP4_A4NX's thin route on a FITQ map (the FITQ codebook's tensor-core MoE, I8X2 operands by default), measured at 5f18e709: thin_fixed_fitq's evidence."
+        "settings": [
+          "--tp_parallel_launch=2"
+        ],
+        "evidence": "TP4_FITQ's thin route (R&D, 5 Dec 2026): TP4_A4NX's thin route on a FITQ map (the FITQ codebook's tensor-core MoE, I8X2 operands by default), measured at 5f18e709: thin_fixed_fitq's evidence. Its own setting --tp_parallel_launch=2 (13 Dec 2026, at every axis value; the split table's default too): a front (prefill) step's groups from a launcher a card, a 50K first token 1.0 % sooner at 256K and 0.4 % at 1M focus=prefill with --tp_parallel_launch=1 (ABBA, texts equal), whose one-stream decode cost (0.25 to 0.4 %) t5n's trace put on four threads' decode graph launches (1.65 ms a call against 0.18 in turn), which 2 leaves in turn."
       },
       "reference": null,
       "sets": {
@@ -3204,6 +3211,22 @@
             "evidence": "As on TP4_EXL3 (its evidence there), on the A4NX map: BATCH step prices (batch_adaptive's menu; generate's one price) with the CLI's rate policy on BATCH, as every prose and structured BATCH tuple ran before the per-split tables. Only with concurrency=multiple: THIN and the raw split have no BATCH programs to price. Per-split x3 (a development build of 8 Nov 2026, code/balanced/multiple/decode, the menu with fixed prices against none): C4 -6.57 %, C8 -6.40 % aggregate decode beyond spread, TTFT flat, outputs identical, so code keeps no menu and category=balanced holds none (where no policy is given, the CLI adds this same menu to a measured BATCH plan by itself, cli_options.c). TP4_FITQ (R&D, 5 Dec 2026): TP4_A4NX's set, unmeasured on a FITQ map."
           }
         },
+        "exactness": {
+          "fast": {
+            "settings": [
+              "--fitq_decode_integer_sums=5"
+            ],
+            "numerical_class": "lossy",
+            "error_class": "FITQ's decode TC MoE sums in --fitq_decode_integer_sums 5's form: each scale group's gate/up slice sums as exact integers finished once in FP64, the down's two slices summed in FP64 and rounded once to FP32 at every row (a row's bits do not depend on the call's rows); every other step the balanced tuple's arithmetic. Not the balanced tuple's bits.",
+            "measured_loss": "heldout_dev_v1 at 6 rows on fitq_v3 (707,735 positions, 14 Dec 2026), paired against 0: KL to the exact reference -0.000099 (95 % [-0.000387, +0.000213]), NLL -0.001600 ([-0.002138, -0.001041]), top-1 +0.001 points ([-0.038, +0.038]).",
+            "evidence": "--fitq_decode_integer_sums=5 (P4f, 14 Dec 2026): from 4 rows the TensorFold port's FP32 down sums, a call faster than the row table's down (qs16, CMP 170HX at 150 W, call medians, K2.5 / K3 us, pointer 55 against 33, value 3's form before its staged stores: r4 -1.04 / -1.94, r16 -4.71 / -4.48, r64 -12.85 / -14.50); under 4 rows the slices' stores and one FP32 rounding in the combine. A row's bits the same at every row count (qs18d). Code alone, from the release matrix's arm (L2, MIA end to end, 5 against 0 at c1 / c4 / c8, 14 Dec 2026): code +2.4 / +3.9 / +4.8 %, structured -1.1 / +1.0 / +1.0 %, prose -10.7 / -7.3 / -7.0 % (prose's draft acceptance 1.891 to 1.509 a step at c1, 1.912 to 1.494 at c4; code's and structured's the same); balanced keeps 0.",
+            "applies_with": {
+              "category": [
+                "code"
+              ]
+            }
+          }
+        },
         "concurrency": {
           "multiple": {
             "strategy": "batch_adaptive_fitq",
@@ -3215,7 +3238,11 @@
               "--batch_step_us",
               "--session_slots"
             ],
-            "evidence": "BATCH (batch_adaptive_fitq, as measured on the A4NX map), up to 8 sessions as on TP4_EXL3: the concurrency=balanced default reruns with it where its thin fit resolves at most 8 sessions and BATCH fits at least as many and 2 (2 Dec 2026). TP4_FITQ (R&D, 5 Dec 2026): TP4_A4NX's set; on the FITQ map at 65536 it holds 7 sessions, so its fit is tried again with the fallback knob --tp_draft_layers=0 (7 Dec 2026; before, also --tp_draft_shards=0): the draft stays sharded and the result card shares the batched draft's final rows; --tp_draft_shards=0 restores the old fallback: batch_adaptive_fitq's evidence.",
+            "yields": [
+              "--prefill_decode_rows",
+              "--prefill_decode_rounds"
+            ],
+            "evidence": "BATCH (batch_adaptive_fitq, as measured on the A4NX map), up to 8 sessions as on TP4_EXL3: the concurrency=balanced default reruns with it where its thin fit resolves at most 8 sessions and BATCH fits at least as many and 2 (2 Dec 2026). TP4_FITQ (R&D, 5 Dec 2026): TP4_A4NX's set; on the FITQ map at 65536 it holds 7 sessions, so its fit is tried again with the fallback knob --tp_draft_layers=0 (7 Dec 2026; before, also --tp_draft_shards=0): the draft stays sharded and the result card shares the batched draft's final rows; --tp_draft_shards=0 restores the old fallback: batch_adaptive_fitq's evidence. The recipe yields its decode-round cap and rounds (1024/1) to focus=decode, whose 2048/1 the --wide_rows cap brings back to the recipe's 1,024 wide rows: the row serves BATCH's own 1024/1.",
             "applies_up_to_session_slots": 8,
             "fallback_settings": [
               "--tp_draft_layers=0"
@@ -3227,6 +3254,10 @@
             "settings": [
               "--tp_draft_layers=1"
             ],
+            "serve_settings": [
+              "--prefill_decode_rows=2048",
+              "--prefill_decode_rounds=1"
+            ],
             "numerical_class": "draft_only",
             "requires": {
               "concurrency": [
@@ -3236,7 +3267,7 @@
               ]
             },
             "error_class": "Draft-only relative to the pinned EXL3 family controls; current HC/current forms, no added lossy arithmetic. Official-model equality is unqualified; read the measured scope and identity gates.",
-            "evidence": "As on TP4_EXL3 (its evidence there), on the A4NX map: Layer drafting: S06/d71cd05 true THIN at 65536, only layers 0->1: code +12.0 %, prose +2.9 %, structured +1.6 % C1 decode, Fraser median +5.85 ms, so decode only; S10 thin_full_layers +12.15 % code. It needs the BF16 wire and draft shards of the single or multiple set. TP4_FITQ (R&D, 5 Dec 2026): TP4_A4NX's set, unmeasured on a FITQ map."
+            "evidence": "As on TP4_EXL3 (its evidence there), on the A4NX map: Layer drafting: S06/d71cd05 true THIN at 65536, only layers 0->1: code +12.0 %, prose +2.9 %, structured +1.6 % C1 decode, Fraser median +5.85 ms, so decode only; S10 thin_full_layers +12.15 % code. It needs the BF16 wire and draft shards of the single or multiple set. TP4_FITQ (R&D, 5 Dec 2026): TP4_A4NX's set, unmeasured on a FITQ map. Its serve settings, the decode-round cap at the wide rows with one decode round between a prompt's chunks (t5a, 14 Dec 2026: thin at 65536 x 3 slots, --wide_rows=2048, control / on / on / control): a cap equal to the wide rows never binds, so the prompts keep their chunks and bits, and a decoding stream gets its rounds between them. Beside two cold 50K prompts the decoding stream ran 2.50-2.77 tok/s against 1.43-1.69, its largest gap 0.88 s against 1.33-1.34 s and 142.6-143.7 tok/s after the reads against 141.0-141.6; every text equal (the 50K probe, the decoding stream, both prompts' answers, solo); the prompts' mean wall 26.01 s against 26.59 s, the later prompt 27.2 s against 26.6 s (wall spread 9.3 % against 0.25 %). t7c (131K, --wide_rows=1024, 13 Dec 2026): the same knobs at 1,024 rows, 5.2-5.4 tok/s against 2.8-3.1, mean wall 29.49 s against 29.50 s. The cap follows the final --wide_rows (a cross-axis bound): BATCH's 1,024 under concurrency=multiple, whose recipe yields its own 1024/1 to this set and so serves them unchanged, an explicit --wide_rows, or the 1M fit ladder's 1,024 rung."
           }
         }
       },
@@ -3412,6 +3443,15 @@
       ],
       "offset": 0,
       "rule": "This cap mirrors the draft-shards part of the parser's layers rule (ds41f_options.c: --tp_draft_layers needs TP4_EXL3 with the BF16 wire and --tp_draft_shards=1, on BATCH also --batch_draft_rows=1 and --batch_wide_head=1): where the final --tp_draft_shards is 0, given or lowered by the head-shards cap, an inserted --tp_draft_layers (focus=decode's, or the BATCH rows' raised one) is lowered to 0. No bound follows the rule's other parts, so an explicit --tp_wire_bf16=0 or, on BATCH, --batch_draft_rows=0 under focus=decode's layers, or --batch_wide_head=0 under any BATCH row's, is still refused. A bound reads its bounding knob after that knob's own bounds, one level (the generator refuses a longer chain), and a knob several bounds name takes the first, in declared order, that changes it, so the floor above no longer raises the layers once the head-shards cap has lowered the draft shards. An explicit --tp_draft_layers is never altered and is validated as usual."
+    },
+    {
+      "kind": "cap",
+      "bound": "--wide_rows",
+      "bounded": [
+        "--prefill_decode_rows"
+      ],
+      "offset": 0,
+      "rule": "--wide_rows caps --prefill_decode_rows (cli_options.c: a capped chunk is whole full-cone granules up to the wide rows). TP4_FITQ's focus=decode inserts --prefill_decode_rows=2048 for its thin route's 2,048 wide rows; where the final --wide_rows is lower (BATCH's 1,024 under concurrency=multiple, an explicit --wide_rows=1024, or the 1M fit ladder's --wide_rows=1024 rung, which reruns the command with it) the inserted cap follows it, still equal to the wide rows, so it never binds and the prompts keep their bits, where the parser would otherwise refuse the command. Bounds act on the final values, explicit ones included, and change only inserted knobs: an explicit --prefill_decode_rows is never altered and is validated as usual. A cap never lowers a knob below the least its parser takes (0: no cap, the old schedule, where --wide_rows is 0)."
     }
   ],
   "tier_error_classes": {

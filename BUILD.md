@@ -18,27 +18,28 @@ env -i PATH=/usr/local/cuda/bin:/usr/bin:/bin make -j32 header_check
 sha256sum build/release/anemone
 ```
 
-The release executable is `build/release/anemone`. The v0.0.12-beta reference
-executable SHA256 (source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52`) with the
+The release executable is `build/release/anemone`. The v0.0.13-beta reference
+executable SHA256 (source `519227b876b268abc206d9ac9838c420af19131d`) with the
 recorded toolchain and flags is:
 
 ```text
-1cdf50c68c9b8968d7c9e523b40ecb47f4066f712a3757c463218a06fd8d485e
+54a8abafa4270465988b480b4382068726bc5806d75b7ecf5a2600e1fdcc19cf
 ```
 
 Compilation and native host/header checks need no weights or GPU context.
 Release compilation uses native C/CUDA helpers and pinned inputs, with no Python,
 Git checkout, package download or code-generation overlay prerequisite. It
 compiles 127 CUDA modules for the selected class-80/class-120 targets; host tests
-run 196 programs excluding `_card_test`, and header checks cover 954 compilations.
+run 198 programs excluding `_card_test`, and header checks cover 954 compilations.
 The command above gives `make host_tests` an empty `HOME`, so that no test reads
 or writes the operator's own. The suite also passes without one: `anemone
 autotune` names a missing default profile (no `XDG_CONFIG_HOME` or `HOME`) and its
 own option refusals first, where v0.0.3-alpha printed the usage alone and a case of
 `replica_prepare_test` failed under `env -i`.
-The `v0.0.12-beta` tag marks the published source snapshot. Its build inputs are
+The `v0.0.13-beta` tag marks the published source snapshot. Its build inputs are
 those of the release source named above, which is not in the
-published repository; [VALIDATION.md](docs/VALIDATION.md) gives the scope.
+published repository; [VALIDATION.md](docs/VALIDATION.md) gives the scope. Since that source the published
+tree changes only documentation, and its `make release` gives the same SHA256.
 
 `CUDA_DIRECTORY` defaults to `/usr/local/cuda`; override it for another installed
 toolkit location. The engine links the CUDA driver library and libm. Do not
@@ -68,8 +69,8 @@ included in both the public checkout and source archive. They are described in
 Optional checks have their own dependencies. `make check` runs lint, header_check,
 analysis, layering, no_models, second_model, guests_empty, the host suites in all
 four builds, python_tests, release_audit and
-self_test, and must pass clean. For v0.0.12-beta every part was run on the reference
-machine at the release source with the release documentation and passed: the host suites 196 of 196 in each of the
+self_test, and must pass clean. For v0.0.13-beta every part was run on the reference
+machine at the release source and passed: the host suites 198 of 198 in each of the
 four builds, cppcheck and clang-tidy 0 findings.
 
 `make -j3 encoders` builds the encoders' card searches with their CPU references.

@@ -58,6 +58,7 @@ void wrong_usage(void)
 		" axes)]",
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_PLACEMENT);
+	model_usage_piece(MODEL_USAGE_AFTER_PLACEMENT_SECOND);
 	(void)fputs(
 		" [--weights=original|exl3 (default: what --placement and the pack imply; alone, exl3 selects"
 		" tp4_exl3; a conflicting --placement or pack refuses)]"
@@ -72,12 +73,24 @@ void wrong_usage(void)
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_UNRATED_MAP);
 	(void)fputs(
-		" [--tp_parallel_launch=0|1 (default 0; TP: the cards' graphs of"
-		" a step's group launched from a thread a card, not in turn; the same launches a card, the same"
-		" bits; on whenever TP segments run eager: --step_graphs=0 or a card whose graphs filled)]"
+		" [--tp_parallel_launch=0|1|2 (default 0, tp4_fitq 2; TP: the cards' graphs of"
+		" a step's group launched from a thread a card, not in turn; 2: a front (prefill) step's only;"
+		" the same launches a card, the same bits; on whenever TP segments run eager: --step_graphs=0 or"
+		" a card whose graphs filled)]"
 		" [--tp_pipeline_timer_slack=0|1 (default 1; TP at --pipeline_steps 2 or more: the group and"
 		" overlap workers sleep with the card workers' 1 us timer slack, so a step's end is seen on time;"
 		" 0 keeps the process's 50 us; the same bits)]",
+		stderr);
+	(void)fputs(
+		" [--session_pool=static|elastic (default static; TP, generate and serve: elastic backs each"
+		" session's pool and key tiles as it grows, in granules of a fixed address range, and admits a"
+		" request only where its prompt and max_new_tokens fit the cards' free granules beside the other"
+		" sessions' reserves; the same layout and bits)]"
+		" [--session_pool_ahead=N (default 8192; elastic: tokens backed past a session's furthest step,"
+		" rounded to multiples of N; 0 backs the live prefix alone, the over-read audit)]"
+		" [--session_pool_tokens=N (test only; default 0, none; elastic: each card's pool backs at most what"
+		" one session of N tokens holds there, below its free memory; startup refuses a cap short of every"
+		" slot's first step)]",
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_PARALLEL_LAUNCH);
 	(void)fputs(
@@ -245,7 +258,8 @@ void wrong_usage(void)
 		" [--anthropic_messages=0|1 (default 0; bounded Messages API)]"
 		" [--session_fork=0|1 (default 0; exact same-owner independent slot clone, cache_scope=0)]"
 		" [--session_save_tokens=N (default 1024)] [--session_load_tokens=N (default 256)]"
-		" [--session_idle_save_seconds=1..86400 (default 120)]\n",
+		" [--session_idle_save_seconds=1..86400 (default 120)]"
+		" [--session_directory_mib=N (default 262144: the snapshots' most MiB, the least recently used go)]\n",
 		stderr);
 	(void)fputs(
 		"       generate and serve, the exact plan's tail: [--prefill_tail_rows=0|128|320|448"

@@ -49,6 +49,8 @@ struct snapshot {
 	uint64_t last_used;
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
 	struct cache_namespace cache_namespace;
+	bool spilled; /* holds a prefix of a session the elastic pool took back, until a load of that session's
+		       * (server_session_spilled) */
 };
 
 struct session_store {
@@ -63,6 +65,7 @@ struct session_store {
 	uint32_t saving_token_count, saving_reach_count, saving_decoder_from;
 	uint8_t saving_image_identity[SERVER_IMAGE_IDENTITY_BYTES];
 	struct cache_namespace saving_namespace;
+	bool saving_spill; /* the save runs before the elastic pool's drop (server_session_saving_before_drop) */
 };
 
 #if CHECKING_HOOKS_ENABLED

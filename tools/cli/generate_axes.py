@@ -41,6 +41,10 @@ CATALOG = ROOT / "tools/cli/KNOBS.md"
 # the option tables' inventories, each knob's parser range: the engine's, then the model's
 INVENTORIES = (ROOT / "tools/cli/inventory.json", ROOT / f"tools/models/{MODEL}/cli/inventory.json")
 DESCRIPTOR_SOURCE = ROOT / f"source/models/{MODEL}/{PREFIX}_model.c"  # the first model's descriptor
+SPLITS_SOURCE = ROOT / f"source/models/{MODEL}/options/{PREFIX}_splits.c"  # its splits' fit ladders
+# each split's fit ladders (model_split_support), as AXES.md names them
+LADDERS = (("fit_rungs", "the fit ladder"), ("prefill_fit_rungs", "focus=prefill's"),
+           ("batch_fit_rungs", "a BATCH serve's"))
 DESCRIPTOR_START = f"static const struct model_descriptor {PREFIX}_descriptor = {{"
 AXIS_MARKER = "<!-- generated-axis-table -->"
 AXIS_NAMES = ("category", "exactness", "concurrency", "focus")
@@ -712,6 +716,58 @@ def parser_least(key):
     raise ValueError(f"{key}'s least {least} has no numeric #define")
 
 
+def split_ladders(split):
+    """A split's fit ladders as SPLITS_SOURCE writes them: [(name, [rung words]...)], each rung's words one a string,
+    the rungs in their order (macros expanded), and its order-changing key (fit_rung_order_key) or None."""
+    text = SPLITS_SOURCE.read_text()
+    macros = {name: body.replace("\\\n", " ") for name, body in
+              re.findall(r"^#define (\w+)[ \t]+((?:.*\\\n)*.*)$", text, re.M)}
+    start = re.search(rf"\[GPU_SPLIT_{split.upper()}\]\s*=\s*\{{", text)
+    if start is None:
+        return [], None
+    depth, end = 1, start.end()
+    while depth:
+        depth += {"{": 1, "}": -1}.get(text[end], 0)
+        end += 1
+    body = text[start.end():end - 1]
+    order_key = re.search(r"\.fit_rung_order_key\s*=\s*\"([^\"]*)\"", body)
+    ladders = []
+    for field, label in LADDERS:
+        named = re.search(rf"\.{field}\s*=\s*(\w+)", body)
+        if named is None:
+            continue
+        array = re.search(rf"static const char \*const {named.group(1)}\[\] = \{{(.*?)\}};", text, re.S)
+        if array is None:
+            raise ValueError(f"{split}: {field} {named.group(1)} has no array in {SPLITS_SOURCE.name}")
+        items = array.group(1)
+        for _ in range(len(macros)):  # each pass expands one level
+            items = re.sub(r"\b(\w+)\b", lambda word: macros.get(word.group(1), word.group(1)), items)
+        rungs = []
+        for item in re.split(r",", re.sub(r"/\*.*?\*/", "", items, flags=re.S)):
+            literals = re.findall(r'"((?:[^"\\]|\\.)*)"', item)
+            if literals:
+                rungs.append("".join(literals).replace("\\n", " "))
+            elif item.strip() not in ("", "NULL"):
+                raise ValueError(f"{split}: {field} has a rung that is not a string: {item.strip()}")
+        ladders.append((label, rungs))
+    return ladders, order_key.group(1) if order_key else None
+
+
+def ladder_note(split):
+    """One line on a split's fit ladders (none: no line)."""
+    ladders, order_key = split_ladders(split)
+    if not ladders:
+        return []
+    def rung_text(rung):
+        changing = order_key is not None and any(word.startswith(order_key) for word in rung.split())
+        return f"`{rung}`" + (" (another TP sum order: never under exact)" if changing else "")
+    text = "; ".join(f"{label}: " + ", then ".join(map(rung_text, rungs)) for label, rungs in ladders)
+    return ["", f"Fit ladders ({SPLITS_SOURCE.relative_to(ROOT)}): where a command's settings hold not its sessions "
+            "of the context, it runs again with the first rung whose keys it does not give and whose trial plan "
+            "holds them, the rung's words as the user's (cli_fit.c fit_rung_held). " + text[:1].upper() + text[1:] +
+            "."]
+
+
 def command_arguments(entry, serving):
     """One source's argv for a command: serve's settings and serve additions, or generate's own settings."""
     return entry["settings"] + entry["serve_settings"] if serving else entry["generate_settings"] or entry["settings"]
@@ -1257,7 +1313,10 @@ def split_tables(registry):
                     cells = [f"`{reference}` (reference recipe)", "The reference recipe's evidence: see Knob values.",
                              *route_parameters(registry["strategies"][reference])]
                 elif entry is None:
-                    cells = ["(empty)", "-", split.upper(), "default", "default"]
+                    prefill_ladder = (axis, value) == ("focus", "prefill") and any(
+                        label == LADDERS[1][1] for label, _ in split_ladders(split)[0])
+                    cells = ["(empty; its own fit ladder, below)" if prefill_ladder else "(empty)", "-",
+                             split.upper(), "default", "default"]
                 else:
                     knobs = (f"`{entry['strategy']}`" + (" without " + ", ".join(f"`{key}`" for key in entry["drop"])
                                                          if entry["drop"] else "") +
@@ -1293,6 +1352,7 @@ def split_tables(registry):
                     cells = [knobs, entry["evidence"] + (" Measured loss: " + entry["measured_loss"]
                                                          if entry.get("measured_loss") else ""), *columns]
                 lines.append(f"| {axis} | {value} | " + " | ".join(cells) + " |")
+        lines += ladder_note(split)
         lines.append("")
     return lines
 

@@ -8,9 +8,11 @@
 #include <sys/mman.h>
 
 #include "common/hooks.h"
+#include "models/deepseek_v41_flash/builder/ds41f_builder.h"
 #include "engine/formats/weights/exl3_storage.h"
 #include "engine/library/exl3/exl3_tc.h"
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
+#include "models/model_tensor.h"
 
 #define TP2_MODEL_CARDS DS41F_TP2_PROGRAM_CARDS
 #define TP2_MODEL_PRO DS41F_TP2_PRO_CARD
@@ -176,6 +178,37 @@ description_fits(const struct ds41f_tp2_model_description *description)
 	return true;
 }
 
+/* --session_pool=elastic: the bytes of card's arena its growing session ranges take (the pool backs them as sessions
+ * grow), every slot of them, less each slot's first floor_tokens: granules of MODEL_TENSOR_POOL_FIT_GRANULE_BYTES and
+ * one more, session_range_granules' count, the pool's need (step_pool_need) */
+MUST_CHECK static result_status
+elastic_growing_bytes(const struct ds41f_plan *plan, uint32_t card,
+		      uint32_t floor_tokens, uint64_t *bytes_out)
+{
+	struct session_range *const ranges =
+		calloc((size_t)DS41F_MOST_SESSION_RANGES, sizeof(*ranges));
+	if (ranges == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	const uint32_t count = ds41f_session_ranges_make(plan, ranges);
+	const uint64_t granule = MODEL_TENSOR_POOL_FIT_GRANULE_BYTES;
+	uint64_t bytes = 0;
+	for (uint32_t index = 0; index < count; index++) {
+		const struct session_range *const range = &ranges[index];
+		if (range->card != card || !session_range_grows(range))
+			continue;
+		const uint64_t first =
+			session_range_granules(range, floor_tokens, granule) *
+			granule;
+		bytes += plan->limits.session_capacity *
+			 (first < range->session_stride ?
+				  range->session_stride - first :
+				  0);
+	}
+	free(ranges);
+	*bytes_out = bytes;
+	return STATUS_OK;
+}
+
 MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 					      struct ds41f_tp2_model *model)
 {
@@ -261,6 +294,8 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.pool_gather = model->description.pool_gather,
 			.router_first_whole =
 				model->description.router_first_whole,
+			.router_gather_rows =
+				model->description.router_gather_rows,
 			.tcp_two_blocks = model->description.tcp_two_blocks,
 			.tcp_row_sums = model->description.tcp_row_sums,
 			.tc_form = model->description.tc_form,
@@ -271,6 +306,13 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.fitq_lean_items = model->description.fitq_lean_items,
 			.fitq_activate_ahead =
 				model->description.fitq_activate_ahead,
+			.fitq_integer_sums =
+				model->description.fitq_integer_sums,
+			.fitq_down_stash = model->description.fitq_down_stash,
+			.fitq_half_activation =
+				model->description.fitq_half_activation,
+			.exl3_group_combine =
+				model->description.exl3_group_combine,
 			.a4nx_pointer_steps =
 				model->description.a4nx_pointer_steps,
 			.fitq_shared_rows = model->description.fitq_shared_rows,
@@ -313,20 +355,48 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			return status;
 		const struct card_description_record *const reported =
 			&model->description.cards[card];
-		const uint64_t kept = model->description.kept_free_bytes;
-		/* the backend's reserve and, for TP4_EXL3 BATCH, its step graphs (original BATCH: measured without) */
+		/* the backend's reserve and, for TP4_EXL3 BATCH, its step graphs (original BATCH: measured without);
+		 * an elastic fit's thin step graphs too, which take the pool's room where a static fit's would run
+		 * eager */
 		const uint64_t reserved =
 			reported->memory_reserved_bytes +
 			(model->description.batch &&
 					 !model->description.original_batch ?
 				 DS41F_TP_BATCH_GRAPH_BYTES(
 					 model->description.limits.row_capacity) :
+			 model->description.elastic_graphs ?
+				 DS41F_TP_THIN_GRAPH_BYTES(
+					 model->description.limits.row_capacity) :
 				 0u);
+		const struct ds41f_plan *const planned =
+			model->stages[card]->model;
+		uint64_t growing = 0;
+		status =
+			model->description.elastic_sessions ?
+				elastic_growing_bytes(
+					planned, card,
+					model->description.elastic_floor_tokens,
+					&growing) :
+				STATUS_OK;
+		if (status != STATUS_OK)
+			return status;
+		/* the elastic pool's first card keeps the split's least free there too (cli_engine_start.c) */
+		const uint64_t kept =
+			model->description.kept_free_bytes +
+			(model->description.elastic_sessions && card == 0 ?
+				 model->description.elastic_first_kept_bytes :
+				 0);
 		if (kept > reported->memory_free_bytes ||
 		    reserved > reported->memory_free_bytes - kept ||
-		    model->stages[card]->model->cards[card].arena_byte_count >
+		    planned->cards[card].arena_byte_count - growing >
 			    reported->memory_free_bytes - kept - reserved)
 			return STATUS_OUT_OF_MEMORY;
+		/* what the fit leaves the card before its step graphs: the startup's "TP card" line, beside the
+		 * measured */
+		model->elastic_free_bytes[card] =
+			reported->memory_free_bytes -
+			reported->memory_reserved_bytes -
+			(planned->cards[card].arena_byte_count - growing);
 	}
 	return STATUS_OK;
 }
@@ -660,6 +730,51 @@ static void initialise_free(void *memory)
 		initialise_current->borrowed = false;
 }
 
+uint32_t ds41f_tp2_growing_extents(const struct ds41f_plan *plan,
+				   const struct session_range *ranges,
+				   uint32_t range_count, uint32_t card,
+				   uint64_t (*extents)[BACKEND_EXTENT_WORDS])
+{
+	uint32_t count = 0;
+	for (uint32_t index = 0; index < range_count; index++) {
+		const struct session_range *const range = &ranges[index];
+		if (range->card != card || !session_range_grows(range))
+			continue;
+		const uint64_t from = range->offset;
+		const uint64_t to = from + plan->limits.session_capacity *
+						   range->session_stride;
+		uint32_t at = count++;
+		for (; at != 0 && extents[at - 1u][0] > from; at--) {
+			extents[at][0] = extents[at - 1u][0];
+			extents[at][1] = extents[at - 1u][1];
+		}
+		extents[at][0] = from;
+		extents[at][1] = to;
+	}
+	return count;
+}
+
+/* An elastic description's holes a card of the canonical plan (ds41f_arena_initialise_holes), in extents (room for
+ * DS41F_MOST_SESSION_RANGES a card) through ranges (as many); none otherwise. */
+static void canonical_holes(const struct ds41f_tp2_model *model,
+			    struct session_range *ranges,
+			    uint64_t (*extents)[BACKEND_EXTENT_WORDS],
+			    struct ds41f_arena_holes *holes)
+{
+	const struct ds41f_plan *const plan = model->canonical;
+	const uint32_t range_count = ds41f_session_ranges_make(plan, ranges);
+	for (uint32_t card = 0; card < plan->card_count; card++) {
+		uint64_t (*const own)[BACKEND_EXTENT_WORDS] =
+			extents +
+			(size_t)card * (size_t)DS41F_MOST_SESSION_RANGES;
+		holes[card] = (struct ds41f_arena_holes){
+			(const uint64_t (*)[BACKEND_EXTENT_WORDS])own,
+			ds41f_tp2_growing_extents(plan, ranges, range_count,
+						  card, own)
+		};
+	}
+}
+
 MUST_CHECK static result_status
 canonical_initialise(struct ds41f_tp2_model *model,
 		     const struct ds41f_tp2_model_load_request *request,
@@ -667,6 +782,27 @@ canonical_initialise(struct ds41f_tp2_model *model,
 {
 	if (initialise_current != NULL)
 		return STATUS_BUSY_VALUE;
+	struct ds41f_arena_holes holes[DS41F_TP2_PROGRAM_CARDS] = { { 0 } };
+	const bool elastic = model->description.elastic_sessions;
+	struct session_range *const ranges =
+		elastic ? calloc((size_t)DS41F_MOST_SESSION_RANGES,
+				 sizeof(*ranges)) :
+			  NULL;
+	uint64_t (*const extents)[BACKEND_EXTENT_WORDS] =
+		ranges != NULL ?
+			calloc((size_t)DS41F_TP2_PROGRAM_CARDS *
+				       (size_t)DS41F_MOST_SESSION_RANGES,
+			       sizeof(*extents)) :
+			NULL;
+	if (elastic && (extents == NULL || model->canonical->card_count >
+						   DS41F_TP2_PROGRAM_CARDS)) {
+		free(extents);
+		free(ranges);
+		return extents == NULL ? STATUS_OUT_OF_MEMORY :
+					 STATUS_INVALID_ARGUMENT;
+	}
+	if (elastic)
+		canonical_holes(model, ranges, extents, holes);
 	struct initialise_workspace workspace = {
 		.memory = output, .bytes = model->output_workspace_bytes
 	};
@@ -674,10 +810,12 @@ canonical_initialise(struct ds41f_tp2_model *model,
 	backend.staging_allocate = initialise_allocate;
 	backend.staging_free = initialise_free;
 	initialise_current = &workspace;
-	result_status status = ds41f_arena_initialise(
+	result_status status = ds41f_arena_initialise_holes(
 		model->canonical, &backend, request->cards,
-		request->wait_limit_nanoseconds);
+		request->wait_limit_nanoseconds, elastic ? holes : NULL);
 	initialise_current = NULL;
+	free(extents);
+	free(ranges);
 	if (status == STATUS_OK && (workspace.borrowed || workspace.bad_free))
 		status = STATUS_DEVICE_ERROR;
 	return status;
@@ -879,14 +1017,52 @@ static void *host_load_run(void *context)
 	return NULL;
 }
 
-/* A mixed-width layer's width pair (0 expert 0's, 1 the second) for the lane stream's repacking: its experts' rows of
- * the card's expert table (uint64 [experts][3]), compact, from staging into the card's TC workspace (free at load);
- * the table's offset and its experts */
+/* --exl3_expert_rotation: the card's records' rotation in layer (ds41f_exl3_tc_layer_rotation, the loader's) */
+static uint32_t card_rotation_of(const struct ds41f_tp2_model *model,
+				 uint32_t card, uint32_t layer)
+{
+	const struct ds41f_tp2_stage_description *const stage =
+		&model->stages[card]->description;
+	return ds41f_exl3_tc_layer_rotation(
+		stage->exl3_expert_rotation, stage->rank, stage->rank_count,
+		layer, model->views[card]->exl3_bits[layer]);
+}
+
+/* A routed expert's inner width on a card (its gate and up outputs, its down inputs): where --exl3_expert_rotation
+ * moves its chunk (ds41f_exl3_tc_expert_chunk, the loader's chunk_rank: a rotated layer's per expert, the
+ * alternation's) that chunk's, else the shared expert's (the rank's own chunk, or a whole draft layer's) */
+static uint32_t routed_inner_of(const struct ds41f_tp2_model *model,
+				uint32_t card, uint32_t layer, uint32_t expert)
+{
+	const struct ds41f_tp2_stage_description *const stage =
+		&model->stages[card]->description;
+	const struct ds41f_plan *const view = model->views[card];
+	const bool rotated = ds41f_exl3_tc_layer_rotated(
+		stage->exl3_expert_rotation, stage->rank_count, layer,
+		view->exl3_bits[layer]);
+	const uint32_t chunk = stage->rank_count == DS41F_TP4_RANKS ?
+				       ds41f_exl3_tc_expert_chunk(
+					       stage->exl3_expert_rotation,
+					       stage->draft_layers, stage->rank,
+					       layer, rotated, expert) :
+				       stage->rank;
+	return rotated || chunk != stage->rank ?
+		       ds41f_exl3_tc_chunk_width(chunk) :
+		       (uint32_t)view
+			       ->layer_tensors[layer][DS41F_TENSOR_SHARED_GATE]
+			       .shape.output_size;
+}
+
+/* A grouped layer's expert group for the lane stream's repacking (moe_groups_records.h: 0 the mask's clear bits, 1
+ * its set bits; a mixed-width layer's width pairs, a rotation-grouped layer's chunk widths): its experts' rows of the
+ * card's expert table (uint64 [experts][3]), compact, from staging into the card's TC workspace (free at load); the
+ * table's offset and its experts */
 MUST_CHECK static result_status
-pair_table_upload(const struct ds41f_tp2_model *model,
-		  const struct ds41f_tp2_model_load_request *request,
-		  uint32_t card, uint32_t layer, uint32_t pair, void *staging,
-		  uint64_t *table_out, uint32_t *experts_out)
+group_table_upload(const struct ds41f_tp2_model *model,
+		   const struct ds41f_tp2_model_load_request *request,
+		   uint32_t card, uint32_t layer, const uint64_t *mask,
+		   uint32_t group, void *staging, uint64_t *table_out,
+		   uint32_t *experts_out)
 {
 	const struct ds41f_plan *const view = model->views[card];
 	const struct linear_range workspace =
@@ -898,8 +1074,9 @@ pair_table_upload(const struct ds41f_tp2_model *model,
 		return STATUS_INVALID_ARGUMENT;
 	uint32_t experts = 0;
 	for (uint32_t expert = 0; expert < DS41F_EXPERTS; expert++)
-		if (ds41f_exl3_second_expert(view, layer, expert) ==
-		    (pair != 0))
+		if (((mask[expert / DS41F_WORD_BITS] >>
+		      (expert % DS41F_WORD_BITS)) &
+		     1u) == (group != 0 ? 1u : 0u))
 			memcpy(rows[experts++],
 			       view->expert_tables[layer][expert],
 			       sizeof(rows[0]));
@@ -922,8 +1099,11 @@ pair_table_upload(const struct ds41f_tp2_model *model,
 /* --fitq_decode_k_order=3 (EXL3_TC_LANE_STREAM, ds41f_tensor_create's conditions): each card's FITQ layers' expert
  * matrices repacked in place to the lane stream (exl3_tc_lane_stream_prepare), gate and up then down a layer, once,
  * behind the arena's initialisation (the expert tables on the card): the decode's lane-stream products and the
- * prefill's stream calls read them after it. A mixed-width layer's experts a width pair at a time: the pair's experts'
- * table rows, compact, uploaded from staging into the card's TC workspace (free at load) and repacked at its widths. */
+ * prefill's stream calls read them after it. A grouped layer's experts a group at a time: the group's experts' table
+ * rows, compact, uploaded from staging into the card's TC workspace (free at load) and repacked at its widths (a
+ * mixed-width layer's pair's bits; a rotated target layer's chunk width, 640 or 512, at the layer's bits, the
+ * loader's condition of chunk_rank and the builder's mask, ds41f_exl3_tc_narrow_mask); its groups' experts the
+ * layer's. */
 MUST_CHECK static result_status
 lane_stream_repack(const struct ds41f_tp2_model *model,
 		   const struct ds41f_tp2_model_load_request *request,
@@ -953,25 +1133,45 @@ lane_stream_repack(const struct ds41f_tp2_model *model,
 			    view->exl3_bits[layer] == 0 ||
 			    view->exl3_codebook[layer] != EXL3_CODEBOOK_FITQ)
 				continue;
-			const uint32_t inner =
-				(uint32_t)view
-					->layer_tensors[layer]
-						       [DS41F_TENSOR_SHARED_GATE]
-					.shape.output_size;
+			const uint32_t rotation =
+				card_rotation_of(model, card, layer);
 			const bool mixed = ds41f_exl3_layer_mixed(view, layer);
-			for (uint32_t pair = 0;
-			     pair < (mixed ? DS41F_EXL3_WIDTH_PAIRS : 1u) &&
+			if (mixed && rotation != 0)
+				status =
+					STATUS_UNSUPPORTED; /* the stage plan's refusal */
+			uint64_t mask[DS41F_EXPERT_WORDS];
+			if (rotation != 0)
+				ds41f_exl3_tc_narrow_mask(rotation,
+							  DS41F_EXPERTS, mask,
+							  DS41F_EXPERT_WORDS);
+			else
+				memcpy(mask, view->exl3_second_experts[layer],
+				       sizeof(mask));
+			const bool grouped = mixed || rotation != 0;
+			/* a layer of one chunk: its width (the rank's own, or the alternation's) */
+			const uint32_t rank_inner =
+				routed_inner_of(model, card, layer, 0);
+			uint32_t grouped_experts = 0;
+			for (uint32_t group = 0;
+			     group < (grouped ? MOE_GROUPS : 1u) &&
 			     status == STATUS_OK;
-			     pair++) {
+			     group++) {
+				const uint32_t
+					inner = rotation != 0 ?
+							ds41f_exl3_tc_group_width(
+								group) :
+							rank_inner,
+					pair = mixed ? group : 0u;
 				uint64_t table =
 					view->cards[card]
 						.expert_table_offset[layer];
 				uint32_t experts = geometry.experts;
-				if (mixed)
-					status = pair_table_upload(
+				if (grouped)
+					status = group_table_upload(
 						model, request, card, layer,
-						pair, staging, &table,
+						mask, group, staging, &table,
 						&experts);
+				grouped_experts += experts;
 				const struct exl3_tc_stream_record records[] = {
 					{ table, 0u, EXL3_TC_PROJECTIONS, inner,
 					  exl3_bits_x2(ds41f_exl3_pair_bits(
@@ -1007,14 +1207,18 @@ lane_stream_repack(const struct ds41f_tp2_model *model,
 							launches,
 							(uint32_t)(sizeof(launches) /
 								   sizeof(launches[0])));
-				/* a mixed layer: the next pair's table where this one's lies */
+				/* a grouped layer: the next group's table where this one's lies */
 				status =
-					status != STATUS_OK || !mixed ?
+					status != STATUS_OK || !grouped ?
 						status :
 						request->backend->launch_wait(
 							request->cards[card],
 							request->wait_limit_nanoseconds);
 			}
+			/* each expert's matrices repacked once: the groups partition the layer's experts */
+			if (status == STATUS_OK && grouped &&
+			    grouped_experts != geometry.experts)
+				status = STATUS_INVALID_ARGUMENT;
 		}
 		status = status != STATUS_OK ?
 				 status :
@@ -1074,9 +1278,7 @@ shared_suh_compare(struct ds41f_tp2_model *model,
 			 * (exl3_storage.h) */
 			const uint64_t code_bytes = exl3_code_bytes(
 				DS41F_HIDDEN,
-				view->layer_tensors[layer]
-						   [DS41F_TENSOR_SHARED_GATE]
-							   .shape.output_size,
+				routed_inner_of(model, card, layer, expert),
 				exl3_bits_x2(ds41f_exl3_matrix_bits(
 					view, layer, expert,
 					DS41F_TENSOR_GATE)));

@@ -14,7 +14,9 @@
  *   - Per card: its free memory and budget (less the backend's reserve and the kept-free memory); the weights and slots
  *     (the arena before its first array); the row arrays; the per-session attention state (rings, checkpoints,
  *     compressors, pools, key tiles: one session's bytes); the row-sized selections; the stage's named areas and its
- *     communication; then the arena at each N and what is left. A line "MAX" gives what tensor_plan_fit resolves.
+ *     communication; then the arena at each N and what is left. A line "MAX" gives what tensor_plan_fit resolves;
+ *     where not even one session fits (a BATCH serve with no count: fewer than 2), a line "LADDER" the split's fit
+ *     ladder's rung serve's rerun takes (or none).
  *   - "MOST": the most sessions with no serving cap (unbounded sessions, U0), from the parts: the arena is linear in
  *     the sessions (checked), so a card holds (budget - fixed) / growth, a BATCH serve at most its 8 (its budget
  *     also less its step graphs, DS41F_TP_BATCH_GRAPH_BYTES of its rows). tensor_plan_fit from one more, on the
@@ -80,6 +82,8 @@ enum fit_sessions { FIT_ONE_SESSION = 1, FIT_TWO_SESSIONS };
 #define FIT_MIB(bytes) ((double)(bytes) / (double)BYTES_PER_MIB)
 
 static uint64_t free_bytes_of_card[BACKEND_MAXIMUM_CARDS];
+static const struct axis_arguments_record *
+	served_arguments; /* the serve's words: its fit ladder skips a rung whose keys they give */
 
 /* What the TP plan keeps out of a card's free memory besides the kept-free memory: the backend's reserve and, for a
  * TP4_EXL3 BATCH serve, its step graphs (ds41f_tp_model.c) */
@@ -249,9 +253,10 @@ static bool serve_open(const char *placement, const char *tables,
 	(void)snprintf(pack_word, sizeof(pack_word), "%s", pack_path);
 	if (knob_count > FIT_MOST_KNOBS)
 		return false;
-	char *arguments[FIT_FIXED_WORDS + FIT_MOST_KNOBS] = {
-		words[FIT_PROGRAM], words[FIT_COMMAND], words[FIT_PLACEMENT]
-	};
+	/* static: the expansion's explicit words (the fit ladder's) point into it after the return */
+	static char *arguments[FIT_FIXED_WORDS + FIT_MOST_KNOBS];
+	for (uint32_t word = FIT_PROGRAM; word < FIT_HEAD_WORDS; word++)
+		arguments[word] = words[word];
 	uint32_t count = FIT_HEAD_WORDS;
 	for (uint32_t knob = 0; knob < knob_count; knob++)
 		arguments[count++] = knobs[knob];
@@ -259,6 +264,7 @@ static bool serve_open(const char *placement, const char *tables,
 	arguments[count++] = pack_word;
 	static struct axis_arguments_record expanded;
 	struct storage_reader *opened = NULL;
+	served_arguments = &expanded;
 	if (!axis_expand((int)count, arguments, &expanded) ||
 	    !parse_arguments(expanded.count, expanded.values))
 		return false;
@@ -364,6 +370,19 @@ static bool fit_report(const char *label, uint32_t split_cards)
 	(void)printf("MAX %s: %s, max -> %" PRIu32 "\n", label,
 		     status_text(fitted),
 		     fitted == STATUS_OK ? limits.session_capacity : 0u);
+	/* not even one session (a BATCH serve: fewer than 2): the rung of the split's fit ladder serve's rerun takes
+	 * (cli_fit.c fit_rung_for) */
+	uint32_t rung_sessions = 0;
+	const char *const rung = fit_rung_for(
+		fitted, fitted == STATUS_OK ? limits.session_capacity : 0u,
+		&limits, kept, card_of_unit, served_arguments, &rung_sessions);
+	if (fitted == STATUS_OUT_OF_MEMORY || rung != NULL) {
+		(void)printf("LADDER %s:", label);
+		for (const char *word = rung != NULL ? rung : "none";
+		     *word != '\0'; word++)
+			(void)putchar(*word == '\n' ? ' ' : *word);
+		(void)putchar('\n');
+	}
 	uint64_t most = FIT_UNCAPPED_MOST;
 	for (uint32_t card = 0; passed && card < card_count; card++) {
 		const struct card_parts *const one =
@@ -471,6 +490,7 @@ static bool tables_case(const char *placement, const char *knob,
 		arguments[count++] = tables;
 		arguments[count++] = weights;
 		struct axis_arguments_record expanded = { 0 };
+		served_arguments = &expanded;
 		pro_last = pro;
 		card_count = split_cards;
 		for (uint32_t card = 0; card < split_cards; card++)

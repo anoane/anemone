@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.12-beta
+# Model data for Anemone v0.0.13-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -255,7 +255,10 @@ serves it as the map's opt-in, and TP4_EXL3 only with `--exl3_unrated_map=1`.
 
 A FITQ map (R&D, opt-in: GPU split TP4_FITQ, never a release default). FITQ 1.0 is read and written in tree from its
 specification ([FORMAT.md of github.com/Morrowmake/fitq @ ab9047bd](https://github.com/Morrowmake/fitq/blob/ab9047bd0d7e08dc67aaf22bc1521372d42b0604/FORMAT.md),
-CC-BY-4.0; its conformance vectors in `tests/engine/formats/fitq/fitq_codes_test.c`); no FITQ checkpoint of this model is published, so
+CC-BY-4.0; its conformance vectors in `tests/engine/formats/fitq/fitq_codes_test.c`). Anemone's FITQ model of this model is published,
+[anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw):
+the routed experts of 34 of the 40 MoE layers in FITQ 1.0 codes, in Anemone's EXL3 layout, whose model card gives the commands
+that make its map (`make_hybrid.py`, then `make_virtual_pack.py --original-layers 9,24-26,28,29`). To encode a map in tree,
 `tools/models/deepseek_v41_flash/convert/fitq_encode.py` encodes the original pack's routed experts on the cards (code type t3, t2 on layers
 18-22 as the 2.9 bpw map's K2 layers, a beam of 16 windows a step; resumable after `--budget-seconds`; about 80 minutes
 on the reference machine's five cards). `fitq_file.py check --payload` checks the file's hashes, `fitq_sidecar.py`
@@ -325,6 +328,25 @@ sidecar and compare logical bytes, model quality and 1M capacity separately. The
 rows and gives no held-out quality guarantee. These offline controls leave all serving axes unchanged.
 Design credit goes to [Morrowmake FITQ](https://github.com/Morrowmake/fitq) and
 [TensorFold](https://github.com/ashhart/TensorFold), Apache-2.0, design only.
+
+**A FITQ map with refit row scales.** A row refit replaces each record's FP16 `s_row` with float32 row scales and
+leaves the `.fitq` files unchanged (FITQ 1.0). `fitq_index.py` lists the map's records in the order the row scales
+follow, each from the last `--fitq` file holding it (the sidecar's join). `fitq_sidecar.py --srow --srow-index`
+writes `unit x` those scales as each matrix's `.srow`, with no FP16 rounding. It refuses a record that is not the
+index's (file, unit, rows), and the scales' sha256 goes into the shard inputs and both JSON files. When some
+records are re-encoded later, `srow_transfer.py` carries the refit onto the new index: an unchanged record keeps its
+refit scales exactly. A re-encoded record gets its own scales times the refit's per-row ratio, or with `--own` its
+own scales alone. `map_plan_check.py` then checks the map on the CPU against the TP4 stage plan's width rules
+before any card is used: one format and codebook a layer, up width equal to gate width, at most two width pairs.
+
+```sh
+"$PYTHON" "$convert/fitq_index.py" --fitq base.fitq --fitq refit.fitq --layers 0-8,10-23,27,30-39 --out refit.fitqindex
+"$PYTHON" "$convert/fitq_sidecar.py" --fitq base.fitq --fitq refit.fitq --layers 0-8,10-23,27,30-39 \
+    --base "$DATA/sidecar_fitq" --srow refit.srow --srow-index refit.fitqindex --out "$DATA/sidecar_refit"
+"$PYTHON" "$convert/fitq_index.py" --fitq base.fitq --fitq refit.fitq --fitq group.fitq --layers 4,12 --out group.fitqindex
+"$PYTHON" "$convert/srow_transfer.py" refit.fitqindex refit.srow group.fitqindex group.srow --own
+"$PYTHON" "$convert/map_plan_check.py" "$DATA/fitq.exl3map" --config "$DATA/sidecar_refit/quantization_config.json"
+```
 
 A hybrid map for GPU split PP5_A4NX (`--placement=pp5_a4nx`). The RTX PRO 6000 has no A4NX kernels, so PP5_A4NX keeps
 the PRO's layers in the original format: `make_virtual_pack.py --original-layers 30-39` (or `29-39`, `32-39`, each a

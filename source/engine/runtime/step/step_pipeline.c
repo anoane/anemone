@@ -1413,6 +1413,10 @@ result_status step_submit(struct step_driver *driver,
 	if (pipeline->submitted - pipeline->finished >= pipeline->depth) {
 		return STATUS_BUSY_VALUE;
 	}
+	status = step_pool_rows(driver, rows, row_count);
+	if (status != OK) {
+		return status;
+	}
 	const uint64_t sequence = ++driver->sequence;
 	struct pipeline_slot *const slot =
 		&pipeline->slots[sequence % pipeline->depth];

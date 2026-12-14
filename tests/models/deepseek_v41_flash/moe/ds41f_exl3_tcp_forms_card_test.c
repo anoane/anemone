@@ -237,6 +237,7 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 							 0,
 							 0,
 							 0,
+							 0,
 							 0 };
 		passed = test_linear_expect_status(
 				 exl3_tcp_prepare_entries(

@@ -313,6 +313,62 @@ MUST_CHECK result_status cuda_kernel_prepare(struct device_card *card,
     return status;
 }
 
+/* kernel_resident_blocks: the driver's occupancy of a prepared kernel times the multiprocessors of the entered
+ * card's device, asked once per (kernel, block, dynamic shared memory) while the card is open (no
+ * occupancy call on a decode step; the answers stay in the card's state, its first RESIDENT_ANSWER_CAPACITY). */
+MUST_CHECK result_status cuda_kernel_resident_blocks(struct device_card *card,
+						     uint32_t kernel,
+						     uint32_t block_threads,
+						     uint32_t shared_byte_count,
+						     uint32_t *blocks_out)
+{
+	result_status status = STATUS_OK;
+	struct open_card_state *const state =
+		cuda_card_enter(card, true, &status);
+	if (state == NULL) {
+		return status;
+	}
+	int per_multiprocessor = 0;
+	int multiprocessors = 0;
+	CUdevice device = 0;
+	uint32_t answer = 0;
+	while (answer < state->resident_answer_count &&
+	       (state->resident_answers[answer].kernel != kernel ||
+		state->resident_answers[answer].block_threads !=
+			block_threads ||
+		state->resident_answers[answer].shared_byte_count !=
+			shared_byte_count))
+		answer++;
+	if (blocks_out == NULL || kernel >= state->kernel_count ||
+	    block_threads == 0) {
+		LOG_ERROR(
+			"kernel_resident_blocks: no prepared kernel, no block or no answer's place");
+		status = STATUS_INVALID_ARGUMENT;
+	} else if (answer < state->resident_answer_count) {
+		*blocks_out = state->resident_answers[answer].blocks;
+	} else if (!DRIVER_CALL(cuOccupancyMaxActiveBlocksPerMultiprocessor,
+				&per_multiprocessor,
+				state->kernels[kernel].function,
+				(int)block_threads, shared_byte_count) ||
+		   !DRIVER_CALL(cuCtxGetDevice, &device) ||
+		   !DRIVER_CALL(cuDeviceGetAttribute, &multiprocessors,
+				CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
+				device) ||
+		   per_multiprocessor < 0 || multiprocessors < 0) {
+		status = STATUS_DEVICE_ERROR;
+	} else {
+		*blocks_out = (uint32_t)per_multiprocessor *
+			      (uint32_t)multiprocessors;
+		if (state->resident_answer_count < RESIDENT_ANSWER_CAPACITY)
+			state->resident_answers[state->resident_answer_count++] =
+				(struct resident_answer){ kernel, block_threads,
+							  shared_byte_count,
+							  *blocks_out };
+	}
+	cuda_card_leave(card);
+	return status;
+}
+
 /* The side runs behind a graph node of branch (before: the branch of the launch before): a SIDE run's first node opens
  * a run and a later one ends it anew, SIDE_MORE opens a run of its own, JOIN closes them all. */
 static uint32_t side_mark(uint32_t branch, uint32_t before, CUgraphNode node,

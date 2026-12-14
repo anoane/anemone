@@ -37,7 +37,8 @@ KINDS = {
     # exl3_descriptor.c)
     'EXL3 codebook': ('codebook', 'exl3_codebook_of_format', 'EXL3_CODEBOOK_MUL1', 'EXL3_CODEBOOK_A4NX'),
     'row of one step or block': ('row',),
-    'GPU lane or key of one warp': ('lane', 'key', 'held'),
+    # TC_COMBINE_GROUP: a lane group's mask, 8 lanes of one warp (the down combine's tasks, kernel_exl3_tc_moe.cuh)
+    'GPU lane or key of one warp': ('lane', 'key', 'held', 'TC_COMBINE_GROUP'),
     'bit count, word bit or table size': ('count', 'bits', 'bin', 'depth', 'index', 'chunk', 'remaining', 'slot_bits',
                                           'bucket_bits', 'draft_lookup_bucket_bits', 'decoder->available',
                                           'experts[slot]', 'first_kernel_of', 'kernel_place_of', 'wide_form',

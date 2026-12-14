@@ -1,4 +1,4 @@
-# Anemone v0.0.12-beta
+# Anemone v0.0.13-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -29,25 +29,34 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
 - **Mining cards plus one workstation card.** The original FP8/FP4 weights run as a five-stage pipeline over four CMP
   170HX and one RTX PRO 6000 Blackwell, with native Blackwell arithmetic on the PRO. On v0.0.11-beta (8 December
   2026) its strict cold prefill was **3,992 tok/s**, the fastest in the comparison below (v0.0.10-beta 4,006.0; the
-  CMPs at 150 W). EXL3 runs on the four CMP 170HX alone. With production's settings (6 sessions of 1M), the release
-  executable answers a fresh 1,046,559-token prompt first in **284.7 s** (about 3,676 tok/s) and then decodes at
+  CMPs at 150 W). EXL3 runs on the four CMP 170HX alone. With production's settings (6 sessions of 1M), v0.0.12-beta's
+  release executable answers a fresh 1,046,559-token prompt first in **284.7 s** (about 3,676 tok/s) and then decodes at
   **85.4 tok/s** (v0.0.11-beta 284.9 s and 88.0 tok/s; single runs, up to about 20 % apart between runs); on
   v0.0.10-beta the lossy fast tier with `--focus=prefill` prefilled a 1M prompt at **6,558 tok/s**
-  ([RELEASE_NOTES.md](RELEASE_NOTES.md#measured)).
-- **Four 1M sessions on the four CMPs.** GPU split TP4_A4NX (`--placement=tp4_a4nx`, opt-in) serves the 2.2 bpw A4NX map
-  of DeepSeek-V4.1-Flash-1017 with TP4_EXL3's engine: 4 sessions of 1M where the 2.9 bpw map fits one (on v0.0.10-beta's
-  pre-fix executable four 1M prompts prefilled together at **3,808 tok/s** and decoded at **243.7 tok/s** in all). On
+  ([RELEASE_NOTES.md](RELEASE_NOTES.md#measured-1)).
+- **Five 1M sessions on the four CMPs.** GPU split TP4_A4NX (`--placement=tp4_a4nx`, opt-in) serves the 2.2 bpw A4NX map
+  of DeepSeek-V4.1-Flash-1017 with TP4_EXL3's engine: 5 sessions of 1M (v0.0.12-beta 4) where the 2.9 bpw map fits one,
+  on BATCH with its fallback knobs (on v0.0.10-beta's pre-fix executable four 1M prompts prefilled together at
+  **3,808 tok/s** and decoded at **243.7 tok/s** in all). On
   the comparison's commands (65,536 tokens x 8 sessions) its donor decode on v0.0.11-beta was **383.3 tok/s**
   at one structured stream and **1,030.5 tok/s** at eight, the fastest in the comparison (v0.0.10-beta 375.6 and
   995.0). It trades quality for that: 93.89 % top-1 agreement with the exact reference on the golden
   corpus, against 96.20 % for the 2.9 bpw map. It also serves hybrid A4NX maps, among them the 3.0 bpw delta pack
   (96.58 %).
-- **FITQ on the four CMPs.** GPU split TP4_FITQ (`--placement=tp4_fitq`, R&D, opt-in, lossy) serves FITQ 1.0 maps,
-  among them the public 3.0 bpw hybrid v3, with the tensor-core MoE. On the same weights and the same four CMPs, one
-  stream decodes structured output at **387.4 tok/s** (v0.0.11-beta 379.4) against **364.4** for vLLM (code 306.2
-  (300.4) against 279.6, prose 198.0 (194.7) against 179.2) and answers first in 14-15 ms against 108-128
-  ([below](#v0012-beta-against-v0011-beta)). On that map it fits one session of 512K or two of 256K, not yet 1M.
-  The encoder in the tree writes such maps; its best equal-byte map and the decode kernels against TensorFold are in
+- **FITQ on the four CMPs, with Anemone's own model.** GPU split TP4_FITQ (`--placement=tp4_fitq`, R&D, opt-in, lossy)
+  serves FITQ 1.0 maps with the tensor-core MoE, among them the published model
+  [anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw),
+  the in-tree encoder's map at exactly the byte budget of the public v3 map. One session of the full 1M now fits (the
+  fit ladder's 512 wide rows): a 1,046,556-token prompt is answered first in **367.5 s**, then decoded at **114.2
+  tok/s** (v0.0.12-beta's own fit was one session of 512K). One structured stream decodes at **384.5 tok/s** (383.2).
+  On the v3 weights against vLLM 0.35.0 on the same cards, Anemone leads at one stream (**385.0** / 296.1 / 204.3 tok/s
+  against 364.4 / 279.6 / 179.2), on the 1M first token (**366.6 s** against 696.9) and on decode after it (**105.5
+  tok/s** against 50.1); vLLM leads at four and eight streams and on the 50K prefill (4,276 against 2,870 tok/s)
+  ([below](#tp4_fitq-on-v0013-beta)). Against v3 at equal bytes the published model has the lower KL on the
+  public golden corpus (0.027879 against 0.029063, its 95 % interval just reaching zero; NLL and top-1 agreement at
+  noise) and on the fresh92 held-out half that chose it among the cycle's candidates, measured with the encoder's own
+  forward (0.033447 against 0.044179), and the higher KL on the engine's dev set (0.05750 against 0.05579); its decode
+  kernels against TensorFold are in
   [FITQ_STATUS.md](docs/models/deepseek_v41_flash/results/FITQ_STATUS.md).
 - **Images from real clients.** The image forms of Chat Completions, Responses and Anthropic Messages are all
   accepted, `cache_control` anywhere and chunked request bodies included; images are decoded by content, HTTP(S) image
@@ -90,8 +99,8 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   - address, thread and undefined-behaviour sanitizers;
   - an adversarial review of the code;
   - object or dry-run identity outside its intended changes.
-  GPU output identity is checked at the [release check](RELEASE_NOTES.md#release-check), on PP5, TP4_PRO, TP4_EXL3 and
-  TP4_A4NX.
+  GPU output identity is checked at the [release check](RELEASE_NOTES.md#release-check), on PP5, TP4_PRO, TP4_EXL3,
+  TP4_A4NX, PP5_A4NX and TP4_FITQ.
 - **Small and self-contained.** C11 host code and CUDA kernels, linking only libc, libm and the CUDA driver. Formats,
   hashing, asynchronous I/O and the HTTP server are all implemented in the tree.
 
@@ -108,21 +117,23 @@ fits, the start is refused.
 | Original weights, PP5, `--exactness=fast` (FP4 attention pool records, lossy) | 12 (8 with `--focus=prefill`) |
 | Original weights, `--placement=tp4_pro` | 1 (the memory holds 2, which do not serve: see the Limits) |
 | EXL3 balanced, TP4, 2.9 bpw map (default) | 1 |
-| A4NX, `--placement=tp4_a4nx` (2.2 bpw map, opt-in, lossy) | 4 (on BATCH, chosen at startup) |
+| A4NX, `--placement=tp4_a4nx` (2.2 bpw map, opt-in, lossy) | 5 (on BATCH with its fallback knobs, chosen at startup) |
 | A4NX, `--placement=tp4_a4nx`, 3.0 bpw hybrid map (opt-in, lossy) | 1 (only with `--wide_rows=1024`) |
 | A4NX hybrid map, `--placement=pp5_a4nx` (opt-in, lossy) | 11 (22 with the `32-39` map, 6 with `29-39`) |
-| FITQ v3 hybrid map, `--placement=tp4_fitq` (R&D, opt-in, lossy) | 0: 1 of 524,288 tokens with `--wide_rows=1024`, 2 of 262,144 |
+| FITQ, `--placement=tp4_fitq`, the published model or the v3 map (R&D, opt-in, lossy) | 1 (the fit ladder's `--wide_rows=512`) |
 | EXL3, TP4, 2.68 bpw map (opt-in, no quality claim yet) | 2 (memory fit of 16 Nov; 2 x 1M is unmeasured: see the Limits) |
 | Original exact | 1 session of 512 tokens (bounded recipe) |
 
-Measured with the startup fit of a plain default serve of each placement on the reference machine, with no other
-engine on the cards: the placement, the tables, the pack or map and its verified copies, and no other option. PP5 was
-measured on 17 Nov 2026 (v0.0.4-alpha) and again on 2 Dec 2026 (v0.0.10-beta, 6; 12 with `--exactness=fast`), TP4_PRO
-and EXL3 on 30 Nov 2026 (v0.0.9-beta), TP4_A4NX on 2 Dec 2026 (v0.0.10-beta), the 2.68 bpw map on 16 Nov 2026
-(v0.0.3-alpha), and on R&D builds of v0.0.11-beta's development line on 5-6 Dec 2026 the 3.0 bpw map and PP5_A4NX (the
-2.2 bpw checkpoint's maps, [USAGE.md](docs/USAGE.md)); TP4_FITQ on the v3 map on 12 Dec 2026 (v0.0.11-beta, and again on
-v0.0.12-beta), which at 1M is short by 2,178 MiB on ranks 1 and 3 (their expert blocks are the intermediate split's
-larger shares) and refuses, naming the context it does not shrink. TP4_PRO's memory holds 2 sessions of 1M, but 2 x 1M
+Measured with the startup fit of a plain default serve of each placement on the reference machine, with no other engine
+on the cards: the placement, the tables, the pack or map and its verified copies, and no other option. PP5 was measured
+on 17 Nov 2026 (v0.0.4-alpha) and again on 2 Dec 2026 (v0.0.10-beta, 6; 12 with `--exactness=fast`), TP4_PRO and EXL3 on
+30 Nov 2026 (v0.0.9-beta), TP4_A4NX on 14 Dec 2026 (v0.0.13-beta; 4 from v0.0.10-beta to v0.0.12-beta), the 2.68 bpw map
+on 16 Nov 2026 (v0.0.3-alpha), and on R&D builds of v0.0.11-beta's development line on 5-6 Dec 2026 the 3.0 bpw map and
+PP5_A4NX (the 2.2 bpw checkpoint's maps, [USAGE.md](docs/USAGE.md)); TP4_FITQ on the v3 map and the published model on
+14 Dec 2026 (v0.0.13-beta): at 1M the default 2,048 wide rows leave ranks 1 and 3 short by 2,178 MiB (their expert
+blocks are the intermediate split's larger shares), so the fit ladder runs the serve again at `--wide_rows=512` and
+prints the rung (v0.0.12-beta refused the start, naming the context it does not shrink). TP4_PRO's memory holds 2
+sessions of 1M, but 2 x 1M
 tokens fault on the first request ([RELEASE_NOTES.md](RELEASE_NOTES.md)'s Limits), so its fit holds at most 6 sessions
 and 1.5M session tokens, the plans that served with every slot busy, and the start prints `session slots: max -> 1 of
 1048576 tokens each`; a start whose first card keeps under 1280 MiB after the arenas is refused. For PP5 that is
@@ -222,9 +233,11 @@ The current recipes use these model sources:
 | EXL3 routed experts, 2.9 bpw | [LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw) | [0be63c3337](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw/tree/0be63c3337efbb2a0061d5b8bb4006fa186d433f) |
 | A4NX routed experts, 2.2 bpw (TP4_A4NX, opt-in) | [codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw](https://huggingface.co/codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw) | [2aaf191ccb](https://huggingface.co/codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw/tree/2aaf191ccb6078319ed41c1bc85ed1b2e6f2c093) |
 | A4NX routed experts, 3.0 bpw delta pack (TP4_A4NX and PP5_A4NX, opt-in) | [Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB) | [c58b32dc33](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB/tree/c58b32dc33dbc7051b3cfd2080f8cc7802c46603) |
+| FITQ routed experts, 3.0 bpw hybrid (TP4_FITQ, R&D, opt-in, lossy) | [anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw) | [265a894edc](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw/tree/265a894edc6180a2abcf71cfc97b3a8435775551) |
 | Original weights and shared tensors | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) | [1bae0e1088](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) |
 
-EXL3 and A4NX still require the original pack for shared tensors, vision, DSpark and Engram.
+EXL3, A4NX and FITQ still require the original pack for shared tensors, vision, DSpark and Engram. The FITQ model's card
+gives its map commands (`make_hybrid.py`, then `make_virtual_pack.py --original-layers 9,24-26,28,29`).
 
 [MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md) gives the public Hugging Face repositories,
 exact revisions, source manifests and tokenizer/pack/EXL3-map commands.
@@ -235,7 +248,7 @@ Choose a complete launch command from [SERVER_PROFILES.md](docs/models/deepseek_
 | Profile | Scope |
 | --- | --- |
 | EXL3 balanced | Four-CMP TP4; separate quantized weight family. The default mixed-output identity gate has a recorded failure. |
-| TP4_A4NX balanced | Four-CMP TP4 over the 2.2 bpw A4NX map, opt-in and lossy (93.89 % top-1 agreement on the golden corpus); 4 sessions of 1M on BATCH. |
+| TP4_A4NX balanced | Four-CMP TP4 over the 2.2 bpw A4NX map, opt-in and lossy (93.89 % top-1 agreement on the golden corpus); 5 sessions of 1M on BATCH with its fallback knobs. |
 | Original balanced | Original weights over PP5 with native PRO arithmetic. |
 | Original exact | Bounded original PP THIN serial M1: one session, 512 total tokens. |
 
@@ -249,14 +262,70 @@ or API key.
 
 ## Measured performance and limits
 
+### TP4_FITQ on v0.0.13-beta
+
+Measured on 14 December 2026 on build 3f8b7ac0, its kernel code the release's, and in brackets on v0.0.12-beta's release
+executable (1cdf50c6) in the same lease, on the reference machine, the CMPs at 150 W, through the same client, prompts
+and settings (T=0, thinking off): MIA's structured, code and prose answers at one, four and eight streams (three runs),
+a 50K-token cold prefill (the median of three), a generator decoding alone, and a fixed 1,046,556-token prompt's first
+token and the 256-token decode after it (one run each: these rows vary by up to about 20 % between runs). Four
+identity prompts give v0.0.12-beta's texts at T=0 and at seeded T=1. The full tables and their method are in
+[RELEASE_NOTES.md](RELEASE_NOTES.md#measured).
+
+TP4_FITQ: the published model and the v3 map, each at its default static 1M fit (one session, 512 wide rows), with
+v0.0.12-beta's executable at its own fit (one session of 524,288 tokens, `--wide_rows=1024`) in brackets; the last
+column is vLLM on the v3 weights and the same four CMPs ([SERVING.md](docs/models/deepseek_v41_flash/SERVING.md#53b-tp4_fitq-a-fitq-map-rd);
+PRO excluded):
+
+| TP4_FITQ, 1 session of 1M | Anemone, the published model | Anemone, v3 | vLLM 0.35.0, v3 weights, 1M (12-13 Dec 2026) |
+| --- | ---: | ---: | ---: |
+| One stream, structured / code / prose (tok/s) | 384.5 / 296.3 / 196.0 (383.2 / 297.0 / 196.1) | 385.0 / 296.1 / 204.3 (384.1 / 296.4 / 204.0) | 364.4 / 279.6 / 179.2 |
+| One stream, first token, structured / code / prose (ms) | 12 / 15 / 15 (12 / 15 / 14) | 12 / 15 / 15 (12 / 15 / 15) | 128 / 108 / 111 |
+| Four streams, all: structured / code / prose (tok/s) | 380.5 / 275.8 / 194.9 (379.5 / 275.1 / 194.5) | 381.1 / 275.7 / 203.1 (380.3 / 275.5 / 202.7) | 671.9 / 300.8 / 357.5 |
+| Eight streams, all: structured / code / prose (tok/s) | 380.1 / 276.2 / 194.9 (379.4 / 276.9 / 194.7) | 380.4 / 275.5 / 203.0 (379.7 / 275.6 / 202.6) | 678.3 / 347.8 / 336.3 |
+| 50K cold prefill (tok/s) | 2,863 (3,359) | 2,870 (3,360) | 4,276 |
+| 1M fill (1,046,556 tokens): first token (s) | 367.5 (151.3 at 522,240 tokens) | 366.6 (151.2 at 522,240 tokens) | 696.9 |
+| Decode after the fill (tok/s) | 114.2 (120.4 at 522,240 tokens) | 105.5 (131.4 at 522,240 tokens) | 50.1 |
+| A generator alone (tok/s) | 131.4 (130.9) | 130.9 (130.7) | 122.3 |
+| A generator during a 50K read (tok/s) | - (one session: the reader waits) | - (one session: the reader waits) | 14.8 |
+
+The one-, four- and eight-stream rows equal v0.0.12-beta's within 0.5 %. The 1M fill now serves, where v0.0.12-beta's
+own fit held 522,240 tokens of prompt. The 50K cold prefill is slower, 2,863 against 3,359 tok/s on the published
+model: the 1M fit leaves room for 512 wide rows, where v0.0.12-beta's 512K fit used 1,024; keeping 1,024 rows at 1M is
+a v0.0.15 item.
+
+The published model against v3: the same bits a weight and layout (both map files 10,518,176 bytes, their descriptors
+differing only in source, quantization config and digests). Its structured and code rates, 50K prefill, 1M fill first
+token and lone generator match v3 within 0.4 %. Its prose runs 4.1 % slower: 196.0 against 204.3 tok/s at one stream,
+drafts accepted 2.12 against 2.24 a step, as on v0.0.12-beta (196.1 against 204.0); the two maps write different
+texts, so their drafts differ. Decode after the 1M fill: 114.2 against 105.5 tok/s (one run each).
+
+On the same weights, Anemone's v3 column against vLLM:
+- Anemone leads at one stream: 385.0 / 296.1 / 204.3 against 364.4 / 279.6 / 179.2 tok/s, first tokens 12-15 ms
+  against 108-128.
+- Anemone leads on the 1M fill's first token (366.6 against 696.9 s) and the decode after it (105.5 against 50.1
+  tok/s).
+- vLLM leads at four streams in all, 671.9 / 300.8 / 357.5 against 381.1 / 275.7 / 203.1 tok/s, and at eight, 678.3 /
+  347.8 / 336.3 against 380.4 / 275.5 / 203.0. The cause: Anemone holds one 1M session, so the other streams queue,
+  while vLLM's paged pool shares its tokens among four sequences.
+- vLLM leads on the 50K cold prefill: 4,276 against 2,870 tok/s. The cause: the 1M fit leaves room for 512 wide rows.
+
+A one-session column has no generator-during-a-read figure: its reader waits for the generator to finish. On every
+multi-session split a decode stream slows next to a concurrent long prefill, as on v0.0.12-beta
+([RELEASE_NOTES.md](RELEASE_NOTES.md#limits)); decode fairness is a v0.0.15 item. vLLM:
+[mattbelli/ds41-flash-3x80gb](https://github.com/mattbelli/ds41-flash-3x80gb) v4 (e024db92: vLLM 0.35.0 with the CMP
+kernels of kprinssu/vllm-170hx), TP4 over the four CMPs at 1,048,576 tokens (TP must divide the 64 heads, so the PRO
+stays idle), its serve flags with 4 sequences and DSpark 5, the KV offload lowered from its 32 GiB to 16 GiB (this
+host's /dev/shm), measured on 12-13 December 2026 with the same client and not measured again.
+
 ### v0.0.12-beta against v0.0.11-beta
 
-The release executable (SHA-256 prefix 1cdf50c6) and, in brackets, v0.0.11-beta's (162a65ea) on the reference machine
-on 12 December 2026, the CMPs at 150 W, each executable in its own lease, through the same client, prompts and settings
-(T=0, thinking off): MIA's structured, code and prose answers at one, four and eight streams, a 50K-token cold prefill
-(the median of three) and decode after a filled context (256 tokens, one run on a prompt with a fresh nonce: these
-rows vary by up to about 20 % between runs). Every MIA text is identical between the two executables, 33 of 33 on
-each split. The full tables and their method are in [RELEASE_NOTES.md](RELEASE_NOTES.md#measured).
+v0.0.12-beta's release executable (SHA-256 prefix 1cdf50c6) and, in brackets, v0.0.11-beta's (162a65ea) on the reference
+machine on 12 December 2026, the CMPs at 150 W, each executable in its own lease, through the same client, prompts and
+settings (T=0, thinking off): MIA's structured, code and prose answers at one, four and eight streams, a 50K-token cold
+prefill (the median of three) and decode after a filled context (256 tokens, one run on a prompt with a fresh nonce:
+these rows vary by up to about 20 % between runs). Every MIA text is identical between the two executables, 33 of 33 on
+each split. The full tables and their method are in [RELEASE_NOTES.md](RELEASE_NOTES.md#measured-1).
 
 | Original PP5, 6 sessions of 1M (the default) | v0.0.12-beta (v0.0.11-beta) |
 | --- | ---: |
@@ -268,32 +337,6 @@ each split. The full tables and their method are in [RELEASE_NOTES.md](RELEASE_N
 
 The eight-stream code runs last under a second each: their three runs gave 370.5, 452.4 and 417.9 tok/s in all
 (v0.0.11-beta 370.0, 453.0 and 453.2).
-
-TP4_FITQ on the public v3 hybrid map ([SERVING.md](docs/models/deepseek_v41_flash/SERVING.md#53b-tp4_fitq-a-fitq-map-rd);
-four CMPs, PRO excluded), with vLLM on the same weights and cards:
-
-| TP4_FITQ, v3 map | 2 sessions of 256K | 1 session of 512K | vLLM, same weights, 1M |
-| --- | ---: | ---: | ---: |
-| One stream, structured / code / prose (tok/s) | 387.4 / 306.2 / 198.0 (379.4 / 300.4 / 194.7) | 384.6 / 295.3 / 203.8 (377.0 / 290.5 / 199.8) | 364.4 / 279.6 / 179.2 |
-| One stream, first token, structured / code / prose (ms) | 14 / 15 / 15 (14 / 15 / 15) | 12 / 15 / 15 (12 / 15 / 15) | 128 / 108 / 111 |
-| Four streams, all, structured (tok/s) | 504.8 (492.5) | 380.3 (372.8) | 671.9 |
-| Eight streams, all, structured (tok/s) | 504.1 (491.2) | 379.6 (372.1) | 678.3 |
-| 50K cold prefill (tok/s) | 3,264 (3,257) | 3,355 (3,353) | 4,276 |
-| Decode after 129K filled (tok/s) | 128.5 (133.0) | 134.0 (135.9) | 114.3 |
-| Decode after 522K filled (tok/s) | | 127.0 (137.2) | 83.7 |
-
-One-stream accepted drafts a step, structured / code / prose: TP4_FITQ 4.96 / 3.70 / 1.83 at 256K, vLLM 4.97 / 3.80 /
-2.02. A decode step takes 15.4 / 15.3 / 14.3 ms against 16.4 / 17.2 / 16.9 (one plus the accepted drafts, divided by
-tok/s). TP4_FITQ leads vLLM at one stream (rates and first tokens: 12-15 ms against 108-128), on decode after 129K
-and 522K filled, on a 50K reader during a generator's decode (3,085 against 1,658 tok/s) and on code at four and eight
-streams (370.5 / 372.2 against 300.8 / 347.8 tok/s in all). vLLM leads on structured and prose output at four and
-eight streams, where TP4_FITQ holds one or two sessions and the other streams queue while vLLM's paged pool holds 1.21M
-tokens shared by four sequences; on the 50K prefill; on the first token after 129K filled (34.9 against 37.1 to 38.1
-s); on the generator during a 50K read (14.8 against 7.2 tok/s); and it serves 1M.
-vLLM: [mattbelli/ds41-flash-3x80gb](https://github.com/mattbelli/ds41-flash-3x80gb) v4 (e024db92: vLLM 0.35.0 with
-the CMP kernels of kprinssu/vllm-170hx), TP4 over the four CMPs at 1,048,576 tokens (TP must divide the 64 heads, so the
-PRO stays idle), its serve flags with 4 sequences and DSpark 5, the KV offload lowered from its 32 GiB to 16 GiB (this
-host's /dev/shm; the cold nonce prompts never reach it), measured on 12 December 2026.
 
 ### v0.0.11-beta measurements
 

@@ -22,6 +22,7 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -67,7 +68,8 @@
 #define OWNER_ONLY 0600
 #define OTHERS_READ 0644
 #define QUEUED_CLIENTS (SERVER_MOST_WAITING + TEST_SERVING_SLOT_ROOM)
-#define WIDE_QUEUE_DEPTH 4u /* beside 64 slots: the queue past the slots */
+#define WIDE_QUEUE_DEPTH \
+	4u /* beside TEST_SERVING_SLOT_ROOM slots: the queue past the slots */
 #define QUEUE_RESPONSE_CAPACITY 1048576u
 /* A wide server's statistics: the sessions and their windows grow with the slots (64 slots pass 256 KiB) */
 #define STATS_RESPONSE_CAPACITY 8388608u
@@ -128,6 +130,11 @@
 #define FAIR_BODY_CAPACITY 256u
 #define FAIR_USER_COUNT 2u
 #define FAIR_QUEUED_TOKEN_LIMIT (LONG_SCRIPT - SERVER_DEFAULT_QUEUE_DEPTH)
+#define POOL_SLOTS 2u
+#define POOL_RESIDENT_LETTERS 16u /* a resident session's two turns */
+#define POOL_HELD_LETTERS 300u /* the head the pool holds */
+#define POOL_BEHIND_LETTERS 24u /* a new session behind it, which would fit */
+#define POOL_WAITING 2u /* the held head and the new session behind it */
 enum live_print_mode {
 	LIVE_PRINT_OFF,
 	LIVE_PRINT_JSON,
@@ -2013,8 +2020,8 @@ static void test_configured_queues(const struct text_tokenizer *tokenizer)
 	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
 }
 
-/* More session slots than a word's bits (unbounded sessions): 64 slots admit 64 streams at once beside a waiting
- * queue, the statistics show every slot and request, and the connection limit follows the slots. */
+/* More session slots than a word's bits (unbounded sessions): the room's slots (72) admit as many streams at once
+ * beside a waiting queue, the statistics show every slot and request, and the connection limit follows the slots. */
 static void test_wide_slots(const struct text_tokenizer *tokenizer)
 {
 	struct inference_engine *engine = NULL;
@@ -2022,7 +2029,7 @@ static void test_wide_slots(const struct text_tokenizer *tokenizer)
 				0);
 	if (test_serving_open(CONTEXT, scripts, SCRIPTS, &engine) !=
 	    STATUS_OK) {
-		expect(false, "a 64-slot engine opens");
+		expect(false, "an engine of the room's slots opens");
 		test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
 		return;
 	}
@@ -2505,12 +2512,10 @@ static uint32_t letters_encoded(const struct text_tokenizer *tokenizer,
 	return count;
 }
 
-/* A request of length letters and one token to draw; the tokens of the prompt it kept (its cached tokens). */
-static uint32_t letters_requested(uint32_t length)
+/* A request of length letters and one token to draw, in request (LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES). */
+static void letters_request(char *request, uint32_t length)
 {
-	static char body[LAG_REQUEST_CAPACITY],
-		request[LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES],
-		response[RESPONSE_CAPACITY];
+	static char body[LAG_REQUEST_CAPACITY];
 	const int head =
 		snprintf(body, sizeof(body),
 			 "{\"messages\":[{\"role\":\"user\",\"content\":\"");
@@ -2519,10 +2524,18 @@ static uint32_t letters_requested(uint32_t length)
 		       sizeof(body) - (size_t)head - length,
 		       "\"}],\"max_tokens\":1}");
 	(void)snprintf(
-		request, sizeof(request),
+		request, LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES,
 		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %zu"
 		"\r\n\r\n%s",
 		strlen(body), body);
+}
+
+/* A request of length letters and one token to draw; the tokens of the prompt it kept (its cached tokens). */
+static uint32_t letters_requested(uint32_t length)
+{
+	static char request[LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES],
+		response[RESPONSE_CAPACITY];
+	letters_request(request, length);
 	(void)exchange(request, response);
 	expect(strstr(response, "\"finish_reason\":\"length\"") != NULL,
 	       "one token drawn");
@@ -3685,6 +3698,121 @@ static void test_namespace_continuation(const struct text_tokenizer *tokenizer)
 	explicit_bzero(keys, sizeof(keys));
 }
 
+#if CHECKING_HOOKS_ENABLED
+/* The elastic pool's hold (server.c's next_started) through server_pool_calls: a head held on WAIT holds the requests
+ * behind it that need new granules (FIFO among them), but not a resident session's next turn its slot's reserve
+ * covers, even the same user's; the held head goes first once the pool has room, and the statistics count its wait.
+ * The fakes: a command reaching pool_held_least tokens or more waits (0: none waits); one reaching exactly
+ * pool_covered_tokens is covered. */
+static _Atomic uint32_t pool_held_least, pool_covered_tokens;
+
+static enum engine_room pool_room_held(struct inference_engine *engine,
+				       uint32_t session_slot,
+				       uint32_t token_count)
+{
+	(void)engine;
+	(void)session_slot;
+	const uint32_t least = atomic_load(&pool_held_least);
+	return least != 0 && token_count >= least ? ENGINE_ROOM_WAIT :
+						    ENGINE_ROOM_FITS;
+}
+
+static bool pool_covered_by_slot(struct inference_engine *engine,
+				 uint32_t session_slot, uint32_t token_count)
+{
+	(void)engine;
+	(void)session_slot;
+	return token_count == atomic_load(&pool_covered_tokens);
+}
+
+static void test_pool_hold(const struct text_tokenizer *tokenizer)
+{
+	static uint32_t ids[CONTEXT];
+	static char request[LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES],
+		response[RESPONSE_CAPACITY];
+	struct inference_engine *engine = NULL;
+	context_text = "the elastic pool's hold";
+	test_serving_set_engine(POOL_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	expect(test_serving_open(CONTEXT, scripts, SCRIPTS, &engine) ==
+		       STATUS_OK,
+	       "a two-slot engine opens");
+	struct running_server running = { .engine = engine,
+					  .tokenizer = tokenizer };
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = UINT32_MAX,
+			      .top_p = 1.0f,
+			      .is_seeded = true }
+	};
+	const uint32_t resident =
+		letters_encoded(tokenizer, POOL_RESIDENT_LETTERS, ids) + 1u;
+	const uint32_t held =
+		letters_encoded(tokenizer, POOL_HELD_LETTERS, ids) + 1u;
+	expect(letters_encoded(tokenizer, POOL_BEHIND_LETTERS, ids) + 1u <
+			       held &&
+		       resident < held,
+	       "only the held head reaches the hold's tokens");
+	const struct server_pool_calls engine_calls = server_pool_calls;
+	if (engine != NULL && server_started(&running, &options)) {
+		(void)letters_requested(POOL_RESIDENT_LETTERS);
+		server_pool_calls =
+			(struct server_pool_calls){ pool_room_held,
+						    pool_covered_by_slot };
+		atomic_store(&pool_covered_tokens, resident);
+		atomic_store(&pool_held_least, held);
+		letters_request(request, POOL_HELD_LETTERS);
+		const int head = connected();
+		sent(head, request);
+		pause_for(SETTLE_NANOSECONDS);
+		letters_request(request, POOL_BEHIND_LETTERS);
+		const int behind = connected();
+		sent(behind, request);
+		pause_for(SETTLE_NANOSECONDS);
+		expect(nothing_received(head) && nothing_received(behind),
+		       "the held head and a new session behind it wait");
+		expect(letters_requested(POOL_RESIDENT_LETTERS) != 0,
+		       "the resident session's next turn goes on beside the held head, its prefix kept");
+		pause_for(SETTLE_NANOSECONDS);
+		expect(nothing_received(head) && nothing_received(behind),
+		       "the head stays held, the new session behind it (FIFO among those that need granules)");
+		(void)exchange(
+			"GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+			response);
+		struct json_value global =
+			live_member(live_document(response), "global");
+		expect(live_integer(global, "queued_requests") ==
+				       POOL_WAITING &&
+			       live_integer(global, "pool_held_requests") == 0,
+		       "two requests wait, none admitted from the hold yet");
+		atomic_store(&pool_held_least, 0);
+		(void)exchange("GET /health HTTP/1.1\r\nHost: x\r\n\r\n",
+			       response); /* a poll round: the dispatch again */
+		(void)received(head, response, RESPONSE_CAPACITY);
+		expect(strstr(response, "\"finish_reason\":\"length\"") != NULL,
+		       "the held head is answered once the pool has room");
+		(void)received(behind, response, RESPONSE_CAPACITY);
+		expect(strstr(response, "\"finish_reason\":\"length\"") != NULL,
+		       "the session behind it is answered after it");
+		expect(head < 0 || close(head) == 0, "closed");
+		expect(behind < 0 || close(behind) == 0, "closed");
+		(void)exchange(
+			"GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+			response);
+		global = live_member(live_document(response), "global");
+		expect(live_integer(global, "pool_held_requests") == 1u &&
+			       live_real(global, "pool_held_ms") > 0 &&
+			       live_integer(global, "queued_requests") == 0,
+		       "the statistics count the held head's wait");
+		server_pool_calls = engine_calls;
+		server_stopped(&running);
+	}
+	server_pool_calls = engine_calls;
+	test_serving_close();
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+}
+#endif
+
 int main(void)
 {
 	static char response[RESPONSE_CAPACITY];
@@ -3822,6 +3950,9 @@ int main(void)
 	test_user_fairness(tokenizer);
 	test_snapshot_fifo_selection();
 	test_namespace_continuation(tokenizer);
+#if CHECKING_HOOKS_ENABLED
+	test_pool_hold(tokenizer);
+#endif
 	tokenizer_close(tokenizer);
 	free(tables);
 	(void)printf(

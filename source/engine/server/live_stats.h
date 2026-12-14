@@ -104,6 +104,12 @@ struct live_snapshot {
 	uint64_t refused_auth;
 	uint64_t failed_requests;
 	uint64_t cancelled_requests;
+	/* The elastic pool's admission (server.c's room_made): idle sessions taken back, of them those the session
+	 * store keeps for their next turn (spilled), the bytes the saves before a drop wrote, spilled sessions loaded
+	 * again, and the requests admitted after waiting at their queue's head for room, with the seconds waited. */
+	uint64_t pool_sessions_reclaimed, pool_sessions_spilled,
+		pool_spill_bytes, pool_spill_loads, pool_held_requests;
+	double pool_held_seconds;
 	struct engine_stats engine;
 	struct live_window_record windows[LIVE_WINDOW_COUNT];
 	/* By session slot (slot_room) and by request (request_room: sending requests and disconnected active commands

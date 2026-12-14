@@ -20,7 +20,8 @@
  *     description: the two strings are NUL-terminated and zero-filled to their capacity.
  *   - A card is opened once (opening an open card is STATUS_INVALID_ARGUMENT) with one arena of a size
  *     the caller has checked: at most memory_free_bytes minus memory_reserved_bytes. Everything the engine keeps
- *     on a card lives at a fixed offset inside that arena: there is no other allocation on a card after load.
+ *     on a card lives at a fixed offset inside that arena: there is no other allocation on a card after load,
+ *     except the backing an elastic arena (card_open_elastic) gets and gives back granule by granule.
  *   - Staging memory belongs to the backend, not to one card. It may be obtained before any card is open, is
  *     aligned to BACKEND_STAGING_ALIGNMENT_BYTES, and is page-locked for every card, so each of them
  *     uploads from it without blocking. At most BACKEND_MAXIMUM_STAGING_BLOCKS blocks exist at a time:
@@ -206,6 +207,9 @@ struct kernel_launch {
 	unsigned char argument[LAUNCH_ARGUMENT_BYTES];
 };
 
+#define BACKEND_EXTENT_WORDS \
+	2u /* an elastic arena's growing extent: its first byte and the byte past it */
+
 struct backend_operations {
 	const char *name;
 	MUST_CHECK
@@ -247,6 +251,14 @@ struct backend_operations {
 						   const char *function_name,
 						   uint32_t argument_byte_count,
 						   uint32_t *kernel_out);
+	/* First users: the glue fusion's research entries (exl3_tc.c, EXL3_TC_LEAN_GLUE_OPERANDS): the blocks of a
+	 * prepared kernel the card holds at once at block_threads threads and shared_byte_count bytes of dynamic shared
+	 * memory a block, the driver's occupancy times the card's multiprocessors (a grid whose blocks wait for each
+	 * other fits whole at most this many). NULL in a backend without it. */
+	MUST_CHECK result_status (*kernel_resident_blocks)(
+		struct device_card *card, uint32_t kernel,
+		uint32_t block_threads, uint32_t shared_byte_count,
+		uint32_t *blocks_out);
 	MUST_CHECK result_status (*launch_run)(
 		struct device_card *card, const struct kernel_launch *launches,
 		uint32_t launch_count);
@@ -323,6 +335,28 @@ struct backend_operations {
 						 struct device_card *owner,
 						 uint64_t owner_offset,
 						 uint64_t address_word_offset);
+	/* Optional elastic arenas (the elastic session pool): card_open_elastic opens a card as card_open does, except
+	 * that its arena is a reserved range of addresses backed in granules of *granule_bytes_out from its start, of
+	 * which only those with a byte outside every one of the growing extents ([first, end) byte pairs, any order)
+	 * are backed and held once at open. arena_hold backs granules [first, first + count) where nothing backs them
+	 * yet (each run of them one allocation) and counts one more hold on each; OUT_OF_MEMORY when the card has no
+	 * room, and then the call holds and backs nothing. arena_drop counts one hold fewer on each (INVALID_ARGUMENT,
+	 * nothing changed, when one has none) and gives back every run no hold keeps, once the card has finished its
+	 * queued work:
+	 * the caller queues none that touches those granules. A kernel or copy that touches an unbacked granule faults.
+	 * Every card peer_connect connects to an elastic arena reaches all of its backing, now and later. NULL in a
+	 * backend without them. */
+	MUST_CHECK result_status (*card_open_elastic)(
+		uint32_t card_index, uint64_t arena_byte_count,
+		const uint64_t (*growing)[BACKEND_EXTENT_WORDS],
+		uint32_t growing_count, uint64_t *granule_bytes_out,
+		struct device_card **card_out);
+	MUST_CHECK result_status (*arena_hold)(struct device_card *card,
+					       uint64_t first_granule,
+					       uint64_t granule_count);
+	MUST_CHECK result_status (*arena_drop)(struct device_card *card,
+					       uint64_t first_granule,
+					       uint64_t granule_count);
 	/* Optional diagnostic device timing, allocated only when timing hooks are compiled in; release has NULL
 	 * callbacks and no events/code. One interval per card: begin queues a timestamp on its stream, end queues its
 	 * timestamp after the measured launches. Neither allocates nor waits. Elapsed polls the end within the limit,

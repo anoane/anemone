@@ -150,6 +150,8 @@ struct inference_engine {
 	uint32_t prefill_chunk_limit; /* current flight's exact whole-granule cap; zero: the original plan */
 	/* Sliced prefill: extra turns and chunk visits leave the next due decode turn alone. */
 	uint32_t decode_next_slot;
+	/* Sliced prefill without a prompt head: the prompts' chunk round, which a decode round leaves alone. */
+	uint32_t chunk_next_slot;
 	uint32_t decode_rounds_left; /* remaining ordinary rounds in a sliced-prefill burst */
 	uint32_t head_bypass_steps; /* prefill_order_wait: the steps of a head other than the oldest prompt in a row */
 	uint64_t head_chunk_turns; /* the head chunks taken under a shortest order (command_cursor.head_chunk_turn) */
@@ -181,6 +183,12 @@ struct inference_engine {
 	result_status idle_status;
 	bool idle_began, idle_ended;
 	pthread_cond_t idle_wake;
+	/* the elastic pool's admission (step.h's step_pool_need), [session slot] sized at create like slots: under the
+	 * lock, the tokens each slot may reach, a running command's prompt and limit, an idle slot's kept tokens (0:
+	 * none), and the slots engine_session_drop took back whose holds the next command's first step drops; the
+	 * stepping thread's own copy of those it trims (pool_given_back). Appended, they move no member. */
+	uint32_t *pool_reserves;
+	bool *pool_dropped, *pool_trimmed;
 };
 
 /* Product timestamps; zero if the monotonic clock fails. No optional timing hooks. */
@@ -213,6 +221,10 @@ void engine_driver_failed(struct inference_engine *engine,
 /* The engine's first failure, set under its lock and written to stderr in every build (a later one is kept out). */
 void engine_failure_note(struct inference_engine *engine, result_status status);
 void engine_flight_landed(struct inference_engine *engine);
+/* scheduler_flights.c's: the elastic pool gives back what the slots engine_session_drop took back held, while no step
+ * of theirs is in flight (a command's first step, a session command); OK without a pool. */
+MUST_CHECK result_status
+engine_pool_drops_given_back(struct inference_engine *engine);
 /* scheduler_sessions.c's: a session command once no step is in flight, the oldest flight landing first. */
 void engine_session_advanced(struct inference_engine *engine,
 			     struct command_cursor *cursor);

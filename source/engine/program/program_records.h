@@ -7,6 +7,7 @@
 #ifndef PROGRAM_RECORDS_H
 #define PROGRAM_RECORDS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "numerics.h"
@@ -231,6 +232,34 @@ struct session_range {
 	uint32_t card;
 	uint32_t identity;
 };
+
+/* The elastic session pool (step.h): a range grows with its session, held for its live tokens alone, when it has
+ * tokens per unit and a slot of it passes PROGRAM_POOL_LEAST_GROWING_BYTES; every other byte is held at open. */
+#define PROGRAM_POOL_LEAST_GROWING_BYTES (32ull << 20u)
+static inline bool session_range_grows(const struct session_range *range)
+{
+	return range->unit_tokens != 0 &&
+	       range->session_stride >= PROGRAM_POOL_LEAST_GROWING_BYTES;
+}
+
+/* The granules of granule_bytes a slot of a growing range holds for token_count tokens (their units, at most the
+ * range's), one more where its first and last granule may each be a neighbour's: the pool's need (step_pool.c) and
+ * the elastic fit's floor (a model's tensor plan) both count by it, so the two never drift apart. */
+static inline uint64_t session_range_granules(const struct session_range *range,
+					      uint32_t token_count,
+					      uint64_t granule_bytes)
+{
+	const uint64_t wanted =
+		range->unit_tokens == 0 ?
+			range->unit_count :
+			((uint64_t)token_count + range->unit_tokens - 1u) /
+				range->unit_tokens;
+	const uint64_t bytes =
+		(wanted < range->unit_count ? wanted : range->unit_count) *
+		range->unit_bytes;
+	return bytes == 0 ? 0 :
+			    (bytes + granule_bytes - 1u) / granule_bytes + 1u;
+}
 
 /* A prompt-end checkpoint's window rows on one card. The ring has ring_rows rows of row_bytes per session,
  * each session at ring_offset + slot * ring_session_stride;

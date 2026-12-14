@@ -64,6 +64,11 @@
 #define PREFILL_MARGIN 127u
 #define AMID_LONG_SLOT \
 	2u /* the prompt's slot with decoders on both sides (amid_decoders) */
+#define SECOND_LONG_SLOT \
+	1u /* concurrent_prompts_run: the other prompt, the slot right after the decoder's */
+#define NO_SLOT SESSIONS
+/* concurrent_prompts_run: the other prompt's rows still to run when one draws (one after the other: LONG_PROMPT) */
+#define BEHIND_ROWS_MOST (2u * CHUNK_ROWS)
 #define REQUIRE(condition)                                             \
 	do {                                                           \
 		if (!(condition)) {                                    \
@@ -95,12 +100,21 @@ struct fixture {
 	uint32_t short_draws[SESSIONS], during_prefill[SESSIONS];
 	uint32_t waiting_chunks[SESSIONS], most_waiting_chunks[SESSIONS];
 	uint32_t long_slot;
+	uint32_t second_slot; /* concurrent_prompts_run's second prompt; NO_SLOT elsewhere */
+	uint32_t front_steps, drawn_steps[SESSIONS],
+		prompt_rows[SESSIONS]; /* the steps so far; each prompt's first drawing row's step (0: none) and rows */
+	uint32_t behind_rows; /* the other prompt's rows still to run when the first prompt draws (UINT32_MAX: none) */
 	uint32_t pending_chunks, most_chunks, largest_chunk;
 	uint32_t rounds_since_chunk, fewest_chunk_rounds;
 	bool had_chunk;
 	bool long_started, long_drawn;
 };
 static uint32_t prompt[LONG_PROMPT];
+
+static bool is_long(const struct fixture *fixture, uint32_t slot)
+{
+	return slot == fixture->long_slot || slot == fixture->second_slot;
+}
 static const uint32_t amid_decoders[] = { 0u, 1u, 3u };
 
 /* The forms of a launch's program, by its rows (its grid): THIN_ROWS a thin step's, up to STEP_WIDE_LEAST_ROWS a
@@ -133,6 +147,7 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 	if (record.value == HEAD)
 		memcpy(arena + RESULT_OFFSET, &header, sizeof(header));
 	bool draws_short = false;
+	fixture->front_steps += record.value == FRONT ? 1u : 0u;
 	for (uint32_t row = 0; row < block.row_count; row++) {
 		struct step_row_record own;
 		uint32_t value = 0;
@@ -165,7 +180,25 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 			fixture->long_started = fixture->long_started ||
 						own.session_slot ==
 							fixture->long_slot;
-			if (own.session_slot != fixture->long_slot &&
+			const uint32_t slot = own.session_slot,
+				       other = slot == fixture->long_slot ?
+						       fixture->second_slot :
+						       fixture->long_slot;
+			if (is_long(fixture, slot) &&
+			    fixture->drawn_steps[slot] == 0) {
+				const bool draws =
+					(own.flags & STEP_ROW_LOGITS) != 0;
+				fixture->prompt_rows[slot]++;
+				fixture->drawn_steps[slot] =
+					draws ? fixture->front_steps : 0u;
+				if (draws && other < SESSIONS &&
+				    fixture->drawn_steps[other] == 0 &&
+				    fixture->behind_rows == UINT32_MAX)
+					fixture->behind_rows =
+						LONG_PROMPT -
+						fixture->prompt_rows[other];
+			}
+			if (!is_long(fixture, own.session_slot) &&
 			    (own.flags & STEP_ROW_LOGITS) != 0) {
 				/* Decode rows must use their own prepared program. */
 				if (launch->grid[0] != THIN_ROWS)
@@ -204,7 +237,7 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 	bool active_decoder = false;
 	for (uint32_t slot = 0; slot < SESSIONS; slot++)
 		active_decoder = active_decoder ||
-				 (slot != fixture->long_slot &&
+				 (!is_long(fixture, slot) &&
 				  fixture->short_draws[slot] != 0 &&
 				  fixture->short_draws[slot] < SHORT_LIMIT);
 	if (draws_short && fixture->long_started && !fixture->long_drawn)
@@ -213,7 +246,7 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 	    fixture->long_started && active_decoder) {
 		for (uint32_t slot = 0; slot < SESSIONS && !fixture->long_drawn;
 		     slot++) {
-			if (slot == fixture->long_slot ||
+			if (is_long(fixture, slot) ||
 			    fixture->short_draws[slot] == 0 ||
 			    fixture->short_draws[slot] == SHORT_LIMIT)
 				continue;
@@ -248,7 +281,9 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 {
 	memset(fixture, 0, sizeof(*fixture));
 	fixture->long_slot = LONG_SLOT;
+	fixture->second_slot = NO_SLOT;
 	fixture->fewest_chunk_rounds = UINT32_MAX;
+	fixture->behind_rows = UINT32_MAX;
 	test_host_memory_backend_reset(1, ARENA_BYTES);
 	test_host_memory_backend_set_arithmetic_class(0,
 						      ARITHMETIC_CLASS_SM_80);
@@ -365,10 +400,10 @@ static void submit(struct fixture *fixture, uint32_t slot)
 	const struct generation_command_record command = {
 		.new_token_ids = prompt,
 		.session_slot = slot,
-		.new_token_count = slot == fixture->long_slot ? LONG_PROMPT :
-								SHORT_PROMPT,
-		.generated_token_limit =
-			slot == fixture->long_slot ? LONG_LIMIT : SHORT_LIMIT,
+		.new_token_count = is_long(fixture, slot) ? LONG_PROMPT :
+							    SHORT_PROMPT,
+		.generated_token_limit = is_long(fixture, slot) ? LONG_LIMIT :
+								  SHORT_LIMIT,
 		.sampler_top_p = 1.0f,
 		.request_tag = slot + 1u
 	};
@@ -529,6 +564,60 @@ static void guarded_decoder_run(bool batch, uint32_t long_slot,
 	}
 }
 
+/* Two equal prompts submitted together beside a decoder (slot 0), one in the slot right after the decoder's: they
+ * take chunks in turn, so when one draws its first token the other has at most BEHIND_ROWS_MOST rows still to run
+ * (owner, 4 Nov 2026: concurrent prefills are never serialised), on every path, and where the run keeps solo bits
+ * (prompt_chunks_needed) each keeps its solo token and logit events. With a decode cap and no prompt head (order
+ * 0) a decode round once moved the round's cursor to the slot after the decoder's, so that prompt took every chunk
+ * and the other waited for its whole prompt. */
+static void concurrent_prompts_run(uint32_t depth, uint32_t order, uint32_t cap,
+				   bool prompt_chunks)
+{
+	const uint32_t slots[] = { 0u, SECOND_LONG_SLOT, LONG_SLOT };
+	const uint32_t slot_count = sizeof(slots) / sizeof(slots[0]);
+	struct fixture fixture;
+	struct trace solo[SESSIONS] = { 0 };
+	for (uint32_t owner = 0; owner < slot_count; owner++) {
+		open_fixture(&fixture, false, 0, 0, 0, 1, 1, 0, false);
+		fixture.second_slot = SECOND_LONG_SLOT;
+		submit(&fixture, slots[owner]);
+		while (!take(&fixture, solo)) {
+		}
+		close_fixture(&fixture);
+	}
+	struct trace traces[SESSIONS] = { 0 };
+	open_fixture(&fixture, false, order, 0, cap, depth, 1u, 0,
+		     prompt_chunks);
+	fixture.second_slot = SECOND_LONG_SLOT;
+	submit(&fixture, 0);
+	while (traces[0].count < WARM_TOKENS)
+		REQUIRE(!take(&fixture, traces));
+	submit(&fixture, SECOND_LONG_SLOT);
+	submit(&fixture, LONG_SLOT);
+	uint32_t finals = 0;
+	while (finals < slot_count)
+		finals += take(&fixture, traces) ? 1u : 0u;
+	close_fixture(&fixture);
+	for (uint32_t owner = 0;
+	     owner < slot_count &&
+	     (prompt_chunks || !prompt_chunks_needed(order, 0));
+	     owner++) {
+		const uint32_t slot = slots[owner];
+		REQUIRE(solo[slot].count == traces[slot].count &&
+			memcmp(solo[slot].events, traces[slot].events,
+			       solo[slot].count *
+				       sizeof(solo[slot].events[0])) == 0);
+	}
+	const uint32_t first = fixture.drawn_steps[SECOND_LONG_SLOT],
+		       second = fixture.drawn_steps[LONG_SLOT];
+	printf("concurrent prompts depth=%u order=%u cap=%u prompt_chunks=%u"
+	       " drawn at steps %u/%u of %u, the other's rows behind %u\n",
+	       depth, order, cap, prompt_chunks ? 1u : 0u, first, second,
+	       fixture.front_steps, fixture.behind_rows);
+	REQUIRE(first != 0 && second != 0 &&
+		fixture.behind_rows <= BEHIND_ROWS_MOST);
+}
+
 int main(void)
 {
 	for (uint32_t row = 0; row < LONG_PROMPT; row++)
@@ -598,16 +687,16 @@ int main(void)
 			}
 	/* the hazard prompt_chunks_needed names: without reserved prefill a decoders' step takes the prompt's chunk
 	 * rows at --prefill_prompt_chunks=0 (a TP split's THIN default before 7 Dec 2026), and the prompt parts from
-	 * solo, with a decode cap too */
+	 * solo; with a decode cap the chunks' round (13 Dec 2026) gives a prompt's chunks steps of their own, so that
+	 * case is printed, not held to part */
 	for (uint32_t batch = 0; batch < SWITCH_VALUES; batch++)
 		for (uint32_t depth = 1;
-		     depth <= (batch != 0 ? 1u : PIPELINE_DEPTH); depth++)
-			for (uint32_t capped = 0; capped < SWITCH_VALUES;
-			     capped++)
-				REQUIRE(!mixed_run(
-					solo, batch != 0, depth, 0, 0,
-					capped != 0 ? SLICE_ROWS : 0u, 1,
-					SHORT_OWNERS, 0, false));
+		     depth <= (batch != 0 ? 1u : PIPELINE_DEPTH); depth++) {
+			REQUIRE(!mixed_run(solo, batch != 0, depth, 0, 0, 0u, 1,
+					   SHORT_OWNERS, 0, false));
+			(void)mixed_run(solo, batch != 0, depth, 0, 0,
+					SLICE_ROWS, 1, SHORT_OWNERS, 0, false);
+		}
 	for (uint32_t batch = 0; batch < SWITCH_VALUES; batch++) {
 		for (uint32_t swapped = 0; swapped < SWITCH_VALUES; swapped++)
 			for (uint32_t phase = 0; phase < SWITCH_VALUES;
@@ -624,6 +713,20 @@ int main(void)
 					    sizeof(amid_decoders[0]),
 				    WARM_TOKENS);
 	}
+	for (uint32_t depth = 1; depth <= PIPELINE_DEPTH; depth++)
+		for (uint32_t capped = 0; capped < SWITCH_VALUES; capped++) {
+			/* --prefill_prompt_chunks is 0 or 1 (cli_options.c; above 1 the engine refuses): both */
+			for (uint32_t chunked = 0; chunked < SWITCH_VALUES;
+			     chunked++) {
+				concurrent_prompts_run(
+					depth, 0, capped != 0 ? SLICE_ROWS : 0u,
+					chunked != 0);
+				concurrent_prompts_run(
+					depth, PREFILL_ORDER_SHORTEST,
+					capped != 0 ? SLICE_ROWS : 0u,
+					chunked != 0);
+			}
+		}
 	puts("prefill_interleave_test: solo token/logit events preserved (a row's bits its program's forms) and "
 	     "decoders progress in all orders");
 	return 0;

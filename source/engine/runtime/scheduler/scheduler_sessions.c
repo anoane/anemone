@@ -139,6 +139,10 @@ void engine_session_advanced(struct inference_engine *engine,
 		engine_flight_landed(engine);
 		return;
 	}
+	/* the holds a reclaim took back go back to the pool before a load or a clone grows its slot into that room */
+	cursor->status = cursor->status != OK ?
+				 cursor->status :
+				 engine_pool_drops_given_back(engine);
 	if (cursor->session.operation == SESSION_CLONE) {
 		clone_advanced(engine, cursor);
 		return;
@@ -208,6 +212,16 @@ void engine_session_advanced(struct inference_engine *engine,
 		is_save ? kept.processed_count : held);
 }
 
+/* The elastic pool's account of a slot a load or a clone fills with token_count tokens, the lock held: its reserve an
+ * idle session's of that size (engine_session_room), and no drop still pending (pool_given_back) trims what the
+ * command grows. */
+static void pool_filled(struct inference_engine *engine, uint32_t session_slot,
+			uint32_t token_count)
+{
+	engine->pool_reserves[session_slot] = token_count + 1u;
+	engine->pool_dropped[session_slot] = false;
+}
+
 result_status engine_session(struct inference_engine *engine,
 			     const struct session_command *command)
 {
@@ -263,6 +277,9 @@ result_status engine_session(struct inference_engine *engine,
 	}
 	if (status == OK) {
 		engine->slot_generations[command->session_slot]++;
+		if (!is_save)
+			pool_filled(engine, command->session_slot,
+				    command->token_count);
 		engine->clone_metrics[command->session_slot] =
 			(struct session_clone_metrics){ 0 };
 		engine->live.sessions[command->session_slot].operation =
@@ -360,6 +377,7 @@ result_status engine_session_clone(struct inference_engine *engine,
 		};
 		engine->command_count++;
 		engine->slot_generations[destination]++;
+		pool_filled(engine, destination, command->token_count);
 		engine->slot_read_leased[source] = true;
 		engine->clone_metrics[destination] =
 			(struct session_clone_metrics){ 0 };

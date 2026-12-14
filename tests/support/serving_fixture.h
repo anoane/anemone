@@ -53,7 +53,7 @@
 #define TEST_SERVING_MOST_SLOTS \
 	4u /* the slots the engine and server tests serve at most */
 #define TEST_SERVING_SLOT_ROOM \
-	64u /* the slots an open takes at most: the arena's room (unbounded sessions) */
+	72u /* the slots an open takes at most: the arena's room (unbounded sessions), past a 64-slot table */
 #define TEST_SERVING_STATE_POSITIONS 32768u
 #define TEST_SERVING_WINDOW \
 	4u /* state bytes a draw of the function model reads */
@@ -85,6 +85,16 @@ void test_serving_set_sampling_model(bool enabled);
  * (1: none), programs of 1 and rows rows (2 to TEST_SERVING_MOST_ROWS), draft_positions proposals a round at most
  * (front_end_seam.h; 0: no speculation) of n-grams of 4 down to 2 tokens. */
 void test_serving_set_engine(uint32_t slot_count, uint32_t depth, uint32_t rows, uint32_t draft_positions);
+/* Before an open: with granule_bytes (not 0), the programs carry one more session range, a growing one (past the other
+ * areas, a slot PROGRAM_POOL_LEAST_GROWING_BYTES, 64 KiB a token, never read or written by the model), the backend
+ * counts the elastic pool's holds a granule of card 0 (the host memory backs every byte), and the open attaches the
+ * pool (step_pool_attach: that granule, budget_bytes, ahead_tokens) before the engine; 0, the default: no pool.
+ * Refused (INVALID_ARGUMENT) with the device draft, interleaved, or a context past the state's positions. */
+void test_serving_set_pool(uint64_t granule_bytes, uint64_t budget_bytes,
+			   uint32_t ahead_tokens);
+/* The holds on the granules slot's pool range touches now (a granule it shares with a neighbour counted); 0 without a
+ * pool. */
+uint64_t test_serving_pool_holds(uint32_t slot);
 /* Before an open: the model writes each step's drawing rows' session slots into slots, then STEP_NO_SESSION at the
  * step's end, up to capacity entries (NULL: no trace); test_serving_trace_count gives the entries written. */
 void test_serving_set_trace(uint32_t *slots, uint32_t capacity);

@@ -28,18 +28,6 @@
 #define IDENTITY_RELAXED_EXPERTS \
 	0x4558505F52454C31ull /* EXP_REL1: routed experts now relax with the trunk */
 
-/* The units of a range for token_count tokens. */
-static uint64_t range_units(const struct session_range *range,
-			    uint32_t token_count)
-{
-	const uint64_t wanted =
-		range->unit_tokens == 0 ?
-			range->unit_count :
-			((uint64_t)token_count + range->unit_tokens - 1u) /
-				range->unit_tokens;
-	return wanted < range->unit_count ? wanted : range->unit_count;
-}
-
 uint64_t step_session_bytes(const struct step_driver *driver,
 			    uint32_t token_count)
 {
@@ -51,7 +39,7 @@ uint64_t step_session_bytes(const struct step_driver *driver,
 			&program->session_ranges[index];
 		byte_count += index == 0 || range[-1].identity !=
 						      range->identity ?
-				      range_units(range, token_count) *
+				      step_range_units(range, token_count) *
 					      range->unit_bytes :
 				      0;
 	}
@@ -79,7 +67,7 @@ snapshot_move(struct step_driver *driver, uint32_t slot, uint32_t token_count,
 		     last++) {
 		}
 		const uint64_t total =
-			range_units(&ranges[first], token_count) *
+			step_range_units(&ranges[first], token_count) *
 			ranges[first].unit_bytes;
 		for (uint64_t done = 0, piece = 0; done < total && status == OK;
 		     done += piece) {
@@ -283,8 +271,10 @@ result_status step_session_load(struct step_driver *driver,
 	driver->mirror_from[session_slot] =
 		0; /* a load puts every range of an identity: the mirrors lack nothing */
 	driver->mirror_to[session_slot] = 0;
-	status = snapshot_move(driver, session_slot, token_count, read, context,
-			       true);
+	status = step_pool_trim(driver, session_slot, token_count);
+	status = THEN(step_pool_grow(driver, session_slot, token_count));
+	status = THEN(snapshot_move(driver, session_slot, token_count, read,
+				    context, true));
 	if (status == OK && token_count != 0) {
 		memcpy(driver->histories + session_slot * context_limit,
 		       token_ids, token_count * sizeof(*token_ids));
@@ -323,7 +313,7 @@ result_status step_session_discard(struct step_driver *driver,
 		driver->last_round =
 			(struct step_round){ .session_slot = STEP_NO_SESSION };
 	}
-	return OK;
+	return step_pool_trim(driver, session_slot, 0);
 }
 
 MUST_CHECK static result_status clone_range(struct step_driver *driver,
@@ -377,8 +367,8 @@ result_status step_session_clone(struct step_driver *driver,
 	     index++) {
 		const struct session_range *const range =
 			&program->session_ranges[index];
-		const uint64_t count =
-			range_units(range, token_count) * range->unit_bytes;
+		const uint64_t count = step_range_units(range, token_count) *
+				       range->unit_bytes;
 		if (count > UINT64_MAX - bytes) {
 			return STATUS_UNSUPPORTED;
 		}
@@ -398,6 +388,7 @@ result_status step_session_clone(struct step_driver *driver,
 		bytes += count;
 	}
 	result_status status = step_session_discard(driver, destination_slot);
+	status = THEN(step_pool_grow(driver, destination_slot, token_count));
 	for (uint32_t index = 0;
 	     index < program->session_range_count && status == OK; index++) {
 		const struct session_range *const range =
@@ -408,7 +399,8 @@ result_status step_session_clone(struct step_driver *driver,
 				(uint64_t)source_slot * range->session_stride,
 			range->offset + (uint64_t)destination_slot *
 						range->session_stride,
-			range_units(range, token_count) * range->unit_bytes);
+			step_range_units(range, token_count) *
+				range->unit_bytes);
 	}
 	for (uint32_t index = 0;
 	     checkpoint && index < program->checkpoint_count && status == OK;

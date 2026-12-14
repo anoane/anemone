@@ -142,8 +142,11 @@ step_groups_attach(struct step_driver *driver,
  * thread waiting for all of them before the group's hand-offs and waits; the same launches on each card in the same
  * order (only the host's order across cards changes: a graph's launch costs the host hundreds of microseconds). A
  * driver without groups, a second call or a thread that does not start is STATUS_INVALID_ARGUMENT (nothing
- * started). The launchers stop with the driver. */
-MUST_CHECK result_status step_launchers_start(struct step_driver *driver);
+ * started). The launchers stop with the driver. front_steps_only: they take a front step's groups and any group with
+ * a member eager; a graph step of no front row launches in turn on the step's thread (decode's graph launches contend
+ * from several threads). */
+MUST_CHECK result_status step_launchers_start(struct step_driver *driver,
+					      bool front_steps_only);
 
 /* After TP groups attach, before graphs, a pipeline or any step: cards with identical n-gram table masks
  * upload from the first such card's gathered staging bytes. Eager and queued TP flights gather cards in ascending
@@ -388,6 +391,56 @@ MUST_CHECK result_status step_session_discard(struct step_driver *driver,
 					      uint32_t session_slot);
 /* What a snapshot fits: the arithmetic of the limits and every identity's units, not the cards they lie on. */
 uint64_t step_session_identity(const struct step_driver *driver);
+/* The elastic session pool (--session_pool=elastic; step_pool.c). A card's arena is a reserved range of addresses
+ * (backend_seam.h's card_open_elastic, given the extents of every growing range: program_records.h's
+ * session_range_grows) backed granule by granule: what belongs to no session's growth is held at open, and a
+ * session's growing ranges for its live tokens as its steps reach them, so offsets, strides, programs and graphs stay
+ * the static arena's and a step's bits with them. */
+#define STEP_POOL_AHEAD_TOKENS \
+	8192u /* a session's holds reach this many tokens past its furthest step, at least */
+/* a reach's blocks of ahead_tokens: the one its tokens end in and the one after it */
+#define STEP_POOL_REACH_BLOCKS 2u
+/* what a card's pool budget leaves free below --card_memory_kept_free_mib: what the driver and the first steps may
+ * still take (the elastic fit keeps it too) */
+#define STEP_POOL_SAFETY_MIB 1536u
+/* The tokens a session's first step holds (its reach of one token) within context_tokens: every slot's at once is the
+ * elastic fit's floor, so each served slot can start. */
+static inline uint32_t step_pool_first_reach(uint32_t ahead_tokens,
+					     uint32_t context_tokens)
+{
+	const uint64_t reach =
+		ahead_tokens == 0 ?
+			1u :
+			(uint64_t)ahead_tokens * STEP_POOL_REACH_BLOCKS;
+	return reach < context_tokens ? (uint32_t)reach : context_tokens;
+}
+/* The pool of a driver whose cards were opened elastic: each card's granule and the bytes it can still back,
+ * ahead_tokens the reach past a session's furthest step (0: none, the over-read audit). Before the first step. */
+MUST_CHECK result_status step_pool_attach(struct step_driver *driver,
+					  const uint64_t *granule_bytes_of_card,
+					  const uint64_t *budget_bytes_of_card,
+					  uint32_t ahead_tokens);
+/* Lowers each card's budget to the granules one session of token_count tokens holds there (--session_pool_tokens:
+ * the pool backs at most that many tokens of sessions a card, as a block-count override bounds a paged cache);
+ * after the attach, before the first step. INVALID_ARGUMENT without a pool or with 0 tokens. */
+MUST_CHECK result_status step_pool_cap(struct step_driver *driver,
+				       uint32_t token_count);
+/* Whether the driver has a pool; then granules_out[card] (card_count entries) the most granules one session of
+ * token_count tokens holds on each card, and budgets_out[card] the granules each can back. Immutable once attached. */
+bool step_pool_need(const struct step_driver *driver, uint32_t token_count,
+		    uint64_t *granules_out, uint64_t *budgets_out);
+/* How many sessions' first steps (each step_pool_need of one token: its reach, step_pool_first_reach) every card's
+ * budget backs at once, the least over the cards; 0 without a pool. */
+uint32_t step_pool_sessions_backed(const struct step_driver *driver);
+/* Holds what session_slot's growing ranges need for token_count tokens (and the reach ahead); OK without a pool. */
+MUST_CHECK result_status step_pool_grow(struct step_driver *driver,
+					uint32_t session_slot,
+					uint32_t token_count);
+/* Drops what session_slot holds past token_count tokens and the reach ahead (0: everything). No step of the slot
+ * may be in flight; the cards finish their queued work before memory goes back. OK without a pool. */
+MUST_CHECK result_status step_pool_trim(struct step_driver *driver,
+					uint32_t session_slot,
+					uint32_t token_count);
 /* Transient prompt-end windows (model_program.h). No allocation, only same-card copies, with no step in flight.
  * Every submitted step, including other slots' visits, must be finished. Copies and their waits complete before
  * returning, while no worker owns a card; a later submit may then visit any card again.

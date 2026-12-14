@@ -338,6 +338,99 @@ MUST_CHECK static result_status headroom_held(void)
 	return STATUS_UNSUPPORTED;
 }
 
+/* --session_pool=elastic: each card's pool budget, its free memory once everything else is on it (arenas' static
+ * parts, graphs, launchers) less --card_memory_kept_free_mib, the split's least free on card 0 and
+ * STEP_POOL_SAFETY_MIB, then the pool attached to the driver ("elastic session pool: card N budget MiB, granule KiB"
+ * a card), refused unless each card backs every slot's first step at once. --session_slots=max serves as many as the
+ * budgets back (step_pool_sessions_backed) where the fit planned more: the description's count, said on a line. */
+#define POOL_BYTES_PER_KIB 1024u
+MUST_CHECK static result_status
+pool_attached(struct engine_description_record *description)
+{
+	if (tensor_model == NULL) {
+		(void)fprintf(
+			stderr,
+			"refused: --session_pool=elastic serves the TP splits\n");
+		return STATUS_UNSUPPORTED;
+	}
+	uint64_t budgets[BACKEND_MAXIMUM_CARDS] = { 0 };
+	const uint64_t kept =
+		((uint64_t)card_memory_kept_free_mib + STEP_POOL_SAFETY_MIB) *
+		BYTES_PER_MIB;
+	const uint64_t least = (uint64_t)model_options()
+				       ->splits[execution_placement]
+				       .card_free_mib_least *
+			       BYTES_PER_MIB;
+	result_status status = STATUS_OK;
+	for (uint32_t card = 0; card < card_count && status == STATUS_OK;
+	     card++) {
+		struct card_description_record now;
+		status = backend_cuda_value.card_describe(card_order[card],
+							  &now);
+		const uint64_t held = kept + (card == 0 ? least : 0);
+		budgets[card] = status == STATUS_OK &&
+						now.memory_free_bytes > held ?
+					now.memory_free_bytes - held :
+					0;
+		if (status == STATUS_OK)
+			(void)printf(
+				"elastic session pool: card %" PRIu32
+				" budget %" PRIu64 " MiB, granule %" PRIu64
+				" KiB, reach ahead %" PRIu32 " tokens\n",
+				card, (uint64_t)(budgets[card] / BYTES_PER_MIB),
+				pool_granule_bytes[card] / POOL_BYTES_PER_KIB,
+				session_pool_ahead);
+	}
+	status = status != STATUS_OK ?
+			 status :
+			 step_pool_attach(driver, pool_granule_bytes, budgets,
+					  session_pool_ahead);
+	status = status != STATUS_OK || session_pool_tokens == 0 ?
+			 status :
+			 step_pool_cap(driver, session_pool_tokens);
+	/* the fit's floor (cli_fit.c), by the cards' own granules: every slot's first step held at once, a step of one
+	 * token (its reach step_pool_first_reach, the fit's elastic_floor_tokens) */
+	uint64_t need[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 granules[BACKEND_MAXIMUM_CARDS] = { 0 };
+	const uint32_t first = step_pool_first_reach(
+		session_pool_ahead, description->context_token_limit);
+	const uint32_t planned = description->session_slot_count;
+	const uint32_t backed =
+		status == STATUS_OK ? step_pool_sessions_backed(driver) : 0;
+	if (session_slots_max && backed != 0 && backed < planned) {
+		(void)printf(
+			"elastic session pool: --session_slots=max serves %" PRIu32
+			" of the %" PRIu32
+			" sessions the fit planned, as many as every card backs at their first %" PRIu32
+			" tokens at once\n",
+			backed, planned, first);
+		description->session_slot_count = backed;
+		session_slots = backed;
+	}
+	const uint32_t slots = description->session_slot_count;
+	for (uint32_t card = 0; status == STATUS_OK && card < card_count &&
+				step_pool_need(driver, 1, need, granules);
+	     card++) {
+		if (need[card] * slots <= granules[card])
+			continue;
+		(void)fprintf(
+			stderr,
+			"refused: the elastic session pool's card %" PRIu32
+			" backs %" PRIu64 " MiB, short of the %" PRIu64
+			" MiB its %" PRIu32 " sessions' first %" PRIu32
+			" tokens hold at once: give fewer --session_slots, a shorter --context_tokens"
+			" or more --session_pool_tokens\n",
+			card,
+			(uint64_t)(granules[card] * pool_granule_bytes[card] /
+				   BYTES_PER_MIB),
+			(uint64_t)(need[card] * slots *
+				   pool_granule_bytes[card] / BYTES_PER_MIB),
+			slots, first);
+		status = STATUS_UNSUPPORTED;
+	}
+	return status;
+}
+
 /* The step graphs (--step_graphs=1), with what they took of each card's memory, read before and after (the free
  * memory the fit counted from, card_describe): "step graphs: card free MiB 0: A -> B" a card. The fit counts the
  * sessions, not the graphs: a card whose graphs find no more memory (or fill its graph table) runs its later
@@ -396,9 +489,10 @@ static bool side_copies_reported(void)
 }
 
 /* Once the pack is loaded: the n-gram tables, the state, the programs, the driver and the engine over them. Every
- * step ends as step_failed says; true when one failed. */
+ * step ends as step_failed says; true when one failed. The elastic pool's attach may lower the description's session
+ * count (--session_slots=max: pool_attached), which the engine then serves. */
 MUST_CHECK bool
-engine_failed_to_start(const struct engine_description_record *description)
+engine_failed_to_start(struct engine_description_record *description)
 {
 	/* the model's numbers for engine_create, from the bound instance's descriptor (engine_create takes them as one
 	 * record, front_end_seam.h) */
@@ -594,7 +688,10 @@ engine_failed_to_start(const struct engine_description_record *description)
 						  step_engram_share(driver))) ||
 	       (tensor_model != NULL && tp_parallel_launch != 0 &&
 		step_failed("start the TP launchers",
-			    step_launchers_start(driver))) ||
+			    step_launchers_start(
+				    driver,
+				    tp_parallel_launch ==
+					    TP_PARALLEL_LAUNCH_FRONT_STEPS))) ||
 	       (instance.operations->limits_of(plan)->official_reference == 0 &&
 		step_failed("attach image encoder",
 			    step_images_attach(
@@ -633,7 +730,7 @@ engine_failed_to_start(const struct engine_description_record *description)
 	       (tensor_model != NULL && tp_parallel_launch == 0 &&
 		(step_graphs == 0 || step_graph_full_cards(driver) != 0) &&
 		step_failed("start the TP launchers for eager segments",
-			    step_launchers_start(driver))) ||
+			    step_launchers_start(driver, false))) ||
 	       ((pipeline_steps > 1 || batch_rows[0] != 0) &&
 		step_failed(
 			"choose the pipeline schedule",
@@ -660,6 +757,9 @@ engine_failed_to_start(const struct engine_description_record *description)
 							    pipeline_steps) :
 				step_pipeline_start(driver, pipeline_steps))) ||
 	       !side_copies_reported() ||
+	       (session_pool != 0 &&
+		step_failed("attach the elastic session pool",
+			    pool_attached(description))) ||
 	       step_failed("start the engine",
 			   engine_create(driver, description, &model_numbers,
 					 chosen.most_rows, &engine));

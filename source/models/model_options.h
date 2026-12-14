@@ -164,6 +164,7 @@ struct knob_help {
  * in the text's order: the usage is printed as before (as the refusal groups) */
 enum model_usage_place {
 	MODEL_USAGE_AFTER_PLACEMENT, /* after --placement */
+	MODEL_USAGE_AFTER_PLACEMENT_SECOND, /* right after it: a string literal holds at most 4,095 characters */
 	MODEL_USAGE_AFTER_UNRATED_MAP, /* after --exl3_unrated_map */
 	MODEL_USAGE_AFTER_PARALLEL_LAUNCH, /* after --tp_parallel_launch */
 	MODEL_USAGE_AFTER_BATCH_ROWS, /* after --batch_rows */
@@ -223,6 +224,9 @@ struct model_split_support {
 	uint32_t pipeline_steps_several;
 	bool draft_rate_when_several; /* the rate objective for BATCH or several sessions, --draft_policy unset */
 	bool engram_step_io_default; /* Engram step I/O by default (measured there), --engram_step_io unset */
+	/* --tp_parallel_launch unset: TP_PARALLEL_LAUNCH_FRONT_STEPS (a front step's groups from a launcher a card);
+	 * false: 0 */
+	bool parallel_launch_front;
 	/* the most session tokens (sessions x context) this split was measured to serve on its cards; 0: no bound. A
 	 * fit at --session_slots=max holds no more, and a count given above it is refused at startup. */
 	uint64_t served_tokens_most;
@@ -232,7 +236,29 @@ struct model_split_support {
 	 * below it a start is refused (0: no floor), the line under which the split's first request was measured to
 	 * fault */
 	uint32_t card_free_mib_least;
+	/* the fit ladder: settings measured to keep the split's outputs (same bits; a rung of fit_rung_order_key's
+	 * another TP sum order), in their order, each its words one per line, NULL-ended. Where the run's settings hold
+	 * not even one session of the context (or fewer than --session_slots asks for), the first rung whose keys the
+	 * command does not give and whose trial plan holds them runs the command again with its words (cli_fit.c
+	 * fit_rung_held); NULL: none. */
+	const char *const *fit_rungs;
+	/* focus=prefill's ladder, its rungs in their order for the first token before decode; NULL: fit_rungs */
+	const char *const *prefill_fit_rungs;
+	/* a key whose rungs change the TP sum order (TP4_FITQ: "--exl3_expert_rotation="): the exact recipe takes no
+	 * such rung, the rerun says fit_rung_order_note, and a command that gives the key a nonzero value keeps thin
+	 * steps (no concurrency=balanced BATCH rerun: BATCH is unmeasured with it); NULL: every rung keeps the order */
+	const char *fit_rung_order_key;
+	/* what such a rung changes and its measured identity, for the rerun line */
+	const char *fit_rung_order_note;
+	/* a BATCH serve's ladder (concurrency=multiple chosen by the user, its own wide rows): where its settings hold
+	 * fewer than 2 sessions with no count given (BATCH steps sessions together), or not the count given, as
+	 * fit_rungs (cli_fit.c fit_rung_for); NULL: none */
+	const char *const *batch_fit_rungs;
 };
+
+#define FIT_RUNG_WORDS_MOST 4u /* a fit rung's words at most */
+#define FIT_RUNG_BYTES \
+	256u /* a fit rung's words, newline-separated, and its end */
 
 #define MODEL_LADDER_FINE_MOST \
 	3u /* --prefill_ladder_fine's sizes a model gives at most */
