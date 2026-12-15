@@ -1,8 +1,12 @@
-# Anemone v0.0.13-beta
+# Anemone v0.0.14-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
-Anemone is a native C11/CUDA inference engine for DeepSeek-V4.1-Flash-1017.
+Anemone is a native C11/CUDA inference engine for DeepSeek-V4.1-Flash: checkpoint 1214 (since v0.0.14-beta, on PP5 and
+TP4_FITQ) and checkpoint 1017. The measurements on this page are checkpoint 1017's unless they name 1214: 1214's PP5
+speeds are [below](#pp5-on-checkpoint-1214-v0014-beta); its quality scores and TP4_FITQ speeds are PENDING. TP4_PRO,
+TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214: TP4_PRO would load the 1214 pack (PP5's two files) but has no
+1214 gate or measurement, and no EXL3 or A4NX map of 1214 exists.
 Copyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>.
 
 **Beta software:** This project is experimental and may still contain bugs.
@@ -99,8 +103,9 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   - address, thread and undefined-behaviour sanitizers;
   - an adversarial review of the code;
   - object or dry-run identity outside its intended changes.
-  GPU output identity is checked at the [release check](RELEASE_NOTES.md#release-check), on PP5, TP4_PRO, TP4_EXL3,
-  TP4_A4NX, PP5_A4NX and TP4_FITQ.
+  GPU output identity is checked at each release check: v0.0.13-beta's [release check](RELEASE_NOTES.md#release-check)
+  on PP5, TP4_PRO, TP4_EXL3, TP4_A4NX, PP5_A4NX and TP4_FITQ (checkpoint 1017); v0.0.14-beta's on PP5 on checkpoint
+  1214 (T=0 and seeded T=1 texts 8 of 8, the golden identity PENDING).
 - **Small and self-contained.** C11 host code and CUDA kernels, linking only libc, libm and the CUDA driver. Formats,
   hashing, asynchronous I/O and the HTTP server are all implemented in the tree.
 
@@ -234,10 +239,15 @@ The current recipes use these model sources:
 | A4NX routed experts, 2.2 bpw (TP4_A4NX, opt-in) | [codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw](https://huggingface.co/codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw) | [2aaf191ccb](https://huggingface.co/codebrandes/DeepSeek-V4.1-Flash-1017-A4NX-2.2bpw/tree/2aaf191ccb6078319ed41c1bc85ed1b2e6f2c093) |
 | A4NX routed experts, 3.0 bpw delta pack (TP4_A4NX and PP5_A4NX, opt-in) | [Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB) | [c58b32dc33](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-A4NX-3.0bpw-3x80GB/tree/c58b32dc33dbc7051b3cfd2080f8cc7802c46603) |
 | FITQ routed experts, 3.0 bpw hybrid (TP4_FITQ, R&D, opt-in, lossy) | [anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw) | [265a894edc](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1017-fitq-hybrid-3.0bpw/tree/265a894edc6180a2abcf71cfc97b3a8435775551) |
+| Original weights of checkpoint 1214 (PP5, and the native pack a 1214 FITQ map is encoded from) | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | [8108c1f477](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) |
+| Checkpoint 1214's PP5 pack, ready to serve (PP5; Anemone's own, each file's SHA-256 in its `SHA256SUMS`) | [anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5/tree/main) |
+| FITQ routed experts of checkpoint 1214, 3.0 bpw hybrid (TP4_FITQ, R&D, opt-in, lossy; Anemone's own) | [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw/tree/main) |
+| FITQ routed experts of checkpoint 1214, 3.0 bpw, all 40 MoE layers (TP4_FITQ, R&D; Anemone's own) | anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw (coming) | - |
 | Original weights and shared tensors | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) | [1bae0e1088](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) |
 
-EXL3, A4NX and FITQ still require the original pack for shared tensors, vision, DSpark and Engram. The FITQ model's card
-gives its map commands (`make_hybrid.py`, then `make_virtual_pack.py --original-layers 9,24-26,28,29`).
+EXL3, A4NX and FITQ still require the original pack for shared tensors, vision, DSpark and Engram (the EXL3, A4NX maps
+and the first FITQ map above are checkpoint 1017's; the anoane 1214 FITQ maps are encoded from the 1214 pack). The FITQ
+model's card gives its map commands (`make_hybrid.py`, then `make_virtual_pack.py --original-layers 9,24-26,28,29`).
 
 [MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md) gives the public Hugging Face repositories,
 exact revisions, source manifests and tokenizer/pack/EXL3-map commands.
@@ -251,6 +261,7 @@ Choose a complete launch command from [SERVER_PROFILES.md](docs/models/deepseek_
 | TP4_A4NX balanced | Four-CMP TP4 over the 2.2 bpw A4NX map, opt-in and lossy (93.89 % top-1 agreement on the golden corpus); 5 sessions of 1M on BATCH with its fallback knobs. |
 | Original balanced | Original weights over PP5 with native PRO arithmetic. |
 | Original exact | Bounded original PP THIN serial M1: one session, 512 total tokens. |
+| 1214 balanced, PP5 and TP4_FITQ | Checkpoint 1214 (new in v0.0.14-beta) from its own data folder (`--model_dir`) on each split's all-balanced row; PP5's speeds [below](#pp5-on-checkpoint-1214-v0014-beta), TP4_FITQ's and the 1214 quality PENDING. |
 
 The profile guide explains the 169 serve option spellings of the 6 November parser
 and `--metrics`, marking the rows with current values, with resolved defaults,
@@ -261,6 +272,45 @@ with private user/key-list generation. Its placeholders contain no real endpoint
 or API key.
 
 ## Measured performance and limits
+
+### Quality on checkpoint 1214 (v0.0.14-beta): PENDING
+
+The scores follow the release; until then each 1214 model card holds its own status:
+[anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5),
+[anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw)
+and anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw (coming). Against the 1214 release54 golden (54 cases, full F32
+logits from the exact PP5 route on the 1214 pack; the reference sets and the 435-case and dev-set rows are in
+[GOLDEN_METRICS.md](docs/models/deepseek_v41_flash/results/GOLDEN_METRICS.md#checkpoint-1214-v0014-beta-pending)):
+
+| Route | KL mean | KL p99 | NLL | ΔNLL | Perplexity | Top-1 | Top-5 | Confident flips (p ≥ 0.90) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PP5 exact (control) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| PP5 balanced (the default) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| TP4_FITQ (the 1214 FITQ map) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+
+### PP5 on checkpoint 1214 (v0.0.14-beta)
+
+Measured on the reference machine through the same client, prompts and settings as the tables below (T=0, thinking off),
+PP5 at 6 sessions of 1M on checkpoint 1214, with v0.0.13-beta's release executable (54a8abaf) in brackets on the same
+command in the same lease: MIA's structured, code and prose answers at one stream (the median of five runs) and four
+(three runs) on the release executable (764ccbe3, 15 December 2026); the 1M rows (one run each: they vary by up to about
+20 % between runs) and Fraser at 512K on the executable `ec753bc6` (15 December 2026), whose code is the release's (it
+differs from the release executable only in its GNU build ID and the two version digits, 22 bytes). T=0 and seeded T=1
+texts equal v0.0.13-beta's, 8 of 8 each. The full tables and their method are in
+[RELEASE_NOTES.md](RELEASE_NOTES.md#measured-on-checkpoint-1214).
+
+| Original PP5 on 1214, 6 sessions of 1M (the default) | v0.0.14-beta (v0.0.13-beta) |
+| --- | ---: |
+| One stream, structured / code / prose (tok/s) | 250.3 / 183.3 / 121.1 (250.5 / 183.6 / 121.2) |
+| Four streams, all: structured / code / prose (tok/s) | 823.5 / 467.1 / 391.2 (822.8 / 467.6 / 394.2) |
+| 1M fill (1,046,528 tokens): first token (s) | 284.0 (283.9) |
+| Decode after the 1M fill (tok/s) | 89.7 (89.8) |
+| Four 1M prompts at once: prefill together; decode in all (tok/s) | 3,681; 131.9 (not run) |
+| Fraser at 512K, 10 random nonces: decode, median (tok/s) | 170.5 (175.8) |
+
+On checkpoint 1017 one stream decodes 247.9 / 190.6 / 129.6 tok/s (v0.0.12-beta, below). 1214 runs at 1017's step
+rate; its code and prose run slower because 1214 accepts fewer drafts a step (prose 1.80 against 2.04): the DSpark
+head and its draft policy were tuned on 1017. TP4_FITQ's 1214 speeds are PENDING.
 
 ### TP4_FITQ on v0.0.13-beta
 

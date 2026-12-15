@@ -59,7 +59,7 @@ No fast axis tuple selects an unqualified lossy setting.
 
 | Name | Owner | Values | Default | Meaning | Commands | Placement / recipe | Exactness | Gates | Interactions | Measured effect / source |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| --version | engine | standalone flag | absent | Print v0.0.13-beta, author attribution and the existing license identifier, then exit without loading a model. | standalone | no model, weights or cards | product output only | Standard descriptors and SIGPIPE handling precede output. | Startup attribution uses stderr; generated-token stdout is unchanged. | GPU-free CLI output check; no inference path or numeric default changes. |
+| --version | engine | standalone flag | absent | Print v0.0.14-beta, author attribution and the existing license identifier, then exit without loading a model. | standalone | no model, weights or cards | product output only | Standard descriptors and SIGPIPE handling precede output. | Startup attribution uses stderr; generated-token stdout is unchanged. | GPU-free CLI output check; no inference path or numeric default changes. |
 | --card_order | engine | 0..15; comma list, at most16 | auto: all backend cards; TP4_EXL3 chooses CMPs only | Choose backend card ordinals in stage-fill order. | load, generate, serve | all placements/recipes | same bits | G0 | TP4_EXL3 auto-selects exactly four CMPs when omitted; explicit order must fit selected placement. | source/engine/cli/cli_options.c; Unmeasured isolated effect. Source implementation/CLI contract only. |
 | --metrics | engine | 0 / 1 | 0 | Enable Prometheus GET /metrics with stats auth/ACL; anonymous without key_file. | serve | all admitted recipes | same arithmetic; native equivalence pending | host contract | Scrapes use fixed engine counter copies; histogram updates occur at request boundaries. | source/engine/server/server_metrics.c; native overhead unqualified. |
 | --live_stats | engine | 0..60000 | 0 | Print server counters at this interval in milliseconds; zero disables them. | serve | all placements/recipes | same bits | G0 | Nonzero must be >=100ms. | source/engine/cli/cli_options.c; Unmeasured isolated effect. Source implementation/CLI contract only. |
@@ -550,7 +550,7 @@ from these components, packet diagnostics or CPU models.
 # Axis table
 
 Generated from `tools/cli/axes.json` (the engine's sections) and `tools/models/deepseek_v41_flash/cli/axes.json` (the model's) by `tools/cli/generate_axes.py`.
-Registry SHA256: `3624e1074c21606080162228b98ba4f4219ba0ba425bd6a3a90fe7ccb18f425b` (engine), `1b27dd387dbcf961dd622cb9e2f93bb617b569f3abfcec690f71014c743990c7` (model).
+Registry SHA256: `3624e1074c21606080162228b98ba4f4219ba0ba425bd6a3a90fe7ccb18f425b` (engine), `5f150dc06b07e12413e703fc024396a3437d0187ab62c10a5dd3069e3e2ba83a` (model).
 
 The four selectors apply to generate and serve. There are no selectable names or aliases.
 
@@ -597,6 +597,7 @@ compatible forms are qualified.
 - --fitq_decode_half_activation (FITQ's decode TC MoE short lane activations of plain and quad sums on the row table's forms: two warps an H128 block up to 4 rows) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only FITQ layers of lane tiles or the lane stream at --fitq_decode_integer_sums 3 read it, calls over 4 rows keep one warp a block, its default 1 holds on every axis value of every split, and 0 is the fallback.
 - --exl3_tc_group_combine (the decode TC MoE combine in lane groups: four (row, H128 block) tasks a block, 8 lanes a route of a task, from 8 rows) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): every TP4_EXL3 and PP5_A4NX decode TC MoE call reads it, calls under 8 rows keep a warp a route, its default 1 holds on every axis value of every split, and 0 is the fallback.
 - --a4nx_decode_pointer_steps (A4NX's I8X2 decode TC MoE products: the ring steps two a turn at running pointers while their refills lie within the item) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only A4NX layers at --exl3_tc_form=1 read it, and 0 is the fallback.
+- Checkpoints: every measurement, envelope and evidence string in this registry is checkpoint 1017's (DeepSeek-V4.1-Flash-1017, through v0.0.13-beta). v0.0.14 serves checkpoint 1214 on PP5 and TP4_FITQ with the same knob sets; their 1214 measurements are PENDING, and TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214.
 
 ## GPU split tables
 

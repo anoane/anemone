@@ -9,6 +9,8 @@ v0.0.12-beta's figures in brackets, and what is left for v0.0.15. The serve rate
 ([Morrowmake/fitq](https://github.com/Morrowmake/fitq)) and TensorFold
 ([ashhart/TensorFold](https://github.com/ashhart/TensorFold)), both Apache-2.0, are credited for their designs.
 
+Checkpoint 1214 (v0.0.14-beta): TP4_FITQ serves a FITQ map encoded from the 1214 pack. The encode records its native pack (header digest and bytes) in the sidecar, and `make_virtual_pack.py` refuses a FITQ sidecar whose encode recorded another pack (a sidecar written before v0.0.14-beta records none and is not checked). The maps, quality figures and serve rates on this page are checkpoint 1017's; the 1214 map's recipe, bytes and quality: PENDING.
+
 ## Decode kernels
 
 The FITQ tensor-core MoE decode call of one layer, against TensorFold at

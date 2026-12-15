@@ -1,6 +1,48 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.14-beta
+
+The v0.0.14-beta release executable, built from source `a424ceec35883a3ca7b8998adfc56c79c5fe22dc`, has SHA256:
+
+```text
+764ccbe3d61976a13ca5964f9640c520f34445cefd7cae2ccd35a4ad048faa9e
+```
+
+Since v0.0.13-beta's release source the engine code changes in the prompt front end alone (`ds41f_chat_template.c`
+and `.h`: grounding markers in an assistant's text are control tokens) and in the version string; the rest is tools,
+tests and documentation. Every part of `make check` passed on 15 December 2026 (`env -i`, `HOME` an empty folder, no
+visible GPU) at source `d29ad66f`: 198 native host programs in each of the four builds, 954 header compilations and
+127 CUDA modules, as v0.0.13-beta. Its tree differs from the release source's only in two Python tools and their tests
+(`fitq_ldlq.py` and `golden_capture_score.py`, after the review); at the release source `make lint` and `make
+python_tests` passed again. A clean `make release` of an export of the release source gave the SHA256 above, and the
+published tree's code is the release source's (only documentation differs). The card tests were not run again: the
+kernel code is v0.0.13-beta's. The server-profile parser check with the release executable: 7 of 7 (the five arrays
+without data paths, and the two 1214 arrays with the folder missing; the runs over prepared 1017 maps are not
+repeated).
+
+The MIA rows (structured, code and prose answers at one and four streams) ran on the release executable `764ccbe3` on
+15 December 2026, v0.0.13-beta's release executable in brackets in the same lease: the same texts. The other GPU
+evidence ran on the executable `ec753bc6` (sources `031a8e98` to `464b51ed`), whose code is the release's: it differs
+from the release executable only in its GNU build ID and the two version digits (22 bytes of 102,101,280). It ran
+against v0.0.13-beta's release executable on the same command in the same leases, on checkpoint 1214 (14-15 December
+2026):
+- **PP5, 6 sessions of 1M:** ready in 235 s; T=0 texts 8 of 8 equal and seeded T=1 (top_p 1) texts 8 of 8 equal (4 of
+  4 at four streams); a 1,046,528-token prompt's T=0 text equal, its first token after 284.0 s (v0.0.13-beta 283.9)
+  and decode after it 89.7 tok/s (89.8); four 1M prompts at once, 4 of 4 complete, prefilled together at 3,681 tok/s
+  and decoded at 131.9 tok/s in all; the Fraser prompt at 512K (fixed nonce) T=0 text equal, median 170.5 tok/s over
+  random nonces (175.8; the gap follows the tokens a step over those nonces, 4.43 against 4.55).
+- **PP5, the `original_1214` profile:** 12 of 12 smoke requests, every answer v0.0.13-beta's (the tool-call IDs aside).
+- **TP4_FITQ on the published 1214 hybrid map:** 11 of 11 text smoke requests on both executables; an image request
+  gets HTTP 500 on every TP split.
+- **PENDING:** the 1214 release54 golden identity on exact PP5 (the golden is v0.0.13-beta's executable's, on the 1214
+  pack), the 1214 quality scores ([GOLDEN_METRICS.md](models/deepseek_v41_flash/results/GOLDEN_METRICS.md)) and the live
+  request matrix L1-L7 on 1214.
+
+## v0.0.13-beta
+
+The text below is v0.0.13-beta's, whose GPU evidence is checkpoint 1017's.
+
 The reference platform is Linux x86-64, CUDA 13.5 V13.5.37, GCC 14.2.0 and GNU Make 4.4.1. The engine targets the GPU
 configurations in [README](../README.md). The v0.0.13-beta release executable, built from source
 `519227b876b268abc206d9ac9838c420af19131d`, has SHA256:

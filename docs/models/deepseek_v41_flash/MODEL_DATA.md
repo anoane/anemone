@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.13-beta
+# Model data for Anemone v0.0.14-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -21,6 +21,18 @@ computed and matched against the public pinned Hugging Face tree metadata.
 | --- | --- | --- |
 | Official FP8/FP4 weights, BF16 embedding/head, vision, DSpark and Engram | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) | `1bae0e1088993b9b82de08f59de5be5a34e42170` |
 | Quantized routed experts | [LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw/tree/0be63c3337efbb2a0061d5b8bb4006fa186d433f) | `0be63c3337efbb2a0061d5b8bb4006fa186d433f` |
+| Official weights of checkpoint 1214 (PP5 and TP4_FITQ in v0.0.14-beta) | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) | `8108c1f477ea07125394e8be834696f6f9b13cfe` |
+
+Checkpoint 1214 has 1017's architecture, file names and tokenizer tables (`tokenizer.bin` a5ce9880…, the same
+bytes); its weights and `encoding/encoding.py` (git blob 0aad4176: grounding markers in an assistant's text are
+control tokens, which the template follows on both checkpoints) differ. Both revisions ship the encoder's test pairs
+`encoding/tests` (10 files, byte-identical), which neither hash list selects: `make_front_end_golden.py` needs them
+beside `encoding.py`. No EXL3 or A4NX checkpoint of 1214 exists: on 1214 only PP5 and TP4_FITQ are qualified; TP4_PRO
+would load the 1214 pack (the same two files as PP5) but has no 1214 gate or measurement, and TP4_EXL3, TP4_A4NX and
+PP5_A4NX have no 1214 map. Its checks are [official-1214.sha256](model-data/official-1214.sha256)
+(62 files totaling 510,310,748,806 bytes, checked on the reference workstation's download, 14 Dec 2026) and
+[outputs-1214.sha256](model-data/outputs-1214.sha256) (`tokenizer.bin`, 1017's bytes, and the 1214 pack: 517,258,440,704
+bytes, 1017's count, SHA256 `8271b79e…`; the pack passed `make_pack.py verify`).
 
 The appendix lists every selected source filename, exact byte count and SHA256.
 Machine-readable checks are [official.sha256](model-data/official.sha256) and
@@ -72,6 +84,8 @@ free for the two selected source snapshots plus the 517,258,440,704-byte origina
 pack, and leave room for the Python environment and download temporary files.
 The exact source-plus-output total is about 1.2384 TB (1.1263 TiB).
 The map adds only 9,857,696 bytes; it references weight payloads in place.
+Checkpoint 1214 needs its snapshot and pack alone: 510,310,748,806 + 517,258,440,704 bytes, about 1.0276 TB
+(0.9346 TiB); its pack conversion took 617.7 s on the reference workstation (14 Dec 2026).
 
 Use `JOBS=2` and budget 16 GiB CPU RAM for conversion. This is a conservative
 working budget, not a measured minimum or peak. A full conversion's peak depends
@@ -106,12 +120,40 @@ for family, repository, revision in [
     snapshot_download(repository, revision=revision, token=False,
                       local_dir=root / 'sources' / family, allow_patterns=names)
 PY
-JOBS=2 sh tools/models/deepseek_v41_flash/model_data.sh \
+JOBS=2 sh tools/models/deepseek_v41_flash/model_data.sh 1017 \
   "$MODEL_DATA_ROOT/sources/official" "$MODEL_DATA_ROOT/sources/exl3" \
   "$MODEL_DATA_ROOT/data"
 ```
 
-`tools/models/deepseek_v41_flash/model_data.sh` checks every source SHA256, refuses an existing destination,
+Checkpoint 1214 (its official snapshot alone, into a folder of its own; the profiles serve it from
+`--model_dir=/opt/anemone/data_1214`):
+
+```sh
+export MODEL_DATA_ROOT=/mnt/fastdisk/anemone-model-data-1214
+export PYTHON=/mnt/fastdisk/model-data-venv/bin/python
+test ! -e "$MODEL_DATA_ROOT"
+mkdir "$MODEL_DATA_ROOT"
+"$PYTHON" - <<'PY'
+import os
+from pathlib import Path
+from huggingface_hub import snapshot_download
+names = [line.split(None, 1)[1] for line in
+         Path('docs/models/deepseek_v41_flash/model-data/official-1214.sha256').read_text().splitlines()]
+snapshot_download('deepseek-ai/DeepSeek-V4.1-Flash-1214', revision='8108c1f477ea07125394e8be834696f6f9b13cfe',
+                  token=False, local_dir=Path(os.environ['MODEL_DATA_ROOT']) / 'sources' / 'official',
+                  allow_patterns=names)
+PY
+JOBS=2 sh tools/models/deepseek_v41_flash/model_data.sh 1214 \
+  "$MODEL_DATA_ROOT/sources/official" "$MODEL_DATA_ROOT/data"
+```
+
+With 1214 it checks `official-1214.sha256`, writes `tokenizer.bin` and `original.anemone`, verifies the pack and
+checks `outputs-1214.sha256`; it builds no EXL3 map. A TP4_FITQ map of 1214 is built from a FITQ encode of this pack (see
+[FITQ_STATUS.md](results/FITQ_STATUS.md)); `make_virtual_pack.py` refuses a FITQ sidecar whose encode recorded
+another pack (the header digest and bytes the encode recorded, in the sidecar's `quantization_config.json`).
+
+`tools/models/deepseek_v41_flash/model_data.sh` (first argument the checkpoint: `1017` or `1214`) checks every
+source SHA256, refuses an existing destination,
 disables GPU visibility and network use during conversion, and runs the following
 existing producer operations. It records final hashes in `data/SHA256SUMS`.
 The full wrapper was not executed end to end on the reference workstation:
@@ -514,6 +556,7 @@ MoE dumps. The tool measures neither model quality nor conversion time.
 | --- | --- | --- |
 | `tokenizer.bin`, also called `front_end.tables` | `front_end_tables.py write` from the official `tokenizer.json` | 2,979,103 bytes; `a5ce9880ee5e314fe5c0892b3ff49fd7c2dbc36e14ce7236b63570eaf79df9c8` |
 | `original.anemone` | `make_pack.py convert` from the 48 official shards and official tokenizer/Engram reference | 517,258,440,704 bytes; `b2494e0a1d3618a5a78a61cd0ca38fa7202a75f284c1be9f9b6fe8a262f519a1` |
+| `original.anemone` of checkpoint 1214 | the same, from 1214's 48 official shards | 517,258,440,704 bytes; `8271b79e9172902884c02d769ee416b8bb0b47e020527bce5e8f2d04560a2524` |
 | `model.exl3map` | `make_virtual_pack.py` from that original pack, the generated hybrid index and 40 EXL3 shards | 9,857,696 bytes; reference-path hash `bcad60a1c78a465ea71227c0afc1855d0421badb33de28636e4e74dcedcaa70b` |
 | Engram rows and seven hash constants | `engram_tables.py`, called by `make_pack.py`, using official `inference/engram.py`, config and tokenizer | Embedded in the original pack, retained by the EXL3 map; slice hashes in [slices.json](model-data/slices.json) |
 | Vision/aligner weights; `image_start`, `image_end`, `image_newline` | Official shards, packed by `make_pack.py` | Embedded in both weight families through the original pack |
@@ -667,13 +710,13 @@ source-file hashes differ from the earlier v2 tag because of the added license c
 | `tools/models/deepseek_v41_flash/convert/pretokenizer.py` | 2779 | `d14babe6137b8d947a43eee4e885177fbe7d1300332de06d0302f5ee7517fd2a` |
 | `tools/convert/model_parts.py` | 2469 | `125b185348b203a9c041c42867d6074d3abb7ac4effeed9dfd20fe8fa735b97d` |
 | `tools/convert/kernel_layouts.py` | 64450 | `605771c18fcec1b8c02a31ba56643177eaf98b059553462dc7f20283b738cf85` |
-| `tools/models/deepseek_v41_flash/convert/make_hybrid.py` | 2054 | `ae7d0f6b508a34f5c57bb43739631e86d33f6c531c572082d0d5881109401c28` |
+| `tools/models/deepseek_v41_flash/convert/make_hybrid.py` | 3628 | `ccae0fedcf5ff16f9fdd3fa5534154ede0e2c6b6baa0ed2c315770a66d094ff6` |
 | `tools/convert/make_pack.py` | 59852 | `a9f975da09c157017b791e3ea793851ca0241eace5b3c46c95c1d8a1af6fc696` |
 | `tools/models/deepseek_v41_flash/convert/pack_units.py` | 6507 | `000f4c40c1ff35fe4a556ecb7a8823838f944c1c23a03e040ce601174a1dcdfb` |
 | `tools/convert/make_pack_copies.sh` | 2616 | `e0c7db7c788a0ee52a0a69d53b5efc7ce3c8202b7cbc633484bbdbfee879f60d` |
-| `tools/models/deepseek_v41_flash/convert/make_virtual_pack.py` | 22436 | `74d2998c3cf644abbb3c9f8afe70dcf3bdbaca70c6e13544e2add42b1bc97a44` |
+| `tools/models/deepseek_v41_flash/convert/make_virtual_pack.py` | 31543 | `33dab04b60cdea7c16eea0d00b4bf30e8924536bcc989a62b372794ec9e67409` |
 | `tools/models/deepseek_v41_flash/convert/w4a16_pack_scan.py` | 64091 | `f7ae69b22ca9e6232d00704337628fe82c619c59e3a0fc179c4c74a859723e3e` |
-| `tools/models/deepseek_v41_flash/model_data.sh` | 2388 | `43ec0eee08f7754287dd0da8f56b16c8567d33360c923438483ef36e14550d7b` |
+| `tools/models/deepseek_v41_flash/model_data.sh` | 3047 | `679f40e0bac5ded41686e4eefa929e55b7f658e97d827999f7560420f8d81559` |
 
 ## Complete source-file appendix
 

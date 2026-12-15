@@ -23,7 +23,9 @@ at one, w2 at another). A quantization_config.json without tensor_storage (the p
 it is checked against from the checkpoint's manifest (--exl3-manifest: a4nx_shards, a layer's bpw_proj of w1, w3,
 w2, or a uniform layer's shard file rate). --digest-cache keeps the expert extents' digests by their pieces (each
 source file by its real path, size and modification time) across runs: maps that share most extents (one layer
-changed, a sensitivity probe's) digest each extent once.
+changed, a sensitivity probe's) digest each extent once. A FITQ sidecar's quantization_config.json (fitq_sidecar.py's
+fitq entry) names the native pack its records were encoded from (pack_header_digest, pack_bytes): another --native is
+refused (another checkpoint's pack); a sidecar written before that record is named and not checked.
 """
 import argparse
 import concurrent.futures
@@ -78,6 +80,7 @@ MANIFEST_KINDS = ('w1', 'w3', 'w2')  # a delta pack's manifest: a layer's bpw_pr
 UNIFORM_SHARD = re.compile(r'L(\d+)-(\d+(?:\.\d+)?)\.safetensors')  # a uniform layer's shard: its rate, no bpw_proj
 SPACES = ' \t\n\v\f\r'  # a text of only these is none, as the engine's descriptor reader holds (exl3_descriptor.c)
 HASH_CHUNK_BYTES = 64 * 1024 * 1024
+PACK_KEYS = ('pack_header_digest', 'pack_bytes')  # a FITQ sidecar's native pack (fitq_sidecar.py's fitq entry)
 HEADER = struct.Struct('<8sQII40s')
 SEGMENT = struct.Struct('<QQQII')
 PATH_BYTES = 512
@@ -237,6 +240,16 @@ def main():
     if head[0] != b'ANEMONE\0' or head[1] != 2:
         raise ValueError('native pack version')
     native_header_digest = head[11]
+    fitq_source = quantization.get('fitq')
+    if isinstance(fitq_source, dict):
+        recorded = tuple(fitq_source.get(key) for key in PACK_KEYS)
+        if recorded == (None, None):
+            print(f'{args.exl3_config}: a FITQ sidecar that records no native pack (written before the record): '
+                  f'not checked', flush=True)
+        elif recorded != (native_header_digest, head[4]):
+            raise ValueError(f'{args.exl3_config}: the FITQ records were encoded from the pack of header digest '
+                             f'{recorded[0]} and {recorded[1]} bytes; --native {NATIVE} has {native_header_digest} and '
+                             f'{head[4]}: another checkpoint\'s pack')
     extent_count, unit_count, tensor_count = head[7:10]
     extent_begin = BLOCK
     unit_begin = extent_begin + extent_count * 32

@@ -10,8 +10,11 @@ scales is refused. A layer of two widths (w1 and w3 at one, w2 at another) is de
 mixed. A delta pack (some layers only, its quantization_config.json naming the others source_expert_layers, its widths
 in a manifest) builds a format_version 3 hybrid map with --original-layers and --exl3-manifest, also keeping more layers
 original than it names (pp5_a4nx's PRO layers); original layers without one it names, no manifest or a manifest that
-disagrees with the trellis are refused."""
+disagrees with the trellis are refused. A FITQ sidecar that records the native pack builds over that pack, another
+pack is refused, and one that records none builds and is named; fitq_sidecar.py's join refuses inputs of two packs."""
+import contextlib
 import hashlib
+import io
 import json
 import pathlib
 import shutil
@@ -24,6 +27,9 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "convert"))  # the pack writer
 import make_pack as pack  # noqa: E402
+import fitq_file  # noqa: E402
+sys.path.insert(1, str(HERE))
+import fitq_sidecar  # noqa: E402
 
 TOOL = HERE / 'make_virtual_pack.py'
 BLOCK = 4096
@@ -347,6 +353,29 @@ class VirtualPackTest(unittest.TestCase):
                              ROW_SCALE_BYTES * outputs)
         self.refused('fitq_no_row_scales', "srow", '--exl3-source', SOURCE, markers=self.a4nx_markers('fitq'),
                      row_scales=False)
+
+    def test_fitq_native_pack(self):
+        head = pack.HEADER_RECORD.unpack_from((self.folder / 'original.anemone').read_bytes(), 0)
+        native = {'pack_header_digest': head[11], 'pack_bytes': head[4]}
+        markers = self.a4nx_markers('fitq')
+        done, _ = self.build('same', '--exl3-source', SOURCE, checkpoint='same', markers=markers,
+                             quantization_update={'fitq': dict(native, fitq='same.fitq')})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('not checked', done.stdout)
+        done, _ = self.build('legacy', '--exl3-source', SOURCE, checkpoint='legacy', markers=markers,
+                             quantization_update={'fitq': {'fitq': 'legacy.fitq'}})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('records no native pack', done.stdout)
+        for name, key in (('other_digest', 'pack_header_digest'), ('other_size', 'pack_bytes')):
+            self.refused(name, "another checkpoint's pack", '--exl3-source', SOURCE, markers=markers,
+                         quantization_update={'fitq': dict(native, **{key: native[key] + BLOCK})})
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(fitq_sidecar.native_pack([native, dict(native, model_type='deepseek_v41')]), native)
+            self.assertIsNone(fitq_sidecar.native_pack([{}, {'model_type': 'deepseek_v41'}]))
+        self.assertIn('not checked', printed.getvalue())
+        for models in ([native, {}], [native, dict(native, pack_bytes=BLOCK)]):
+            with self.assertRaises(fitq_file.FitqError):
+                fitq_sidecar.native_pack(models)
 
 
 if __name__ == '__main__':

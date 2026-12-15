@@ -1,6 +1,124 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.14-beta
+
+Anemone v0.0.14-beta serves checkpoint
+[deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) (revision
+`8108c1f4`) on GPU splits PP5 (original weights) and TP4_FITQ (a FITQ map encoded from the 1214 pack). 1214 has 1017's
+architecture, file names and tokenizer tables; its weights and encoder differ. TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX
+are unqualified on 1214: TP4_PRO would load the 1214 pack (PP5's two files) but has no 1214 gate or measurement, and no
+EXL3 or A4NX map of 1214 exists. The identity baseline is checkpoint 1214's: the 1214 release54 golden,
+made on the exact PP5 route by v0.0.13-beta's release executable, which v0.0.14-beta must give byte for byte (PENDING).
+On 1214, PP5's T=0 and seeded T=1 texts equal v0.0.13-beta's, 8 of 8 each, and one stream decodes structured / code /
+prose at 250.3 / 183.3 / 121.1 tok/s (250.5 / 183.6 / 121.2 on v0.0.13-beta's executable). Checkpoint 1017 serves as
+before on every split.
+### Changes in v0.0.14-beta
+- **Checkpoint 1214's model data.** `model-data/official-1214.sha256` (62 files, 510,310,748,806 bytes);
+  `model_data.sh` takes the checkpoint first (`1017 OFFICIAL EXL3 DATA` as before with the word added, or
+  `1214 OFFICIAL DATA`: its own hash lists, `outputs-1214.sha256` with the 1214 pack's SHA256 `8271b79e…`, no EXL3
+  map). Profiles `original_1214` and
+  `fitq_1214` in SERVER_PROFILE_COMMANDS.json serve from `--model_dir=/opt/anemone/data_1214` with
+  `--model_alias=DeepSeek-V4.1-Flash-1214`.
+- **Grounding markers in an assistant's text are control tokens.** The 8 grounding spellings (`<｜ref｜>`, `<｜/ref｜>`,
+  `<｜box｜>`, `<｜/box｜>`, `<｜point｜>`, `<｜/point｜>`, `<｜polygon｜>`, `<｜/polygon｜>`) in an assistant's content,
+  reasoning and call argument keys and values are trusted spans, as 1214's `tokenize_prompt` makes them (and as 1017's
+  whole-prompt encoding gave them); in system, user and tool text and in tool definitions they stay text. One rule for
+  both checkpoints: no knob. The golden captures feed token IDs, so no golden changes; no live-matrix prompt holds the
+  spellings.
+- **Checkpoint provenance in the tools.** A FITQ encode records its native pack (header digest and bytes) and
+  `make_virtual_pack.py` refuses a FITQ sidecar whose encode recorded another pack (a sidecar written before
+  v0.0.14-beta records none and is not checked). A golden's case metadata names its checkpoint (a golden without one is
+  1017's) and `golden_capture_score.py` refuses a capture of another checkpoint's pack; an EXL3 or FITQ map capture now
+  needs `--descriptor` (the map's descriptor). New `tools/golden/make_golden_root.py` makes a golden root from a free
+  pass and a teacher-forced pass of `anemone capture` on one pack.
+- **Top-5 agreement, confident flips and KL p99 in the golden scores.** `golden_score.py` reports, in full and compact
+  mode, how often the golden's top-1 is among the candidate's 5 highest logits and the two top-5 sets' mean overlap
+  (`top5`), and the confident flips (`confident_flips`, the FITQ evaluator's and the TensorFold cards' measure): of the
+  positions whose golden top-1 probability is at least 0.90 (`--confident-probability`, inclusive), those whose
+  candidate top-1 is another token, with their count and their percent of the confident positions;
+  `golden_capture_score.py` pools both over a capture and adds the KL's distribution over every position
+  (`kl_golden_candidate_distribution`, or `kl_top_k_tail_distribution` with `--compact`). The earlier fields are
+  unchanged. The 1214 quality table (KL mean/p99, NLL, ΔNLL, perplexity, top-1, top-5 and confident flips for the PP5
+  exact control, PP5 balanced and TP4_FITQ) is in GOLDEN_METRICS.md: PENDING.
+- **Front-end golden format 2.** A template golden of format 2 holds 1214's `tokenize_prompt` span IDs, which the
+  template's span IDs must equal on every prompt; `make_front_end_golden.py` takes either encoder (1017's git blob
+  3c7c357d, format 1; 1214's 0aad4176, format 2) and adds `tokenize_prompt`'s test conversations and each grounding
+  marker in every place. It renders each conversation as the template's contract reads a request: a developer
+  message is a system message, and request tools go on an empty system message put first when the first message is
+  no system message (the generator had put them on that message, where the encoder drops them, and recorded a
+  developer message as refused: 12 spellings of 4 conversations differed on the first 1214 golden, as on an earlier
+  1017 golden). The 1214 front-end goldens (1214's encoder, revision `8108c1f4`):
+  tokenizer 6,336 texts (2,343,582 IDs), template 368 spellings of 128 conversations (73 refused, 295 span IDs
+  compared); `ds41f_front_end_golden_test` passes both on the debug and release builds (0 differ) and fails their
+  copies with one ID changed. The image-chat golden is 1017's, unchanged, for both checkpoints: its cases are
+  synthetic images whose prompts hold no grounding spelling, 1214's `inference/image_processor.py` changes only its
+  prompt tokenization (`tokenize_prompt`, falling back to `tokenizer.encode`), whose IDs equal 1017's on such prompts,
+  and `tokenizer.bin` is the same bytes; it is not made again on 1214 (`make_image_chat_golden.py` would run the
+  checkpoint's `image_processor.py`).
+- **Docs.** Every measurement in the manuals is labelled as checkpoint 1017's where it is; the 1214 values are below or
+  PENDING.
+- **The version.** `--version` prints `Anemone v0.0.14-beta`.
+### Measured on checkpoint 1214
+On the reference machine, through the same client, prompts and settings as v0.0.13-beta's measurements (T=0, thinking
+off), PP5 at 6 sessions of 1M with v0.0.13-beta's release executable in brackets on the same command in the same lease.
+The MIA rows (structured, code and prose answers; one stream the median of five runs, four streams of three) ran on the
+release executable on 15 December 2026. The 1M, four-1M and Fraser rows and the identity ran on 15 December 2026 on the
+executable `ec753bc6` (sources `031a8e98` to `464b51ed`), whose code is the release's: it differs from the release
+executable only in its GNU build ID and the two version digits (22 bytes). The 1M rows are one run each: they vary by up
+to about 20 % between runs.
+
+| Original PP5 on 1214, 6 sessions of 1M | v0.0.14-beta (v0.0.13-beta) |
+| --- | ---: |
+| One stream, structured / code / prose (tok/s) | 250.3 / 183.3 / 121.1 (250.5 / 183.6 / 121.2) |
+| Four streams, all: structured / code / prose (tok/s) | 823.5 / 467.1 / 391.2 (822.8 / 467.6 / 394.2) |
+| 1M fill (1,046,528 tokens): first token (s) | 284.0 (283.9) |
+| Decode after the 1M fill (tok/s) | 89.7 (89.8) |
+| Four 1M prompts at once: prefill together; decode in all (tok/s) | 3,681; 131.9 (not run) |
+| Fraser at 512K, 10 random nonces: decode, median (tok/s) | 170.5 (175.8) |
+
+- **Identity:** T=0 texts 8 of 8 equal to v0.0.13-beta's and seeded T=1 (top_p 1) texts 8 of 8 (4 of 4 at four
+  streams); the MIA texts equal v0.0.13-beta's at one and four streams, one text a kind over every run and stream;
+  the 1M prompt's T=0 text and the Fraser fixed-nonce T=0 text equal. Four 1M prompts at once: 4 of 4 complete, first
+  tokens 1,133.4 to 1,137.3 s, the first one's text its lone run's. Ready in 235 s (page cache cold).
+- **The Fraser gap** follows the tokens a step over the random nonces, 4.43 against 4.55.
+- **Against checkpoint 1017** (v0.0.12-beta's release executable: 247.9 / 190.6 / 129.6 tok/s at one stream, the
+  README's v0.0.12-beta table): 1214 runs at 1017's step rate, and code and prose decode slower because 1214 accepts
+  fewer drafts a step (prose 1.80 against 2.04, on v0.0.13-beta's executable, 14 December 2026): the DSpark head and its
+  draft policy were tuned on 1017. Structured's text is the same on both checkpoints.
+- **Smoke:** the `original_1214` profile on 14 December 2026, 12 of 12 requests (text, Engram, thinking, tool calls, an
+  image, drafted prose, code and JSON), every answer v0.0.13-beta's (the tool-call IDs aside); TP4_FITQ on the published
+  1214 hybrid map, 11 of 11 text requests on both executables.
+- **PENDING (1214):** the release54 golden identity on exact PP5 and the 1214 quality scores of PP5 balanced and
+  TP4_FITQ (GOLDEN_METRICS.md), the live request matrix L1-L7, TP4_FITQ's speeds.
+### Limits of v0.0.14-beta
+- The TP splits serve no images: their programs run without vision, and an image request gets HTTP 500, as on
+  v0.0.13-beta (a 4xx refusal is a v0.0.15 item). Use PP5 for images.
+- On 1214, PP5 decodes code and prose slower than on 1017 at the same step rate: fewer drafts are accepted a step
+  (Measured); a DSpark policy for 1214 is a v0.0.15 item.
+- Breaking for scripts: `model_data.sh` needs the checkpoint word; `golden_capture_score.py` needs `--descriptor` for a
+  map capture.
+- `make_pack.py convert --reference OFFICIAL` still executes the checkpoint's `inference/engram.py` for the Engram
+  hashing constants; a reference-free path is a v0.0.15 item.
+### Release check of v0.0.14-beta
+The release executable (SHA-256 `764ccbe3d61976a13ca5964f9640c520f34445cefd7cae2ccd35a4ad048faa9e`, source
+`a424ceec35883a3ca7b8998adfc56c79c5fe22dc`, which prints `Anemone v0.0.14-beta`) was built on the reference machine on
+15 December 2026 (`make -j32 release` in a clean export of that source, `env -i`, no visible GPU). The commits after
+that source change only documentation.
+- **CPU:** every part of `make check` passed in one attempt (`env -i`, `HOME` an empty folder, no visible GPU) at source
+  `d29ad66f`, whose tree differs from the release source's only in two Python tools and their tests (`fitq_ldlq.py`
+  and `golden_capture_score.py`, after the review; at the release source `make lint` and `make python_tests` passed
+  again): host tests 198 of 198 in the release, debug, thread and profile builds and 128 in the model-less
+  build; the header check; cppcheck and clang-tidy; the lints and the python tests (the scorers' confident-flip and
+  top-5 tests among them).
+- **Repro and server profiles:** the release executable is a clean-export build (`git archive`) of the release source;
+  the export of `464b51ed`, before the version commit, built `ec753bc6`, and the release executable differs from it
+  only in its GNU build ID and the two version digits (22 bytes). The server-profile parser check passed 7 of 7 on the
+  release executable.
+- **GPU:** on the executable `ec753bc6` (Measured): PP5's identity with v0.0.13-beta on 1214, the 1M, four-1M and
+  Fraser gates, the smoke requests; the MIA rows on the release executable.
+- **Card tests:** not run again: the kernel code is v0.0.13-beta's.
+
 ## v0.0.13-beta
 
 Anemone v0.0.13-beta publishes its own FITQ model,

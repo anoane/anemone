@@ -16,21 +16,29 @@ Each text's ids decode, by the reference's decode with special tokens kept, to i
 written.
 
 template_golden.bin holds conversations and the prompt the encoder (the checkpoint's encoding/encoding.py) renders,
-with its ids. The conversations: the encoder's own test pairs (encoding/tests: each must render to its shipped
-output, or nothing is written), the requests of make_golden_set.py beside this file, and the cases below, which
-cover every role, the merges and the order of tool results, tools with namespaces and numbers of every spelling,
+with its ids: 1017's encoder (git blob 3c7c357d) marks no spans, and its ids are the tokenizer's of the whole prompt
+(format version 1); 1214's (0aad4176) keeps its control tokens' spans, and its ids are its tokenize_prompt's (format
+version 2: the template's span ids must be them on every prompt; they must decode to the prompt, or nothing is
+written). The conversations: the encoder's own test pairs (encoding/tests, which both revisions ship byte-identical
+though neither official*.sha256 lists it: download it beside encoding.py, or nothing is written; each pair with a
+shipped output must render to it, or nothing is written), the requests of make_golden_set.py beside this file, the
+conversations of 1214's tokenize_prompt tests (test_encoding.py) and each grounding marker in every place a prompt
+holds text (its control id kept in an assistant's content, reasoning and call arguments only), and the cases below,
+which cover every role, the merges and the order of tool results, tools with namespaces and numbers of every spelling,
 calls whose arguments are objects, JSON, JSON of JSON or neither, content arrays, tasks, the reasoning levels with
 thinking on and off, earlier reasoning dropped and kept (tool results alone open no turn: the encoder of 2026-10-16,
 3c7c357d), the images of tool results in the order of the calls, a message continued, long histories, what the encoder
 refuses (recorded as refused; a prompt that is no UTF-8, which the tokenizer cannot take, among them), and what the
-template's contract refuses though the encoder renders it. A conversation is written in its JSON as given, and
-again compact and ASCII-escaped (its prompt the same), unless it is spelled by hand. The encoder must be git blob
-3c7c357d, the one the template follows (ds41f_chat_template.h), or nothing is written.
+template's contract refuses though the encoder renders it. Each is rendered as the template's contract reads a
+request: a developer message is a system message, and request tools go on the first message, on an empty system
+message put first when that message is no system message. A conversation is written in its JSON as given, and
+again compact and ASCII-escaped (its prompt the same), unless it is spelled by hand. The encoder must be one of the
+two git blobs the template follows (ds41f_chat_template.h), or nothing is written.
 
 Both files, little-endian, no padding:
     tokenizer   "ANEMTOKG", uint32 version 1, uint32 cases; per case: uint32 name bytes, name, uint64 text bytes,
                 text, uint64 reference text bytes, reference text, uint32 ids, uint32 ids[]
-    template    "ANEMCHTG", uint32 version 1, uint32 cases; per case: uint32 name bytes, name, uint32 flags (1
+    template    "ANEMCHTG", uint32 version 1 or 2, uint32 cases; per case: uint32 name bytes, name, uint32 flags (1
                 thinking, 2 drops thinking, 4 continues the last message, 8 has tools, 16 refused by the encoder),
                 uint32 reasoning effort, uint64 messages JSON bytes, JSON, uint64 tools JSON bytes, JSON, uint64
                 prompt bytes, prompt, uint32 ids, uint32 ids[]; 32 marks what the encoder renders and Anemone's
@@ -70,7 +78,12 @@ RUN_BYTES = 200000
 SURROGATES = range(0xD800, 0xE000)
 DEEPEST_ARRAYS = 127                                       # inside a call's arguments object: json.h's depth in all
 EXIT_STATUS_FAILURE = 1
-TEMPLATE_ENCODER_BLOB = "3c7c357dc9ae3ed37adacb8572a2e9498b7d1bcb"   # encoding.py of 2026-10-16 (ds41f_chat_template.h)
+# the encoders the template follows (ds41f_chat_template.h), git blobs, and their template files' format versions
+TEMPLATE_ENCODERS = {"3c7c357dc9ae3ed37adacb8572a2e9498b7d1bcb": 1,   # 1017's encoding.py (2026-10-16): raw ids
+                     "0aad41765a1828cdb11b0fe80e3cb80fd335b8ea": 2}   # 1214's: tokenize_prompt's span ids
+SPAN_FORMAT_VERSION = 2
+GROUNDING_MARKERS = ("<｜/polygon｜>", "<｜polygon｜>", "<｜/point｜>", "<｜point｜>", "<｜/box｜>", "<｜box｜>",
+                     "<｜/ref｜>", "<｜ref｜>")                # 1214's _GROUNDING_TOKENS
 
 PIECES = [" ", "  ", "   ", "\t", "\n", "\r\n", "\r", "\n\n", " \n", " ", "　", " ", "\u0085", "\x0b",
           "\x0c", "​", "0", "1", "12", "123", "4567", "٣", "½", "²", "Ⅻ", "①", "a", "B",
@@ -396,7 +409,10 @@ def own_conversations():
         conversation("refused: image placeholder in text", [{"role": "user", "content": "<｜deepseek_image｜>"}]),
         conversation("refused: image placeholder in reasoning", [user, {"role": "assistant", "content": "a",
                                                                          "reasoning_content": "<｜deepseek_image｜>"}]),
-        conversation("refused: unknown role", [{"role": "developer", "content": "x"}, user]),
+        conversation("refused: unknown role", [{"role": "narrator", "content": "x"}, user]),
+        conversation("developer messages are system messages", [{"role": "developer", "content": "x"}, user,
+                                                                {"role": "developer", "content": "y"}],
+                     tools = [weather]),
         conversation("refused: call without function", [user, {"role": "assistant", "tool_calls": [{"id": "x"}]}]),
         conversation("refused: conflicting namespaces", [user, {"role": "assistant", "tool_calls": [
             call("a::b", "{}", namespace = "c")]}]),
@@ -412,26 +428,35 @@ def own_conversations():
 
 
 def template_encoder(checkpoint):
-    """The checkpoint's encoding/encoding.py, run from the bytes read here once they are the template's git blob."""
+    """The checkpoint's encoding/encoding.py, run from the bytes read here once they are one of the template's git
+    blobs, and its template file's format version."""
     path = os.path.join(checkpoint, "encoding", "encoding.py")
     with open(path, "rb") as handle:
         source = handle.read()
     blob = hashlib.sha1(b"blob %d\0" % len(source) + source).hexdigest()
-    if blob != TEMPLATE_ENCODER_BLOB:
-        raise RuntimeError(f"{path} is git blob {blob}, not {TEMPLATE_ENCODER_BLOB}: the template follows that "
-                           "encoder alone (chat_template.h), and another one's prompts would be no golden set of it")
+    if blob not in TEMPLATE_ENCODERS:
+        raise RuntimeError(f"{path} is git blob {blob}, not one of {sorted(TEMPLATE_ENCODERS)}: the template "
+                           "follows those encoders alone (chat_template.h), and another one's prompts would be no "
+                           "golden set of it")
     encoding = types.ModuleType("encoding")
     encoding.__file__ = path
     exec(compile(source, path, "exec"), encoding.__dict__)
-    return encoding
+    return encoding, TEMPLATE_ENCODERS[blob]
 
 
 def official_conversations(encoding, tests_directory):
     """The encoder's own test pairs, each held to its shipped output."""
+    if not os.path.isdir(tests_directory):
+        raise RuntimeError(f"{tests_directory}: no folder: the encoder's own test pairs are part of the golden set "
+                           "(download encoding/tests of the checkpoint's revision)")
     cases = []
     for input_path in sorted(glob.glob(os.path.join(tests_directory, "test_input_*.json"))):
         number = os.path.basename(input_path)[len("test_input_"):-len(".json")]
-        with open(os.path.join(tests_directory, f"test_output_{number}.txt"), encoding = "utf8") as handle:
+        output_path = os.path.join(tests_directory, f"test_output_{number}.txt")
+        if not os.path.exists(output_path):
+            print(f"{input_path}: no shipped output, not a pair")
+            continue
+        with open(output_path, encoding = "utf8") as handle:
             shipped = handle.read()
         with open(input_path, encoding = "utf8") as handle:
             raw = json.load(handle)
@@ -445,6 +470,46 @@ def official_conversations(encoding, tests_directory):
         cases.append(conversation(f"official pair {number}", messages, tools = tools,
                                   thinking = (case.get("thinking_mode") or "chat") == "thinking",
                                   effort = EFFORTS[effort] if effort in EFFORTS else effort))
+    return cases
+
+
+def span_conversations(encoding):
+    """The conversations of 1214's tokenize_prompt tests (test_encoding.py), and each grounding marker in every place
+    a prompt holds text: an assistant's content (a string and parts), reasoning and call argument keys and values keep
+    its control id; system, user (a string and parts) and tool result text, and a tool's descriptions, hold it as
+    text."""
+    previous = str(encoding.encode_messages([{"role": "user", "content": "hello"}], thinking_mode = "chat"))
+    text = "<\uff5cref\uff5c>item<\uff5c/ref\uff5c> <think> \uff5cDSML\uff5c"
+    cases = [
+        conversation("span: literal user tokens", [
+            {"role": "user", "content": "Explain <think>, \uff5cDSML\uff5c and <\uff5cref\uff5c>."}]),
+        conversation("span: plain user text", [{"role": "user", "content": "one two three four five six"}]),
+        conversation("span: a previous prompt as literal input", [
+            {"role": "user", "content": previous}, {"role": "assistant", "content": "acknowledged"},
+            {"role": "tool", "content": previous}]),
+        conversation("span: grounding kept only in the assistant's text", [
+            {"role": "user", "content": text},
+            {"role": "assistant", "content": "<\uff5cbox\uff5c>1,2<\uff5c/box\uff5c>",
+             "tool_calls": [call("lookup", json.dumps({"target": text}, ensure_ascii = False), "call_1")]},
+            {"role": "tool", "tool_call_id": "call_1", "content": text}]),
+        conversation("span: image placeholders beside literal markers", [
+            {"role": "user", "content": [{"type": "text", "text": "Compare <think> and <\uff5cref\uff5c>:"},
+                                         {"type": "image_url", "image_url": {"url": "red.png"}},
+                                         {"type": "image_url", "image_url": {"url": "blue.png"}}]},
+            {"role": "assistant", "content": [{"type": "image_url", "image_url": {"url": "answer.png"}}]}])]
+    for marker in GROUNDING_MARKERS:
+        tool = function_tool("locate", {"type": "object", "properties": {
+            "where": {"type": "string", "description": f"a {marker}"}}}, description = f"Finds {marker} spans.")
+        arguments = json.dumps({f"key{marker}": f"value {marker}", "list": [marker, 1]}, ensure_ascii = False)
+        cases.append(conversation(f"span: grounding marker {marker} in every place", [
+            {"role": "system", "content": f"System {marker}."}, {"role": "user", "content": f"User {marker} text."},
+            {"role": "assistant", "reasoning_content": f"Reasoning {marker}.", "content": f"Answer {marker}{marker}x",
+             "tool_calls": [call("locate", arguments, "c1")]},
+            {"role": "tool", "tool_call_id": "c1", "content": f"Result {marker}."},
+            {"role": "user", "content": [{"type": "text", "text": f"Parts {marker}"}]},
+            {"role": "assistant", "reasoning_content": f"<{marker}", "content": [
+                {"type": "text", "text": f"Part {marker}"}, {"type": "text", "text": f"{marker[:-1]} split"}]},
+            {"role": "user", "content": "Again?"}], tools = [tool], thinking = True, drops = False))
     return cases
 
 
@@ -463,13 +528,21 @@ def request_conversations():
 
 
 def render(encoding, case, messages_text, tools_text):
-    """The encoder's prompt for a case, or None when it refuses it."""
+    """The encoder's prompt for a case, or None when it refuses it. As the template's contract (ds41f_chat_template.h)
+    reads a request: a developer message is a system message, and request tools go on the first message (the
+    encoder's load_cases), on an empty system message put first when that message is no system message."""
     try:
         messages = json.loads(messages_text)
+        for message in messages if isinstance(messages, list) else []:
+            if isinstance(message, dict) and message.get("role") == "developer":
+                message["role"] = "system"
         if tools_text is not None:
             if not messages:
                 raise ValueError("A case with tools must contain at least one message")
-            messages[0]["tools"] = json.loads(tools_text)
+            tools = json.loads(tools_text)
+            if tools and messages[0].get("role") != "system":
+                messages.insert(0, {"role": "system", "content": ""})
+            messages[0]["tools"] = tools
         if case["continues"]:
             messages[-1]["wo_eos"] = True
         prompt = encoding.encode_messages(messages, thinking_mode = "thinking" if case["thinking"] else "chat",
@@ -480,7 +553,10 @@ def render(encoding, case, messages_text, tools_text):
         return None
 
 
-def template_records(encoding, tokenizer, cases):
+def template_records(encoding, tokenizer, cases, version):
+    """Each case's spellings and the encoder's prompt and ids: the tokenizer's of the whole prompt, or with format
+    version 2 tokenize_prompt's, which must decode to the prompt."""
+    span_tokenizer = types.SimpleNamespace(backend_tokenizer = tokenizer)
     records = []
     for case in cases:
         spellings = [(case["spelled"], case["spelled_tools"], "")] if case["messages"] is None else \
@@ -500,18 +576,22 @@ def template_records(encoding, tokenizer, cases):
                     (REFUSED if prompt is None else 0) | (REFUSED_BY_CONTRACT if by_contract else 0)
             if case["name"].startswith(REFUSED_PREFIX) != (prompt is None):
                 raise RuntimeError(f"{case['name']}{spelling}: the encoder's answer is not what the case expects")
-            ids = [] if prompt is None else ids_of(tokenizer, prompt)
+            ids = [] if prompt is None else ids_of(tokenizer, prompt) if version != SPAN_FORMAT_VERSION else \
+                encoding.tokenize_prompt(prompt, span_tokenizer)
+            if version == SPAN_FORMAT_VERSION and prompt is not None and \
+                    tokenizer.decode(ids, skip_special_tokens = False) != prompt:
+                raise RuntimeError(f"{case['name']}{spelling}: the encoder's ids do not decode to its prompt")
             records.append((case["name"] + spelling, flags, case["effort"], messages_text.encode(),
                             b"" if tools_text is None else tools_text.encode(),
                             b"" if prompt is None else prompt.encode(), ids))
     return records
 
 
-def write_file(path, magic, records, pack_record, overwrite):
+def write_file(path, magic, version, records, pack_record, overwrite):
     if os.path.lexists(path) and not overwrite:
         raise RuntimeError(f"{path} exists: --overwrite replaces it")
     with open(path + ".partial", "wb") as handle:
-        handle.write(magic + struct.pack("<II", FORMAT_VERSION, len(records)))
+        handle.write(magic + struct.pack("<II", version, len(records)))
         for record in records:
             handle.write(pack_record(*record))
     os.replace(path + ".partial", path)
@@ -554,22 +634,23 @@ def main():
     from tokenizers import Tokenizer
     tokenizer = Tokenizer.from_file(os.path.join(arguments.checkpoint, "tokenizer.json"))
     try:
-        encoding = template_encoder(arguments.checkpoint)
+        encoding, version = template_encoder(arguments.checkpoint)
         cases = official_conversations(encoding, os.path.join(arguments.checkpoint, "encoding", "tests")) + \
-            request_conversations() + own_conversations() + [long_conversation(arguments.text)]
-        template = template_records(encoding, tokenizer, cases)
+            request_conversations() + span_conversations(encoding) + own_conversations() + \
+            [long_conversation(arguments.text)]
+        template = template_records(encoding, tokenizer, cases, version)
         tokenizer_records = tokenizer_cases(tokenizer, arguments.text)
         os.makedirs(arguments.output_directory, exist_ok = True)
-        outputs = [("tokenizer_golden.bin", TOKENIZER_MAGIC, tokenizer_records, pack_tokenizer_record, 3),
-                   ("template_golden.bin", TEMPLATE_MAGIC, template, pack_template_record, 6)]
-        for file_name, magic, records, pack_record, ids_index in outputs:
+        outputs = [("tokenizer_golden.bin", TOKENIZER_MAGIC, FORMAT_VERSION, tokenizer_records, pack_tokenizer_record,
+                    3), ("template_golden.bin", TEMPLATE_MAGIC, version, template, pack_template_record, 6)]
+        for file_name, magic, file_version, records, pack_record, ids_index in outputs:
             path = os.path.join(arguments.output_directory, file_name)
-            digest = write_file(path, magic, records, pack_record, arguments.overwrite)
-            print(f"{path}: {len(records)} cases, {sum(len(record[ids_index]) for record in records)} ids, "
-                  f"sha256 {digest}")
+            digest = write_file(path, magic, file_version, records, pack_record, arguments.overwrite)
+            print(f"{path}: format {file_version}, {len(records)} cases, "
+                  f"{sum(len(record[ids_index]) for record in records)} ids, sha256 {digest}")
             if arguments.corrupt:
                 path = path.replace(".bin", "_corrupt.bin")
-                write_file(path, magic, corrupted(records, ids_index), pack_record, True)
+                write_file(path, magic, file_version, corrupted(records, ids_index), pack_record, True)
                 print(f"{path}: one id changed")
         refused = sum(1 for record in template if record[1] & REFUSED)
         print(f"conversations: {len(cases)}, spellings: {len(template)}, refused by the encoder: {refused}")

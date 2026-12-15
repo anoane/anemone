@@ -11,9 +11,13 @@
  *     The developer role is normalized to system before all checks, merges and rendering, at any position.
  *     Existing system-first conversations, absent/empty tools and message-local tools are unchanged. The output is
  *     the prompt's text, what encoding.py's encode_messages returns for json.loads of the same JSON with the begin
- *     token first (the encoder both checkpoints' repositories carry since 2026-10-16, git blob 3c7c357d); the
- *     tokenizer then turns it into ids. The options stand for the encoder's arguments, and continues_final_message
- *     for its wo_eos on the last message, an assistant's, which is then left open.
+ *     token first (the same text from 1017's encoder, git blob 3c7c357d, and 1214's, git blob 0aad4176); the
+ *     tokenizer then turns it into ids, render_spans' trusted spans standing for 1214's tokenize_prompt: the
+ *     template's own tokens, and the eight grounding markers (<｜box｜>, <｜/box｜>, <｜ref｜>, <｜/ref｜>,
+ *     <｜point｜>, <｜/point｜>, <｜polygon｜>, <｜/polygon｜>) in an assistant's content, reasoning and calls'
+ *     argument keys and values (_assistant_content), where 1017's encoder, which encodes the whole prompt, makes
+ *     them control tokens too. The options stand for the encoder's arguments, and continues_final_message for its
+ *     wo_eos on the last message, an assistant's, which is then left open.
  *   - Of a message, role, content, reasoning_content, tool_calls, tool_call_id, tools, response_format and task are
  *     read; other members are left alone; a member given twice counts with its last value, as in Python. As the
  *     encoder does it: tool results merge into user messages, in the order of the calls before them; consecutive
@@ -86,17 +90,19 @@ MUST_CHECK result_status ds41f_chat_template_render(
 	const struct model_prompt_options *options, char *prompt_out,
 	size_t prompt_capacity, size_t *prompt_byte_count_out);
 
-/* Same prompt bytes as render, plus coalesced spans written by the template itself. It additionally accepts the
+/* Same prompt bytes as render, plus the coalesced spans of what the template writes itself and of the assistant's
+ * grounding markers. It additionally accepts the
  * image-placeholder spelling in text/replayed reasoning as literal payload. Image parts have trusted placeholders
  * and source metadata in prompt order; more than MODEL_PROMPT_MOST_IMAGES is INVALID_ARGUMENT.
  * All other refusals are render's. Message content and text parts of every role, retained reasoning, names,
- * schemas, descriptions, response formats and decoded
- * call arguments are payload, including their canonical JSON serialization. Feed these spans to tokenizer's
+ * schemas, descriptions, response formats and decoded call arguments are payload, including their canonical JSON
+ * serialization, but for the grounding markers of an assistant's content, reasoning and argument keys and values,
+ * each a trusted span (the contract above). Feed these spans to tokenizer's
  * encode_spans/encode_cached_spans. Ordinary text is never split merely because its origin changes.
  * trusted_out must be non-NULL; on success it receives a fresh allocation owned by the caller (no previous
  * allocation is freed). On failure both scalar/result outputs are untouched. The template bounds the range
  * offsets to tokenizer's MAXIMUM_TEXT_BYTES; larger output is UNSUPPORTED. Extra span memory is linear in the
- * number of alternating template/payload writes. Fault point: chat_template_memory. */
+ * number of alternating template/payload writes and grounding markers. Fault point: chat_template_memory. */
 MUST_CHECK result_status ds41f_chat_template_render_spans(
 	const char *messages_json, size_t messages_byte_count,
 	const char *tools_json, size_t tools_byte_count,

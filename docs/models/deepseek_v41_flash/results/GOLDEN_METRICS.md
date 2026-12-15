@@ -1,6 +1,55 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Golden quality: all 435 cases
 
+Every number on this page below the checkpoint 1214 section is checkpoint 1017's: its golden dataset, its packs and
+maps. Checkpoint 1214 (v0.0.14-beta) has its own references, which a 1017 capture is never scored against (the scorer binds
+each capture to the golden's checkpoint, [golden_score.md](../../../../tools/golden_score.md)).
+
+## Checkpoint 1214 (v0.0.14-beta): PENDING
+
+The reference sets, all made on the 1214 pack (`original.anemone`, SHA-256 `8271b79e…`) and described with their paths,
+executables and commands in `ds41f_1214/ref/REFERENCES.md` on the reference machine:
+- **1214 release54 golden**: the 54 cases of `tools/models/deepseek_v41_flash/golden/selections/release54.txt` (the
+  1017 cases' prompts), generated at T=0 on the exact PP5 route by v0.0.13-beta's release executable, every position's
+  full F32 logits (`tools/golden/make_golden_root.py`: a free pass, then the teacher-forced logits pass); full KL.
+- **1214 golden 435**: the same for all 435 prompts of the 1017 golden dataset; full KL.
+- **heldout_dev_v1**: the engine dev set's 1,385 windows, references from the 1214 pack on PP5 with the `topk64`
+  store, so its KL is over the reference's top 64 and one tail bucket (a lower bound of the full KL).
+
+How each row is scored (ΔNLL is the candidate's NLL minus the reference's; top-5: the reference top-1 among the
+candidate's 5 highest logits; confident flips: among the positions whose reference top-1 probability is at least
+0.90, those whose candidate top-1 is another token, as the flip count and its percent of the confident positions,
+`confident_flips.flips` and `flip_percent`):
+- **release54 and golden 435 rows:** an `anemone capture` with full logits (`--capture_store=logits`, the default),
+  scored by `tools/golden/golden_capture_score.py` in full mode (`--descriptor` with the map's descriptor for
+  TP4_FITQ): KL mean and p99 from `kl_golden_candidate_distribution`, NLL, perplexity and top-1 from the record, top-5
+  from its `top5`, confident flips from its `confident_flips`.
+- **heldout_dev_v1 row:** not `golden_capture_score.py`, whose golden must be a greedy generation with full logits
+  (heldout windows are corpus text, scored teacher-forced). TP4_FITQ is captured with `anemone capture
+  --capture_store=scores --capture_reference=REF` (REF: the `--capture_store=topk64` references on PP5): `scores.bin`
+  holds each position's KL over the reference's top 64 and tail bucket, the scored token's NLL and both top 1s. The
+  row's figures are summarized from `scores.bin` by a statistics script outside the tree, the one that reproduces the
+  published 1017 map's dev figures ([FITQ_STATUS.md](FITQ_STATUS.md): KL 0.057504, top-1 92.045 %); its top-5 comes
+  from a development build of the scores store that also writes each position's 5 highest IDs, which the release's
+  store does not.
+
+The values are filled in from the measurements; until then each is PENDING.
+
+| Route | Reference set | KL mean | KL p99 | NLL | ΔNLL | Perplexity | Top-1 | Top-5 | Confident flips (p ≥ 0.90) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PP5 exact (control: `--exactness=exact`) | 1214 release54 golden | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| PP5 balanced (the default) | 1214 release54 golden | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| TP4_FITQ (the 1214 FITQ map) | 1214 release54 golden | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| PP5 exact (control) | 1214 golden 435 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| PP5 balanced (the default) | 1214 golden 435 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| TP4_FITQ (the 1214 FITQ map) | 1214 golden 435 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| TP4_FITQ (the 1214 FITQ map) | heldout_dev_v1 (top-64 KL) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+
+The exact control row must read KL 0, ΔNLL 0, top-1 100 % and 0 confident flips: the exact route reproduces the golden's logits byte for
+byte.
+
+## Checkpoint 1017
+
 All 435 cases of the [golden dataset](https://huggingface.co/datasets/anoane/anemone-ds41f1017-golden) (66,409 positions in
 15 sets) were captured on 18 Nov 2026 with `anemone capture` ([USAGE.md](../../../USAGE.md#101-teacher-forced-logits-anemone-capture))
 on the v0.0.4-alpha release executable (source `6ecf1bb`, SHA-256 `15abb30da13582cd5a9b004014654b02b2da4d508001d049a932667f55458e49`)

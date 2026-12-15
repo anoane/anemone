@@ -32,6 +32,10 @@ sha256 go into both JSON files.
 A shard already in --out is kept only when its header records this run's inputs (INPUTS_KEY: the sha256 of its
 records' and input signs' tensor_sha256, and with --srow of its override's row scales), else refused; a shard's
 temporary file is removed on a failure and at the start.
+The native pack the records were encoded from (each file's meta.model pack_header_digest and pack_bytes,
+fitq_encode.py's; a FITQ --base's from its quantization_config.json) goes into both JSON files' fitq entry, for
+make_virtual_pack.py's check against its --native: inputs of two packs, or one that records its pack joined with one
+written before the record, are refused; inputs of which none records it (and an EXL3 --base) are named and not checked.
 """
 import argparse
 import hashlib
@@ -63,6 +67,7 @@ SAFETENSORS_METADATA = "__metadata__"
 INPUTS_KEY = "fitq_inputs"  # a shard's __metadata__ entry: layer_inputs' digest of what it was written from
 TEMPORARY_SUFFIX = ".tmp"
 SELECTION_FORMAT = "fitq-gate-up/1"
+PACK_KEYS = ("pack_header_digest", "pack_bytes")  # a FITQ file's meta.model: the native pack its records come from
 
 
 def signs_as_halves(words, count):
@@ -250,6 +255,19 @@ def write_shard(path, tensors, pieces, inputs):
         raise
 
 
+def native_pack(models):
+    """The native pack every input's records come from ({PACK_KEYS} of each meta.model, or of a FITQ base's fitq
+    entry), None when none records it; two packs, or a recorded one with one that records none, are refused."""
+    identities = {tuple(model.get(key) for key in PACK_KEYS) for model in models}
+    if identities == {(None, None)}:
+        print("fitq_sidecar.py: no input records its native pack (written before the record): not checked")
+        return None
+    if len(identities) != 1:
+        raise fitq_file.FitqError(f"inputs of different native packs ({', '.join(PACK_KEYS)}): "
+                                  f"{sorted(identities, key=str)}; one checkpoint a sidecar")
+    return dict(zip(PACK_KEYS, identities.pop()))
+
+
 def numbers(text):
     out = []
     for piece in filter(None, text.split(",")):
@@ -283,6 +301,13 @@ def main():
         if arguments.payload:
             fitq_file.check_payload(path, header, payload)
         sources.append({"path": path, "header": header, "tensors": header["tensors"], "payload": payload})
+    base_quantization = None if arguments.base is None else json.loads(
+        (arguments.base / "quantization_config.json").read_text())
+    base_fitq = [] if base_quantization is None else [base_quantization.get("fitq")]
+    if base_fitq == [None]:
+        print(f"--base {arguments.base}: an EXL3 checkpoint, no native pack recorded: not checked")
+    pack = native_pack([source["header"]["meta"].get("model", {}) for source in sources] +
+                       [entry for entry in base_fitq if entry is not None])
     records = joined(sources)
     if arguments.selection is not None:
         selection = arguments.selection.read_bytes()
@@ -321,7 +346,7 @@ def main():
     if arguments.base is not None:  # the other layers' routed experts, as the base checkpoint holds them
         routed = re.compile(r"layers\.(\d+)\.ffn\.experts\.\d+\.")
         base_map = json.loads((arguments.base / "model.safetensors.index.json").read_text())["weight_map"]
-        base_storage = json.loads((arguments.base / "quantization_config.json").read_text())["tensor_storage"]
+        base_storage = base_quantization["tensor_storage"]
         for key, shard in base_map.items():
             match = routed.match(key)
             if match is None or int(match[1]) >= LAYERS or int(match[1]) in layers:
@@ -337,7 +362,7 @@ def main():
     source = {"fitq": named([pathlib.Path(path).name for path in arguments.fitq]),
               "weights_sha256": named([source["header"]["meta"]["weights_sha256"] for source in sources]),
               "signature": named([source["header"]["meta"]["signature"] for source in sources]), "layers": layers,
-              "base": None if arguments.base is None else str(arguments.base.resolve())}
+              "base": None if arguments.base is None else str(arguments.base.resolve()), **(pack or {})}
     if arguments.selection is not None:
         source["selection_sha256"] = hashlib.sha256(selection).hexdigest()
     if override is not None:

@@ -25,7 +25,9 @@ The file is laid out from the records before any search (fitq_file.FitqWriter) a
 as experts finish, one process a card pulling (layer, expert) items; each finished record's sha256 goes to
 <out>.done (one JSON line a record), so a later run resumes where a lease ended, the same recipe alone (a header
 meta of another seed, plan or converter refused). --budget-seconds: no new item after it. When every record is
-done, the header gets its hashes. Not part of the engine: a converter (numpy).
+done, the header gets its hashes. The meta's model names the native pack by its header digest and size
+(pack_header_digest, pack_bytes: the checkpoint the records come from), which fitq_sidecar.py carries and
+make_virtual_pack.py checks against its --native. Not part of the engine: a converter (numpy).
 """
 import argparse
 import ctypes
@@ -147,6 +149,15 @@ def codes_of(plan):
             for layer, codes in out.items()}
 
 
+PACK_KEYS = ("pack_header_digest", "pack_bytes")  # meta.model's native pack (pack_identity); a file before has neither
+
+
+def pack_identity(path):
+    """The native pack's header digest and size, from its checked header (make_pack.read_pack_tables)."""
+    header = make_pack.read_pack_tables(path)[0]
+    return dict(zip(PACK_KEYS, (header["header_digest"], header["file_byte_count"])))
+
+
 def meta_of(arguments, plan):
     """The file's meta; the converter's commit from its tree's git, or --source-commit for a copy outside one."""
     root = pathlib.Path(__file__).resolve().parents[4]
@@ -167,7 +178,8 @@ def meta_of(arguments, plan):
                                                          "the engine's DIAG_MOE_STATS capture)" if arguments.stats else
                                                          "plain MSE"),
                        "holds": "routed experts only (the rest of the model from the native pack)"},
-            "model": {"model_type": "deepseek_v41", "source": pathlib.Path(arguments.pack).name}}
+            "model": {"model_type": "deepseek_v41", "source": pathlib.Path(arguments.pack).name,
+                      **pack_identity(arguments.pack)}}
 
 
 def stored_meta(path):

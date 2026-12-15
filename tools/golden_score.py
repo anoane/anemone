@@ -30,6 +30,17 @@ certain share/agreement equal full mode exactly. Top-k overlap, golden-token-in-
 candidate-top-k and a top-k KL whose (top_k + 1)-th bucket holds the tail are compact-
 only; that bucketed KL is a lower bound of the full-vocabulary KL. Max/RMS logit
 deltas and the full KL need the full golden logits.
+
+Top-5 agreement, in both modes: how often the golden's top-1 (its token) is among the
+candidate's 5 highest logits, and the mean overlap of the golden's and the candidate's
+top-5 ID sets (both chosen highest first, ties by lowest ID; the compact golden's are
+its first 5 top IDs). A vocabulary smaller than 5 takes all of it.
+
+Confident flips, in both modes: a position is confident when the golden's top-1 probability
+(unit-temperature softmax, F64) is at least --confident-probability (default 0.90, inclusive,
+the FITQ evaluator's high-confidence threshold and the "Confident Flips (p >= 0.90)" column
+of the TensorFold model cards); a flip is a confident position whose candidate top-1 (ties
+by lowest ID) is another token. The rate is flips over confident positions.
 """
 import argparse
 import hashlib
@@ -59,6 +70,8 @@ PERCENTILES = (0, 25, 50, 75, 90, 95, 99, 100)
 MAXIMUM_EXPONENT = math.log(sys.float_info.max)
 KL_ROUNDING_TOLERANCE = 1e-12
 MAXIMUM_REPORTED_DIVERGENCES = 16
+AGREEMENT_TOP_K = 5  # top-5 agreement: the golden's top-1 among the candidate's top 5, and the two top-5 sets' overlap
+DEFAULT_CONFIDENT_PROBABILITY = 0.90  # confident flips: a golden top-1 probability at least this is confident
 
 
 class ScoreError(ValueError):
@@ -201,6 +214,41 @@ def top_ids(row, count):
     return chosen[np.lexsort((chosen, -row[chosen]))]
 
 
+def top5_fields(golden_ids, candidate_ids, token_id):
+    """A position's top-5 agreement: golden_ids and candidate_ids are the two top-5 sets (top_ids' order)."""
+    return dict(golden_top1_in_candidate_top5=bool(token_id in candidate_ids),
+                top5_overlap=np.intersect1d(golden_ids, candidate_ids).size / len(golden_ids))
+
+
+def top5_summary(rows):
+    hits = sum(row["golden_top1_in_candidate_top5"] for row in rows)
+    return dict(top_k=AGREEMENT_TOP_K, positions=len(rows), golden_top1_in_candidate_top5=hits,
+                golden_top1_in_candidate_top5_percent=PERCENT * hits / len(rows),
+                overlap_mean=math.fsum(row["top5_overlap"] for row in rows) / len(rows))
+
+
+def check_confident_probability(confident_probability):
+    require(type(confident_probability) in (int, float) and 0 < confident_probability <= 1,
+            "confident probability must be in (0, 1]")
+
+
+def confident_flip_fields(golden_logprob, top1_equal, confident_probability):
+    """A position's confident flip: confident when the golden's top-1 probability is at least the threshold, a flip
+    when the candidate's top-1 (lowest ID on ties) is another token there."""
+    probability = math.exp(golden_logprob)
+    confident = probability >= confident_probability
+    return dict(golden_top1_probability=probability, confident=confident,
+                confident_flip=confident and not top1_equal)
+
+
+def confident_flips_summary(rows, confident_probability):
+    confident = sum(row["confident"] for row in rows)
+    flips = sum(row["confident_flip"] for row in rows)
+    return dict(threshold_probability=confident_probability, comparison="golden top-1 probability at least the "
+                "threshold", positions=len(rows), confident_positions=confident, flips=flips,
+                flip_percent=PERCENT * flips / confident if confident else None)
+
+
 def outside_log_mass(log_row, ids):
     """Log of the probability mass outside ids, from F64 log probabilities; -inf when it is zero."""
     outside = np.ones(log_row.size, dtype=bool)
@@ -281,7 +329,8 @@ def add_receipts(result, golden, golden_directory, candidate_directory, golden_n
 
 
 def score(golden_directory, candidate_directory, certain_margin=DEFAULT_CERTAIN_MARGIN,
-          free_token_ids_path=None):
+          free_token_ids_path=None, confident_probability=DEFAULT_CONFIDENT_PROBABILITY):
+    check_confident_probability(confident_probability)
     golden, candidate, native_drawn = aligned_captures(golden_directory, candidate_directory, certain_margin)
     rows = []
     squared_delta_sums = []
@@ -303,6 +352,8 @@ def score(golden_directory, candidate_directory, certain_margin=DEFAULT_CERTAIN_
         divergence = math.fsum(np.exp(original_log) * (original_log - candidate_log))
         require(divergence >= -KL_ROUNDING_TOLERANCE,
                 f"position {position}: materially negative KL ({divergence})")
+        five = min(AGREEMENT_TOP_K, vocabulary_size)
+        agreement = top5_fields(top_ids(original, five), top_ids(comparison, five), token_id)
         rows.append(dict(position=position, absolute_position=len(golden["prompt_ids"]) - 1 + position,
                          golden_token_id=token_id, golden_top1=original_top, candidate_top1=candidate_top,
                          top1_equal=original_top == candidate_top, golden_top1_margin=margin,
@@ -311,7 +362,9 @@ def score(golden_directory, candidate_directory, certain_margin=DEFAULT_CERTAIN_
                          candidate_perplexity_overflow=candidate_nll > MAXIMUM_EXPONENT,
                          max_absolute_logit_delta=float(np.max(np.abs(difference))),
                          rms_logit_delta=math.sqrt(squared_sum / vocabulary_size),
-                         kl_golden_candidate=max(0.0, divergence)))
+                         kl_golden_candidate=max(0.0, divergence), **agreement,
+                         **confident_flip_fields(-original_nll, original_top == candidate_top,
+                                                 confident_probability)))
     result = dict(schema_version=SCHEMA_VERSION, golden_directory=golden["directory"],
                   candidate_directory=candidate["directory"], positions=len(rows), vocabulary_size=vocabulary_size,
                   temperature=0, probability_temperature=1.0, metrics_precision="F64 max-shifted log probabilities; math.fsum; full vocabulary",
@@ -319,6 +372,7 @@ def score(golden_directory, candidate_directory, certain_margin=DEFAULT_CERTAIN_
                   max_absolute_logit_delta=max(row["max_absolute_logit_delta"] for row in rows),
                   rms_logit_delta=math.sqrt(math.fsum(squared_delta_sums) / (len(rows) * vocabulary_size)),
                   kl_golden_candidate=distribution([row["kl_golden_candidate"] for row in rows]),
+                  top5=top5_summary(rows), confident_flips=confident_flips_summary(rows, confident_probability),
                   metric_distributions={name: distribution([row[name] for row in rows]) for name in
                                         ("candidate_nll", "golden_top1_margin", "max_absolute_logit_delta",
                                          "rms_logit_delta")},
@@ -400,7 +454,8 @@ def read_compact(path, positions, vocabulary_size):
 
 
 def score_compact(golden_directory, candidate_directory, certain_margin=DEFAULT_CERTAIN_MARGIN,
-                  free_token_ids_path=None):
+                  free_token_ids_path=None, confident_probability=DEFAULT_CONFIDENT_PROBABILITY):
+    check_confident_probability(confident_probability)
     golden, candidate, native_drawn = aligned_captures(golden_directory, candidate_directory, certain_margin,
                                                        golden_logits=False)
     top_k, compact = read_compact(Path(golden_directory) / COMPACT_FILE, golden["positions"],
@@ -433,7 +488,11 @@ def score_compact(golden_directory, candidate_directory, certain_margin=DEFAULT_
                          candidate_perplexity_overflow=candidate_nll > MAXIMUM_EXPONENT,
                          top_k_overlap=np.intersect1d(ids, candidate_ids).size / top_k,
                          golden_token_in_candidate_top_k=bool(token_id in candidate_ids),
-                         kl_top_k_tail=max(0.0, divergence)))
+                         kl_top_k_tail=max(0.0, divergence),
+                         **top5_fields(ids[:min(AGREEMENT_TOP_K, top_k)],
+                                       candidate_ids[:min(AGREEMENT_TOP_K, top_k)], token_id),
+                         **confident_flip_fields(golden_logprob, golden_top == candidate_top,
+                                                 confident_probability)))
     in_top_k = [row["golden_token_in_candidate_top_k"] for row in rows]
     result = dict(schema_version=SCHEMA_VERSION, reference="compact", golden_directory=golden["directory"],
                   candidate_directory=candidate["directory"], positions=len(rows),
@@ -445,6 +504,7 @@ def score_compact(golden_directory, candidate_directory, certain_margin=DEFAULT_
                   top_k_agreement=dict(top_k=top_k, overlap_mean=math.fsum(row["top_k_overlap"] for row in rows) /
                                        len(rows), golden_token_in_candidate_top_k=sum(in_top_k),
                                        golden_token_in_candidate_top_k_percent=PERCENT * sum(in_top_k) / len(rows)),
+                  top5=top5_summary(rows), confident_flips=confident_flips_summary(rows, confident_probability),
                   kl_top_k_tail=dict(distribution([row["kl_top_k_tail"] for row in rows]),
                                      definition=f"KL(golden || candidate) over the golden's top {top_k} IDs and one "
                                                 "bucket holding the rest of the vocabulary",
@@ -461,6 +521,8 @@ def main(arguments=None):
     parser.add_argument("golden", type=Path)
     parser.add_argument("candidate", type=Path, nargs="?")
     parser.add_argument("--certain-margin", type=float, default=DEFAULT_CERTAIN_MARGIN)
+    parser.add_argument("--confident-probability", type=float, default=DEFAULT_CONFIDENT_PROBABILITY,
+                        help="a confident position's least golden top-1 probability (inclusive)")
     parser.add_argument("--free-token-ids", type=Path, help="separate T=0 free-run IDs for divergence reporting")
     parser.add_argument("--require-witness", action="store_true", help="compatibility spelling; input witnesses are always required")
     parser.add_argument("--output", type=Path, help="write JSON once; an existing output is refused")
@@ -478,7 +540,7 @@ def main(arguments=None):
     if options.free_token_ids is not None:
         require(options.free_token_ids.is_file(), f"free-running IDs file is missing: {options.free_token_ids}")
     result = (score_compact if options.compact else score)(options.golden, options.candidate, options.certain_margin,
-                                                           options.free_token_ids)
+                                                           options.free_token_ids, options.confident_probability)
     text = json.dumps(result, indent=2, sort_keys=True, allow_nan=False) + "\n"
     if options.output is None:
         sys.stdout.write(text)
@@ -489,7 +551,7 @@ def main(arguments=None):
             ("max_absolute_logit_delta", "rms_logit_delta", "kl_golden_candidate")
         print(json.dumps({name: result[name] for name in
                           ("positions", "candidate_nll", "candidate_perplexity", "top1", "certain", "uncertain",
-                           "free_running") + names}, sort_keys=True, allow_nan=False))
+                           "confident_flips", "free_running") + names}, sort_keys=True, allow_nan=False))
     return 0
 
 if __name__ == "__main__":

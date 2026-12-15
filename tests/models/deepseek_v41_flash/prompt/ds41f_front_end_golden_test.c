@@ -8,7 +8,11 @@
  * The tables file is what tools/convert/front_end_tables.py writes from the checkpoint's tokenizer.json; the golden
  * files' text states their format. Every text must give the reference's ids, and the ids its reference text back,
  * token by token; every conversation the encoder renders must give its prompt byte for byte, and the prompt its ids;
- * every one the encoder or the contract refuses must be refused. The tables are kind 0, which the build's list reads
+ * every one the encoder or the contract refuses must be refused. A template file of format version 1 (an encoder that
+ * marks no spans: 1017's) holds the raw ids of the whole prompt: they are compared with the tokenizer's, and the
+ * template's span ids with them where no payload holds an added token's spelling; one of version 2 (1214's encoder)
+ * holds its tokenize_prompt's span ids, which the template's span ids must be on every prompt. The ids of either must
+ * decode to the prompt. The tables are kind 0, which the build's list reads
  * with DeepSeek-V4.1-Flash's pre-tokenizer: every pack's tables before kinds. Then the longest text is encoded, and
  * the longest conversation rendered and its prompt encoded, TIMED_RUNS times each, and the medians printed. Without
  * arguments, as `make check` runs every test, it says that it compared nothing. The gate, on the workstation:
@@ -32,6 +36,8 @@
 #define TEMPLATE_MAGIC "ANEMCHTG"
 #define MAGIC_BYTES ((size_t)8)
 #define FORMAT_VERSION 1u
+#define SPAN_FORMAT_VERSION \
+	2u /* a template file of the encoder's span ids (tokenize_prompt) */
 #define THINKING 1u                                   /* the flags of a conversation */
 #define DROPS_THINKING 2u
 #define CONTINUES 4u
@@ -130,11 +136,18 @@ static uint32_t *take_ids(struct reader *reader, uint32_t *count_out)
     return ids;
 }
 
-static bool open_reader(struct reader *reader, const char *magic)
+/* The file's format version, from FORMAT_VERSION to newest; 0 for another magic or version. */
+static uint32_t open_reader(struct reader *reader, const char *magic,
+			    uint32_t newest)
 {
-    const unsigned char *const found = take(reader, MAGIC_BYTES);
-    return found != NULL && memcmp(found, magic, MAGIC_BYTES) == 0 &&
-           take_number(reader, sizeof(uint32_t)) == FORMAT_VERSION;
+	const unsigned char *const found = take(reader, MAGIC_BYTES);
+	const uint64_t version =
+		found != NULL && memcmp(found, magic, MAGIC_BYTES) == 0 ?
+			take_number(reader, sizeof(uint32_t)) :
+			0;
+	return version >= FORMAT_VERSION && version <= newest ?
+		       (uint32_t)version :
+		       0u;
 }
 
 static double monotonic_seconds(void)
@@ -225,10 +238,12 @@ static int compare_tokenizer_cases(const struct text_tokenizer *tokenizer,
     size_t byte_count = 0;
     void *const bytes = read_file(path, &byte_count);
     struct reader reader = {bytes, byte_count, 0, false};
-    if (bytes == NULL || !open_reader(&reader, TOKENIZER_MAGIC)) {
-        free(bytes);
-        (void)fprintf(stderr, "FAILED: %s is not a tokenizer golden file\n", path);
-        return TEST_FAILED;
+    if (bytes == NULL ||
+	open_reader(&reader, TOKENIZER_MAGIC, FORMAT_VERSION) == 0) {
+	    free(bytes);
+	    (void)fprintf(stderr, "FAILED: %s is not a tokenizer golden file\n",
+			  path);
+	    return TEST_FAILED;
     }
     const uint32_t case_count = (uint32_t)take_number(&reader, sizeof(uint32_t));
     const char *longest_text = "";
@@ -273,15 +288,16 @@ static int compare_tokenizer_cases(const struct text_tokenizer *tokenizer,
     return reader.is_short || mismatches != mismatches_before ? TEST_FAILED : TEST_PASSED;
 }
 
-/* The old golden path still proves raw reference parity. The chat path additionally proves identical ids for
- * every marker-free payload; records containing payload control spellings are classified as intentional changes. */
+/* The template's spans and their ids against the reference: its ids must decode to the prompt, and the span ids be
+ * its ids on every prompt (compares_all: a span reference) or where no reference id is an added token outside the
+ * trusted spans (a raw reference, which gives a payload's control spellings their ids: has_payload_marker). */
 static bool compare_spanned_prompt(
 	const struct text_tokenizer *tokenizer, const bool *added,
 	const char *messages, size_t messages_bytes, const char *tools,
 	size_t tools_bytes, const struct model_prompt_options *options,
 	char *prompt, size_t capacity, const char *expected,
 	size_t expected_bytes, const uint32_t *expected_ids,
-	uint32_t expected_count, bool *has_payload_marker)
+	uint32_t expected_count, bool compares_all, bool *has_payload_marker)
 {
 	struct model_prompt_spans trusted = { 0 };
 	size_t length = 0;
@@ -299,7 +315,8 @@ static bool compare_spanned_prompt(
 		const uint32_t token = expected_ids[index];
 		matches = tokenizer_token_bytes(tokenizer, token, &bytes,
 						&byte_count) == STATUS_OK &&
-			  byte_count <= length - position;
+			  byte_count <= length - position &&
+			  memcmp(bytes, prompt + position, byte_count) == 0;
 		if (!matches) {
 			break;
 		}
@@ -325,7 +342,7 @@ static bool compare_spanned_prompt(
 					 trusted.spans, trusted.count, actual,
 					 (uint32_t)expected_bytes,
 					 &count) == STATUS_OK;
-	if (matches && !*has_payload_marker) {
+	if (matches && (compares_all || !*has_payload_marker)) {
 		matches = count == expected_count &&
 			  memcmp(actual, expected_ids,
 				 (size_t)count * sizeof(*actual)) == 0;
@@ -341,10 +358,16 @@ static int compare_template_cases(const struct text_tokenizer *tokenizer,
     size_t byte_count = 0;
     void *const bytes = read_file(path, &byte_count);
     struct reader reader = {bytes, byte_count, 0, false};
-    if (bytes == NULL || !open_reader(&reader, TEMPLATE_MAGIC)) {
-        free(bytes);
-        (void)fprintf(stderr, "FAILED: %s is not a template golden file\n", path);
-        return TEST_FAILED;
+    const uint32_t version =
+	    bytes == NULL ?
+		    0u :
+		    open_reader(&reader, TEMPLATE_MAGIC, SPAN_FORMAT_VERSION);
+    const bool is_span_reference = version == SPAN_FORMAT_VERSION;
+    if (version == 0) {
+	    free(bytes);
+	    (void)fprintf(stderr, "FAILED: %s is not a template golden file\n",
+			  path);
+	    return TEST_FAILED;
     }
     const uint32_t case_count = (uint32_t)take_number(&reader, sizeof(uint32_t));
     uint32_t refused = 0, longest_count = 0, marker_free = 0, literal_payloads = 0;
@@ -411,9 +434,12 @@ static int compare_template_cases(const struct text_tokenizer *tokenizer,
 				expected + place);
 			report("the prompt", name, name_bytes, place, detail);
 		} else if (tokenizer != NULL) {
-			compare_encoding(tokenizer, "the prompt's ids", name,
-					 name_bytes, prompt, prompt_bytes, ids,
-					 id_count, expected, expected_bytes);
+			if (!is_span_reference) {
+				compare_encoding(tokenizer, "the prompt's ids",
+						 name, name_bytes, prompt,
+						 prompt_bytes, ids, id_count,
+						 expected, expected_bytes);
+			}
 			bool has_payload_marker = false;
 			if (!compare_spanned_prompt(
 				    tokenizer, added, messages, messages_bytes,
@@ -422,10 +448,12 @@ static int compare_template_cases(const struct text_tokenizer *tokenizer,
 				    expected_bytes * PROMPT_ROOM_FACTOR +
 					    PROMPT_SLACK,
 				    expected, expected_bytes, ids, id_count,
-				    &has_payload_marker)) {
+				    is_span_reference, &has_payload_marker)) {
 				report("the spanned prompt", name, name_bytes,
 				       0,
-				       "rendered bytes, valid literal encoding or marker-free reference ids differ");
+				       is_span_reference ?
+					       "rendered bytes or span ids differ" :
+					       "rendered bytes, literal encoding or marker-free ids differ");
 			}
 			marker_free += has_payload_marker ? 0u : 1u;
 			literal_payloads += has_payload_marker ? 1u : 0u;
@@ -457,8 +485,16 @@ static int compare_template_cases(const struct text_tokenizer *tokenizer,
     }
     qsort(render_seconds, TIMED_RUNS, sizeof(render_seconds[0]), compare_doubles);
     qsort(encode_seconds, TIMED_RUNS, sizeof(encode_seconds[0]), compare_doubles);
-    (void)printf("template spans: %u marker-free prompts have reference ids; %u payload-marker prompts intentionally "
-                 "use literal chat encoding (raw reference ids still checked)\n", marker_free, literal_payloads);
+    if (is_span_reference) {
+	    (void)printf(
+		    "template spans (format %u): %u prompts compared with the encoder's span ids\n",
+		    version, marker_free + literal_payloads);
+    } else {
+	    (void)printf(
+		    "template spans: %u marker-free prompts have reference ids; %u payload-marker prompts "
+		    "intentionally use literal chat encoding (raw reference ids still checked)\n",
+		    marker_free, literal_payloads);
+    }
     (void)printf("template: %u conversations (%u refused), %zu prompt bytes, %d differ%s; the longest, %zu bytes of "
                  "JSON and %u ids, rendered in %.4f s and encoded in %.4f s (medians of %d)\n", case_count, refused,
                  prompt_total, mismatches - mismatches_before, reader.is_short ? " (the file is cut short)" : "",

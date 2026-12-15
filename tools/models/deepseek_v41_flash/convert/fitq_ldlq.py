@@ -72,13 +72,15 @@ with the tail and the only one past keep 64), built into the library beside fitq
 The two kernels' words differ, so the recipe names the beam: one kernel a file. --beam-kernel: the beam's own kernel
 (fitq_beam_kernel): fast (the default) or committed (32da22cd's); the same words by test, and the recipe names it too.
 
-One recipe a file: its meta records everything its words depend on (the search, the Hessians' source, the capture's
-files by name and size, the library's sha256, numpy's version and the host BLAS's threads, BLAS_THREADS: float64
-factorisations block by their thread count, so OPENBLAS_NUM_THREADS must name it), and a rerun resumes a file only
-when its meta is the file's (the converter's commit included): a rebuild from scratch writes every word again.
+One recipe a file: its meta records everything its words depend on (the native pack's header digest and size, as
+fitq_encode.py's, the search, the Hessians' source, the capture's files by name and size, the library's sha256, numpy's
+version and the host BLAS's threads, BLAS_THREADS: float64 factorisations block by their thread count, so
+OPENBLAS_NUM_THREADS must name it), and a rerun resumes a file only when its meta is the file's (the converter's commit
+included): a rebuild from scratch writes every word again.
 --same-bits-as COMMIT: a converter (and library) of another commit resumes a file COMMIT wrote, its header keeping
 COMMIT's converter and library (a change that leaves every bit as it was, shown by a sha256 test of its records
-against COMMIT's).
+against COMMIT's). A header written before the native pack's record (its model without pack_header_digest and
+pack_bytes) keeps its model too when it names the same pack file: that pack is not checked (the line says so).
 --finished-rows MANIFEST (resume only; more: joined): dumps deleted after their layers finished, one '<bytes> <path>'
 line each and a closing 'files N rows R bytes B' line, the capture's: the recipe's rows keep them at their bytes, so
 every other dump must still be as the file's recipe pinned it; each listed path must be gone, in a --rows-dir folder,
@@ -759,6 +761,24 @@ def work(device, arguments, items, counter, lock, writers, done, timing, drained
     os.close(pack)
 
 
+def same_bits_resume(meta, plain_meta, file_meta, commit, out):
+    """--same-bits-as COMMIT: when out's header (file_meta) is COMMIT's, meta and plain_meta take its converter and
+    library, and, for a header written before the native pack's record (a model without fitq_encode.PACK_KEYS) that
+    names the same pack file, its model; another commit's header is left to the resume, which refuses it."""
+    if file_meta.get("converter", {}).get("commit") != commit:
+        return
+    library = file_meta["recipe"]["library"]
+    print(f"{out}: converter {meta['converter']['commit']} and {meta['recipe']['library']['name']} resume the file of "
+          f"{commit} and {library['name']} (--same-bits-as: the header keeps them)", flush=True)
+    meta["converter"] = plain_meta["converter"] = file_meta["converter"]
+    meta["recipe"]["library"] = plain_meta["recipe"]["library"] = library
+    model = file_meta.get("model", {})
+    if not any(key in model for key in fitq_encode.PACK_KEYS) and model.get("source") == meta["model"]["source"]:
+        print(f"{out}: its header records no native pack (written before the record): {model['source']} is not "
+              "checked", flush=True)
+        meta["model"], plain_meta["model"] = dict(model), dict(model)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--pack", required=True)
@@ -907,14 +927,8 @@ def main():
         meta["recipe"]["row_scale"] += ", then refitted in closed form against the damped input Hessian"
         meta["recipe"]["search"] += "; row scales refitted in closed form (H-weighted)"
     if arguments.same_bits_as and os.path.exists(arguments.out):
-        file_meta = fitq_encode.stored_meta(arguments.out)
-        if file_meta.get("converter", {}).get("commit") == arguments.same_bits_as:  # else the resume refuses it
-            library = file_meta["recipe"]["library"]
-            print(f"{arguments.out}: converter {meta['converter']['commit']} and {meta['recipe']['library']['name']} "
-                  f"resume the file of {arguments.same_bits_as} and {library['name']} (--same-bits-as: the header keeps"
-                  " them)", flush=True)
-            meta["converter"] = plain_meta["converter"] = file_meta["converter"]
-            meta["recipe"]["library"] = plain_meta["recipe"]["library"] = library
+        same_bits_resume(meta, plain_meta, fitq_encode.stored_meta(arguments.out), arguments.same_bits_as,
+                         arguments.out)
     writers = [(fitq_file.FitqWriter(path, fitq_encode.records_of(arguments.plan, experts, arguments.keep, rot_in),
                                     file_meta),
                 path) for path, file_meta in ((arguments.out, meta), (arguments.norefit_out, plain_meta)) if path]

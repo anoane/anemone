@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "source_commit": "519227b876b268abc206d9ac9838c420af19131d",
-  "release": "v0.0.13-beta",
-  "binary_sha256": "54a8abafa4270465988b480b4382068726bc5806d75b7ecf5a2600e1fdcc19cf",
-  "parser_helper_sha256": "54a8abafa4270465988b480b4382068726bc5806d75b7ecf5a2600e1fdcc19cf",
-  "scope": "Real axis resolver/parser checks only. At source_commit, the release executable itself ran them (binary_sha256; parser_helper_sha256 names the same file, as no separate helper was used): each profile's argv, with its environment, argv[0] replaced and both data paths nonexistent, and the two EXL3 arrays again with a prepared 2.9 bpw map and the TP4_A4NX array with a prepared A4NX map, parsed (parser_exit 0; a refused parse exits 2) and stopped with exit 1 at the first front-end step, \"open the tables and the socket\", before any model, GPU backend, socket or server start. The smoke_requests of the four earlier profiles last ran against servers at source 6b9e276 (SERVER_PROFILES.md); a4nx_balanced's are not yet run as smoke requests; GPU health/request execution is recorded separately in the comparison matrix.",
-  "transport_adaptation": "Replace argv[0] and the two trailing data paths for the chosen install; the map's embedded absolute source paths must remain valid. Record transport substitutions, preserve numerical flags, and validate target backend card ordering before launching. No authentication/key-file input is included.",
+  "source_commit": "a424ceec35883a3ca7b8998adfc56c79c5fe22dc",
+  "release": "v0.0.14-beta",
+  "binary_sha256": "764ccbe3d61976a13ca5964f9640c520f34445cefd7cae2ccd35a4ad048faa9e",
+  "parser_helper_sha256": "764ccbe3d61976a13ca5964f9640c520f34445cefd7cae2ccd35a4ad048faa9e",
+  "scope": "Real axis resolver/parser checks only. At source_commit, the release executable itself ran them (binary_sha256; parser_helper_sha256 names the same file, as no separate helper was used): each positional profile's argv, with its environment, argv[0] replaced and both data paths nonexistent, parsed (parser_exit 0; a refused parse exits 2) and stopped with exit 1 at the first front-end step, \"open the tables and the socket\", before any model, GPU backend, socket or server start; the two --model_dir arrays (original_1214 and fitq_1214, new in v0.0.14-beta; no positional data paths), the folder nonexistent: each parsed, resolved its split's all-balanced row and stopped with exit 1 at the folder's resolution (\"model_dir: ... is no folder\"), before any file, card or socket. 7 of 7 passed. The runs of the two EXL3 arrays with a prepared 2.9 bpw map and the TP4_A4NX array with a prepared A4NX map last ran at source 519227b876b268abc206d9ac9838c420af19131d (v0.0.13-beta, 8 of 8). The smoke_requests of the four earlier profiles last ran against servers at source 6b9e276 (SERVER_PROFILES.md); a4nx_balanced's are not yet run as smoke requests; original_1214's ran on 14 December 2026 on an executable whose code is the release's (SERVER_PROFILES.md); GPU health/request execution is recorded separately in the comparison matrix.",
+  "transport_adaptation": "Replace argv[0] and, in a positional array, the two trailing data paths for the chosen install (in a --model_dir array, the folder after --model_dir=); the map's embedded absolute source paths must remain valid. Record transport substitutions, preserve numerical flags, and validate target backend card ordering before launching. No authentication/key-file input is included.",
   "base_url": "http://127.0.0.1:8321",
   "profiles": {
     "original_exact": {
@@ -404,6 +404,124 @@
           },
           "body": {
             "model": "anemone",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Hello"
+              }
+            ],
+            "max_tokens": 8,
+            "temperature": 0,
+            "top_p": 1,
+            "seed": 1,
+            "reasoning_effort": 0,
+            "store": false
+          },
+          "expected_status": 200
+        }
+      ]
+    },
+    "original_1214": {
+      "optional": false,
+      "environment": {
+        "CUDA_DEVICE_ORDER": "PCI_BUS_ID"
+      },
+      "argv": [
+        "./build/release/anemone",
+        "serve",
+        "--placement=pp5",
+        "--concurrency=balanced",
+        "--reasoning_effort=0",
+        "--model_alias=DeepSeek-V4.1-Flash-1214",
+        "--bind_address=127.0.0.1",
+        "--port=8321",
+        "--temperature=1",
+        "--top_p=1",
+        "--model_dir=/opt/anemone/data_1214"
+      ],
+      "parser_exit": 0,
+      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 (revision 8108c1f477ea07125394e8be834696f6f9b13cfe) on GPU split PP5 with its defaults: original weights, the all-balanced axis row (--concurrency=balanced names it; without the flag the row is the same), the default 1,048,576-token context and as many sessions as fit. --model_dir names the 1214 data folder (tokenizer.bin, original.anemone; MODEL_DATA.md). New in v0.0.14-beta; the 1017 arrays above stay the 1017 checkpoint's. Smoke requests: 12 of 12 on 14 December 2026 on the executable ec753bc6, whose code is the release's (SERVER_PROFILES.md); measurements: README.md.",
+      "smoke_requests": [
+        {
+          "name": "health",
+          "method": "GET",
+          "path": "/health",
+          "expected_status": 200
+        },
+        {
+          "name": "models",
+          "method": "GET",
+          "path": "/v1/models",
+          "expected_status": 200
+        },
+        {
+          "name": "tiny_t0",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "model": "DeepSeek-V4.1-Flash-1214",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Hello"
+              }
+            ],
+            "max_tokens": 8,
+            "temperature": 0,
+            "top_p": 1,
+            "seed": 1,
+            "reasoning_effort": 0,
+            "store": false
+          },
+          "expected_status": 200
+        }
+      ]
+    },
+    "fitq_1214": {
+      "optional": true,
+      "environment": {
+        "CUDA_DEVICE_ORDER": "PCI_BUS_ID"
+      },
+      "argv": [
+        "./build/release/anemone",
+        "serve",
+        "--placement=tp4_fitq",
+        "--concurrency=balanced",
+        "--reasoning_effort=0",
+        "--model_alias=DeepSeek-V4.1-Flash-1214",
+        "--bind_address=127.0.0.1",
+        "--port=8321",
+        "--temperature=1",
+        "--top_p=1",
+        "--model_dir=/opt/anemone/data_1214"
+      ],
+      "parser_exit": 0,
+      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 on GPU split TP4_FITQ with its defaults (the all-balanced axis row, which --concurrency=balanced names): the 1214 FITQ map fitq.exl3map (its descriptor beside it) over the 1214 original.anemone, both in --model_dir's folder, the default 1,048,576-token context and as many sessions as fit. Opt-in and lossy against the original weights. Smoke requests: the 11 text requests passed on the published 1214 hybrid map on 15 December 2026 (an image request gets HTTP 500 on the TP splits); the 1214 map's golden quality, speeds and session count: PENDING. New in v0.0.14-beta.",
+      "smoke_requests": [
+        {
+          "name": "health",
+          "method": "GET",
+          "path": "/health",
+          "expected_status": 200
+        },
+        {
+          "name": "models",
+          "method": "GET",
+          "path": "/v1/models",
+          "expected_status": 200
+        },
+        {
+          "name": "tiny_t0",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "model": "DeepSeek-V4.1-Flash-1214",
             "messages": [
               {
                 "role": "user",

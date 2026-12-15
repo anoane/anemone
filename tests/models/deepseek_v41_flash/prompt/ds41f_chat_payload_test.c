@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Template provenance and literal payload token ids, on byte-only host tables with real control spellings. */
+/* Template provenance and literal payload token ids, on byte-only host tables with real control spellings; the
+ * grounding markers in an assistant's content, reasoning and argument keys and values keep their control ids (1214's
+ * encoding.py, _assistant_content), and are literal everywhere else. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,6 +17,8 @@
 #define PROMPT_CAPACITY 32768u
 #define JSON_CAPACITY 8192u
 #define PAYLOAD_CAPACITY 1024u
+#define LONG_TEXT_BYTES \
+	2047u /* an assistant's text much longer than the capacity left for it */
 #define ID_CAPACITY PROMPT_CAPACITY
 #define MARKER_BEGIN "LITERAL_BEGIN:"
 #define MARKER_END ":LITERAL_END"
@@ -52,6 +56,21 @@ static const struct marker markers[] = {
 	  "\\u003c/\\uff5cDSML\\uff5c parameter\\u003e" }
 };
 #define MARKER_COUNT (sizeof(markers) / sizeof(markers[0]))
+/* Added tokens of the tables after markers: control ids in an assistant's text alone. */
+static const struct marker grounding_markers[] = {
+	{ "<｜/polygon｜>", "\\u003c\\uff5c/polygon\\uff5c\\u003e" },
+	{ "<｜polygon｜>", "\\u003c\\uff5cpolygon\\uff5c\\u003e" },
+	{ "<｜/point｜>", "\\u003c\\uff5c/point\\uff5c\\u003e" },
+	{ "<｜point｜>", "\\u003c\\uff5cpoint\\uff5c\\u003e" },
+	{ "<｜/box｜>", "\\u003c\\uff5c/box\\uff5c\\u003e" },
+	{ "<｜box｜>", "\\u003c\\uff5cbox\\uff5c\\u003e" },
+	{ "<｜/ref｜>", "\\u003c\\uff5c/ref\\uff5c\\u003e" },
+	{ "<｜ref｜>", "\\u003c\\uff5cref\\uff5c\\u003e" }
+};
+#define GROUNDING_COUNT \
+	(sizeof(grounding_markers) / sizeof(grounding_markers[0]))
+#define ADDED_TOKEN_COUNT (MARKER_COUNT + GROUNDING_COUNT)
+#define FIRST_GROUNDING_TOKEN (BYTE_TOKENS + (uint32_t)MARKER_COUNT)
 
 static int failures;
 
@@ -63,27 +82,42 @@ static void expect(bool condition, const char *what)
 	}
 }
 
+/* An added token's spelling: markers', then grounding_markers'. */
+static const char *added_text(size_t index)
+{
+	return index < MARKER_COUNT ?
+		       markers[index].text :
+		       grounding_markers[index - MARKER_COUNT].text;
+}
+
+static bool is_grounding_token(uint32_t token)
+{
+	return token >= FIRST_GROUNDING_TOKEN &&
+	       token < FIRST_GROUNDING_TOKEN + (uint32_t)GROUNDING_COUNT;
+}
+
 /* No merge can make a control id. Every ordinary piece is exactly its byte ids, independently of the splits. */
 static void *open_tables(struct text_tokenizer **tokenizer)
 {
-	const uint32_t vocabulary = BYTE_TOKENS + (uint32_t)MARKER_COUNT;
+	const uint32_t vocabulary = BYTE_TOKENS + (uint32_t)ADDED_TOKEN_COUNT;
 	uint32_t token_bytes = BYTE_TOKENS;
-	for (size_t index = 0; index < MARKER_COUNT; index++) {
-		token_bytes += (uint32_t)strlen(markers[index].text);
+	for (size_t index = 0; index < ADDED_TOKEN_COUNT; index++) {
+		token_bytes += (uint32_t)strlen(added_text(index));
 	}
 	struct tokenizer_tables_header header = {
 		.format_version = TOKENIZER_TABLES_FORMAT_VERSION,
 		.vocabulary_size = vocabulary,
-		.added_token_count = (uint32_t)MARKER_COUNT,
+		.added_token_count = (uint32_t)ADDED_TOKEN_COUNT,
 		.class_block_count = 1,
 		.token_byte_count = token_bytes
 	};
 	memcpy(header.magic, TOKENIZER_TABLES_MAGIC, sizeof(header.magic));
-	const size_t bytes = sizeof(header) +
-			     ((size_t)vocabulary + MARKER_COUNT + BYTE_TOKENS) *
-				     sizeof(uint32_t) +
-			     TOKENIZER_CLASS_BLOCK_COUNT * sizeof(uint16_t) +
-			     TOKENIZER_CLASS_BLOCK_CODE_POINTS + token_bytes;
+	const size_t bytes =
+		sizeof(header) +
+		((size_t)vocabulary + ADDED_TOKEN_COUNT + BYTE_TOKENS) *
+			sizeof(uint32_t) +
+		TOKENIZER_CLASS_BLOCK_COUNT * sizeof(uint16_t) +
+		TOKENIZER_CLASS_BLOCK_CODE_POINTS + token_bytes;
 	unsigned char *const tables = calloc(1, bytes);
 	if (tables == NULL) {
 		expect(false, "literal token tables allocate");
@@ -94,13 +128,12 @@ static void *open_tables(struct text_tokenizer **tokenizer)
 	uint32_t end = 0;
 	for (uint32_t token = 0; token < vocabulary;
 	     token++, cursor += sizeof(end)) {
-		end += token < BYTE_TOKENS ?
-			       1u :
-			       (uint32_t)strlen(
-				       markers[token - BYTE_TOKENS].text);
+		end += token < BYTE_TOKENS ? 1u :
+					     (uint32_t)strlen(added_text(
+						     token - BYTE_TOKENS));
 		memcpy(cursor, &end, sizeof(end));
 	}
-	for (uint32_t index = 0; index < MARKER_COUNT;
+	for (uint32_t index = 0; index < ADDED_TOKEN_COUNT;
 	     index++, cursor += sizeof(uint32_t)) {
 		const uint32_t token = BYTE_TOKENS + index;
 		memcpy(cursor, &token, sizeof(token));
@@ -114,9 +147,9 @@ static void *open_tables(struct text_tokenizer **tokenizer)
 	for (uint32_t token = 0; token < BYTE_TOKENS; token++) {
 		*cursor++ = (unsigned char)token;
 	}
-	for (size_t index = 0; index < MARKER_COUNT; index++) {
-		const size_t length = strlen(markers[index].text);
-		memcpy(cursor, markers[index].text, length);
+	for (size_t index = 0; index < ADDED_TOKEN_COUNT; index++) {
+		const size_t length = strlen(added_text(index));
+		memcpy(cursor, added_text(index), length);
 		cursor += length;
 	}
 	if (tokenizer_open(tables, bytes, tokenizer) != STATUS_OK) {
@@ -139,23 +172,24 @@ static bool contains(const struct model_prompt_spans *trusted, size_t position)
 }
 
 /* Independent oracle: raw encoding is unchanged; added ids located inside the known, anchored payload expand
- * into their exact byte ids. This does not infer payload provenance from the renderer's returned spans. */
-static void check_prompt(const struct text_tokenizer *tokenizer,
-			 struct tokenizer_cache *cache, const char *messages,
-			 const char *tools, bool has_payload)
+ * into their exact byte ids, but for the grounding markers' when keeps_grounding (an assistant's text), which keep
+ * their ids and alone of the payload's bytes are trusted. This does not infer payload provenance from the
+ * renderer's returned spans. */
+static void check_prompt_with(const struct text_tokenizer *tokenizer,
+			      struct tokenizer_cache *cache,
+			      const char *messages, const char *tools,
+			      const struct model_prompt_options *options,
+			      bool has_payload, bool keeps_grounding)
 {
 	static char prompt[PROMPT_CAPACITY], reference[PROMPT_CAPACITY];
 	static uint32_t raw[ID_CAPACITY], expected[ID_CAPACITY],
 		actual[ID_CAPACITY];
-	static bool literal[PROMPT_CAPACITY];
-	const struct model_prompt_options options = {
-		.reasoning_effort = DEFAULT_EFFORT, .is_thinking = true
-	};
+	static bool literal[PROMPT_CAPACITY], kept[PROMPT_CAPACITY];
 	struct model_prompt_spans trusted = { 0 };
 	size_t length = 0, reference_length = 0;
 	const size_t tool_bytes = tools == NULL ? 0 : strlen(tools);
 	const result_status rendered = ds41f_chat_template_render_spans(
-		messages, strlen(messages), tools, tool_bytes, &options, prompt,
+		messages, strlen(messages), tools, tool_bytes, options, prompt,
 		sizeof(prompt), &length, &trusted);
 	expect(rendered == STATUS_OK,
 	       "literal payloads render without refusal");
@@ -163,7 +197,7 @@ static void check_prompt(const struct text_tokenizer *tokenizer,
 		return;
 	}
 	const result_status raw_rendered = ds41f_chat_template_render(
-		messages, strlen(messages), tools, tool_bytes, &options,
+		messages, strlen(messages), tools, tool_bytes, options,
 		reference, sizeof(reference), &reference_length);
 	const bool has_image_text =
 		memmem(prompt, length,
@@ -176,6 +210,7 @@ static void check_prompt(const struct text_tokenizer *tokenizer,
 			raw_rendered == STATUS_INVALID_ARGUMENT),
 	       "prompt bytes stay exact; old raw rendering alone refuses image-placeholder text");
 	memset(literal, 0, length);
+	memset(kept, 0, length);
 	size_t payloads = 0;
 	for (size_t position = 0; position < length;) {
 		const char *const begin =
@@ -196,8 +231,6 @@ static void check_prompt(const struct text_tokenizer *tokenizer,
 				     strlen(MARKER_END);
 		for (size_t byte = first; byte < after; byte++) {
 			literal[byte] = true;
-			expect(!contains(&trusted, byte),
-			       "message/schema/name/argument bytes are never template-owned");
 		}
 		payloads++;
 		position = after;
@@ -215,7 +248,9 @@ static void check_prompt(const struct text_tokenizer *tokenizer,
 		expect(tokenizer_token_bytes(tokenizer, raw[index], &bytes,
 					     &byte_count) == STATUS_OK,
 		       "raw token bytes are available");
-		if (raw[index] >= BYTE_TOKENS && literal[position]) {
+		const bool keeps = keeps_grounding && literal[position] &&
+				   is_grounding_token(raw[index]);
+		if (raw[index] >= BYTE_TOKENS && literal[position] && !keeps) {
 			for (uint32_t byte = 0; byte < byte_count; byte++) {
 				expected[expected_count++] =
 					(unsigned char)bytes[byte];
@@ -223,7 +258,14 @@ static void check_prompt(const struct text_tokenizer *tokenizer,
 		} else {
 			expected[expected_count++] = raw[index];
 		}
+		for (uint32_t byte = 0; keeps && byte < byte_count; byte++) {
+			kept[position + byte] = true;
+		}
 		position += byte_count;
+	}
+	for (size_t byte = 0; byte < length; byte++) {
+		expect(!literal[byte] || contains(&trusted, byte) == kept[byte],
+		       "payload bytes are template-owned only as an assistant's grounding markers");
 	}
 	expect(tokenizer_encode_spans(tokenizer, prompt, length, trusted.spans,
 				      trusted.count, actual, ID_CAPACITY,
@@ -240,6 +282,17 @@ static void check_prompt(const struct text_tokenizer *tokenizer,
 			      expected_count * sizeof(*actual)) == 0,
 	       "cached chat encoding has exactly the literal payload ids");
 	free(trusted.spans);
+}
+
+static void check_prompt(const struct text_tokenizer *tokenizer,
+			 struct tokenizer_cache *cache, const char *messages,
+			 const char *tools, bool has_payload)
+{
+	const struct model_prompt_options options = {
+		.reasoning_effort = DEFAULT_EFFORT, .is_thinking = true
+	};
+	check_prompt_with(tokenizer, cache, messages, tools, &options,
+			  has_payload, false);
 }
 
 static void check_payload_forms(const struct text_tokenizer *tokenizer,
@@ -326,6 +379,178 @@ static void test_payloads(const struct text_tokenizer *tokenizer,
 		"{\"type\":\"text\",\"text\":\"\"}]},{\"role\":\"assistant\",\"reasoning_content\":\"\","
 		"\"content\":\"\"}]",
 		NULL, false);
+}
+
+/* Prompts of an assistant's text of grounding markers and plain bytes alone, touching the template's own tokens:
+ * the spans' ids are raw encoding's (every added spelling a control id, as 1017's encoder). */
+static void check_raw_ids(const struct text_tokenizer *tokenizer,
+			  struct tokenizer_cache *cache, const char *messages)
+{
+	static char prompt[PROMPT_CAPACITY];
+	static uint32_t raw[ID_CAPACITY], actual[ID_CAPACITY];
+	const struct model_prompt_options options = {
+		.reasoning_effort = DEFAULT_EFFORT, .is_thinking = true
+	};
+	struct model_prompt_spans trusted = { 0 };
+	size_t length = 0;
+	uint32_t raw_count = 0, actual_count = 0;
+	expect(ds41f_chat_template_render_spans(
+		       messages, strlen(messages), NULL, 0, &options, prompt,
+		       sizeof(prompt), &length, &trusted) == STATUS_OK &&
+		       tokenizer_encode(tokenizer, prompt, length, raw,
+					ID_CAPACITY, &raw_count) == STATUS_OK,
+	       "an assistant's grounding markers render and encode");
+	expect(tokenizer_encode_spans(tokenizer, prompt, length, trusted.spans,
+				      trusted.count, actual, ID_CAPACITY,
+				      &actual_count) == STATUS_OK &&
+		       actual_count == raw_count &&
+		       memcmp(actual, raw, raw_count * sizeof(*raw)) == 0 &&
+		       tokenizer_encode_cached_spans(
+			       cache, prompt, length, trusted.spans,
+			       trusted.count, actual, ID_CAPACITY,
+			       &actual_count) == STATUS_OK &&
+		       actual_count == raw_count &&
+		       memcmp(actual, raw, raw_count * sizeof(*raw)) == 0,
+	       "adjacent, nested and cut grounding markers touching template tokens have raw encoding's ids");
+	free(trusted.spans);
+}
+
+/* Each grounding marker, as it is and JSON-escaped, in every assistant site (kept) and every other site (literal),
+ * then their adjacency, merges with the template's spans, and the capacity. */
+static void test_grounding(const struct text_tokenizer *tokenizer,
+			   struct tokenizer_cache *cache)
+{
+	static const struct {
+		const char *prefix, *suffix;
+		bool is_kept, is_continued;
+	} forms[] = {
+		{ "[{\"role\":\"assistant\",\"content\":\"", "\"}]", true,
+		  false },
+		{ "[{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"",
+		  "\"}]}]", true, false },
+		{ "[{\"role\":\"assistant\",\"reasoning_content\":\"",
+		  "\",\"content\":\"answer\"}]", true, false },
+		{ "[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":\"",
+		  "\"}]", true, true },
+		{ "[{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{\"",
+		  "\":true}}}]}]", true, false },
+		{ "[{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{\"x\":\"",
+		  "\"}}}]}]", true, false },
+		{ "[{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{\"x\":[\"",
+		  "\"]}}}]}]", true, false },
+		{ "[{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"f\","
+		  "\"arguments\":\"{\\\"x\\\":\\\"",
+		  "\\\"}\"}}]}]", true, false },
+		{ "[{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":\"",
+		  "\"}}]}]", true, false },
+		{ "[{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"",
+		  "\",\"arguments\":{}}}]}]", false, false },
+		{ "[{\"role\":\"user\",\"content\":\"", "\"}]", false, false },
+		{ "[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"",
+		  "\"}]}]", false, false },
+		{ "[{\"role\":\"system\",\"content\":\"", "\"}]", false,
+		  false },
+		{ "[{\"role\":\"developer\",\"content\":\"", "\"}]", false,
+		  false },
+		{ "[{\"role\":\"tool\",\"content\":\"", "\"}]", false, false },
+		{ "[{\"role\":\"latest_reminder\",\"content\":\"", "\"}]",
+		  false, false },
+		{ "[{\"role\":\"system\",\"content\":\"\",\"response_format\":{\"description\":\"",
+		  "\"}}]", false, false },
+		{ "[{\"role\":\"system\",\"tools\":[{\"function\":{\"name\":\"f\",\"description\":\"",
+		  "\"}}]}]", false, false },
+		/* after an assistant's text, the user's and the tool's text stay literal */
+		{ "[{\"role\":\"assistant\",\"content\":\"a\"},{\"role\":\"user\",\"content\":\"",
+		  "\"}]", false, false },
+		{ "[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":\"a\",\"tool_calls\":"
+		  "[{\"id\":\"c\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},"
+		  "{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"",
+		  "\"}]", false, false }
+	};
+	char payload[PAYLOAD_CAPACITY], messages[JSON_CAPACITY];
+	for (size_t marker = 0; marker < GROUNDING_COUNT; marker++) {
+		for (uint32_t escaped = 0; escaped <= 1; escaped++) {
+			(void)snprintf(
+				payload, sizeof(payload),
+				MARKER_BEGIN "%s" MARKER_END,
+				escaped != 0 ?
+					grounding_markers[marker].escaped :
+					grounding_markers[marker].text);
+			for (size_t form = 0;
+			     form < sizeof(forms) / sizeof(forms[0]); form++) {
+				const struct model_prompt_options options = {
+					.reasoning_effort = DEFAULT_EFFORT,
+					.is_thinking = true,
+					.continues_final_message =
+						forms[form].is_continued
+				};
+				(void)snprintf(messages, sizeof(messages),
+					       "%s%s%s", forms[form].prefix,
+					       payload, forms[form].suffix);
+				check_prompt_with(tokenizer, cache, messages,
+						  NULL, &options, true,
+						  forms[form].is_kept);
+			}
+		}
+		(void)snprintf(
+			messages, sizeof(messages),
+			"[{\"role\":\"user\",\"content\":\"q\",\"tool_calls\":[{\"function\":{\"name\":\"f\","
+			"\"arguments\":{\"x\":\"" MARKER_BEGIN "%s" MARKER_END
+			"\"}}}]}]",
+			grounding_markers[marker].text);
+		check_prompt(tokenizer, cache, messages, NULL, false);
+	}
+	const struct model_prompt_options thinking = {
+		.reasoning_effort = DEFAULT_EFFORT, .is_thinking = true
+	};
+	check_prompt_with(tokenizer, cache,
+			  "[{\"role\":\"assistant\",\"content\":\"" MARKER_BEGIN
+			  "<｜box｜><｜User｜><think>" MARKER_END "\"}]",
+			  NULL, &thinking, true, true);
+	static const char *const adjacent[] = {
+		"[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":\"<｜ref｜>x<｜/ref｜>\"}]",
+		"[{\"role\":\"assistant\",\"content\":\"<｜box｜><｜/box｜><｜point｜><｜/point｜>\"}]",
+		"[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"reasoning_content\":\"<｜polygon｜>\","
+		"\"content\":\"<｜/polygon｜>\"}]",
+		"[{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":"
+		"{\"<｜box｜>\":\"<｜/box｜>\",\"<｜ref｜>\":[\"<｜/ref｜>\"]}}}]}]",
+		"[{\"role\":\"assistant\",\"content\":\"<｜<｜box｜><｜box<｜box｜<｜/box｜>>\"}]"
+	};
+	for (size_t index = 0; index < sizeof(adjacent) / sizeof(adjacent[0]);
+	     index++) {
+		check_raw_ids(tokenizer, cache, adjacent[index]);
+	}
+	/* An assistant's text that crosses the capacity, rendered into a heap buffer of exactly that capacity: its
+	 * markers are not searched past the buffer's end (the sanitized builds see any read there). */
+	static char long_text[JSON_CAPACITY], prompt[PROMPT_CAPACITY];
+	memset(long_text, 'a', LONG_TEXT_BYTES);
+	(void)snprintf(
+		messages, sizeof(messages),
+		"[{\"role\":\"assistant\",\"content\":\"%.*s<｜box｜>\"}]",
+		(int)LONG_TEXT_BYTES, long_text);
+	struct model_prompt_spans trusted = { 0 };
+	size_t length = 0, cut = SIZE_MAX;
+	expect(ds41f_chat_template_render_spans(
+		       messages, strlen(messages), NULL, 0, &thinking, prompt,
+		       sizeof(prompt), &length, &trusted) == STATUS_OK &&
+		       length > LONG_TEXT_BYTES,
+	       "an assistant's long text renders");
+	free(trusted.spans);
+	trusted = (struct model_prompt_spans){ 0 };
+	const char *const text_begin =
+		memmem(prompt, length, long_text, LONG_TEXT_BYTES);
+	const size_t capacity =
+		text_begin != NULL ? (size_t)(text_begin - prompt) + 1u : 1u;
+	char *const exact = malloc(capacity);
+	expect(exact != NULL && text_begin != NULL &&
+		       ds41f_chat_template_render_spans(
+			       messages, strlen(messages), NULL, 0, &thinking,
+			       exact, capacity, &cut,
+			       &trusted) == STATUS_UNSUPPORTED &&
+		       cut == SIZE_MAX && trusted.spans == NULL &&
+		       trusted.count == 0,
+	       "grounding markers past the capacity are not read, and the outputs stay unchanged");
+	free(exact);
 }
 
 static void test_span_contract(const struct text_tokenizer *tokenizer,
@@ -424,6 +649,7 @@ int main(void)
 	    tokenizer_cache_open(tokenizer, PROMPT_CAPACITY, ID_CAPACITY,
 				 &cache) == STATUS_OK) {
 		test_payloads(tokenizer, cache);
+		test_grounding(tokenizer, cache);
 		test_span_contract(tokenizer, cache);
 	} else {
 		expect(false, "payload cache opens");
@@ -435,6 +661,7 @@ int main(void)
 		return EXIT_FAILURE;
 	}
 	(void)printf(
-		"chat_payload_test passed (real/escaped/partial markers, all roles, reasoning, tools and caches)\n");
+		"chat_payload_test passed (real/escaped/partial markers, all roles, reasoning, tools and caches; "
+		"grounding markers kept in an assistant's text)\n");
 	return EXIT_SUCCESS;
 }

@@ -63,6 +63,9 @@
 #define EFFORT_DECIMAL_BASE 10u
 #define FIRST_TRUSTED_SPANS 16u
 #define TRUSTED_SPANS_GROWTH 2u
+#define GROUNDING_MARKER_FIRST_BYTE '<'
+#define GROUNDING_MARKER_COUNT \
+	(sizeof(grounding_markers) / sizeof(grounding_markers[0]))
 
 enum role { ROLE_SYSTEM, ROLE_USER, ROLE_ASSISTANT, ROLE_TOOL, ROLE_LATEST_REMINDER, ROLE_COUNT };
 static const char *const role_names[ROLE_COUNT] = {"system", "user", "assistant", "tool", "latest_reminder"};
@@ -72,6 +75,13 @@ enum task { TASK_NONE, TASK_ACTION, TASK_QUERY, TASK_AUTHORITY, TASK_DOMAIN, TAS
 static const char *const task_names[TASK_COUNT] = {"", "action", "query", "authority", "domain", "title", "read_url"};
 static const char *const task_tokens[TASK_COUNT] = {"", "<｜action｜>", "<｜query｜>", "<｜authority｜>",
                                                      "<｜domain｜>", "<｜title｜>", "<｜read_url｜>"};
+/* The grounding markers (encoding.py's _GROUNDING_TOKENS): the assistant writes them and is given them back, so in
+ * its content, reasoning and calls' argument keys and values each stays a control token; elsewhere they are payload.
+ * Each begins with GROUNDING_MARKER_FIRST_BYTE, and none begins another. */
+static const char *const grounding_markers[] = {
+	"<｜/polygon｜>", "<｜polygon｜>", "<｜/point｜>", "<｜point｜>",
+	"<｜/box｜>",	  "<｜box｜>",	   "<｜/ref｜>",   "<｜ref｜>"
+};
 /* The members the template reads, of any object: a message, a tool, a call, its function, a content part. */
 enum field {
 	FIELD_ROLE,
@@ -156,6 +166,7 @@ struct context {
 	struct model_prompt_spans *trusted;
 	uint32_t trusted_capacity;
 	result_status trusted_status;
+	bool keeps_grounding; /* the assistant's text: its grounding markers are trusted */
 };
 
 static void refuse(struct context *context, const char *reason)
@@ -163,41 +174,84 @@ static void refuse(struct context *context, const char *reason)
     context->refusal = context->refusal != NULL ? context->refusal : reason;
 }
 
-static void write_template_bytes(struct context *context, const char *text, size_t length)
+/* The prompt's bytes [begin, end) as a trusted span, joined to the last span when they touch. */
+static void trust_bytes(struct context *context, size_t begin, size_t end)
 {
-    const size_t begin = context->writer->length;
-    json_write_bytes(context->writer, text, length);
-    struct model_prompt_spans *const trusted = context->trusted;
-    if (trusted == NULL || length == 0 || context->is_checking_only ||
-	context->trusted_status != STATUS_OK) {
-	    return;
-    }
-    if (context->writer->length > TOKENIZER_MAXIMUM_TEXT_BYTES) {
-	    context->trusted_status = STATUS_UNSUPPORTED;
-	    return;
-    }
-    if (trusted->count > 0 && trusted->spans[trusted->count - 1u].end == begin) {
-        trusted->spans[trusted->count - 1u].end = (uint32_t)context->writer->length;
-        return;
-    }
-    if (trusted->count == context->trusted_capacity) {
-        const uint32_t capacity = context->trusted_capacity == 0 ? FIRST_TRUSTED_SPANS
-                                  : context->trusted_capacity * TRUSTED_SPANS_GROWTH;
-	struct tokenizer_span *const spans =
-		FAULT_POINT(chat_template_memory) ?
-			NULL :
-			realloc(trusted->spans,
-				(size_t)capacity * sizeof(*spans));
-	if (spans == NULL) {
-		context->trusted_status = STATUS_OUT_OF_MEMORY;
+	struct model_prompt_spans *const trusted = context->trusted;
+	if (trusted == NULL || begin == end || context->is_checking_only ||
+	    context->trusted_status != STATUS_OK) {
 		return;
-        }
-        trusted->spans = spans;
-        context->trusted_capacity = capacity;
-    }
-    trusted->spans[trusted->count++] =
-	    (struct tokenizer_span){ (uint32_t)begin,
-				     (uint32_t)context->writer->length };
+	}
+	if (end > TOKENIZER_MAXIMUM_TEXT_BYTES) {
+		context->trusted_status = STATUS_UNSUPPORTED;
+		return;
+	}
+	if (trusted->count > 0 &&
+	    trusted->spans[trusted->count - 1u].end == begin) {
+		trusted->spans[trusted->count - 1u].end = (uint32_t)end;
+		return;
+	}
+	if (trusted->count == context->trusted_capacity) {
+		const uint32_t capacity = context->trusted_capacity == 0 ?
+						  FIRST_TRUSTED_SPANS :
+						  context->trusted_capacity *
+							  TRUSTED_SPANS_GROWTH;
+		struct tokenizer_span *const spans =
+			FAULT_POINT(chat_template_memory) ?
+				NULL :
+				realloc(trusted->spans,
+					(size_t)capacity * sizeof(*spans));
+		if (spans == NULL) {
+			context->trusted_status = STATUS_OUT_OF_MEMORY;
+			return;
+		}
+		trusted->spans = spans;
+		context->trusted_capacity = capacity;
+	}
+	trusted->spans[trusted->count++] =
+		(struct tokenizer_span){ (uint32_t)begin, (uint32_t)end };
+}
+
+static void write_template_bytes(struct context *context, const char *text,
+				 size_t length)
+{
+	const size_t begin = context->writer->length;
+	json_write_bytes(context->writer, text, length);
+	trust_bytes(context, begin, context->writer->length);
+}
+
+/* The grounding markers in the bytes written since begin, each a trusted span, left to right and none overlapping
+ * another (encoding.py's _assistant_content, re.finditer's matches); none when the bytes are past the capacity. */
+static void trust_grounding_markers(struct context *context, size_t begin)
+{
+	const struct json_writer *const writer = context->writer;
+	if (context->trusted == NULL || context->is_checking_only ||
+	    writer->length > writer->capacity) {
+		return;
+	}
+	size_t position = begin;
+	while (position < writer->length) {
+		const char *const found = memchr(writer->bytes + position,
+						 GROUNDING_MARKER_FIRST_BYTE,
+						 writer->length - position);
+		if (found == NULL) {
+			return;
+		}
+		position = (size_t)(found - writer->bytes);
+		size_t length = 0;
+		for (size_t marker = 0;
+		     length == 0 && marker < GROUNDING_MARKER_COUNT; marker++) {
+			const size_t marker_length =
+				strlen(grounding_markers[marker]);
+			const bool is_found =
+				marker_length <= writer->length - position &&
+				memcmp(found, grounding_markers[marker],
+				       marker_length) == 0;
+			length = is_found ? marker_length : 0;
+		}
+		trust_bytes(context, position, position + length);
+		position += length > 0 ? length : 1u;
+	}
 }
 
 static void write_text(struct context *context, const char *text)
@@ -208,6 +262,21 @@ static void write_text(struct context *context, const char *text)
 static bool is_kind(struct json_value value, char first)
 {
     return value.text != NULL && value.text[value.begin] == first;
+}
+
+/* A payload value: a string's text as it is, any other value as JSON; in the assistant's text, its grounding
+ * markers trusted. */
+static void write_payload(struct context *context, struct json_value value)
+{
+	const size_t begin = context->writer->length;
+	if (is_kind(value, '"')) {
+		json_write_unescaped(context->writer, value);
+	} else {
+		json_write_canonical(context->writer, &context->scratch, value);
+	}
+	if (context->keeps_grounding) {
+		trust_grounding_markers(context, begin);
+	}
 }
 
 static bool is_truthy(struct context *context, struct json_value value)
@@ -296,18 +365,15 @@ static void write_tools(struct context *context, struct json_value tools)
 /* One DSML parameter: a string as it is, any other value as JSON; key NULL for the fallback parameter. */
 static void write_parameter(struct context *context, const struct json_value *key, struct json_value value)
 {
-    write_text(context, PARAMETER_BEGIN);
-    if (key != NULL) {
-	    json_write_unescaped(context->writer, *key);
-    }
-    write_text(context, key != NULL ? "" : FALLBACK_PARAMETER);
-    write_text(context, is_kind(value, '"') ? "\" string=\"true\">" : "\" string=\"false\">");
-    if (is_kind(value, '"')) {
-	    json_write_unescaped(context->writer, value);
-    } else {
-	    json_write_canonical(context->writer, &context->scratch, value);
-    }
-    write_text(context, PARAMETER_END);
+	write_text(context, PARAMETER_BEGIN);
+	if (key != NULL) {
+		write_payload(context, *key);
+	}
+	write_text(context, key != NULL ? "" : FALLBACK_PARAMETER);
+	write_text(context, is_kind(value, '"') ? "\" string=\"true\">" :
+						  "\" string=\"false\">");
+	write_payload(context, value);
+	write_text(context, PARAMETER_END);
 }
 
 /* A call's arguments as the encoder's encode_arguments_to_dsml writes them: an object, or a string that holds one
@@ -422,7 +488,7 @@ static void write_parts(struct context *context, struct json_value parts, size_t
 		    }
 		    write_text(context, IMAGE_PLACEHOLDER);
 	    } else if (fields[FIELD_TEXT].text != NULL) {
-		    json_write_unescaped(context->writer, fields[FIELD_TEXT]);
+		    write_payload(context, fields[FIELD_TEXT]);
 	    }
     }
 }
@@ -434,7 +500,7 @@ static void write_content(struct context *context, struct json_value content, co
 {
     size_t count = 0;
     if (is_kind(content, '"')) {
-	    json_write_unescaped(context->writer, content);
+	    write_payload(context, content);
     } else if (is_truthy(context, content)) {
         write_parts(context, content, &count);
     } else {
@@ -638,6 +704,7 @@ static void write_entry(struct context *context, uint32_t index)
         }
     } else {
         const bool follows_task = index > 0 && context->entries[index - 1].task != TASK_NONE;
+	context->keeps_grounding = true;
 	if ((options->stable_turns ?
 		     fields[FIELD_REASONING].text != NULL :
 		     options->is_thinking && !follows_task &&
@@ -651,6 +718,7 @@ static void write_entry(struct context *context, uint32_t index)
 		write_calls(context, fields[FIELD_TOOL_CALLS]);
 		keep_call_identifiers(context, fields[FIELD_TOOL_CALLS]);
 	}
+	context->keeps_grounding = false;
 	write_text(context, is_last && options->continues_final_message ?
 				    "" :
 				    END_OF_SENTENCE);

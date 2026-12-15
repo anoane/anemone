@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.13-beta
+# Server profiles for Anemone v0.0.14-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,7 +9,9 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta):
+real axis resolver and argument parser at source `a424ceec35883a3ca7b8998adfc56c79c5fe22dc` (v0.0.14-beta):
+7 of 7 passed (the five arrays without data paths, and the two 1214 arrays of their section with the folder missing;
+the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
 8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
 smokes, at source `6b9e276fe4da6750be46c874e5fb5c0ee2a46871` and with that source's
 arrays, started these three servers plus the optional guard: all 12 health, model-listing
@@ -37,7 +39,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.13-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.14-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -47,9 +49,10 @@ numerical controls when comparing a measurement.
    Both immutable revisions, their selected file inventories and public metadata
    were checked again anonymously; no weight download is implied by that check.
 3. Download into new `sources/official` and `sources/exl3` directories, then run
-   the documented `tools/models/deepseek_v41_flash/model_data.sh` wrapper with a new output directory.
+   the documented `tools/models/deepseek_v41_flash/model_data.sh 1017` wrapper with a new output directory.
    It writes converted `tokenizer.bin`, `original.anemone`, `hybrid/` and
-   `model.exl3map`. The individual tokenizer, pack conversion/verification,
+   `model.exl3map` (checkpoint 1214: `model_data.sh 1214` with its official snapshot alone writes `tokenizer.bin` and
+   `original.anemone` only, into the folder `--model_dir` names). The individual tokenizer, pack conversion/verification,
    hybrid-index and map commands are in the same model-data guide. Budget at
    least 1.3 TB free. Current bounded checks reproduced the tokenizer and hybrid
    index; the original pack has the recorded deterministic slice proof, not a
@@ -84,6 +87,7 @@ service installation or privileged `/opt` copy is required by this example.
 | Original balanced | Original PP5, native PRO, THIN rows 8, DSpark and wide prefill. | Uses `--numerics=exact` but does **not** select strict `--exactness=exact`. Native PRO output depends on its assigned layers. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
 | EXL3 balanced | Four-CMP TP4, BF16 wire, TC-MoE/head/trunk, DSpark and BATCH menu. | A separate weight family. Its shipped-default concurrent mixed identity gate failed; mixed rates are withheld. The separate guard below has narrower positive evidence. |
 | TP4_A4NX balanced | GPU split TP4_A4NX's own defaults: TP4_EXL3's engine on an A4NX map, I8X2 decode operands, relaxed numerics; at 8 sessions it reruns once to BATCH. | Opt-in and lossy against the 2.9 bpw map (golden 435 with FP16 operands: top-1 93.89 %, PPL 1.0996x of exact); no exact recipe. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
+| 1214 balanced (PP5, TP4_FITQ) | Checkpoint 1214 on each split's all-balanced row from `--model_dir` (new in v0.0.14-beta). | PP5: 6 sessions of 1M, its speeds in the README; TP4_FITQ's session count, speeds and the 1214 quality PENDING; TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214. |
 
 These names describe the recorded explicit launch recipes. The two balanced
 commands do not select a four-axis tuple. There is no `--profile=NAME` switch; an
@@ -303,6 +307,52 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --temperature=1 \
   --top_p=1 \
   /opt/anemone/data/tokenizer.bin /opt/anemone/data/a4nx.exl3map
+```
+
+### Checkpoint 1214: PP5 and TP4_FITQ (new in v0.0.14-beta)
+
+DeepSeek-V4.1-Flash-1214 (revision `8108c1f4`, [MODEL_DATA.md](MODEL_DATA.md)) is served from its own data folder:
+`--model_dir` names it (`tokenizer.bin` and `original.anemone`; TP4_FITQ's map `fitq.exl3map`, the 1214 FITQ map, beside
+them). Both commands give no recipe knob: `--concurrency=balanced` names the split's all-balanced row (without the flag
+the row is the same), with the default 1,048,576-token context and as many sessions as fit. The arrays are
+`original_1214` and `fitq_1214` (optional) in [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json). The recipes
+above, their evidence and every measurement on this page are checkpoint 1017's. On 1214, TP4_PRO, TP4_EXL3, TP4_A4NX and
+PP5_A4NX are unqualified: TP4_PRO would load the 1214 pack (the same two files as PP5) but has no 1214 gate or
+measurement, and no EXL3 or A4NX map of 1214 exists. The two arrays passed the parser of the v0.0.13-beta release
+executable (SHA-256 `54a8abaf…`) and of the v0.0.14-beta release executable (SHA-256 `764ccbe3…`) with the folder
+missing: each resolved its split's all-balanced row and stopped at the folder's resolution, before any file, card or
+socket. `original_1214` served the 12 smoke requests (text, Engram, thinking, tool calls, an image, drafted prose, code
+and JSON) on 14 December 2026 on the executable `ec753bc6`, whose code is the release's (it differs from the release
+executable only in its GNU build ID and the two version digits, 22 bytes): 12 of 12 passed, 6 sessions of 1M, ready in
+53.4 s with the page cache warm, every answer the v0.0.13-beta executable's (the tool-call IDs aside, which carry the
+server's start time). TP4_FITQ on the published 1214 hybrid map answered the 11 text requests of the same set on both
+executables (15 December 2026); an image request gets HTTP 500 there, as on every TP split (RELEASE_NOTES.md, Limits of
+v0.0.14-beta). Speeds: README.md; PENDING: the FITQ map's quality.
+
+```sh
+CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
+  --placement=pp5 \
+  --concurrency=balanced \
+  --reasoning_effort=0 \
+  --model_alias=DeepSeek-V4.1-Flash-1214 \
+  --bind_address=127.0.0.1 \
+  --port=8321 \
+  --temperature=1 \
+  --top_p=1 \
+  --model_dir=/opt/anemone/data_1214
+```
+
+```sh
+CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
+  --placement=tp4_fitq \
+  --concurrency=balanced \
+  --reasoning_effort=0 \
+  --model_alias=DeepSeek-V4.1-Flash-1214 \
+  --bind_address=127.0.0.1 \
+  --port=8321 \
+  --temperature=1 \
+  --top_p=1 \
+  --model_dir=/opt/anemone/data_1214
 ```
 
 ### Separate EXL3 prompt-chunk guard
@@ -778,8 +828,10 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta), the release executable runs the same
-check: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
+At source `a424ceec35883a3ca7b8998adfc56c79c5fe22dc` (v0.0.14-beta), the release executable runs the same
+check over the five arrays without data paths and the two 1214 arrays with the folder missing: 7 of 7 passed (the
+runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
+the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
 arrays with their maps). At source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta), the release executable ran it
 too: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard
 arrays with their maps). At source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta), the release executable

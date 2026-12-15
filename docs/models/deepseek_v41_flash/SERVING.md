@@ -75,6 +75,8 @@ DeepSeek-V4.1-Flash's placements and its PRO arithmetic policy; the machine is i
 | `tp2_pp2_pro` | Two-rank expert pairs and a PRO tail | Original | Additional main experimental selector. Requires relaxed/fast numerical admission and compatible cards/programs. |
 | `tp2_single_single_pro` | Two-rank prefix plus single-card companion stages and PRO tail | Original | Additional main experimental selector, with its own geometry gates; not interchangeable with TP4_PRO. |
 
+Checkpoints: since v0.0.14-beta DeepSeek-V4.1-Flash-1214 is served on PP5 (original weights) and TP4_FITQ (a FITQ map encoded from the 1214 pack), from its own data folder (`--model_dir`, [SERVER_PROFILES.md](SERVER_PROFILES.md#checkpoint-1214-pp5-and-tp4_fitq-new-in-v0014-beta)). TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214: TP4_PRO would load the 1214 pack (PP5's `tokenizer.bin` and `original.anemone`) but has no 1214 gate or measurement, and the EXL3 and A4NX maps are 1017's. Every measurement in this manual is checkpoint 1017's unless it names 1214; the 1214 ones are PENDING.
+
 Do not combine an EXL3 map with an original-weight placement. Selecting a placement does not convert weights. The TP paths require generation or serving, DSpark or hybrid speculation, reference local CMP order, native PRO mode, context at least 16,384 and ordinary rows no greater than eight. `load` is not an admitted TP inference command. Context allocation must meet the model's alignment and state gates even where the lexical numeric range is broader.
 
 ### 2.3 Native PRO arithmetic policy
@@ -147,6 +149,14 @@ anemone generate --placement=pp5 --numerics=exact --cmp_order=reference --linear
 Check: `quick_pp5_generate` — accepted by the 6 November 2026 build's resolver/parser; stopped before model/socket/backend I/O. Receipt: examples.json.
 
 
+Checkpoint 1214 (v0.0.14-beta) from its data folder, which holds `tokenizer.bin` and `original.anemone`: the split's all-balanced row, the default 1M context and as many sessions as fit (the measured rows of this section are 1017's; PP5's 1214 rows are in the README and the release notes, TP4_FITQ's and the 1214 quality scores are PENDING):
+
+
+```sh
+anemone serve --placement=pp5 --model_dir=/opt/anemone/data_1214
+```
+
+
 ### 5.3a TP4_A4NX: the A4NX map, several sessions at 1M
 
 The split's own defaults serve as many 1M sessions as fit: a plain serve fits one session on thin steps, asks how many the BATCH set holds before any weight loads, and runs again once with BATCH, on the reference machine at 1M with its fallback knobs (`--wide_rows=1024`, no `--tp_draft_layers=1`, `--prefill_order=3`: 5 sessions, 14 Dec 2026; v0.0.12-beta 4 at 2,048 rows). The map's descriptor must count A4NX matrices; the split is the map's opt-in, so `--exl3_unrated_map` is not given.
@@ -191,6 +201,13 @@ The FITQ map ([MODEL_DATA.md](MODEL_DATA.md): encoded in tree from the original 
 anemone serve --placement=tp4_fitq tokenizer.bin fitq.exl3map
 ```
 
+Checkpoint 1214 (v0.0.14-beta): `--model_dir` takes `fitq.exl3map` from the 1214 data folder, a map encoded from the 1214 pack (`make_virtual_pack.py` refuses a FITQ sidecar whose encode recorded another pack (a sidecar written before v0.0.14-beta records none and is not checked)). Every map and measurement below is checkpoint 1017's; the 1214 map's quality, fit and speeds are PENDING.
+
+
+```sh
+anemone serve --placement=tp4_fitq --model_dir=/opt/anemone/data_1214
+```
+
 On the reference machine (5 Dec 2026, the in-tree t3 map) that serve fits one session of 1M: its step graphs fill
 cards 1 and 3 and their later segments run eager, on a launcher a card (`--tp_parallel_launch`'s, turned on by itself
 there). The map's cards hold 214.45 GB: the 2.9 bpw map's widths and FITQ's FP32 row scales, 375 MiB more than that
@@ -227,7 +244,7 @@ brackets):
 At 1M (one session): a 1,022,973-token prompt prefills at 3,353 tok/s (needle found), decode runs at 10.4 ms a
 token, and Fraser C1 at 220.4 tok/s.
 
-**The public v3 hybrid map** ([mattbelli/ds41-flash-3x80gb](https://github.com/mattbelli/ds41-flash-3x80gb) v3: the
+**The public v3 hybrid map** (checkpoint 1017; [mattbelli/ds41-flash-3x80gb](https://github.com/mattbelli/ds41-flash-3x80gb) v3: the
 original MXFP4 routed experts on layers 9, 24-26, 28 and 29, t3 on 14 layers and t2p5dt3 on 20, from the
 [Mbelli1 FITQ 3.0 bpw](https://huggingface.co/Mbelli1/DeepSeek-V4.1-Flash-1017-FITQ-3.0bpw) checkpoints, made into a
 map with `make_virtual_pack.py --original-layers 9,24-26,28,29`) is larger than the in-tree t3 map. On the reference

@@ -1,6 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Anemone user manual
 
+**Checkpoints (v0.0.14-beta).** Every measurement in this manual (speeds, session counts, fits, quality figures and
+receipts) is checkpoint 1017's (DeepSeek-V4.1-Flash-1017) unless it names checkpoint 1214. v0.0.14-beta serves checkpoint
+1214 on PP5 and TP4_FITQ; PP5's 1214 measurements are in the README and the
+[release notes](../RELEASE_NOTES.md#measured-on-checkpoint-1214), TP4_FITQ's and the 1214 quality scores are PENDING.
+
 The owner recommends running `anemone autotune` once before serving, and again
 after hardware changes. Engine-native preparation copies replicas, tunes load
 and Engram I/O separately and saves a profile that later starts automatically
@@ -519,6 +524,7 @@ Set the two client limits to match the server you actually started:
 | Original balanced | 65536 | 8192 | Matches the published per-slot allocation; no full-context or Pi-session qualification is inferred. |
 | EXL3 balanced or separate guard | 65536 | 8192 | Same client limits; the guard's identity/quality limits remain separate. |
 | Original strict exact | 512 | 128 | One session only; the complete Pi prompt, tool definitions, history and output must fit 512. This is not an agent-session qualification. |
+| Checkpoint 1214 (`original_1214`, `fitq_1214`) | 1048576 | 262144 | The profiles pin no context: each session holds the default 1,048,576 tokens, and prompt plus output must fit it. |
 
 These are per-request/per-slot values. Increasing `contextWindow` in Pi does not
 allocate memory or raise the engine limit. The complete prompt plus output must
@@ -571,7 +577,10 @@ export ANEMONE_API_KEY
 
 Set the template's `apiKey` to `"$ANEMONE_API_KEY"`; Pi resolves it in its own
 process. In Pi, open `/model` and select `Anemone DeepSeek-V4.1-Flash-1017` from the
-`anemone` provider. A static shared session header would collapse independent
+`anemone` provider. For a server of checkpoint 1214 started with its profile
+(`--model_alias=DeepSeek-V4.1-Flash-1214`, [SERVER_PROFILES.md](models/deepseek_v41_flash/SERVER_PROFILES.md#checkpoint-1214-pp5-and-tp4_fitq-new-in-v0014-beta)),
+set the model's `id` to `DeepSeek-V4.1-Flash-1214`, its `name` to `Anemone DeepSeek-V4.1-Flash-1214`, `contextWindow`
+to 1048576 and `maxTokens` to 262144 (the limits table above). A static shared session header would collapse independent
 sessions; use the client's supported per-session identity mechanism when needed.
 
 The template and balanced/exact capacity variants passed the installed Pi 1.3.0
@@ -3071,8 +3080,8 @@ The pinned S numerical smoke compared eight teacher-forced EXL3 rows with the or
 ### 10.1 Teacher-forced logits: `anemone capture`
 
 `anemone capture` measures the head of any split, map and step shape against the golden dataset
-([anoane/anemone-ds41f1017-golden](https://huggingface.co/datasets/anoane/anemone-ds41f1017-golden); a local copy,
-read only). It is `generate`'s whole path (parse, axes as generate's, load, plan, programs, driver, engine, one session)
+([anoane/anemone-ds41f1017-golden](https://huggingface.co/datasets/anoane/anemone-ds41f1017-golden), checkpoint 1017's;
+a local copy, read only; checkpoint 1214's release54 golden (54 cases, 7,969 positions) was made with `tools/golden/make_golden_root.py`; its publication and scores: PENDING). It is `generate`'s whole path (parse, axes as generate's, load, plan, programs, driver, engine, one session)
 whose front end submits each golden case as one forced continuation: the case's prompt as usual, then the golden tokens
 committed in place of the draws. At each landing it reads the full F32 head rows the sampler read, from the cards that
 hold them, checks each row and streams it to disk in the scorer's candidate layout.
@@ -3080,9 +3089,14 @@ hold them, checks each row and streams it to disk in the scorer's candidate layo
 ```sh
 anemone capture --placement=tp4_exl3 --capture_rows=6 \
   --capture_golden=GOLDEN_ROOT --capture_cases=tools/models/deepseek_v41_flash/golden/selections/release54.txt --capture_out=OUT TABLES MAP
-"$PYTHON" tools/golden/golden_capture_score.py GOLDEN_ROOT OUT --output OUT/QUALITY_RECORD.json
-"$PYTHON" tools/golden/golden_capture_score.py GOLDEN_ROOT OUT --compact --output OUT/QUALITY_RECORD_COMPACT.json
+"$PYTHON" tools/golden/golden_capture_score.py GOLDEN_ROOT OUT --descriptor MAP.descriptor.json \
+  --output OUT/QUALITY_RECORD.json
+"$PYTHON" tools/golden/golden_capture_score.py GOLDEN_ROOT OUT --descriptor MAP.descriptor.json --compact \
+  --output OUT/QUALITY_RECORD_COMPACT.json
 ```
+
+A map capture (EXL3, A4NX or FITQ) is scored with the map's descriptor (`MAP.descriptor.json`, written beside the map);
+a capture of the original weights (`TABLES PACK`) takes no `--descriptor`.
 
 - **Options** (`anemone help knobs`): `--capture_golden=ROOT`, `--capture_cases=KEYS` (one `set/id` a line, in run order;
   `tools/golden/golden_cases.py ROOT` lists all), `--capture_out=OUT`, `--capture_rows=R` (1, or 2 to
@@ -3115,6 +3129,11 @@ anemone capture --placement=tp4_exl3 --capture_rows=6 \
   OUT of another plan, a key listed twice and a set or case folder that is a link (nothing is removed through one) are
   refused. The scorer refuses a capture that has not finished every planned case, a case listed twice and a golden
   whose `MANIFEST.json` is not the one captured.
+- **Checkpoint binding (v0.0.14-beta).** `golden_capture_score.py` refuses a capture of another checkpoint's pack: an
+  original-weight capture's pack header SHA-256 must be the golden's (its metadata's `checkpoint`; a golden without
+  one is 1017's), and an EXL3/FITQ map capture needs `--descriptor DESCRIPTOR` (the map's descriptor, whose SHA-256
+  the capture recorded) whose `map.native_pack_header_digest` is the golden's pack header digest
+  ([golden_score.md](../tools/golden_score.md)).
 - **Reduced on the cards: `--capture_store=topk64|scores`.** Instead of writing every row, the cards that hold the
   head's parts reduce each landed row in place after the step (kernel_capture_score: the part's largest logit, its
   sums in double, its top 64 or the reference's tokens' logits) and the host combines the parts in double:

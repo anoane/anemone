@@ -37,9 +37,11 @@ python_tests:
 	$(PYTHON) tools/cli/generate_help_test.py
 	$(PYTHON) tools/golden_score_test.py
 	$(PYTHON) tools/golden/golden_capture_score_test.py
+	$(PYTHON) tools/golden/make_golden_root_test.py
 	$(PYTHON) tools/models/deepseek_v41_flash/convert/make_virtual_pack_test.py
 	$(PYTHON) tools/models/deepseek_v41_flash/convert/fitq_calibration_test.py
 	$(PYTHON) tools/models/deepseek_v41_flash/convert/fitq_allocate_test.py
+	$(PYTHON) tools/models/deepseek_v41_flash/convert/fitq_ldlq_test.py
 	$(PYTHON) -m unittest discover -s tools/models/deepseek_v41_flash/oracle -p 'test_*.py'
 	$(PYTHON) $(CASES)/quality/structural_test.py
 	$(PYTHON) $(CASES)/quality/slot_width_test.py

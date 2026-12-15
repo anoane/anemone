@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Install and serve Anemone v0.0.13-beta
+# Install and serve Anemone v0.0.14-beta
 
 The owner recommends running `anemone autotune` once before serving, and again
 after hardware changes. Engine-native preparation copies replicas, tunes load
@@ -13,7 +13,7 @@ and configuration example on this page is not run in the snapshot test.**
 That test compiles and runs host tests only; it does not load model weights,
 start a model-serving endpoint, install a service or run the HTTP examples below.
 In the v0.0.2-alpha snapshot test, host tests exercised synthetic HTTP fixtures
-inside an isolated network namespace; the v0.0.13-beta reference build runs the
+inside an isolated network namespace; the v0.0.14-beta reference build runs the
 [BUILD.md](BUILD.md) commands directly on the host, where they use loopback.
 The listed serving recipes were checked through the real axis resolver/parser;
 that check does not start a model, allocate its memory or install a service.
@@ -25,9 +25,9 @@ depend on assigned layers. The serve-only prompt-chunk identity result is
 separate from the measured solo golden baseline and has no independent golden
 quality score. The [snapshot record](docs/VALIDATION.md) identifies current packaging
 and the versioned build/source identities; previous measurements retain their dates.
-The v0.0.13-beta release executable is built from source
-`519227b876b268abc206d9ac9838c420af19131d`; [BUILD.md](BUILD.md) records its expected
-SHA256. The v0.0.12-beta executable (source `8b4d8a7`), the v0.0.11-beta executable (source `8c2ea29`), the v0.0.10-beta executable (source `f4d79d1`), the v0.0.9-beta executable (source `587896d`), the v0.0.8-alpha executable (source `e4cd84e`), the v0.0.7-alpha executable (source `440bba1`), the v0.0.6-alpha executable (source `5047a71`), the v0.0.5-alpha executable (source `d208e01`), the v0.0.4-alpha executable (source `6ecf1bb`), the v0.0.3-alpha executable (source `f57d813`), the v0.0.2-alpha `spdx_04`
+The v0.0.14-beta release executable is built from source
+`a424ceec35883a3ca7b8998adfc56c79c5fe22dc`; [BUILD.md](BUILD.md) records its expected
+SHA256. The v0.0.13-beta executable (source `519227b`), the v0.0.12-beta executable (source `8b4d8a7`), the v0.0.11-beta executable (source `8c2ea29`), the v0.0.10-beta executable (source `f4d79d1`), the v0.0.9-beta executable (source `587896d`), the v0.0.8-alpha executable (source `e4cd84e`), the v0.0.7-alpha executable (source `440bba1`), the v0.0.6-alpha executable (source `5047a71`), the v0.0.5-alpha executable (source `d208e01`), the v0.0.4-alpha executable (source `6ecf1bb`), the v0.0.3-alpha executable (source `f57d813`), the v0.0.2-alpha `spdx_04`
 executable (engine/help source `1b0731a36b7482477b96d7a28b27c93e4dd49e3f`) and the
 earlier parser and benchmark receipts retain their own epochs.
 
@@ -43,7 +43,7 @@ After downloading and checking the two pinned snapshots as documented there:
 
 ```sh
 PYTHON=/path/to/model-data-venv/bin/python JOBS=2 \
-  sh tools/models/deepseek_v41_flash/model_data.sh /absolute/sources/official /absolute/sources/exl3 /absolute/new-data
+  sh tools/models/deepseek_v41_flash/model_data.sh 1017 /absolute/sources/official /absolute/sources/exl3 /absolute/new-data
 ```
 
 This runs the existing tokenizer and original-pack converters, verifies the
@@ -53,6 +53,15 @@ no GPU. The original pack is also required for EXL3's non-expert tensors,
 Engram, vision and DSpark. Retain the map's referenced absolute paths, or
 regenerate it after relocation. Use the `.exl3map` suffix: the storage loader
 selects the EXL3 reader by that suffix.
+
+Checkpoint 1214 (v0.0.14-beta, PP5 and TP4_FITQ) takes its official snapshot alone and writes `tokenizer.bin` and
+`original.anemone` into a new folder, which serve's `--model_dir` names: it stops after the pack's check, with no
+hybrid index and no map (no EXL3 map of 1214 exists), and needs about 1.03 TB for sources plus outputs:
+
+```sh
+PYTHON=/path/to/model-data-venv/bin/python JOBS=2 \
+  sh tools/models/deepseek_v41_flash/model_data.sh 1214 /absolute/sources/official-1214 /absolute/new-data-1214
+```
 
 Example layout:
 

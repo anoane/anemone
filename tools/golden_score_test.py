@@ -360,6 +360,59 @@ class GoldenScoreTests(unittest.TestCase):
         with self.assertRaises(OSError):
             SCORE.score(self.golden, self.candidate)
 
+    def test_top5_ties_across_the_fifth_place_and_summary(self):
+        """Ties across the fifth place go to the lowest IDs in both top-5 sets: the golden's top 5 is {0, 1, 2, 3, 4}
+        of the IDs 1-7 tied at 1; position 0's candidate ties IDs 1-4 alone (overlap 1.0, by highest IDs it would be
+        0.4), position 1's ranks the golden's top-1 below seven tied IDs (a miss, overlap 0.8). Both modes, the
+        per-position fields and the summary's count, percent and mean."""
+        tail = [-5] * 72
+        golden = [[9] + [1] * 7 + tail] * 2
+        candidate = [[9, 1, 1, 1, 1, 0, 0, 0] + tail, [0] + [1] * 7 + tail]
+        self.pair(golden, candidate)
+        self.write_compact()
+        expected = dict(top_k=5, positions=2, golden_top1_in_candidate_top5=1,
+                        golden_top1_in_candidate_top5_percent=50.0)
+        for mode, result in (("full", SCORE.score(self.golden, self.candidate)),
+                             ("compact", SCORE.score_compact(self.golden, self.candidate))):
+            with self.subTest(mode=mode):
+                self.assertEqual([row["top5_overlap"] for row in result["per_position"]], [1.0, 0.8])
+                self.assertEqual([row["golden_top1_in_candidate_top5"] for row in result["per_position"]],
+                                 [True, False])
+                self.assertEqual({name: result["top5"][name] for name in expected}, expected)
+                self.assertAlmostEqual(result["top5"]["overlap_mean"], 0.9, places=15)
+
+    def test_confident_flips_threshold_ties_and_summary(self):
+        """Confident flips in both modes: positions 0-2's golden top-1 probability is e^5 / (e^5 + 3) (0.98), position
+        3's e / (e + 3) (0.48). Position 0's candidate prefers another ID (a flip); position 1's ties the golden's
+        token with a higher ID (the lowest ID wins: no flip); position 2's ties it with a lower ID (a flip); position
+        3's differs but is not confident. A threshold equal to the computed probability counts the position (at least,
+        not more than); the next float above it counts none. Thresholds outside (0, 1] are refused."""
+        golden = [[5, 0, 0, 0], [5, 0, 0, 0], [0, 5, 0, 0], [1, 0, 0, 0]]
+        candidate = [[0, 5, 0, 0], [5, 5, 0, 0], [5, 5, 0, 0], [0, 1, 0, 0]]
+        self.pair(golden, candidate)
+        self.write_compact()
+        probability = math.exp(SCORE.log_distribution(np.asarray(golden[0], dtype=np.float64))[0])
+        self.assertEqual(SCORE.DEFAULT_CONFIDENT_PROBABILITY, 0.90)
+        for mode, scorer in (("full", SCORE.score), ("compact", SCORE.score_compact)):
+            with self.subTest(mode=mode):
+                result = scorer(self.golden, self.candidate)
+                self.assertEqual([row["confident"] for row in result["per_position"]], [True, True, True, False])
+                self.assertEqual([row["confident_flip"] for row in result["per_position"]],
+                                 [True, False, True, False])
+                self.assertEqual(result["per_position"][0]["golden_top1_probability"], probability)
+                self.assertEqual({name: result["confident_flips"][name] for name in
+                                  ("threshold_probability", "positions", "confident_positions", "flips")},
+                                 dict(threshold_probability=0.90, positions=4, confident_positions=3, flips=2))
+                self.assertAlmostEqual(result["confident_flips"]["flip_percent"], 200 / 3, places=12)
+                at = scorer(self.golden, self.candidate, confident_probability=probability)["confident_flips"]
+                self.assertEqual((at["confident_positions"], at["flips"]), (3, 2))
+                above = scorer(self.golden, self.candidate,
+                               confident_probability=math.nextafter(probability, 1))["confident_flips"]
+                self.assertEqual((above["confident_positions"], above["flips"], above["flip_percent"]), (0, 0, None))
+                for refused in (0, 1.5, math.nan):
+                    with self.assertRaises(SCORE.ScoreError):
+                        scorer(self.golden, self.candidate, confident_probability=refused)
+
     def test_compact_reference_refuses_damage(self):
         self.compact_pair()
         path = self.write_compact()
