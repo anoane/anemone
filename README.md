@@ -242,7 +242,7 @@ The current recipes use these model sources:
 | Original weights of checkpoint 1214 (PP5, and the native pack a 1214 FITQ map is encoded from) | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | [8108c1f477](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) |
 | Checkpoint 1214's PP5 pack, ready to serve (PP5; Anemone's own, each file's SHA-256 in its `SHA256SUMS`) | [anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5/tree/main) |
 | FITQ routed experts of checkpoint 1214, 3.0 bpw hybrid (TP4_FITQ, R&D, opt-in, lossy; Anemone's own) | [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw/tree/main) |
-| FITQ routed experts of checkpoint 1214, 3.0 bpw, all 40 MoE layers (TP4_FITQ, R&D; Anemone's own) | anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw (coming) | - |
+| FITQ routed experts of checkpoint 1214, 3.0 bpw, all 40 MoE layers (TP4_FITQ, R&D; Anemone's own) | [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw) | [main](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw/tree/main) |
 | Original weights and shared tensors | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) | [1bae0e1088](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) |
 
 EXL3, A4NX and FITQ still require the original pack for shared tensors, vision, DSpark and Engram (the EXL3, A4NX maps
@@ -261,7 +261,7 @@ Choose a complete launch command from [SERVER_PROFILES.md](docs/models/deepseek_
 | TP4_A4NX balanced | Four-CMP TP4 over the 2.2 bpw A4NX map, opt-in and lossy (93.89 % top-1 agreement on the golden corpus); 5 sessions of 1M on BATCH with its fallback knobs. |
 | Original balanced | Original weights over PP5 with native PRO arithmetic. |
 | Original exact | Bounded original PP THIN serial M1: one session, 512 total tokens. |
-| 1214 balanced, PP5 and TP4_FITQ | Checkpoint 1214 (new in v0.0.14-beta) from its own data folder (`--model_dir`) on each split's all-balanced row; PP5's speeds [below](#pp5-on-checkpoint-1214-v0014-beta), TP4_FITQ's and the 1214 quality PENDING. |
+| 1214 balanced, PP5 and TP4_FITQ | Checkpoint 1214 (new in v0.0.14-beta) from its own data folder (`--model_dir`) on each split's all-balanced row; the 1214 quality and both splits' speeds [below](#quality-on-checkpoint-1214-v0014-beta). |
 
 The profile guide explains the 169 serve option spellings of the 6 November parser
 and `--metrics`, marking the rows with current values, with resolved defaults,
@@ -273,20 +273,112 @@ or API key.
 
 ## Measured performance and limits
 
-### Quality on checkpoint 1214 (v0.0.14-beta): PENDING
+### Quality on checkpoint 1214 (v0.0.14-beta)
 
-The scores follow the release; until then each 1214 model card holds its own status:
-[anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5),
+Anemone v0.0.14-beta captured each 1214 recipe as published and Anemone's golden scorer
+(`tools/golden/golden_capture_score.py`) scored the captures against the public golden
+[anoane/anemone-ds41f1214-golden](https://huggingface.co/datasets/anoane/anemone-ds41f1214-golden): greedy generations
+of the exact 1214 model, 435 cases and 66,272 positions, 54,412 of them confident (the original's top-1 probability
+≥ 0.90). KL is taken over the full vocabulary; standard errors come from a bootstrap over cases (2,000 resamples). The
+model cards: [anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5),
 [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw)
-and anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw (coming). Against the 1214 release54 golden (54 cases, full F32
-logits from the exact PP5 route on the 1214 pack; the reference sets and the 435-case and dev-set rows are in
-[GOLDEN_METRICS.md](docs/models/deepseek_v41_flash/results/GOLDEN_METRICS.md#checkpoint-1214-v0014-beta-pending)):
+and [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw).
 
-| Route | KL mean | KL p99 | NLL | ΔNLL | Perplexity | Top-1 | Top-5 | Confident flips (p ≥ 0.90) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PP5 exact (control) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| PP5 balanced (the default) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| TP4_FITQ (the 1214 FITQ map) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| Route (checkpoint 1214) | KL mean / p95 / p99 / share > 1 | NLL / ΔNLL vs the original | Perplexity (original) | Top-1 / top-5 agreement | Confident flips (p ≥ 0.90) |
+| --- | --- | --- | --- | --- | --- |
+| PP5 balanced, original weights (the default) | 0.0079 ± 0.0005 / 0.0370 / 0.1481 / 0.02 % | 0.0911 / +0.0076 ± 0.0007 | 1.0954 (1.0871) | 98.24 % ± 0.10 / 93.19 % (top-1 in top-5: 99.997 %) | 0.013 % (7 / 54,412) |
+| TP4_FITQ, FITQ 3.0 bpw hybrid | 0.0185 ± 0.0011 / 0.0948 / 0.3302 / 0.13 % | 0.1014 / +0.0178 ± 0.0014 | 1.1067 (1.0871) | 97.22 % ± 0.15 / 91.38 % (top-1 in top-5: 99.98 %) | 0.070 % (38 / 54,412) |
+| TP4_FITQ, FITQ 3.0 bpw K3 | 0.0206 ± 0.0012 / 0.1020 / 0.3697 / 0.19 % | 0.1037 / +0.0201 ± 0.0015 | 1.1093 (1.0871) | 97.07 % ± 0.16 / 91.22 % (top-1 in top-5: 99.99 %) | 0.053 % (29 / 54,412) |
+
+### Checkpoint 1214 on the reference machine (v0.0.14-beta, 16 December 2026)
+
+Every setup ran on the reference machine (4 × NVIDIA CMP 170HX 64 GB and 1 × NVIDIA RTX PRO 6000 Blackwell
+Workstation Edition 96 GB, power caps 150 / 150 / 400 / 150 / 150 W). Anemone v0.0.14-beta's release executable
+served the three 1214 recipes ([DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5), [DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw), [DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw)). [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, a vLLM sm80 fork serving the original 1214 weights, was
+built from source and run with its defaults except: the four CMP cards only, `PRIVILEGED=0`, `--max-logprobs=128` for
+scoring and `--cpu-offload-gb=16`. That repository targets 4 × 80 GB: its weights need 286 GiB without the Engram
+tables, more than 4 × 64 GiB holds, so 16 GiB per card stay in host RAM and are read over PCIe; its speed below is a
+64 GB-card result, not its 80 GB one.
+
+A fifth setup, [adrienbrault/deepseek-v4.1-flash-4x-cmp170hx](https://github.com/adrienbrault/deepseek-v4.1-flash-4x-cmp170hx) `54dbfc3` with [AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ-3.0bpw](https://huggingface.co/AdrienBrault/DeepSeek-V4.1-Flash-1214-FITQ-3.0bpw) `b916952`, was not measured: its serving configuration states `reproduction_complete: false`, the public
+model preparation still assembles the 1017 checkpoint with an A4NX pack, the export of its 1214 mix (10 MXFP4 + 30
+FITQ 3.0 layers) is not published, the quant is one 472 GB file, and the repository requires 3 × 80 + 1 × 64 GiB.
+
+**Quality**, on the public golden [anoane/anemone-ds41f1214-golden](https://huggingface.co/datasets/anoane/anemone-ds41f1214-golden) (435 cases, 66,272 positions, 54,412 of them confident; teacher-forced on
+the golden's token ids). One scorer reads the same record from every engine: per position the candidate's top 128
+tokens with their log probabilities and the log probability of the golden token (Anemone: from full-vocabulary
+captures; vLLM: `prompt_logprobs=128`). KL is taken over the golden's top-64 tokens the record holds (63.6 of 64 on
+average) plus one bin for the rest, a lower bound of the full-vocabulary KL; on the Anemone rows it reproduces the
+full-vocabulary values above within 0.2 % (PP5 0.007865 vs 0.007871). NLL, perplexity, top-1, top-5 and confident
+flips are exact. Standard errors are clustered by case.
+
+| Setup | KL mean ± se / p95 / p99 / share > 1 | NLL / ΔNLL vs the original | Perplexity (original) | Top-1 / top-5 agreement | Confident flips (p ≥ 0.90) |
+| --- | --- | --- | --- | --- | --- |
+| Anemone PP5 balanced, original weights | 0.0079 ± 0.0005 / 0.0370 / 0.1475 / 0.02 % | 0.0911 / +0.0076 ± 0.0007 | 1.0954 (1.0871) | 98.24 % ± 0.10 / 93.19 % (top-1 in top-5: 99.997 %) | 0.013 % (7 / 54,412) |
+| Anemone TP4_FITQ, FITQ 3.0 bpw hybrid | 0.0185 ± 0.0011 / 0.0948 / 0.3302 / 0.13 % | 0.1014 / +0.0178 ± 0.0013 | 1.1067 (1.0871) | 97.22 % ± 0.15 / 91.38 % (top-1 in top-5: 99.983 %) | 0.070 % (38 / 54,412) |
+| Anemone TP4_FITQ, FITQ 3.0 bpw K3 | 0.0206 ± 0.0012 / 0.1019 / 0.3685 / 0.19 % | 0.1037 / +0.0201 ± 0.0015 | 1.1093 (1.0871) | 97.07 % ± 0.16 / 91.22 % (top-1 in top-5: 99.988 %) | 0.053 % (29 / 54,412) |
+| vLLM sm80 fork [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, original weights | 0.0068 ± 0.0004 / 0.0314 / 0.1206 / 0.02 % | 0.0908 / +0.0073 ± 0.0006 | 1.0951 (1.0871) | 98.27 % ± 0.10 / 93.33 % (top-1 in top-5: 100.000 %) | 0.015 % (8 / 54,412) |
+
+**Speed.** One client for every engine (the MIA and Fraser benches of Anemone's serving baseline), streamed, every
+request at temperature 0 with thinking disabled (the servers' own defaults, T=1 top_p=1 on Anemone, are overridden
+by each request). The number in brackets after each setup is its settings note below: the exact serve command, the
+axes and the fit. Parallel streams are sent at the same moment and run at the same time (each stream holds its own
+session); aggregate = all completion tokens / wall time from the first request to the last token, prefill
+included.
+
+- **MIA**: the pinned MiaAI-Lab `bench_decode.py` (6278ecb): structured, code and prose prompts, 400-token cap,
+  warmed; 1 stream: median of 5 runs; N streams: median of 3 runs of N at once. Decode tok/s counts after the first
+  token; the code prompt's answer ends after about 50 tokens. DSpark accepted tokens a step: the engine's draft
+  counters over the 1-stream runs.
+- **Fraser**: one fixed code prompt of 2,677 tokens after a fresh `[LocalMaxxing cache-bust nonce: N]` line, top_p
+  1, 2,048 tokens, every stream checked to return all 2,048 (none truncated). Cold: fresh nonces, so no prefix can
+  hit (5 rounds at 1 stream, 3 rounds of N at once); per-stream prefill tok/s = prompt tokens / first-token time,
+  aggregate prefill = all prompt tokens / time to the last stream's first token. Warm: one more round re-sending the
+  last cold round's requests unchanged (the same nonces), so the prompt is in the server's prefix cache; cached
+  tokens as the server reports them. At 1,048,576 tokens v0.0.14-beta reports the hit but its first token takes
+  about as long as cold; at 65,536 tokens the hit answers in 0.04 to 0.09 s.
+- **50K cold prefill**: 50,000 tokens of War and Peace after a fresh nonce, 1 output token; median of 3 after a
+  discarded run. **128K context**: a fresh-nonce prompt of 129,024 tokens, then 256 tokens; first token and decode.
+- **Context**: Anemone serves 1,048,576 tokens a session. The 65,536-token rows are a benchmark setting only, to
+  show the aggregate of many parallel streams: the bench needs about 4,800 tokens a session (Fraser's 2,677-token
+  prompt + 2,048 tokens; MIA under 1,000), so 8,192 is the smallest power of two that runs it untruncated.
+
+*1 stream, 1,048,576-token context*
+
+| Setup (settings) | Context tokens; sessions served; **parallel streams** | MIA decode tok/s: structured / code / prose | MIA first token (s) | DSpark accepted tokens a step | Fraser decode tok/s | Fraser cold first token (s); prefill tok/s | Fraser warm first token (s); cached tokens | 50K cold prefill tok/s (time) | 128K context: first token, prefill tok/s; decode tok/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Anemone PP5 balanced, original weights [1] | 1,048,576; 6 served; 1 | 250.2 / 183.8 / 121.3 | 0.02 / 0.02 / 0.02 | 4.96 / 3.64 / 1.80 | 176.1 | 1.34; 1,999 | 1.34; 2,672 | 4,359 (11.48 s) | 28.5 s, 4,526; 94.5 |
+| Anemone TP4_FITQ, FITQ 3.0 bpw hybrid [2] | 1,048,576; 1 served; 1 | 387.1 / 371.9 / 186.7 | 0.01 / 0.02 / 0.01 | 4.96 / 4.88 / 1.97 | 285.3 | 1.98; 1,351 | 1.98; 2,672 | 2,869 (17.43 s) | 43.4 s, 2,974; 121.4 |
+| Anemone TP4_FITQ, FITQ 3.0 bpw K3 [3] | 1,048,576; 1 served; 1 | 403.9 / 344.3 / 211.9 | 0.01 / 0.01 / 0.01 | 4.96 / 4.22 / 2.24 | 289.2 | 1.89; 1,418 | 1.88; 2,674 | 2,886 (17.33 s) | 43.3 s, 2,982; 127.1 |
+| vLLM sm80 fork [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, original weights [4] | 1,048,576; 3.60 (vLLM's KV pool); 1 | 28.0 / 17.8 / 11.0 | 0.82 / 1.04 / 0.87 | 4.97 / 3.73 / 1.75 | 17.0 | 4.10; 652 | not run | not run | not run |
+
+*Maximum parallel streams, 1,048,576-token context* (all the 1M sessions that fit, each stream its own session)
+
+| Setup (settings) | Context tokens; sessions served; **parallel streams** | MIA aggregate tok/s: structured / code / prose | MIA per stream tok/s | MIA first token (s) | Fraser aggregate tok/s | Fraser per stream decode tok/s | Fraser cold first token median / max (s); aggregate prefill tok/s | Fraser warm first token (s); cached tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Anemone PP5 balanced, original weights [1] | 1,048,576; 6 served; **6** | 827.6 / 491.1 / 397.4 | 141.7 / 89.9 / 66.8 | 0.08 / 0.05 / 0.05 | 455.9 | 97.2 | 5.61 / 5.74; 2,803 | 4.80; 2,673 |
+| Anemone TP4_FITQ, FITQ 3.0 bpw hybrid [2] | 1,048,576; 1 served; 1 | the 1-stream row above: one session of 1,048,576 tokens fits, so 1 stream is the maximum | | | | | |
+| Anemone TP4_FITQ, FITQ 3.0 bpw K3 [3] | 1,048,576; 1 served; 1 | the 1-stream row above: one session of 1,048,576 tokens fits, so 1 stream is the maximum | | | | | |
+| vLLM sm80 fork [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, original weights [4] | not run | | | | | | | |
+
+*Maximum parallel streams, 65,536-token context* (benchmark setting: all the 64K sessions that fit)
+
+| Setup (settings) | Context tokens; sessions served; **parallel streams** | MIA aggregate tok/s: structured / code / prose | MIA per stream tok/s | MIA first token (s) | Fraser aggregate tok/s | Fraser per stream decode tok/s | Fraser cold first token median / max (s); aggregate prefill tok/s | Fraser warm first token (s); cached tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Anemone PP5 balanced, original weights [5] | 65,536; 31 served; **31** | 831.4 / 517.0 / 391.1 | 27.1 / 17.5 / 12.7 | 0.05 / 0.08 / 0.08 | 463.4 | 18.4 | 23.79 / 24.12; 3,460 | 0.09; 2,674 |
+| Anemone TP4_FITQ, FITQ 3.0 bpw hybrid [6] | 65,536; 6 served; **6** | 816.4 / 637.8 / 452.8 | 138.1 / 118.1 / 76.0 | 0.05 / 0.05 / 0.05 | 393.1 | 93.7 | 9.11 / 9.41; 1,713 | 0.05; 2,674 |
+| Anemone TP4_FITQ, FITQ 3.0 bpw K3 [7] | 65,536; 7 served; **7** | 948.1 / 764.4 / 533.3 | 137.5 / 122.1 / 76.9 | 0.05 / 0.05 / 0.05 | 408.6 | 87.3 | 10.64 / 10.98; 1,713 | 0.05; 2,674 |
+| vLLM sm80 fork [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, original weights [4] | not run | | | | | | | |
+
+Settings notes:
+
+1. Anemone v0.0.14-beta release executable (SHA-256 `764ccbe3...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=pp5 --numerics=exact --cmp_order=reference --linear_order=1 --linear_profile=0 --pro_emulation=0 --card_order=0,1,3,4,2 '--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4' --wide_rows=1024 --rows=8 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --step_graphs=1 --speculative=2 --draft=dspark --draft_block=5 --draft_positions=5 --card_memory_kept_free_mib=0 --reasoning_effort=75 --context_tokens=1048576 --generated_tokens=1048576 --session_slots=6 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 DATA/tokenizer.bin DATA/original.anemone`; `DATA` = the 1214 data folder with the files of [anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5). Axes `gpu_split=pp5 tuple=balanced/balanced/balanced/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`. Fit at startup: 6 session(s) of 1,048,576 tokens; served 6.
+2. Anemone v0.0.14-beta release executable (SHA-256 `764ccbe3...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/balanced/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--tp_wire_bf16=1`, `--rows=8`, `--prefill_cone=1`, `--pipeline_steps=2`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--draft_learned_acceptance=0`, `--draft_session_acceptance=0`, `--draft_base_us=12700`, `--draft_tail_us=2200`, `--draft_row_us=2700`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--tp_parallel_launch=2`. Startup: "session slots: the axes' --wide_rows=2048 dropped to --wide_rows=512 to fit 1048576 tokens". Startup: "concurrency=balanced: 1 session(s) fit with thin steps; BATCH holds 0 (its fit oracle, 0 at --wide_rows=2048; with its fallback knobs 0, 0 at --wide_rows=2048), under its floor of 2: thin steps, no rerun". Fit at startup: 1 session(s) of 1,048,576 tokens; served 1.
+3. Anemone v0.0.14-beta release executable (SHA-256 `764ccbe3...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/balanced/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--tp_wire_bf16=1`, `--rows=8`, `--prefill_cone=1`, `--pipeline_steps=2`, `--step_graphs=1`, `--speculative=2`, `--draft_positions=5`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--draft_learned_acceptance=0`, `--draft_session_acceptance=0`, `--draft_base_us=12700`, `--draft_tail_us=2200`, `--draft_row_us=2700`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--tp_parallel_launch=2`. Startup: "session slots: the axes' --wide_rows=2048 dropped to --wide_rows=512 to fit 1048576 tokens". Startup: "concurrency=balanced: 1 session(s) fit with thin steps; BATCH holds 0 (its fit oracle, 0 at --wide_rows=2048; with its fallback knobs 0, 0 at --wide_rows=2048), under its floor of 2: thin steps, no rerun". Fit at startup: 1 session(s) of 1,048,576 tokens; served 1.
+4. [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9` built from source (base image `ghcr.io/canoziia/vllm-sm80@sha256:048c1bfe...`), its `.env` defaults except: the four CMP cards only (`GPU_DEVICES=0,1,3,4`), `PRIVILEGED=0`, `EXTRA_ARGS=--cpu-offload-gb=16 --max-logprobs=128`; TP4, `MAX_MODEL_LEN=1048576`, `MAX_NUM_SEQS=20`, host KV on (`HOST_KV=1`, `RAM_TIER_GIB=48`), DSpark speculation (5 tokens, adaptive verification), prefix caching on. vLLM's own fit: KV pool of 3,775,779 tokens, 3.60 concurrent requests of 1,048,576 tokens. Run once on 16 December 2026 (before the parallel runs below); not rerun.
+5. Anemone v0.0.14-beta release executable (SHA-256 `764ccbe3...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=pp5 --numerics=exact --cmp_order=reference --linear_order=1 --linear_profile=0 --pro_emulation=0 --card_order=0,1,3,4,2 '--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4' --wide_rows=1024 --rows=8 --full_steps=1 --prefill_cone=1 --chunks_in_flight=1 --step_graphs=1 --speculative=2 --draft=dspark --draft_block=5 --draft_positions=5 --card_memory_kept_free_mib=0 --reasoning_effort=75 --context_tokens=65536 --generated_tokens=65536 --session_slots=max --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 DATA/tokenizer.bin DATA/original.anemone`; `DATA` = the 1214 data folder with the files of [anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5). Axes `gpu_split=pp5 tuple=balanced/balanced/balanced/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--draft_session_acceptance=6`, `--pipeline_order=diagonal`, `--pipeline_arrival=front`, `--prefill_prompt_chunks=1`. Fit at startup: 31 session(s) of 65,536 tokens; served 31.
+6. Anemone v0.0.14-beta release executable (SHA-256 `764ccbe3...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --context_tokens=65536 --generated_tokens=65536 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/multiple/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`. Startup: "concurrency=balanced: 3 session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's set, with its fallback knobs (the set alone holds fewer)) steps them together: the command runs again with it, to serve as many as BATCH fits (at least 3; its fit oracle: 0, 0 at --wide_rows=2048; with its fallback knobs 6, 1 at --wide_rows=2048)". Startup: "concurrency=balanced: BATCH serves 6 sessions (its floor 3: the first run's sessions, at least 2)". Fit at startup: 6 session(s) of 65,536 tokens; served 6.
+7. Anemone v0.0.14-beta release executable (SHA-256 `764ccbe3...`), CUDA_DEVICE_ORDER=PCI_BUS_ID, `anemone serve --placement=tp4_fitq --context_tokens=65536 --generated_tokens=65536 --model_alias=anemone --bind_address=127.0.0.1 --metrics=1 --temperature=1 --top_p=1 FRONT_END MAP`; `FRONT_END` = Anemone's front-end tables file (`front_end.tables`, 2,979,103 bytes); `MAP` = the `fitq.exl3map` of [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw). Axes `gpu_split=tp4_fitq tuple=balanced/balanced/multiple/balanced` (tuple = category / exactness / concurrency / focus); knobs set by the axes: `--numerics=relaxed`, `--cmp_order=reference`, `--tp_wire_bf16=1`, `--rows=8`, `--wide_rows=1024`, `--full_steps=1`, `--prefill_cone=1`, `--chunks_in_flight=1`, `--pipeline_steps=1`, `--step_graphs=1`, `--exl3_tc_moe=1`, `--tp_head_mma=1`, `--tp_trunk_mma=1`, `--tp_ordered_wide=1`, `--tp_head_shards=1`, `--tp_head_stream=1`, `--tp_draft_shards=1`, `--speculative=2`, `--draft_block=5`, `--draft_positions=5`, `--draft_learned_acceptance=1`, `--draft_base_us=13000`, `--draft_tail_us=0`, `--draft_row_us=1200`, `--tp_split_least_rows=512`, `--card_memory_kept_free_mib=0`, `--batch_rows=8,8,12,12,16,24,32,48`, `--batch_verifiers=1,2,2,4,4,4,8,8`, `--batch_wide_head=1`, `--batch_draft_rows=1`, `--draft_session_acceptance=0`, `--batch_plan_ties=0`, `--exl3_tc_product_blocks=0`, `--tp_decode_round_once=0`, `--official_hc_rows=0`, `--tp_parallel_launch=2`, `--prefill_first=1`, `--prefill_decode_rows=1024`, `--prefill_decode_rounds=1`, `--prefill_decode_waiters=0`, `--prefill_order=3`. Startup: "concurrency=balanced: 3 session(s) fit with thin steps, which serve them one at a time; BATCH (concurrency=multiple's set, with its fallback knobs (the set alone holds fewer)) steps them together: the command runs again with it, to serve as many as BATCH fits (at least 3; its fit oracle: 1, 0 at --wide_rows=2048; with its fallback knobs 7, 2 at --wide_rows=2048)". Startup: "concurrency=balanced: BATCH serves 7 sessions (its floor 3: the first run's sessions, at least 2)". Fit at startup: 7 session(s) of 65,536 tokens; served 7.
 
 ### PP5 on checkpoint 1214 (v0.0.14-beta)
 
@@ -302,7 +394,7 @@ texts equal v0.0.13-beta's, 8 of 8 each. The full tables and their method are in
 | Original PP5 on 1214, 6 sessions of 1M (the default) | v0.0.14-beta (v0.0.13-beta) |
 | --- | ---: |
 | One stream, structured / code / prose (tok/s) | 250.3 / 183.3 / 121.1 (250.5 / 183.6 / 121.2) |
-| Four streams, all: structured / code / prose (tok/s) | 823.5 / 467.1 / 391.2 (822.8 / 467.6 / 394.2) |
+| Four streams at once, in parallel (4 of the 6 sessions): structured / code / prose (tok/s) | 823.5 / 467.1 / 391.2 (822.8 / 467.6 / 394.2) |
 | 1M fill (1,046,528 tokens): first token (s) | 284.0 (283.9) |
 | Decode after the 1M fill (tok/s) | 89.7 (89.8) |
 | Four 1M prompts at once: prefill together; decode in all (tok/s) | 3,681; 131.9 (not run) |
@@ -310,7 +402,7 @@ texts equal v0.0.13-beta's, 8 of 8 each. The full tables and their method are in
 
 On checkpoint 1017 one stream decodes 247.9 / 190.6 / 129.6 tok/s (v0.0.12-beta, below). 1214 runs at 1017's step
 rate; its code and prose run slower because 1214 accepts fewer drafts a step (prose 1.80 against 2.04): the DSpark
-head and its draft policy were tuned on 1017. TP4_FITQ's 1214 speeds are PENDING.
+head and its draft policy were tuned on 1017. TP4_FITQ's 1214 speeds are [above](#checkpoint-1214-on-the-reference-machine-v0014-beta-16-december-2026).
 
 ### TP4_FITQ on v0.0.13-beta
 
@@ -331,8 +423,8 @@ PRO excluded):
 | --- | ---: | ---: | ---: |
 | One stream, structured / code / prose (tok/s) | 384.5 / 296.3 / 196.0 (383.2 / 297.0 / 196.1) | 385.0 / 296.1 / 204.3 (384.1 / 296.4 / 204.0) | 364.4 / 279.6 / 179.2 |
 | One stream, first token, structured / code / prose (ms) | 12 / 15 / 15 (12 / 15 / 14) | 12 / 15 / 15 (12 / 15 / 15) | 128 / 108 / 111 |
-| Four streams, all: structured / code / prose (tok/s) | 380.5 / 275.8 / 194.9 (379.5 / 275.1 / 194.5) | 381.1 / 275.7 / 203.1 (380.3 / 275.5 / 202.7) | 671.9 / 300.8 / 357.5 |
-| Eight streams, all: structured / code / prose (tok/s) | 380.1 / 276.2 / 194.9 (379.4 / 276.9 / 194.7) | 380.4 / 275.5 / 203.0 (379.7 / 275.6 / 202.6) | 678.3 / 347.8 / 336.3 |
+| Four streams sent at once (Anemone: its 1 session serves them one after the other; vLLM: in parallel): structured / code / prose (tok/s) | 380.5 / 275.8 / 194.9 (379.5 / 275.1 / 194.5) | 381.1 / 275.7 / 203.1 (380.3 / 275.5 / 202.7) | 671.9 / 300.8 / 357.5 |
+| Eight streams sent at once (Anemone: one after the other; vLLM: in parallel): structured / code / prose (tok/s) | 380.1 / 276.2 / 194.9 (379.4 / 276.9 / 194.7) | 380.4 / 275.5 / 203.0 (379.7 / 275.6 / 202.6) | 678.3 / 347.8 / 336.3 |
 | 50K cold prefill (tok/s) | 2,863 (3,359) | 2,870 (3,360) | 4,276 |
 | 1M fill (1,046,556 tokens): first token (s) | 367.5 (151.3 at 522,240 tokens) | 366.6 (151.2 at 522,240 tokens) | 696.9 |
 | Decode after the fill (tok/s) | 114.2 (120.4 at 522,240 tokens) | 105.5 (131.4 at 522,240 tokens) | 50.1 |
