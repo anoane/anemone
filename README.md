@@ -284,6 +284,8 @@ model cards: [anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.c
 [anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw)
 and [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw).
 
+Hardware: the PP5 row ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W.
+
 | Route (checkpoint 1214) | KL mean / p95 / p99 / share > 1 | NLL / ΔNLL vs the original | Perplexity (original) | Top-1 / top-5 agreement | Confident flips (p ≥ 0.90) |
 | --- | --- | --- | --- | --- | --- |
 | PP5 balanced, original weights (the default) | 0.0079 ± 0.0005 / 0.0370 / 0.1481 / 0.02 % | 0.0911 / +0.0076 ± 0.0007 | 1.0954 (1.0871) | 98.24 % ± 0.10 / 93.19 % (top-1 in top-5: 99.997 %) | 0.013 % (7 / 54,412) |
@@ -292,8 +294,8 @@ and [anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoa
 
 ### Checkpoint 1214 on the reference machine (v0.0.14-beta, 16 December 2026)
 
-Every setup ran on the reference machine (4 × NVIDIA CMP 170HX 64 GB and 1 × NVIDIA RTX PRO 6000 Blackwell
-Workstation Edition 96 GB, power caps 150 / 150 / 400 / 150 / 150 W). Anemone v0.0.14-beta's release executable
+Every setup ran on the reference machine: PP5 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; TP4_FITQ and the vLLM sm80 fork on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W
+(the RTX PRO 6000 not used). Anemone v0.0.14-beta's release executable
 served the three 1214 recipes ([DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5), [DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw), [DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw)). [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, a vLLM sm80 fork serving the original 1214 weights, was
 built from source and run with its defaults except: the four CMP cards only, `PRIVILEGED=0`, `--max-logprobs=128` for
 scoring and `--cpu-offload-gb=16`. That repository targets 4 × 80 GB: its weights need 286 GiB without the Engram
@@ -311,6 +313,8 @@ captures; vLLM: `prompt_logprobs=128`). KL is taken over the golden's top-64 tok
 average) plus one bin for the rest, a lower bound of the full-vocabulary KL; on the Anemone rows it reproduces the
 full-vocabulary values above within 0.2 % (PP5 0.007865 vs 0.007871). NLL, perplexity, top-1, top-5 and confident
 flips are exact. Standard errors are clustered by case.
+
+Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the vLLM sm80 fork row on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
 
 | Setup | KL mean ± se / p95 / p99 / share > 1 | NLL / ΔNLL vs the original | Perplexity (original) | Top-1 / top-5 agreement | Confident flips (p ≥ 0.90) |
 | --- | --- | --- | --- | --- | --- |
@@ -345,6 +349,8 @@ included.
 
 *1 stream, 1,048,576-token context*
 
+Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the vLLM sm80 fork row on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
+
 | Setup (settings) | Context tokens; sessions served; **parallel streams** | MIA decode tok/s: structured / code / prose | MIA first token (s) | DSpark accepted tokens a step | Fraser decode tok/s | Fraser cold first token (s); prefill tok/s | Fraser warm first token (s); cached tokens | 50K cold prefill tok/s (time) | 128K context: first token, prefill tok/s; decode tok/s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Anemone PP5 balanced, original weights [1] | 1,048,576; 6 served; 1 | 250.2 / 183.8 / 121.3 | 0.02 / 0.02 / 0.02 | 4.96 / 3.64 / 1.80 | 176.1 | 1.34; 1,999 | 1.34; 2,672 | 4,359 (11.48 s) | 28.5 s, 4,526; 94.5 |
@@ -354,6 +360,8 @@ included.
 
 *Maximum parallel streams, 1,048,576-token context* (all the 1M sessions that fit, each stream its own session)
 
+Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the vLLM sm80 fork row on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
+
 | Setup (settings) | Context tokens; sessions served; **parallel streams** | MIA aggregate tok/s: structured / code / prose | MIA per stream tok/s | MIA first token (s) | Fraser aggregate tok/s | Fraser per stream decode tok/s | Fraser cold first token median / max (s); aggregate prefill tok/s | Fraser warm first token (s); cached tokens |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Anemone PP5 balanced, original weights [1] | 1,048,576; 6 served; **6** | 827.6 / 491.1 / 397.4 | 141.7 / 89.9 / 66.8 | 0.08 / 0.05 / 0.05 | 455.9 | 97.2 | 5.61 / 5.74; 2,803 | 4.80; 2,673 |
@@ -362,6 +370,8 @@ included.
 | vLLM sm80 fork [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, original weights [4] | not run | | | | | | | |
 
 *Maximum parallel streams, 65,536-token context* (benchmark setting: all the 64K sessions that fit)
+
+Hardware: the Anemone PP5 rows ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the Anemone TP4_FITQ rows on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; the vLLM sm80 fork row on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W (TP4; the RTX PRO 6000 not used).
 
 | Setup (settings) | Context tokens; sessions served; **parallel streams** | MIA aggregate tok/s: structured / code / prose | MIA per stream tok/s | MIA first token (s) | Fraser aggregate tok/s | Fraser per stream decode tok/s | Fraser cold first token median / max (s); aggregate prefill tok/s | Fraser warm first token (s); cached tokens |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -391,6 +401,8 @@ differs from the release executable only in its GNU build ID and the two version
 texts equal v0.0.13-beta's, 8 of 8 each. The full tables and their method are in
 [RELEASE_NOTES.md](RELEASE_NOTES.md#measured-on-checkpoint-1214).
 
+Hardware: 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W.
+
 | Original PP5 on 1214, 6 sessions of 1M (the default) | v0.0.14-beta (v0.0.13-beta) |
 | --- | ---: |
 | One stream, structured / code / prose (tok/s) | 250.3 / 183.3 / 121.1 (250.5 / 183.6 / 121.2) |
@@ -418,6 +430,8 @@ TP4_FITQ: the published model and the v3 map, each at its default static 1M fit 
 v0.0.12-beta's executable at its own fit (one session of 524,288 tokens, `--wide_rows=1024`) in brackets; the last
 column is vLLM on the v3 weights and the same four CMPs ([SERVING.md](docs/models/deepseek_v41_flash/SERVING.md#53b-tp4_fitq-a-fitq-map-rd);
 PRO excluded):
+
+Hardware: 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W, for Anemone and for vLLM (the RTX PRO 6000 not used).
 
 | TP4_FITQ, 1 session of 1M | Anemone, the published model | Anemone, v3 | vLLM 0.35.0, v3 weights, 1M (12-13 Dec 2026) |
 | --- | ---: | ---: | ---: |
