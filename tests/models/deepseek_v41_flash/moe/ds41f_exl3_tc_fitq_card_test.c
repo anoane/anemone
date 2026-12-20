@@ -36,6 +36,10 @@
  *     shared_suh lines of the default forms. Each call's
  *     operand rows are the TP load's resolution of the words (exl3_tc_suh_rows_shared): before the suh are shared, at
  *     a width's first row count, the per-expert words resolve to the per-pair calls (IDENTITY per_expert_suh).
+ *   - then, each width, the decode and prefill cases again at FITQ's rot_in 1024 (exl3_tc_entries.input_rotation
+ *     EXL3_FITQ_WIDE_ROTATION, the wide modules' operands): the model's H1024 on the gate and up inputs, every gate and
+ *     up of one suh, as a FITQ layer's; the decode's lane stream also with the spread shared rows and lean items (the
+ *     fragment order's rows bit for bit) and as TP4_FITQ serves it (EXL3_TC_LEAN_P2_TABLE2, within the model's bounds).
  * It needs a CMP card free (gpu_run).
  */
 #include <inttypes.h>
@@ -118,6 +122,11 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define LANE_STREAM_POINTER_PASSES 2u
 #define LANE_STREAM_LEAN_ITEMS 3u
 #define LANE_STREAM_ACTIVATE_AHEAD 4u
+/* the wide rotation's, every gate and up of one suh: the spread shared rows with lean items, and the served forms */
+#define LANE_STREAM_SHARED 5u
+#define LANE_STREAM_SERVED 6u
+#define WIDE_STREAM_VARIANTS 7u
+#define SHARED_SUH_STREAM 11u /* the one suh's signs */
 #define TURN_NAME_BYTES 64u
 #define TIMING_WIDTH_BASE 10 /* CARD_TEST_TIMING_WIDTH's digits */
 /* bounds of a call's rows against the model: the largest difference over the largest magnitude, the rms relative;
@@ -128,21 +137,23 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define MOST_RMS_ONE_PLANE 0.1
 
 static const uint32_t widths[] = { EXL3_K2, EXL3_K2_5, EXL3_K3 };
+/* the gate and up matrices' input rotation of the cases that run: 0 (H128) or EXL3_FITQ_WIDE_ROTATION */
+static uint32_t gate_up_rotation;
 /* the decode calls: FP16, I8X2 in the fragment k order, the natural one and lane tiles, I8, and lane tiles with the
  * combine a warp a route (--exl3_tc_group_combine=0, the _w entries: the fragment order's rows bit for bit) */
 static const struct exl3_tc_entries tc_calls[] = {
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_NATURAL_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0,
-	  0u, 0u, 0u },
+	  0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0,
-	  0u, 0u, 1u }
+	  0u, 0u, 1u, 0u }
 };
 static const char *const order_names[EXL3_TC_K_ORDERS] = {
 	"fragment", "natural", "lane_tiles", "lane_stream"
@@ -190,8 +201,13 @@ static void matrix_fill(unsigned char *stored, uint64_t inputs,
 		memcpy(stored + WORD_BYTES * word, &bits, WORD_BYTES);
 	}
 	for (uint64_t value = 0; value < inputs + outputs; value++) {
+		const bool shared = gate_up_rotation != 0 && value < inputs &&
+				    inputs == HIDDEN;
 		const uint16_t sign =
-			test_linear_hash(stream ^ SIGN_SALT, value) & 1u ?
+			test_linear_hash((shared ? SHARED_SUH_STREAM : stream) ^
+						 SIGN_SALT,
+					 value) &
+					1u ?
 				HALF_MINUS_ONE :
 				HALF_PLUS_ONE;
 		memcpy(stored + trellis + HALF_BYTES * value, &sign,
@@ -300,14 +316,14 @@ static void set_free(struct host_set *set)
 	memset(set, 0, sizeof(*set));
 }
 
-/* H128 (Sylvester order, 1 / sqrt(128)) over each block of 128 */
-static void hadamard_blocks(double *values, uint32_t count)
+/* the Hadamard transform of `transform` values (Sylvester order, 1 / sqrt(transform)) over each block of them */
+static void hadamard_blocks(double *values, uint32_t count, uint32_t transform)
 {
-	const double norm = 1.0 / test_square_root((double)TRANSFORM);
-	for (uint32_t block = 0; block < count; block += TRANSFORM) {
+	const double norm = 1.0 / test_square_root((double)transform);
+	for (uint32_t block = 0; block < count; block += transform) {
 		double *const at = values + block;
-		for (uint32_t span = 1; span < TRANSFORM; span *= BUTTERFLY)
-			for (uint32_t first = 0; first < TRANSFORM;
+		for (uint32_t span = 1; span < transform; span *= BUTTERFLY)
+			for (uint32_t first = 0; first < transform;
 			     first += BUTTERFLY * span)
 				for (uint32_t index = first;
 				     index < first + span; index++) {
@@ -316,12 +332,13 @@ static void hadamard_blocks(double *values, uint32_t count)
 					at[index] = a + b;
 					at[index + span] = a - b;
 				}
-		for (uint32_t index = 0; index < TRANSFORM; index++)
+		for (uint32_t index = 0; index < transform; index++)
 			at[index] *= norm;
 	}
 }
 
-/* y = svh * H128(R (Q - centre) H128(suh * x)) */
+/* y = svh * H128(R (Q - centre) H(suh * x)), H the matrix's input rotation: H128, or gate_up_rotation's for a gate or
+ * up */
 static void matrix_apply(const struct host_matrix *matrix, const double *x,
 			 double *y)
 {
@@ -330,7 +347,10 @@ static void matrix_apply(const struct host_matrix *matrix, const double *x,
 			      (double)EXL3_FITQ_CENTRE_DENOMINATOR;
 	for (uint32_t input = 0; input < matrix->inputs; input++)
 		rotated[input] = x[input] * matrix->in_signs[input];
-	hadamard_blocks(rotated, matrix->inputs);
+	hadamard_blocks(rotated, matrix->inputs,
+			matrix->inputs == HIDDEN && gate_up_rotation != 0 ?
+				gate_up_rotation :
+				TRANSFORM);
 	for (uint32_t output = 0; output < matrix->outputs; output++) {
 		const uint8_t *const row =
 			matrix->values + (size_t)output * matrix->inputs;
@@ -339,7 +359,7 @@ static void matrix_apply(const struct host_matrix *matrix, const double *x,
 			sum += ((double)row[input] - centre) * rotated[input];
 		y[output] = sum * matrix->row_scales[output];
 	}
-	hadamard_blocks(y, matrix->outputs);
+	hadamard_blocks(y, matrix->outputs, TRANSFORM);
 	for (uint32_t output = 0; output < matrix->outputs; output++)
 		y[output] *= matrix->out_signs[output];
 }
@@ -611,7 +631,8 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 	for (uint32_t prepare = 0; prepare < prepares && passed; prepare++) {
 		for (uint32_t call = 0; call < COUNT_OF(tc_calls) && passed;
 		     call++) {
-			const struct exl3_tc_entries entries = tc_calls[call];
+			struct exl3_tc_entries entries = tc_calls[call];
+			entries.input_rotation = gate_up_rotation;
 			const struct exl3_tc_record record = {
 				.jobs_offset = jobs.byte_offset,
 				.hidden_offset = hidden.byte_offset,
@@ -663,18 +684,23 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 		}
 		/* the lane stream's products at one block, at two, at two with the pointer passes, with lean items and
 		 * with the activations ahead over the stream words, the fragment order's rows bit for bit */
-		for (uint32_t variant = 0;
-		     variant < LANE_STREAM_VARIANTS && passed; variant++) {
+		const uint32_t variants = gate_up_rotation != 0 ?
+						  WIDE_STREAM_VARIANTS :
+						  LANE_STREAM_VARIANTS;
+		for (uint32_t variant = 0; variant < variants && passed;
+		     variant++) {
+			const bool served = variant == LANE_STREAM_SERVED;
 			const uint32_t
 				two_blocks = variant >= LANE_STREAM_TWO_BLOCKS ?
 						     1u :
 						     0u,
 				pointer_passes =
+					served ? EXL3_TC_LEAN_P2_TABLE2 :
 					variant >= LANE_STREAM_LEAN_ITEMS ?
-						EXL3_TC_LEAN_ITEMS :
+						 EXL3_TC_LEAN_ITEMS :
 					variant >= LANE_STREAM_POINTER_PASSES ?
-						1u :
-						0u,
+						 1u :
+						 0u,
 				activate_ahead =
 					variant >= LANE_STREAM_ACTIVATE_AHEAD ?
 						1u :
@@ -691,9 +717,18 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 				.activation_limit = (float)ACTIVATION_LIMIT
 			};
 			const struct exl3_tc_entries entries = {
-				EXL3_CODEBOOK_FITQ,  EXL3_TC_FORM_I8X2, 0u,
-				EXL3_TC_LANE_STREAM, two_blocks,	0,
-				pointer_passes,	     activate_ahead,	0
+				EXL3_CODEBOOK_FITQ,
+				EXL3_TC_FORM_I8X2,
+				0u,
+				EXL3_TC_LANE_STREAM,
+				two_blocks,
+				variant >= LANE_STREAM_SHARED ?
+					EXL3_TC_SHARED_ROWS_SPREAD :
+					0u,
+				pointer_passes,
+				activate_ahead,
+				0u,
+				gate_up_rotation
 			};
 			struct kernel_launch launches[EXL3_TC_LAUNCHES];
 			passed = test_linear_expect_status(
@@ -716,6 +751,12 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 					 (uint64_t)rows * HIDDEN * FLOAT_BYTES);
 			if (!passed)
 				break;
+			if (served) {
+				passed = rows_agree("decode wide served",
+						    tc_output, tc_model, rows,
+						    EXL3_TC_FORM_I8X2);
+				continue;
+			}
 			const bool same = memcmp(tc_output, tc_fragment_output,
 						 (size_t)rows * HIDDEN *
 							 FLOAT_BYTES) == 0;
@@ -840,7 +881,8 @@ static bool tcp_stream_case(struct test_linear_card *card, uint32_t rows,
 							 0,
 							 0,
 							 0u,
-							 0u };
+							 0u,
+							 gate_up_rotation };
 		uint32_t count = 0;
 		passed =
 			test_linear_expect_status(
@@ -977,7 +1019,8 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 							 0,
 							 0,
 							 0u,
-							 0u };
+							 0u,
+							 gate_up_rotation };
 		char what[WHAT_BYTES];
 		(void)snprintf(what, sizeof(what),
 			       "prefill rows %u inner %u width %u %s", rows,
@@ -1076,7 +1119,8 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 							 0,
 							 0,
 							 0u,
-							 0u };
+							 0u,
+							 gate_up_rotation };
 		struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 		uint32_t count = 0;
 		passed =
@@ -1145,30 +1189,30 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
  * the same words, then the natural order and lane tiles against the fragment order; the words filled once a width */
 static const struct exl3_tc_entries timed_calls[] = {
 	{ EXL3_CODEBOOK_MUL1, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_NATURAL_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0,
-	  0u, 0u, 0u },
+	  0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u, 0,
-	  0u, 0u, 0u },
+	  0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_A4NX, EXL3_TC_FORM_F16, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_A4NX, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
-	  0, 0u, 0u, 0u },
+	  0, 0u, 0u, 0u, 0u },
 	/* the lane stream at two blocks a multiprocessor, timed against the lane stream at one */
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  0u, 0u, 0u },
+	  0u, 0u, 0u, 0u },
 	/* the lane stream at two blocks with the pointer passes, timed against it without them */
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  1u, 0u, 0u },
+	  1u, 0u, 0u, 0u },
 	/* and with lean items, timed against the pointer passes alone */
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  EXL3_TC_LEAN_ITEMS, 0u, 0u }
+	  EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u }
 };
 static const char *const timed_names[] = {
 	"mul1_f16",	 "fitq_f16",	   "fitq_i8x2",	     "fitq_i8x2n",
@@ -1443,29 +1487,29 @@ static uint32_t suh_resolved(const struct test_linear_card *card,
  * last lean items per pair, then shared with the activations ahead (the _i8x2l_a activations) */
 static const struct exl3_tc_entries shared_calls[] = {
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 0u,
-	  0u, 0u, 0u },
+	  0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_TILES, 0u, 1u,
-	  0u, 0u, 0u },
-	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u,
 	  0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u,
-	  1u, 0u, 0u, 0u },
+	  0u, 0u, 0u, 0u, 0u },
+	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 0u,
+	  1u, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, 0u, 0u, 0u },
+	  0u, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, 0u, 0u, 0u },
+	  1u, 0u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, 1u, 0u, 0u },
+	  0u, 1u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, 1u, 0u, 0u },
+	  1u, 1u, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, EXL3_TC_LEAN_ITEMS, 0u, 0u },
+	  0u, EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, EXL3_TC_LEAN_ITEMS, 0u, 0u },
+	  1u, EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  0u, EXL3_TC_LEAN_ITEMS, 0u, 0u },
+	  0u, EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u },
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u,
-	  1u, EXL3_TC_LEAN_ITEMS, 1u, 0u }
+	  1u, EXL3_TC_LEAN_ITEMS, 1u, 0u, 0u }
 };
 static const char *const shared_names[] = {
 	"fitq_i8x2l",	     "fitq_i8x2l_s",	 "fitq_i8x2r",
@@ -1758,6 +1802,23 @@ int main(void)
 						 widths[width],
 						 timing_stream + rows,
 						 rows == 0);
+		/* the cases at the wide input rotation, on the timed cases' streams */
+		gate_up_rotation = EXL3_FITQ_WIDE_ROTATION;
+		for (uint32_t rows = 0;
+		     rows < COUNT_OF(tc_row_counts) && timing_width == NULL;
+		     rows++)
+			for (uint32_t inner = 0; inner < COUNT_OF(inners);
+			     inner++)
+				(void)tc_case(&card, tc_row_counts[rows],
+					      inners[inner], widths[width],
+					      timing_stream + rows);
+		for (uint32_t rows = 0;
+		     rows < COUNT_OF(tcp_row_counts) && timing_width == NULL;
+		     rows++)
+			(void)tcp_case(&card, tcp_row_counts[rows],
+				       inners[rows % COUNT_OF(inners)],
+				       widths[width], timing_stream + rows);
+		gate_up_rotation = 0;
 		test_linear_card_close(&card);
 	}
 	(void)printf("exl3_tc_fitq_card_test: %d failures\n",

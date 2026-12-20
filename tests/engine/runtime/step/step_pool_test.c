@@ -41,6 +41,7 @@
 #define FILLER_TOKENS 150u
 #define IDLE_TOKENS 10u
 #define BUDGET_SESSIONS_CARD_0 20u /* 100 granules of 5 */
+#define WHOLE_SESSIONS_CARD_0 16u /* 21 for the one, 79 of 5 */
 
 static int failures;
 static uint32_t holds[CARDS][GRANULES_MOST];
@@ -99,6 +100,22 @@ static bool holds_are(uint32_t card, uint64_t first, uint64_t end,
 			holds[card][granule] ==
 				(granule >= first && granule < end ? count :
 								     0u);
+	return equal;
+}
+
+/* the pool's own count of every card's bytes equals the backend's holds */
+static bool bytes_are_holds(const struct step_driver *driver)
+{
+	bool equal = true;
+	for (uint32_t card = 0; card < CARDS; card++) {
+		uint64_t held = 0, budget = 0;
+		for (uint64_t granule = 0; granule < GRANULES_MOST; granule++)
+			held += holds[card][granule];
+		equal = equal &&
+			step_pool_card_bytes(driver, card, &budget) ==
+				held * GRANULE &&
+			budget == BUDGET_BYTES;
+	}
 	return equal;
 }
 
@@ -203,8 +220,9 @@ int main(void)
 	       "slot 0 grows to the context, slot 1 begins");
 	const uint64_t shared = token_first(1);
 	expect(token_end(0, CONTEXT_TOKENS) == shared + 1u &&
-		       holds[0][shared] == SHARED_HOLDS,
-	       "the granule two slots share is held by each");
+		       holds[0][shared] == SHARED_HOLDS &&
+		       bytes_are_holds(&driver),
+	       "the granule two slots share is held by each, and counted for each");
 	expect(holds[1][(uint64_t)TILE_UNITS * TILE_BYTES / GRANULE - 1u] ==
 			       1u &&
 		       holds[1][(uint64_t)TILE_UNITS * TILE_BYTES / GRANULE] ==
@@ -220,8 +238,9 @@ int main(void)
 	       "a refused hold holds nothing");
 	hold_answer = STATUS_DEVICE_ERROR;
 	expect(step_pool_grow(&driver, LAST_SLOT, 1) == STATUS_DEVICE_ERROR &&
-		       driver.failure == STATUS_DEVICE_ERROR,
-	       "a device error fails the driver");
+		       driver.failure == STATUS_DEVICE_ERROR &&
+		       bytes_are_holds(&driver),
+	       "a device error fails the driver and counts nothing");
 	hold_answer = STATUS_OK;
 	driver.failure = STATUS_OK;
 
@@ -238,12 +257,15 @@ int main(void)
 	expect(step_pool_trim(&driver, 0, 1) == STATUS_OK &&
 		       holds[0][shared] == 1u &&
 		       holds[0][token_end(0, first_reach)] == 0u &&
-		       holds[0][token_end(0, first_reach) - 1u] == 1u,
+		       holds[0][token_end(0, first_reach) - 1u] == 1u &&
+		       bytes_are_holds(&driver),
 	       "a trim keeps the reach of its tokens and the shared granule's other hold");
 	for (uint32_t slot = 0; slot < SLOTS; slot++)
 		expect(step_pool_trim(&driver, slot, 0) == STATUS_OK,
 		       "a slot discards");
-	expect(holds_are(0, 0, 0, 0) && holds_are(1, 0, 0, 0),
+	expect(holds_are(0, 0, 0, 0) && holds_are(1, 0, 0, 0) &&
+		       step_pool_card_bytes(&driver, 0, NULL) == 0 &&
+		       step_pool_card_bytes(&driver, 1, NULL) == 0,
 	       "every hold given back");
 	expect(step_pool_grow(&driver, 0, 1) == STATUS_OK &&
 		       holds_are(0, token_first(0), token_end(0, first_reach),
@@ -270,14 +292,19 @@ int main(void)
 		       step_pool_need(&driver, first_reach, twice, budget) &&
 		       twice[0] > need[0],
 	       "a first step's need is the fit's floor, below the first reach's reach");
-	expect(step_pool_sessions_backed(&driver) == BUDGET_SESSIONS_CARD_0,
+	expect(step_pool_sessions_backed(&driver, 1) == BUDGET_SESSIONS_CARD_0,
 	       "the budgets back 20 first steps: card 0's 100 granules of 5");
+	expect(step_pool_sessions_backed(&driver, CONTEXT_TOKENS) ==
+		       WHOLE_SESSIONS_CARD_0,
+	       "beside one whole context of 21 granules, 15 first steps");
 	uint64_t idle[CARDS] = { 0 }, filler[CARDS] = { 0 };
 	expect(step_pool_cap(&driver, CAP_TOKENS) == STATUS_OK &&
 		       step_pool_need(&driver, CAP_TOKENS, need, budget) &&
 		       budget[0] == need[0] && budget[1] == need[1] &&
-		       step_pool_sessions_backed(&driver) == CAP_SESSIONS,
-	       "a cap of one session's tokens backs two first steps");
+		       step_pool_sessions_backed(&driver, 1) == CAP_SESSIONS &&
+		       step_pool_sessions_backed(&driver, CAP_TOKENS) == 1u &&
+		       step_pool_sessions_backed(&driver, CONTEXT_TOKENS) == 0,
+	       "a cap of one session's tokens backs two first steps, that session alone, and no whole context");
 	expect(step_pool_need(&driver, IDLE_TOKENS, idle, budget) &&
 		       step_pool_need(&driver, FILLER_TOKENS, filler, budget),
 	       "the idle session's and the filler's need");
@@ -294,7 +321,8 @@ int main(void)
 	step_pool_destroy(&driver);
 	expect(driver.pool == NULL &&
 		       step_pool_grow(&driver, 0, 1) == STATUS_OK &&
-		       step_pool_cap(&driver, 1) == STATUS_INVALID_ARGUMENT,
+		       step_pool_cap(&driver, 1) == STATUS_INVALID_ARGUMENT &&
+		       step_pool_card_bytes(&driver, 0, NULL) == 0,
 	       "without a pool nothing is held, nor capped");
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

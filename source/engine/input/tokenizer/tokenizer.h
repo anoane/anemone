@@ -223,6 +223,11 @@ MUST_CHECK result_status
 tokenizer_token_bytes(const struct text_tokenizer *tokenizer, uint32_t token_id,
 		      const char **bytes_out, uint32_t *byte_count_out);
 
+/* Whether a token is one of the tables' added tokens, a marker of the model's format and no text of an answer; false
+ * for NULL. It reads their list, about a thousand ids at most. */
+bool tokenizer_token_is_added(const struct text_tokenizer *tokenizer,
+			      uint32_t token_id);
+
 /* Existing one-byte fallback ID, checked at tokenizer_open; no allocation and safe for concurrent readers. */
 MUST_CHECK result_status
 tokenizer_byte_token(const struct text_tokenizer *tokenizer, uint32_t byte,

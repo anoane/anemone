@@ -3,4 +3,4 @@
 # What the layout cannot say: the modules its files may include, and its kernels' build classes, required traps
 # and register-checked instances, which the root Makefile gathers.
 engine/storage/io_REQUIRES := common engine/storage engine/formats/weights engine/formats/digest engine/formats/pack \
-    engine/formats/exl3 engine/backend
+    engine/formats/snapshot engine/formats/exl3 engine/backend

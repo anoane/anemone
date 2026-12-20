@@ -4,12 +4,13 @@
 Anemone serves FITQ 1.0 checkpoints of DeepSeek-V4.1-Flash-1017 on GPU split TP4_FITQ (`--placement=tp4_fitq`, R&D,
 opt-in, lossy) and ships an in-tree encoder that writes such checkpoints from the original weights. This page records
 where both stand at v0.0.13-beta, measured on 13 and 14 December 2026 (UTC) on CMP 170HX cards capped at 150 W, with
-v0.0.12-beta's figures in brackets, and what is left for v0.0.15. The serve rates are in
+v0.0.12-beta's figures in brackets, and what was left then. v0.0.15-beta has the same decode kernels: the items marked
+"v0.0.15" below are not in it and stay planned. The serve rates are in
 [RELEASE_NOTES.md](../../../../RELEASE_NOTES.md#measured). No upstream source is included: FITQ
 ([Morrowmake/fitq](https://github.com/Morrowmake/fitq)) and TensorFold
 ([ashhart/TensorFold](https://github.com/ashhart/TensorFold)), both Apache-2.0, are credited for their designs.
 
-Checkpoint 1214 (v0.0.14-beta): TP4_FITQ serves a FITQ map encoded from the 1214 pack. The encode records its native pack (header digest and bytes) in the sidecar, and `make_virtual_pack.py` refuses a FITQ sidecar whose encode recorded another pack (a sidecar written before v0.0.14-beta records none and is not checked). The maps, quality figures and serve rates on this page are checkpoint 1017's; the 1214 map's recipe, bytes and quality: PENDING.
+Checkpoint 1214 (v0.0.14-beta): TP4_FITQ serves a FITQ map encoded from the 1214 pack. The encode records its native pack (header digest and bytes) in the sidecar, and `make_virtual_pack.py` refuses a FITQ sidecar whose encode recorded another pack (a sidecar written before v0.0.14-beta records none and is not checked). The maps, quality figures and serve rates on this page are checkpoint 1017's; the 1214 maps' recipes, bytes and quality are on their model cards and in the README.
 
 ## Decode kernels
 

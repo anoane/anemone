@@ -31,6 +31,7 @@
 #include "engine/runtime/placement/session_fit.h"
 #include "cli_stats_client.h"
 #include "cli_policy.h"
+#include "cli_row_logits.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
@@ -341,9 +342,11 @@ MUST_CHECK static result_status headroom_held(void)
 /* --session_pool=elastic: each card's pool budget, its free memory once everything else is on it (arenas' static
  * parts, graphs, launchers) less --card_memory_kept_free_mib, the split's least free on card 0 and
  * STEP_POOL_SAFETY_MIB, then the pool attached to the driver ("elastic session pool: card N budget MiB, granule KiB"
- * a card), refused unless each card backs every slot's first step at once. --session_slots=max serves as many as the
- * budgets back (step_pool_sessions_backed) where the fit planned more: the description's count, said on a line. */
+ * a card), refused unless each card backs one session's whole context and every other slot's first step at once.
+ * --session_slots=max serves as many as the budgets back so (step_pool_sessions_backed) where the fit planned more:
+ * the description's count, said on a line. */
 #define POOL_BYTES_PER_KIB 1024u
+#define LANE_LEAST_PIPELINE 2u /* a lane runs beside a pipeline only */
 MUST_CHECK static result_status
 pool_attached(struct engine_description_record *description)
 {
@@ -351,6 +354,14 @@ pool_attached(struct engine_description_record *description)
 		(void)fprintf(
 			stderr,
 			"refused: --session_pool=elastic serves the TP splits\n");
+		return STATUS_UNSUPPORTED;
+	}
+	if (session_pool_growth != 0 &&
+	    session_pool_growth < POOL_GROWTH_LEAST) {
+		(void)fprintf(
+			stderr,
+			"refused: --session_pool_growth takes 0 (off) or %u tokens and more\n",
+			POOL_GROWTH_LEAST);
 		return STATUS_UNSUPPORTED;
 	}
 	uint64_t budgets[BACKEND_MAXIMUM_CARDS] = { 0 };
@@ -388,44 +399,55 @@ pool_attached(struct engine_description_record *description)
 	status = status != STATUS_OK || session_pool_tokens == 0 ?
 			 status :
 			 step_pool_cap(driver, session_pool_tokens);
-	/* the fit's floor (cli_fit.c), by the cards' own granules: every slot's first step held at once, a step of one
-	 * token (its reach step_pool_first_reach, the fit's elastic_floor_tokens) */
+	/* the fit's floor (cli_fit.c), by the cards' own granules, held at once: one session's whole context and every
+	 * other slot's first step, a step of one token (its reach step_pool_first_reach, the fit's
+	 * elastic_floor_tokens); first steps alone under --session_pool_tokens, which is there to run the pool short */
 	uint64_t need[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 whole_need[BACKEND_MAXIMUM_CARDS] = { 0 },
 		 granules[BACKEND_MAXIMUM_CARDS] = { 0 };
 	const uint32_t first = step_pool_first_reach(
 		session_pool_ahead, description->context_token_limit);
+	const uint32_t whole = session_pool_tokens != 0 ?
+				       1u :
+				       description->context_token_limit;
+	const uint32_t longest = whole > first ? whole : first;
 	const uint32_t planned = description->session_slot_count;
 	const uint32_t backed =
-		status == STATUS_OK ? step_pool_sessions_backed(driver) : 0;
+		status == STATUS_OK ? step_pool_sessions_backed(driver, whole) :
+				      0;
 	if (session_slots_max && backed != 0 && backed < planned) {
 		(void)printf(
 			"elastic session pool: --session_slots=max serves %" PRIu32
 			" of the %" PRIu32
-			" sessions the fit planned, as many as every card backs at their first %" PRIu32
-			" tokens at once\n",
-			backed, planned, first);
+			" sessions the fit planned, as many as every card backs beside one of %" PRIu32
+			" tokens, each at its first %" PRIu32 " tokens\n",
+			backed, planned, longest, first);
 		description->session_slot_count = backed;
 		session_slots = backed;
 	}
-	const uint32_t slots = description->session_slot_count;
-	for (uint32_t card = 0; status == STATUS_OK && card < card_count &&
-				step_pool_need(driver, 1, need, granules);
+	const uint32_t others = description->session_slot_count - 1u;
+	for (uint32_t card = 0;
+	     status == STATUS_OK && card < card_count &&
+	     step_pool_need(driver, 1, need, granules) &&
+	     step_pool_need(driver, whole, whole_need, granules);
 	     card++) {
-		if (need[card] * slots <= granules[card])
+		const uint64_t held = whole_need[card] + need[card] * others;
+		if (held <= granules[card])
 			continue;
 		(void)fprintf(
 			stderr,
 			"refused: the elastic session pool's card %" PRIu32
 			" backs %" PRIu64 " MiB, short of the %" PRIu64
-			" MiB its %" PRIu32 " sessions' first %" PRIu32
-			" tokens hold at once: give fewer --session_slots, a shorter --context_tokens"
+			" MiB one session of %" PRIu32
+			" tokens and the first %" PRIu32 " tokens of %" PRIu32
+			" more hold at once: give fewer --session_slots, a shorter --context_tokens"
 			" or more --session_pool_tokens\n",
 			card,
 			(uint64_t)(granules[card] * pool_granule_bytes[card] /
 				   BYTES_PER_MIB),
-			(uint64_t)(need[card] * slots *
-				   pool_granule_bytes[card] / BYTES_PER_MIB),
-			slots, first);
+			(uint64_t)(held * pool_granule_bytes[card] /
+				   BYTES_PER_MIB),
+			longest, first, others);
 		status = STATUS_UNSUPPORTED;
 	}
 	return status;
@@ -466,6 +488,124 @@ MUST_CHECK static result_status graphs_prepared(void)
 			"--card_memory_kept_free_mib keep every graph)\n");
 	}
 	return status;
+}
+
+static struct row_logits_places row_logits_places = { .driver = &driver };
+
+/* The decode lane (step.h's step_lane_attach), where the plan or the TP split's tensor model was made with one: its
+ * plan, a second queue a card, the thin programs of the serve on them (a TP split's with their groups and launchers, as
+ * the driver's) and their driver with a pipeline of the same depth and schedule, joined to the driver before any step;
+ * and its logits' places where the driver's steps have theirs. True when a step of it failed; a plan without a lane
+ * starts none. */
+MUST_CHECK static bool
+decode_lane_failed(const struct serve_program_target *target,
+		   const struct serve_programs *chosen,
+		   uint32_t vocabulary_size)
+{
+	static struct step_companion_program companions[MOST_PROGRAMS];
+	struct model_tensor_programs tensor_programs = { 0 };
+	const bool tensor = target->tensor_programs != NULL;
+	if (pipeline_steps < LANE_LEAST_PIPELINE || batch_rows[0] != 0)
+		return false;
+	uint32_t most_beside = 0;
+	const result_status status =
+		tensor ? model_tensor()->describe_lane(
+				 tensor_model, &tensor_programs, &most_beside) :
+		target->model->plan_lane_create == NULL ?
+			 STATUS_UNSUPPORTED :
+			 target->model->plan_lane_create(
+				 target->plan, &lane_plan, &most_beside);
+	if (status == STATUS_UNSUPPORTED)
+		return false;
+	bool failed = step_failed("plan the decode lane", status);
+	for (uint32_t card = 0; card < card_count && !failed; card++)
+		failed = step_failed(
+			"open a card's second queue",
+			target->backend->lane_open == NULL ?
+				STATUS_UNSUPPORTED :
+				target->backend->lane_open(target->cards[card],
+							   &lane_cards[card]));
+	struct serve_program_target lane = *target;
+	lane.plan = tensor ? target->plan : lane_plan;
+	lane.cards = lane_cards;
+	lane.tensor_programs = tensor ? &tensor_programs : NULL;
+	for (uint32_t entry = 0; entry < chosen->count && !failed; entry++) {
+		if (chosen->programs[entry].kind != PROGRAM_THIN)
+			continue;
+		failed = step_failed("prepare a program of the decode lane",
+				     serve_program_prepare(
+					     &lane, &chosen->programs[entry],
+					     &lane_programs[lane_program_count],
+					     &companions[lane_program_count]));
+		lane_program_count += failed ? 0u : 1u;
+	}
+	failed =
+		failed ||
+		step_failed("create the decode lane's driver",
+			    step_driver_create(
+				    target->backend, lane_cards,
+				    (const struct execution_program *const *)
+					    lane_programs,
+				    lane_program_count, engram,
+				    model_step_numbers(instance.model),
+				    CARD_WAIT_LIMIT_NANOSECONDS,
+				    &lane_driver)) ||
+		(tensor &&
+		 step_failed(
+			 "attach the decode lane's TP groups",
+			 step_groups_attach(lane_driver, companions,
+					    lane_program_count,
+					    tensor_facts().group_members))) ||
+		(engram_shared != 0 &&
+		 step_failed("share the decode lane's TP n-gram gathers",
+			     step_engram_share(lane_driver))) ||
+		(step_graphs != 0 &&
+		 step_failed("prepare the decode lane's step graphs",
+			     step_graphs_prepare(lane_driver))) ||
+		(tensor &&
+		 (tp_parallel_launch != 0 || step_graphs == 0 ||
+		  step_graph_full_cards(lane_driver) != 0) &&
+		 step_failed("start the decode lane's TP launchers",
+			     step_launchers_start(
+				     lane_driver,
+				     tp_parallel_launch ==
+					     TP_PARALLEL_LAUNCH_FRONT_STEPS))) ||
+		step_failed(
+			"choose the decode lane's schedule",
+			step_pipeline_schedule_choose(
+				lane_driver,
+				&(const struct step_pipeline_schedule){
+					.order = (enum step_pipeline_order)
+						pipeline_order,
+					.arrival = STEP_PIPELINE_ARRIVAL_QUEUED,
+					.retire = STEP_PIPELINE_RETIRE_DRAIN,
+					.side_copies = STEP_SIDE_COPIES_OFF,
+					.group_slack =
+						STEP_GROUP_SLACK_PROCESS })) ||
+		step_failed("start the decode lane's pipeline",
+			    tp_pipeline_overlap != 0 ?
+				    step_pipeline_overlap_start(
+					    lane_driver, pipeline_steps) :
+				    step_pipeline_start(lane_driver,
+							pipeline_steps)) ||
+		(row_logits_places.steps.part_count != 0 &&
+		 step_failed("find the decode lane's logits",
+			     row_logits_parts_choose(
+				     (const struct execution_program *const *)
+					     lane_programs,
+				     lane_program_count, vocabulary_size,
+				     &row_logits_places.lane))) ||
+		step_failed("join the decode lane",
+			    step_lane_attach(driver, lane_driver, most_beside));
+	if (!failed) {
+		(void)printf(
+			"decode lane: thin steps on each card's second queue, %" PRIu32
+			" in flight at most, %" PRIu32
+			" while a prompt's step is\n",
+			step_pipeline_depth(lane_driver), most_beside);
+		lane_driver = NULL; /* the driver's */
+	}
+	return failed;
 }
 
 /* An ordinary pipeline's side copies (--side_copies, step.h) as they opened: the cards whose large hand-off copies
@@ -663,6 +803,17 @@ engine_failed_to_start(struct engine_description_record *description)
 		head_program_banks != NULL ?
 			model_head_offload()->bank_tables(head_program_banks) :
 			NULL;
+	/* a flight bank's head writes its own logits, and some heads no whole row's: no constrained answers there */
+	if (!failed && head_banks == NULL &&
+	    (model_options()->logits_stay == NULL ||
+	     model_options()->logits_stay()) &&
+	    row_logits_parts_choose(
+		    (const struct execution_program *const *)programs,
+		    program_count, description->vocabulary_size,
+		    &row_logits_places.steps) == STATUS_OK) {
+		description->row_logits = row_logits_read;
+		description->row_logits_context = &row_logits_places;
+	}
 	return failed ||
 	       step_failed(
 		       "create the driver",
@@ -757,6 +908,8 @@ engine_failed_to_start(struct engine_description_record *description)
 							    pipeline_steps) :
 				step_pipeline_start(driver, pipeline_steps))) ||
 	       !side_copies_reported() ||
+	       decode_lane_failed(&target, &chosen,
+				  description->vocabulary_size) ||
 	       (session_pool != 0 &&
 		step_failed("attach the elastic session pool",
 			    pool_attached(description))) ||

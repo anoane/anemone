@@ -120,6 +120,7 @@ struct open_card_state {
     uint64_t last_ticket_finished;              /* this ticket and every earlier one were reported finished */
     uint64_t first_failed_ticket;               /* 0 while the card is sound; then last_ticket_finished + 1 */
     uint32_t module_count;
+    uint32_t shared_module_count; /* a lane's first modules: its card's, which unloads them */
     uint32_t kernel_count;
     uint32_t graph_count;
     bool graphs_out_of_memory; /* a graph's executable found no card memory: no more graphs (graph_capture BUSY) */
@@ -129,6 +130,7 @@ struct open_card_state {
     char kernel_function_names[BACKEND_MAXIMUM_KERNELS]
 			      [KERNEL_FUNCTION_NAME_CAPACITY]; /* by handle */
     bool is_open;
+    bool is_lane; /* a card's second queue (lane_open): the arena is the card's */
     bool digest_kernel_is_in_flight;
     bool digest_has_a_waiter;                   /* a call owns the kernel in flight and will read its sum */
     /* side copies (backend_seam.h): NULL streams while the card is not side-open; downloads on the first,

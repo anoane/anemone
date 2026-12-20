@@ -131,9 +131,11 @@ MUST_CHECK result_status cuda_module_of(const struct device_card *card,
 
 void cuda_modules_unload(struct open_card_state *state)
 {
-    for (uint32_t module_index = 0; module_index < state->module_count; module_index++) {
-        (void)DRIVER_CALL(cuModuleUnload, state->modules[module_index].module);
-    }
+	for (uint32_t module_index = state->shared_module_count;
+	     module_index < state->module_count; module_index++) {
+		(void)DRIVER_CALL(cuModuleUnload,
+				  state->modules[module_index].module);
+	}
     state->module_count = 0;
     state->kernel_count = 0;
 }

@@ -24,7 +24,8 @@ def check(root):
     engine = (root / 'source/engine/runtime/scheduler/scheduler_flights.c').read_text()
     worker = block_after(engine, 'static void *stepping_thread(void *argument)\n{')
     for marker in ('if (restoring < slot_count)', 'if (pending < slot_count)',
-                   'while (engine->flight_count != 0)'):
+                   'while (engine->steps.count != 0)',
+                   'if (engine->description.pool_growth_tokens != 0 &&'):
         branch = block_after(worker, marker)
         if 'engine_live_iteration(engine);' not in branch:
             failures.append(f'landed-step observation missing before leaving {marker}')

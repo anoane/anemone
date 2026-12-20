@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "engine/library/collectives/ordered_push.h"
+#include "engine/library/collectives/ordered_push_validation.h"
 
 #define PUSH_TEST_RANKS 5u
 #define PUSH_TEST_ELEMENTS 5120u
@@ -11,6 +12,7 @@
 #define PUSH_TEST_REGION_OFFSET 512u
 #define PUSH_TEST_INPUT_OFFSET 1280u
 #define PUSH_TEST_ARRAY_BYTES (PUSH_TEST_ELEMENTS * sizeof(float))
+#define PUSH_TEST_BF16_ARRAY_BYTES (PUSH_TEST_ELEMENTS * sizeof(uint16_t))
 #define PUSH_TEST_OUTPUT_OFFSET (PUSH_TEST_INPUT_OFFSET + PUSH_TEST_ARRAY_BYTES)
 #define PUSH_TEST_INBOX_OFFSET (PUSH_TEST_OUTPUT_OFFSET + PUSH_TEST_ARRAY_BYTES)
 #define PUSH_TEST_STRIDE \
@@ -41,6 +43,7 @@ enum push_test_fault {
 	PUSH_ARRAY_OVERLAP,
 	PUSH_INBOX_RANGE,
 	PUSH_CAPACITY,
+	PUSH_ONE_SLOT,
 	PUSH_TEST_FAULTS
 };
 #define PUSH_TEST_WRONG_ALIGNMENT 2u
@@ -166,6 +169,9 @@ static void launch_admission(void)
 		case PUSH_CAPACITY:
 			description.arena_byte_count--;
 			break;
+		case PUSH_ONE_SLOT: /* tp_exchange.h's alone */
+			arguments->parity_stride = 0;
+			break;
 		default:
 			break;
 		}
@@ -185,6 +191,47 @@ static void launch_admission(void)
 					    &launch) == STATUS_INVALID_ARGUMENT,
 		       "step/table overlap fuzz refuses");
 	}
+}
+
+/* tp_exchange.h's shared channels: one slot for both parities with BF16 inboxes, in an arena that ends with it. */
+static void one_slot_admission(void)
+{
+	struct ordered_push_description description = push_description();
+	struct ordered_push_arguments *const arguments = &description.arguments;
+	struct kernel_launch launch;
+	expect(ordered_push_region_bytes(arguments) ==
+		       (uint64_t)ORDERED_COLLECTIVE_SLOTS * PUSH_TEST_STRIDE,
+	       "a region of two slots");
+	arguments->parity_stride = 0;
+	arguments->payload_format = ORDERED_PUSH_BF16;
+	arguments->inbox_rank_stride = PUSH_TEST_BF16_ARRAY_BYTES;
+	const uint64_t bytes = PUSH_TEST_INBOX_OFFSET +
+			       PUSH_TEST_RANKS * PUSH_TEST_BF16_ARRAY_BYTES;
+	expect(ordered_push_region_bytes(arguments) == bytes,
+	       "a region of one slot ends with its inboxes");
+	description.arena_byte_count = PUSH_TEST_REGION_OFFSET + bytes;
+	expect(ordered_push_prepare_capacity(&description, PUSH_TEST_HANDLE,
+					     PUSH_TEST_ELEMENTS,
+					     &launch) == STATUS_OK,
+	       "one slot of BF16 inboxes");
+	description.arena_byte_count--;
+	expect(ordered_push_prepare_capacity(&description, PUSH_TEST_HANDLE,
+					     PUSH_TEST_ELEMENTS, &launch) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "one slot past the arena's end refuses");
+	description.arena_byte_count++;
+	arguments->payload_format = ORDERED_PUSH_FP32;
+	expect(ordered_push_prepare_capacity(&description, PUSH_TEST_HANDLE,
+					     PUSH_TEST_ELEMENTS, &launch) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "BF16 inboxes refuse the FP32 wire");
+	arguments->payload_format = ORDERED_PUSH_BF16;
+	arguments->peer_table_offset =
+		PUSH_TEST_REGION_OFFSET + PUSH_TEST_INPUT_OFFSET;
+	expect(ordered_push_prepare_capacity(&description, PUSH_TEST_HANDLE,
+					     PUSH_TEST_ELEMENTS, &launch) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "a peer table inside the one slot refuses");
 }
 
 static void routes_admission(void)
@@ -218,6 +265,7 @@ static void routes_admission(void)
 int main(void)
 {
 	launch_admission();
+	one_slot_admission();
 	routes_admission();
 	(void)printf("ordered_push_test: %s\n",
 		     failures == 0 ? "passed" : "FAILED");

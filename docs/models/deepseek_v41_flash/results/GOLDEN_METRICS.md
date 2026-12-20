@@ -2,17 +2,29 @@
 # Golden quality: all 435 cases
 
 Every number on this page below the checkpoint 1214 section is checkpoint 1017's: its golden dataset, its packs and
-maps. Checkpoint 1214 (v0.0.14-beta) has its own references, which a 1017 capture is never scored against (the scorer binds
+maps. Checkpoint 1214 (since v0.0.14-beta) has its own references, which a 1017 capture is never scored against (the scorer binds
 each capture to the golden's checkpoint, [golden_score.md](../../../../tools/golden_score.md)).
 
-## Checkpoint 1214 (v0.0.14-beta): PENDING
+## Checkpoint 1214
 
-The reference sets, all made on the 1214 pack (`original.anemone`, SHA-256 `8271b79e…`) and described with their paths,
-executables and commands in `ds41f_1214/ref/REFERENCES.md` on the reference machine:
+The reference sets, all made on the 1214 pack (`original.anemone`, SHA-256 `8271b79e…`). Each has its own folder, whose
+`MANIFEST.json` names the pack and gives every file's SHA-256:
 - **1214 release54 golden**: the 54 cases of `tools/models/deepseek_v41_flash/golden/selections/release54.txt` (the
   1017 cases' prompts), generated at T=0 on the exact PP5 route by v0.0.13-beta's release executable, every position's
   full F32 logits (`tools/golden/make_golden_root.py`: a free pass, then the teacher-forced logits pass); full KL.
 - **1214 golden 435**: the same for all 435 prompts of the 1017 golden dataset; full KL.
+- **1214 long54** (v0.0.15): 54 prompts of 2,049 to 27,901 tokens (495,432 in all), every length odd, for prompt chunks
+  above 512 rows, which no prompt of the other sets has (7 to 452 tokens). 14 prompts are just past 2,048 tokens, 14 just
+  past 4,096, 12 near 9,000, 8 near 16,000 and 6 near 26,000: whole texts of heldout_dev_v1 one after another, no golden
+  text and no text twice. At most 128 greedy tokens a prompt, 6,751 in all, full F32 logits from PP5 on the original
+  weights (`--wide_rows=1024 --speculative=0 --capture_rows=1`; not the exact route, which takes one row a step). Its
+  keys are `tools/models/deepseek_v41_flash/golden/selections/long54.txt`. Its KL is compared between two step plans of
+  one map, not with the other sets' KL: its text is less certain (mean entropy 0.69 nats, golden 435's 0.18).
+- **1214 long54even** (v0.0.15): long54's 54 prompts with one token more or less, 2,050 to 27,900 tokens, every length
+  even, 26 of them above 6,381 tokens. At those lengths v0.0.14's compressor pooled the wrong partner for a prompt chunk's
+  first row (fixed in v0.0.15), which no set of odd or short prompts can show. Its reference is made as long54's, by a
+  v0.0.15-beta development executable of SHA-256 `4b9b22eabcec3dac58178d0e38c1fc93e7e73318e89f00ceee4d931fefe8c77f`; its
+  keys are `tools/models/deepseek_v41_flash/golden/selections/long54even.txt`.
 - **heldout_dev_v1**: the engine dev set's 1,385 windows, references from the 1214 pack on PP5 with the `topk64`
   store, so its KL is over the reference's top 64 and one tail bucket (a lower bound of the full KL).
 
@@ -33,20 +45,36 @@ candidate's 5 highest logits; confident flips: among the positions whose referen
   from a development build of the scores store that also writes each position's 5 highest IDs, which the release's
   store does not.
 
-The values are filled in from the measurements; until then each is PENDING.
+Golden 435: 66,272 positions, 54,412 of them confident; the reference's own NLL is 0.08355 and its perplexity 1.0871.
 
-| Route | Reference set | KL mean | KL p99 | NLL | ΔNLL | Perplexity | Top-1 | Top-5 | Confident flips (p ≥ 0.90) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| PP5 exact (control: `--exactness=exact`) | 1214 release54 golden | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| PP5 balanced (the default) | 1214 release54 golden | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| TP4_FITQ (the 1214 FITQ map) | 1214 release54 golden | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| PP5 exact (control) | 1214 golden 435 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| PP5 balanced (the default) | 1214 golden 435 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| TP4_FITQ (the 1214 FITQ map) | 1214 golden 435 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| TP4_FITQ (the 1214 FITQ map) | heldout_dev_v1 (top-64 KL) | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| Route | KL mean | KL p95 | KL p99 | KL > 1 | NLL | ΔNLL | Perplexity | Top-1 | Top-5 | Confident flips (p ≥ 0.90) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PP5 balanced (the default), v0.0.14-beta and v0.0.15-beta | 0.007871 | 0.0370 | 0.1481 | 0.020 % | 0.09115 | 0.00759 | 1.0954 | 98.236 % | 99.997 % | 7 (0.013 %) |
+| TP4_FITQ, hybrid map, v0.0.14-beta | 0.018528 | 0.0948 | 0.3302 | 0.134 % | 0.10138 | 0.01782 | 1.1067 | 97.224 % | 99.983 % | 38 (0.070 %) |
+| TP4_FITQ, hybrid map, v0.0.15-beta's 1M start (`--exl3_expert_rotation=3`) | 0.018484 | 0.0969 | 0.3310 | 0.136 % | 0.10114 | 0.01759 | 1.1064 | 97.199 % | 99.986 % | 35 (0.064 %) |
+| TP4_FITQ, K3 map, v0.0.14-beta | 0.020575 | 0.1020 | 0.3697 | 0.193 % | 0.10369 | 0.02013 | 1.1093 | 97.071 % | 99.988 % | 29 (0.053 %) |
+| TP4_FITQ, K3 map, v0.0.15-beta's 1M start (`--exl3_expert_rotation=3`) | 0.020474 | 0.1019 | 0.3690 | 0.187 % | 0.10378 | 0.02023 | 1.1094 | 97.077 % | 99.982 % | 30 (0.055 %) |
 
-The exact control row must read KL 0, ΔNLL 0, top-1 100 % and 0 confident flips: the exact route reproduces the golden's logits byte for
-byte.
+PP5's row holds for both releases: on golden 54 and long54 every logit of v0.0.15-beta's is v0.0.14-beta's. The exact
+route made the references, so it has no row: on v0.0.14-beta its capture of release54's 54 cases, which are among
+golden 435's, equals the golden byte for byte. TP4_FITQ's v0.0.15-beta rows were captured with development executables;
+v0.0.15-beta's release executable gives their scores on the 54 shared cases, all 7,969 positions, on both maps. A
+heldout_dev_v1 row was not measured on 1214's published maps with a release executable.
+
+Long prompts (2,049 to 27,901 tokens), 1214's maps at 1M, captured on 20 December 2026 with v0.0.15-beta's development
+executables: long54's rows with SHA-256 `4b9b22ea…`, long54even's with `96e3ac02…`, the first with the corrected
+compressor. On golden 54 (hybrid map) the two give the same logits in all 54 cases. The release executable gives
+long54even's hybrid row again, every position's score the same. The reference is PP5's balanced route on the original
+weights, not the exact one:
+
+| Set | Map and start | KL mean | KL p95 | KL p99 | NLL | ΔNLL | Top-1 | Confident flips (p ≥ 0.90) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| long54, 6,751 positions | hybrid, v0.0.14-beta's start (`--exl3_expert_rotation=0 --wide_rows=512`) | 0.040891 | 0.1835 | 0.5639 | 0.36522 | 0.04251 | 93.438 % | 3 of 3,885 |
+| long54 | hybrid, v0.0.15-beta's 1M start | 0.041508 | 0.1885 | 0.5758 | 0.36588 | 0.04317 | 93.482 % | 7 of 3,885 |
+| long54 | K3, v0.0.14-beta's start | 0.048522 | 0.2093 | 0.7186 | 0.37392 | 0.05121 | 93.171 % | 8 of 3,885 |
+| long54 | K3, v0.0.15-beta's 1M start | 0.048378 | 0.2178 | 0.6990 | 0.37393 | 0.05122 | 93.320 % | 7 of 3,885 |
+| long54even, 6,853 positions | hybrid, v0.0.15-beta's 1M start | 0.040059 | 0.1752 | 0.5733 | 0.36497 | 0.03947 | 93.842 % | 6 of 3,963 |
+| long54even | K3, v0.0.15-beta's 1M start | 0.047032 | 0.2066 | 0.6802 | 0.37368 | 0.04817 | 93.171 % | 9 of 3,963 |
 
 ## Checkpoint 1017
 

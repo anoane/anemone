@@ -38,6 +38,7 @@
 #ifndef STORAGE_SEAM_H
 #define STORAGE_SEAM_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "common/status.h"
@@ -53,6 +54,7 @@ struct storage_description {
 	/* copy 0 as it was opened, so that a caller that resolved its path first can tell the open met the same file;
 	 * both 0 when the storage opened none */
 	uint64_t first_device, first_inode;
+	bool lacks_digests; /* an extent record's digest 0 is none: a checkpoint states none (storage_snapshot.h) */
 };
 
 struct storage_reader;

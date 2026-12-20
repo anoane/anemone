@@ -3,14 +3,62 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 #define LOOKUP_PRIOR_WEIGHT 2.0
+/* A card's share of a thin step's time in a pipeline of five: between a fifth and, for the card with the heads and the
+ * draft, 26 % (profile of 20 Dec 2026) */
+#define ROUND_STAGE_SHARE 0.25
+
+/* Per thousand, by sampling mode, position and confidence bin: the acceptance a checkpoint's own draft had at every
+ * position of 96 prompts in six genres (T=0 and T=1, 19 Dec 2026), a thin cell leaning on its bin's pool. The
+ * sampled rows' first five positions are counted on rounds with a block of five (20 Dec 2026). The draft was trained
+ * on five positions: the two behind them accept less at the same confidence. */
+static const uint32_t
+	priors[DRAFT_SAMPLING_MODES][DRAFT_CALIBRATION_POSITIONS]
+	      [DRAFT_CONFIDENCE_BINS] = {
+		      {
+			      { 80, 80, 216, 370, 582, 793, 953, 991 },
+			      { 83, 83, 243, 377, 598, 827, 950, 989 },
+			      { 165, 165, 232, 407, 627, 833, 947, 990 },
+			      { 139, 139, 248, 427, 649, 842, 953, 989 },
+			      { 105, 105, 282, 436, 686, 861, 955, 988 },
+			      { 58, 58, 223, 387, 580, 734, 863, 908 },
+			      { 61, 61, 223, 357, 518, 674, 778, 844 },
+		      },
+		      {
+			      { 42, 42, 168, 366, 586, 770, 928, 989 },
+			      { 112, 112, 172, 357, 590, 787, 924, 990 },
+			      { 67, 67, 178, 378, 601, 792, 925, 990 },
+			      { 26, 26, 215, 390, 621, 803, 931, 992 },
+			      { 35, 35, 207, 408, 630, 825, 934, 993 },
+			      { 58, 58, 223, 387, 580, 734, 863, 908 },
+			      { 61, 61, 223, 357, 518, 674, 778, 844 },
+		      },
+	      };
+
+/* The cost policy's, at every mode and position. On the rounds the table above was measured on, the cost policy with
+ * the table keeps 0.7 to 1.8 % fewer tokens a second than with these (replay at its own costs, 20 Dec 2026). */
+static const uint32_t cost_priors[DRAFT_CONFIDENCE_BINS] = {
+	10, 50, 180, 140, 520, 650, 920, 993
+};
+
+void draft_policy_priors(struct draft_policy_record *policy)
+{
+	if (policy == NULL)
+		return;
+	memcpy(policy->acceptance, priors, sizeof(priors));
+	if (policy->depth_policy != DRAFT_DEPTH_COST)
+		return;
+	for (uint32_t mode = 0; mode < DRAFT_SAMPLING_MODES; mode++)
+		for (uint32_t position = 0;
+		     position < DRAFT_CALIBRATION_POSITIONS; position++)
+			memcpy(policy->acceptance[mode][position], cost_priors,
+			       sizeof(cost_priors));
+}
 
 void draft_policy_default(struct draft_policy_record *policy)
 {
-	static const uint32_t priors[DRAFT_CONFIDENCE_BINS] = { 10,  50,  180,
-								140, 520, 650,
-								920, 993 };
 	if (policy == NULL) {
 		return;
 	}
@@ -21,16 +69,7 @@ void draft_policy_default(struct draft_policy_record *policy)
 	policy->row_us = DRAFT_DEFAULT_ROW_US;
 	policy->probe_rounds = DRAFT_DEFAULT_PROBE_ROUNDS;
 	policy->lookup_prior = DRAFT_DEFAULT_LOOKUP_PRIOR;
-	for (uint32_t mode = 0; mode < DRAFT_SAMPLING_MODES; mode++) {
-		for (uint32_t position = 0;
-		     position < DRAFT_CALIBRATION_POSITIONS; position++) {
-			for (uint32_t bin = 0; bin < DRAFT_CONFIDENCE_BINS;
-			     bin++) {
-				policy->acceptance[mode][position][bin] =
-					priors[bin];
-			}
-		}
-	}
+	draft_policy_priors(policy);
 }
 
 bool draft_policy_valid(const struct draft_policy_record *policy)
@@ -139,6 +178,90 @@ uint32_t draft_depth(const struct draft_policy_record *policy,
 		}
 	}
 	return best;
+}
+
+/* A round's rows in the steps that cuts names (bit r: a step ends with row r), and what is known of them so far. */
+struct round_plan {
+	double start, end,
+		expected; /* of the last step, of the round: microseconds from its start */
+	uint32_t steps;
+};
+
+static void round_step_added(const struct draft_policy_record *policy,
+			     struct round_plan *plan, uint32_t step_rows,
+			     double reached)
+{
+	const double time = (double)policy->base_us +
+			    (step_rows == 1u ?
+				     0.0 :
+				     (double)policy->tail_us +
+					     (double)(step_rows - 1u) *
+						     (double)policy->row_us);
+	const double alone = plan->start + time,
+		     behind = plan->steps == 0 ?
+				      0.0 :
+				      plan->end + ROUND_STAGE_SHARE * time;
+	const double end = alone > behind ? alone : behind;
+	plan->expected += reached * (end - plan->end);
+	plan->end = end;
+	plan->start += ROUND_STAGE_SHARE * time;
+	plan->steps++;
+}
+
+uint32_t draft_round_cut(const struct draft_policy_record *policy,
+			 const float *confidence, uint32_t most, bool sampled,
+			 uint32_t most_steps,
+			 uint32_t rows_out[DRAFT_ROUND_STEPS])
+{
+	if (policy == NULL || confidence == NULL || rows_out == NULL)
+		return 0;
+	memset(rows_out, 0, DRAFT_ROUND_STEPS * sizeof(*rows_out));
+	/* reached[d]: the first d drafts accepted */
+	double reached[DRAFT_CALIBRATION_POSITIONS + 1u] = { 1.0 };
+	uint32_t drafts = 0;
+	while (drafts < most && drafts < DRAFT_CALIBRATION_POSITIONS) {
+		const uint32_t probability =
+			policy->acceptance[sampled ? 1u : 0u][drafts]
+					  [draft_confidence_bin(
+						  confidence[drafts])];
+		if (probability < policy->threshold)
+			break;
+		reached[drafts + 1u] = reached[drafts] * (double)probability /
+				       DRAFT_PROBABILITY_SCALE;
+		drafts++;
+	}
+	most_steps = most_steps < DRAFT_ROUND_STEPS ? most_steps :
+						      DRAFT_ROUND_STEPS;
+	double tokens = 0.0, best_rate = 0.0;
+	uint32_t best_depth = 0, best_cuts = 0;
+	for (uint32_t depth = 0; depth <= drafts; depth++) {
+		tokens += reached[depth];
+		for (uint32_t cuts = 0; cuts < 1u << depth; cuts++) {
+			struct round_plan plan = { 0 };
+			uint32_t first = 0;
+			for (uint32_t row = 0;
+			     row <= depth && plan.steps <= most_steps; row++) {
+				if (row != depth && (cuts >> row & 1u) == 0)
+					continue;
+				round_step_added(policy, &plan,
+						 row + 1u - first,
+						 reached[first]);
+				first = row + 1u;
+			}
+			if (plan.steps <= most_steps &&
+			    tokens / plan.expected > best_rate) {
+				best_rate = tokens / plan.expected;
+				best_depth = depth;
+				best_cuts = cuts;
+			}
+		}
+	}
+	for (uint32_t row = 0, step = 0;
+	     row <= best_depth && step < DRAFT_ROUND_STEPS; row++) {
+		rows_out[step]++;
+		step += best_cuts >> row & 1u;
+	}
+	return best_depth;
 }
 
 bool draft_probe_due(const struct draft_policy_record *policy,

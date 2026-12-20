@@ -591,7 +591,8 @@ program_prepare_mode(const struct ds41f_plan *plan,
 			arrays[DS41F_ARRAY_STEP],
 			arrays[DS41F_ARRAY_SESSIONS],
 			arrays[DS41F_ARRAY_RESULT],
-			arrays[DS41F_ARRAY_LOGITS],
+			plan->head_screen != 0 ? nowhere :
+						 arrays[DS41F_ARRAY_LOGITS],
 			planned->layers != 0 ? arrays[DS41F_ARRAY_STREAMS] :
 					       nowhere,
 			planned->layers != 0 ? arrays[DS41F_ARRAY_CARRIED_PRE] :

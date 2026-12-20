@@ -53,10 +53,14 @@ void engine_destroy(struct inference_engine *engine)
 	(void)pthread_cond_signal(&engine->wake);
 	(void)pthread_mutex_unlock(&engine->lock);
 	(void)pthread_join(engine->thread, NULL);
+	for (uint32_t slot = 0; slot < engine->description.session_slot_count;
+	     slot++)
+		engine_pool_pages_freed(engine->cursors + slot);
 	(void)pthread_cond_destroy(&engine->idle_wake);
 	(void)pthread_cond_destroy(&engine->wake);
 	(void)pthread_mutex_destroy(&engine->lock);
 	(void)close(engine->event_descriptor);
+	free(engine->constraint_logits);
 	free(engine);
 }
 
@@ -73,6 +77,16 @@ static struct timespec deadline_after(uint64_t wait_limit_nanoseconds)
 		.tv_sec = (time_t)(until / NANOSECONDS_PER_SECOND),
 		.tv_nsec = (long)(until % NANOSECONDS_PER_SECOND)
 	};
+}
+
+result_status engine_failure(struct inference_engine *engine)
+{
+	if (engine == NULL)
+		return OK;
+	(void)pthread_mutex_lock(&engine->lock);
+	const result_status failure = engine->failure;
+	(void)pthread_mutex_unlock(&engine->lock);
+	return failure;
 }
 
 result_status engine_idle_call(struct inference_engine *engine,

@@ -33,6 +33,8 @@
 
 struct disk_table {
 	struct pack_extent extent;
+	const struct pack_extent
+		*stated; /* the pack's record, which outlives every scan */
 	unsigned char *ram;
 	uint64_t ram_blocks;
 	uint64_t *block_digests;
@@ -275,6 +277,8 @@ table_scan(struct engram_disk *disk, uint32_t table_index, uint32_t copy_mask,
 			 (result_status)atomic_load(&scan.status) :
 			 status;
 	*deadline_hit = atomic_load(&scan.deadline_hit);
+	/* a pack that stated no digest has learned it from this scan's reads (pack_extents_to_learn) */
+	scan.table->extent.digest = scan.table->stated->digest;
 	return status != STATUS_OK		   ? status :
 	       count == 0			   ? STATUS_INVALID_ARGUMENT :
 	       digest == scan.table->extent.digest ? STATUS_OK :
@@ -418,7 +422,9 @@ engram_disk_open_until(const struct engram_description *description,
 			break;
 		}
 		struct disk_table *const table = &disk->tables[index];
-		table->extent = pack_extents_of(pack)[unit->first_extent_index];
+		table->stated =
+			&pack_extents_of(pack)[unit->first_extent_index];
+		table->extent = *table->stated;
 		const uint64_t blocks =
 			table->extent.byte_count / PACK_BLOCK_BYTES;
 		if (blocks == 0 || description->row_count[index] == 0 ||

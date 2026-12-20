@@ -659,8 +659,11 @@ const char *fit_rung_held(const struct program_limits *limits,
 		struct program_limits trial = *limits;
 		trial.row_capacity = effective_row_capacity();
 		trial.session_capacity = sessions;
+		const uint32_t run_tail_rows = prefill_tail_rows;
+		prefill_tail_rows = tail_rows_resolved();
 		const bool held = usable && words != 0u &&
 				  slots_fit(&fit, &trial) == STATUS_OK;
+		prefill_tail_rows = run_tail_rows;
 		while (words != 0u) {
 			words--;
 			*numbers[words] = kept[words];
@@ -723,13 +726,16 @@ bool sessions_max_refused(const struct slot_fit *fit,
 	uint32_t narrower = 0;
 	if (wide_rows > WIDE_ROWS_NARROWER) {
 		const uint32_t run_wide_rows = wide_rows;
+		const uint32_t run_tail_rows = prefill_tail_rows;
 		wide_rows = WIDE_ROWS_NARROWER;
+		prefill_tail_rows = tail_rows_resolved();
 		struct program_limits trial = *limits;
 		trial.row_capacity = effective_row_capacity();
 		result_status refusal = STATUS_OK;
 		narrower = slots_most(fit, &trial, &refusal);
 		narrower = refusal == STATUS_OK ? narrower : 0u;
 		wide_rows = run_wide_rows;
+		prefill_tail_rows = run_tail_rows;
 	}
 	if (narrower != 0)
 		(void)fprintf(

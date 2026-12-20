@@ -222,6 +222,17 @@ static uint32_t tc_down_bits_x2(uint32_t record_bits_x2,
 	return entries.down_bits_x2 != 0 ? entries.down_bits_x2 :
 					   record_bits_x2;
 }
+/* A call's operand module: the wide one at EXL3_FITQ_WIDE_ROTATION (FITQ alone), else the base one; NULL where the call
+ * or the geometry has none */
+static const char *tc_operand_module(struct exl3_tc_entries entries,
+				     const char *base, const char *wide)
+{
+	return entries.input_rotation == 0 ? base :
+	       entries.input_rotation == EXL3_FITQ_WIDE_ROTATION &&
+			       entries.codebook == EXL3_CODEBOOK_FITQ ?
+					     wide :
+					     NULL;
+}
 static void tc_split_part(uint32_t record_bits_x2, uint32_t down_bits_x2,
 			  char part[TC_SPLIT_BYTES])
 {
@@ -309,9 +320,15 @@ tc_prepare(const struct exl3_tc_record *record,
 	   struct exl3_tc_entries entries, enum exl3_tc_call_forms forms)
 {
 	const bool short_forms = forms != EXL3_TC_DEFAULT_FORMS;
+	const char *const operand_module =
+		geometry == NULL ?
+			NULL :
+			tc_operand_module(entries, geometry->tc_module,
+					  geometry->tc_wide_module);
 	if (record == NULL || geometry == NULL || geometry->tc_module == NULL ||
-	    backend == NULL || backend->kernel_prepare == NULL ||
-	    card == NULL || launches_out == NULL || record->row_count == 0 ||
+	    operand_module == NULL || backend == NULL ||
+	    backend->kernel_prepare == NULL || card == NULL ||
+	    launches_out == NULL || record->row_count == 0 ||
 	    !tc_intermediate_valid(record->intermediate, geometry) ||
 	    exl3_width_name(record->bits_x2) == NULL ||
 	    exl3_width_name(tc_down_bits_x2(record->bits_x2, entries)) ==
@@ -630,15 +647,18 @@ tc_prepare(const struct exl3_tc_record *record,
 		entries.pointer_passes != EXL3_TC_LEAN_FUSED &&
 		entries.pointer_passes != EXL3_TC_LEAN_COMBINE &&
 		entries.pointer_passes != EXL3_TC_LEAN_QUAD_ONE;
+	/* the wide input rotation: the operands a launch of their own (the wide module's), none of the research forms
+	 * that fuse, combine or prefetch them */
+	const bool wide = entries.input_rotation != 0;
 	/* EXL3_TC_LEAN_FUSED: the quad's short shared calls of one width (no split), not keeping pairs: _sf operands,
 	 * _sqf gate/up, the empty activation */
 	const bool fused =
-		quad && entries.pointer_passes == EXL3_TC_LEAN_FUSED &&
+		quad && !wide && entries.pointer_passes == EXL3_TC_LEAN_FUSED &&
 		split[0] == '\0' && record->pass != EXL3_TC_KEEP_PAIRS;
 	/* EXL3_TC_LEAN_COMBINE: a whole call's (no split), not keeping pairs, at the down's t20 or t40 (the _c
 	 * entries'): the _sc/_sxc operands, the down's _c, the empty combine */
 	const bool combine = entries.pointer_passes == EXL3_TC_LEAN_COMBINE &&
-			     split[0] == '\0' &&
+			     !wide && split[0] == '\0' &&
 			     record->pass != EXL3_TC_KEEP_PAIRS && !mixed &&
 			     down_steps == (is_long ? TC_GATE_UP_LONG_STEPS :
 						      TC_GATE_UP_SHORT_STEPS);
@@ -680,10 +700,10 @@ tc_prepare(const struct exl3_tc_record *record,
 		record->row_count <= EXL3_TC_SPREAD_MOST_ROWS && !keep_pairs;
 	/* EXL3_TC_LEAN_P2_TABLE_PREFETCH(2): the short spread lane calls of integer sums at one width (not mixed, fused
 	 * or combined): the operands' _o8_pf and the activation's _pf, their prefetch blocks after their own */
-	const bool prefetch = prefetch_scale != 0u && spread && !is_long &&
-			      !mixed && split[0] == '\0' && lane_tiles &&
-			      entries.form == EXL3_TC_FORM_I8X2 && integer &&
-			      !fused && !combine;
+	const bool prefetch = prefetch_scale != 0u && !wide && spread &&
+			      !is_long && !mixed && split[0] == '\0' &&
+			      lane_tiles && entries.form == EXL3_TC_FORM_I8X2 &&
+			      integer && !fused && !combine;
 	const uint32_t gate_up_prefetch_blocks =
 			       prefetch ? (TC_PREFETCH_GATE_UP_BYTES *
 						   prefetch_scale +
@@ -775,8 +795,8 @@ tc_prepare(const struct exl3_tc_record *record,
 	 * rows at two blocks a multiprocessor in TABLE2's gate/up forms there take the gate/up's _g entry (its first
 	 * blocks run the operands) and an empty operands' launch, where the card holds the _g grid at once
 	 * (backend kernel_resident_blocks) */
-	const bool glue_call = glue_pointer && spread && !is_long && !mixed &&
-			       split[0] == '\0' && two_blocks &&
+	const bool glue_call = glue_pointer && !wide && spread && !is_long &&
+			       !mixed && split[0] == '\0' && two_blocks &&
 			       !quarter_blocks && !paired &&
 			       rows <= EXL3_TC_GLUE_MOST_ROWS &&
 			       entries.codebook == EXL3_CODEBOOK_FITQ &&
@@ -837,8 +857,8 @@ tc_prepare(const struct exl3_tc_record *record,
 	if (status == OK && !glue)
 		status = tc_launch(
 			record,
-			keep_pairs ? geometry->tc_keep_module :
-				     geometry->tc_module,
+			keep_pairs && !wide ? geometry->tc_keep_module :
+					      operand_module,
 			operands,
 			1u + (uint32_t)operand_items + gate_up_prefetch_blocks,
 			spread ? EXL3_TC_SPREAD_THREADS :
@@ -954,6 +974,7 @@ static const struct exl3_tc_entries tc_mul1_entries = { EXL3_CODEBOOK_MUL1,
 							0,
 							0,
 							0,
+							0,
 							0 };
 
 result_status exl3_tc_prepare(
@@ -1039,9 +1060,11 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    enum exl3_tcp_call_form form)
 {
 	if (record == NULL || geometry == NULL ||
-	    geometry->tcp_module == NULL || backend == NULL ||
-	    backend->kernel_prepare == NULL || card == NULL ||
-	    launches_out == NULL || launch_count_out == NULL ||
+	    geometry->tcp_module == NULL ||
+	    tc_operand_module(entries, geometry->tcp_module,
+			      geometry->tcp_wide_module) == NULL ||
+	    backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || launches_out == NULL || launch_count_out == NULL ||
 	    record->row_count == 0 || record->row_count > EXL3_TCP_CHUNK_ROWS ||
 	    !tc_intermediate_valid(record->intermediate, geometry) ||
 	    exl3_width_name(record->bits_x2) == NULL || record->pass != 0 ||
@@ -1169,11 +1192,13 @@ tcp_prepare(const struct exl3_tcp_record *record,
 						     1u;
 		(void)snprintf(name, sizeof(name), "exl3_tcp_operands%s",
 			       residuals);
-		status = tc_launch_bytes(&part, sizeof(part),
-					 geometry->tcp_module, name,
-					 tc_blocks(pairs * projections),
-					 EXL3_TCP_OPERAND_THREADS, 0, backend,
-					 card, &launches[count++]);
+		status = tc_launch_bytes(
+			&part, sizeof(part),
+			tc_operand_module(entries, geometry->tcp_module,
+					  geometry->tcp_wide_module),
+			name, tc_blocks(pairs * projections),
+			EXL3_TCP_OPERAND_THREADS, 0, backend, card,
+			&launches[count++]);
 		(void)snprintf(name, sizeof(name),
 			       "exl3_tcp_gemm_%s_%s_%s%s%s%s",
 			       part.pass == EXL3_TCP_GATE_AND_UP ? "gate_up" :
@@ -1309,14 +1334,18 @@ result_status exl3_tcp_prepare_entries(
 }
 
 result_status exl3_tcp_stats_prepare(
-	const struct exl3_tcp_record *record, uint64_t stats_offset,
-	uint64_t rows_offset, uint64_t rows_capacity,
+	const struct exl3_tcp_record *record, struct exl3_tc_entries entries,
+	uint64_t stats_offset, uint64_t rows_offset, uint64_t rows_capacity,
 	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch *launch_out)
 {
-	if (record == NULL || geometry == NULL ||
-	    geometry->tcp_module == NULL || backend == NULL ||
+	const char *const module =
+		geometry == NULL ?
+			NULL :
+			tc_operand_module(entries, geometry->tcp_module,
+					  geometry->tcp_wide_module);
+	if (record == NULL || module == NULL || backend == NULL ||
 	    backend->kernel_prepare == NULL || card == NULL ||
 	    launch_out == NULL || record->row_count == 0 ||
 	    record->row_count > EXL3_TCP_CHUNK_ROWS ||
@@ -1347,8 +1376,7 @@ result_status exl3_tcp_stats_prepare(
 		.rows_offset = rows_offset,
 		.rows_capacity = rows_capacity
 	};
-	return tc_launch_bytes(&stats, sizeof(stats), geometry->tcp_module,
-			       "exl3_tcp_stats",
+	return tc_launch_bytes(&stats, sizeof(stats), module, "exl3_tcp_stats",
 			       tc_blocks((uint64_t)record->row_count *
 					 geometry->routes_per_row),
 			       EXL3_TCP_OPERAND_THREADS, 0, backend, card,

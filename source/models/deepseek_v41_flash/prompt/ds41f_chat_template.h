@@ -9,7 +9,8 @@
  *     request tools are supplied and the first message is not system, prepend an empty system message carrying
  *     those tools, as if {"role":"system","content":""} had been prepended before calling the reference.
  *     The developer role is normalized to system before all checks, merges and rendering, at any position.
- *     Existing system-first conversations, absent/empty tools and message-local tools are unchanged. The output is
+ *     Existing system-first conversations, absent/empty tools and message-local tools are unchanged. The options'
+ *     response_format goes there the same way, as if that first message had it as its own. The output is
  *     the prompt's text, what encoding.py's encode_messages returns for json.loads of the same JSON with the begin
  *     token first (the same text from 1017's encoder, git blob 3c7c357d, and 1214's, git blob 0aad4176); the
  *     tokenizer then turns it into ids, render_spans' trusted spans standing for 1214's tokenize_prompt: the

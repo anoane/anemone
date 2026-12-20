@@ -1567,7 +1567,7 @@
     "--fitq_decode_half_activation (FITQ's decode TC MoE short lane activations of plain and quad sums on the row table's forms: two warps an H128 block up to 4 rows) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only FITQ layers of lane tiles or the lane stream at --fitq_decode_integer_sums 3 read it, calls over 4 rows keep one warp a block, its default 1 holds on every axis value of every split, and 0 is the fallback.",
     "--exl3_tc_group_combine (the decode TC MoE combine in lane groups: four (row, H128 block) tasks a block, 8 lanes a route of a task, from 8 rows) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): every TP4_EXL3 and PP5_A4NX decode TC MoE call reads it, calls under 8 rows keep a warp a route, its default 1 holds on every axis value of every split, and 0 is the fallback.",
     "--a4nx_decode_pointer_steps (A4NX's I8X2 decode TC MoE products: the ring steps two a turn at running pointers while their refills lie within the item) changes decode time only, with the same bits. It belongs to the focus axis on every split with every value empty (balanced, ttft, decode and prefill set nothing): only A4NX layers at --exl3_tc_form=1 read it, and 0 is the fallback.",
-    "Checkpoints: every measurement, envelope and evidence string in this registry is checkpoint 1017's (DeepSeek-V4.1-Flash-1017, through v0.0.13-beta). v0.0.14 serves checkpoint 1214 on PP5 and TP4_FITQ with the same knob sets; their 1214 measurements are PENDING, and TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214."
+    "Checkpoints: every measurement, envelope and evidence string in this registry is checkpoint 1017's (DeepSeek-V4.1-Flash-1017, through v0.0.13-beta). Checkpoint 1214 is served since v0.0.14 on PP5 and TP4_FITQ with the same knob sets, measured on 1214 where an entry names it; TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214."
   ],
   "performance_envelope": {
     "status": "Proposed 10% performance envelope for paired qualification. The all-balanced2048 EXL3 candidate failed server memory admission and is held. A replacement must pass its own paired gates before becoming a recommendation; no CLI axis default is selected.",
@@ -2696,15 +2696,22 @@
           "--pipeline_retire": "drain",
           "--side_copies": "off"
         },
-        "evidence": "The knobs PP5's measured routes share (the sweep's no-axis route gq_rows6_on_s6_t85_v1 off_a, original_pp_depth8 and r7c g3), read from original_pp_depth8: pipeline depth, the draft policy, its costs and acceptance belong to the axes; the slots, prefix reuse, prefill order and batch are the measurement protocol's or the concurrency sets' (8 Nov). v0.0.9-beta (29 Nov 2026): the base's own settings are the balanced recipe over that route: the R5 layout (layers 8..13 and 21 on card 1, 14..20 on card 2; the PRO keeps layers 29..39, the head and the draft head, as L4), session acceptance 6 on the route's draft block (5, 5 positions) and the pipeline's diagonal order with the arrival gate on front steps; side copies and retirement by mark stay off (R5 with them: C4 0.90x of v0.0.8-alpha's release executable with the draft set, the same window). The recipe on an R&D build of the release's scheduling and index scan, PP5 at pipeline depth 5 with 6 serving slots at 1M, against v0.0.8-alpha's L4 (its release executable without the draft set): 256K 1.175x, 4x128K 1.110x, Fraser C1 1.053x, C4 1.038x, 1M 1.418x, 1M decode 12.6 ms; against v0.0.8-alpha's release executable with the draft set in the same window: C1 1.046x, C4 0.961x, and over two repeat runs C4 aggregate 0.958x, C6 aggregate 0.965x; outputs identical to v0.0.8-alpha's on 3 fixed Fraser T=0 inputs. A serve keeps runnable prompt chunks out of the decode steps (--prefill_prompt_chunks=1, v0.0.9-beta, 30 Nov 2026): on an R&D build, L4 with the draft set, PP5 at 1M with 6 serving slots, against the same build with the knob off: Fraser C4 aggregate 432.4 -> 446.7 tok/s (+3.3 %), C6 438.9 -> 463.5 (+5.6 %), C1 181.1 -> 174.1 (at noise); 3 short Fraser prompts arriving during a 262K prefill: their TTFT median/worst 55/62 s -> 5.6-6.3/6.5-6.8 s, the long prompt's 83 -> 95-102 s (it shares turns); identity 5/5 and the mixed texts identical; confirmed on R5. The base's draft is block 5 with session acceptance 6 since 1 Dec 2026 (D56): the 30 Nov draft set (session acceptance 6, block 7, 7 positions) gave the 5-6 Nov donor decode's structured prompts (65,536-token sessions, 8 serving slots, one pass, the CMPs at 150 W) C1 229.9 and C8 aggregate 744.4 tok/s against v0.0.8-alpha's default 248.3 / 811.7 (the layout, the schedule and the prompt chunks cost nothing there). A 2x2 A/B on the release executable (one window, D50 D76 D56 D70 D50, against v0.0.8-alpha's default; donor three kinds at C1 and C8 at 65,536 x 8, Fraser C1 and C4, 4 x 128K and 1M decode at 1M): D56 against v0.0.8-alpha structured C1/C8 0.998x/0.991x, code 1.087x/1.071x, prose 1.070x/1.079x, Fraser C1 1.005x, C4 1.040x, 4 x 128K decode 1.160x, 1M decode 1.131x (geometric mean 1.046x); D50 (acceptance 0) 0.977x with code C8 0.970x and Fraser C1 0.970x; D70 (block 7, acceptance 0) 0.994x with structured 0.926x/0.913x and prose 0.959x/0.948x; D76 (the set) 1.033x with structured C1/C8 0.926x/0.913x and code 1.163x/1.129x; the repeated arms drifted within 2.4 % but one cell. Fraser C1's first token is 0.90x on every draft (R5 and the schedule's). Block 7 stays an explicit knob.",
+        "evidence": "The knobs PP5's measured routes share (the sweep's no-axis route gq_rows6_on_s6_t85_v1 off_a, original_pp_depth8 and r7c g3), read from original_pp_depth8: pipeline depth, the draft policy, its costs and acceptance belong to the axes; the slots, prefix reuse, prefill order and batch are the measurement protocol's or the concurrency sets' (8 Nov). v0.0.9-beta (29 Nov 2026): the base's own settings are the balanced recipe over that route: the R5 layout (layers 8..13 and 21 on card 1, 14..20 on card 2; the PRO keeps layers 29..39, the head and the draft head, as L4), session acceptance 6 on the route's draft block (5, 5 positions) and the pipeline's diagonal order with the arrival gate on front steps; side copies and retirement by mark stay off (R5 with them: C4 0.90x of v0.0.8-alpha's release executable with the draft set, the same window). The recipe on an R&D build of the release's scheduling and index scan, PP5 at pipeline depth 5 with 6 serving slots at 1M, against v0.0.8-alpha's L4 (its release executable without the draft set): 256K 1.175x, 4x128K 1.110x, Fraser C1 1.053x, C4 1.038x, 1M 1.418x, 1M decode 12.6 ms; against v0.0.8-alpha's release executable with the draft set in the same window: C1 1.046x, C4 0.961x, and over two repeat runs C4 aggregate 0.958x, C6 aggregate 0.965x; outputs identical to v0.0.8-alpha's on 3 fixed Fraser T=0 inputs. A serve keeps runnable prompt chunks out of the decode steps (--prefill_prompt_chunks=1, v0.0.9-beta, 30 Nov 2026): on an R&D build, L4 with the draft set, PP5 at 1M with 6 serving slots, against the same build with the knob off: Fraser C4 aggregate 432.4 -> 446.7 tok/s (+3.3 %), C6 438.9 -> 463.5 (+5.6 %), C1 181.1 -> 174.1 (at noise); 3 short Fraser prompts arriving during a 262K prefill: their TTFT median/worst 55/62 s -> 5.6-6.3/6.5-6.8 s, the long prompt's 83 -> 95-102 s (it shares turns); identity 5/5 and the mixed texts identical; confirmed on R5. The draft: from 1 Dec 2026 block 5 with the cost objective and session acceptance 6 (an A/B of four drafts on the release executable: geometric mean 1.046x of v0.0.8-alpha's default; block 7 with the same policy 1.033x, code 1.163x but structured 0.926x). v0.0.15 (19 Dec 2026), checkpoint 1214: block 7 with the rate objective, costs fitted to the live round times (14.5 / 17.8 / 20.6 / 22.2 / 23.9 / 25.3 / 27.5 / 29.3 ms with 0..7 verified) and 1214's acceptance at every position (the sixth and seventh, past the five the draft was trained on, accept less at one confidence; the earlier structured loss priced them as the fifth): same binary, PP5 at 1M with 6 serving slots, every text identical, decode tok/s of one stream at T=0 155.8 -> 164.3 (chat 112.0 -> 116.8, code 161.5 -> 172.1, math 175.3 -> 185.5, structured 214.6 -> 240.0, tools 199.1 -> 219.8, Fraser structured 250.1 -> 244.6), at T=1 137.9 -> 139.1; six streams while all are active 482 -> 493 at T=0, 447 -> 442 at T=1. Block 5 with the rate objective gains nothing at T=0 (156.0). Requests with a temperature draft block 5 (--draft_sampled_block=5, 20 Dec 2026), with that block's own acceptance and the same costs: 48 prompts of six kinds at R5, two runs an arm, v0.0.14's draft against this, T=1: whole run, one stream 123.3 / 123.1 -> 125.2 / 125.0 tok/s, three 279.3 / 277.6 -> 280.3 / 280.4, six 319.0 / 315.8 -> 319.7 / 319.1; while all streams are active 142.3 / 142.2 -> 144.9 / 144.7, 353.5 / 353.9 -> 361.6 / 356.8, 394.6 / 385.1 -> 388.2 / 388.1; one stream by kind: chat 110.7 -> 115.4, multilingual 111.1 -> 114.9, code 156.0 -> 156.6, math 157.0 -> 156.9, structured 209.3 -> 209.5, tools 195.3 -> 194.0; every text equal. --draft_block=5 --draft_positions=5 --draft_policy=1 --draft_session_acceptance=6 gives the former draft.",
         "settings": [
           "--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..13, 21: card 1; layers 14..20: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4",
-          "--draft_session_acceptance=6",
+          "--draft_block=7",
+          "--draft_positions=7",
+          "--draft_sampled_block=5",
+          "--draft_policy=2",
+          "--draft_base_us=14430",
+          "--draft_tail_us=1600",
+          "--draft_row_us=1450",
           "--pipeline_order=diagonal",
           "--pipeline_arrival=front"
         ],
         "serve_settings": [
-          "--prefill_prompt_chunks=1"
+          "--prefill_prompt_chunks=1",
+          "--decode_lane=2"
         ]
       },
       "reference": "original_reference_serial_m1",
@@ -2739,23 +2746,26 @@
         "concurrency": {
           "single": {
             "settings": [
-              "--rows=6"
+              "--rows=8"
             ],
             "numerical_class": "draft_only",
             "error_class": "Current original HC/current forms; outputs identical to the same-binary route control in the measured arms. Draft-only schedule; complete target logit/state and official-reference equality remain unproven.",
-            "evidence": "r7c g3: PP5 at the default pipeline depth 5 with 8 serving slots and 6 rows, the fastest C1 decode arm in every genre (+1.5-1.6 % over g1), outputs identical (decision G). The measurement's --session_slots=8 is not inserted (9 Nov: context is the user's choice and sessions are as many as fit): the raw default --session_slots=max keeps the multi-session pipeline depth 5."
+            "evidence": "r7c g3: PP5 at the default pipeline depth 5 with 8 serving slots and 6 rows, the fastest C1 decode arm in every genre (+1.5-1.6 % over g1), outputs identical (decision G). The measurement's --session_slots=8 is not inserted (9 Nov: context is the user's choice and sessions are as many as fit): the raw default --session_slots=max keeps the multi-session pipeline depth 5. From v0.0.15 the base drafts with block 7, whose step takes 8 rows: 6 rows held its drafts to block 5 (164.3 against 155.8 tok/s, the base's evidence)."
           },
           "multiple": {
             "strategy": "original_pp_depth8",
             "drop": [
               "--prefix_reuse",
-              "--session_slots"
-            ],
-            "yields": [
+              "--session_slots",
               "--draft_block",
               "--draft_positions",
               "--draft_policy",
               "--draft_session_acceptance",
+              "--draft_base_us",
+              "--draft_tail_us",
+              "--draft_row_us"
+            ],
+            "yields": [
               "--layout"
             ],
             "evidence": "PP5 at pipeline depth 8 with 8 serving slots: S10 gxf_s10_original_multiple, C1-C8 in three genres, against depth 5 in S07 (recipe original_pp_depth8). --prefix_reuse=0 pinned the measurement protocol and is dropped (r6a: no cell loses beyond spread). The recipe yields its draft block, depth, policy and session acceptance (block 5, depth 5, fixed policy 0, acceptance 0) to category=code and focus=decode: its measured values run wherever those sets give none. The fixed policy is no CLI default (the Original placements default to the cost-priced depth), so a dropped policy would change every other row. The recipe's --session_slots=8 is dropped too (9 Nov): the row serves as many sessions as fit at the context (the raw default max: 6 at 1M on v0.0.4-alpha, measured 17 Nov 2026 by a plain default serve), at pipeline depth 8; unmeasured above and below 8 until U6."
@@ -2764,8 +2774,6 @@
         "focus": {
           "decode": {
             "settings": [
-              "--draft_policy=1",
-              "--draft_session_acceptance=6",
               "--layout=vision: card 0; embedding: card 0; layers 0..7: card 0; layers 8..14: card 1; layers 15..21: card 2; layers 22..28: card 3; layers 29..39: card 4; head: card 4; draft head: card 4"
             ],
             "numerical_class": "draft_only",

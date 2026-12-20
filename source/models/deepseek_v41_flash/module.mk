@@ -4,7 +4,7 @@
 # tensor patterns and distinct facts (the lints), and its kernels' build classes, required traps and
 # register-checked instances, which the root Makefile gathers.
 models/deepseek_v41_flash_REQUIRES := common engine/backend engine/topology engine/program engine/formats/weights \
-    engine/formats/digest engine/formats/pack engine/formats/exl3 engine/library engine/library/block_scaled_linear \
+    engine/formats/digest engine/formats/pack engine/formats/exl3 engine/formats/snapshot engine/library engine/library/block_scaled_linear \
     engine/library/bf16_linear engine/library/exl3 engine/library/moe engine/library/collectives engine/library/rings \
     engine/library/wire_codecs engine/library/tensor_parallel engine/library/sampling engine/storage engine/storage/io \
     engine/storage/load engine/engram engine/input/tokenizer engine/input/image models
@@ -42,9 +42,11 @@ REQUIRED_TRAPS_ds41f_tp_exchange = $(TP_EXCHANGE_REQUIRED_TRAPS)
 # the relaxed trunk instance (linear/ds41f_trunk_relaxed.cu) uses class 80's operands, as its body
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/linear/ds41f_trunk_relaxed.cu
 # the EXL3 tensor-core MoE instances (moe/ds41f_exl3_tc.cu, its keep-pairs twins moe/ds41f_exl3_tc_keep.cu,
-# moe/ds41f_exl3_tcp.cu), sm_80 only as their bodies; the prefill body's required traps
+# moe/ds41f_exl3_tcp.cu, and the operands of both at FITQ's 1,024-wide input rotation, _h1024.cu), sm_80 only as their bodies; the prefill body's required traps
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tc.cu
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tc_keep.cu
 SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tcp.cu
+SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tc_h1024.cu
+SM_80_ONLY_KERNEL_SOURCES += source/models/deepseek_v41_flash/moe/ds41f_exl3_tcp_h1024.cu
 REQUIRED_TRAPS_ds41f_exl3_tcp = $(EXL3_TCP_REQUIRED_TRAPS)
 NATIVE_KERNEL_SOURCES += source/models/deepseek_v41_flash/indexer/ds41f_index_scan.cu

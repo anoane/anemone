@@ -23,6 +23,11 @@
 #define TIE_TAIL_US 4000u
 #define TIE_ROW_US 1000u
 #define HALF_PROBABILITY 500u
+/* a thin step of a five-card pipeline, in microseconds (bench of 20 Dec 2026) */
+#define PIPELINE_BASE_US 14430u
+#define PIPELINE_TAIL_US 1600u
+#define PIPELINE_ROW_US 1450u
+#define CUT_DRAFTS 5u
 
 static int failures;
 
@@ -196,6 +201,109 @@ static void test_probe_and_hybrid(void)
 	       "equal source gains defer to the device draft");
 }
 
+/* The cost policy's default table is one row of bins; every other policy takes the measured one, by mode and
+ * position. */
+static void test_priors(void)
+{
+	struct draft_policy_record cost, rate, fixed;
+	draft_policy_default(&cost);
+	rate = fixed = cost;
+	rate.depth_policy = DRAFT_DEPTH_RATE;
+	fixed.depth_policy = DRAFT_DEPTH_FIXED;
+	draft_policy_priors(&rate);
+	draft_policy_priors(&fixed);
+	bool is_flat = cost.depth_policy == DRAFT_DEPTH_COST;
+	for (uint32_t mode = 0; mode < DRAFT_SAMPLING_MODES; mode++)
+		for (uint32_t position = 0;
+		     position < DRAFT_CALIBRATION_POSITIONS; position++)
+			is_flat = is_flat &&
+				  memcmp(cost.acceptance[mode][position],
+					 cost.acceptance[0][0],
+					 sizeof(cost.acceptance[0][0])) == 0;
+	expect(is_flat, "the cost policy's table is flat");
+	expect(draft_policy_valid(&rate) &&
+		       memcmp(rate.acceptance[0][0],
+			      rate.acceptance[0][LAST_POSITION],
+			      sizeof(rate.acceptance[0][0])) != 0 &&
+		       memcmp(rate.acceptance[0], rate.acceptance[1],
+			      sizeof(rate.acceptance[0])) != 0 &&
+		       memcmp(rate.acceptance, fixed.acceptance,
+			      sizeof(rate.acceptance)) == 0,
+	       "the measured table is by mode and position");
+	draft_policy_priors(NULL);
+	rate.depth_policy = DRAFT_DEPTH_COST;
+	draft_policy_priors(&rate);
+	expect(memcmp(rate.acceptance, cost.acceptance,
+		      sizeof(rate.acceptance)) == 0,
+	       "a policy chosen later takes its own table");
+}
+
+/* Acceptances by position, per thousand, and the rows of each step of the best round, by the most steps less 1: worked
+ * out apart from this code. */
+struct cut_case {
+	uint32_t acceptance[CUT_DRAFTS];
+	uint32_t rows[DRAFT_ROUND_STEPS][DRAFT_ROUND_STEPS];
+};
+
+static const struct cut_case cut_cases[] = {
+	{ { 1000, 1000, 1000, 1000, 1000 }, { { 6 }, { 6 }, { 6 }, { 6 } } },
+	{ { 500, 500, 500, 500, 500 },
+	  { { 3 }, { 2, 3 }, { 1, 2, 3 }, { 1, 1, 1, 3 } } },
+	{ { 950, 900, 900, 800, 800 },
+	  { { 6 }, { 3, 3 }, { 3, 3 }, { 3, 3 } } },
+	{ { 300, 300, 300, 300, 300 },
+	  { { 2 }, { 1, 2 }, { 1, 1, 2 }, { 1, 1, 1, 2 } } },
+	{ { 990, 970, 600, 300, 200 },
+	  { { 4 }, { 4, 2 }, { 4, 1, 1 }, { 4, 1, 1 } } },
+	{ { 20, 20, 20, 20, 20 }, { { 1 }, { 1 }, { 1 }, { 1 } } }
+};
+
+/* Those cuts; and for any: one step is the rate policy's depth, the steps hold the anchor and the drafts. */
+static void test_round_cut(void)
+{
+	const float confidence[DRAFT_CALIBRATION_POSITIONS] = { 0 };
+	struct draft_policy_record policy;
+	uint32_t rows[DRAFT_ROUND_STEPS];
+	draft_policy_default(&policy);
+	policy.depth_policy = DRAFT_DEPTH_RATE;
+	policy.base_us = PIPELINE_BASE_US;
+	policy.tail_us = PIPELINE_TAIL_US;
+	policy.row_us = PIPELINE_ROW_US;
+	for (uint32_t index = 0;
+	     index < sizeof(cut_cases) / sizeof(cut_cases[0]); index++) {
+		fill_table(&policy, 0, 0);
+		for (uint32_t position = 0; position < CUT_DRAFTS; position++)
+			for (uint32_t bin = 0; bin < DRAFT_CONFIDENCE_BINS;
+			     bin++)
+				policy.acceptance[1][position][bin] =
+					cut_cases[index].acceptance[position];
+		for (uint32_t steps = 1; steps <= DRAFT_ROUND_STEPS; steps++) {
+			const uint32_t depth =
+				draft_round_cut(&policy, confidence, CUT_DRAFTS,
+						true, steps, rows);
+			uint32_t held = 0;
+			for (uint32_t step = 0; step < DRAFT_ROUND_STEPS;
+			     step++)
+				held += rows[step];
+			expect(memcmp(rows, cut_cases[index].rows[steps - 1u],
+				      sizeof(rows)) == 0,
+			       "the cut with the most tokens a microsecond");
+			expect(held == depth + 1u,
+			       "the steps hold the anchor and the drafts");
+			expect(steps != 1u ||
+				       depth == draft_depth(&policy, confidence,
+							    CUT_DRAFTS, true),
+			       "one step is the rate policy's");
+		}
+	}
+	expect(draft_round_cut(NULL, confidence, CUT_DRAFTS, true, 1, rows) ==
+			       0 &&
+		       draft_round_cut(&policy, confidence, 0, true,
+				       DRAFT_ROUND_STEPS, rows) == 0 &&
+		       rows[0] == 1u && rows[1] == 0,
+	       "no drafts: the anchor alone");
+}
+
 static void test_validation(void)
 {
 	struct draft_policy_record policy;
@@ -242,6 +350,8 @@ int main(void)
 	test_depth();
 	test_rate_and_adaptive();
 	test_probe_and_hybrid();
+	test_priors();
+	test_round_cut();
 	test_validation();
 	(void)printf("draft_policy_test: %d failures\n", failures);
 	return failures == 0 ? 0 : 1;

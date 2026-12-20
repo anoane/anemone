@@ -18,6 +18,9 @@
 #define DS41F_MODULE_EXL3_TC_KEEP \
 	"ds41f_exl3_tc_keep" /* the operands' EXL3_TC_KEEP_PAIRS twins */
 #define DS41F_MODULE_EXL3_TCP "ds41f_exl3_tcp"
+/* the operands at EXL3_FITQ_WIDE_ROTATION (FITQ's rot_in 1024) of the two forms */
+#define DS41F_MODULE_EXL3_TC_WIDE "ds41f_exl3_tc_h1024"
+#define DS41F_MODULE_EXL3_TCP_WIDE "ds41f_exl3_tcp_h1024"
 #define DS41F_EXL3_TC_HIDDEN DS41F_HIDDEN
 #define DS41F_EXL3_TC_PAIRS_PER_ROW DS41F_EXPERTS_PER_ROW
 #define DS41F_EXL3_TC_MOST_PAIRS \
@@ -34,6 +37,9 @@
  *     head, the embedding and the draft, then needs ~5 GB more);
  *   2 (three-way): rank 0 keeps chunk 0 (512 columns), rank r of 1-3 holds chunk 1 + (r - 1 + L + e) % 3, so ranks 1-3
  *     hold the 640-column chunk of two thirds of the experts (597 columns on average, against 640 and 512).
+ *   3 (three-way by layer): mode 2 without the expert: rank 0 keeps chunk 0, rank r of 1-3 holds chunk
+ *     1 + (r - 1 + L) % 3 of every expert of target layer L, whatever the layer's format, so the ranks' weights balance
+ *     over the layers as mode 2's do and a layer's experts keep one width on a rank: no mixed records, no width groups.
  * A record's rotation then names its narrow experts (expert e intermediate - 128 wide): 1 or 2 where (e + rotation)
  * is even, 3 to 5 where (e + rotation) % 3 is 0 (ds41f_exl3_tc_rotation_of). Its workspace and operand rows keep the
  * 640 layout; each routed chunk's product is bitwise the base kernels' at its width, the rank's partial groups other
@@ -48,6 +54,7 @@
 #define DS41F_EXL3_TC_MIXED_WIDTH 640u
 #define DS41F_EXL3_TC_ROTATION_FOUR_WAY 1u
 #define DS41F_EXL3_TC_ROTATION_THREE_WAY 2u
+#define DS41F_EXL3_TC_ROTATION_LAYERS 3u
 #define DS41F_EXL3_TC_THREE_WAY_FIRST \
 	3u /* a record's three-way rotation values: 3, 4, 5 */
 #define DS41F_EXL3_TC_THREE_WAY_RANKS 3u
@@ -108,7 +115,8 @@ EXL3_TC_LAYOUT static inline bool
 ds41f_exl3_tc_layer_rotated(uint32_t mode, uint32_t rank_count, uint32_t layer,
 			    uint32_t bits)
 {
-	return mode != 0u && rank_count == DS41F_EXL3_TC_FOUR_WAY_RANKS &&
+	return mode != 0u && mode != DS41F_EXL3_TC_ROTATION_LAYERS &&
+	       rank_count == DS41F_EXL3_TC_FOUR_WAY_RANKS &&
 	       layer < DS41F_LAYERS && bits != 0u;
 }
 EXL3_TC_LAYOUT static inline uint32_t
@@ -135,7 +143,8 @@ EXL3_TC_LAYOUT static inline uint32_t ds41f_exl3_tc_chunk_width(uint32_t chunk)
  * ds41f_exl3_tc_chunk_of; under the four-way rotation with the draft's layers on every rank (draft_layers,
  * ds41f_tp_stage.h), an odd layer the rotation leaves (an original-format target layer, a draft layer: 9, 25, 29 and
  * 41 on v3) its rank pair's other chunk (rank ^ 1), so those layers' 640-column chunks alternate between the narrow
- * and the wide rank of a pair (the alternation); the rank's own otherwise. Without draft_layers rank 0 also holds the
+ * and the wide rank of a pair (the alternation); under the three-way rotation by layer every target layer's one chunk
+ * of the rank; the rank's own otherwise. Without draft_layers rank 0 also holds the
  * whole draft, and the three-way rotation keeps rank 0 at its 512 columns: no alternation. */
 EXL3_TC_LAYOUT static inline uint32_t
 ds41f_exl3_tc_expert_chunk(uint32_t mode, bool draft_layers, uint32_t rank,
@@ -143,6 +152,10 @@ ds41f_exl3_tc_expert_chunk(uint32_t mode, bool draft_layers, uint32_t rank,
 {
 	return mode != 0u && rotated_layer ?
 		       ds41f_exl3_tc_chunk_of(mode, rank, layer, expert) :
+	       mode == DS41F_EXL3_TC_ROTATION_LAYERS && rank != 0u &&
+			       layer < DS41F_LAYERS ?
+		       ds41f_exl3_tc_chunk_of(DS41F_EXL3_TC_ROTATION_THREE_WAY,
+					      rank, layer, 0u) :
 	       mode == DS41F_EXL3_TC_ROTATION_FOUR_WAY && draft_layers &&
 			       (layer & 1u) != 0u ?
 		       rank ^ 1u :
@@ -176,12 +189,14 @@ static inline uint32_t ds41f_exl3_tc_group_width(uint32_t group)
 		       DS41F_EXL3_TC_MIXED_WIDTH - DS41F_EXL3_TC_NARROWER;
 }
 
-/* the initialiser of the model's struct exl3_moe_geometry (exl3_tc.h): its two modules, the numbers above, the
+/* the initialiser of the model's struct exl3_moe_geometry (exl3_tc.h): its modules, the numbers above, the
  * mixed forms' widths, and the cone's layers (a row's cone from the first decoder layer) */
 #define DS41F_EXL3_MOE_GEOMETRY                                               \
 	{ .tc_module = DS41F_MODULE_EXL3_TC,                                  \
 	  .tc_keep_module = DS41F_MODULE_EXL3_TC_KEEP,                        \
 	  .tcp_module = DS41F_MODULE_EXL3_TCP,                                \
+	  .tc_wide_module = DS41F_MODULE_EXL3_TC_WIDE,                        \
+	  .tcp_wide_module = DS41F_MODULE_EXL3_TCP_WIDE,                      \
 	  .hidden = DS41F_EXL3_TC_HIDDEN,                                     \
 	  .routes_per_row = DS41F_EXL3_TC_PAIRS_PER_ROW,                      \
 	  .most_pairs = DS41F_EXL3_TC_MOST_PAIRS,                             \

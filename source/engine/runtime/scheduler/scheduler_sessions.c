@@ -1,51 +1,70 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * scheduler_sessions.c: the engine's session commands (front_end_seam.h): a slot's snapshot (step.h) to or from the
- * front end's file, queued as a slot's command and run by the stepping thread once no step is in flight.
+ * front end's file, queued as a slot's command and run by the stepping thread once no step is in flight. The payload's
+ * last eight bytes are the digest of those before them: a load whose bytes have another ends as one that failed.
  */
 #include <errno.h>
 #include <unistd.h>
 
+#include "engine/formats/digest/stream_digest.h"
 #include "scheduler_internal.h"
 
 #define OK STATUS_OK
 
-struct session_transfer {
-	int descriptor;
-	uint64_t bytes;
-};
-
-/* The front end's file of a session command, from or to its offset: whole pieces, an interrupted call resumed. */
-static bool file_write(void *context, unsigned char *bytes, uint64_t byte_count)
+void engine_transfer_begin(struct session_transfer *transfer, int descriptor,
+			   bool is_write)
 {
-	struct session_transfer *const transfer = context;
-	const int descriptor = transfer->descriptor;
-	while (byte_count != 0) {
-		const ssize_t written = write(descriptor, bytes, byte_count);
-		if (written <= 0 && !(written < 0 && errno == EINTR)) {
-			return false;
-		}
-		bytes += written > 0 ? written : 0;
-		byte_count -= written > 0 ? (uint64_t)written : 0;
-		transfer->bytes += written > 0 ? (uint64_t)written : 0;
-	}
-	return true;
+	const off_t from = descriptor < 0 ? -1 : lseek(descriptor, 0, SEEK_CUR);
+	*transfer = (struct session_transfer){ .descriptor = descriptor,
+					       .from = from,
+					       .is_write = is_write };
 }
 
-static bool file_read(void *context, unsigned char *bytes, uint64_t byte_count)
+bool engine_transfer_piece(void *context, uint64_t byte_offset,
+			   unsigned char *bytes, uint64_t byte_count)
 {
 	struct session_transfer *const transfer = context;
-	const int descriptor = transfer->descriptor;
-	while (byte_count != 0) {
-		const ssize_t got = read(descriptor, bytes, byte_count);
-		if (got <= 0 && !(got < 0 && errno == EINTR)) {
-			return false;
-		}
-		bytes += got > 0 ? got : 0;
-		byte_count -= got > 0 ? (uint64_t)got : 0;
-		transfer->bytes += got > 0 ? (uint64_t)got : 0;
+	uint64_t digest =
+		transfer->is_write ?
+			stream_digest_of_piece(bytes, byte_count, byte_offset) :
+			0;
+	uint64_t done = 0;
+	while (done < byte_count && transfer->from >= 0) {
+		const off_t place =
+			transfer->from + (off_t)(byte_offset + done);
+		const size_t left = (size_t)(byte_count - done);
+		const ssize_t moved =
+			transfer->is_write ? pwrite(transfer->descriptor,
+						    bytes + done, left, place) :
+					     pread(transfer->descriptor,
+						   bytes + done, left, place);
+		if (moved <= 0 && !(moved < 0 && errno == EINTR))
+			break;
+		done += moved > 0 ? (uint64_t)moved : 0;
 	}
-	return true;
+	if (!transfer->is_write && done == byte_count)
+		digest = stream_digest_of_piece(bytes, byte_count, byte_offset);
+	atomic_fetch_add_explicit(&transfer->digest, digest,
+				  memory_order_relaxed);
+	atomic_fetch_add_explicit(&transfer->bytes, done, memory_order_relaxed);
+	return done == byte_count;
+}
+
+/* The payload's digest behind it in the file, where the file's offset then ends: a save's written, a load's compared
+ * with the bytes it read. */
+MUST_CHECK static result_status
+payload_sealed(struct session_transfer *transfer)
+{
+	const uint64_t own = atomic_load(&transfer->digest),
+		       byte_count = atomic_load(&transfer->bytes);
+	uint64_t stated = own;
+	const off_t end = transfer->from + (off_t)(byte_count + sizeof(stated));
+	if (!engine_transfer_piece(transfer, byte_count,
+				   (unsigned char *)&stated, sizeof(stated)) ||
+	    lseek(transfer->descriptor, end, SEEK_SET) != end)
+		return STATUS_INPUT_OUTPUT_ERROR;
+	return stated == own ? OK : STATUS_CORRUPT_PACK;
 }
 
 /* Both generations are reserved by admission. The worker alone touches driver state; all flights have landed. */
@@ -135,8 +154,12 @@ static void clone_advanced(struct inference_engine *engine,
 void engine_session_advanced(struct inference_engine *engine,
 			     struct command_cursor *cursor)
 {
-	if (engine->flight_count != 0) {
-		engine_flight_landed(engine);
+	if (engine->steps.count != 0) {
+		engine_steps_draining(engine);
+		return;
+	}
+	if (engine->lane.count != 0) {
+		engine_flight_landed(engine, &engine->lane);
 		return;
 	}
 	/* the holds a reclaim took back go back to the pool before a load or a clone grows its slot into that room */
@@ -149,21 +172,30 @@ void engine_session_advanced(struct inference_engine *engine,
 	}
 	const struct session_command *const command = &cursor->session;
 	const bool is_save = command->operation == SESSION_SAVE;
-	struct session_transfer transfer = { .descriptor =
-						     command->descriptor };
+	struct session_transfer transfer;
+	engine_transfer_begin(&transfer, command->descriptor, is_save);
 	const uint64_t began = engine_now_ns();
 	result_status status = cursor->status;
 	status = status != OK ? status :
 		 is_save ? step_session_save(engine->driver,
 					     command->session_slot,
-					     command->token_count, file_write,
-					     &transfer) :
+					     command->token_count,
+					     engine_transfer_piece, &transfer) :
 			   step_session_load(engine->driver,
 					     command->session_slot,
 					     command->token_ids,
-					     command->token_count, file_read,
-					     &transfer);
-	const uint64_t ended = engine_now_ns();
+					     command->token_count,
+					     engine_transfer_piece, &transfer);
+	if (status == OK)
+		status = payload_sealed(&transfer);
+	if (status != OK && !is_save) {
+		/* other bytes than the save wrote are on the cards: the slot holds nothing */
+		const result_status discarded = step_session_discard(
+			engine->driver, command->session_slot);
+		status = discarded != OK ? discarded : status;
+	}
+	const uint64_t ended = engine_now_ns(),
+		       moved_bytes = atomic_load(&transfer.bytes);
 	if (status == STATUS_DEVICE_ERROR || status == STATUS_TIMED_OUT) {
 		engine_driver_failed(engine, status);
 	}
@@ -174,18 +206,18 @@ void engine_session_advanced(struct inference_engine *engine,
 								0;
 	if (is_save) {
 		metrics->snapshots_saved += status == OK ? 1u : 0u;
-		metrics->snapshot_save_bytes += transfer.bytes;
+		metrics->snapshot_save_bytes += moved_bytes;
 		metrics->snapshot_save_ns += elapsed;
 		engine->live.snapshots_saved += status == OK ? 1u : 0u;
-		engine->live.snapshot_save_bytes += transfer.bytes;
+		engine->live.snapshot_save_bytes += moved_bytes;
 		engine->live.snapshot_save_ns +=
 			began != 0 && ended >= began ? ended - began : 0;
 	} else {
 		metrics->snapshots_loaded += status == OK ? 1u : 0u;
-		metrics->snapshot_load_bytes += transfer.bytes;
+		metrics->snapshot_load_bytes += moved_bytes;
 		metrics->snapshot_load_ns += elapsed;
 		engine->live.snapshots_loaded += status == OK ? 1u : 0u;
-		engine->live.snapshot_load_bytes += transfer.bytes;
+		engine->live.snapshot_load_bytes += moved_bytes;
 		engine->live.snapshot_load_ns +=
 			began != 0 && ended >= began ? ended - began : 0;
 	}
@@ -214,11 +246,16 @@ void engine_session_advanced(struct inference_engine *engine,
 
 /* The elastic pool's account of a slot a load or a clone fills with token_count tokens, the lock held: its reserve an
  * idle session's of that size (engine_session_room), and no drop still pending (pool_given_back) trims what the
- * command grows. */
+ * command grows. With a growing reserve, no less than the slot held before: that goes back when the command runs. */
 static void pool_filled(struct inference_engine *engine, uint32_t session_slot,
 			uint32_t token_count)
 {
-	engine->pool_reserves[session_slot] = token_count + 1u;
+	const uint32_t before = engine->pool_reserves[session_slot];
+	engine->pool_reserves[session_slot] =
+		engine->description.pool_growth_tokens != 0 &&
+				before > token_count ?
+			before :
+			token_count + 1u;
 	engine->pool_dropped[session_slot] = false;
 }
 

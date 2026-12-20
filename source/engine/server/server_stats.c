@@ -489,20 +489,26 @@ void server_stats_started(struct http_server *server,
 	request->request_tag = server->active[session_slot].request_tag;
 	request->queue_wait_seconds = now - request->phase_seconds;
 	request->phase_seconds = now;
-	request->reused_tokens = kept;
-	request->reused_snapshot_tokens = history->from_snapshot ? kept : 0;
+	/* the engine's count: it may read some of the kept tokens again, or all (engine_cone_start) */
+	struct engine_slot_stats begun;
+	const uint32_t reused = engine_stats_slot(server->engine, session_slot,
+						  &begun) == STATUS_OK ?
+					begun.reused_tokens :
+					kept;
+	request->reused_tokens = reused;
+	request->reused_snapshot_tokens = history->from_snapshot ? reused : 0;
 	request->reused_checkpoint_tokens =
 		history->checkpoint_count != 0 &&
 				history->checkpoint_count == kept &&
 				history->reach_count >= kept &&
 				history->reach_count - kept >
 					server->model.kept_lag ?
-			kept :
+			reused :
 			0;
 	request->reused_slot_tokens =
 		request->reused_snapshot_tokens == 0 &&
 				request->reused_checkpoint_tokens == 0 ?
-			kept :
+			reused :
 			0;
 	text_copy(request->phase, sizeof(request->phase), "prompt");
 	(void)snprintf(request->identifier, sizeof(request->identifier),

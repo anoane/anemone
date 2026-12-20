@@ -151,6 +151,7 @@ struct context {
 	struct json_value messages;
 	struct json_value
 		tools; /* the request's tools, on the first system entry */
+	struct json_value response_format; /* the options' schema, there too */
 	struct entry *entries;
 	uint32_t entry_count;
 	int64_t last_user_index; /* -1 when no message counts as the user's */
@@ -668,6 +669,8 @@ static void write_entry(struct context *context, uint32_t index)
 					      context->tools.text != NULL ?
 				      context->tools :
 				      fields[FIELD_TOOLS];
+	if (index == 0 && context->response_format.text != NULL)
+		fields[FIELD_RESPONSE_FORMAT] = context->response_format;
 	const bool is_last = index + 1 == context->entry_count,
 		   has_calls = is_truthy(context, fields[FIELD_TOOL_CALLS]);
 	write_text(context, index == 0 && ((options->is_thinking &&
@@ -879,14 +882,15 @@ static void read_messages(struct context *context)
 	    } else if (is_kind(content, '[')) {
 		    check_parts(context, content);
 	    }
-	    /* Request tools need the reference's system branch. A fieldless system entry renders empty content;
-         * putting it before merging also preserves the explicit prepend's turn and reasoning indexes. */
+	    /* Request tools (and a schema) need the reference's system branch. A fieldless system entry renders empty
+         * content; putting it before merging also preserves the explicit prepend's turn and reasoning indexes. */
+	    const bool has_tools = is_truthy(context, context->tools);
 	    if (context->entry_count == 0 && role != ROLE_SYSTEM &&
-		is_truthy(context, context->tools)) {
+		(has_tools || is_truthy(context, context->response_format))) {
 		    context->entries[context->entry_count++] =
 			    (struct entry){ .role = ROLE_SYSTEM,
 					    .has_own_fields = true,
-					    .has_tools = true };
+					    .has_tools = has_tools };
 	    }
 	    const uint32_t last =
 		    context->entry_count -
@@ -932,34 +936,47 @@ render_prompt(const char *messages_json, size_t messages_byte_count,
 	      size_t prompt_capacity, size_t *prompt_byte_count_out,
 	      struct model_prompt_spans *trusted_out)
 {
-    struct json_value messages = {0}, tools = {0}, element = {0};
-    if (messages_json == NULL || options == NULL || prompt_out == NULL ||
-	prompt_byte_count_out == NULL ||
-	(tools_json == NULL && tools_byte_count > 0) ||
-	messages_byte_count > DS41F_PROMPT_MOST_INPUT_BYTES ||
-	tools_byte_count >
-		DS41F_PROMPT_MOST_INPUT_BYTES - messages_byte_count ||
-	options->reasoning_effort < DS41F_CHAT_TEMPLATE_LOWEST_EFFORT ||
-	options->reasoning_effort > DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT) {
-	    return STATUS_INVALID_ARGUMENT;
-    }
-    if (json_read_document(messages_json, messages_byte_count, &messages) !=
-		JSON_DOCUMENT_VALID ||
-	!is_kind(messages, '[') ||
-	(tools_json != NULL &&
-	 json_read_document(tools_json, tools_byte_count, &tools) !=
-		 JSON_DOCUMENT_VALID)) {
-	    LOG_DEBUG_ENTRY(
-		    "the template refuses a request: its JSON is not what json.loads reads");
-	    return STATUS_INVALID_ARGUMENT;
-    }
+	struct json_value messages = { 0 }, tools = { 0 }, format = { 0 },
+			  element = { 0 };
+	if (messages_json == NULL || options == NULL || prompt_out == NULL ||
+	    prompt_byte_count_out == NULL ||
+	    (tools_json == NULL && tools_byte_count > 0) ||
+	    messages_byte_count > DS41F_PROMPT_MOST_INPUT_BYTES ||
+	    tools_byte_count >
+		    DS41F_PROMPT_MOST_INPUT_BYTES - messages_byte_count ||
+	    (options->response_format == NULL) !=
+		    (options->response_format_byte_count == 0) ||
+	    options->response_format_byte_count >
+		    DS41F_PROMPT_MOST_INPUT_BYTES - messages_byte_count -
+			    tools_byte_count ||
+	    options->reasoning_effort < DS41F_CHAT_TEMPLATE_LOWEST_EFFORT ||
+	    options->reasoning_effort > DS41F_CHAT_TEMPLATE_HIGHEST_EFFORT) {
+		return STATUS_INVALID_ARGUMENT;
+	}
+	if (json_read_document(messages_json, messages_byte_count, &messages) !=
+		    JSON_DOCUMENT_VALID ||
+	    !is_kind(messages, '[') ||
+	    (tools_json != NULL &&
+	     json_read_document(tools_json, tools_byte_count, &tools) !=
+		     JSON_DOCUMENT_VALID) ||
+	    (options->response_format != NULL &&
+	     json_read_document(options->response_format,
+				options->response_format_byte_count,
+				&format) != JSON_DOCUMENT_VALID)) {
+		LOG_DEBUG_ENTRY(
+			"the template refuses a request: its JSON is not what json.loads reads");
+		return STATUS_INVALID_ARGUMENT;
+	}
     size_t message_count = 0;
     for (size_t cursor = messages.begin;
 	 json_next(messages, &cursor, NULL, &element);) {
 	    message_count++;
     }
-    const size_t scratch_bytes = SCRATCH_BYTES_PER_INPUT_BYTE * (messages_byte_count + tools_byte_count) +
-                                 SCRATCH_SLACK_BYTES;
+    const size_t scratch_bytes =
+	    SCRATCH_BYTES_PER_INPUT_BYTE *
+		    (messages_byte_count + tools_byte_count +
+		     options->response_format_byte_count) +
+	    SCRATCH_SLACK_BYTES;
     struct entry *const entries =
 	    FAULT_POINT(chat_template_memory) ?
 		    NULL :
@@ -981,6 +998,7 @@ render_prompt(const char *messages_json, size_t messages_byte_count,
 			       .writer = &writer,
 			       .messages = messages,
 			       .tools = tools,
+			       .response_format = format,
 			       .entries = entries,
 			       .last_user_index = -1,
 			       .tool_results = tool_results,

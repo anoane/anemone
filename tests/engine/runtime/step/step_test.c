@@ -1337,11 +1337,16 @@ static void rounds_run(struct step_driver *driver, bool is_eager,
 				      STATUS_OK, "a step goes in flight");
 			capture_begin();
 			expect_status(
-				step_history_truncate(driver, 0, cuts[step]),
+				step_history_truncate(driver, 0, cuts[step],
+						      false),
 				STATUS_INVALID_ARGUMENT,
 				"a cut of a session with a step in flight");
 			expect(capture_end() == TEST_LOG_EXPECTED_LINES(1u),
 			       "a line for the refusal");
+			expect_status(step_history_truncate(driver, 0,
+							    cuts[step], true),
+				      STATUS_OK,
+				      "a cut that voids the step's later rows");
 		}
 		expect_status(is_eager ? step_run_entry(driver, rows,
 							row_counts[step],
@@ -1358,7 +1363,8 @@ static void rounds_run(struct step_driver *driver, bool is_eager,
 			expect(engram_rows_hold(&rows[row], row),
 			       "the n-gram rows of the committed tokens and the step's");
 		}
-		expect_status(step_history_truncate(driver, 0, cuts[step]),
+		expect_status(step_history_truncate(driver, 0, cuts[step],
+						    false),
 			      STATUS_OK,
 			      "the session cut back to its committed tokens");
 #if CHECKING_HOOKS_ENABLED
@@ -1370,15 +1376,16 @@ static void rounds_run(struct step_driver *driver, bool is_eager,
 #endif
 		if (is_eager && step == 0) {
 			capture_begin();
-			expect_status(step_history_truncate(NULL, 0, 0),
+			expect_status(step_history_truncate(NULL, 0, 0, false),
 				      STATUS_INVALID_ARGUMENT,
 				      "a cut of no driver");
+			expect_status(step_history_truncate(driver, SESSIONS, 0,
+							    false),
+				      STATUS_INVALID_ARGUMENT,
+				      "a cut of no slot");
 			expect_status(
-				step_history_truncate(driver, SESSIONS, 0),
-				STATUS_INVALID_ARGUMENT, "a cut of no slot");
-			expect_status(
-				step_history_truncate(driver, 0,
-						      ROUND_CUT + 1u),
+				step_history_truncate(driver, 0, ROUND_CUT + 1u,
+						      false),
 				STATUS_INVALID_ARGUMENT,
 				"a cut to more tokens than the session holds");
 			struct step_row_result refused[1];
@@ -1909,43 +1916,311 @@ static void test_interleaved_steps(void)
 	cards_close();
 }
 
-/* A snapshot's bytes in host memory: what a save wrote, read back from cursor by a load. */
+/* A snapshot's bytes in host memory: what a save wrote, read back by a load. */
 struct snapshot_buffer {
 	unsigned char bytes[SNAPSHOT_CAPACITY];
-	uint64_t byte_count, cursor;
+	_Atomic uint64_t byte_count;
 };
 
-static bool snapshot_write(void *context, unsigned char *bytes,
-			   uint64_t byte_count)
+static bool snapshot_write(void *context, uint64_t byte_offset,
+			   unsigned char *bytes, uint64_t byte_count)
 {
 	struct snapshot_buffer *const buffer = context;
-	const bool fits = byte_count <= SNAPSHOT_CAPACITY - buffer->byte_count;
+	const bool fits = byte_offset + byte_count <= SNAPSHOT_CAPACITY;
 	if (fits) {
-		memcpy(buffer->bytes + buffer->byte_count, bytes, byte_count);
-		buffer->byte_count += byte_count;
+		memcpy(buffer->bytes + byte_offset, bytes, byte_count);
+		atomic_fetch_add(&buffer->byte_count, byte_count);
 	}
 	return fits;
 }
 
-static bool snapshot_read(void *context, unsigned char *bytes,
-			  uint64_t byte_count)
+static bool snapshot_read(void *context, uint64_t byte_offset,
+			  unsigned char *bytes, uint64_t byte_count)
 {
 	struct snapshot_buffer *const buffer = context;
-	const bool holds = byte_count <= buffer->byte_count - buffer->cursor;
-	if (holds) {
-		memcpy(bytes, buffer->bytes + buffer->cursor, byte_count);
-		buffer->cursor += byte_count;
-	}
+	const bool holds = byte_offset + byte_count <= buffer->byte_count;
+	if (holds)
+		memcpy(bytes, buffer->bytes + byte_offset, byte_count);
 	return holds;
 }
 
-static bool snapshot_refuse(void *context, unsigned char *bytes,
-			    uint64_t byte_count)
+static bool snapshot_refuse(void *context, uint64_t byte_offset,
+			    unsigned char *bytes, uint64_t byte_count)
 {
 	(void)context;
+	(void)byte_offset;
 	(void)bytes;
 	(void)byte_count;
 	return false;
+}
+
+/* A decode lane's programs: the interleaved plan's, with every area of a step LANE_AREAS behind the cards' own, on each
+ * card's second queue; the pool is the cards'. */
+struct interleaved_lane {
+	struct interleaved made;
+	struct hand_off_record hand_offs[INTERLEAVED_HAND_OFFS];
+	struct device_card *cards[CARDS];
+};
+
+/* The lane's driver of the one-row program, its pipeline started: front_segments 0 makes a program without a front,
+ * which puts no hand-off off. */
+static struct step_driver *interleaved_lane_opened(struct interleaved_lane *lane,
+						   uint32_t kernel,
+						   uint32_t front_segments)
+{
+	struct step_driver *driver = NULL;
+	interleaved_build(&lane->made, kernel);
+	for (uint32_t index = 0; index < INTERLEAVED_HAND_OFFS; index++) {
+		struct hand_off_record *const hand_off =
+			&lane->hand_offs[index];
+		*hand_off = interleaved_hand_offs[index];
+		hand_off->source_offset += hand_off->entry_ratio == 0 ?
+						   LANE_AREAS :
+						   0u;
+		hand_off->destination_offset += hand_off->entry_ratio == 0 ?
+							LANE_AREAS :
+							0u;
+	}
+	lane->made.programs[0].hand_offs = lane->hand_offs;
+	lane->made.programs[0].front_segment_count = front_segments;
+	for (uint32_t card = 0; card < CARDS; card++) {
+		struct program_card_record *const record =
+			&lane->made.program_cards[0][card];
+		uint64_t *const areas[] = { &record->step_offset,
+					    &record->session_offset,
+					    &record->result_offset,
+					    &record->streams_offset,
+					    &record->engram_rows_offset };
+		for (uint32_t area = 0; area < sizeof(areas) / sizeof(areas[0]);
+		     area++)
+			*areas[area] += *areas[area] == PROGRAM_NOWHERE ?
+						0u :
+						LANE_AREAS;
+		if (lane->cards[card] == NULL) {
+			uint32_t lane_kernel = 0;
+			expect_status(test_host_memory_backend.lane_open(
+					      cards[card], &lane->cards[card]),
+				      STATUS_OK, "a card's second queue opens");
+			expect_status(test_host_memory_backend.kernel_prepare(
+					      lane->cards[card],
+					      KERNEL_FILE_FILL,
+					      KERNEL_FILL_WORDS,
+					      FILL_RECORD_BYTES, &lane_kernel),
+				      STATUS_OK, "the fill kernel on it");
+		}
+	}
+	expect_status(step_driver_create(&test_host_memory_backend, lane->cards,
+					 lane->made.pointers, 1u, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
+		      STATUS_OK, "the lane's driver is made");
+	expect_status(step_pipeline_start(driver, INTERLEAVED_DEPTH), STATUS_OK,
+		      "its pipeline starts");
+	return driver;
+}
+
+/* A step of a driver alone in flight on it: the interleaved model's results, whatever the other queue runs. */
+static void interleaved_step_runs(struct step_driver *driver,
+				  struct interleaved_step step,
+				  const char *what)
+{
+	struct step_row_record rows[ROW_CAPACITY];
+	struct step_row_result results[ROW_CAPACITY];
+	const uint32_t row_count = interleaved_rows(&step, rows);
+	expect_status(step_submit(driver, rows, row_count), STATUS_OK, what);
+	expect_status(step_finish(driver, results), STATUS_OK, what);
+	expect(interleaved_results_hold(rows, row_count, results), what);
+}
+
+/* Whether the mirrors hold the owner's entries of a session's first token_count tokens. */
+static bool interleaved_mirrors_hold(uint32_t slot, uint32_t token_count)
+{
+	return interleaved_mirror_holds(0, slot, token_count / POOL_RATIO) &&
+	       interleaved_mirror_holds(LAST_CARD, slot,
+					token_count / POOL_RATIO);
+}
+
+/* A pipeline whose front steps put a mirror off, joined by a decode lane (step.h's step_lane_attach). A lane that puts
+ * nothing off is refused. Then, each step's results the model's:
+ *   - session 1 decodes on the lane while session 0's front steps and its first step of other rows, which brings the
+ *     mirror up, fly on the driver; session 0 then decodes on the lane;
+ *   - a session whose front steps were its last (its client left in its prompt) goes on over the kept tokens with a row
+ *     on the lane: the lane brings the mirror up, while the driver runs a front step of the other session;
+ *   - with ranges put off: a save brings them up first, a load forgets them, a clone of the session waits for them
+ *     (BUSY), a restored checkpoint keeps those below its boundary. */
+static void test_interleaved_lane(void)
+{
+	static struct snapshot_buffer saved;
+	static const struct window_checkpoint checkpoint = {
+		.ring_offset = BACK_OFFSET,
+		.checkpoint_offset = BACK_OFFSET + SESSIONS * POOL_STRIDE,
+		.ring_session_stride = POOL_STRIDE,
+		.row_bytes = (uint32_t)ENTRY_BYTES,
+		.ring_rows = CONTEXT / POOL_RATIO,
+		.window_rows = ROW_CAPACITY,
+		.card = 0
+	};
+	const uint32_t decoded = INTERLEAVED_FRONT_TOKENS + ROW_CAPACITY;
+	struct interleaved made;
+	struct interleaved_lane beside = { 0 };
+	struct step_row_record rows[INTERLEAVED_STEPS][ROW_CAPACITY];
+	struct step_row_result results[ROW_CAPACITY];
+	uint32_t row_counts[INTERLEAVED_STEPS] = { 0 };
+	uint64_t cloned_bytes = 0;
+	context_text = "an interleaved pipeline with a decode lane";
+	const uint32_t staging_before =
+		test_host_memory_backend_staging_block_count();
+	const uint32_t kernel = cards_open();
+	interleaved_build(&made, kernel);
+	for (uint32_t program = 0; program < PROGRAMS; program++) {
+		made.programs[program].checkpoints = &checkpoint;
+		made.programs[program].checkpoint_count = 1;
+	}
+	struct step_driver *const driver =
+		interleaved_driver(&test_host_memory_backend, &made);
+	expect_status(step_pipeline_start(driver, INTERLEAVED_DEPTH), STATUS_OK,
+		      "a pipeline starts");
+	struct step_driver *const bare =
+		interleaved_lane_opened(&beside, kernel, 0);
+	capture_begin();
+	expect_status(step_lane_attach(driver, bare, 1),
+		      STATUS_INVALID_ARGUMENT,
+		      "a lane that puts off other hand-offs is refused");
+	expect(capture_end() == TEST_LOG_EXPECTED_LINES(1u),
+	       "diagnostic error count or release silence");
+	step_driver_destroy(bare);
+	struct step_driver *const lane =
+		interleaved_lane_opened(&beside, kernel, INTERLEAVED_FRONT);
+	expect_status(step_lane_attach(driver, lane, 1), STATUS_OK,
+		      "a lane of the same mirrors joins");
+
+	interleaved_step_runs(driver,
+			      (struct interleaved_step){ 1, 0, ROW_CAPACITY,
+							 true },
+			      "session 1's front");
+	interleaved_step_runs(driver,
+			      (struct interleaved_step){ 1, ROW_CAPACITY,
+							 ROW_CAPACITY, false },
+			      "the rest of its prompt");
+	uint32_t next_1 = ROW_CAPACITY + ROW_CAPACITY;
+	for (uint32_t step = 0; step <= INTERLEAVED_SYNC_STEP; step++) {
+		row_counts[step] =
+			interleaved_rows(&interleaved_plan[step], rows[step]);
+		expect_status(step_submit(driver, rows[step], row_counts[step]),
+			      STATUS_OK, "session 0's prompt goes in flight");
+		interleaved_step_runs(lane,
+				      (struct interleaved_step){ 1, next_1++, 1,
+								 false },
+				      "session 1 decodes beside it");
+	}
+	for (uint32_t step = 0; step <= INTERLEAVED_SYNC_STEP; step++) {
+		expect_status(step_finish(driver, results), STATUS_OK,
+			      "session 0's prompt lands");
+		expect(interleaved_results_hold(rows[step], row_counts[step],
+						results),
+		       "with the model's results");
+	}
+	interleaved_step_runs(lane,
+			      (struct interleaved_step){ 0, decoded, 1, false },
+			      "session 0 decodes on the lane");
+	expect(interleaved_mirrors_hold(0, decoded + 1u) &&
+		       interleaved_mirrors_hold(1, next_1),
+	       "the mirrors hold the owner's entries");
+
+	uint32_t next_0 = decoded + 1u;
+	interleaved_step_runs(driver,
+			      (struct interleaved_step){ 0, next_0,
+							 ROW_CAPACITY, true },
+			      "a prompt of session 0 ends in its front");
+	expect(!interleaved_mirrors_hold(0, next_0 + ROW_CAPACITY),
+	       "which puts the mirror off");
+	next_0 += POOL_RATIO; /* the next request keeps these tokens of it */
+	row_counts[0] = interleaved_rows(
+		&(const struct interleaved_step){ 1, next_1, ROW_CAPACITY,
+						  true },
+		rows[0]);
+	expect_status(step_submit(driver, rows[0], row_counts[0]), STATUS_OK,
+		      "a front step of session 1 goes in flight");
+	interleaved_step_runs(lane,
+			      (struct interleaved_step){ 0, next_0, 1, false },
+			      "the lane brings the mirror up, then decodes");
+	expect_status(step_finish(driver, results), STATUS_OK,
+		      "the front step lands");
+	next_0++;
+	expect(interleaved_mirrors_hold(0, next_0),
+	       "the kept tokens' entries are up");
+	interleaved_step_runs(lane,
+			      (struct interleaved_step){
+				      1, next_1 + ROW_CAPACITY, 1, false },
+			      "and session 1's after its front");
+
+	interleaved_step_runs(driver,
+			      (struct interleaved_step){ 0, next_0,
+							 ROW_CAPACITY, true },
+			      "session 0's front again");
+	const uint32_t saved_tokens = next_0 + ROW_CAPACITY;
+	saved.byte_count = 0;
+	expect_status(step_session_save(driver, 0, saved_tokens, snapshot_write,
+					&saved),
+		      STATUS_OK, "a save with a mirror put off");
+	expect(interleaved_mirrors_hold(0, saved_tokens) &&
+		       memcmp(saved.bytes, arena_of(1) + POOL_OFFSET,
+			      saved_tokens / POOL_RATIO * ENTRY_BYTES) == 0,
+	       "brings it up and holds the owner's entries");
+	interleaved_step_runs(driver,
+			      (struct interleaved_step){ 0, saved_tokens,
+							 ROW_CAPACITY, true },
+			      "a front behind the saved tokens");
+	expect_status(step_session_load(driver, 0, history[0], saved_tokens,
+					snapshot_read, &saved),
+		      STATUS_OK, "a load with a mirror put off");
+	interleaved_step_runs(lane,
+			      (struct interleaved_step){ 0, saved_tokens, 1,
+							 false },
+			      "the lane goes on from the loaded tokens");
+
+	const uint32_t kept = saved_tokens & ~(TEST_STEP_KEPT_GRANULE - 1u);
+	interleaved_step_runs(driver,
+			      (struct interleaved_step){ 0, saved_tokens + 1u,
+							 ROW_CAPACITY, true },
+			      "a front of the donor");
+	expect_status(step_session_clone(driver, 0, 1, kept, false,
+					 &cloned_bytes),
+		      STATUS_BUSY_VALUE,
+		      "a clone waits for the donor's mirror");
+	interleaved_step_runs(lane,
+			      (struct interleaved_step){
+				      0, saved_tokens + 1u + ROW_CAPACITY, 1,
+				      false },
+			      "which the donor's row on the lane brings up");
+	expect_status(step_session_clone(driver, 0, 1, kept, false,
+					 &cloned_bytes),
+		      STATUS_OK, "then it clones");
+	memcpy(history[1], history[0], kept * sizeof(history[0][0]));
+	interleaved_step_runs(lane,
+			      (struct interleaved_step){ 1, kept, 1, false },
+			      "the lane goes on from the clone");
+
+	expect_status(step_checkpoint_save(driver, 0, kept), STATUS_OK,
+		      "a checkpoint");
+	interleaved_step_runs(driver,
+			      (struct interleaved_step){ 0, kept - POOL_RATIO,
+							 ROW_CAPACITY, true },
+			      "a front across its boundary");
+	expect_status(step_checkpoint_restore(driver, 0, kept), STATUS_OK,
+		      "a restore with a mirror put off");
+	interleaved_step_runs(lane,
+			      (struct interleaved_step){ 0, kept, 1, false },
+			      "the lane goes on from the checkpoint");
+	expect(interleaved_mirrors_hold(0, kept + 1u),
+	       "with the entries below its boundary up");
+	step_driver_destroy(driver); /* with its lane */
+	expect(test_host_memory_backend_staging_block_count() == staging_before,
+	       "destroy frees both drivers' staging blocks");
+	for (uint32_t card = 0; card < CARDS; card++)
+		test_host_memory_backend.card_close(beside.cards[card],
+						    CLOSE_LIMIT);
+	cards_close();
 }
 
 /* Snapshots: session 0's pool saved after its steps and loaded into slot 1, whose owner's and mirror's ranges then
@@ -2018,7 +2293,6 @@ static void test_snapshots(void)
 		       memcmp(buffer.bytes, arena_of(1) + POOL_OFFSET,
 			      entry_bytes) == 0,
 	       "the snapshot holds the owner's entries of session 0");
-	buffer.cursor = 0;
 	expect_status(step_session_load(driver, 1, tokens, SNAPSHOT_ROWS,
 					snapshot_read, &buffer),
 		      STATUS_OK, "the snapshot goes into slot 1");
@@ -2467,11 +2741,17 @@ static void test_arena_run(void)
 
 /* DRAFTS is a separate run, downloaded with the target result in one bounded span, while an ordinary step skips
  * it and downloads only its target results. The same protocol runs eagerly and through pipelined visits.
- * Nine independently corrupted round fields poison the driver before a caller can obtain a round. */
+ * Nine independently corrupted round fields poison the driver before a caller can obtain a round. Each with the
+ * program's block and with a shorter one that the DRAFTS row asks for. */
+#define BLOCK_SIZES 2u
 static void test_device_rounds(void)
 {
 	context_text = "device round protocol";
-	for (uint32_t mode = 0; mode < DEVICE_DRAFT_MODES; mode++) {
+	for (uint32_t run = 0; run < DEVICE_DRAFT_MODES * BLOCK_SIZES; run++) {
+		const uint32_t mode = run % DEVICE_DRAFT_MODES,
+			       shorter = run < DEVICE_DRAFT_MODES ?
+						 0u :
+						 DEVICE_DRAFT_SHORTER;
 		for (uint32_t broken = 0; broken < DEVICE_DRAFT_CORRUPTIONS;
 		     broken++) {
 			struct fixture fixture;
@@ -2585,8 +2865,26 @@ static void test_device_rounds(void)
 					      STATUS_INVALID_ARGUMENT,
 					      "DRAFTS requires logits");
 				rows[0].flags |= STEP_ROW_LOGITS;
+				rows[0].flags |= (TEST_MODEL_DRAFT_BLOCK + 1u)
+						 << STEP_ROW_DRAFT_SHIFT;
+				expect_status(step_run_entry(driver, rows,
+							     ROW_CAPACITY,
+							     results),
+					      STATUS_INVALID_ARGUMENT,
+					      "a block above the program's");
+				rows[0].flags = STEP_ROW_LOGITS |
+						STEP_ROW_DRAFTS;
+				rows[1].flags = DEVICE_DRAFT_SHORTER
+						<< STEP_ROW_DRAFT_SHIFT;
+				expect_status(
+					step_run_entry(driver, rows,
+						       ROW_CAPACITY, results),
+					STATUS_INVALID_ARGUMENT,
+					"a block's size off a DRAFTS row");
+				rows[1].flags = 0;
 				(void)capture_end();
 			}
+			rows[0].flags |= shorter << STEP_ROW_DRAFT_SHIFT;
 			const uint64_t before =
 				test_host_memory_backend_work_count();
 			capture_begin();
@@ -2609,7 +2907,9 @@ static void test_device_rounds(void)
 						       (int32_t)
 							       DEVICE_DRAFT_EMITTED &&
 					       round.proposal_count ==
-						       TEST_MODEL_DRAFT_BLOCK,
+						       (shorter != 0 ?
+								shorter :
+								TEST_MODEL_DRAFT_BLOCK),
 				       "the card's complete record returned");
 				uint32_t downloads = 0;
 				for (uint64_t work = before;
@@ -2638,8 +2938,8 @@ static void test_device_rounds(void)
 				       "exactly one result download");
 				expect_status(
 					step_history_truncate(
-						driver, 0,
-						DEVICE_DRAFT_EMITTED),
+						driver, 0, DEVICE_DRAFT_EMITTED,
+						false),
 					STATUS_OK,
 					"rejected rows leave committed history");
 				const struct step_row_record ordinary = {
@@ -2706,6 +3006,7 @@ int main(void)
 	test_interleaved_steps();
 	test_interleaved_pipeline();
 	test_interleaved_lease();
+	test_interleaved_lane();
 	test_pipeline_deadline();
 	test_device_rounds();
 	engram_close(engram);

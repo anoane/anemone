@@ -1555,6 +1555,33 @@ result_status step_finish(struct step_driver *driver,
 	return status;
 }
 
+/* Whether the oldest step in flight has ended on every card, or the pipeline failed. */
+static bool oldest_ended(const struct step_driver *driver)
+{
+	struct step_pipeline *const pipeline = driver->pipeline;
+	(void)pthread_mutex_lock(&pipeline->lock);
+	const bool ended =
+		pipeline->failure != OK ||
+		pipeline->slots[(pipeline->finished + 1u) % pipeline->depth]
+				.done_cards == pipeline->every_card;
+	(void)pthread_mutex_unlock(&pipeline->lock);
+	return ended;
+}
+
+struct step_driver *step_landing_wait(struct step_driver *driver)
+{
+	const struct timespec interval = { .tv_nsec =
+						   ARRIVAL_POLL_NANOSECONDS };
+	/* a step that ends nowhere fails its pipeline: its workers' waits are bounded */
+	for (;;) {
+		if (oldest_ended(driver->lane))
+			return driver->lane;
+		if (oldest_ended(driver))
+			return driver;
+		(void)clock_nanosleep(CLOCK_MONOTONIC, 0, &interval, NULL);
+	}
+}
+
 void step_pipeline_stop(struct step_driver *driver)
 {
 	struct step_pipeline *const pipeline =

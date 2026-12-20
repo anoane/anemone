@@ -158,6 +158,9 @@ static void test_refusals(void)
 		  "max_output_tokens" },
 		{ "{\"input\":\"x\",\"text\":{\"format\":{\"type\":\"json_schema\"}}}",
 		  "text" },
+		{ "{\"input\":\"x\",\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"n\","
+		  "\"schema\":{\"type\":\"string\",\"pattern\":\"a\"}}}}",
+		  "pattern" },
 		{ "{\"input\":\"x\",\"tools\":[{\"type\":\"function\",\"name\":\"a\",\"strict\":true}]}",
 		  "tools" },
 		{ "{\"input\":\"x\",\"background\":true}", "background" },

@@ -248,7 +248,8 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 					     0,
 					     0,
 					     0,
-					     0 };
+					     0,
+					     0u };
     /* the thin reference: each slab's own 8-row call (the short forms by its pairs), its rows into the reference */
     for (uint32_t slab = 0; slab < slabs && passed; slab++) {
 	    const struct exl3_tc_record thin = {

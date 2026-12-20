@@ -60,10 +60,16 @@
 #define TEST_FIX_WORDS 6u /* fix_1dec_cases' most option words */
 #define TEST_FIX_WORD_BYTES 128u /* the longest of those words, with room */
 #define TEST_TP_DECODE_ROWS 6u
-/* Stage 3: PP5 concurrency=single's rows (r7c g3). Unbounded sessions: the owner's rule is the raw defaults, 1M context
- * per session on every row an exact recipe does not pin, and on serve the most slots that fit
- * (SESSION_SLOTS_MAX_PARSED at parse, the placement fit at planning); no axis set pins either. */
-#define TEST_PP5_SINGLE_ROWS 6u
+/* PP5's draft (v0.0.15): block 7 by the rate objective at the live round times, on every row but exact's. */
+#define TEST_PP5_DRAFT_BLOCK 7u
+#define TEST_PP5_DRAFT_BASE_US 14430u
+#define TEST_PP5_DRAFT_TAIL_US 1600u
+#define TEST_PP5_DRAFT_ROW_US 1450u
+#define TEST_PP5_DRAFT_PROBE_ROUNDS DRAFT_DEFAULT_PROBE_ROUNDS
+/* Unbounded sessions: the owner's rule is the raw defaults, 1M context per session on every row an exact recipe does
+ * not pin, and on serve the most slots that fit (SESSION_SLOTS_MAX_PARSED at parse, the placement fit at planning); no
+ * axis set pins either. Stage 3: PP5_A4NX concurrency=single's rows are 6 (PP5's r7c g3). */
+#define TEST_A4NX_SINGLE_ROWS 6u
 #define TEST_OWNER_CONTEXT_TOKENS 1048576u
 /* TP4_EXL3 concurrency=multiple's BATCH set on serve: up to 8 slots (max: the fit's count up to 8; 9 Nov to 2 Dec only
  * at exactly 8), as measured at 64K and 8 (TEST_BATCH_AT_EIGHT). */
@@ -633,11 +639,23 @@ static bool banked_head_kernels_present(void)
  * and focus=decode the cost-priced depth with session acceptance 6. Under
  * DSpark an unset depth follows the block. Elsewhere a recipe row keeps its
  * measured fixed depth and a raw row the Original default, the cost-priced
- * depth. PP5's base runs its route's draft block (5, 5 positions) with
- * session acceptance 6 (D56, 1 Dec 2026), as focus=decode does. */
+ * depth. PP5_A4NX's base runs its route's draft block (5, 5 positions) with
+ * session acceptance 6 (D56, 1 Dec 2026), as focus=decode does; PP5 the
+ * base's draft on every row (v0.0.15). */
 static bool original_draft_geometry(const struct axis_choice *choice,
 				    uint32_t route_rows)
 {
+	if (strcmp(choice->gpu_split, "pp5") == 0)
+		return step_rows == LINEAR_MAXIMUM_ROWS &&
+		       draft_block == TEST_PP5_DRAFT_BLOCK &&
+		       draft_positions == TEST_PP5_DRAFT_BLOCK &&
+		       draft_policy.depth_policy == DRAFT_DEPTH_RATE &&
+		       draft_policy.base_us == TEST_PP5_DRAFT_BASE_US &&
+		       draft_policy.tail_us == TEST_PP5_DRAFT_TAIL_US &&
+		       draft_policy.row_us == TEST_PP5_DRAFT_ROW_US &&
+		       draft_policy.probe_rounds ==
+			       TEST_PP5_DRAFT_PROBE_ROUNDS &&
+		       draft_session_acceptance == 0u;
 	const bool decode = row_value(choice, TEST_FOCUS, "decode");
 	const bool code = row_value(choice, TEST_CATEGORY, "code");
 	const bool pp5_base = pp5_table(choice) && !original_recipe_row(choice);
@@ -725,9 +743,9 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		strcmp(choice->value[TEST_CONCURRENCY], "multiple") == 0;
 	/* Unbounded sessions: no set pins the context or the slots, so every row has 1M context and every serve
 	 * parses --session_slots=max. PP5 single and balanced run the split's base: DSpark at eight
-	 * rows (six for single), the R5 layout (L4 under focus=decode, Z8 under focus=prefill), the route's draft
-	 * block (5, 5 positions) with acceptance 6 (D56, 1 Dec 2026), the CLI's draft policy and pipeline depth (five
-	 * flights for a multi-session serve) and the base's pipeline schedule (pipeline_schedule_matches). */
+	 * rows (six for PP5_A4NX's single), the R5 layout (L4 under focus=decode, Z8 under focus=prefill), the base's
+	 * draft (original_draft_geometry), the CLI's pipeline depth (five flights for a multi-session serve) and the
+	 * base's pipeline schedule (pipeline_schedule_matches). */
 	if (!original_recipe_row(choice))
 		return execution_placement == pp5_split_of(choice) &&
 		       numerics == NUMERICS_EXACT &&
@@ -741,7 +759,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       original_draft_geometry(
 			       choice,
 			       row_value(choice, TEST_CONCURRENCY, "single") ?
-				       TEST_PP5_SINGLE_ROWS :
+				       TEST_A4NX_SINGLE_ROWS :
 				       LINEAR_MAXIMUM_ROWS) &&
 		       wide_rows == TEST_BATCH_WIDE_ROWS && full_steps == 1u &&
 		       prefill_cone == 1u && chunks_in_flight == 1u &&
@@ -855,6 +873,10 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 							    GPU_SPLIT_TP4_FITQ ?
 					    EXL3_TC_FORM_I8X2 :
 					    EXL3_TC_FORM_F16);
+	/* the compact chunk scratch: TP4_FITQ's alone, the split it was run on cards with */
+	passed = passed &&
+		 ds41f_tp_compact_scratch ==
+			 (execution_placement == GPU_SPLIT_TP4_FITQ ? 1u : 0u);
 	passed = passed && numerics == NUMERICS_RELAXED &&
 		 cmp_order == CMP_ORDER_REFERENCE && ds41f_tp_wire_bf16 == 1u &&
 		 speculative == SPECULATIVE_DEVICE &&
@@ -1720,6 +1742,8 @@ static bool isolated_boundary_case(enum test_selection_boundary boundary)
 	" " knob " 7 -> 5 (bounded by --rows=6 from the user)"
 #define TEST_SINGLE_CLAMP_NOTE(knob) \
 	" " knob " 7 -> 5 (bounded by --rows=6 from concurrency=single)"
+#define TEST_PP5_DEPTH_LINES \
+	"axes set --draft_block=7\naxes set --draft_positions=7\n"
 #define TEST_INACTIVE_NOTE " (inactive: no device draft on this route)"
 #define TEST_EXL3_TTFT_TUPLE                                                  \
 	"--category=prose", "--exactness=balanced", "--concurrency=multiple", \
@@ -1893,25 +1917,35 @@ static bool clamp_cases(void)
 		  "inactive",
 		  0u,
 		  false },
-		/* Stage 3: PP5's base runs DSpark, and concurrency=single's rows 6
-		 * (r7c g3) clamp code's depth 7 to 5; with speculation on, no
-		 * draft line is noted inactive (v0.0.9: focus=decode gives its L4
-		 * layout too). */
+		/* PP5's base drafts block 7 on 8 rows (v0.0.15), so code's depth 7
+		 * meets no clamp; focus=decode gives its L4 layout alone. */
 		{ { TEST_CODE_DECODE_TUPLE },
 		  TEST_PARSES,
-		  TEST_PP5_SINGLE_ROWS,
-		  DS41F_DRAFT_BLOCK,
-		  DS41F_DRAFT_BLOCK,
+		  LINEAR_MAXIMUM_ROWS,
+		  TEST_PP5_DRAFT_BLOCK,
+		  TEST_PP5_DRAFT_BLOCK,
+		  { "axes from category=code: --draft_block --draft_positions\n",
+		    TEST_PP5_DEPTH_LINES,
+		    "axes from focus=decode: --layout\n" },
+		  "bounded by",
+		  0u,
+		  false },
+		/* Stage 3: PP5_A4NX's concurrency=single keeps 6 rows (PP5's r7c
+		 * g3), which clamp code's depth 7 to 5. */
+		{ { "--placement=pp5_a4nx", TEST_CODE_DECODE_TUPLE },
+		  TEST_UNPARSED,
+		  0u,
+		  0u,
+		  0u,
 		  { "axes from category=code:" TEST_SINGLE_CLAMP_NOTE(
 			    "--draft_block")
 			    TEST_SINGLE_CLAMP_NOTE("--draft_positions") "\n",
 		    "axes set --draft_block=5\naxes set --draft_positions=5\n",
-		    "axes from focus=decode: --draft_policy "
-		    "--draft_session_acceptance --layout\n" },
+		    NULL },
 		  "inactive",
 		  0u,
 		  false },
-		/* An explicit --rows=8 lifts the clamp on PP5 too... */
+		/* An explicit --rows=8 repeats PP5's own... */
 		{ { TEST_CODE_DECODE_TUPLE, "--speculative=2", "--rows=8" },
 		  TEST_UNPARSED,
 		  0u,
@@ -1922,22 +1956,18 @@ static bool clamp_cases(void)
 		  "inactive",
 		  0u,
 		  false },
-		/* ...and an explicit --speculative=0 on the stage-3 PP5 row
-		 * keeps the sets and their clamp, which then have no DSpark to
-		 * act on: each line of draft knobs alone is noted inactive (v0.0.9:
-		 * focus=decode's line holds its layout too, so it is not). */
+		/* ...and an explicit --speculative=0 keeps the sets, which then
+		 * have no DSpark to act on: each line of draft knobs alone is noted
+		 * inactive (focus=decode's line holds a layout, so it is not). */
 		{ { TEST_CODE_DECODE_TUPLE, "--speculative=0" },
 		  TEST_UNPARSED,
 		  0u,
 		  0u,
 		  0u,
-		  { "axes from category=code:" TEST_SINGLE_CLAMP_NOTE(
-			    "--draft_block")
-			    TEST_SINGLE_CLAMP_NOTE("--draft_positions")
-				    TEST_INACTIVE_NOTE "\n",
-		    "axes set --draft_block=5\naxes set --draft_positions=5\n",
-		    "axes from focus=decode: --draft_policy "
-		    "--draft_session_acceptance --layout\n" },
+		  { "axes from category=code: --draft_block "
+		    "--draft_positions" TEST_INACTIVE_NOTE "\n",
+		    TEST_PP5_DEPTH_LINES,
+		    "axes from focus=decode: --layout\n" },
 		  "from the user",
 		  0u,
 		  false },
@@ -1945,7 +1975,7 @@ static bool clamp_cases(void)
 		 * inserted --draft_positions=7 down to it: an inserted word is
 		 * never the user's, and the dependent depth yields to the user's
 		 * block (on default rows and with focus=decode alike; PP5's base
-		 * inserts depth 5, the route's, since 1 Dec 2026)... */
+		 * inserts depth 7 too, v0.0.15)... */
 		{ { "--category=code", "--draft_block=5" },
 		  TEST_PARSES,
 		  LINEAR_MAXIMUM_ROWS,
@@ -2671,6 +2701,125 @@ static bool isolated_prompt_chunks_cases(void)
 	return passed;
 }
 
+/* The rounds between a prompt's chunks by default (cli_options.c's thin_rounds_apply): a TP split's THIN serve of
+ * several sessions alone, its whole wide rows and the share; max resolved to one session gives none. */
+static bool thin_rounds_cases(void)
+{
+	static const struct {
+		struct prompt_chunks_case parse;
+		uint32_t rows, share;
+		bool single; /* max resolves to one session (single_session_defaults) */
+	} cases[] = { { { "several sessions",
+			  "serve",
+			  PROMPT_CHUNKS_THIN,
+			  { "--session_slots=8" },
+			  true,
+			  1 },
+			TEST_BATCH_WIDE_ROWS,
+			PREFILL_DECODE_DEFAULT_SHARE,
+			false },
+		      { { "most sessions",
+			  "serve",
+			  PROMPT_CHUNKS_THIN,
+			  { "--session_slots=max" },
+			  true,
+			  1 },
+			TEST_BATCH_WIDE_ROWS,
+			PREFILL_DECODE_DEFAULT_SHARE,
+			false },
+		      { { "most sessions, one fits",
+			  "serve",
+			  PROMPT_CHUNKS_THIN,
+			  { "--session_slots=max" },
+			  true,
+			  1 },
+			0,
+			0,
+			true },
+		      { { "one session",
+			  "serve",
+			  PROMPT_CHUNKS_THIN,
+			  { NULL },
+			  true,
+			  0 },
+			0,
+			0,
+			false },
+		      { { "given share",
+			  "serve",
+			  PROMPT_CHUNKS_THIN,
+			  { "--session_slots=8", "--prefill_decode_share=0" },
+			  true,
+			  1 },
+			TEST_BATCH_WIDE_ROWS,
+			0,
+			false },
+		      { { "given rows",
+			  "serve",
+			  PROMPT_CHUNKS_THIN,
+			  { "--session_slots=8", "--prefill_decode_rows=0" },
+			  true,
+			  1 },
+			0,
+			0,
+			false },
+		      { { "a forked session",
+			  "serve",
+			  PROMPT_CHUNKS_THIN,
+			  { "--session_slots=8", "--session_fork=1",
+			    "--prefill_first=1" },
+			  true,
+			  1 },
+			0,
+			0,
+			false },
+		      { { "BATCH without its recipe",
+			  "serve",
+			  PROMPT_CHUNKS_BATCH,
+			  { NULL },
+			  true,
+			  0 },
+			0,
+			0,
+			false },
+		      { { "generate",
+			  "generate",
+			  PROMPT_CHUNKS_THIN,
+			  { NULL },
+			  true,
+			  0 },
+			0,
+			0,
+			false } };
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(parse_prompt_chunks_case(&cases[index].parse,
+						       false) &&
+					      (!cases[index].single ||
+					       single_session_defaults(
+						       NULL, NULL) == NULL) &&
+					      prefill_decode_rows ==
+						      cases[index].rows &&
+					      prefill_decode_share ==
+						      cases[index].share ?
+				      0 :
+				      1);
+		int status = 0;
+		const bool child_passed =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!child_passed)
+			(void)fprintf(stderr, "failed thin rounds: %s\n",
+				      cases[index].parse.name);
+		passed = passed && child_passed;
+	}
+	return passed;
+}
+
 /* A fast row's argv: its balanced row's but for --layout (PP5 fast's swap) and, where added is not NULL, the fast
  * set's knob once among the settings (PP5's pool records, TP4_FITQ's integer sums). */
 static bool settings_but_layout(const char *fast, const char *balanced,
@@ -3193,18 +3342,21 @@ static bool engram_parser_cases(void)
 	4u /* the PP loader's readers a copy since the real PP5 serve loads of 15 Nov 2026 */
 #define TEST_READERS_EARLIER \
 	2u /* the default before it, which the knob still reaches */
-/* The PP loader's readers a copy as the parser leaves them, for generate and serve: the default without the knob,
- * and --reader_threads_per_copy=2 when it is given. */
+#define TEST_READERS_FOLDER \
+	16u /* the default from a safetensors folder since the loads of 20 Dec 2026 */
+/* The PP loader's readers a copy, for generate and serve: the source's default without the knob, and
+ * --reader_threads_per_copy=2 from either when it is given. */
 static bool loader_readers_cases(void)
 {
 	static const struct {
 		const char *options[TEST_ENGRAM_OPTIONS];
 		uint32_t readers;
-	} cases[] = { { { NULL }, TEST_READERS_DEFAULT },
+		uint32_t folder_readers;
+	} cases[] = { { { NULL }, TEST_READERS_DEFAULT, TEST_READERS_FOLDER },
 		      { { "--reader_threads_per_copy=2" },
+			TEST_READERS_EARLIER,
 			TEST_READERS_EARLIER } };
-	bool passed = LOADER_DEFAULT_READER_THREADS_PER_COPY ==
-		      TEST_READERS_DEFAULT;
+	bool passed = true;
 	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
 	     index++)
 		for (unsigned generate = 0; generate < TEST_OPTION_ORDERS;
@@ -3220,7 +3372,13 @@ static bool loader_readers_cases(void)
 					values, arguments);
 				const bool reached =
 					parse_arguments(count, arguments) &&
-					reader_threads_per_copy == readers;
+					load_readers_per_copy(
+						reader_threads_per_copy,
+						false) == readers &&
+					load_readers_per_copy(
+						reader_threads_per_copy,
+						true) ==
+						cases[index].folder_readers;
 				_exit(reached ? 0 : 1);
 			}
 			int status = 0;
@@ -3931,9 +4089,9 @@ static bool raw_tp_depth_case(const struct raw_tp_depth_test *test)
 
 /* The 1 Dec 2026 fix: on the 5-6 Nov donor decode PP5's v0.0.9 draft set (block 7, 7 positions, session acceptance
  * 6) in the base cost structured output 7-9 % and TP4_EXL3 BATCH's shortest-remaining prefill order on serve 11 % of
- * C8 (round-robin order held short prompts behind a long prefill). A no-axis PP5 serve parses the route's draft block
- * (5, 5 positions) with session acceptance 6 (D56); focus=decode keeps its cost-priced depth and acceptance 6 on block
- * 5; block 7 stays an explicit knob; TP4_EXL3 --concurrency=multiple at 8 slots parses BATCH
+ * C8 (round-robin order held short prompts behind a long prefill). Since v0.0.15 a no-axis PP5 serve parses block 7
+ * by the rate policy at checkpoint 1214's costs, without session acceptance, and so does focus=decode; the former
+ * draft (block 5, acceptance 6: D56) stays explicit knobs; TP4_EXL3 --concurrency=multiple at 8 slots parses BATCH
  * with prefill order 3, shortest first with concurrent short tails (prefill_first and the decode-row cap
  * unchanged). Each parse in a child. */
 struct fix_1dec_test {
@@ -3977,23 +4135,23 @@ static bool fix_1dec_cases(void)
 	static const struct fix_1dec_test tests[] = {
 		{ "pp5 no axis",
 		  { "--placement=pp5" },
-		  5u,
-		  5u,
-		  TEST_DECODE_SESSION_ACCEPTANCE,
+		  TEST_PP5_DRAFT_BLOCK,
+		  TEST_PP5_DRAFT_BLOCK,
+		  0u,
 		  0u,
 		  false },
 		{ "pp5 focus=decode",
 		  { "--placement=pp5", "--focus=decode" },
-		  5u,
-		  5u,
-		  TEST_DECODE_SESSION_ACCEPTANCE,
+		  TEST_PP5_DRAFT_BLOCK,
+		  TEST_PP5_DRAFT_BLOCK,
+		  0u,
 		  0u,
 		  false },
-		{ "pp5 explicit block 7",
-		  { "--placement=pp5", "--draft_block=7",
-		    "--draft_positions=7" },
-		  7u,
-		  7u,
+		{ "pp5 the former draft given",
+		  { "--placement=pp5", "--draft_block=5", "--draft_positions=5",
+		    "--draft_policy=1", "--draft_session_acceptance=6" },
+		  5u,
+		  5u,
 		  TEST_DECODE_SESSION_ACCEPTANCE,
 		  0u,
 		  false },
@@ -4031,7 +4189,10 @@ static bool raw_tp_depth_cases(void)
 		{ NULL, true, true, DS41F_TP_MULTI_PIPELINE_STEPS },
 		{ "--pipeline_steps=1", false, false, 1u },
 		{ "--session_slots=1", true, false, 1u },
-		{ "--pipeline_steps=3", true, false, 3u }
+		{ "--pipeline_steps=3", true, false, 3u },
+		/* the decode lane is the pipeline splits' */
+		{ "--decode_lane=1", false, false, 0u },
+		{ "--decode_lane=0", true, true, DS41F_TP_MULTI_PIPELINE_STEPS }
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(tests) / sizeof(tests[0]);
@@ -4645,34 +4806,42 @@ static bool batch_fallback_cases(void)
 	return passed;
 }
 
-/* TP4_FITQ's focus=prefill ladder opens with the four-way rotation's rung, another TP sum order (ds41f_splits.c):
- * the exact recipe skips it (cli_fit.c fit_rung_exact_skipped) and no other rung of the split's ladders changes the
- * order. A command whose words give the rotation (that rung's rerun) keeps thin steps: no concurrency=balanced BATCH
+/* TP4_FITQ's thin ladders open with the rotation by layer's rungs (ORDER_RUNGS), another TP sum order
+ * (ds41f_splits.c): the exact recipe skips them (cli_fit.c fit_rung_exact_skipped) and no other rung of the split's
+ * ladders changes the order. A command whose words give the rotation (that rung's rerun) keeps thin steps: no
+ * concurrency=balanced BATCH
  * rerun is named, and a BATCH rerun word with it is refused; rotation 0 keeps the rerun, and so does TP4_EXL3, whose
  * ladders hold no such rung. */
+#define ORDER_RUNGS 2u
 static bool order_rung_cases(void)
 {
 	const struct model_split_support *const split =
 		&ds41f_splits[GPU_SPLIT_TP4_FITQ];
 	const char *const *const ladders[] = { split->fit_rungs,
-					       split->prefill_fit_rungs + 1,
+					       split->prefill_fit_rungs,
 					       split->batch_fit_rungs };
+	const size_t order_rungs[] = { ORDER_RUNGS, ORDER_RUNGS, 0 };
 	const enum numerics_code kept = numerics;
-	numerics = NUMERICS_EXACT;
-	bool passed =
-		split->prefill_fit_rungs != NULL &&
-		fit_rung_order_changing(split, split->prefill_fit_rungs[0]) &&
-		fit_rung_exact_skipped(split, split->prefill_fit_rungs[0]) &&
-		!fit_rung_exact_skipped(split, split->prefill_fit_rungs[1]);
-	numerics = NUMERICS_RELAXED;
-	passed = passed &&
-		 !fit_rung_exact_skipped(split, split->prefill_fit_rungs[0]);
-	numerics = kept;
+	bool passed = true;
 	for (size_t ladder = 0; ladder < sizeof(ladders) / sizeof(ladders[0]);
-	     ladder++)
-		for (const char *const *rung = ladders[ladder];
-		     passed && rung != NULL && *rung != NULL; rung++)
-			passed = !fit_rung_order_changing(split, *rung);
+	     ladder++) {
+		passed = passed && ladders[ladder] != NULL;
+		for (size_t rung = 0; passed && ladders[ladder][rung] != NULL;
+		     rung++) {
+			const char *const words = ladders[ladder][rung];
+			const bool changing = rung < order_rungs[ladder];
+			passed = fit_rung_order_changing(split, words) ==
+				 changing;
+			numerics = NUMERICS_EXACT;
+			passed = passed &&
+				 fit_rung_exact_skipped(split, words) ==
+					 changing;
+			numerics = NUMERICS_RELAXED;
+			passed = passed &&
+				 !fit_rung_exact_skipped(split, words);
+		}
+	}
+	numerics = kept;
 	static const struct {
 		const char *placement, *word, *extra;
 		bool expands, batch_auto;
@@ -5588,7 +5757,8 @@ int main(void)
 		 passed;
 	passed = isolated_raw_case(fast_partial, 1u, true, true, false) &&
 		 passed;
-	/* the pool's FP4 records: PP5 in the reference order on the cards' own arithmetic alone */
+	/* the pool's FP4 records: PP5 and the TP4 splits of a map, in the reference order on the cards' own
+	 * arithmetic alone */
 	const char *const records_refused[][TEST_REFERENCE_SELECTOR_OPTIONS] = {
 		{ "--attention_pool_fp4=1", "--placement=tp4_pro" },
 		{ "--attention_pool_fp4=1", "--linear_order=0" },
@@ -5605,6 +5775,18 @@ int main(void)
 	const char *const records_raw[] = { "--attention_pool_fp4=1" };
 	passed = isolated_raw_case(records_raw, 1u, true, true, false) &&
 		 passed;
+	const char *const records_of_map[][TEST_REFERENCE_SELECTOR_OPTIONS] = {
+		{ "--attention_pool_fp4=1", "--placement=tp4_exl3" },
+		{ "--attention_pool_fp4=1", "--placement=tp4_a4nx" },
+		{ "--attention_pool_fp4=1", "--placement=tp4_fitq" }
+	};
+	for (size_t index = 0;
+	     index < sizeof(records_of_map) / sizeof(records_of_map[0]);
+	     index++)
+		passed = isolated_raw_case(records_of_map[index],
+					   TEST_REFERENCE_SELECTOR_OPTIONS,
+					   true, true, false) &&
+			 passed;
 	const char *const common_fast[] = { "--placement=tp4_exl3",
 					    "--category=structured",
 					    "--exactness=fast",
@@ -5832,6 +6014,7 @@ int main(void)
 	passed = reported(isolated_prompt_chunks_cases(),
 			  "isolated prompt chunks cases") &&
 		 passed;
+	passed = reported(thin_rounds_cases(), "thin rounds cases") && passed;
 	passed = reported(raw_banked_qualification(false),
 			  "raw banked qualification") &&
 		 passed;

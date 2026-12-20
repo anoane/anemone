@@ -28,6 +28,8 @@
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/library/bf16_linear/dense_stream_records.h"
+#include "models/deepseek_v41_flash/draft/ds41f_draft_head.h"
+#include "models/deepseek_v41_flash/head_screen/ds41f_head_screen.h"
 #include "models/deepseek_v41_flash/draft/ds41f_dspark.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_draft_share_records.h"
 #include "models/deepseek_v41_flash/engram/ds41f_engram_rows.h"
@@ -249,6 +251,9 @@ struct ds41f_builder {
 	struct ds41f_engram_rows_kernels engram;
 	struct sampler_kernels_record sampler;
 	struct ds41f_draft_kernels_record draft;
+	struct ds41f_draft_head_kernels
+		draft_head; /* prepared with the plan's draft_codes */
+	struct ds41f_head_screen_kernels head_screen; /* its head_screen */
 	struct ds41f_site_front_kernels fronts;
 	struct ds41f_vision_kernels vision;
 	struct ds41f_image_routing_kernels image_routing;

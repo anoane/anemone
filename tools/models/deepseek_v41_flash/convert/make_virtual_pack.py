@@ -8,8 +8,8 @@ config.json and quantization_config.json: each matrix's shape, dtypes, stored wi
 and matrices of every layer. A matrix's codebook is its marker tensor's: <key>.mul1 (EXL3's default, any width the
 engine decodes: K2, K2.5, K3, K4) or <key>.a4nx (A4NX, WEIGHT_FORMAT_EXL3_A4NX: K2, K2.5, K3; <key>.q4nx in checkpoints
 written before its rename) or <key>.fitq (FITQ 1.0's SyAv codes t2, t2p5, t3, WEIGHT_FORMAT_EXL3_FITQ: K2, K2.5, K3,
-with <key>.srow, its F32 row scales[outputs], after svh: fitq_sidecar.py's); <key>.q4n (the L = 16 variant) and any
-other codebook are refused. Beside the map,
+with <key>.srow, its F32 row scales[outputs], after svh: fitq_sidecar.py's; <key>.fitq_h1024 the same at FITQ's rot_in
+1024, WEIGHT_FORMAT_EXL3_FITQ_H1024); <key>.q4n (the L = 16 variant) and any other codebook are refused. Beside the map,
 <map>.descriptor.json records its provenance, width table and quality status: none (served only on an explicit
 opt-in), recorded (an NLL/PPL capture) or established (a qualification); format_version 1 when every matrix is mul1,
 2 with a codebook a (layer, kind) when any is A4NX or FITQ (the engine serves them only on an opt-in or their split).
@@ -64,8 +64,10 @@ CODEBOOKS = {
     'a4nx': (6, 'a4nx', (32, 40, 48)),  # WEIGHT_FORMAT_EXL3_A4NX
     'q4nx': (6, 'a4nx', (32, 40, 48)),  # A4NX before its rename
     'fitq': (7, 'fitq', (32, 40, 48)),  # WEIGHT_FORMAT_EXL3_FITQ
+    'fitq_h1024': (8, 'fitq_h1024', (32, 40, 48)),  # WEIGHT_FORMAT_EXL3_FITQ_H1024: FITQ's rot_in 1024
 }
-ROW_SCALES = {'fitq': ('srow', 'F32', '<f4', 4)}  # a codebook's tensor after svh: suffix, dtype, numpy dtype, bytes
+# a codebook's tensor after svh: suffix, dtype, numpy dtype, bytes
+ROW_SCALES = dict.fromkeys(('fitq', 'fitq_h1024'), ('srow', 'F32', '<f4', 4))
 REFUSED_CODEBOOKS = ('q4n', 'mcg')
 # A routed expert's matrices in the native pack: layers.<layer>.ffn.experts.<expert>.<kind>.weight, two of them
 # (intermediate, hidden) and one (hidden, intermediate) in (outputs, inputs).

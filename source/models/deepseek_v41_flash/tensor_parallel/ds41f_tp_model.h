@@ -144,6 +144,8 @@ struct ds41f_tp2_model_description {
 			       (ds41f_tp_stage.h) */
 	bool tail_overlay; /* tail_rows: the tail programs' TC MoE workspace over the prefill form's (ds41f_tp_stage.h)
 			      */
+	bool compact_scratch; /* --tp_compact_scratch: scratch never needed at once shares its bytes
+				 (ds41f_tp_stage.h) */
 	bool tail_sets; /* tail_rows: a tail program's trunk products one launch over its 64-row groups
 			   (ds41f_tp_stage.h) */
 	bool thin_tail; /* tail_rows: full programs of 9 to 63 rows in a thin step's forms (ds41f_tp_stage.h) */
@@ -153,6 +155,7 @@ struct ds41f_tp2_model_description {
 	bool chunk_core; /* default off, chunked steps: the attention core over the chunk (ds41f_tp_stage.h) */
 	bool replicated_embedding; /* QUAD_ALL: every rank embeds its own rows (the same bits; no streams leave card 0
 				      at a step's start through the host) */
+	bool decode_lane; /* --decode_lane: every stage with a decode lane's areas (ds41f_tp_stage.h) */
 	uint32_t tensor_layout; /* ds41f_tp_program.h; zero retains the initial two pairs */
 };
 
@@ -200,6 +203,9 @@ struct ds41f_tp2_model {
 	/* --session_pool=elastic: what the fit leaves each card free before its step graphs (its arena without the
 	 * growing ranges beyond every slot's first step, and the backend's reserve) */
 	uint64_t elastic_free_bytes[DS41F_TP2_PROGRAM_CARDS];
+	/* decode_lane, once loaded: the lane's stages, canonical plan and views, whose descriptions its thin programs
+	 * are prepared from; nothing else of it is set */
+	struct ds41f_tp2_model *lane;
 	bool load_attempted;
 	bool ready;
 };

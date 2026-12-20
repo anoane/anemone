@@ -75,13 +75,35 @@
 #include <stdint.h>
 
 #include "common/status.h"
+#include "engine/runtime/constraint/constrained_draw.h"
 #include "engine/runtime/speculation/draft_policy.h"
 #include "engine/program/program_records.h"
 
-#define GENERATION_COMMAND_BYTES 80
+#define GENERATION_COMMAND_BYTES 88
 #define GENERATION_EVENT_BYTES 24
 
 struct text_tokenizer;
+/* What a command's answer must stay within (json_constraint.h). Every token drawn is walked through it on the stepping
+ * thread; the cards sample and draft as without it. A token that does not fit is never given out: the rows behind it
+ * are forgotten and another is drawn on the host among those that fit (constrained_draw.h), from the logits of its row,
+ * which the cards still hold while no later step has begun; where one has (another session's), the row runs again
+ * first, the last in flight. So an answer whose tokens all fit is the one drawn without a constraint. The end token
+ * comes only behind a whole value, but a limit may cut the answer before. An answer that does not keep to it (as many
+ * tokens drawn again as ANSWER_CONSTRAINT_FREE_REDRAWS and one in ANSWER_CONSTRAINT_TOKENS_A_REDRAW of its tokens), or
+ * for which no token is found (constrained_draw.h), ends as failed with STATUS_UNSUPPORTED, no fault of the engine. The
+ * caller makes it for one command, walk at the answer's beginning, and takes it back with the final event. */
+#define ANSWER_CONSTRAINT_FREE_REDRAWS 64u
+#define ANSWER_CONSTRAINT_TOKENS_A_REDRAW 8u
+struct answer_constraint {
+	const struct constrained_vocabulary *vocabulary;
+	struct json_walk *walk, *next; /* of one constraint */
+	uint32_t reasoning_end_token; /* the answer begins behind it, which an end token drawn before it becomes */
+	bool is_reasoning; /* it is still to come; false: the answer begins at once */
+	uint32_t tokens; /* the answer's so far */
+	uint32_t redraws,
+		reruns; /* of them, those drawn again; of those, after their row ran again */
+};
+
 struct generation_command_record {
 	const uint32_t
 		*new_token_ids; /* read after the kept ones; at least one */
@@ -102,6 +124,8 @@ struct generation_command_record {
 		images; /* immutable request-owned pixels; borrowed until final TAKEN */
 	const struct text_tokenizer *
 		reasoning_tokenizer; /* budgeted commands only; immutable until final TAKEN */
+	struct answer_constraint *
+		constraint; /* NULL: none; borrowed until final TAKEN, needs the description's row_logits */
 };
 
 enum generation_event_kind {
@@ -135,9 +159,10 @@ _Static_assert(sizeof(struct generation_event) == GENERATION_EVENT_BYTES,
  * last kept none. A loaded snapshot supplies the saving slot's reach; a kept prefix counts back from that reach
  * (serving_cursor.h), for its window ring
  * may hold rows of positions beyond what the session holds. The file is the front end's: the engine writes or reads
- * it from its offset on and never closes it. The command takes the slot as a generation command does, waits for
- * every step in flight, and ends with one final event: FINISHED_AT_LIMIT, or FAILED with the status (a failed save
- * leaves the session as it was, a failed load empty). */
+ * it from its offset on and never closes it; the last eight bytes it writes are the digest of those before them
+ * (stream_digest.h), and a load of bytes with another fails with STATUS_CORRUPT_PACK. The command takes the slot as a
+ * generation command does, waits for every step in flight, and ends with one final event: FINISHED_AT_LIMIT, or
+ * FAILED with the status (a failed save leaves the session as it was, a failed load empty). */
 enum session_operation {
 	SESSION_SAVE = 1,
 	SESSION_LOAD = 2,
@@ -201,6 +226,7 @@ struct session_state {
 #define PREFILL_ORDER_SERIAL_TIES 4u
 
 #define PREFILL_DECODE_MOST_ROUNDS 64u
+#define PREFILL_DECODE_MOST_SHARE 100u
 
 /* A model's numbers the engine reads (engine_create takes them as one record, the description stays as it was),
  * made by the cli from the model's descriptor (models/model_entry.h), checked and copied at create: commands,
@@ -222,6 +248,14 @@ struct engine_model_numbers {
  * ceil(behind / cone_window_behind); numbers create admits. */
 void engine_cone_layers_fill(const struct engine_model_numbers *model,
 			     uint8_t *layers_out);
+
+#define POOL_GROWTH_LEAST \
+	64u /* pool_growth_tokens: two rounds' rows and more (scheduler_pool.c) */
+
+typedef MUST_CHECK result_status (*engine_row_logits)(void *context,
+						      bool on_lane,
+						      uint32_t row,
+						      float *logits_out);
 
 struct engine_description_record {
 	const char *model_name; /* the model's one name (model_program.h) */
@@ -265,6 +299,10 @@ struct engine_description_record {
 	uint32_t prefill_chunk_rows, prefill_decode_rows;
 	/* With decode_rows: this many ordinary decode rounds between chunk turns; 0 or 1 means one. */
 	uint32_t prefill_decode_rounds;
+	/* With decode_rows: more of those rounds, as long as decoding takes at most so many percent of the time beside
+	 * a prompt (the last chunk's and the rounds' measured times; engine_burst_rounds); 0: prefill_decode_rounds
+	 * alone. Only the turns follow the clock: every step's programs and rows are one round's, the same bits. */
+	uint32_t prefill_decode_share;
 	/* With decode_rows: 1 keeps original chunks and one decode round while multiple prompts remain. */
 	uint32_t prefill_decode_waiters;
 	/* 1: a full step's prompt rows carry the cone's layer count (step_records.h STEP_ROW_CONE: the decoder
@@ -282,7 +320,10 @@ struct engine_description_record {
 	uint32_t lookup_ngram_most; /* host lookup's longest suffix, including hybrid mode */
 	uint32_t lookup_ngram_least; /* and its shortest, at least 1 */
 	uint64_t snapshot_identity; /* given: what else a snapshot's bits follow (0: none); create mixes in its own */
-	uint64_t image_math_identity; /* immutable encoder arithmetic identity, mixed only into nonempty image keys */
+	uint64_t weights_digest; /* the loaded pack's header digest, which covers every extent's (an EXL3 map's: its
+				  * experts' and its native ones'); 0: not known, and no session directory opens */
+	uint64_t image_math_identity; /* immutable encoder arithmetic identity, mixed only into nonempty image keys; 0:
+				       * the plan has no encoder, and the server refuses images */
 	uint32_t hybrid_lookup_min; /* 0: device only; else minimum suffix match; lookup must also beat the device
 				       draft's gain */
 	uint32_t draft_trace; /* 1: each device round's session, anchor and proposals to stderr (diagnostics); 0:
@@ -332,6 +373,15 @@ struct engine_description_record {
 	 * rate objective: --draft_lone_fixed, no --draft_policy, no BATCH); 0: the rate objective whatever the live
 	 * sessions. Each step's make-up reads it, so a command that arrives takes the next step; drafts only */
 	uint32_t draft_lone_fixed;
+	/* The positions of the draft block behind a round of a command that samples (its temperature above 0), where
+	 * fewer than the programs'; 0: the programs' for every command. At T>0 fewer drafts are accepted, and the
+	 * last ones cost the sampling card more than they bring. No BATCH; drafts only */
+	uint32_t draft_sampled_block;
+	/* A lone live session's round in up to so many steps that follow each other down the pipeline (draft_policy.h
+	 * draft_round_cut; DRAFT_ROUND_STEPS at most), each of two decoding sessions' in up to two: a refused draft
+	 * ends the round with the step that holds it, and the steps behind that one are void. 0 and 1: one step. The
+	 * rate objective's, with a pipeline; drafts only */
+	uint32_t draft_round_steps;
 	/* 1: the BATCH step plan cuts its list of drafts (most probable first) only between drafts of unequal reach,
 	 * so drafts of equal reach (identical commands' at the same place) are verified all or none and identical
 	 * commands keep identical depths; 0: anywhere (the earlier owner's draft first). Drafts only */
@@ -342,6 +392,17 @@ struct engine_description_record {
 	uint32_t prefix_cold_plan_qualified;
 	/* 1: emit end-token draws and continue to the token/context limit. Non-speculative THIN only. */
 	uint32_t ignore_eos;
+	/* With the elastic session pool: a command reserves its prompt and so many tokens, and its reserve moves on by
+	 * as many while it decodes (scheduler_pool.c); where the pool then has no room, the youngest running session
+	 * is paused, its pages in the host's memory, and goes on once there is: the same tokens. 0: a command reserves
+	 * its prompt and its limit. engine_create refuses 1 to POOL_GROWTH_LEAST - 1 */
+	uint32_t pool_growth_tokens;
+	/* The logits of a row of the step that landed last on the cards' queue or, on_lane, on the decode lane's, with
+	 * no step in flight on that queue: vocabulary_size of them into logits_out, on the stepping thread (a
+	 * constrained command's, struct answer_constraint). NULL: none, and such a command is refused with
+	 * STATUS_UNSUPPORTED */
+	engine_row_logits row_logits;
+	void *row_logits_context;
 };
 
 struct inference_engine;
@@ -402,11 +463,22 @@ MUST_CHECK result_status engine_prefix_boundary(
 MUST_CHECK result_status
 engine_submit(struct inference_engine *engine,
 	      const struct generation_command_record *command);
+/* The tokens a command reserves when it is admitted, to ask engine_session_room for: its prompt and its limit, within
+ * the context; under a growing reserve (pool_growth_tokens) its prompt and one growth step, unless the whole of it
+ * would not fit the pool even alone (then the whole: ENGINE_ROOM_NEVER). A prompt past the context: UINT32_MAX. */
+uint32_t engine_command_room(struct inference_engine *engine,
+			     uint32_t prompt_tokens, uint32_t limit);
+/* Under a growing reserve: whether a running command needs room that idle slots hold, which slot and how many tokens.
+ * The front end then makes it, before it admits another: engine_session_room of them answers ENGINE_ROOM_RECLAIM until
+ * enough idle slots are dropped (engine_session_drop). It asks again on each of its turns. */
+bool engine_pool_wanted(struct inference_engine *engine,
+			uint32_t *session_slot_out, uint32_t *token_count_out);
 /* With the elastic session pool (--session_pool=elastic): whether a command of session_slot reaching token_count
  * tokens (its prompt and its limit) fits each card beside every other slot's reserve (ENGINE_ROOM_FITS; always without
  * the pool), once the idle slots' reserves are taken back (ENGINE_ROOM_RECLAIM: engine_session_drop), once the busy
  * slots end too (ENGINE_ROOM_WAIT) or never (ENGINE_ROOM_NEVER). engine_submit refuses one that does not fit with
- * STATUS_BUSY_VALUE. */
+ * STATUS_BUSY_VALUE. Under a growing reserve, what fits an idle slot is its reserve from this call on (its command
+ * comes next; a drop gives it back), and a new command waits (ENGINE_ROOM_WAIT) while a running one waits for room. */
 enum engine_room {
 	ENGINE_ROOM_FITS,
 	ENGINE_ROOM_RECLAIM,
@@ -478,6 +550,9 @@ MUST_CHECK result_status engine_session_state(struct inference_engine *engine,
  * engine or a slot the engine does not have. First users: a matched stop sequence, and a client that went away. */
 MUST_CHECK result_status engine_cancel(struct inference_engine *engine,
 				       uint32_t session_slot);
+/* The engine's failure, after which it takes no command and runs no step; STATUS_OK while it serves, also behind a
+ * command that failed alone (its FAILED event's status), and for NULL. It is set before that command's final event. */
+MUST_CHECK result_status engine_failure(struct inference_engine *engine);
 /* function(context) on the stepping thread at its next idle point: no command running, no step in flight, the cards
  * the engine's alone; commands submitted meanwhile wait until it returns (none is taken while it is asked). Blocks
  * until it ran, and returns its status; STATUS_TIMED_OUT, withdrawn, if no idle point came within

@@ -1053,6 +1053,8 @@ static void registry_cases(void)
 		exl3->intermediate == model.intermediate && exl3->moe != NULL &&
 		strcmp(exl3->moe->tc_module, moe.tc_module) == 0 &&
 		strcmp(exl3->moe->tcp_module, moe.tcp_module) == 0 &&
+		strcmp(exl3->moe->tc_wide_module, moe.tc_wide_module) == 0 &&
+		strcmp(exl3->moe->tcp_wide_module, moe.tcp_wide_module) == 0 &&
 		exl3->moe->hidden == moe.hidden &&
 		exl3->moe->routes_per_row == moe.routes_per_row &&
 		exl3->moe->most_pairs == moe.most_pairs &&

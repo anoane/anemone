@@ -28,6 +28,7 @@
 #include "engine/input/tokenizer/tokenizer.h"
 #include "engine/server/server.h"
 #include "models/deepseek_v41_flash/prompt/ds41f_chat_template.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_processor.h"
 #include "support/serving_fixture.h"
 #include "support/test_pretokenizer.h"
 #include "support/test_prompt_format.h"
@@ -773,6 +774,8 @@ int main(void)
 		bad_call_script[index] = (unsigned char)BAD_CALL_SCRIPT[index];
 	}
 	bad_call_script[strlen(BAD_CALL_SCRIPT)] = END;
+	/* any identity: images are decoded here, not encoded */
+	test_serving_set_encoder(TEST_SERVING_WEIGHTS);
 	void *const tables = test_serving_tables(&table_bytes);
 	if (tables == NULL ||
 	    test_tokenizer_open(tables, table_bytes, &tokenizer) != STATUS_OK ||
@@ -791,6 +794,7 @@ int main(void)
 	struct server_options options = {
 		.bind_address = SERVER_DEFAULT_ADDRESS, /* seed 0: script 0 */
 		.user_queue_depth = SERVER_DEFAULT_QUEUE_DEPTH,
+		.image_processor = &ds41f_image_processor,
 		.defaults = { .format = test_prompt_format(),
 			      .max_tokens = UINT32_MAX,
 			      .top_p = 1.0f,

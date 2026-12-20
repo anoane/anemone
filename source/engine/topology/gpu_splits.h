@@ -38,7 +38,7 @@ struct gpu_split {
 	const char *
 		name; /* --placement's value: "pp5", "tp4_pro", "tp4_exl3", ... */
 	uint32_t shape; /* GPU_SPLIT_PIPELINE or GPU_SPLIT_TENSOR */
-	uint32_t card_count; /* MACHINE_MOST_CARDS, or MACHINE_CMP_CARDS: tp4_exl3's four class-80 CMPs */
+	uint32_t card_count; /* MACHINE_MOST_CARDS, or MACHINE_CMP_CARDS: the TP4 map splits' four class-80 cards */
 	/* a tensor split's rank group, GPU_SPLIT_TP2_RANKS or GPU_SPLIT_TP4_RANKS; 0 on the pipeline split, and on tp5,
 	 * whose design this build does not hold (its policy refuses it) */
 	uint32_t group_ranks;
@@ -58,10 +58,11 @@ bool gpu_split_tp4_exl3_engine(enum gpu_split_code split);
 const struct gpu_split *gpu_split_named(const char *name);
 
 /* With no --card_order, the split's cards in logical order, of the cards_found the backend numbers: a split of
- * MACHINE_CMP_CARDS cards (TP4_EXL3) takes the class-80 CMPs in the backend's order, read from their descriptions
- * alone (a PRO is skipped without opening its arena), and STATUS_UNSUPPORTED unless there are exactly that many;
- * every other split takes every card, 0 .. cards_found - 1. Refused (STATUS_INVALID_ARGUMENT): a missing argument,
- * or more cards than BACKEND_MAXIMUM_CARDS. The outputs are written only on success. */
+ * MACHINE_CMP_CARDS cards (the TP4 splits without a tail) takes class-80 cards whatever their name, read from their
+ * descriptions alone (a PRO is skipped without opening its arena): those with the most memory, the earlier of equal
+ * ones, in the backend's order, and STATUS_UNSUPPORTED for fewer than that many; whether the model fits them is the
+ * plan's to say. Every other split takes every card, 0 .. cards_found - 1. Refused (STATUS_INVALID_ARGUMENT): a
+ * missing argument, or more cards than BACKEND_MAXIMUM_CARDS. The outputs are written only on success. */
 MUST_CHECK result_status gpu_split_cards_select(
 	const struct gpu_split *split, const struct backend_operations *backend,
 	uint32_t cards_found, uint32_t card_order_out[BACKEND_MAXIMUM_CARDS],

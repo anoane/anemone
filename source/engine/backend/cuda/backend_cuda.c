@@ -52,6 +52,9 @@
 	8u /* about what a multiprocessor runs at once */
 #define NO_CARD_INDEX \
 	BACKEND_MAXIMUM_CARDS /* a record behind the cards, for an index past them */
+#define LANE_INDEX(card) \
+	(NO_CARD_INDEX + 1u + (card)) /* a card's second queue (lane_open) */
+#define RECORD_COUNT LANE_INDEX(BACKEND_MAXIMUM_CARDS)
 #define LINK_TEXT_CAPACITY \
 	128 /* the path of a file of the bus device, then what is read of it */
 #define DECIMAL 10
@@ -67,11 +70,11 @@ static pthread_once_t backend_once = PTHREAD_ONCE_INIT;
 static result_status backend_status =
 	STATUS_DEVICE_ERROR; /* written once, inside the initialisation */
 static uint32_t backend_card_count = 0;
-static struct device_card cards[NO_CARD_INDEX + 1];
+static struct device_card cards[RECORD_COUNT];
 struct staging_block {
 	void *address;
 	uint64_t byte_count;
-	uint64_t reader_ticket[BACKEND_MAXIMUM_CARDS];
+	uint64_t reader_ticket[RECORD_COUNT];
 	bool released, reclaiming, registered;
 };
 static pthread_mutex_t staging_mutex =
@@ -338,8 +341,10 @@ struct open_card_state *cuda_card_enter(struct device_card *card,
 		return NULL;
 	}
 	*status_out = STATUS_INVALID_ARGUMENT;
-	if (card == NULL || record_index >= backend_card_count ||
-	    card != &cards[record_index]) {
+	const bool is_record = record_index < backend_card_count ||
+			       (record_index >= LANE_INDEX(0u) &&
+				record_index < LANE_INDEX(backend_card_count));
+	if (card == NULL || !is_record || card != &cards[record_index]) {
 		return NULL;
 	}
 	*status_out = STATUS_DEVICE_ERROR;
@@ -558,9 +563,11 @@ static bool arena_obtain(struct open_card_state *state,
 	return is_obtained;
 }
 
-/* Gives back each thing an open card obtained and leaves it closed. Its context is current, nothing is in flight. */
+/* Gives back each thing an open card obtained and leaves it closed. Its context is current, nothing is in flight. A
+ * lane's arena is its card's. */
 static void card_release(struct open_card_state *state)
 {
+	state->arena_address = state->is_lane ? 0 : state->arena_address;
 	for (uint32_t event_index = 0; event_index < CARD_EVENT_COUNT;
 	     event_index++) {
 		(void)(state->events[event_index] == NULL ||
@@ -973,7 +980,7 @@ MUST_CHECK static result_status staging_allocate(uint64_t byte_count,
  * issuing no public ticket, and that reservation survives until proven drain. */
 static bool staging_has_readers(const struct staging_block *block)
 {
-	for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++) {
+	for (uint32_t card = 0; card < RECORD_COUNT; card++) {
 		if (block->reader_ticket[card] != 0) {
 			return true;
 		}
@@ -1390,6 +1397,67 @@ MUST_CHECK static result_status upload_wait(struct device_card *card,
 		staging_reclaim();
 	}
 	return status;
+}
+
+/* backend_seam.h's lane_open. */
+MUST_CHECK static result_status lane_open(struct device_card *card,
+					  struct device_card **lane_out)
+{
+	result_status status = STATUS_OK;
+	struct open_card_state *const state =
+		cuda_card_enter(card, true, &status);
+	if (state == NULL) {
+		return status;
+	}
+	struct device_card *const lane =
+		state->is_lane ? NULL : &cards[LANE_INDEX(card - cards)];
+	if (lane == NULL || lane_out == NULL || lane->state.is_open) {
+		cuda_card_leave(card);
+		return STATUS_INVALID_ARGUMENT;
+	}
+	lane->context = card->context;
+	lane->architecture = card->architecture;
+	lane->description = card->description;
+	lane->launch_limits = card->launch_limits;
+	lane->digest_most_blocks = card->digest_most_blocks;
+	struct open_card_state *const own = &lane->state;
+	*own = (struct open_card_state){
+		.arena_address = state->arena_address,
+		.arena_byte_count = state->arena_byte_count,
+		.digest_function = state->digest_function,
+		.module_count = state->module_count,
+		.shared_module_count = state->module_count,
+		.is_lane = true
+	};
+	memcpy(own->modules, state->modules, sizeof(own->modules));
+	int least = 0, greatest = 0;
+	bool is_obtained =
+		DRIVER_CALL(cuMemAlloc, &own->sum_address, sizeof(uint64_t)) &&
+		DRIVER_CALL(cuCtxGetStreamPriorityRange, &least, &greatest) &&
+		DRIVER_CALL(cuStreamCreateWithPriority, &own->stream,
+			    CU_STREAM_NON_BLOCKING, greatest);
+	for (uint32_t event_index = 0;
+	     is_obtained && event_index < CARD_EVENT_COUNT; event_index++) {
+		is_obtained = DRIVER_CALL(cuEventCreate,
+					  &own->events[event_index],
+					  CU_EVENT_DISABLE_TIMING);
+	}
+#if TIMING_HOOKS_ENABLED
+	for (uint32_t event_index = 0;
+	     is_obtained && event_index < MEASURE_EVENT_COUNT; event_index++) {
+		is_obtained = DRIVER_CALL(cuEventCreate,
+					  &own->measurement_events[event_index],
+					  CU_EVENT_DEFAULT);
+	}
+#endif
+	own->is_open = is_obtained;
+	if (is_obtained) {
+		*lane_out = lane;
+	} else {
+		card_release(own);
+	}
+	cuda_card_leave(card);
+	return is_obtained ? STATUS_OK : STATUS_DEVICE_ERROR;
 }
 
 static void card_close(struct device_card *card,
@@ -1965,6 +2033,7 @@ const struct backend_operations backend_cuda_value = {
 	.card_describe = card_describe,
 	.card_open = card_open,
 	.card_close = card_close,
+	.lane_open = lane_open,
 	.staging_allocate = staging_allocate,
 	.staging_free = staging_free,
 	.staging_retire = staging_free,

@@ -61,9 +61,7 @@ static bool pool_idle(const struct inference_engine *engine, uint32_t slot)
 	       !engine->slot_read_leased[slot];
 }
 
-/* Whether session_slot reaching token_count tokens fits each card beside the other slots' reserves: every one
- * (ENGINE_ROOM_FITS), the busy ones (ENGINE_ROOM_RECLAIM) or none (ENGINE_ROOM_WAIT), the lock held. */
-static bool pool_room(const struct inference_engine *engine,
+bool engine_pool_room(const struct inference_engine *engine,
 		      uint32_t session_slot, uint32_t token_count,
 		      enum engine_room beside)
 {
@@ -104,8 +102,19 @@ enum engine_room engine_session_room(struct inference_engine *engine,
 	(void)pthread_mutex_lock(&engine->lock);
 	enum engine_room room = ENGINE_ROOM_FITS;
 	while (room != ENGINE_ROOM_NEVER &&
-	       !pool_room(engine, session_slot, token_count, room))
+	       !engine_pool_room(engine, session_slot, token_count, room))
 		room = (enum engine_room)(room + 1);
+	if (engine->description.pool_growth_tokens != 0 &&
+	    pool_idle(engine, session_slot)) {
+		uint32_t *const reserve = &engine->pool_reserves[session_slot];
+		/* the running commands that wait for room go before a new one */
+		if (engine->pool_is_short && token_count > *reserve &&
+		    room < ENGINE_ROOM_WAIT)
+			room = ENGINE_ROOM_WAIT;
+		/* taken at once: a running command's reserve may move on before the front end submits this one */
+		if (room == ENGINE_ROOM_FITS && token_count > *reserve)
+			*reserve = token_count;
+	}
 	(void)pthread_mutex_unlock(&engine->lock);
 	return room;
 }
@@ -151,20 +160,27 @@ result_status engine_session_drop(struct inference_engine *engine,
 		slot->checkpoint_count = 0;
 		engine->pool_reserves[session_slot] = 0;
 		engine->pool_dropped[session_slot] = true;
+		if (engine->pool_is_short)
+			(void)pthread_cond_signal(&engine->wake);
 	}
 	(void)pthread_mutex_unlock(&engine->lock);
 	return status;
 }
 
-/* What a command may reach: its prompt and its limit, within the context. */
-static uint32_t command_reach(const struct inference_engine *engine,
-			      const struct generation_command_record *command)
+/* An answer's end is the constraint's to allow: neither a forced answer nor one past its end token takes one. */
+static bool constraint_is_valid(const struct inference_engine *engine,
+				const struct answer_constraint *constraint,
+				bool is_forced)
 {
-	const uint64_t reach =
-		(uint64_t)command_end(command) + command->generated_token_limit;
-	return reach < engine->description.context_token_limit ?
-		       (uint32_t)reach :
-		       engine->description.context_token_limit;
+	const uint32_t end = engine->description.end_token_id;
+	return !is_forced && engine->description.ignore_eos == 0 &&
+	       constraint->vocabulary != NULL && constraint->walk != NULL &&
+	       constraint->next != NULL &&
+	       constraint->vocabulary->end_token_id == end &&
+	       (!constraint->is_reasoning ||
+		(constraint->reasoning_end_token <
+			 engine->description.vocabulary_size &&
+		 constraint->reasoning_end_token != end));
 }
 
 /* engine_submit's, and engine_submit_forced's with forced (its own refusals checked). */
@@ -182,6 +198,9 @@ command_submitted(struct inference_engine *engine,
 	      command->images != NULL)) ||
 	    (command->images != NULL &&
 	     !step_images_supported(engine->driver)) ||
+	    (command->constraint != NULL &&
+	     !constraint_is_valid(engine, command->constraint,
+				  forced != NULL)) ||
 	    command->control_reserved_zero != 0 ||
 	    (command->reasoning_budget != 0 &&
 	     command->reasoning_tokenizer == NULL) ||
@@ -197,6 +216,8 @@ command_submitted(struct inference_engine *engine,
 	      command->sampler_top_p <= 1.0f)) {
 		return STATUS_INVALID_ARGUMENT;
 	}
+	if (command->constraint != NULL && engine->constraint_logits == NULL)
+		return STATUS_UNSUPPORTED;
 	const uint32_t context = engine->description.context_token_limit;
 	(void)pthread_mutex_lock(&engine->lock);
 	struct slot *const slot = &engine->slots[command->session_slot];
@@ -240,8 +261,11 @@ command_submitted(struct inference_engine *engine,
 				command->generated_token_limit != 0 &&
 				command_end(command) == context ?
 				STATUS_INVALID_ARGUMENT :
-		!pool_room(engine, command->session_slot,
-			   command_reach(engine, command), ENGINE_ROOM_FITS) ?
+		!engine_pool_room(
+			engine, command->session_slot,
+			engine_pool_reserve(engine, command_end(command),
+					    command->generated_token_limit),
+			ENGINE_ROOM_FITS) ?
 				STATUS_BUSY_VALUE :
 				OK;
 	if (status == OK &&
@@ -251,8 +275,21 @@ command_submitted(struct inference_engine *engine,
 	}
 	if (status == OK) {
 		engine->slot_generations[command->session_slot]++;
+		const uint32_t before =
+			engine->description.pool_growth_tokens != 0 ?
+				engine->pool_reserves[command->session_slot] :
+				0;
+		const uint32_t reserve =
+			engine_pool_reserve(engine, command_end(command),
+					    command->generated_token_limit);
+		/* with a growing reserve no less than what the slot still holds, until that first step */
 		engine->pool_reserves[command->session_slot] =
-			command_reach(engine, command);
+			before > reserve ? before : reserve;
+		/* what it keeps and does not read again: a checkpoint's state is whole there */
+		const uint32_t begins =
+			restores_checkpoint ?
+				command->kept_token_count :
+				engine_cone_start(engine, slot, command);
 		/* its own first step trims it to what it keeps (pool_given_back) */
 		engine->pool_dropped[command->session_slot] = false;
 		engine->clone_metrics[command->session_slot] =
@@ -263,9 +300,9 @@ command_submitted(struct inference_engine *engine,
 				.request_tag = command->request_tag,
 				.phase = STATS_QUEUED,
 				.prompt_tokens = command_end(command),
-				.reused_tokens = command->kept_token_count,
-				.prompt_processed = command->kept_token_count,
-				.position = command->kept_token_count,
+				.reused_tokens = begins,
+				.prompt_processed = begins,
+				.position = begins,
 				.context_capacity = context,
 				.speculation_mode =
 					engine->live.speculation_mode,
@@ -277,7 +314,7 @@ command_submitted(struct inference_engine *engine,
 		engine->live.sessions[command->session_slot].operation = 0;
 		engine->live.sessions[command->session_slot].idle_since_ns = 0;
 		engine->live.prompt_tokens += command_end(command);
-		engine->live.cached_tokens += command->kept_token_count;
+		engine->live.cached_tokens += begins;
 		engine->commands[(engine->command_first + engine->command_count) %
 				 engine->description.session_slot_count] =
 			(struct queued_command){ .generation = *command,
@@ -349,6 +386,8 @@ result_status engine_cancel(struct inference_engine *engine,
 	struct slot *const slot = &engine->slots[session_slot];
 	slot->is_cancelled = slot->is_cancelled ||
 			     slot->phase == SLOT_COMMANDED;
+	if (engine->pool_is_short)
+		(void)pthread_cond_signal(&engine->wake);
 	(void)pthread_mutex_unlock(&engine->lock);
 	return OK;
 }

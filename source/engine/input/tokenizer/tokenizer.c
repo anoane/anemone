@@ -57,6 +57,8 @@ struct text_tokenizer {
 	const uint8_t *ascii_classes; /* the classes of code points below 128 */
 	/* The tables' kind's, appended: the members before it keep their places */
 	const struct pretokenizer *pretokenizer;
+	const uint32_t *added_token_ids;
+	uint32_t added_token_count;
 	struct slot slots[];
 };
 
@@ -588,6 +590,17 @@ result_status tokenizer_byte_token(const struct text_tokenizer *tokenizer,
 	return STATUS_OK;
 }
 
+bool tokenizer_token_is_added(const struct text_tokenizer *tokenizer,
+			      uint32_t token_id)
+{
+	const uint32_t count =
+		tokenizer != NULL ? tokenizer->added_token_count : 0;
+	uint32_t index = 0;
+	while (index < count && tokenizer->added_token_ids[index] != token_id)
+		index++;
+	return index < count;
+}
+
 uint32_t tokenizer_vocabulary_size(const struct text_tokenizer *tokenizer)
 {
     return tokenizer != NULL ? tokenizer->vocabulary_size : 0;
@@ -812,7 +825,9 @@ tokenizer_open_pretokenizers(const void *tables, uint64_t table_byte_count,
 		    .longest_token_bytes = longest_token_bytes,
 		    .slot_shift = KEY_BITS - slot_bits,
 		    .slot_mask = ((uint64_t)1 << slot_bits) - 1,
-		    .pretokenizer = pretokenizer
+		    .pretokenizer = pretokenizer,
+		    .added_token_ids = added_token_ids,
+		    .added_token_count = header->added_token_count
 	    };
 	    memset(tokenizer->slots, UINT8_MAX,
 		   ((size_t)1 << slot_bits) *

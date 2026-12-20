@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Compare a step-wide compressor plus deferred keeps with the ordered eight-row slab walk. Includes an odd
- * first position, forty rows of one session, slot wraps, eight sessions, stale rows and a restarted session. */
+ * first position, forty rows of one session, slot wraps, eight sessions, stale rows and a restarted session. Then a
+ * prompt's chunks, one inline launch each, from an odd position on: the first row reads the slot the last one takes. */
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -42,6 +43,12 @@
 #define BREAK_ARGUMENTS 2
 #define TEST_WRONG_USAGE 2
 #define DEFERRED_LAUNCHES 2u
+#define CHUNKS 2u /* of ROWS rows each, from CHUNKS_FIRST_POSITION on */
+#define CHUNKS_FIRST_POSITION 1u
+#define CHUNKS_CASE \
+	CASES /* the case after the mixed ones: its sequence number */
+#define SLOT_BYTES \
+	((uint64_t)DS41F_ATTENTION_SLOT_VECTORS * DIMS * sizeof(float))
 
 static struct ds41f_test_attention_row step_rows[ROWS];
 static float inputs[ROWS][DIMS], scores[ROWS][DIMS];
@@ -111,6 +118,20 @@ static bool inputs_put(struct test_linear_card *card,
 	       test_linear_card_upload(card, pool->rotation, 0, angle_bytes);
 }
 
+static void row_input(uint32_t row, uint32_t session, uint32_t position)
+{
+	step_rows[row] =
+		(struct ds41f_test_attention_row){ (int32_t)position, session };
+	for (uint32_t dim = 0; dim < DIMS; dim++) {
+		inputs[row][dim] =
+			(float)(1u + session * SESSION_STRIDE +
+				position * POSITION_STRIDE + dim % DIM_PERIOD) *
+			INPUT_SCALE;
+		scores[row][dim] =
+			(float)((position + dim) % DIM_PERIOD) * SCORE_SCALE;
+	}
+}
+
 static uint32_t case_inputs(uint32_t trial, uint32_t *positions)
 {
 	uint32_t rows = 0;
@@ -134,22 +155,8 @@ static uint32_t case_inputs(uint32_t trial, uint32_t *positions)
 				(session == 0 ? LONG_OWNER_ROWS :
 				 session == 1 ? SHORT_OWNER_ROWS :
 						0u);
-		for (uint32_t index = 0; index < count; index++, rows++) {
-			const uint32_t position = positions[session]++;
-			step_rows[rows] = (struct ds41f_test_attention_row){
-				(int32_t)position, session
-			};
-			for (uint32_t dim = 0; dim < DIMS; dim++) {
-				inputs[rows][dim] =
-					(float)(1u + session * SESSION_STRIDE +
-						position * POSITION_STRIDE +
-						dim % DIM_PERIOD) *
-					INPUT_SCALE;
-				scores[rows][dim] =
-					(float)((position + dim) % DIM_PERIOD) *
-					SCORE_SCALE;
-			}
-		}
+		for (uint32_t index = 0; index < count; index++, rows++)
+			row_input(rows, session, positions[session]++);
 	}
 	return rows;
 }
@@ -160,6 +167,72 @@ static void slot_mode_set(struct kernel_launch *launch, uint32_t mode)
 	memcpy(&record, launch->argument, sizeof(record));
 	record.slot_mode = mode;
 	memcpy(launch->argument, &record, sizeof(record));
+}
+
+/* The slab walk over the rows the wide launch has run, and every emitting row's latent of both. */
+static bool slabs_match(struct test_linear_card *card,
+			const struct ds41f_attention_state_description *wide,
+			const struct ds41f_attention_state_description *slab,
+			const struct kernel_launch *slab_compressor,
+			uint32_t rows, uint32_t trial)
+{
+	bool passed = true;
+	for (uint32_t first = 0; first < rows && passed;
+	     first += LINEAR_MAXIMUM_ROWS) {
+		const uint32_t count = rows - first < LINEAR_MAXIMUM_ROWS ?
+					       rows - first :
+					       LINEAR_MAXIMUM_ROWS;
+		passed = inputs_put(card, slab, first, count, trial) &&
+			 test_linear_card_run(card, slab_compressor, 1) &&
+			 test_linear_card_fetch(card);
+		for (uint32_t row = 0; row < count && passed; row++)
+			if (((uint32_t)step_rows[first + row].position + 1u) %
+				    DS41F_POOLED_RATIO ==
+			    0)
+				passed = test_linear_card_expect_same(
+					card, wide->latent,
+					(uint64_t)(first + row) * sizeof(norm),
+					slab->latent,
+					(uint64_t)row * sizeof(norm),
+					sizeof(norm),
+					"emitting latents match slabs");
+	}
+	return passed &&
+	       test_linear_card_expect_same(card, wide->pool, 0, slab->pool, 0,
+					    wide->pool.byte_count,
+					    "every pool byte matches slabs");
+}
+
+/* A prompt's chunks of one session, an inline launch each: the slot its last row takes is the one its first row reads
+ * (of the chunk before, for the second one). */
+static bool chunks_match(struct test_linear_card *card,
+			 const struct ds41f_attention_state_description *wide,
+			 const struct ds41f_attention_state_description *slab,
+			 const struct kernel_launch *wide_compressor,
+			 const struct kernel_launch *slab_compressor)
+{
+	struct kernel_launch chunk = *wide_compressor;
+	slot_mode_set(&chunk, DS41F_ATTENTION_COMPRESSOR_SLOTS_INLINE);
+	bool passed = true;
+	for (uint32_t part = 0; part < CHUNKS && passed; part++) {
+		const uint32_t first = CHUNKS_FIRST_POSITION + part * ROWS;
+		for (uint32_t row = 0; row < ROWS; row++)
+			row_input(row, 0, first + row);
+		const uint64_t last_slot =
+			(uint64_t)((first + ROWS - 1u) %
+				   DS41F_ATTENTION_COMPRESSOR_SLOTS) *
+			SLOT_BYTES;
+		passed =
+			inputs_put(card, wide, 0, ROWS, CHUNKS_CASE + part) &&
+			test_linear_card_run(card, &chunk, 1) &&
+			slabs_match(card, wide, slab, slab_compressor, ROWS,
+				    CHUNKS_CASE + part) &&
+			test_linear_card_expect_same(
+				card, wide->slots, last_slot, slab->slots,
+				last_slot, SLOT_BYTES,
+				"the slot of a chunk's last row matches slabs");
+	}
+	return passed;
 }
 
 static void card_run(uint32_t card_index)
@@ -229,44 +302,13 @@ static void card_run(uint32_t card_index)
 				 test_linear_card_run(
 					 &card, deferred,
 					 old_inline ? 1u : DEFERRED_LAUNCHES);
-			for (uint32_t first = 0; first < rows && passed;
-			     first += LINEAR_MAXIMUM_ROWS) {
-				const uint32_t count =
-					rows - first < LINEAR_MAXIMUM_ROWS ?
-						rows - first :
-						LINEAR_MAXIMUM_ROWS;
-				passed =
-					inputs_put(&card, &slab, first, count,
-						   trial) &&
-					test_linear_card_run(
-						&card,
-						&slab_launches
-							[DS41F_ATTENTION_STATE_COMPRESSOR],
-						1) &&
-					test_linear_card_fetch(&card);
-				for (uint32_t row = 0; row < count && passed;
-				     row++)
-					if (((uint32_t)step_rows[first + row]
-						     .position +
-					     1u) % DS41F_POOLED_RATIO ==
-					    0)
-						passed = test_linear_card_expect_same(
-							&card, wide.latent,
-							(uint64_t)(first +
-								   row) *
-								sizeof(norm),
-							slab.latent,
-							(uint64_t)row *
-								sizeof(norm),
-							sizeof(norm),
-							"emitting latents match slabs");
-			}
 			passed =
 				passed &&
-				test_linear_card_expect_same(
-					&card, wide.pool, 0, slab.pool, 0,
-					wide.pool.byte_count,
-					"every pool byte matches slabs") &&
+				slabs_match(
+					&card, &wide, &slab,
+					&slab_launches
+						[DS41F_ATTENTION_STATE_COMPRESSOR],
+					rows, trial) &&
 				test_linear_card_expect_same(
 					&card, wide.slots, 0, slab.slots, 0,
 					wide.slots.byte_count,
@@ -276,6 +318,14 @@ static void card_run(uint32_t card_index)
 	}
 	(void)test_linear_expect(passed && checked == REPEATS * CASES,
 				 "all mixed-session pool cases completed");
+	test_linear_context("card %" PRIu32 " chunks", card_index);
+	(void)test_linear_expect(
+		passed &&
+			chunks_match(
+				&card, &wide, &slab,
+				&wide_launches[DS41F_ATTENTION_STATE_COMPRESSOR],
+				&slab_launches[DS41F_ATTENTION_STATE_COMPRESSOR]),
+		"a prompt's chunks from an odd position match slabs");
 	(void)printf("card %" PRIu32 ": %" PRIu32 " mixed-session pool cases\n",
 		     card_index, checked);
 	test_linear_card_close(&card);

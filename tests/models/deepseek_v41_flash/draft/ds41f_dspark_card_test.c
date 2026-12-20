@@ -7,7 +7,8 @@
  *
  * It needs the cards free (`make card_tests`): a card without room FAILS the test. On every card:
  *   - VERIFY: every count of proposals k = 0 .. 7, every first mismatch and every place of the end token, a row of
- *     another session first in the step (the cases of ds41f_dspark_test), each a launch of its own: the round's members
+ *     another session first in the step (the cases of ds41f_dspark_test), the DRAFTS row asking for no block of its own
+ *     and for each shorter one in turn, each a launch of its own: the round's members
  *     sequence .. reserved_zero, the draft's step area and its views byte for byte the reference's, the round's
  *     proposals and confidences untouched. With the release modules, also a step without a DRAFTS row and steps of
  *     8 rows under a record of 5 (the checked modules trap on both): the reference's empty answer, and the answer of
@@ -15,7 +16,8 @@
  *   - MARKOV: a vocabulary of MARKOV_VOCABULARY (its last block part empty), W1 and W2 of plain values, the five
  *     positions in order with forced tokens (the
  *     anchor in the draft's step row 0, the draws in result areas 0 .. 3), each launch adding its bias to its logits
- *     row: every logit and every Markov row byte for byte the reference's.
+ *     row: every logit and every Markov row byte for byte the reference's; then a draft step of 3 rows: the logits
+ *     from place 3 stay as they were.
  *   - CONFIDENCE: five positions of plain collapse and Markov rows, the draft's tokens in its result areas: the
  *     round's proposals and confidence_logits byte for byte the reference's, zeros at places 5 and 6, its first
  *     members untouched; then a draft step of 3 rows: zeros from place 3.
@@ -64,7 +66,8 @@
 	((ROWS - 1u) * \
 	 ROWS) /* of one count of proposals: mismatches by end places */
 #define ROUND_UNTOUCHED 0x5A
-#define SHORT_STEP_ROWS 3u /* the confidence's step of fewer rows */
+#define SHORT_STEP_ROWS \
+	3u /* the Markov bias's and the confidence's step of fewer rows */
 #define SHORT_RECORD_ROWS \
 	5u /* a verify record of fewer rows than its step's 8: its rows alone read */
 #define STREAM_W1 0x4D570001u
@@ -189,6 +192,9 @@ static void verify_batch(struct test_linear_card *card,
 				break_check == VERIFY_CHECK && proposals != 0 &&
 				mismatch == proposals + 1u && end_index == 0;
 			verify_case_make(proposals, mismatch, end_index, step);
+			/* the block's own size in turn: the record's, then 1 to it */
+			step->rows[1].flags |= case_count % (POSITIONS + 1u)
+					       << STEP_ROW_DRAFT_SHIFT;
 			if (without_drafts) {
 				step->rows[1].flags = STEP_ROW_LOGITS;
 			}
@@ -369,7 +375,8 @@ static bool tokens_put(struct test_linear_card *card,
 }
 
 static void markov_run(struct test_linear_card *card,
-		       const struct ds41f_draft_kernels_record *kernels)
+		       const struct ds41f_draft_kernels_record *kernels,
+		       uint32_t step_rows)
 {
 	struct kernel_launch launches[POSITIONS];
 	test_linear_card_clear(card);
@@ -389,7 +396,7 @@ static void markov_run(struct test_linear_card *card,
 		(uint16_t)(w2[(size_t)forced_token(0) * RANK] ^ 1u);
 	bool is_run =
 		test_linear_card_has_room(card) &&
-		tokens_put(card, draft_step, results, POSITIONS) &&
+		tokens_put(card, draft_step, results, step_rows) &&
 		test_linear_card_put(card, logits, 0, logits_in,
 				     sizeof(logits_in)) &&
 		test_linear_card_put(card, embedding, 0, w1, sizeof(w1)) &&
@@ -431,7 +438,14 @@ static void markov_run(struct test_linear_card *card,
 		return;
 	}
 	memcpy(logits_expected, logits_in, sizeof(logits_expected));
-	for (uint32_t position = 0; position < POSITIONS; position++) {
+	for (uint32_t position = step_rows; position < POSITIONS; position++)
+		if (!same_bits(logits_back[position], logits_in[position],
+			       sizeof(logits_back[position])))
+			check_fail(
+				MARKOV_CHECK,
+				"a position behind the step's rows was written",
+				position);
+	for (uint32_t position = 0; position < step_rows; position++) {
 		ds41f_test_draft_markov_bias(w1, w2, MARKOV_VOCABULARY,
 					     (uint32_t)forced_token(position),
 					     logits_expected[position],
@@ -570,7 +584,8 @@ static void card_run(uint32_t card_index)
 				     SHORT_RECORD_ROWS);
 		}
 		test_linear_context("card %" PRIu32 ", MARKOV", card_index);
-		markov_run(&card, &kernels);
+		markov_run(&card, &kernels, POSITIONS);
+		markov_run(&card, &kernels, SHORT_STEP_ROWS);
 		test_linear_context("card %" PRIu32 ", CONFIDENCE", card_index);
 		confidence_run(&card, &kernels);
 		for (uint32_t check = 0; check < CHECK_COUNT; check++) {

@@ -467,6 +467,55 @@ bool ds41f_card_lay_out(struct ds41f_plan *plan, struct ds41f_card *card)
 					    ds41f_walk_layers(card));
 }
 
+bool ds41f_lane_card_lay_out(struct ds41f_plan *plan,
+			     const struct ds41f_card *card,
+			     struct ds41f_card *lane_out)
+{
+	const struct program_limits limits = plan->limits;
+	*lane_out = *card;
+	lane_out->state_offset = card->lane_offset;
+	lane_out->slot_count = 0;
+	lane_out->holders &= ~(uint32_t)(DS41F_BIT(DS41F_HOLDER_DRAFT_COPY) |
+					 DS41F_BIT(DS41F_HOLDER_DRAFT_CODES) |
+					 DS41F_BIT(DS41F_HOLDER_HEAD_SCREEN));
+	plan->limits.row_capacity = plan->lane_rows;
+	plan->limits.session_capacity = 0;
+	const bool fits = ds41f_card_lay_out(plan, lane_out);
+	plan->limits = limits;
+	uint64_t next = lane_out->arena_byte_count;
+	lane_out->array_offset[DS41F_ARRAY_SESSIONS] = ds41f_take(
+		&next, (card->holders & DS41F_BIT(DS41F_HOLDER_RESULT)) != 0 ?
+			       ds41f_product(limits.session_capacity,
+					     STEP_SESSION_BYTES) :
+			       0);
+	lane_out->arena_byte_count = next;
+	lane_out->state_offset = card->state_offset;
+	lane_out->slot_count = card->slot_count;
+	lane_out->slots_byte_count = card->slots_byte_count;
+	lane_out->image_byte_count = card->image_byte_count;
+	lane_out->array_offset[DS41F_ARRAY_FREQUENCIES] =
+		card->array_offset[DS41F_ARRAY_FREQUENCIES];
+	lane_out->array_offset[DS41F_ARRAY_DRAFT_EMBEDDING] =
+		card->array_offset[DS41F_ARRAY_DRAFT_EMBEDDING];
+	lane_out->array_offset[DS41F_ARRAY_DRAFT_CODES] =
+		card->array_offset[DS41F_ARRAY_DRAFT_CODES];
+	lane_out->array_offset[DS41F_ARRAY_HEAD_SCREEN] =
+		card->array_offset[DS41F_ARRAY_HEAD_SCREEN];
+	memcpy(lane_out->expert_table_offset, card->expert_table_offset,
+	       sizeof(card->expert_table_offset));
+	memcpy(lane_out->ring_offset, card->ring_offset,
+	       sizeof(card->ring_offset));
+	memcpy(lane_out->checkpoint_offset, card->checkpoint_offset,
+	       sizeof(card->checkpoint_offset));
+	memcpy(lane_out->compressor_offset, card->compressor_offset,
+	       sizeof(card->compressor_offset));
+	memcpy(lane_out->pool_offset, card->pool_offset,
+	       sizeof(card->pool_offset));
+	memcpy(lane_out->key_tiles_offset, card->key_tiles_offset,
+	       sizeof(card->key_tiles_offset));
+	return fits && next != UINT64_MAX;
+}
+
 /* The prefix of a walk layer's tensor names: "layers.<l>.", a draft stage's "mtp.<l - 40>.". */
 void ds41f_layer_prefix_of(uint32_t layer,
 			   char prefix[DS41F_LAYER_PREFIX_CAPACITY])
@@ -898,6 +947,15 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 			   (has_draft ?
 				    DS41F_BIT(DS41F_HOLDER_DRAFT) |
 					    DS41F_BIT(DS41F_HOLDER_DRAFT_COPY) :
+				    0) |
+			   (plan->head_screen != 0 || (has_draft &&
+						       plan->draft_codes != 0) ?
+				    DS41F_BIT(DS41F_HOLDER_DRAFT_CODES) :
+				    0) |
+			   (plan->head_screen != 0 ?
+				    DS41F_BIT(DS41F_HOLDER_HEAD_SCREEN) |
+					    DS41F_BIT(
+						    DS41F_HOLDER_SCREEN_STATE) :
 				    0));
 	for (uint32_t layer = 0; layer < walk_count && status == STATUS_OK;
 	     layer++) {
@@ -913,7 +971,14 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 		card->state_offset = layout->card_byte_count[card_index];
 		const bool aligned =
 			card->state_offset % DS41F_ARRAY_ALIGNMENT_BYTES == 0;
-		if (!aligned || !ds41f_card_lay_out(plan, card)) {
+		bool fits = aligned && ds41f_card_lay_out(plan, card);
+		if (fits && plan->lane_rows != 0) {
+			struct ds41f_card lane;
+			card->lane_offset = card->arena_byte_count;
+			fits = ds41f_lane_card_lay_out(plan, card, &lane);
+			card->arena_byte_count = lane.arena_byte_count;
+		}
+		if (!fits) {
 			LOG_ERROR(
 				"card %" PRIu32
 				": its weights end at byte %" PRIu64 ", %s %u",
@@ -1018,6 +1083,15 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 		plan->pool_records = ds41f_attention_pool_fp4 != 0 ? 1u : 0u;
 		plan->sampler_top_k_single =
 			ds41f_sampler_top_k_single != 0 ? 1u : 0u;
+		plan->draft_codes = ds41f_draft_quantized_head;
+		/* PP5's defaults, which these recipes go without: the reference is a serial route of its own head, and
+		 * the head offload's flights share the CMP cards' head areas */
+		const bool plain_head = ds41f_official_reference == 0 &&
+					ds41f_original_head_offload == 0;
+		plan->head_screen = plain_head ? ds41f_head_screen : 0u;
+		plan->lane_rows = plain_head && ds41f_decode_lane != 0 ?
+					  LINEAR_MAXIMUM_ROWS :
+					  0;
 		status = plan_build(pack, layout, plan);
 	}
 	if (status == STATUS_OK) {
@@ -1028,9 +1102,43 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 	return status;
 }
 
+result_status ds41f_plan_lane_create(const struct ds41f_plan *plan,
+				     struct ds41f_plan **lane_out)
+{
+	if (plan == NULL || lane_out == NULL || plan->lane_rows == 0) {
+		return plan == NULL || lane_out == NULL ?
+			       STATUS_INVALID_ARGUMENT :
+			       STATUS_UNSUPPORTED;
+	}
+	struct ds41f_plan *const lane = FAULT_POINT(model_v41_plan_memory) ?
+						NULL :
+						malloc(sizeof(*lane));
+	if (lane == NULL) {
+		return STATUS_OUT_OF_MEMORY;
+	}
+	*lane = *plan;
+	bool fits = true;
+	for (uint32_t card = 0; card < plan->card_count; card++) {
+		fits = fits && ds41f_lane_card_lay_out(lane, &plan->cards[card],
+						       &lane->cards[card]);
+		/* the programs check their areas against the card's whole arena, which is the plan's */
+		lane->cards[card].arena_byte_count =
+			plan->cards[card].arena_byte_count;
+	}
+	lane->limits.row_capacity = plan->lane_rows;
+	lane->borrows_images = true;
+	if (!fits) { /* the plan laid the same areas out */
+		free(lane);
+		return STATUS_INVALID_ARGUMENT;
+	}
+	*lane_out = lane;
+	return STATUS_OK;
+}
+
 void ds41f_plan_destroy(struct ds41f_plan *plan)
 {
-	for (uint32_t card = 0; plan != NULL && card < BACKEND_MAXIMUM_CARDS;
+	for (uint32_t card = 0; plan != NULL && !plan->borrows_images &&
+				card < BACKEND_MAXIMUM_CARDS;
 	     card++) {
 		free(plan->cards[card].image);
 	}

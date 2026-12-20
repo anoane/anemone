@@ -71,7 +71,9 @@ enum weight_format_code {
 		6, /* EXL3's tiles and bytes with the A4NX codebook: four integer weights a state; exl3_storage.h */
 	WEIGHT_FORMAT_EXL3_FITQ =
 		7, /* EXL3's tile grid with FITQ 1.0's SyAv codes (t2, t2p5, t3) and FP32 row scales; exl3_storage.h */
-	WEIGHT_FORMAT_COUNT = 8 /* number of entries; not a format */
+	WEIGHT_FORMAT_EXL3_FITQ_H1024 =
+		8, /* WEIGHT_FORMAT_EXL3_FITQ with FITQ's rot_in 1024 as its input rotation (H8 x H128), not H128 */
+	WEIGHT_FORMAT_COUNT = 9 /* number of entries; not a format */
 };
 
 struct matrix_shape_record {

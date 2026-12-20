@@ -339,8 +339,17 @@ static void test_storage_refusals(void)
     expect_status(test_memory_storage.reader_describe(NULL, &description),
 		  STATUS_INVALID_ARGUMENT,
 		  "a description without a reader is refused");
-    expect(memcmp(&description, &untouched_description, sizeof(description)) == 0,
-           "a description that is refused leaves its output untouched");
+    expect(description.byte_count == untouched_description.byte_count &&
+		   description.copy_count == untouched_description.copy_count &&
+		   description.block_alignment_bytes ==
+			   untouched_description.block_alignment_bytes &&
+		   description.first_device ==
+			   untouched_description.first_device &&
+		   description.first_inode ==
+			   untouched_description.first_inode &&
+		   description.lacks_digests ==
+			   untouched_description.lacks_digests,
+	   "a description that is refused leaves its output untouched");
     expect_status(test_memory_storage.reader_describe(reader, NULL),
 		  STATUS_INVALID_ARGUMENT,
 		  "a description without an output is refused");

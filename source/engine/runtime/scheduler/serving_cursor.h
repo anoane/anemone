@@ -40,6 +40,10 @@ _Static_assert(
 #define SERVING_DRAFT_COOLDOWN 15u
 #define SERVING_SESSION_COST_TAIL_COUNTS 2u
 
+/* A running command under a growing reserve: it runs, it waits for its next step's room with its tokens in the slot,
+ * or its pages are out (scheduler_pool.c) */
+enum pool_state { POOL_RUNS, POOL_HELD, POOL_PAUSED };
+
 struct command_cursor {
 	struct generation_command_record command;
 	struct session_command session; /* operation 0: a generation command */
@@ -69,7 +73,11 @@ struct command_cursor {
 	struct reasoning_state reasoning;
 	uint32_t front_end; /* its rows below it are front rows (model_program.h) */
 	uint32_t front_tail_end; /* the reference plan's front end (scheduler.c's exact plan): front_end or below */
-	uint32_t in_flight; /* rows of steps in flight (a pipeline's) */
+	uint32_t in_flight; /* rows of steps in flight (a pipeline's), void steps' apart */
+	uint32_t round_rows
+		[DRAFT_ROUND_STEPS]; /* its next round's steps (draft_round_cut); all 0: one step */
+	uint32_t void_steps; /* its void steps in flight: they land before it may end */
+	uint32_t final_kind; /* the final event that waits for them; GENERATION_EVENT_TOKEN: none */
 	uint32_t rounds, proposals,
 		accepted; /* speculative rounds, the proposals they verified and those accepted */
 	uint32_t depth; /* the most proposals the lookup drafter offers next (scheduler.c's lookup_drafted) */
@@ -100,6 +108,11 @@ struct command_cursor {
 		images_started; /* image encoder quanta precede this request's text prefill */
 	bool is_ready, sampler_was_set,
 		awaits_token; /* the command's row with logits is in flight */
+	/* the growing reserve (scheduler_pool.c): not POOL_RUNS is not ready; a paused one's pages are in the file */
+	enum pool_state pool_state;
+	bool runs_again; /* its next row is one whose draw does not fit its constraint (answer_constraint) */
+	int pool_descriptor;
+	uint32_t pool_paged_tokens; /* how far they reach (step_session_page) */
 };
 
 /* Startup-only metadata check; the driver still validates all cards/areas/launches. */

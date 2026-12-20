@@ -67,6 +67,8 @@ void wrong_usage(void)
 		" from FOLDER, in place of the tables and pack arguments; links are followed to regular files)]"
 		" [--exl3_map=NAME (with --model_dir and the EXL3 map: NAME.exl3map in FOLDER, default model;"
 		" one folder holds several maps of one model)]"
+		" [--safetensors_dir=FOLDER (a published safetensors folder, unmodified, in place of original.anemone;"
+		" the tables from --model_dir or TABLES, and no PACK, or one EXL3 map)]"
 		" [--exl3_unrated_map=0|1 (default 0; 1: an EXL3 map whose descriptor records no quality"
 		" (quality none), or with no descriptor and a pack the model does not list as established, is"
 		" served with no quality claim; refused otherwise)]",
@@ -88,6 +90,9 @@ void wrong_usage(void)
 		" sessions' reserves; the same layout and bits)]"
 		" [--session_pool_ahead=N (default 8192; elastic: tokens backed past a session's furthest step,"
 		" rounded to multiples of N; 0 backs the live prefix alone, the over-read audit)]"
+		" [--session_pool_growth=N (default 0, off; elastic, 64 or more: a request reserves its prompt and N"
+		" tokens, and N more as it decodes, instead of its whole limit; where the pool runs out, the youngest"
+		" running session is paused in host memory and goes on when there is room, with the same tokens)]"
 		" [--session_pool_tokens=N (test only; default 0, none; elastic: each card's pool backs at most what"
 		" one session of N tokens holds there, below its free memory; startup refuses a cap short of every"
 		" slot's first step)]",
@@ -155,7 +160,8 @@ void wrong_usage(void)
 		TP_LOAD_MAXIMUM_WORKERS, DEFAULT_TP_LOAD_HOST_THREADS);
 	(void)fprintf(
 		stderr,
-		" [--reader_threads_per_copy=1..%d (default %d: the PP loader's readers a copy)]"
+		" [--reader_threads_per_copy=1..%d (default %d, %d from a safetensors folder:"
+		" the PP loader's readers a copy)]"
 		" [--card_memory_kept_free_mib=N]"
 		" [--load_piece_mib=0..64 (default 0: 16 MiB; both loaders' read: the PP piece and slot, the TP"
 		" host chunk; the knob wins over a profile, a profile over the default)]"
@@ -165,7 +171,8 @@ void wrong_usage(void)
 		" --generated_tokens=N --seed=N --temperature=X --top_p=X"
 		" --reasoning_effort=0..%u --linear_profile=0|1 --linear_order=0|1",
 		LOADER_MAXIMUM_READER_THREADS_PER_COPY,
-		LOADER_DEFAULT_READER_THREADS_PER_COPY, LINEAR_MAXIMUM_ROWS,
+		LOADER_DEFAULT_READER_THREADS_PER_COPY,
+		LOADER_FOLDER_READER_THREADS_PER_COPY, LINEAR_MAXIMUM_ROWS,
 		model_descriptor()->context_most,
 		model_descriptor()->context_most, MODEL_PROMPT_MOST_EFFORT);
 	model_usage_piece(MODEL_USAGE_AFTER_LINEAR_ORDER);
@@ -204,8 +211,13 @@ void wrong_usage(void)
 		" command's first device-draft round at the policy's depth, not a probe of one draft)]"
 		" [--draft_lone_fixed=0|1 (default 1; 1: while one session is live, the rate objective several"
 		" sessions chose drafts at the fixed depth, as one session does)]"
+		" [--draft_round_steps=1..4 (default 1; with --draft_policy=2 and --pipeline_steps=2 or more: a lone"
+		" session's round in up to so many steps that follow each other down the pipeline, two sessions' in"
+		" up to two each)]"
 		" --speculative=0|1|2|3 (default 0; with --rows=2 or more) --draft=lookup|dspark|hybrid"
 		" --draft_block=5..7 (default 5)"
+		" [--draft_sampled_block=0|5..7 (default 0: --draft_block; the block of a request with a temperature"
+		" above 0, at most --draft_block; PP5 and PP5_A4NX)]"
 		" --draft_positions=1..%u (default %u, at most --rows less 1)"
 		" --speculative_depth=N (alias; device draft at most --draft_block;"
 		" multi-session needs pipeline)"
@@ -228,7 +240,8 @@ void wrong_usage(void)
 		" [serve: --session_slots=1..%u|max (default max: as many sessions as fit at the"
 		" context, up to the split's served bound)"
 		" --queue_depth=1..%u (default %u)"
-		" --user_queue_depth=1..queue_depth (default half queue_depth, at least 1)"
+		" --user_queue_depth=1..queue_depth (default half queue_depth, at least 1;"
+		" without --key_file all of it)"
 		" --draft_usage=none|compact|full (default compact)"
 		" --dsml_parsing=tolerant|reference (default tolerant)"
 		" --bind_address=%s --port=1..%u --key_file=<file> --model_alias=<name>"
@@ -294,6 +307,9 @@ void wrong_usage(void)
 		" --prefill_decode_every=N overrides the interval)]"
 		" [--prefill_decode_rounds=1..64 (ordinary decode rounds per interval;"
 		" see --help-scheduling for defaults)]"
+		" [--prefill_decode_share=0..100 (default 20 for a TP4_EXL3, TP4_A4NX or TP4_FITQ serve of several"
+		" sessions, else 0; more"
+		" rounds, up to so many percent of the time beside a prompt; 0: --prefill_decode_rounds alone)]"
 		" [--prefill_decode_waiters=0|1 (BATCH default 0, others 0; 1: original chunks and one decode"
 		" round while"
 		" multiple prompts remain)]\n",

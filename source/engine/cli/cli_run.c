@@ -38,6 +38,7 @@
 #include "cli_policy.h"
 #include "engine/topology/gpu_splits.h"
 #include "engine/storage/io/storage_exl3.h"
+#include "engine/storage/io/storage_snapshot.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
 #include "models/model_registry.h"
@@ -69,9 +70,59 @@
 	0x434D505F4F524445ull /* separates relaxed CMP placement from the native PRO's salt */
 #define HOST_EXPERT_SALT_TAG \
 	0x484F53545F455850ull /* HOST_EXP: host-expert layers keep reference expert order */
-/* PRFXSTBL: distinct numerical identity; the old plan 0 salt is unchanged. */
-#define PREFIX_STABLE_SALT 0x505246585354424Cull
 static double step_started_seconds; /* when the step that runs now began */
+
+/* The model's knobs that change its bits (CHANGES_BITS), each by its name and its values unless all are 0: a later
+ * knob that is off leaves the identity of the sessions saved before it. */
+static uint64_t model_knobs_salt(uint64_t salt)
+{
+	const struct model_options_operations *const model = model_options();
+	for (uint32_t row = 0; row < model->option_count; row++) {
+		const struct number_option *const option = &model->options[row];
+		uint32_t any = 0;
+		for (uint32_t index = 0; index < option->most_numbers; index++)
+			any |= option->numbers[index];
+		if ((option->commands & CHANGES_BITS) == 0 || any == 0)
+			continue;
+		for (const char *letter = option->name; *letter != '\0';
+		     letter++)
+			salt = (salt ^ (unsigned char)*letter) * SALT_PRIME;
+		for (uint32_t index = 0; index < option->most_numbers; index++)
+			salt = (salt ^ option->numbers[index]) * SALT_PRIME;
+	}
+	return salt;
+}
+
+/* The knobs that choose a prompt's chunks and the rows of a step's program */
+static uint64_t step_forms_salt(uint64_t salt)
+{
+	const struct model_prefill_schedule *const schedule =
+		model_options()->prefill_schedule;
+	const uint32_t forms[] = {
+		wide_rows,
+		full_steps,
+		prefill_cone,
+		chunks_in_flight,
+		prefill_margin,
+		prefill_fast_plan,
+		prefill_prefix_stable,
+		prefill_chunk_rows,
+		prefill_decode_rows,
+		prefill_tail_rows,
+		prefill_front_tail,
+		prefill_thin_tail,
+		tp_pipeline_overlap,
+		prefill_ladder_1024 != 0 ? schedule->ladder_top : 0,
+		prefill_ladder_1536 != 0 ? schedule->ladder_1536_rows : 0,
+		prefill_ladder_fine != 0 ? schedule->ladder_fine_count : 0
+	};
+	for (uint32_t index = 0; index < sizeof(forms) / sizeof(forms[0]);
+	     index++)
+		salt = (salt ^ forms[index]) * SALT_PRIME;
+	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++)
+		salt = (salt ^ batch_rows[index]) * SALT_PRIME;
+	return salt;
+}
 
 /* Seconds on the monotonic clock; zero when it cannot be read. */
 double monotonic_seconds(void)
@@ -101,8 +152,8 @@ bool step_failed(const char *step_name, result_status status)
 
 /* The cards a serve takes, as backend numbers and describes them (run_program's backend_cuda_value; a test's
  * stand-in of the workstation): with no --card_order the split's cards (gpu_split_cards_select: every card in the
- * backend's order, TP4_EXL3 its four CMPs), each described into descriptions; refused for no card, more than
- * BACKEND_MAXIMUM_CARDS or a --card_order card the backend does not have. */
+ * backend's order, the TP4 map splits four class-80 ones), each described into descriptions; refused for no card,
+ * more than BACKEND_MAXIMUM_CARDS or a --card_order card the backend does not have. */
 MUST_CHECK result_status
 serve_cards_describe(const struct backend_operations *backend)
 {
@@ -661,18 +712,25 @@ static void fallback_held_text(const int64_t held[ORACLES],
 /* A concurrency=balanced serve's first run, once its thin fit resolved sessions (cli_axes.c batch_auto): up to its
  * split's multiple row's most (TP4_EXL3 BATCH's 8), the command runs again with that row's BATCH set, which then serves
  * as many sessions as it fits (the owner's rule), at least the thin fit's and 2 (batch_auto_floor); more than BATCH
- * serves, or BATCH already chosen, keep thin steps. */
+ * serves (but for --session_slots=max on the elastic pool: then BATCH's most is the floor), or BATCH already chosen,
+ * keep thin steps. */
 static void
 batch_auto_after_fit(const struct axis_arguments_record *axis_arguments,
 		     uint32_t sessions)
 {
 	const struct axis_choice *const batch =
 		axis_arguments != NULL ? axis_arguments->batch_auto : NULL;
+	/* the elastic pool's slots hold their sessions' tokens, not a context each: more of them than BATCH steps
+	 * together are no reason to step them one at a time */
+	const bool elastic = session_pool != 0 && session_slots_max;
 	if (batch == NULL || batch_serving() || sessions == 0u ||
-	    sessions > batch->serve_slots_most)
+	    (sessions > batch->serve_slots_most && !elastic))
 		return;
-	const uint32_t floor = sessions > AXIS_BATCH_AUTO_LEAST_SESSIONS ?
-				       sessions :
+	const uint32_t wanted = sessions < batch->serve_slots_most ?
+					sessions :
+					batch->serve_slots_most;
+	const uint32_t floor = wanted > AXIS_BATCH_AUTO_LEAST_SESSIONS ?
+				       wanted :
 				       AXIS_BATCH_AUTO_LEAST_SESSIONS;
 	/* the BATCH fit oracles' answers: the first that holds the floor, the wide rows before the set's and the set
 	 * alone before its fallback knobs; the set's rows where its oracle gave no answer; none: thin steps here and no
@@ -899,11 +957,13 @@ int run_program(int argument_count, char **arguments,
 	first_step_started_seconds = step_started_seconds = monotonic_seconds();
 	if (model_dir != NULL) {
 		failed = step_failed("resolve the model folder",
-				     model_folder_files(is_generating));
+				     model_folder_files(is_generating ||
+							safetensors_dir !=
+								NULL));
 		status = failed ? STATUS_INPUT_OUTPUT_ERROR : status;
 	}
-	for (uint32_t file = 0;
-	     is_generating && status == STATUS_OK && file < FRONT_END_FILES;
+	for (uint32_t file = 0; (is_generating || safetensors_dir != NULL) &&
+				status == STATUS_OK && file < FRONT_END_FILES;
 	     file++) {
 		front_end_files[file] =
 			front_end_paths[file] != NULL ?
@@ -1053,6 +1113,12 @@ int run_program(int argument_count, char **arguments,
 					     "encode the prompt",
 				     status);
 	}
+	if (!failed)
+		failed = step_failed(
+			"describe the safetensors folder",
+			snapshot_source_open(
+				front_end_files[TABLES_FILE],
+				front_end_byte_counts[TABLES_FILE]));
 	if (!failed && copy_count != 0)
 		storage_operations = pack_storage();
 	/* auto opens the direct descriptors (DIRECT_DROPPED) and falls back to DROPPED when no replica is found
@@ -1065,8 +1131,11 @@ int run_program(int argument_count, char **arguments,
 		step_failed("open the copies",
 			    storage_operations->reader_open(
 				    copy_paths, copy_count, &reader)) ||
-		step_failed("open the pack",
-			    pack_open_entry(storage_operations, reader, &pack));
+		step_failed("open the pack", pack_open_entry(storage_operations,
+							     reader, &pack)) ||
+		step_failed("prepare the pack's digests",
+			    snapshot_source_learn(storage_operations, reader,
+						  pack));
 	if (!failed && model_pack != NULL)
 		failed = step_failed("check the folder's pack",
 				     model_pack_opened(storage_operations,
@@ -1145,7 +1214,8 @@ int run_program(int argument_count, char **arguments,
 					"--engram_step_io=1 reads a step's blocks at submit" :
 					"--engram_step_io=0");
 		failed = step_failed("prepare disk Engram tables", status);
-		if (failed && engram_ram_source == ENGRAM_RAM_AUTO)
+		if (failed && engram_ram_source == ENGRAM_RAM_AUTO &&
+		    storage_operations != &storage_snapshot)
 			engram_fit_disk_refusal_print(
 				stderr, engram_ram_percent,
 				storage_operations == &storage_direct);
@@ -1440,7 +1510,9 @@ int run_program(int argument_count, char **arguments,
 				engram_disk_external_extents(engram_disk),
 			.cards = cards,
 			.card_descriptions = descriptions,
-			.reader_threads_per_copy = reader_threads_per_copy,
+			.reader_threads_per_copy = load_readers_per_copy(
+				reader_threads_per_copy,
+				snapshot_source_is_open()),
 			.piece_bytes = (uint64_t)load_piece_mib * BYTES_PER_MIB,
 			.stall_limit_nanoseconds =
 				LOADER_DEFAULT_STALL_LIMIT_NANOSECONDS
@@ -1488,6 +1560,8 @@ int run_program(int argument_count, char **arguments,
 					  front_end_files[TABLES_FILE],
 					  front_end_byte_counts[TABLES_FILE])));
 	}
+	if (!failed)
+		snapshot_source_loaded(pack);
 	if (!failed) {
 		if (tensor_model == NULL) {
 			/* a destination's rate is its bytes over the time until its own last piece arrived */
@@ -1547,8 +1621,9 @@ int run_program(int argument_count, char **arguments,
 				step_started_seconds -
 					first_step_started_seconds);
 		}
-		/* a snapshot's bits follow the layers native cards compute: they salt its identity (0: no such card) */
-		uint64_t arithmetic_salt = tensor_facts().recipe_identity;
+		/* a snapshot's bits follow the recipe and the layers native cards compute: they salt its identity */
+		uint64_t arithmetic_salt = model_knobs_salt(
+			SALT_OFFSET ^ tensor_facts().recipe_identity);
 		for (uint32_t unit = 0; unit < pack_header_of(pack)->unit_count;
 		     unit++) {
 			const struct pack_unit_record_2 *const pack_unit =
@@ -1557,19 +1632,14 @@ int run_program(int argument_count, char **arguments,
 			    pack_unit->layer_index != PACK_NO_LAYER &&
 			    descriptions[card_of_unit[unit]].arithmetic_class ==
 				    ARITHMETIC_CLASS_SM_120_NATIVE) {
-				arithmetic_salt = ((arithmetic_salt != 0 ?
-							    arithmetic_salt :
-							    SALT_OFFSET) ^
+				arithmetic_salt = (arithmetic_salt ^
 						   pack_unit->layer_index) *
 						  SALT_PRIME;
 			}
 		}
 		if (cmp_order == CMP_ORDER_RELAXED) {
 			arithmetic_salt =
-				((arithmetic_salt != 0 ? arithmetic_salt :
-							 SALT_OFFSET) ^
-				 CMP_SALT_TAG) *
-				SALT_PRIME;
+				(arithmetic_salt ^ CMP_SALT_TAG) * SALT_PRIME;
 			for (uint32_t unit = 0;
 			     unit < pack_header_of(pack)->unit_count; unit++) {
 				const struct pack_unit_record_2 *const
@@ -1595,42 +1665,10 @@ int run_program(int argument_count, char **arguments,
 						SALT_PRIME;
 				}
 			}
-			/* Relaxed wide and decode forms have different bits; bind the prompt's chosen forms too. */
-			const uint32_t chunk_settings[] = {
-				wide_rows,	full_steps,
-				prefill_cone,	chunks_in_flight,
-				prefill_margin, prefill_fast_plan
-			};
-			for (uint32_t index = 0;
-			     index <
-			     sizeof(chunk_settings) / sizeof(chunk_settings[0]);
-			     index++) {
-				arithmetic_salt = (arithmetic_salt ^
-						   chunk_settings[index]) *
-						  SALT_PRIME;
-			}
-			/* --prefill_ladder_1024 (plans other than the exact one take other chunks); unset, the
-			 * salt is as before */
-			if (prefill_prefix_stable != 0)
-				arithmetic_salt =
-					(arithmetic_salt ^ PREFIX_STABLE_SALT) *
-					SALT_PRIME;
-			const struct model_prefill_schedule *const schedule =
-				model_options()->prefill_schedule;
-			if (prefill_ladder_1024 != 0)
-				arithmetic_salt = (arithmetic_salt ^
-						   schedule->ladder_top) *
-						  SALT_PRIME;
-			if (prefill_ladder_1536 != 0)
-				arithmetic_salt = (arithmetic_salt ^
-						   schedule->ladder_1536_rows) *
-						  SALT_PRIME;
-			if (prefill_ladder_fine != 0)
-				arithmetic_salt =
-					(arithmetic_salt ^
-					 schedule->ladder_fine_count) *
-					SALT_PRIME;
 		}
+		/* the relaxed forms' sums follow the step's rows, and so do a TP split's */
+		if (cmp_order == CMP_ORDER_RELAXED || tensor_model != NULL)
+			arithmetic_salt = step_forms_salt(arithmetic_salt);
 		struct engine_description_record engine_description = {
 			.model_name = pack_header_of(pack)->model_name,
 			.front_end_tables = front_end_files[TABLES_FILE],
@@ -1638,6 +1676,8 @@ int run_program(int argument_count, char **arguments,
 				front_end_byte_counts[TABLES_FILE],
 			.session_slot_count = limits.session_capacity,
 			.context_token_limit = context_tokens,
+			.pool_growth_tokens =
+				session_pool != 0 ? session_pool_growth : 0,
 			.vocabulary_size = model_description.vocabulary_size,
 			.end_token_id = model_description.end_token_id,
 			.ignore_eos = ignore_eos,
@@ -1657,6 +1697,7 @@ int run_program(int argument_count, char **arguments,
 			.prefill_decode_rows = prefill_decode_rows,
 			.prefill_decode_rounds = prefill_decode_rounds,
 			.prefill_decode_waiters = prefill_decode_waiters,
+			.prefill_decode_share = prefill_decode_share,
 			.prefill_cone_skip = prefill_cone_skip,
 			.prefill_tail_rows = prefill_tail_rows,
 			.speculative_depth =
@@ -1666,6 +1707,11 @@ int run_program(int argument_count, char **arguments,
 			.lookup_ngram_most = lookup_ngram_max,
 			.lookup_ngram_least = lookup_ngram_min,
 			.snapshot_identity = arithmetic_salt,
+			/* a folder of which not every part was read has no digest: no session directory */
+			.weights_digest =
+				pack_extents_to_learn(pack) == NULL ?
+					pack_header_of(pack)->header_digest :
+					0,
 			.image_math_identity =
 				model_images_are_enabled(instance.operations,
 							 plan) ?
@@ -1689,6 +1735,8 @@ int run_program(int argument_count, char **arguments,
 		engine_description.draft_start_economic = draft_start_economic;
 		engine_description.draft_lone_fixed =
 			draft_lone_fixed_applied();
+		engine_description.draft_round_steps = draft_round_steps;
+		engine_description.draft_sampled_block = draft_sampled_block;
 		engine_description.batch_plan_ties = batch_plan_ties;
 		engine_description.prefix_cold_plan_qualified =
 			prefix_cold_plan_is_qualified() ? 1u : 0u;
@@ -1721,7 +1769,10 @@ int run_program(int argument_count, char **arguments,
 	}
 	engine_destroy(
 		engine); /* the engine, then what it stepped, then the cards */
-	step_driver_destroy(driver);
+	step_driver_destroy(driver); /* with its lane */
+	step_driver_destroy(lane_driver);
+	for (uint32_t index = 0; index < lane_program_count; index++)
+		instance.operations->program_destroy(lane_programs[index]);
 	if (model_head_offload() != NULL)
 		model_head_offload()->banks_destroy(head_program_banks);
 	for (uint32_t index = 0;
@@ -1757,8 +1808,13 @@ int run_program(int argument_count, char **arguments,
 			 failed;
 	}
 	if (instance.operations != NULL && tensor_model == NULL) {
+		instance.operations->plan_destroy(lane_plan);
 		instance.operations->plan_destroy(plan);
 	}
+	for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++)
+		if (lane_cards[card] != NULL)
+			backend_cuda_value.card_close(
+				lane_cards[card], CARD_WAIT_LIMIT_NANOSECONDS);
 	const uint32_t retained_cards = tensor_model != NULL ?
 						tensor_cards_drain() :
 						head_retained_cards;
@@ -1787,6 +1843,7 @@ int run_program(int argument_count, char **arguments,
 	free(card_of_unit);
 	pack_close(pack);
 	storage_operations->reader_close(reader);
+	snapshot_source_close();
 	tokenizer_close(tokenizer);
 	for (uint32_t file = 0; file < FRONT_END_FILES; file++) {
 		free(front_end_files[file]);

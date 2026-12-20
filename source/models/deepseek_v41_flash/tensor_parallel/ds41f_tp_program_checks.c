@@ -142,6 +142,10 @@ static bool tp2_program_exl3_layer_is_valid(
 	    canonical->exl3_codebook[layer] != view->exl3_codebook[layer] ||
 	    canonical->exl3_codebook[layer] !=
 		    stage->model->exl3_codebook[layer] ||
+	    canonical->exl3_input_rotation[layer] !=
+		    view->exl3_input_rotation[layer] ||
+	    canonical->exl3_input_rotation[layer] !=
+		    stage->model->exl3_input_rotation[layer] ||
 	    !tp2_program_second_pair_equal(canonical, view, layer) ||
 	    !tp2_program_second_pair_equal(canonical, stage->model, layer))
 		return false;
@@ -370,7 +374,8 @@ static bool tp2_program_view_is_valid(
 			   sizeof(local->key_tiles_offset)) != 0)
 			return false;
 	}
-	if (memcmp(view->pool_session_bytes, canonical->pool_session_bytes,
+	if (view->pool_records != canonical->pool_records ||
+	    memcmp(view->pool_session_bytes, canonical->pool_session_bytes,
 		   sizeof(view->pool_session_bytes)) != 0 ||
 	    memcmp(view->key_session_bytes, canonical->key_session_bytes,
 		   sizeof(view->key_session_bytes)) != 0 ||

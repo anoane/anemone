@@ -26,6 +26,8 @@
 #include "support/test_prompt_format.h"
 
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
+#define PACK_DIGEST 0x1214u
+#define PACK_BYTES 4096u
 #define LONG_NAME_BYTES (PACK_MODEL_NAME_CAPACITY + 1u)
 #define REPEATS \
 	2u /* the planted cases that repeat a name of the first entry (it stands beside them) */
@@ -205,6 +207,24 @@ int main(void)
 						       COUNT_OF(checkpoints)) ==
 			       STATUS_INVALID_ARGUMENT,
 	       "a pack checkpoint naming another format than the run took, or none, is refused");
+	static const struct model_checkpoint_pack packs[] = {
+		{ PACK_DIGEST, PACK_BYTES }, { PACK_DIGEST + 1u, PACK_BYTES }
+	};
+	const struct model_checkpoint known[] = { { .release = "first" },
+						  { .release = "second",
+						    .packs = packs,
+						    .pack_count =
+							    COUNT_OF(packs) } };
+	two_checkpoints.checkpoints = known;
+	expect(model_registry_checkpoint(&two_checkpoints, PACK_DIGEST + 1u,
+					 PACK_BYTES) == &known[1] &&
+		       model_registry_checkpoint(&two_checkpoints, PACK_DIGEST,
+						 PACK_BYTES + 1u) == NULL &&
+		       model_registry_checkpoint(&two_checkpoints, 0,
+						 PACK_BYTES) == NULL &&
+		       model_registry_checkpoint(NULL, PACK_DIGEST,
+						 PACK_BYTES) == NULL,
+	       "a pack's digest and size name its checkpoint, no other does");
 	const struct pretokenizer *const own = &test_pretokenizer;
 	struct pretokenizer generic_bit = *own;
 	generic_bit.kind_classes |= TOKENIZER_CLASS_LETTER;

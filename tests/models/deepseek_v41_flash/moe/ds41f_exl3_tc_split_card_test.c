@@ -297,7 +297,8 @@ static bool call_prepare(const struct test_linear_card *card,
 		0,
 		0,
 		0,
-		0
+		0,
+		0u
 	};
 	return test_linear_expect_status(
 		exl3_tc_prepare_entries(
@@ -378,7 +379,8 @@ static bool prefill_case(struct test_linear_card *card,
 						 0,
 						 0,
 						 0,
-						 0 };
+						 0,
+						 0u };
 	struct kernel_launch launches[TCP_LAUNCH_MOST];
 	uint32_t count = 0;
 	passed = passed &&

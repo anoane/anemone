@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef TEST_STEP_INTERLEAVED_H
 #define TEST_STEP_INTERLEAVED_H
+#include <stdatomic.h>
 #include <stddef.h>
 #ifdef TEST_STEP_FIXTURE_IMPLEMENTATION
 #include "support/step_model_numbers.h"
@@ -283,18 +284,19 @@ interleaved_driver(const struct backend_operations *backend,
 /* A snapshot's bytes: what a save wrote. */
 static struct interleaved_snapshot {
 	unsigned char bytes[INTERLEAVED_SNAPSHOT_BYTES];
-	uint64_t byte_count;
+	_Atomic uint64_t byte_count;
 } interleaved_saved;
 
-static bool interleaved_snapshot_write(void *context, unsigned char *bytes,
+static bool interleaved_snapshot_write(void *context, uint64_t byte_offset,
+				       unsigned char *bytes,
 				       uint64_t byte_count)
 {
 	struct interleaved_snapshot *const saved = context;
-	const bool fits = byte_count <=
-			  INTERLEAVED_SNAPSHOT_BYTES - saved->byte_count;
+	const bool fits = byte_offset + byte_count <=
+			  INTERLEAVED_SNAPSHOT_BYTES;
 	if (fits) {
-		memcpy(saved->bytes + saved->byte_count, bytes, byte_count);
-		saved->byte_count += byte_count;
+		memcpy(saved->bytes + byte_offset, bytes, byte_count);
+		atomic_fetch_add(&saved->byte_count, byte_count);
 	}
 	return fits;
 }

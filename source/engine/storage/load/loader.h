@@ -63,6 +63,9 @@
  * replicas, every extent's digest checked, A D D A), the transfer took 16.442 and 16.399 s with 4 against 16.854 and
  * 17.207 s with 2 (+3.58 %, a 2.07 % spread). `--reader_threads_per_copy=2` is the earlier default. */
 #define LOADER_DEFAULT_READER_THREADS_PER_COPY 4
+/* From a safetensors folder, whose matrices the readers also put into the pack's layout: 20 Dec 2026, PP5 at 1M ready
+ * after 69.0 s with 4, 61.4 with 8, 56.5 with 12 and 54.7 with 16 (52.6 from the pack). */
+#define LOADER_FOLDER_READER_THREADS_PER_COPY 16
 #define LOADER_MAXIMUM_READER_THREADS_PER_COPY 16
 #define LOADER_DEFAULT_STALL_LIMIT_NANOSECONDS \
 	240000000000ull /* a third above the storage's read bound */

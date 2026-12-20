@@ -129,8 +129,13 @@ struct stand_in_entry {
     char function_name[NAME_CAPACITY];
 };
 
-static pthread_mutex_t backend_mutex = PTHREAD_MUTEX_INITIALIZER;   /* guards everything below */
-static struct device_card cards[BACKEND_MAXIMUM_CARDS];
+static pthread_mutex_t backend_mutex =
+	PTHREAD_MUTEX_INITIALIZER; /* guards the turns; the holder of the turn being served owns everything below */
+static pthread_cond_t backend_turn = PTHREAD_COND_INITIALIZER;
+static uint64_t turns_taken = 0, turns_ended = 0;
+#define RECORD_COUNT \
+	(2u * BACKEND_MAXIMUM_CARDS) /* the cards, then each card's lane */
+static struct device_card cards[RECORD_COUNT];
 static uint32_t configured_card_count = 0;
 static struct staging_block staging_blocks[BACKEND_MAXIMUM_STAGING_BLOCKS];
 static uint32_t staging_block_count = 0;
@@ -139,6 +144,25 @@ static struct stand_in_entry stand_ins[TEST_HOST_MEMORY_BACKEND_MAXIMUM_STAND_IN
 static uint32_t stand_in_count = 0;
 static struct test_host_memory_backend_work work_log[TEST_HOST_MEMORY_BACKEND_LOG_CAPACITY];
 static uint64_t work_count = 0;                                     /* begun since reset: the first are logged */
+
+/* Threads take turns in the order they asked. A plain mutex goes back to the thread that gave it up before a waiting
+ * one wakes: a card's lane then kept the card's other queue waiting for hundreds of steps. */
+static void backend_lock(void)
+{
+	(void)pthread_mutex_lock(&backend_mutex);
+	const uint64_t turn = turns_taken++;
+	while (turns_ended != turn)
+		(void)pthread_cond_wait(&backend_turn, &backend_mutex);
+	(void)pthread_mutex_unlock(&backend_mutex);
+}
+
+static void backend_unlock(void)
+{
+	(void)pthread_mutex_lock(&backend_mutex);
+	turns_ended++;
+	(void)pthread_cond_broadcast(&backend_turn);
+	(void)pthread_mutex_unlock(&backend_mutex);
+}
 
 /* Under the mutex: the cards a call may name. */
 static uint32_t usable_card_count(void)
@@ -151,8 +175,7 @@ static uint32_t usable_card_count(void)
 /* Under the mutex: whether the address is a card of this backend that is open. */
 static bool card_is_open(const struct device_card *card)
 {
-	for (uint32_t card_index = 0; card_index < BACKEND_MAXIMUM_CARDS;
-	     card_index++) {
+	for (uint32_t card_index = 0; card_index < RECORD_COUNT; card_index++) {
 		if (card == &cards[card_index]) {
 			return card->arena != NULL;
 		}
@@ -274,7 +297,7 @@ static void advance_finished_ticket(struct device_card *card)
 MUST_CHECK static result_status card_count(uint32_t *card_count_out)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (card_count_out != NULL) {
 		status = configured_card_count > BACKEND_MAXIMUM_CARDS ?
 				 STATUS_UNSUPPORTED :
@@ -283,8 +306,8 @@ MUST_CHECK static result_status card_count(uint32_t *card_count_out)
 	if (status == STATUS_OK) {
 		*card_count_out = configured_card_count;
 	}
-    (void)pthread_mutex_unlock(&backend_mutex);
-    return status;
+	backend_unlock();
+	return status;
 }
 
 MUST_CHECK static result_status
@@ -292,7 +315,7 @@ card_describe(uint32_t card_index,
 	      struct card_description_record *description_out)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (description_out != NULL && card_index < usable_card_count()) {
 		const struct device_card *const card = &cards[card_index];
 		memset(description_out, 0, sizeof(*description_out));
@@ -305,8 +328,8 @@ card_describe(uint32_t card_index,
 			card->memory_byte_count - card->arena_byte_count;
 		status = STATUS_OK;
 	}
-    (void)pthread_mutex_unlock(&backend_mutex);
-    return status;
+	backend_unlock();
+	return status;
 }
 
 MUST_CHECK static result_status card_open(uint32_t card_index,
@@ -314,7 +337,7 @@ MUST_CHECK static result_status card_open(uint32_t card_index,
 					  struct device_card **card_out)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (card_out != NULL && card_index < usable_card_count() &&
 	    arena_byte_count != 0 && cards[card_index].arena == NULL) {
 		struct device_card *const card = &cards[card_index];
@@ -339,8 +362,31 @@ MUST_CHECK static result_status card_open(uint32_t card_index,
 			status = STATUS_OK;
 		}
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     return status;
+}
+
+/* backend_seam.h's lane_open: the card's arena under a record of its own. */
+MUST_CHECK static result_status lane_open(struct device_card *card,
+					  struct device_card **lane_out)
+{
+	result_status status = STATUS_INVALID_ARGUMENT;
+	backend_lock();
+	const uint32_t card_index =
+		card_is_open(card) ? (uint32_t)(card - cards) : RECORD_COUNT;
+	if (lane_out != NULL && card_index < BACKEND_MAXIMUM_CARDS &&
+	    cards[TEST_HOST_MEMORY_BACKEND_LANE(card_index)].arena == NULL) {
+		struct device_card *const lane =
+			&cards[TEST_HOST_MEMORY_BACKEND_LANE(card_index)];
+		memset(lane, 0, sizeof(*lane));
+		lane->arena = card->arena;
+		lane->arena_byte_count = card->arena_byte_count;
+		lane->arithmetic_class = card->arithmetic_class;
+		*lane_out = lane;
+		status = STATUS_OK;
+	}
+	backend_unlock();
+	return status;
 }
 
 /* There is nothing to wait for: an upload copies when it begins. With the card go its uploads in flight and its
@@ -350,19 +396,21 @@ static void card_close(struct device_card *card,
 {
     bool was_open = false;
     (void)wait_limit_nanoseconds;
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     was_open = card_is_open(card);
     if (was_open) {
-        free(card->arena);
-        card->arena = NULL;
-        card->arena_byte_count = 0;
-        card->last_ticket = 0;
-        card->finished_ticket = 0;
-        card->first_failed_ticket = 0;
-        card->kernel_count = 0;
-	card->side_mailbox_bytes = 0;
+	    if (card <
+		&cards[BACKEND_MAXIMUM_CARDS]) /* a lane's arena is its card's */
+		    free(card->arena);
+	    card->arena = NULL;
+	    card->arena_byte_count = 0;
+	    card->last_ticket = 0;
+	    card->finished_ticket = 0;
+	    card->first_failed_ticket = 0;
+	    card->kernel_count = 0;
+	    card->side_mailbox_bytes = 0;
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     if (card != NULL && !was_open) {
 	    LOG_ERROR(
 		    "card_close: the address is no open card of the test backend");
@@ -376,29 +424,31 @@ MUST_CHECK static result_status staging_allocate(uint64_t byte_count,
 	if (page_locked_memory_out == NULL || byte_count == 0) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-    (void)pthread_mutex_lock(&backend_mutex);
-    if (is_the_failing_call(&staging_allocations_until_the_failing_one)) {
-	    status = STATUS_OUT_OF_MEMORY;
-    } else if (staging_block_count == BACKEND_MAXIMUM_STAGING_BLOCKS) {
-	    status = STATUS_BUSY_VALUE;
-    } else if (byte_count <= SIZE_MAX - BACKEND_STAGING_ALIGNMENT_BYTES) {
-	    /* aligned_alloc wants a size that is a multiple of the alignment */
-	    const size_t whole_pages =
-		    ((size_t)byte_count + BACKEND_STAGING_ALIGNMENT_BYTES - 1) /
-		    BACKEND_STAGING_ALIGNMENT_BYTES *
-		    BACKEND_STAGING_ALIGNMENT_BYTES;
-	    unsigned char *const memory =
-		    aligned_alloc(BACKEND_STAGING_ALIGNMENT_BYTES, whole_pages);
-	    if (memory != NULL) {
-		    staging_blocks[staging_block_count].memory = memory;
-		    staging_blocks[staging_block_count].byte_count = byte_count;
-		    staging_block_count++;
-		    *page_locked_memory_out = memory;
-		    status = STATUS_OK;
-	    }
-    }
-    (void)pthread_mutex_unlock(&backend_mutex);
-    return status;
+	backend_lock();
+	if (is_the_failing_call(&staging_allocations_until_the_failing_one)) {
+		status = STATUS_OUT_OF_MEMORY;
+	} else if (staging_block_count == BACKEND_MAXIMUM_STAGING_BLOCKS) {
+		status = STATUS_BUSY_VALUE;
+	} else if (byte_count <= SIZE_MAX - BACKEND_STAGING_ALIGNMENT_BYTES) {
+		/* aligned_alloc wants a size that is a multiple of the alignment */
+		const size_t whole_pages =
+			((size_t)byte_count + BACKEND_STAGING_ALIGNMENT_BYTES -
+			 1) /
+			BACKEND_STAGING_ALIGNMENT_BYTES *
+			BACKEND_STAGING_ALIGNMENT_BYTES;
+		unsigned char *const memory = aligned_alloc(
+			BACKEND_STAGING_ALIGNMENT_BYTES, whole_pages);
+		if (memory != NULL) {
+			staging_blocks[staging_block_count].memory = memory;
+			staging_blocks[staging_block_count].byte_count =
+				byte_count;
+			staging_block_count++;
+			*page_locked_memory_out = memory;
+			status = STATUS_OK;
+		}
+	}
+	backend_unlock();
+	return status;
 }
 
 static void staging_free(void *page_locked_memory)
@@ -408,15 +458,15 @@ static void staging_free(void *page_locked_memory)
     if (page_locked_memory == NULL) {
         return;
     }
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     while (block_index < staging_block_count && staging_blocks[block_index].memory != page_locked_memory) {
         block_index++;
     }
     if (block_index == staging_block_count) {
         problem = "the address is not the start of a staging block";
     }
-    for (uint32_t card_index = 0;
-	 card_index < BACKEND_MAXIMUM_CARDS && problem == NULL; card_index++) {
+    for (uint32_t card_index = 0; card_index < RECORD_COUNT && problem == NULL;
+	 card_index++) {
 	    const struct device_card *const card = &cards[card_index];
 	    for (uint64_t ticket = card->finished_ticket + 1;
 		 ticket <= card->last_ticket; ticket++) {
@@ -433,7 +483,7 @@ static void staging_free(void *page_locked_memory)
         staging_blocks[block_index] = staging_blocks[staging_block_count - 1];
         staging_block_count--;
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     if (problem != NULL) {
 	    LOG_ERROR("staging_free: %s: it is left alone", problem);
     }
@@ -448,7 +498,7 @@ copy_begin(struct device_card *card, uint64_t arena_byte_offset,
 {
     const void *const staged_range = destination != NULL ? destination : source;
     result_status status = STATUS_INVALID_ARGUMENT;
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     const uint32_t block_index = staged_range != NULL ? block_that_holds(staged_range, byte_count) : NO_BLOCK;
     if (card_is_open(card) && ticket_out != NULL && byte_count != 0 && block_index != NO_BLOCK &&
         arena_byte_offset <= card->arena_byte_count && byte_count <= card->arena_byte_count - arena_byte_offset) {
@@ -496,7 +546,7 @@ copy_begin(struct device_card *card, uint64_t arena_byte_offset,
 		status = STATUS_OK;
 	}
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     return status;
 }
 
@@ -515,7 +565,7 @@ MUST_CHECK static result_status side_open(struct device_card *card,
 					  uint64_t mailbox_bytes)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (card_is_open(card) && mailbox_bytes != 0 &&
 	    card->side_mailbox_bytes == 0) {
 		status = card->has_failed	 ? STATUS_DEVICE_ERROR :
@@ -524,7 +574,7 @@ MUST_CHECK static result_status side_open(struct device_card *card,
 		card->side_mailbox_bytes = status == STATUS_OK ? mailbox_bytes :
 								 0;
 	}
-	(void)pthread_mutex_unlock(&backend_mutex);
+	backend_unlock();
 	return status;
 }
 
@@ -547,7 +597,7 @@ side_download_begin(struct device_card *card, uint64_t arena_byte_offset,
 		    void *page_locked_destination, uint64_t byte_count)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (side_range_is_held(card, arena_byte_offset, region,
 			       mailbox_byte_offset, byte_count) &&
 	    page_locked_destination != NULL &&
@@ -562,7 +612,7 @@ side_download_begin(struct device_card *card, uint64_t arena_byte_offset,
 				 arena_byte_offset, byte_count, NULL);
 		}
 	}
-	(void)pthread_mutex_unlock(&backend_mutex);
+	backend_unlock();
 	return status;
 }
 
@@ -572,19 +622,19 @@ side_upload_begin(struct device_card *card, uint64_t arena_byte_offset,
 		  const void *page_locked_source, uint64_t byte_count,
 		  uint64_t *ticket_out)
 {
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	const bool is_held = side_range_is_held(card, arena_byte_offset, region,
 						mailbox_byte_offset,
 						byte_count);
-	(void)pthread_mutex_unlock(&backend_mutex);
+	backend_unlock();
 	if (!is_held)
 		return STATUS_INVALID_ARGUMENT;
 	const result_status status = copy_begin(card, arena_byte_offset,
 						page_locked_source, NULL,
 						byte_count, ticket_out);
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	card->side_copy_count += status == STATUS_OK ? 1u : 0u;
-	(void)pthread_mutex_unlock(&backend_mutex);
+	backend_unlock();
 	return status;
 }
 
@@ -602,7 +652,7 @@ MUST_CHECK static result_status upload_wait(struct device_card *card,
 					    uint64_t wait_limit_nanoseconds)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (card_is_open(card) && upload_ticket != 0 &&
 	    upload_ticket <= card->last_ticket) {
 		for (uint64_t ticket = card->finished_ticket + 1;
@@ -622,7 +672,7 @@ MUST_CHECK static result_status upload_wait(struct device_card *card,
 			status = STATUS_TIMED_OUT;
 		}
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     if (status == STATUS_TIMED_OUT && wait_limit_nanoseconds > 0) {
 	    const uint64_t sleep_nanoseconds =
 		    wait_limit_nanoseconds <
@@ -649,7 +699,7 @@ MUST_CHECK static result_status digest(struct device_card *card,
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
 	(void)wait_limit_nanoseconds;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (card_is_open(card) && digest_out != NULL &&
 	    arena_byte_offset % PACK_DIGEST_WORD_BYTES == 0 &&
 	    byte_count % PACK_DIGEST_WORD_BYTES == 0 &&
@@ -671,8 +721,8 @@ MUST_CHECK static result_status digest(struct device_card *card,
 			}
 		}
 	}
-    (void)pthread_mutex_unlock(&backend_mutex);
-    return status;
+	backend_unlock();
+	return status;
 }
 
 /* Why kernel_prepare refused a kernel on a card with a class, for its error line. */
@@ -732,7 +782,7 @@ MUST_CHECK static result_status kernel_prepare(struct device_card *card,
     uint32_t prepared_byte_count = 0;
     uint32_t kernel_count = 0;
     result_status status = STATUS_INVALID_ARGUMENT;
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     const bool is_open = card_is_open(card);
     const struct card_class *const card_class = is_open ? class_of(card->arithmetic_class) : NULL;
     const char *const architecture = card_class != NULL ? card_class->architecture : NULL;
@@ -755,7 +805,7 @@ MUST_CHECK static result_status kernel_prepare(struct device_card *card,
 	kernel_count = card->kernel_count;
 #endif
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     if (refusal == PREPARE_ARGUMENTS) {
 	    LOG_ERROR(
 		    "kernel_prepare: a missing argument, or a function name or a record of no bytes or too many");
@@ -892,7 +942,7 @@ MUST_CHECK static result_status launch_run(struct device_card *card,
     uint32_t valid_count = 0;
     bool is_refused = false;
     result_status status = STATUS_INVALID_ARGUMENT;
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     const bool is_open = card_is_open(card);
     const struct card_class *const card_class = is_open ? class_of(card->arithmetic_class) : NULL;
     if (is_open && card_class == NULL) {
@@ -913,7 +963,7 @@ MUST_CHECK static result_status launch_run(struct device_card *card,
 		run_launches(card, launches, launch_count);
 	}
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     if (is_refused) {
 	    LOG_ERROR("launch_run: refused at launch %" PRIu32 " of %" PRIu32
 		      ": nothing is queued",
@@ -928,12 +978,12 @@ MUST_CHECK static result_status launch_wait(struct device_card *card,
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
 	(void)wait_limit_nanoseconds;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (card_is_open(card)) {
 		status = card->has_failed ? STATUS_DEVICE_ERROR : STATUS_OK;
 	}
-    (void)pthread_mutex_unlock(&backend_mutex);
-    return status;
+	backend_unlock();
+	return status;
 }
 
 /* A copy finishes when it begins, so a mark has nothing to order: both count, and a follow checks the owner's mark. */
@@ -941,7 +991,7 @@ MUST_CHECK static result_status mark_record(struct device_card *card,
 					    uint32_t mark)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (card_is_open(card) && mark < BACKEND_MAXIMUM_MARKS) {
 		status = card->has_failed ? STATUS_DEVICE_ERROR : STATUS_OK;
 		card->mark_is_set[mark] = card->mark_is_set[mark] ||
@@ -951,15 +1001,15 @@ MUST_CHECK static result_status mark_record(struct device_card *card,
 					      card->mark_polls_left[mark];
 		card->mark_records += status == STATUS_OK ? 1u : 0u;
 	}
-    (void)pthread_mutex_unlock(&backend_mutex);
-    return status;
+	backend_unlock();
+	return status;
 }
 
 MUST_CHECK static result_status
 mark_follow(struct device_card *card, struct device_card *owner, uint32_t mark)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (card_is_open(card) && card_is_open(owner) &&
 	    mark < BACKEND_MAXIMUM_MARKS) {
 		status = card->has_failed ? STATUS_DEVICE_ERROR : STATUS_OK;
@@ -968,8 +1018,8 @@ mark_follow(struct device_card *card, struct device_card *owner, uint32_t mark)
 			status == STATUS_OK && !owner->mark_is_set[mark] ? 1u :
 									   0u;
 	}
-    (void)pthread_mutex_unlock(&backend_mutex);
-    return status;
+	backend_unlock();
+	return status;
 }
 
 /* A mark passes once mark_passed said "not yet" polls_before_a_mark_passes times since it was last set (a mark never
@@ -978,7 +1028,7 @@ MUST_CHECK static result_status mark_passed(struct device_card *card,
 					    uint32_t mark, bool *passed_out)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
-	(void)pthread_mutex_lock(&backend_mutex);
+	backend_lock();
 	if (card_is_open(card) && mark < BACKEND_MAXIMUM_MARKS &&
 	    passed_out != NULL) {
 		status = card->has_failed ? STATUS_DEVICE_ERROR : STATUS_OK;
@@ -989,7 +1039,7 @@ MUST_CHECK static result_status mark_passed(struct device_card *card,
 		card->mark_polls_left[mark] -=
 			status == STATUS_OK && !*passed_out ? 1u : 0u;
 	}
-	(void)pthread_mutex_unlock(&backend_mutex);
+	backend_unlock();
 	return status;
 }
 
@@ -998,11 +1048,11 @@ static bool format_supported(uint32_t card_index,
 			     enum weight_format_code format)
 {
     bool is_supported = false;
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     is_supported = card_index < usable_card_count() &&
 		   class_of(cards[card_index].arithmetic_class) != NULL &&
 		   weight_format_operations_of(format) != NULL;
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     return is_supported;
 }
 
@@ -1011,6 +1061,7 @@ const struct backend_operations test_host_memory_backend = {
 	.card_count = card_count,
 	.card_describe = card_describe,
 	.card_open = card_open,
+	.lane_open = lane_open,
 	.card_close = card_close,
 	.staging_allocate = staging_allocate,
 	.staging_free = staging_free,
@@ -1032,29 +1083,29 @@ const struct backend_operations test_host_memory_backend = {
 
 void test_host_memory_backend_reset(uint32_t card_count_to_report, uint64_t memory_bytes_per_card)
 {
-    (void)pthread_mutex_lock(&backend_mutex);
-    configured_card_count = card_count_to_report;
-    staging_allocations_until_the_failing_one = 0;
-    stand_in_count = 0;
-    work_count = 0;
-    for (uint32_t card_index = 0; card_index < BACKEND_MAXIMUM_CARDS;
-	 card_index++) {
-	    if (cards[card_index].arena == NULL) {
-		    memset(&cards[card_index], 0, sizeof(cards[card_index]));
-	    }
-	    cards[card_index].memory_byte_count = memory_bytes_per_card;
-    }
-    (void)pthread_mutex_unlock(&backend_mutex);
+	backend_lock();
+	configured_card_count = card_count_to_report;
+	staging_allocations_until_the_failing_one = 0;
+	stand_in_count = 0;
+	work_count = 0;
+	for (uint32_t card_index = 0; card_index < RECORD_COUNT; card_index++) {
+		if (cards[card_index].arena == NULL) {
+			memset(&cards[card_index], 0,
+			       sizeof(cards[card_index]));
+		}
+		cards[card_index].memory_byte_count = memory_bytes_per_card;
+	}
+	backend_unlock();
 }
 
 /* The card a setter or a counter names, with the mutex taken; NULL, and the mutex not taken, for no card. */
 static struct device_card *locked_card(uint32_t card_index)
 {
-	if (card_index >= BACKEND_MAXIMUM_CARDS) {
+	if (card_index >= RECORD_COUNT) {
 		return NULL;
 	}
-    (void)pthread_mutex_lock(&backend_mutex);
-    return &cards[card_index];
+	backend_lock();
+	return &cards[card_index];
 }
 
 void test_host_memory_backend_set_link(uint32_t card_index, uint32_t link_generation, uint32_t link_lane_count)
@@ -1063,7 +1114,7 @@ void test_host_memory_backend_set_link(uint32_t card_index, uint32_t link_genera
 	if (card != NULL) {
 		card->link_generation = link_generation;
 		card->link_lane_count = link_lane_count;
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
@@ -1072,7 +1123,7 @@ void test_host_memory_backend_set_arithmetic_class(uint32_t card_index, uint32_t
 	struct device_card *const card = locked_card(card_index);
 	if (card != NULL) {
 		card->arithmetic_class = arithmetic_class;
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
@@ -1081,7 +1132,7 @@ void test_host_memory_backend_set_polls_before_an_upload_finishes(uint32_t card_
 	struct device_card *const card = locked_card(card_index);
 	if (card != NULL) {
 		card->polls_before_an_upload_finishes = poll_count;
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
@@ -1091,7 +1142,7 @@ void test_host_memory_backend_set_polls_before_a_mark_passes(
 	struct device_card *const card = locked_card(card_index);
 	if (card != NULL) {
 		card->polls_before_a_mark_passes = poll_count;
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
@@ -1101,7 +1152,7 @@ void test_host_memory_backend_refuse_side_open(uint32_t card_index,
 	struct device_card *const card = locked_card(card_index);
 	if (card != NULL) {
 		card->side_open_refused = is_refused;
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
@@ -1110,7 +1161,7 @@ uint64_t test_host_memory_backend_side_copies(uint32_t card_index)
 	const struct device_card *const card = locked_card(card_index);
 	const uint64_t copies = card != NULL ? card->side_copy_count : 0;
 	if (card != NULL) {
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 	return copies;
 }
@@ -1120,7 +1171,7 @@ uint64_t test_host_memory_backend_mark_polls(uint32_t card_index)
 	const struct device_card *const card = locked_card(card_index);
 	const uint64_t polls = card != NULL ? card->mark_polls : 0;
 	if (card != NULL) {
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 	return polls;
 }
@@ -1130,7 +1181,7 @@ void test_host_memory_backend_fail_upload(uint32_t card_index, uint64_t upload_t
 	struct device_card *const card = locked_card(card_index);
 	if (card != NULL) {
 		card->failing_ticket = upload_ticket;
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
@@ -1140,15 +1191,15 @@ void test_host_memory_backend_flip_bit_in_next_upload(uint32_t card_index, uint6
 	if (card != NULL) {
 		card->flip_is_armed = true;
 		card->flip_arena_byte_offset = arena_byte_offset;
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
 void test_host_memory_backend_fail_staging_allocation(uint64_t allocation_number)
 {
-    (void)pthread_mutex_lock(&backend_mutex);
-    staging_allocations_until_the_failing_one = allocation_number;
-    (void)pthread_mutex_unlock(&backend_mutex);
+	backend_lock();
+	staging_allocations_until_the_failing_one = allocation_number;
+	backend_unlock();
 }
 
 void test_host_memory_backend_fail_digest(uint32_t card_index, uint64_t digest_number)
@@ -1156,7 +1207,7 @@ void test_host_memory_backend_fail_digest(uint32_t card_index, uint64_t digest_n
 	struct device_card *const card = locked_card(card_index);
 	if (card != NULL) {
 		card->digests_until_the_failing_one = digest_number;
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
@@ -1165,7 +1216,7 @@ void test_host_memory_backend_fail_launch(uint32_t card_index, uint64_t launch_n
 	struct device_card *const card = locked_card(card_index);
 	if (card != NULL) {
 		card->launches_until_the_failing_one = launch_number;
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
@@ -1180,7 +1231,7 @@ result_status test_host_memory_backend_set_stand_in(
     if (file_length == 0 || file_length == NAME_CAPACITY || function_length == 0 || function_length == NAME_CAPACITY) {
 	    return STATUS_INVALID_ARGUMENT;
     }
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     while (index < stand_in_count && (strcmp(stand_ins[index].kernel_file_name, kernel_file_name) != 0 ||
                                       strcmp(stand_ins[index].function_name, function_name) != 0)) {
         index++;
@@ -1199,7 +1250,7 @@ result_status test_host_memory_backend_set_stand_in(
         entry->context = context;
         stand_in_count += index == stand_in_count ? 1u : 0u;
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     return status;
 }
 
@@ -1207,32 +1258,31 @@ const unsigned char *
 test_host_memory_backend_arena_of(const struct device_card *card)
 {
     const unsigned char *arena = NULL;
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     if (card_is_open(card)) {
         arena = card->arena;
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     return arena;
 }
 
 uint32_t test_host_memory_backend_open_card_count(void)
 {
     uint32_t open_card_count = 0;
-    (void)pthread_mutex_lock(&backend_mutex);
-    for (uint32_t card_index = 0; card_index < BACKEND_MAXIMUM_CARDS;
-	 card_index++) {
+    backend_lock();
+    for (uint32_t card_index = 0; card_index < RECORD_COUNT; card_index++) {
 	    open_card_count += cards[card_index].arena != NULL ? 1u : 0u;
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     return open_card_count;
 }
 
 uint32_t test_host_memory_backend_staging_block_count(void)
 {
     uint32_t block_count = 0;
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     block_count = staging_block_count;
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     return block_count;
 }
 
@@ -1244,7 +1294,7 @@ void test_host_memory_backend_marks(uint32_t card_index, uint64_t *records_out, 
 	*follows_out = card != NULL ? card->mark_follows : 0;
 	*unset_follows_out = card != NULL ? card->unset_mark_follows : 0;
 	if (card != NULL) {
-		(void)pthread_mutex_unlock(&backend_mutex);
+		backend_unlock();
 	}
 }
 
@@ -1254,7 +1304,7 @@ uint64_t test_host_memory_backend_upload_count(uint32_t card_index)
     const struct device_card *const card = locked_card(card_index);
     if (card != NULL) {
         upload_count = card->upload_count;
-        (void)pthread_mutex_unlock(&backend_mutex);
+	backend_unlock();
     }
     return upload_count;
 }
@@ -1265,7 +1315,7 @@ uint32_t test_host_memory_backend_most_uploads_in_flight(uint32_t card_index)
     const struct device_card *const card = locked_card(card_index);
     if (card != NULL) {
         most_uploads_in_flight = card->most_uploads_in_flight;
-        (void)pthread_mutex_unlock(&backend_mutex);
+	backend_unlock();
     }
     return most_uploads_in_flight;
 }
@@ -1284,7 +1334,7 @@ bool test_host_memory_backend_kernel_of(uint32_t card_index, uint32_t kernel,
             memcpy(kernel_out->function_name, recorded->function_name, sizeof(kernel_out->function_name));
             kernel_out->argument_byte_count = recorded->argument_byte_count;
         }
-        (void)pthread_mutex_unlock(&backend_mutex);
+	backend_unlock();
     }
     return is_found;
 }
@@ -1292,27 +1342,27 @@ bool test_host_memory_backend_kernel_of(uint32_t card_index, uint32_t kernel,
 uint64_t test_host_memory_backend_work_count(void)
 {
     uint64_t count = 0;
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     count = work_count;
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     return count;
 }
 
 void test_host_memory_backend_log_restart(void)
 {
-    (void)pthread_mutex_lock(&backend_mutex);
-    work_count = 0;
-    (void)pthread_mutex_unlock(&backend_mutex);
+	backend_lock();
+	work_count = 0;
+	backend_unlock();
 }
 
 bool test_host_memory_backend_work_at(uint64_t work_index, struct test_host_memory_backend_work *work_out)
 {
     bool is_logged = false;
-    (void)pthread_mutex_lock(&backend_mutex);
+    backend_lock();
     is_logged = work_out != NULL && work_index < work_count && work_index < TEST_HOST_MEMORY_BACKEND_LOG_CAPACITY;
     if (is_logged) {
         *work_out = work_log[work_index];
     }
-    (void)pthread_mutex_unlock(&backend_mutex);
+    backend_unlock();
     return is_logged;
 }

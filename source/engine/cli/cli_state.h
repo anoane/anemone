@@ -73,6 +73,8 @@ struct slot_fit {
 extern const char *front_end_paths[FRONT_END_FILES];
 extern enum weights_family weights_family;
 extern const char *model_dir;
+extern const char *
+	safetensors_dir; /* --safetensors_dir=FOLDER; NULL: the original weights come from their pack */
 extern struct model_file_record model_files[CLI_MODEL_FILES];
 extern const struct model_file_record *model_pack;
 extern bool is_generating;
@@ -109,15 +111,18 @@ extern uint32_t prefill_order;
 extern uint32_t prefill_decode_rows;
 extern uint32_t prefill_decode_rounds;
 extern uint32_t prefill_decode_waiters;
+extern uint32_t prefill_decode_share;
 extern uint32_t prefill_first;
 extern uint32_t prefill_prompt_chunks;
 extern uint32_t draft_learned_acceptance;
 extern uint32_t draft_session_acceptance;
 extern uint32_t draft_lone_fixed;
+extern uint32_t draft_round_steps;
 extern uint32_t batch_plan_ties;
 extern uint32_t wide_rows;
 extern uint32_t step_rows;
 extern uint32_t draft_block;
+extern uint32_t draft_sampled_block;
 extern uint32_t speculative, draft_positions;
 extern bool is_draft_given;
 extern struct draft_policy_record draft_policy;
@@ -140,6 +145,15 @@ bool take_option(const char *argument, const char *name, uint32_t least,
 bool take_fraction(const char *argument, const char *name, float least,
 		   float most, float *value_out, uint32_t *given_count);
 MUST_CHECK result_status model_folder_files(bool reads_tables);
+MUST_CHECK result_status snapshot_source_open(const void *tables,
+					      uint64_t table_byte_count);
+MUST_CHECK result_status snapshot_source_learn(
+	const struct storage_operations_record *storage,
+	struct storage_reader *opened_reader, struct pack_record *opened_pack);
+void snapshot_source_loaded(struct pack_record *opened_pack);
+void snapshot_source_close(void);
+bool snapshot_source_is_open(void);
+uint32_t load_readers_per_copy(uint32_t given, bool from_folder);
 bool prefix_cold_plan_is_qualified(void);
 MUST_CHECK result_status
 model_pack_opened(const struct storage_operations_record *storage,
@@ -306,7 +320,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.14-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.15-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -365,7 +379,8 @@ extern uint32_t exl3_unrated_map;
 extern uint32_t tp_parallel_launch;
 #define TP_PARALLEL_LAUNCH_FRONT_STEPS \
 	2u /* --tp_parallel_launch: a front step's groups from a launcher a card, other graph steps in turn */
-extern uint32_t session_pool, session_pool_ahead, session_pool_tokens;
+extern uint32_t session_pool, session_pool_ahead, session_pool_growth,
+	session_pool_tokens;
 extern uint64_t pool_granule_bytes
 	[BACKEND_MAXIMUM_CARDS]; /* each card's, opened elastic */
 extern uint32_t tp_pipeline_timer_slack;
@@ -427,6 +442,13 @@ extern struct execution_program *image_programs[MOST_PROGRAMS];
 extern struct model_head_banks *head_program_banks;
 extern uint32_t program_count;
 extern struct step_driver *driver;
+/* The decode lane (step.h's step_lane_attach): its plan, each card's second queue, its programs and its driver until
+ * the driver owns it */
+extern struct model_plan *lane_plan;
+extern struct device_card *lane_cards[];
+extern struct execution_program *lane_programs[];
+extern uint32_t lane_program_count;
+extern struct step_driver *lane_driver;
 extern struct inference_engine *engine;
 extern struct http_server *server;
 MUST_CHECK result_status stats_metadata_bound(const uint32_t *card_of_unit);
@@ -454,6 +476,9 @@ map_layout_as_needed(const struct pack_record *map_pack, const char *focus);
 bool tensor_placement_selected(void);
 /* the engine's values a model's options read, as they stand; the run's model's options */
 struct engine_option_values engine_values(void);
+/* --prefill_tail_rows as a parse of the values as they stand resolves it: the command's own, else the model's default
+ * at --wide_rows. A fit's trial of other wide rows plans its tail with it, the plan its rerun makes. */
+uint32_t tail_rows_resolved(void);
 uint32_t tensor_cards_drain(void);
 void load_section_apply(void);
 void storage_profile_apply(int argument_count, char **arguments);

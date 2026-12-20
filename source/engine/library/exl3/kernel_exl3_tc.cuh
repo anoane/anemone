@@ -41,6 +41,19 @@
 
 #define TC_MOE_HIDDEN 5120
 #define TC_MOE_TRANSFORM 128                 /* the H128 block */
+/* the gate/up operands' input rotation block: H128, or in a unit defining EXL3_TC_MOE_WIDE_ROTATION_MODULE (the
+ * operands entries alone, under their names) FITQ's rot_in 1024: H1024 = H8 over the block's eight H128 blocks, then
+ * H128 of each (Sylvester order, FORMAT.md 7.1) */
+#ifdef EXL3_TC_MOE_WIDE_ROTATION_MODULE
+#define TC_MOE_INPUT_ROTATION ((int)EXL3_FITQ_WIDE_ROTATION)
+#define TC_MOE_INPUT_SCALE 0.03125 /* 1/sqrt(1024), exact */
+#define TC_MOE_INPUT_SCALE_FLOAT 0.03125f
+#else
+#define TC_MOE_INPUT_ROTATION TC_MOE_TRANSFORM
+#define TC_MOE_INPUT_SCALE TC_MOE_TRANSFORM_SCALE
+#define TC_MOE_INPUT_SCALE_FLOAT TC_MOE_TRANSFORM_SCALE_FLOAT
+#endif
+#define TC_MOE_INPUT_BLOCKS (TC_MOE_INPUT_ROTATION / TC_MOE_TRANSFORM)
 #define TC_MOE_TILE 16                       /* an EXL3 tile side, the MMA k step */
 #define TC_MOE_TILE_ROWS 8                   /* rows of one route tile: two n8 groups of 4 rows (hi and lo) */
 #define TC_MOE_MOST_ASSIGNMENTS 1024
@@ -538,7 +551,9 @@ tc_moe_fitq_row_scales(const void *matrix, int64_t inputs, int64_t outputs,
  * scale 1/sqrt(128) rounded to FP64. A lane level's upper lane takes other - v as other + (-v) and its lower lane
  * v + other as other + v (IEEE subtraction, commutative addition): one unpredicated DADD with the own value's sign
  * flipped on the upper lanes, the same results bit for bit (signed zeros and NaN included). */
-__device__ __forceinline__ void tc_moe_hadamard(double (&value)[TC_MOE_LANE_VALUES], int lane)
+__device__ __forceinline__ void
+tc_moe_hadamard(double (&value)[TC_MOE_LANE_VALUES], int lane,
+		double scale = TC_MOE_TRANSFORM_SCALE)
 {
 #pragma unroll
 	for (int distance = 1; distance < TC_MOE_WARP; distance <<= 1) {
@@ -570,7 +585,46 @@ __device__ __forceinline__ void tc_moe_hadamard(double (&value)[TC_MOE_LANE_VALU
 	}
 #pragma unroll
 	for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
-		value[index] = __dmul_rn(value[index], TC_MOE_TRANSFORM_SCALE);
+		value[index] = __dmul_rn(value[index], scale);
+}
+
+/* A column's input of the gate/up operand's H128, FP64: x * suh, or under a wide input rotation the H8 over the same
+ * place of its rotation block's H128 blocks b, x suh at b with the sign (-1)^popcount(b & the column's own block),
+ * added in pairs b, b + 1, then b, b + 2, then b, b + 4. Products and sums are exact but where the eight BF16 terms'
+ * exponents lie more than about 40 apart; the order is the contract then. */
+template <typename column_type>
+__device__ __forceinline__ double
+tc_moe_input(const __nv_bfloat16 *row, const __half *suh, column_type column)
+{
+	if constexpr (TC_MOE_INPUT_BLOCKS == 1)
+		return __dmul_rn((double)__bfloat162float(row[column]),
+				 (double)__half2float(suh[column]));
+	const int own = (int)(column / TC_MOE_TRANSFORM) % TC_MOE_INPUT_BLOCKS;
+	const column_type first = column - own * TC_MOE_TRANSFORM;
+	double term[TC_MOE_INPUT_BLOCKS];
+#pragma unroll
+	for (int block = 0; block < TC_MOE_INPUT_BLOCKS; block++) {
+		const column_type at = first + block * TC_MOE_TRANSFORM;
+		term[block] = __dmul_rn((double)__bfloat162float(row[at]),
+					(double)__half2float(suh[at]));
+	}
+#pragma unroll
+	for (int distance = 1; distance < TC_MOE_INPUT_BLOCKS; distance <<= 1) {
+		const uint32_t sign_high =
+			(own & distance) != 0 ? TC_MOE_DOUBLE_SIGN_HIGH : 0u;
+#pragma unroll
+		for (int block = 0; block < TC_MOE_INPUT_BLOCKS;
+		     block += distance + distance) {
+			const double other = term[block + distance];
+			term[block] = __dadd_rn(
+				term[block],
+				__hiloint2double(
+					(int)((uint32_t)__double2hiint(other) ^
+					      sign_high),
+					__double2loint(other)));
+		}
+	}
+	return term[0];
 }
 
 /* research (P8, 14 Dec 2026): tc_moe_hadamard of count transforms over an H128 block's two warps (halves),
@@ -875,11 +929,9 @@ tc_moe_operand_row(const __nv_bfloat16 *row, const __half *suh, int64_t pair,
 		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
 			const int64_t column =
 				first + lane + TC_MOE_WARP * index;
-			block[index] =
-				__dmul_rn((double)__bfloat162float(row[column]),
-					  (double)__half2float(suh[column]));
+			block[index] = tc_moe_input(row, suh, column);
 		}
-		tc_moe_hadamard(block, lane);
+		tc_moe_hadamard(block, lane, TC_MOE_INPUT_SCALE);
 #pragma unroll
 		for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
 			value[sub][index] = __double2float_rn(block[index]);
@@ -1087,11 +1139,9 @@ tc_moe_operand_part(const __nv_bfloat16 *row, const __half *suh, int64_t pair,
 #pragma unroll
 		for (int index = 0; index < TC_MOE_LANE_VALUES; index++) {
 			const int column = first + lane + TC_MOE_WARP * index;
-			block[index] =
-				__dmul_rn((double)__bfloat162float(row[column]),
-					  (double)__half2float(suh[column]));
+			block[index] = tc_moe_input(row, suh, column);
 		}
-		tc_moe_hadamard(block, lane);
+		tc_moe_hadamard(block, lane, TC_MOE_INPUT_SCALE);
 #pragma unroll
 		for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
 			value[index] = __double2float_rn(block[index]);

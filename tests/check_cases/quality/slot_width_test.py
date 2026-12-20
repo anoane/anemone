@@ -33,9 +33,13 @@ KINDS = {
     'load stage page counter': ('counter',),
     'model layer or unit': ('layer', 'units[unit].layer_index', 'DS41F_DECODER_FIRST_LAYER'),
     'Engram table': ('table', 'step->blocks[index].table'),
-    # an EXL3 codebook's bit in a layer's held codebooks (enum exl3_codebook: below EXL3_CODEBOOKS, 2;
+    # a weight format's bit in the formats a layer's routed matrices hold (format_bit: below WEIGHT_FORMAT_COUNT, 9;
     # exl3_descriptor.c)
-    'EXL3 codebook': ('codebook', 'exl3_codebook_of_format', 'EXL3_CODEBOOK_MUL1', 'EXL3_CODEBOOK_A4NX'),
+    'weight format': ('weight_format',),
+    # a schema object's keywords, a bit each (json_schema.c's enum: KEYWORD_COUNT, 11)
+    'JSON Schema keyword': ('keyword', 'KEYWORD_TYPE', 'KEYWORD_PROPERTIES', 'KEYWORD_REQUIRED', 'KEYWORD_ADDITIONAL',
+                            'KEYWORD_ITEMS', 'KEYWORD_LEAST_ITEMS', 'KEYWORD_MOST_ITEMS', 'KEYWORD_ENUM', 'KEYWORD_CONST',
+                            'KEYWORD_ANY_OF', 'KEYWORD_REFERENCE'),
     'row of one step or block': ('row',),
     # TC_COMBINE_GROUP: a lane group's mask, 8 lanes of one warp (the down combine's tasks, kernel_exl3_tc_moe.cuh)
     'GPU lane or key of one warp': ('lane', 'key', 'held', 'TC_COMBINE_GROUP'),

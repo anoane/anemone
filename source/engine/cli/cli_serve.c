@@ -218,7 +218,7 @@ MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer)
 					    status);
 }
 
-/* A separate literal keeps the complete scheduling examples below C11's 4,095-byte translation limit. */
+/* Literals of their own keep the complete scheduling examples below C11's 4,095-byte translation limit. */
 void scheduling_usage(FILE *output)
 {
 	(void)fputs(
@@ -227,6 +227,8 @@ void scheduling_usage(FILE *output)
 		"--prefill_decode_rows=0|256..2048 caps chunks only while another stream decodes; 0 keeps old"
 		" behavior.\n"
 		"--prefill_decode_rounds=1..64 sets ordinary decode rounds at each interval (old value 1).\n"
+		"--prefill_decode_share=0..100 adds rounds until decoding takes this percent of the time beside a\n"
+		"  prompt; 0 keeps the count alone.\n"
 		"--prefill_decode_waiters=1 uses original chunks and one round while multiple prompts wait;\n"
 		"  the configured cap and burst apply to the final pending prompt. 0 keeps a fixed policy.\n"
 		"--prefill_decode_every=0 uses one chunk per interval with the cap; N>0 permits N chunks.\n"
@@ -239,9 +241,14 @@ void scheduling_usage(FILE *output)
 		"  0 restores mixing. Default: 1 on a TP split's THIN serve of several sessions (a mixed chunk\n"
 		"  parts from its solo text there) and from PP5's axis base (every PP5 row but the exact\n"
 		"  reference), else 0; the measured BATCH code C8 cost is 1.12% stream / 3.00% aggregate.\n"
-		"BATCH default: 1024 rows / 1 round / waiters0 / order2 with --prefill_first=1 and wide_rows=1024,\n"
-		"BF16 column-owner sums, thin decode bits and the exact chunk plan. THIN retains old defaults.\n"
-		"Explicit options override defaults; --prefill_decode_rows=0 also keeps rounds1/waiters0/order0.\n"
+		"BATCH default: 1024 rows / 1 round / share20 / waiters0 / order2 with --prefill_first=1,\n"
+		"wide_rows=1024, BF16 column-owner sums, thin decode bits and the exact chunk plan.\n"
+		"A TP4_EXL3, TP4_A4NX or TP4_FITQ THIN serve of several sessions: whole chunks, 1 round, share20;\n"
+		"others keep 0.\n"
+		"Explicit options override defaults; --prefill_decode_rows=0 also keeps\n"
+		"rounds1/share0/waiters0/order0.\n",
+		output);
+	(void)fputs(
 		"Examples: $BATCH stands for your normal BATCH recipe options; TABLES and MAP are model paths.\n"
 		"Place these scheduling options before the model paths; do not repeat options already in $BATCH.\n"
 		"  anemone serve $BATCH TABLES MAP                         # default: 1024/1, waiters0, order2\n"

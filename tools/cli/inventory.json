@@ -240,6 +240,14 @@
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
+    "name": "session_pool_growth",
+    "variable": "&session_pool_growth",
+    "least": "0",
+    "most": "descriptor->context_most",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "session_pool_tokens",
     "variable": "&session_pool_tokens",
     "least": "0",
@@ -344,6 +352,14 @@
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
+    "name": "draft_round_steps",
+    "variable": "&draft_round_steps",
+    "least": "1",
+    "most": "DRAFT_ROUND_STEPS",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
     "name": "chunks_in_flight",
     "variable": "&chunks_in_flight",
     "least": "1",
@@ -412,6 +428,14 @@
     "variable": "&prefill_decode_rounds",
     "least": "1",
     "most": "ANEMONE_PREFILL_DECODE_MOST_ROUNDS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "prefill_decode_share",
+    "variable": "&prefill_decode_share",
+    "least": "0",
+    "most": "PREFILL_DECODE_MOST_SHARE",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },
@@ -811,6 +835,14 @@
     "name": "draft_block",
     "variable": "&draft_block",
     "least": "descriptor->draft.block",
+    "most": "ANEMONE_STEP_DRAFT_MOST",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "draft_sampled_block",
+    "variable": "&draft_sampled_block",
+    "least": "0",
     "most": "ANEMONE_STEP_DRAFT_MOST",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"

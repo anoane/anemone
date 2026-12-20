@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The EXL3-layout checkpoint of a FITQ file's routed experts, for make_hybrid.py and make_virtual_pack.py (codebook
-fitq, WEIGHT_FORMAT_EXL3_FITQ): CPU only, one safetensors shard a layer, its index and quantization_config.json.
+fitq, WEIGHT_FORMAT_EXL3_FITQ and _H1024): CPU only, one safetensors shard a layer, its index and quantization_config.json.
 
     fitq_sidecar.py --fitq <file.fitq> [--fitq <file.fitq> ...] --out <folder> [--layers 0-39]
                     [--base <EXL3 checkpoint>] [--payload] [--selection <fitq_allocate.py output>]
                     [--srow <file> --srow-index <index>]
 
 Every routed matrix of DeepSeek-V4.1-Flash (layers.<l>.ffn.experts.<e>.gate_up [2 I, D] and .down [D, I], FORMAT.md
-8.2) must be a packed record of code t2, t2p5 or t3 with rot_in = rot_out = 128 (the engine's H128 on both sides).
+8.2) must be a packed record of code t2, t2p5 or t3 with rot_out = 128 and rot_in = 128, or rot_in = 1024 on gate_up
+alone, one rot_in a layer's gate_up records (the engine's H128, and its H1024 on the wide input side).
 Each becomes the engine's matrices w1 and w3 (gate_up's rows 0..I-1 and I..2I-1) or w2, prefix
 layers.<l>.ffn.experts.<e>.<w>, of:
   .trellis I16 [inputs/16, outputs/16, 2 W]: the record's tiles, each unchanged (W u32 words), in EXL3's grid (the
            FITQ file's row-major [outputs/16][inputs/16] transposed);
   .suh F16 [inputs]: the input sign vector (sign_in) as +-1; .svh F16 [outputs]: the record's out_signs as +-1;
   .srow F32 [outputs]: fl32(unit x fl32(s_row)), the unit folded into the row scale (FORMAT.md 9.4);
-  .fitq I32 []: the codebook's marker (0x83DCD12D, as every codebook's).
+  .fitq I32 []: the codebook's marker (0x83DCD12D, as every codebook's); .fitq_h1024 for a rot_in 1024 record.
 Several --fitq files join: each record from the last file that holds it (a partial file's, fitq_encode.py --plan,
 over a whole one's), its input signs from that file. --selection overrides that order for every gate_up of its
 listed layers by the selected files' FITQ signatures. Include those files and the fixed t3 down records in --fitq.
@@ -54,6 +55,8 @@ import fitq_file  # noqa: E402
 
 HIDDEN, INTERMEDIATE, EXPERTS, LAYERS = 5120, 2304, 384, 40
 ROTATION = 128
+CODEBOOKS = {128: "fitq", 1024: "fitq_h1024"}  # a record's codebook word and marker by its rot_in
+WIDE_KIND = "gate_up"  # the one kind that may take a rot_in other than ROTATION
 CODES = {"t2": 2.0, "t2p5": 2.5, "t3": 3.0}  # the code types the engine decodes, and their bits a weight
 MARKER = 0x83DCD12D
 RECORD = "layers.{layer}.ffn.experts.{expert}.{kind}"
@@ -87,10 +90,14 @@ def checked_record(records, layer, expert, kind):
     source, record = records.get(name, (None, None))
     if record is None or record["shape"] != SHAPES[kind]:
         raise fitq_file.FitqError(f"{name}: no packed record of shape {SHAPES[kind]}")
-    if record["code"] not in CODES or record["rot_in"] != ROTATION or record["rot_out"] != ROTATION:
+    if record["code"] not in CODES or record["rot_out"] != ROTATION or \
+            record["rot_in"] not in (CODEBOOKS if kind == WIDE_KIND else (ROTATION,)):
         raise fitq_file.FitqError(f"{name}: code {record['code']}, rot_in {record['rot_in']}, rot_out "
                                   f"{record['rot_out']}: the engine decodes {', '.join(CODES)} at rotation "
-                                  f"{ROTATION} on both sides")
+                                  f"{ROTATION} on both sides, {WIDE_KIND}'s rot_in also {max(CODEBOOKS)}")
+    first = records.get(RECORD.format(layer=layer, expert=0, kind=kind), (None, record))[1]
+    if record["rot_in"] != first["rot_in"]:
+        raise fitq_file.FitqError(f"{name}: rot_in {record['rot_in']}, expert 0's {first['rot_in']}: one a layer")
     signs = source["tensors"].get(record["sign_in"])
     if signs is None or signs["kind"] != "signs" or signs["n"] != record["shape"][1]:
         raise fitq_file.FitqError(f"{name}: sign_in {record['sign_in']!r} is no signs record of "
@@ -144,7 +151,7 @@ def layer_tensors(records, layer):
                 yield f"{prefix}.suh", "F16", [columns], 2 * columns
                 yield f"{prefix}.svh", "F16", [outputs], 2 * outputs
                 yield f"{prefix}.srow", "F32", [outputs], 4 * outputs
-                yield f"{prefix}.fitq", "I32", [], 4
+                yield f"{prefix}.{CODEBOOKS[record['rot_in']]}", "I32", [], 4
 
 
 def srow_override(path, index_path):
@@ -329,10 +336,11 @@ def main():
             weight_map[key] = shard
         for expert in range(EXPERTS):
             for kind in ("gate_up", "down"):
-                code = records[RECORD.format(layer=layer, expert=expert, kind=kind)][1]["code"]
+                record = records[RECORD.format(layer=layer, expert=expert, kind=kind)][1]
                 for matrix, _ in MATRICES[kind]:
                     storage[f"layers.{layer}.ffn.experts.{expert}.{matrix}"] = {
-                        "quant_format": "exl3", "bits_per_weight": CODES[code], "codebook": "fitq"}
+                        "quant_format": "exl3", "bits_per_weight": CODES[record["code"]],
+                        "codebook": CODEBOOKS[record["rot_in"]]}
         path, inputs = arguments.out / shard, layer_inputs(records, layer, override)
         if path.is_symlink() or path.exists():
             if path.is_symlink() or recorded_inputs(path) != inputs:

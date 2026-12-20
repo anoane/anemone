@@ -23,6 +23,7 @@ struct pack_record {
 		extents; /* the tables as they were read: the extent records come first */
 	const struct pack_tensor *tensors; /* inside the tables */
 	const char *name_bytes; /* inside the tables */
+	bool lacks_digests; /* an extent's digest 0 is none */
 	struct pack_unit_record_2 units[]; /* header->unit_count of them */
 };
 
@@ -390,6 +391,8 @@ result_status pack_open_entry(const struct storage_operations_record *storage,
 				  header->unit_count * sizeof(*pack->units));
 	    status = pack != NULL ? check_tables(pack, header, tables) :
 				    STATUS_OUT_OF_MEMORY;
+	    if (pack != NULL)
+		    pack->lacks_digests = description.lacks_digests;
     }
     if (status != STATUS_OK) {
 	    free(pack);
@@ -409,6 +412,28 @@ void pack_close(struct pack_record *pack)
         free(pack->extents);
         free(pack);
     }
+}
+
+struct pack_extent *pack_extents_to_learn(struct pack_record *pack)
+{
+	return pack != NULL && pack->lacks_digests ? pack->extents : NULL;
+}
+
+bool pack_digests_seal(struct pack_record *pack)
+{
+	struct pack_header *const header = pack->header;
+	if (!pack->lacks_digests)
+		return true;
+	for (uint32_t extent = 0; extent < header->extent_count; extent++)
+		if (pack->extents[extent].digest == 0)
+			return false;
+	header->tables_digest = pack_digest_of_piece(
+		pack->extents, header->tables_byte_count, 0);
+	header->header_digest = 0;
+	header->header_digest =
+		pack_digest_of_piece(header, PACK_BLOCK_BYTES, 0);
+	pack->lacks_digests = false;
+	return true;
 }
 
 const struct pack_header *pack_header_of(const struct pack_record *pack)

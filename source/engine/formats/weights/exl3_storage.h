@@ -93,6 +93,9 @@ enum exl3_codebook {
 	ROW(k3, EXL3_BITS_X2_K3, TC, __VA_ARGS__)
 #define EXL3_A4NX_SUPPORTED_BITS_X2 \
 	(0u EXL3_A4NX_WIDTHS(EXL3_EVERY_WIDTH, EXL3_WIDTH_BIT, ))
+/* FITQ's wide input rotation (its rot_in 1024, gate and up matrices alone): H1024 = H8 x H128 over each 1,024 inputs in
+ * place of H128; the stored bytes are the same, the operand rows alone differ (WEIGHT_FORMAT_EXL3_FITQ_H1024) */
+#define EXL3_FITQ_WIDE_ROTATION 1024u
 /* FITQ's centre (32347 / 256, every SyAv code type's), its numerator, and a row scale's bytes */
 #define EXL3_FITQ_CENTRE_NUMERATOR 32347
 #define EXL3_FITQ_CENTRE_DENOMINATOR 256
@@ -222,14 +225,16 @@ static inline bool exl3_format_is_trellis(enum weight_format_code format)
 {
 	return format == WEIGHT_FORMAT_EXL3 ||
 	       format == WEIGHT_FORMAT_EXL3_A4NX ||
-	       format == WEIGHT_FORMAT_EXL3_FITQ;
+	       format == WEIGHT_FORMAT_EXL3_FITQ ||
+	       format == WEIGHT_FORMAT_EXL3_FITQ_H1024;
 }
 static inline uint32_t exl3_codebook_of_format(enum weight_format_code format)
 {
 	return format == WEIGHT_FORMAT_EXL3 ? (uint32_t)EXL3_CODEBOOK_MUL1 :
 	       format == WEIGHT_FORMAT_EXL3_A4NX ?
 					      (uint32_t)EXL3_CODEBOOK_A4NX :
-	       format == WEIGHT_FORMAT_EXL3_FITQ ?
+	       format == WEIGHT_FORMAT_EXL3_FITQ ||
+			       format == WEIGHT_FORMAT_EXL3_FITQ_H1024 ?
 					      (uint32_t)EXL3_CODEBOOK_FITQ :
 					      (uint32_t)EXL3_CODEBOOKS;
 }
@@ -240,6 +245,23 @@ static inline enum weight_format_code exl3_format_of_codebook(uint32_t codebook)
 	       codebook == EXL3_CODEBOOK_A4NX ? WEIGHT_FORMAT_EXL3_A4NX :
 	       codebook == EXL3_CODEBOOK_FITQ ? WEIGHT_FORMAT_EXL3_FITQ :
 						WEIGHT_FORMAT_NONE;
+}
+/* A format's input rotation where it is not the H128 of every trellis (else 0), and the format of a codebook at an
+ * input rotation (0: exl3_format_of_codebook's) */
+static inline uint32_t exl3_rotation_of_format(enum weight_format_code format)
+{
+	return format == WEIGHT_FORMAT_EXL3_FITQ_H1024 ?
+		       EXL3_FITQ_WIDE_ROTATION :
+		       0u;
+}
+static inline enum weight_format_code
+exl3_format_of_rotation(uint32_t codebook, uint32_t input_rotation)
+{
+	return input_rotation == 0u ? exl3_format_of_codebook(codebook) :
+	       codebook == EXL3_CODEBOOK_FITQ &&
+			       input_rotation == EXL3_FITQ_WIDE_ROTATION ?
+				      WEIGHT_FORMAT_EXL3_FITQ_H1024 :
+				      WEIGHT_FORMAT_NONE;
 }
 #endif
 

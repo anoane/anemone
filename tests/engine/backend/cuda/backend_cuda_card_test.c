@@ -1023,6 +1023,56 @@ static void test_driver_faults(uint32_t card_index)
 
 #endif
 
+/* A second queue of the card (lane_open): the card's own arena behind tickets of its own, so each side digests what the
+ * other uploaded; on an elastic arena also what the card backs after its lane opened. A card has one, a lane none. */
+static void test_card_lane(uint32_t card_index, bool is_elastic)
+{
+	const uint64_t growing[1][BACKEND_EXTENT_WORDS] = {
+		{ ARENA_BYTE_COUNT - PIECE_BYTE_COUNT, ARENA_BYTE_COUNT }
+	};
+	const uint32_t last = PIECE_COUNT - 1u;
+	uint64_t granule = 0;
+	struct device_card *card = NULL, *lane = NULL, *none = NULL;
+	expect_status(is_elastic ? backend->card_open_elastic(
+					   card_index, ARENA_BYTE_COUNT,
+					   growing, 1, &granule, &card) :
+				   backend->card_open(card_index,
+						      ARENA_BYTE_COUNT, &card),
+		      STATUS_OK, "a card opens for its lane");
+	if (card == NULL)
+		return;
+	expect_status(backend->lane_open(card, &lane), STATUS_OK,
+		      "the card's lane opens");
+	expect_status(backend->lane_open(card, &none), STATUS_INVALID_ARGUMENT,
+		      "a second lane of the card");
+	if (lane != NULL) {
+		expect_status(backend->lane_open(lane, &none),
+			      STATUS_INVALID_ARGUMENT, "a lane of a lane");
+		if (is_elastic)
+			expect_status(backend->arena_hold(
+					      card, growing[0][0] / granule,
+					      PIECE_BYTE_COUNT / granule),
+				      STATUS_OK,
+				      "the card backs its growing extent");
+		upload_piece(card, 0, FIRST_TICKET);
+		upload_piece(lane, last, FIRST_TICKET);
+		expect_status(backend->upload_wait(card, FIRST_TICKET,
+						   WAIT_LIMIT_NANOSECONDS),
+			      STATUS_OK, "the card's upload ends");
+		expect_status(backend->upload_wait(lane, FIRST_TICKET,
+						   WAIT_LIMIT_NANOSECONDS),
+			      STATUS_OK, "the lane's upload ends");
+		expect(card_digest(lane, 0, PIECE_BYTE_COUNT) ==
+			       piece_digests[0],
+		       "the lane reads what the card uploaded");
+		expect(card_digest(card, growing[0][0], PIECE_BYTE_COUNT) ==
+			       piece_digests[last],
+		       "the card reads what its lane uploaded");
+		backend->card_close(lane, WAIT_LIMIT_NANOSECONDS);
+	}
+	backend->card_close(card, WAIT_LIMIT_NANOSECONDS);
+}
+
 /* Everything a test does with one card. */
 static void test_card(uint32_t card_index)
 {
@@ -1050,6 +1100,8 @@ static void test_card(uint32_t card_index)
 #if CHECKING_HOOKS_ENABLED
     test_driver_faults(card_index);
 #endif
+    test_card_lane(card_index, false);
+    test_card_lane(card_index, true);
     /* nothing was left behind: the card opens, loads and closes a second time */
     card = open_card(card_index);
     if (card != NULL) {

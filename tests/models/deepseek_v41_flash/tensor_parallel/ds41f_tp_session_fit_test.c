@@ -24,12 +24,14 @@
  *     --concurrency=multiple the split's BATCH set's.
  *   - Without arguments, as `make check` runs it: the same on the model's tables (ds41f_test_pack.h) at production's
  *     free memory, where each arena must be its fixed part plus N times its per-session growth, and that growth must
- *     be at least the per-session attention state the plan names; TP4_PRO also with --tp_attention_owner=1, where
- *     each CMP keeps only its attention group's state.
+ *     be at least the per-session attention state the plan names, each pool in --attention_pool_fp4's format; TP4_PRO
+ *     also with --tp_attention_owner=1, where each CMP keeps only its attention group's state, TP4_EXL3 also with
+ *     --attention_pool_fp4=1; and a fit ladder's rung is taken on cards that just hold its rerun (rung_case).
  */
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
@@ -123,6 +125,7 @@ struct card_parts {
 	uint64_t arena, weights_and_slots, arrays, session_state, selections,
 		named, communication, largest_named;
 	const char *largest_name;
+	bool pools_match; /* each source's pool in --attention_pool_fp4's format, an entry a key */
 };
 
 static struct card_parts card_parts_of(uint32_t card)
@@ -136,6 +139,7 @@ static struct card_parts card_parts_of(uint32_t card)
 	const struct ds41f_plan *const view = split_model->views[card];
 	struct card_parts parts = { .arena = planned->arena_byte_count,
 				    .weights_and_slots = UINT64_MAX,
+				    .pools_match = true,
 				    .communication =
 					    stage->communication_byte_count };
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++)
@@ -160,6 +164,13 @@ static struct card_parts card_parts_of(uint32_t card)
 				(uint64_t)view->limits.row_capacity *
 					DS41F_SELECTION_ROW_BYTES :
 				0u;
+		parts.pools_match =
+			parts.pools_match &&
+			view->pool_session_bytes[layer] ==
+				view->key_session_bytes[layer] /
+					DS41F_KEY_BYTES *
+					DS41F_POOL_ENTRY_BYTES(
+						ds41f_attention_pool_fp4);
 		parts.session_state +=
 			(planned->ring_offset[layer] != PROGRAM_NOWHERE ?
 				 DS41F_RING_SESSION_BYTES :
@@ -342,7 +353,9 @@ static bool fit_report(const char *label, uint32_t split_cards)
 					0u;
 			const bool linear_enough = arena + slack >= linear &&
 						   arena <= linear + slack &&
-						   growth >= one->session_state;
+						   growth >=
+							   one->session_state &&
+						   one->pools_match;
 			if (!linear_enough)
 				(void)printf("CARD %" PRIu32 " at %" PRIu32
 					     " sessions: arena %" PRIu64
@@ -468,57 +481,149 @@ static bool free_memory_parse(const char *text)
 	return false;
 }
 
-/* The model's tables at production's free memory, in a child per split (pristine cli state); knob, when not
- * NULL, beside the serve. */
+/* A split's serve on the model's tables at production's free memory, parsed and opened as the cli does; knobs (NULL
+ * ends them) beside the serve. One call a process: the cli's state is the process's. */
+static bool tables_open(const char *placement, const char *const *knobs,
+			uint32_t split_cards, bool pro,
+			enum ds41f_test_model_v41_change_kind kind)
+{
+	static char words[FIT_FIXED_WORDS + FIT_MOST_KNOBS][FIT_OPTION_BYTES];
+	static char *arguments[FIT_FIXED_WORDS + FIT_MOST_KNOBS];
+	static struct axis_arguments_record expanded;
+	const char *const head[] = { "anemone", "serve", placement },
+			  *const tail[] = { "tables", "weights" };
+	int count = 0;
+	for (uint32_t word = 0; word < FIT_HEAD_WORDS; word++)
+		(void)snprintf(words[count++], FIT_OPTION_BYTES, "%s",
+			       head[word]);
+	for (; *knobs != NULL && count < (int)(FIT_HEAD_WORDS + FIT_MOST_KNOBS);
+	     knobs++)
+		(void)snprintf(words[count++], FIT_OPTION_BYTES, "%s", *knobs);
+	for (uint32_t word = 0; word < sizeof(tail) / sizeof(tail[0]); word++)
+		(void)snprintf(words[count++], FIT_OPTION_BYTES, "%s",
+			       tail[word]);
+	for (int word = 0; word < count; word++)
+		arguments[word] = words[word];
+	served_arguments = &expanded;
+	pro_last = pro;
+	for (uint32_t card = 0; card < split_cards; card++)
+		free_bytes_of_card[card] =
+			(uint64_t)(pro && card + 1u == split_cards ?
+					   FIT_PRO_FREE_MIB :
+					   FIT_CMP_FREE_MIB) *
+			BYTES_PER_MIB;
+	const struct ds41f_test_model_v41_change change = { .kind = kind };
+	const bool opened = axis_expand(count, arguments, &expanded) &&
+			    parse_arguments(expanded.count, expanded.values) &&
+			    ds41f_test_model_v41_draft_pack_open(
+				    change, &pack) == STATUS_OK;
+	card_count = split_cards; /* after the parse, which clears it */
+	return opened;
+}
+
+static bool child_passed(pid_t child)
+{
+	int status = 0;
+	return child > 0 && waitpid(child, &status, 0) == child &&
+	       WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* The tables' report, in a child per split (pristine cli state); knob, when not NULL, beside the serve. */
 static bool tables_case(const char *placement, const char *knob,
 			uint32_t split_cards, bool pro,
 			enum ds41f_test_model_v41_change_kind kind)
 {
+	const char *const knobs[] = { knob, NULL };
 	const pid_t child = fork();
+	if (child == 0)
+		_exit(tables_open(placement, knobs, split_cards, pro, kind) &&
+				      fit_report(placement, split_cards) ?
+			      0 :
+			      1);
+	return child_passed(child);
+}
+
+/* A rung's trial is the plan its rerun makes: cards that hold two sessions of the serve with the rung's words given,
+ * and not a byte more, are cards on which the plain serve's fit ladder takes that rung for two (its --wide_rows also
+ * narrows the defaults that follow the width, as --prefill_tail_rows). */
+static bool rung_case(const char *placement, const char *const *rung_knobs,
+		      uint32_t split_cards,
+		      enum ds41f_test_model_v41_change_kind kind)
+{
+	uint64_t *const arenas =
+		mmap(NULL, BACKEND_MAXIMUM_CARDS * sizeof(*arenas),
+		     PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (arenas == MAP_FAILED)
+		return false;
+	const char *const plain[] = { NULL };
+	pid_t child = fork();
 	if (child == 0) {
-		char program[] = "anemone", serve[] = "serve",
-		     option[FIT_OPTION_BYTES], knob_word[FIT_OPTION_BYTES],
-		     tables[] = "tables", weights[] = "weights";
-		(void)snprintf(option, sizeof(option), "%s", placement);
-		(void)snprintf(knob_word, sizeof(knob_word), "%s",
-			       knob != NULL ? knob : "");
-		char *arguments[FIT_FIXED_WORDS + 1] = { program, serve,
-							 option };
-		int count = FIT_HEAD_WORDS;
-		if (knob != NULL) /* the knob before the tables and pack */
-			arguments[count++] = knob_word;
-		arguments[count++] = tables;
-		arguments[count++] = weights;
-		struct axis_arguments_record expanded = { 0 };
-		served_arguments = &expanded;
-		pro_last = pro;
-		card_count = split_cards;
+		struct card_parts parts[BACKEND_MAXIMUM_CARDS] = { 0 };
+		bool made = tables_open(placement, rung_knobs, split_cards,
+					false, kind);
+		uint32_t *const homes =
+			made ? calloc(pack_header_of(pack)->unit_count,
+				      sizeof(*homes)) :
+			       NULL;
+		made = homes != NULL &&
+		       parts_at(FIT_TWO_SESSIONS, homes, parts);
+		for (uint32_t card = 0; made && card < card_count; card++)
+			arenas[card] = parts[card].arena;
+		_exit(made ? 0 : 1);
+	}
+	bool passed = child_passed(child);
+	child = fork();
+	if (child == 0) {
+		bool held =
+			tables_open(placement, plain, split_cards, false, kind);
+		const uint64_t kept =
+			(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
 		for (uint32_t card = 0; card < split_cards; card++)
 			free_bytes_of_card[card] =
-				(uint64_t)(pro && card + 1u == split_cards ?
-						   FIT_PRO_FREE_MIB :
-						   FIT_CMP_FREE_MIB) *
-				BYTES_PER_MIB;
-		const struct ds41f_test_model_v41_change change = {
-			.kind = kind
-		};
-		const bool passed =
-			axis_expand(count, arguments, &expanded) &&
-			parse_arguments(expanded.count, expanded.values) &&
-			ds41f_test_model_v41_draft_pack_open(change, &pack) ==
-				STATUS_OK &&
-			fit_report(placement, split_cards);
-		_exit(passed ? 0 : 1);
+				arenas[card] + fit_reserved_bytes() + kept;
+		cards_describe(free_bytes_of_card);
+		uint32_t *const homes =
+			held ? calloc(pack_header_of(pack)->unit_count,
+				      sizeof(*homes)) :
+			       NULL;
+		const struct program_limits limits = options_limits();
+		const char *rung =
+			homes != NULL ?
+				fit_rung_held(&limits, kept, homes,
+					      served_arguments->explicit_count,
+					      served_arguments->explicit_values,
+					      NULL, FIT_TWO_SESSIONS) :
+				NULL;
+		held = rung != NULL;
+		(void)printf("RUNG %s: ", placement);
+		for (const char *word = held ? rung : "none"; *word != '\0';
+		     word++)
+			(void)putchar(*word == '\n' ? ' ' : *word);
+		(void)putchar('\n');
+		(void)fflush(stdout);
+		for (; held && *rung_knobs != NULL; rung_knobs++) {
+			const size_t bytes = strlen(*rung_knobs);
+			held = strncmp(rung, *rung_knobs, bytes) == 0 &&
+			       (rung[bytes] == '\n' || rung[bytes] == '\0');
+			rung += held && rung[bytes] == '\n' ? bytes + 1u :
+							      bytes;
+		}
+		_exit(held ? 0 : 1);
 	}
-	int status = 0;
-	return child > 0 && waitpid(child, &status, 0) == child &&
-	       WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	passed = child_passed(child) && passed;
+	(void)munmap(arenas, BACKEND_MAXIMUM_CARDS * sizeof(*arenas));
+	return passed;
 }
 
 int main(int argument_count, char **arguments)
 {
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argument_count == 1) {
+		/* TP4_FITQ's first narrower rung (ds41f_splits.c) */
+		const char *const narrower_rung[] = {
+			"--exl3_expert_rotation=3", "--wide_rows=1024",
+			"--tp_router_gather_rows=512", NULL
+		};
 		const bool passed =
 			tables_case("--placement=tp4_pro", NULL,
 				    DS41F_TP2_PROGRAM_CARDS, true,
@@ -529,7 +634,13 @@ int main(int argument_count, char **arguments)
 				    DS41F_TEST_MODEL_V41_CHANGE_NONE) &&
 			tables_case("--placement=tp4_exl3", NULL,
 				    DS41F_TP4_RANKS, false,
-				    DS41F_TEST_MODEL_V41_CHANGE_EXL3);
+				    DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
+			tables_case("--placement=tp4_exl3",
+				    "--attention_pool_fp4=1", DS41F_TP4_RANKS,
+				    false, DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
+			rung_case("--placement=tp4_fitq", narrower_rung,
+				  DS41F_TP4_RANKS,
+				  DS41F_TEST_MODEL_V41_CHANGE_EXL3);
 		(void)printf("ds41f_tp_session_fit_test %s\n",
 			     passed ? "passed" : "FAILED");
 		return passed ? EXIT_SUCCESS : EXIT_FAILURE;

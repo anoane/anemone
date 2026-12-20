@@ -82,9 +82,21 @@ static const char *const root_names[ROOT_MEMBERS] = {
 	"experts",	  "widths",    "widths_summary",
 	"quality",	  "codebooks", "original_layers"
 };
-/* a codebook's word in codebooks (the converter's), by enum exl3_codebook */
-static const char *const codebook_words[EXL3_CODEBOOKS] = { "mul1", "a4nx",
-							    "fitq" };
+/* the words of codebooks (the converter's), each a weight format's: a codebook and its input rotation */
+enum { CODEBOOK_WORDS = 4 };
+static const struct codebook_word {
+	enum weight_format_code format;
+	const char *name;
+} codebook_words[CODEBOOK_WORDS] = { { WEIGHT_FORMAT_EXL3, "mul1" },
+				     { WEIGHT_FORMAT_EXL3_A4NX, "a4nx" },
+				     { WEIGHT_FORMAT_EXL3_FITQ, "fitq" },
+				     { WEIGHT_FORMAT_EXL3_FITQ_H1024,
+				       "fitq_h1024" } };
+/* a weight format's bit in the formats a layer's matrices of one kind hold */
+static uint32_t format_bit(enum weight_format_code weight_format)
+{
+	return 1u << (uint32_t)weight_format;
+}
 /* a split's own codebook: the one its maps hold (an R&D split's, whose measured quality its help states), and the
  * GPU splits that serve it */
 struct split_codebook {
@@ -451,12 +463,12 @@ static bool counts_equal(struct reading *reading, const char *field,
 }
 
 /* The pack's routed matrices of one layer and kind, by bits_x2: each must be an EXL3 matrix (mul1, A4NX, FITQ) of the
- * kind's shape; *codebooks_out gets a bit (1 << enum exl3_codebook) for each codebook they hold */
+ * kind's shape; *formats_out gets a bit (1 << enum weight_format_code) for each format they hold */
 static bool pack_widths(struct reading *reading, const struct pack_record *pack,
 			const struct exl3_descriptor_model *model,
 			const struct exl3_descriptor_matrix *matrix,
 			uint32_t layer, uint64_t counts[WIDTH_SLOTS],
-			uint32_t *codebooks_out)
+			uint32_t *formats_out)
 {
 	const struct pack_tensor *const tensors = pack_tensors_of(pack);
 	for (uint32_t expert = 0; expert < model->experts_per_layer; expert++) {
@@ -485,9 +497,8 @@ static bool pack_widths(struct reading *reading, const struct pack_record *pack,
 				", %" PRIu32 ")",
 				name, matrix->outputs, matrix->inputs);
 		counts[bits_x2]++;
-		*codebooks_out |=
-			1u << exl3_codebook_of_format(
-				(enum weight_format_code)tensor->weight_format);
+		*formats_out |= format_bit(
+			(enum weight_format_code)tensor->weight_format);
 	}
 	return true;
 }
@@ -515,7 +526,7 @@ static bool codebooks_hold(struct reading *reading, struct json_value codebooks,
 	if (codebooks.text == NULL) {
 		for (uint32_t kind = 0; kind < EXL3_DESCRIPTOR_MATRIX_KINDS;
 		     kind++)
-			if (held[kind] != 1u << (uint32_t)EXL3_CODEBOOK_MUL1)
+			if (held[kind] != format_bit(WEIGHT_FORMAT_EXL3))
 				return refuse(
 					reading, STATUS_UNSUPPORTED,
 					"widths.%s.%s: the pack holds matrices of another codebook than mul1, "
@@ -532,22 +543,22 @@ static bool codebooks_hold(struct reading *reading, struct json_value codebooks,
 			field, kinds, EXL3_DESCRIPTOR_MATRIX_KINDS, words))
 		return false;
 	for (uint32_t kind = 0; kind < EXL3_DESCRIPTOR_MATRIX_KINDS; kind++) {
-		uint32_t codebook = 0;
-		while (codebook < EXL3_CODEBOOKS &&
-		       held[kind] != 1u << codebook)
-			codebook++;
-		if (codebook == EXL3_CODEBOOKS)
+		uint32_t word = 0;
+		while (word < CODEBOOK_WORDS &&
+		       held[kind] != format_bit(codebook_words[word].format))
+			word++;
+		if (word == CODEBOOK_WORDS)
 			return refuse(
 				reading, STATUS_UNSUPPORTED,
 				"%s.%s: the pack's matrices of one (layer, kind) hold more than one codebook",
 				field, kinds[kind]);
 		if (!json_string_is(&reading->scratch, words[kind],
-				    codebook_words[codebook]))
+				    codebook_words[word].name))
 			return refuse(reading, STATUS_INVALID_ARGUMENT,
 				      "%s.%s is %.*s, the pack's \"%s\"", field,
 				      kinds[kind], shown_bytes(words[kind]),
 				      shown(words[kind]),
-				      codebook_words[codebook]);
+				      codebook_words[word].name);
 	}
 	return true;
 }
@@ -594,7 +605,7 @@ static bool widths_hold(struct reading *reading, struct json_value widths,
 			{ NULL, 0, 0 }
 		};
 		uint64_t in_layer[WIDTH_SLOTS] = { 0 };
-		uint32_t held_codebooks[EXL3_DESCRIPTOR_MATRIX_KINDS] = { 0 };
+		uint32_t held_formats[EXL3_DESCRIPTOR_MATRIX_KINDS] = { 0 };
 		if (!members_of(reading, value, field, kinds,
 				EXL3_DESCRIPTOR_MATRIX_KINDS, counted))
 			return false;
@@ -609,25 +620,30 @@ static bool widths_hold(struct reading *reading, struct json_value widths,
 			    !pack_widths(reading, pack, model,
 					 &model->matrices[kind],
 					 (uint32_t)layer, held,
-					 &held_codebooks[kind]) ||
+					 &held_formats[kind]) ||
 			    !counts_equal(reading, kind_field, given, held,
 					  "the pack holds"))
 				return false;
 			for (uint32_t slot = 0; slot < WIDTH_SLOTS; slot++) {
 				in_layer[slot] += held[slot];
-				for (uint32_t codebook = 0;
-				     codebook < EXL3_CODEBOOKS; codebook++)
-					codebook_matrices[codebook] +=
-						held_codebooks[kind] ==
-								1u << codebook ?
+				for (uint32_t word = 0; word < CODEBOOK_WORDS;
+				     word++) {
+					const enum weight_format_code format =
+						codebook_words[word].format;
+					codebook_matrices[exl3_codebook_of_format(
+						format)] +=
+						held_formats[kind] ==
+								format_bit(
+									format) ?
 							held[slot] :
 							0u;
+				}
 			}
 		}
 		char layer_key[FIELD_BYTES];
 		(void)snprintf(layer_key, sizeof(layer_key), "%" PRIu64, layer);
 		if (!codebooks_hold(reading, codebooks, kinds, layer_key,
-				    held_codebooks))
+				    held_formats))
 			return false;
 		uint32_t layer_width = MIXED_SLOT, layer_widths = 0;
 		for (uint32_t slot = NARROWEST_BITS_X2; slot < WIDTH_SLOTS;

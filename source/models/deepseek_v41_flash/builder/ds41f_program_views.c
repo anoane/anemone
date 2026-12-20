@@ -515,6 +515,10 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 				b->backend, opened, arithmetic_class,
 				&b->expert)) :
 			status;
+	/* head_screen: the target's head, with a draft or without */
+	if (card == b->plan->result_card && b->plan->head_screen != 0)
+		status = DS41F_THEN(ds41f_head_screen_kernels_prepare(
+			b->backend, opened, &b->head_screen));
 	if (status == DS41F_OK &&
 	    (card == b->plan->result_card || b->draft_layers) &&
 	    b->plan->limits.draft_positions != 0) {
@@ -544,6 +548,10 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		status = DS41F_THEN(ds41f_draft_kernels_prepare(
 			b->backend, opened, native_class, &b->hyper, &b->router,
 			&b->state, &b->draft_core, &b->draft));
+		status = b->plan->draft_codes != 0 ?
+				 DS41F_THEN(ds41f_draft_head_kernels_prepare(
+					 b->backend, opened, &b->draft_head)) :
+				 status;
 		b->draft_carry_kernel = BACKEND_NO_KERNEL;
 		const bool carries = b->tp_description != NULL &&
 				     native_class == ARITHMETIC_CLASS_SM_80 &&

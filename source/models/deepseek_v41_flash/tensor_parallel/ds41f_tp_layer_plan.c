@@ -165,7 +165,7 @@ result_status ds41f_tp2_layer_choices_create(
 	status = status == STATUS_OK ? ds41f_limits_check(limits) : status;
 	if (status == STATUS_OK && ds41f_attention_pool_fp4 != 0) {
 		LOG_ERROR(
-			"%s: --attention_pool_fp4=1 on a TP split, which keeps FP16 pool entries (PP5 alone)",
+			"%s: --attention_pool_fp4=1 on a TP2 layer, which keeps FP16 pool entries",
 			"the TP2 layer plans");
 		status = STATUS_UNSUPPORTED;
 	}

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Linux CPU functional tests of real engine validation and crash-safe persistence."""
+"""Linux CPU functional tests of real engine validation and crash-safe persistence.
+
+ANEMONE_STORAGE_ENGINE names the executable. The fixtures lie under TMPDIR, which must be a folder of an internal SSD:
+on another device (a tmpfs, a container's overlay, a network or USB disk) the engine keeps no replicas, so the class is
+skipped with that reason. The case of a pack on a second disk needs ANEMONE_STORAGE_STALE_FIXTURE, such a pack's path.
+"""
 import copy
 import json
 import os
@@ -18,9 +23,18 @@ import contextlib
 import manager
 
 ENGINE = os.environ['ANEMONE_STORAGE_ENGINE']
+FLOOR_PERCENT = 0  # the fixtures' few bytes are admitted however full the disk is
 
 
 class StorageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.gettempdir()
+        found = manager.copy_room(folder, 0, floor_percent=FLOOR_PERCENT)
+        if not found.get('admitted'):
+            raise unittest.SkipTest('%s holds no replica (%s): set TMPDIR to a folder of an internal SSD' %
+                                    (folder, found.get('reason')))
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='anemone-storage-test-')
         self.root = Path(self.temporary.name)
@@ -32,6 +46,10 @@ class StorageTests(unittest.TestCase):
         self.source.write_bytes(self.data)
         self.replica = self.root / 'replica.anemone'
         self.replica.write_bytes(self.data)
+        # What the engine's runtime says before a copy: the window is ours, and nobody asked for a quiet CPU
+        window = mock.patch.dict(os.environ, ENGRAM_OWNER_WINDOW='1', ANEMONE_STORAGE_QUIET_DIRECTORY=str(self.root))
+        window.start()
+        self.addCleanup(window.stop)
         self.manifest_path = self.root / 'manifest.json'
         self.manifest = dict(schema=1, source=str(self.source), pack_id='0000000000000001', bytes=len(self.data),
                              chunk_bytes=4096, chunks=[manager.digest(self.data[i:i + 4096])
@@ -39,7 +57,7 @@ class StorageTests(unittest.TestCase):
         manager.atomic_json(self.manifest_path, self.manifest)
         self.hardware = manager.hardware(self.root)
         self.key = self.hardware['key']
-        self.profile = dict(schema=manager.SCHEMA, replica_policy=dict(external=0, floor_percent=20), enabled=1, created_unix=int(time.time()), source=str(self.source),
+        self.profile = dict(schema=manager.SCHEMA, replica_policy=dict(external=0, floor_percent=FLOOR_PERCENT), enabled=1, created_unix=int(time.time()), source=str(self.source),
                             manifest=str(self.manifest_path), manifest_sha256=manager.digest(self.manifest_path.read_bytes()),
                             devices=[dict(path=str(self.replica), key=self.key, load_weight=3, engram_weight=7)],
                             turbo_load=dict(enabled=1, threads=1, mechanism='direct_pread'),
@@ -288,9 +306,9 @@ class StorageTests(unittest.TestCase):
         self.manifest_path.unlink()
         self.check(reason='manifest_missing_or_digest_mismatch', status=1)
 
+    @unittest.skipUnless(os.environ.get('ANEMONE_STORAGE_STALE_FIXTURE'), 'needs a pack on a second disk')
     def test_stale_replica_degrades_to_verified_device(self):
-        path = os.environ.get('ANEMONE_STORAGE_STALE_FIXTURE')
-        self.assertIsNotNone(path, 'point to an existing pack on a second physical device')
+        path = os.environ['ANEMONE_STORAGE_STALE_FIXTURE']
         second = manager.hardware(Path(path).parent)
         self.assertNotEqual(second['key'], self.key)
         self.profile['devices'].append(dict(path=path, key=second['key'], load_weight=1, engram_weight=2))
@@ -323,16 +341,16 @@ class StorageTests(unittest.TestCase):
         partial = target.with_name(target.name + '.partial')
         partial.write_bytes(self.data[:4096] + bytes(len(self.data) - 4096))
         receipt = directory / 'receipt.json'
-        manager.copy_replica(self.manifest_path, target, receipt, self.key)
+        manager.copy_replica(self.manifest_path, target, receipt, self.key, floor_percent=FLOOR_PERCENT)
         self.assertEqual(target.read_bytes(), self.data)
-        manager.copy_replica(self.manifest_path, target, receipt, self.key)
+        manager.copy_replica(self.manifest_path, target, receipt, self.key, floor_percent=FLOOR_PERCENT)
         self.assertTrue(manager.read_json(receipt)['complete'])
         target.chmod(0o400)
-        manager.copy_replica(self.manifest_path, target, receipt, self.key)
+        manager.copy_replica(self.manifest_path, target, receipt, self.key, floor_percent=FLOOR_PERCENT)
         self.assertEqual(target.read_bytes(), self.data)
         target.chmod(0o600)
         target.write_bytes(bytes(len(self.data)))
-        result = manager.copy_replica(self.manifest_path, target, receipt, self.key)
+        result = manager.copy_replica(self.manifest_path, target, receipt, self.key, floor_percent=FLOOR_PERCENT)
         self.assertFalse(result['complete'])
         self.assertEqual(result['reason'], 'finalized_replica_unverified')
         self.assertEqual(target.read_bytes(), bytes(len(self.data)))
@@ -400,7 +418,8 @@ class StorageTests(unittest.TestCase):
         accepted = dict(self.hardware, admitted=True, reason='eligible')
         refused = dict(self.hardware, admitted=False, reason='insufficient_space')
         with mock.patch.object(manager, 'copy_room', side_effect=[accepted, refused]) as probe:
-            result = manager.copy_replica(self.manifest_path, target, directory / 'receipt.json', self.key)
+            result = manager.copy_replica(self.manifest_path, target, directory / 'receipt.json', self.key,
+                                          floor_percent=FLOOR_PERCENT)
         self.assertEqual(probe.call_count, 2)
         self.assertFalse(result['complete'])
         self.assertFalse(target.exists())
@@ -538,7 +557,8 @@ class StorageTests(unittest.TestCase):
         directory.mkdir()
         target = directory / 'unsupported.anemone'
         with mock.patch.object(os, 'posix_fallocate', side_effect=OSError(errno.EOPNOTSUPP, 'unsupported')):
-            result = manager.copy_replica(self.manifest_path, target, directory / 'receipt.json', self.key)
+            result = manager.copy_replica(self.manifest_path, target, directory / 'receipt.json', self.key,
+                                          floor_percent=FLOOR_PERCENT)
         self.assertFalse(result['complete'])
         self.assertEqual(result['reason'], 'copy_io_error')
         self.assertFalse(target.exists())

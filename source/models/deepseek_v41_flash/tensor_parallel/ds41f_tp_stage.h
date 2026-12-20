@@ -111,18 +111,36 @@
 #define DS41F_TP_BATCH_GRAPH_BYTES(row_capacity) \
 	((uint64_t)(row_capacity) * DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW)
 /* An elastic fit's thin step graphs on a card (--session_pool=elastic, --step_graphs=1; ds41f_tp_model.c): the
- * pool's budget is what the graphs leave, so the fit keeps them. TP4_FITQ thin serves' "step graphs: card free MiB"
- * lines (13-14 Dec 2026): 116-130 MiB a card at 512 rows (4 and 7 x 256K), 268-312 at 1,024 (3 x 128K to 6 x 1M:
- * they grow with the sessions too), 790-794 at 2,048 (1 x 256K, the cards that held them all): 320 KiB a row to 1,024
- * rows and 400 above, rounded up; TP4_EXL3 thin takes the same until measured */
-#define DS41F_TP_THIN_GRAPH_NARROW_ROWS 1024u
-#define DS41F_TP_THIN_GRAPH_NARROW_BYTES_PER_ROW (320ull << 10u)
-#define DS41F_TP_THIN_GRAPH_WIDE_BYTES_PER_ROW (400ull << 10u)
-#define DS41F_TP_THIN_GRAPH_BYTES(row_capacity)               \
-	((uint64_t)(row_capacity) *                           \
-	 ((row_capacity) <= DS41F_TP_THIN_GRAPH_NARROW_ROWS ? \
-		  DS41F_TP_THIN_GRAPH_NARROW_BYTES_PER_ROW :  \
-		  DS41F_TP_THIN_GRAPH_WIDE_BYTES_PER_ROW))
+ * pool's budget is what the graphs leave, so the fit keeps them. They grow with the rows, a little with the sessions,
+ * and with the context (a scan's scores fill DS41F_INDEX_SPAN_BYTES in fewer rows, so a chunk takes more scan
+ * launches), not with the experts' rotation (the same launches). The most a TP4_FITQ thin serve's "step graphs: card
+ * free MiB" line took on a card (13-20 Dec 2026), and the bytes kept for it:
+ *   512 rows: 130 MiB at 256K of context, 152 at 1M                               320 KiB a row, 160 MiB
+ *   1,024 rows: 268 at 128K                                                       320 KiB a row, 320 MiB
+ *   1,024 rows above 256K: 314 at 1M (2 sessions, rotation 0), 340 (4 and 11,
+ *     rotation 2); rotation 3 not measured                                        360 KiB a row, 360 MiB
+ *   2,048 rows: 804 at 256K (5 sessions)                                          404 KiB a row, 808 MiB
+ *   2,048 rows above 256K: 940 at 1M (4 sessions)                                 472 KiB a row, 944 MiB
+ * TP4_EXL3 thin takes the same until measured */
+#define DS41F_TP_THIN_GRAPH_FEW_ROWS 512u
+#define DS41F_TP_THIN_GRAPH_SOME_ROWS 1024u
+#define DS41F_TP_THIN_GRAPH_SHORT_CONTEXT 262144u
+#define DS41F_TP_THIN_GRAPH_ROW_BYTES (320ull << 10u)
+#define DS41F_TP_THIN_GRAPH_SOME_LONG_ROW_BYTES (360ull << 10u)
+#define DS41F_TP_THIN_GRAPH_WIDE_ROW_BYTES (404ull << 10u)
+#define DS41F_TP_THIN_GRAPH_WIDE_LONG_ROW_BYTES (472ull << 10u)
+static inline uint64_t ds41f_tp_thin_graph_bytes(uint64_t row_capacity,
+						 uint64_t context_tokens)
+{
+	const bool is_long = context_tokens > DS41F_TP_THIN_GRAPH_SHORT_CONTEXT;
+	return row_capacity *
+	       (row_capacity > DS41F_TP_THIN_GRAPH_SOME_ROWS ?
+			(is_long ? DS41F_TP_THIN_GRAPH_WIDE_LONG_ROW_BYTES :
+				   DS41F_TP_THIN_GRAPH_WIDE_ROW_BYTES) :
+		is_long && row_capacity > DS41F_TP_THIN_GRAPH_FEW_ROWS ?
+			DS41F_TP_THIN_GRAPH_SOME_LONG_ROW_BYTES :
+			DS41F_TP_THIN_GRAPH_ROW_BYTES);
+}
 
 /* Whole source/index groups stay together. The unsharded native tail owns later layers. */
 static inline uint32_t ds41f_tp4_attention_owner(uint32_t layer)
@@ -204,7 +222,8 @@ struct ds41f_tp2_stage_description {
 				    LAUNCH_*; same launches); 2 a BATCH step's too; 0 one chain */
 	uint32_t exl3_tc_product_blocks; /* decode TC product grid: 0 keeps the measured geometry */
 	uint32_t exl3_expert_rotation; /* default 0, with exl3_tc_moe: each target layer's rank holds an expert's chunk
-					  by ds41f_exl3_tc_chunk_of (1 four-way, 2 three-way; the moe geometry) */
+					  by ds41f_exl3_tc_expert_chunk (1 four-way, 2 three-way, 3 three-way by
+					  layer; the moe geometry) */
 	uint32_t wide_exchange; /* the BF16 recipe's ordered push of a piece of more than 8 rows by tp_exchange.h's wide
 				   form (DS41F_TP_EXCHANGE_PUSH: four launches, the payload and sums by many CTAs;
 				   _OWNER_SUMS: each rank sums its shard, half the bytes; _OWNER_RINGS: also the FFN
@@ -259,6 +278,8 @@ struct ds41f_tp2_stage_description {
 	   the batched draft of every verifier, its slabs' sums by the ring, its own round table and batched draft
 	   area */
 	bool draft_layers;
+	/* a decode lane's stage (ds41f_tp2_stage_lane_create): its sites share one channel as a wide stage's do */
+	bool lane;
 	bool batch; /* default off, exl3_all_targets or original_batch: BATCH programs and slab result areas */
 	bool batch_draft_rows; /* default off, with batch (draft shards: and batch_wide_head): the verifiers'
 				  drafts as one draft of their rows in slabs (one weight pass a slab), not a walk a
@@ -415,6 +436,13 @@ struct ds41f_tp2_stage_description {
 	 * form call and a 64-row one no tail call (the same launches, the same bits); off: exl3_tc_workspace of
 	 * tail_rows */
 	bool tail_overlay;
+	/* --tp_compact_scratch (default on TP4_FITQ), a stage of more than 8 rows: scratch no two launches need at once
+	 * shares its bytes, the same launches and the same bits. The prefill form's workspace and a tail program's lie
+	 * over the attention core's arrays (heads, queries, output and scores: a card's attention and its routed
+	 * experts follow each other on its one chain; split_overlap's side runs are the sublayer sums, which read
+	 * neither), and a shared channel's region has one slot for both parities and, for the BF16 wire, BF16 inboxes
+	 * (ordered_push.h). Off: each its own, the regions two slots of FP32 inboxes */
+	bool compact_scratch;
 	/* with tail_rows (--prefill_tail_sets): a tail program's trunk products take one _64-form launch over all its
 	 * 64-row groups (row sets: kernel_trunk_mma.cu; each group a one-group launch's bits) and one reduce over all
 	 * its rows, their partials in trunk_mma_set_partials; off: a launch (and a reduce) a group */
@@ -666,5 +694,16 @@ ds41f_tp2_stage_plan_create(const struct pack_record *pack,
 			  const struct ds41f_tp2_stage_description *description,
 			  struct ds41f_tp2_stage_plan **plan_out);
 void ds41f_tp2_stage_plan_destroy(struct ds41f_tp2_stage_plan *plan);
+
+/* The decode lane (ds41f_plan.h's ds41f_plan_lane_create, on a TP split): thin steps whose arrays, channels, ring
+ * banks, sampler areas and workspaces lie apart from the stage's, so that its group exchanges meet while a chunk's do.
+ * _room, once behind a stage's creation: the stage's arena grows by the lane's areas, its last. _create: the lane's
+ * stage over them, with the stage's weights and session states and whatever the load found of its layers; no jobs. The
+ * caller's, for ds41f_tp2_stage_plan_destroy. A BATCH or attention_owner stage has none: UNSUPPORTED. */
+MUST_CHECK result_status
+ds41f_tp2_stage_lane_room(struct ds41f_tp2_stage_plan *stage);
+MUST_CHECK result_status
+ds41f_tp2_stage_lane_create(const struct ds41f_tp2_stage_plan *stage,
+			    struct ds41f_tp2_stage_plan **lane_out);
 
 #endif

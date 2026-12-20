@@ -38,6 +38,9 @@
  *     back to its rows of the step (a visit that read another step's rows faults); no front. 0, the default: the one
  *     card. test_serving_set_fault_position: the model faults on a row at that position (UINT32_MAX: none; an open
  *     resets it), so the card fails and the step with it.
+ *   - test_serving_set_lane, before an open of the function model with a pipeline: a decode lane (step.h's
+ *     step_lane_attach, most_beside its steps beside a prompt's) on a second queue a card, its step, sessions, results
+ *     and echoes in areas of their own, the sessions' states the card's. 0, the default: none. No trace with it.
  */
 #ifndef TEST_SERVING_FIXTURE_H
 #define TEST_SERVING_FIXTURE_H
@@ -59,6 +62,8 @@
 	4u /* state bytes a draw of the function model reads */
 #define TEST_SERVING_END_ODDS 64u
 #define TEST_SERVING_MODEL "test-model"
+#define TEST_SERVING_WEIGHTS \
+	0x77656967687473ull /* the model's weights_digest */
 #define TEST_SERVING_REASONING_END_TOKEN 256u
 #define TEST_SERVING_END_TOKEN 257u
 #define TEST_SERVING_REASONING_BEGIN_TOKEN 258u
@@ -77,6 +82,9 @@ bool test_serving_metrics_valid(void);
 /* The model's state on the card: the bytes of slot 0's positions (a snapshot's range, open's context). */
 const unsigned char *test_serving_state(void);
 void test_serving_set_cone(uint32_t cone_rows);
+/* Before an open with a cone, kept until set again: one chunk in flight and margin full rows beyond a prompt's cone
+ * (the engine's prefill_margin), so that a prompt's decoder state begins late; 0, the default: the engine's own. */
+void test_serving_set_cone_margin(uint32_t margin);
 /* Model that reasons until the actual closing control token is consumed, then answers A and EOS. */
 void test_serving_set_reasoning_model(bool enabled);
 /* Exposes sampler settings received by the stand-in card: K with top_k, U without. */
@@ -86,19 +94,30 @@ void test_serving_set_sampling_model(bool enabled);
  * (front_end_seam.h; 0: no speculation) of n-grams of 4 down to 2 tokens. */
 void test_serving_set_engine(uint32_t slot_count, uint32_t depth, uint32_t rows, uint32_t draft_positions);
 /* Before an open: with granule_bytes (not 0), the programs carry one more session range, a growing one (past the other
- * areas, a slot PROGRAM_POOL_LEAST_GROWING_BYTES, 64 KiB a token, never read or written by the model), the backend
+ * areas, a slot PROGRAM_POOL_LEAST_GROWING_BYTES, 64 KiB a token; the function model writes a byte of each row's and
+ * fails where an earlier row's is not there any more; the scripts' never reads or writes it), the backend
  * counts the elastic pool's holds a granule of card 0 (the host memory backs every byte), and the open attaches the
  * pool (step_pool_attach: that granule, budget_bytes, ahead_tokens) before the engine; 0, the default: no pool.
  * Refused (INVALID_ARGUMENT) with the device draft, interleaved, or a context past the state's positions. */
 void test_serving_set_pool(uint64_t granule_bytes, uint64_t budget_bytes,
 			   uint32_t ahead_tokens);
+/* Before an open, kept until set again: the description's pool_growth_tokens (0, the default: no growing reserve). */
+void test_serving_set_pool_growth(uint32_t tokens);
 /* The holds on the granules slot's pool range touches now (a granule it shares with a neighbour counted); 0 without a
  * pool. */
 uint64_t test_serving_pool_holds(uint32_t slot);
+/* The most holds card 0's pool counted at once since the open (every slot's) */
+uint64_t test_serving_pool_peak(void);
 /* Before an open: the model writes each step's drawing rows' session slots into slots, then STEP_NO_SESSION at the
  * step's end, up to capacity entries (NULL: no trace); test_serving_trace_count gives the entries written. */
 void test_serving_set_trace(uint32_t *slots, uint32_t capacity);
 uint32_t test_serving_trace_count(void);
+/* Before an open, kept until set again: the description's weights_digest, TEST_SERVING_WEIGHTS by default. */
+void test_serving_set_weights(uint64_t digest);
+/* Before an open, kept until set again: the description's image_math_identity, 0 (no encoder) by default. */
+void test_serving_set_encoder(uint64_t identity);
+/* Before an open, kept until set again: whether the description has row_logits (the default). */
+void test_serving_set_row_logits(bool given);
 /* Before open: description.ignore_eos, including invalid values for admission controls. */
 void test_serving_set_ignore_eos(uint32_t ignore_eos);
 /* Before open: a device draft on the result card. On the function model it returns exact next proposals, except
@@ -122,8 +141,14 @@ void test_serving_set_session_acceptance(uint32_t level);
 void test_serving_set_start_economic(bool economic);
 /* Before open, kept until set again: the engine's draft_lone_fixed. */
 void test_serving_set_lone_fixed(bool lone_fixed);
+/* Before open, kept until set again: the engine's draft_round_steps. */
+void test_serving_set_round_steps(uint32_t steps);
+/* Before open, kept until set again: the engine's draft_sampled_block. */
+void test_serving_set_sampled_block(uint32_t positions);
 void test_serving_set_device_round_fault(bool wrong_emitted);
 uint64_t test_serving_device_rounds(void);
+/* Of those, the ones whose row asked for a block of its own size (STEP_ROW_DRAFT_POSITIONS). */
+uint64_t test_serving_device_short_rounds(void);
 uint32_t test_serving_device_rejections(void);
 /* Before an open, kept until set again: the function model (with copy_period 0 its hash, else the copy) or the
  * scripts. */
@@ -134,6 +159,7 @@ void test_serving_set_function_end(uint32_t position);
  * the function model's draw reading window bytes of it (the model's are 4,096 and 128). */
 void test_serving_set_ring(uint32_t positions, uint32_t window);
 void test_serving_set_interleaved(uint32_t depth);
+void test_serving_set_lane(uint32_t most_beside);
 void test_serving_set_fault_position(uint32_t position);
 uint64_t test_serving_rows_seen(void);
 uint64_t test_serving_front_rows_seen(void);

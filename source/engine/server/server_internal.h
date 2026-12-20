@@ -82,6 +82,7 @@ struct connection {
 	uint32_t token_count;
 	struct chat_images
 		*images; /* owned until transfer to active, then final TAKEN */
+	struct server_constraint *constraint; /* the same; NULL: none */
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
 	struct cache_namespace cache_namespace;
 	struct cache_fork_hint fork_parent;
@@ -97,10 +98,18 @@ struct connection {
 	uint32_t finished_index; /* FINISHED_CAPACITY until its engine final event */
 };
 
+/* What a JSON answer of one request stays within (struct answer_constraint) and what that borrows. */
+struct server_constraint {
+	struct answer_constraint answer;
+	struct constrained_vocabulary vocabulary;
+	struct json_constraint *schema;
+};
+
 struct active_command {
 	uint32_t *token_ids; /* borrowed by worker until final TAKEN; NULL means free */
 	double metrics_first_seconds, metrics_last_seconds;
 	struct chat_images *images;
+	struct server_constraint *constraint;
 	uint64_t fork_source_generation, fork_destination_generation;
 	struct live_request_record
 		disconnected_live; /* preserved until final TAKEN after its connection closes */
@@ -114,7 +123,6 @@ struct active_command {
 	bool from_spill; /* a load's: its snapshot holds a session the elastic pool took back */
 	struct cache_namespace cache_namespace;
 	uint32_t fork_source_slot;
-	bool budgeted_reasoning;
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
 };
 
@@ -215,6 +223,13 @@ struct http_server {
 	const struct image_processor *image_processor;
 };
 
+/* server_constraint.c's: the constraint of a request that answers in JSON, its schema a span of body; NULL with the
+ * refusal filled where this server holds none or memory is refused. Destroy accepts NULL. */
+MUST_CHECK struct server_constraint *
+server_constraint_create(const struct http_server *server,
+			 const struct chat_request *request, const char *body,
+			 struct chat_refusal *refusal);
+void server_constraint_destroy(struct server_constraint *constraint);
 /* Called only after chat_request_read validated the whole JSON. Reads identity values, never logs them.
  * Failure leaves the connection namespace unchanged and fills a value-free HTTP refusal. */
 uint32_t server_cache_namespace_read(const struct http_server *server,

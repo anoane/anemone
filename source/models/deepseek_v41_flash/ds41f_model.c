@@ -8,6 +8,7 @@
 #include "models/deepseek_v41_flash/checkpoints/ds41f_checkpoint_1017.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/plan/ds41f_state_dump.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_snapshot.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
@@ -85,6 +86,20 @@ MUST_CHECK static result_status table_plan_create(
 static void table_plan_destroy(struct model_plan *plan)
 {
 	ds41f_plan_destroy((void *)plan);
+}
+
+MUST_CHECK static result_status
+table_plan_lane_create(const struct model_plan *plan,
+		       struct model_plan **lane_out, uint32_t *most_beside_out)
+{
+	struct ds41f_plan *lane = NULL;
+	const result_status status = ds41f_plan_lane_create(
+		(const void *)plan, lane_out != NULL ? &lane : NULL);
+	if (status == STATUS_OK && lane_out != NULL)
+		*lane_out = (void *)lane;
+	if (status == STATUS_OK && most_beside_out != NULL)
+		*most_beside_out = ds41f_decode_lane;
+	return status;
 }
 
 MUST_CHECK static result_status
@@ -170,6 +185,7 @@ static const struct model_program_operations ds41f_program_operations = {
 	.state_byte_count = ds41f_state_byte_count,
 	.plan_create = table_plan_create,
 	.plan_destroy = table_plan_destroy,
+	.plan_lane_create = table_plan_lane_create,
 	.arena_byte_count = table_arena_byte_count,
 	.arena_initialise = table_arena_initialise,
 	.program_prepare = table_program_prepare,
@@ -249,6 +265,22 @@ table_tensor_describe(const struct model_tensor *tensor,
 }
 
 MUST_CHECK static result_status
+table_tensor_describe_lane(const struct model_tensor *tensor,
+			   struct model_tensor_programs *programs_out,
+			   uint32_t *most_beside_out)
+{
+	const struct ds41f_tp2_model *const model = (const void *)tensor;
+	const result_status status =
+		model->lane == NULL ?
+			STATUS_UNSUPPORTED :
+			table_tensor_describe((const void *)model->lane,
+					      programs_out);
+	if (status == STATUS_OK)
+		*most_beside_out = ds41f_decode_lane;
+	return status;
+}
+
+MUST_CHECK static result_status
 table_tensor_program_prepare(const struct model_tensor_programs *programs,
 			     const struct backend_operations *backend,
 			     struct device_card *const *cards,
@@ -276,6 +308,7 @@ static const struct model_tensor_operations ds41f_tensor_operations = {
 	.load = table_tensor_load,
 	.facts = table_tensor_facts,
 	.describe = table_tensor_describe,
+	.describe_lane = table_tensor_describe_lane,
 	.program_prepare = table_tensor_program_prepare,
 };
 
@@ -516,14 +549,31 @@ static const struct step_model_numbers ds41f_step_numbers = {
 	.limits_identity = ds41f_limits_identity,
 };
 
-/* The one checkpoint the code serves (no selection machinery); its stop set stays the description's end token. */
-static const struct model_checkpoint ds41f_checkpoints[] = { {
-	.release = "1017",
-	.display_name = DS41F_MODEL_NAME "-1017",
-	.prompt_format = DS41F_PROMPT_FORMAT_V41_1017,
-	.established = ds41f_1017_established_packs,
-	.established_count = DS41F_1017_ESTABLISHED_PACK_COUNT,
-} };
+/* The checkpoints the code serves, one prompt format and one stop set (the description's end token) for both, each with
+ * its converted pack: one size, the shapes being the same. */
+#define DS41F_ORIGINAL_PACK_BYTES UINT64_C(517258440704)
+#define DS41F_1017_PACK_HEADER_DIGEST UINT64_C(9828755287288720892)
+#define DS41F_1214_PACK_HEADER_DIGEST UINT64_C(17877862180246442600)
+static const struct model_checkpoint_pack ds41f_1017_pack = {
+	DS41F_1017_PACK_HEADER_DIGEST, DS41F_ORIGINAL_PACK_BYTES
+};
+static const struct model_checkpoint_pack ds41f_1214_pack = {
+	DS41F_1214_PACK_HEADER_DIGEST, DS41F_ORIGINAL_PACK_BYTES
+};
+static const struct model_checkpoint ds41f_checkpoints[] = {
+	{ .release = "1017",
+	  .display_name = DS41F_MODEL_NAME "-1017",
+	  .prompt_format = DS41F_PROMPT_FORMAT_V41_1017,
+	  .established = ds41f_1017_established_packs,
+	  .established_count = DS41F_1017_ESTABLISHED_PACK_COUNT,
+	  .packs = &ds41f_1017_pack,
+	  .pack_count = 1 },
+	{ .release = "1214",
+	  .display_name = DS41F_MODEL_NAME "-1214",
+	  .prompt_format = DS41F_PROMPT_FORMAT_V41_1017,
+	  .packs = &ds41f_1214_pack,
+	  .pack_count = 1 }
+};
 
 const struct model_entry ds41f_model_entry = {
 	.descriptor = &ds41f_descriptor,
@@ -536,5 +586,6 @@ const struct model_entry ds41f_model_entry = {
 	.encoder = &ds41f_encoder_operations,
 	.options = &ds41f_options_operations,
 	.exl3 = &v41_exl3,
+	.snapshot = &ds41f_snapshot,
 	.step_numbers = &ds41f_step_numbers,
 };

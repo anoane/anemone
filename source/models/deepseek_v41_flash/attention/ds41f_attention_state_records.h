@@ -49,8 +49,10 @@
  *     pool, keys) is written for the rows below the step's row_count only. A BATCH pool can defer compressor slot
  *     writes: SLOTS_DEFER computes pools and latents without retaining slots; a following SLOTS_KEEP launch retains
  *     only the last non-emitting row of each session and slot, without computing pools. This separates old-slot reads
- *     from writes when a prompt owner spans more rows than the compressor ring holds. INLINE keeps the original
- *     per-slab/prefill behavior. The record layout and every arithmetic operation are unchanged.
+ *     from writes when a prompt owner spans more rows than the compressor ring holds. INLINE does both in one launch:
+ *     every non-emitting row of a slab keeps its slot, of a chunk (more rows of one session than slots) the last
+ *     row alone, whose write the first row's block does after its own read when both take the same slot (a chunk
+ *     from an odd position on). The record layout and every arithmetic operation are unchanged.
  *   - Records: fixed-width members, widest first, no padding, sizes asserted in both languages.
  *   - Risk 8: the checked modules trap on a finite value FP16 cannot hold, stale rows included; no build counts the
  *     values below FP16's normal range, which the replay counts per kind.

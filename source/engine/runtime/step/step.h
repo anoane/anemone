@@ -293,6 +293,28 @@ MUST_CHECK result_status step_submit(struct step_driver *driver,
 MUST_CHECK result_status step_finish(struct step_driver *driver,
 				     struct step_row_result *results_out);
 
+/* The decode lane: lane, a pipelined driver of thin programs over the cards' second queues (backend_seam.h's
+ * lane_open), whose areas of a step lie apart from driver's, joins driver, which then owns it: the sessions' committed
+ * tokens are one, step_session_set sets both and the lane ends first. From then on either takes steps of any session no
+ * row of which is in flight on the other, so a thin step runs while a chunk of other sessions is on the cards; whatever
+ * asks for no step in flight asks it of its own driver, and of the session on both. most_beside (1 or more): the lane's
+ * steps the scheduler keeps in flight at most while driver has one, so that a chunk is not starved. The hand-offs
+ * front steps put off (a session's mirrors) are one account too: the first step of other rows on either brings them
+ * up, over its own queue and from its own block. The other queue may run steps on those cards meanwhile: none holds a
+ * row of that session, and a sync touches that session's entries alone. Both cold and idle, one session capacity,
+ * context and model, the same hand-offs put off and no elastic pool yet (step_pool_attach on driver serves both), else
+ * INVALID_ARGUMENT and the lane stays the caller's. */
+MUST_CHECK result_status step_lane_attach(struct step_driver *driver,
+					  struct step_driver *lane,
+					  uint32_t most_beside);
+struct step_driver *
+step_lane_of(const struct step_driver *driver); /* NULL: none */
+uint32_t step_lane_beside(
+	const struct step_driver *driver); /* its most_beside; 0: no lane */
+/* Of a driver and its lane, each with a step in flight: waits until the oldest step of one has ended or failed and
+ * returns that one, the lane first; its step_finish then takes the results without a wait. */
+struct step_driver *step_landing_wait(struct step_driver *driver);
+
 /* The last successfully finished step's round. Without DRAFTS it is zeroed with session_slot NO_SESSION.
  * A NULL argument or no finished step is INVALID_ARGUMENT; a failed driver answers its failure. The submitter's
  * thread calls this after run or finish, before finishing another step. Output is untouched on failure. */
@@ -311,11 +333,12 @@ uint32_t step_draft_positions(const struct step_driver *driver);
 /* Snapshots of a session (model_program.h's session ranges), for the front end to keep and give back: the bytes of
  * the first token_count tokens, each identity once in identity order. A save writes them through write in pieces, a
  * load reads them through read into every range of each identity; the slot then holds token_ids as its committed
- * tokens (a failed load: none). A function that answers false fails the call with STATUS_INPUT_OUTPUT_ERROR.
+ * tokens (a failed load: none). The function gets each piece once, with its place among the bytes, in any order and
+ * from several threads at once; one that answers false fails the call with STATUS_INPUT_OUTPUT_ERROR.
  * A NULL argument, a slot beyond the capacity, a count beyond the context or above what a saved slot holds, and a
  * step in flight are STATUS_INVALID_ARGUMENT; a card's error fails the driver as a step's does. */
-typedef bool (*step_bytes_function)(void *context, unsigned char *bytes,
-				    uint64_t byte_count);
+typedef bool (*step_bytes_function)(void *context, uint64_t byte_offset,
+				    unsigned char *bytes, uint64_t byte_count);
 uint64_t step_session_bytes(const struct step_driver *driver,
 			    uint32_t token_count);
 MUST_CHECK result_status step_session_save(struct step_driver *driver,
@@ -401,10 +424,12 @@ uint64_t step_session_identity(const struct step_driver *driver);
 /* a reach's blocks of ahead_tokens: the one its tokens end in and the one after it */
 #define STEP_POOL_REACH_BLOCKS 2u
 /* what a card's pool budget leaves free below --card_memory_kept_free_mib: what the driver and the first steps may
- * still take (the elastic fit keeps it too) */
-#define STEP_POOL_SAFETY_MIB 1536u
-/* The tokens a session's first step holds (its reach of one token) within context_tokens: every slot's at once is the
- * elastic fit's floor, so each served slot can start. */
+ * still take (the elastic fit keeps it too). Measured: at most 8 MiB a card beside the pool's own pages after the step
+ * graphs, on TP4_FITQ over one prompt of 957,307 tokens. */
+#define STEP_POOL_SAFETY_MIB 256u
+/* The tokens a session's first step holds (its reach of one token) within context_tokens: the elastic fit's floor is
+ * one session's whole context and every other slot's first step at once, so each served slot can start and one
+ * session can always fill its context. */
 static inline uint32_t step_pool_first_reach(uint32_t ahead_tokens,
 					     uint32_t context_tokens)
 {
@@ -429,9 +454,11 @@ MUST_CHECK result_status step_pool_cap(struct step_driver *driver,
  * token_count tokens holds on each card, and budgets_out[card] the granules each can back. Immutable once attached. */
 bool step_pool_need(const struct step_driver *driver, uint32_t token_count,
 		    uint64_t *granules_out, uint64_t *budgets_out);
-/* How many sessions' first steps (each step_pool_need of one token: its reach, step_pool_first_reach) every card's
- * budget backs at once, the least over the cards; 0 without a pool. */
-uint32_t step_pool_sessions_backed(const struct step_driver *driver);
+/* How many sessions every card's budget backs at once, the least over the cards, when one holds whole_tokens and every
+ * other its first step (step_pool_need of one token: its reach, step_pool_first_reach); 0 without a pool, or where
+ * the one does not fit. */
+uint32_t step_pool_sessions_backed(const struct step_driver *driver,
+				   uint32_t whole_tokens);
 /* Holds what session_slot's growing ranges need for token_count tokens (and the reach ahead); OK without a pool. */
 MUST_CHECK result_status step_pool_grow(struct step_driver *driver,
 					uint32_t session_slot,
@@ -441,6 +468,27 @@ MUST_CHECK result_status step_pool_grow(struct step_driver *driver,
 MUST_CHECK result_status step_pool_trim(struct step_driver *driver,
 					uint32_t session_slot,
 					uint32_t token_count);
+/* A running session out of the elastic pool and back into its slot, with no step in flight. Out: what the slot holds
+ * for its token_count tokens in the ranges that grow (each identity once) goes through move, *held_tokens says how far
+ * that reached, and the holds go back to the pool. In: the slot holds for token_count tokens again and *held_tokens,
+ * as the way out left it, says how much comes back, the same bytes in every range of each identity; what the slot
+ * holds past that no step had written. (A step grows its slot for its own rows, so the last token may not be held yet.)
+ * Everything else of the session stays in its slot on the cards and in the driver, so its next step is the one it
+ * would have taken: the same bits. A failed move is STATUS_INPUT_OUTPUT_ERROR; a slot it was to take out keeps its
+ * tokens and their holds. */
+MUST_CHECK result_status step_session_page(struct step_driver *driver,
+					   uint32_t session_slot,
+					   uint32_t token_count,
+					   uint32_t *held_tokens, bool is_out,
+					   step_bytes_function move,
+					   void *context);
+/* The tokens session_slot's growing ranges hold now, the reach ahead included; 0 without a pool. */
+uint32_t step_pool_held(const struct step_driver *driver,
+			uint32_t session_slot);
+/* The bytes of card's granules that slots hold now, one that two slots share counted for each, and the card's budget
+ * (NULL: not asked); both 0 without a pool. Any thread. */
+uint64_t step_pool_card_bytes(const struct step_driver *driver, uint32_t card,
+			      uint64_t *budget_out);
 /* Transient prompt-end windows (model_program.h). No allocation, only same-card copies, with no step in flight.
  * Every submitted step, including other slots' visits, must be finished. Copies and their waits complete before
  * returning, while no worker owns a card; a later submit may then visit any card again.
@@ -471,12 +519,15 @@ uint32_t step_history_token(const struct step_driver *driver,
 /* A speculative round's end (front_end_seam.h): the session's committed tokens cut back to its first token_count, for
  * its submitter's thread, so that the n-gram rows of its next step read none of the tokens its rejected rows carried
  * and a row that continues past the cut is refused. A failed driver answers its failure. A NULL driver, a slot beyond
- * the capacity, a count above the tokens the session holds and a session with a step in flight (a pipeline's) are
- * STATUS_INVALID_ARGUMENT, and nothing changes. The cards keep what the cut rows wrote: a row at a position
- * writes its state before any row reads it (step_records.h), so the next rows write over it. */
+ * the capacity, a count above the tokens the session holds and, unless voids_steps, a session with a step in flight (a
+ * pipeline's) are STATUS_INVALID_ARGUMENT, and nothing changes. voids_steps: the session's steps in flight hold only
+ * rows past the cut; the submitter finishes them and takes none of their results. The cards keep what the cut rows
+ * wrote: a row at a position writes its state before any row reads it (step_records.h), so the next rows write over
+ * it. */
 MUST_CHECK result_status step_history_truncate(struct step_driver *driver,
 					       uint32_t session_slot,
-					       uint32_t token_count);
+					       uint32_t token_count,
+					       bool voids_steps);
 
 MUST_CHECK result_status step_run_entry(struct step_driver *driver,
 					const struct step_row_record *rows,

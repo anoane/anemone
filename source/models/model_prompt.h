@@ -60,6 +60,10 @@ struct model_prompt_options {
 	bool drops_thinking; /* the encoder's drop_thinking: earlier reasoning is not kept */
 	bool continues_final_message; /* the last message is the start of the answer to continue */
 	bool stable_turns; /* opt-in per-turn reasoning, independent of the next turn mode */
+	/* the schema an answer is to fit, JSON of its own: told on the first message as the encoder tells a
+	 * message's response_format; NULL: none */
+	const char *response_format;
+	size_t response_format_byte_count;
 };
 
 /* Image source offsets refer to the messages_json given to render_spans, including the URL's JSON quotes.

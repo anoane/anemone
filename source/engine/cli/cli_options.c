@@ -111,6 +111,7 @@ uint32_t copy_count;
  * (cli_model_folder.h) give the tables and the pack, each with its real path and its device and inode */
 enum weights_family weights_family;
 const char *model_dir;
+const char *safetensors_dir;
 const char *
 	exl3_map_name; /* --exl3_map=NAME: the folder's EXL3 map is NAME.exl3map; NULL: model.exl3map */
 struct model_file_record model_files[CLI_MODEL_FILES];
@@ -122,7 +123,7 @@ bool is_capturing; /* capture: generate's path, cli_golden_capture.h's front end
 uint32_t card_order
 	[BACKEND_MAXIMUM_CARDS]; /* backend cards, in the order the stages fill them */
 uint32_t card_count; /* 0 until the cards are counted: all, as enumerated */
-uint32_t reader_threads_per_copy = LOADER_DEFAULT_READER_THREADS_PER_COPY;
+uint32_t reader_threads_per_copy; /* 0: by the source, load_readers_per_copy */
 /* the TP placements' load: 0 the serial loads (the reference), N the host arena beside the cards, each on N threads */
 uint32_t tp_load_threads = DEFAULT_TP_LOAD_THREADS;
 /* with tp_load_threads: reads in flight a copy at most (0: no limit) */
@@ -197,10 +198,11 @@ uint32_t map_reads = MAP_READS_AUTO;
 uint32_t card_memory_kept_free_mib;
 /* pipeline_steps took its TP default, the model's split table's (pipeline_steps_several) */
 bool pipeline_steps_defaulted;
-/* --pipeline_steps, --draft_policy, --prefill_prompt_chunks and --tp_parallel_launch were given: session_defaults
- * keeps them */
+/* --pipeline_steps, --draft_policy, --prefill_prompt_chunks, --tp_parallel_launch, --prefill_decode_rows and
+ * --prefill_decode_share were given: session_defaults keeps them */
 static bool pipeline_steps_was_given, draft_policy_was_given,
-	prompt_chunks_was_given, parallel_launch_was_given;
+	prompt_chunks_was_given, parallel_launch_was_given,
+	decode_rows_was_given, decode_share_was_given;
 uint32_t session_slots = 1, step_graphs, pipeline_steps = 1, prefill_cone;
 /* --session_slots=max was given: resolved at the placement step, as cli_state.h says at SESSION_SLOTS_MAX_* */
 bool session_slots_max;
@@ -223,6 +225,7 @@ uint32_t session_pool; /* TP: 0 static arenas, 1 the elastic session pool (step.
 uint32_t session_pool_tokens; /* elastic: the most tokens of sessions the pool backs a card (0: its free memory) */
 uint32_t session_pool_ahead =
 	STEP_POOL_AHEAD_TOKENS; /* the pool's reach past a session's furthest step */
+uint32_t session_pool_growth; /* elastic: the tokens a command's reserve moves on by (0: it holds its whole limit) */
 uint64_t pool_granule_bytes[BACKEND_MAXIMUM_CARDS];
 uint32_t tp_pipeline_timer_slack =
 	1; /* TP: the group and overlap workers sleep with the card workers' 1 us slack (step.h's group slack) */
@@ -280,11 +283,13 @@ uint32_t prefill_chunk_rows;
 uint32_t prefill_decode_rows = PREFILL_SCHEDULING_AUTO;
 uint32_t prefill_decode_rounds = PREFILL_SCHEDULING_AUTO;
 uint32_t prefill_decode_waiters = PREFILL_SCHEDULING_AUTO;
+uint32_t prefill_decode_share = PREFILL_SCHEDULING_AUTO;
 uint32_t engram_shared; /* TP host gathers: identical table masks share one immutable staging block */
 uint32_t prefill_cone_skip =
 	1; /* full steps' rows past their cone: no core or routed experts (scheduler.c) */
 uint32_t prefill_tail_rows =
 	TAIL_ROWS_AUTO; /* the 64-row tail chunks two a step, their forms (scheduler.c) */
+static bool tail_rows_given; /* the command gives --prefill_tail_rows */
 uint32_t prefill_ladder_1024 =
 	1; /* a ladder above the model's ladder top takes a program of that many rows too
 					    (ri01: with front_tail identical, 30K -82 ms) */
@@ -313,6 +318,9 @@ uint32_t draft_start_economic = 1;
 /* while one session is live, the rate objective several sessions chose drafts at the fixed depth, as a one-session
  * serve does (scheduler_flights.c; draft_lone_fixed_applied); 0: the rate objective whatever the live sessions */
 uint32_t draft_lone_fixed = 1;
+/* a lone session's round in up to so many steps that follow each other down the pipeline, two sessions' in up to two
+ * each (draft_policy.h) */
+uint32_t draft_round_steps = 1;
 uint32_t batch_plan_ties; /* the BATCH step plan cuts only between drafts of unequal reach (drafts only) */
 uint32_t wide_rows; /* 0: no wide steps; else a wide program of so many rows (model_program.h) */
 uint32_t step_rows = 1;
@@ -320,6 +328,7 @@ uint32_t generated_token_limit; /* 0 until given: the command's default */
 /* speculative decoding (front_end_seam.h): off by default; a round verifies at most draft_positions proposals, and at
  * most --rows less 1, of the lookup drafter's n-grams of lookup_ngram_max down to lookup_ngram_min tokens */
 uint32_t draft_block; /* 0 until a parse: the run's model's (its descriptor's draft.block) */
+uint32_t draft_sampled_block; /* a request's that samples, where shorter; 0: draft_block (front_end_seam.h) */
 uint32_t speculative, draft_positions = SERVING_DRAFT_MOST;
 uint32_t lookup_ngram_max = DEFAULT_LOOKUP_NGRAM_MOST,
 	 lookup_ngram_min = DEFAULT_LOOKUP_NGRAM_LEAST;
@@ -349,7 +358,7 @@ const char *
 	layout_text; /* placement.h's layout text in place of the fill; NULL: the fill */
 uint32_t port = SERVER_DEFAULT_PORT;
 uint32_t queue_depth = SERVER_DEFAULT_QUEUE_DEPTH;
-uint32_t user_queue_depth; /* zero: half the global queue, at least one */
+uint32_t user_queue_depth; /* zero: half the global queue, at least one; all of it without a key file */
 const char *draft_usage = "compact";
 const char *calls_parsing =
 	"tolerant"; /* tool calls: tolerant, or v0.0.5-alpha's reference rule */
@@ -379,6 +388,11 @@ struct model_head_banks *head_program_banks;
 uint32_t program_count;
 struct engram_record *engram;
 struct step_driver *driver;
+struct model_plan *lane_plan;
+struct device_card *lane_cards[BACKEND_MAXIMUM_CARDS];
+struct execution_program *lane_programs[MOST_PROGRAMS];
+uint32_t lane_program_count;
+struct step_driver *lane_driver;
 struct inference_engine *engine;
 struct http_server *server;
 
@@ -583,6 +597,7 @@ struct engine_option_values engine_values(void)
 		.speculative = speculative,
 		.draft_block = draft_block,
 		.draft_positions = draft_positions,
+		.draft_sampled_block = draft_sampled_block,
 		.tp_pipeline_overlap = tp_pipeline_overlap,
 		.chunks_in_flight = chunks_in_flight,
 		.prefill_fast_plan = prefill_fast_plan,
@@ -615,6 +630,18 @@ struct engine_option_values engine_values(void)
 	(void)memcpy(values.batch_step_us, batch_step_us,
 		     sizeof(values.batch_step_us));
 	return values;
+}
+
+/* cli_state.h */
+uint32_t tail_rows_resolved(void)
+{
+	if (tail_rows_given)
+		return prefill_tail_rows;
+	const struct engine_option_values values = engine_values();
+	struct engine_scheduling scheduling = { .prefill_tail_rows =
+							MODEL_DEFAULT_AUTO };
+	model_options()->scheduling_defaults(&values, &scheduling);
+	return scheduling.prefill_tail_rows;
 }
 
 void model_chosen_resolve(int count, char **values)
@@ -779,6 +806,16 @@ static void model_dir_copies_written(const void *state)
 		stderr,
 		"--model_dir replaces the tables and pack arguments: %s is one too many\n",
 		copy_paths[0]);
+}
+
+static void safetensors_dir_written(const void *state)
+{
+	(void)state;
+	(void)fprintf(
+		stderr,
+		"--safetensors_dir=%s takes the place of the original pack: give the tables (load: with --model_dir) "
+		"and no pack, or one EXL3 map\n",
+		safetensors_dir);
 }
 
 static void exl3_map_written(const void *state)
@@ -995,7 +1032,7 @@ static bool take_execution_policy(const char *argument,
 	return false;
 }
 
-/* Calibration files contain exactly 2 * 5 * 8 decimal probabilities per thousand, mode/position/bin order.
+/* Calibration files contain exactly 2 * 7 * 8 decimal probabilities per thousand, mode/position/bin order.
  * This is load-time input, never parsed on the token path. */
 static bool draft_calibration_read(void)
 {
@@ -1076,6 +1113,19 @@ static const char *one_session_knob(void)
 					    NULL;
 }
 
+/* A TP split's THIN serve of several sessions on the exact plan takes decode rounds between a prompt's chunks, as many
+ * as --prefill_decode_share lets: every card works on every step there, so decoders run between the chunks or not at
+ * all. --prefill_decode_rows is the wide rows themselves, a limit no chunk reaches: the prompt keeps its chunks. */
+static bool thin_rounds_apply(bool several)
+{
+	return several && gpu_split_tp4_exl3_engine(execution_placement) &&
+	       chunks_in_flight == 1u && prefill_fast_plan == 0 &&
+	       full_steps != 0 && wide_rows != 0 &&
+	       wide_rows % STEP_FULL_GRANULE_ROWS == 0 &&
+	       prefill_prefix_stable == 0 && prefix_reuse_exact == 0 &&
+	       session_fork == 0;
+}
+
 /* Every parse-time default that reads the session count, for sessions of them (the same count
  * runs the same configuration, however it was reached); an explicit --pipeline_steps, --draft_policy or
  * --prefill_prompt_chunks is kept:
@@ -1084,6 +1134,7 @@ static const char *one_session_knob(void)
  *   there) for several sessions, else 1;
  * - TP4_EXL3's draft depth policy: the rate objective for BATCH or several sessions, else fixed;
  * - --prefill_prompt_chunks: 1 for a THIN serve of several sessions on a TP split, else 0 (PP5's axis base gives 1);
+ * - --prefill_decode_rows and --prefill_decode_share: thin_rounds_apply's;
  * - --tp_parallel_launch: TP_PARALLEL_LAUNCH_FRONT_STEPS on a split whose table says so (TP4_FITQ), else 0.
  * parse_arguments takes them for the parsed count (SESSION_SLOTS_MAX_PARSED for max), and the fit again for one
  * session when max resolves to one (single_session_defaults). */
@@ -1113,6 +1164,13 @@ void session_defaults(uint32_t sessions)
 	if (!prompt_chunks_was_given)
 		prefill_prompt_chunks =
 			several && tensor_placement_selected() ? 1u : 0u;
+	const bool thin_rounds = thin_rounds_apply(several);
+	if (!decode_rows_was_given && batch_rows[0] == 0)
+		prefill_decode_rows = thin_rounds ? wide_rows : 0u;
+	if (!decode_share_was_given && batch_rows[0] == 0)
+		prefill_decode_share = thin_rounds && prefill_decode_rows != 0 ?
+					       PREFILL_DECODE_DEFAULT_SHARE :
+					       0u;
 	/* TP4_FITQ (t3a, t5p, 13 Dec 2026): a 50K first token 0.4 to 1.0 % sooner from a launcher a card; t5n's trace
 	 * put the decode cost (-0.25 to -0.4 % one-stream) on the decode steps' launches, which front steps leave */
 	if (!parallel_launch_was_given)
@@ -1215,6 +1273,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--session_pool_ahead=", &session_pool_ahead, 0,
 		  descriptor->context_most, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--session_pool_growth=", &session_pool_growth, 0,
+		  descriptor->context_most, 1, TAKEN_BY_SERVE },
 		{ "--session_pool_tokens=", &session_pool_tokens, 0, UINT32_MAX,
 		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--tp_pipeline_timer_slack=", &tp_pipeline_timer_slack, 0, 1,
@@ -1242,6 +1302,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_lone_fixed=", &draft_lone_fixed, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--draft_round_steps=", &draft_round_steps, 1,
+		  DRAFT_ROUND_STEPS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--chunks_in_flight=", &chunks_in_flight, 1,
 		  STEP_PIPELINE_MOST, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_margin=", &prefill_margin, 1,
@@ -1261,6 +1323,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_SERVE },
 		{ "--prefill_decode_rounds=", &prefill_decode_rounds, 1,
 		  PREFILL_DECODE_MOST_ROUNDS, 1, TAKEN_BY_SERVE },
+		{ "--prefill_decode_share=", &prefill_decode_share, 0,
+		  PREFILL_DECODE_MOST_SHARE, 1, TAKEN_BY_SERVE },
 		{ "--prefill_chunk_rows=", &prefill_chunk_rows, 0,
 		  STEP_WIDE_MOST_ROWS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_decode_rows=", &prefill_decode_rows, 0,
@@ -1367,6 +1431,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_block=", &draft_block, descriptor->draft.block,
 		  STEP_DRAFT_MOST, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--draft_sampled_block=", &draft_sampled_block, 0,
+		  STEP_DRAFT_MOST, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--draft_positions=", &draft_positions, 1, SERVING_DRAFT_MOST,
 		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--speculative_depth=", &draft_positions, 1,
@@ -1426,6 +1492,8 @@ bool parse_arguments(int argument_count, char **arguments)
 	bool depth_was_given = false;
 	pipeline_steps_was_given = false;
 	prompt_chunks_was_given = false;
+	decode_rows_was_given = false;
+	decode_share_was_given = false;
 	parallel_launch_was_given = false;
 	bool engram_step_io_was_given = false;
 	bool engram_ram_auto_was_given = false;
@@ -1554,6 +1622,14 @@ bool parse_arguments(int argument_count, char **arguments)
 				prompt_chunks_was_given ||
 				(is_taken && scanned[index]->numbers ==
 						     &prefill_prompt_chunks);
+			decode_rows_was_given =
+				decode_rows_was_given ||
+				(is_taken && scanned[index]->numbers ==
+						     &prefill_decode_rows);
+			decode_share_was_given =
+				decode_share_was_given ||
+				(is_taken && scanned[index]->numbers ==
+						     &prefill_decode_share);
 			parallel_launch_was_given =
 				parallel_launch_was_given ||
 				(is_taken && scanned[index]->numbers ==
@@ -1745,6 +1821,24 @@ bool parse_arguments(int argument_count, char **arguments)
 	};
 	if (!none_written(exl3_map_refusal, 1))
 		return false;
+	/* the folder is the original weights' source: alone, or behind the native extents of an EXL3 map */
+	const bool is_map = model_dir != NULL ?
+				    folder_pack_file() == CLI_MODEL_FILE_EXL3 :
+				    copy_count != 0 &&
+					    storage_for_path(copy_paths[0]) ==
+						    &storage_exl3;
+	const struct parse_refusal_written safetensors_refusal[] = {
+		{ safetensors_dir != NULL &&
+			  ((copy_count != 0 && (!is_map || copy_count > 1u)) ||
+			   (!is_generating && model_dir == NULL)),
+		  safetensors_dir_written, NULL }
+	};
+	if (!none_written(safetensors_refusal, 1))
+		return false;
+	if (safetensors_dir != NULL && model_dir == NULL && !is_map) {
+		copy_paths = &safetensors_dir;
+		copy_count = 1;
+	}
 	const struct parse_refusal_written weights_refusal[] = {
 		{ weights_family != WEIGHTS_UNSET && copy_count != 0 &&
 			  (storage_for_path(copy_paths[0]) == &storage_exl3) !=
@@ -1768,13 +1862,16 @@ bool parse_arguments(int argument_count, char **arguments)
 		.prefill_tail_rows = prefill_tail_rows,
 		.prefill_decode_rows = prefill_decode_rows,
 		.prefill_decode_rounds = prefill_decode_rounds,
-		.prefill_decode_waiters = prefill_decode_waiters
+		.prefill_decode_waiters = prefill_decode_waiters,
+		.prefill_decode_share = prefill_decode_share
 	};
 	model_options()->scheduling_defaults(&recipe_values, &scheduling);
+	tail_rows_given = prefill_tail_rows != TAIL_ROWS_AUTO;
 	prefill_tail_rows = scheduling.prefill_tail_rows;
 	prefill_decode_rows = scheduling.prefill_decode_rows;
 	prefill_decode_rounds = scheduling.prefill_decode_rounds;
 	prefill_decode_waiters = scheduling.prefill_decode_waiters;
+	prefill_decode_share = scheduling.prefill_decode_share;
 	const bool tail_applies = scheduling.tail_applies,
 		   bounded_batch = scheduling.bounded_batch;
 	const bool bounded_default = bounded_batch && prefill_decode_rows != 0;
@@ -2026,6 +2123,11 @@ bool parse_arguments(int argument_count, char **arguments)
 		  "--prompt_token_ids", "takes one pack" },
 		{ copy_count > STORAGE_MAXIMUM_COPIES, "the packs",
 		  "more copies than a load reads" },
+		{ draft_sampled_block != 0 &&
+			  (draft_sampled_block < descriptor->draft.block ||
+			   draft_sampled_block > draft_block),
+		  "--draft_sampled_block",
+		  "0, or from the model's trained block to --draft_block" },
 		{ speculative == SPECULATIVE_HYBRID &&
 			  hybrid_lookup_min > lookup_ngram_max,
 		  "--hybrid_lookup_min", "above --lookup_ngram_max" }
@@ -2033,6 +2135,7 @@ bool parse_arguments(int argument_count, char **arguments)
 	if (!none_refused(file_refusals,
 			  sizeof(file_refusals) / sizeof(file_refusals[0])))
 		return false;
+	draft_policy_priors(&draft_policy);
 	if (!draft_calibration_read())
 		return parse_refused(
 			"--draft_calibration",

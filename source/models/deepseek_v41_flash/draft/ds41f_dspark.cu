@@ -189,6 +189,12 @@ extern "C" __global__ void __launch_bounds__(DS41F_VERIFY_MATCHES_THREADS, 1)
 		return;
 	}
 	const struct step_row_record anchor = rows[anchor_row];
+	/* the round's own block, where the step asks for a shorter one than the program's */
+	const uint32_t asked = STEP_ROW_DRAFT_POSITIONS(anchor.flags);
+	const uint32_t positions = asked != 0 ? asked :
+						arguments.draft_positions;
+	LINEAR_DEVICE_CHECK(positions <= arguments.draft_positions &&
+			    (asked == 0 || !table));
 	int32_t drawn = STEP_NO_TOKEN, proposal = STEP_NO_TOKEN;
 	bool has_proposal = false;
 	for (uint32_t row = 0; row < row_count; row++) {
@@ -221,15 +227,14 @@ extern "C" __global__ void __launch_bounds__(DS41F_VERIFY_MATCHES_THREADS, 1)
 	const int32_t anchor_position = anchor.position + (int32_t)emitted;
 	LINEAR_DEVICE_CHECK(anchor_token >= 0);
 	if (lane == 0) {
-		const struct step_block draft = { block.sequence,
-						  arguments.draft_positions,
+		const struct step_block draft = { block.sequence, positions,
 						  0 };
 		round->sequence = block.sequence;
 		round->session_slot = anchor.session_slot;
 		round->emitted_count = emitted;
 		round->anchor_position = anchor_position;
 		round->anchor_token = anchor_token;
-		round->proposal_count = arguments.draft_positions;
+		round->proposal_count = positions;
 		round->reserved_zero = 0;
 		if (!batched)
 			*draft_block = draft;
@@ -268,7 +273,9 @@ extern "C" __global__ void __launch_bounds__(DS41F_VERIFY_MATCHES_THREADS, 1)
 				     STEP_BLOCK_BYTES_VALUE))[arguments.verifier] =
 				row;
 		} else {
-			const struct step_block view = { block.sequence, 1, 0 };
+			const struct step_block view = {
+				block.sequence, lane < positions ? 1u : 0u, 0
+			};
 			unsigned char *const view_place =
 				views + (size_t)lane * STEP_DRAFT_VIEW_BYTES;
 			*(struct step_block *)view_place = view;
@@ -410,11 +417,14 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_MARKOV_THREADS, 1)
 		markov_bias_slots_mma(arguments, arena);
 		return;
 	}
+	const struct step_block *const draft_block =
+		(const struct step_block *)(arena +
+					    arguments.draft_step_offset);
+	if (arguments.position >= draft_block->row_count)
+		return; /* a block of fewer positions, or no draft */
 	const int32_t token =
 		arguments.position == 0 ?
-			((const struct step_row_record
-				  *)(arena + arguments.draft_step_offset +
-				     STEP_BLOCK_BYTES_VALUE))
+			((const struct step_row_record *)(draft_block + 1))
 				->token_id :
 			draft_result_token(arena, arguments.results_offset,
 					   arguments.position - 1u);

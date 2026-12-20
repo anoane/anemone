@@ -1,0 +1,776 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* storage_snapshot_linux.c: contract in storage_snapshot.h. */
+#include "storage_snapshot.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
+#include "common/checked_size.h"
+#include "common/hooks.h"
+#include "engine/formats/digest/pack_digest.h"
+#include "engine/formats/weights/checkpoint_layout.h"
+#include "storage_file_bounds.h"
+
+#define BLOCK_BYTES ((uint64_t)PACK_BLOCK_BYTES)
+#define GAP_BYTES 65536u /* two ranges nearer than this are one read */
+#define RANGE_EXTRA_BYTES \
+	(GAP_BYTES +      \
+	 2u * PACK_BLOCK_BYTES) /* what a range may read beside itself */
+#define PART_BYTES \
+	16777216u /* the most of a segment laid out from one window */
+#define WINDOW_PARTS 128u
+#define SOURCES_OF_PART 2u /* a table's rows: values and scales */
+#define SCALE_NOT_A_NUMBER 0xFF
+#define MILLISECONDS_PER_SECOND 1000ull
+#define WORD_BITS 64u
+
+/* A run of one segment's bytes: what the caller wants of it, and the whole units around that. */
+struct part {
+	const struct snapshot_segment *segment;
+	unsigned char *destination; /* of the byte wanted first */
+	uint64_t begin, end; /* wanted, from the segment's start */
+	uint64_t unit_begin, unit_end; /* whole tiles, rows' blocks or bytes */
+	const unsigned char *sources[SOURCES_OF_PART];
+};
+struct source_range {
+	uint64_t offset, byte_count; /* in the file */
+	const unsigned char **source; /* where the part wants to know it lies */
+	uint32_t file_index;
+};
+/* The working memory of one read. */
+struct window {
+	struct window *next; /* in the reader's list of free ones */
+	unsigned char *bytes; /* SNAPSHOT_WINDOW_BYTES, then one unit */
+	uint64_t used;
+	uint32_t part_count, range_count;
+	struct part parts[WINDOW_PARTS];
+	struct source_range ranges[WINDOW_PARTS * SOURCES_OF_PART];
+};
+/* The windows no read uses now. */
+struct window_pool {
+	pthread_mutex_t lock;
+	struct window *free;
+	size_t window_bytes;
+};
+/* What is left to learn of an extent's digest. */
+struct extent_learning {
+	_Atomic uint64_t sum; /* of the blocks delivered */
+	_Atomic uint64_t blocks_left;
+};
+struct learning {
+	struct pack_extent *extents; /* the open pack's */
+	struct extent_learning *left;
+	_Atomic uint64_t *delivered; /* a bit for every block of the pack */
+	uint32_t extent_count;
+};
+struct storage_reader {
+	const struct snapshot_pack *pack;
+	int *descriptors; /* of the folder's files, the first opened_count of them */
+	bool *is_direct;
+	uint32_t opened_count;
+	struct storage_reader *flat; /* copies 1..: a direct reader, or NULL */
+	struct storage_description flat_description;
+	struct window_pool *pool;
+	struct learning *learning; /* NULL: nothing to learn */
+};
+
+static const struct snapshot_pack *pack_in_use;
+static const char *folder_in_use;
+
+void storage_snapshot_use(const struct snapshot_pack *pack,
+			  const char *folder_path)
+{
+	pack_in_use = pack;
+	folder_in_use = pack == NULL ? NULL : folder_path;
+}
+
+const struct snapshot_pack *storage_snapshot_in_use(void)
+{
+	return pack_in_use;
+}
+
+const char *storage_snapshot_folder(void)
+{
+	return folder_in_use;
+}
+
+bool storage_snapshot_is(const char *path)
+{
+	return path != NULL && folder_in_use != NULL &&
+	       strcmp(path, folder_in_use) == 0;
+}
+
+/* The bytes a segment is made of as a whole: a tile, a block of rows, or a byte. */
+static uint64_t unit_bytes(const struct snapshot_segment *segment)
+{
+	switch (segment->kind) {
+	case SNAPSHOT_E2M1_CODES:
+		return checkpoint_e2m1_codes_tile_bytes(segment->input_size);
+	case SNAPSHOT_E2M1_SCALES:
+		return checkpoint_e2m1_scales_tile_bytes(segment->input_size);
+	case SNAPSHOT_E4M3_CODES:
+		return checkpoint_e4m3_codes_tile_bytes(segment->input_size);
+	case SNAPSHOT_TABLE_ROWS:
+		return PACK_BLOCK_BYTES;
+	case SNAPSHOT_FILE_BYTES:
+	case SNAPSHOT_FILE_SCALES:
+	case SNAPSHOT_MEMORY_BYTES:
+		break;
+	}
+	return 1;
+}
+
+static struct window *window_take(struct window_pool *pool)
+{
+	(void)pthread_mutex_lock(&pool->lock);
+	struct window *window = pool->free;
+	if (window != NULL)
+		pool->free = window->next;
+	(void)pthread_mutex_unlock(&pool->lock);
+	if (window == NULL) {
+		window = FAULT_POINT(snapshot_window) ?
+				 NULL :
+				 calloc(1, sizeof(*window));
+		if (window == NULL)
+			return NULL;
+		window->bytes = mmap(NULL, pool->window_bytes,
+				     PROT_READ | PROT_WRITE,
+				     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (window->bytes == MAP_FAILED) {
+			free(window);
+			return NULL;
+		}
+		(void)madvise(window->bytes, pool->window_bytes, MADV_HUGEPAGE);
+	}
+	window->used = 0;
+	window->part_count = 0;
+	window->range_count = 0;
+	return window;
+}
+
+static void window_give(struct window_pool *pool, struct window *window)
+{
+	(void)pthread_mutex_lock(&pool->lock);
+	window->next = pool->free;
+	pool->free = window;
+	(void)pthread_mutex_unlock(&pool->lock);
+}
+
+static int range_order(const void *first, const void *second)
+{
+	const struct source_range *const a = first, *const b = second;
+	return a->file_index != b->file_index ?
+		       (a->file_index < b->file_index ? -1 : 1) :
+		       (a->offset > b->offset) - (a->offset < b->offset);
+}
+
+/* Whole blocks of a file from offset on, of which at least needed bytes exist: a file may end inside its last. */
+MUST_CHECK static result_status
+blocks_read(const struct storage_reader *reader, uint32_t file, uint64_t offset,
+	    unsigned char *bytes, uint64_t byte_count, uint64_t needed)
+{
+	uint64_t delivered = 0;
+	TIMER_BEGIN(snapshot_read);
+	while (delivered < needed) {
+		errno = 0;
+		const ssize_t got =
+			FAULT_POINT(snapshot_read) ?
+				-1 :
+				pread(reader->descriptors[file],
+				      bytes + delivered,
+				      (size_t)(byte_count - delivered),
+				      (off_t)(offset + delivered));
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got <= 0 || (delivered + (uint64_t)got < needed &&
+				 (uint64_t)got % BLOCK_BYTES != 0)) {
+			LOG_ERROR("%s: the read of %" PRIu64
+				  " bytes at offset %" PRIu64 " failed: %s",
+				  reader->pack->folder.files[file].path, needed,
+				  offset,
+				  got < 0 ? strerror(errno) :
+					    "the file ends before them");
+			return STATUS_INPUT_OUTPUT_ERROR;
+		}
+		delivered += (uint64_t)got;
+	}
+	if (!reader->is_direct[file])
+		(void)posix_fadvise(reader->descriptors[file], (off_t)offset,
+				    (off_t)byte_count, POSIX_FADV_DONTNEED);
+	TIMER_END(snapshot_read);
+	COUNTER_ADD(snapshot_read_bytes, byte_count);
+	return STATUS_OK;
+}
+
+/* Every range of the window from its file, near ones in one read. */
+MUST_CHECK static result_status window_read(const struct storage_reader *reader,
+					    struct window *window)
+{
+	uint64_t at = 0;
+	if (window->range_count > 1u)
+		qsort(window->ranges, window->range_count,
+		      sizeof(*window->ranges), range_order);
+	for (uint32_t first = 0; first < window->range_count;) {
+		const struct source_range *const range = &window->ranges[first];
+		const uint64_t begin =
+			range->offset / BLOCK_BYTES * BLOCK_BYTES;
+		uint64_t end = range->offset + range->byte_count;
+		uint32_t next = first + 1u;
+		for (; next < window->range_count; next++) {
+			const struct source_range *const other =
+				&window->ranges[next];
+			if (other->file_index != range->file_index ||
+			    other->offset > end + GAP_BYTES)
+				break;
+			const uint64_t other_end =
+				other->offset + other->byte_count;
+			end = other_end > end ? other_end : end;
+		}
+		const uint64_t byte_count =
+			size_round_up(end - begin, BLOCK_BYTES);
+		const result_status status = blocks_read(
+			reader, range->file_index, begin, window->bytes + at,
+			byte_count, end - begin);
+		if (status != STATUS_OK)
+			return status;
+		for (; first < next; first++)
+			*window->ranges[first].source =
+				window->bytes + at +
+				(window->ranges[first].offset - begin);
+		at += byte_count;
+	}
+	return STATUS_OK;
+}
+
+/* The rows of one block of a table, and the zeros behind them. */
+static void rows_lay_out(const struct snapshot_table *table,
+			 const unsigned char *values,
+			 const unsigned char *scales, uint64_t row_count,
+			 unsigned char *block)
+{
+	unsigned char *to = block;
+	for (uint64_t row = 0; row < row_count; row++) {
+		memcpy(to, values + row * table->value_bytes,
+		       table->value_bytes);
+		to += table->value_bytes;
+		memcpy(to, scales + row * table->scale_bytes,
+		       table->scale_bytes);
+		to += table->scale_bytes;
+	}
+	memset(to, 0, (size_t)(block + PACK_BLOCK_BYTES - to));
+}
+
+static uint32_t rows_per_block(const struct snapshot_table *table)
+{
+	return PACK_BLOCK_BYTES / (table->value_bytes + table->scale_bytes);
+}
+
+/* One whole unit of a part, its number counted from the part's first. */
+static bool unit_lay_out(const struct snapshot_pack *pack,
+			 const struct part *part, uint64_t unit, uint64_t size,
+			 unsigned char *to)
+{
+	const struct snapshot_segment *const segment = part->segment;
+	const unsigned char *const from = part->sources[0] + unit * size;
+	if (segment->kind == SNAPSHOT_E2M1_CODES) {
+		checkpoint_e2m1_codes_tile(to, from, segment->input_size);
+		return true;
+	}
+	if (segment->kind == SNAPSHOT_E2M1_SCALES)
+		return checkpoint_e2m1_scales_tile(to, from,
+						   segment->input_size);
+	if (segment->kind == SNAPSHOT_E4M3_CODES)
+		return checkpoint_e4m3_codes_tile(to, from,
+						  segment->input_size);
+	const struct snapshot_table *const table =
+		&pack->tables[segment->file_index];
+	const uint32_t rows = rows_per_block(table);
+	const uint64_t first = (part->unit_begin / size + unit) * rows;
+	const uint64_t left = table->row_count - first;
+	rows_lay_out(table, part->sources[0] + unit * rows * table->value_bytes,
+		     part->sources[1] + unit * rows * table->scale_bytes,
+		     left < rows ? left : rows, to);
+	return true;
+}
+
+MUST_CHECK static result_status
+part_lay_out(const struct storage_reader *reader, const struct window *window,
+	     const struct part *part)
+{
+	const uint64_t size = unit_bytes(part->segment);
+	if (size == 1u) {
+		const size_t byte_count = (size_t)(part->end - part->begin);
+		memcpy(part->destination, part->sources[0], byte_count);
+		return part->segment->kind == SNAPSHOT_FILE_SCALES &&
+				       memchr(part->sources[0],
+					      SCALE_NOT_A_NUMBER,
+					      byte_count) != NULL ?
+			       STATUS_CORRUPT_PACK :
+			       STATUS_OK;
+	}
+	unsigned char *const apart = window->bytes + SNAPSHOT_WINDOW_BYTES;
+	bool is_whole = true;
+	for (uint64_t at = part->unit_begin; at < part->unit_end; at += size) {
+		const uint64_t begin = at > part->begin ? at : part->begin;
+		const uint64_t end = at + size < part->end ? at + size :
+							     part->end;
+		unsigned char *const to =
+			part->destination + (begin - part->begin);
+		const bool is_direct = end - begin == size;
+		is_whole = unit_lay_out(reader->pack, part,
+					(at - part->unit_begin) / size, size,
+					is_direct ? to : apart) &&
+			   is_whole;
+		if (!is_direct)
+			memcpy(to, apart + (begin - at), (size_t)(end - begin));
+	}
+	return is_whole ? STATUS_OK : STATUS_CORRUPT_PACK;
+}
+
+/* Reads and lays out what the window gathered, and empties it. */
+MUST_CHECK static result_status
+window_deliver(const struct storage_reader *reader, struct window *window)
+{
+	result_status status = window_read(reader, window);
+	TIMER_BEGIN(snapshot_layout);
+	for (uint32_t part = 0;
+	     status == STATUS_OK && part < window->part_count; part++) {
+		status = part_lay_out(reader, window, &window->parts[part]);
+		if (status != STATUS_OK)
+			LOG_ERROR("a weight or a scale that is no number, at "
+				  "byte %" PRIu64 " of the snapshot's pack",
+				  window->parts[part].segment->byte_offset);
+	}
+	TIMER_END(snapshot_layout);
+	window->used = 0;
+	window->part_count = 0;
+	window->range_count = 0;
+	return status;
+}
+
+static void range_add(struct window *window, const unsigned char **source,
+		      uint32_t file_index, uint64_t offset, uint64_t byte_count)
+{
+	window->ranges[window->range_count++] =
+		(struct source_range){ .offset = offset,
+				       .byte_count = byte_count,
+				       .source = source,
+				       .file_index = file_index };
+	window->used += byte_count + RANGE_EXTRA_BYTES;
+}
+
+/* The bytes [begin, end) of a segment, in as many windows as they need. */
+MUST_CHECK static result_status
+segment_read(const struct storage_reader *reader, struct window *window,
+	     const struct snapshot_segment *segment, uint64_t begin,
+	     uint64_t end, unsigned char *destination)
+{
+	const struct snapshot_pack *const pack = reader->pack;
+	const uint64_t size = unit_bytes(segment);
+	if (segment->kind == SNAPSHOT_MEMORY_BYTES) {
+		memcpy(destination, pack->memory + segment->file_offset + begin,
+		       (size_t)(end - begin));
+		return STATUS_OK;
+	}
+	while (begin < end) {
+		const uint64_t unit_begin = begin / size * size;
+		const uint64_t most = unit_begin + PART_BYTES / size * size;
+		const uint64_t part_end = end < most ? end : most;
+		const uint64_t unit_end = size_round_up(part_end, size);
+		if (window->part_count == WINDOW_PARTS ||
+		    window->used + (unit_end - unit_begin) +
+				    (uint64_t)SOURCES_OF_PART *
+					    RANGE_EXTRA_BYTES >
+			    SNAPSHOT_WINDOW_BYTES) {
+			const result_status status =
+				window_deliver(reader, window);
+			if (status != STATUS_OK)
+				return status;
+		}
+		struct part *const part = &window->parts[window->part_count++];
+		*part = (struct part){ .segment = segment,
+				       .destination = destination,
+				       .begin = begin,
+				       .end = part_end,
+				       .unit_begin = unit_begin,
+				       .unit_end = unit_end };
+		if (segment->kind == SNAPSHOT_TABLE_ROWS) {
+			const struct snapshot_table *const table =
+				&pack->tables[segment->file_index];
+			const uint32_t rows = rows_per_block(table);
+			const uint64_t first = unit_begin / size * rows;
+			const uint64_t behind = unit_end / size * rows;
+			const uint64_t count = (behind < table->row_count ?
+							behind :
+							table->row_count) -
+					       first;
+			range_add(window, &part->sources[0], table->values_file,
+				  table->values_offset +
+					  first * table->value_bytes,
+				  count * table->value_bytes);
+			range_add(window, &part->sources[1], table->scales_file,
+				  table->scales_offset +
+					  first * table->scale_bytes,
+				  count * table->scale_bytes);
+		} else {
+			range_add(window, &part->sources[0],
+				  segment->file_index,
+				  segment->file_offset + unit_begin,
+				  unit_end - unit_begin);
+		}
+		destination += part_end - begin;
+		begin = part_end;
+	}
+	return STATUS_OK;
+}
+
+/* The share of the digests of the blocks [first, end) of one extent, at bytes, that no read has delivered before. */
+static void blocks_learn(struct learning *learning, uint32_t extent_index,
+			 uint64_t first, uint64_t end,
+			 const unsigned char *bytes)
+{
+	struct pack_extent *const extent = &learning->extents[extent_index];
+	struct extent_learning *const left = &learning->left[extent_index];
+	const uint64_t extent_first = extent->byte_offset / BLOCK_BYTES;
+	uint64_t sum = 0, count = 0;
+	for (uint64_t block = first; block < end;) {
+		const uint64_t word = block / WORD_BITS;
+		const uint64_t word_end = (word + 1u) * WORD_BITS;
+		const uint64_t stop = end < word_end ? end : word_end;
+		const uint64_t mask = UINT64_MAX >> (word_end - stop) &
+				      UINT64_MAX << block % WORD_BITS;
+		uint64_t fresh = mask & ~atomic_fetch_or_explicit(
+						&learning->delivered[word],
+						mask, memory_order_relaxed);
+		count += (uint64_t)__builtin_popcountll(fresh);
+		while (fresh != 0) {
+			const uint32_t skipped =
+				(uint32_t)__builtin_ctzll(fresh);
+			const uint64_t rest = ~(fresh >> skipped);
+			const uint32_t run =
+				rest == 0 ? WORD_BITS :
+					    (uint32_t)__builtin_ctzll(rest);
+			const uint64_t at = word * WORD_BITS + skipped;
+			sum += pack_digest_of_piece(
+				bytes + (at - first) * BLOCK_BYTES,
+				run * BLOCK_BYTES,
+				(at - extent_first) *
+					(BLOCK_BYTES / PACK_DIGEST_WORD_BYTES));
+			fresh &= ~(UINT64_MAX >> (WORD_BITS - run) << skipped);
+		}
+		block = stop;
+	}
+	atomic_fetch_add_explicit(&left->sum, sum, memory_order_relaxed);
+	/* whoever delivers the last block has every other's share before it */
+	if (count != 0 &&
+	    atomic_fetch_sub_explicit(&left->blocks_left, count,
+				      memory_order_acq_rel) == count)
+		extent->digest =
+			atomic_load_explicit(&left->sum, memory_order_relaxed);
+}
+
+/* What whole blocks of the pack, just delivered, say of their extents' digests. */
+static void read_learn(struct learning *learning, uint64_t byte_offset,
+		       const unsigned char *bytes, uint64_t byte_count)
+{
+	const uint64_t read_end = byte_offset + byte_count;
+	uint32_t low = 0, high = learning->extent_count;
+	if ((byte_offset | byte_count) % BLOCK_BYTES != 0)
+		return;
+	while (low < high) {
+		const uint32_t middle = low + ((high - low) >> 1u);
+		const struct pack_extent *const extent =
+			&learning->extents[middle];
+		if (extent->byte_offset + extent->byte_count <= byte_offset)
+			low = middle + 1u;
+		else
+			high = middle;
+	}
+	for (uint32_t index = low; index < learning->extent_count; index++) {
+		const struct pack_extent *const extent =
+			&learning->extents[index];
+		const uint64_t extent_end =
+			extent->byte_offset + extent->byte_count;
+		const uint64_t begin = byte_offset > extent->byte_offset ?
+					       byte_offset :
+					       extent->byte_offset;
+		const uint64_t end = read_end < extent_end ? read_end :
+							     extent_end;
+		if (extent->byte_offset >= read_end)
+			break;
+		if (atomic_load_explicit(&learning->left[index].blocks_left,
+					 memory_order_relaxed) != 0)
+			blocks_learn(learning, index, begin / BLOCK_BYTES,
+				     end / BLOCK_BYTES,
+				     bytes + (begin - byte_offset));
+	}
+}
+
+static void learning_free(struct learning *learning)
+{
+	if (learning != NULL) {
+		free(learning->left);
+		free(learning->delivered);
+		free(learning);
+	}
+}
+
+result_status storage_snapshot_learn(struct storage_reader *reader,
+				     struct pack_record *pack)
+{
+	struct pack_extent *const extents = pack_extents_to_learn(pack);
+	if (reader == NULL || pack == NULL || reader->learning != NULL)
+		return STATUS_INVALID_ARGUMENT;
+	if (extents == NULL)
+		return STATUS_OK;
+	const uint32_t extent_count = pack_header_of(pack)->extent_count;
+	struct learning *const learning = FAULT_POINT(snapshot_memory) ?
+						  NULL :
+						  calloc(1, sizeof(*learning));
+	if (learning == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	learning->extents = extents;
+	learning->extent_count = extent_count;
+	learning->left = calloc(extent_count, sizeof(*learning->left));
+	learning->delivered = calloc(
+		(size_t)(reader->pack->byte_count / BLOCK_BYTES / WORD_BITS +
+			 1u),
+		sizeof(*learning->delivered));
+	if (learning->left == NULL || learning->delivered == NULL) {
+		learning_free(learning);
+		return STATUS_OUT_OF_MEMORY;
+	}
+	for (uint32_t extent = 0; extent < extent_count; extent++)
+		atomic_init(&learning->left[extent].blocks_left,
+			    extents[extent].digest != 0 ?
+				    0 :
+				    extents[extent].byte_count / BLOCK_BYTES);
+	reader->learning = learning;
+	return STATUS_OK;
+}
+
+MUST_CHECK static result_status
+snapshot_read(const struct storage_reader *reader, uint32_t copy_index,
+	      uint64_t byte_offset, void *destination, uint64_t byte_count)
+{
+	if (reader != NULL && copy_index != 0 && reader->flat != NULL)
+		return storage_direct.reader_read(reader->flat, copy_index - 1u,
+						  byte_offset, destination,
+						  byte_count);
+	if (reader == NULL || destination == NULL || copy_index != 0 ||
+	    byte_count == 0 || byte_offset > reader->pack->byte_count ||
+	    byte_count > reader->pack->byte_count - byte_offset)
+		return STATUS_INVALID_ARGUMENT;
+	const struct snapshot_pack *const pack = reader->pack;
+	/* a converted copy states the digests this copy's tables lack */
+	if (reader->flat != NULL &&
+	    byte_offset + byte_count <= pack->segments[0].byte_count)
+		return storage_direct.reader_read(reader->flat, 0, byte_offset,
+						  destination, byte_count);
+	struct window *const window = window_take(reader->pool);
+	if (window == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	uint32_t low = 0, high = pack->segment_count;
+	while (low < high) {
+		const uint32_t middle = low + ((high - low) >> 1u);
+		const struct snapshot_segment *const segment =
+			&pack->segments[middle];
+		if (segment->byte_offset + segment->byte_count <= byte_offset)
+			low = middle + 1u;
+		else
+			high = middle;
+	}
+	unsigned char *const bytes = destination;
+	const uint64_t wanted_end = byte_offset + byte_count;
+	uint64_t filled_to = byte_offset;
+	result_status status = STATUS_OK;
+	for (uint32_t index = low;
+	     status == STATUS_OK && index < pack->segment_count; index++) {
+		const struct snapshot_segment *const segment =
+			&pack->segments[index];
+		const uint64_t segment_end =
+			segment->byte_offset + segment->byte_count;
+		if (segment->byte_offset >= wanted_end)
+			break;
+		const uint64_t begin = byte_offset > segment->byte_offset ?
+					       byte_offset :
+					       segment->byte_offset;
+		const uint64_t end = wanted_end < segment_end ? wanted_end :
+								segment_end;
+		memset(bytes + (filled_to - byte_offset), 0,
+		       (size_t)(begin - filled_to));
+		status = segment_read(reader, window, segment,
+				      begin - segment->byte_offset,
+				      end - segment->byte_offset,
+				      bytes + (begin - byte_offset));
+		filled_to = end;
+	}
+	if (status == STATUS_OK)
+		status = window_deliver(reader, window);
+	if (status == STATUS_OK)
+		memset(bytes + (filled_to - byte_offset), 0,
+		       (size_t)(wanted_end - filled_to));
+	if (status == STATUS_OK && reader->learning != NULL)
+		read_learn(reader->learning, byte_offset, bytes, byte_count);
+	window_give(reader->pool, window);
+	return status;
+}
+
+static void snapshot_close(struct storage_reader *reader)
+{
+	if (reader == NULL)
+		return;
+	struct window_pool *const pool = reader->pool;
+	while (pool != NULL && pool->free != NULL) {
+		struct window *const window = pool->free;
+		pool->free = window->next;
+		(void)munmap(window->bytes, pool->window_bytes);
+		free(window);
+	}
+	if (pool != NULL)
+		(void)pthread_mutex_destroy(&pool->lock);
+	free(pool);
+	learning_free(reader->learning);
+	for (uint32_t file = 0; file < reader->opened_count; file++)
+		if (reader->descriptors[file] >= 0)
+			(void)close(reader->descriptors[file]);
+	storage_direct.reader_close(reader->flat);
+	free(reader->descriptors);
+	free(reader->is_direct);
+	free(reader);
+}
+
+/* A file of the folder for direct reads, or for buffered ones where its file system has no direct ones; the one whose
+ * header was read. */
+MUST_CHECK static result_status file_open(struct storage_reader *reader,
+					  uint32_t index)
+{
+	const struct safetensors_file *const file =
+		&reader->pack->folder.files[index];
+	struct stat status;
+	int descriptor =
+		FAULT_POINT(snapshot_open) ?
+			-1 :
+			open(file->path,
+			     O_RDONLY | O_DIRECT | O_CLOEXEC | O_NONBLOCK);
+	reader->is_direct[index] = descriptor >= 0;
+	if (descriptor < 0)
+		descriptor =
+			open(file->path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	reader->descriptors[index] = descriptor;
+	reader->opened_count = index + 1u;
+	if (descriptor < 0 || fstat(descriptor, &status) != 0 ||
+	    status.st_dev != file->device || status.st_ino != file->inode ||
+	    (uint64_t)status.st_size != file->byte_count) {
+		LOG_ERROR("%s is gone or changed since its header was read",
+			  file->path);
+		return STATUS_INPUT_OUTPUT_ERROR;
+	}
+	return storage_drive_read_bound_milliseconds(
+		       (uint32_t)major(status.st_dev),
+		       (uint32_t)minor(status.st_dev)) >
+			       STORAGE_READ_LIMIT_SECONDS *
+				       MILLISECONDS_PER_SECOND ?
+		       STATUS_UNSUPPORTED :
+		       STATUS_OK;
+}
+
+MUST_CHECK static result_status
+snapshot_open(const char *const *copy_paths, uint32_t copy_count,
+	      struct storage_reader **reader_out)
+{
+	const struct snapshot_pack *const pack = pack_in_use;
+	if (copy_paths == NULL || copy_count == 0 ||
+	    copy_count > STORAGE_MAXIMUM_COPIES || reader_out == NULL ||
+	    pack == NULL || !storage_snapshot_is(copy_paths[0]))
+		return STATUS_INVALID_ARGUMENT;
+	struct storage_reader *const reader =
+		FAULT_POINT(snapshot_memory) ? NULL :
+					       calloc(1, sizeof(*reader));
+	if (reader == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	const uint32_t file_count = pack->folder.file_count;
+	result_status status = STATUS_OK;
+	reader->pack = pack;
+	reader->pool = calloc(1, sizeof(*reader->pool));
+	if (reader->pool == NULL ||
+	    pthread_mutex_init(&reader->pool->lock, NULL) != 0) {
+		free(reader->pool);
+		free(reader);
+		return STATUS_OUT_OF_MEMORY;
+	}
+	reader->descriptors = calloc(file_count, sizeof(*reader->descriptors));
+	reader->is_direct = calloc(file_count, sizeof(*reader->is_direct));
+	if (reader->descriptors == NULL || reader->is_direct == NULL) {
+		snapshot_close(reader);
+		return STATUS_OUT_OF_MEMORY;
+	}
+	for (uint32_t file = 0; status == STATUS_OK && file < file_count;
+	     file++)
+		status = file_open(reader, file);
+	/* a window, and behind it the largest unit: one that a read wants only a part of is laid out there */
+	uint64_t unit_most = PACK_BLOCK_BYTES;
+	for (uint32_t index = 0; index < pack->segment_count; index++) {
+		const uint64_t size = unit_bytes(&pack->segments[index]);
+		unit_most = size > unit_most ? size : unit_most;
+	}
+	reader->pool->window_bytes = SNAPSHOT_WINDOW_BYTES + unit_most;
+	if (status == STATUS_OK && unit_most > PART_BYTES)
+		status = STATUS_UNSUPPORTED;
+	if (status == STATUS_OK && copy_count > 1u) {
+		status = storage_direct.reader_open(
+			copy_paths + 1, copy_count - 1u, &reader->flat);
+		if (status == STATUS_OK)
+			status = storage_direct.reader_describe(
+				reader->flat, &reader->flat_description);
+		if (status == STATUS_OK &&
+		    (reader->flat_description.byte_count != pack->byte_count ||
+		     PACK_BLOCK_BYTES % reader->flat_description
+						.block_alignment_bytes !=
+			     0))
+			status = STATUS_CORRUPT_PACK;
+	}
+	if (status != STATUS_OK) {
+		snapshot_close(reader);
+		return status;
+	}
+	*reader_out = reader;
+	return STATUS_OK;
+}
+
+MUST_CHECK static result_status
+snapshot_describe(const struct storage_reader *reader,
+		  struct storage_description *description_out)
+{
+	if (reader == NULL || description_out == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	*description_out = (struct storage_description){
+		.byte_count = reader->pack->byte_count,
+		.copy_count =
+			1u + (reader->flat != NULL ?
+				      reader->flat_description.copy_count :
+				      0u),
+		.block_alignment_bytes = PACK_BLOCK_BYTES,
+		.first_device = reader->pack->folder.files[0].device,
+		.first_inode = reader->pack->folder.files[0].inode,
+		.lacks_digests = reader->flat == NULL
+	};
+	return STATUS_OK;
+}
+
+const struct storage_operations_record storage_snapshot = {
+	.name = "safetensors",
+	.reader_open = snapshot_open,
+	.reader_close = snapshot_close,
+	.reader_describe = snapshot_describe,
+	.reader_read = snapshot_read
+};

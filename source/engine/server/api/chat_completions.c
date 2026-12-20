@@ -24,6 +24,7 @@
 #include "engine/input/image/request_images.h"
 #include "common/hooks.h"
 #include "common/json.h"
+#include "engine/runtime/constraint/json_constraint.h"
 #include "server_responses.h"
 #include "server_messages.h"
 #include "engine/runtime/scheduler/front_end_seam.h"
@@ -46,9 +47,9 @@
 #define TOOL_NAME_MOST_BYTES \
 	1024u /* a declared name unescaped; a longer one is not kept, and unknown names are then not counted */
 #define REQUEST_MOST_BYTES \
-	1136u /* v0.0.5-alpha's 1128 and its prompt format: every connection and live record holds a request */
+	1152u /* v0.0.14-beta's 1136 and the answer's schema: every connection and live record holds a request */
 #define ANSWER_MOST_BYTES \
-	10304u /* v0.0.5-alpha's: every connection holds an answer */
+	10312u /* v0.0.5-alpha's 10304 and is_format_unmet: every connection holds an answer */
 _Static_assert(
 	sizeof(struct chat_request) <= REQUEST_MOST_BYTES &&
 		sizeof(struct chat_answer) <= ANSWER_MOST_BYTES,
@@ -162,6 +163,9 @@ _Static_assert(sizeof(effort_names) / sizeof(effort_names[0]) ==
 static const char *const draft_usage_names[] = {"compact", "none", "full"};
 static const char *const unsupported_control_names[] = {
     "thinking_token_budget", "thinking_budget", "thinking_budget_tokens", "priority"};
+enum { FORMAT_TEXT, FORMAT_JSON_OBJECT, FORMAT_JSON_SCHEMA, FORMAT_COUNT };
+static const char *const format_names[FORMAT_COUNT] = { "text", "json_object",
+							"json_schema" };
 #define LEGACY_FUNCTIONS_REFUSED "the legacy functions API is not supported by this server: declare tools"
 
 struct reading {
@@ -402,6 +406,96 @@ static bool object_holds_only(struct reading *reading, struct json_value object,
     return holds_only;
 }
 
+/* A schema, and the members beside one that change nothing; false: not known here. */
+static bool schema_member_read(struct reading *reading, struct json_value name,
+			       struct json_value value,
+			       struct json_value *schema_out)
+{
+	struct json_scratch *const scratch = &reading->scratch;
+	const char first = value.text[value.begin];
+	if (json_string_is(scratch, name, "schema")) {
+		*schema_out = value;
+		return true;
+	}
+	if (json_string_is(scratch, name, "strict"))
+		return first == 'n' || first == 't' || first == 'f';
+	return (json_string_is(scratch, name, NAME_WORD) ||
+		json_string_is(scratch, name, "description")) &&
+	       (first == 'n' || first == DOUBLE_QUOTE);
+}
+
+/* The members of a response_format, and of the json_schema it may hold (Chat Completions' form; Responses has them in
+ * one): false for one this server does not know. */
+static bool format_members_read(struct reading *reading,
+				struct json_value format, uint32_t *kind_out,
+				struct json_value *schema_out)
+{
+	struct json_scratch *const scratch = &reading->scratch;
+	struct json_value name = { 0 }, value = { 0 }, inner = { 0 };
+	bool is_known = true;
+	for (size_t cursor = format.begin;
+	     is_known && json_next(format, &cursor, &name, &value);) {
+		if (json_string_is(scratch, name, "type"))
+			*kind_out = name_index(reading, value, format_names,
+					       FORMAT_COUNT);
+		else if (value.text[value.begin] == '{' &&
+			 json_string_is(scratch, name, "json_schema"))
+			inner = value;
+		else
+			is_known = schema_member_read(reading, name, value,
+						      schema_out);
+	}
+	for (size_t cursor = inner.begin;
+	     is_known && inner.text != NULL &&
+	     json_next(inner, &cursor, &name, &value);)
+		is_known = schema_member_read(reading, name, value, schema_out);
+	return is_known;
+}
+
+/* json_object, or json_schema with a schema the answer's constraint can hold: it is made once here to refuse the
+ * others by name, and again where the command is (json_constraint.h). strict or not, the answer fits. */
+static void response_format_read(struct reading *reading, struct json_value key,
+				 struct json_value format)
+{
+	uint32_t kind = FORMAT_COUNT;
+	struct json_value schema = { 0 };
+	const bool is_known =
+		format.text[format.begin] == '{' &&
+		format_members_read(reading, format, &kind, &schema);
+	if (!is_known || kind == FORMAT_COUNT ||
+	    (kind == FORMAT_JSON_SCHEMA) != (schema.text != NULL)) {
+		refuse(reading, BAD_REQUEST,
+		       "response_format is text, json_object, or json_schema with a schema",
+		       key);
+		return;
+	}
+	reading->request->answers_json = kind != FORMAT_TEXT;
+	if (kind != FORMAT_JSON_SCHEMA)
+		return;
+	struct json_constraint *constraint = NULL;
+	struct json_constraint_refusal refusal;
+	const result_status status = json_constraint_create(
+		schema.text + schema.begin, schema.end - schema.begin,
+		&constraint, &refusal);
+	json_constraint_destroy(constraint);
+	if (status == STATUS_OK) {
+		reading->request->schema_begin = (uint32_t)schema.begin;
+		reading->request->schema_count =
+			(uint32_t)(schema.end - schema.begin);
+		return;
+	}
+	if (refusal.word_end > refusal.word_begin) {
+		key.begin = schema.begin + refusal.word_begin;
+		key.end = schema.begin + refusal.word_end;
+	}
+	if (status == STATUS_INVALID_ARGUMENT)
+		refuse(reading, BAD_REQUEST, refusal.message, key);
+	else
+		refuse(reading, HTTP_SERVER_ERROR, NULL, key);
+	if (reading->refusal->code == NULL)
+		reading->refusal->code = refusal.code;
+}
+
 /* The first model's wire mode has a required type and no budget or other controls in the pinned harness dialect. */
 static void thinking_read(struct reading *reading, struct json_value key, struct json_value thinking)
 {
@@ -592,12 +686,8 @@ static void member_read(struct reading *reading, struct json_value key, struct j
 		   key);
     } else if (member == MEMBER_TOOL_CHOICE) {
 	    reading->declines_tools = json_string_is(scratch, value, "none");
-    } else if (member == MEMBER_RESPONSE_FORMAT &&
-	       !object_holds_only(reading, value, "type", "text",
-				  &(bool){ false })) {
-	    refuse(reading, BAD_REQUEST,
-		   "response formats other than text are not supported by this server yet",
-		   key);
+    } else if (member == MEMBER_RESPONSE_FORMAT) {
+	    response_format_read(reading, key, value);
     } else if (member == MEMBER_STORE && kind != 'f') {
 	    refuse(reading, BAD_REQUEST,
 		   "store must be false: stored responses are not supported",
@@ -708,6 +798,11 @@ uint32_t chat_request_read(const char *body, size_t byte_count,
     free(reading.scratch.bytes);
     request.max_tokens = most_tokens != UINT64_MAX ? (uint32_t)most_tokens : request.max_tokens;
     request.tools_end = reading.declines_tools ? request.tools_begin : request.tools_end;
+    if (request.answers_json && request.tools_end != request.tools_begin) {
+	    refuse(&reading, BAD_REQUEST,
+		   "a JSON response_format beside tools is not supported by this server yet: send tool_choice none",
+		   (struct json_value){ 0 });
+    }
     if (refusal.status == 0) {
         *request_out = request;
     } else {
@@ -1640,14 +1735,23 @@ void chat_answer_fail(struct chat_answer *answer)
 		server_responses_fail(answer);
 		return;
 	}
-	const struct chat_refusal refusal = { HTTP_SERVER_ERROR,
-					      CHAT_ENGINE_FAILED, NULL, 0, 0 };
+	const struct chat_refusal refusal = {
+		HTTP_SERVER_ERROR,
+		answer->is_format_unmet ? CHAT_FORMAT_UNMET :
+					  CHAT_ENGINE_FAILED,
+		answer->is_format_unmet ? CHAT_FORMAT_UNMET_CODE : NULL, 0, 0
+	};
 	if (!answer->is_finished && answer->request->is_streamed) {
 		byte_buffer_text(
 			&answer->output,
-			"data: {\"error\":{\"message\":\"" CHAT_ENGINE_FAILED
-			"\","
-			"\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
+			answer->is_format_unmet ?
+				"data: {\"error\":{\"message\":\"" CHAT_FORMAT_UNMET
+				"\",\"type\":\"server_error\",\"param\":null,"
+				"\"code\":\"" CHAT_FORMAT_UNMET_CODE
+				"\"}}\n\n" :
+				"data: {\"error\":{\"message\":\"" CHAT_ENGINE_FAILED
+				"\","
+				"\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
 	} else if (!answer->is_finished) {
 		chat_refusal_write(&answer->output, &refusal, NULL,
 				   CHAT_ROUTE_COMPLETIONS);

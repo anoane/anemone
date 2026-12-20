@@ -221,6 +221,18 @@ static uint32_t batch_speculative_wrong_row(const struct step_driver *driver,
 	return row_count;
 }
 
+/* Whether a row asks for a draft block of its own size out of place: a DRAFTS row of a THIN step alone may, and for no
+ * more positions than the program drafts. */
+static bool draft_block_is_wrong(const struct step_driver *driver,
+				 uint32_t flags)
+{
+	const uint32_t positions = STEP_ROW_DRAFT_POSITIONS(flags);
+	return positions != 0 &&
+	       ((flags & STEP_ROW_DRAFTS) == 0 ||
+		step_rounds_is_batch(driver) ||
+		positions > driver->programs[0]->limits.draft_positions);
+}
+
 /* The speculative row rules, after ordinary positions, tokens and flags were checked. The anchor can follow prompt
  * rows of its session, and other sessions may be interleaved, so find it in session order. */
 static uint32_t speculative_wrong_row(const struct step_driver *driver,
@@ -310,6 +322,7 @@ static uint32_t first_wrong_row(struct step_driver *driver,
 		    position >= limits->context_token_limit ||
 		    step_row->token_id < 0 ||
 		    (step_row->flags & ~(uint32_t)STEP_ROW_FLAGS) != 0 ||
+		    draft_block_is_wrong(driver, step_row->flags) ||
 		    /* an image's row only while its embeddings are resident */
 		    step_image_row(driver, slot, position) !=
 			    ((step_row->flags & STEP_ROW_IMAGE) != 0 ?
@@ -827,6 +840,8 @@ result_status step_result_take(struct step_driver *driver,
 				       row :
 				       last;
 		}
+		const uint32_t asked =
+			STEP_ROW_DRAFT_POSITIONS(rows[anchor].flags);
 		answers = answers && round.sequence == sequence &&
 			  round.reserved_zero == 0 &&
 			  round.session_slot == rows[anchor].session_slot &&
@@ -837,7 +852,9 @@ result_status step_result_take(struct step_driver *driver,
 					  round.emitted_count &&
 			  last != row_count &&
 			  round.anchor_token == results_out[last].token_id &&
-			  round.proposal_count == first->limits.draft_positions;
+			  round.proposal_count ==
+				  (asked != 0 ? asked :
+						first->limits.draft_positions);
 		for (uint32_t position = 0; position < STEP_DRAFT_MOST;
 		     position++) {
 			answers =
@@ -871,7 +888,8 @@ static void driver_free(struct step_driver *driver)
 	free((void *)driver->programs);
 	free((void *)driver->image_programs);
 	free((void *)driver->flight_programs);
-	free(driver->histories);
+	if (!driver->borrows_sessions)
+		free(driver->histories);
 	free(driver->run_graphs);
 	free(driver->companion_segments);
 	free(driver->hand_off_staging);
@@ -1338,12 +1356,10 @@ step_driver_create(const struct backend_operations *backend,
 	return OK;
 }
 
-void step_driver_destroy(struct step_driver *driver)
+/* One driver's threads, memory and records, its lane's apart. */
+static void driver_ended(struct step_driver *driver)
 {
 	bool staging_is_read = false;
-	if (driver == NULL) {
-		return;
-	}
 	step_pipeline_stop(driver); /* the cards are this thread's again */
 	step_launchers_stop(driver);
 	for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++) {
@@ -1377,6 +1393,15 @@ void step_driver_destroy(struct step_driver *driver)
 	driver_free(driver);
 }
 
+void step_driver_destroy(struct step_driver *driver)
+{
+	if (driver == NULL)
+		return;
+	if (driver->lane != NULL) /* which has none of its own */
+		driver_ended(driver->lane);
+	driver_ended(driver);
+}
+
 result_status step_session_set(struct step_driver *driver,
 			       uint32_t session_slot,
 			       const struct step_session *settings)
@@ -1393,11 +1418,62 @@ result_status step_session_set(struct step_driver *driver,
 			"step: session settings refused: no driver or settings, no such slot, or out of range");
 		return STATUS_INVALID_ARGUMENT;
 	}
-	memcpy(driver->staging + driver->session_staging +
-		       (uint64_t)session_slot * STEP_SESSION_BYTES,
-	       settings, sizeof(*settings));
-	driver->sessions_changed = true;
+	/* the driver's copy, then its decode lane's */
+	for (struct step_driver *queue = driver; queue != NULL;
+	     queue = queue->lane) {
+		if (queue->failure != OK)
+			return queue->failure;
+		memcpy(queue->staging + queue->session_staging +
+			       (uint64_t)session_slot * STEP_SESSION_BYTES,
+		       settings, sizeof(*settings));
+		queue->sessions_changed = true;
+	}
 	return OK;
+}
+
+result_status step_lane_attach(struct step_driver *driver,
+			       struct step_driver *lane, uint32_t most_beside)
+{
+	if (driver == NULL || lane == NULL || driver == lane ||
+	    most_beside == 0 || driver->lane != NULL || lane->lane != NULL ||
+	    lane->borrows_sessions || driver->pipeline == NULL ||
+	    lane->pipeline == NULL || driver->sequence != 0 ||
+	    lane->sequence != 0 || driver->pool != NULL || lane->pool != NULL ||
+	    driver->mirror_cards != lane->mirror_cards ||
+	    driver->mirror_source != lane->mirror_source ||
+	    driver->mirror_segment != lane->mirror_segment ||
+	    driver->programs[0]->limits.session_capacity !=
+		    lane->programs[0]->limits.session_capacity ||
+	    driver->programs[0]->limits.context_token_limit !=
+		    lane->programs[0]->limits.context_token_limit ||
+	    memcmp(&driver->model, &lane->model, sizeof(lane->model)) != 0) {
+		LOG_ERROR(
+			"step: a lane refused: a missing or started driver, no pipeline, other sessions, model or "
+			"mirrors, or an elastic pool attached before it");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	free(lane->histories);
+	lane->histories = driver->histories;
+	lane->token_counts = driver->token_counts;
+	lane->next_positions = driver->next_positions;
+	lane->mirror_from = driver->mirror_from;
+	lane->mirror_to = driver->mirror_to;
+	lane->mirror_syncs = driver->mirror_syncs;
+	lane->borrows_sessions = true;
+	lane->lane_of = driver;
+	driver->lane = lane;
+	driver->lane_beside = most_beside;
+	return OK;
+}
+
+struct step_driver *step_lane_of(const struct step_driver *driver)
+{
+	return driver != NULL ? driver->lane : NULL;
+}
+
+uint32_t step_lane_beside(const struct step_driver *driver)
+{
+	return driver != NULL ? driver->lane_beside : 0;
 }
 
 result_status step_rows_check(struct step_driver *driver,
@@ -1575,7 +1651,8 @@ void step_history_commit(struct step_driver *driver,
 }
 
 result_status step_history_truncate(struct step_driver *driver,
-				    uint32_t session_slot, uint32_t token_count)
+				    uint32_t session_slot, uint32_t token_count,
+				    bool voids_steps)
 {
 	if (driver != NULL && driver->failure != OK) {
 		return driver->failure;
@@ -1583,8 +1660,9 @@ result_status step_history_truncate(struct step_driver *driver,
 	if (driver == NULL ||
 	    session_slot >= driver->programs[0]->limits.session_capacity ||
 	    token_count > driver->token_counts[session_slot] ||
-	    step_pipeline_holds(driver,
-				driver->session_sequences[session_slot])) {
+	    (!voids_steps &&
+	     step_pipeline_holds(driver,
+				 driver->session_sequences[session_slot]))) {
 		LOG_ERROR(
 			"step: a cut refused: no driver, no such slot, more tokens than the session holds, "
 			"or a step of it in flight");

@@ -30,8 +30,12 @@
  *     the server's default; a seed left out, where the server sets none, is drawn for the request from the system's
  *     random source (getrandom, never waiting: 500 when it has none to give; fault point chat_random). The API's
  *     response has no seed member. The legacy functions and function_call, a tool_choice that
- *     forces a call, other content parts, a response_format but text, and every other member that is not
- *     null, false, 0 or empty are refused with a 400 that names them: nothing is silently ignored.
+ *     forces a call, other content parts, and every other member that is not null, false, 0 or empty are refused
+ *     with a 400 that names them: nothing is silently ignored.
+ *   - response_format is text, json_object (the answer is any JSON object) or json_schema with a schema (Chat
+ *     Completions' inner object or Responses' flat form; name, description and strict change nothing). A schema the
+ *     server cannot hold an answer to is refused with json_constraint.h's code and the word it stumbled on as param. A
+ *     JSON response_format beside tools the request renders is refused.
  *   - A refusal is {"error": {"message", "type", "param", "code"}}: param the member blamed, as the body spells its
  *     key; 401 says WWW-Authenticate, 405 Allow, 503 Retry-After. Every response says Connection: close.
  *   - An answer: with thinking on, the text before "</think>" is reasoning_content and the text after it content;
@@ -95,8 +99,13 @@
 #define CHAT_RETRY_AFTER "5" /* seconds, as the header writes them */
 #define CHAT_ENGINE_FAILED \
 	"the engine failed: this server answers no more requests"
+#define CHAT_FORMAT_UNMET \
+	"the answer left its response_format too often and was ended: say in the prompt that it is to be JSON"
+#define CHAT_FORMAT_UNMET_CODE "response_format_unmet"
 #define CHAT_POOL_FULL \
 	"the elastic session pool cannot hold this prompt and max_tokens even alone: ask fewer max_tokens"
+#define CHAT_POOL_PROMPT_FULL \
+	"the elastic session pool cannot hold this prompt even alone, whatever max_tokens: send a shorter prompt"
 
 enum chat_route {
 	CHAT_ROUTE_HEALTH,
@@ -139,6 +148,8 @@ struct chat_request {
 		messages_end; /* the messages array, a span of the body */
 	size_t tools_begin,
 		tools_end; /* the tools array to render, a span of the body (equal: none) */
+	uint32_t schema_begin,
+		schema_count; /* the schema a JSON answer is to fit, a span of the body; 0: any object */
 	uint64_t seed;
 	uint32_t max_tokens;
 	uint32_t top_k, thinking_budget, thinking_adaptive_share;
@@ -159,6 +170,7 @@ struct chat_request {
 	bool is_responses; /* server route, never an HTTP setting */
 	bool tools_declared; /* nonempty tools, including when tool_choice is none */
 	bool is_calls_reference; /* tool calls by v0.0.5-alpha's reference rule alone, not tolerantly */
+	bool answers_json; /* response_format json_object or json_schema */
 	/* What the request is read, rendered and answered by: the defaults' */
 	const struct model_prompt_format *format;
 };
@@ -209,12 +221,13 @@ struct chat_answer {
 	const struct byte_buffer *
 		tool_names; /* chat_tool_names_kept's, the owner's: set after begin, kept through repairs; NULL: none */
 	size_t calls_block_read; /* bytes of the block whose calls were given out */
-	uint32_t cached_token_count; /* of the prompt's, those the session kept: usage says them */
+	uint32_t cached_token_count; /* of the prompt's, those kept and not read again: usage says them */
 	uint32_t call_count;
 	bool is_reasoning, is_calling, are_calls_closed, is_finished;
 	bool are_calls_malformed; /* refused by the reference: held for one final parse, or read tolerantly from
 				     calls_block_read; never a stop decision */
 	bool defers_stop_finish, stop_matched, has_draft_statistics;
+	bool is_format_unmet; /* it fails for its response_format, not for the engine */
 	struct draft_statistics draft_command,
 		draft_total; /* usage.anemone_draft, set before finish */
 };

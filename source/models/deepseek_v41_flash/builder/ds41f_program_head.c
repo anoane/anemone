@@ -288,6 +288,36 @@ draft_cut_launches(struct ds41f_builder *b, struct linear_range rows,
 	return status;
 }
 
+/* draft_quantized_head: the draft's head by its codes and a launch a position in place of its Markov bias and sampler
+ * (ds41f_draft_head.h); the target's sampler has done with its weights, which hold the positions' scratch. */
+MUST_CHECK static result_status
+draft_codes_launches(struct ds41f_builder *b,
+		     const struct program_limits *limits)
+{
+	const struct ds41f_tensor *const draft = b->plan->draft_globals;
+	const struct ds41f_draft_head_description description = {
+		DS41F_ARRAY(DRAFT_CODES),
+		b->plan->globals[DS41F_TENSOR_HEAD].stored,
+		draft[DS41F_TENSOR_DRAFT_MARKOV_EMBEDDING].stored,
+		draft[DS41F_TENSOR_DRAFT_MARKOV_HEAD].stored,
+		DS41F_ARRAY(HIDDEN),
+		DS41F_ARRAY(DRAFT_STEP),
+		DS41F_ARRAY(DRAFT_VIEWS),
+		{ DS41F_ARRAY(SESSIONS).byte_offset,
+		  (uint64_t)limits->session_capacity * STEP_SESSION_BYTES },
+		DS41F_ARRAY(DRAFT_LOGITS),
+		DS41F_ARRAY(DRAFT_RESULTS),
+		DS41F_ARRAY(DRAFT_MARKOV),
+		{ DS41F_ARRAY(SAMPLER_WEIGHTS).byte_offset,
+		  DS41F_LOGITS_ROW_BYTES },
+		limits->draft_positions,
+		limits->session_capacity
+	};
+	return ds41f_draft_head_prepare(
+		&description, b->arena, &b->draft_head,
+		ds41f_slots(b, 1u + limits->draft_positions));
+}
+
 /* batch_wide_head: the head's rows [first, first + outputs) of the card's copy over `rows` rows of hidden (bfloat16
  * [rows][5,120]) into float32 [rows][outputs] at output, one launch of dense_stream's wide form
  * (dense_stream_records.h: the bits of the thin launches); flags DENSE_STEP_ROWS gates the rows by the step area at
@@ -432,6 +462,39 @@ MUST_CHECK result_status ds41f_batch_wide_head_launches(
 	return status;
 }
 
+/* The logits of a step's rows as the sampler behind them reads them: the head's dense product, or with head_screen the
+ * screen (ds41f_head_screen.h: the same token and logit, the other logits not kept) and the dense product of the rows
+ * the screen leaves to it. */
+MUST_CHECK static result_status sampled_head_launches(struct ds41f_builder *b)
+{
+	const struct linear_range hidden = DS41F_ARRAY(HIDDEN),
+				  logits = DS41F_ARRAY(LOGITS);
+	if (b->plan->head_screen == 0 || b->rows > DS41F_SCREEN_ROWS)
+		return head_product(b, 0, DS41F_VOCABULARY_VALUE, hidden,
+				    DS41F_ARRAY(STEP), logits);
+	const uint32_t sessions = b->plan->limits.session_capacity;
+	const struct ds41f_head_screen_description screen = {
+		DS41F_ARRAY(DRAFT_CODES),
+		DS41F_ARRAY(HEAD_SCREEN),
+		b->plan->globals[DS41F_TENSOR_HEAD].stored,
+		hidden,
+		DS41F_ARRAY(STEP),
+		{ DS41F_ARRAY(SESSIONS).byte_offset,
+		  (uint64_t)sessions * STEP_SESSION_BYTES },
+		logits,
+		DS41F_ARRAY(SAMPLER_WEIGHTS),
+		DS41F_ARRAY(SCREEN_STATE),
+		b->rows,
+		sessions
+	};
+	const result_status status = ds41f_head_screen_prepare(
+		&screen, b->arena, &b->head_screen,
+		ds41f_slots(b, DS41F_SCREEN_LAUNCHES));
+	return DS41F_THEN(head_product(b, 0, DS41F_VOCABULARY_VALUE, hidden,
+				       ds41f_head_screen_gate(screen.state),
+				       logits));
+}
+
 /* The final collapse, the head and the sampler (REF:1268-1269, 1008-1017, 1285-1292). head_shards
  * (ds41f_tp_stage.h), on every rank: its own collapse, its rows of the head into its logits [rows][V/4], and the
  * sharded sampler into its result area, the same answers on every rank. */
@@ -474,9 +537,7 @@ MUST_CHECK result_status ds41f_head_launches(struct ds41f_builder *b)
 			ds41f_official_norm(b, collapse, final.norm_weight,
 					    DS41F_ARRAY(HIDDEN), DS41F_HIDDEN));
 	if (b->head_stage == NULL) {
-		status = DS41F_THEN(head_product(
-			b, 0, DS41F_VOCABULARY_VALUE, DS41F_ARRAY(HIDDEN),
-			DS41F_ARRAY(STEP), DS41F_ARRAY(LOGITS)));
+		status = DS41F_THEN(sampled_head_launches(b));
 		return DS41F_THEN(sampler_prepare_entry(
 			&sampler, b->arena, &b->sampler, ds41f_slots(b, 1)));
 	}
@@ -956,6 +1017,7 @@ MUST_CHECK result_status ds41f_draft_walk(struct ds41f_builder *b)
 		&final, b->arena, &b->hyper, ds41f_slots(b, 1)));
 	const bool shares = b->head_stage != NULL &&
 			    b->head_stage->description.draft_shards;
+	const bool by_codes = b->plan->draft_codes != 0;
 	if (probe) { /* diagnostics: no head, Markov bias, sampler or confidence (the logits hold the probes) */
 	} else if (b->draft_layers) { /* every rank holds the draft's rows: its own cut of the draft */
 		status = DS41F_THEN(draft_cut_launches(
@@ -992,13 +1054,16 @@ MUST_CHECK result_status ds41f_draft_walk(struct ds41f_builder *b)
 					b->batch_verifier *
 						limits->draft_positions :
 				1u));
+	} else if (by_codes) {
+		status = DS41F_THEN(draft_codes_launches(b, limits));
 	} else {
 		status = DS41F_THEN(head_product(
 			b, 0, DS41F_VOCABULARY_VALUE, DS41F_ARRAY(HIDDEN),
 			DS41F_ARRAY(STEP), DS41F_ARRAY(DRAFT_LOGITS)));
 	}
-	for (uint32_t position = 0; position < limits->draft_positions &&
-				    status == DS41F_OK && !shares && !probe;
+	for (uint32_t position = 0;
+	     position < limits->draft_positions && status == DS41F_OK &&
+	     !shares && !probe && !by_codes;
 	     position++) {
 		const struct ds41f_draft_markov_bias_description markov = {
 			DS41F_ARRAY(DRAFT_STEP),

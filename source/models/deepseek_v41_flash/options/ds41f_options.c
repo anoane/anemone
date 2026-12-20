@@ -197,6 +197,9 @@ uint32_t ds41f_prefill_dead_halves =
 uint32_t ds41f_prefill_tail_overlay =
 	1; /* the tail programs' TC MoE workspace over the prefill form's (the same
 					     launches and bits; 320-row tail: 244 MiB a card less) */
+uint32_t ds41f_tp_compact_scratch; /* the chunks' expert workspaces over the attention core's arrays, the exchange
+				    * regions one slot (the same launches and bits): 1 on TP4_FITQ (knob_defaults), the
+				    * split it was run on cards with */
 /* a tail program's trunk products one launch over its 64-row groups (the same bits; rk03c: the 2K prompt -12 ms with
  * the 320-row tail, -15 ms with the 448-row one, identical) */
 uint32_t ds41f_prefill_tail_sets = 1;
@@ -206,6 +209,17 @@ uint32_t ds41f_tp_wire_bf16; /* TP-only explicit wire cast; PP retains its origi
 /* PP5: the attention pools' entries as the reference's 288-byte FP4 records (ds41f_attention_state_records.h), lossy
  * (exactness=fast); 0: FP16 entries */
 uint32_t ds41f_attention_pool_fp4;
+/* thin steps on areas and card queues of their own (ds41f_plan_lane_create, step.h), so that they pass the
+ * chunks of other sessions' prompts; the same bits. The most of them in flight while a prompt's step is: more decode
+ * faster and read slower. 0: every step on the cards' one queue, in order */
+#define DECODE_LANE_MOST 8u /* the deepest pipeline (step.h) */
+uint32_t ds41f_decode_lane;
+/* PP5: the draft's own head and Markov head in 4 bits beside the target's bfloat16 ones (340 MB on the PRO, packed at
+ * load), each draft position one launch (ds41f_draft_head_records.h): other proposals now and then, the same tokens */
+uint32_t ds41f_draft_quantized_head;
+/* PP5: a thin step's token from a 5-bit copy of the head, its error bounded a row, and the bfloat16 rows of the tokens
+ * that can still win (ds41f_head_screen_records.h; 420 MB on the PRO, packed at load): the same tokens and logits */
+uint32_t ds41f_head_screen;
 /* the samplers' top_k bound, the k-th largest key, in one pass (sampler_records.h top_k_single): the keys at or above
  * the k-th largest of the threads' own largest keys, sorted, the four shards' lists once exchanged; the same key, so
  * the same bits; default 1 on every split (7 Dec 2026: top_k=20 decodes at the top_k=0 rate); 0: the 64-pass
@@ -218,29 +232,35 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--tp_code_wire=", &ds41f_tp_code_wire, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--exl3_expert_parts=", &ds41f_exl3_expert_parts,
 	  DS41F_EXL3_EXPERT_REFERENCE_PARTS, DS41F_EXL3_EXPERT_OPTIONAL_PARTS,
-	  1, TAKEN_BY_ALL },
+	  1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_attention_owner=", &ds41f_tp_attention_owner, 0, 1, 1,
 	  TAKEN_BY_ALL },
-	{ "--tp_head_shards=", &ds41f_tp_head_shards, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_head_shards=", &ds41f_tp_head_shards, 0, 1, 1,
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_exact_dense=", &ds41f_tp_exact_dense, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--tp_draft_shards=", &ds41f_tp_draft_shards, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--tp_draft_layers=", &ds41f_tp_draft_layers, 0, 1, 1, TAKEN_BY_ALL },
-	{ "--tp_head_stream=", &ds41f_tp_head_stream, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_head_stream=", &ds41f_tp_head_stream, 0, 1, 1,
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--exl3_fast_products=", &ds41f_exl3_fast_products, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--exl3_wide_entry=", &ds41f_exl3_wide_entry, 0, 1, 1, TAKEN_BY_ALL },
-	{ "--exl3_tc_moe=", &ds41f_exl3_tc_moe, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--exl3_tc_moe=", &ds41f_exl3_tc_moe, 0, 1, 1,
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--exl3_tc_product_blocks=", &ds41f_exl3_tc_product_blocks, 0,
 	  DS41F_TC_PRODUCT_BLOCKS_MOST, 1, TAKEN_BY_ALL },
 	{ "--exl3_expert_rotation=", &ds41f_exl3_expert_rotation, 0,
-	  DS41F_EXL3_TC_ROTATION_THREE_WAY, 1, TAKEN_BY_ALL },
-	{ "--tp_head_mma=", &ds41f_tp_head_mma, 0, 1, 1, TAKEN_BY_ALL },
-	{ "--tp_trunk_mma=", &ds41f_tp_trunk_mma, 0, 1, 1, TAKEN_BY_ALL },
+	  DS41F_EXL3_TC_ROTATION_LAYERS, 1, TAKEN_BY_ALL | CHANGES_BITS },
+	{ "--tp_head_mma=", &ds41f_tp_head_mma, 0, 1, 1,
+	  TAKEN_BY_ALL | CHANGES_BITS },
+	{ "--tp_trunk_mma=", &ds41f_tp_trunk_mma, 0, 1, 1,
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_trunk_mma_fused=", &ds41f_tp_trunk_mma_fused, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--tp_trunk_mma_thin_splits=", &ds41f_tp_trunk_mma_thin_splits, 0, 1,
-	  1, TAKEN_BY_ALL },
-	{ "--tp_router_mma=", &ds41f_tp_router_mma, 0, 2, 1, TAKEN_BY_ALL },
+	  1, TAKEN_BY_ALL | CHANGES_BITS },
+	{ "--tp_router_mma=", &ds41f_tp_router_mma, 0, 2, 1,
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_gather_balance=", &ds41f_tp_gather_balance, 0,
 	  DS41F_GATHER_BALANCE_WEIGHTED, 1, TAKEN_BY_ALL },
 	{ "--tp_pool_chunk=", &ds41f_tp_pool_chunk, 0, 1, 1, TAKEN_BY_ALL },
@@ -252,7 +272,7 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--exl3_tcp_two_blocks=", &ds41f_exl3_tcp_two_blocks, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--exl3_tc_form=", &ds41f_exl3_tc_form, 0, EXL3_TC_FORMS - 1u, 1,
-	  TAKEN_BY_ALL },
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--fitq_decode_k_order=", &ds41f_fitq_decode_k_order, 0,
 	  EXL3_TC_K_ORDERS - 1u, 1, TAKEN_BY_ALL },
 	{ "--fitq_decode_two_blocks=", &ds41f_fitq_decode_two_blocks, 0, 1, 1,
@@ -264,7 +284,7 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--fitq_decode_activate_ahead=", &ds41f_fitq_decode_activate_ahead, 0,
 	  1, 1, TAKEN_BY_ALL },
 	{ "--fitq_decode_integer_sums=", &ds41f_fitq_decode_integer_sums, 0, 8,
-	  1, TAKEN_BY_ALL },
+	  1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--fitq_decode_down_stash=", &ds41f_fitq_decode_down_stash, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--fitq_decode_half_activation=", &ds41f_fitq_decode_half_activation,
@@ -291,42 +311,44 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--original_dense_staged=", &ds41f_original_dense_staged, 0,
 	  DENSE_STAGED_OUTPUTS, 1, TAKEN_BY_ALL },
 	{ "--original_head_offload=", &ds41f_original_head_offload, 0,
-	  DS41F_HEAD_MODE_BANKED, 1, TAKEN_BY_ALL },
+	  DS41F_HEAD_MODE_BANKED, 1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--original_wide_experts=", &ds41f_original_wide_experts, 0, 1, 1,
-	  TAKEN_BY_ALL },
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_graph_parts=", &ds41f_tp_graph_parts, 1,
 	  DS41F_TP_MOST_GRAPH_PARTS, 1, TAKEN_BY_ALL },
 	{ "--tp_ordered_wide=", &ds41f_tp_ordered_wide, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--tp_graph_branches=", &ds41f_tp_graph_branches, 0, 2, 1,
 	  TAKEN_BY_ALL },
-	{ "--tp_piece_rings=", &ds41f_tp_piece_rings, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_piece_rings=", &ds41f_tp_piece_rings, 0, 1, 1,
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_trunk_shape_slices=", &ds41f_tp_trunk_shape_slices, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--tp_bf16_slab_rings=", &ds41f_tp_bf16_slab_rings, 0, 1, 1,
-	  TAKEN_BY_ALL },
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_wide_exchange=", &ds41f_tp_wide_exchange, 0,
-	  DS41F_TP_EXCHANGE_CE_RINGS, 1, TAKEN_BY_ALL },
+	  DS41F_TP_EXCHANGE_CE_RINGS, 1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_split_overlap=", &ds41f_tp_split_overlap, 0,
-	  DS41F_SPLIT_JOINT_DOWN, 1, TAKEN_BY_ALL },
+	  DS41F_SPLIT_JOINT_DOWN, 1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_split_least_rows=", &ds41f_tp_split_least_rows, 0,
-	  DS41F_TP_SPLIT_MOST_ROWS, 1, TAKEN_BY_ALL },
+	  DS41F_TP_SPLIT_MOST_ROWS, 1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_launch_trims=", &ds41f_tp_launch_trims, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--tp_full_split_overlap=", &ds41f_tp_full_split_overlap, 0,
-	  DS41F_SPLIT_JOINT_DOWN, 1, TAKEN_BY_ALL },
+	  DS41F_SPLIT_JOINT_DOWN, 1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_chunk_core=", &ds41f_tp_chunk_core, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--original_chunk_core=", &ds41f_original_chunk_core, 0, 1, 1,
-	  TAKEN_BY_ALL },
-	{ "--original_batch=", &ds41f_original_batch, 0, 1, 1, TAKEN_BY_SERVE },
+	  TAKEN_BY_ALL | CHANGES_BITS },
+	{ "--original_batch=", &ds41f_original_batch, 0, 1, 1,
+	  TAKEN_BY_SERVE | CHANGES_BITS },
 	{ "--tp_replicated_embedding=", &ds41f_tp_replicated_embedding, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--batch_draft_rows=", &ds41f_batch_draft_rows, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--batch_wide_head=", &ds41f_batch_wide_head, 0, 1, 1,
-	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE | CHANGES_BITS },
 	{ "--batch_context_slabs=", &ds41f_batch_context_slabs, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--batch_thin_bits=", &ds41f_batch_thin_bits, 0, 1, 1,
-	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE | CHANGES_BITS },
 	{ "--batch_tc_paired=", &ds41f_batch_tc_paired, 0,
 	  PROGRAM_BATCH_MOST_ROWS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--batch_draft_slots_head=", &ds41f_batch_draft_slots_head, 0, 1, 1,
@@ -339,7 +361,7 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--tp_core_heads=", &ds41f_tp_core_heads, 0, DS41F_MOST_CORE_HEADS, 1,
 	  TAKEN_BY_ALL },
 	{ "--tp_decode_round_once=", &ds41f_tp_decode_round_once, 0, 1, 1,
-	  TAKEN_BY_ALL },
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--draft_bf16_rows=", &ds41f_draft_bf16_rows, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--batch_draft_wide=", &ds41f_batch_draft_wide, 0, 3, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
@@ -349,21 +371,30 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  DS41F_MOST_BATCH_GROUPED_ROWS, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--tp_ring_column_owners=", &ds41f_tp_ring_column_owners, 0, 1, 1,
-	  TAKEN_BY_ALL },
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--tp_wire_bf16=", &ds41f_tp_wire_bf16, ORDERED_PUSH_FP32,
-	  ORDERED_PUSH_BF16, 1, TAKEN_BY_ALL },
+	  ORDERED_PUSH_BF16, 1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--prefill_tail_overlay=", &ds41f_prefill_tail_overlay, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--tp_compact_scratch=", &ds41f_tp_compact_scratch, 0, 1, 1,
+	  TAKEN_BY_ALL },
 	{ "--prefill_tail_sets=", &ds41f_prefill_tail_sets, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--prefill_dead_halves=", &ds41f_prefill_dead_halves, 0,
 	  DS41F_DEAD_ROWS_TRIMMED, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--official_hc_rows=", &ds41f_official_hc_rows, 0,
-	  LINEAR_MAXIMUM_ROWS, 1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	  LINEAR_MAXIMUM_ROWS, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE | CHANGES_BITS },
 	{ "--official_reference=", &ds41f_official_reference, 0, 1, 1,
-	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE | CHANGES_BITS },
 	{ "--attention_pool_fp4=", &ds41f_attention_pool_fp4, 0, 1, 1,
-	  TAKEN_BY_ALL },
+	  TAKEN_BY_ALL | CHANGES_BITS },
+	{ "--decode_lane=", &ds41f_decode_lane, 0, DECODE_LANE_MOST, 1,
+	  TAKEN_BY_SERVE },
+	{ "--draft_quantized_head=", &ds41f_draft_quantized_head, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--head_screen=", &ds41f_head_screen, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--sampler_top_k_single=", &ds41f_sampler_top_k_single, 0, 1, 1,
 	  TAKEN_BY_ALL }
 };
@@ -607,11 +638,37 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 			   values->split != GPU_SPLIT_TP4_PRO),
 		  "--original_dense_staged",
 		  "the staged outputs' count, on TP4_PRO alone" },
+		{ ds41f_draft_quantized_head != 0 &&
+			  values->split != GPU_SPLIT_PP5,
+		  "--draft_quantized_head",
+		  "PP5's alone: the TP splits cut the draft's head over their cards" },
+		{ ds41f_head_screen != 0 && values->split != GPU_SPLIT_PP5,
+		  "--head_screen",
+		  "PP5's alone: the TP splits cut the target's head over their cards" },
+		{ values->draft_sampled_block != 0 &&
+			  values->split != GPU_SPLIT_PP5 &&
+			  values->split != GPU_SPLIT_PP5_A4NX,
+		  "--draft_sampled_block",
+		  "PP5's and PP5_A4NX's: the TP splits cut the draft's rows over their cards" },
+		{ ds41f_decode_lane != 0 && values->batch_rows[0] != 0,
+		  "--decode_lane",
+		  "not with --batch_rows, whose steps take a prompt's rows beside the decoders'" },
+		/* a TP split's two queues would share its exchange regions, the pool's zero fill and the FITQ operands'
+		 * barrier, none of them ordered between the queues */
+		{ ds41f_decode_lane != 0 &&
+			  gpu_splits[values->split].shape != GPU_SPLIT_PIPELINE,
+		  "--decode_lane",
+		  "PP5's and PP5_A4NX's: a TP split takes decode rounds between a prompt's chunks instead "
+		  "(--prefill_decode_share)" },
 		/* the pool's FP4 records: their kernels are the reference order's on the cards' own arithmetic */
 		{ ds41f_attention_pool_fp4 != 0 &&
-			  values->split != GPU_SPLIT_PP5,
+			  values->split != GPU_SPLIT_PP5 &&
+			  values->split != GPU_SPLIT_TP4_EXL3 &&
+			  values->split != GPU_SPLIT_TP4_A4NX &&
+			  values->split != GPU_SPLIT_TP4_FITQ,
 		  "--attention_pool_fp4",
-		  "PP5's alone: the TP splits keep FP16 pool entries" },
+		  "PP5 and the TP4 splits of a map (tp4_exl3, tp4_a4nx, tp4_fitq): the others keep FP16 pool "
+		  "entries" },
 		{ ds41f_attention_pool_fp4 != 0 &&
 			  values->linear_order != LINEAR_ORDER_REFERENCE,
 		  "--attention_pool_fp4",
@@ -949,6 +1006,10 @@ static bool startup_status(const struct engine_option_values *values, FILE *out,
 			(void)fprintf(
 				out, "TP4 expert rotation %u: %s\n",
 				ds41f_exl3_expert_rotation,
+				ds41f_exl3_expert_rotation ==
+						DS41F_EXL3_TC_ROTATION_LAYERS ?
+					"three ways by layer: every target layer's experts at one"
+					" chunk a rank" :
 				ds41f_exl3_expert_rotation !=
 						DS41F_EXL3_TC_ROTATION_FOUR_WAY ?
 					"no alternation under the three-way rotation: the"
@@ -1132,6 +1193,9 @@ static void scheduling_defaults(const struct engine_option_values *values,
 	if (scheduling->prefill_decode_waiters == MODEL_DEFAULT_AUTO)
 		scheduling->prefill_decode_waiters =
 			bounded_default ? prefill_decode_default_waiters : 0u;
+	if (scheduling->prefill_decode_share == MODEL_DEFAULT_AUTO)
+		scheduling->prefill_decode_share =
+			bounded_default ? PREFILL_DECODE_DEFAULT_SHARE : 0u;
 }
 
 /* --original_wide_experts: the measured wide expert pass, by default only where its admission allows it; an
@@ -1151,6 +1215,11 @@ static void knob_defaults(const struct engine_option_values *values,
 		    (gpu_splits[values->split].a4nx_map ||
 		     gpu_splits[values->split].fitq_map))
 			ds41f_exl3_tc_form = EXL3_TC_FORM_I8X2;
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_tp_compact_scratch &&
+		    given_counts[row] == 0 &&
+		    gpu_splits[values->split].fitq_map)
+			ds41f_tp_compact_scratch = 1;
 		if (ds41f_number_options[row].numbers ==
 		    &ds41f_fitq_decode_k_order)
 			ds41f_fitq_decode_k_order_given = given_counts[row];
@@ -1195,6 +1264,12 @@ static void limits_words(struct program_limits *limits)
 static uint32_t expert_rotation(void)
 {
 	return ds41f_exl3_expert_rotation;
+}
+
+/* the screened head works out the candidates' logits alone */
+static bool logits_stay(void)
+{
+	return ds41f_head_screen == 0;
 }
 
 /* The head offload plans its four CMP shards over the L4 layout alone (head_offload/ds41f_head.c's
@@ -1325,6 +1400,7 @@ const struct model_options_operations ds41f_options_operations = {
 	.one_session_unreserved = one_session_unreserved,
 	.limits_words = limits_words,
 	.expert_rotation = expert_rotation,
+	.logits_stay = logits_stay,
 	.layout_needed = layout_needed,
 	.map_layout = map_layout,
 };

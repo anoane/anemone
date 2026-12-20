@@ -126,7 +126,7 @@ static uint32_t ring_positions = TEST_BATCH_STATE_POSITIONS,
 static bool device_draft;
 static uint32_t device_block = TEST_MODEL_DRAFT_BLOCK;
 static uint32_t device_rejected_position = TEST_MODEL_DRAFT_BLOCK;
-static uint32_t device_low_confidence = TEST_MODEL_DRAFT_BLOCK;
+static uint32_t device_low_confidence = STEP_DRAFT_MOST;
 static bool device_wrong_round;
 static const struct draft_policy_record *configured_policy;
 static uint32_t configured_lookup_min;
@@ -791,7 +791,7 @@ void test_batch_set_device_draft(bool enabled, uint32_t rejected_position)
 {
 	device_draft = enabled;
 	device_rejected_position = rejected_position;
-	device_low_confidence = TEST_MODEL_DRAFT_BLOCK;
+	device_low_confidence = STEP_DRAFT_MOST;
 	device_wrong_round = false;
 }
 

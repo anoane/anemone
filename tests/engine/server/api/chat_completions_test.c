@@ -237,7 +237,37 @@ static void test_request_table(void)
 		  OK_STATUS, NULL },
 		{ "{\"response_format\":{\"type\":\"json_object\"},\"messages\":[{\"role\":\"user\","
 		  "\"content\":\"x\"}]}",
+		  OK_STATUS, NULL },
+		{ "{\"response_format\":{\"type\":\"json_object\",\"schema\":{}},\"messages\":[{\"role\":\"user\","
+		  "\"content\":\"x\"}]}",
 		  BAD, "\"response_format\"" },
+		{ "{\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"n\","
+		  "\"strict\":true,\"schema\":{\"type\":\"object\"}}},\"messages\":[{\"role\":\"user\","
+		  "\"content\":\"x\"}]}",
+		  OK_STATUS, NULL },
+		{ "{\"response_format\":{\"type\":\"json_schema\",\"name\":\"n\",\"strict\":false,"
+		  "\"description\":null,\"schema\":{\"type\":\"array\"}},\"messages\":[{\"role\":\"user\","
+		  "\"content\":\"x\"}]}",
+		  OK_STATUS, NULL },
+		{ "{\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"n\"}},"
+		  "\"messages\":[{\"role\":\"user\","
+		  "\"content\":\"x\"}]}",
+		  BAD, "\"response_format\"" },
+		{ "{\"response_format\":{\"type\":\"json_schema\",\"schema\":{\"type\":\"string\","
+		  "\"minLength\":2}},\"messages\":[{\"role\":\"user\","
+		  "\"content\":\"x\"}]}",
+		  BAD, "\"minLength\"" },
+		{ "{\"response_format\":{\"type\":\"json_schema\",\"schema\":{\"anyOf\":[]}},"
+		  "\"messages\":[{\"role\":\"user\","
+		  "\"content\":\"x\"}]}",
+		  BAD, "\"response_format\"" },
+		{ "{\"response_format\":{\"type\":\"grammar\"},\"messages\":[{\"role\":\"user\","
+		  "\"content\":\"x\"}]}",
+		  BAD, "\"response_format\"" },
+		{ "{\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"f\"}}],\"tool_choice\":\"none\","
+		  "\"response_format\":{\"type\":\"json_object\"},\"messages\":[{\"role\":\"user\","
+		  "\"content\":\"x\"}]}",
+		  OK_STATUS, NULL },
 		{ "{\"response_format\":{\"type\":\"text\"},\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}",
 		  OK_STATUS, NULL },
 		{ "{\"logprobs\":true,\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}",

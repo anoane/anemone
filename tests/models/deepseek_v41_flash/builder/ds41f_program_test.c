@@ -28,8 +28,8 @@
  *     flow, of bytes a launch of the step the flow names wrote before it in the layer at the same field and place of
  *     row 0, rows of the same bytes, and nothing wrote again since; areas at the launch's rows. Shown failing once on
  *     copies of two layers: wo_a ahead of the last slab's core, span 1's queries at span 0's heads, slab 8's core
- *     ahead of span 1's queries; the indexer's weights behind slab 0's scan, slab 1's compressor at slab 0's rows of
- *     wkv's product.
+ *     ahead of span 1's queries, a layer without its launches up to qr; the indexer's weights behind slab 0's scan,
+ *     slab 1's compressor at slab 0's rows of wkv's product. The tensor-parallel programs have no such check.
  *   - Interleaved layouts (cards visited twice a step: B1's W11, I12 and R11, B7's recommended layout, and one whose
  *     card 0 takes the candidates in at a visit that reads none): in thin, wide and full programs every visit of a
  *     card that holds a layer begins with its step segment and no other segment is one; the pool and key copies of
@@ -39,6 +39,11 @@
  *     each layout's thin, wide and full programs (I12's full ones leave out the streams that only its head on another
  *     card reads). The production layout D, which visits each card once, passes the same checks with no lease.
  *     Both 16k and 1M context plans exercise those drivers, with legacy and split index selection respectively.
+ *     Among them are the four layouts PP5's axis rows start (R5, L4, Z8 and exactness=fast with focus=prefill). Wide
+ *     and full programs of 64, 65, 1,024 and 1,100 rows of every layout pass 1.3's check of the launches, reads and
+ *     candidates at 16k and at 1M context, whose split selections keep their annex off the scores and reach the core
+ *     at its rows. Shown failing once: a high cut behind the pass that reads it, an output behind the next scan, an
+ *     output at other rows.
  *   - At 1M context, isolate layer 14 or 20 with the embedding and head on one card: thin 1/8-row and full 4,096-row
  *     programs fit their launch allocations; every split chain retains its records, scratch bounds and outputs.
  *   ds41f_program_refusal_test holds the refusals and the model's table of the seam.
@@ -143,6 +148,7 @@
 #define TEST_LEASE_ENDS 2u                         /* a lease's layers: of its first visit, of its last */
 #define WAIT_LIMIT 1000000000ull                   /* of the step drivers of the interleaved layouts' programs */
 #define TEST_CONTEXTS 2u                           /* shallow legacy and deep split selection */
+#define FLOW_TEXT_BYTES 256u                       /* of a layout's name and its context */
 _Static_assert(sizeof(struct kernel_launch) % sizeof(uint32_t) == 0,
 	       "a launch is whole words");
 
@@ -176,7 +182,9 @@ enum { EVERY = 1u << DS41F_TEST_MODEL_V41_EVERY, SOURCE = 1u << DS41F_TEST_MODEL
        DIRECT = 1u << DS41F_TEST_MODEL_V41_LAYER_KINDS, CANDIDATE_SOURCE = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS +
                                                                                   1u),
        REFERENCE_ORDER = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 2u), /* every layer of a plan of that order */
-       CHUNK = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 3u) /* a chunk's layer alone */ };
+       CHUNK = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 3u), /* a chunk's layer alone */
+       SPLIT = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 4u), /* a chunk's index layer whose selection splits */
+       SPLIT_BLOCKS = 1u << (DS41F_TEST_MODEL_V41_LAYER_KINDS + 5u) /* and the candidate source's of blocks */ };
 /* How a launch's function is named: as written, the stem and 1 or 8 for its rows (dense; _narrow behind for the narrow
  * form), the stem and the slice count of round 2's table for the family + 1 (FAMILY + family). */
 enum { NAMED = 0, ROWS_NAMED = 1, FAMILY = 2 };
@@ -203,16 +211,30 @@ struct expected_launch {
     uint32_t output_type, flags;                /* of a dense product */
 };
 /* The launches of 2.1 in the program's order: the n-gram rows (E), the attention site (A; a source's pool entry and
- * key, 10 to 13, right behind the window, 5: layer 20's front ends there), the FFN site (F); then, in place of a
+ * key, 10 to 13, right behind the window, 5: layer 20's front ends there; a deep context's split selection, S, and the
+ * split selection of its candidate blocks, B, in place of one launch each), the FFN site (F); then, in place of a
  * launch, the areas of the card a launch may read. */
 enum sequence_step {
     E_VALUES, E_QUANTIZE, E_PRODUCT, E_GATE, A_MIX, A_FINISH, A_QUANTIZE, A_DOWN, A_QUERY_NORM, A_PREPARE, A_POOLED_KV,
     A_DIRECT_KV, A_POOLED_SCORE, A_COMPRESSOR, A_KEY_PRODUCT, A_KEY, A_QUANTIZE_NORMED, A_UP, A_INDEX_UP,
-    A_INDEX_WEIGHTS, A_QUERIES, A_SCAN, A_SELECT, A_CANDIDATES, A_CORE_SCORES, A_CORE, A_GROUPS, A_QUANTIZE_GROUPS,
+    A_INDEX_WEIGHTS, A_QUERIES, A_SCAN, A_SELECT, S_HIGH, S_CUT_HIGH, S_LOW, S_CUT_LOW, S_OUTPUT, A_CANDIDATES,
+    B_HIGH, B_CUT_HIGH, B_LOW, B_CUT_LOW, B_OUTPUT, A_CORE_SCORES, A_CORE, A_GROUPS, A_QUANTIZE_GROUPS,
     A_OUTPUT, A_POST, F_MIX, F_FINISH, F_ROUTER, F_SELECT, W_SELECT, W_COUNT, W_PLACE, W_JOBS, F_QUANTIZE, F_GATE_UP,
     F_QUANTIZE_PAIRS, F_DOWN, F_ROW_SUM, F_SHARED_GATE_UP, F_SHARED_HIDDEN, F_QUANTIZE_SHARED, F_SHARED_DOWN, F_POST,
     SEQUENCE_LENGTH, STREAMS_AREA, PRE_AREA, ROTATION_AREA, STEP_AREA
 };
+/* The five stages of a split selection from its first step on, in their order (ds41f_index_scan_records.h). */
+#define SPLIT_STAGES(first, kinds)                                           \
+	[(first) + DS41F_INDEX_SPLIT_HISTOGRAM_HIGH] =                       \
+		LAUNCH(DS41F_KERNEL_INDEX_SPLIT_HISTOGRAM_HIGH, kinds),      \
+		   [(first) + DS41F_INDEX_SPLIT_CUT_HIGH] =                  \
+			   LAUNCH(DS41F_KERNEL_INDEX_SPLIT_CUT_HIGH, kinds), \
+		   [(first) + DS41F_INDEX_SPLIT_HISTOGRAM_LOW] = LAUNCH(     \
+			   DS41F_KERNEL_INDEX_SPLIT_HISTOGRAM_LOW, kinds),   \
+		   [(first) + DS41F_INDEX_SPLIT_CUT_LOW] =                   \
+			   LAUNCH(DS41F_KERNEL_INDEX_SPLIT_CUT_LOW, kinds),  \
+		   [(first) + DS41F_INDEX_SPLIT_OUTPUT] =                    \
+			   LAUNCH(DS41F_KERNEL_INDEX_SPLIT_OUTPUT, kinds)
 /* REF is the reference's inference/model.py, as first_token_plan.md cites it. */
 static const struct expected_launch reference_sequence[SEQUENCE_LENGTH] = {
 	[E_VALUES] = LAUNCH(DS41F_KERNEL_ENGRAM_VALUES, ENGRAM), /* E1, REF:317-320 */
@@ -251,8 +273,10 @@ static const struct expected_launch reference_sequence[SEQUENCE_LENGTH] = {
 	[A_KEY] = LAUNCH(DS41F_KERNEL_ATTENTION_KEY, SOURCE), /* 13, REF:537-548 */
 	[A_SCAN] = LAUNCH(DS41F_KERNEL_INDEX_SCAN, INDEX), /* 14, REF:554-567 */
 	[A_SELECT] = LAUNCH(DS41F_KERNEL_INDEX_SELECT, INDEX), /* 15, REF:577-580 */
+	SPLIT_STAGES(S_HIGH, SPLIT), /* 15 again, by its scores' bytes */
 	[A_CANDIDATES] = LAUNCH(DS41F_KERNEL_INDEX_CANDIDATES,
 				CANDIDATE_SOURCE), /* the candidate stage */
+	SPLIT_STAGES(B_HIGH, SPLIT_BLOCKS),
 	[A_CORE_SCORES] = LAUNCH(DS41F_KERNEL_ATTENTION_CORE_SCORES,
 				 REFERENCE_ORDER), /* the scores */
 	[A_CORE] = LAUNCH(DS41F_KERNEL_ATTENTION_CORE, EVERY), /* 16, REF:774-781 */
@@ -320,6 +344,25 @@ struct data_flow {
 #define TRUNK_OUT(consumer, record, field, producer) \
 	FLOW(consumer, record, field, producer,      \
 	     trunk_linear_quantized_arguments, output_offset)
+/* A split selection from its first step on: its stages read the step rows, the histograms and the output the scan's
+ * scores, each stage behind the first the annex that the stage before it left. */
+#define SPLIT_SCORES(consumer)                                             \
+	FLOW(consumer, ds41f_index_split_arguments, scores_offset, A_SCAN, \
+	     ds41f_index_scan_arguments_record, scores_offset)
+#define SPLIT_ANNEX(consumer)                                                \
+	AREA(consumer, ds41f_index_split_arguments, step_offset, STEP_AREA), \
+		FLOW(consumer, ds41f_index_split_arguments, scratch_offset,  \
+		     (consumer) - 1, ds41f_index_split_arguments,            \
+		     scratch_offset)
+#define SPLIT_FLOWS(first)                                                \
+	AREA(first, ds41f_index_split_arguments, step_offset, STEP_AREA), \
+		SPLIT_SCORES(first),                                      \
+		SPLIT_ANNEX((first) + DS41F_INDEX_SPLIT_CUT_HIGH),        \
+		SPLIT_SCORES((first) + DS41F_INDEX_SPLIT_HISTOGRAM_LOW),  \
+		SPLIT_ANNEX((first) + DS41F_INDEX_SPLIT_HISTOGRAM_LOW),   \
+		SPLIT_ANNEX((first) + DS41F_INDEX_SPLIT_CUT_LOW),         \
+		SPLIT_SCORES((first) + DS41F_INDEX_SPLIT_OUTPUT),         \
+		SPLIT_ANNEX((first) + DS41F_INDEX_SPLIT_OUTPUT)
 static const struct data_flow data_flows[] = {
 	FLOW(E_QUANTIZE, activation_quantize_arguments, values_offset, E_VALUES,
 	     ds41f_engram_values_arguments, values_offset),
@@ -376,6 +419,14 @@ static const struct data_flow data_flows[] = {
 		  A_INDEX_WEIGHTS),
 	FLOW(A_SELECT, ds41f_index_select_arguments_record, scores_offset, A_SCAN,
 	     ds41f_index_scan_arguments_record, scores_offset),
+	SPLIT_FLOWS(S_HIGH),
+	FLOW(A_CANDIDATES, ds41f_index_candidates_arguments, scores_offset, A_SCAN,
+	     ds41f_index_scan_arguments_record, scores_offset),
+	SPLIT_FLOWS(B_HIGH),
+	FLOW(A_CORE, ds41f_attention_core_arguments_record, selection_offset, A_SELECT,
+	     ds41f_index_select_arguments_record, selection_offset),
+	FLOW(A_CORE, ds41f_attention_core_arguments_record, selection_offset, S_OUTPUT,
+	     ds41f_index_split_arguments, output_offset),
 	AREA(A_CORE_SCORES, ds41f_attention_core_arguments_record, step_offset,
 	     STEP_AREA),
 	FLOW(A_CORE_SCORES, ds41f_attention_core_arguments_record, queries_offset,
@@ -1805,9 +1856,18 @@ static uint32_t first_segment_of(const struct execution_program *program,
  * slab's), over each piece of at most PIECE_ROWS rows (OVER_PIECES: its launches over the chunk) or once over the
  * chunk (ONCE); a run of entries of one scope repeats for each slab or piece; NEW_RUN starts a run of the same scope;
  * layer 20's front ends at FRONT_END. NOT_LAYER_20's steps are every other layer's, LAYER_20_REST's layer 20's alone,
- * behind its front; a step the layer's kinds lack is not taken. */
+ * behind its front; a step the layer's kinds lack is not taken, nor one that a split selection's stages replace
+ * (is_replaced). */
 enum chunk_scope { OVER_SLABS, OVER_SPANS, OVER_PIECES, ONCE, NEW_RUN, FRONT_END };
 enum chunk_layers { ALL_LAYERS, NOT_LAYER_20, LAYER_20_REST };
+#define SPLIT_ENTRIES(first, scope, layers)                                   \
+	{ (first) + DS41F_INDEX_SPLIT_HISTOGRAM_HIGH, scope, layers },        \
+		{ (first) + DS41F_INDEX_SPLIT_CUT_HIGH, scope, layers },      \
+		{ (first) + DS41F_INDEX_SPLIT_HISTOGRAM_LOW, scope, layers }, \
+		{ (first) + DS41F_INDEX_SPLIT_CUT_LOW, scope, layers },       \
+	{                                                                     \
+		(first) + DS41F_INDEX_SPLIT_OUTPUT, scope, layers             \
+	}
 static const struct chunk_entry {
     uint32_t step, scope, layers;
 } chunk_layout[] = {
@@ -1820,13 +1880,15 @@ static const struct chunk_entry {
     {A_INDEX_WEIGHTS, OVER_PIECES, NOT_LAYER_20}, {A_QUERIES, OVER_SPANS, NOT_LAYER_20},
     {A_PREPARE, OVER_SLABS, ALL_LAYERS}, {A_COMPRESSOR, OVER_SLABS, ALL_LAYERS},
     {A_KEY_PRODUCT, OVER_SLABS, ALL_LAYERS}, {A_KEY, OVER_SLABS, ALL_LAYERS}, {A_SCAN, OVER_SLABS, NOT_LAYER_20},
-    {A_SELECT, OVER_SLABS, NOT_LAYER_20}, {A_CANDIDATES, OVER_SLABS, NOT_LAYER_20},
+    {A_SELECT, OVER_SLABS, NOT_LAYER_20}, SPLIT_ENTRIES(S_HIGH, OVER_SLABS, NOT_LAYER_20),
+    {A_CANDIDATES, OVER_SLABS, NOT_LAYER_20},
     {A_CORE_SCORES, OVER_SLABS, NOT_LAYER_20}, {A_CORE, OVER_SLABS, NOT_LAYER_20},
     {SEQUENCE_LENGTH, FRONT_END, ALL_LAYERS},
     {A_QUANTIZE_NORMED, OVER_PIECES, LAYER_20_REST}, {A_UP, OVER_PIECES, LAYER_20_REST},
     {A_INDEX_UP, OVER_PIECES, LAYER_20_REST}, {A_INDEX_WEIGHTS, OVER_PIECES, LAYER_20_REST},
     {A_QUERIES, OVER_SPANS, LAYER_20_REST}, {A_SCAN, OVER_SLABS, LAYER_20_REST}, {A_SELECT, OVER_SLABS, LAYER_20_REST},
-    {A_CANDIDATES, OVER_SLABS, LAYER_20_REST}, {A_CORE_SCORES, OVER_SLABS, LAYER_20_REST},
+    SPLIT_ENTRIES(S_HIGH, OVER_SLABS, LAYER_20_REST), {A_CANDIDATES, OVER_SLABS, LAYER_20_REST},
+    SPLIT_ENTRIES(B_HIGH, OVER_SLABS, LAYER_20_REST), {A_CORE_SCORES, OVER_SLABS, LAYER_20_REST},
     {A_CORE, OVER_SLABS, LAYER_20_REST},
     {A_GROUPS, OVER_PIECES, ALL_LAYERS}, {A_QUANTIZE_GROUPS, OVER_PIECES, ALL_LAYERS},
     {A_OUTPUT, OVER_PIECES, ALL_LAYERS}, {A_POST, OVER_PIECES, ALL_LAYERS}, {SEQUENCE_LENGTH, NEW_RUN, ALL_LAYERS},
@@ -1850,6 +1912,7 @@ static struct written_range {
     uint32_t field_at, reserved_zero;
 } layer_written[MOST_LAYER_LAUNCHES][MOST_WRITES];
 static uint32_t layer_written_counts[MOST_LAYER_LAUNCHES];
+static uint32_t mapped_kinds; /* of the steps that the layer mapped last runs (chunk_layer_map) */
 _Static_assert(SEQUENCE_LENGTH <= sizeof(uint64_t) * CHAR_BIT, "a bit for each step of the sequence");
 
 /* The two quantized records have the same byte count but different layouts; the prepared module identifies them. */
@@ -1872,7 +1935,15 @@ static bool is_wide_expert(uint32_t card, uint32_t step,
 	   strcmp(kernel.kernel_file_name, KERNEL_FILE_EXPERT_RELAXED) == 0;
 }
 
-/* Rows from product records or grid[1] for quantization, n-gram, hyper-site and query launches. */
+/* Whether a step is a stage of a split selection. */
+static bool is_split_stage(uint32_t step)
+{
+	return (step >= S_HIGH && step <= S_OUTPUT) ||
+	       (step >= B_HIGH && step <= B_OUTPUT);
+}
+
+/* Rows from product records, grid[1] for quantization, n-gram, hyper-site and query launches, or grid[0] for an index
+ * layer's selections. */
 static uint32_t rows_in_record(uint32_t card, uint32_t step,
 			       const struct kernel_launch *launch)
 {
@@ -1907,11 +1978,13 @@ static uint32_t rows_in_record(uint32_t card, uint32_t step,
 		       values.row_count :
 	       expected->naming == ROWS_NAMED ? dense.row_count :
 	       has_grid_rows		      ? launch->grid[1] :
+	       step == A_SELECT || step == A_CANDIDATES || is_split_stage(step) ?
+						launch->grid[0] :
 						0u;
 }
 
 /* The bytes a row of a launch's rows takes at a field of its record (field_at, a byte of it), as its step's record
- * says; 0 for scratch of a slab read whole (the index and core scores, the job table). Of the routed experts' pairs, a
+ * says; 0 for scratch of a slab read whole (the core scores, the job table). Of the routed experts' pairs, a
  * row's are its EXPERTS_PER_ROW pairs'. */
 static uint64_t row_bytes_of(uint32_t card, uint32_t step, uint32_t field_at,
 			     const struct kernel_launch *launch)
@@ -1929,6 +2002,10 @@ static uint64_t row_bytes_of(uint32_t card, uint32_t step, uint32_t field_at,
 	static struct expert_relaxed_wide_down_arguments wide_down;
 	static struct trunk_relaxed_quantized_arguments ordered_trunk;
 	static struct trunk_relaxed_bfloat16_arguments ordered_values;
+	static struct ds41f_index_scan_arguments_record scan;
+	static struct ds41f_index_select_arguments_record select;
+	static struct ds41f_index_candidates_arguments candidates;
+	static struct ds41f_index_split_arguments split;
 	const struct expected_launch *const expected =
 		&reference_sequence[step];
 	const uint64_t half = LINEAR_BFLOAT16_BYTES, word = LINEAR_SUM_BYTES;
@@ -1943,6 +2020,18 @@ static uint64_t row_bytes_of(uint32_t card, uint32_t step, uint32_t field_at,
 	memcpy(&down, launch->argument, sizeof(down));
 	memcpy(&row_sum, launch->argument, sizeof(row_sum));
 	memcpy(&hidden, launch->argument, sizeof(hidden));
+	memcpy(&scan, launch->argument, sizeof(scan));
+	memcpy(&select, launch->argument, sizeof(select));
+	memcpy(&candidates, launch->argument, sizeof(candidates));
+	memcpy(&split, launch->argument, sizeof(split));
+	if (is_split_stage(step)) {
+		return field_at == AT(ds41f_index_split_arguments, scratch_offset) ?
+			       DS41F_INDEX_SPLIT_ROW_BYTES :
+		       field_at == AT(ds41f_index_split_arguments, scores_offset) ?
+			       (uint64_t)(split.context_token_limit / split.ratio) * DS41F_INDEX_SCORE_BYTES :
+		       split.is_block != 0 ? DS41F_CANDIDATES_ROW_BYTES :
+					     DS41F_SELECTION_ROW_BYTES;
+	}
 	if (is_wide_expert(card, step, launch)) {
 		memcpy(&wide_gate_up, launch->argument, sizeof(wide_gate_up));
 		memcpy(&wide_down, launch->argument, sizeof(wide_down));
@@ -2055,12 +2144,24 @@ static uint64_t row_bytes_of(uint32_t card, uint32_t step, uint32_t field_at,
 			   DS41F_INDEX_QUERIES_ROW_BYTES :
 		   field_at == AT(ds41f_index_scan_arguments_record, weights_offset) ?
 			   DS41F_INDEX_WEIGHTS_ROW_BYTES :
-			   0u;
+			   (uint64_t)scan.entry_capacity * DS41F_INDEX_SCORE_BYTES;
+    case A_SELECT:
+	    return field_at == AT(ds41f_index_select_arguments_record, selection_offset) ?
+			   DS41F_SELECTION_ROW_BYTES :
+			   (uint64_t)(select.candidates_offset == DS41F_INDEX_NO_CANDIDATES ?
+					      select.context_token_limit / select.ratio :
+					      DS41F_CONTEXT_WITHOUT_CANDIDATES) *
+				   DS41F_INDEX_SCORE_BYTES;
+    case A_CANDIDATES:
+	    return (uint64_t)candidates.entry_capacity * DS41F_INDEX_SCORE_BYTES;
     case A_CORE_SCORES:
     case A_CORE:
 	    return field_at == AT(ds41f_attention_core_arguments_record,
 				  scores_offset) ?
 			   0u :
+		   field_at == AT(ds41f_attention_core_arguments_record,
+				  selection_offset) ?
+			   DS41F_SELECTION_ROW_BYTES :
 			   DS41F_HEADS_ROW_BYTES;
     case W_SELECT:
 	    return DS41F_ROUTER_ROW_BYTES;
@@ -2127,6 +2228,34 @@ static uint32_t run_scope_of(uint32_t scope)
     return scope == OVER_SPANS ? OVER_SLABS : scope;
 }
 
+/* The score slots of a row of an index layer's scan: its source's entries, or a candidate reader's fixed ones. */
+static uint32_t score_slots_of(const struct program_case *made, uint32_t layer)
+{
+	const uint32_t context = made->plan->limits.context_token_limit;
+	const uint32_t source = latest_of(DS41F_TEST_MODEL_V41_SOURCE, layer, LAYERS);
+	return (DS41F_CANDIDATE_READERS >> layer & 1u) != 0 ? DS41F_CONTEXT_WITHOUT_CANDIDATES :
+	       (kinds_of(source) & POOLED) != 0		    ? context / DS41F_POOLED_RATIO :
+							      context;
+}
+
+/* The kinds of a chunk's layer whose selections split at the plan's context: of an index layer that reads no
+ * candidates, from so many score slots a row (ds41f_index_scan.h; a slab's rows are few enough at any). */
+static uint32_t split_kinds_of(const struct program_case *made, uint32_t layer)
+{
+	const uint32_t kinds = kinds_of(layer);
+	const bool is_split = (kinds & INDEX) != 0 && (DS41F_CANDIDATE_READERS >> layer & 1u) == 0 &&
+			      score_slots_of(made, layer) >= DS41F_INDEX_SPLIT_MIN_ENTRIES;
+	const bool splits_blocks = is_split && (kinds & CANDIDATE_SOURCE) != 0 &&
+				   score_slots_of(made, layer) >= DS41F_INDEX_SPLIT_MIN_CANDIDATE_ENTRIES;
+	return (is_split ? SPLIT : 0u) | (splits_blocks ? SPLIT_BLOCKS : 0u);
+}
+
+/* Whether a split selection's stages run in place of a step in a layer of those kinds. */
+static bool is_replaced(uint32_t step, uint32_t kinds)
+{
+	return (step == A_SELECT && (kinds & SPLIT) != 0) || (step == A_CANDIDATES && (kinds & SPLIT_BLOCKS) != 0);
+}
+
 /* The launches of a chunked program's layer on its card, launches[first_launch] to launches[end - 1], against
  * chunk_layout: each its step, rows and the first of them into mapped; part: WHOLE_LAYER, or layer 20's FRONT_PART
  * (its front alone, front_end its end) or LATER_PART (its front to front_end, then its rest). A launch runs the
@@ -2138,10 +2267,11 @@ static uint32_t chunk_layer_map(const struct program_case *made, uint32_t card, 
                                 uint32_t front_end, uint32_t end, uint32_t part, struct mapped_launch *mapped)
 {
 	const uint32_t kinds =
-		kinds_of(layer) | EVERY | CHUNK |
+		kinds_of(layer) | split_kinds_of(made, layer) | EVERY | CHUNK |
 		(made->plan->limits.linear_order == LINEAR_ORDER_REFERENCE ?
 			 REFERENCE_ORDER :
 			 0u);
+	mapped_kinds = kinds;
 	const bool is_layer_20 = layer == DS41F_DECODER_FIRST_LAYER;
 	const struct kernel_launch *const launches =
 		made->program->cards[card].launches;
@@ -2186,6 +2316,7 @@ static uint32_t chunk_layer_map(const struct program_case *made, uint32_t card, 
 				};
 				uint64_t leading[LINEAR_MERGED_MATRICES];
 				if ((expected->kinds & kinds) == 0 ||
+				    is_replaced(taken->step, kinds) ||
 				    (taken->layers == NOT_LAYER_20 &&
 				     is_layer_20) ||
 				    (taken->layers == LAYER_20_REST &&
@@ -2411,8 +2542,10 @@ static bool read_holds(const struct mapped_launch *mapped, uint32_t consumer, co
 }
 
 /* The reads of a chunk's layer (its launches from launches[0] on, mapped) against data_flows: a read at a field a flow
- * names, in a layer that runs a producer the flows name for it, must hold (read_holds); a read of an area must be of
- * the launch's rows of it. The reads that do not, counted. */
+ * names must hold (read_holds), or have no producer among the steps of the layer's kinds (mapped_kinds): the core's
+ * scores but in the reference order, the indexer's heads but in an index layer, the compressor's score of a 1-to-1
+ * source, which their kernels then do not take. A read of an area must be of the launch's rows of it. The reads that
+ * do not, counted. */
 /* The ordered record reads carried operands only. Its output offsets keep the reference record's places. */
 static uint32_t field_in_record(uint32_t card, uint32_t step,
 				const struct kernel_launch *launch,
@@ -2459,14 +2592,18 @@ static uint32_t chunk_flows_wrong(const struct program_case *made,
     for (uint32_t consumer = 0; consumer < count; consumer++) {
         for (uint32_t index = 0; index < COUNT_OF(data_flows); index++) {
             const struct data_flow *const flow = &data_flows[index];
-            bool is_first = flow->consumer == mapped[consumer].step, is_produced = false;
+            bool is_first = flow->consumer == mapped[consumer].step, is_produced = false, is_due = false;
             for (uint32_t other = 0; other < COUNT_OF(data_flows) && is_first; other++) {
                 const struct data_flow *const same = &data_flows[other];
                 is_first = other >= index || same->consumer != flow->consumer || same->consumer_at != flow->consumer_at;
                 is_produced = is_produced || (same->consumer == flow->consumer &&
                                               same->consumer_at == flow->consumer_at &&
                                               (same->producer >= SEQUENCE_LENGTH || (present >> same->producer & 1u)));
+                is_due = is_due || (same->consumer == flow->consumer && same->consumer_at == flow->consumer_at &&
+                                    same->producer < SEQUENCE_LENGTH &&
+                                    (reference_sequence[same->producer].kinds & mapped_kinds) != 0);
             }
+            wrong += is_first && is_due && !is_produced ? 1u : 0u;
             for (uint32_t word = 0; word < flow->words && is_first && is_produced; word++) {
                 const uint32_t field_at = flow->consumer_at + word * (uint32_t)sizeof(uint64_t);
 		if (is_carried_trunk(card, mapped[consumer].step,
@@ -2622,10 +2759,11 @@ static uint32_t control_flows_wrong(const struct program_case *made,
 
 /* Shown failing once, on copies of the launches of a chunked program's layers: of CONTROL_LAYER, wo_a over the chunk
  * ahead of the last slab's core (it reads that slab's attention output before it is written), span 1's queries at
- * span 0's heads, and span 1's queries behind the core of its first slab (which reads span 0's queries, the rows of
- * slab 0, where its own are not yet written); of POOL_CONTROL_LAYER, the indexer's weights over the chunk behind slab
- * 0's scan (which reads them before they are written) and slab 1's compressor at slab 0's rows of wkv's product over
- * the chunk. The flows must count each, and nothing in either layer as made. */
+ * span 0's heads, span 1's queries behind the core of its first slab (which reads span 0's queries, the rows of slab
+ * 0, where its own are not yet written), and the layer without its launches up to qr; of POOL_CONTROL_LAYER, the
+ * indexer's weights over the chunk behind slab 0's scan (which reads them before they are written) and slab 1's
+ * compressor at slab 0's rows of wkv's product over the chunk. The flows must count each, and nothing in either layer
+ * as made. */
 static void chunk_flows_shown_failing(const struct program_case *made)
 {
 	const struct kernel_launch *launches = NULL;
@@ -2634,9 +2772,11 @@ static void chunk_flows_shown_failing(const struct program_case *made)
 	const uint32_t groups = mapped_index(count, A_GROUPS, 0),
 		       queries = mapped_index(count, A_QUERIES, SPAN_ROWS);
 	const uint32_t core = mapped_index(count, A_CORE, SPAN_ROWS);
+	const uint32_t behind_qr = mapped_index(count, A_QUERY_NORM, 0) + 1u;
 	const bool has_cores = count != 0 && groups != 0 && groups < count &&
 			       layer_mapped[groups - 1u].step == A_CORE &&
-			       queries < core && core < count;
+			       queries < core && core < count &&
+			       behind_qr < count;
 	const uint32_t early =
 		has_cores ? control_flows_wrong(made, card, launches, count,
 						groups - 1u, groups, 0, 0, 0) :
@@ -2652,23 +2792,29 @@ static void chunk_flows_shown_failing(const struct program_case *made)
 		has_cores ? control_flows_wrong(made, card, launches, count,
 						queries, core, 0, 0, 0) :
 			    0;
+	/* the launches behind qr alone: the first of them reads what none of them writes */
+	const uint32_t unwritten =
+		has_cores ? chunk_flows_wrong(made, card, launches + behind_qr,
+					      layer_mapped + behind_qr,
+					      count - behind_qr) :
+			    0;
 	const uint32_t intact = has_cores ?
 					chunk_flows_wrong(made, card, launches,
 							  layer_mapped, count) :
 					1u;
 	expect(has_cores && early != 0 && misplaced != 0 && stale != 0 &&
-		       intact == 0,
-	       "the flows count wo_a ahead of the last core, queries at another span's heads and a core ahead of its "
-	       "span's queries, and nothing in the layer");
+		       unwritten != 0 && intact == 0,
+	       "the flows count wo_a ahead of the last core, queries at another span's heads, a core ahead of its "
+	       "span's queries and a qr that no launch writes, and nothing in the layer");
 	(void)printf(
 		"  shown failing once, layer %" PRIu32 " of %" PRIu32
 		" rows: wo_a ahead of the last slab's core, "
 		"%" PRIu32
 		" wrong reads; span 1's queries at span 0's heads, %" PRIu32
 		"; slab 8's core ahead of "
-		"span 1's queries, %" PRIu32 "; as made, %" PRIu32 "\n",
+		"span 1's queries, %" PRIu32 "; without the launches up to qr, %" PRIu32 "; as made, %" PRIu32 "\n",
 		CONTROL_LAYER, made->program->row_count, early, misplaced,
-		stale, intact);
+		stale, unwritten, intact);
 	count = control_map(made, POOL_CONTROL_LAYER, &launches, &card);
 	const uint32_t weights = mapped_index(count, A_INDEX_WEIGHTS, 0),
 		       scan = mapped_index(count, A_SCAN, 0);
@@ -2701,6 +2847,59 @@ static void chunk_flows_shown_failing(const struct program_case *made)
 		" wrong reads; slab 1's compressor at slab 0's rows of wkv's product, %" PRIu32
 		"; as made, %" PRIu32 "\n",
 		POOL_CONTROL_LAYER, late, shifted, pool_intact);
+}
+
+/* Shown failing once as well, on copies of POOL_CONTROL_LAYER's launches at a context whose selection splits: the first
+ * chain's high cut behind its histogram of low bytes (which reads the annex before the cut), its output behind the next
+ * chain's scan (which wrote over its scores), and the next chain's output at the first rows of the selection (the core
+ * reads rows that no launch wrote). */
+static void split_flows_shown_failing(const struct program_case *made)
+{
+	const struct kernel_launch *launches = NULL;
+	uint32_t card = 0;
+	const uint32_t count =
+		control_map(made, POOL_CONTROL_LAYER, &launches, &card);
+	const uint32_t cut = mapped_index(count, S_CUT_HIGH, 0),
+		       output = mapped_index(count, S_OUTPUT, 0);
+	uint32_t scan = output, next_output = 0;
+	while (scan < count && layer_mapped[scan].step != A_SCAN)
+		scan++;
+	next_output = scan;
+	while (next_output < count &&
+	       layer_mapped[next_output].step != S_OUTPUT)
+		next_output++;
+	const bool has_chains = count != 0 && cut < output &&
+				next_output < count;
+	const uint32_t early =
+		has_chains ? control_flows_wrong(made, card, launches, count,
+						 cut, cut + 1u, 0, 0, 0) :
+			     0;
+	const uint32_t overwritten =
+		has_chains ? control_flows_wrong(made, card, launches, count,
+						 output, scan, 0, 0, 0) :
+			     0;
+	const uint32_t misplaced =
+		has_chains ?
+			control_flows_wrong(
+				made, card, launches, count, 0, 0, next_output,
+				AT(ds41f_index_split_arguments, output_offset),
+				(uint64_t)layer_mapped[next_output].first_row *
+					DS41F_SELECTION_ROW_BYTES) :
+			0;
+	const uint32_t intact = has_chains ?
+					chunk_flows_wrong(made, card, launches,
+							  layer_mapped, count) :
+					1u;
+	expect(has_chains && early != 0 && overwritten != 0 && misplaced != 0 &&
+		       intact == 0,
+	       "the flows count a split selection's cut behind the pass that reads it, an output behind the next scan "
+	       "and one at other rows, and nothing in the layer");
+	(void)printf("  shown failing once, layer %" PRIu32
+		     ", split: a high cut behind the low bytes, %" PRIu32
+		     " wrong reads; an output behind the next scan, %" PRIu32
+		     "; one at the first rows, %" PRIu32 "; as made, %" PRIu32
+		     "\n",
+		     POOL_CONTROL_LAYER, early, overwritten, misplaced, intact);
 }
 
 /* The embedding of a chunked program: one launch over its rows (ds41f_hyper_connection.h: the bytes of its slabs'),
@@ -2848,12 +3047,12 @@ static void test_wide_programs(const struct model_program_operations *model,
 }
 
 /* What a full program's records read across layers (ds41f_geometry.h): the candidates of the source (layer 20's rest,
- * its candidates launch) and of every reader (its scan), at the slab's rows of the chunk's CANDIDATES, a launch each
- * slab. */
+ * its candidates launch, or the last stage of the split selection in its place) and of every reader (its scan), in the
+ * chunk's CANDIDATES, each launch at the row behind the one before it, all the program's rows. */
 static bool candidates_flow_holds(const struct ds41f_plan *plan,
 				  const struct execution_program *full,
 				  const struct segment_record *segment,
-				  uint32_t segment_index, uint32_t slabs)
+				  uint32_t segment_index)
 {
 	const struct kernel_launch *const launches =
 		full->cards[segment->card].launches;
@@ -2866,17 +3065,21 @@ static bool candidates_flow_holds(const struct ds41f_plan *plan,
 	const bool scans_candidates = segment->layer == DS41F_CANDIDATE_SOURCE ?
 					      is_rest_of_20 :
 					      is_reader;
-	const char *const candidates_launch =
-		is_reader ? DS41F_KERNEL_INDEX_SCAN : DS41F_KERNEL_INDEX_CANDIDATES;
+	const bool is_split = !is_reader && plan->limits.context_token_limit >= DS41F_INDEX_SPLIT_MIN_CANDIDATE_ENTRIES;
+	const char *const candidates_launch = is_reader ? DS41F_KERNEL_INDEX_SCAN :
+					      is_split	? DS41F_KERNEL_INDEX_SPLIT_OUTPUT :
+							  DS41F_KERNEL_INDEX_CANDIDATES;
 	char name[NAME_CAPACITY];
-	uint32_t scans = 0;
+	uint32_t scanned_rows = 0;
 	bool holds = true;
 	for (uint32_t launch = segment->first_launch;
 	     launch < segment->first_launch + segment->launch_count && holds &&
 	     scans_candidates;
 	     launch++) {
 		name_of(segment->card, &launches[launch], name);
-		if (strcmp(name, candidates_launch) == 0) {
+		struct ds41f_index_split_arguments split; /* the split source's: of blocks */
+		memcpy(&split, launches[launch].argument, sizeof(split));
+		if (strcmp(name, candidates_launch) == 0 && (!is_split || split.is_block != 0)) {
 			struct ds41f_index_scan_arguments_record scan; /* a reader's */
 			struct ds41f_index_candidates_arguments
 				source; /* the source's */
@@ -2884,21 +3087,22 @@ static bool candidates_flow_holds(const struct ds41f_plan *plan,
 			memcpy(&source, launches[launch].argument,
 			       sizeof(source));
 			holds = (is_reader ? scan.candidates_offset :
+				 is_split  ? split.output_offset :
 					     source.candidates_offset) ==
 				arrays[DS41F_ARRAY_CANDIDATES] +
-					(uint64_t)scans * ROWS *
+					(uint64_t)scanned_rows *
 						DS41F_CANDIDATES_ROW_BYTES;
-			scans++;
+			scanned_rows += launches[launch].grid[0];
 		}
     }
-    return holds && (!scans_candidates || scans == slabs);
+    return holds && (!scans_candidates || scanned_rows == full->row_count);
 }
 
 /* The full programs of 64, 65, WIDE_CAPACITY and PIECES_ROWS rows of 1.3 in a plan whose chunk holds FULL_CAPACITY
  * rows: all of the thin program but its head (its segments, in card, stage and layer, and its front; the hand-offs
  * behind them, byte for byte), no pause; a view a slab on every card that runs launches; the embedding
  * (embedding_holds); each layer as chunk_layout says, layer 20 a front segment and a segment of its rest and FFN, its
- * data flow held across both (chunk_layers_wrong); the candidates read across layers at each slab's rows; and, once,
+ * data flow held across both (chunk_layers_wrong); the candidates read across layers at each launch's rows; and, once,
  * the flows shown failing (chunk_flows_shown_failing). Then all of it again with the PRO (card 4: layers 32 to 39) in
  * class 120 native, whose wide counts are its default ones and whose dense products take class 120's wide forms. */
 static void test_full_programs(const struct model_program_operations *model,
@@ -2993,7 +3197,7 @@ static void test_full_programs(const struct model_program_operations *model,
 				own->layer != SEGMENT_NO_LAYER &&
 						!candidates_flow_holds(
 							plan, full, own,
-							segment, slabs) ?
+							segment) ?
 					1u :
 					0u;
 		}
@@ -3028,7 +3232,7 @@ static void test_full_programs(const struct model_program_operations *model,
 		       "its front and its rest, each read of them what its flows name, of its "
 		       "rows, written before it");
 		expect(wrong_candidates == 0,
-		       "every candidate scan and the candidate source at their slab's rows");
+		       "every candidate scan and the candidate source at their rows");
 		expect(full->hand_off_count == kept_hand_offs &&
 			       wrong_hand_offs == 0,
 		       "the hand-offs of the thin program behind the full program's segments, byte for byte");
@@ -3513,9 +3717,10 @@ static void test_relaxed_programs(const struct model_program_operations *model,
 /* ---- interleaved layouts ---- */
 
 /* Layouts that visit cards twice a step (the 26 Oct 2026 PP placement study's W11, I12
- * and R11, and the DSpark layout study's recommended layout), and the production layout D, the
- * embedding on card 0: each layer's card, the head's, the pool and key copies of layer 20 behind its front, its leases
- * (of thin and full programs) and the layers of the visit each lease begins at and of the one it last reaches. */
+ * and R11, and the DSpark layout study's recommended layout), the former production layout D and PP5's four, the
+ * embedding on card 0: each layer's card, the head's, the copies of layer 20 behind its front (its pool to each other
+ * card of layers 21 to 39, its keys to each other card of layers 24, 28, 32 and 36), its leases (of thin and full
+ * programs) and the layers of the visit each lease begins at and of the one it last reaches. */
 struct interleaved_layout {
     const char *what;
     uint8_t layer_cards[LAYERS];
@@ -3545,6 +3750,19 @@ static const struct interleaved_layout interleaved_layouts[] = {
     {"0-2 21-23 28 | 3-6 24-27 29 | 7-9 31-32 36 | 10-13 30 33-35 | PRO 14-20 37-39 head",
      {0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0, 1, 1, 1, 1, 0, 1, 3, 2, 2, 3, 3, 3, 2,
       4, 4, 4}, 4, 7, 2, {{21, 28}, {32, 36}}},
+    /* the four that PP5's rows of the axis table start (tools/models/deepseek_v41_flash/cli/axes.json) */
+    {"R5, the base: 0-7 | 8-13 21 | 14-20 | 22-28 | PRO 29-39 head",
+     {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 1, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4,
+      4, 4, 4}, 4, 5, 0, {{0, 0}, {0, 0}}},
+    {"L4, focus=decode: 0-7 | 8-14 | 15-21 | 22-28 | PRO 29-39 head",
+     {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4,
+      4, 4, 4}, 4, 4, 0, {{0, 0}, {0, 0}}},
+    {"Z8, focus=prefill: 0 10-13 27-28 | 14-16 23-26 | 4 17-22 29 | 1-3 30-34 | PRO 5-9 35-39 head",
+     {0, 3, 3, 3, 2, 4, 4, 4, 4, 4, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 2, 3, 3, 3, 3, 3, 4, 4,
+      4, 4, 4}, 4, 8, 0, {{0, 0}, {0, 0}}},
+    {"exactness=fast with focus=prefill: 0-3 25-27 | 8-9 20-24 | 14-19 28 | 4-7 10-13 | PRO 29-39 head",
+     {0, 0, 0, 0, 3, 3, 3, 3, 1, 1, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 0, 0, 0, 2, 4, 4, 4, 4, 4, 4, 4, 4,
+      4, 4, 4}, 4, 5, 0, {{0, 0}, {0, 0}}},
 };
 
 static struct ds41f_plan *
@@ -3754,6 +3972,63 @@ test_interleaved_programs(const struct model_program_operations *model,
         }
 	model->plan_destroy((void *)plan);
     }
+}
+
+/* The wide and full programs of 64, 65, WIDE_CAPACITY and PIECES_ROWS rows of every interleaved layout in plans of
+ * FULL_CAPACITY rows at 16k and at 1M context, whose selections split: the embedding (embedding_holds), each layer's
+ * launches and its data flow, layer 20's across its front and its rest (chunk_layers_wrong), and the candidates of each
+ * reader (candidates_flow_holds), as 1.3's; once, the split selection's flows shown failing. */
+static void
+test_interleaved_flows(const struct model_program_operations *model,
+		       const struct pack_record *pack,
+		       struct device_card **cards,
+		       struct card_description_record *descriptions)
+{
+	static const uint32_t flow_rows[] = { STEP_WIDE_LEAST_ROWS,
+					      STEP_WIDE_LEAST_ROWS + 1u,
+					      WIDE_CAPACITY, PIECES_ROWS };
+	static const enum program_kind flow_kinds[] = { PROGRAM_WIDE,
+							PROGRAM_FULL };
+	for (uint32_t index = 0; index < COUNT_OF(interleaved_layouts) * TEST_CONTEXTS; index++) {
+		const struct interleaved_layout *const placed = &interleaved_layouts[index / TEST_CONTEXTS];
+		const uint32_t context = index % TEST_CONTEXTS == 0 ? CONTEXT : DS41F_CONTEXT_MOST;
+		struct ds41f_plan *const plan = interleaved_plan_of(pack, placed, FULL_CAPACITY, context);
+		char text[FLOW_TEXT_BYTES];
+		(void)snprintf(text, sizeof(text), "%s, a context of %" PRIu32, placed->what, context);
+		context_text = text;
+		cards_open(cards, descriptions);
+		for (uint32_t at = 0; at < COUNT_OF(flow_rows) * COUNT_OF(flow_kinds) && plan != NULL; at++) {
+			const uint32_t rows = flow_rows[at % COUNT_OF(flow_rows)];
+			struct execution_program *program = NULL;
+			uint32_t wrong_candidates = 0;
+			expect_status(model->program_prepare((const void *)plan, &test_host_memory_backend, cards,
+							     descriptions, flow_kinds[at / COUNT_OF(flow_rows)], rows,
+							     &program),
+				      STATUS_OK, "the program is made");
+			if (program == NULL)
+				continue;
+			const struct program_case made = { plan, program, descriptions, rows };
+			for (uint32_t segment = 0; segment < program->segment_count; segment++)
+				wrong_candidates +=
+					program->kind == PROGRAM_FULL &&
+							program->segments[segment].layer != SEGMENT_NO_LAYER &&
+							!candidates_flow_holds(plan, program,
+									       &program->segments[segment],
+									       segment) ?
+						1u :
+						0u;
+			expect(embedding_holds(&made), "the embedding is one launch over the chunk");
+			expect(chunk_layers_wrong(&made) == 0,
+			       "each layer runs chunk_layout's launches, each read of them what its flows name");
+			expect(wrong_candidates == 0,
+			       "every candidate scan and the candidate source at their rows");
+			if (index == 1u && program->kind == PROGRAM_FULL && rows == WIDE_CAPACITY)
+				split_flows_shown_failing(&made);
+			model->program_destroy(program);
+		}
+		model->plan_destroy((void *)plan);
+		context_text = placed->what;
+	}
 }
 
 /* Isolate the busiest index layer with embedding and head on card 0, so another layer's launch slack cannot hide
@@ -4378,6 +4653,7 @@ int main(void)
 		test_relaxed_programs(model, pack, cards, descriptions);
 		test_interleaved_programs(model, pack, cards, descriptions,
 					  engram);
+		test_interleaved_flows(model, pack, cards, descriptions);
 		test_deep_split_programs(model, pack, cards, descriptions);
 	}
     cards_close(cards);

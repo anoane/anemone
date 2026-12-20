@@ -38,6 +38,8 @@
 #define TERMINAL_ESCAPE 27
 #define SAMPLE_LAYER_MASK 5ull
 #define SAMPLE_HEAD_MASK 3ull
+#define SAMPLE_POOL_HELD_BYTES (4ull << 20u)
+#define SAMPLE_POOL_BUDGET_BYTES (8ull << 20u)
 #define EXAMPLE_PATH_CAPACITY 4096u
 #define EXAMPLE_DIRECTORY_VARIABLE "LIVE_STATS_EXAMPLE_DIRECTORY"
 #define SAMPLE_CARD_NOW_NS 5500000000ull
@@ -168,6 +170,8 @@ static void fixture(struct live_snapshot *snapshot)
 	snapshot->engine.cards[0].busy_observed_ns = SAMPLE_CARD_NOW_NS;
 	snapshot->engine.cards[0].layer_mask = SAMPLE_LAYER_MASK;
 	snapshot->engine.cards[0].head_mask = SAMPLE_HEAD_MASK;
+	snapshot->engine.cards[0].pool_held_bytes = SAMPLE_POOL_HELD_BYTES;
+	snapshot->engine.cards[0].pool_budget_bytes = SAMPLE_POOL_BUDGET_BYTES;
 	struct live_window_record *const short_window =
 		&snapshot->windows[LIVE_WINDOW_SHORT];
 	struct live_window_record *const long_window =
@@ -440,6 +444,10 @@ static void test_json(struct live_snapshot *snapshot, struct byte_buffer *json)
 			       json,
 			       "\"heads\":[\"language_model\",\"draft_markov\"]"),
 	       "card layer and head masks have semantic lists");
+	expect(contains(
+		       json,
+		       "\"pool_held_bytes\":4194304,\"pool_budget_bytes\":8388608"),
+	       "a card names the bytes its session pool holds and may hold");
 	expect(contains(json, "\"free_device_bytes\":null"),
 	       "unknown device free memory stays unavailable");
 	expect(contains(json, "\"p50_ms\":100") &&
@@ -447,9 +455,9 @@ static void test_json(struct live_snapshot *snapshot, struct byte_buffer *json)
 	       "token latency percentiles use chronological fixed ring");
 	expect(contains(json, "\"stop_sequences\":[\"\\u001b\\n\"]"),
 	       "terminal controls are JSON escaped");
-	expect(contains(json, "\"queue_depth\":16"),
+	expect(contains(json, "\"queue_depth\":64"),
 	       "global snapshot reports configured queue capacity");
-	expect(contains(json, "\"user_queue_depth\":8") &&
+	expect(contains(json, "\"user_queue_depth\":32") &&
 		       contains(json,
 				"\"queued_requests\":0,\"served_requests\":"),
 	       "global and per-user snapshots report queue limits and waiting counts");
@@ -481,6 +489,11 @@ static void test_json(struct live_snapshot *snapshot, struct byte_buffer *json)
 					      "pool_spill_loads",
 					      "pool_held_requests",
 					      "pool_held_ms",
+					      "pool_reserve_steps",
+					      "pool_sessions_paused",
+					      "pool_sessions_resumed",
+					      "pool_pause_bytes",
+					      "pool_pause_ms",
 					      "prompt_tokens",
 					      "cached_tokens",
 					      "generated_tokens",
@@ -711,8 +724,8 @@ static void test_table(struct live_snapshot *snapshot, struct byte_buffer *json)
 							"95"),
 		       "global time, reciprocal rate and latency headings survive both widths");
 		expect(contains(&table, columns == SAMPLE_COLUMNS_WIDE ?
-						"queued=0/16" :
-						"q=0/16"),
+						"queued=0/64" :
+						"q=0/64"),
 		       "table shows queued count and configured capacity");
 		expect(contains(&table, "user") &&
 			       contains(&table, columns == SAMPLE_COLUMNS_WIDE ?

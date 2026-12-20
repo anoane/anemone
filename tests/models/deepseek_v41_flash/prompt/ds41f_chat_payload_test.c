@@ -639,6 +639,67 @@ static void test_span_contract(const struct text_tokenizer *tokenizer,
 #endif
 }
 
+/* The options' response_format against the same schema as the first message's own member, with and without a system
+ * message, beside tools and in thinking mode: the same prompt. */
+static void test_response_format(void)
+{
+	static const char schema[] =
+		"{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"}}}";
+	static const char tools[] =
+		"[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"parameters\":{}}}]";
+	static const struct {
+		const char *given, *own;
+		bool has_tools, is_thinking;
+	} cases[] = {
+		{ "[{\"role\":\"system\",\"content\":\"Be\"},",
+		  "[{\"role\":\"system\",\"content\":\"Be\",", false, false },
+		{ "[", "[{\"role\":\"system\",\"content\":\"\",", false, true },
+		{ "[", "[{\"role\":\"system\",\"content\":\"\",", true, false }
+	};
+	static char own[JSON_CAPACITY], given[JSON_CAPACITY],
+		wanted[PROMPT_CAPACITY], prompt[PROMPT_CAPACITY];
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const char *const offered = cases[index].has_tools ? tools :
+								     NULL;
+		const size_t offered_bytes = offered != NULL ? strlen(tools) :
+							       0;
+		struct model_prompt_options options = {
+			.reasoning_effort = DEFAULT_EFFORT,
+			.is_thinking = cases[index].is_thinking
+		};
+		size_t wanted_bytes = 0, prompt_bytes = 0;
+		(void)snprintf(own, sizeof(own),
+			       "%s\"response_format\":%s},{\"role\":\"user\","
+			       "\"content\":\"q\"}]",
+			       cases[index].own, schema);
+		(void)snprintf(given, sizeof(given),
+			       "%s{\"role\":\"user\",\"content\":\"q\"}]",
+			       cases[index].given);
+		const result_status first = ds41f_chat_template_render(
+			own, strlen(own), offered, offered_bytes, &options,
+			wanted, sizeof(wanted), &wanted_bytes);
+		options.response_format = schema;
+		options.response_format_byte_count = strlen(schema);
+		const result_status second = ds41f_chat_template_render(
+			given, strlen(given), offered, offered_bytes, &options,
+			prompt, sizeof(prompt), &prompt_bytes);
+		expect(first == STATUS_OK && second == STATUS_OK &&
+			       wanted_bytes == prompt_bytes &&
+			       memcmp(wanted, prompt, prompt_bytes) == 0 &&
+			       memmem(prompt, prompt_bytes,
+				      "## Response Format:",
+				      strlen("## Response Format:")) != NULL,
+		       "a request's schema is told as a first message's own");
+		options.response_format_byte_count = 0;
+		expect(ds41f_chat_template_render(
+			       given, strlen(given), offered, offered_bytes,
+			       &options, prompt, sizeof(prompt),
+			       &prompt_bytes) == STATUS_INVALID_ARGUMENT,
+		       "a schema without bytes is refused");
+	}
+}
+
 int main(void)
 {
 	(void)alarm(TEST_TIME_LIMIT_SECONDS);
@@ -651,6 +712,7 @@ int main(void)
 		test_payloads(tokenizer, cache);
 		test_grounding(tokenizer, cache);
 		test_span_contract(tokenizer, cache);
+		test_response_format();
 	} else {
 		expect(false, "payload cache opens");
 	}

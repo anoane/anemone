@@ -17,6 +17,7 @@
 
 static const char *test_foreign_directory;
 static bool test_nonregular_file;
+static bool test_without_memory;
 static unsigned test_session_commands;
 
 static int test_lstat(const char *path, struct stat *status)
@@ -31,6 +32,10 @@ static int test_lstat(const char *path, struct stat *status)
 
 static int test_fstat(int descriptor, struct stat *status)
 {
+	if (test_without_memory) {
+		errno = ENOMEM;
+		return -1;
+	}
 	const int result = fstat(descriptor, status);
 	if (result == 0 && test_nonregular_file) {
 		status->st_mode = S_IFIFO;
@@ -75,6 +80,7 @@ static bool test_file(const char *path, const struct session_store *store)
 	memcpy(head.magic, SNAPSHOT_MAGIC, sizeof(head.magic));
 	uint32_t token = 1;
 	unsigned char payload = 1;
+	head.digest = snapshot_head_digest(&head, &token);
 	const int descriptor =
 		open(path, O_WRONLY | O_CREAT | O_EXCL, FILE_MODE);
 	if (descriptor < 0) {
@@ -98,7 +104,8 @@ static bool test_directory(struct http_server *server, const char *name,
 	const int session_length =
 		snprintf(session, sizeof(session), "%s/sessions", base);
 	const int version_length =
-		snprintf(version, sizeof(version), "%s/sessions/v4", base);
+		snprintf(version, sizeof(version),
+			 "%s/sessions/" SNAPSHOT_SUBDIRECTORY, base);
 	const int target_length =
 		snprintf(target, sizeof(target), "%s/target", base);
 	if (session_length < 0 || (size_t)session_length >= sizeof(session) ||
@@ -211,13 +218,15 @@ static bool test_snapshot(struct http_server *server, const char *name)
 		if (!test_file(path, store)) {
 			return false;
 		}
-		test_nonregular_file = true;
+		test_without_memory = strstr(name, "memory") != NULL;
+		test_nonregular_file = !test_without_memory;
 	}
 	if (strstr(name, "read") != NULL) {
 		snapshot_read(store, "hostile.snapshot");
-		struct stat removed;
+		struct stat status;
+		const bool is_there = lstat(path, &status) == 0;
 		return store->snapshot_count == 0 &&
-		       lstat(path, &removed) != 0 && errno == ENOENT;
+		       is_there == test_without_memory;
 	}
 	uint32_t held = 1, loaded = 0;
 	struct snapshot *const snapshot = &store->snapshots[0];
@@ -248,8 +257,14 @@ static bool test_snapshot(struct http_server *server, const char *name)
 	*snapshot->token_ids = held;
 	memcpy(snapshot->name, "hostile", sizeof("hostile"));
 	store->snapshot_count = 1;
-	return !session_started(server, 0, SESSION_LOAD, 0) &&
-	       store->snapshot_count == 0 && test_session_commands == 0;
+	if (session_started(server, 0, SESSION_LOAD, 0) ||
+	    test_session_commands != 0) {
+		return false;
+	}
+	/* a file that could not be read stays this store's, set aside; another's is forgotten */
+	return test_without_memory ? store->snapshot_count == 1 &&
+					     store->snapshots[0].is_set_aside :
+				     store->snapshot_count == 0;
 }
 
 int main(int count, char **arguments)
@@ -268,6 +283,7 @@ int main(int count, char **arguments)
 	server->description.context_token_limit = TEST_KEPT_GRANULE;
 	server->model = test_engine_model_numbers;
 	server->description.session_slot_count = 1;
+	server->description.weights_digest = 1;
 	/* the run's per-slot tables, as a run starts them (server_tables): session_started indexes them */
 	bool passed = server_tables(server) == STATUS_OK;
 	if (!passed) {

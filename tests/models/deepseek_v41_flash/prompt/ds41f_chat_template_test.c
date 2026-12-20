@@ -282,8 +282,10 @@ static uint64_t next_random(void)
 static struct model_prompt_options options_of(unsigned flags)
 {
 	return (struct model_prompt_options){
-		DEFAULT_EFFORT, (flags & THINKING) != 0, (flags & DROPS) != 0,
-		(flags & CONTINUES) != 0, false
+		.reasoning_effort = DEFAULT_EFFORT,
+		.is_thinking = (flags & THINKING) != 0,
+		.drops_thinking = (flags & DROPS) != 0,
+		.continues_final_message = (flags & CONTINUES) != 0
 	};
 }
 
@@ -553,12 +555,16 @@ static void test_arguments_and_limits(void)
     static char prompt[PROMPT_CAPACITY];
     size_t length = 0;
     enum { MOST_ARRAYS = JSON_MAXIMUM_DEPTH - ARRAYS_AROUND_A_FORMAT };
-    const struct model_prompt_options effort_too_low = { LOWEST_EFFORT - 1,
-							  true, true, false,
-							  false };
-    const struct model_prompt_options effort_too_high = { HIGHEST_EFFORT + 1,
-							   true, true, false,
-							   false };
+    const struct model_prompt_options effort_too_low = {
+	    .reasoning_effort = LOWEST_EFFORT - 1,
+	    .is_thinking = true,
+	    .drops_thinking = true
+    };
+    const struct model_prompt_options effort_too_high = {
+	    .reasoning_effort = HIGHEST_EFFORT + 1,
+	    .is_thinking = true,
+	    .drops_thinking = true
+    };
     const char *const one = "[{\"role\":\"user\",\"content\":\"u\"}]";
     expect(ds41f_chat_template_render(one, strlen(one), NULL, 0, &effort_too_low,
 				prompt, PROMPT_CAPACITY, &length) == INVALID &&

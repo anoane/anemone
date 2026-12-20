@@ -37,12 +37,13 @@ static void expect(bool condition, const char *message)
 	}
 }
 
-static bool snapshot_read(void *context, unsigned char *bytes,
-			  uint64_t byte_count)
+static bool snapshot_read(void *context, uint64_t byte_offset,
+			  unsigned char *bytes, uint64_t byte_count)
 {
 	for (uint64_t index = 0; index < byte_count; index++) {
-		bytes[index] = context != NULL ? POISON_BYTE :
-						 (unsigned char)index;
+		bytes[index] = context != NULL ?
+				       POISON_BYTE :
+				       (unsigned char)(byte_offset + index);
 	}
 	return true;
 }

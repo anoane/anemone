@@ -78,7 +78,8 @@
  *     digest of its state behind the slots that is not the host's (pack_digest.h) is STATUS_DEVICE_ERROR with
  *     one error line. Then, with the draft, embed.weight goes from the embedding card into DRAFT_EMBEDDING of the
  *     result card through staging, DS41F_EMBEDDING_COPY_PIECE_BYTES at a time (no second copy in the pack), and
- *     the cards' digests of both ranges must agree, else STATUS_DEVICE_ERROR with one error line.
+ *     the cards' digests of both ranges must agree, else STATUS_DEVICE_ERROR with one error line. With draft_codes or
+ *     head_screen the result card then packs DRAFT_CODES, and with head_screen HEAD_SCREEN, from its heads.
  *   - Limits: a context of 0, above DS41F_CONTEXT_MOST or no multiple of DS41F_CONTEXT_GRANULE, a row
  *     capacity of 0 or above STEP_WIDE_MOST_ROWS, a session capacity of 0, a width, profile or order outside
  *     its enumeration, draft positions other than 0 or the admitted 5..7 or above a slab's rows, and state
@@ -126,6 +127,7 @@ struct ds41f_card {
 	uint64_t moe_rows_layers; /* bit l: it records layer l's rows */
 	uint64_t moe_rows_stride; /* a layer's region: the count header and moe_rows_slots rows */
 	uint64_t slots_byte_count; /* 0 for none; the image lies behind them */
+	uint64_t lane_offset; /* the decode lane's areas, behind the state (ds41f_plan_lane_create); 0: none */
 	uint64_t image_byte_count;
 	unsigned char *image; /* the plan's; NULL for none */
 	uint64_t layers; /* bit l: the card runs layer l */
@@ -185,6 +187,9 @@ struct ds41f_plan {
 					is at another width, a split layer) */
 	uint32_t exl3_codebook
 		[DS41F_WALK_LAYERS]; /* of an EXL3 layer: enum exl3_codebook (mul1 0, A4NX 1, FITQ 2) */
+	uint32_t exl3_input_rotation
+		[DS41F_WALK_LAYERS]; /* of a FITQ layer: its gate and up matrices' input rotation where the map gives
+					EXL3_FITQ_WIDE_ROTATION; 0 the H128 of every other matrix */
 	/* a mixed-width EXL3 layer: the second (gate and up, down) width pair its experts hold (expert 0's is
 	 * exl3_bits and exl3_down_bits), zero for a layer of one pair, and the experts that hold it, a bit an expert */
 	uint32_t exl3_second_bits[DS41F_WALK_LAYERS];
@@ -210,6 +215,10 @@ struct ds41f_plan {
 	uint32_t pool_records; /* 1: each pool entry the reference's FP4 record (--attention_pool_fp4), of
                                                    DS41F_POOL_ENTRY_BYTES; 0: its FP16 row */
 	uint32_t sampler_top_k_single; /* 1: the samplers' top_k bound in one pass (--sampler_top_k_single) */
+	uint32_t draft_codes; /* 1: the draft's heads in 4 bits, packed behind the load (--draft_quantized_head) */
+	uint32_t head_screen; /* 1: a thin step's tokens by the screened head, packed likewise (--head_screen) */
+	uint32_t lane_rows; /* the decode lane's most rows a step (--decode_lane); 0: no lane */
+	bool borrows_images; /* a lane's plan: its cards' images are the plan's it was made from */
 	struct ds41f_model_vision vision;
 	struct ds41f_original_head original_head;
 	/* every TP plan's (its stages', so its canonical's and views'): the arrays ds41f_array_rows narrows hold a
@@ -280,6 +289,14 @@ MUST_CHECK result_status ds41f_plan_create(const struct pack_record *pack,
 					   const struct program_limits *limits,
 					   struct ds41f_plan **plan_out);
 void ds41f_plan_destroy(struct ds41f_plan *plan);
+
+/* The plan of the decode lane: thin programs of at most lane_rows rows whose per-step areas (the selections, the front
+ * scratch and every array of ds41f_tensors.h but its constants) lie apart from the plan's, so that they run while a
+ * chunk of other sessions is on the card; the weights, the tables and every session's state are the plan's own.
+ * After ds41f_arena_initialise, whose findings it copies; UNSUPPORTED for a plan without a lane. The caller's, for
+ * ds41f_plan_destroy before the plan's, whose images it reads. */
+MUST_CHECK result_status ds41f_plan_lane_create(const struct ds41f_plan *plan,
+						struct ds41f_plan **lane_out);
 MUST_CHECK result_status ds41f_arena_byte_count(const struct ds41f_plan *plan,
 						uint32_t card_index,
 						uint64_t *byte_count_out);
@@ -339,6 +356,12 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				  struct ds41f_card *card,
 				  uint64_t attention_layers);
 bool ds41f_card_lay_out(struct ds41f_plan *plan, struct ds41f_card *card);
+/* The card of a decode lane's plan: from card's lane_offset on, a thin plan's layout of the plan's lane_rows rows and
+ * no session slot (the per-step areas and no state), then the session settings; what outlives a step is card's. Its
+ * arena_byte_count is the lane's end. false when it does not fit 64 bits. */
+bool ds41f_lane_card_lay_out(struct ds41f_plan *plan,
+			     const struct ds41f_card *card,
+			     struct ds41f_card *lane_out);
 void ds41f_layer_prefix_of(uint32_t layer,
 			   char prefix[DS41F_LAYER_PREFIX_CAPACITY]);
 /* A map's original tail: the first of the layers up to the last whose routed experts keep the original format

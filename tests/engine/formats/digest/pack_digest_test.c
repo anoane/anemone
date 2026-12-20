@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "engine/formats/digest/pack_digest.h"
+#include "engine/formats/digest/stream_digest.h"
 #include "common/status.h"
 
 #define KNOWN_ANSWER_BYTE_COUNT 16
@@ -139,6 +140,25 @@ int main(void)
 						   PACK_DIGEST_WORD_BYTES),
 				   LARGE_PIECE_POSITION + PIECE_WORD_COUNT),
 	   "two pieces far into an extent add up to the whole (positions wrap modulo 2^64)");
+
+    /* a stream has the digest of its bytes wherever it is cut at a word and in whatever order its pieces come; last
+	 * bytes that fill no word count as one filled up with zeros */
+    for (size_t word_count = 0; word_count <= SAMPLE_WORD_COUNT; word_count++) {
+	    const size_t first_bytes = word_count * PACK_DIGEST_WORD_BYTES;
+	    expect(stream_digest_of_piece(sample + first_bytes,
+					  SAMPLE_BYTE_COUNT - first_bytes,
+					  first_bytes) +
+				   stream_digest_of_piece(sample, first_bytes,
+							  0) ==
+			   sample_digest,
+		   "a stream's digest does not depend on where it is cut");
+    }
+    memcpy(changed, sample, sizeof(sample));
+    memset(changed + BYTE_COUNT_NOT_A_WORD_MULTIPLE, 0,
+	   PACK_DIGEST_WORD_BYTES - BYTE_COUNT_NOT_A_WORD_MULTIPLE);
+    expect(stream_digest_of_piece(sample, BYTE_COUNT_NOT_A_WORD_MULTIPLE, 0) ==
+		   digest_of(changed, PACK_DIGEST_WORD_BYTES),
+	   "a stream's last bytes count as a word filled up with zeros");
 
     if (failures != 0) {
         return EXIT_FAILURE;

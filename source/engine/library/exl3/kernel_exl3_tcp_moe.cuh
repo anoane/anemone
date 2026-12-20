@@ -17,6 +17,8 @@
  *   FITQ (--fitq_prefill_row_sums=1, exl3_tcp_record.operand_residuals): operands_rs and down_*_rs also write each
  *     operand row's centre residual once, which the GEMMs' _rs forms read instead of summing the rows in every column
  *     block (kernel_exl3_tcp.cuh's tcp_row_residual: the same bits);
+ *   a unit also defining EXL3_TC_MOE_WIDE_ROTATION_MODULE builds operands, operands_rs and stats alone, under their
+ *     names, at FITQ's 1,024-wide input rotation (kernel_exl3_tc.cuh TC_MOE_INPUT_ROTATION);
  *   combine: a warp a (row, 512 outputs), FP32 out.
  * --exl3_expert_rotation (record.rotation, intermediate 640): each expert 640 or 512 wide (EXL3_TC_MOE_WIDTH_OF), the
  * 640 layout throughout; gemm_*_m640_k{3,2} and down_m640 run each tile or position at its expert's width, bitwise the
@@ -131,6 +133,7 @@ tcp_route_of(const struct exl3_tcp_record &record, unsigned char *arena,
 	return half ? TCP_HALVES * (int)expert + (pair / PAIRS_PER_ROW >= record.half_rows ? 1 : 0) : (int)expert;
 }
 
+#ifndef EXL3_TC_MOE_WIDE_ROTATION_MODULE
 extern "C" __global__ void __launch_bounds__(TCP_ROUTE_THREADS)
 	exl3_tcp_route(struct exl3_tcp_record record, unsigned char *arena)
 {
@@ -162,6 +165,8 @@ extern "C" __global__ void __launch_bounds__(TCP_ROUTE_THREADS)
 	tcp_route_paired<true>(
 		parts.pairs, [&](int64_t pair) { return tcp_route_of(record, arena, pair, true); }, parts.table);
 }
+
+#endif
 
 template <bool fitq_residuals>
 __device__ __forceinline__ void tcp_operands(const struct exl3_tcp_record &record, unsigned char *arena)
@@ -196,6 +201,7 @@ extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
 	tcp_operands<true>(record, arena);
 }
 
+#ifndef EXL3_TC_MOE_WIDE_ROTATION_MODULE
 /* A GEMM launch's parameters: the record's pass reads the gate/up operands or the down operand (the gate results'
  * region) and writes its projections' results. */
 __device__ __forceinline__ struct tcp_gemm
@@ -554,6 +560,8 @@ extern "C" __global__ void __launch_bounds__(EXL3_TCP_COMBINE_THREADS)
 		(float *)(arena + record.output_offset) + first * TC_MOE_HIDDEN);
 }
 
+#endif /* EXL3_TC_MOE_WIDE_ROTATION_MODULE */
+
 /* DIAG_MOE_STATS (struct exl3_tcp_stats_record): behind the call's last launch, a block a sorted position adds
  * w^2 v^2 to its expert's sums, w its route weight: v the gate/up operand (the hidden row times the gate's suh, H128;
  * tcp_input_span, the operands' values before their 2^e) and the down operand (its split row in the gate results'
@@ -638,7 +646,7 @@ extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
 	}
 }
 
-#ifdef DIAG_FULL_STEP_ROWS
+#if defined(DIAG_FULL_STEP_ROWS) && !defined(EXL3_TC_MOE_WIDE_ROTATION_MODULE)
 /* a row no prompt token owns (past the step's rows, padded, or a draft's proposal), or a decoder layer's row the
  * prefill cone leaves alone (exl3_tcp_stats' rule) */
 __device__ __forceinline__ bool

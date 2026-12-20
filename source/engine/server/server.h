@@ -27,9 +27,10 @@
  *   - As many requests as the engine has session slots generate independently from position 0, one a slot;
  *     up to queue_depth more wait (1..SERVER_MOST_WAITING, default SERVER_DEFAULT_QUEUE_DEPTH),
  *     encoded, FIFO within each authenticated username and round-robin between usernames. A user may hold every
- *     active slot, but at most user_queue_depth waiting requests; 0 selects max(1, queue_depth / 2). Explicit
+ *     active slot, but at most user_queue_depth waiting requests; 0 selects max(1, queue_depth / 2), and without a
+ *     key file queue_depth: that mode has one username, "-", and no other to keep places for. Explicit
  *     user_queue_depth may be 1..queue_depth; choosing queue_depth waives the default reservation for another
- *     user, and queue_depth=1 cannot reserve a second place. The unauthenticated mode has one username, "-".
+ *     user, and queue_depth=1 cannot reserve a second place.
  *     One more is 503 with Retry-After: decided from its head, before any body
  *     is read, and again once its body is encoded, should the queue have filled meanwhile. A prompt that leaves no
  *     token of the context free is 400. A client that closes or resets its connection ends its generation (a cancel
@@ -100,9 +101,10 @@
 #define SERVER_DEFAULT_ADDRESS "127.0.0.1"
 #define SERVER_DEFAULT_PORT 8321u
 #define SERVER_MOST_PORT 65535u
-#define SERVER_DEFAULT_QUEUE_DEPTH 16u
 #define SERVER_USER_QUEUE_FRACTION 2u
 #define SERVER_MOST_WAITING 64u
+#define SERVER_DEFAULT_QUEUE_DEPTH \
+	SERVER_MOST_WAITING /* a waiting request holds host memory alone */
 #define SERVER_CONNECTION_FACTOR 2u
 #define SERVER_CONNECTION_HEADROOM 8u
 #define SERVER_MOST_HEAD_BYTES 16384u
@@ -171,7 +173,8 @@ struct server_options {
 		defaults; /* max_tokens, seed and is_seeded, temperature, top_p, effort */
 	uint32_t port;
 	uint32_t queue_depth; /* 0 selects the default; otherwise 1..SERVER_MOST_WAITING */
-	uint32_t user_queue_depth; /* 0 selects max(1, queue_depth / USER_QUEUE_FRACTION); otherwise 1..queue_depth */
+	uint32_t user_queue_depth; /* 0 selects max(1, queue_depth / USER_QUEUE_FRACTION), queue_depth without a
+				    * key_file; otherwise 1..queue_depth */
 	uint32_t live_stats_interval_ms; /* 0: printing off; else 100..60000; counters and endpoint always available */
 	bool metrics; /* default off; GET /metrics follows stats auth/ACL, anonymous without key_file */
 	bool live_stats_json;
@@ -188,7 +191,7 @@ struct server_options {
 	uint32_t session_load_tokens; /* zero selects DEFAULT_LOAD_TOKENS; otherwise minimum reusable-token gain */
 	uint32_t session_idle_save_seconds; /* zero selects DEFAULT_IDLE_SAVE_SECONDS */
 	/* the token an image's positions take in the prompt, and the model's image processor (its encoder's; NULL:
-	 * none, which refuses a request's decodable image as unsupported) */
+	 * none, and so on an engine whose image_math_identity is 0: a request's images are refused) */
 	uint32_t image_token_id;
 	const struct image_processor *image_processor;
 };

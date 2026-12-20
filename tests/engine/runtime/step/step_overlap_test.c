@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Prefix/tail ownership, literal state preservation and real host-worker overlap, without a GPU. */
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -61,7 +62,7 @@ _Static_assert(sizeof(struct witness) == OVERLAP_WITNESS_BYTES,
 
 struct snapshot {
 	unsigned char bytes[OVERLAP_CARDS * sizeof(struct witness)];
-	uint64_t size;
+	_Atomic uint64_t size;
 };
 struct outcome {
 	struct step_row_result results[OVERLAP_FLIGHTS];
@@ -549,13 +550,14 @@ static void fixture_close(struct fixture *fixture)
 	       "all cards and staging retire");
 }
 
-static bool save_bytes(void *context, unsigned char *bytes, uint64_t count)
+static bool save_bytes(void *context, uint64_t offset, unsigned char *bytes,
+		       uint64_t count)
 {
 	struct snapshot *const snapshot = context;
-	if (count > sizeof(snapshot->bytes) - snapshot->size)
+	if (offset + count > sizeof(snapshot->bytes))
 		return false;
-	memcpy(snapshot->bytes + snapshot->size, bytes, (size_t)count);
-	snapshot->size += count;
+	memcpy(snapshot->bytes + offset, bytes, (size_t)count);
+	atomic_fetch_add(&snapshot->size, count);
 	return true;
 }
 

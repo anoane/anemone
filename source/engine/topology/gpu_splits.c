@@ -91,23 +91,34 @@ result_status gpu_split_cards_select(
 		*card_count_out = cards_found;
 		return STATUS_OK;
 	}
-	uint32_t selected[MACHINE_CMP_CARDS], count = 0;
+	/* the four class-80 cards with the most memory, the earlier of equal ones, kept in the backend's order */
+	uint32_t selected[MACHINE_CMP_CARDS + 1u], count = 0;
+	uint64_t memory[MACHINE_CMP_CARDS + 1u];
 	for (uint32_t ordinal = 0; ordinal < cards_found; ordinal++) {
 		struct card_description_record description = { 0 };
 		const result_status status =
 			backend->card_describe(ordinal, &description);
 		if (status != STATUS_OK)
 			return status;
-		if (description.arithmetic_class != ARITHMETIC_CLASS_SM_80 ||
-		    strstr(description.name, "CMP") == NULL)
+		if (description.arithmetic_class != ARITHMETIC_CLASS_SM_80)
 			continue;
-		if (count == MACHINE_CMP_CARDS)
-			return STATUS_UNSUPPORTED;
-		selected[count++] = ordinal;
+		selected[count] = ordinal;
+		memory[count++] = description.memory_total_bytes;
+		if (count <= MACHINE_CMP_CARDS)
+			continue;
+		uint32_t least = 0;
+		for (uint32_t place = 1; place < count; place++)
+			least = memory[place] <= memory[least] ? place : least;
+		count--;
+		for (uint32_t place = least; place < count; place++) {
+			selected[place] = selected[place + 1u];
+			memory[place] = memory[place + 1u];
+		}
 	}
 	if (count != MACHINE_CMP_CARDS)
 		return STATUS_UNSUPPORTED;
-	(void)memcpy(card_order_out, selected, sizeof(selected));
+	(void)memcpy(card_order_out, selected,
+		     MACHINE_CMP_CARDS * sizeof(*selected));
 	*card_count_out = count;
 	return STATUS_OK;
 }

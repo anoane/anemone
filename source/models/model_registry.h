@@ -79,11 +79,16 @@ struct model_instance {
 void model_instance_bind(const struct pack_record *pack, const char *map_path,
 			 struct model_instance *instance_out);
 
+/* The checkpoint of model that lists a pack of this header digest and size, or NULL: a pack states no checkpoint, its
+ * digest is what names it. First users: model_registry_select, the command line's snapshot source. */
+const struct model_checkpoint *
+model_registry_checkpoint(const struct model_entry *model,
+			  uint64_t header_digest, uint64_t file_byte_count);
 /* At pack open: the instance's model must be the chosen one (--model's when is_named, else the build's default) when
- * the pack names a model this build carries, and the pack's checkpoint (0: a pack holds no checkpoint word yet) must
- * name the format the run took before the pack opened, model_registry_format(chosen); else one line naming both, and
- * who chose, and STATUS_INVALID_ARGUMENT. A pack of a model the build does not carry keeps the refusal of its later
- * steps. */
+ * the pack names a model this build carries, and the pack's checkpoint (model_registry_checkpoint's, which a startup
+ * line then names; [0] for a pack no checkpoint lists, as a map's) must name the format the run took before the pack
+ * opened, model_registry_format(chosen); else one line naming both, and who chose, and STATUS_INVALID_ARGUMENT. A
+ * pack of a model the build does not carry keeps the refusal of its later steps. */
 MUST_CHECK result_status model_registry_select(
 	const struct model_entry *chosen, bool is_named,
 	const struct model_instance *instance, const struct pack_record *pack);

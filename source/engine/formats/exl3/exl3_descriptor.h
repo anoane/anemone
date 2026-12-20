@@ -29,8 +29,9 @@
  *       (the model's expert_tensor_name of its layer, expert and kind) is an EXL3 matrix (mul1, A4NX or FITQ,
  *       exl3_storage.h) of its kind's shape, and the pack holds no other EXL3 matrix. Every width is one the build
  *       decodes, as the pack's open has checked (pack.h);
- *       codebooks (version 2): for each layer and kind, the word ("mul1", "a4nx", "fitq") of the one codebook its
- *       matrices hold; version 1 names none, and every routed matrix must be mul1;
+ *       codebooks (version 2): for each layer and kind, the word ("mul1", "a4nx", "fitq", "fitq_h1024") of the one
+ *       codebook its matrices hold (fitq_h1024: FITQ at its rot_in 1024); version 1 names none, and every routed matrix
+ *       must be mul1;
  *       widths_summary: those counts summed by width ("matrices"), and the layers by their one width, "mixed" for a
  *       layer of more than one ("layers");
  *       quality: {"status": "none"}, only with admits_unrated, refused otherwise, naming the map; {"status":
@@ -86,6 +87,8 @@ struct exl3_moe_geometry {
 	/* the decode form's operands of pass EXL3_TC_KEEP_PAIRS (their _k entries); NULL: none */
 	const char *tc_keep_module;
 	const char *tcp_module;
+	/* the operands of both forms at EXL3_FITQ_WIDE_ROTATION (their base modules' entry names); NULL: none */
+	const char *tc_wide_module, *tcp_wide_module;
 	uint32_t hidden, routes_per_row, most_pairs, experts, route_experts;
 	uint32_t wide_slice, narrow_slice;
 	uint32_t full_slice; /* a pipeline stage's whole experts' intermediate (no TP slice); 0: none */

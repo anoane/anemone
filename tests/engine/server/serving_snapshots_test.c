@@ -1,13 +1,19 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Snapshot policy and metadata through the engine and server session interfaces, over the host serving model. */
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
+#include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -19,14 +25,20 @@
 #include "engine/server/server_sessions.h"
 #include "support/serving_fixture.h"
 #include "support/engine_model_numbers.h"
+#include "support/pack_builder.h"
+#include "engine/formats/digest/pack_digest.h"
+#include "engine/storage/io/storage_exl3.h"
 
 #define CONTEXT 16384u
+#define SHORTER_CONTEXT 4096u
 #define FIRST_COUNT 5000u
 #define FAR_REACH 8840u
 #define LONGER_COUNT 5280u
 #define PREFIX_COUNT (FIRST_COUNT - 256u)
 #define SNAPSHOT_BUDGET (1ull << 20u)
 #define PATH_BYTES 512u
+#define ENTRY_PATH_BYTES \
+	(PATH_CAPACITY + NAME_MAX + 2u) /* a name in the store's folder */
 #define POLL_MILLISECONDS 5000
 #define IDLE_TIME 121.0
 #define TOKEN_VALUES 251u
@@ -37,14 +49,23 @@
 #define STEP_DELAY 100000ull
 #define WAIT_PAUSE 1000000l
 #define WAIT_ATTEMPTS 5000u
-#define SNAPSHOT_MAGIC_BYTES 16u
-#define SNAPSHOT_VERSION 4u
 #define LEGACY_VERSION 1u
 #define FILE_MODE 0600
+#define WALK_DESCRIPTORS 8 /* nftw's most open directories */
+#define WEIGHTS_SEED 1u
+#define OTHER_WEIGHTS_SEED 2u
+#define FIRST_EXPERT_CHANGE 1u
+#define SECOND_EXPERT_CHANGE 2u
+#define MAP_MAGIC_BYTES 8u
+#define MAP_RESERVED_BYTES 40u
+#define EXPERT_EXTENT 1u /* weights_plan's on-demand unit */
+#define MAP_SOURCES 3u /* the map itself, the pack, the experts' file */
+#define MAP_SEGMENTS \
+	3u /* the header and the tables, the stage extent, the experts */
 
 struct test_snapshot_head {
 	char magic[SNAPSHOT_MAGIC_BYTES];
-	uint64_t identity, payload_bytes;
+	uint64_t identity, payload_bytes, digest;
 	uint32_t version, token_count, reach_count, decoder_from;
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
 	struct cache_namespace cache_namespace;
@@ -106,18 +127,20 @@ static void prefilling(struct inference_engine *engine, uint32_t kept,
 	       "prefill completed");
 }
 
-/* The bytes of the version directory's snapshot files. */
-static uint64_t snapshot_bytes(const char *directory)
+/* The snapshots' folder of the last store opened, <directory>/v5/<identity> (server_sessions.c) */
+static char store_folder[PATH_CAPACITY];
+
+/* The bytes of the store's snapshot files. */
+static uint64_t snapshot_bytes(void)
 {
-	char path[PATH_BYTES];
-	(void)snprintf(path, sizeof(path), "%s/v4", directory);
-	DIR *const listing = opendir(path);
+	char path[ENTRY_PATH_BYTES];
+	DIR *const listing = opendir(store_folder);
 	uint64_t bytes = 0;
 	for (const struct dirent *entry = listing != NULL ? readdir(listing) :
 							    NULL;
 	     entry != NULL; entry = readdir(listing)) {
 		struct stat status;
-		(void)snprintf(path, sizeof(path), "%s/v4/%s", directory,
+		(void)snprintf(path, sizeof(path), "%s/%s", store_folder,
 			       entry->d_name);
 		bytes += strstr(entry->d_name, ".snapshot") != NULL &&
 					 stat(path, &status) == 0 ?
@@ -150,8 +173,12 @@ static void store_opened(struct http_server *server,
 		server->model = *model;
 	if (server->slot_histories != NULL)
 		server->slot_histories[0].cache_namespace.byte_count = 1;
-	expect(server_sessions_open(server) == STATUS_OK,
+	expect(server_sessions_open(server) == STATUS_OK &&
+		       server->store != NULL,
 	       "session store opens");
+	if (server->store != NULL)
+		memcpy(store_folder, server->store->directory,
+		       sizeof(store_folder));
 }
 
 static void store_closed(struct http_server *server)
@@ -160,19 +187,25 @@ static void store_closed(struct http_server *server)
 	server_tables_free(server);
 }
 
-static void store_command_finished(struct http_server *server)
+static struct generation_event store_command_ended(struct http_server *server)
 {
 	const struct generation_event event = final_taken(server->engine, NULL);
 	expect(server_session_final(server, 0, &event),
 	       "session final handled");
-	expect(event.event_kind == GENERATION_EVENT_FINISHED_AT_LIMIT,
-	       "session command succeeds");
 	free(server->active[0].token_ids);
 	server->active[0] =
 		(struct active_command){ .connection = NO_CONNECTION };
+	return event;
 }
 
-static void store_saved(struct http_server *server, uint32_t count)
+static void store_command_finished(struct http_server *server)
+{
+	expect(store_command_ended(server).event_kind ==
+		       GENERATION_EVENT_FINISHED_AT_LIMIT,
+	       "session command succeeds");
+}
+
+static void store_save_begun(struct http_server *server, uint32_t count)
 {
 	struct session_state state = { 0 };
 	double nearest = IDLE_TIME;
@@ -186,33 +219,36 @@ static void store_saved(struct http_server *server, uint32_t count)
 				       .reach_count = state.reach_count };
 	server_sessions_idle(server, IDLE_TIME, &nearest);
 	expect(server->active[0].token_ids != NULL, "idle save begins");
+}
+
+static void store_saved(struct http_server *server, uint32_t count)
+{
+	store_save_begun(server, count);
 	if (server->active[0].token_ids != NULL) {
 		store_command_finished(server);
 	}
 }
 
-static uint32_t snapshots_counted(const char *directory, uint32_t *first_reach,
-				  uint32_t *decoder_from)
+static uint32_t snapshots_counted(uint32_t *first_reach, uint32_t *decoder_from)
 {
-	char path[PATH_BYTES];
-	(void)snprintf(path, sizeof(path), "%s/v4", directory);
-	DIR *const listing = opendir(path);
+	char path[ENTRY_PATH_BYTES];
+	DIR *const listing = opendir(store_folder);
 	uint32_t count = 0;
-	expect(listing != NULL, "version directory exists");
+	expect(listing != NULL, "the store's directory exists");
 	for (const struct dirent *entry = listing != NULL ? readdir(listing) :
 							    NULL;
 	     entry != NULL; entry = readdir(listing)) {
 		if (strstr(entry->d_name, ".snapshot") != NULL) {
 			struct test_snapshot_head head = { 0 };
-			(void)snprintf(path, sizeof(path), "%s/v4/%s",
-				       directory, entry->d_name);
+			(void)snprintf(path, sizeof(path), "%s/%s",
+				       store_folder, entry->d_name);
 			const int descriptor = open(path, O_RDONLY | O_CLOEXEC);
 			expect(descriptor >= 0 &&
 				       read(descriptor, &head, sizeof(head)) ==
 					       (ssize_t)sizeof(head),
 			       "snapshot head");
 			expect(head.version == SNAPSHOT_VERSION,
-			       "snapshot records version four");
+			       "snapshot records the store's version");
 			if (head.token_count == FIRST_COUNT &&
 			    first_reach != NULL) {
 				*first_reach = head.reach_count;
@@ -227,30 +263,25 @@ static uint32_t snapshots_counted(const char *directory, uint32_t *first_reach,
 		}
 	}
 	if (listing != NULL) {
-		expect(closedir(listing) == 0, "version directory closes");
+		expect(closedir(listing) == 0, "the store's directory closes");
 	}
 	return count;
 }
 
+/* nftw's callback: every entry goes, a directory after what it holds */
+static int entry_removed(const char *path, const struct stat *status, int kind,
+			 struct FTW *place)
+{
+	(void)status;
+	(void)kind;
+	(void)place;
+	return remove(path);
+}
+
 static void directory_removed(const char *directory)
 {
-	char path[PATH_BYTES], version[PATH_BYTES];
-	(void)snprintf(version, sizeof(version), "%s/v4", directory);
-	DIR *const listing = opendir(version);
-	for (const struct dirent *entry = listing != NULL ? readdir(listing) :
-							    NULL;
-	     entry != NULL; entry = readdir(listing)) {
-		if (entry->d_name[0] != '.') {
-			(void)snprintf(path, sizeof(path), "%s/v4/%s",
-				       directory, entry->d_name);
-			expect(unlink(path) == 0,
-			       "snapshot removed after test");
-		}
-	}
-	if (listing != NULL) {
-		expect(closedir(listing) == 0, "cleanup listing closes");
-	}
-	expect(rmdir(version) == 0 && rmdir(directory) == 0,
+	expect(nftw(directory, entry_removed, WALK_DESCRIPTORS,
+		    FTW_DEPTH | FTW_PHYS) == 0,
 	       "test directory removed");
 }
 
@@ -260,7 +291,7 @@ static void test_snapshot_replacement(void)
 	for (unsigned changes_tokens = 0; changes_tokens <= 1;
 	     changes_tokens++) {
 		char directory[] = "/tmp/anemone_snapshot_replacement_XXXXXX";
-		char path[PATH_BYTES];
+		char path[ENTRY_PATH_BYTES];
 		struct inference_engine *engine = NULL;
 		struct http_server server;
 		expect(mkdtemp(directory) != NULL,
@@ -273,8 +304,7 @@ static void test_snapshot_replacement(void)
 		store_opened(&server, engine, directory);
 		prefilling(engine, 0, FIRST_COUNT);
 		store_saved(&server, FIRST_COUNT);
-		(void)snprintf(path, sizeof(path), "%s/v4", directory);
-		DIR *const listing = opendir(path);
+		DIR *const listing = opendir(store_folder);
 		bool changed = false;
 		for (const struct dirent *entry =
 			     listing != NULL ? readdir(listing) : NULL;
@@ -282,8 +312,8 @@ static void test_snapshot_replacement(void)
 			if (strstr(entry->d_name, ".snapshot") == NULL) {
 				continue;
 			}
-			(void)snprintf(path, sizeof(path), "%s/v4/%s",
-				       directory, entry->d_name);
+			(void)snprintf(path, sizeof(path), "%s/%s",
+				       store_folder, entry->d_name);
 			const int descriptor = open(path, O_RDWR | O_CLOEXEC);
 			struct test_snapshot_head head = { 0 };
 			changed = descriptor >= 0 &&
@@ -318,7 +348,7 @@ static void test_snapshot_replacement(void)
 		if (server.active[0].token_ids != NULL) {
 			store_command_finished(&server);
 		}
-		expect(snapshots_counted(directory, NULL, NULL) == 1,
+		expect(snapshots_counted(NULL, NULL) == 1,
 		       "a replaced file is forgotten without deleting another identity's file");
 		store_closed(&server);
 		test_serving_close();
@@ -343,13 +373,12 @@ static void test_snapshot_coverage(void)
 	prefilling(engine, 0, FAR_REACH);
 	prefilling(engine, FIRST_COUNT - TEST_KEPT_GRANULE, FIRST_COUNT);
 	store_saved(&server, FIRST_COUNT);
-	expect(snapshots_counted(directory, &first_reach, NULL) == 1 &&
+	expect(snapshots_counted(&first_reach, NULL) == 1 &&
 		       first_reach == FIRST_COUNT,
 	       "an identical prefix retains the snapshot with the lower reach");
 	prefilling(engine, FIRST_COUNT - TEST_KEPT_GRANULE, LONGER_COUNT);
 	store_saved(&server, LONGER_COUNT);
-	expect(snapshots_counted(directory, &first_reach, NULL) ==
-			       SERVING_PAIR_ROWS &&
+	expect(snapshots_counted(&first_reach, NULL) == SERVING_PAIR_ROWS &&
 		       first_reach == FIRST_COUNT,
 	       "a longer snapshot preserves an older snapshot's earlier reusable prefixes");
 	store_closed(&server);
@@ -532,9 +561,9 @@ static void test_cancelled_prefill(void)
 		       saved.decoder_from > count,
 	       "the actual decoder boundary is beyond the processed prefix");
 	store_saved(&server, count);
-	expect(snapshots_counted(directory, NULL, &saved_decoder) == 1 &&
+	expect(snapshots_counted(NULL, &saved_decoder) == 1 &&
 		       saved_decoder == saved.decoder_from,
-	       "the version four snapshot head persists the real decoder boundary");
+	       "the snapshot head persists the real decoder boundary");
 	store_closed(&server);
 	test_serving_close();
 	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
@@ -697,11 +726,10 @@ static void test_saving_before_drop(void)
 		store_command_finished(&server);
 	}
 	expect(!server_session_saving_before_drop(&server, 0) &&
-		       snapshots_counted(directory, NULL, NULL) == 1,
+		       snapshots_counted(NULL, NULL) == 1,
 	       "saved: the slot may go, its snapshot kept");
 	expect(server.live.pool_spill_bytes != 0 &&
-		       server.live.pool_spill_bytes ==
-			       snapshot_bytes(directory),
+		       server.live.pool_spill_bytes == snapshot_bytes(),
 	       "the save before the drop counts its file's bytes");
 	expect(engine_session_drop(engine, 0) == STATUS_OK,
 	       "the idle session dropped");
@@ -750,7 +778,7 @@ static void test_spill_lineage(void)
 	store_saved(&server, FIRST_COUNT);
 	prefilling(engine, FIRST_COUNT - TEST_KEPT_GRANULE, LONGER_COUNT);
 	store_saved(&server, LONGER_COUNT);
-	expect(snapshots_counted(directory, NULL, NULL) == SERVING_PAIR_ROWS,
+	expect(snapshots_counted(NULL, NULL) == SERVING_PAIR_ROWS,
 	       "two snapshots of one session");
 	expect(engine_session_drop(engine, 0) == STATUS_OK &&
 		       server_session_spilled(&server, 0),
@@ -777,6 +805,498 @@ static void test_spill_lineage(void)
 	directory_removed(directory);
 }
 
+static bool file_written(const char *path, const void *bytes, size_t count)
+{
+	const int descriptor =
+		open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, FILE_MODE);
+	const bool is_written = descriptor >= 0 &&
+				write(descriptor, bytes, count) ==
+					(ssize_t)count;
+	return descriptor >= 0 && close(descriptor) == 0 && is_written;
+}
+
+/* The store's only snapshot file */
+static void snapshot_path(char path[ENTRY_PATH_BYTES])
+{
+	DIR *const listing = opendir(store_folder);
+	path[0] = '\0';
+	for (const struct dirent *entry = listing != NULL ? readdir(listing) :
+							    NULL;
+	     entry != NULL; entry = readdir(listing))
+		if (strstr(entry->d_name, SNAPSHOT_SUFFIX) != NULL)
+			(void)snprintf(path, ENTRY_PATH_BYTES, "%s/%s",
+				       store_folder, entry->d_name);
+	if (listing != NULL)
+		(void)closedir(listing);
+}
+
+/* One byte of the file at path changed, at offset from its start, or from its end for an offset below 0 */
+static bool byte_changed(const char *path, off_t offset)
+{
+	const int descriptor = open(path, O_RDWR | O_CLOEXEC);
+	unsigned char byte = 0;
+	const off_t place = descriptor < 0 ?
+				    -1 :
+				    lseek(descriptor, offset,
+					  offset < 0 ? SEEK_END : SEEK_SET);
+	bool is_changed = place >= 0 && pread(descriptor, &byte, 1, place) == 1;
+	byte ^= 1u;
+	is_changed = is_changed && pwrite(descriptor, &byte, 1, place) == 1;
+	return descriptor >= 0 && close(descriptor) == 0 && is_changed;
+}
+
+/* A saved session whose file changed while no server ran. Damage to the head or the tokens is seen when the next
+ * server opens the store, damage to the payload when the session loads: the file goes and the prompt is computed, as
+ * if nothing had been saved. A file of other weights is no damage: it stays. */
+static void test_damaged_snapshots(void)
+{
+	static const struct {
+		const char *name;
+		off_t offset; /* of the changed byte (byte_changed) */
+		bool is_cut, is_indexed, is_kept;
+	} cases[] = {
+		{ "the head's reach",
+		  offsetof(struct snapshot_head, reach_count), false, false,
+		  false },
+		{ "the head's digest", offsetof(struct snapshot_head, digest),
+		  false, false, false },
+		{ "a token", sizeof(struct snapshot_head) + sizeof(uint32_t),
+		  false, false, false },
+		{ "the file's length", 0, true, false, false },
+		{ "the identity", offsetof(struct snapshot_head, identity),
+		  false, false, true },
+		{ "the payload's last byte", -(off_t)sizeof(uint64_t) - 1,
+		  false, true, false },
+		{ "the payload's digest", -1, false, true, false }
+	};
+	for (uint32_t kind = 0; kind < sizeof(cases) / sizeof(cases[0]);
+	     kind++) {
+		char directory[] = "/tmp/anemone_snapshot_damage_XXXXXX";
+		char path[ENTRY_PATH_BYTES];
+		struct inference_engine *engine = NULL;
+		struct http_server server;
+		struct stat status = { 0 };
+		const int failures_before = failures;
+		expect(mkdtemp(directory) != NULL, "damage directory created");
+		test_serving_set_cone(0);
+		test_serving_set_function_model(false, 0);
+		expect(test_serving_open(CONTEXT, scripts, 1, &engine) ==
+			       STATUS_OK,
+		       "damage engine opens");
+		store_opened(&server, engine, directory);
+		prefilling(engine, 0, FIRST_COUNT);
+		store_saved(&server, FIRST_COUNT);
+		store_closed(&server);
+		snapshot_path(path);
+		expect(stat(path, &status) == 0 &&
+			       (cases[kind].is_cut ?
+					truncate(path, status.st_size - 1) ==
+						0 :
+					byte_changed(path, cases[kind].offset)),
+		       "the saved session's file changed");
+		store_opened(&server, engine, directory);
+		expect(server.store != NULL &&
+			       server.store->snapshot_count ==
+				       (cases[kind].is_indexed ? 1u : 0u),
+		       "damage to the head or the tokens is seen at the start");
+		expect((stat(path, &status) == 0) ==
+			       (cases[kind].is_indexed || cases[kind].is_kept),
+		       "a damaged file goes, another identity's stays");
+		const bool is_loading = server_session_before(
+			&server, 0, tokens, FIRST_COUNT + 1u, 0);
+		expect(is_loading == cases[kind].is_indexed,
+		       "only an indexed snapshot begins a load");
+		if (server.active[0].token_ids != NULL) {
+			const struct generation_event event =
+				store_command_ended(&server);
+			expect(event.event_kind == GENERATION_EVENT_FAILED &&
+				       event.status ==
+					       (uint32_t)STATUS_CORRUPT_PACK &&
+				       event.session_token_count == 0,
+			       "a damaged payload ends the load, the slot empty");
+			expect(stat(path, &status) != 0 &&
+				       server.store->snapshot_count == 0 &&
+				       server.slot_histories[0].token_count ==
+					       0 &&
+				       !server.engine_failed,
+			       "the damaged file goes, the server serves on");
+		}
+		/* the prompt computed instead, saved and loaded whole */
+		prefilling(engine, 0, FIRST_COUNT);
+		store_saved(&server, FIRST_COUNT);
+		server.slot_histories[0] = (struct slot_history){
+			.cache_namespace = { .byte_count = 1 }
+		};
+		expect(server_session_before(&server, 0, tokens,
+					     FIRST_COUNT + 1u, 0),
+		       "the session saved again loads");
+		if (server.active[0].token_ids != NULL)
+			store_command_finished(&server);
+		if (failures != failures_before)
+			(void)printf("  with %s changed\n", cases[kind].name);
+		store_closed(&server);
+		test_serving_close();
+		directory_removed(directory);
+	}
+}
+
+/* A server of a shorter context finds a saved session longer than it: the file stays, unlisted, and a server of the
+ * first context loads it again. */
+static void test_longer_snapshots(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_longer_XXXXXX";
+	char path[ENTRY_PATH_BYTES];
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	struct stat status = { 0 };
+	static const uint32_t contexts[] = { CONTEXT, SHORTER_CONTEXT,
+					     CONTEXT };
+	expect(mkdtemp(directory) != NULL, "context directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	for (uint32_t turn = 0; turn < sizeof(contexts) / sizeof(contexts[0]);
+	     turn++) {
+		expect(test_serving_open(contexts[turn], scripts, 1, &engine) ==
+			       STATUS_OK,
+		       "an engine of this context opens");
+		store_opened(&server, engine, directory);
+		if (turn == 0) {
+			prefilling(engine, 0, FIRST_COUNT);
+			store_saved(&server, FIRST_COUNT);
+			snapshot_path(path);
+		}
+		expect(server.store != NULL &&
+			       server.store->snapshot_count ==
+				       (contexts[turn] == CONTEXT ? 1u : 0u) &&
+			       stat(path, &status) == 0,
+		       "a session longer than the context stays on disk");
+		store_closed(&server);
+		test_serving_close();
+	}
+	directory_removed(directory);
+}
+
+/* A load that fails for want of memory says nothing against its file: the server forgets it, the next one loads it. */
+static void test_refused_load(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_refused_XXXXXX";
+	char path[ENTRY_PATH_BYTES];
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	struct stat status = { 0 };
+	expect(mkdtemp(directory) != NULL, "refused load directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "refused load engine opens");
+	store_opened(&server, engine, directory);
+	prefilling(engine, 0, FIRST_COUNT);
+	store_saved(&server, FIRST_COUNT);
+	snapshot_path(path);
+	server.slot_histories[0] =
+		(struct slot_history){ .cache_namespace = { .byte_count = 1 } };
+	expect(server_session_before(&server, 0, tokens, FIRST_COUNT + 1u, 0),
+	       "the saved session begins to load");
+	if (server.active[0].token_ids != NULL) {
+		struct generation_event event = final_taken(engine, NULL);
+		event.event_kind = GENERATION_EVENT_FAILED;
+		event.status = (uint32_t)STATUS_OUT_OF_MEMORY;
+		expect(server_session_final(&server, 0, &event),
+		       "the failed load handled");
+		free(server.active[0].token_ids);
+		server.active[0] =
+			(struct active_command){ .connection = NO_CONNECTION };
+	}
+	expect(stat(path, &status) == 0 && server.store->snapshot_count == 1 &&
+		       server.store->snapshots[0].is_set_aside &&
+		       !server.engine_failed,
+	       "the file stays, counted, and the server serves on");
+	expect(!server_session_before(&server, 0, tokens, FIRST_COUNT + 1u, 0),
+	       "this server loads it no more");
+	server.slot_histories[0] =
+		(struct slot_history){ .cache_namespace = { .byte_count = 1 } };
+	store_closed(&server);
+	store_opened(&server, engine, directory);
+	expect(server.store != NULL && server.store->snapshot_count == 1 &&
+		       server_session_before(&server, 0, tokens,
+					     FIRST_COUNT + 1u, 0),
+	       "the next server loads it");
+	if (server.active[0].token_ids != NULL)
+		store_command_finished(&server);
+	if (server.store != NULL && server.store->snapshot_count == 1)
+		server.store->snapshots[0].is_set_aside = true;
+	store_saved(&server, FIRST_COUNT);
+	expect(server.store != NULL && server.store->snapshot_count == 1 &&
+		       !server.store->snapshots[0].is_set_aside &&
+		       stat(path, &status) == 0,
+	       "the same session saved again replaces the file set aside");
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
+}
+
+/* A save the disk has no room for (here: past the process's file size limit) leaves the session in its slot, no file
+ * behind and the server serving; a save that never ended, its server gone, leaves a file the next server removes. */
+static void test_unfinished_saves(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_full_XXXXXX";
+	char path[ENTRY_PATH_BYTES];
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	struct rlimit limit = { 0 };
+	struct stat status;
+	expect(mkdtemp(directory) != NULL, "full disk directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "full disk engine opens");
+	store_opened(&server, engine, directory);
+	prefilling(engine, 0, FIRST_COUNT);
+	expect(getrlimit(RLIMIT_FSIZE, &limit) == 0 &&
+		       signal(SIGXFSZ, SIG_IGN) != SIG_ERR,
+	       "the file size limit is read, its signal ignored");
+	const struct rlimit full = {
+		.rlim_cur = sizeof(struct snapshot_head) +
+			    (uint64_t)FIRST_COUNT * sizeof(uint32_t) + 1u,
+		.rlim_max = limit.rlim_max
+	};
+	expect(setrlimit(RLIMIT_FSIZE, &full) == 0, "a disk soon full");
+	store_save_begun(&server, FIRST_COUNT);
+	if (server.active[0].token_ids != NULL) {
+		const struct generation_event event =
+			store_command_ended(&server);
+		expect(event.event_kind == GENERATION_EVENT_FAILED &&
+			       event.session_token_count == FIRST_COUNT,
+		       "the save fails, the slot keeps its session");
+	}
+	expect(setrlimit(RLIMIT_FSIZE, &limit) == 0, "room again");
+	expect(snapshots_counted(NULL, NULL) == 0 &&
+		       server.store->snapshot_count == 0 &&
+		       !server.engine_failed,
+	       "no snapshot of the failed save, the server serving");
+	expect(rmdir(store_folder) == 0 && mkdir(store_folder, S_IRWXU) == 0,
+	       "the failed save left no file");
+	prefilling(engine, FIRST_COUNT - TEST_KEPT_GRANULE, LONGER_COUNT);
+	store_saved(&server, LONGER_COUNT);
+	expect(snapshots_counted(NULL, NULL) == 1,
+	       "the session's next turn is saved");
+	store_closed(&server);
+	(void)snprintf(path, sizeof(path), "%s/unfinished" PARTIAL_SUFFIX,
+		       store_folder);
+	expect(file_written(path, tokens, sizeof(tokens)),
+	       "a save whose server was gone before it ended");
+	store_opened(&server, engine, directory);
+	expect(stat(path, &status) != 0 && server.store->snapshot_count == 1,
+	       "the next server removes it and keeps the whole one");
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
+}
+
+/* Small weights on disk: a stage unit and the expert extent it owns, the file's last */
+static const struct test_pack_unit_plan weights_units[] = {
+	{ PLACEMENT_UNIT_STAGE, 0, 1, 1 },
+	{ PLACEMENT_UNIT_ON_DEMAND, 0, 1, 1 }
+};
+
+/* A pack of seed's bytes at path; with experts_path, the same pack with other experts there (their first byte changed
+ * by expert_byte) and at map_path the EXL3 map that takes those experts and the tables from it and the rest from
+ * path. */
+static bool weights_written(const char *path, uint64_t seed,
+			    const char *experts_path, const char *map_path,
+			    unsigned char expert_byte)
+{
+	const struct test_pack_plan plan = { "snapshot-weights", weights_units,
+					     sizeof(weights_units) /
+						     sizeof(weights_units[0]),
+					     1, seed };
+	struct test_map {
+		char magic[MAP_MAGIC_BYTES];
+		uint64_t byte_count;
+		uint32_t source_count, segment_count;
+		unsigned char reserved[MAP_RESERVED_BYTES];
+		char paths[MAP_SOURCES][EXL3_MAP_PATH_BYTES];
+		struct {
+			uint64_t byte_offset, byte_count, source_offset;
+			uint32_t source_index, reserved_zero;
+		} segments[MAP_SEGMENTS];
+	} map = { .magic = { 'A', 'N', 'E', 'X', 'L', '3' },
+		  .source_count = MAP_SOURCES,
+		  .segment_count = MAP_SEGMENTS };
+	void *memory = NULL;
+	uint64_t byte_count = 0;
+	if (test_pack_build(&plan, &memory, &byte_count) != STATUS_OK)
+		return false;
+	unsigned char *const bytes = memory;
+	bool is_written = experts_path != NULL ||
+			  file_written(path, bytes, (size_t)byte_count);
+	if (experts_path != NULL) {
+		struct pack_extent extents[EXPERT_EXTENT + 1u];
+		struct pack_extent *const expert = &extents[EXPERT_EXTENT];
+		memcpy(extents, bytes + PACK_BLOCK_BYTES, sizeof(extents));
+		bytes[expert->byte_offset] ^= expert_byte;
+		is_written =
+			pack_digest_of_host_bytes(bytes + expert->byte_offset,
+						  expert->byte_count,
+						  &expert->digest) == STATUS_OK;
+		memcpy(bytes + PACK_BLOCK_BYTES, extents, sizeof(extents));
+		test_pack_reseal(bytes);
+		map.byte_count = byte_count;
+		(void)snprintf(map.paths[1], EXL3_MAP_PATH_BYTES, "%s", path);
+		(void)snprintf(map.paths[MAP_SOURCES - 1u], EXL3_MAP_PATH_BYTES,
+			       "%s", experts_path);
+		const uint64_t bounds[] = { 0, extents[0].byte_offset,
+					    expert->byte_offset, byte_count };
+		for (uint32_t index = 0; index < MAP_SEGMENTS; index++) {
+			map.segments[index].byte_offset = bounds[index];
+			map.segments[index].byte_count =
+				bounds[index + 1u] - bounds[index];
+			map.segments[index].source_offset = bounds[index];
+			map.segments[index].source_index =
+				index == 1u ? 1u : MAP_SOURCES - 1u;
+		}
+		is_written =
+			is_written &&
+			file_written(experts_path, bytes, (size_t)byte_count) &&
+			file_written(map_path, &map, sizeof(map));
+	}
+	free(memory);
+	return is_written;
+}
+
+/* The digest of the weights at path as a load opens them (pack.h), 0 if it does not */
+static uint64_t weights_digest_of(const char *path)
+{
+	const struct storage_operations_record *const storage =
+		storage_for_path(path);
+	struct storage_reader *reader = NULL;
+	struct pack_record *pack = NULL;
+	uint64_t digest = 0;
+	if (storage->reader_open(&path, 1, &reader) == STATUS_OK &&
+	    pack_open_entry(storage, reader, &pack) == STATUS_OK)
+		digest = pack_header_of(pack)->header_digest;
+	pack_close(pack);
+	storage->reader_close(reader);
+	return digest;
+}
+
+/* A session saved on one set of weights, then a server of the same model, split and tokenizer on another: it takes
+ * nothing of the first's and deletes nothing, not a file an older release left in the version's folder either; back on
+ * the first weights, the first session loads. */
+static void weights_isolated(const char *directory, uint64_t first,
+			     uint64_t second)
+{
+	char old_file[PATH_BYTES], first_folder[PATH_CAPACITY] = "";
+	struct http_server server;
+	const uint64_t weights[] = { first, second, first };
+	struct test_snapshot_head head = { .version = SNAPSHOT_VERSION,
+					   .token_count = 1 };
+	memcpy(head.magic, "anemone snapshot", SNAPSHOT_MAGIC_BYTES);
+	expect(first != 0 && second != 0 && first != second,
+	       "other weights have another digest");
+	(void)snprintf(old_file, sizeof(old_file), "%s/" SNAPSHOT_SUBDIRECTORY,
+		       directory);
+	expect(mkdir(old_file, S_IRWXU) == 0 || errno == EEXIST,
+	       "an older release's version folder");
+	(void)snprintf(old_file, sizeof(old_file),
+		       "%s/" SNAPSHOT_SUBDIRECTORY "/old-%016llx.snapshot",
+		       directory, (unsigned long long)second);
+	expect(file_written(old_file, &head, sizeof(head)),
+	       "an older release's snapshot");
+	for (uint32_t run = 0; run < sizeof(weights) / sizeof(weights[0]);
+	     run++) {
+		struct inference_engine *engine = NULL;
+		struct stat status;
+		test_serving_set_weights(weights[run]);
+		expect(test_serving_open(CONTEXT, scripts, 1, &engine) ==
+			       STATUS_OK,
+		       "weights engine opens");
+		store_opened(&server, engine, directory);
+		const bool is_loaded = server_session_before(
+			&server, 0, tokens, FIRST_COUNT + 1u, 0);
+		if (server.active[0].token_ids != NULL)
+			store_command_finished(&server);
+		expect(is_loaded == (run > 1u),
+		       run == 0 ?
+			       "a new folder holds no session" :
+		       run == 1u ?
+			       "other weights take no session of the first's" :
+			       "the first weights' session loads again");
+		if (run <= 1u) {
+			prefilling(engine, 0, FIRST_COUNT);
+			store_saved(&server, FIRST_COUNT);
+		}
+		if (run == 0)
+			memcpy(first_folder, store_folder,
+			       sizeof(first_folder));
+		expect((strcmp(first_folder, store_folder) == 0) == (run != 1u),
+		       "each set of weights has its own folder");
+		expect(snapshots_counted(NULL, NULL) == 1 &&
+			       stat(old_file, &status) == 0 &&
+			       status.st_size == (off_t)sizeof(head),
+		       "one session a folder, the older release's file as it was");
+		store_closed(&server);
+		test_serving_close();
+	}
+	test_serving_set_weights(TEST_SERVING_WEIGHTS);
+}
+
+static void test_weights_isolation(void)
+{
+	char directory[] = "/var/tmp/anemone_snapshot_weights_XXXXXX";
+	static const char *const names[] = {
+		"first.anemone",  "second.anemone", "first.exl3map",
+		"second.exl3map", "first.experts",  "second.experts"
+	};
+	enum {
+		FIRST_PACK,
+		SECOND_PACK,
+		FIRST_MAP,
+		SECOND_MAP,
+		FIRST_EXPERTS,
+		SECOND_EXPERTS,
+		WEIGHT_FILES
+	};
+	char paths[WEIGHT_FILES][PATH_BYTES];
+	expect(mkdtemp(directory) != NULL, "weights directory created");
+	for (uint32_t file = 0; file < WEIGHT_FILES; file++)
+		(void)snprintf(paths[file], PATH_BYTES, "%s/%s", directory,
+			       names[file]);
+	expect(weights_written(paths[FIRST_PACK], WEIGHTS_SEED, NULL, NULL,
+			       0) &&
+		       weights_written(paths[SECOND_PACK], OTHER_WEIGHTS_SEED,
+				       NULL, NULL, 0) &&
+		       weights_written(paths[FIRST_PACK], WEIGHTS_SEED,
+				       paths[FIRST_EXPERTS], paths[FIRST_MAP],
+				       FIRST_EXPERT_CHANGE) &&
+		       weights_written(paths[FIRST_PACK], WEIGHTS_SEED,
+				       paths[SECOND_EXPERTS], paths[SECOND_MAP],
+				       SECOND_EXPERT_CHANGE),
+	       "two checkpoints' packs, and two maps on the first");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	weights_isolated(directory, weights_digest_of(paths[FIRST_PACK]),
+			 weights_digest_of(paths[SECOND_PACK]));
+	weights_isolated(directory, weights_digest_of(paths[FIRST_MAP]),
+			 weights_digest_of(paths[SECOND_MAP]));
+	expect(weights_digest_of(paths[FIRST_MAP]) !=
+		       weights_digest_of(paths[FIRST_PACK]),
+	       "a map's digest is not its pack's");
+	/* weights that state no digest: no store, nothing made */
+	struct inference_engine *engine = NULL;
+	struct http_server server = { .session_directory = "/unused" };
+	test_serving_set_weights(0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK &&
+		       engine_describe(engine, &server.description) ==
+			       STATUS_OK &&
+		       server_sessions_open(&server) == STATUS_UNSUPPORTED &&
+		       server.store == NULL,
+	       "unknown weights open no session directory");
+	test_serving_close();
+	test_serving_set_weights(TEST_SERVING_WEIGHTS);
+	directory_removed(directory);
+}
+
 int main(void)
 {
 	for (uint32_t position = 0; position < CONTEXT; position++) {
@@ -787,15 +1307,20 @@ int main(void)
 	test_snapshot_coverage();
 	test_snapshot_replacement();
 	test_version_isolation();
+	test_weights_isolation();
 	test_cancelled_prefill();
 	test_exact_prefix_policy();
 	test_saving_before_drop();
 	test_spill_lineage();
+	test_damaged_snapshots();
+	test_longer_snapshots();
+	test_refused_load();
+	test_unfinished_saves();
 	if (failures != 0) {
 		return EXIT_FAILURE;
 	}
 	(void)puts(
-		"serving snapshots: coverage, version isolation, cancelled prefill, the save before a drop and the "
-		"spill lineage passed");
+		"serving snapshots: coverage, version and weights isolation, cancelled prefill, the save before "
+		"a drop, the spill lineage, damaged files and unfinished saves passed");
 	return EXIT_SUCCESS;
 }

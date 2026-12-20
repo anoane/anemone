@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Draft work policy and release usage records. No target sampler or acceptance rule depends on this policy.
  * Tables are conditional keyed-match probabilities, split by greedy/sampled, position, then confidence bin.
- * Bins have upper edges -4,-2,-1,0,1,2,4,+infinity; equality enters the bin on the right. Defaults are priors,
- * not fitted model measurements. Refit with matched/reached: unreached tails are censored.
+ * Bins have upper edges -4,-2,-1,0,1,2,4,+infinity; equality enters the bin on the right. The default table is a
+ * checkpoint's measured one, the cost policy's a flat one of its own (draft_policy.c). Refit with matched/reached:
+ * unreached tails are censored.
  * Fixed policy verifies the available prefix; cost policy maximizes expected saved microseconds per round,
  * subject to the conditional probability floor, including depth zero. Costs are for one ordinary target draw,
  * the fixed draft tail and each extra verified row. The engine retains the last returned scores across skipped
@@ -33,6 +34,7 @@
 #define DRAFT_MOST_PROBE_ROUNDS 1048576u
 #define DRAFT_DEFAULT_LOOKUP_PRIOR 500u
 #define DRAFT_DEPTH_COUNTS (DRAFT_STAT_POSITIONS + 1u)
+#define DRAFT_ROUND_STEPS 4u /* draft_round_cut's most steps */
 
 enum draft_source_code { DRAFT_LOOKUP, DRAFT_DEVICE, DRAFT_SOURCES };
 enum draft_depth_policy {
@@ -75,6 +77,8 @@ struct draft_statistics {
 };
 
 void draft_policy_default(struct draft_policy_record *policy);
+/* The default acceptance table of the record's depth policy: again after another policy is chosen. */
+void draft_policy_priors(struct draft_policy_record *policy);
 bool draft_policy_valid(const struct draft_policy_record *policy);
 /* Finite score required; a nonfinite score maps to the lowest bin. */
 uint32_t draft_confidence_bin(float score);
@@ -85,6 +89,16 @@ uint32_t draft_confidence_bin(float score);
  * the engine additionally applies its retained depth and cooldown. */
 uint32_t draft_depth(const struct draft_policy_record *policy,
 		     const float *confidence, uint32_t most, bool sampled);
+/* A round's rows (its anchor, then the drafts) cut into at most most_steps steps that set out together and follow each
+ * other down a pipeline, for the most expected tokens a microsecond: rows_out, the rows of each, 0 behind the last. A
+ * step counts only if every draft up to its first row was accepted, else the round ends with the step before it. A
+ * step of depth d lasts what the rate policy charges for it, and one card takes a fixed share of that, so a step
+ * behind another ends that share of its time after it at the soonest. draft_depth's arguments and floor, with the
+ * rate objective whatever the record's. Returns the drafts verified in all. */
+uint32_t draft_round_cut(const struct draft_policy_record *policy,
+			 const float *confidence, uint32_t most, bool sampled,
+			 uint32_t most_steps,
+			 uint32_t rows_out[DRAFT_ROUND_STEPS]);
 /* Saturating age in eligible drawing opportunities since the last verified device-draft round. The engine refreshes
  * a skipped tail one opportunity before this deadline; after the cold tail, verification is at least every N
  * opportunities when rows and draft context capacity permit. Initial probe is separate. */

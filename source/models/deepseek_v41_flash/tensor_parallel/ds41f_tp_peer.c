@@ -208,8 +208,7 @@ static bool peer_arguments_valid(const struct ds41f_tp2_model *model,
 			    model->canonical->cards[card].arena_byte_count ||
 		    prepared != STATUS_OK)
 			return false;
-		const uint64_t bytes =
-			args->parity_stride * ORDERED_COLLECTIVE_SLOTS;
+		const uint64_t bytes = ordered_push_region_bytes(args);
 		if (bytes > largest_region)
 			return false;
 		if (stage->description.rank != 0) {
@@ -260,10 +259,10 @@ peer_initialize(const struct ds41f_tp2_model *model,
 				other->collective.arguments.region_offset;
 			peers[remote].route = ORDERED_COLLECTIVE_DIRECT_ROUTE;
 		}
-		status = backend->upload_begin(
-			cards[card], args->region_offset, scratch->zero,
-			args->parity_stride * ORDERED_COLLECTIVE_SLOTS,
-			&tickets[rank]);
+		status = backend->upload_begin(cards[card], args->region_offset,
+					       scratch->zero,
+					       ordered_push_region_bytes(args),
+					       &tickets[rank]);
 		if (status == STATUS_OK)
 			status = backend->upload_begin(cards[card],
 						       args->peer_table_offset,

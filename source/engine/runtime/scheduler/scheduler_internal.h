@@ -5,7 +5,9 @@
 #define SCHEDULER_INTERNAL_H
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <sys/types.h>
 
 #include "front_end_seam.h"
 #include "engine/runtime/step/step.h"
@@ -68,7 +70,23 @@ struct flight {
 	/* BATCH only (its engine takes at most STEP_BATCH_MAXIMUM_SESSIONS slots): indexed by session slot */
 	struct step_round rounds[STEP_BATCH_MAXIMUM_SESSIONS];
 	uint32_t round_valid_mask; /* of rounds; published only after every owner validates */
+	/* A round in several steps (draft_round_steps): the drafts verified before this one's, its own first row with
+	 * them; in its first step the drafts of the whole round; whether the queue's next flight is its next step;
+	 * whether a step before it refused a draft, so that its rows are nobody's */
+	uint32_t drafted, round_depth;
+	bool goes_on, is_void;
 	struct step_row_record *rows; /* the engine's row_capacity */
+};
+
+#define FLIGHT_QUEUES 2u /* the driver's and its decode lane's */
+
+/* The steps in flight on one driver: a ring of depth, the stepping thread's alone. */
+struct flight_queue {
+	struct step_driver *driver;
+	struct flight flights[STEP_PIPELINE_MOST];
+	uint32_t depth, first, count;
+	/* no flight follows on it: the last one's logits are read as it lands (engine_constraint_waits) */
+	bool is_barred;
 };
 
 /* A speculating owner's proposals for the positions behind its anchor at anchor_position, whose token the cursor
@@ -137,7 +155,11 @@ struct inference_engine {
 	uint64_t admissions; /* generation commands taken so far: the next one's admitted */
 	struct draft_statistics
 		statistics; /* completed generation commands, protected by lock */
-	struct flight flights[STEP_PIPELINE_MOST];
+	struct flight_queue steps; /* the driver's */
+	/* its decode lane's (step.h's step_lane_attach; a NULL driver: none): every step of an owner past its
+	 * prompt, one owner a step, while steps holds the prompts' alone */
+	struct flight_queue lane;
+	uint32_t lane_beside; /* the lane's steps in flight at most while steps holds one */
 	struct engine_stats
 		live; /* protected by lock; retained independently of diagnostics */
 	struct engine_stats
@@ -157,7 +179,6 @@ struct inference_engine {
 	uint64_t head_chunk_turns; /* the head chunks taken under a shortest order (command_cursor.head_chunk_turn) */
 	result_status failure; /* shared driver poison; protected by lock */
 	uint32_t depth; /* steps in flight at most: the driver's pipeline */
-	uint32_t flight_first, flight_count; /* worker-private ring */
 	struct queued_event events[EVENT_CAPACITY];
 	bool metrics_enabled; /* protected by lock; only iteration accounting opts in */
 	bool is_ending;
@@ -189,6 +210,15 @@ struct inference_engine {
 	 * stepping thread's own copy of those it trims (pool_given_back). Appended, they move no member. */
 	uint32_t *pool_reserves;
 	bool *pool_dropped, *pool_trimmed;
+	/* the growing reserve's (scheduler_pool.c), under the lock: whether a running command waits for room, which new
+	 * ones then do too, and the first such command's slot and the tokens it waits for */
+	bool pool_is_short;
+	uint32_t pool_wanted_slot, pool_wanted_tokens;
+	/* prefill_decode_share: when the last step landed, the last chunk step's time and a running mean of the decode
+	 * rounds', each from the later of its take-off and the landing before it (0: none yet); share_left_ns: what
+	 * engine_burst_rounds left over. Appended, they move no member. */
+	uint64_t landed_ns, chunk_ns, round_ns, share_left_ns;
+	float *constraint_logits; /* a row's, the stepping thread's (scheduler_constraint.c); NULL without row_logits */
 };
 
 /* Product timestamps; zero if the monotonic clock fails. No optional timing hooks. */
@@ -200,6 +230,11 @@ void engine_live_iteration(struct inference_engine *engine);
 void engine_live_step(struct inference_engine *engine,
 		      const struct step_row_record *rows, uint32_t row_count,
 		      uint64_t submitted_ns);
+/* The decode rounds behind a chunk: at least rounds (0: one), and as many of round_ns as leave chunk_ns the rest of its
+ * and their time together but share percent; at most PREFILL_DECODE_MOST_ROUNDS. The part of a round that did not fit
+ * stays in *left_ns for the next chunk, so the share holds on average. */
+uint32_t engine_burst_rounds(uint32_t rounds, uint32_t share, uint64_t chunk_ns,
+			     uint64_t round_ns, uint64_t *left_ns);
 /* Exact plan: only whole-granule chunks obey prefill_chunk_limit; the reference tail retains its own forms. */
 uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
 				 enum program_kind kind, uint32_t rows,
@@ -220,11 +255,60 @@ void engine_driver_failed(struct inference_engine *engine,
 			  result_status status);
 /* The engine's first failure, set under its lock and written to stderr in every build (a later one is kept out). */
 void engine_failure_note(struct inference_engine *engine, result_status status);
-void engine_flight_landed(struct inference_engine *engine);
+void engine_flight_landed(struct inference_engine *engine,
+			  struct flight_queue *queue);
+/* Whether a step is in flight on either queue, and with one: the oldest of the two queues that ends first lands. */
+static inline bool engine_has_flights(const struct inference_engine *engine)
+{
+	return engine->steps.count != 0 || engine->lane.count != 0;
+}
+void engine_next_landed(struct inference_engine *engine);
+/* With a step of steps in flight: one step towards none, a landing or a take-off of the decode lane, which goes on. */
+void engine_steps_draining(struct inference_engine *engine);
 /* scheduler_flights.c's: the elastic pool gives back what the slots engine_session_drop took back held, while no step
  * of theirs is in flight (a command's first step, a session command); OK without a pool. */
 MUST_CHECK result_status
 engine_pool_drops_given_back(struct inference_engine *engine);
+/* scheduler_requests.c's, the lock held: whether session_slot reaching token_count tokens fits each card beside every
+ * other slot's reserve (ENGINE_ROOM_FITS), the busy ones' (ENGINE_ROOM_RECLAIM) or none (ENGINE_ROOM_WAIT). */
+bool engine_pool_room(const struct inference_engine *engine,
+		      uint32_t session_slot, uint32_t token_count,
+		      enum engine_room beside);
+/* scheduler_pool.c's, the lock held: the tokens a command of that prompt and limit reserves at first. */
+uint32_t engine_pool_reserve(const struct inference_engine *engine,
+			     uint32_t prompt_tokens, uint32_t limit);
+/* The running commands' reserves moved on before the next step (pool_growth_tokens), the stepping thread's, the lock
+ * held on entry and on return. True: it did something that takes another look (the lock was let go). */
+bool engine_pool_advanced(struct inference_engine *engine);
+/* A paused command's pages in the host's memory freed. */
+void engine_pool_pages_freed(struct command_cursor *cursor);
+/* scheduler_sessions.c's: a session's bytes to or from a file, from its offset on (step.h's step_bytes_function with
+ * the transfer as its context: pieces in any order, several at once; an interrupted call goes on). */
+struct session_transfer {
+	int descriptor;
+	bool is_write;
+	off_t from; /* below 0: the file takes nothing */
+	_Atomic uint64_t bytes, digest; /* of the pieces moved */
+};
+void engine_transfer_begin(struct session_transfer *transfer, int descriptor,
+			   bool is_write);
+bool engine_transfer_piece(void *context, uint64_t byte_offset,
+			   unsigned char *bytes, uint64_t byte_count);
+/* scheduler_constraint.c's. Whether the command's constraint, if any, takes the token drawn (an end token before the
+ * answer begins becomes the reasoning's end); then the token another is drawn instead from its row's logits, with no
+ * step begun since on its queue; or the command set back to that row, to run it again as the last in flight there. */
+MUST_CHECK bool engine_constraint_takes(struct command_cursor *cursor,
+					uint32_t end_token, uint32_t *token);
+MUST_CHECK result_status engine_constraint_redrawn(
+	struct inference_engine *engine, struct command_cursor *cursor,
+	bool on_lane, uint32_t row, int32_t position,
+	struct step_row_result *result);
+void engine_constraint_set_back(struct command_cursor *cursor,
+				const struct step_row_record *row);
+/* Whether a step with the command's row at position is to be the last in flight on its queue, so that its logits are
+ * there when it lands: a row run again, or one that draws the answer's first token. */
+bool engine_constraint_waits(const struct command_cursor *cursor,
+			     uint32_t position);
 /* scheduler_sessions.c's: a session command once no step is in flight, the oldest flight landing first. */
 void engine_session_advanced(struct inference_engine *engine,
 			     struct command_cursor *cursor);
@@ -253,6 +337,13 @@ _Static_assert(EXACT_PLAN_GRANULE == STEP_FULL_GRANULE_ROWS,
 	       "a full chunk of whole granules lies before a tail");
 
 struct generation_command_record;
+/* scheduler_flights.c's, with the lock held: the command's first position in its slot. The tokens it keeps, unless they
+ * are fewer than the session's decoder state needs and it brings too few new ones for a cone of its own: then it runs
+ * the session's history again from where a cone fits, or from 0 where the windows no longer reach that far back. The
+ * tokens before that position are the ones a request reuses: what the statistics and the usage say. */
+uint32_t engine_cone_start(const struct inference_engine *engine,
+			   const struct slot *slot,
+			   const struct generation_command_record *command);
 bool is_cancelled(struct inference_engine *engine, uint32_t session_slot);
 uint32_t command_end(const struct generation_command_record *command);
 

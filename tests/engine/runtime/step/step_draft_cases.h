@@ -10,6 +10,8 @@
 #define DEVICE_DRAFT_ROUND_OFFSET (RESULT_OFFSET + 256u)
 #define DEVICE_DRAFT_EMITTED 2u
 #define DEVICE_DRAFT_MODES 2u /* eager and pipeline */
+#define DEVICE_DRAFT_SHORTER \
+	3u /* a row's own block (STEP_ROW_DRAFT_POSITIONS) */
 enum device_draft_corruption {
 	DEVICE_DRAFT_SOUND,
 	DEVICE_DRAFT_SEQUENCE,
@@ -49,7 +51,11 @@ static bool device_draft_stand_in(const struct kernel_launch *launch,
 			       (size_t)row * STEP_ROW_BYTES_VALUE,
 		       sizeof(input));
 		if ((input.flags & STEP_ROW_DRAFTS) != 0) {
+			const uint32_t asked =
+				STEP_ROW_DRAFT_POSITIONS(input.flags);
 			round.session_slot = input.session_slot;
+			round.proposal_count =
+				asked != 0 ? asked : round.proposal_count;
 			round.anchor_position =
 				input.position + (int32_t)DEVICE_DRAFT_EMITTED;
 		}
@@ -63,7 +69,7 @@ static bool device_draft_stand_in(const struct kernel_launch *launch,
 			round.anchor_token = result.token_id;
 		}
 	}
-	for (uint32_t position = 0; position < TEST_MODEL_DRAFT_BLOCK;
+	for (uint32_t position = 0; position < round.proposal_count;
 	     position++) {
 		round.proposals[position] = (int32_t)position + 1;
 		round.confidence_logits[position] = (float)position;

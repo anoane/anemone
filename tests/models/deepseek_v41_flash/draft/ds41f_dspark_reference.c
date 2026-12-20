@@ -89,6 +89,8 @@ void ds41f_test_draft_verify(const struct step_block *block,
 		return;
 	}
 	const struct step_row_record anchor = rows[anchor_row];
+	const uint32_t asked = STEP_ROW_DRAFT_POSITIONS(anchor.flags),
+		       positions = asked != 0 ? asked : draft_positions;
 	uint32_t emitted = 1; /* y_1 always; one more for each leading match */
 	for (uint32_t index = 1;; index++) {
 		const uint32_t drawn_row =
@@ -116,12 +118,13 @@ void ds41f_test_draft_verify(const struct step_block *block,
 	round->emitted_count = emitted;
 	round->anchor_position = anchor_position;
 	round->anchor_token = anchor_token;
-	round->proposal_count = draft_positions;
+	round->proposal_count = positions;
 	round->reserved_zero = 0;
-	*draft_block =
-		(struct step_block){ block->sequence, draft_positions, 0 };
+	*draft_block = (struct step_block){ block->sequence, positions, 0 };
 	for (uint32_t position = 0; position < draft_positions; position++) {
-		const struct step_block view = { block->sequence, 1, 0 };
+		const struct step_block view = { block->sequence,
+						 position < positions ? 1u : 0u,
+						 0 };
 		draft_rows[position] = (struct step_row_record){
 			anchor_position + (int32_t)position,
 			position == 0 ? anchor_token : (int32_t)noise_token_id,

@@ -37,9 +37,11 @@
 #define WALL_TIME_BYTES 32u
 #define WALL_LAST_SECOND 253402300799.0
 #define REQUEST_RECORD_MOST_BYTES \
-	6768u /* v0.0.5-alpha's 6760 and its request's prompt format: each request and session slot holds one */
-/* v0.0.5-alpha's 74760, its records' prompt formats and the elastic pool's counters: each snapshot is copied whole */
-#define SNAPSHOT_MOST_BYTES 74872u
+	6784u /* v0.0.5-alpha's 6760, its request's prompt format and answer's schema: each request and session
+		 slot holds one */
+/* v0.0.5-alpha's 74760, its records' prompt formats and schemas and the elastic pool's counters, its growing reserve's
+ * five with them, the constrained answers' two, and each card's two of the pool: each snapshot is copied whole */
+#define SNAPSHOT_MOST_BYTES 75312u
 
 _Static_assert(sizeof(struct live_request_record) <=
 			       REQUEST_RECORD_MOST_BYTES &&
@@ -948,6 +950,14 @@ result_status live_stats_json_entry(const struct live_snapshot *snapshot,
 	integer(&global, "pool_held_requests", snapshot->pool_held_requests);
 	real(&global, "pool_held_ms",
 	     snapshot->pool_held_seconds * MILLISECONDS_PER_SECOND);
+	integer(&global, "pool_reserve_steps", engine->pool_extensions);
+	integer(&global, "pool_sessions_paused", engine->pool_pauses);
+	integer(&global, "pool_sessions_resumed", engine->pool_resumes);
+	integer(&global, "pool_pause_bytes", engine->pool_page_bytes);
+	real(&global, "pool_pause_ms",
+	     (double)engine->pool_page_ns / NANOSECONDS_PER_MILLISECOND);
+	integer(&global, "constraint_redraws", engine->constraint_redraws);
+	integer(&global, "constraint_reruns", engine->constraint_reruns);
 	integer(&global, "prompt_tokens", engine->prompt_tokens);
 	integer(&global, "cached_tokens", engine->cached_tokens);
 	integer(&global, "generated_tokens", engine->generated_tokens);
@@ -1055,6 +1065,8 @@ result_status live_stats_json_entry(const struct live_snapshot *snapshot,
 		card_placement(&card, value);
 		boolean(&card, "holds_draft", value->holds_draft);
 		integer(&card, "arena_bytes", value->arena_bytes);
+		integer(&card, "pool_held_bytes", value->pool_held_bytes);
+		integer(&card, "pool_budget_bytes", value->pool_budget_bytes);
 		boolean(&card, "free_memory_available",
 			value->free_memory_available);
 		if (value->free_memory_available) {

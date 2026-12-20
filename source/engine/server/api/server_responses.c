@@ -244,10 +244,13 @@ static void response_write(struct chat_answer *answer,
 	quoted(target, status);
 	text(target, ",\"error\":");
 	text(target,
-	     strcmp(status, "failed") == 0 ?
+	     strcmp(status, "failed") != 0 ?
+		     "null" :
+	     answer->is_format_unmet ?
+		     "{\"code\":\"" CHAT_FORMAT_UNMET_CODE
+		     "\",\"message\":\"" CHAT_FORMAT_UNMET "\"}" :
 		     "{\"code\":\"server_error\",\"message\":\"" CHAT_ENGINE_FAILED
-		     "\"}" :
-		     "null");
+		     "\"}");
 	text(target, ",\"incomplete_details\":");
 	text(target, strcmp(status, "incomplete") == 0 ?
 			     "{\"reason\":\"max_output_tokens\"}" :
@@ -474,9 +477,13 @@ void server_responses_fail(struct chat_answer *answer)
 	if (!answer->is_finished && answer->request->is_streamed) {
 		server_responses_finish(answer, "failed");
 	} else if (!answer->is_finished) {
-		const struct chat_refusal refusal = { HTTP_SERVER_ERROR,
-						      CHAT_ENGINE_FAILED, NULL,
-						      0, 0 };
+		const struct chat_refusal refusal = {
+			HTTP_SERVER_ERROR,
+			answer->is_format_unmet ? CHAT_FORMAT_UNMET :
+						  CHAT_ENGINE_FAILED,
+			answer->is_format_unmet ? CHAT_FORMAT_UNMET_CODE : NULL,
+			0, 0
+		};
 		chat_refusal_write(&answer->output, &refusal, NULL,
 				   CHAT_ROUTE_RESPONSES);
 	}

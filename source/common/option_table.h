@@ -13,7 +13,9 @@ enum command_kind {
 	TAKEN_BY_LOAD = 1,
 	TAKEN_BY_GENERATE = 2,
 	TAKEN_BY_SERVE = 4,
-	TAKEN_BY_ALL = 7
+	TAKEN_BY_ALL = 7,
+	CHANGES_BITS =
+		8 /* beside the commands: another value gives other bits, so a saved session's identity holds it */
 };
 
 /* One refusal of a command line: whether it holds, the option it names and why. */
@@ -31,7 +33,7 @@ struct parse_refusal_written {
 };
 
 /* A numeric option: its name with the "=", where its values go, their range, how many it takes and the commands that
- * take it (TAKEN_BY_*). */
+ * take it (TAKEN_BY_*, and CHANGES_BITS). */
 struct number_option {
 	const char *name;
 	uint32_t *numbers;

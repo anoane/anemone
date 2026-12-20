@@ -55,7 +55,8 @@ same prompts, and `golden SEED FORCED_CAPTURE ROOT --pack PACK --dataset NAME --
 checks that the logits capture of SEED (`--capture_golden=SEED`) is that greedy generation (each native draw its token,
 the draw's logit bits the free run's, each row's lowest-ID argmax its token), then writes ROOT in this contract with its
 checkpoint, `topk64.bin`, `index.json`, `MANIFEST.json` and `MANIFEST.sha256`, create-only. Checkpoint 1214's release54
-golden (54 cases, 7,969 positions) was made with it; its publication and scores: PENDING.
+golden (54 cases, 7,969 positions) was made with it; golden 435, which holds its cases, is
+published as `anoane/anemone-ds41f1214-golden`.
 
 Candidate row `i` predicts golden ID `i` after the complete prompt and golden IDs before `i`. Free-run logits after a divergent token do not have that conditioning. Record them separately. The R demonstration uses independent cold full-prefix commands and one native draw per command, with a resident model. Its producer checks every actual prefix and every rank before forming the scorer's canonical conditioning witness. This evaluates conditional heads; it does not claim a continuous candidate cache trajectory.
 

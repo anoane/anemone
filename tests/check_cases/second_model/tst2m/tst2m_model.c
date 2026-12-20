@@ -242,6 +242,8 @@ static void scheduling_defaults(const struct engine_option_values *values,
 		scheduling->prefill_decode_rounds = PLAIN_DECODE_ROUNDS;
 	if (scheduling->prefill_decode_waiters == MODEL_DEFAULT_AUTO)
 		scheduling->prefill_decode_waiters = 0;
+	if (scheduling->prefill_decode_share == MODEL_DEFAULT_AUTO)
+		scheduling->prefill_decode_share = 0;
 }
 
 /* each knob not given takes its default, in its table's order */

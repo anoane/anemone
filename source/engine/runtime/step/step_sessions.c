@@ -1,13 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * step_sessions.c: step.h's snapshots of a session, and its mirror syncs. A snapshot is the program's session ranges
- * (model_program.h) for a session's first tokens, each identity once from its first range, in identity order, moved
- * through a staging block of the driver's own (the session block, taken at the first snapshot, or at create where
- * front steps defer hand-offs) in pieces: a save takes a piece down, waits for its card and hands it to the caller; a
- * load takes it from the caller, puts it into every range of its identity and waits for those cards, so the block is
- * free again for the next piece. A save first syncs the session's mirrors (its first range may be a mirror), and a
- * load leaves them synced. A mirror sync moves the entries of the deferred hand-offs (step.h) of a range of positions
- * the same way: a piece down from the card they leave, once for every hand-off of that source, then up to each card.
+ * (model_program.h) for a session's first tokens, each identity once from its first range, in identity order
+ * (step_snapshot.c moves them through a staging block of the driver's own: the session block, taken at the first
+ * snapshot, or at create where front steps defer hand-offs). A save first syncs the session's mirrors (its first range
+ * may be a mirror), and a load leaves them synced. A mirror sync moves the entries of the deferred hand-offs (step.h)
+ * of a range of positions through the same block, a piece at a time: down from the card they leave, once for every
+ * hand-off of that source, then up to each card, waited for.
  * An arena read (step_arena_read) takes pieces of a card's arena down through the same block.
  */
 #include <inttypes.h>
@@ -44,66 +43,6 @@ uint64_t step_session_bytes(const struct step_driver *driver,
 				      0;
 	}
 	return byte_count;
-}
-
-/* A snapshot of token_count tokens of slot, through move: a load when is_load (see the top). */
-MUST_CHECK static result_status
-snapshot_move(struct step_driver *driver, uint32_t slot, uint32_t token_count,
-	      step_bytes_function move, void *context, bool is_load)
-{
-	const struct execution_program *const program = driver->programs[0];
-	const struct session_range *const ranges = program->session_ranges;
-	result_status status = driver->session_block != NULL ?
-				       OK :
-				       driver->backend->staging_allocate(
-					       STEP_SESSION_STAGING_BYTES,
-					       (void **)&driver->session_block);
-	for (uint32_t first = 0, last = 0;
-	     first < program->session_range_count && status == OK;
-	     first = last) {
-		for (last = first + 1u;
-		     last < program->session_range_count &&
-		     ranges[last].identity == ranges[first].identity;
-		     last++) {
-		}
-		const uint64_t total =
-			step_range_units(&ranges[first], token_count) *
-			ranges[first].unit_bytes;
-		for (uint64_t done = 0, piece = 0; done < total && status == OK;
-		     done += piece) {
-			piece = total - done < STEP_SESSION_STAGING_BYTES ?
-					total - done :
-					STEP_SESSION_STAGING_BYTES;
-			status = is_load && !move(context,
-						  driver->session_block,
-						  piece) ?
-					 STATUS_INPUT_OUTPUT_ERROR :
-					 OK;
-			/* a load fills every range of the identity, a save reads its first */
-			const uint32_t end = is_load ? last : first + 1u;
-			for (uint32_t index = first; index < end; index++) {
-				status = THEN(step_copy_begin(
-					driver, ranges[index].card,
-					ranges[index].offset +
-						slot * ranges[index]
-								.session_stride +
-						done,
-					driver->session_block, piece,
-					!is_load));
-			}
-			for (uint32_t index = first; index < end; index++) {
-				status = THEN(
-					card_wait(driver, ranges[index].card));
-			}
-			status = !is_load && status == OK &&
-						 !move(context,
-						       driver->session_block,
-						       piece) ?
-					 STATUS_INPUT_OUTPUT_ERROR :
-					 status;
-		}
-	}
-	return status;
 }
 
 /* Whether two hand-offs carry the same entries of the same card. */
@@ -239,8 +178,8 @@ result_status step_session_save(struct step_driver *driver,
 		driver->mirror_from[session_slot] = 0;
 		driver->mirror_to[session_slot] = 0;
 	}
-	status = THEN(snapshot_move(driver, session_slot, token_count, write,
-				    context, false));
+	status = THEN(step_snapshot_move(driver, session_slot, token_count,
+					 write, context, false, false));
 	driver->failure = status == STATUS_DEVICE_ERROR ||
 					  status == STATUS_TIMED_OUT ?
 				  status :
@@ -273,13 +212,48 @@ result_status step_session_load(struct step_driver *driver,
 	driver->mirror_to[session_slot] = 0;
 	status = step_pool_trim(driver, session_slot, token_count);
 	status = THEN(step_pool_grow(driver, session_slot, token_count));
-	status = THEN(snapshot_move(driver, session_slot, token_count, read,
-				    context, true));
+	status = THEN(step_snapshot_move(driver, session_slot, token_count,
+					 read, context, true, false));
 	if (status == OK && token_count != 0) {
 		memcpy(driver->histories + session_slot * context_limit,
 		       token_ids, token_count * sizeof(*token_ids));
 		driver->token_counts[session_slot] = token_count;
 	}
+	driver->failure = status == STATUS_DEVICE_ERROR ||
+					  status == STATUS_TIMED_OUT ?
+				  status :
+				  driver->failure;
+	return status;
+}
+
+result_status step_session_page(struct step_driver *driver,
+				uint32_t session_slot, uint32_t token_count,
+				uint32_t *held_tokens, bool is_out,
+				step_bytes_function move, void *context)
+{
+	result_status status =
+		snapshot_check(driver, session_slot, token_count, move);
+	if (status != OK)
+		return status;
+	const uint32_t from = driver->mirror_from[session_slot],
+		       to = driver->mirror_to[session_slot];
+	/* out: the first range of an identity may be a mirror, so the session's syncs first, as for a save */
+	status = is_out && from < to ?
+			 step_mirror_sync(driver, session_slot, from, to) :
+			 OK;
+	if (status == OK && is_out) {
+		driver->mirror_from[session_slot] = 0;
+		driver->mirror_to[session_slot] = 0;
+	}
+	status = THEN(
+		is_out ? step_pool_trim(driver, session_slot, token_count) :
+			 step_pool_grow(driver, session_slot, token_count));
+	const uint32_t held = step_pool_held(driver, session_slot);
+	*held_tokens = is_out ? held : *held_tokens;
+	status = THEN(*held_tokens > held ? STATUS_INVALID_ARGUMENT : OK);
+	status = THEN(step_snapshot_move(driver, session_slot, *held_tokens,
+					 move, context, !is_out, true));
+	status = THEN(is_out ? step_pool_trim(driver, session_slot, 0) : OK);
 	driver->failure = status == STATUS_DEVICE_ERROR ||
 					  status == STATUS_TIMED_OUT ?
 				  status :

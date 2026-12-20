@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* gpu_split_cards_select on stand-in machines: the workstation (four CMP 170HX at ordinals 0, 1, 3 and 4, the PRO 6000
- * at 2), a machine of three CMPs, one of five and one whose description fails: TP4_EXL3 takes the four CMPs or is
- * refused, every other split takes every card; the outputs are untouched on a refusal. No card is opened. */
+ * at 2), a machine of three CMPs, one of five class-80 cards of other names, with equal memories and with a small one
+ * among them, and one whose description fails: TP4_EXL3 takes four class-80 cards or is refused, every other split
+ * takes every card; the outputs are untouched on a refusal. No card is opened. */
 #include <stdio.h>
 #include <string.h>
 
@@ -12,10 +13,14 @@
 #define UNTOUCHED 0xA5u /* each byte of an output not written */
 #define UNTOUCHED_WORD 0xA5A5A5A5u
 #define FAILING_ORDINAL 3u
+#define SMALL_ORDINAL 1u
+#define LARGE_MEMORY (80ull << 30u)
+#define SMALL_MEMORY (24ull << 30u)
 
 static int failures;
 static const char *machine_names[MACHINE_SLOTS];
 static uint32_t machine_classes[MACHINE_SLOTS];
+static uint64_t machine_memories[MACHINE_SLOTS];
 static uint32_t machine_size, failing_ordinal = UINT32_MAX;
 
 static void expect(bool condition, const char *what)
@@ -34,6 +39,7 @@ describe(uint32_t ordinal, struct card_description_record *description_out)
 	(void)snprintf(description_out->name, sizeof(description_out->name),
 		       "%s", machine_names[ordinal]);
 	description_out->arithmetic_class = machine_classes[ordinal];
+	description_out->memory_total_bytes = machine_memories[ordinal];
 	return STATUS_OK;
 }
 
@@ -43,6 +49,7 @@ static void machine(const char *const *names, const uint32_t *classes,
 	for (uint32_t ordinal = 0; ordinal < size; ordinal++) {
 		machine_names[ordinal] = names[ordinal];
 		machine_classes[ordinal] = classes[ordinal];
+		machine_memories[ordinal] = LARGE_MEMORY;
 	}
 	machine_size = size;
 }
@@ -59,9 +66,9 @@ int main(void)
 		ARITHMETIC_CLASS_SM_120_NATIVE, ARITHMETIC_CLASS_SM_80,
 		ARITHMETIC_CLASS_SM_80
 	};
-	static const char *const five_cmps[MACHINE_SLOTS] = {
-		"NVIDIA CMP 170HX", "NVIDIA CMP 170HX", "NVIDIA CMP 170HX",
-		"NVIDIA CMP 170HX", "NVIDIA CMP 170HX"
+	static const char *const five_cards[MACHINE_SLOTS] = {
+		"NVIDIA A100 80GB PCIe", "NVIDIA A30", "NVIDIA A100 80GB PCIe",
+		"NVIDIA CMP 170HX", "NVIDIA A100 80GB PCIe"
 	};
 	static const uint32_t five_classes[MACHINE_SLOTS] = {
 		ARITHMETIC_CLASS_SM_80, ARITHMETIC_CLASS_SM_80,
@@ -112,11 +119,21 @@ int main(void)
 				      order, &count) == STATUS_UNSUPPORTED &&
 		       count == UNTOUCHED && order[0] == UNTOUCHED_WORD,
 	       "fewer than four CMPs: TP4_EXL3 refused, the outputs untouched");
-	machine(five_cmps, five_classes, MACHINE_SLOTS);
+	machine(five_cards, five_classes, MACHINE_SLOTS);
+	static const uint32_t first_four[MACHINE_CMP_CARDS] = { 0, 1, 2, 3 };
 	expect(gpu_split_cards_select(exl3, &backend, MACHINE_SLOTS, order,
-				      &count) == STATUS_UNSUPPORTED &&
-		       count == UNTOUCHED,
-	       "more than four CMPs: refused");
+				      &count) == STATUS_OK &&
+		       count == MACHINE_CMP_CARDS &&
+		       memcmp(order, first_four, sizeof(first_four)) == 0,
+	       "of five equal class-80 cards, whatever their names, the first four");
+	machine_memories[SMALL_ORDINAL] = SMALL_MEMORY;
+	static const uint32_t large_four[MACHINE_CMP_CARDS] = { 0, 2, 3, 4 };
+	expect(gpu_split_cards_select(exl3, &backend, MACHINE_SLOTS, order,
+				      &count) == STATUS_OK &&
+		       count == MACHINE_CMP_CARDS &&
+		       memcmp(order, large_four, sizeof(large_four)) == 0,
+	       "a small card among them is the one left out");
+	count = UNTOUCHED;
 	machine(workstation, workstation_classes, MACHINE_SLOTS);
 	failing_ordinal = FAILING_ORDINAL;
 	expect(gpu_split_cards_select(exl3, &backend, MACHINE_SLOTS, order,

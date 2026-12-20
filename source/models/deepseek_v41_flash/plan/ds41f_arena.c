@@ -11,6 +11,8 @@
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/exl3/exl3.h"
+#include "models/deepseek_v41_flash/draft/ds41f_draft_head.h"
+#include "models/deepseek_v41_flash/head_screen/ds41f_head_screen.h"
 #include "models/deepseek_v41_flash/draft/ds41f_dspark_records.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_draft_share_records.h"
 #include "engine/library/sampling/sampler_shard_records.h"
@@ -461,6 +463,63 @@ embedding_copy(const struct ds41f_plan *plan,
 	return status;
 }
 
+/* DRAFT_CODES and HEAD_SCREEN: the heads by codes (ds41f_draft_head_records.h, ds41f_head_screen_records.h), by the
+ * result card from its own weights; with the screen, its pack of the target's head in place of the draft's. */
+MUST_CHECK static result_status
+head_codes_pack(const struct ds41f_plan *plan,
+		const struct backend_operations *backend,
+		struct device_card *card, uint64_t wait_limit_nanoseconds)
+{
+	enum { TARGET, MARKOV, PACKS };
+	const struct ds41f_card *const planned =
+		&plan->cards[plan->result_card];
+	const struct linear_range
+		head = plan->globals[DS41F_TENSOR_HEAD].stored,
+		codes = { planned->array_offset[DS41F_ARRAY_DRAFT_CODES],
+			  DS41F_DRAFT_CODES_BYTES },
+		screen = { planned->array_offset[DS41F_ARRAY_HEAD_SCREEN],
+			   DS41F_SCREEN_BYTES };
+	const bool has_draft = plan->draft_codes != 0 &&
+			       plan->limits.draft_positions != 0;
+	struct ds41f_draft_head_kernels kernels;
+	struct ds41f_head_screen_kernels screens;
+	struct kernel_launch launches[DS41F_DRAFT_PACK_LAUNCHES];
+	_Static_assert(PACKS == DS41F_DRAFT_PACK_LAUNCHES,
+		       "the target's head, then the Markov head");
+	result_status status = STATUS_OK;
+	if (has_draft) {
+		status = ds41f_draft_head_kernels_prepare(backend, card,
+							  &kernels);
+		status =
+			status == STATUS_OK ?
+				ds41f_draft_codes_pack_prepare(
+					head,
+					plan->draft_globals
+						[DS41F_TENSOR_DRAFT_MARKOV_HEAD]
+							.stored,
+					codes, planned->arena_byte_count,
+					&kernels, launches) :
+				status;
+	}
+	if (plan->head_screen != 0 && status == STATUS_OK) {
+		status = ds41f_head_screen_kernels_prepare(backend, card,
+							   &screens);
+		status = status == STATUS_OK ?
+				 ds41f_head_screen_pack_prepare(
+					 head, codes, screen,
+					 planned->arena_byte_count, &screens,
+					 &launches[TARGET]) :
+				 status;
+	}
+	status = status == STATUS_OK ?
+			 backend->launch_run(card, launches,
+					     has_draft ? PACKS : MARKOV) :
+			 status;
+	return status == STATUS_OK ?
+		       backend->launch_wait(card, wait_limit_nanoseconds) :
+		       status;
+}
+
 /* A plan's copy of embed.weight lies whole in the embedding card's weights and in the result card's state behind its
  * image, in whole digest words, on cards given, with a backend that downloads. */
 static bool copy_is_planned(const struct ds41f_plan *plan,
@@ -676,6 +735,12 @@ result_status ds41f_arena_initialise_holes(
 					wait_limit_nanoseconds,
 					&staging_is_read) :
 			 status;
+	status =
+		status == STATUS_OK && (plan->head_screen != 0 ||
+					(plan->draft_codes != 0 && has_draft)) ?
+			head_codes_pack(plan, backend, cards[plan->result_card],
+					wait_limit_nanoseconds) :
+			status;
 	if (staging_is_read) {
 		LOG_ERROR(
 			"arena_initialise: staging memory stays allocated: an upload may still read it");

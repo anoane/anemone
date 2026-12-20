@@ -37,6 +37,8 @@
  *     without a draft head are refused with one line. arena_initialise copies embed.weight into DRAFT_EMBEDDING piece
  *     by piece behind the states, and answers a changed byte, a failed download, upload or digest, and a plan whose
  *     copy is not inside its cards or a backend without downloads.
+ *   - --decode_lane: a plan with a lane is the one without it and the lane's areas behind each card's; the lane's own
+ *     plan of thin steps has its per-step arrays there and the sessions' states and images of the plan.
  *   - The frequency words bit for bit against the 64 written below, and within four places of the reference's
  *     expression in double precision.
  *   - With an argument, a pack's path: its tables opened through memory_storage.h, placed in order on five cards of
@@ -1046,6 +1048,101 @@ static void test_draft_off(const struct pack_record *plain)
 	    load_layout_destroy(layout);
     }
     pack_close(pack);
+}
+
+/* A lane's card: its per-step arrays inside the lane's areas, its sessions' states and the images the card's. */
+static void expect_lane_card(const struct ds41f_card *card,
+			     const struct ds41f_card *lane)
+{
+	bool apart = true;
+	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
+		const uint64_t offset = lane->array_offset[array];
+		const bool outlives = array == DS41F_ARRAY_FREQUENCIES ||
+				      array == DS41F_ARRAY_DRAFT_EMBEDDING ||
+				      array == DS41F_ARRAY_DRAFT_CODES ||
+				      array == DS41F_ARRAY_HEAD_SCREEN;
+		apart = apart &&
+			(outlives ? offset == card->array_offset[array] :
+				    offset == PROGRAM_NOWHERE ||
+					    (offset >= card->lane_offset &&
+					     offset < card->arena_byte_count));
+	}
+	expect(apart, "the lane's arrays lie behind the card's own areas");
+#define SAME(member) \
+	(memcmp(lane->member, card->member, sizeof(card->member)) == 0)
+	expect(SAME(expert_table_offset) && SAME(ring_offset) &&
+		       SAME(checkpoint_offset) && SAME(compressor_offset) &&
+		       SAME(pool_offset) && SAME(key_tiles_offset) &&
+		       lane->state_offset == card->state_offset &&
+		       lane->slot_count == card->slot_count &&
+		       lane->arena_byte_count == card->arena_byte_count,
+	       "the sessions' states and the images are the card's");
+#undef SAME
+}
+
+/* --decode_lane: the plan with a lane is the one without it and the lane's areas behind every card's, and the lane's
+ * own plan runs thin steps over them alone: each per-step array of a card there, what outlives a step the plan's. A
+ * plan made without the option has no lane. With --head_screen: the codes of the head outlive a step, its state does
+ * not. */
+static void test_decode_lane(const struct pack_record *pack)
+{
+	static uint32_t card_of_unit[UNIT_COUNT];
+	struct load_layout *layout = NULL, *lane_layout = NULL;
+	result_status status = STATUS_OK, lane_status = STATUS_OK;
+	struct program_limits limits = limits_of_m1;
+	struct ds41f_plan *lane = NULL;
+	context_text = "the decode lane's plan";
+	limits.row_capacity = WIDE_ROWS;
+	ds41f_head_screen = 1;
+	ds41f_test_model_v41_five_cards(card_of_unit, UNIT_COUNT, 0);
+	struct ds41f_plan *const plain =
+		plan_of(pack, card_of_unit, CARDS, &limits, &status, &layout);
+	ds41f_decode_lane = 1;
+	struct ds41f_plan *const plan = plan_of(
+		pack, card_of_unit, CARDS, &limits, &lane_status, &lane_layout);
+	ds41f_decode_lane = ds41f_head_screen = 0;
+	expect(plain != NULL && plan != NULL, "both plans are made");
+	if (plain != NULL && plan != NULL) {
+		expect_status(ds41f_plan_lane_create(plain, &lane),
+			      STATUS_UNSUPPORTED,
+			      "a plan without the option has no lane");
+		expect_status(ds41f_plan_lane_create(plan, &lane), STATUS_OK,
+			      "the lane's plan is made");
+	}
+	if (lane != NULL) {
+		expect(lane->limits.row_capacity == LINEAR_MAXIMUM_ROWS &&
+			       plan->limits.row_capacity == WIDE_ROWS,
+		       "the lane's steps are thin, the plan's keep their chunk");
+		for (uint32_t card = 0; card < CARDS; card++) {
+			struct ds41f_card whole = plan->cards[card];
+			whole.lane_offset = 0;
+			whole.arena_byte_count =
+				plain->cards[card].arena_byte_count;
+			expect(plan->cards[card].lane_offset ==
+					       plain->cards[card]
+						       .arena_byte_count &&
+				       cards_equal(&whole, &plain->cards[card]),
+			       "a card's own areas are those without the lane");
+			expect_lane_card(&plan->cards[card],
+					 &lane->cards[card]);
+		}
+		const uint64_t *const
+			held = plan->cards[plan->result_card].array_offset,
+			*const own =
+				lane->cards[plan->result_card].array_offset;
+		expect(held[DS41F_ARRAY_HEAD_SCREEN] != PROGRAM_NOWHERE &&
+			       held[DS41F_ARRAY_DRAFT_CODES] !=
+				       PROGRAM_NOWHERE &&
+			       held[DS41F_ARRAY_SCREEN_STATE] !=
+				       PROGRAM_NOWHERE &&
+			       own[DS41F_ARRAY_SCREEN_STATE] != PROGRAM_NOWHERE,
+		       "the screened head on the result card, a state a lane");
+	}
+	ds41f_plan_destroy(lane);
+	ds41f_plan_destroy(plan);
+	ds41f_plan_destroy(plain);
+	load_layout_destroy(lane_layout);
+	load_layout_destroy(layout);
 }
 
 /* Bytes an array or a region takes in the state: whole aligned blocks. */
@@ -2740,6 +2837,7 @@ int main(int argument_count, char **arguments)
         test_five_cards(pack);
         test_chunk_plans(pack);
 	test_pool_records(pack);
+	test_decode_lane(pack);
 	test_refusals(pack);
 	test_official_hc_limits(pack);
 	test_draft_off(pack);

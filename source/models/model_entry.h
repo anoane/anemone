@@ -58,6 +58,11 @@ struct model_descriptor {
 	struct model_exact_plan exact;
 };
 
+/* A converted pack of a checkpoint (tools/convert/make_pack.py), by what its header states: the digest covers the
+ * digest of every extent, so no other weights have it. */
+struct model_checkpoint_pack {
+	uint64_t header_digest, file_byte_count;
+};
 /* One released checkpoint the code serves. Its stop set is the description's end token. */
 struct model_checkpoint {
 	const char *release;
@@ -67,6 +72,8 @@ struct model_checkpoint {
 	const struct exl3_established_pack
 		*established; /* EXL3 packs whose quality is established */
 	uint32_t established_count;
+	const struct model_checkpoint_pack *packs; /* its converted packs */
+	uint32_t pack_count;
 };
 
 struct model_program_operations; /* models/model_program.h */
@@ -75,11 +82,12 @@ struct model_tensor_operations; /* models/model_tensor.h */
 struct model_head_offload_operations; /* models/model_head_offload.h; NULL: the head stays on its stage card */
 struct model_encoder_operations; /* models/model_encoder.h: the step side */
 struct model_options_operations; /* models/model_options.h */
+struct model_snapshot; /* models/model_snapshot.h: its published checkpoints */
 
 struct model_entry {
 	const struct model_descriptor *descriptor;
-	const struct model_checkpoint *
-		checkpoints; /* [0] is what a pack without a checkpoint word holds */
+	const struct model_checkpoint
+		*checkpoints; /* a pack none of them knows is taken as [0]'s */
 	uint32_t checkpoint_count;
 	const struct model_program_operations
 		*program; /* required: the pipeline plan, arena and programs */
@@ -91,6 +99,7 @@ struct model_entry {
 	const struct model_options_operations
 		*options; /* its knobs, split support and profiles */
 	const struct exl3_descriptor_model *exl3; /* NULL: no EXL3 maps */
+	const struct model_snapshot *snapshot; /* NULL: packs only */
 	const struct step_model_numbers *
 		step_numbers; /* required: the descriptor's kept granule and image token, the limits identity */
 };

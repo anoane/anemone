@@ -5,8 +5,9 @@
  * code only, sm_80: the body of a model's module, whose unit defines EXL3_TC_MOE_HIDDEN, EXL3_TC_MOE_ROUTES_PER_ROW,
  * EXL3_TC_MOE_WIDE_SLICE, EXL3_TC_MOE_NARROW_SLICE and EXL3_TC_MOE_WIDTH_OF(intermediate, rotation, expert) and
  * includes it once (a generic kernel body); a unit also defining EXL3_TC_MOE_KEEP_PAIRS_MODULE builds the operands'
- * EXL3_TC_KEEP_PAIRS twins alone (operands_*_k). A job is a route tile: one expert, at most 8 of its pairs
- * (pair = row x 6 + slot) with their weights, the expert's three matrices by arena offset. Kernels:
+ * EXL3_TC_KEEP_PAIRS twins alone (operands_*_k), one defining EXL3_TC_MOE_WIDE_ROTATION_MODULE the operands entries and
+ * their twins alone, under the same names, at FITQ's 1,024-wide input rotation. A job is a route tile: one expert, at
+ * most 8 of its pairs (pair = row x 6 + slot) with their weights, the expert's three matrices by arena offset. Kernels:
  *   operands_{short,long}: block 0 counts the jobs (the table holds the routed experts ascending, the empty jobs last)
  *     and lays out each pair's down svh and weight for the combine; the others form one (pair, projection) gate/up
  *     operand row a work item;
@@ -592,9 +593,11 @@ __device__ __forceinline__ void tc_operands(const struct exl3_tc_record &record,
 	TC_LANE_OPERANDS(TC_LONG_SCALE_K, TC_LONG_SPLIT, 0, true,              \
 			 exl3_tc_operands_long_i8x2l_s, ENTRY)                 \
 	EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TC_LANE_OPERANDS_WIDTH, ENTRY)
-#ifdef EXL3_TC_MOE_KEEP_PAIRS_MODULE
+#if defined(EXL3_TC_MOE_KEEP_PAIRS_MODULE) || \
+	defined(EXL3_TC_MOE_WIDE_ROTATION_MODULE)
 /* the keep-pairs module (the model's second unit of this body): the operands entries' EXL3_TC_KEEP_PAIRS twins alone,
- * name_k; the module above keeps every kernel as it was */
+ * name_k; the module above keeps every kernel as it was. The wide-rotation module (the third: kernel_exl3_tc.cuh
+ * TC_MOE_INPUT_ROTATION): these twins and the operands entries below, the research ones aside, each under its name */
 #define TC_KEEP_PAIRS_OPERANDS(name, ...)                                    \
 	extern "C" __global__ void __launch_bounds__(TC_MOE_ROUTE_THREADS)   \
 		name##_k(struct exl3_tc_record record, unsigned char *arena) \
@@ -611,15 +614,8 @@ TC_OPERANDS_LIST(TC_KEEP_PAIRS_OPERANDS)
 TC_SUMS_OPERANDS_LIST(TC_KEEP_PAIRS_SUMS_OPERANDS)
 #undef TC_KEEP_PAIRS_SUMS_OPERANDS
 #undef TC_KEEP_PAIRS_OPERANDS
-#undef TC_OPERANDS_LIST
-#undef TC_SHARED_LANE_OPERANDS_LIST
-#undef TC_SHARED_LANE_OPERANDS_WIDTH
-#undef TC_LANE_OPERANDS_WIDTH
-#undef TC_SUMS_OPERANDS_LIST
-#undef TC_SUMS_OPERANDS_WIDTH
-#undef TC_LANE_OPERANDS
-#undef TC_SPLIT_OPERANDS_WIDTH
-#else
+#endif
+#ifndef EXL3_TC_MOE_KEEP_PAIRS_MODULE
 #define TC_OPERANDS(name, ...)                                             \
 	extern "C" __global__ void __launch_bounds__(TC_MOE_ROUTE_THREADS) \
 		name(struct exl3_tc_record record, unsigned char *arena)   \
@@ -655,6 +651,17 @@ TC_SUMS_OPERANDS_LIST(TC_SUMS_OPERANDS)
 TC_SUMS_OPERANDS_LIST(TC_SUMS_SPREAD_OPERANDS)
 #undef TC_SUMS_SPREAD_OPERANDS
 #undef TC_SUMS_OPERANDS
+#endif
+#undef TC_OPERANDS_LIST
+#undef TC_SHARED_LANE_OPERANDS_LIST
+#undef TC_SHARED_LANE_OPERANDS_WIDTH
+#undef TC_LANE_OPERANDS_WIDTH
+#undef TC_SUMS_OPERANDS_LIST
+#undef TC_SUMS_OPERANDS_WIDTH
+#undef TC_LANE_OPERANDS
+#undef TC_SPLIT_OPERANDS_WIDTH
+#if !defined(EXL3_TC_MOE_KEEP_PAIRS_MODULE) && \
+	!defined(EXL3_TC_MOE_WIDE_ROTATION_MODULE)
 /* research (31/32, 13 Dec 2026): the short spread shared lane operands with prefetch blocks after their own (the gate
  * and up weights into L2): exl3_tc_operands_short_i8x2l_s_o8_pf and the integer sums' _sx_o8_pf */
 #define TC_SPREAD_OPERANDS_PREFETCH(integer_sums, name)                        \
@@ -715,14 +722,6 @@ extern "C" __global__ void exl3_tc_fused_none(struct exl3_tc_record,
 					      unsigned char *)
 {
 }
-#undef TC_OPERANDS_LIST
-#undef TC_SHARED_LANE_OPERANDS_LIST
-#undef TC_SHARED_LANE_OPERANDS_WIDTH
-#undef TC_LANE_OPERANDS_WIDTH
-#undef TC_SUMS_OPERANDS_LIST
-#undef TC_SUMS_OPERANDS_WIDTH
-#undef TC_LANE_OPERANDS
-#undef TC_SPLIT_OPERANDS_WIDTH
 
 /* research (I1, 13 Dec 2026): the fused activation of a block's output set (tc_products' fused: the quad's gate quarter
  * and up quarter of one job and column group, each one int64 an output at slice 0, stored before the block's barrier):
@@ -3249,4 +3248,4 @@ extern "C" __global__ void __launch_bounds__(EXL3_TC_STREAM_THREADS)
 	}
 }
 
-#endif /* EXL3_TC_MOE_KEEP_PAIRS_MODULE */
+#endif /* the base module */

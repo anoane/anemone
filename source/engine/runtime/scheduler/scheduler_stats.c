@@ -126,7 +126,7 @@ void engine_live_publish(struct inference_engine *engine)
 {
 	struct engine_stats *const live = &engine->live;
 	const struct engine_stats *const worker = &engine->worker_live;
-	live->flights = engine->flight_count;
+	live->flights = engine->steps.count + engine->lane.count;
 	if (live->steps_landed != worker->steps_landed) {
 		live->steps_landed = worker->steps_landed;
 		live->prefill_tokens = worker->prefill_tokens;
@@ -330,6 +330,10 @@ result_status engine_stats_counters(struct inference_engine *engine,
 	(void)pthread_mutex_unlock(&engine->lock);
 	step_live_cards(engine->driver, stats_out->cards,
 			stats_out->card_count);
+	for (uint32_t card = 0; card < stats_out->card_count; card++)
+		stats_out->cards[card].pool_held_bytes = step_pool_card_bytes(
+			engine->driver, card,
+			&stats_out->cards[card].pool_budget_bytes);
 	return OK;
 }
 

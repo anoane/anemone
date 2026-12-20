@@ -578,6 +578,20 @@ MUST_CHECK result_status ds41f_tensor_complete_ce_rings(
 		&unpack, b->arena, b->tensor_join_kernel, ds41f_slots(b, 1)));
 }
 
+/* The joins' step block: its sequence picks the parity slot, so a region of one slot (parity_stride 0:
+ * compact_scratch, ds41f_tp_stage.h) takes none */
+static struct linear_range
+collective_step(const struct ds41f_builder *b,
+		const struct ordered_push_arguments *arguments)
+{
+	struct linear_range step = { 0 };
+	if (arguments->parity_stride != 0) {
+		step.byte_offset = DS41F_ARRAY(STEP).byte_offset;
+		step.byte_count = STEP_BLOCK_BYTES_VALUE;
+	}
+	return step;
+}
+
 MUST_CHECK result_status ds41f_tensor_complete(struct ds41f_builder *b,
 					       uint32_t site,
 					       struct linear_range values,
@@ -589,8 +603,7 @@ MUST_CHECK result_status ds41f_tensor_complete(struct ds41f_builder *b,
 	arguments->element_count = b->rows * DS41F_HIDDEN;
 	const uint64_t bytes =
 		(uint64_t)arguments->element_count * sizeof(float);
-	const struct linear_range step = { DS41F_ARRAY(STEP).byte_offset,
-					   STEP_BLOCK_BYTES_VALUE };
+	const struct linear_range step = collective_step(b, arguments);
 	const struct linear_range input = { arguments->region_offset +
 						    arguments->input_offset,
 					    arguments->parity_stride + bytes };
@@ -768,8 +781,7 @@ MUST_CHECK result_status ds41f_tensor_complete_owner_rings(
 	arguments->element_count = b->rows * DS41F_HIDDEN;
 	const uint64_t bytes =
 		(uint64_t)arguments->element_count * LINEAR_BFLOAT16_BYTES;
-	const struct linear_range step = { DS41F_ARRAY(STEP).byte_offset,
-					   STEP_BLOCK_BYTES_VALUE };
+	const struct linear_range step = collective_step(b, arguments);
 	const struct linear_range input = { arguments->region_offset +
 						    arguments->input_offset,
 					    arguments->parity_stride + bytes };

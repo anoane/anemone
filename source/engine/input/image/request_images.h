@@ -35,6 +35,7 @@
 #define CHAT_IMAGE_MEMORY_LIMIT "image_memory_limit"
 #define CHAT_IMAGE_ROLE_INVALID "image_role_not_allowed"
 #define CHAT_IMAGE_DATA_INVALID "invalid_image_data"
+#define CHAT_IMAGES_UNSUPPORTED "images_not_supported"
 
 /* A refusal of a request's images: the server's own failure (internal, with no message or code), or the
  * request's, with the code and the message its error carries. The front end answers the first as a server

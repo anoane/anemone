@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Separate load-time storage for indexed EXL3 plus unchanged native extents. */
 #include "storage_exl3.h"
+#include "storage_snapshot.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -23,6 +24,8 @@
 	 << 20u) /* one direct read: the kernel cuts it into the drive's own commands */
 #define BINARY_SEARCH_RADIX 2u
 #define MILLISECONDS_PER_SECOND 1000ull
+#define NATIVE_PACK_SUFFIX \
+	".anemone" /* of a map's source that is the model's original pack */
 
 struct map_header {
 	unsigned char magic[MAP_MAGIC_BYTES];
@@ -48,9 +51,21 @@ struct storage_reader {
 	int direct_sources[EXL3_MAP_MAXIMUM_SOURCES];
 	uint32_t direct_alignment[EXL3_MAP_MAXIMUM_SOURCES];
 	uint64_t map_device, map_inode; /* the map file as opened */
+	/* the native pack's extents from a safetensors folder in use (storage_snapshot.h): the source that names the
+	 * pack (0: none), which then need not exist, and the folder's reader */
+	uint32_t snapshot_source;
+	struct storage_reader *snapshot;
 };
 
 static enum exl3_read_mode read_mode = EXL3_READS_DIRECT;
+
+static bool path_ends(const char *path, const char *suffix)
+{
+	const size_t length = path == NULL ? 0 : strlen(path);
+	const size_t suffix_length = strlen(suffix);
+	return length >= suffix_length &&
+	       strcmp(path + length - suffix_length, suffix) == 0;
+}
 
 void storage_exl3_read_mode(enum exl3_read_mode mode)
 {
@@ -140,6 +155,7 @@ static void map_close(struct storage_reader *reader)
 		}
 		free(reader->segments);
 		storage_direct.reader_close(reader->flat);
+		storage_snapshot.reader_close(reader->snapshot);
 		free(reader);
 	}
 }
@@ -206,6 +222,20 @@ MUST_CHECK static result_status map_open(const char *const *paths,
 		    memchr(path, 0, sizeof(path)) == NULL ||
 		    (source == 0 ? path[0] != 0 : path[0] != '/')) {
 			goto refused;
+		}
+		if (source != 0 && storage_snapshot_in_use() != NULL &&
+		    path_ends(path, NATIVE_PACK_SUFFIX)) {
+			const char *const folder = storage_snapshot_folder();
+			status = reader->snapshot != NULL ?
+					 STATUS_CORRUPT_PACK :
+					 storage_snapshot.reader_open(
+						 &folder, 1, &reader->snapshot);
+			if (status != STATUS_OK)
+				goto refused;
+			status = STATUS_CORRUPT_PACK;
+			reader->snapshot_source = source;
+			sizes[source] = storage_snapshot_in_use()->byte_count;
+			continue;
 		}
 		if (source != 0) {
 			reader->sources[source] =
@@ -309,12 +339,16 @@ map_describe(const struct storage_reader *reader,
 	if (reader == NULL || description_out == NULL) {
 		return STATUS_INVALID_ARGUMENT;
 	}
+	/* the map states every extent's digest, its native ones' too */
 	*description_out = (struct storage_description){
-		reader->header.byte_count,
-		1u + (reader->flat != NULL ?
-			      reader->flat_description.copy_count :
-			      0u),
-		EXL3_MAP_BLOCK_BYTES, reader->map_device, reader->map_inode
+		.byte_count = reader->header.byte_count,
+		.copy_count =
+			1u + (reader->flat != NULL ?
+				      reader->flat_description.copy_count :
+				      0u),
+		.block_alignment_bytes = EXL3_MAP_BLOCK_BYTES,
+		.first_device = reader->map_device,
+		.first_inode = reader->map_inode
 	};
 	return STATUS_OK;
 }
@@ -374,6 +408,16 @@ MUST_CHECK static result_status map_read(const struct storage_reader *reader,
 		const uint64_t source_offset =
 			segment->source_offset + begin - segment->byte_offset;
 		unsigned char *const piece = bytes + (begin - offset);
+		if (source != 0 && source == reader->snapshot_source) {
+			const result_status status =
+				storage_snapshot.reader_read(reader->snapshot,
+							     0, source_offset,
+							     piece,
+							     end - begin);
+			if (status != STATUS_OK)
+				return status;
+			continue;
+		}
 		const uint64_t alignment = reader->direct_alignment[source];
 		/* the mode now, not at open: the engine may leave DIRECT_DROPPED for DROPPED after it (cli_run.c) */
 		const bool direct =
@@ -412,13 +456,9 @@ const struct storage_operations_record storage_exl3 = {
 
 const struct storage_operations_record *storage_for_path(const char *path)
 {
-	static const char suffix[] = ".exl3map";
-	const size_t length = path == NULL ? 0 : strlen(path);
-	return length >= sizeof(suffix) - 1u &&
-			       strcmp(path + length - (sizeof(suffix) - 1u),
-				      suffix) == 0 ?
-		       &storage_exl3 :
-		       &storage_direct;
+	return storage_snapshot_is(path)   ? &storage_snapshot :
+	       path_ends(path, ".exl3map") ? &storage_exl3 :
+					     &storage_direct;
 }
 
 const char *storage_device_path(const char *path,

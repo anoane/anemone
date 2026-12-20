@@ -80,6 +80,9 @@ static const struct weight_format_operations carried_operations[WEIGHT_FORMAT_CO
 	[WEIGHT_FORMAT_EXL3_FITQ] = { .name = "exl3_fitq",
 				      .stored_byte_count =
 					      exl3_fitq_stored_byte_count },
+	[WEIGHT_FORMAT_EXL3_FITQ_H1024] = { .name = "exl3_fitq_h1024",
+					    .stored_byte_count =
+						    exl3_fitq_stored_byte_count },
 };
 
 const struct weight_format_operations *

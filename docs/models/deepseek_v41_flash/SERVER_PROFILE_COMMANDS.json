@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "source_commit": "a424ceec35883a3ca7b8998adfc56c79c5fe22dc",
-  "release": "v0.0.14-beta",
-  "binary_sha256": "764ccbe3d61976a13ca5964f9640c520f34445cefd7cae2ccd35a4ad048faa9e",
-  "parser_helper_sha256": "764ccbe3d61976a13ca5964f9640c520f34445cefd7cae2ccd35a4ad048faa9e",
+  "source_commit": "9806971d17e8cf96a94d101b3e4658ac93dd3ce1",
+  "release": "v0.0.15-beta",
+  "binary_sha256": "7030b8b1c83a159b5e78862db660f0b6d702442bcaa2a32a861b419b868b361b",
+  "parser_helper_sha256": "7030b8b1c83a159b5e78862db660f0b6d702442bcaa2a32a861b419b868b361b",
   "scope": "Real axis resolver/parser checks only. At source_commit, the release executable itself ran them (binary_sha256; parser_helper_sha256 names the same file, as no separate helper was used): each positional profile's argv, with its environment, argv[0] replaced and both data paths nonexistent, parsed (parser_exit 0; a refused parse exits 2) and stopped with exit 1 at the first front-end step, \"open the tables and the socket\", before any model, GPU backend, socket or server start; the two --model_dir arrays (original_1214 and fitq_1214, new in v0.0.14-beta; no positional data paths), the folder nonexistent: each parsed, resolved its split's all-balanced row and stopped with exit 1 at the folder's resolution (\"model_dir: ... is no folder\"), before any file, card or socket. 7 of 7 passed. The runs of the two EXL3 arrays with a prepared 2.9 bpw map and the TP4_A4NX array with a prepared A4NX map last ran at source 519227b876b268abc206d9ac9838c420af19131d (v0.0.13-beta, 8 of 8). The smoke_requests of the four earlier profiles last ran against servers at source 6b9e276 (SERVER_PROFILES.md); a4nx_balanced's are not yet run as smoke requests; original_1214's ran on 14 December 2026 on an executable whose code is the release's (SERVER_PROFILES.md); GPU health/request execution is recorded separately in the comparison matrix.",
   "transport_adaptation": "Replace argv[0] and, in a positional array, the two trailing data paths for the chosen install (in a --model_dir array, the folder after --model_dir=); the map's embedded absolute source paths must remain valid. Record transport substitutions, preserve numerical flags, and validate target backend card ordering before launching. No authentication/key-file input is included.",
   "base_url": "http://127.0.0.1:8321",
@@ -95,12 +95,17 @@
         "--step_graphs=1",
         "--speculative=2",
         "--draft=dspark",
-        "--draft_block=5",
-        "--draft_positions=5",
-        "--draft_session_acceptance=6",
+        "--draft_block=7",
+        "--draft_positions=7",
+        "--draft_sampled_block=5",
+        "--draft_policy=2",
+        "--draft_base_us=14430",
+        "--draft_tail_us=1600",
+        "--draft_row_us=1450",
         "--pipeline_order=diagonal",
         "--pipeline_arrival=front",
         "--prefill_prompt_chunks=1",
+        "--decode_lane=2",
         "--card_memory_kept_free_mib=0",
         "--reasoning_effort=0",
         "--context_tokens=65536",
@@ -115,7 +120,7 @@
         "/opt/anemone/data/original.anemone"
       ],
       "parser_exit": 0,
-      "scope": "Original-weight PP5 native PRO explicit measured recipe; numerics=exact is not exactness=exact. Context allocation 65536 and eight slots are capacity settings, not universal workload qualification. v0.0.9-beta: the R5 layout, the draft set (--draft_session_acceptance=6 --draft_block=7 --draft_positions=7) and the pipeline's diagonal order with the arrival gate on front steps, and on serve prompt chunks kept out of the decode steps: the PP5 base's measured settings.",
+      "scope": "Original-weight PP5 native PRO explicit measured recipe; numerics=exact is not exactness=exact. Context allocation 65536 and eight slots are capacity settings, not universal workload qualification. v0.0.9-beta: the R5 layout, the draft (block 7 by the rate policy at the served model's round costs, v0.0.15) and the pipeline's diagonal order with the arrival gate on front steps, and on serve prompt chunks kept out of the decode steps: the PP5 base's measured settings.",
       "smoke_requests": [
         {
           "name": "health",
@@ -440,7 +445,7 @@
         "--model_dir=/opt/anemone/data_1214"
       ],
       "parser_exit": 0,
-      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 (revision 8108c1f477ea07125394e8be834696f6f9b13cfe) on GPU split PP5 with its defaults: original weights, the all-balanced axis row (--concurrency=balanced names it; without the flag the row is the same), the default 1,048,576-token context and as many sessions as fit. --model_dir names the 1214 data folder (tokenizer.bin, original.anemone; MODEL_DATA.md). New in v0.0.14-beta; the 1017 arrays above stay the 1017 checkpoint's. Smoke requests: 12 of 12 on 14 December 2026 on the executable ec753bc6, whose code is the release's (SERVER_PROFILES.md); measurements: README.md.",
+      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 (revision 8108c1f477ea07125394e8be834696f6f9b13cfe) on GPU split PP5 with its defaults: original weights, the all-balanced axis row (--concurrency=balanced names it; without the flag the row is the same), the default 1,048,576-token context and as many sessions as fit. --model_dir names the 1214 data folder (tokenizer.bin, original.anemone; MODEL_DATA.md). New in v0.0.14-beta; the 1017 arrays above stay the 1017 checkpoint's. Smoke requests: 12 of 12 on 14 December 2026 on the executable ec753bc6, whose code is v0.0.14-beta's (SERVER_PROFILES.md); measurements: README.md.",
       "smoke_requests": [
         {
           "name": "health",
@@ -499,7 +504,7 @@
         "--model_dir=/opt/anemone/data_1214"
       ],
       "parser_exit": 0,
-      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 on GPU split TP4_FITQ with its defaults (the all-balanced axis row, which --concurrency=balanced names): the 1214 FITQ map fitq.exl3map (its descriptor beside it) over the 1214 original.anemone, both in --model_dir's folder, the default 1,048,576-token context and as many sessions as fit. Opt-in and lossy against the original weights. Smoke requests: the 11 text requests passed on the published 1214 hybrid map on 15 December 2026 (an image request gets HTTP 500 on the TP splits); the 1214 map's golden quality, speeds and session count: PENDING. New in v0.0.14-beta.",
+      "scope": "Checkpoint DeepSeek-V4.1-Flash-1214 on GPU split TP4_FITQ with its defaults (the all-balanced axis row, which --concurrency=balanced names): the 1214 FITQ map fitq.exl3map (its descriptor beside it) over the 1214 original.anemone, both in --model_dir's folder, the default 1,048,576-token context and as many sessions as fit. Opt-in and lossy against the original weights. Smoke requests: the 11 text requests passed on the published 1214 hybrid map on 15 December 2026 (an image request is refused on the TP splits); the 1214 maps' golden quality, speeds and session count: README.md. New in v0.0.14-beta.",
       "smoke_requests": [
         {
           "name": "health",

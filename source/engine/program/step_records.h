@@ -63,7 +63,7 @@
 	0x20u /* headless prefill: fixed-capacity chunk, unused rows stay inactive   \
          */
 #define STEP_ROW_FLAGS \
-	0x1FFFu /* every flag the driver takes (the cone's layers included) */
+	0xFFFFu /* every flag the driver takes (the cone's layers and the draft's positions included) */
 /* A full step's prompt row (scheduler.c's prefill_cone_skip): CONE set, CONE_LAYERS(flags) of the decoder's layers
  * (from the model's first decoder layer on) have an output of the row that a later row or the head reads;
  * a later decoder layer's core and routed experts may leave the row alone (its output there is never read: the
@@ -99,6 +99,13 @@
                                                    proposes from the token this step accepts */
 #define STEP_DRAFT_MOST \
 	7u /* proposals of a round: a thin step's rows less the anchor */
+/* On a THIN step's DRAFTS row: the positions of the block that its draft proposes, 1 to the program's; 0: the program's
+ * (model_program.h's draft_positions). A shorter block costs the draft's rows it leaves out, and the round's proposals
+ * behind it are zero. */
+#define STEP_ROW_DRAFT_SHIFT 13u
+#define STEP_ROW_DRAFT_MASK 7u
+#define STEP_ROW_DRAFT_POSITIONS(flags) \
+	(((flags) >> STEP_ROW_DRAFT_SHIFT) & STEP_ROW_DRAFT_MASK)
 #define STEP_NO_SESSION UINT32_MAX
 #define STEP_ROUND_BYTES 88u
 #define STEP_DRAFT_VIEW_BYTES 32u /* a one-row step block: the block, one row */

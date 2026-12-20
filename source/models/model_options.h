@@ -35,7 +35,7 @@ struct engine_option_values {
 	enum linear_order_code linear_order;
 	enum linear_profile_code linear_profile;
 	uint32_t wide_rows, pipeline_steps, session_slots, speculative,
-		draft_block, draft_positions;
+		draft_block, draft_positions, draft_sampled_block;
 	uint32_t tp_pipeline_overlap;
 	bool numerics_was_given, is_generating;
 	uint32_t context_tokens, step_rows, full_steps;
@@ -198,6 +198,7 @@ enum model_written_place {
 
 /* The bounded BATCH scheduling's values, where a model's recipe takes it (scheduling_defaults) */
 #define PREFILL_DECODE_DEFAULT_ROWS 1024u
+#define PREFILL_DECODE_DEFAULT_SHARE 20u
 /* the bounded defaults, names rather than macros: each equals its unbounded fallback, which the conditional keeps */
 static const unsigned int prefill_decode_default_rounds = 1u;
 static const unsigned int prefill_decode_default_waiters = 0u;
@@ -207,7 +208,7 @@ static const unsigned int prefill_decode_default_waiters = 0u;
  * where unset); out, each unset one written, and whether the tail programs and the bounded BATCH scheduling apply */
 struct engine_scheduling {
 	uint32_t prefill_tail_rows, prefill_decode_rows, prefill_decode_rounds,
-		prefill_decode_waiters;
+		prefill_decode_waiters, prefill_decode_share;
 	bool tail_applies, bounded_batch;
 };
 
@@ -335,6 +336,9 @@ struct model_options_operations {
 	const char *(*one_session_unreserved)(void);
 	void (*limits_words)(struct program_limits *limits);
 	uint32_t (*expert_rotation)(void);
+	/* optional (NULL: they do): whether a thin step leaves the whole logits of each row that draws, for the front
+	 * end to draw another token from (a constrained answer's), with the knobs chosen */
+	bool (*logits_stay)(void);
 	/* optional (NULL: none): the PP5 layout its chosen knobs plan on alone, with the knob (*knob_out), or NULL; the
 	 * cli runs it in place of an axis layout or none, and refuses another layout the user gave */
 	const char *(*layout_needed)(const char **knob_out);

@@ -33,10 +33,12 @@
 #include "cli_policy.h"
 #include "engine/topology/gpu_splits.h"
 #include "engine/storage/io/storage_exl3.h"
+#include "engine/storage/io/storage_snapshot.h"
 #include "engine/formats/weights/exl3_storage.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
 #include "models/model_registry.h"
+#include "models/model_snapshot.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
 #include "cli_axes.h"
 #include "engine/runtime/step/step.h"
@@ -56,12 +58,18 @@ static char exl3_map_file[CLI_MODEL_FOLDER_NAME_BYTES] =
 	CLI_MODEL_FOLDER_DEFAULT_MAP
 		CLI_MODEL_FOLDER_MAP_SUFFIX; /* its file name in the folder */
 
-/* --weights=original|exl3, --model_dir=FOLDER and --exl3_map=NAME, as every startup option: exact case, no empty value,
- * no repeat. */
+#define BYTES_PER_GIB 1073741824.0
+
+/* --safetensors_dir: the pack its folder would convert to, kept until every reader is closed */
+static struct snapshot_pack *snapshot_source;
+
+/* --weights=original|exl3, --model_dir=FOLDER, --safetensors_dir=FOLDER and --exl3_map=NAME, as every startup option:
+ * exact case, no empty value, no repeat. */
 bool take_model_source(const char *argument)
 {
 	static const char weights_option[] = "--weights=",
 			  folder_option[] = "--model_dir=",
+			  safetensors_option[] = "--safetensors_dir=",
 			  map_option[] = "--exl3_map=";
 	if (strncmp(argument, weights_option, strlen(weights_option)) == 0 &&
 	    weights_family == WEIGHTS_UNSET) {
@@ -75,6 +83,13 @@ bool take_model_source(const char *argument)
 	if (strncmp(argument, folder_option, strlen(folder_option)) == 0 &&
 	    model_dir == NULL && argument[strlen(folder_option)] != '\0') {
 		model_dir = argument + strlen(folder_option);
+		return true;
+	}
+	if (strncmp(argument, safetensors_option, strlen(safetensors_option)) ==
+		    0 &&
+	    safetensors_dir == NULL &&
+	    argument[strlen(safetensors_option)] != '\0') {
+		safetensors_dir = argument + strlen(safetensors_option);
 		return true;
 	}
 	/* an empty name is model_folder_map_file's refusal */
@@ -130,7 +145,10 @@ MUST_CHECK result_status model_folder_files(bool reads_tables)
 				       model_file_names[CLI_MODEL_FILE_TABLES],
 				       &model_files[CLI_MODEL_FILE_TABLES]) :
 			       STATUS_OK;
-	status = status == STATUS_OK ?
+	/* the original weights from a published folder: no original.anemone is needed */
+	const bool is_snapshot = safetensors_dir != NULL &&
+				 pack_file == CLI_MODEL_FILE_ORIGINAL;
+	status = status == STATUS_OK && !is_snapshot ?
 			 model_folder_resolve(model_dir,
 					      folder_file_name(pack_file),
 					      &model_files[pack_file]) :
@@ -140,6 +158,11 @@ MUST_CHECK result_status model_folder_files(bool reads_tables)
 	if (reads_tables)
 		front_end_paths[TABLES_FILE] =
 			model_files[CLI_MODEL_FILE_TABLES].path;
+	if (is_snapshot) {
+		copy_paths = &safetensors_dir;
+		copy_count = 1;
+		return STATUS_OK;
+	}
 	model_pack = &model_files[pack_file];
 	pack_paths[0] = model_pack->path;
 	copy_paths = pack_paths;
@@ -147,7 +170,89 @@ MUST_CHECK result_status model_folder_files(bool reads_tables)
 	return STATUS_OK;
 }
 
-/* The whole of a file, not empty, in memory of malloc (aligned for any type) that the caller frees; else NULL. */
+/* --safetensors_dir: reads the folder's headers and describes its pack, which storage_snapshot then serves, alone or
+ * behind an EXL3 map's native extents. Nothing without the option. */
+MUST_CHECK result_status snapshot_source_open(const void *tables,
+					      uint64_t table_byte_count)
+{
+	char problem[SNAPSHOT_PROBLEM_BYTES] = "";
+	if (safetensors_dir == NULL)
+		return STATUS_OK;
+	const double began = monotonic_seconds();
+	const result_status status = model_snapshot_open(
+		model_chosen, safetensors_dir, tables, table_byte_count,
+		&snapshot_source, problem);
+	if (status != STATUS_OK) {
+		(void)fprintf(stderr, "--safetensors_dir: %s\n", problem);
+		return status;
+	}
+	storage_snapshot_use(snapshot_source, safetensors_dir);
+	(void)fprintf(
+		stderr,
+		"safetensors: %s: %u files, %u tensors, as a pack of %.2f "
+		"GiB, described in %.2f s\n",
+		safetensors_dir, snapshot_source->folder.file_count,
+		snapshot_source->folder.tensor_count,
+		(double)snapshot_source->byte_count / BYTES_PER_GIB,
+		monotonic_seconds() - began);
+	return STATUS_OK;
+}
+
+/* A folder states no digests: its reader learns them as it delivers the load's bytes. */
+MUST_CHECK result_status snapshot_source_learn(
+	const struct storage_operations_record *storage,
+	struct storage_reader *opened_reader, struct pack_record *opened_pack)
+{
+	return storage == &storage_snapshot ?
+		       storage_snapshot_learn(opened_reader, opened_pack) :
+		       STATUS_OK;
+}
+
+/* Once loaded: the digests the folder's converted pack would state, which name the checkpoint. */
+void snapshot_source_loaded(struct pack_record *opened_pack)
+{
+	if (snapshot_source == NULL ||
+	    pack_extents_to_learn(opened_pack) == NULL)
+		return;
+	const bool is_whole = pack_digests_seal(opened_pack);
+	const struct pack_header *const header = pack_header_of(opened_pack);
+	const struct model_checkpoint *const checkpoint =
+		model_registry_checkpoint(model_chosen, header->header_digest,
+					  header->file_byte_count);
+	if (is_whole)
+		(void)fprintf(stderr,
+			      "safetensors: every extent read; as a pack %s, "
+			      "header digest %016" PRIx64
+			      ", tables digest %016" PRIx64 "\n",
+			      checkpoint != NULL ? checkpoint->display_name :
+						   header->model_name,
+			      header->header_digest, header->tables_digest);
+	else
+		(void)fprintf(stderr,
+			      "safetensors: not every extent was read: the "
+			      "pack's digests stay unknown\n");
+}
+
+bool snapshot_source_is_open(void)
+{
+	return snapshot_source != NULL;
+}
+
+/* The PP loader's readers a copy: the knob's or the storage profile's, else the source's own default. */
+uint32_t load_readers_per_copy(uint32_t given, bool from_folder)
+{
+	return given != 0  ? given :
+	       from_folder ? LOADER_FOLDER_READER_THREADS_PER_COPY :
+			     LOADER_DEFAULT_READER_THREADS_PER_COPY;
+}
+
+void snapshot_source_close(void)
+{
+	storage_snapshot_use(NULL, NULL);
+	snapshot_pack_free(snapshot_source);
+	snapshot_source = NULL;
+}
+
 /* The folder's pack as the reader opened it must be the file resolved: its device and inode, then its identity. */
 MUST_CHECK result_status
 model_pack_opened(const struct storage_operations_record *storage,

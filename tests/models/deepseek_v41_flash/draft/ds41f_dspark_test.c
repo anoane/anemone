@@ -12,6 +12,11 @@
  *     member of the record, zeros behind it); every rule of ds41f_dspark.h broken once, each range shrunk, moved off
  *     the alignment, out of the arena and onto another: refused with one error line holding the rule's words, the
  *     launch untouched.
+ *   - The draft's 4-bit head (ds41f_draft_head.c): its three kernels asked; the launches of the packing and of a block,
+ *     the codes' parts inside DRAFT_CODES, each position's record on its own rows; each range broken once, no
+ *     position, one too many and no session refused.
+ *   - The screened target head (ds41f_head_screen.c): likewise, its four kernels, the pack and the three launches of a
+ *     step, the gate inside its state.
  *   - The reference: the verify kernel's answer for every count of proposals k = 0 .. 7, every first mismatch and
  *     every place of the end token, against the emitted count worked out here, with a row of another session in the
  *     step; a record of fewer rows than its step; a step without a DRAFTS row; the Markov bias and the confidence of
@@ -29,7 +34,9 @@
 #include <unistd.h>
 
 #include "engine/backend/backend_seam.h"
+#include "models/deepseek_v41_flash/draft/ds41f_draft_head.h"
 #include "models/deepseek_v41_flash/draft/ds41f_dspark.h"
+#include "models/deepseek_v41_flash/head_screen/ds41f_head_screen.h"
 #include "common/status.h"
 #include "ds41f_dspark_reference.h"
 #include "support/host_memory_backend.h"
@@ -89,6 +96,15 @@
 #define RULE_TOUCHED "the launches touch"
 #define RULE_EXACT "its format stores"
 #define RULE_SHARED "share a byte"
+#define RULE_HEAD_COUNTS "positions, a session or more"
+#define RULE_SCREEN_COUNTS "rows, a session or more"
+#define SCREEN_RANGES 9u
+#define SCREEN_HEAD \
+	2u /* of screen_parts' ranges: the bfloat16 matrix, whose size is exact */
+#define HEAD_RANGES 12u
+#define LAST_WEIGHTS \
+	3u /* of head_parts' ranges 1 to 3: the bfloat16 matrices, whose sizes are exact */
+#define HEAD_SESSIONS 4u
 #define MOST_RANGES 6u
 /* the reference's whole numbers: Markov weights and embeddings of -2 .. 2, sums of at most 256 * 4 */
 #define WHOLE_SPAN 5u
@@ -965,6 +981,342 @@ static void test_markov_and_confidence_reference(void)
 	       "plain values: the float32 order within 1e-5 of the double sum");
 }
 
+/* ---- the draft's 4-bit head ---- */
+
+static void expect_head_refused(struct ds41f_draft_head_description broken,
+				const struct ds41f_draft_head_kernels *kernels,
+				const char *rule)
+{
+	struct kernel_launch launches[1u + POSITIONS];
+	char logged[CAPTURE_CAPACITY];
+	memset(launches, UNTOUCHED_BYTE, sizeof(launches));
+	capture_begin();
+	expect(ds41f_draft_head_prepare(&broken, ARENA_BYTES, kernels,
+					launches) == INVALID,
+	       rule);
+	capture_end(logged, sizeof(logged));
+	expect_one_error_line_with(logged, rule, "refused");
+	expect(launches[0].kernel == UNTOUCHED_WORD, "the launch untouched");
+}
+
+static void test_quantized_head(void)
+{
+	struct device_card *card = NULL;
+	struct ds41f_draft_head_kernels kernels = { 0 };
+	struct kernel_launch packs[DS41F_DRAFT_PACK_LAUNCHES] = { 0 };
+	struct kernel_launch launches[1u + POSITIONS] = { 0 };
+	uint64_t cursor = 0;
+	context_text = "the draft's 4-bit head";
+	test_host_memory_backend_reset(1, CARD_MEMORY_BYTES);
+	test_host_memory_backend_set_arithmetic_class(0,
+						      ARITHMETIC_CLASS_SM_120);
+	expect(test_host_memory_backend.card_open(0, CARD_MEMORY_BYTES,
+						  &card) == STATUS_OK &&
+		       ds41f_draft_head_kernels_prepare(
+			       &test_host_memory_backend, card, &kernels) ==
+			       STATUS_OK &&
+		       kernels.pack != kernels.product &&
+		       kernels.product != kernels.position,
+	       "the program's module holds its kernels");
+	test_host_memory_backend.card_close(card, 0);
+	const uint64_t markov_bytes =
+		(uint64_t)VOCABULARY * DS41F_DRAFT_MARKOV_ROW_BYTES;
+	struct ds41f_draft_head_description head = {
+		.codes = next_range(&cursor, DS41F_DRAFT_CODES_BYTES),
+		.head = next_range(&cursor, (uint64_t)VOCABULARY *
+						    DS41F_HIDDEN_ROW_BYTES),
+		.embedding = next_range(&cursor, markov_bytes),
+		.markov_head = next_range(&cursor, markov_bytes),
+		.hidden = next_range(&cursor, (uint64_t)POSITIONS *
+						      DS41F_HIDDEN_ROW_BYTES),
+		.draft_step = next_range(&cursor, STEP_BLOCK_BYTES_VALUE +
+							  STEP_ROW_BYTES_VALUE),
+		.views = next_range(&cursor, (uint64_t)POSITIONS *
+						     STEP_DRAFT_VIEW_BYTES),
+		.sessions = next_range(&cursor, (uint64_t)HEAD_SESSIONS *
+							STEP_SESSION_BYTES),
+		.logits = next_range(&cursor, (uint64_t)POSITIONS *
+						      DS41F_LOGITS_ROW_BYTES),
+		.results = next_range(&cursor, (uint64_t)POSITIONS *
+						       STEP_DRAFT_RESULT_BYTES),
+		.markov = next_range(&cursor,
+				     (uint64_t)POSITIONS *
+					     DS41F_DRAFT_MARKOV_ROW_BYTES),
+		.scratch = next_range(&cursor, DS41F_DRAFT_SCRATCH_BYTES),
+		.draft_positions = POSITIONS,
+		.session_capacity = HEAD_SESSIONS
+	};
+	const uint64_t codes = head.codes.byte_offset,
+		       markov_codes = codes + DS41F_DRAFT_MARKOV_CODES_OFFSET,
+		       markov_steps = codes + DS41F_DRAFT_MARKOV_STEPS_OFFSET;
+	expect(ds41f_draft_codes_pack_prepare(head.head, head.markov_head,
+					      head.codes, ARENA_BYTES, &kernels,
+					      packs) == STATUS_OK &&
+		       ds41f_draft_head_prepare(&head, ARENA_BYTES, &kernels,
+						launches) == STATUS_OK,
+	       "a description by the contract is taken");
+	const struct ds41f_draft_codes_pack_arguments
+		packed[DS41F_DRAFT_PACK_LAUNCHES] = {
+			{ head.head.byte_offset, codes,
+			  codes + DS41F_DRAFT_HEAD_STEPS_OFFSET, VOCABULARY,
+			  DS41F_HIDDEN },
+			{ head.markov_head.byte_offset, markov_codes,
+			  markov_steps, VOCABULARY, DS41F_MARKOV_RANK }
+		};
+	for (uint32_t pack = 0; pack < DS41F_DRAFT_PACK_LAUNCHES; pack++)
+		expect_launch(&packs[pack], kernels.pack,
+			      VOCABULARY / DS41F_DRAFT_PACK_BLOCK_ROWS, 1,
+			      DS41F_DRAFT_HEAD_THREADS, &packed[pack],
+			      sizeof(packed[pack]), "a matrix's packing");
+	const struct ds41f_draft_codes_product_arguments product = {
+		codes,
+		codes + DS41F_DRAFT_HEAD_STEPS_OFFSET,
+		head.hidden.byte_offset,
+		head.draft_step.byte_offset,
+		head.logits.byte_offset,
+		head.scratch.byte_offset,
+		VOCABULARY,
+		DS41F_HIDDEN,
+		POSITIONS,
+		0
+	};
+	expect_launch(&launches[0], kernels.product,
+		      DS41F_DRAFT_POSITION_BLOCKS, 1, DS41F_DRAFT_HEAD_THREADS,
+		      &product, sizeof(product), "the product");
+	for (uint64_t position = 0; position < POSITIONS; position++) {
+		const struct ds41f_draft_position_arguments record = {
+			head.draft_step.byte_offset,
+			head.views.byte_offset +
+				position * STEP_DRAFT_VIEW_BYTES,
+			head.sessions.byte_offset,
+			head.results.byte_offset,
+			head.logits.byte_offset +
+				position * DS41F_LOGITS_ROW_BYTES,
+			head.hidden.byte_offset +
+				position * DS41F_HIDDEN_ROW_BYTES,
+			head.head.byte_offset,
+			head.embedding.byte_offset,
+			head.markov_head.byte_offset,
+			markov_codes,
+			markov_steps,
+			head.markov.byte_offset +
+				position * DS41F_DRAFT_MARKOV_ROW_BYTES,
+			head.scratch.byte_offset,
+			(uint32_t)position,
+			VOCABULARY,
+			HEAD_SESSIONS,
+			0,
+			0
+		};
+		expect_launch(&launches[1u + position], kernels.position,
+			      DS41F_DRAFT_POSITION_BLOCKS, 1,
+			      DS41F_DRAFT_HEAD_THREADS, &record, sizeof(record),
+			      "a position");
+	}
+	struct linear_range *const ranges[HEAD_RANGES] = {
+		&head.codes,	   &head.head,	   &head.embedding,
+		&head.markov_head, &head.hidden,   &head.draft_step,
+		&head.views,	   &head.sessions, &head.logits,
+		&head.results,	   &head.markov,   &head.scratch
+	};
+	for (uint32_t index = 0; index < HEAD_RANGES; index++) {
+		const struct linear_range kept = *ranges[index];
+		ranges[index]->byte_offset += MISALIGNMENT;
+		expect_head_refused(head, &kernels, RULE_ALIGNED);
+		ranges[index]->byte_offset = ARENA_BYTES;
+		expect_head_refused(head, &kernels, RULE_ARENA);
+		*ranges[index] = kept;
+		ranges[index]->byte_count =
+			STEP_BLOCK_BYTES_VALUE; /* less than any of them */
+		expect_head_refused(head, &kernels,
+				    index >= 1u && index <= LAST_WEIGHTS ?
+					    RULE_EXACT :
+					    RULE_TOUCHED);
+		*ranges[index] = kept;
+	}
+	head.draft_positions = 0;
+	expect_head_refused(head, &kernels, RULE_HEAD_COUNTS);
+	head.draft_positions = MOST_POSITIONS + 1u;
+	expect_head_refused(head, &kernels, RULE_HEAD_COUNTS);
+	head.draft_positions = POSITIONS;
+	head.session_capacity = 0;
+	expect_head_refused(head, &kernels, RULE_HEAD_COUNTS);
+	head.session_capacity = HEAD_SESSIONS;
+	kernels.position = BACKEND_NO_KERNEL;
+	expect_head_refused(head, &kernels, RULE_NOT_PREPARED);
+}
+
+/* ---- the screened target head ---- */
+
+static void
+expect_screen_refused(struct ds41f_head_screen_description broken,
+		      const struct ds41f_head_screen_kernels *kernels,
+		      const char *rule)
+{
+	struct kernel_launch launches[DS41F_SCREEN_LAUNCHES];
+	char logged[CAPTURE_CAPACITY];
+	memset(launches, UNTOUCHED_BYTE, sizeof(launches));
+	capture_begin();
+	expect(ds41f_head_screen_prepare(&broken, ARENA_BYTES, kernels,
+					 launches) == INVALID,
+	       rule);
+	capture_end(logged, sizeof(logged));
+	expect_one_error_line_with(logged, rule, "refused");
+	expect(launches[0].kernel == UNTOUCHED_WORD, "the launch untouched");
+}
+
+static void test_screened_head(void)
+{
+	struct device_card *card = NULL;
+	struct ds41f_head_screen_kernels kernels = { 0 };
+	struct kernel_launch pack = { 0 },
+			     launches[DS41F_SCREEN_LAUNCHES] = { 0 };
+	uint64_t cursor = 0;
+	context_text = "the screened target head";
+	test_host_memory_backend_reset(1, CARD_MEMORY_BYTES);
+	test_host_memory_backend_set_arithmetic_class(0,
+						      ARITHMETIC_CLASS_SM_120);
+	expect(test_host_memory_backend.card_open(0, CARD_MEMORY_BYTES,
+						  &card) == STATUS_OK &&
+		       ds41f_head_screen_kernels_prepare(
+			       &test_host_memory_backend, card, &kernels) ==
+			       STATUS_OK &&
+		       kernels.pack != kernels.product &&
+		       kernels.product != kernels.select &&
+		       kernels.select != kernels.exact,
+	       "the screen's module holds its kernels");
+	test_host_memory_backend.card_close(card, 0);
+	const uint64_t rows = DS41F_SCREEN_ROWS;
+	struct ds41f_head_screen_description screen = {
+		.codes = next_range(&cursor, DS41F_DRAFT_CODES_BYTES),
+		.screen = next_range(&cursor, DS41F_SCREEN_BYTES),
+		.head = next_range(&cursor, (uint64_t)VOCABULARY *
+						    DS41F_HIDDEN_ROW_BYTES),
+		.hidden = next_range(&cursor, rows * DS41F_HIDDEN_ROW_BYTES),
+		.step = next_range(&cursor,
+				   STEP_BLOCK_BYTES_VALUE +
+					   rows * STEP_ROW_BYTES_VALUE),
+		.sessions = next_range(&cursor, (uint64_t)HEAD_SESSIONS *
+							STEP_SESSION_BYTES),
+		.logits = next_range(&cursor, rows * DS41F_LOGITS_ROW_BYTES),
+		.keys = next_range(&cursor, rows * DS41F_LOGITS_ROW_BYTES),
+		.state = next_range(&cursor, DS41F_SCREEN_STATE_BYTES),
+		.rows = DS41F_SCREEN_ROWS,
+		.session_capacity = HEAD_SESSIONS
+	};
+	expect(ds41f_head_screen_pack_prepare(screen.head, screen.codes,
+					      screen.screen, ARENA_BYTES,
+					      &kernels, &pack) == STATUS_OK &&
+		       ds41f_head_screen_prepare(&screen, ARENA_BYTES, &kernels,
+						 launches) == STATUS_OK,
+	       "a description by the contract is taken");
+	const uint64_t codes = screen.codes.byte_offset +
+			       DS41F_DRAFT_HEAD_CODES_OFFSET,
+		       steps = screen.codes.byte_offset +
+			       DS41F_DRAFT_HEAD_STEPS_OFFSET,
+		       plane = screen.screen.byte_offset +
+			       DS41F_SCREEN_PLANE_OFFSET,
+		       bounds = screen.screen.byte_offset +
+				DS41F_SCREEN_BOUNDS_OFFSET;
+	const struct ds41f_head_screen_pack_arguments packed = {
+		screen.head.byte_offset,
+		codes,
+		steps,
+		plane,
+		bounds,
+		VOCABULARY,
+		DS41F_HIDDEN
+	};
+	expect_launch(&pack, kernels.pack,
+		      VOCABULARY / DS41F_DRAFT_PACK_BLOCK_ROWS, 1,
+		      DS41F_DRAFT_HEAD_THREADS, &packed, sizeof(packed),
+		      "the packing");
+	const struct ds41f_head_screen_product_arguments product = {
+		codes,
+		steps,
+		plane,
+		bounds,
+		screen.hidden.byte_offset,
+		screen.step.byte_offset,
+		screen.sessions.byte_offset,
+		screen.logits.byte_offset,
+		screen.keys.byte_offset,
+		screen.state.byte_offset,
+		VOCABULARY,
+		DS41F_HIDDEN,
+		DS41F_SCREEN_ROWS,
+		HEAD_SESSIONS
+	};
+	const struct ds41f_head_screen_select_arguments selection = {
+		screen.step.byte_offset,
+		screen.sessions.byte_offset,
+		screen.logits.byte_offset,
+		screen.keys.byte_offset,
+		screen.state.byte_offset,
+		VOCABULARY,
+		DS41F_SCREEN_ROWS,
+		HEAD_SESSIONS,
+		0
+	};
+	const struct ds41f_head_screen_exact_arguments exact = {
+		screen.step.byte_offset,
+		screen.sessions.byte_offset,
+		screen.head.byte_offset,
+		screen.hidden.byte_offset,
+		screen.logits.byte_offset,
+		screen.state.byte_offset,
+		VOCABULARY,
+		DS41F_HIDDEN,
+		DS41F_SCREEN_ROWS,
+		HEAD_SESSIONS
+	};
+	const struct kernel_launch *launch = launches;
+	expect_launch(launch++, kernels.product, DS41F_SCREEN_BLOCKS, 1,
+		      DS41F_DRAFT_HEAD_THREADS, &product, sizeof(product),
+		      "the product");
+	expect_launch(launch++, kernels.select, DS41F_SCREEN_BLOCKS, 1,
+		      DS41F_DRAFT_HEAD_THREADS, &selection, sizeof(selection),
+		      "the selection");
+	expect_launch(launch, kernels.exact, DS41F_SCREEN_EXACT_BLOCKS, 1,
+		      DS41F_DRAFT_HEAD_THREADS, &exact, sizeof(exact),
+		      "the candidates");
+	const struct linear_range gate = ds41f_head_screen_gate(screen.state);
+	expect(gate.byte_offset >= screen.state.byte_offset &&
+		       gate.byte_offset + gate.byte_count <=
+			       screen.state.byte_offset +
+				       DS41F_SCREEN_COUNTS_OFFSET,
+	       "the gate lies in front of the counts");
+	struct linear_range *const ranges[SCREEN_RANGES] = {
+		&screen.codes,	&screen.screen, &screen.head,
+		&screen.hidden, &screen.step,	&screen.sessions,
+		&screen.logits, &screen.keys,	&screen.state
+	};
+	for (uint32_t index = 0; index < SCREEN_RANGES; index++) {
+		const struct linear_range kept = *ranges[index];
+		ranges[index]->byte_offset += MISALIGNMENT;
+		expect_screen_refused(screen, &kernels, RULE_ALIGNED);
+		ranges[index]->byte_offset = ARENA_BYTES;
+		expect_screen_refused(screen, &kernels, RULE_ARENA);
+		*ranges[index] = kept;
+		ranges[index]->byte_count =
+			STEP_BLOCK_BYTES_VALUE; /* less than any of them */
+		expect_screen_refused(screen, &kernels,
+				      index == SCREEN_HEAD ? RULE_EXACT :
+							     RULE_TOUCHED);
+		*ranges[index] = kept;
+	}
+	screen.rows = 0;
+	expect_screen_refused(screen, &kernels, RULE_SCREEN_COUNTS);
+	screen.rows = DS41F_SCREEN_ROWS + 1u;
+	expect_screen_refused(screen, &kernels, RULE_SCREEN_COUNTS);
+	screen.rows = DS41F_SCREEN_ROWS;
+	screen.session_capacity = 0;
+	expect_screen_refused(screen, &kernels, RULE_SCREEN_COUNTS);
+	screen.session_capacity = HEAD_SESSIONS;
+	kernels.exact = BACKEND_NO_KERNEL;
+	expect_screen_refused(screen, &kernels, RULE_NOT_PREPARED);
+}
+
 int main(void)
 {
 	error_stream_descriptor = dup(STDERR_FILENO);
@@ -977,6 +1329,8 @@ int main(void)
 	test_kernels_prepare();
 	test_accepted();
 	test_refused();
+	test_quantized_head();
+	test_screened_head();
 	test_verify_reference();
 	test_markov_and_confidence_reference();
 	context_text = "the end of the test";

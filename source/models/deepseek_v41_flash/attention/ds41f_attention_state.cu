@@ -287,6 +287,42 @@ __device__ static __forceinline__ float state_pooled(float first_kv, float first
         linear_bfloat16_bits((0.0f + first_kv * (first_exponential / sum)) + kv * (exponential / sum)));
 }
 
+/* A step of at least as many rows as slots, the first of which reads the slot that the last keeps its kv and score in
+ * (a chunk from an odd position on): their blocks run at once, so the first row's block does both, the read first. */
+__device__ static __forceinline__ bool
+state_first_row_keeps_last(const unsigned char *arena, uint64_t step_offset,
+			   uint32_t row_count)
+{
+	if (row_count < DS41F_ATTENTION_COMPRESSOR_SLOTS) {
+		return false;
+	}
+	const struct step_row_record *const first =
+		state_step_row(arena, step_offset, 0);
+	const struct step_row_record *const last =
+		state_step_row(arena, step_offset, row_count - 1u);
+	return first->session_slot == last->session_slot &&
+	       ((uint32_t)first->position + 1u) % DS41F_POOLED_RATIO == 0 &&
+	       ((uint32_t)last->position + 1u - (uint32_t)first->position) %
+			       DS41F_ATTENTION_COMPRESSOR_SLOTS ==
+		       0;
+}
+
+/* A row's kv and score into its slot of the session's slots, for its partner in a later launch. */
+__device__ static __forceinline__ void state_slot_keep(float *slots,
+						       uint32_t position,
+						       const float *kv,
+						       const float *score)
+{
+	float *const kept =
+		slots + (size_t)(position % DS41F_ATTENTION_COMPRESSOR_SLOTS) *
+				DS41F_ATTENTION_SLOT_VECTORS * HEAD_DIMS;
+	for (uint32_t dim = threadIdx.x; dim < HEAD_DIMS;
+	     dim += STATE_THREADS) {
+		kept[dim] = kv[dim];
+		kept[HEAD_DIMS + dim] = score[dim];
+	}
+}
+
 /* The compressor (ds41f_attention_state_records.h); with records, each pool entry as its FP4 record. */
 template <bool records>
 __device__ static __forceinline__ void
@@ -321,14 +357,17 @@ state_compressor(struct ds41f_attention_compressor_arguments arguments,
         }
     } else if ((position + 1u) % arguments.ratio != 0) {
 	    /* a launch of more rows than slots (a chunk's pool, ds41f_attention_pool_prepare): its rows' partners lie
-         * in it, read from the arrays; only its last row keeps its kv and score for the next launch's partner */
+         * in it, read from the arrays; only its last row keeps its kv and score for the next launch's partner (in
+         * the first row's block, when that one reads the slot: below) */
 	    const uint32_t row_count =
 		    ((const struct step_block *)(arena + arguments.step_offset))
 			    ->row_count;
 	    if (arguments.slot_mode == DS41F_ATTENTION_COMPRESSOR_SLOTS_DEFER ||
 		(arguments.slot_mode == DS41F_ATTENTION_COMPRESSOR_SLOTS_INLINE &&
-		 row_count > DS41F_ATTENTION_COMPRESSOR_SLOTS &&
-		 row + 1u != row_count)) {
+		 (row + 1u != row_count ?
+			  row_count > DS41F_ATTENTION_COMPRESSOR_SLOTS :
+			  state_first_row_keeps_last(
+				  arena, arguments.step_offset, row_count)))) {
 		    return;
 	    }
 	    if (arguments.slot_mode == DS41F_ATTENTION_COMPRESSOR_SLOTS_KEEP) {
@@ -347,13 +386,7 @@ state_compressor(struct ds41f_attention_compressor_arguments arguments,
 			    }
 		    }
 	    }
-	    float *kept =
-		    slots + position % DS41F_ATTENTION_COMPRESSOR_SLOTS * slot_floats;
-	    for (uint32_t dim = threadIdx.x; dim < HEAD_DIMS;
-		 dim += STATE_THREADS) {
-		    kept[dim] = kv[dim];
-		    kept[HEAD_DIMS + dim] = score[dim];
-	    }
+	    state_slot_keep(slots, position, kv, score);
         return;
     } else {
 	    const float *first_kv = slots + (position - 1u) %
@@ -389,6 +422,16 @@ state_compressor(struct ds41f_attention_compressor_arguments arguments,
         for (uint32_t dim = threadIdx.x; dim < HEAD_DIMS; dim += STATE_THREADS) {
             pooled[dim] = state_pooled(first_kv[dim], first_score[dim], kv[dim], score[dim]);
         }
+	/* each thread writes the dims it has read itself above, so no other thread's read is behind it */
+	if (row == 0 &&
+	    arguments.slot_mode == DS41F_ATTENTION_COMPRESSOR_SLOTS_INLINE &&
+	    state_first_row_keeps_last(arena, arguments.step_offset,
+				       row_count)) {
+		const size_t last = row_count - 1u;
+		state_slot_keep(slots, position + row_count - 1u,
+				kv + last * HEAD_DIMS,
+				score + last * HEAD_DIMS);
+	}
     }
     __syncthreads();
     const float factor = state_norm_factor(pooled, HEAD_PAIRS, true);

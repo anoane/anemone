@@ -55,6 +55,8 @@
 #define ENGRAM_OFFSET 16384u
 #define FAR_OFFSET 32768u /* where the many hand-offs of the limit case land */
 #define BACK_OFFSET 24576u /* card 0's copy of card 1's streams */
+#define LANE_AREAS /* a decode lane's step, sessions, results, streams and n-gram rows, behind the card's */ \
+	32768u
 #define ENTRY_BYTES 8ul
 #define POOL_RATIO 2u
 #define POOL_STRIDE (CONTEXT / POOL_RATIO * ENTRY_BYTES)
@@ -407,35 +409,40 @@ static uint64_t expected_stream(uint32_t token, uint32_t position,
 
 /* The fill kernel as the model's kernels: the record's value is the operation, its word count 1 where a layer
  * writes the pool. Rows below the step area's row count only, as a state writer must, at most the plan's (a wide
- * step's launches take its rows from the step area too: test_wide_steps holds its views to their bytes). */
-static bool model_stand_in(const struct kernel_launch *launch,
-			   uint32_t card_index, unsigned char *arena,
-			   uint64_t arena_byte_count, void *context)
+ * step's launches take its rows from the step area too: test_wide_steps holds its views to their bytes). On a card's
+ * lane (host_memory_backend.h) all but the pool lies LANE_AREAS behind. */
+static bool model_stand_in(const struct kernel_launch *launch, uint32_t queue,
+			   unsigned char *arena, uint64_t arena_byte_count,
+			   void *context)
 {
 	struct fill_record record;
 	struct step_block block;
+	const bool is_lane = queue >= BACKEND_MAXIMUM_CARDS;
+	const uint32_t card_index =
+		queue - (is_lane ? TEST_HOST_MEMORY_BACKEND_LANE(0u) : 0u);
+	unsigned char *const areas = arena + (is_lane ? LANE_AREAS : 0u);
 	memcpy(&record, launch->argument, sizeof(record));
-	memcpy(&block, arena + STEP_OFFSET, sizeof(block));
+	memcpy(&block, areas + STEP_OFFSET, sizeof(block));
 	(void)context;
 	if (arena_byte_count != ARENA_BYTES || block.row_count > LIMIT_ROWS) {
 		return false;
 	}
 	if (runs_seen_count < MOST_RUNS_SEEN) {
-		runs_seen[runs_seen_count++] =
-			(struct run_seen){ block.sequence, card_index,
-					   record.value };
+		runs_seen[runs_seen_count++] = (struct run_seen){
+			block.sequence, queue, record.value
+		};
 	}
-	if (record.value == OPERATION_EMBED) {
+	if (record.value == OPERATION_EMBED && !is_lane) {
 		atomic_store(&embedded_sequence, block.sequence);
 	}
 	for (uint32_t row = 0; row < block.row_count; row++) {
 		struct step_row_record step_row;
 		uint64_t stream = 0;
 		memcpy(&step_row,
-		       arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE +
+		       areas + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE +
 			       (size_t)row * STEP_ROW_BYTES_VALUE,
 		       sizeof(step_row));
-		memcpy(&stream, arena + STREAMS_OFFSET + row * sizeof(stream),
+		memcpy(&stream, areas + STREAMS_OFFSET + row * sizeof(stream),
 		       sizeof(stream));
 		if (record.value == OPERATION_EMBED) {
 			stream =
@@ -498,12 +505,12 @@ static bool model_stand_in(const struct kernel_launch *launch,
 						 1u :
 						 0u)
 			};
-			memcpy(arena + RESULT_OFFSET, &answer, sizeof(answer));
-			memcpy(arena + RESULT_OFFSET + STEP_RESULT_BYTES +
+			memcpy(areas + RESULT_OFFSET, &answer, sizeof(answer));
+			memcpy(areas + RESULT_OFFSET + STEP_RESULT_BYTES +
 				       (size_t)row * STEP_ROW_RESULT_BYTES,
 			       &result, sizeof(result));
 		}
-		memcpy(arena + STREAMS_OFFSET + row * sizeof(stream), &stream,
+		memcpy(areas + STREAMS_OFFSET + row * sizeof(stream), &stream,
 		       sizeof(stream));
 	}
 	return true;

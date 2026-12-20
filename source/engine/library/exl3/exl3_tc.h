@@ -57,6 +57,9 @@ struct exl3_tc_entries {
 	 * lane groups, EXL3_TC_COMBINE_TASKS (row, H128 block) tasks a block, from exl3_tc.c's
 	 * TC_GROUP_COMBINE_LEAST_ROWS rows on (fewer: _w); the same bits */
 	uint32_t warp_combine;
+	/* the gate and up matrices' input rotation: EXL3_FITQ_WIDE_ROTATION (FITQ's rot_in 1024: the operands of the
+	 * geometry's wide modules, not the research forms that run them elsewhere); 0 the 128 of every other matrix */
+	uint32_t input_rotation;
 };
 #define EXL3_TC_LEAN_ITEMS \
 	2u /* exl3_tc_entries.pointer_passes: FITQ's pointer passes with lean items */
@@ -323,8 +326,8 @@ bool exl3_tc_suh_rows_shared(const uint16_t *rows, uint32_t row_count,
 /* Diagnostics: the launch that adds a prepared call's routed operands to a layer's sums at stats_offset and, with
  * rows_offset, its rows to the slots there (struct exl3_tcp_stats_record), put behind the call's last launch */
 MUST_CHECK result_status exl3_tcp_stats_prepare(
-	const struct exl3_tcp_record *record, uint64_t stats_offset,
-	uint64_t rows_offset, uint64_t rows_capacity,
+	const struct exl3_tcp_record *record, struct exl3_tc_entries entries,
+	uint64_t stats_offset, uint64_t rows_offset, uint64_t rows_capacity,
 	const struct exl3_moe_geometry *geometry, uint64_t arena_byte_count,
 	const struct backend_operations *backend, struct device_card *card,
 	struct kernel_launch *launch_out);

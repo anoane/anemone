@@ -341,7 +341,8 @@ static struct exl3_tc_entries entries_of(const struct groups_case *test,
 					 0,
 					 0,
 					 0,
-					 0 };
+					 0,
+					 0u };
 }
 
 /* A decode call over a table into output: whole (its five launches), or a mixed layer's group's

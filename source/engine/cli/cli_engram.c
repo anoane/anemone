@@ -34,6 +34,7 @@
 #include "cli_policy.h"
 #include "engine/topology/gpu_splits.h"
 #include "engine/storage/io/storage_exl3.h"
+#include "engine/storage/io/storage_snapshot.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
 #include "models/model_registry.h"
@@ -361,6 +362,14 @@ MUST_CHECK result_status engram_sources_prepare(void)
 	uint32_t count = copy_count;
 	char *text = NULL;
 	result_status status = STATUS_OK;
+	if (storage_operations == &storage_snapshot) {
+		(void)fprintf(
+			stderr,
+			"engram: refused: a --safetensors_dir folder without an EXL3 map serves its Engram tables from "
+			"RAM alone: free host memory or give --engram_ram_percent=100, or convert the folder to a pack "
+			"to keep tables on disk\n");
+		return STATUS_UNSUPPORTED;
+	}
 	if (engram_sources_text != NULL) {
 		const size_t length = strnlen(engram_sources_text,
 					      (size_t)STORAGE_MAXIMUM_COPIES *

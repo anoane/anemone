@@ -1,6 +1,53 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.15-beta
+
+The v0.0.15-beta release executable, built from source `9806971d17e8cf96a94d101b3e4658ac93dd3ce1`, has SHA256:
+
+```text
+7030b8b1c83a159b5e78862db660f0b6d702442bcaa2a32a861b419b868b361b
+```
+
+Every part of `make check` passed on 20 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU) at source
+`9806971d`: 208 native host programs in each of the four builds (v0.0.14-beta's 198), 1,002 header
+compilations (954) and 133 CUDA modules (127). A clean `make release` of an export of the release
+source gave the SHA256 above; the published tree's code is the release source's (only documentation differs). The
+server-profile parser check with the release executable: 7 of 7.
+
+GPU evidence, checkpoint 1214, original weights on PP5 and the two published maps on TP4_FITQ (19-20 December
+2026). The gates of the release executable itself:
+- **PP5, 6 sessions of 1M** (the same command as v0.0.14-beta's release executable, with v0.0.15-beta's own draft
+  settings): ready in 54 s; the 1M prompt's first token after 286.1 s (v0.0.14-beta 285.8), then 90.5 tok/s (89.9); Fraser at 512K 185.8 tok/s in the median (174.5); T=0 texts 8 of 8 and seeded T=1 texts 8 of 8 equal to v0.0.14-beta's, the 1M and Fraser texts too; every endpoint answers.
+- **PP5, four prompts of 1M at once:** 4 of 4 completed without an error, first tokens after 1,139.5 to 1,144.0 s (prefill together 3,659 tok/s; v0.0.14-beta's release check 3,681), then 134.5 tok/s in all (131.9); the first prompt's text equals its lone run's.
+- **PP5's logits:** golden 54 equal to v0.0.14-beta's in every bit (54 cases, 7,969 positions).
+- **TP4_FITQ's default 1M start on both maps:** ready in 54 s each, one session, every endpoint answers.
+- **TP4_FITQ's logits:** golden 54 on both maps equal in every bit to the development executable's whose scores
+  GOLDEN_METRICS.md gives, and those are golden 435's scores on the same 54 cases; long54even on the hybrid map: the
+  same score at all 6,853 positions (KL 0.040059, 6 of 3,963 confident flips).
+- **Answers held to a JSON format:** 480 of 480 fit on PP5 (400 by schema, 80 any object) and 200 of 200
+  by schema on the K3 map, at T=0 and 1, with and without reasoning; three answers token for token the same with and
+  without `json_object` on both splits. Beside a request that leaves its format often, three other streams keep their
+  texts: on PP5 those of the streams alone, on the K3 map those beside the same request without a format at
+  the same kept tokens.
+
+The evidence of the development executables, whose changes are all in the release's source:
+- **The long-prompt fix of the TP4 map splits:** the corrected pool kernel against the serial reference on every capture
+  behind a prompt of more than 6,381 tokens: 5 of 5 equal on K3 and 12 of 12 on the hybrid map (13 of 13 with its
+  6,380-token capture); the old kernel differs at every even length above 6,381 tokens. Long golden prompts with odd
+  lengths (long54, 6,751 positions): KL 0.041508 on the hybrid map and 0.048378 on K3, 7 of 3,885 confident flips on
+  each; with even lengths (long54even, 6,853 positions): 0.040059 and 0.047032, 6 and 9 of 3,963. The hybrid map at
+  v0.0.14-beta's start with and without the fix: every logit equal for the 28 even prompts of at most 4,646 tokens, all
+  3,269 positions changed for the 26 above 6,381 (KL 0.0068 between the two).
+- **PP5 logits:** golden 54 equal to v0.0.14-beta's in every bit (54 cases, 7,969 positions), long54 54 of 54, and 13
+  captures over eight lengths of 6,380 to 50,026 tokens (the five even lengths above 6,381 twice), 13 of 13 (3,328
+  positions).
+- **Quality:** golden 435 on both maps and on PP5 in [GOLDEN_METRICS.md](models/deepseek_v41_flash/results/GOLDEN_METRICS.md).
+- **Speed:** the README's tables ran on the release executable.
+
+Not run on a card: the corrected kernel on a map of TP4_EXL3 or TP4_A4NX (no 1214 map exists; its card test and the
+shared code stand for them), `--head_screen=1` and `--draft_quantized_head=1` in a live serve.
+
 ## v0.0.14-beta
 
 The v0.0.14-beta release executable, built from source `a424ceec35883a3ca7b8998adfc56c79c5fe22dc`, has SHA256:
@@ -35,9 +82,7 @@ against v0.0.13-beta's release executable on the same command in the same leases
 - **PP5, the `original_1214` profile:** 12 of 12 smoke requests, every answer v0.0.13-beta's (the tool-call IDs aside).
 - **TP4_FITQ on the published 1214 hybrid map:** 11 of 11 text smoke requests on both executables; an image request
   gets HTTP 500 on every TP split.
-- **PENDING:** the 1214 release54 golden identity on exact PP5 (the golden is v0.0.13-beta's executable's, on the 1214
-  pack), the 1214 quality scores ([GOLDEN_METRICS.md](models/deepseek_v41_flash/results/GOLDEN_METRICS.md)) and the live
-  request matrix L1-L7 on 1214.
+- The 1214 quality scores came after the release: [GOLDEN_METRICS.md](models/deepseek_v41_flash/results/GOLDEN_METRICS.md).
 
 ## v0.0.13-beta
 

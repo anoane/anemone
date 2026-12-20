@@ -273,6 +273,83 @@ done:
 	ds41f_tp2_model_destroy(zero);
 }
 
+/* --decode_lane: each stage grows by the lane's areas alone, and the lane's own stage has its per-step arrays and its
+ * channels there, the sessions' states of the stage and no job; its sites share a channel as a wide stage's do. */
+static void decode_lane_check(const struct pack_record *pack)
+{
+	struct ds41f_tp2_model_description description = description_make();
+	description.tensor_layout = DS41F_TP_LAYOUT_QUAD;
+	description.limits.row_capacity = STEP_WIDE_LEAST_ROWS;
+	struct ds41f_tp2_model *plain = NULL, *model = NULL;
+	expect(ds41f_tp2_model_create(pack, &description, &plain) ==
+			       STATUS_OK &&
+		       plain != NULL,
+	       "decode lane: the model without one prepares");
+	description.decode_lane = true;
+	expect(ds41f_tp2_model_create(pack, &description, &model) ==
+			       STATUS_OK &&
+		       model != NULL,
+	       "decode lane: the model with one prepares");
+	for (uint32_t card = 0;
+	     plain != NULL && model != NULL && card < TEST_CARDS; card++) {
+		const struct ds41f_tp2_stage_plan *const stage =
+			model->stages[card];
+		const struct ds41f_card *const own =
+			&model->canonical->cards[card];
+		struct ds41f_card whole = *own;
+		struct ds41f_tp2_stage_plan *lane = NULL;
+		whole.lane_offset = 0;
+		whole.arena_byte_count =
+			plain->canonical->cards[card].arena_byte_count;
+		expect(own->lane_offset == whole.arena_byte_count &&
+			       own->arena_byte_count > own->lane_offset &&
+			       card_metadata_equal(
+				       &whole, &plain->canonical->cards[card]),
+		       "decode lane: a stage's own areas are those without it");
+		expect(ds41f_tp2_stage_lane_create(plain->stages[card],
+						   &lane) ==
+				       STATUS_INVALID_ARGUMENT &&
+			       lane == NULL,
+		       "decode lane: a stage without its areas has none");
+		if (ds41f_tp2_stage_lane_create(stage, &lane) != STATUS_OK) {
+			expect(false, "decode lane: the lane's stage");
+			continue;
+		}
+		const struct ds41f_card *const thin = &lane->model->cards[card];
+		expect(lane->job_count == 0 &&
+			       lane->model->limits.row_capacity ==
+				       LINEAR_MAXIMUM_ROWS &&
+			       thin->arena_byte_count ==
+				       own->arena_byte_count &&
+			       thin->array_offset[DS41F_ARRAY_JOBS] >=
+				       own->lane_offset &&
+			       memcmp(thin->ring_offset, own->ring_offset,
+				      sizeof(own->ring_offset)) == 0 &&
+			       memcmp(thin->pool_offset, own->pool_offset,
+				      sizeof(own->pool_offset)) == 0,
+		       "decode lane: thin steps over the lane's areas and the stage's states");
+		bool apart = lane->channel_count == stage->channel_count;
+		for (uint32_t index = 0; apart && index < lane->channel_count;
+		     index++) {
+			const struct ds41f_tp2_stage_channel *const channel =
+				&lane->channels[index];
+			apart = channel->collective.arguments.region_offset >=
+					own->lane_offset &&
+				channel->collective.arguments.region_offset ==
+					lane->channels[channel->site]
+						.collective.arguments
+						.region_offset &&
+				channel->collective.arena_byte_count ==
+					own->arena_byte_count;
+		}
+		expect(apart,
+		       "decode lane: a channel a site, apart from the stage's");
+		ds41f_tp2_stage_plan_destroy(lane);
+	}
+	ds41f_tp2_model_destroy(model);
+	ds41f_tp2_model_destroy(plain);
+}
+
 static void exl3_wide_scratch_check(const struct pack_record *pack,
 				    uint32_t capacity)
 {
@@ -521,6 +598,7 @@ int main(void)
 		original_wide_scratch_check(pack, STEP_WIDE_LEAST_ROWS *
 							  DS41F_TP2_RANKS);
 		original_wide_scratch_check(pack, LINEAR_WIDE_MOST_ROWS);
+		decode_lane_check(pack);
 	}
 	pack_close(pack);
 	test_memory_storage.reader_close(reader);

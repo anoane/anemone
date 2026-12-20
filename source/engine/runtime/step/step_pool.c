@@ -20,6 +20,8 @@ struct step_pool {
 	uint32_t *grows; /* the growing ranges' indexes in programs[0]'s session ranges */
 	uint64_t *held_end; /* [slot][growing range]: the granule past its last held; 0: none */
 	uint32_t *held_tokens; /* [slot]: the tokens its holds reach */
+	atomic_ullong held_granules
+		[BACKEND_MAXIMUM_CARDS]; /* every slot's holds, read by the stats' thread */
 };
 
 result_status step_pool_attach(struct step_driver *driver,
@@ -138,18 +140,23 @@ bool step_pool_need(const struct step_driver *driver, uint32_t token_count,
 	return true;
 }
 
-uint32_t step_pool_sessions_backed(const struct step_driver *driver)
+uint32_t step_pool_sessions_backed(const struct step_driver *driver,
+				   uint32_t whole_tokens)
 {
-	uint64_t need[BACKEND_MAXIMUM_CARDS] = { 0 },
+	uint64_t whole[BACKEND_MAXIMUM_CARDS] = { 0 },
+		 first[BACKEND_MAXIMUM_CARDS] = { 0 },
 		 budgets[BACKEND_MAXIMUM_CARDS] = { 0 };
-	if (!step_pool_need(driver, 1, need, budgets))
+	if (!step_pool_need(driver, whole_tokens, whole, budgets) ||
+	    !step_pool_need(driver, 1, first, budgets))
 		return 0;
 	uint64_t backed = UINT32_MAX;
 	for (uint32_t card = 0; card < driver->programs[0]->card_count;
 	     card++) {
-		const uint64_t sessions = need[card] == 0 ?
-						  UINT32_MAX :
-						  budgets[card] / need[card];
+		const uint64_t sessions =
+			whole[card] > budgets[card] ? 0 :
+			first[card] == 0	    ? UINT32_MAX :
+					   1u + (budgets[card] - whole[card]) /
+							   first[card];
 		backed = sessions < backed ? sessions : backed;
 	}
 	return (uint32_t)backed;
@@ -200,6 +207,10 @@ result_status step_pool_grow(struct step_driver *driver, uint32_t session_slot,
 			status = driver->backend->arena_hold(
 				driver->cards[card], from, end - from);
 			*held = status == OK ? end : *held;
+			(void)atomic_fetch_add_explicit(
+				&pool->held_granules[card],
+				status == OK ? end - from : 0,
+				memory_order_relaxed);
 		}
 	}
 	pool->held_tokens[session_slot] =
@@ -242,6 +253,10 @@ result_status step_pool_trim(struct step_driver *driver, uint32_t session_slot,
 		if (*held > kept) {
 			status = driver->backend->arena_drop(
 				driver->cards[card], kept, *held - kept);
+			(void)atomic_fetch_sub_explicit(
+				&pool->held_granules[card],
+				status == OK ? *held - kept : 0,
+				memory_order_relaxed);
 			*held = status != OK ? *held : kept == first ? 0 : kept;
 		}
 	}
@@ -252,16 +267,45 @@ result_status step_pool_trim(struct step_driver *driver, uint32_t session_slot,
 	return status;
 }
 
+uint32_t step_pool_held(const struct step_driver *driver, uint32_t session_slot)
+{
+	return driver == NULL || driver->pool == NULL ||
+			       session_slot >=
+				       driver->programs[0]
+					       ->limits.session_capacity ?
+		       0 :
+		       driver->pool->held_tokens[session_slot];
+}
+
+uint64_t step_pool_card_bytes(const struct step_driver *driver, uint32_t card,
+			      uint64_t *budget_out)
+{
+	struct step_pool *const pool =
+		driver == NULL || card >= BACKEND_MAXIMUM_CARDS ? NULL :
+								  driver->pool;
+	if (budget_out != NULL)
+		*budget_out = pool == NULL ? 0 :
+					     pool->budget_granules[card] *
+						     pool->granule_bytes[card];
+	return pool == NULL ? 0 :
+			      atomic_load_explicit(&pool->held_granules[card],
+						   memory_order_relaxed) *
+				      pool->granule_bytes[card];
+}
+
 result_status step_pool_rows(struct step_driver *driver,
 			     const struct step_row_record *rows,
 			     uint32_t row_count)
 {
+	/* a decode lane's sessions are its driver's: one thread submits to both */
+	struct step_driver *const owner =
+		driver->lane_of != NULL ? driver->lane_of : driver;
 	result_status status = OK;
 	for (uint32_t row = 0;
-	     driver->pool != NULL && row < row_count && status == OK; row++)
+	     owner->pool != NULL && row < row_count && status == OK; row++)
 		status = rows[row].session_slot == STEP_NO_SESSION ?
 				 OK :
-				 step_pool_grow(driver, rows[row].session_slot,
+				 step_pool_grow(owner, rows[row].session_slot,
 						(uint32_t)rows[row].position +
 							1u);
 	return status;

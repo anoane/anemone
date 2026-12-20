@@ -19,6 +19,8 @@ struct reader {
 	struct byte_buffer *body;
 	struct byte_buffer text, reasoning, calls;
 	struct json_value metadata, tool_choice;
+	struct json_value format; /* text.format */
+	size_t format_end; /* of its copy in body */
 	bool assistant, has_message;
 };
 
@@ -522,6 +524,8 @@ static void settings(struct reader *reader, struct json_value root)
 			}
 			if (format.text != NULL) {
 				copy_setting(reader, "response_format", format);
+				reader->format = format;
+				reader->format_end = reader->body->count;
 			}
 		} else if (word(reader, key, "include")) {
 			struct json_value entry = { 0 };
@@ -693,8 +697,18 @@ uint32_t server_responses_read_fields(const char *body, size_t count,
 		const uint32_t status = chat_request_read(
 			chat_body->bytes, chat_body->count, model, alias,
 			defaults, request, refusal);
-		if (status != 0 &&
-		    refusal->member_end > refusal->member_begin) {
+		const size_t format_begin =
+			reader.format_end -
+			(reader.format.end - reader.format.begin);
+		if (status != 0 && refusal->member_begin >= format_begin &&
+		    refusal->member_end <= reader.format_end) {
+			/* a word of the schema, which the format's copy has at the same place */
+			refusal->member_begin +=
+				reader.format.begin - format_begin;
+			refusal->member_end +=
+				reader.format.begin - format_begin;
+		} else if (status != 0 &&
+			   refusal->member_end > refusal->member_begin) {
 			struct json_value key = { chat_body->bytes,
 						  refusal->member_begin,
 						  refusal->member_end };

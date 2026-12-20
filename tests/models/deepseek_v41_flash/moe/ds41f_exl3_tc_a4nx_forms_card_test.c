@@ -328,7 +328,8 @@ static bool case_run(struct test_linear_card *card,
 				0,
 				call == POINTER_CALL ? 1u : 0u,
 				0,
-				call >= F16_WARP_CALL ? 1u : 0u
+				call >= F16_WARP_CALL ? 1u : 0u,
+				0u
 			};
 			passed =
 				test_linear_expect_status(

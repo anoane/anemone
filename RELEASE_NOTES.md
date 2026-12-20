@@ -1,6 +1,195 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.15-beta
+
+Anemone v0.0.15-beta corrects long prompts on the TP4 splits of a map (TP4_FITQ, TP4_EXL3, TP4_A4NX), keeps decoding
+fast while another session's long prompt is read, fits TP4_FITQ's 1M sessions at wider prompt chunks, serves the
+original weights from an unmodified Hugging Face folder and moves saved sessions faster, with digests. Checkpoint 1214
+is served on PP5 and TP4_FITQ, as in v0.0.14-beta; its maps and packs are unchanged and need no new download.
+### Fixed in v0.0.15-beta
+- **Long prompts on TP4_FITQ, TP4_EXL3 and TP4_A4NX.** Every release up to v0.0.14-beta had this fault on these splits
+  (TP4_EXL3 since v0.0.2-alpha, the first one; TP4_A4NX and TP4_FITQ since they came). When a prompt had more than 6,381
+  newly read tokens and an even number of tokens in all, the wide chunks within its last 6,381 tokens each computed one
+  compressed attention entry a layer from a wrong row. The answers stayed fluent but were not exactly the map's.
+  Measured on v0.0.14-beta (TP4_FITQ, hybrid map) against the corrected logits over 26 such prompts of 8,224 to 27,900
+  tokens (3,269 positions): mean KL 0.0068 (largest 0.41), another first choice at 86 positions, at none of which the
+  model was confident (p >= 0.90). The distance to the original weights' logits does not change measurably (KL 0.0450 ->
+  0.0446): the map's quantization moves them more than the fault did. Of five free answers behind such prompts four had
+  another text. BATCH serves of these splits read long prompts in the same chunks and were affected too. PP5, TP4_PRO,
+  the TP2 splits and shorter or odd-length prompts were not. If you stay on an earlier release, start these splits with
+  `--tp_pool_chunk=0`: prompts are then read a little more slowly. The golden sets could not show the fault: their
+  prompts have at most 452 tokens, and the long set made for this release had odd lengths alone. A second long set with
+  even lengths, long54even, now covers it.
+- **Two sessions of 1M on TP4_FITQ.** `--context_tokens=1048576 --session_slots=2` was refused. The fit ladder now has a
+  step that holds them, with 1,024-row chunks, on both 1214 maps. Two streams of short requests give 206.8 tok/s in all
+  on the hybrid and 219.0 on K3, the waits between answers included; a single answer decodes at 254.1 and 268.4 tok/s
+  after its first token (one run each).
+- **`usage.cached_tokens`** (and `reused_tokens` and `/metrics`) counted kept prompt tokens that were then read again.
+  It now counts only those that were not. The answers were right.
+- **A shorter prompt's warm repeat** no longer runs its whole prompt again after the slot had held a longer one. On a
+  server with 1M of context a 2,600-token prompt, sent again after its slot had held one of 19,914 tokens, has its first
+  token after 0.019 s on PP5 (1.21 s before) and 0.016 s on TP4_FITQ (1.60 s before).
+- **An image on a TP4 split** is refused with 400, code `images_not_supported`, before anything is downloaded, where
+  v0.0.14-beta answered 500.
+- **Saved sessions name their weights.** Two checkpoints or two maps with one `--session_directory` could load each
+  other's sessions; each now has its own folder (`<directory>/v5/<identity>/`), and `--session_directory_mib` bounds
+  each folder, no longer the whole directory. On the TP splits the settings that choose a prompt's chunks (one slot or
+  several, the step of the fit ladder) choose the folder too, so a changed start may find none of its saved sessions.
+  Sessions saved by earlier releases are neither loaded nor deleted: remove `<directory>/v4/*.snapshot` by hand.
+- **One failed request no longer stops the server.** An error that concerns one command ends that command; the server
+  refuses further requests only when a card or the engine itself failed, and `/health` then always says so.
+- **Saved sessions are kept** when a server cannot use them: longer than its context, or not read or loaded for want of
+  memory or descriptors or after a card's or a drive's error. Of the files it cannot use it deletes only damaged ones;
+  the size bound still removes the least recently used.
+- The elastic session pool keeps one whole context backable on every card, leaves the step graphs their room by rows and
+  context, and its 503 says whether the prompt or `max_tokens` is too long.
+### Faster in v0.0.15-beta
+- **PP5 decodes beside a prompt** (`--decode_lane=2`, now PP5's default). The decoders' steps run on a second queue of
+  each card and pass other sessions' prompt chunks. On the pipeline splits alone (PP5, PP5_A4NX); the TP splits refuse
+  the option. On PP5's default start, beside one cold prompt of 53,862 tokens, one decoder runs at 72.3 tok/s
+  (v0.0.14-beta 8.0) and three at 188.4 together (35.6); the longest pause a decoder sees is 41 ms (782), and 79 ms
+  beside three (635). The prompt is read at 3,697 tok/s beside one decoder (3,147) and at 3,050 beside three (2,974).
+  The texts are the same; 0 turns it off. Many prompts that arrive together wait longer for their first tokens, because
+  decode steps pass them. 31 short prompts sent at once on a 64K serve, one run each, v0.0.14-beta in brackets: 31
+  different ones, new to the server, 3.55 s in the median (2.79), at 322 tok/s in all (309); the same 31 sent again 0.16
+  s (0.11); 31 copies of one prompt sent again 0.08 s (0.05), at 846 tok/s in all (808).
+- **PP5 drafts for checkpoint 1214**: seven positions for greedy requests and five for requests with a temperature, the
+  depth chosen by the expected tokens a second, from 1214's own acceptance counts (`--draft_block=7`,
+  `--draft_sampled_block=5`, `--draft_policy=2`). Against v0.0.14-beta's draft settings in the same build, 48 prompts of
+  six kinds, the reading of the prompts included: one stream 130.3 -> 135.4 tok/s at T=0 and 123.2 -> 125.1 at T=1; six
+  streams at T=1 317.4 -> 319.4, and with `--concurrency=multiple` 337.5 -> 349.1 at T=0 and 312.8 -> 323.4 at T=1.
+  Every text is the same. Decode speed after the first token by kind, one stream at T=0, eight prompts each: structured
+  213.9 -> 238.5, tool calls 199.8 -> 221.4, code 168.2 -> 177.3, math 169.1 -> 175.8, chat 114.5 -> 117.9, multilingual
+  120.5 -> 123.2. Some requests lose. At T=1 one stream of tool calls goes from 195.3 to 194.0; with six streams math
+  goes from 439.9 to 420.1, code from 443.6 to 431.4, structured from 675.1 to 662.6 and tool calls from 672.1 to 664.3,
+  while chat and multilingual gain. At T=0 single prompts can lose: the README's structured prompt goes from 248.8 to
+  236.1 tok/s and its code prompt from 182.8 to 171.8. The default goes by split, so PP5 takes this draft with
+  checkpoint 1017 too, where it was not measured.
+  `--draft_block=5 --draft_positions=5 --draft_policy=1 --draft_session_acceptance=6` gives v0.0.14-beta's draft back.
+- **TP4_FITQ at 1M reads prompts in 2,048-row chunks** (where a start does not fit, as at 1M, the fit ladder first tries
+  `--exl3_expert_rotation=3`, which levels the cards' weights; `--tp_compact_scratch=1` is now TP4_FITQ's default).
+  First token of a cold 50K prompt with the hybrid map 17.4 -> 13.3 s, with K3 17.3 -> 13.5 s. Decoding changes little
+  but for code on the hybrid map, whose new text accepts fewer drafts: structured / code / prose 387.1 / 371.9 / 186.7
+  -> 387.3 / 330.1 / 188.1 tok/s; in one development build a step takes 15.9 ms with both settings. The rotation adds
+  the cards' parts in another order, so texts may differ from v0.0.14-beta's. Quality on golden 435 is level (KL
+  0.018484 against 0.018528 on the hybrid, 0.020474 against 0.020575 on K3). On prompts of 2,049 to 27,901 tokens (6,751
+  positions) KL is 0.041508 against 0.040891 on the hybrid, with 7 confident flips against 3, and 0.048378 against
+  0.048522 on K3, 7 against 8; the same prompts at even lengths (2,050 to 27,900 tokens, 6,853 positions) give 0.040059
+  with 6 flips and 0.047032 with 9. `--exl3_expert_rotation=0 --wide_rows=512` gives v0.0.14-beta's rotation and chunks.
+- **The TP4 splits of a map decode beside a prompt by time** (`--prefill_decode_share=20`): as many decode rounds follow
+  a prompt's chunk as take 20 % of the time, so the prompt is read more slowly. K3 map, four sessions of 1M in an
+  elastic pool, beside a cold 54K prompt: one stream goes from 3.7 to 23.1 tok/s and the prompt from 3,534 to 2,976.
+  Hybrid map, a BATCH serve of the same sessions: one stream from 7.7 to 25.3 tok/s, the prompt from 3,102 to 2,698.
+  Default for BATCH serves and for thin serves of several sessions, also on TP4_EXL3 and TP4_A4NX, where it runs the
+  same code and was not measured; a start with one session, as the default at 1M, has no second stream. 0 reads prompts
+  fastest.
+### New in v0.0.15-beta
+- **`--safetensors_dir=FOLDER`** serves the original weights from the published Hugging Face folder as it is: they are
+  neither converted nor copied. The one other file needed is `tokenizer.bin`, made from the folder's `tokenizer.json` in
+  seconds. 1214's 15,794 extents are the pack's, byte for byte; every golden 54 logit is equal. Ready at 1M on PP5 in
+  54.7 s, 52.6 from the pack. [MODEL_FILES.md](docs/models/deepseek_v41_flash/MODEL_FILES.md) lists the files. Its
+  Engram tables (about 203 GB) must fit in host RAM: on the reference machine PP5's start asks for about 227 GB of free
+  memory and refuses with less; a pack can still leave them on disk.
+- **Session files with digests**: a damaged file is deleted and the prompt computed. A saved 119,813-token prompt, sent
+  again after its slot went to another session, has its first token after 0.109 s on PP5 and 0.149 s on TP4_FITQ's
+  hybrid map (0.211 and 0.231 with the former loader).
+- **JSON answers held to a schema** (`response_format`: `json_object` or `json_schema`; `text.format` in Responses). The
+  server checks every token drawn and draws another from the same logits where one would leave the format, so an answer
+  that fits by itself is token for token the one drawn from the same prompt without it. `json_schema` also writes the
+  schema into the system message; `json_object` adds nothing, so say "JSON" in the prompt. On the release executable 480
+  of 480 test answers fit on PP5 (400 by schema, 80 any object) and 200 of 200 by schema on TP4_FITQ's K3 map, at T=0
+  and 1, with and without reasoning. The speed is the same (PP5 235.7 / 237.6 tok/s without the format, 236.1 / 236.6
+  with it), and the other sessions' texts do not change because of it. Refused with 400: beside tools, for a schema
+  keyword the server does not read ([USAGE.md](docs/USAGE.md) lists those it reads), and on servers with `--batch_rows`,
+  `--head_screen=1` or `--original_head_offload=1`. An answer that cannot be kept to its format ends with the code
+  `response_format_unmet`. A token drawn again takes at most about 0.12 s, whatever the schema.
+- **`--session_pool_growth=N`** (off by default; with `--session_pool=elastic`, on the TP splits alone) reserves a
+  request's prompt and N tokens instead of its whole limit, and pauses the youngest session in host memory when the pool
+  runs out.
+- **`--attention_pool_fp4=1`** now also on the TP4 splits of a map: 1,532 MiB a card for a session of 1M in place of
+  3,372. Off by default: it is lossy, and on TP4_FITQ one session decodes structured / code / prose at 331.5 / 278.1 /
+  133.0 tok/s with it and 339.8 / 299.9 / 145.2 without.
+- **64 requests wait by default** (16 before), and without a key file one user may fill the queue.
+- The TP4 map splits take any four class-80 cards without `--card_order`.
+- TP4_FITQ also loads maps whose gate and up inputs are coded with a rotation of 1,024. The map chooses it; there is no
+  option.
+- `--session_pool=elastic --session_slots=max` now takes BATCH also where more than 8 sessions fit (thin steps before).
+- Startup names the checkpoint of a pack it knows, and `/v1/anemone/stats` counts the pool's pauses and the tokens drawn
+  again.
+- **`--draft_round_steps=2`** (off by default, PP5) cuts a lone session's round into two steps that follow each other
+  through the cards. One stream 137.2 -> 141.1 tok/s at T=0 and 128.3 -> 131.9 at T=1 (18 prompts); two streams lose,
+  224.7 -> 218.0 and 210.8 -> 203.0; six stay level, 342.6 -> 341.2 and 320.7 -> 320.3. Every text is the same.
+- Off by default and not yet measured in a live serve: `--draft_quantized_head` and `--head_screen`. With the second,
+  five sessions of 1M fit on PP5 in place of six.
+- Tools: `session_isolation_check.py` checks on a running server that sessions stay apart; the long golden sets long54
+  and long54even.
+### Measured on checkpoint 1214
+On the reference machine on 20 December 2026, on the release executable, through the same client and prompts as
+v0.0.14-beta's measurements, T=0, thinking off; v0.0.14-beta's release executable in brackets. The README has every
+column and the exact settings.
+
+| Original PP5 on 1214 | v0.0.15-beta (v0.0.14-beta) |
+| --- | ---: |
+| One stream at 1M, structured / code / prose (tok/s) | 236.1 / 171.8 / 126.1 (248.8 / 182.8 / 120.7) |
+| Six streams at 1M, all: structured / code / prose (tok/s) | 783.7 / 489.9 / 408.7 (828.4 / 488.4 / 394.0) |
+| Fraser at 1M, one stream; six streams, all (tok/s) | 184.0 (171.9); 458.0 (438.4) |
+| Cold 50K prompt: first token (s) | 11.73 (11.83) |
+| 64K sessions, 31 streams, all: structured / code / prose (tok/s; v0.0.14-beta on its published layout-L4 command) | 798.4 / 481.6 / 402.4 (831.4 / 517.0 / 391.1) |
+| 1M fill (1,046,528 tokens): first token (s) | 286.1 (285.8) |
+| Decode after the 1M fill (tok/s) | 90.5 (89.9) |
+| Four 1M prompts at once: prefill together; decode in all (tok/s) | 3,659; 134.5 (3,681; 131.9 in v0.0.14-beta's release check, 15 December, executable `ec753bc6` with its code) |
+| Fraser at 512K, 10 random nonces: decode, median (tok/s) | 185.8 (174.5) |
+
+| TP4_FITQ on 1214 | Hybrid map | K3 map |
+| --- | ---: | ---: |
+| One stream at 1M, structured / code / prose (tok/s) | 387.3 / 330.1 / 188.1 (387.1 / 371.9 / 186.7) | 404.3 / 344.5 / 211.1 (403.9 / 344.3 / 211.9) |
+| One stream at 1M, Fraser (tok/s) | 273.2 (285.3) | 286.3 (289.2) |
+| Cold 50K prompt: first token (s) | 13.3 (17.4) | 13.5 (17.3) |
+| Cold 128K prompt: first token (s); decode after it (tok/s) | 33.4; 131.0 (43.4; 121.4) | 33.8; 120.8 (43.3; 127.1) |
+| Two sessions of 1M, all: structured / code / prose (tok/s) | 387.7 / 280.1 / 186.2 (refused) | 401.6 / 301.2 / 199.7 (refused) |
+| Most 64K sessions | 8 (6) | 8 (7) |
+| Most 64K sessions, all: structured / code / prose (tok/s) | 1,016.1 / 799.5 / 544.7 (816.4 / 637.8 / 452.8) | 1,056.5 / 835.3 / 605.9 (948.1 / 764.4 / 533.3) |
+| Most 64K sessions, all: Fraser (tok/s) | 421.1 (393.1) | 434.7 (408.6) |
+
+- **Two TP4_FITQ sessions of 1M** share the cards: together they decode about as much as one alone (the thin steps at 1M
+  take one session each), so each runs at about half the speed.
+- **The gates** (layout L4, production's command; v0.0.15-beta without its `--draft_block=5 --draft_positions=5`, so
+  each release with its own draft settings): T=0 and seeded T=1 texts equal v0.0.14-beta's, 8 of 8 each (4 of 4 at four
+  streams), and so do the 1M prompt's T=0 text and Fraser's fixed-nonce T=0 text. Fraser at 512K takes 4.92 tokens a
+  step (4.51).
+### Limits of v0.0.15-beta
+- The TP splits serve no images. Use PP5 for images.
+- TP4_FITQ and TP4_A4NX at T=0: a prompt that goes on from kept tokens may give another text than the same prompt read
+  cold. It depends on how the kept tokens were read, in thin steps or in a chunk, not on the words that followed them.
+  `--prefix_reuse=0` reads every prompt cold; it cannot be used with `--session_directory`.
+- With thin steps (the default at 1M) a logit on the TP4 splits of a map can differ in its last bits between a step of
+  one row and a step of more rows, by up to 4 millionths of its size (0.0008 measured), so with the draft and with the
+  load; a near tie may then give another token. v0.0.14-beta does the same. `--tp_head_mma=0` gives the same bits at
+  every width and beside other requests (one stream 202.6 tok/s against 206.1, one run each). BATCH serves always take
+  the same head.
+- TP4_FITQ's fit ladder also starts three sessions of 512K on the K3 map, with as little as 10 MiB left on one card.
+  Three streams ran there without a fault; `--session_slots=2` leaves more room.
+- TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX stay unqualified on 1214. The TP4_EXL3 and TP4_A4NX part of the long-prompt
+  fix is shown by the shared code and its card test, not by a run on a map of those splits.
+- `--safetensors_dir` is read without digests of its own; startup prints the digests of the pack the folder converts to.
+### Release check of v0.0.15-beta
+The release executable (SHA-256 `7030b8b1c83a159b5e78862db660f0b6d702442bcaa2a32a861b419b868b361b`, source
+`9806971d17e8cf96a94d101b3e4658ac93dd3ce1`, which prints `Anemone v0.0.15-beta`) was built on the reference machine on
+20 December 2026 (`make -j32 release` in a clean export of that source, `env -i`, no visible GPU). The commits after
+that source change only documentation.
+- **CPU:** every part of `make check` passed at the release source (`env -i`, `HOME` an empty folder, no
+  visible GPU): 208 of 208 host programs in each of the release, debug, thread and profile builds; 1,002 header
+  compilations; 133 CUDA modules; the lints and 17 of 17 python test programs. The server-profile parser check passed 7
+  of 7 on the release executable.
+- **GPU, on the release executable:** PP5's 1M gates against v0.0.14-beta in the same lease (four 1M prompts at once on
+  the release executable alone; 6 sessions of 1M ready in 54 s); the README's speed tables; PP5's logits on golden 54
+  equal to v0.0.14-beta's in every bit; both TP4_FITQ maps at the default 1M start, with the logits of the executable
+  that was scored; 680 of 680 answers held to a JSON format.
+- **GPU, on development executables whose changes are all in the release:** the long-prompt fix against the serial
+  reference (18 of 18 captures), golden 435, long54 and long54even, the decode share and the draft settings.
+  VALIDATION.md names each.
+
 ## v0.0.14-beta
 
 Anemone v0.0.14-beta serves checkpoint
@@ -9,7 +198,7 @@ Anemone v0.0.14-beta serves checkpoint
 architecture, file names and tokenizer tables; its weights and encoder differ. TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX
 are unqualified on 1214: TP4_PRO would load the 1214 pack (PP5's two files) but has no 1214 gate or measurement, and no
 EXL3 or A4NX map of 1214 exists. The identity baseline is checkpoint 1214's: the 1214 release54 golden,
-made on the exact PP5 route by v0.0.13-beta's release executable, which v0.0.14-beta must give byte for byte (PENDING).
+made on the exact PP5 route by v0.0.13-beta's release executable, which v0.0.14-beta gives byte for byte (54 of 54, run the day of the release).
 On 1214, PP5's T=0 and seeded T=1 texts equal v0.0.13-beta's, 8 of 8 each, and one stream decodes structured / code /
 prose at 250.3 / 183.3 / 121.1 tok/s (250.5 / 183.6 / 121.2 on v0.0.13-beta's executable). Checkpoint 1017 serves as
 before on every split.
@@ -40,7 +229,7 @@ before on every split.
   `golden_capture_score.py` pools both over a capture and adds the KL's distribution over every position
   (`kl_golden_candidate_distribution`, or `kl_top_k_tail_distribution` with `--compact`). The earlier fields are
   unchanged. The 1214 quality table (KL mean/p99, NLL, ΔNLL, perplexity, top-1, top-5 and confident flips for the PP5
-  exact control, PP5 balanced and TP4_FITQ) is in GOLDEN_METRICS.md: PENDING.
+  exact control, PP5 balanced and TP4_FITQ) came after the release: GOLDEN_METRICS.md.
 - **Front-end golden format 2.** A template golden of format 2 holds 1214's `tokenize_prompt` span IDs, which the
   template's span IDs must equal on every prompt; `make_front_end_golden.py` takes either encoder (1017's git blob
   3c7c357d, format 1; 1214's 0aad4176, format 2) and adds `tokenize_prompt`'s test conversations and each grounding
@@ -57,7 +246,7 @@ before on every split.
   and `tokenizer.bin` is the same bytes; it is not made again on 1214 (`make_image_chat_golden.py` would run the
   checkpoint's `image_processor.py`).
 - **Docs.** Every measurement in the manuals is labelled as checkpoint 1017's where it is; the 1214 values are below or
-  PENDING.
+  in GOLDEN_METRICS.md.
 - **The version.** `--version` prints `Anemone v0.0.14-beta`.
 ### Measured on checkpoint 1214
 On the reference machine, through the same client, prompts and settings as v0.0.13-beta's measurements (T=0, thinking
@@ -89,8 +278,8 @@ to about 20 % between runs.
 - **Smoke:** the `original_1214` profile on 14 December 2026, 12 of 12 requests (text, Engram, thinking, tool calls, an
   image, drafted prose, code and JSON), every answer v0.0.13-beta's (the tool-call IDs aside); TP4_FITQ on the published
   1214 hybrid map, 11 of 11 text requests on both executables.
-- **PENDING (1214):** the release54 golden identity on exact PP5 and the 1214 quality scores of PP5 balanced and
-  TP4_FITQ (GOLDEN_METRICS.md), the live request matrix L1-L7, TP4_FITQ's speeds.
+- **After the release (1214):** the release54 golden identity on exact PP5 (54 of 54), the quality scores of PP5 balanced
+  and TP4_FITQ (GOLDEN_METRICS.md) and TP4_FITQ's speeds (README.md).
 ### Limits of v0.0.14-beta
 - The TP splits serve no images: their programs run without vision, and an image request gets HTTP 500, as on
   v0.0.13-beta (a 4xx refusal is a v0.0.15 item). Use PP5 for images.

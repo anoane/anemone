@@ -89,7 +89,7 @@ def hybrid_checkpoint(folder, config_text, storage_bits, markers=None, tile_word
                 tensors = [('trellis', 'I16', tiles, bytes(2 * tiles[0] * tiles[1] * tiles[2])),
                            ('suh', 'F16', [inputs], HALF_ONE * inputs), ('svh', 'F16', [outputs], HALF_ONE * outputs),
                            (marker, 'I32', [], struct.pack('<I', MUL1_MULTIPLIER))]
-                if marker == 'fitq' and row_scales:
+                if marker.startswith('fitq') and row_scales:
                     tensors.append(('srow', 'F32', [outputs], struct.pack('<f', 0.25) * outputs))
                 for suffix, dtype, shape, data in tensors:
                     entries[prefix + '.' + suffix] = {'dtype': dtype, 'shape': shape,
@@ -323,7 +323,7 @@ class VirtualPackTest(unittest.TestCase):
         self.assertFalse(output.exists() or output.with_name(output.name + '.descriptor.json').exists())
 
     def test_a4nx_refusals(self):
-        self.refused('q4n', 'one of mul1, a4nx, q4nx, fitq is supported', '--exl3-source', SOURCE,
+        self.refused('q4n', 'one of mul1, a4nx, q4nx, fitq, fitq_h1024 is supported', '--exl3-source', SOURCE,
                      markers=self.a4nx_markers('q4n', layers=(0,)))
         self.refused('k4', 'a4nx K=4 is not supported', '--exl3-source', SOURCE, markers=self.a4nx_markers(),
                      tile_words={0: 64, 1: 40})
@@ -353,6 +353,24 @@ class VirtualPackTest(unittest.TestCase):
                              ROW_SCALE_BYTES * outputs)
         self.refused('fitq_no_row_scales', "srow", '--exl3-source', SOURCE, markers=self.a4nx_markers('fitq'),
                      row_scales=False)
+
+    def test_fitq_wide_rotation(self):
+        """FITQ's rot_in 1024 gate and up matrices (fitq_h1024) beside H128 down ones (fitq)"""
+        words = {kind: 'fitq' if inputs < outputs else 'fitq_h1024' for kind, outputs, inputs in KINDS}
+        markers = {prefix: words[prefix.rsplit('.', 1)[1]] for prefix in self.a4nx_markers('fitq')}
+        done, output = self.build('wide', '--exl3-source', SOURCE, checkpoint='wide', markers=markers)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        descriptor = json.loads(output.with_name(output.name + '.descriptor.json').read_text())
+        self.assertEqual(descriptor['codebooks'], {str(layer): words for layer in range(LAYERS)})
+        manifest = output.read_bytes()
+        tables = manifest[manifest.index(b'ANEMONE\0'):]
+        extent_count, unit_count, tensor_count = pack.HEADER_RECORD.unpack_from(tables, 0)[7:10]
+        records = [pack.TENSOR_RECORD.unpack_from(tables, BLOCK + extent_count * 32 + unit_count * 8 + index * 64)
+                   for index in range(tensor_count)]
+        self.assertEqual({record[7] < record[8] for record in records if record[TENSOR_FORMAT_FIELD] == FITQ_FORMAT},
+                         {False})
+        self.assertEqual({record[7] < record[8] for record in records
+                          if record[TENSOR_FORMAT_FIELD] == FITQ_FORMAT + 1}, {True})
 
     def test_fitq_native_pack(self):
         head = pack.HEADER_RECORD.unpack_from((self.folder / 'original.anemone').read_bytes(), 0)

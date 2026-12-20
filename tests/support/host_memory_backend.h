@@ -83,6 +83,9 @@
 #include <stdint.h>
 
 #include "engine/backend/backend_seam.h"
+
+/* The card a lane (lane_open) of card is to a stand-in, the work log and the setters below. */
+#define TEST_HOST_MEMORY_BACKEND_LANE(card) (BACKEND_MAXIMUM_CARDS + (card))
 #include "common/status.h"
 
 #define TEST_HOST_MEMORY_BACKEND_WAIT_SLICE_NANOSECONDS 50000

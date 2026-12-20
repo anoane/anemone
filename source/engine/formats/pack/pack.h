@@ -48,7 +48,8 @@
  *     Any other failure keeps its own status (input or output, memory, an invalid argument): a reader that
  *     reports no copy or more than STORAGE_MAXIMUM_COPIES, or holds less than one block, is an invalid
  *     argument.
- *   - A pack is immutable once open, reads nothing after open, and may be used from any thread. Its accessors
+ *   - A pack is immutable once open but for the digests its reader does not state (pack_extents_to_learn), reads
+ *     nothing after open, and may be used from any thread. Its accessors
  *     return pointers into memory the pack owns, valid until pack_close, which accepts NULL.
  * Limits: this file is read on a little-endian host only (the build refuses another).
  */
@@ -179,6 +180,16 @@ const struct pack_extent *pack_extents_of(const struct pack_record *pack);
 const struct pack_unit_record_2 *pack_units_of(const struct pack_record *pack);
 const struct pack_tensor *pack_tensors_of(const struct pack_record *pack);
 const char *pack_name_bytes_of(const struct pack_record *pack);
+
+/* A pack whose reader states no digests (storage_description.lacks_digests). Its extent records, for the one reader
+ * that sets an extent's digest, while it is 0, from the first delivery of each of its blocks and before it returns the
+ * last (storage_snapshot_learn): whoever compares an extent does so once all of it has arrived, as with a stated one,
+ * and then holds what a card or the host keeps against what was read. NULL for any other pack. */
+struct pack_extent *pack_extents_to_learn(struct pack_record *pack);
+/* Once every read of a load has ended: with each extent's digest known, the tables' and the header's become the
+ * converted pack's and the result is true; false leaves the provisional ones (a part was not read). True for a pack
+ * that stated its digests. */
+bool pack_digests_seal(struct pack_record *pack);
 
 /* First users: the model, which looks its tensors up once at load, and the tests. The index of the tensor of that
  * name, by binary search, or PACK_NOT_FOUND (also for a NULL pack or name). */

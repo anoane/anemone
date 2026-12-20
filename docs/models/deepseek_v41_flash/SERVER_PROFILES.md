@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.14-beta
+# Server profiles for Anemone v0.0.15-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,7 +9,7 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `a424ceec35883a3ca7b8998adfc56c79c5fe22dc` (v0.0.14-beta):
+real axis resolver and argument parser at source `9806971d17e8cf96a94d101b3e4658ac93dd3ce1` (v0.0.15-beta):
 7 of 7 passed (the five arrays without data paths, and the two 1214 arrays of their section with the folder missing;
 the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
 8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
@@ -39,7 +39,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.14-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.15-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -87,7 +87,7 @@ service installation or privileged `/opt` copy is required by this example.
 | Original balanced | Original PP5, native PRO, THIN rows 8, DSpark and wide prefill. | Uses `--numerics=exact` but does **not** select strict `--exactness=exact`. Native PRO output depends on its assigned layers. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
 | EXL3 balanced | Four-CMP TP4, BF16 wire, TC-MoE/head/trunk, DSpark and BATCH menu. | A separate weight family. Its shipped-default concurrent mixed identity gate failed; mixed rates are withheld. The separate guard below has narrower positive evidence. |
 | TP4_A4NX balanced | GPU split TP4_A4NX's own defaults: TP4_EXL3's engine on an A4NX map, I8X2 decode operands, relaxed numerics; at 8 sessions it reruns once to BATCH. | Opt-in and lossy against the 2.9 bpw map (golden 435 with FP16 operands: top-1 93.89 %, PPL 1.0996x of exact); no exact recipe. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
-| 1214 balanced (PP5, TP4_FITQ) | Checkpoint 1214 on each split's all-balanced row from `--model_dir` (new in v0.0.14-beta). | PP5: 6 sessions of 1M, its speeds in the README; TP4_FITQ's session count, speeds and the 1214 quality PENDING; TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214. |
+| 1214 balanced (PP5, TP4_FITQ) | Checkpoint 1214 on each split's all-balanced row from `--model_dir` (new in v0.0.14-beta). | PP5: 6 sessions of 1M, its speeds in the README; TP4_FITQ: 1 session of 1M by default, 2 with `--session_slots=2` since v0.0.15-beta, its speeds and both splits' quality in the README; TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214. |
 
 These names describe the recorded explicit launch recipes. The two balanced
 commands do not select a four-axis tuple. There is no `--profile=NAME` switch; an
@@ -149,11 +149,12 @@ strict official-reference profile.
 the omitted PP5 ordinary pipeline resolves to 5 for this multi-slot recipe.
 `step_graphs=1` explicitly enables CUDA graph replay; raw default is 0.
 `speculative=2` and its agreeing `draft=dspark` alias select checkpoint DSpark,
-with block capacity and maximum proposals both 5 (the route's) and session
-acceptance 6 (the base's draft since 1 Dec 2026: the 30 Nov draft set's block 7
-cost structured donor decode 7-9 %, while acceptance 6 on block 5 measured at or
-above v0.0.8-alpha on every donor and 1M decode cell; block 7 stays an explicit
-option). The omitted draft policy resolves to cost policy 1.
+with block capacity and maximum proposals both 7, the rate policy
+(`draft_policy=2`) and the round costs measured on the served model: the base's
+draft since v0.0.15, with checkpoint 1214's acceptance at every position
+(one stream 155.8 -> 164.3 tok/s at T=0, 137.9 -> 139.1 at T=1, every text
+identical). The former draft stays an explicit option: `--draft_block=5
+--draft_positions=5 --draft_policy=1 --draft_session_acceptance=6`.
 `pipeline_order=diagonal` and `pipeline_arrival=front` are the pipeline's
 v0.0.9-beta schedule (a card queues the ready visit of the least diagonal, and a
 front step's hand-off counts as sent once its copies arrived); side copies and
@@ -161,6 +162,9 @@ retirement by mark stay at their raw defaults, off and drain.
 `prefill_prompt_chunks=1` keeps runnable prompt chunks out of the decode steps,
 so a short prompt that arrives during a long prefill starts within seconds; the
 long prompt shares the turns (v0.0.9-beta; 0 mixes them).
+`decode_lane=2` runs the decoders' steps on a second queue of each card, so that
+they pass the chunks of other sessions' prompts, at most two of them in flight
+while a prompt is read (v0.0.15; 0 keeps the cards' one queue).
 `card_memory_kept_free_mib=0` adds no placement reserve;
 the full memory plan must still fit. The remaining capacity, endpoint and
 sampling flags have the same meanings as above, with eight slots and 65,536
@@ -184,12 +188,17 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --step_graphs=1 \
   --speculative=2 \
   --draft=dspark \
-  --draft_block=5 \
-  --draft_positions=5 \
-  --draft_session_acceptance=6 \
+  --draft_block=7 \
+  --draft_positions=7 \
+  --draft_sampled_block=5 \
+  --draft_policy=2 \
+  --draft_base_us=14430 \
+  --draft_tail_us=1600 \
+  --draft_row_us=1450 \
   --pipeline_order=diagonal \
   --pipeline_arrival=front \
   --prefill_prompt_chunks=1 \
+  --decode_lane=2 \
   --card_memory_kept_free_mib=0 \
   --reasoning_effort=0 \
   --context_tokens=65536 \
@@ -322,12 +331,12 @@ measurement, and no EXL3 or A4NX map of 1214 exists. The two arrays passed the p
 executable (SHA-256 `54a8abaf…`) and of the v0.0.14-beta release executable (SHA-256 `764ccbe3…`) with the folder
 missing: each resolved its split's all-balanced row and stopped at the folder's resolution, before any file, card or
 socket. `original_1214` served the 12 smoke requests (text, Engram, thinking, tool calls, an image, drafted prose, code
-and JSON) on 14 December 2026 on the executable `ec753bc6`, whose code is the release's (it differs from the release
-executable only in its GNU build ID and the two version digits, 22 bytes): 12 of 12 passed, 6 sessions of 1M, ready in
-53.4 s with the page cache warm, every answer the v0.0.13-beta executable's (the tool-call IDs aside, which carry the
-server's start time). TP4_FITQ on the published 1214 hybrid map answered the 11 text requests of the same set on both
-executables (15 December 2026); an image request gets HTTP 500 there, as on every TP split (RELEASE_NOTES.md, Limits of
-v0.0.14-beta). Speeds: README.md; PENDING: the FITQ map's quality.
+and JSON) on 14 December 2026 on the executable `ec753bc6`, whose code is v0.0.14-beta's (it differs from v0.0.14-beta's
+release executable `764ccbe3` only in its GNU build ID and the two version digits, 22 bytes): 12 of 12 passed, 6
+sessions of 1M, ready in 53.4 s with the page cache warm, every answer the v0.0.13-beta executable's (the tool-call IDs
+aside, which carry the server's start time). TP4_FITQ on the published 1214 hybrid map answered the 11 text requests of
+the same set on both executables (15 December 2026); an image request is refused there, as on every TP split: with 400
+`images_not_supported` since v0.0.15-beta, with HTTP 500 before. Speeds and quality: README.md.
 
 ```sh
 CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
@@ -403,10 +412,10 @@ concurrency=multiple runs BATCH on serve up to `--session_slots=8` (max: the fit
 `concurrency=multiple: ...; BATCH serves at most 8` (exactly 8 from 9 Nov to 2 Dec 2026). Since 2 Dec 2026 a
 concurrency=balanced TP4_EXL3 serve whose thin fit resolves at most 8 sessions reruns once with that BATCH set, which serves as many as it fits where that is at least the thin count and 2 (USAGE.md). The interim it replaces (stage 2: TP4_PRO and TP4_EXL3 balanced repeated their
 single set, one slot) stays the comparison arm of the stage 3 GPU confirmation (9 Nov 2026: each balanced serve booted
-at its session count, a 1M fill a slot, C1 to CN against the interim and against `--axes=off`). The recipes leave the
-draft block, depth, policy and session acceptance (and TP4_PRO's rows) to category=code (depth 7) and focus=decode (arm
-1; on TP4_PRO with 6 rows). PP5's concurrency=single is `--rows=6` (r7c g3): single/decode without `--placement` runs
-the PP5 base at 6 rows with arm 1, and the fastest original single-user decode is `--placement=tp4_pro`.
+at its session count, a 1M fill a slot, C1 to CN against the interim and against `--axes=off`). On TP4_PRO the
+recipe leaves the draft block, depth, policy, session acceptance and rows to category=code (depth 7) and focus=decode
+(arm 1 with 6 rows). On PP5 every row but the exact reference takes the base's draft (block 7 by the rate policy, since
+v0.0.15, block 5 for a request with a temperature) on 8 rows, and focus=decode adds its layout.
 
 On TP4_PRO and TP4_EXL3, selectable non-lossy balanced tuples also accept
 `--exactness=fast` with exactly the same low-level settings and evidence
@@ -546,14 +555,15 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
   resolved parser configuration; runtime auto-selection and actual memory fit
   remain startup checks. Do not treat an inactive value as a kernel invocation.
   The per-user queue's stored zero is an omitted-value sentinel: `server.c`
-  resolves it to half the global queue, at least one (8 for queue depth 16 here).
+  resolves it to half the global queue, at least one, and to the whole queue
+  without a key file (32 or 64 for queue depth 64 here).
 
 ### Loader and turbo replicas
 
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
 | [--card_order](../../USAGE.md#knob-card_order): 0..15; comma list, at most16. Choose backend card ordinals in stage-fill order. | auto | 0,1,3,4,2 | 0,1,3,4,2 | auto |
-| [--reader_threads_per_copy](../../USAGE.md#knob-reader_threads_per_copy) `C`: 1..16. Allocate this many asynchronous readers per pack copy. | 4 | 4 | 4 | 4 |
+| [--reader_threads_per_copy](../../USAGE.md#knob-reader_threads_per_copy) `C`: 1..16. Allocate this many asynchronous readers per pack copy (a safetensors folder: 16 by default). | 4 | 4 | 4 | 4 |
 | [--tp_load_threads](../../USAGE.md#knob-tp_load_threads): 0..64. Load TP card weights concurrently; zero keeps the serial loader. | 32 | 32 (I) | 32 (I) | 32 |
 | [--turbo_load](../../USAGE.md#knob-turbo_load): 0..1. Discover and read receipted replicas beside the given copies, on drives holding none of them; 0: exactly the given copies. | 1 | 1 | 1 | 1 |
 | [--map_reads](../../USAGE.md#knob-map_reads): 0 buffered;1 drop;2 direct;3 direct+drop;4 auto. Choose buffered/direct EXL3-map reads and page-cache eviction policy. | 4 auto | 4 auto (I) | 4 auto (I) | 4 auto |
@@ -602,7 +612,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--exl3_wide_entry](SERVING.md#knob-exl3_wide_entry): 0..1. Run each chunk's EXL3 experts once over the full chunk. | 1 | 1 (I) | 1 (I) | 1 |
 | [--exl3_tc_moe](SERVING.md#knob-exl3_tc_moe): 0..1. Use GNmac-style tensor-core EXL3 routed MoE products. | 0 | 0 (I) | 0 (I) | 1 |
 | [--exl3_tc_product_blocks](SERVING.md#knob-exl3_tc_product_blocks): 0..592. Override the two EXL3 TC-MoE product grids in THIN/BATCH programs. | 0 | 0 (I) | 0 (I) | 0 |
-| [--exl3_expert_rotation](SERVING.md#knob-exl3_expert_rotation): 0 fixed chunks;1 four-way rotation;2 three-way rotation. Rotate per-expert TC chunks across four ranks or three non-head ranks. | 0 | 0 (I) | 0 (I) | 0 |
+| [--exl3_expert_rotation](SERVING.md#knob-exl3_expert_rotation): 0 fixed chunks;1 four-way rotation;2 three-way rotation;3 three-way rotation by layer. Rotate the routed experts' TC chunks across four ranks or three non-head ranks, per expert (1, 2) or per layer (3). | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_router_mma](SERVING.md#knob-tp_router_mma): 0 dense;1 BATCH router MMA;2 also prefill routers. Use split-K tensor-core BATCH router products (two alternate modes). | 0 | 0 (I) | 0 (I) | 0 |
 | [--exl3_tcp_two_blocks](SERVING.md#knob-exl3_tcp_two_blocks): 0..1. Launch prefill TC MoE products at two blocks per multiprocessor. | 1 | 1 (I) | 1 (I) | 1 |
 
@@ -698,6 +708,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--tp_launch_trims](SERVING.md#knob-tp_launch_trims): 0..1. Remove redundant ring-input copies and wo_b quantization launches. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_full_split_overlap](SERVING.md#knob-tp_full_split_overlap): 0 inherit;1..7 as tp_split_overlap. Override full-program split overlap; zero inherits tp_split_overlap. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_replicated_embedding](SERVING.md#knob-tp_replicated_embedding): 0..1. Embed input rows on every rank instead of handing off rank zero. | 1 | 1 (I) | 1 (I) | 1 |
+| [--tp_compact_scratch](SERVING.md#knob-tp_compact_scratch): 0..1. Share a TP card's chunk scratch between launches that never need it at once: the prefill and tail expert workspaces over the attention core's arrays, the chunk's exchange regions one slot of BF16 inboxes. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_ring_column_owners](SERVING.md#knob-tp_ring_column_owners): 0..1. Assign BF16 ring ownership by column quarter for batch-independent addition order. | 1 | 1 (I) | 1 (I) | 1 |
 | [--step_graphs](../../USAGE.md#knob-step_graphs): 0..1. Capture/replay prepared CUDA step graphs instead of eager launches. | 0 | 1 (R) | 1 | 1 |
 | [--pipeline_steps](../../USAGE.md#knob-pipeline_steps): 1..8. Bound ordinary step pipeline depth. | 1 | 1 | 5 | 1 |
@@ -764,8 +775,8 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
-| [--queue_depth](../../USAGE.md#knob-queue_depth): 1..64. Bound all waiting server requests. | 16 | 16 | 16 | 16 |
-| [--user_queue_depth](../../USAGE.md#knob-user_queue_depth): 1..64. Bound waiting requests per API user. | 0 auto → 8 | 0 auto → 8 | 0 auto → 8 | 0 auto → 8 |
+| [--queue_depth](../../USAGE.md#knob-queue_depth): 1..64. Bound all waiting server requests. | 64 | 64 | 64 | 64 |
+| [--user_queue_depth](../../USAGE.md#knob-user_queue_depth): 1..64. Bound waiting requests per API user. | 0 auto → 32 or 64 | 0 auto → 32 or 64 | 0 auto → 32 or 64 | 0 auto → 32 or 64 |
 | [--port](../../USAGE.md#knob-port): 1..65535. Bind the serve HTTP listener to this port. | 8321 | 8321 | 8321 | 8321 |
 | [--bind_address](../../USAGE.md#knob-bind_address): numeric IPv4/IPv6. Bind the server listener. | 127.0.0.1 | 127.0.0.1 | 127.0.0.1 | 127.0.0.1 |
 | [--key_file](../../USAGE.md#knob-key_file): path. Read server API-user authentication records from a private file; all routes except health then require a valid bearer key. | unset | unset | unset | unset |
@@ -828,7 +839,7 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `a424ceec35883a3ca7b8998adfc56c79c5fe22dc` (v0.0.14-beta), the release executable runs the same
+At source `9806971d17e8cf96a94d101b3e4658ac93dd3ce1` (v0.0.15-beta), the release executable runs the same
 check over the five arrays without data paths and the two 1214 arrays with the folder missing: 7 of 7 passed (the
 runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
 the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard

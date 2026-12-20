@@ -55,6 +55,12 @@ host tests exclude GPU card tests. GPU tests and measurement probes require
 explicitly reserved devices and the operator's own execution guard; they do not
 run as part of the source build.
 
+`python3 tools/serving/session_isolation_check.py --port N` is a client of a running
+keyless server. It checks that sessions stay apart: users behind one shared prompt
+head, tails around the sizes prompts are kept by, requests dropped midway, edge
+prompts, 16 and 17 images, and a word-for-word copy out of a long document. A wrong
+answer ends it with exit 1; `--parts` picks the parts, `--help` describes them.
+
 ## Regenerate pinned inputs
 
 Python 3 is needed only for explicit development/data operations:

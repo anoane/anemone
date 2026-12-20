@@ -18,8 +18,11 @@ struct engram_step;
 	2u /* per slot: the expert it holds plus 1 (0: none), its pause */
 #define STEP_SYNC_FIELDS \
 	3u /* per mirror sync: its session slot, its first position, the position behind its last */
-/* the session block: a snapshot's and a mirror sync's pieces */
-#define STEP_SESSION_STAGING_BYTES (16ull << 20u)
+/* the session block: a snapshot's pieces (step_snapshot.c), and a mirror sync's */
+#define STEP_SESSION_PIECE_BYTES (4ull << 20u)
+#define STEP_SESSION_PIECES 16u
+#define STEP_SESSION_STAGING_BYTES \
+	(STEP_SESSION_PIECES * STEP_SESSION_PIECE_BYTES)
 #define STEP_NANOSECONDS_PER_SECOND 1000000000ull
 #define STEP_WAIT_SEQUENCE_STRIDE 2u
 #define STEP_BUSY_SNAPSHOT_ATTEMPTS 8u
@@ -47,6 +50,7 @@ struct step_driver {
 	const struct execution_program **flight_programs,
 		**flight_image_programs; /* [bank][program], copied startup pointer tables */
 	uint32_t flight_bank_count;
+	uint32_t lane_beside; /* step_lane_attach's most_beside */
 	size_t flight_graph_stride; /* segments in one bank's ordinary program table */
 	struct visit_lease flight_owner_guard;
 	const struct engram_record *engram;
@@ -113,6 +117,7 @@ struct step_driver {
 	bool batch_eager_started; /* cold depth-one declaration; never starts queued workers */
 	bool sessions_changed, graphs_attempted, has_finished;
 	bool engram_shared; /* TP only: identical table masks upload the first card's gathered bytes */
+	bool borrows_sessions; /* a lane's: its histories are its driver's */
 	/* A card's worker alone writes these; pipeline publication happens under its existing lock. */
 	uint64_t live_busy_ns[BACKEND_MAXIMUM_CARDS];
 	uint64_t live_steps[BACKEND_MAXIMUM_CARDS],
@@ -126,6 +131,10 @@ struct step_driver {
 	struct step_model_numbers model;
 	struct step_pool *
 		pool; /* the elastic session pool (step_pool.c); NULL: static arenas */
+	struct step_driver *
+		lane; /* step_lane_attach's, whose histories and counts are this driver's; NULL: none */
+	struct step_driver *
+		lane_of; /* a lane's: the driver that owns it, whose elastic pool holds its sessions' growth */
 };
 
 /* step_pool.c: what a step's rows reach held before it is queued (OK without a pool), and the pool's end. */
@@ -216,6 +225,14 @@ MUST_CHECK static inline result_status card_wait(struct step_driver *driver,
  * its known completed lower bound intact. busy_observed_ns belongs to this sample, separately from engine time. */
 void step_live_cards(struct step_driver *driver,
 		     struct engine_card_stats *cards, uint32_t card_count);
+
+/* A slot's bytes for token_count tokens through move (step_snapshot.c), into the slot when is_load; of the ranges the
+ * elastic pool grows alone when is_growing_only. No step is in flight, and the caller has checked the arguments. */
+MUST_CHECK result_status step_snapshot_move(struct step_driver *driver,
+					    uint32_t slot, uint32_t token_count,
+					    step_bytes_function move,
+					    void *context, bool is_load,
+					    bool is_growing_only);
 
 /* step.c's parts of a step, which step_pipeline.c shares (block: a staging block of the driver's layout). */
 /* Side copies for the driver's row hand-offs (step.c), once, before any step: a hand-off whose staging holds at least

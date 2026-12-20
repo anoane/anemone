@@ -15,7 +15,7 @@
  * prompt tests'.
  */
 #include <arpa/inet.h>
-#include <dirent.h>
+#include <ftw.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -36,6 +36,7 @@
 
 #include "common/hooks.h"
 #include "support/test_geometry.h"
+#include "engine/input/image/request_images.h"
 #include "engine/server/server.h"
 #include "engine/cli/cli_stats_client.h"
 #include "engine/input/tokenizer/tokenizer.h"
@@ -97,8 +98,11 @@
 #define SESSION_BUDGET (1ull << 30u)
 #define DECIMAL_BASE 10
 #define SESSION_DIRECTORY_PATTERN "/tmp/anemone_server_sessions_XXXXXX"
+#define WALK_DESCRIPTORS 8 /* nftw's most open directories */
 #define KEPT_LAG 3968u /* 4,096 ring slots less the 128-row window */
 #define LAG_CASES 2u /* at the lag, and one beyond */
+#define AGAIN_CONE 64u /* the cone of the prompts read again */
+#define AGAIN_MARGIN 127u /* and its margin: the map's splits' */
 #define KEPT_GRANULE 2u /* serving_cursor.h's: a pool entry of ratio 2 */
 #define LAG_SHORT_CONTENT 10u /* the letters of the shorter request */
 #define LAG_REQUEST_CAPACITY 8192u /* a request's body of a context's letters */
@@ -135,6 +139,16 @@
 #define POOL_HELD_LETTERS 300u /* the head the pool holds */
 #define POOL_BEHIND_LETTERS 24u /* a new session behind it, which would fit */
 #define POOL_WAITING 2u /* the held head and the new session behind it */
+#define POOL_CONTEXT \
+	512u /* a slot of the fixture's pool range: 64 KiB a token */
+#define POOL_GRANULE_BYTES (2ull << 20u) /* 32 tokens of it */
+#define POOL_BUDGET_GRANULES 12u /* 384 tokens: one of the sessions below */
+#define POOL_AHEAD_TOKENS 32u
+#define POOL_SESSION_LETTERS \
+	250u /* with the steps ahead, 10 of the granules: one fits, two do not */
+#define POOL_LONG_LETTERS \
+	450u /* a prompt past the budget, inside the context */
+#define POOL_SNAPSHOT_TOKENS 64u /* worth a save, and a load */
 enum live_print_mode {
 	LIVE_PRINT_OFF,
 	LIVE_PRINT_JSON,
@@ -179,6 +193,8 @@ enum script {
 	SCRIPT_CALLS,
 	SCRIPT_EOF_CALL,
 	SCRIPT_BAD_CALL,
+	SCRIPT_JSON,
+	SCRIPT_THINKING_JSON,
 	SCRIPTS
 };
 
@@ -193,9 +209,14 @@ static uint32_t bad_call_script[sizeof(BAD_CALL_SCRIPT)];
 static const uint32_t hi_script[] = { 'H', 'i', END };
 static const uint32_t thinking_script[] = { 'a', 'b', THINK_END, 'c', 'd', END };
 static const uint32_t hello_script[] = { 'H', 'e', 'l', 'l', 'o', END };
+static const uint32_t json_script[] = { 'S', 'o', ':', '{', '"', 'a',
+					'"', ':', '1', '}', END };
+static const uint32_t thinking_json_script[] = { 'a', 'b', THINK_END,
+						 '{', '}', END };
 static const uint32_t *const scripts[SCRIPTS] = {
-	hi_script,   thinking_script, hello_script,    long_script,
-	tool_script, call_script,     eof_call_script, bad_call_script
+	hi_script,   thinking_script,	  hello_script,	   long_script,
+	tool_script, call_script,	  eof_call_script, bad_call_script,
+	json_script, thinking_json_script
 };
 
 static void expect(bool condition, const char *what)
@@ -1089,6 +1110,17 @@ static void test_exchanges(const struct text_tokenizer *tokenizer)
 			       NULL &&
 		       strstr(response, usage) != NULL,
 	       "the script's text, its usage");
+	context_text = "an image where the engine has no encoder";
+	(void)exchange(
+		chat(request,
+		     "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\","
+		     "\"image_url\":\"https://image.example/a\"}]}]}"),
+		response);
+	expect(strncmp(response, "HTTP/1.1 400 ", strlen("HTTP/1.1 400 ")) ==
+			       0 &&
+		       strstr(response, "\"code\":\"" CHAT_IMAGES_UNSUPPORTED
+					"\"") != NULL,
+	       "refused by name, before its download");
 	context_text = "a chunked body answers as its whole one";
 	static const char whole[] =
 		"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"seed\":0}";
@@ -1318,6 +1350,81 @@ static void test_reasoning_usage(void)
 			}
 		}
 	}
+}
+
+/* Answers held to a response_format, whole and streamed, over Chat and Responses: what a script says before its object
+ * comes as white space, reasoning is not held to it, a script that is no JSON ends with an error of its own, and the
+ * server goes on. */
+static void test_json_answers(void)
+{
+	static const struct {
+		const char *format, *effort, *text;
+		uint32_t script;
+	} cases[] = {
+		{ "{\"type\":\"json_object\"}", "none",
+		  "\\t\\t\\t{\\\"a\\\":1}\"", SCRIPT_JSON },
+		{ "{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"n\",\"strict\":true,"
+		  "\"schema\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"}},"
+		  "\"required\":[\"a\"],\"additionalProperties\":false}}}",
+		  "none", "\\t\\t\\t{\\\"a\\\":1}\"", SCRIPT_JSON },
+		{ "{\"type\":\"json_object\"}", "high", "{}",
+		  SCRIPT_THINKING_JSON },
+		{ "{\"type\":\"json_object\"}", "none", CHAT_FORMAT_UNMET_CODE,
+		  SCRIPT_LONG },
+		{ "{\"type\":\"text\"}", "none", "Hi", SCRIPT_HI }
+	};
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY],
+		body[RESPONSES_BODY_CAPACITY];
+	context_text = "answers held to a response_format";
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		(void)snprintf(
+			body, sizeof(body),
+			"{\"messages\":[{\"role\":\"user\",\"content\":\"give\"}],\"seed\":%u,"
+			"\"reasoning_effort\":\"%s\",\"response_format\":%s}",
+			cases[index].script, cases[index].effort,
+			cases[index].format);
+		(void)exchange(chat(request, body), response);
+		expect(strstr(response, cases[index].text) != NULL &&
+			       (strncmp(response, "HTTP/1.1 200 ",
+					strlen("HTTP/1.1 200 ")) == 0) ==
+				       (cases[index].script != SCRIPT_LONG),
+		       cases[index].text);
+	}
+	(void)snprintf(
+		body, sizeof(body),
+		"{\"messages\":[{\"role\":\"user\",\"content\":\"give\"}],\"seed\":%u,\"stream\":true,"
+		"\"response_format\":{\"type\":\"json_object\"}}",
+		(uint32_t)SCRIPT_LONG);
+	(void)exchange(chat(request, body), response);
+	expect(strstr(response, "\"code\":\"" CHAT_FORMAT_UNMET_CODE "\"") !=
+		       NULL,
+	       "a stream that is no JSON ends with the error's event");
+	static const char *const formats[] = {
+		"{\"type\":\"json_object\"}",
+		"{\"type\":\"json_schema\",\"name\":\"n\",\"schema\":{\"type\":\"object\"}}"
+	};
+	for (size_t index = 0; index < sizeof(formats) / sizeof(formats[0]);
+	     index++) {
+		(void)snprintf(
+			body, sizeof(body),
+			"{\"input\":\"give\",\"seed\":%u,\"text\":{\"format\":%s}}",
+			(uint32_t)SCRIPT_JSON, formats[index]);
+		(void)snprintf(
+			request, sizeof(request),
+			"POST /v1/responses HTTP/1.1\r\nHost: x\r\nContent-Length: %zu\r\n\r\n%s",
+			strlen(body), body);
+		(void)exchange(request, response);
+		expect(strstr(response, "\\t\\t\\t{\\\"a\\\":1}") != NULL,
+		       "Responses holds text.format too");
+	}
+	(void)exchange("GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+		       response);
+	const struct json_value global =
+		live_member(live_document(response), "global");
+	expect(live_integer(global, "constraint_redraws") != 0 &&
+		       live_integer(global, "constraint_reruns") == 0,
+	       "the statistics count the tokens drawn again");
 }
 
 /* The synthetic format's two calls streamed: the engine given its prompt of the messages and the tools, each call
@@ -1999,9 +2106,6 @@ static void test_configured_queues(const struct text_tokenizer *tokenizer)
 		struct server_options options = {
 			.bind_address = SERVER_DEFAULT_ADDRESS,
 			.queue_depth = depths[index],
-			.user_queue_depth = depths[index] != 0 ?
-						    depths[index] :
-						    SERVER_DEFAULT_QUEUE_DEPTH,
 			.defaults = { .format = &test_synthetic_prompt_format,
 				      .max_tokens = UINT32_MAX,
 				      .top_p = 1.0f,
@@ -2394,29 +2498,24 @@ static uint32_t cached_tokens(const char *response)
 		       0u;
 }
 
+/* nftw's callback: every entry goes, a directory after what it holds */
+static uint32_t snapshots_removed;
+static int entry_removed(const char *path, const struct stat *status, int kind,
+			 struct FTW *place)
+{
+	(void)status;
+	(void)kind;
+	(void)place;
+	snapshots_removed += strstr(path, ".snapshot") != NULL ? 1u : 0u;
+	return remove(path);
+}
+
 static void session_directory_removed(const char *directory)
 {
-	uint32_t snapshots = 0;
-	char version_directory[SERVER_MOST_HEAD_BYTES];
-	(void)snprintf(version_directory, sizeof(version_directory), "%s/v4",
-		       directory);
-	DIR *const listing = opendir(version_directory);
-	for (const struct dirent *entry = listing != NULL ? readdir(listing) :
-							    NULL;
-	     entry != NULL; entry = readdir(listing)) {
-		char path[SERVER_MOST_HEAD_BYTES + NAME_MAX + 1];
-		if (entry->d_name[0] != '.') {
-			snapshots += strstr(entry->d_name, ".snapshot") !=
-						     NULL ?
-					     1u :
-					     0u;
-			(void)snprintf(path, sizeof(path), "%s/%s",
-				       version_directory, entry->d_name);
-			expect(unlink(path) == 0, "a snapshot removed");
-		}
-	}
-	expect(listing != NULL && closedir(listing) == 0 && snapshots != 0 &&
-		       rmdir(version_directory) == 0 && rmdir(directory) == 0,
+	snapshots_removed = 0;
+	expect(nftw(directory, entry_removed, WALK_DESCRIPTORS,
+		    FTW_DEPTH | FTW_PHYS) == 0 &&
+		       snapshots_removed != 0,
 	       "the directory holds the snapshots, removed with it");
 }
 
@@ -2790,6 +2889,81 @@ static void test_kept_lag(const struct text_tokenizer *tokenizer)
 	       "a request a letter shorter keeps all but the longer one's tail");
 	expect(letters_requested(LAG_SHORT_CONTENT) == 0u,
 	       "behind it, a prefix 3,968 tokens behind what the slot ran last but 3,969 behind its reach is not kept");
+}
+
+/* A prompt that keeps a prefix before the slot's decoder state and brings too few tokens for a cone of its own reads
+ * some of the kept ones again, or all: usage's cached tokens are those it does not read, so that they and the rows it
+ * ran are the prompt. Behind a long request, a short one that begins a cone before its end, then one whose cone would
+ * begin further back than the windows reach. The same with /metrics, whose counter takes the first one's, and
+ * without. */
+static void
+test_cached_tokens_read_again(const struct text_tokenizer *tokenizer,
+			      bool metrics)
+{
+	static char response[RESPONSE_CAPACITY];
+	static uint32_t ids[CONTEXT];
+	struct inference_engine *engine = NULL;
+	struct running_server running = { .tokenizer = tokenizer };
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = 1,
+			      .top_p = 1.0f,
+			      .is_seeded = true },
+		.metrics = metrics
+	};
+	context_text =
+		metrics ?
+			"the cached tokens of a prompt read again, with metrics" :
+			"the cached tokens of a prompt read again";
+	const uint32_t around =
+		letters_encoded(tokenizer, LAG_SHORT_CONTENT, ids) -
+		LAG_SHORT_CONTENT;
+	const uint32_t long_count = CONTEXT - KEPT_GRANULE,
+		       oldest = long_count - KEPT_LAG;
+	const uint32_t counts[] = { oldest + AGAIN_CONE + KEPT_GRANULE,
+				    oldest + AGAIN_CONE - KEPT_GRANULE };
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_cone(AGAIN_CONE);
+	test_serving_set_cone_margin(AGAIN_MARGIN);
+	expect(test_serving_open(CONTEXT, scripts, SCRIPTS, &engine) ==
+		       STATUS_OK,
+	       "an engine whose prompts' decoder state begins late opens");
+	running.engine = engine;
+	if (engine != NULL && server_started(&running, &options)) {
+		expect(letters_requested(long_count - around) == 0,
+		       "the long request starts cold");
+		for (size_t index = 0;
+		     index < sizeof(counts) / sizeof(counts[0]); index++) {
+			const uint32_t count = counts[index],
+				       begin = index == 0 ? count - AGAIN_CONE :
+							    0u;
+			const uint64_t before = test_serving_rows_seen();
+			expect(letters_requested(count - around) == begin &&
+				       test_serving_rows_seen() - before ==
+					       count - begin,
+			       index == 0 ?
+				       "the cached tokens end where its rows begin" :
+				       "a prompt read from its start has none");
+		}
+		(void)exchange("GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n",
+			       response);
+		const char *const counter =
+			strstr(response, "\nvllm:prompt_tokens_cached_total{");
+		const char *const value =
+			counter != NULL ? strstr(counter, "} ") : NULL;
+		expect(metrics ?
+			       value != NULL && strtoul(value + strlen("} "),
+							NULL, DECIMAL_BASE) ==
+							counts[0] - AGAIN_CONE :
+			       strncmp(response, "HTTP/1.1 404 ",
+				       strlen("HTTP/1.1 404 ")) == 0,
+		       "the counter of cached prompt tokens, where it is served");
+		server_stopped(&running);
+	}
+	test_serving_close();
+	test_serving_set_cone(0);
+	test_serving_set_cone_margin(0);
 }
 
 /* The thinking prompts for the checkpoint case, made through the same template and tokenizer as the server. */
@@ -3813,6 +3987,87 @@ static void test_pool_hold(const struct text_tokenizer *tokenizer)
 }
 #endif
 
+/* A request of length letters and limit tokens to draw, its user named by the letter (the template's head, which every
+ * prompt shares, must not send one user's prompt into another's slot); its answer into response. */
+static void pool_requested(char letter, uint32_t length, uint32_t limit,
+			   char *response)
+{
+	static char body[LAG_REQUEST_CAPACITY],
+		request[LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES];
+	const int head =
+		snprintf(body, sizeof(body),
+			 "{\"user\":\"%c\",\"messages\":[{\"role\":\"user\","
+			 "\"content\":\"",
+			 letter);
+	memset(body + head, letter, length);
+	(void)snprintf(body + head + length,
+		       sizeof(body) - (size_t)head - length,
+		       "\"}],\"max_tokens\":%u}", limit);
+	(void)exchange(chat(request, body), response);
+}
+
+/* The elastic pool itself under the server: a request it cannot hold even alone is refused with what to change (its
+ * max_tokens, or its prompt where no max_tokens would fit); of two sessions that do not fit together, the idle one
+ * is saved and taken back, and its next turn loads it, counted once (pool_spill_loads). */
+static void test_pool_itself(const struct text_tokenizer *tokenizer)
+{
+	static char response[RESPONSE_CAPACITY];
+	char directory[] = SESSION_DIRECTORY_PATTERN;
+	struct inference_engine *engine = NULL;
+	context_text = "the elastic pool itself";
+	expect(mkdtemp(directory) != NULL, "a directory for the snapshots");
+	test_serving_set_engine(POOL_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_pool(POOL_GRANULE_BYTES,
+			      POOL_BUDGET_GRANULES * POOL_GRANULE_BYTES,
+			      POOL_AHEAD_TOKENS);
+	expect(test_serving_open(POOL_CONTEXT, scripts, SCRIPTS, &engine) ==
+		       STATUS_OK,
+	       "a two-slot engine opens over the pool");
+	struct running_server running = { .engine = engine,
+					  .tokenizer = tokenizer };
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = UINT32_MAX,
+			      .top_p = 1.0f,
+			      .is_seeded = true },
+		.session_directory = directory,
+		.session_directory_bytes = SESSION_BUDGET,
+		.session_save_tokens = POOL_SNAPSHOT_TOKENS,
+		.session_load_tokens = POOL_SNAPSHOT_TOKENS
+	};
+	if (engine != NULL && server_started(&running, &options)) {
+		pool_requested('a', POOL_RESIDENT_LETTERS, POOL_CONTEXT,
+			       response);
+		expect(strstr(response, " 503 ") != NULL &&
+			       strstr(response, CHAT_POOL_FULL) != NULL,
+		       "a limit past the pool: fewer max_tokens");
+		pool_requested('a', POOL_LONG_LETTERS, 1, response);
+		expect(strstr(response, " 503 ") != NULL &&
+			       strstr(response, CHAT_POOL_PROMPT_FULL) != NULL,
+		       "a prompt past the pool: a shorter prompt");
+		pool_requested('a', POOL_SESSION_LETTERS, 1, response);
+		pool_requested('b', POOL_SESSION_LETTERS, 1, response);
+		pool_requested('a', POOL_SESSION_LETTERS, 1, response);
+		expect(cached_tokens(response) >= POOL_SESSION_LETTERS,
+		       "the session taken back comes from its snapshot");
+		(void)exchange(
+			"GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+			response);
+		const struct json_value global =
+			live_member(live_document(response), "global");
+		expect(live_integer(global, "pool_sessions_spilled") != 0 &&
+			       live_integer(global, "snapshots_loaded") == 1u &&
+			       live_integer(global, "pool_spill_loads") == 1u,
+		       "its load is the spill's, counted once");
+		server_stopped(&running);
+	}
+	test_serving_close();
+	test_serving_set_pool(0, 0, 0);
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+	session_directory_removed(directory);
+}
+
 int main(void)
 {
 	static char response[RESPONSE_CAPACITY];
@@ -3864,7 +4119,6 @@ int main(void)
 					  .tokenizer = tokenizer };
 	struct server_options options = {
 		.bind_address = SERVER_DEFAULT_ADDRESS, /* seed 0: script 0 */
-		.user_queue_depth = SERVER_DEFAULT_QUEUE_DEPTH,
 		.defaults = { .format = &test_synthetic_prompt_format,
 			      .max_tokens = UINT32_MAX,
 			      .top_p = 1.0f,
@@ -3874,6 +4128,7 @@ int main(void)
 		test_connection_limit(SERVER_DEFAULT_QUEUE_DEPTH, 1);
 		test_exchanges(tokenizer);
 		test_reasoning_usage();
+		test_json_answers();
 		test_synthetic_calls(tokenizer);
 		test_responses(tokenizer);
 		test_queue_and_leaving(SERVER_DEFAULT_QUEUE_DEPTH, 1);
@@ -3943,6 +4198,8 @@ int main(void)
 	test_session_directory(tokenizer);
 	test_prompt_checkpoint(tokenizer);
 	test_exact_prefix_server(tokenizer);
+	test_cached_tokens_read_again(tokenizer, false);
+	test_cached_tokens_read_again(tokenizer, true);
 	test_exact_prefix_schedule(tokenizer);
 	test_fork_prefix_qualification(tokenizer);
 	test_draft_usage(tokenizer);
@@ -3953,6 +4210,7 @@ int main(void)
 #if CHECKING_HOOKS_ENABLED
 	test_pool_hold(tokenizer);
 #endif
+	test_pool_itself(tokenizer);
 	tokenizer_close(tokenizer);
 	free(tables);
 	(void)printf(

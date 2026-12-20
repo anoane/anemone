@@ -1,11 +1,14 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.14-beta
+# Model data for Anemone v0.0.15-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
 inference binary. No GPU, CUDA toolkit, inference server or Hugging Face token
 is needed for this preparation. The EXL3 step uses already quantized public
 weights; it does not run a quantizer on the original weights.
+
+[MODEL_FILES.md](MODEL_FILES.md) lists every file, its size and when it is needed, and how to serve the official
+snapshot without converting it (`--safetensors_dir`).
 
 After preparing these files, use [SERVER_PROFILES.md](SERVER_PROFILES.md)
 for the three complete serving commands and all startup/sampling parameters.
@@ -380,6 +383,7 @@ records are re-encoded later, `srow_transfer.py` carries the refit onto the new 
 refit scales exactly. A re-encoded record gets its own scales times the refit's per-row ratio, or with `--own` its
 own scales alone. `map_plan_check.py` then checks the map on the CPU against the TP4 stage plan's width rules
 before any card is used: one format and codebook a layer, up width equal to gate width, at most two width pairs.
+It takes the map's size from the map's own tables, so maps that keep other layers original (or none) check alike.
 
 ```sh
 "$PYTHON" "$convert/fitq_index.py" --fitq base.fitq --fitq refit.fitq --layers 0-8,10-23,27,30-39 --out refit.fitqindex

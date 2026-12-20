@@ -223,6 +223,14 @@ struct backend_operations {
 				   struct device_card **card_out);
 	void (*card_close)(struct device_card *card,
 			   uint64_t wait_limit_nanoseconds);
+	/* Optional: a second queue of an open card, taken for every function here as a card of its own: the same
+	 * arena and loaded kernel files, but its own order of copies and launches, tickets, marks, prepared kernels
+	 * and graphs, ahead of the card's where the two compete (the greatest stream priority). What the two queues
+	 * touch at once is the caller's to keep apart, and an elastic arena's granules are held and dropped through the
+	 * card alone. One a card; card_close closes it, before the card itself is closed. NULL in a backend without it.
+	 * First user: the step driver's decode lane (step.h). */
+	MUST_CHECK result_status (*lane_open)(struct device_card *card,
+					      struct device_card **lane_out);
 	/* First user: the loader's staging slots per card. */
 	MUST_CHECK result_status (*staging_allocate)(
 		uint64_t byte_count, void **page_locked_memory_out);

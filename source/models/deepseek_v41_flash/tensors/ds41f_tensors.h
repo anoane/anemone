@@ -13,6 +13,7 @@
 #include "engine/program/step_records.h"
 #include "engine/program/arena_range.h"
 #include "engine/formats/weights/weight_format_seam.h"
+#include "models/deepseek_v41_flash/head_screen/ds41f_head_screen_records.h"
 #include "models/deepseek_v41_flash/moe/ds41f_router_records.h"
 #include "engine/library/moe/moe_dispatch_records.h"
 #include "engine/library/block_scaled_linear/expert_tile_records.h"
@@ -108,7 +109,8 @@ enum ds41f_draft_global {
 /* Which cards hold an array: those that run the embedding, a layer or the head; a layer; an index layer; a source;
  * a 2-to-1 source; an n-gram layer; the head (the card that samples); the candidate source or a layer that reads its
  * candidates; the draft (the result card, with the draft admitted; with draft_layers every rank of a TP stage); the
- * draft's copy of the embedding (the result card). */
+ * draft's copy of the embedding (the result card); the heads by codes (the result card, --draft_quantized_head or
+ * --head_screen); what the screened head holds beside them, and its state of a step (likewise, --head_screen). */
 enum ds41f_holder {
 	DS41F_HOLDER_TRUNK,
 	DS41F_HOLDER_LAYER,
@@ -119,7 +121,10 @@ enum ds41f_holder {
 	DS41F_HOLDER_RESULT,
 	DS41F_HOLDER_CANDIDATES,
 	DS41F_HOLDER_DRAFT,
-	DS41F_HOLDER_DRAFT_COPY
+	DS41F_HOLDER_DRAFT_COPY,
+	DS41F_HOLDER_DRAFT_CODES,
+	DS41F_HOLDER_HEAD_SCREEN,
+	DS41F_HOLDER_SCREEN_STATE
 };
 
 /* Which rows an array has: a chunk's, the plan's row capacity (what a wide step carries whole: the streams and what a
@@ -162,11 +167,13 @@ static inline uint32_t ds41f_span_rows(uint32_t row_capacity)
  * front to the rest of it, CANDIDATES from layer 20 to the candidate readers. The queries and the index queries are a
  * span's, the core's scratch a slab's, in a TP plan a chunk's (ds41f_array_rows). A product's rows lie packed at its
  * output's row: COMPRESSOR_KV of a 1-to-1 source, bfloat16, at half its
- * row. The draft's (dspark_v1/DESIGN.md 5.2): ROUND, the round record (step_records.h)
- * right behind RESULT, so that one download takes both; DRAFT_EMBEDDING, the copy of embed.weight; DRAFT_TAPS (model
- * layout's draft taps) and what the context makes of them, main_proj's quantized rows (a piece's packed at their
- * width), its output, main_norm's and each stage's wkv product, a chunk's; the step area the draft's launches read,
- * its one-row views, logits, one-row result areas, pre-norm collapse and Markov rows of the block's positions. */
+ * row. The draft's (dspark_v1/DESIGN.md 5.2): ROUND, the round record (step_records.h) right behind RESULT, so that
+ * one download takes both; DRAFT_EMBEDDING, the copy of embed.weight; DRAFT_CODES, the two heads in 4 bits
+ * (ds41f_draft_head_records.h); HEAD_SCREEN and SCREEN_STATE, the head's fifth bits and bounds and what a step's
+ * screen leaves (ds41f_head_screen_records.h); DRAFT_TAPS (model layout's draft taps) and what the context makes of
+ * them, main_proj's quantized rows (a piece's packed at their width), its output, main_norm's and each stage's wkv
+ * product, a chunk's; the step area the draft's launches read, its one-row views, logits, one-row result areas,
+ * pre-norm collapse and Markov rows of the block's positions. */
 #define DS41F_OFFICIAL_SCRATCH_BYTES (128ull * 1024ull)
 #define DS41F_ARRAYS(X)                                                               \
 	X(FREQUENCIES, 0, sizeof(float[DS41F_THETAS][DS41F_FREQUENCIES]),             \
@@ -276,6 +283,12 @@ static inline uint32_t ds41f_span_rows(uint32_t row_capacity)
 	  DS41F_ROWS_SLAB)                                                            \
 	X(DRAFT_EMBEDDING, 0, DS41F_DRAFT_EMBEDDING_BYTES,                            \
 	  DS41F_HOLDER_DRAFT_COPY, DS41F_ROWS_CHUNK)                                  \
+	X(DRAFT_CODES, 0, DS41F_DRAFT_CODES_BYTES, DS41F_HOLDER_DRAFT_CODES,          \
+	  DS41F_ROWS_CHUNK) /* ds41f_draft_head_records.h */                          \
+	X(HEAD_SCREEN, 0, DS41F_SCREEN_BYTES, DS41F_HOLDER_HEAD_SCREEN,               \
+	  DS41F_ROWS_CHUNK)                                                           \
+	X(SCREEN_STATE, 0, DS41F_SCREEN_STATE_BYTES,                                  \
+	  DS41F_HOLDER_SCREEN_STATE, DS41F_ROWS_CHUNK)                                \
 	X(DRAFT_TAPS, DS41F_DRAFT_TAP_ROW_BYTES, 0, DS41F_HOLDER_DRAFT,               \
 	  DS41F_ROWS_CHUNK)                                                           \
 	X(DRAFT_TAP_CODES, DS41F_DRAFT_FEATURES, 0, DS41F_HOLDER_DRAFT,               \

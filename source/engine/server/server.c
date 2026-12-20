@@ -57,8 +57,8 @@ _Static_assert(MODEL_PROMPT_MOST_IMAGES == IMAGE_MAX_IMAGES,
 #define NANOSECONDS_PER_SECOND 1e9
 #define IDENTIFIER_CAPACITY 48u
 #define CONNECTION_MOST_BYTES \
-	27256u /* v0.0.5-alpha's 27232, two requests' formats and a chunked body's framing: every place of the
-		  connection table is one */
+	27304u /* v0.0.5-alpha's 27232, two requests' formats and schemas, a chunked body's framing and a
+		  constraint: every place of the connection table is one */
 #define CACHE_LEAST_SHARED_BYTES 256u              /* common template markers alone do not identify a conversation */
 #define CACHE_SHARED_FRACTION 2u                  /* a shared system prompt must cover at least half the request */
 #define STOP_POLL 0u                                /* the places of the poll array before the connections */
@@ -320,6 +320,8 @@ _Static_assert(SERVER_MOST_HEAD_BYTES <=
 #define IMAGE_POLL_SECONDS 0.005
 #define IMAGE_DOWNLOADS_OFF \
 	"image downloads are off on this server (--image_download=0); send the image as a data URL"
+#define IMAGES_UNSUPPORTED \
+	"this server takes text only: its model, its GPU split (--placement) or its exact profile has no image encoder"
 struct image_job {
 	pthread_t thread;
 	uint64_t order;
@@ -465,6 +467,7 @@ static void connection_close(struct http_server *server, uint32_t index)
     free(connection->token_ids);
     chat_images_destroy(connection->images);
     free(connection->images);
+    server_constraint_destroy(connection->constraint);
     if (connection->input.bytes != NULL) {
         explicit_bzero(connection->input.bytes, connection->input.count);     /* the request: a key, a prompt */
     }
@@ -666,19 +669,17 @@ struct server_pool_calls server_pool_calls = { engine_session_room,
 					       engine_session_covered };
 #endif
 
-/* The tokens a head's command reaches: its prompt and its limit, within the context (engine_submit's own reach). */
+/* The tokens a head's command reserves: its prompt and its limit, within the context, or under a growing reserve its
+ * prompt and a growth step (engine_submit's own reserve). */
 static uint32_t room_tokens_of(const struct http_server *server,
 			       const struct connection *connection)
 {
-	const uint32_t context = server->description.context_token_limit;
-	const uint32_t remaining = context - connection->token_count;
-	const uint64_t reach =
-		(uint64_t)connection->token_count +
-		(server->description.session_slot_count > 1 &&
-				 connection->request.max_tokens > remaining ?
-			 remaining :
-			 connection->request.max_tokens);
-	return reach < context ? (uint32_t)reach : context;
+	const uint32_t remaining = server->description.context_token_limit -
+				   connection->token_count;
+	return engine_command_room(server->engine, connection->token_count,
+				   connection->request.max_tokens > remaining ?
+					   remaining :
+					   connection->request.max_tokens);
 }
 
 /* Round-robin between per-user FIFO heads; only final TAKEN frees an active slot. */
@@ -733,6 +734,15 @@ static enum engine_room room_made(struct http_server *server,
 			server->engine, session_slot, room_tokens);
 	}
 	return room;
+}
+
+/* Under a growing reserve, room for a running command that waits for idle slots', before another is admitted. */
+static void running_room_made(struct http_server *server)
+{
+	uint32_t session_slot = 0, token_count = 0;
+	if (!server->engine_failed && !server->is_stopping &&
+	    engine_pool_wanted(server->engine, &session_slot, &token_count))
+		(void)room_made(server, session_slot, token_count);
 }
 
 static void next_started(struct http_server *server, double now)
@@ -860,20 +870,31 @@ static void next_started(struct http_server *server, double now)
 					server->reasoning_end_token :
 					0,
 			.request_tag = request_tag,
-			.images = connection->images
+			.images = connection->images,
+			.constraint = connection->constraint != NULL ?
+					      &connection->constraint->answer :
+					      NULL
 		};
 		const result_status status =
 			server->engine_failed ?
 				STATUS_DEVICE_ERROR :
 				engine_submit(server->engine, &command);
+		/* the engine's word, not the command's: it may have failed since it was last asked */
+		server->engine_failed =
+			server->engine_failed ||
+			(status != OK && engine_failure(server->engine) != OK);
 		/* the elastic pool's refusal of a head that does not fit even alone (503, with what to change) */
 		const bool pool_full = status == STATUS_BUSY_VALUE &&
 				       room == ENGINE_ROOM_NEVER;
 		const struct chat_refusal refusal = {
 			pool_full ? HTTP_UNAVAILABLE : HTTP_SERVER_ERROR,
 			server->engine_failed ? CHAT_ENGINE_FAILED :
-			pool_full	      ? CHAT_POOL_FULL :
-						NULL,
+			!pool_full	      ? NULL :
+			POOL_CALL(room, engine_session_room)(
+				server->engine, session_slot,
+				connection->token_count) == ENGINE_ROOM_NEVER ?
+				     CHAT_POOL_PROMPT_FULL :
+				     CHAT_POOL_FULL,
 			NULL, 0, 0
 		};
 		if (status != OK) {
@@ -888,14 +909,15 @@ static void next_started(struct http_server *server, double now)
 		}
 		server->active[session_slot] = (struct active_command){
 			.connection = index,
-			.budgeted_reasoning = request->thinking_budget != 0,
 			.token_ids = connection->token_ids,
 			.request_tag = request_tag,
 			.prompt_token_count = connection->token_count,
 			.descriptor = -1,
-			.images = connection->images
+			.images = connection->images,
+			.constraint = connection->constraint
 		};
 		connection->images = NULL;
+		connection->constraint = NULL;
 		memcpy(server->active[session_slot].image_identity,
 		       connection->image_identity,
 		       sizeof(connection->image_identity));
@@ -947,7 +969,9 @@ static void next_started(struct http_server *server, double now)
 				  server->description.model_name, identifier,
 				  (int64_t)time(NULL), connection->token_count);
 		connection->answer.tool_names = &connection->responses_input;
-		connection->answer.cached_token_count = kept;
+		/* server_stats_started's, above, with metrics or without: the engine's own count */
+		connection->answer.cached_token_count =
+			connection->live.reused_tokens;
 		if (request->is_messages) {
 			connection->answer.messages.scratch = server->prompt;
 			connection->answer.messages.scratch_capacity =
@@ -1092,6 +1116,9 @@ static bool finish_chat(struct http_server *server,
 	}
 	if (server->metrics.enabled && refusal.status == HTTP_UNAVAILABLE)
 		server->metrics.admission_rejections++;
+	if (refusal.status == 0 && request->answers_json)
+		connection->constraint = server_constraint_create(
+			server, request, body, &refusal);
 	connection->token_ids =
 		refusal.status == 0 && token_count != 0 &&
 				!FAULT_POINT(server_memory) ?
@@ -1268,6 +1295,15 @@ static bool chat_answered(struct http_server *server,
 			return refusal_sent(server, connection, &refusal,
 					    original_body, now);
 		}
+		if (request->image_count != 0 &&
+		    server->image_processor == NULL) {
+			refusal = (struct chat_refusal){
+				HTTP_BAD_REQUEST, IMAGES_UNSUPPORTED,
+				CHAT_IMAGES_UNSUPPORTED, 0, 0
+			};
+			return refusal_sent(server, connection, &refusal,
+					    original_body, now);
+		}
 		const struct model_prompt_options options = {
 			.reasoning_effort =
 				request->reasoning_effort != 0 ?
@@ -1275,7 +1311,12 @@ static bool chat_answered(struct http_server *server,
 					request->format->effort_highest,
 			.is_thinking = request->reasoning_effort != 0,
 			.drops_thinking = !request->is_messages,
-			.stable_turns = request->is_messages
+			.stable_turns = request->is_messages,
+			.response_format =
+				request->schema_count != 0 ?
+					body + request->schema_begin :
+					NULL,
+			.response_format_byte_count = request->schema_count
 		};
 		struct model_prompt_spans trusted = { 0 };
 		rendered = request->format->render_spans(
@@ -1707,11 +1748,20 @@ MUST_CHECK static result_status events_taken(struct http_server *server,
 			}
 			connection->answer.has_draft_statistics = true;
 		}
+		const bool is_format_unmet =
+			event.event_kind == GENERATION_EVENT_FAILED &&
+			event.status == STATUS_UNSUPPORTED &&
+			active->constraint != NULL;
+		/* a command can fail alone (no token that fits its format, no host memory for a paused session's
+		 * pages): the server goes on */
 		server->engine_failed =
 			server->engine_failed ||
 			(event.event_kind == GENERATION_EVENT_FAILED &&
-			 !(active->budgeted_reasoning &&
-			   event.status == STATUS_UNSUPPORTED));
+			 (event.status == STATUS_DEVICE_ERROR ||
+			  event.status == STATUS_TIMED_OUT)) ||
+			(is_final && engine_failure(server->engine) != OK);
+		if (connection != NULL)
+			connection->answer.is_format_unmet = is_format_unmet;
 		if (connection != NULL && !is_final &&
 		    (!is_end &&
 		     tokenizer_token_bytes(server->tokenizer, event.token_id,
@@ -1782,6 +1832,7 @@ MUST_CHECK static result_status events_taken(struct http_server *server,
 					   event_seconds);
 			chat_images_destroy(active->images);
 			free(active->images);
+			server_constraint_destroy(active->constraint);
 			free(active->token_ids);
 			*active = (struct active_command){
 				.connection = NO_CONNECTION
@@ -2004,7 +2055,9 @@ result_status server_open(const struct server_options *options,
 				  options->queue_depth :
 				  SERVER_DEFAULT_QUEUE_DEPTH;
     const uint32_t default_user_depth =
-	    server->queue_depth / SERVER_USER_QUEUE_FRACTION;
+	    options->key_file == NULL ?
+		    server->queue_depth :
+		    server->queue_depth / SERVER_USER_QUEUE_FRACTION;
     server->user_queue_depth = options->user_queue_depth != 0 ? options->user_queue_depth
                                                              : default_user_depth != 0 ? default_user_depth : 1u;
     server->last_waiting_user = UINT32_MAX;
@@ -2258,6 +2311,9 @@ result_status server_run(struct http_server *server,
 		status == OK ? engine_model_numbers_of(engine) : NULL;
 	if (model != NULL) /* the kept granule and lag, once */
 		server->model = *model;
+	if (server != NULL && server->description.image_math_identity == 0)
+		server->image_processor =
+			NULL; /* the engine's plan has no encoder: images are refused, not decoded */
 	status = status != OK ?
 			 status :
 			 engine_event_descriptor(engine, &event_descriptor);
@@ -2318,19 +2374,14 @@ result_status server_run(struct http_server *server,
     }
     server->tokenizer = tokenizer;
     server->reasoning_end_token = server->description.vocabulary_size;
-    if (server->anthropic_messages) {
-	    const struct model_prompt_format *const format =
-		    server->defaults.format;
-	    const struct tokenizer_span trusted = {
-		    0, format->reasoning_end_bytes
-	    };
-	    uint32_t token = 0, count = 0;
-	    if (tokenizer_encode_spans(tokenizer, format->reasoning_end,
-				       format->reasoning_end_bytes, &trusted, 1,
-				       &token, 1, &count) == OK &&
-		count == 1)
-		    server->reasoning_end_token = token;
-    }
+    const struct model_prompt_format *const format = server->defaults.format;
+    const struct tokenizer_span trusted = { 0, format->reasoning_end_bytes };
+    uint32_t token = 0, token_count = 0;
+    if (tokenizer_encode_spans(tokenizer, format->reasoning_end,
+			       format->reasoning_end_bytes, &trusted, 1, &token,
+			       1, &token_count) == OK &&
+	token_count == 1)
+	    server->reasoning_end_token = token;
     server->started_seconds = (int64_t)time(NULL);
     server->prompt =
 	    FAULT_POINT(server_memory) ?
@@ -2450,8 +2501,9 @@ result_status server_run(struct http_server *server,
 			server->polled[place - POLLS_BEFORE_CONNECTIONS],
 			&server->polls[place], now);
 	}
-        next_started(server, now);
-        deadlines_kept(server, now);
+	running_room_made(server);
+	next_started(server, now);
+	deadlines_kept(server, now);
 	server_stats_refresh(server, now);
 	status = status == OK && ready > 0 &&
 				 (server->polls[LISTEN_POLL].revents &

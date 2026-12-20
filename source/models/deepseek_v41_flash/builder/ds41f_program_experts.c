@@ -735,7 +735,8 @@ pp_exl3_tc_launches(struct ds41f_builder *b, uint32_t layer,
 						 DS41F_PP_EXL3_TC_WARP_COMBINE) !=
 								0 ?
 							1u :
-							0u },
+							0u,
+						0u },
 					EXL3_TC_DEFAULT_FORMS,
 					&exl3_moe_geometry, b->arena,
 					b->backend, b->cards[b->card],
@@ -778,7 +779,7 @@ pp_exl3_tc_launches(struct ds41f_builder *b, uint32_t layer,
 				(struct exl3_tc_entries){
 					EXL3_CODEBOOK_A4NX, EXL3_TC_FORM_F16,
 					down_bits_x2, EXL3_TC_FRAGMENT_ORDER, 0,
-					0, 0, 0, 0 },
+					0, 0, 0, 0, 0u },
 				EXL3_TCP_DEFAULT_FORM, &exl3_moe_geometry,
 				b->arena, b->backend, b->cards[b->card],
 				launches, &count);
@@ -953,7 +954,8 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 			0,
 			0,
 			0,
-			0
+			0,
+			b->plan->exl3_input_rotation[layer]
 		};
 		/* the decode TC MoE's B operand: --exl3_tc_form (TP4_EXL3's stage description) on an A4NX or FITQ layer
 		 * without rotation, the INT8 forms' scope (exl3_tc.c; FITQ: I8_SPLIT is I8); FP16 elsewhere */
@@ -1068,7 +1070,8 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 						 ->description
 						 .exl3_group_combine ?
 				1u :
-				0u
+				0u,
+			entries.input_rotation
 		};
 		if (b->tensor_layer != NULL && b->tensor_layer->exl3_tc_moe &&
 		    b->rows <= ds41f_tc_most_rows(b)) {
@@ -1269,7 +1272,8 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 				0,
 				0,
 				0,
-				0
+				0,
+				entries.input_rotation
 			};
 			const struct exl3_tcp_record tcp = {
 				.picks_offset =
@@ -1454,7 +1458,7 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 				const uint64_t rows =
 					ds41f_moe_rows_region(plan_card, layer);
 				tcp_status = exl3_tcp_stats_prepare(
-					&call,
+					&call, tcp_entries,
 					stats + layer *
 							exl3_tcp_stats_words(
 								DS41F_EXPERTS,

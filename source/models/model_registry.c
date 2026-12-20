@@ -274,6 +274,24 @@ void model_instance_bind(const struct pack_record *pack, const char *map_path,
 	};
 }
 
+const struct model_checkpoint *
+model_registry_checkpoint(const struct model_entry *model,
+			  uint64_t header_digest, uint64_t file_byte_count)
+{
+	for (uint32_t index = 0;
+	     model != NULL && index < model->checkpoint_count; index++)
+		for (uint32_t known = 0;
+		     known < model->checkpoints[index].pack_count; known++)
+			if (model->checkpoints[index]
+					    .packs[known]
+					    .header_digest == header_digest &&
+			    model->checkpoints[index]
+					    .packs[known]
+					    .file_byte_count == file_byte_count)
+				return &model->checkpoints[index];
+	return NULL;
+}
+
 result_status model_registry_select(const struct model_entry *chosen,
 				    bool is_named,
 				    const struct model_instance *instance,
@@ -283,9 +301,21 @@ result_status model_registry_select(const struct model_entry *chosen,
 		return STATUS_INVALID_ARGUMENT;
 	if (chosen == NULL || instance->model == NULL)
 		return STATUS_OK;
+	const struct pack_header *const header = pack_header_of(pack);
+	const struct model_checkpoint *const checkpoint =
+		model_registry_checkpoint(instance->model,
+					  header->header_digest,
+					  header->file_byte_count);
+	if (checkpoint != NULL)
+		(void)fprintf(stderr, "checkpoint: %s\n",
+			      checkpoint->display_name);
 	if (instance->model == chosen)
-		return model_registry_checkpoint_check(chosen, instance->model,
-						       0u);
+		return model_registry_checkpoint_check(
+			chosen, instance->model,
+			checkpoint != NULL ?
+				(uint32_t)(checkpoint -
+					   instance->model->checkpoints) :
+				0u);
 	(void)fprintf(stderr,
 		      "model: the pack holds \"%s\", and %s is \"%s\" (%s)\n",
 		      pack_header_of(pack)->model_name,

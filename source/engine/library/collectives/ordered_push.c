@@ -94,6 +94,13 @@ result_status ordered_push_prepare_capacity(
 			 PUSH_BF16_BYTES);
 	const uint64_t table_bytes =
 		(uint64_t)arguments->rank_count * ORDERED_COLLECTIVE_PEER_BYTES;
+	/* one slot (parity_stride 0): its arrays to the arena's end */
+	const uint64_t slot_bytes =
+		arguments->parity_stride != 0 ?
+			arguments->parity_stride :
+		arguments->region_offset < capacity ?
+			capacity - arguments->region_offset :
+			0u;
 	if (arguments->region_offset % ORDERED_COLLECTIVE_LINE_BYTES != 0 ||
 	    arguments->parity_stride % ORDERED_COLLECTIVE_LINE_BYTES != 0 ||
 	    arguments->parity_stride > UINT64_MAX / ORDERED_COLLECTIVE_SLOTS ||
@@ -121,8 +128,7 @@ result_status ordered_push_prepare_capacity(
 	     array++) {
 		if (offsets[array] < signal_bytes ||
 		    offsets[array] % PUSH_FP32_BYTES != 0 ||
-		    !push_range_fits(offsets[array], sizes[array],
-				     arguments->parity_stride))
+		    !push_range_fits(offsets[array], sizes[array], slot_bytes))
 			return STATUS_INVALID_ARGUMENT;
 		for (uint32_t previous = 0; previous < array; previous++) {
 			if (push_overlap(offsets[array], sizes[array],
@@ -130,8 +136,7 @@ result_status ordered_push_prepare_capacity(
 				return STATUS_INVALID_ARGUMENT;
 		}
 	}
-	const uint64_t region_bytes =
-		arguments->parity_stride * ORDERED_COLLECTIVE_SLOTS;
+	const uint64_t region_bytes = ordered_push_region_bytes(arguments);
 	if (push_overlap(arguments->peer_table_offset, table_bytes,
 			 arguments->region_offset, region_bytes) ||
 	    push_overlap(arguments->step_offset, STEP_BLOCK_BYTES_VALUE,
@@ -155,6 +160,8 @@ result_status
 ordered_push_prepare(const struct ordered_push_description *description,
 		     uint32_t kernel, struct kernel_launch *launch_out)
 {
+	if (description != NULL && description->arguments.parity_stride == 0)
+		return STATUS_INVALID_ARGUMENT;
 	return ordered_push_prepare_capacity(
 		description, kernel, ORDERED_COLLECTIVE_MAXIMUM_ELEMENTS,
 		launch_out);

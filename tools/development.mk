@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Development-only targets. Release uses only the pinned snapshot inputs.
 PYTHON := python3
-.PHONY: regenerate regenerate_axes regenerate_help regenerate_vision check_generated \
+.PHONY: regenerate regenerate_axes regenerate_engram regenerate_help regenerate_vision check_generated \
         python_tests host_tests_all release_audit
 
 # Pinned files remain ordinary build inputs. Regeneration is an explicit operation.
@@ -17,6 +17,9 @@ regenerate_vision:
 	$(PYTHON) tools/models/deepseek_v41_flash/vision/embed_vision_rope_corrections.py \
 		tools/models/deepseek_v41_flash/vision/fixtures/rope_correction.hex \
 	    $(VISION_TABLES)/ds41f_vision_rope_corrections.inc
+# Not part of regenerate: PYTHON must have the tokenizers module, whose Unicode tables these are.
+regenerate_engram:
+	$(PYTHON) tools/convert/engram_fold_tables.py generated/engine/engram/engram_fold_tables.inc
 regenerate: regenerate_help regenerate_vision
 
 check_generated:
@@ -46,7 +49,11 @@ python_tests:
 	$(PYTHON) $(CASES)/quality/structural_test.py
 	$(PYTHON) $(CASES)/quality/slot_width_test.py
 	$(PYTHON) tools/check/sass_equal_test.py
+	$(PYTHON) tools/check/metrics_path_cost_test.py
 	$(PYTHON) tools/convert/fitq_file_test.py $(FITQ_VECTORS)
+	@mkdir -p build/storage_test
+	TMPDIR=$(abspath build/storage_test) ANEMONE_STORAGE_ENGINE=$(abspath $(BUILD)/release/anemone) \
+	    $(PYTHON) tools/storage/host_test.py
 # python_tests' FITQ_VECTORS: FITQ's conformance vectors folder (Morrowmake/fitq's vectors/, CC-BY-4.0, not in
 # the tree), read where it lies by fitq_file_test.py; unset, its vector test is skipped.
 
@@ -82,7 +89,7 @@ $(foreach quality_case,$(QUALITY_CASE_SOURCES),$(eval $(call QUALITY_CASE_RULE,$
 .PHONY: quality_regressions
 quality_regressions: $(QUALITY_CASE_PROGRAMS)
 	$(PYTHON) $(CASES)/quality/regressions_test.py $(notdir $(QUALITY_CASE_PROGRAMS))
-python_tests: quality_regressions
+python_tests: quality_regressions $(BUILD)/release/anemone # the storage tests run the executable
 
 host_tests_all: $(BUILD_TYPES) host_test_fixtures quality_regressions
 	@set -e; for test_program in $(filter-out %_card_test,$(TEST_PROGRAMS)); do \

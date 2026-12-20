@@ -406,7 +406,9 @@ __device__ __forceinline__ void tcp_register_stage(float (&value)[TCP_GROUP_VALU
 	for (int index = 0; index < TCP_GROUP_VALUES; index++)
 		value[index] = next[index];
 }
-__device__ __forceinline__ void tcp_hadamard_group(float (&value)[TCP_GROUP_VALUES], int lane)
+__device__ __forceinline__ void
+tcp_hadamard_group(float (&value)[TCP_GROUP_VALUES], int lane,
+		   float scale = TCP_H128_SCALE)
 {
 	tcp_register_stage(value, TCP_FLIP_J0);
 	tcp_register_stage(value, TCP_FLIP_J1);
@@ -423,7 +425,7 @@ __device__ __forceinline__ void tcp_hadamard_group(float (&value)[TCP_GROUP_VALU
 	tcp_register_stage(value, TCP_FLIP_H);
 #pragma unroll
 	for (int index = 0; index < TCP_GROUP_VALUES; index++)
-		value[index] = __fmul_rn(value[index], TCP_H128_SCALE);
+		value[index] = __fmul_rn(value[index], scale);
 }
 /* H128 of a warp's 128 values (lane holds lane + 32 i) in FP32. */
 __device__ __forceinline__ void tcp_hadamard_warp(float (&value)[TC_MOE_LANE_VALUES], int lane)
@@ -581,21 +583,70 @@ __device__ __forceinline__ void tcp_row_residual(const float (*step_sums)[TC_MOE
 }
 
 /* ---- 1. gate/up operand: one block a task (sorted position, projection), warp w spans 2 w and 2 w + 1 ---- */
-template <int hidden>
-__device__ __forceinline__ void tcp_input_span(const __nv_bfloat16 *row, const __half *suh, bool vector, int span,
-					       int lane_column, int lane, float (&value)[TCP_GROUP_VALUES])
+/* Eight consecutive columns' x * suh (FP32, exact) */
+__device__ __forceinline__ void tcp_signed_input(const __nv_bfloat16 *row,
+						 const __half *suh, bool vector,
+						 int column, float *value)
 {
+	float inputs[TCP_VECTOR_VALUES], scales[TCP_VECTOR_VALUES];
+	tcp_load8(row + column, vector, inputs);
+	tcp_load8(suh + column, vector, scales);
 #pragma unroll
-	for (int half = 0; half < TCP_BLOCK_HALVES; half++) {
-		const int column = TCP_SPAN_VALUES * span + TCP_HALF_BLOCK * half + lane_column;
-		float inputs[TCP_VECTOR_VALUES], scales[TCP_VECTOR_VALUES];
-		tcp_load8(row + column, vector, inputs);
-		tcp_load8(suh + column, vector, scales);
+	for (int index = 0; index < TCP_VECTOR_VALUES; index++)
+		value[index] = __fmul_rn(inputs[index], scales[index]);
+}
+/* Those columns' inputs of the operand's H128: x * suh, or under a wide input rotation (TC_MOE_INPUT_ROTATION) the H8
+ * over the rotation block's H128 blocks, in FP32 in tc_moe_input's pairs */
+__device__ __forceinline__ void tcp_input_values(const __nv_bfloat16 *row,
+						 const __half *suh, bool vector,
+						 int column, float *value)
+{
+	if constexpr (TC_MOE_INPUT_BLOCKS == 1) {
+		tcp_signed_input(row, suh, vector, column, value);
+	} else {
+		const int own = column / TC_MOE_TRANSFORM % TC_MOE_INPUT_BLOCKS;
+		float term[TC_MOE_INPUT_BLOCKS][TCP_VECTOR_VALUES];
+#pragma unroll
+		for (int block = 0; block < TC_MOE_INPUT_BLOCKS; block++)
+			tcp_signed_input(row, suh, vector,
+					 column + (block - own) *
+							  TC_MOE_TRANSFORM,
+					 term[block]);
+#pragma unroll
+		for (int distance = 1; distance < TC_MOE_INPUT_BLOCKS;
+		     distance <<= 1) {
+			const float sign = (own & distance) != 0 ? -1.0f : 1.0f;
+#pragma unroll
+			for (int block = 0; block < TC_MOE_INPUT_BLOCKS;
+			     block += distance + distance)
+#pragma unroll
+				for (int index = 0; index < TCP_VECTOR_VALUES;
+				     index++)
+					term[block][index] = __fmaf_rn(
+						sign,
+						term[block + distance][index],
+						term[block][index]);
+		}
 #pragma unroll
 		for (int index = 0; index < TCP_VECTOR_VALUES; index++)
-			value[TCP_VECTOR_VALUES * half + index] = __fmul_rn(inputs[index], scales[index]);
+			value[index] = term[0][index];
 	}
-	tcp_hadamard_group(value, lane);
+}
+template <int hidden>
+__device__ __forceinline__ void
+tcp_input_span(const __nv_bfloat16 *row, const __half *suh, bool vector,
+	       int span, int lane_column, int lane,
+	       float (&value)[TCP_GROUP_VALUES])
+{
+	static_assert(hidden % TC_MOE_INPUT_ROTATION == 0,
+		      "the rotation's blocks tile the hidden row");
+#pragma unroll
+	for (int half = 0; half < TCP_BLOCK_HALVES; half++)
+		tcp_input_values(row, suh, vector,
+				 TCP_SPAN_VALUES * span +
+					 TCP_HALF_BLOCK * half + lane_column,
+				 &value[TCP_VECTOR_VALUES * half]);
+	tcp_hadamard_group(value, lane, TC_MOE_INPUT_SCALE_FLOAT);
 }
 
 /* The row's split operand (K halves high, then K halves low) at operand and its 2^-e; fitq_residual: its centre

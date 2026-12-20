@@ -415,7 +415,8 @@ static bool case_run(struct test_linear_card *card,
 				0,
 				0,
 				0,
-				0
+				0,
+				0u
 			};
 			counts[call] = EXL3_TC_LAUNCHES;
 			passed = test_linear_expect_status(
@@ -448,7 +449,7 @@ static bool case_run(struct test_linear_card *card,
 						EXL3_CODEBOOK_A4NX,
 						EXL3_TC_FORM_F16, 0,
 						EXL3_TC_FRAGMENT_ORDER, 0, 0, 0,
-						0, 0 },
+						0, 0, 0u },
 					EXL3_TCP_DEFAULT_FORM,
 					&exl3_moe_geometry,
 					card->arena_byte_count,

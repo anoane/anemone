@@ -37,9 +37,10 @@ struct model_tensor_request {
 	const struct card_description_record *descriptions;
 	uint32_t card_count;
 	/* --session_pool=elastic: a card's arena counts against its free memory without its growing session ranges
-	 * (program_records.h's session_range_grows), which the pool backs as sessions grow, all but every slot's first
-	 * elastic_floor_tokens of them (MODEL_TENSOR_POOL_FIT_GRANULE_BYTES a range a slot more), and the first card
-	 * keeps elastic_first_kept_bytes more free: the pool's budget (step.h) holds every slot's first step at once */
+	 * (program_records.h's session_range_grows: the pool backs them as sessions grow) except one slot's whole
+	 * context and every other slot's first elastic_floor_tokens (MODEL_TENSOR_POOL_FIT_GRANULE_BYTES a range a slot
+	 * more), and the first card keeps elastic_first_kept_bytes more free: the pool's budget (step.h) holds them all
+	 * at once */
 	bool elastic_sessions;
 	uint32_t elastic_floor_tokens;
 	uint64_t elastic_first_kept_bytes;
@@ -117,6 +118,12 @@ struct model_tensor_operations {
 	MUST_CHECK result_status (*describe)(
 		const struct model_tensor *tensor,
 		struct model_tensor_programs *programs_out);
+	/* As describe, for the thin programs of the tensor model's decode lane (step.h's step_lane_attach), and the
+	 * most of their steps beside a prompt's; UNSUPPORTED for a split made without one. Behind the load. */
+	MUST_CHECK result_status (*describe_lane)(
+		const struct model_tensor *tensor,
+		struct model_tensor_programs *programs_out,
+		uint32_t *most_beside_out);
 	/* A program of kind and row_count on the split's cards, THIN by the TP2 composition and any other kind by the
 	 * TP form, a BATCH one with verifiers (its draft walks; 0: rows / (draft positions + 1)), and the companions
 	 * its steps take */

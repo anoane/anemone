@@ -90,6 +90,12 @@ struct engine_stats {
 	uint64_t iteration_tokens[STATS_ITERATION_BUCKETS + 1u],
 		iteration_token_sum;
 	uint64_t checkpoints_saved, checkpoints_restored;
+	/* the growing reserve (scheduler_pool.c): reserves moved on, sessions paused and resumed, the bytes and time of
+	 * their pages to and from the host's memory */
+	uint64_t pool_extensions, pool_pauses, pool_resumes, pool_page_bytes,
+		pool_page_ns;
+	uint64_t constraint_redraws,
+		constraint_reruns; /* of ended commands (struct answer_constraint) */
 	uint64_t snapshots_saved, snapshots_loaded, snapshot_save_bytes,
 		snapshot_load_bytes;
 	uint64_t snapshot_save_ns, snapshot_load_ns;

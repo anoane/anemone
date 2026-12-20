@@ -13,7 +13,7 @@
     "least": "DS41F_EXL3_EXPERT_REFERENCE_PARTS",
     "most": "DS41F_EXL3_EXPERT_OPTIONAL_PARTS",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_attention_owner",
@@ -29,7 +29,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_exact_dense",
@@ -61,7 +61,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "exl3_fast_products",
@@ -85,7 +85,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "exl3_tc_product_blocks",
@@ -99,9 +99,9 @@
     "name": "exl3_expert_rotation",
     "variable": "&ds41f_exl3_expert_rotation",
     "least": "0",
-    "most": "ANEMONE_EXL3_TC_ROTATION_THREE_WAY",
+    "most": "ANEMONE_EXL3_TC_ROTATION_LAYERS",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_head_mma",
@@ -109,7 +109,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_trunk_mma",
@@ -117,7 +117,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_trunk_mma_fused",
@@ -133,7 +133,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_router_mma",
@@ -141,7 +141,7 @@
     "least": "0",
     "most": "2",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_gather_balance",
@@ -197,7 +197,7 @@
     "least": "0",
     "most": "EXL3_TC_FORMS - 1u",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "fitq_decode_k_order",
@@ -245,7 +245,7 @@
     "least": "0",
     "most": "8",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "fitq_decode_down_stash",
@@ -357,7 +357,7 @@
     "least": "0",
     "most": "DS41F_HEAD_MODE_BANKED",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "original_wide_experts",
@@ -365,7 +365,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_graph_parts",
@@ -397,7 +397,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_trunk_shape_slices",
@@ -413,7 +413,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_wide_exchange",
@@ -421,7 +421,7 @@
     "least": "0",
     "most": "ANEMONE_V41_TP_EXCHANGE_CE_RINGS",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_split_overlap",
@@ -429,7 +429,7 @@
     "least": "0",
     "most": "ANEMONE_V41_SPLIT_JOINT_DOWN",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_split_least_rows",
@@ -437,7 +437,7 @@
     "least": "0",
     "most": "ANEMONE_V41_TP_SPLIT_MOST_ROWS",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_launch_trims",
@@ -453,7 +453,7 @@
     "least": "0",
     "most": "ANEMONE_V41_SPLIT_JOINT_DOWN",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_chunk_core",
@@ -469,7 +469,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "original_batch",
@@ -477,7 +477,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_SERVE"
+    "commands": "TAKEN_BY_SERVE | CHANGES_BITS"
   },
   {
     "name": "tp_replicated_embedding",
@@ -501,7 +501,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE | CHANGES_BITS"
   },
   {
     "name": "batch_context_slabs",
@@ -517,7 +517,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE | CHANGES_BITS"
   },
   {
     "name": "batch_tc_paired",
@@ -573,7 +573,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "draft_bf16_rows",
@@ -613,7 +613,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "tp_wire_bf16",
@@ -621,7 +621,7 @@
     "least": "ANEMONE_ORDERED_PUSH_FP32",
     "most": "ANEMONE_ORDERED_PUSH_BF16",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
     "name": "prefill_tail_overlay",
@@ -630,6 +630,14 @@
     "most": "1",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "tp_compact_scratch",
+    "variable": "&ds41f_tp_compact_scratch",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
   },
   {
     "name": "prefill_tail_sets",
@@ -653,7 +661,7 @@
     "least": "0",
     "most": "ANEMONE_LINEAR_MAXIMUM_ROWS",
     "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE | CHANGES_BITS"
   },
   {
     "name": "official_reference",
@@ -661,7 +669,7 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE | CHANGES_BITS"
   },
   {
     "name": "attention_pool_fp4",
@@ -669,7 +677,31 @@
     "least": "0",
     "most": "1",
     "count": "1",
-    "commands": "TAKEN_BY_ALL"
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
+  },
+  {
+    "name": "decode_lane",
+    "variable": "&ds41f_decode_lane",
+    "least": "0",
+    "most": "DECODE_LANE_MOST",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "draft_quantized_head",
+    "variable": "&ds41f_draft_quantized_head",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "head_screen",
+    "variable": "&ds41f_head_screen",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
     "name": "sampler_top_k_single",

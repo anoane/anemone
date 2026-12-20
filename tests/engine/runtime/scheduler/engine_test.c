@@ -83,6 +83,8 @@
 #define PROMPT_VALUES 200u
 #define MOST_LOOKS 5000u                                /* of a step's delay each: ten seconds */
 #define SAVED_TOKENS 6u                                 /* of PROMPT_TOKENS and a token read: the kept granule */
+/* In the file: a state byte a token, then their digest. */
+#define SAVED_BYTES (SAVED_TOKENS + 8u)
 #define SESSION_TAG 99u
 #define CONE 2u                                         /* the fixture's cone */
 #define KEPT_LAG 3968u                                  /* 4,096 ring slots less the 128-row window */
@@ -91,6 +93,10 @@
 #define CONE_FRONT_ROWS 103u                            /* the cone's prompt's front rows: the prompt even */
 #define CONE_PROMPT (CONE_WHOLE_ROWS + CONE_FRONT_ROWS)
 #define CONE_CONTEXT 8192u
+#define CONE_REPLACED 16u /* a prompt shorter than the slot's last */
+#define CONE_REPLACED_BOUNDARY \
+	12u /* where a loaded session of it says its decoder begins */
+#define CONE_KEPT 14u /* what a prompt of one token more keeps of it */
 #define CONE_SAVED (CONE_PROMPT - KEPT_TOKENS)          /* of the session the cone's prompt leaves: a granule's */
 #define LAG_PROMPT (KEPT_LAG + KEPT_TOKENS)             /* a prefix of KEPT_TOKENS kept behind it lies at the lag */
 #define DRAFT_POSITIONS 7u                              /* proposals a round: a thin step of 8 rows less its anchor */
@@ -904,19 +910,19 @@ static void test_sessions(void)
 	struct generation_event final = session_done(engine, &save);
 	expect(final.event_kind == GENERATION_EVENT_FINISHED_AT_LIMIT &&
 		       final.session_token_count == PROMPT_TOKENS + TWO &&
-		       lseek(descriptor, 0, SEEK_CUR) == SAVED_TOKENS,
-	       "the save writes a byte a token of the state and keeps the session");
+		       lseek(descriptor, 0, SEEK_CUR) == SAVED_BYTES,
+	       "the save writes a byte a token of the state and their digest, and keeps the session");
 	static struct test_stats_tables snapshot_tables;
 	struct engine_stats snapshot = { TEST_STATS_TABLES(snapshot_tables) };
 	expect(engine_stats_snapshot(engine, &snapshot) == STATUS_OK &&
 		       snapshot.snapshots_saved == 1u &&
-		       snapshot.snapshot_save_bytes == SAVED_TOKENS &&
+		       snapshot.snapshot_save_bytes == SAVED_BYTES &&
 		       snapshot.snapshot_save_ns != 0 &&
 		       snapshot.snapshots_loaded == 0,
 	       "a successful snapshot save counts actual bytes and host elapsed time");
 	expect(snapshot.sessions[0].snapshots_saved == 1 &&
 		       snapshot.sessions[0].snapshot_save_bytes ==
-			       SAVED_TOKENS &&
+			       SAVED_BYTES &&
 		       snapshot.sessions[0].snapshot_save_ns ==
 			       snapshot.snapshot_save_ns &&
 		       !snapshot.sessions[0].active &&
@@ -947,13 +953,13 @@ static void test_sessions(void)
 	       "the load gives the session its tokens and its state");
 	expect(engine_stats_snapshot(engine, &snapshot) == STATUS_OK &&
 		       snapshot.snapshots_loaded == 1u &&
-		       snapshot.snapshot_load_bytes == SAVED_TOKENS &&
+		       snapshot.snapshot_load_bytes == SAVED_BYTES &&
 		       snapshot.snapshot_load_ns != 0 &&
 		       snapshot.snapshots_saved == 0,
 	       "a successful snapshot load counts its bytes and starts new process totals");
 	expect(snapshot.sessions[0].snapshots_loaded == 1 &&
 		       snapshot.sessions[0].snapshot_load_bytes ==
-			       SAVED_TOKENS &&
+			       SAVED_BYTES &&
 		       snapshot.sessions[0].snapshot_load_ns ==
 			       snapshot.snapshot_load_ns &&
 		       snapshot.sessions[0].position == SAVED_TOKENS &&
@@ -974,7 +980,7 @@ static void test_sessions(void)
 	       "the reuse command completes");
 	expect(engine_stats_counters(engine, &snapshot) == STATUS_OK &&
 		       snapshot.sessions[0].snapshots_loaded == 1 &&
-		       snapshot.sessions[0].snapshot_load_bytes == SAVED_TOKENS,
+		       snapshot.sessions[0].snapshot_load_bytes == SAVED_BYTES,
 	       "generation does not reset persistent per-slot transfer counters");
 	struct session_command wrong[WRONG_SESSIONS];
 	for (uint32_t index = 0; index < WRONG_SESSIONS; index++) {
@@ -1005,12 +1011,15 @@ static void test_sessions(void)
 	   "nothing is kept after a failed load");
     expect(engine_stats_snapshot(engine, &snapshot) == STATUS_OK &&
 		   snapshot.snapshots_loaded == 1u &&
-		   snapshot.snapshot_load_bytes == SAVED_TOKENS + 1u,
+		   snapshot.snapshot_load_bytes == SAVED_BYTES + 1u,
 	   "a failed load counts transferred bytes but cannot claim another successful load");
     expect(snapshot.sessions[0].snapshots_loaded == 1 &&
-           snapshot.sessions[0].snapshot_load_bytes == SAVED_TOKENS + 1u && snapshot.sessions[0].position == 0 &&
-           snapshot.sessions[0].reach == 0 && !snapshot.sessions[0].active,
-           "failed load is attributed to its slot and leaves an empty idle context");
+		   snapshot.sessions[0].snapshot_load_bytes ==
+			   SAVED_BYTES + 1u &&
+		   snapshot.sessions[0].position == 0 &&
+		   snapshot.sessions[0].reach == 0 &&
+		   !snapshot.sessions[0].active,
+	   "failed load is attributed to its slot and leaves an empty idle context");
     (void)close(descriptor);
     test_serving_close();
 }
@@ -1100,6 +1109,133 @@ static void test_cone(void)
     (void)close(descriptor);
     test_serving_close();
     test_serving_set_cone(0);
+}
+
+/* Whether the command's prompt from kept on ends with the slot's decoder boundary there, and its next turn, of one
+ * token, reads that token alone. */
+static bool cone_begins(struct inference_engine *engine, uint32_t kept,
+			uint32_t boundary)
+{
+	static struct generation_event events[MOST_EVENTS];
+	struct session_state state = { 0 };
+	struct generation_command_record command =
+		command_of(CONE_REPLACED - kept, 1, 0);
+	command.new_token_ids = &cone_prompt[kept];
+	command.kept_token_count = kept;
+	const bool begins = engine_submit(engine, &command) == STATUS_OK &&
+			    events_until_final(engine, events) != 0 &&
+			    engine_session_state(engine, 0, &state) ==
+				    STATUS_OK &&
+			    state.decoder_from == boundary;
+	command = command_of(1, 1, 0);
+	command.new_token_ids = &cone_prompt[CONE_REPLACED];
+	command.kept_token_count = CONE_REPLACED;
+	const uint64_t before = test_serving_rows_seen();
+	return engine_submit(engine, &command) == STATUS_OK &&
+	       events_until_final(engine, events) != 0 && begins &&
+	       test_serving_rows_seen() - before == 1u;
+}
+
+/* Whether a prompt of CONE_KEPT tokens and a new one, behind a session of CONE_REPLACED tokens loaded with that reach
+ * and a decoder that begins at its end, reads its rows again from begin on, and the statistics say the begin tokens
+ * before them as reused, not the kept ones. */
+static bool cone_reused(struct inference_engine *engine, int descriptor,
+			uint32_t reach, uint32_t begin)
+{
+	static struct generation_event events[MOST_EVENTS];
+	static struct test_stats_tables before_tables, behind_tables;
+	struct engine_stats before = { TEST_STATS_TABLES(before_tables) },
+			    behind = { TEST_STATS_TABLES(behind_tables) };
+	struct engine_slot_stats record = { 0 };
+	const struct session_command load = {
+		cone_prompt, descriptor, 0, CONE_REPLACED, SESSION_LOAD,
+		SESSION_TAG, reach,	 0, CONE_REPLACED
+	};
+	struct generation_command_record command = command_of(1, 1, 0);
+	command.new_token_ids = &cone_prompt[CONE_KEPT];
+	command.kept_token_count = CONE_KEPT;
+	const bool is_loaded =
+		lseek(descriptor, 0, SEEK_SET) == 0 &&
+		session_done(engine, &load).session_token_count ==
+			CONE_REPLACED &&
+		engine_stats_snapshot(engine, &before) == STATUS_OK;
+	const uint64_t rows = test_serving_rows_seen();
+	return is_loaded && engine_submit(engine, &command) == STATUS_OK &&
+	       events_until_final(engine, events) != 0 &&
+	       test_serving_rows_seen() - rows == CONE_KEPT + 1u - begin &&
+	       engine_stats_slot(engine, 0, &record) == STATUS_OK &&
+	       record.reused_tokens == begin &&
+	       record.prompt_processed == CONE_KEPT + 1u &&
+	       engine_stats_snapshot(engine, &behind) == STATUS_OK &&
+	       behind.cached_tokens - before.cached_tokens == begin &&
+	       behind.prompt_tokens - before.prompt_tokens == CONE_KEPT + 1u;
+}
+
+/* A shorter prompt on a slot leaves the decoder boundary of the slot's earlier rows behind: cold, after a long prompt
+ * whose front rows put it far out, and behind a kept prefix that ends below it. */
+static void test_cone_replaced(void)
+{
+	static struct generation_event events[MOST_EVENTS];
+	struct inference_engine *engine = NULL;
+	struct session_state state = { 0 };
+	char path[] = "/tmp/anemone_engine_replaced_XXXXXX";
+	const int descriptor = mkstemp(path);
+	context_text = "a replaced prompt's cone";
+	expect(descriptor >= 0 && unlink(path) == 0, "a file for the snapshot");
+	test_serving_set_cone(CONE);
+	expect(test_serving_open(CONE_CONTEXT, scripts,
+				 sizeof(scripts) / sizeof(scripts[0]),
+				 &engine) == STATUS_OK,
+	       "the engine opens with a cone");
+	if (descriptor >= 0 && engine != NULL) {
+		struct generation_command_record command =
+			command_of(CONE_PROMPT, 1, 0);
+		command.new_token_ids = cone_prompt;
+		expect(engine_submit(engine, &command) == STATUS_OK &&
+			       events_until_final(engine, events) != 0 &&
+			       engine_session_state(engine, 0, &state) ==
+				       STATUS_OK &&
+			       state.decoder_from ==
+				       CONE_FRONT_ROWS + CONE - 1u,
+		       "the long prompt's boundary");
+		expect(cone_begins(engine, 0, 0), "a cold prompt's boundary");
+		const struct session_command save = { NULL,
+						      descriptor,
+						      0,
+						      CONE_REPLACED,
+						      SESSION_SAVE,
+						      SESSION_TAG,
+						      0,
+						      0,
+						      0 };
+		const struct session_command load = { cone_prompt,
+						      descriptor,
+						      0,
+						      CONE_REPLACED,
+						      SESSION_LOAD,
+						      SESSION_TAG,
+						      CONE_REPLACED,
+						      0,
+						      CONE_REPLACED_BOUNDARY };
+		expect(session_done(engine, &save).event_kind ==
+				       GENERATION_EVENT_FINISHED_AT_LIMIT &&
+			       lseek(descriptor, 0, SEEK_SET) == 0 &&
+			       session_done(engine, &load).session_token_count ==
+				       CONE_REPLACED,
+		       "a session whose decoder begins late");
+		expect(cone_begins(engine, KEPT_TOKENS,
+				   KEPT_TOKENS + CONE - 1u),
+		       "a prompt's boundary behind a kept prefix");
+		expect(cone_reused(engine, descriptor, CONE_REPLACED,
+				   CONE_KEPT - CONE),
+		       "tokens read again for the cone are not said to be reused");
+		expect(cone_reused(engine, descriptor, CONE_KEPT + KEPT_LAG, 0),
+		       "a prompt read again from its start reuses none");
+	}
+	if (descriptor >= 0)
+		(void)close(descriptor);
+	test_serving_close();
+	test_serving_set_cone(0);
 }
 
 /* ---- speculation (front_end_seam.h) ---------------------------------------------------------------------------- */
@@ -2509,8 +2645,9 @@ static void test_interleaved(void)
 	expect(engine_submit(engine, &command) == STATUS_OK, "submitted");
 	count = events_until_final(engine, events);
 	expect(count == 1u && events[0].event_kind == GENERATION_EVENT_FAILED &&
-		       events[0].status == STATUS_DEVICE_ERROR,
-	       "the command fails with the card");
+		       events[0].status == STATUS_DEVICE_ERROR &&
+		       engine_failure(engine) == STATUS_DEVICE_ERROR,
+	       "the command fails with the card, and the engine with it");
 	test_serving_set_fault_position(UINT32_MAX);
 	command = command_of(PROMPT_TOKENS, 1, 0);
 	const result_status submitted = engine_submit(engine, &command);
@@ -3481,6 +3618,237 @@ static void test_lone_fixed(void)
 	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
 }
 
+/* engine_burst_rounds: the count alone without a share or a measured round; else as many rounds as fit, at least the
+ * count, at most PREFILL_DECODE_MOST_ROUNDS, and what is left of the time goes to the next chunk. */
+struct burst_case {
+    uint32_t rounds, share;
+    uint64_t chunk_ns, round_ns, left_ns;
+    uint32_t expected;
+    uint64_t expected_left_ns;
+};
+
+static const struct burst_case burst_cases[] = {
+    { 0, 0, 307000000, 14200000, 0, 1, 0 },
+    { 3, 0, 307000000, 14200000, 0, 3, 0 },
+    { 1, 20, 307000000, 0, 0, 1, 0 },
+    { 1, 20, 0, 14200000, 0, 1, 0 },
+    { 1, 20, 307000000, 14200000, 0, 5, 5750000 },
+    { 1, 20, 307000000, 14200000, 5750000, 5, 11500000 },
+    { 1, 20, 307000000, 14200000, 11500000, 6, 3050000 },
+    { 6, 20, 307000000, 14200000, 5750000, 6, 0 },
+    { 1, 20, 20000000, 14200000, 0, 1, 0 },
+    { 1, 50, 307000000, 10000000, 0, 30, 7000000 },
+    { 1, 99, 307000000, 1000000, 0, PREFILL_DECODE_MOST_ROUNDS, 0 },
+    { 1, 100, 307000000, 0, 0, PREFILL_DECODE_MOST_ROUNDS, 0 }
+};
+
+static void test_burst_rounds(void)
+{
+    context_text = "prefill_decode_share: the rounds behind a chunk";
+    for (uint32_t index = 0; index < sizeof(burst_cases) / sizeof(burst_cases[0]); index++) {
+        const struct burst_case *const own = &burst_cases[index];
+        uint64_t left_ns = own->left_ns;
+        expect(engine_burst_rounds(own->rounds, own->share, own->chunk_ns, own->round_ns, &left_ns) == own->expected &&
+                   left_ns == own->expected_left_ns,
+               "the rounds that fit in the share, and what is left for the next chunk");
+    }
+}
+
+/* --draft_round_steps (front_end_seam.h): a lone session's rounds in up to four steps of a pipeline, greedy and
+ * sampled, with every draft right and with each of the block's drafts wrong in turn. The events are those of plain
+ * decoding, every token a round's own draw or an accepted draft, and only more than one step a round flies more steps
+ * than rounds. A command cancelled between a round's steps leaves nothing behind for the next one of its slot. Two
+ * sessions, whose rounds take up to two steps each, keep their events too. */
+static void test_round_steps(void)
+{
+	static struct generation_event reference[SESSIONS][MOST_EVENTS],
+		events[SESSIONS][MOST_EVENTS];
+	uint32_t reference_counts[SESSIONS], counts[SESSIONS];
+	uint64_t full[SESSIONS];
+	struct draft_policy_record rate;
+	draft_policy_default(&rate);
+	rate.depth_policy = DRAFT_DEPTH_RATE;
+	for (uint32_t mode = 0; mode < DRAFT_SAMPLING_MODES; mode++)
+		for (uint32_t position = 0;
+		     position < DRAFT_CALIBRATION_POSITIONS; position++)
+			for (uint32_t bin = 0; bin < DRAFT_CONFIDENCE_BINS;
+			     bin++)
+				rate.acceptance[mode][position][bin] =
+					DRAFT_PROBABILITY_SCALE / TWO;
+	context_text = "draft_round_steps: a round in several steps";
+	test_serving_set_function_model(true, COPY_PERIOD);
+	test_serving_set_draft_policy(&rate, 0);
+	for (uint32_t seed_case = 0; seed_case < TWO; seed_case++) {
+		const struct generation_command_record command =
+			function_command(0, seed_case, SPECULATIVE_PROMPT,
+					 SPECULATIVE_LIMIT);
+		test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
+		test_serving_set_engine(1, 1, SPECULATIVE_ROWS, 0);
+		reference_counts[0] = command_events(SPECULATIVE_CONTEXT,
+						     &command, NULL,
+						     reference[0], NULL);
+		test_serving_set_engine(1, PIPELINE_DEPTH, SPECULATIVE_ROWS,
+					TEST_MODEL_DRAFT_BLOCK);
+		for (uint32_t run = 0;
+		     run < (TEST_MODEL_DRAFT_BLOCK + 1u) * DRAFT_ROUND_STEPS;
+		     run++) {
+			const uint32_t steps = run % DRAFT_ROUND_STEPS + 1u;
+			struct draft_statistics statistics = { 0 };
+			test_serving_set_device_draft(true,
+						      run / DRAFT_ROUND_STEPS);
+			test_serving_set_round_steps(steps);
+			struct inference_engine *const engine =
+				drafting_engine(SPECULATIVE_CONTEXT, NULL);
+			if (engine == NULL)
+				continue;
+			expect(engine_submit(engine, &command) == STATUS_OK,
+			       "submitted");
+			counts[0] = events_until_final(engine, events[0]);
+			expect(events_match(events[0], counts[0], reference[0],
+					    reference_counts[0]),
+			       "a round's steps change no event");
+			expect(engine_draft_statistics(engine, 0, &statistics,
+						       NULL) == STATUS_OK,
+			       "the rounds' statistics");
+			uint64_t tokens = statistics.drawing_rounds;
+			for (uint32_t position = 0;
+			     position < DRAFT_STAT_POSITIONS; position++)
+				tokens += statistics.source[DRAFT_DEVICE]
+						  .accepted[position];
+			expect(tokens + 1u == counts[0],
+			       "a token a round and one an accepted draft");
+			expect((test_serving_device_rounds() >
+				statistics.drawing_rounds) == (steps != 1u),
+			       "more steps than rounds only where asked");
+			expect(engine_submit(engine, &command) == STATUS_OK,
+			       "submitted again");
+			struct generation_event event = { 0 };
+			bool is_available = false;
+			while (!is_available)
+				expect(engine_next_event(engine, &event,
+							 &is_available) ==
+					       STATUS_OK,
+				       "an event of the command to cancel");
+			expect(engine_cancel(engine, 0) == STATUS_OK,
+			       "cancelled between two rounds or two steps");
+			expect(events_until_final(engine, events[0]) != 0,
+			       "it ends");
+			expect(engine_submit(engine, &command) == STATUS_OK,
+			       "submitted behind the cancelled one");
+			counts[0] = events_until_final(engine, events[0]);
+			expect(events_match(events[0], counts[0], reference[0],
+					    reference_counts[0]),
+			       "no void step writes into the next command");
+			test_serving_close();
+		}
+	}
+	const struct generation_command_record commands[TWO] = {
+		function_command(0, 0, SPECULATIVE_PROMPT, COPY_LIMIT),
+		function_command(1, 0, SPECULATIVE_PROMPT, SESSION_LIMIT)
+	};
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
+	test_serving_set_engine(TWO, 1, SPECULATIVE_ROWS, 0);
+	lone_run(TWO, commands, reference, reference_counts, full);
+	test_serving_set_device_draft(true, 1);
+	test_serving_set_engine(TWO, PIPELINE_DEPTH, SPECULATIVE_ROWS,
+				TEST_MODEL_DRAFT_BLOCK);
+	lone_run(TWO, commands, events, counts, full);
+	for (uint32_t slot = 0; slot < TWO; slot++)
+		expect(events_match(events[slot], counts[slot], reference[slot],
+				    reference_counts[slot]),
+		       "a second session changes no event either");
+	test_serving_set_round_steps(0);
+	test_serving_set_draft_policy(NULL, 0);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
+}
+
+/* --draft_sampled_block (front_end_seam.h): a greedy and a sampling command side by side, each with a draft block of
+ * its own, rounds in one step and in up to two. The events are those of plain decoding; the sampling command's rounds
+ * never verify a position behind its shorter block, the greedy one's use the whole block. The same slot then takes a
+ * command of the other kind, whose block is the whole one again. */
+#define SAMPLED_BLOCK 3u
+static uint64_t proposed_at(const struct draft_statistics *statistics,
+			    uint32_t first)
+{
+	uint64_t total = 0;
+	for (uint32_t position = first; position < DRAFT_STAT_POSITIONS;
+	     position++)
+		total += statistics->source[DRAFT_DEVICE].proposed[position];
+	return total;
+}
+
+static void test_sampled_block(void)
+{
+	static struct generation_event reference[SESSIONS][MOST_EVENTS],
+		events[SESSIONS][MOST_EVENTS];
+	uint32_t reference_counts[SESSIONS], counts[SESSIONS];
+	uint64_t full[SESSIONS];
+	struct draft_policy_record rate;
+	draft_policy_default(&rate);
+	rate.depth_policy = DRAFT_DEPTH_RATE;
+	for (uint32_t mode = 0; mode < DRAFT_SAMPLING_MODES; mode++)
+		for (uint32_t position = 0;
+		     position < DRAFT_CALIBRATION_POSITIONS; position++)
+			for (uint32_t bin = 0; bin < DRAFT_CONFIDENCE_BINS;
+			     bin++) /* as many drafts as the block has */
+				rate.acceptance[mode][position][bin] =
+					DRAFT_PROBABILITY_SCALE;
+	context_text = "draft_sampled_block: a block by temperature";
+	test_serving_set_function_model(true, COPY_PERIOD);
+	test_serving_set_draft_policy(&rate, 0);
+	const struct generation_command_record commands[TWO] = {
+		function_command(0, 0, SPECULATIVE_PROMPT, SPECULATIVE_LIMIT),
+		function_command(1, 1, SPECULATIVE_PROMPT, SPECULATIVE_LIMIT)
+	};
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
+	test_serving_set_engine(TWO, 1, SPECULATIVE_ROWS, 0);
+	lone_run(TWO, commands, reference, reference_counts, full);
+	test_serving_set_engine(TWO, PIPELINE_DEPTH, SPECULATIVE_ROWS,
+				TEST_MODEL_DRAFT_BLOCK);
+	test_serving_set_device_draft(true, TEST_MODEL_DRAFT_BLOCK);
+	test_serving_set_sampled_block(SAMPLED_BLOCK);
+	for (uint32_t steps = 1; steps <= TWO; steps++) {
+		test_serving_set_round_steps(steps);
+		lone_run(TWO, commands, events, counts, full);
+		for (uint32_t slot = 0; slot < TWO; slot++)
+			expect(events_match(events[slot], counts[slot],
+					    reference[slot],
+					    reference_counts[slot]),
+			       "a block by temperature changes no event");
+		struct inference_engine *const engine =
+			drafting_engine(SPECULATIVE_CONTEXT, NULL);
+		if (engine == NULL)
+			continue;
+		for (uint32_t turn = 0; turn < TWO; turn++) {
+			struct generation_command_record command =
+				commands[turn];
+			struct draft_statistics statistics = { 0 };
+			const uint64_t short_before =
+				test_serving_device_short_rounds();
+			command.session_slot = 0;
+			expect(engine_submit(engine, &command) == STATUS_OK,
+			       "submitted");
+			(void)events_until_final(engine, events[0]);
+			expect(engine_draft_statistics(engine, 0, &statistics,
+						       NULL) == STATUS_OK,
+			       "the rounds' statistics");
+			expect(proposed_at(&statistics, 0) != 0 &&
+				       (proposed_at(&statistics,
+						    SAMPLED_BLOCK) == 0) ==
+					       (turn != 0),
+			       "only the sampling command's block is short");
+			expect((test_serving_device_short_rounds() ==
+				short_before) == (turn == 0),
+			       "and its row asks the draft for no more");
+		}
+		test_serving_close();
+	}
+	test_serving_set_round_steps(0);
+	test_serving_set_sampled_block(0);
+	test_serving_set_draft_policy(NULL, 0);
+	test_serving_set_device_draft(false, TEST_MODEL_DRAFT_BLOCK);
+}
+
 static void test_device_draft_probe_intervals(void)
 {
 	static const uint32_t intervals[] = { 1, TWO,
@@ -4006,6 +4374,7 @@ static void run_engine_cases(bool metrics_enabled)
     test_iteration_session_drain();
     test_sessions();
     test_cone();
+    test_cone_replaced();
     test_lookup_drafter();
     test_speculative_rounds();
     test_speculative_limits();
@@ -4036,6 +4405,9 @@ static void run_engine_cases(bool metrics_enabled)
     test_session_position_policy();
     test_start_economic();
     test_lone_fixed();
+    test_round_steps();
+    test_sampled_block();
+    test_burst_rounds();
     test_device_draft_probe_intervals();
     test_hybrid_match_length();
     struct draft_policy_record fixed_policy;

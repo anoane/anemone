@@ -104,6 +104,14 @@ struct model_program_operations {
 		const struct program_limits *limits,
 		struct model_plan **plan_out);
 	void (*plan_destroy)(struct model_plan *plan); /* accepts NULL */
+	/* Optional, after arena_initialise: the plan of the decode lane (step.h's step_lane_attach), the same
+	 * weights and sessions with the areas of a thin step apart from the plan's, for plan_destroy before the
+	 * plan's own; UNSUPPORTED for a plan made without a lane. most_beside_out: the most steps of it in flight
+	 * while one of a prompt is. NULL: the model has none. */
+	MUST_CHECK
+		result_status (*plan_lane_create)(const struct model_plan *plan,
+						  struct model_plan **lane_out,
+						  uint32_t *most_beside_out);
 	/* The arena card_open is given: the card's weights and its state, at most the layout's card_byte_count plus
      * state_byte_count under the placement and limits the plan was made for. */
 	MUST_CHECK

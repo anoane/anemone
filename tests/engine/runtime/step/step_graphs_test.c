@@ -43,9 +43,9 @@ static void test_graph_device_round(void)
 	const uint32_t replays = test_graph_replays;
 	expect(replays == LAUNCH_RUNS + 1u,
 	       "the target's runs and one distinct draft graph replay");
-	expect_status(step_history_truncate(driver, 0, DEVICE_DRAFT_EMITTED),
-		      STATUS_OK,
-		      "the graph round's rejected suffix is truncated");
+	expect_status(
+		step_history_truncate(driver, 0, DEVICE_DRAFT_EMITTED, false),
+		STATUS_OK, "the graph round's rejected suffix is truncated");
 	const struct step_row_record ordinary = { DEVICE_DRAFT_EMITTED, 1, 0,
 						  STEP_ROW_LOGITS };
 	expect_status(step_run_entry(driver, &ordinary, 1, results), STATUS_OK,

@@ -29,6 +29,9 @@
  * No other operation may use these slots concurrently. On failure/cancellation every participant must drain
  * before reinitializing; deadlines trap rather than reading stale data. Mappings outlive all possible readers.
  * prepare validates local bounds/alignment/disjointness and returns INVALID_ARGUMENT without changing output.
+ * parity_stride 0 (ordered_push_prepare_capacity's callers alone, tp_exchange.h): one slot for both parities. The
+ * done barrier already lets consecutive exchanges of one parity reuse a slot (a rank writes the next ready line,
+ * inbox or done line only after every rank passed the last use of it), so consecutive sequences may too.
  * No allocation, mutable planning or host progress occurs on the token path.
  */
 #ifndef ORDERED_PUSH_H
@@ -41,6 +44,26 @@ struct ordered_push_description {
 	struct ordered_push_arguments arguments;
 	uint64_t arena_byte_count;
 };
+
+/* The bytes of a region from region_offset: its two slots, or with parity_stride 0 its one slot to the end of the
+ * arrays of element_count elements. */
+static inline uint64_t
+ordered_push_region_bytes(const struct ordered_push_arguments *arguments)
+{
+	if (arguments->parity_stride != 0)
+		return arguments->parity_stride * ORDERED_COLLECTIVE_SLOTS;
+	const uint64_t values =
+		(uint64_t)arguments->element_count * sizeof(float);
+	const uint64_t ends[] = { arguments->input_offset + values,
+				  arguments->output_offset + values,
+				  arguments->inbox_offset +
+					  arguments->inbox_rank_stride *
+						  arguments->rank_count };
+	uint64_t bytes = 0;
+	for (uint32_t end = 0; end < sizeof(ends) / sizeof(ends[0]); end++)
+		bytes = ends[end] > bytes ? ends[end] : bytes;
+	return bytes;
+}
 
 MUST_CHECK result_status
 ordered_push_kernel_prepare(const struct backend_operations *backend,

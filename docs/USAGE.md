@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Anemone user manual
 
-**Checkpoints (v0.0.14-beta).** Every measurement in this manual (speeds, session counts, fits, quality figures and
-receipts) is checkpoint 1017's (DeepSeek-V4.1-Flash-1017) unless it names checkpoint 1214. v0.0.14-beta serves checkpoint
-1214 on PP5 and TP4_FITQ; PP5's 1214 measurements are in the README and the
-[release notes](../RELEASE_NOTES.md#measured-on-checkpoint-1214), TP4_FITQ's and the 1214 quality scores are PENDING.
+**Checkpoints.** Every measurement in this manual (speeds, session counts, fits, quality figures and
+receipts) is checkpoint 1017's (DeepSeek-V4.1-Flash-1017) unless it names checkpoint 1214. Since v0.0.14-beta
+checkpoint 1214 is served on PP5 and TP4_FITQ: its speeds and quality are in the [README](../README.md#quality-on-checkpoint-1214)
+and in [GOLDEN_METRICS.md](models/deepseek_v41_flash/results/GOLDEN_METRICS.md).
 
 The owner recommends running `anemone autotune` once before serving, and again
 after hardware changes. Engine-native preparation copies replicas, tunes load
@@ -259,6 +259,14 @@ Two options name the model instead of the positional files; omitting both keeps 
   profile take the pack's identity; turbo replicas match a receipt by the pack's real path, size and header digest, so
   a link re-pointed to another copy needs its own replicas. The folder path is at most 1023 bytes. An
   `.exl3map` keeps its own absolute source paths.
+- `--safetensors_dir=FOLDER` serves the original weights from an unmodified Hugging Face folder instead of
+  `original.anemone`; the pack stays the default and the bytes that reach the cards are the same. The tables come from
+  `--model_dir` (which then needs no `original.anemone`) or from the positional `TABLES`, without a PACK argument. With
+  one `.exl3map` the folder takes the place of the pack the map was made from. `load` takes it with `--model_dir`
+  only. The folder's `config.json`, names, types and shapes must be the model's, and it refuses beside a second copy.
+  The folder states no digests: once every extent was read, startup prints the digests of the pack it would convert to.
+  Load replicas are not searched, and an n-gram hot set made for the pack is refused. Every file and when it is
+  needed: [MODEL_FILES.md](models/deepseek_v41_flash/MODEL_FILES.md).
 - `--exl3_map=NAME` picks the folder's EXL3 map `NAME.exl3map` (default `model`, so `model.exl3map`), so one folder
   holds several maps of one model with one `tokenizer.bin` and one `original.anemone`. It is resolved as the folder's
   other files are. It needs `--model_dir` and a folder pack that is the EXL3 map (`--weights=exl3` or
@@ -350,7 +358,7 @@ Chat accepts system, developer, user, assistant and tool roles. Developer render
 
 User and tool content arrays can interleave text and images, in order, across any number of turns. Chat accepts `{"type":"image_url","image_url":{"url":"…","detail":"auto"}}` or the URL string directly in `image_url`; `detail`, `format`, `cache_control` and other hints beside the URL are ignored. Responses accepts `{"type":"input_image","image_url":"…"}`, also inside a `function_call_output` array. Messages accepts [image blocks](ANTHROPIC_MESSAGES.md) with `base64` or `url` sources, in user content and in tool results. A `file_id` or `file` source is refused by name (the engine holds no files). The engine recognizes the bytes, never the declared type: PNG (every color type and depth, interlaced, an APNG's default image), JPEG with 8-bit samples (baseline, extended and progressive, any subsampling, restart markers; no EXIF rotation, as the model's reference processor), lossy and lossless WebP (an animation's first frame), GIF (the first frame) and uncompressed 24/32-bit BMP. Transparency is dropped and color kept, as Pillow's `convert("RGB")`. Arithmetic-coded, lossless and 12-bit JPEG, TIFF, HEIF/HEIC, AVIF, JPEG 2000, JPEG XL, ICO, PDF and SVG are refused with `unsupported_image_format` and their name. Base64 data URLs accept mixed case, `image/jpg` and any other type, parameters before `;base64`, whitespace in the payload, missing padding and the URL-safe alphabet; a typed base64 source may also hold a whole data URL.
 
-The limits are 256 images per request (`image_count_limit`), 16 MiB per encoded image (`image_bytes_limit`), 32,768 pixels a side and 33,554,432 pixels per image (`image_pixels_limit`), 256 scans per JPEG (`image_scans_limit`), and 2 GiB of a request's original bytes and prepared patches in host memory (`image_memory_limit`), all 400. Images cost no extra VRAM or session slots, but host RAM: each holds up to about 10.8 MB of patches (9,216 x 588 BF16 values) besides its encoded bytes until its request's prefill ends. The request body may hold up to 67,092,480 bytes (64 MiB less the 16 KiB head), so a long history can carry several screenshots in base64; above that the answer is 413. A session holds the embeddings of eight largest images (8,192 rows) on card 0 at most; a longer image history is encoded in prompt order just before the prefill chunks that read it, the rows of finished images are reused, and images in a reused prompt prefix are not encoded again, with the same outputs as the whole set at once. Four worker threads download, decode and prepare images; no image is decoded on the server's poller. Up to 16 image requests are held, four running and the rest waiting in arrival order; the next is 503 with `Retry-After`. HTTP and HTTPS image URLs are downloaded by default (new in v0.0.12-beta; v0.0.11-beta refused them with `remote_image_url`): the server makes these outbound requests through the Linux host's `/usr/bin/curl` and resolves names with `/usr/bin/getent`, so both must be installed for remote images. Inline images need neither. [`--image_download=0`](#knob-image_download) refuses image URLs by name as v0.0.11-beta did. All downloads for a request share eight seconds. Each URL allows three redirects, with a fresh destination check at each hop. If a connection fails, the downloader can try other validated addresses within the same deadline. Proxies and client credentials are disabled. Keep [`--image_allow_private=0`](#knob-image_allow_private) (the default on every axis) to reject local and private destinations. Setting it to 1 lets clients request images on networks reachable by the server, including loopback.
+The limits are 256 images per request (`image_count_limit`), 16 MiB per encoded image (`image_bytes_limit`), 32,768 pixels a side and 33,554,432 pixels per image (`image_pixels_limit`), 256 scans per JPEG (`image_scans_limit`), and 2 GiB of a request's original bytes and prepared patches in host memory (`image_memory_limit`), all 400. A serve whose GPU split has no image encoder (the TP4 ones) refuses every image with 400, `images_not_supported`. Images cost no extra VRAM or session slots, but host RAM: each holds up to about 10.8 MB of patches (9,216 x 588 BF16 values) besides its encoded bytes until its request's prefill ends. The request body may hold up to 67,092,480 bytes (64 MiB less the 16 KiB head), so a long history can carry several screenshots in base64; above that the answer is 413. A session holds the embeddings of eight largest images (8,192 rows) on card 0 at most; a longer image history is encoded in prompt order just before the prefill chunks that read it, the rows of finished images are reused, and images in a reused prompt prefix are not encoded again, with the same outputs as the whole set at once. Four worker threads download, decode and prepare images; no image is decoded on the server's poller. Up to 16 image requests are held, four running and the rest waiting in arrival order; the next is 503 with `Retry-After`. HTTP and HTTPS image URLs are downloaded by default (new in v0.0.12-beta; v0.0.11-beta refused them with `remote_image_url`): the server makes these outbound requests through the Linux host's `/usr/bin/curl` and resolves names with `/usr/bin/getent`, so both must be installed for remote images. Inline images need neither. [`--image_download=0`](#knob-image_download) refuses image URLs by name as v0.0.11-beta did. All downloads for a request share eight seconds. Each URL allows three redirects, with a fresh destination check at each hop. If a connection fails, the downloader can try other validated addresses within the same deadline. Proxies and client credentials are disabled. Keep [`--image_allow_private=0`](#knob-image_allow_private) (the default on every axis) to reject local and private destinations. Setting it to 1 lets clients request images on networks reachable by the server, including loopback.
 
 
 The key request controls are:
@@ -369,6 +377,7 @@ The key request controls are:
 | `n` | Only 1. Multiple choices per request are not implemented. |
 | `reasoning_effort` | Numeric 0–100 or aliases: none/off→0; minimal/low→50; medium/high/xhigh→75; max→100. |
 | `thinking` | Object holding only `type: enabled` or `disabled`. Disabled overrides effort; enabled with zero effort refuses. Null is malformed. |
+| `response_format` | `{"type":"text"}`, `{"type":"json_object"}` or `{"type":"json_schema","json_schema":{"name":…,"schema":{…}}}` (Responses: `text.format`). The answer is then JSON that fits, see [JSON answers](#json-answers). Not beside rendered tools. |
 | `store` | False only; no durable response-object service. |
 | `service_tier` | `auto` or `default` only. |
 | `anemone_draft_usage` | `none`, `compact`, `full`; overrides the response draft-statistics verbosity. |
@@ -376,7 +385,44 @@ The key request controls are:
 
 Streaming Chat emits a role chunk, text/reasoning/tool deltas, a finish chunk, optional usage, then `[DONE]`. A failure after the response head emits an error and no `[DONE]`; clients must not count an interrupted stream as completion. Completion tokens and reasoning tokens come from native token-phase accounting, not characters or an external tokenizer. Stops or EOS normally finish `stop`; the configured output limit finishes `length`; properly emitted closed calls finish `tool_calls` unless the limit was reached.
 
-Unsupported generation controls receive a 400 naming the field. Examples include forced tool choice, strict function schema enforcement, non-text response formats, legacy `functions` / `function_call`, prompt-cache retention, thinking-token budgets and priority guarantees. Unknown nonempty fields are not assumed harmless. A null, false, zero or empty compatibility member is only tolerated according to the actual reader's rules.
+Unsupported generation controls receive a 400 naming the field. Examples include forced tool choice, strict function schema enforcement, legacy `functions` / `function_call`, prompt-cache retention, thinking-token budgets and priority guarantees. Unknown nonempty fields are not assumed harmless. A null, false, zero or empty compatibility member is only tolerated according to the actual reader's rules.
+
+<a id="json-answers"></a>
+
+#### JSON answers
+
+With `json_object` the answer is a JSON object; with `json_schema` it is JSON that fits the schema, `strict` or not.
+Reasoning is not held to it: the answer begins behind it. A limit (`max_tokens`, the context) or a `stop` string may
+still cut the answer, which then finishes `length` or `stop` before its JSON ends.
+
+How it works: the cards sample and draft as always, and the server checks every token drawn. One that would leave the
+format is never given out; another is drawn from the same logits among those that fit, by the same temperature, `top_p`,
+`top_k` and seed. So an answer that fits by itself is, token for token, the one drawn from the same prompt without a
+`response_format`.
+
+- **Say it in the prompt.** A schema is written into the prompt on the first system message, as the model's reference
+  encoder writes it (a system message is added where there is none). `json_object` is not: ask for JSON in the
+  messages. A model not told of JSON opens with prose: tokens are then drawn again and rows run again, and the answer
+  is poor. Measured on PP5 with 20 questions, six at a time: without a word of JSON one token in 45 was drawn again at
+  temperature 0 and one in 35 at 1 (rows run again: one in 60 and in 44); with "Answer as JSON." one in about 980 and
+  no row.
+- **An answer that does not keep to it ends.** After 64 tokens drawn again, plus one for every 8 tokens of the answer,
+  the request ends with the error code `response_format_unmet`. So does one whose next fitting token is not found within
+  about a tenth of a second, which takes a schema with dozens of alternatives open at once. The server and its other
+  sessions go on. A token drawn again under such a schema may leave the least likely ones out of `top_p` and `top_k`.
+- **Schemas read:** `type`, `properties`, `required`, `additionalProperties`, `items`, `minItems`, `maxItems`, `enum`,
+  `const`, `anyOf` and local `$ref` (`#`, `#/$defs/…`), with notes such as `title` and `description`. Any other
+  keyword is refused with 400 and its name (`schema_keyword_unsupported`), never ignored.
+- **Limits**, each a 400 with its code: 64 KiB of schema, 32 levels of it, 4,096 parts, 256 properties an object, 64
+  alternatives at one place, no `$ref` that leads back to itself without a value between. An answer nests at most 64
+  deep, not counting what is inside a value of `enum` or `const`.
+- **Stricter than the schema:** an `enum` or `const` value has one spelling (`json.dumps`'s), a key beside the declared
+  ones holds no escape, a declared key comes once, and white space is at most 128 bytes in a row.
+- `GET /v1/anemone/stats` counts `constraint_redraws`, the tokens drawn again, and `constraint_reruns`, those whose row
+  had to run again first because another session's step had begun.
+
+It is refused with 400 on a server whose programs leave no whole row of logits to draw from: with `--batch_rows`,
+`--head_screen=1` or `--original_head_offload=1`.
 
 ### 6.3 Stateless Responses
 
@@ -432,7 +478,7 @@ Recognized headers are `session_id`, `session-id`, `x-session-id`, **`x-session-
 
 **`x-client-request-id` is ignored for cache identity.** It can vary per request. It is not a replacement for a session identifier. A stable `session_id` body value and/or `x-session-affinity` header can preserve a namespace; changing either recognized value changes the namespace in scope 0. Do not confuse `x-client-request-id` with the recognized `x-session-id`. See `source/engine/server/server_cache.c`.
 
-Namespace equality is only the first reuse gate. The engine also checks the rendered token prefix, reachable state, cold provenance, compressor boundaries, snapshot arithmetic salt, images and the selected exact-reuse policy. `cached_tokens=0` can therefore be correct even with a stable session ID. A grace interval reduces needless eviction when another unprotected idle slot is available; it does not reserve a slot or refuse new work when every slot is protected.
+Namespace equality is only the first reuse gate. The engine also checks the rendered token prefix, reachable state, cold provenance, compressor boundaries, snapshot arithmetic salt, images and the selected exact-reuse policy. `cached_tokens=0` can therefore be correct even with a stable session ID. It counts the prompt tokens a request did not read: where a continuation has to read the end of the kept prefix again for the last layers' state, or all of it, those tokens are not in it. A grace interval reduces needless eviction when another unprotected idle slot is available; it does not reserve a slot or refuse new work when every slot is protected.
 
 `--prefix_reuse=0` forces cold prefill and conflicts with a session directory. Mode 0 of `--prefix_reuse_exact` is the legacy policy, not a blanket same-bits assertion. Modes 1 and 2 restrict reuse to qualified same-length cold-provenance prefixes and compatible row-invariant forms; growing stable-prefix reuse is available through the main, default-off `--prefill_prefix_stable=1` form and its own admission gates. A snapshot persists model state, not a stored Responses object. Snapshot v4 preserves the complete namespace; unscoped old v3 files are not silently imported into scoped reuse.
 
@@ -622,24 +668,24 @@ Select the `anemone` provider/model in Codex and keep the server alias consisten
 | --- | --- |
 | `--category` | `code`: code workload priority; `prose`: prose workload; `structured`: structured output; `vision`: vision benchmark category, held; `balanced`: beneficial across applicable measured workloads; scope and missing mixed-user gates are stated per strategy. On every GPU split the balanced category set is empty. On PP5 and TP4_PRO, code adds draft depth 7 (`--draft_block=7 --draft_positions=7`); on TP4_EXL3, fixed draft prices (`--draft_policy=0`), and prose and structured keep the BATCH step menu (concurrency=multiple only). |
 | `--exactness` | `exact`: reference arithmetic after all required equivalence/state/form gates; `balanced`: current HC/current forms, no newly selected unqualified loss; `fast`: identical selectable non-lossy balanced plans, plus separately qualified accuracy/speed tradeoffs. Original weights admit the bounded PP THIN serial M1 exact recipe described in section 9.7. Exact runs one session at its reference recipe's context limit, the one exception to "no row pins the context or the slots" (PP5: `--context_tokens=512 --session_slots=1`, the official reference refuses a longer context; TP4_EXL3: `--session_slots=1` at the default context). On TP4_EXL3, exact is the same shaping and strictness on quantized weights, not official-exact (owner, 6 Nov): `--numerics=exact --tp_wire_bf16=0 --speculative=2 --rows=8` (exact numerics, the reference order, the FP32 wire, pipeline depth 1, one session; the exact-FP32 arm measured for the per-split tables on 8 Nov 2026, 158.1/117.2/85.8 tok/s C1), and startup logs `axes class=exact shaping on quantized weights (not official-exact)`. Exact never carries relaxed numerics or the BF16 wire. Additional lossy fast routes remain held. |
-| `--concurrency` | `single`: the split's C1 route (PP5: `--rows=6`, r7c g3, measured at 8 serving slots; TP4_PRO and TP4_EXL3: the base itself, at pipeline depth 2, measured at 1 serving slot); `multiple`: C2–C8 recipe (PP5 at pipeline depth 8, measured at 8 serving slots; TP4_EXL3 BATCH, which on serve applies up to `--session_slots=8` (max: the fit's count up to 8), above it the row runs its concurrency=balanced row, thin steps for as many sessions as fit; held on TP4_PRO); `balanced`: nothing beyond the base. No axis set pins `--context_tokens` or `--session_slots` (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit, `--session_slots=max`, the raw defaults since U5a); only the exact reference recipes keep their own geometry (see exactness). A TP serve of several slots with the device draft and no explicit depth or BATCH takes `--pipeline_steps=2` (the TP bases' depth; one flight is refused there), and the `TP queue depth` startup line says it was the default; an explicit `--pipeline_steps=1` with several slots still refuses. This is not a numeric slot count. |
-| `--focus` | `balanced`: measured tradeoff among objectives; `ttft`: time to first token; `decode`: output rate; `prefill`: prompt-processing rate. A focus name does not promise a latency bound. Decode adds arm 1 (`--draft_policy=1 --draft_session_acceptance=6`) on PP5, arm 1 with 6 rows (`--rows=6`) on TP4_PRO, and layer drafting on TP4_EXL3. |
+| `--concurrency` | `single`: the split's C1 route (PP5: `--rows=8`, the rows its base's draft block 7 needs; TP4_PRO and TP4_EXL3: the base itself, at pipeline depth 2, measured at 1 serving slot); `multiple`: C2–C8 recipe (PP5 at pipeline depth 8, measured at 8 serving slots; TP4_EXL3 BATCH, which on serve applies up to `--session_slots=8` (max: the fit's count up to 8), above it the row runs its concurrency=balanced row, thin steps for as many sessions as fit; held on TP4_PRO); `balanced`: nothing beyond the base. No axis set pins `--context_tokens` or `--session_slots` (9 Nov: context is the user's choice, default 1M, and serve takes as many sessions as fit, `--session_slots=max`, the raw defaults since U5a); only the exact reference recipes keep their own geometry (see exactness). A TP serve of several slots with the device draft and no explicit depth or BATCH takes `--pipeline_steps=2` (the TP bases' depth; one flight is refused there), and the `TP queue depth` startup line says it was the default; an explicit `--pipeline_steps=1` with several slots still refuses. This is not a numeric slot count. |
+| `--focus` | `balanced`: measured tradeoff among objectives; `ttft`: time to first token; `decode`: output rate; `prefill`: prompt-processing rate. A focus name does not promise a latency bound. Decode adds the L4 layout on PP5, arm 1 (`--draft_policy=1 --draft_session_acceptance=6`) with 6 rows (`--rows=6`) on TP4_PRO, and layer drafting on TP4_EXL3. |
 
 `--placement` picks the GPU split, and each split has its own table: PP5 (the default when `--placement` is omitted), TP4_PRO and TP4_EXL3 (EXL3 weights). The resolver never switches the split. Each selected axis value adds its knob set to the split's **base**, and each knob belongs to one axis per split, so the sets never conflict. The base is the set of knobs whose effective value is the same in every measured route of the split, less the measurement-protocol pins and the knobs the axes own (pipeline depth, draft policy, draft costs and session acceptance), and less every pin that equals the split's raw engine default; `anemone help axes` prints each base with the raw-default pins it omits:
 
 DeepSeek-V4.1-Flash's split bases: [SERVING.md](models/deepseek_v41_flash/SERVING.md#axes-split-bases).
 
-**No axis flag is balanced everywhere.** A generate or serve without axis flags runs its split's all-balanced row: the base. The owner's rule, 1M context per session (`--context_tokens=1048576`) and on serve `--session_slots=max`, is the raw defaults, and no axis set pins either. `--session_slots=max` (serve only) parses as 8 for every parse-time default and admission check; a max that resolves to one session then takes the defaults of `--session_slots=1` (each serve's pipeline depth with the device draft, TP4_EXL3's draft depth policy), so one session runs what an explicit count of one runs, however it was reached (TP4_EXL3 at 1M: the measured one-slot recipe, fixed draft depth); and while only one session's command is live, a thin serve of several sessions on TP4_EXL3 or TP4_A4NX drafts at that fixed depth too ([`--draft_lone_fixed`](#knob-draft_lone_fixed), default 1); at the planning step the engine's own host fit takes the most sessions, by bisection over 1..1024 (SERVING_SLOTS_MOST, a bound on the index arithmetic, not a cap), whose placement fits the cards' budgets (PP5: the placement passes, no routed expert in host memory, the plan and every arena within its card's budget; the TP splits: the TP plan, each trial made and released, then made once at the count found). Max and 1M context are also the raw defaults (owner, 9 Nov: "allow as many as 1M context can fit"; "if a user wants only 256K, then you can multiply sessions by 4x"): at 1M, measured 16 Nov 2026 on v0.0.3-alpha, a plain default serve of each split on the reference machine (the placement, the tables, the pack or map and its verified copies, no other option; no other engine on the cards) fits PP5 5 sessions, TP4_PRO 1 and TP4_EXL3 1 with the 2.9 bpw map (2 with the opt-in 2.68 bpw map), each start printing `session slots: max -> N of 1048576 tokens each`. Measured 16 Nov 2026 on v0.0.3-alpha (each serve's own `session slots: max -> N` line on the reference machine, nothing else on the cards; PP5's cards, free/budget MiB in its card order: 64438/64182 64597/64341 64597/64341 64597/64341 96621/96365), the sessions that fit are in the table below. PP5 grows less than the context shrinks: its first card binds, and there a session also takes 80 MiB of image embeddings and 32 MiB of window rings whatever its context. An explicit `--session_slots=N` the cards do not hold is refused before any load, with the most that fit at that context and the longest context at which N fit; nothing is shrunk. Only memory makes a count not fit: a refusal of the placement or the plan (a layout, a DSpark card rule) is reported by its own step at one session, and a context that is not a multiple of 16 tokens is refused at parse. A TP4_EXL3 BATCH serve's fit bisects 1 to 8 sessions (its round table's), its BATCH arena and step graphs counted, and its refusal gives the most that fit and the longest context of its count; a serve with BATCH knobs takes `--session_slots=max` or a count up to 8 (original BATCH: exactly 8). At the resolved count each BATCH program's draft walks are clamped to the sessions, and programs larger than the first that holds a whole step of every session are not prepared. A knob that serves one session (`--official_reference`; `--prefill_prefix_stable`, `--prefix_reuse_exact` or `--session_fork` without `--prefill_first` or `--prefill_order`) given without `--session_slots` takes one session and says so (`serve: <knob> serves one session...: --session_slots defaults to 1`); with an explicit count above 1, or max, it is refused, named. A PP5 serve of several sessions with any device draft (`--draft=dspark` or `--draft=hybrid`) and no explicit depth takes five flights. **Speed above saturation: the aggregate is shared.** PP5 saturates at about C4-C5 (one drawing session a flight; C4 to C8 aggregates prose 415 to 416, code 506 to 511, structured 806 to 812 tok/s) and TP4_EXL3 at about C8; above that the aggregate stays at the saturated rate and each session gets aggregate / C (PP5 prose about 26 tok/s a session at C16, 13 at C32), with TTFT growing with the decoders that share the cards. Sessions take their turns round robin, so none starves. Startup prints `session slots: max -> N of C tokens each; cards (free/budget MiB): ...` (with N = 1, only where one session would not fit under the one-session defaults or they refuse a given knob, such as `--tp_pipeline_overlap` without `--pipeline_steps`, also `(multi-session defaults kept: <reason>)`), and refuses when not even one session fits: the context is never shrunk. When the run's wide steps are wider than 1,024 rows and `--wide_rows=1024` would fit, the refusal says so and how many sessions it holds (TP4_A4NX on the 3.0 bpw map at 1M: `--wide_rows=1024 fits 1`), since the step arrays and graphs of the wider steps alone can decide the fit. A split with a fit ladder (TP4_FITQ: `--wide_rows=1024`, then `--wide_rows=512`, then `--wide_rows=1024 --tp_replicated_embedding=0`, then `--wide_rows=512 --tp_replicated_embedding=0`, each measured to keep the split's outputs of prompts within one chunk; under `--focus=prefill` the ladder opens with `--exl3_expert_rotation=1 --tp_draft_layers=1` at the command's rows (the four-way rotation with the draft's layers on every rank, which holds 2,048 rows where the base's settings do not: 1M one session, 512K two; 13 Dec 2026 on the v3 map, one session of 1M: a 50K first token 13.5 s against 16.0 at the next rung's 1,024 rows, a 1,046,554-token first token 291 s against 338, decode after it 104.9 tok/s), then the embedding not replicated before the narrower rows: `--wide_rows=1024`, then `--wide_rows=1024 --tp_replicated_embedding=0`, then the 512-row rungs, so without the rotation rung 1M serves at 1,024 rows, a first token about 9 % sooner than at 512 for about 2.5 % slower one-stream decode. The rotation rung changes the TP sum order, so its outputs differ from the no-rotation route at the same rows (LONGPROBE at 1M EQUAL to the 512-row route: KL to the PP5 reference 0.00878 against 0.00954), the exact recipe never takes it, and it costs one-stream decode: on TP4_FITQ, `--focus=prefill` decodes one stream 5 to 7 % slower where it takes the rung (MIA C1 structured and prose); where the base's 2,048 rows hold the sessions (256K, one session) it is not taken, since at the same rows the rotation buys no prefill; last, each rung again with `--tp_draft_layers=0`: `--focus=decode`'s draft layers leave ranks 1 and 3 short at 1M, so it serves 1M with the default's draft, at `--wide_rows=1024 --tp_replicated_embedding=0` (the embedding not replicated before the narrower rows, as for `--focus=prefill`), and says so before the rerun, `session slots: focus=decode: the axes' --tp_draft_layers=1 dropped to --tp_draft_layers=0 to fit 1048576 tokens`) does not refuse there when a rung holds the sessions: a serve or generate whose settings hold not even one session of the context (or fewer than an explicit `--session_slots`) prints `session slots: N session(s) of C tokens do not fit the cards at this command's settings; the split's fit ladder holds them with <words> (the same outputs): the command runs again with it` (the rotation rung: `(the TP sum order changes: outputs differ from the no-rotation route at the same rows; LONGPROBE EQUAL)`) and runs the same command again in the same process (exec, before any weight loads) with the first rung whose trial plan holds them, its words taken as the user's. A rung whose keys the command gives is skipped, so an explicit `--wide_rows` keeps the refusal and the rerun's own words end the ladder. A width rung keeps the outputs of prompts within one chunk; a longer prompt's chunks round at the rung's rows (13 Dec 2026: a 50K prompt's T=0 text differs at 512, 1,024 and 2,048 rows, not with the embedding not replicated), and the rerun line then says `(the same outputs of prompts within one chunk; a longer prompt rounds at these rows)`. Under the exact recipe (`--numerics=exact`, as `--exactness=exact` sets) a rung's `--wide_rows` word is left out: the width the exact outputs were recorded at stays, only the rung's other words are tried, and where none holds the start is refused. A BATCH serve the user chose (`--concurrency=multiple`, no `--session_slots`) that holds fewer than 2 sessions takes the split's BATCH ladder the same way, at BATCH's own rows (TP4_FITQ: `--tp_draft_layers=0`, then `--tp_draft_layers=0 --tp_replicated_embedding=0`: at 256K the first holds 2 sessions, at 512K the second 2, at 1M the second 1), one session where no rung holds 2; a concurrency=balanced rerun keeps its own floor (below). Every serve start also prints `N session(s) fit at C tokens of context on this split; a shorter --context_tokens gives more` (with an explicit count, `; serving S (--session_slots)` before the advice; where a split's served bound holds the count, as TP4_PRO's 6 sessions and 1.5M session tokens do, the line ends `this GPU split serves at most N at this context (its served bound)` in place of the advice). TP4_EXL3 concurrency=multiple's BATCH set serves up to 8 sessions, so a serve with `--session_slots` above 8 runs the row's concurrency=balanced row (thin steps) and that line begins `concurrency=multiple:` and ends `; BATCH serves at most 8`; `--context_tokens=65536 --session_slots=8` runs BATCH as measured. A concurrency=balanced TP4_EXL3 serve (the default) whose thin fit resolves at most 8 sessions prints `concurrency=balanced: N session(s) fit with thin steps ...: the command runs again with it, to serve as many as BATCH fits (at least F)` and runs the same command again in the same process (exec, before any weight or Engram table loads) with concurrency=multiple's BATCH set, which serves as many sessions as it fits, up to 8, when that is at least F (the thin count, at least 2: `concurrency=balanced: BATCH serves M sessions (its floor F: ...)`), else the command runs again with thin steps; an explicit `--session_slots=1`, concurrency=single, explicit BATCH knobs, an explicit `--pipeline_steps` other than 1 or, on TP4_FITQ, a nonzero `--exl3_expert_rotation` (the rotation rung's rerun: BATCH is unmeasured with it) keep thin steps with no rerun. The rerun's environment word `ANEMONE_CONCURRENCY_AUTO` is internal, bound to the process and cleared once read; set by hand it is refused. An explicit `--session_slots=N` or `--context_tokens` wins; with an explicit context, max is the most sessions at that context. **`--axes=off`** runs the raw engine defaults with nothing inserted (the pre-stage-3 no-axis behaviour, used by gates and references that pin their own argv); it refuses together with any axis flag. tp5, tp2_pp2_pro and tp2_single_single_pro have no table: without axis flags they keep their raw defaults, and any axis flag refuses there. An axis cannot silently replace your checkpoint.
+**No axis flag is balanced everywhere.** A generate or serve without axis flags runs its split's all-balanced row: the base. The owner's rule, 1M context per session (`--context_tokens=1048576`) and on serve `--session_slots=max`, is the raw defaults, and no axis set pins either. `--session_slots=max` (serve only) parses as 8 for every parse-time default and admission check; a max that resolves to one session then takes the defaults of `--session_slots=1` (each serve's pipeline depth with the device draft, TP4_EXL3's draft depth policy), so one session runs what an explicit count of one runs, however it was reached (TP4_EXL3 at 1M: the measured one-slot recipe, fixed draft depth); and while only one session's command is live, a thin serve of several sessions on TP4_EXL3 or TP4_A4NX drafts at that fixed depth too ([`--draft_lone_fixed`](#knob-draft_lone_fixed), default 1); at the planning step the engine's own host fit takes the most sessions, by bisection over 1..1024 (SERVING_SLOTS_MOST, a bound on the index arithmetic, not a cap), whose placement fits the cards' budgets (PP5: the placement passes, no routed expert in host memory, the plan and every arena within its card's budget; the TP splits: the TP plan, each trial made and released, then made once at the count found). Max and 1M context are also the raw defaults (owner, 9 Nov: "allow as many as 1M context can fit"; "if a user wants only 256K, then you can multiply sessions by 4x"): at 1M, measured 16 Nov 2026 on v0.0.3-alpha, a plain default serve of each split on the reference machine (the placement, the tables, the pack or map and its verified copies, no other option; no other engine on the cards) fits PP5 5 sessions, TP4_PRO 1 and TP4_EXL3 1 with the 2.9 bpw map (2 with the opt-in 2.68 bpw map), each start printing `session slots: max -> N of 1048576 tokens each`. Measured 16 Nov 2026 on v0.0.3-alpha (each serve's own `session slots: max -> N` line on the reference machine, nothing else on the cards; PP5's cards, free/budget MiB in its card order: 64438/64182 64597/64341 64597/64341 64597/64341 96621/96365), the sessions that fit are in the table below. PP5 grows less than the context shrinks: its first card binds, and there a session also takes 80 MiB of image embeddings and 32 MiB of window rings whatever its context. An explicit `--session_slots=N` the cards do not hold is refused before any load, with the most that fit at that context and the longest context at which N fit; nothing is shrunk. Only memory makes a count not fit: a refusal of the placement or the plan (a layout, a DSpark card rule) is reported by its own step at one session, and a context that is not a multiple of 16 tokens is refused at parse. A TP4_EXL3 BATCH serve's fit bisects 1 to 8 sessions (its round table's), its BATCH arena and step graphs counted, and its refusal gives the most that fit and the longest context of its count; a serve with BATCH knobs takes `--session_slots=max` or a count up to 8 (original BATCH: exactly 8). At the resolved count each BATCH program's draft walks are clamped to the sessions, and programs larger than the first that holds a whole step of every session are not prepared. A knob that serves one session (`--official_reference`; `--prefill_prefix_stable`, `--prefix_reuse_exact` or `--session_fork` without `--prefill_first` or `--prefill_order`) given without `--session_slots` takes one session and says so (`serve: <knob> serves one session...: --session_slots defaults to 1`); with an explicit count above 1, or max, it is refused, named. A PP5 serve of several sessions with any device draft (`--draft=dspark` or `--draft=hybrid`) and no explicit depth takes five flights. **Speed above saturation: the aggregate is shared.** PP5 saturates at about C4-C5 (one drawing session a flight; C4 to C8 aggregates prose 415 to 416, code 506 to 511, structured 806 to 812 tok/s) and TP4_EXL3 at about C8; above that the aggregate stays at the saturated rate and each session gets aggregate / C (PP5 prose about 26 tok/s a session at C16, 13 at C32), with TTFT growing with the decoders that share the cards. Sessions take their turns round robin, so none starves. Startup prints `session slots: max -> N of C tokens each; cards (free/budget MiB): ...` (with N = 1, only where one session would not fit under the one-session defaults or they refuse a given knob, such as `--tp_pipeline_overlap` without `--pipeline_steps`, also `(multi-session defaults kept: <reason>)`), and refuses when not even one session fits: the context is never shrunk. When the run's wide steps are wider than 1,024 rows and `--wide_rows=1024` would fit, the refusal says so and how many sessions it holds (TP4_A4NX on the 3.0 bpw map at 1M: `--wide_rows=1024 fits 1`), since the step arrays and graphs of the wider steps alone can decide the fit. A split with a fit ladder (TP4_FITQ: `--exl3_expert_rotation=3` at the command's rows, then with `--wide_rows=1024`, then without the rotation `--wide_rows=1024`, then `--wide_rows=512`, then `--wide_rows=1024 --tp_replicated_embedding=0`, then `--wide_rows=512 --tp_replicated_embedding=0`, the rungs without the rotation each measured to keep the split's outputs of prompts within one chunk; the rotation by layer levels the ranks' weights, so on the K3 map of checkpoint 1214 one session of 1M takes the default's 2,048 rows, and two take 1,024 (20 Dec 2026, one session of 1M: a 50K first token 13.50 s against 14.98 at 1,024 rows without it, MIA one stream 402.2 / 343.2 / 210.4 tok/s structured / code / prose against 398.0 / 339.7 / 209.5); under `--focus=prefill` the ladder opens with the same two rungs, then the embedding not replicated before the narrower rows: `--wide_rows=1024`, then `--wide_rows=1024 --tp_replicated_embedding=0`, then the 512-row rungs, so without the rotation rung 1M serves at 1,024 rows, a first token about 9 % sooner than at 512 for about 2.5 % slower one-stream decode. The rotation changes the TP sum order, so a rotation rung's outputs differ from the no-rotation route at the same rows (golden 435, paired: KL to the golden 0.020474 against 0.020575, level) and the exact recipe never takes one; where the command's settings hold the sessions (256K, one session) no rung is taken; last, each rung without the rotation again with `--tp_draft_layers=0`: without the rotation `--focus=decode`'s draft layers leave ranks 1 and 3 short at 1M, so it serves 1M with the default's draft, at `--wide_rows=1024 --tp_replicated_embedding=0` (the embedding not replicated before the narrower rows, as for `--focus=prefill`), and says so before the rerun, `session slots: focus=decode: the axes' --tp_draft_layers=1 dropped to --tp_draft_layers=0 to fit 1048576 tokens`) does not refuse there when a rung holds the sessions: a serve or generate whose settings hold not even one session of the context (or fewer than an explicit `--session_slots`) prints `session slots: N session(s) of C tokens do not fit the cards at this command's settings; the split's fit ladder holds them with <words> (the same outputs): the command runs again with it` (a rotation rung: `(the TP sum order changes: outputs differ from the no-rotation route at the same rows; golden 435 level)`) and runs the same command again in the same process (exec, before any weight loads) with the first rung whose trial plan holds them, its words taken as the user's. A rung whose keys the command gives is skipped, so an explicit `--wide_rows` keeps the refusal and the rerun's own words end the ladder. A width rung keeps the outputs of prompts within one chunk; a longer prompt's chunks round at the rung's rows (13 Dec 2026: a 50K prompt's T=0 text differs at 512, 1,024 and 2,048 rows, not with the embedding not replicated), and the rerun line then says `(the same outputs of prompts within one chunk; a longer prompt rounds at these rows)`. Under the exact recipe (`--numerics=exact`, as `--exactness=exact` sets) a rung's `--wide_rows` word is left out: the width the exact outputs were recorded at stays, only the rung's other words are tried, and where none holds the start is refused. A BATCH serve the user chose (`--concurrency=multiple`, no `--session_slots`) that holds fewer than 2 sessions takes the split's BATCH ladder the same way, at BATCH's own rows (TP4_FITQ: `--tp_draft_layers=0`, then `--tp_draft_layers=0 --tp_replicated_embedding=0`: at 256K the first holds 2 sessions, at 512K the second 2, at 1M the second 1), one session where no rung holds 2; a concurrency=balanced rerun keeps its own floor (below). Every serve start also prints `N session(s) fit at C tokens of context on this split; a shorter --context_tokens gives more` (with an explicit count, `; serving S (--session_slots)` before the advice; where a split's served bound holds the count, as TP4_PRO's 6 sessions and 1.5M session tokens do, the line ends `this GPU split serves at most N at this context (its served bound)` in place of the advice). TP4_EXL3 concurrency=multiple's BATCH set serves up to 8 sessions, so a serve with `--session_slots` above 8 runs the row's concurrency=balanced row (thin steps) and that line begins `concurrency=multiple:` and ends `; BATCH serves at most 8`; `--context_tokens=65536 --session_slots=8` runs BATCH as measured. A concurrency=balanced TP4_EXL3 serve (the default) whose thin fit resolves at most 8 sessions prints `concurrency=balanced: N session(s) fit with thin steps ...: the command runs again with it, to serve as many as BATCH fits (at least F)` and runs the same command again in the same process (exec, before any weight or Engram table loads) with concurrency=multiple's BATCH set, which serves as many sessions as it fits, up to 8, when that is at least F (the thin count, at least 2: `concurrency=balanced: BATCH serves M sessions (its floor F: ...)`), else the command runs again with thin steps; an explicit `--session_slots=1`, concurrency=single, explicit BATCH knobs, an explicit `--pipeline_steps` other than 1 or, on TP4_FITQ, a nonzero `--exl3_expert_rotation` (the rotation rungs' rerun: BATCH is unmeasured with it) keep thin steps with no rerun. The rerun's environment word `ANEMONE_CONCURRENCY_AUTO` is internal, bound to the process and cleared once read; set by hand it is refused. An explicit `--session_slots=N` or `--context_tokens` wins; with an explicit context, max is the most sessions at that context. **`--axes=off`** runs the raw engine defaults with nothing inserted (the pre-stage-3 no-axis behaviour, used by gates and references that pin their own argv); it refuses together with any axis flag. tp5, tp2_pp2_pro and tp2_single_single_pro have no table: without axis flags they keep their raw defaults, and any axis flag refuses there. An axis cannot silently replace your checkpoint.
 
 The sessions that fit on each of DeepSeek-V4.1-Flash's splits: [SERVING.md](models/deepseek_v41_flash/SERVING.md#axes-sessions-that-fit).
 
-A recipe may yield one of its knobs to the axis that owns it: the recipe's measured value runs wherever that axis's set of the row gives none. The PP5 multiple recipe yields its draft knobs this way, so its fixed policy 0 stays on every multiple row without focus=decode. Every TP4_PRO row that is not held runs the base (pipeline depth 2, as many serving slots as fit on serve), with the card order it pins (`--card_order=0,1,3,4,2`): the TP model needs the SM_120 PRO at stage 4, and the engine's default order 0,1,2,3,4 puts it at ordinal 2 on the reference workstation (TP4_EXL3 keeps its automatic CMP-only selector). Every TP4_EXL3 row that is not held runs THIN (single, balanced; a balanced serve whose thin fit resolves at most 8 sessions reruns with BATCH, which serves as many as it fits when that is at least the thin count and 2) or BATCH (multiple; on serve up to `--session_slots=8`, above it THIN), and focus=decode adds layer drafting on each of them. A declared cross-axis bound is applied at composition, and startup prints it after its key on the `axes from` line: a cap clamps a knob that another source sets above its bound (`--rows` caps the verified draft depth at rows - 1), and a floor raises one below what another source needs (on TP4_EXL3 BATCH, sharded draft rows keep their draft layers, so `--tp_draft_layers` is raised to 1: "--tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)"). AXES.md lists every row with an applied bound. Bounds act on the final values, explicit ones included, and change only inserted knobs: an explicit `--tp_draft_shards=1` keeps the raise and `--tp_draft_shards=0` removes it, and an explicit `--rows` caps an inserted depth at its own value less 1; the note then says "from the user". On TP4_EXL3 the draft's shards need the target head's and its tensor-parallel layers need the draft's shards, so two caps follow an explicit 0: `--tp_head_shards=0` lowers the inserted `--tp_draft_shards` to 0 ("--tp_draft_shards 1 -> 0 (bounded by --tp_head_shards=0 from the user)"), and a final `--tp_draft_shards` of 0, given or so lowered, lowers an inserted `--tp_draft_layers` to 0; a bound reads its bounding knob after that knob's own bounds, so the BATCH floor then raises nothing. An explicit bounded knob is never altered and is validated as usual. Known difference from a development build of 8 Nov 2026 (accepted at the stage 3 review, 9 Nov 2026): `generate` on TP4_EXL3 with category=balanced and concurrency=multiple takes no `--batch_step_us` price (a development build of 8 Nov 2026 inserted 19500), while serve's measured BATCH plan gets the CLI's own menu, and no generate speed is claimed. Category=code runs fixed policy 0 without a menu in both commands (per-split x3); a development build of 8 Nov 2026 did the same on code/multiple/decode, while on code/multiple ttft and prefill it ran batch_adaptive's menu.
+A recipe may yield one of its knobs to the axis that owns it: the recipe's measured value runs wherever that axis's set of the row gives none. The PP5 multiple recipe yields its layout this way to focus=decode and focus=prefill; its draft is dropped for the base's (v0.0.15). Every TP4_PRO row that is not held runs the base (pipeline depth 2, as many serving slots as fit on serve), with the card order it pins (`--card_order=0,1,3,4,2`): the TP model needs the SM_120 PRO at stage 4, and the engine's default order 0,1,2,3,4 puts it at ordinal 2 on the reference workstation (TP4_EXL3 keeps its automatic CMP-only selector). Every TP4_EXL3 row that is not held runs THIN (single, balanced; a balanced serve whose thin fit resolves at most 8 sessions reruns with BATCH, which serves as many as it fits when that is at least the thin count and 2) or BATCH (multiple; on serve up to `--session_slots=8`, above it THIN), and focus=decode adds layer drafting on each of them. A declared cross-axis bound is applied at composition, and startup prints it after its key on the `axes from` line: a cap clamps a knob that another source sets above its bound (`--rows` caps the verified draft depth at rows - 1), and a floor raises one below what another source needs (on TP4_EXL3 BATCH, sharded draft rows keep their draft layers, so `--tp_draft_layers` is raised to 1: "--tp_draft_layers 0 -> 1 (required by --tp_draft_shards=1 from concurrency=multiple)"). AXES.md lists every row with an applied bound. Bounds act on the final values, explicit ones included, and change only inserted knobs: an explicit `--tp_draft_shards=1` keeps the raise and `--tp_draft_shards=0` removes it, and an explicit `--rows` caps an inserted depth at its own value less 1; the note then says "from the user". On TP4_EXL3 the draft's shards need the target head's and its tensor-parallel layers need the draft's shards, so two caps follow an explicit 0: `--tp_head_shards=0` lowers the inserted `--tp_draft_shards` to 0 ("--tp_draft_shards 1 -> 0 (bounded by --tp_head_shards=0 from the user)"), and a final `--tp_draft_shards` of 0, given or so lowered, lowers an inserted `--tp_draft_layers` to 0; a bound reads its bounding knob after that knob's own bounds, so the BATCH floor then raises nothing. An explicit bounded knob is never altered and is validated as usual. Known difference from a development build of 8 Nov 2026 (accepted at the stage 3 review, 9 Nov 2026): `generate` on TP4_EXL3 with category=balanced and concurrency=multiple takes no `--batch_step_us` price (a development build of 8 Nov 2026 inserted 19500), while serve's measured BATCH plan gets the CLI's own menu, and no generate speed is claimed. Category=code runs fixed policy 0 without a menu in both commands (per-split x3); a development build of 8 Nov 2026 did the same on code/multiple/decode, while on code/multiple ttft and prefill it ran batch_adaptive's menu.
 
 DeepSeek-V4.1-Flash's split for original-weight single-user decode: [SERVING.md](models/deepseek_v41_flash/SERVING.md#axes-original-single-user-decode).
 
-The rows cap also bounds `--draft_block`. Where one source of a row sets `--rows` and another sets `--draft_block` or `--draft_positions` above rows - 1, both are clamped, and startup names the clamp, for example `axes from category=code: --draft_block 7 -> 5 (bounded by --rows=6 from focus=decode) --draft_positions 7 -> 5 (bounded by --rows=6 from focus=decode)` on TP4_PRO, or `(bounded by --rows=6 from concurrency=single)` on PP5. On TP4_PRO code/single/decode is therefore rows 6, arm 1 and block/depth 5 on the base (pipeline depth 2), the r5s arm measured at one serving slot (232.3 tok/s code C1; the unclamped stack, r5c, ran 208.5 tok/s, 10.2 % below r5s). An explicit `--draft_positions` still wins and is validated as usual (above the clamped block it refuses). The bound acts on the final rows: an explicit `--rows=6` keeps the clamp (the note then says "from the user"), `--rows=8` lifts it, so the sets' own depth 7 is inserted.
+The rows cap also bounds `--draft_block`. Where one source of a row sets `--rows` and another sets `--draft_block` or `--draft_positions` above rows - 1, both are clamped, and startup names the clamp, for example `axes from category=code: --draft_block 7 -> 5 (bounded by --rows=6 from focus=decode) --draft_positions 7 -> 5 (bounded by --rows=6 from focus=decode)` on TP4_PRO, or `(bounded by --rows=6 from concurrency=single)` on PP5_A4NX. On TP4_PRO code/single/decode is therefore rows 6, arm 1 and block/depth 5 on the base (pipeline depth 2), the r5s arm measured at one serving slot (232.3 tok/s code C1; the unclamped stack, r5c, ran 208.5 tok/s, 10.2 % below r5s). An explicit `--draft_positions` still wins and is validated as usual (above the clamped block it refuses). The bound acts on the final rows: an explicit `--rows=6` keeps the clamp (the note then says "from the user"), `--rows=8` lifts it, so the sets' own depth 7 is inserted.
 
-Every set is inserted on every row of its split. A set of draft knobs (category=code's depth, focus=decode's arm 1 on PP5, category=code's prices on TP4_EXL3) acts only with speculation. Every base runs DSpark, so these sets are active on every table row; where the final speculation is off, for example under an explicit `--speculative=0`, `axes from` marks each such line `(inactive: no device draft on this route)`.
+Every set is inserted on every row of its split. A set of draft knobs (category=code's depth, focus=decode's arm 1 on TP4_PRO, category=code's prices on TP4_EXL3) acts only with speculation. Every base runs DSpark, so these sets are active on every table row; where the final speculation is off, for example under an explicit `--speculative=0`, `axes from` marks each such line `(inactive: no device draft on this route)`.
 
 The basis of each of DeepSeek-V4.1-Flash's stage-3 route rows: [SERVING.md](models/deepseek_v41_flash/SERVING.md#axes-route-row-basis).
 
@@ -743,13 +789,13 @@ The loader validates the pack/map and every loaded extent. TP card loading and h
 
 #### `--card_order`
 
-**Type/range:** unsigned32 comma list, at most 16 elements; parser 0..15; semantic values: 0..15; comma list, at most16. **Default:** Automatic backend enumeration/fill; TP4_EXL3 auto-selects four CMPs. The table's zero is array storage, not a request for card0 only. **Commands:** load, generate, serve. **Placement:** all placements/recipes.
+**Type/range:** unsigned32 comma list, at most 16 elements; parser 0..15; semantic values: 0..15; comma list, at most16. **Default:** Automatic backend enumeration/fill; the TP4 map splits (TP4_EXL3, TP4_A4NX, TP4_FITQ) take four class-80 cards, whatever their name: those with the most memory, the earlier in PCI order of equal ones (v0.0.15; before, four CMPs only). The table's zero is array storage, not a request for card0 only. **Commands:** load, generate, serve. **Placement:** all placements/recipes.
 
 **Mechanics.** Choose backend card ordinals in stage-fill order.
 
 Native help describes the selected path as: `--card_order=1,0,2`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
-**Use and interactions.** TP4_EXL3 auto-selects exactly four CMPs when omitted; explicit order must fit selected placement. Admission: G0.
+**Use and interactions.** An explicit order always wins and must fit the selected placement. Whether the model fits the cards taken is the load plan's to say. Admission: G0.
 
 **Precision class:** same bits. **Four-axis mapping:** Category: orthogonal to content. Exactness: preserve the selected recipe subject to the stated cache/layout/diagnostic gates. Concurrency: resource/namespace policy, not an automatic single/multiple choice. Focus: operational startup, capacity, cache or observation as described. Shipped resolver writes: `original_tp_serial2`: `0,1,3,4,2` (all/generate); `original_pp_depth8`: `0,1,3,4,2` (all/generate); `original_pp_depth5`: `0,1,3,4,2` (all/generate). The `original_reference_serial_m1` exact strategy additionally inserts `0,1,3,4,2` for generate and serve, within the one-session capacity-512 profile in section 9.7.
 
@@ -760,11 +806,11 @@ Native help describes the selected path as: `--card_order=1,0,2`. Evaluated defa
 
 #### `--reader_threads_per_copy`
 
-**Type/range:** unsigned32 decimal scalar; parser 1..16; semantic values: 1..16. **Default:** 4. **Commands:** load, generate, serve. **Placement:** all placements/recipes.
+**Type/range:** unsigned32 decimal scalar; parser 1..16; semantic values: 1..16. **Default:** 4, and 16 from a safetensors folder. **Commands:** load, generate, serve. **Placement:** all placements/recipes.
 
 **Mechanics.** Allocate this many asynchronous readers per pack copy.
 
-Native help describes the selected path as: `--reader_threads_per_copy=1..16 (default 4: the PP loader's readers a copy)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
+Native help describes the selected path as: `--reader_threads_per_copy=1..16 (default 4, 16 from a safetensors folder: the PP loader's readers a copy)`. Evaluated defaults/ranges above take precedence where this prose is build-dependent.
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0.
 
@@ -772,7 +818,7 @@ Use this to tune the named read/worker path while checking startup time and iden
 
 **Precision class:** same bits. **Four-axis mapping:** Category: orthogonal to content. Exactness: preserve the selected recipe subject to the stated cache/layout/diagnostic gates. Concurrency: resource/namespace policy, not an automatic single/multiple choice. Focus: operational startup, capacity, cache or observation as described. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
-**Measured effect.** Real PP5 serve loads (15 Nov 2026, from the source and three replicas, A D D A): 4 readers loaded in 16.442 and 16.399 s against 16.854 and 17.207 s with 2 (+3.58 %, spread 2.07 %), every extent digest-checked; 2 is the earlier default. Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
+**Measured effect.** Real PP5 serve loads (15 Nov 2026, from the source and three replicas, A D D A): 4 readers loaded in 16.442 and 16.399 s against 16.854 and 17.207 s with 2 (+3.58 %, spread 2.07 %), every extent digest-checked; 2 is the earlier default. From the 1214 safetensors folder (20 Dec 2026, PP5 at 1M, one start each, until `/health` answers): 69.0 s with 4, 61.4 with 8, 56.5 with 12, 54.7 with 16; 52.6 from the pack with 4. Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
 
 
 <a id="knob-tp_load_threads"></a>
@@ -1450,11 +1496,26 @@ Native help describes the selected path as: `--prefill_decode_rounds=1..64 (ordi
 **Measured effect.** Gxp33 fixed1024/1:0.477757s maximum gap, together short/long TTFT3.92157/15.38475s, short post-first completion7.76530s. Gxp26 actual default:0.476522s gap; refs/mixed/decode identity pass. Joint-policy scope (packet R&D log, 5 Nov 2026 19:14). t7c (TP4_FITQ thin, 131K, 13 Dec 2026): 1 with `--prefill_decode_rows` at the wide rows (1,024) gave the decoding stream 5.2-5.4 tok/s beside two cold 50K prompts against 2.8-3.1, texts equal. TP4_FITQ's focus=decode inserts 1 with `--prefill_decode_rows=2048` (t5a, 14 Dec 2026, 65536 x 3 thin slots, `--wide_rows=2048`): the decoding stream 2.50-2.77 tok/s against 1.43-1.69, texts equal. Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
 
 
+<a id="knob-prefill_decode_share"></a>
+
+#### `--prefill_decode_share`
+
+**Type/range:** unsigned32 decimal scalar; parser 0..100 (percent). **Default:** 20 with qualified BATCH serve and with a TP4_EXL3, TP4_A4NX or TP4_FITQ THIN serve of several sessions (1M fits run thin steps), 0 otherwise. **Commands:** serve. **Placement:** where `--prefill_decode_rows` applies: exact one-flight prefill.
+
+**Mechanics.** On a split whose cards all work on each step, a decoding session can only run between a prompt's chunks. After each chunk the engine runs as many ordinary decode rounds as keep decoding within this share of the time (the chunk's measured time and the rounds' together, by the mean time of the last rounds), and at least `--prefill_decode_rounds`; the part of a round that does not fit is kept for the next chunk. The count follows the prompt's chunk size, the split and the number of decoding sessions by itself.
+
+**Use and interactions.** 20 leaves a prompt at least 80 % of the time, 0 keeps the fixed count, 100 runs the most rounds (64). No effect without `--prefill_decode_rows`, beside a decode lane (`--decode_lane`), or while several prompts wait under `--prefill_decode_waiters=1`.
+
+**Precision class:** same bits: only the turns follow the clock; every step's programs and rows are those of one round. **Four-axis mapping:** Category: orthogonal to content. Exactness: the same bits at every value. Concurrency: any serve of several sessions on a TP split takes it, whatever the axis value. Focus: no value sets it; 0 reads a prompt fastest.
+
+**Measured effect.** TP4_FITQ, 1214, four sessions at 1M, 20 Dec 2026, T=0, beside a cold 54K prompt, 0 -> 20. K3 map, thin steps, 2,048-row chunks, expert rotation 2: one decoder 3.7 to 3.8 -> 23.1 to 23.8 tok/s, the prompt 3,507 to 3,534 -> 2,955 to 2,976 tok/s; two decoders 3.3 to 3.7 and 1.3 to 1.4 -> 21.9 and 10.6 to 10.7, the prompt 3,488 to 3,513 -> 2,950 to 2,958. Hybrid map, BATCH with 1,024-row chunks, the rest of a round not yet carried over to the next chunk: one decoder 7.4 to 7.7 -> 25.1 to 25.3, the prompt 3,096 to 3,102 -> 2,693 to 2,698; three together 27.9 -> 52.6, the prompt 2,953 -> 2,737; four streams without a prompt 221.3 to 222.1 -> 222.0 to 222.2. Every text the same as with 0. Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`engine_burst_rounds`).
+
+
 <a id="knob-prefill_decode_rows"></a>
 
 #### `--prefill_decode_rows`
 
-**Type/range:** unsigned32 decimal scalar; parser 0..4096; semantic values: parser0..4096; nonzero multiple256 and <=wide_rows; measured scope<=2048. **Default:** Serve qualified BATCH1024:1024; THIN/generate/other:0. Explicit0 opts out. **Commands:** serve. **Placement:** all placements with exact one-flight prefill; automatic dynamic policy only qualified BATCH1024.
+**Type/range:** unsigned32 decimal scalar; parser 0..4096; semantic values: parser0..4096; nonzero multiple256 and <=wide_rows; measured scope<=2048. **Default:** Serve qualified BATCH1024:1024; a TP4_EXL3, TP4_A4NX or TP4_FITQ THIN serve of several sessions: `--wide_rows` (no chunk is cut; `--prefill_decode_share`'s rounds run between them); generate/other:0. Explicit0 opts out. **Commands:** serve. **Placement:** all placements with exact one-flight prefill; automatic dynamic policy only qualified BATCH1024.
 
 **Mechanics.** Cap prefill chunks while decoders are active.
 
@@ -1472,7 +1533,7 @@ Native help describes the selected path as: `--prefill_decode_rounds=1..64 (ordi
 
 **Type/range:** unsigned32 scalar, 0 or 1. **Default:** 1 on a TP split's THIN serve of several sessions (more than one serving slot and no `--batch_rows`, also a `--session_slots=max` that resolves to several; 7 Dec 2026), else 0 (the raw default on PP5 and on BATCH); PP5's axis base sets 1 on serve, in every PP5 row but the exact reference (v0.0.9-beta). No concurrency axis value sets it on a TP split (concurrency=single's TP sets add nothing and leave `--session_slots` at max): there `--session_slots=1` or an explicit 0 gives 0. An explicit value wins. **Command:** serve only. The real parser refuses generate and values above 1.
 
-**Mechanics.** With value 1, a chunk-ready prompt owner keeps its prepared FULL/WIDE program and cannot donate a foreign row to ordinary decode BATCH. The scheduler retains the selected prompt or decoder turn when a full pipeline or checkpoint barrier forces a landing; successful submissions advance ownership. A chunk-ready prompt that a decoders' step passes over keeps the round's cursor, so its chunk takes the next step, wherever its slot lies among the decoders' (unless a decode round or a `--prefill_order` head reserves the step). Decoders continue to progress during prefill, and short tails with no prepared chunk can still pack. Value 0 preserves the previous mixed-row behavior and its identity. A1 has a conditional version-2 snapshot salt; the P/Q namespace grammar is unchanged. The snapshot identity holds the resolved value, so a TP THIN serve's saved sessions (`--session_directory`) are removed and recomputed, not reused, when its slot count moves between one and several; so are those a v0.0.9-beta TP THIN serve of several slots saved.
+**Mechanics.** With value 1, a chunk-ready prompt owner keeps its prepared FULL/WIDE program and cannot donate a foreign row to ordinary decode BATCH. The scheduler retains the selected prompt or decoder turn when a full pipeline or checkpoint barrier forces a landing; successful submissions advance ownership. A chunk-ready prompt that a decoders' step passes over keeps the round's cursor, so its chunk takes the next step, wherever its slot lies among the decoders' (unless a decode round or a `--prefill_order` head reserves the step). Decoders continue to progress during prefill, and short tails with no prepared chunk can still pack. Value 0 preserves the previous mixed-row behavior and its identity. A1 has a conditional version-2 snapshot salt; the P/Q namespace grammar is unchanged. The snapshot identity holds the resolved value, so a TP THIN serve's saved sessions (`--session_directory`) are recomputed, not reused, when its slot count moves between one and several; their files stay in the other identity's folder.
 
 **Use and interactions.** The measured output-stability recipe is `--prefill_prompt_chunks=1 --prefill_first=0 --prefill_order=0` on TP4_EXL3 BF16 BATCH. It removes the observed transition where prompt position 128 enters BATCH48 and the next FULL128 chunk starts at 129, selecting different reduction forms. The guard is a scheduling change with no model/kernel/arithmetic change; it is not the rejected `--tp_batch_invariant` arithmetic prototype. Other placements/shapes receive no new identity or cost qualification from these measurements.
 
@@ -1581,6 +1642,21 @@ Use this in a controlled proposal/verification experiment; retain a fixed-policy
 **Precision class:** draft-only: the verified tokens are the target's at any depth. **Four-axis mapping:** Concurrency: balanced (thin steps of several sessions); no axis row inserts it (a default). Focus: decode.
 
 **Measured effect.** An R&D build, TP4_A4NX on the 2.2 bpw map at 64K, 8 sessions on thin steps (`--pipeline_steps=2`), 6 December 2026: Fraser C1 273.2 tok/s at 4.70 tokens a step (248.1 at 3.76 with `--draft_lone_fixed=0`), C8 214.4 tok/s in all (216.4; batches 214.0-218.4 against 215.1-217.9); T=0 texts equal with and without it (10/10, C1 and C4). Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`lone_session`, `proposals_taken`) and `source/engine/cli/cli_options.c` (`draft_lone_fixed_applied`).
+
+
+<a id="knob-draft_round_steps"></a>
+
+#### `--draft_round_steps`
+
+**Type/range:** unsigned32 decimal scalar; parser 1..4. **Default:** 1. **Commands:** generate, serve. **Placement:** a split whose cards run one behind the other (PP5), with `--pipeline_steps=2` or more and `--draft_policy=2`.
+
+**Mechanics.** A round verifies a session's next token and the drafts behind it. In one step, a refused draft is known only when the whole step has passed every card. With 2 or more, a lone session's round is cut into up to so many steps that set out together: the second begins with the draft behind the first one's last row and follows it down the pipeline on cards that would be idle. When a step refuses a draft, the steps behind it are void, and the next round sets out at once. The cut is the one with the most expected tokens a microsecond, from the drafts' confidences, the acceptance table and `--draft_base_us`, `--draft_tail_us` and `--draft_row_us`, one card taking a quarter of a step's time.
+
+**Use and interactions.** Two decoding sessions take up to two steps a round each; three or more, or a session whose prompt is being read, keep the cards busy themselves, and every round is one step again. No effect on BATCH, with another `--draft_policy` and with `--draft_session_acceptance=10` or `11`. A command ends once its void steps have landed, a few milliseconds after its last token.
+
+**Precision class:** draft-only: the verified tokens are the target's whatever the cut. **Four-axis mapping:** no axis row sets it; its default of 1, one step a round, holds on every axis value.
+
+**Measured effect.** Off by default (1). PP5 at its default start (6 sessions of 1M, 1214), prompts of six kinds, 20 December 2026, one step a round (mean of two starts) -> `--draft_round_steps=2` (one start), tok/s in all: one stream (18 prompts, three a kind) 137.2 -> 141.1 at T=0 and 128.3 -> 131.9 at T=1; two streams (24) 224.7 -> 218.0 and 210.8 -> 203.0; six streams (48) 342.6 -> 341.2 and 320.7 -> 320.3. Every text is the same. At one stream chat and multilingual prompts gain most (T=0 128.6 -> 138.8 and 125.1 -> 134.3), structured ones lose at T=0 (255.8 -> 242.9). Use it on a serve for one user at a time. Three steps a round were not served. Replay of rounds recorded on PP5 (block 7 by rate), a model of the pipeline and no serve, at most 1 / 2 / 3 steps a round: one stream at T=0 155 / 169 to 171 / 172 to 174 tok/s, at T=1 130 / 143 / 147. Two streams, at most 1 / 2 steps: at T=0 290 / 308 tok/s in all, at T=1 246 / 259. Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`round_continued`, `round_voided`) and `source/engine/runtime/speculation/draft_policy.c` (`draft_round_cut`).
 
 
 <a id="knob-speculative"></a>
@@ -1745,6 +1821,21 @@ Use this in a controlled proposal/verification experiment; retain a fixed-policy
 **Precision class:** draft-only with target-bit invariance across verification widths/forms; conditional order-changing otherwise. **Four-axis mapping:** Category: workload/acceptance dependent. Exactness: draft-only only with target-width/form invariance; otherwise order-changing. Concurrency: THIN/single and/or BATCH/multiple as admitted. Focus: decode economics; scheduling can affect TTFT/prefill. Shipped resolver writes: `batch_fixed`: `5` (all/generate); `batch_adaptive`: `5` (all/generate); `batch_session`: `5` (all/generate); `thin_fixed`: `5` (all/generate); `batch_compromise`: `5` (all/generate); `original_tp_serial2`: `5` (all/generate); `original_pp_depth8`: `5` (all/generate); `original_pp_depth5`: `5` (all/generate); `thin_full_layers`: `5` (all/generate).
 
 **Measured effect.** Unmeasured isolated effect. Source implementation/CLI contract only. Source: `source/engine/cli/cli_options.c` and shipped knob catalog.
+
+
+<a id="knob-draft_sampled_block"></a>
+
+#### `--draft_sampled_block`
+
+**Type/range:** unsigned32 decimal scalar; 0, or 5 to `--draft_block`. **Default:** 5 on PP5 (its axis base); 0 otherwise. **Commands:** generate, serve. **Placement:** PP5 and PP5_A4NX, thin steps with the device draft (`--speculative=2` or `3`); the TP splits and BATCH refuse it.
+
+**Mechanics.** The draft proposes a block of positions behind each round. With `--draft_block=7` a greedy request accepts enough of the last two to pay for them; a request with a temperature above 0 accepts fewer, and each position costs time on the card that also computes the target's head. With a value here, the requests that sample draft a block of so many positions, and every other request keeps `--draft_block`. Both run in the same programs: the round's verification writes the draft's rows, and the kernels behind it stop at their count.
+
+**Use and interactions.** Set per request, by its temperature, so greedy and sampled requests run side by side. `--draft_positions` still bounds the proposals a round verifies. The acceptance table has its own rows for sampled requests; `--draft_base_us`, `--draft_tail_us` and `--draft_row_us` are shared.
+
+**Precision class:** draft-only: the verified tokens are the target's whatever the block. **Four-axis mapping:** PP5 base (all balanced values) and every PP5 set: 5; other splits: none.
+
+**Measured effect.** PP5, layout R5, 48 prompts of six kinds (16 to 912 tokens, up to 256 generated), T=1, two runs an arm, v0.0.14's draft (block 5, the cost policy) against block 7 with this at 5, both kinds by the rate policy: whole run, one stream 123.3 / 123.1 -> 125.2 / 125.0 tok/s, three 279.3 / 277.6 -> 280.3 / 280.4, six 319.0 / 315.8 -> 319.7 / 319.1; every text equal. Block 7 for every request lost with six streams at T=1 (266.8 / 265.0 -> 261.9 / 262.7, layout L4, 27 prompts). Source: `source/engine/runtime/scheduler/scheduler_flights.c` (`draft_block_of`) and `source/models/deepseek_v41_flash/draft/ds41f_dspark.cu` (`verify_matches_entry`).
 
 
 <a id="knob-draft_positions"></a>
@@ -1936,7 +2027,7 @@ row at
 
 #### `--session_pool`
 
-**Type/range:** `static` or `elastic`. **Default:** `static`. **Commands:** generate, serve. **Placement:** the TP splits (CUDA virtual memory on every card); refused elsewhere. In v0.0.13-beta a command that waits for its first step still holds its slot's earlier granules, and a command admitted after it that grows first can fail its allocation (RELEASE_NOTES.md, Limits).
+**Type/range:** `static` or `elastic`. **Default:** `static`. **Commands:** generate, serve. **Placement:** the TP splits (CUDA virtual memory on every card); refused elsewhere.
 
 **Mechanics.** `elastic` opens each card's arena as a fixed reservation of virtual addresses: everything but the
 growing session ranges (each layer's pool and key tiles, a range of at least 32 MiB a session that grows with its
@@ -1944,15 +2035,17 @@ tokens) is backed at open, with access for every TP card; a growing range is bac
 grows (`--session_pool_ahead` ahead of its furthest step), shared boundary granules counted, and given back when
 the session is discarded or trimmed. The layout, the strides, the programs and the graphs are the static arena's,
 so the same kernels read the same addresses: the same bits. The fit counts each arena without its growing ranges
-but with every slot's first step held at once (2 x `--session_pool_ahead` tokens a slot, in 2 MiB granules), and
-keeps the pool's own 1,536 MiB and the split's least free on card 0 free too; startup prints each card's pool budget
-(its free memory after the arenas, less `--card_memory_kept_free_mib`, 1,536 MiB and the split's least free on
-card 0) and granule, and refuses with a line when a card's budget, in its own granules, cannot hold every slot's
-first step. On a thin-step split with `--step_graphs=1` the fit also keeps each card's step graphs free (a measured
-per-row figure: about 130 MiB a card at 512 rows, 310 at 1,024 and 800 at 2,048), and with `--session_slots=max` a
-pool whose cards back fewer slots' first steps than the fit planned serves as many as every card backs, with a
-startup line (`elastic session pool: --session_slots=max serves S of the P sessions the fit planned ...`); an
-explicit count still refuses. A serve admits a request only where, on every card, the granules of its prompt plus its max_new_tokens
+but with one session's whole context and every other slot's first step held at once (2 x `--session_pool_ahead`
+tokens a slot, in 2 MiB granules), so a request of the whole context is always served, as `static` serves it, and
+keeps the pool's own 256 MiB and the split's least free on card 0 free too; startup prints each card's pool budget
+(its free memory after the arenas, less `--card_memory_kept_free_mib`, 256 MiB and the split's least free on
+card 0) and granule, and refuses with a line when a card's budget, in its own granules, cannot hold those. On a
+thin-step split with `--step_graphs=1` the fit also keeps each card's step graphs free, by the rows and the context:
+160 MiB a card at 512 rows, 320 at 1,024 and 808 at 2,048; above 262,144 tokens of context 160, 360 and 944 (the most
+measured on TP4_FITQ at 1M: 152, 340 and 940). The budget itself is read after the graphs are made. With
+`--session_slots=max` a pool whose cards back fewer slots beside the whole context than the fit planned serves as many
+as every card backs, with a startup line (`elastic session pool: --session_slots=max serves S of the P sessions the fit
+planned ...`); an explicit count still refuses. A serve admits a request only where, on every card, the granules of its prompt plus its max_new_tokens
 fit the budget beside the other slots' reserves (a running session's reserve: its prompt and limit; an idle one's:
 its tokens). Short of that, the request first takes back the least recently used idle slots' reserves: with
 `--session_directory`, a session holding at least `--session_save_tokens` tokens in no snapshot is saved there first
@@ -1962,23 +2055,29 @@ at T=0, but on TP4_FITQ not its bits at T=1 (FITQ's prefill bits follow the chun
 one session and so reclaims nothing; once it admits several, it reclaims through the session directory only, until
 TP4_FITQ's prefill is chunk-row invariant. Then the request waits in turn for a running session to end; one that does not fit even alone is refused with 503 and the pool's message,
 never 500. Elastic admission reserves the prompt plus `max_tokens`: a request without
-`max_tokens`/`max_completion_tokens` reserves the rest of the 1M context, so on TP4_FITQ, TP4_EXL3 and TP4_PRO it gets
-503, and on TP4_A4NX such requests run only as many at once as the pool holds at 1M. Clients should send
-`max_tokens`, or start elastic with an explicit `--generated_tokens`. A snapshot load or a fork into a slot makes this room first too, and counts as that slot's reserve.
+`max_tokens`/`max_completion_tokens` reserves the rest of the 1M context, so such requests run one at a time, or as
+many at once as the pool holds whole contexts. Clients should send `max_tokens`, or start elastic with an explicit
+`--generated_tokens`. A snapshot load or a fork into a slot makes this room first too, and counts as that slot's reserve.
 `GET /v1/anemone/stats` counts it in its global part: `pool_sessions_reclaimed` (idle sessions taken back; also counts empty slots it takes back; v0.0.15),
 `pool_sessions_spilled` (of them, those the session directory keeps for their next turn), `pool_spill_bytes` (the
-snapshot bytes the saves before a drop wrote), `pool_spill_loads` (meant to count spilled sessions loaded again;
-it stays 0 while they load: 14 Dec 2026, TP4_FITQ with the session directory on disk and on /dev/shm, 8 sessions
-spilled and loaded again with equal bits, `pool_spill_loads` 0; their loads count under the stats'
-`snapshots_loaded`), and `pool_held_requests` with `pool_held_ms` (the requests admitted after waiting at their
-queue's head for room, and how long they waited).
+snapshot bytes the saves before a drop wrote), `pool_spill_loads` (of those, the ones loaded again, each
+once; a session saved because another prompt took its slot is no spill: its load counts under `snapshots_loaded`
+alone), and `pool_held_requests` with `pool_held_ms` (the requests admitted after waiting at their queue's head for
+room, and how long they waited).
 
-**Precision class:** same bits. **Four-axis mapping:** none: `static` on every split and axis value. The fit plans
-the elastic pool's slots by their first steps, not by the context, so at 1M the pool can hold far less than one
-context-length request, which `static` serves: on TP4_FITQ's balanced set (14 Dec 2026, `--session_slots=max`: 4
-slots, so the BATCH set at `--wide_rows=2048`) cards 1 and 3 keep a 607 MiB pool, which held two 50K prompts beside a
-4,000-token generator (about 100K live tokens in all) and refused a 1,046,528-token prompt with 503, where `static`
-holds one session of the whole 1M. **Measured effect:** TP4_FITQ BATCH (13 Dec 2026, a smoke run): at 64K x 4 sessions,
+**Precision class:** same bits. **Four-axis mapping:** none: `static` on every split and axis value.
+
+**Measured effect, v0.0.15 (20 Dec 2026, TP4_FITQ with 1214's hybrid map, K2.5 and K3 with six layers in the original
+format, not K3 alone; 1M, `--session_slots=max`, `--wide_rows=1024`).** The fit keeps one whole context backable: 2 slots (`static`: 1) over a pool of 3,557 MiB on cards 1 and 3, ready in 46 s. A prompt of
+957,307 tokens had its first token after 297.7 s; 856 MiB were still free on those cards. One stream decoded 351.1 tok/s
+alone and 22.8 beside a cold prompt of 66,269 tokens (its first token after 21.5 s, the stream's longest gap 0.54 s),
+the same text.
+
+**Measured effect, earlier builds.** Until v0.0.15 the fit planned the slots by their first steps, not by the context, so
+at 1M the pool could hold far less than one context-length request, which `static` serves: on TP4_FITQ's balanced set
+(14 Dec 2026, `--session_slots=max`: 4 slots, so the BATCH set at `--wide_rows=2048`) cards 1 and 3 kept a 607 MiB pool,
+which held two 50K prompts beside a 4,000-token generator (about 100K live tokens in all) and refused a 1,046,528-token
+prompt with 503, where `static` holds one session of the whole 1M. TP4_FITQ BATCH (13 Dec 2026, a smoke run): at 64K x 4 sessions,
 `static` fits 8 slots and `elastic` 14; at 1M x 4, `static` fits 1 and `elastic` 7; on the four identity prompts T=0
 shas equal `static`'s (at 1M against the 64K control) and seeded T=1 shas at 64K x 4, C1 equal to C4; MIA c4 structured
 741.7-750.6 tok/s against `static`'s 748.2 (inside noise). At 1M with `--session_slots=max` (14 Dec 2026) the elastic
@@ -2012,6 +2111,34 @@ So `elastic` stays a knob on every split.
 tokens. 0 backs exactly the live prefix: a kernel reading past it faults on unbacked addresses (the over-read
 audit), which a margin of one granule hides. **Precision class:** same bits.
 
+<a id="knob-session_pool_growth"></a>
+
+#### `--session_pool_growth`
+
+**Type/range:** unsigned32 decimal scalar; 0, or 64 to the model's context. **Default:** 0 (off). **Commands:** serve. **Placement:** with `--session_pool=elastic`; inert otherwise.
+
+**Mechanics.** At 0 the elastic pool admits a request only where its prompt and its whole `max_tokens` fit, so one
+without `max_tokens` reserves the rest of the 1M context and the next waits. At N a request reserves its prompt and N
+tokens, and N more each time it decodes to within N / 2 of the end: its limit and its context stay what they were. A
+reserve that cannot move on first takes back idle sessions, the least recently used first, saved as before where there
+is a `--session_directory`. Only when that is not enough, and a session's next step would pass its reserve, the
+youngest running session is paused: its pages go to host memory (an anonymous memory file, at most the bytes its tokens
+hold on the cards) and come back, oldest first, when the room is there. Nothing is computed again, so its text is the
+one it would have had. New requests wait while a running one waits. The oldest running session always finishes: the
+pool backs one whole context and no older session is paused for a younger one. A request whose prompt and limit do not
+fit the pool even alone still gets 503. If the host has no memory for a paused session's pages, that request fails.
+
+`GET /v1/anemone/stats` counts it in its global part: `pool_reserve_steps` (reserves moved on),
+`pool_sessions_paused`, `pool_sessions_resumed`, `pool_pause_bytes` and `pool_pause_ms` (the pages moved, both ways).
+Each entry of its `cards` has `pool_held_bytes`, what the sessions hold of the pool now, and `pool_budget_bytes`.
+
+**Precision class:** same bits. **Four-axis mapping:** none yet. **Measured effect:** TP4_FITQ with 1214's
+hybrid map (not K3 alone) at 1M context, 2 slots, 150 W a card, 20 Dec 2026, about 8K-token prompts with 4,330 tokens written, T=0. Where no session
+is paused, decode alone is 350.5 tok/s at 0 and 350.4 at 8192 (351.1 without `max_tokens`), four requests over the two
+slots 310.4 and 310.8 tok/s (311.2). With the pool capped at 65,536 tokens, 4 slots and N 512, one session is paused: its
+77 MB move out and back in 102 ms together, its stream stands still for 4.33 s until there is room, and each text equals
+the one of the same session alone.
+
 <a id="knob-session_pool_tokens"></a>
 
 #### `--session_pool_tokens`
@@ -2020,8 +2147,9 @@ audit), which a margin of one granule hides. **Precision class:** same bits.
 
 **Mechanics.** Each card's elastic pool backs at most what one session of N tokens holds there (its growing ranges
 at N tokens and the reach ahead, in its granules), below the budget its free memory gives; as a paged cache's
-block-count override bounds its blocks. A test lever, never a serving setting. Startup refuses a cap short of every
-slot's first step (one token's reach a slot: 2 x `--session_pool_ahead` tokens). A small cap makes the
+block-count override bounds its blocks. A test lever, never a serving setting: with it startup asks for every slot's
+first step alone (one token's reach a slot: 2 x `--session_pool_ahead` tokens), not for one whole context beside them,
+and refuses a cap short of that. A small cap makes the
 admission take back idle slots' reserves (their next turn prefills again, or loads the snapshot a
 `--session_directory` took first) and queue requests behind running ones.
 
@@ -2199,7 +2327,7 @@ The default namespace policy is scope0 and prefix reuse is enabled, with exact-r
 
 **Mechanics.** Reuse eligible cached prompt prefixes instead of prefilling cold.
 
-**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0. A prefix-cache hit of N tokens starts the prompt's prefill at N, which shifts a long prompt's chunk plan, so the same 1M prompt can give a different T=0 text after even a short hit (TP4_A4NX, 14 Dec 2026: a 1,046,556-token prompt after two short requests reused 2 cached tokens and gave a different T=0 text; with `--prefix_reuse=0` it gave the text of the same prompt with no cache hit). Compare long fills on a fresh server or with `--prefix_reuse=0`.
+**Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0. A prefix-cache hit of N tokens starts the prompt's prefill at N, which shifts a long prompt's chunk plan, so the same 1M prompt can give a different T=0 text after even a short hit (TP4_A4NX, 14 Dec 2026: a 1,046,556-token prompt after two short requests reused 2 cached tokens and gave a different T=0 text; with `--prefix_reuse=0` it gave the text of the same prompt with no cache hit). Compare long fills on a fresh server or with `--prefix_reuse=0`. On TP4_FITQ a request that goes on from kept tokens may word its answer differently than a cold one at T=0, also where the kept ones are a prompt that another client left half read: the wording follows how the prompt is cut into steps, and the same cuts gave the same text. The kept tokens follow the steps that read them too: a prompt of up to 64 tokens is read in thin steps and a longer one in a chunk, and a prompt that went on from the first two tokens of another had one text behind the first kind and another behind the second. The words of the earlier prompt changed no bit (the K3 map of checkpoint 1214, 18 earlier prompts of 7 to 100 tokens, two with other words at each length, 20 Dec 2026). Whoever needs the cold text at T=0 on TP4_FITQ sets `--prefix_reuse=0`: the same question behind a longer one with the same beginning then kept its text. On PP5 the texts were equal in this test (20 Dec 2026, `tools/serving/session_isolation_check.py --parts=l`).
 
 Use this within the named subsystem and retain a startup/result receipt when changing it.
 
@@ -2345,8 +2473,10 @@ Native help describes the selected path as: `--session_idle_save_seconds=1..8640
 **Type/range:** unsigned32 decimal scalar; parser 1..4294967295. **Default:** 262144 (256 GiB). **Commands:** serve. **Placement:** serve: configured eligible snapshot store on admitted placements.
 
 **Mechanics.** Bound a session directory's snapshots to this many MiB. The store writes a snapshot whole, then
-removes the least recently used snapshots until the rest fit (the newest stays even alone), so the directory holds at
-most the bound plus one snapshot. With `--session_pool=elastic`, a `--session_directory` on a RAM file system
+removes the least recently used snapshots until the rest fit (the newest stays even alone). The bound counts for one
+identity's folder, not for the whole directory (`--session_directory`): a folder holds at most the bound plus one
+snapshot, and a directory that served two checkpoints can hold twice that. Files that the server could not read at its start,
+or that are longer than its context, stay and are not counted. With `--session_pool=elastic`, a `--session_directory` on a RAM file system
 (/dev/shm) makes this the host-RAM bound of the spill that saves an idle session before the pool takes its reserve
 back.
 
@@ -2364,7 +2494,43 @@ Native help describes the selected path as: `--session_directory_mib=N (default 
 
 **Mechanics.** Persist eligible session snapshots in this directory (requires prefix_reuse=1).
 
-**Use and interactions.** Ordinary command/parser and runtime value gates apply. Admission: G0.
+A saved session holds the model's state, so only a server that computes the same bits may load it. Each server keeps
+its sessions in `<directory>/v5/<identity>/`; the server prints that folder and the number of sessions in it when it
+starts. The identity is a 64-bit hash of:
+
+- the weights: the pack's header digest, which covers the digest of every extent. On a split that runs from an EXL3
+  map (TP4_EXL3, TP4_A4NX, TP4_FITQ, PP5_A4NX) it is the map's, which covers the expert files and the pack's parts
+  the map uses;
+- the tokenizer's tables;
+- the arithmetic: the split's recipe, the layers the native PRO computes, the state's width, the linear profile and
+  order, the CMP order, and every model knob whose precision class is not the same bits on every split;
+- on a TP split and with `--cmp_order=relaxed`: the knobs that choose a prompt's chunks and the steps' rows, because
+  the sums there follow them.
+
+Context length, draft and storage knobs are not part of it, nor are slots and scheduling on PP5. Change those and the
+sessions still load. A server with a shorter context leaves the sessions that are too long for it on disk. On a TP split
+without `--batch_rows`, one slot or several and the prefill scheduling knobs choose the prompt's chunks, so they choose
+another folder. On TP4_FITQ another context length or number of slots may also take another rung of the fit ladder,
+with other chunks or another expert rotation, and so another folder: the line a start prints names its rung.
+
+A server reads, changes and deletes files in its own folder only. Another checkpoint, another map or another recipe on
+the same directory gets another folder, and what it finds elsewhere stays as it is. Nothing removes a folder whose
+identity no server uses any more: delete it by hand.
+
+Releases up to v0.0.14 kept all snapshots together in `<directory>/v4/`, and nothing in those files names the weights
+that made them. They are no longer loaded. They stay where they are, uncounted; delete `<directory>/v4/*.snapshot` by
+hand once no older release uses them.
+
+Every file carries two digests: one of its head and tokens, checked when the server starts and again before a load,
+and one of the model's state, checked while it loads. A file that was damaged or cut short is deleted, a line on
+stderr says so if that happens at a load, and the prompt is computed as if nothing had been saved. A file that could not
+be read for another reason, such as too many open files, stays. A save that fails,
+for example because the disk is full, leaves no file and does not disturb the session in its slot. A save that was
+under way when the server stopped leaves a `.partial` file, which the next server deletes. The digests find damage;
+they are not a protection against somebody who can write to the directory.
+
+**Use and interactions.** Startup refuses the directory when the weights' digest is not known, and when it belongs to
+another user or others can write to it (a plain `mkdir` under umask 002 makes such a one: `chmod go-w`). Admission: G0.
 
 **Precision class:** same bits. **Four-axis mapping:** Category: orthogonal to content. Exactness: preserve the selected recipe subject to the stated cache/layout/diagnostic gates. Concurrency: resource/namespace policy, not an automatic single/multiple choice. Focus: operational startup, capacity, cache or observation as described. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
@@ -2396,9 +2562,11 @@ Generate a named key privately, then protect the resulting key file with owner-o
 
 #### `--queue_depth`
 
-**Type/range:** unsigned32 decimal scalar; parser 1..64; semantic values: 1..64. **Default:** 16. **Commands:** serve. **Placement:** all placements/recipes.
+**Type/range:** unsigned32 decimal scalar; parser 1..64; semantic values: 1..64. **Default:** 64. **Commands:** serve. **Placement:** all placements/recipes.
 
-**Mechanics.** Bound all waiting server requests.
+**Mechanics.** Bound all waiting server requests; one more is answered 503 with Retry-After. A waiting request holds
+no card memory: its record and 4 bytes a prompt token of the host's, 160 KB for a 40K prompt and 4 MiB for one of 1M
+tokens, and with images their files and prepared patches, tens of MB for an ordinary request and at most 2 GiB. So a burst of saved sessions after a restart waits its turn.
 
 **Use and interactions.** Prepared model/driver validation remains authoritative; ignored outside the named implementation path. Admission: G0.
 
@@ -2413,11 +2581,11 @@ Use this within the named subsystem and retain a startup/result receipt when cha
 
 #### `--user_queue_depth`
 
-**Type/range:** unsigned32 decimal scalar; parser 1..64; semantic values: 1..64. **Default:** Omitted: automatic max(1,queue_depth/2), represented internally by0. Explicit CLI0 is refused; accepted explicit values are1..queue_depth. **Commands:** serve. **Placement:** all placements/recipes.
+**Type/range:** unsigned32 decimal scalar; parser 1..64; semantic values: 1..64. **Default:** Omitted: automatic max(1,queue_depth/2), and without `--key_file` queue_depth, represented internally by0. Explicit CLI0 is refused; accepted explicit values are1..queue_depth. **Commands:** serve. **Placement:** all placements/recipes.
 
 **Mechanics.** Bound waiting requests per API user.
 
-**Use and interactions.** Must not exceed queue_depth; omitted becomes half global queue (at least1). Admission: G0.
+**Use and interactions.** Must not exceed queue_depth; omitted becomes half global queue (at least1), so that another user finds a place. Without a key file every request is one user's, and the whole queue is theirs. Admission: G0.
 
 **Precision class:** same bits. **Four-axis mapping:** Category: orthogonal to content. Exactness: preserve the selected recipe subject to the stated cache/layout/diagnostic gates. Concurrency: resource/namespace policy, not an automatic single/multiple choice. Focus: operational startup, capacity, cache or observation as described. The shipped resolver does not insert this control; it remains explicit/inherited, with no automatic axis mapping.
 
@@ -3081,7 +3249,7 @@ The pinned S numerical smoke compared eight teacher-forced EXL3 rows with the or
 
 `anemone capture` measures the head of any split, map and step shape against the golden dataset
 ([anoane/anemone-ds41f1017-golden](https://huggingface.co/datasets/anoane/anemone-ds41f1017-golden), checkpoint 1017's;
-a local copy, read only; checkpoint 1214's release54 golden (54 cases, 7,969 positions) was made with `tools/golden/make_golden_root.py`; its publication and scores: PENDING). It is `generate`'s whole path (parse, axes as generate's, load, plan, programs, driver, engine, one session)
+a local copy, read only; checkpoint 1214's release54 golden (54 cases, 7,969 positions) was made with `tools/golden/make_golden_root.py`; golden 435, which holds its cases, is published as `anoane/anemone-ds41f1214-golden`). It is `generate`'s whole path (parse, axes as generate's, load, plan, programs, driver, engine, one session)
 whose front end submits each golden case as one forced continuation: the case's prompt as usual, then the golden tokens
 committed in place of the draws. At each landing it reads the full F32 head rows the sampler read, from the cards that
 hold them, checks each row and streams it to disk in the scorer's candidate layout.
@@ -3110,6 +3278,10 @@ a capture of the original weights (`TABLES PACK`) takes no `--descriptor`.
   step the dense stream, so R = 6 (the verify steps most decode runs) and R = 1 give different bits from position 1 on.
   TP4_EXL3's quality number is R = 6, with R = 1 recorded beside it. On the exact PP5 route (`--exactness=exact`,
   context 512, no speculation) R is 1 and the capture gives the golden's own `logits.f32` byte for byte.
+  Prompts of release54 and golden 435 have 452 tokens at most, so they never fill a chunk above 512 wide rows: a change of
+  the wide rows or of a chunk's sums is scored on long54 too (54 prompts of 2,049 to 27,901 tokens, every length odd, keys
+  `selections/long54.txt`) and on long54even (the same prompts at even lengths, keys `selections/long54even.txt`),
+  whose last chunks start at an odd position ([GOLDEN_METRICS.md](models/deepseek_v41_flash/results/GOLDEN_METRICS.md)).
 - **Each row is a witness:** its position and input token, every logit finite, the draw its lowest-ID argmax and the
   draw's logit bits the row's; at the case's last landing the driver's committed history must be the prompt and the
   golden tokens but the last (`conditioning_ids.json`). A failure fails the case and the run, one line on stderr
@@ -3302,6 +3474,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--cmp_order`](#knob-cmp_order) | main CLI | main |
 | [`--concurrency`](#knob-concurrency) | main CLI | main |
 | [`--context_tokens`](#knob-context_tokens) | main CLI | main |
+| [`--decode_lane`](models/deepseek_v41_flash/SERVING.md#knob-decode_lane) | main CLI | main |
 | [`--dense_skinny_bf16`](models/deepseek_v41_flash/SERVING.md#knob-dense_skinny_bf16) | main CLI | main |
 | [`--dense_skinny_f32`](models/deepseek_v41_flash/SERVING.md#knob-dense_skinny_f32) | main CLI | main |
 | [`--dense_staged`](models/deepseek_v41_flash/SERVING.md#knob-dense_staged) | main CLI | main |
@@ -3315,7 +3488,11 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--draft_policy`](#knob-draft_policy) | main CLI | main |
 | [`--draft_positions`](#knob-draft_positions) | main CLI | main |
 | [`--draft_probe_rounds`](#knob-draft_probe_rounds) | main CLI | main |
+| [`--draft_quantized_head`](models/deepseek_v41_flash/SERVING.md#knob-draft_quantized_head) | main CLI | main |
+| [`--head_screen`](models/deepseek_v41_flash/SERVING.md#knob-head_screen) | main CLI | main |
+| [`--draft_round_steps`](#knob-draft_round_steps) | main CLI | main |
 | [`--draft_row_us`](#knob-draft_row_us) | main CLI | main |
+| [`--draft_sampled_block`](#knob-draft_sampled_block) | main CLI | main |
 | [`--draft_session_acceptance`](#knob-draft_session_acceptance) | main CLI | main |
 | [`--draft_start_economic`](#knob-draft_start_economic) | main CLI | main |
 | [`--draft_tail_us`](#knob-draft_tail_us) | main CLI | main |
@@ -3396,6 +3573,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--prefill_decode_every`](#knob-prefill_decode_every) | main CLI | main |
 | [`--prefill_decode_rounds`](#knob-prefill_decode_rounds) | main CLI | main |
 | [`--prefill_decode_rows`](#knob-prefill_decode_rows) | main CLI | main |
+| [`--prefill_decode_share`](#knob-prefill_decode_share) | main CLI | main |
 | [`--prefill_decode_waiters`](#knob-prefill_decode_waiters) | main CLI | main |
 | [`--prefill_fast_plan`](#knob-prefill_fast_plan) | main CLI | main |
 | [`--prefill_first`](#knob-prefill_first) | main CLI | main |
@@ -3434,6 +3612,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--session_save_tokens`](#knob-session_save_tokens) | main CLI | main |
 | [`--session_pool`](#knob-session_pool) | main CLI | main |
 | [`--session_pool_ahead`](#knob-session_pool_ahead) | main CLI | main |
+| [`--session_pool_growth`](#knob-session_pool_growth) | main CLI | main |
 | [`--session_pool_tokens`](#knob-session_pool_tokens) | main CLI | main |
 | [`--session_slots`](#knob-session_slots) | main CLI | main |
 | [`--session_snapshot_format`](#knob-session_snapshot_format) | main CLI | branch, not in main yet |
@@ -3452,6 +3631,7 @@ do not establish full agent, tool, reasoning or stored-response compatibility.
 | [`--tp_attention_owner`](models/deepseek_v41_flash/SERVING.md#knob-tp_attention_owner) | main CLI | main |
 | [`--tp_bf16_slab_rings`](models/deepseek_v41_flash/SERVING.md#knob-tp_bf16_slab_rings) | main CLI | main |
 | [`--tp_chunk_core`](models/deepseek_v41_flash/SERVING.md#knob-tp_chunk_core) | main CLI | main |
+| [`--tp_compact_scratch`](models/deepseek_v41_flash/SERVING.md#knob-tp_compact_scratch) | main CLI | main |
 | [`--tp_code_wire`](models/deepseek_v41_flash/SERVING.md#knob-tp_code_wire) | main CLI | main |
 | [`--tp_core_compact_halves`](models/deepseek_v41_flash/SERVING.md#knob-tp_core_compact_halves) | main CLI | main |
 | [`--tp_core_heads`](models/deepseek_v41_flash/SERVING.md#knob-tp_core_heads) | main CLI | main |

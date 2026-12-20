@@ -18,12 +18,15 @@
  *     the anchor position. It writes the round's members sequence .. reserved_zero (the step's sequence, s, e, C', y_e,
  *     draft_positions, 0); the draft's step area: block {sequence, draft_positions, 0} and rows
  *     j = 0 .. draft_positions - 1 {C' + j, j == 0 ? y_e : noise_token_id, s, STEP_ROW_LOGITS}; view j: block
- *     {sequence, 1, 0} and a copy of row j. The draft's positions lie inside the context by the driver's rule (e)
+ *     {sequence, 1, 0} and a copy of row j. Where row A asks for fewer positions (STEP_ROW_DRAFT_POSITIONS, without
+ *     ROUND_TABLE), that count stands for draft_positions in all of it, and the views behind it hold no row. The
+ *     draft's positions lie inside the context by the driver's rule (e)
  *     (DESIGN 5.1); the engine recomputes e and is the authority (DESIGN 7.1). Without a DRAFTS row the release modules
  *     write session STEP_NO_SESSION, e 0 and the step area and views with no rows.
  *   - draft_markov_bias (C6), launch j for position j of the block: the token t is the draft step's row 0's
  *     for j = 0, else the one the draft's sampler drew in result area j - 1 (the checked modules trap on t at or
- *     above vocabulary_size). E_k = W1[t][k], k = 0 .. 255. For each vocabulary entry v, lane l of a warp chains
+ *     above vocabulary_size). A position at or behind the draft step's row_count writes nothing. E_k = W1[t][k],
+ *     k = 0 .. 255. For each vocabulary entry v, lane l of a warp chains
  *     partial = fmaf(W2[v][8 l + i], E_(8 l + i), partial) from +0 for i = 0 .. 7, the lanes add by exchanges at
  *     distance 16 .. 1, and logits[v] = logits[v] + the sum (REF:1153-1154 adds in place). Block 0 copies W1[t] to
  *     the Markov row j (REF:1157). The reference's product is its library's float32 one (REF:1084-1088): the draft's

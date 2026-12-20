@@ -2,8 +2,8 @@
 /* SOURCE ONLY: the session store's records (server_sessions.c), which the quality case snapshot_paths reads too, and
  * that case's seam, FAULT_POINT's pattern (hooks.h). With the checking hooks, server_sessions.c reaches the
  * filesystem's status calls and the engine's session commands through server_sessions_calls, which holds the real
- * four until a case sets its own, and the five functions declared below have external linkage; without the hooks
- * every call is the direct one and the five are static. */
+ * four until a case sets its own, and the six functions declared below have external linkage; without the hooks
+ * every call is the direct one and the six are static. */
 #ifndef SERVER_SESSIONS_H
 #define SERVER_SESSIONS_H
 
@@ -22,8 +22,8 @@
 #define PATH_CAPACITY 4096u
 #define SNAPSHOT_MAGIC "anemone snapshot"
 #define SNAPSHOT_MAGIC_BYTES 16u
-#define SNAPSHOT_VERSION 4u
-#define SNAPSHOT_SUBDIRECTORY "v4"
+#define SNAPSHOT_VERSION 5u
+#define SNAPSHOT_SUBDIRECTORY "v5"
 #define SNAPSHOT_SUFFIX ".snapshot"
 #define PARTIAL_SUFFIX ".partial"
 #define DIRECTORY_MODE 0700
@@ -33,6 +33,7 @@ struct snapshot_head {
 	char magic[SNAPSHOT_MAGIC_BYTES];
 	uint64_t identity;
 	uint64_t payload_bytes; /* 0 until the payload is whole */
+	uint64_t digest; /* with payload_bytes: of this head, the digest itself 0, and of the tokens behind it */
 	uint32_t version;
 	uint32_t token_count;
 	uint32_t reach_count; /* the saving slot's (front_end_seam.h) */
@@ -49,6 +50,7 @@ struct snapshot {
 	uint64_t last_used;
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
 	struct cache_namespace cache_namespace;
+	bool is_set_aside; /* its load failed, its file may be good: this server loads it no more */
 	bool spilled; /* holds a prefix of a session the elastic pool took back, until a load of that session's
 		       * (server_session_spilled) */
 };
@@ -61,6 +63,8 @@ struct session_store {
 		kept_lag; /* the server's (struct engine_model_numbers, the engine's) */
 	struct snapshot snapshots[MOST_SNAPSHOTS];
 	char saving[NAME_CAPACITY]; /* the snapshot a save writes, with its tokens */
+	struct snapshot_head
+		saving_head; /* as it is in the file until the save ends */
 	uint32_t *saving_token_ids;
 	uint32_t saving_token_count, saving_reach_count, saving_decoder_from;
 	uint8_t saving_image_identity[SERVER_IMAGE_IDENTITY_BYTES];
@@ -81,6 +85,8 @@ struct server_sessions_calls {
 extern struct server_sessions_calls server_sessions_calls;
 #define SESSIONS_CALL(member, function) (server_sessions_calls.member)
 #define SESSIONS_STATIC
+uint64_t snapshot_head_digest(const struct snapshot_head *head,
+			      const uint32_t *token_ids);
 bool path_of(const struct session_store *store, const char *name,
 	     const char *suffix, char path[PATH_CAPACITY]);
 bool bytes_moved(int descriptor, void *bytes, size_t byte_count, off_t offset,

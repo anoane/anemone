@@ -179,8 +179,9 @@ description_fits(const struct ds41f_tp2_model_description *description)
 }
 
 /* --session_pool=elastic: the bytes of card's arena its growing session ranges take (the pool backs them as sessions
- * grow), every slot of them, less each slot's first floor_tokens: granules of MODEL_TENSOR_POOL_FIT_GRANULE_BYTES and
- * one more, session_range_granules' count, the pool's need (step_pool_need) */
+ * grow), every slot of them, less what the fit keeps backable: one slot's whole context and every other slot's first
+ * floor_tokens, in granules of MODEL_TENSOR_POOL_FIT_GRANULE_BYTES and one more, session_range_granules' count, the
+ * pool's need (step_pool_need) */
 MUST_CHECK static result_status
 elastic_growing_bytes(const struct ds41f_plan *plan, uint32_t card,
 		      uint32_t floor_tokens, uint64_t *bytes_out)
@@ -196,13 +197,15 @@ elastic_growing_bytes(const struct ds41f_plan *plan, uint32_t card,
 		const struct session_range *const range = &ranges[index];
 		if (range->card != card || !session_range_grows(range))
 			continue;
+		const uint64_t slots = plan->limits.session_capacity;
+		const uint64_t whole = session_range_granules(
+			range, plan->limits.context_token_limit, granule);
 		const uint64_t first =
-			session_range_granules(range, floor_tokens, granule) *
-			granule;
-		bytes += plan->limits.session_capacity *
-			 (first < range->session_stride ?
-				  range->session_stride - first :
-				  0);
+			session_range_granules(range, floor_tokens, granule);
+		const uint64_t every = slots * range->session_stride;
+		const uint64_t backed =
+			(whole + (slots - 1u) * first) * granule;
+		bytes += every > backed ? every - backed : 0;
 	}
 	free(ranges);
 	*bytes_out = bytes;
@@ -338,6 +341,7 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 				model->description.full_split_overlap,
 			.tail_rows = model->description.tail_rows,
 			.tail_overlay = model->description.tail_overlay,
+			.compact_scratch = model->description.compact_scratch,
 			.tail_sets = model->description.tail_sets,
 			.thin_tail = model->description.thin_tail,
 			.full_cone_behind = model->description.full_cone_behind,
@@ -353,6 +357,10 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			pack, &description, &model->stages[card]);
 		if (status != STATUS_OK)
 			return status;
+		if (model->description.decode_lane)
+			status = ds41f_tp2_stage_lane_room(model->stages[card]);
+		if (status != STATUS_OK)
+			return status;
 		const struct card_description_record *const reported =
 			&model->description.cards[card];
 		/* the backend's reserve and, for TP4_EXL3 BATCH, its step graphs (original BATCH: measured without);
@@ -365,8 +373,10 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 				 DS41F_TP_BATCH_GRAPH_BYTES(
 					 model->description.limits.row_capacity) :
 			 model->description.elastic_graphs ?
-				 DS41F_TP_THIN_GRAPH_BYTES(
-					 model->description.limits.row_capacity) :
+				 ds41f_tp_thin_graph_bytes(
+					 model->description.limits.row_capacity,
+					 model->description.limits
+						 .context_token_limit) :
 				 0u);
 		const struct ds41f_plan *const planned =
 			model->stages[card]->model;
@@ -436,6 +446,8 @@ MUST_CHECK static result_status metadata_merge(struct ds41f_tp2_model *model)
 		canonical->exl3_bits[layer] = stage->exl3_bits[layer];
 		canonical->exl3_down_bits[layer] = stage->exl3_down_bits[layer];
 		canonical->exl3_codebook[layer] = stage->exl3_codebook[layer];
+		canonical->exl3_input_rotation[layer] =
+			stage->exl3_input_rotation[layer];
 		canonical->exl3_second_bits[layer] =
 			stage->exl3_second_bits[layer];
 		canonical->exl3_second_down_bits[layer] =
@@ -672,10 +684,9 @@ ds41f_tp2_model_create(const struct pack_record *pack,
 	return status;
 }
 
-void ds41f_tp2_model_destroy(struct ds41f_tp2_model *model)
+/* One model's plans and memory, its decode lane's apart. */
+static void model_ended(struct ds41f_tp2_model *model)
 {
-	if (model == NULL)
-		return;
 	tp_host_arena_release(&model->host_memory);
 	free(model->extent_offsets);
 	free(model->jobs);
@@ -685,6 +696,15 @@ void ds41f_tp2_model_destroy(struct ds41f_tp2_model *model)
 		ds41f_tp2_stage_plan_destroy(model->stages[card]);
 	}
 	free(model);
+}
+
+void ds41f_tp2_model_destroy(struct ds41f_tp2_model *model)
+{
+	if (model == NULL)
+		return;
+	if (model->lane != NULL) /* which has none of its own */
+		model_ended(model->lane);
+	model_ended(model);
 }
 
 result_status ds41f_tp2_model_program_description(
@@ -1311,6 +1331,49 @@ shared_suh_compare(struct ds41f_tp2_model *model,
 	return status;
 }
 
+/* model->lane behind the load, whose findings the lane's plans copy with the model's: its stages, and the canonical
+ * plan and views at the lane's rows with the lane's cards; then its groups' own peer tables. */
+MUST_CHECK static result_status
+lane_attach(struct ds41f_tp2_model *model,
+	    const struct ds41f_tp2_model_load_request *request, void *workspace)
+{
+	struct ds41f_tp2_model *const lane = calloc(1, sizeof(*lane));
+	if (lane == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	model->lane = lane;
+	lane->description = model->description;
+	lane->description.limits.row_capacity =
+		model->stages[0]->model->lane_rows;
+	lane->canonical = malloc(sizeof(*lane->canonical));
+	if (lane->canonical == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	*lane->canonical = *model->canonical;
+	lane->canonical->limits = lane->description.limits;
+	for (uint32_t card = 0; card < model->canonical->card_count; card++) {
+		const result_status status = ds41f_tp2_stage_lane_create(
+			model->stages[card], &lane->stages[card]);
+		if (status != STATUS_OK)
+			return status;
+		lane->canonical->cards[card] =
+			lane->stages[card]->model->cards[card];
+	}
+	for (uint32_t card = 0; card < model->canonical->card_count; card++) {
+		struct ds41f_plan *const view = malloc(sizeof(*view));
+		if (view == NULL)
+			return STATUS_OUT_OF_MEMORY;
+		*view = *model->views[card];
+		view->limits = lane->canonical->limits;
+		(void)memcpy(view->cards, lane->canonical->cards,
+			     sizeof(view->cards));
+		lane->views[card] = view;
+	}
+	const result_status status =
+		peer_tables_attach(lane, request, workspace);
+	return status == STATUS_OK && lane->description.head_shards ?
+		       ds41f_tp2_model_sampler_peers_attach(lane, request) :
+		       status;
+}
+
 result_status
 ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 		     const struct ds41f_tp2_model_load_request *request)
@@ -1429,6 +1492,8 @@ ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 	if (status == STATUS_OK)
 		status = lane_stream_repack(model, request, output);
 	TIMER_END(tp_model_lane_stream);
+	if (status == STATUS_OK && model->description.decode_lane)
+		status = lane_attach(model, request, output);
 	TIMER_END(tp_model_initialise);
 	/* Every attempted card is drained even when a different card failed. Failed waits are not retirement. */
 	for (uint32_t card = 0; card < model->canonical->card_count; card++) {
