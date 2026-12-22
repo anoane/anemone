@@ -127,6 +127,8 @@
 	4u /* a layer's session ranges: ring, compressor slots, pool, key tiles */
 /* split_overlap's chunk: halves A (0) and B (1); a half of CHUNK_HALVES is the whole chunk, none selected */
 #define DS41F_CHUNK_HALVES 2u
+/* what an image program adds to a layer at most: its router apart from the FFN front */
+#define DS41F_VISION_LAYER_LAUNCHES 2u
 #define DS41F_MOST_SESSION_RANGES \
 	(DS41F_SESSION_KINDS * DS41F_WALK_LAYERS * BACKEND_MAXIMUM_CARDS)
 #define DS41F_MOST_LEASES      \
@@ -270,7 +272,8 @@ struct ds41f_builder {
 	uint32_t half_view_first; /* split_overlap: first half view behind the slabs; 0 without half views. */
 	uint32_t half_rows; /* split_overlap: the first half's rows (the program's rows over two, a multiple of 8) */
 	uint32_t tcp_emit; /* split_overlap mode 7: next TC prefill call's launches (enum tcp_emit). */
-	uint32_t index_row_first; /* index_span: the view's row of the next scan's first row */
+	uint32_t index_row_first; /* index_span, span_core: the view's row of the next scan's first row */
+	uint32_t core_row_first; /* span_core: the step's row of the next core's first row (0: the view's own) */
 	uint32_t ahead_layer
 		[BACKEND_MAXIMUM_CARDS]; /* split_overlap's pipeline: 1 + the layer whose half A a card took */
 	/* launches_untrimmed off: layer whose wq_b left this rank's heads only in compact rows (no copy into the
@@ -293,7 +296,7 @@ struct ds41f_builder {
 	bool ring_column_owners; /* the BF16 ring sums with column owners (ring_column_owners) */
 	bool batch_draft; /* a BATCH program's draft walk of verifier batch_verifier (ds41f_dspark_records.h's flags) */
 	bool tensor_local_stub;
-	bool index_grouped; /* index_span: scan rows_select's rows from index_row_first on (index_scans). */
+	bool index_grouped; /* index_span, span_core: scan rows_select's rows from index_row_first on */
 	bool reads_draft_step;
 	bool vision_active;
 	/* launches_untrimmed off, a TC-MoE FFN site of graph branches: the combine asked to add the routed sums to the
@@ -349,7 +352,8 @@ enum ds41f_layer_step {
 	DS41F_WINDOW_WRITES = 1u
 		<< 19, /* chunk_core: the prepare's window writes alone, over the chunk */
 	DS41F_POOL_CHUNK = 1u
-		<< 20 /* pool_chunk: STATE_POOL over a piece (ds41f_attention_pool_prepare) */
+		<< 20 /* pool_chunk, span_core: STATE_POOL over the selected chunk or half, whose step area
+			 the launches read: no later piece of it (ds41f_steps_over refuses one) */
 };
 #define DS41F_ENGRAM_STEPS \
 	(DS41F_ENGRAM_VALUES | DS41F_ENGRAM_PRODUCT | DS41F_ENGRAM_GATE)

@@ -16,10 +16,14 @@
 #define IMAGE_WORKERS 4u /* requests whose images download or decode at once */
 #define IMAGE_JOBS \
 	16u /* requests whose images a worker prepares or that wait for one, in order; past them, 503 */
+/* all waiting requests' images together: four of the largest; one that would pass it waits no more (503) */
+#define WAITING_IMAGE_BYTES (4ull * IMAGE_MAX_REQUEST_BYTES)
 #define NO_CONNECTION UINT32_MAX /* no connection's index */
 /* a waiting connection's snapshot prerequisite: its slot, READY + its slot once done, or none (any slot count) */
 #define WAITING_SNAPSHOT_READY SERVING_SLOTS_MOST
 #define NO_WAITING_SNAPSHOT (WAITING_SNAPSHOT_READY + SERVING_SLOTS_MOST)
+/* active_command.operation beside the engine's session commands: a shared beginning's generation command */
+#define SERVER_SHARED_PREFIX 0x100u
 #define POLLS_BEFORE_CONNECTIONS 3u /* stop, events, listener */
 #define SERVER_IMAGE_IDENTITY_BYTES 32u
 #define SERVER_CACHE_NAMESPACE_BYTES 8192u
@@ -91,6 +95,11 @@ struct connection {
 	/* Pending slot, READY + slot after a successful snapshot prerequisite, or NO_WAITING_SNAPSHOT. Its
 	 * user's round-robin turn was already granted; continuation has priority through SAVE/LOAD to generation. */
 	uint32_t waiting_snapshot_slot, waiting_snapshot_tag;
+	uint32_t tokens_to_read,
+		overtaken; /* queue_overtakes: what it runs of its prompt, and who passed it */
+	bool prefix_attempted,
+		prefix_waited; /* server_prefix_waits', once a request each */
+	uint32_t prefix_computed_tokens; /* of the kept ones, those computed for this request, not found */
 	struct live_request_record live;
 	bool live_is_request;
 	uint32_t live_header_match;
@@ -98,11 +107,14 @@ struct connection {
 	uint32_t finished_index; /* FINISHED_CAPACITY until its engine final event */
 };
 
-/* What a JSON answer of one request stays within (struct answer_constraint) and what that borrows. */
+/* What one request's answer stays within (struct answer_constraint) and what that borrows. */
 struct server_constraint {
 	struct answer_constraint answer;
 	struct constrained_vocabulary vocabulary;
 	struct json_constraint *schema;
+	const struct text_tokenizer *tokenizer;
+	const char *
+		marker; /* the one added token's text it may hold; NULL: none */
 };
 
 struct active_command {
@@ -121,6 +133,8 @@ struct active_command {
 	int descriptor; /* a session command's file */
 	uint32_t reach_count; /* a load's: its snapshot's reach */
 	bool from_spill; /* a load's: its snapshot holds a session the elastic pool took back */
+	bool is_shared_prefix; /* a shared beginning's command, or the save that follows it */
+	uint32_t whole_prompt_count; /* its: the tokens of the prompt it begins */
 	struct cache_namespace cache_namespace;
 	uint32_t fork_source_slot;
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
@@ -137,6 +151,7 @@ struct slot_history {
 	uint32_t reach_count; /* a kept prefix counts back from it (serving_cursor.h) */
 	uint32_t checkpoint_count; /* a matching prompt may keep this boundary beyond the ordinary lag */
 	uint32_t decoder_from; /* final engine metadata: reuse must not cause a cone rewind */
+	uint32_t thin_count; /* its first tokens read in a thin step's forms (engine_thin_prefix); 0: none known */
 	uint32_t cold_prompt_count; /* exact policy: original prompt length; zero when provenance is unknown */
 	bool from_snapshot;
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
@@ -182,6 +197,7 @@ struct http_server {
 	 * User ordinals come from lifetime statistics, so removing/reordering keys cannot rebind queued identities. */
 	uint32_t waiting[SERVER_MOST_WAITING], waiting_count, last_waiting_user;
 	uint32_t queue_depth, user_queue_depth, connection_limit;
+	uint32_t queue_overtakes;
 	struct active_command *active;
 	uint32_t next_tag;
 	bool is_stopping;
@@ -212,19 +228,21 @@ struct http_server {
 	const char *stats_card_order,
 		*stats_placement; /* immutable while run executes */
 	bool disable_prefix_reuse; /* options: no GPU prefix/session snapshot reuse */
+	uint32_t prefix_reuse_tokens; /* options: the fewest kept tokens reused whatever read them; 0 any */
 	uint32_t exact_prefix_reuse;
 	uint32_t session_fork;
 	uint32_t cache_scope, session_grace_seconds, session_save_tokens,
 		session_load_tokens;
 	uint32_t session_idle_save_seconds;
+	uint32_t shared_prefix_tokens; /* 0: off */
 	struct engine_model_numbers
 		model; /* the engine's, taken at start (engine_model_numbers_of) */
 	uint32_t image_token_id; /* options: the model's image token and image processor */
 	const struct image_processor *image_processor;
 };
 
-/* server_constraint.c's: the constraint of a request that answers in JSON, its schema a span of body; NULL with the
- * refusal filled where this server holds none or memory is refused. Destroy accepts NULL. */
+/* server_constraint.c's: the constraint of a request that answers in JSON or holds its calls, read from body; NULL
+ * with the refusal filled where this server holds none or memory is refused. Destroy accepts NULL. */
 MUST_CHECK struct server_constraint *
 server_constraint_create(const struct http_server *server,
 			 const struct chat_request *request, const char *body,
@@ -310,6 +328,10 @@ bool server_fork_final(struct http_server *server, uint32_t destination,
 /* server.c's: the next request tag no live command holds; whether a command is live. */
 uint32_t server_next_tag(struct http_server *server);
 bool server_commands_are_active(const struct http_server *server);
+/* A request with its tokens joins the waiting ones, behind its user's others; with queue_overtakes ahead of those that
+ * have QUEUE_OVERTAKE_TIMES its tokens to read or more (beyond the longest beginning a slot of the namespace holds),
+ * each of which that many requests may pass, and none once its snapshot moves. */
+void server_waiting_joined(struct http_server *server, uint32_t index);
 /* The next per-user FIFO head in round-robin order; pending snapshot heads block their user alone.
  * A completed successful snapshot prerequisite resumes its already-started turn before ordinary heads.
  * Poll-thread records must have valid bounds and bound identities. Returns waiting_count if none is eligible,
@@ -341,6 +363,23 @@ bool server_session_before_namespace(struct http_server *server,
 bool server_session_saving_before_drop(struct http_server *server,
 				       uint32_t session_slot);
 bool server_session_spilled(struct http_server *server, uint32_t session_slot);
+/* The save of a slot's shared beginning begins (the store free, the file open). */
+bool server_session_prefix_saving(struct http_server *server,
+				  uint32_t session_slot,
+				  uint32_t whole_prompt_count);
+/* server_prefix.c's, before a request with kept tokens in session_slot starts there. server_prefix_waits: a beginning
+ * of its prompt (at least shared_prefix_tokens beyond the kept ones) is on its way for another request: it is to be
+ * passed until that has been saved, before its slot saves or loads anything, a turn a save or a load granted too.
+ * server_prefix_started: its first tokens, which prompts of its cache namespace begin with too, run first, in the steps
+ * of its cold run, and are saved; it waits for that as for a snapshot (waiting_snapshot_slot). A request starts at most
+ * one, and none where its slot keeps shared_prefix_tokens or more. */
+bool server_prefix_waits(struct http_server *server,
+			 struct connection *connection, uint32_t kept);
+bool server_prefix_started(struct http_server *server, uint32_t session_slot,
+			   struct connection *connection, uint32_t kept);
+/* The beginning's final event, its slot's history taken: the command gives way to its save. */
+void server_prefix_final(struct http_server *server, uint32_t session_slot,
+			 const struct generation_event *event);
 /* The elastic pool's questions server.c's dispatch asks (front_end_seam.h): with the checking hooks through
  * server_pool_calls, which holds the engine's two until a test sets its own (FAULT_POINT's pattern); without them
  * the engine's directly. */

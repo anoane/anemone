@@ -142,6 +142,7 @@ bool ds41f_test_vision_merge_fixture_prepare(
 				fixture.embeddings, fixture.metadata,
 				fixture.step, fixture.streams,
 				DS41F_TEST_VISION_MERGE_STEP_ROWS, 1,
+				DS41F_VISION_SESSION_ROWS,
 				DS41F_TEST_VISION_MERGE_CARD_ARENA_BYTES,
 				kernels, &fixture.launches[MERGE_STEP_LAUNCH]);
 		}

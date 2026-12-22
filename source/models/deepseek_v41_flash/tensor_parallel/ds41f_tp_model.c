@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "ds41f_tp_model.h"
+#include "ds41f_tp_vision.h"
 
 #include <pthread.h>
 #include <stddef.h>
@@ -152,6 +153,10 @@ description_fits(const struct ds41f_tp2_model_description *description)
 	    description->wide_exchange > DS41F_TP_EXCHANGE_CE_RINGS ||
 	    (description->replicated_embedding &&
 	     description->tensor_layout != DS41F_TP_LAYOUT_QUAD_ALL) ||
+	    (description->images &&
+	     (!description->replicated_embedding || description->batch ||
+	      description->exact_output_shards || description->decode_lane ||
+	      description->image_card >= DS41F_TP4_RANKS)) ||
 	    limits->context_token_limit < DS41F_CONTEXT_WITHOUT_CANDIDATES ||
 	    limits->state_width != STATE_WIDTH_16 ||
 	    limits->cmp_order != CMP_ORDER_REFERENCE ||
@@ -251,6 +256,9 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.exact_dense = model->description.exact_dense,
 			.draft_shards = model->description.draft_shards,
 			.draft_layers = model->description.draft_layers,
+			.images = model->description.images,
+			.image_encoder = model->description.images &&
+					 model->description.image_card == card,
 			.batch = model->description.batch,
 			.batch_wide_head = model->description.batch_wide_head,
 			.batch_draft_rows = model->description.batch_draft_rows,
@@ -342,6 +350,7 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.tail_rows = model->description.tail_rows,
 			.tail_overlay = model->description.tail_overlay,
 			.compact_scratch = model->description.compact_scratch,
+			.index_share = model->description.index_share,
 			.tail_sets = model->description.tail_sets,
 			.thin_tail = model->description.thin_tail,
 			.full_cone_behind = model->description.full_cone_behind,
@@ -363,21 +372,25 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			return status;
 		const struct card_description_record *const reported =
 			&model->description.cards[card];
-		/* the backend's reserve and, for TP4_EXL3 BATCH, its step graphs (original BATCH: measured without);
-		 * an elastic fit's thin step graphs too, which take the pool's room where a static fit's would run
-		 * eager */
-		const uint64_t reserved =
-			reported->memory_reserved_bytes +
-			(model->description.batch &&
-					 !model->description.original_batch ?
-				 DS41F_TP_BATCH_GRAPH_BYTES(
-					 model->description.limits.row_capacity) :
-			 model->description.elastic_graphs ?
-				 ds41f_tp_thin_graph_bytes(
-					 model->description.limits.row_capacity,
-					 model->description.limits
-						 .context_token_limit) :
-				 0u);
+		/* the backend's reserve and the step graphs' room (original BATCH: measured without) */
+		const uint64_t reserved = ds41f_tp_reserved_bytes(
+			reported->memory_reserved_bytes,
+			model->description.batch &&
+					!model->description.original_batch ?
+				DS41F_TP_BATCH_GRAPH_BYTES(
+					model->description.limits.row_capacity) :
+				0u,
+			model->description.thin_graphs ||
+					model->description.image_graphs ?
+				ds41f_tp_thin_graph_bytes(
+					model->description.limits.row_capacity,
+					model->description.limits
+						.context_token_limit) :
+				0u,
+			model->description.thin_graphs ?
+				DS41F_TP_STATIC_GRAPH_FLOOR_BYTES :
+				0u,
+			model->description.elastic_sessions);
 		const struct ds41f_plan *const planned =
 			model->stages[card]->model;
 		uint64_t growing = 0;
@@ -403,7 +416,7 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			return STATUS_OUT_OF_MEMORY;
 		/* what the fit leaves the card before its step graphs: the startup's "TP card" line, beside the
 		 * measured */
-		model->elastic_free_bytes[card] =
+		model->fit_free_bytes[card] =
 			reported->memory_free_bytes -
 			reported->memory_reserved_bytes -
 			(planned->cards[card].arena_byte_count - growing);
@@ -475,6 +488,9 @@ MUST_CHECK static result_status metadata_merge(struct ds41f_tp2_model *model)
 		canonical->draft_globals,
 		model->stages[canonical->result_card]->model->draft_globals,
 		sizeof(canonical->draft_globals));
+	if (model->description.images)
+		ds41f_tp_vision_merge(&canonical->vision, model->stages,
+				      model->description.image_card);
 	for (uint32_t card = 0; card < canonical->card_count; card++) {
 		model->views[card] = malloc(sizeof(*model->views[card]));
 		if (model->views[card] == NULL)

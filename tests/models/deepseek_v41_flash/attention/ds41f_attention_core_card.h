@@ -74,6 +74,7 @@ struct ds41f_test_attention_plan {
     uint32_t source_rows[LINEAR_MAXIMUM_ROWS];
     uint32_t program_rows;
     uint32_t step_rows;
+    uint32_t step_row_first;                    /* the step's rows ahead of the launch's: the last one's record */
     uint32_t first_head;
     uint32_t head_count;
     bool far_selections_behind;

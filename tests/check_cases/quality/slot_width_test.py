@@ -22,7 +22,9 @@ BIT_READ = re.compile(r'>>\s*\(?\s*([\w.\->\[\]]+)\s*\)?\s*\)?\s*&\s*(?:1|1u|1U|
 # The amounts that index something other than a session slot, by kind.
 KINDS = {
     'card': ('card', 'card_count', 'segment->card', 'hand_off->to_card', 'start->card', 'pause->card', 'first->card',
-             'first->card_count', 'first->segments[member].card', 'PREFIX_CARDS'),
+             'first->card_count', 'first->segments[member].card', 'PREFIX_CARDS',
+             # an overlapped pipeline side's cards, [first_card, card_end) (step_pipeline.c's host copy mask)
+             'first_card', 'card_end'),
     'rank or collective member': ('rank', 'ranks', 'group_ranks', 'members', 'source', 'arguments->rank', 'arguments->rank_count',
                                   'row->rank_count', 'stage->rank_count'),
     'storage copy': ('copy', 'copies', 'copies[miss]', 'context->copies', 'read->copy'),
@@ -68,7 +70,9 @@ KINDS = {
                                           'FLOAT32_EXPONENT_SHIFT',
                                           # a FITQ ring's pad: its coarse stream's bits past the stream in the last
                                           # word, 1 to 31 (fitq_ring_pad_bits_zero, fitq_codes.c)
-                                          'pad'),
+                                          'pad',
+                                          # a marker_read state's phase field above its bytes read (ds41f_tool_calls.c)
+                                          'MARKER_PHASE_SHIFT'),
 }
 # The decoders' field widths and table indices have local meanings. Keep generic names such as width and
 # type scoped to their translation units. The lexical matcher includes the closing ] of the cache array.

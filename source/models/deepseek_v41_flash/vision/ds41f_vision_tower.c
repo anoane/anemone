@@ -2,6 +2,7 @@
 /* ds41f_vision_tower.c: weights already packed verbatim by the vision stage unit; shapes pinned to config.json. */
 #include "ds41f_vision_tower.h"
 
+#include <inttypes.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,14 +22,113 @@ struct vision_tensor_rule {
 	uint32_t element_type;
 };
 
-MUST_CHECK static result_status
-place(const struct pack_record *pack, const struct load_layout *layout,
-      const char *prefix, struct vision_tensor_rule rule, uint32_t card,
-      struct linear_range *range_out)
+#define VISION_WIDTH DS41F_VISION_MAXIMUM_WIDTH
+#define VISION_LANGUAGE DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH
+#define VISION_PATCH_WIDTH                                 \
+	(DS41F_VISION_CHANNELS * DS41F_VISION_PATCH_SIZE * \
+	 DS41F_VISION_PATCH_SIZE)
+#define VISION_UNFOLDED                                 \
+	(VISION_WIDTH * DS41F_VISION_DOWNSAMPLE_RATIO * \
+	 DS41F_VISION_DOWNSAMPLE_RATIO)
+static const struct vision_tensor_rule global_rules[VISION_GLOBAL_WEIGHT_COUNT] = {
+	{ "vision.patch_embed.proj.weight", VISION_WIDTH, VISION_PATCH_WIDTH,
+	  PACK_ELEMENT_BFLOAT16 },
+	{ "vision.patch_embed.proj.bias", VISION_WIDTH, 0,
+	  PACK_ELEMENT_BFLOAT16 },
+	{ "vision.norm.weight", VISION_WIDTH, 0, VISION_NORM_WEIGHT_ELEMENT },
+	{ "aligner.w1.weight", VISION_LANGUAGE, VISION_UNFOLDED,
+	  PACK_ELEMENT_BFLOAT16 },
+	{ "aligner.w1.bias", VISION_LANGUAGE, 0, PACK_ELEMENT_BFLOAT16 },
+	{ "aligner.w2.weight", VISION_LANGUAGE, VISION_LANGUAGE,
+	  PACK_ELEMENT_BFLOAT16 },
+	{ "aligner.w2.bias", VISION_LANGUAGE, 0, PACK_ELEMENT_BFLOAT16 },
+	{ "image_start", VISION_LANGUAGE, 0, PACK_ELEMENT_BFLOAT16 },
+	{ "image_newline", VISION_LANGUAGE, 0, PACK_ELEMENT_BFLOAT16 },
+	{ "image_end", VISION_LANGUAGE, 0, PACK_ELEMENT_BFLOAT16 }
+};
+static const struct vision_tensor_rule layer_rules[VISION_LAYER_WEIGHT_COUNT] = {
+	{ "norm1.weight", VISION_WIDTH, 0, VISION_NORM_WEIGHT_ELEMENT },
+	{ "attn.wqkv.weight", DS41F_VISION_QKV_COMPONENTS * VISION_WIDTH,
+	  VISION_WIDTH, PACK_ELEMENT_BFLOAT16 },
+	{ "attn.wqkv.bias", DS41F_VISION_QKV_COMPONENTS * VISION_WIDTH, 0,
+	  PACK_ELEMENT_BFLOAT16 },
+	{ "attn.wo.weight", VISION_WIDTH, VISION_WIDTH, PACK_ELEMENT_BFLOAT16 },
+	{ "attn.wo.bias", VISION_WIDTH, 0, PACK_ELEMENT_BFLOAT16 },
+	{ "norm2.weight", VISION_WIDTH, 0, VISION_NORM_WEIGHT_ELEMENT },
+	{ "mlp.w1.weight",
+	  DS41F_VISION_GATE_COMPONENTS * DS41F_VISION_MAXIMUM_INTERMEDIATE,
+	  VISION_WIDTH, PACK_ELEMENT_BFLOAT16 },
+	{ "mlp.w2.weight", VISION_WIDTH, DS41F_VISION_MAXIMUM_INTERMEDIATE,
+	  PACK_ELEMENT_BFLOAT16 }
+};
+static const struct vision_tensor_rule bias_rule = { "ffn.gate.bias_vl",
+						     DS41F_EXPERTS, 0,
+						     PACK_ELEMENT_FLOAT32 };
+_Static_assert(DS41F_VISION_TENSORS ==
+			       DS41F_VISION_TOWER_TENSORS + DS41F_LAYERS &&
+		       DS41F_VISION_TOWER_TENSORS ==
+			       VISION_GLOBAL_WEIGHT_COUNT +
+				       DS41F_VISION_MAXIMUM_LAYERS *
+					       VISION_LAYER_WEIGHT_COUNT,
+	       "the tower's tensors and each layer's bias");
+
+/* The index-th tensor's range in vision (ds41f_vision_tensor_find's order) */
+static struct linear_range *tensor_range(struct ds41f_model_vision *vision,
+					 uint32_t index)
 {
+	struct ds41f_vision_weights *const weights = &vision->weights;
+	struct linear_range *const globals[VISION_GLOBAL_WEIGHT_COUNT] = {
+		&weights->patch,	   &weights->patch_bias,
+		&weights->final_norm,	   &weights->projector1,
+		&weights->projector1_bias, &weights->projector2,
+		&weights->projector2_bias, &weights->image_start,
+		&weights->image_newline,   &weights->image_end
+	};
+	if (index < VISION_GLOBAL_WEIGHT_COUNT)
+		return globals[index];
+	if (index >= DS41F_VISION_TOWER_TENSORS)
+		return &vision->router_bias[index - DS41F_VISION_TOWER_TENSORS];
+	struct ds41f_vision_layer_weights *const layer =
+		&weights->layers[(index - VISION_GLOBAL_WEIGHT_COUNT) /
+				 VISION_LAYER_WEIGHT_COUNT];
+	struct linear_range *const ranges[VISION_LAYER_WEIGHT_COUNT] = {
+		&layer->norm1,
+		&layer->qkv,
+		&layer->qkv_bias,
+		&layer->attention_output,
+		&layer->attention_output_bias,
+		&layer->norm2,
+		&layer->gate_up,
+		&layer->down
+	};
+	return ranges[(index - VISION_GLOBAL_WEIGHT_COUNT) %
+		      VISION_LAYER_WEIGHT_COUNT];
+}
+
+result_status ds41f_vision_tensor_find(const struct pack_record *pack,
+				       uint32_t index,
+				       struct ds41f_model_vision *vision,
+				       struct ds41f_vision_tensor *tensor_out)
+{
+	if (pack == NULL || vision == NULL || tensor_out == NULL ||
+	    index >= DS41F_VISION_TENSORS)
+		return STATUS_INVALID_ARGUMENT;
+	const bool is_global = index < VISION_GLOBAL_WEIGHT_COUNT,
+		   is_bias = index >= DS41F_VISION_TOWER_TENSORS;
+	const uint32_t in_layers = index - VISION_GLOBAL_WEIGHT_COUNT;
+	const struct vision_tensor_rule *const rule =
+		is_global ? &global_rules[index] :
+		is_bias	  ? &bias_rule :
+			    &layer_rules[in_layers % VISION_LAYER_WEIGHT_COUNT];
 	char name[VISION_NAME_CAPACITY];
 	const int count =
-		snprintf(name, sizeof(name), "%s%s", prefix, rule.name);
+		is_global ? snprintf(name, sizeof(name), "%s", rule->name) :
+		is_bias	  ? snprintf(name, sizeof(name), "layers.%u.%s",
+				     index - DS41F_VISION_TOWER_TENSORS,
+				     rule->name) :
+			    snprintf(name, sizeof(name), "vision.blocks.%u.%s",
+				     in_layers / VISION_LAYER_WEIGHT_COUNT,
+				     rule->name);
 	const uint32_t found =
 		count > 0 && count < VISION_NAME_CAPACITY ?
 			pack_find_tensor(pack, name, (uint32_t)count) :
@@ -39,27 +139,78 @@ place(const struct pack_record *pack, const struct load_layout *layout,
 	}
 	const struct pack_tensor *const tensor = &pack_tensors_of(pack)[found];
 	const bool element_matches =
-		rule.element_type == VISION_NORM_WEIGHT_ELEMENT ?
+		rule->element_type == VISION_NORM_WEIGHT_ELEMENT ?
 			tensor->element_type == PACK_ELEMENT_FLOAT32 ||
 				tensor->element_type == PACK_ELEMENT_BFLOAT16 :
-			tensor->element_type == rule.element_type;
+			tensor->element_type == rule->element_type;
 	if (!element_matches || tensor->weight_format != WEIGHT_FORMAT_NONE ||
 	    tensor->bits_per_weight != 0 ||
 	    tensor->dimension_count !=
-		    (rule.input_width == 0 ? 1u : VISION_MATRIX_DIMENSIONS) ||
-	    tensor->dimensions[0] != rule.output_width ||
-	    tensor->dimensions[1] != rule.input_width ||
-	    tensor->extent_index >= layout->extent_count) {
+		    (rule->input_width == 0 ? 1u : VISION_MATRIX_DIMENSIONS) ||
+	    tensor->dimensions[0] != rule->output_width ||
+	    tensor->dimensions[1] != rule->input_width) {
 		LOG_ERROR("vision: tensor %s has an incompatible type or shape",
 			  name);
 		return STATUS_CORRUPT_PACK;
 	}
+	*tensor_out = (struct ds41f_vision_tensor){
+		.range = tensor_range(vision, index),
+		.pack_index = found,
+		.layer = is_bias ? index - DS41F_VISION_TOWER_TENSORS :
+				   DS41F_LAYERS
+	};
+	return STATUS_OK;
+}
+
+result_status ds41f_vision_tower_present(const struct pack_record *pack,
+					 bool *present_out)
+{
+	if (pack == NULL || present_out == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	const char *const first = global_rules[0].name;
+	*present_out = pack_find_tensor(pack, first, (uint32_t)strlen(first)) !=
+		       PACK_NOT_FOUND;
+	static const char *const prefixes[] = { "vision.", "aligner.",
+						"image_" };
+	const struct pack_tensor *const tensors = pack_tensors_of(pack);
+	const char *const names = pack_name_bytes_of(pack);
+	for (uint32_t index = 0;
+	     !*present_out && index < pack_header_of(pack)->tensor_count;
+	     index++) {
+		const char *const name =
+			names + tensors[index].name_byte_offset;
+		for (uint32_t prefix = 0;
+		     prefix < sizeof(prefixes) / sizeof(prefixes[0]);
+		     prefix++) {
+			const size_t size = strlen(prefixes[prefix]);
+			if (tensors[index].name_byte_count >= size &&
+			    memcmp(name, prefixes[prefix], size) == 0) {
+				LOG_ERROR(
+					"vision: a partial tower has no patch projection");
+				return STATUS_CORRUPT_PACK;
+			}
+		}
+	}
+	return STATUS_OK;
+}
+
+/* The range of the pack's tensor where layout placed its extent, which must be on card */
+MUST_CHECK static result_status place(const struct pack_record *pack,
+				      const struct load_layout *layout,
+				      const struct ds41f_vision_tensor *found,
+				      uint32_t card)
+{
+	const struct pack_tensor *const tensor =
+		&pack_tensors_of(pack)[found->pack_index];
 	const uint32_t extent = tensor->extent_index;
+	if (extent >= layout->extent_count)
+		return STATUS_CORRUPT_PACK;
 	const uint64_t start = layout->byte_offset_of_extent[extent];
 	if (card >= layout->card_count ||
 	    layout->card_of_extent[extent] != card) {
-		LOG_ERROR("vision: tensor %s is not on its required card %u",
-			  name, card);
+		LOG_ERROR("vision: tensor %" PRIu32
+			  " of the pack is not on its required card %" PRIu32,
+			  found->pack_index, card);
 		return STATUS_UNSUPPORTED;
 	}
 	if (tensor->byte_offset_in_extent > UINT64_MAX - start) {
@@ -71,8 +222,9 @@ place(const struct pack_record *pack, const struct load_layout *layout,
 	    tensor->byte_count > layout->card_byte_count[card] - offset) {
 		return STATUS_CORRUPT_PACK;
 	}
-	*range_out = (struct linear_range){ .byte_offset = offset,
-					    .byte_count = tensor->byte_count };
+	*found->range =
+		(struct linear_range){ .byte_offset = offset,
+				       .byte_count = tensor->byte_count };
 	return STATUS_OK;
 }
 
@@ -90,131 +242,22 @@ result_status ds41f_model_vision_weights(const struct pack_record *pack,
 		return STATUS_INVALID_ARGUMENT;
 	}
 	struct ds41f_model_vision vision = { 0 };
-	static const char patch_name[] = "vision.patch_embed.proj.weight";
-	const uint32_t first = pack_find_tensor(
-		pack, patch_name, (uint32_t)(sizeof(patch_name) - 1u));
-	if (first == PACK_NOT_FOUND) {
-		static const char vision_prefix[] = "vision.";
-		static const char aligner_prefix[] = "aligner.";
-		static const char image_prefix[] = "image_";
-		const struct pack_tensor *const tensors = pack_tensors_of(pack);
-		const char *const names = pack_name_bytes_of(pack);
-		for (uint32_t index = 0;
-		     index < pack_header_of(pack)->tensor_count; index++) {
-			const char *const name =
-				names + tensors[index].name_byte_offset;
-			const uint32_t size = tensors[index].name_byte_count;
-			if ((size >= sizeof(vision_prefix) - 1u &&
-			     memcmp(name, vision_prefix,
-				    sizeof(vision_prefix) - 1u) == 0) ||
-			    (size >= sizeof(aligner_prefix) - 1u &&
-			     memcmp(name, aligner_prefix,
-				    sizeof(aligner_prefix) - 1u) == 0) ||
-			    (size >= sizeof(image_prefix) - 1u &&
-			     memcmp(name, image_prefix,
-				    sizeof(image_prefix) - 1u) == 0)) {
-				LOG_ERROR(
-					"vision: a partial tower has no patch projection");
-				return STATUS_CORRUPT_PACK;
-			}
-		}
-		*vision_out = vision;
-		return STATUS_OK;
-	}
-	const uint32_t width = DS41F_VISION_MAXIMUM_WIDTH;
-	const uint32_t language = DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH;
-	const uint32_t patch_width = DS41F_VISION_CHANNELS *
-				     DS41F_VISION_PATCH_SIZE *
-				     DS41F_VISION_PATCH_SIZE;
-	const uint32_t unfolded = width * DS41F_VISION_DOWNSAMPLE_RATIO *
-				  DS41F_VISION_DOWNSAMPLE_RATIO;
-	const uint32_t bf16 = PACK_ELEMENT_BFLOAT16;
-	const uint32_t f32 = PACK_ELEMENT_FLOAT32;
-	const struct vision_tensor_rule globals[VISION_GLOBAL_WEIGHT_COUNT] = {
-		{ "vision.patch_embed.proj.weight", width, patch_width, bf16 },
-		{ "vision.patch_embed.proj.bias", width, 0, bf16 },
-		{ "vision.norm.weight", width, 0, VISION_NORM_WEIGHT_ELEMENT },
-		{ "aligner.w1.weight", language, unfolded, bf16 },
-		{ "aligner.w1.bias", language, 0, bf16 },
-		{ "aligner.w2.weight", language, language, bf16 },
-		{ "aligner.w2.bias", language, 0, bf16 },
-		{ "image_start", language, 0, bf16 },
-		{ "image_newline", language, 0, bf16 },
-		{ "image_end", language, 0, bf16 }
-	};
-	struct linear_range *const destinations[VISION_GLOBAL_WEIGHT_COUNT] = {
-		&vision.weights.patch,		 &vision.weights.patch_bias,
-		&vision.weights.final_norm,	 &vision.weights.projector1,
-		&vision.weights.projector1_bias, &vision.weights.projector2,
-		&vision.weights.projector2_bias, &vision.weights.image_start,
-		&vision.weights.image_newline,	 &vision.weights.image_end
-	};
-	result_status status = STATUS_OK;
+	bool present = false;
+	result_status status = ds41f_vision_tower_present(pack, &present);
 	for (uint32_t index = 0;
-	     index < VISION_GLOBAL_WEIGHT_COUNT && status == STATUS_OK;
+	     present && index < DS41F_VISION_TENSORS && status == STATUS_OK;
 	     index++) {
-		status = place(pack, layout, "", globals[index], 0,
-			       destinations[index]);
-	}
-	const struct vision_tensor_rule layers[VISION_LAYER_WEIGHT_COUNT] = {
-		{ "norm1.weight", width, 0, VISION_NORM_WEIGHT_ELEMENT },
-		{ "attn.wqkv.weight", DS41F_VISION_QKV_COMPONENTS * width,
-		  width, bf16 },
-		{ "attn.wqkv.bias", DS41F_VISION_QKV_COMPONENTS * width, 0,
-		  bf16 },
-		{ "attn.wo.weight", width, width, bf16 },
-		{ "attn.wo.bias", width, 0, bf16 },
-		{ "norm2.weight", width, 0, VISION_NORM_WEIGHT_ELEMENT },
-		{ "mlp.w1.weight",
-		  DS41F_VISION_GATE_COMPONENTS *
-			  DS41F_VISION_MAXIMUM_INTERMEDIATE,
-		  width, bf16 },
-		{ "mlp.w2.weight", width, DS41F_VISION_MAXIMUM_INTERMEDIATE,
-		  bf16 }
-	};
-	char prefix[VISION_NAME_CAPACITY];
-	for (uint32_t layer = 0;
-	     layer < DS41F_VISION_MAXIMUM_LAYERS && status == STATUS_OK;
-	     layer++) {
-		const int count = snprintf(prefix, sizeof(prefix),
-					   "vision.blocks.%u.", layer);
-		if (count <= 0 || count >= VISION_NAME_CAPACITY) {
-			return STATUS_INVALID_ARGUMENT;
-		}
-		struct ds41f_vision_layer_weights *const current =
-			&vision.weights.layers[layer];
-		struct linear_range *const ranges[VISION_LAYER_WEIGHT_COUNT] = {
-			&current->norm1,
-			&current->qkv,
-			&current->qkv_bias,
-			&current->attention_output,
-			&current->attention_output_bias,
-			&current->norm2,
-			&current->gate_up,
-			&current->down
-		};
-		for (uint32_t index = 0;
-		     index < VISION_LAYER_WEIGHT_COUNT && status == STATUS_OK;
-		     index++) {
-			status = place(pack, layout, prefix, layers[index], 0,
-				       ranges[index]);
-		}
-	}
-	for (uint32_t layer = 0; layer < DS41F_LAYERS && status == STATUS_OK;
-	     layer++) {
-		const int count =
-			snprintf(prefix, sizeof(prefix), "layers.%u.", layer);
-		if (count <= 0 || count >= VISION_NAME_CAPACITY) {
-			return STATUS_INVALID_ARGUMENT;
-		}
-		const struct vision_tensor_rule bias = { "ffn.gate.bias_vl",
-							 DS41F_EXPERTS, 0,
-							 f32 };
-		status = place(pack, layout, prefix, bias, layer_cards[layer],
-			       &vision.router_bias[layer]);
+		struct ds41f_vision_tensor tensor;
+		status =
+			ds41f_vision_tensor_find(pack, index, &vision, &tensor);
+		if (status == STATUS_OK)
+			status = place(pack, layout, &tensor,
+				       tensor.layer < DS41F_LAYERS ?
+					       layer_cards[tensor.layer] :
+					       0u);
 	}
 	if (status == STATUS_OK) {
-		vision.enabled = true;
+		vision.enabled = present;
 		*vision_out = vision;
 	}
 	return status;
@@ -235,6 +278,72 @@ static bool take(struct linear_range *range, uint64_t *next, uint64_t bytes)
 	return true;
 }
 
+#define VISION_OUTPUT_BYTES                      \
+	((uint64_t)DS41F_VISION_MAXIMUM_TOKENS * \
+	 DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH *   \
+	 DS41F_VISION_BFLOAT16_BYTES) /* an image of the most tokens */
+/* A rectangular maximum supplies the longest legal sequence and hence bounds every scratch array.
+ * 3 x 3063 patches gives 1 x 1021 cells, exactly 1024 language tokens. */
+#define VISION_MAXIMUM_GRID_HEIGHT 3u
+#define VISION_MAXIMUM_GRID_WIDTH 3063u
+
+result_status ds41f_vision_encoder_arena(struct ds41f_model_vision *vision,
+					 uint64_t arena_offset,
+					 uint64_t *arena_end_out)
+{
+	if (vision == NULL || arena_end_out == NULL ||
+	    arena_offset % DS41F_VISION_ALIGNMENT != 0)
+		return STATUS_INVALID_ARGUMENT;
+	struct ds41f_model_vision prepared = *vision;
+	const struct ds41f_vision_config config =
+		ds41f_vision_official_config();
+	struct ds41f_vision_scratch scratch;
+	const result_status status = ds41f_vision_scratch_plan(
+		&config, VISION_MAXIMUM_GRID_HEIGHT, VISION_MAXIMUM_GRID_WIDTH,
+		arena_offset, &scratch);
+	if (status != STATUS_OK)
+		return status;
+	uint64_t next = arena_offset;
+	const uint64_t patch_bytes =
+		(uint64_t)DS41F_VISION_MAXIMUM_PATCHES * DS41F_VISION_CHANNELS *
+		DS41F_VISION_PATCH_SIZE * DS41F_VISION_PATCH_SIZE *
+		DS41F_VISION_BFLOAT16_BYTES;
+	if (!take(&prepared.scratch, &next, scratch.byte_count) ||
+	    !take(&prepared.patches, &next, patch_bytes) ||
+	    !take(&prepared.encoded, &next, VISION_OUTPUT_BYTES))
+		return STATUS_INVALID_ARGUMENT;
+	*vision = prepared;
+	*arena_end_out = next;
+	return STATUS_OK;
+}
+
+result_status ds41f_vision_session_arena(struct ds41f_model_vision *vision,
+					 uint32_t sessions,
+					 uint32_t session_rows,
+					 uint64_t arena_offset,
+					 uint64_t *arena_end_out)
+{
+	if (vision == NULL || arena_end_out == NULL || sessions == 0 ||
+	    session_rows < DS41F_VISION_MAXIMUM_TOKENS ||
+	    session_rows > DS41F_VISION_SESSION_ROWS ||
+	    arena_offset % DS41F_VISION_ALIGNMENT != 0)
+		return STATUS_INVALID_ARGUMENT;
+	struct ds41f_model_vision prepared = *vision;
+	uint64_t next = arena_offset;
+	prepared.session_rows = session_rows;
+	prepared.session_embedding_stride =
+		(uint64_t)session_rows * DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH *
+		DS41F_VISION_BFLOAT16_BYTES;
+	if (!take(&prepared.session_embeddings, &next,
+		  prepared.session_embedding_stride * sessions) ||
+	    !take(&prepared.session_metadata, &next,
+		  (uint64_t)sessions * DS41F_VISION_SESSION_METADATA_BYTES))
+		return STATUS_INVALID_ARGUMENT;
+	*vision = prepared;
+	*arena_end_out = next;
+	return STATUS_OK;
+}
+
 result_status ds41f_model_vision_arena(struct ds41f_model_vision *vision,
 				       uint32_t sessions, uint64_t arena_offset,
 				       uint64_t *arena_end_out)
@@ -249,38 +358,15 @@ result_status ds41f_model_vision_arena(struct ds41f_model_vision *vision,
 	}
 	struct ds41f_model_vision prepared = *vision;
 	prepared.text_arena_bytes = arena_offset;
-	const struct ds41f_vision_config config =
-		ds41f_vision_official_config();
-	/* A rectangular maximum supplies the longest legal sequence and hence bounds every scratch array.
-	 * 3 x 3063 patches gives 1 x 1021 cells, exactly 1024 language tokens. */
-#define VISION_MAXIMUM_GRID_HEIGHT 3u
-#define VISION_MAXIMUM_GRID_WIDTH 3063u
-	struct ds41f_vision_scratch scratch;
-	result_status status = ds41f_vision_scratch_plan(
-		&config, VISION_MAXIMUM_GRID_HEIGHT, VISION_MAXIMUM_GRID_WIDTH,
-		arena_offset, &scratch);
-	if (status != STATUS_OK) {
-		return status;
-	}
 	uint64_t next = arena_offset;
-	const uint64_t patch_bytes =
-		(uint64_t)DS41F_VISION_MAXIMUM_PATCHES * DS41F_VISION_CHANNELS *
-		DS41F_VISION_PATCH_SIZE * DS41F_VISION_PATCH_SIZE *
-		DS41F_VISION_BFLOAT16_BYTES;
-	const uint64_t output_bytes = (uint64_t)DS41F_VISION_MAXIMUM_TOKENS *
-				      DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH *
-				      DS41F_VISION_BFLOAT16_BYTES;
-	prepared.session_embedding_stride =
-		output_bytes * DS41F_VISION_SESSION_IMAGES;
-	if (!take(&prepared.scratch, &next, scratch.byte_count) ||
-	    !take(&prepared.patches, &next, patch_bytes) ||
-	    !take(&prepared.encoded, &next, output_bytes) ||
-	    !take(&prepared.session_embeddings, &next,
-		  prepared.session_embedding_stride * sessions) ||
-	    !take(&prepared.session_metadata, &next,
-		  (uint64_t)sessions * DS41F_VISION_SESSION_METADATA_BYTES)) {
-		return STATUS_INVALID_ARGUMENT;
-	}
+	result_status status =
+		ds41f_vision_encoder_arena(&prepared, next, &next);
+	if (status == STATUS_OK)
+		status = ds41f_vision_session_arena(&prepared, sessions,
+						    DS41F_VISION_SESSION_ROWS,
+						    next, &next);
+	if (status != STATUS_OK)
+		return status;
 	*vision = prepared;
 	*arena_end_out = next;
 	return STATUS_OK;

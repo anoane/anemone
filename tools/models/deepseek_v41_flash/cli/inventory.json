@@ -488,6 +488,14 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "tp_images",
+    "variable": "&ds41f_tp_images",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "batch_draft_rows",
     "variable": "&ds41f_batch_draft_rows",
     "least": "0",
@@ -640,6 +648,14 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "tp_index_share",
+    "variable": "&ds41f_tp_index_share",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "prefill_tail_sets",
     "variable": "&ds41f_prefill_tail_sets",
     "least": "0",
@@ -696,12 +712,28 @@
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
+    "name": "draft_quantized_embedding",
+    "variable": "&ds41f_draft_quantized_embedding",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "head_screen",
     "variable": "&ds41f_head_screen",
     "least": "0",
     "most": "1",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "span_core",
+    "variable": "&ds41f_span_core",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
   },
   {
     "name": "sampler_top_k_single",

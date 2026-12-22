@@ -15,6 +15,7 @@
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_vision.h"
 
 #define TEST_CARDS DS41F_TP2_PROGRAM_CARDS
 #define TEST_PRO DS41F_TP2_PRO_CARD
@@ -22,6 +23,9 @@
 #define TEST_KEPT_BYTES 4096ull
 #define TEST_RESERVED_BYTES 8192ull
 #define TEST_WAIT_NANOSECONDS 1000000000ull
+#define TEST_IMAGE_CARD \
+	2u /* images_check: the encoder's card and the sessions */
+#define TEST_IMAGE_SESSIONS 3u
 #define TEST_HOST_PAGES 2u /* TEST_HOST_BYTES in whole 2 MiB pages */
 #define TEST_HOST_BYTES  \
 	((3ull << 20u) + \
@@ -385,6 +389,105 @@ static void exl3_wide_scratch_check(const struct pack_record *pack,
 	ds41f_tp2_model_destroy(zero);
 }
 
+/* --tp_images=1: a split with images is the split without them, byte for byte up to its text arena, then every rank's
+ * window of image rows and records, and on one card the encoder with the tower's jobs. */
+static void images_check(const struct pack_record *pack)
+{
+	struct ds41f_tp2_model_description description = description_make();
+	description.tensor_layout = DS41F_TP_LAYOUT_QUAD_ALL;
+	description.wire_format = ORDERED_PUSH_BF16;
+	description.exl3_product_order = EXL3_REFERENCE_ORDER;
+	description.exl3_wide_entry = true;
+	description.replicated_embedding = true;
+	description.limits.linear_order = LINEAR_ORDER_REFERENCE;
+	description.limits.row_capacity = LINEAR_WIDE_MOST_ROWS;
+	description.limits.session_capacity = TEST_IMAGE_SESSIONS;
+	description.limits.draft_positions = DS41F_DRAFT_BLOCK;
+	description.exl3_fast_products = true;
+	description.wide_exchange = DS41F_TP_EXCHANGE_CE_RINGS;
+	struct ds41f_tp2_model *plain = NULL, *model = NULL, *refused = NULL;
+	expect(ds41f_tp2_model_create(pack, &description, &plain) ==
+			       STATUS_OK &&
+		       !plain->canonical->vision.enabled,
+	       "images: the split without them prepares");
+	description.images = true;
+	description.image_card = TEST_IMAGE_CARD;
+	expect(ds41f_tp2_model_create(pack, &description, &model) ==
+			       STATUS_OK &&
+		       model->canonical->vision.enabled,
+	       "images: the split with them prepares");
+	const uint32_t rows =
+		ds41f_tp_vision_session_rows(LINEAR_WIDE_MOST_ROWS);
+	const uint64_t row_bytes =
+		DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH * sizeof(uint16_t);
+	for (uint32_t card = 0;
+	     plain != NULL && model != NULL && card < DS41F_TP4_RANKS; card++) {
+		const struct ds41f_tp2_stage_plan *const stage =
+			model->stages[card];
+		const struct ds41f_model_vision *const own =
+			&stage->model->vision;
+		const struct ds41f_model_vision *const all =
+			&model->canonical->vision;
+		const uint64_t bytes =
+			model->canonical->cards[card].arena_byte_count;
+		const uint64_t text =
+			plain->canonical->cards[card].arena_byte_count;
+		const bool encodes = card == TEST_IMAGE_CARD;
+		expect(bytes > text && own->session_rows == rows &&
+			       own->session_embeddings.byte_count ==
+				       (uint64_t)TEST_IMAGE_SESSIONS * rows *
+					       row_bytes &&
+			       all->rank_embeddings[card] ==
+				       own->session_embeddings.byte_offset &&
+			       all->rank_metadata[card] ==
+				       own->session_metadata.byte_offset &&
+			       own->session_metadata.byte_offset >= text,
+		       "images: every rank holds each session's rows and record behind its arena");
+		expect((own->merged.byte_count != 0) == encodes &&
+			       (own->scratch.byte_count != 0) == encodes &&
+			       (own->weights.projector1.byte_count != 0) ==
+				       encodes,
+		       "images: one card holds the encoder");
+		expect(stage->job_count ==
+			       plain->stages[card]->job_count +
+				       (encodes ? DS41F_VISION_TENSORS :
+						  DS41F_LAYERS),
+		       "images: the tower's jobs on its card, the routing biases on every one");
+		uint64_t weights = 0;
+		for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
+			weights += own->router_bias[layer].byte_count;
+		expect(weights == (uint64_t)DS41F_LAYERS * DS41F_EXPERTS *
+					  sizeof(float),
+		       "images: the routing biases of every layer");
+	}
+	if (model != NULL)
+		expect(model->canonical->vision.rank_count == DS41F_TP4_RANKS &&
+			       model->canonical->vision.encoder_card ==
+				       TEST_IMAGE_CARD &&
+			       model->canonical->vision.merged.byte_offset ==
+				       model->stages[TEST_IMAGE_CARD]
+					       ->model->vision.merged
+					       .byte_offset,
+		       "images: the split's record names the encoder's card and the ranks");
+	struct ds41f_tp2_model_description other = description;
+	other.replicated_embedding = false;
+	expect(ds41f_tp2_model_create(pack, &other, &refused) != STATUS_OK &&
+		       refused == NULL,
+	       "images: refused where card 0 alone embeds");
+	other = description;
+	other.decode_lane = true;
+	expect(ds41f_tp2_model_create(pack, &other, &refused) != STATUS_OK &&
+		       refused == NULL,
+	       "images: refused with a decode lane");
+	other = description;
+	other.image_card = DS41F_TP4_RANKS;
+	expect(ds41f_tp2_model_create(pack, &other, &refused) != STATUS_OK &&
+		       refused == NULL,
+	       "images: refused on a card outside the ranks");
+	ds41f_tp2_model_destroy(model);
+	ds41f_tp2_model_destroy(plain);
+}
+
 MUST_CHECK static result_status allocation_fail(uint64_t bytes, void **out)
 {
 	(void)bytes;
@@ -615,6 +718,13 @@ int main(void)
 					STEP_WIDE_LEAST_ROWS * DS41F_TP2_RANKS);
 		exl3_wide_scratch_check(pack, LINEAR_WIDE_MOST_ROWS);
 	}
+	pack_close(pack);
+	test_memory_storage_reset();
+	pack = NULL;
+	expect(ds41f_test_model_v41_tower_pack_open(exl3, &pack) == STATUS_OK,
+	       "images: the EXL3 metadata with the image encoder opens");
+	if (pack != NULL)
+		images_check(pack);
 	pack_close(pack);
 	test_memory_storage_reset();
 	if (failures == 0)

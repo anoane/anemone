@@ -215,6 +215,20 @@ void chat_images_destroy(struct chat_images *images)
 	}
 }
 
+size_t chat_images_bytes(const struct chat_images *images)
+{
+	size_t held = 0;
+	for (uint32_t index = 0; images != NULL && index < images->count &&
+				 index < IMAGE_MAX_IMAGES;
+	     index++)
+		held += images->images[index].byte_count +
+			(images->images[index].patches != NULL ?
+				 images->images[index].plan.patch_elements *
+					 sizeof(*images->images[index].patches) :
+				 0u);
+	return held;
+}
+
 uint32_t chat_images_load(const char *messages_json, size_t messages_byte_count,
 			  const struct chat_image_source *sources,
 			  uint32_t source_count, bool allow_private,

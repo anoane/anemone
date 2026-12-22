@@ -158,6 +158,7 @@ result_status engine_session_drop(struct inference_engine *engine,
 		slot->decoder_from = 0;
 		slot->reach_count = 0;
 		slot->checkpoint_count = 0;
+		slot->thin_count = 0;
 		engine->pool_reserves[session_slot] = 0;
 		engine->pool_dropped[session_slot] = true;
 		if (engine->pool_is_short)
@@ -201,7 +202,15 @@ command_submitted(struct inference_engine *engine,
 	    (command->constraint != NULL &&
 	     !constraint_is_valid(engine, command->constraint,
 				  forced != NULL)) ||
-	    command->control_reserved_zero != 0 ||
+	    (command->whole_prompt_count != 0 &&
+	     (command->kept_token_count != 0 || command->images != NULL ||
+	      command->generated_token_limit != 0 ||
+	      command->whole_prompt_count >
+		      engine->description.context_token_limit ||
+	      engine_shared_front(engine, command->whole_prompt_count,
+				  command->whole_prompt_count,
+				  command->new_token_count) !=
+		      command->new_token_count)) ||
 	    (command->reasoning_budget != 0 &&
 	     command->reasoning_tokenizer == NULL) ||
 	    command->sampler_top_k > PROGRAM_MOST_VOCABULARY ||
@@ -331,6 +340,7 @@ command_submitted(struct inference_engine *engine,
 					       slot->reach_count :
 					       0,
 				       0,
+				       slot->thin_count,
 				       slot->statistics };
 		if (forced != NULL)
 			engine->forced = forced;
@@ -421,6 +431,7 @@ static bool event_taken(struct inference_engine *engine,
 					slot->reach_count :
 					taken.processed_count,
 				slot->checkpoint_count,
+				slot->thin_count,
 				slot->statistics
 			};
 		}

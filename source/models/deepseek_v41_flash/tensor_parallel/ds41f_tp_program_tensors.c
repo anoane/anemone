@@ -73,7 +73,9 @@ void ds41f_tp2_program_tensor_fill(
 	tensor->rank = stage->description.rank;
 	tensor->rank_count = stage->description.rank_count;
 	tensor->layer_index = layer;
-	tensor->shared_channels = stage->channel_rows > LINEAR_MAXIMUM_ROWS;
+	/* a decode lane's stage shares one channel a site over its layers, as a wide stage does (tp2_stage_channels) */
+	tensor->shared_channels = stage->channel_rows > LINEAR_MAXIMUM_ROWS ||
+				  stage->description.lane;
 	tensor->compact = stage->compact;
 	tensor->exact_output_shards = stage->description.exact_output_shards;
 	tensor->original_code_wire = stage->description.original_code_wire;
@@ -119,6 +121,14 @@ void ds41f_tp2_program_tensor_fill(
 	tensor->graph_branches = stage->description.graph_branches;
 	tensor->bf16_slab_rings = stage->description.bf16_slab_rings;
 	tensor->wide_exchange = stage->description.wide_exchange;
+	tensor->index_share_bank =
+		stage->index_share_banks.byte_count != 0 ?
+			stage->index_share_banks.byte_offset :
+			0u;
+	tensor->index_share_region_offset =
+		stage->channels[0].collective.arguments.region_offset;
+	tensor->index_share_peer_table_offset =
+		stage->channels[0].collective.arguments.peer_table_offset;
 	/* full_split_overlap: the full programs' mode (split_overlap's views are the plan's, whatever the mode) */
 	const bool full_mode = build->made->program.kind == PROGRAM_FULL &&
 			       stage->description.split_overlap != 0 &&
@@ -331,7 +341,8 @@ ds41f_tp2_program_tensor_kernels(struct ds41f_builder *build, uint32_t card,
 {
 	result_status status = tp2_join_kernel_prepare(
 		build->backend, build->cards[card], &build->tensor_join_kernel);
-	if (tensor->exact_output_shards || tensor->bf16_ring)
+	if (tensor->exact_output_shards || tensor->bf16_ring ||
+	    tensor->index_share_bank != 0)
 		status = DS41F_THEN(build->backend->kernel_prepare(
 			build->cards[card], KERNEL_FILE_EXACT_RING,
 			KERNEL_EXACT_RING, EXACT_RING_ARGUMENT_BYTES,

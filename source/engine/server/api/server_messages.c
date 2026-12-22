@@ -46,7 +46,8 @@ static void quoted(struct byte_buffer *buffer, const char *value)
 	string(buffer, value, strlen(value));
 }
 void server_messages_refuse(struct byte_buffer *output,
-			    const struct chat_refusal *refusal)
+			    const struct chat_refusal *refusal,
+			    const char *body)
 {
 	const uint32_t status = refusal->status;
 	const char *const type =
@@ -61,7 +62,19 @@ void server_messages_refuse(struct byte_buffer *output,
 	text(output, "{\"type\":\"error\",\"error\":{\"type\":");
 	quoted(output, type);
 	text(output, ",\"message\":");
-	quoted(output, refusal->message != NULL ? refusal->message : type);
+	if (body != NULL && refusal->message != NULL &&
+	    refusal->member_end > refusal->member_begin) {
+		/* the field's name as it came, its closing quote behind the message */
+		byte_buffer_write(output, body + refusal->member_begin,
+				  refusal->member_end - refusal->member_begin -
+					  1u);
+		text(output, ": ");
+		text(output, refusal->message);
+		text(output, "\"");
+	} else {
+		quoted(output,
+		       refusal->message != NULL ? refusal->message : type);
+	}
 	text(output, "}}\n");
 	chat_json_body_finish(
 		output, status,
@@ -367,7 +380,7 @@ void server_messages_fail(struct chat_answer *answer)
 			.message =
 				"generation failed or produced unsupported tool output"
 		};
-		server_messages_refuse(&answer->output, &refusal);
+		server_messages_refuse(&answer->output, &refusal, NULL);
 	}
 	answer->is_finished = true;
 }

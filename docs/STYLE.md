@@ -124,8 +124,8 @@ its bounded ownership and default wire behavior are retained.
 | `profile` | 0 | 1 | the flags of release, and `-g -fno-omit-frame-pointer` |
 | `release` | 0 | 0 | `-O3 -flto=auto -fno-plt -DNDEBUG`, hardened compile and link |
 
-- Checking hooks (`ANEMONE_CHECKING_HOOKS_ENABLED`): assertions, fault points, and the information, debug and
-  trace logs. Timing hooks (`ANEMONE_TIMING_HOOKS_ENABLED`): timers, counters and their report. Logging is
+- Checking hooks (`CHECKING_HOOKS_ENABLED`): assertions, fault points, and the information, debug and
+  trace logs. Timing hooks (`TIMING_HOOKS_ENABLED`): timers, counters and their report. Logging is
   compiled only when either switch is enabled, including error/warning logs. Release retains status/error
   handling and product outputs. The build sets both switches; `hooks.h` refuses either being undefined.
 - A hook's argument has no side effect: where the hook is compiled out it is not evaluated. (`++`, `--` and

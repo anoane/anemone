@@ -110,6 +110,8 @@ struct live_snapshot {
 	uint64_t pool_sessions_reclaimed, pool_sessions_spilled,
 		pool_spill_bytes, pool_spill_loads, pool_held_requests;
 	double pool_held_seconds;
+	/* server_prefix.c's: beginnings run once for several prompts, and requests that waited for one */
+	uint64_t shared_prefixes, shared_prefix_waits;
 	struct engine_stats engine;
 	struct live_window_record windows[LIVE_WINDOW_COUNT];
 	/* By session slot (slot_room) and by request (request_room: sending requests and disconnected active commands

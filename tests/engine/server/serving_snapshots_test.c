@@ -60,8 +60,17 @@
 #define MAP_RESERVED_BYTES 40u
 #define EXPERT_EXTENT 1u /* weights_plan's on-demand unit */
 #define MAP_SOURCES 3u /* the map itself, the pack, the experts' file */
+/* the full index's stand-in that a test sets aside */
+#define SET_ASIDE_STAND_IN (MOST_SNAPSHOTS / 2u)
+#define STAND_IN_NAMESPACE_BYTES \
+	2u /* a namespace that no saved prompt of a test has */
 #define MAP_SEGMENTS \
 	3u /* the header and the tables, the stage extent, the experts */
+#define SHARING_SLOTS 2u
+#define SHARING_LEAST 512u /* --shared_prefix_tokens */
+#define SHARING_TAIL 2000u /* a prompt's own tokens after a saved session's */
+#define OTHER_NAMESPACE_BYTES 2u /* another user's namespace */
+#define FAILED_BEGINNING_TAG 7u
 
 struct test_snapshot_head {
 	char magic[SNAPSHOT_MAGIC_BYTES];
@@ -659,6 +668,14 @@ static void test_exact_prefix_policy(void)
 	expect(server_prefix_kept(&server, 0, tokens, prompt, no_image) ==
 		       SERVING_PAIR_ROWS,
 	       "the old shared-prefix policy remains selectable");
+	server.prefix_reuse_tokens = SERVING_PAIR_ROWS + 1u;
+	expect(server_prefix_kept(&server, 0, tokens, prompt, no_image) == 0,
+	       "a kept prefix shorter than --prefix_reuse_tokens is read again with the prompt");
+	server.prefix_reuse_tokens = SERVING_PAIR_ROWS;
+	expect(server_prefix_kept(&server, 0, tokens, prompt, no_image) ==
+		       SERVING_PAIR_ROWS,
+	       "a kept prefix of --prefix_reuse_tokens is reused");
+	server.prefix_reuse_tokens = 0;
 	server.exact_prefix_reuse = true;
 	tokens[SERVING_PAIR_ROWS]--;
 	history->processed_count--;
@@ -848,6 +865,114 @@ static bool byte_changed(const char *path, off_t offset)
 /* A saved session whose file changed while no server ran. Damage to the head or the tokens is seen when the next
  * server opens the store, damage to the payload when the session loads: the file goes and the prompt is computed, as
  * if nothing had been saved. A file of other weights is no damage: it stays. */
+/* A snapshot's file in the store's folder, by name */
+static bool store_path(const char *name, char path[PATH_CAPACITY])
+{
+	return snprintf(path, PATH_CAPACITY, "%s/%s%s", store_folder, name,
+			SNAPSHOT_SUFFIX) < (int)PATH_CAPACITY;
+}
+
+/* A full index (MOST_SNAPSHOTS files) takes a new snapshot: the least recently used goes, one set aside first. The
+ * index is filled with stand-ins of another namespace, which no save covers, each with a file of its own. */
+static void test_full_index(void)
+{
+	for (uint32_t set_aside = 0; set_aside <= 1u; set_aside++) {
+		char directory[] = "/tmp/anemone_snapshot_full_XXXXXX";
+		char path[PATH_CAPACITY];
+		struct inference_engine *engine = NULL;
+		struct http_server server;
+		expect(mkdtemp(directory) != NULL,
+		       "full-index directory created");
+		test_serving_set_cone(0);
+		test_serving_set_function_model(false, 0);
+		expect(test_serving_open(CONTEXT, scripts, 1, &engine) ==
+			       STATUS_OK,
+		       "full-index engine opens");
+		store_opened(&server, engine, directory);
+		struct session_store *const store = server.store;
+		const uint32_t aside = SET_ASIDE_STAND_IN;
+		for (uint32_t index = 0;
+		     store != NULL && index < MOST_SNAPSHOTS; index++) {
+			struct snapshot *const one = &store->snapshots[index];
+			*one = (struct snapshot){
+				.token_ids = calloc(1, sizeof(uint32_t)),
+				.token_count = 1,
+				.reach_count = 1,
+				.file_bytes = 1,
+				.last_used = ++store->uses,
+				.cache_namespace = { .byte_count =
+							     STAND_IN_NAMESPACE_BYTES },
+				.is_set_aside = set_aside != 0 && index == aside
+			};
+			(void)snprintf(one->name, sizeof(one->name),
+				       "stand_in_%02u", index);
+			expect(store_path(one->name, path) &&
+				       file_written(path, "x", 1),
+			       "a stand-in's file");
+			store->snapshot_count++;
+		}
+		prefilling(engine, 0, FIRST_COUNT);
+		store_saved(&server, FIRST_COUNT);
+		char gone[NAME_CAPACITY];
+		(void)snprintf(gone, sizeof(gone), "stand_in_%02u",
+			       set_aside != 0 ? aside : 0u);
+		bool has_gone = false, has_new = false;
+		for (uint32_t index = 0;
+		     store != NULL && index < store->snapshot_count; index++) {
+			has_gone = has_gone ||
+				   strcmp(store->snapshots[index].name, gone) ==
+					   0;
+			has_new = has_new ||
+				  store->snapshots[index]
+						  .cache_namespace.byte_count ==
+					  1;
+		}
+		expect(store != NULL &&
+			       store->snapshot_count == MOST_SNAPSHOTS &&
+			       has_new && !has_gone && store_path(gone, path) &&
+			       access(path, F_OK) != 0,
+		       "a full index keeps the new snapshot, its least recently used or set-aside one goes");
+		store_closed(&server);
+		test_serving_close();
+		directory_removed(directory);
+	}
+}
+
+/* A file the server could not read at its start counts in the byte budget and goes first past it: a store whose
+ * budget the new snapshot fills alone keeps the snapshot. */
+static void test_unread_counted(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_unread_XXXXXX";
+	char path[PATH_CAPACITY];
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	expect(mkdtemp(directory) != NULL, "unread directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "unread engine opens");
+	store_opened(&server, engine, directory);
+	struct session_store *const store = server.store;
+	expect(store != NULL && store_path("unread", path) &&
+		       file_written(path, "x", 1),
+	       "a file of the folder");
+	if (store != NULL) {
+		(void)snprintf(store->unread[0], sizeof(store->unread[0]),
+			       "unread%s", SNAPSHOT_SUFFIX);
+		store->unread_bytes[0] = SNAPSHOT_BUDGET;
+		store->unread_count = 1;
+	}
+	prefilling(engine, 0, FIRST_COUNT);
+	store_saved(&server, FIRST_COUNT);
+	expect(store != NULL && store->unread_count == 0 &&
+		       access(path, F_OK) != 0 &&
+		       snapshots_counted(NULL, NULL) == 1,
+	       "an unread file counts in the budget and goes first");
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
+}
+
 static void test_damaged_snapshots(void)
 {
 	static const struct {
@@ -1297,6 +1422,148 @@ static void test_weights_isolation(void)
 	directory_removed(directory);
 }
 
+/* --prefix_reuse_tokens (review of v0.0.16, server 0): a snapshot that keeps fewer tokens is not loaded; loaded, they
+ * would count as none kept and the turn would load it again, with no end. And a save's command counts the tokens it
+ * holds, to the kept granule, not the slot's last drawn token beside them (server 3: a prompt compared with it read
+ * past them). */
+static void test_short_snapshots(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_short_XXXXXX";
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	struct session_state state = { 0 };
+	double nearest = IDLE_TIME;
+	expect(mkdtemp(directory) != NULL, "short snapshots directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "short snapshots engine opens");
+	store_opened(&server, engine, directory);
+	prefilling(engine, 0, FIRST_COUNT);
+	expect(engine_session_state(engine, 0, &state) == STATUS_OK,
+	       "short snapshots slot state");
+	memcpy(histories, tokens, (size_t)FIRST_COUNT * sizeof(uint32_t));
+	server.slot_histories[0] = (struct slot_history){
+		.token_count = FIRST_COUNT + 1u, /* and the drawn one */
+		.processed_count = FIRST_COUNT,
+		.cache_namespace = { .byte_count = 1 },
+		.reach_count = state.reach_count
+	};
+	server_sessions_idle(&server, IDLE_TIME, &nearest);
+	expect(server.active[0].operation == SESSION_SAVE &&
+		       server.active[0].prompt_token_count ==
+			       server.store->saving_token_count,
+	       "a save counts the tokens it holds");
+	if (server.active[0].token_ids != NULL)
+		store_command_finished(&server);
+	server.slot_histories[0] =
+		(struct slot_history){ .cache_namespace = { .byte_count = 1 } };
+	server.prefix_reuse_tokens = FIRST_COUNT + 1u;
+	expect(!server_session_before(&server, 0, tokens, FIRST_COUNT + 1u,
+				      0) &&
+		       server.active[0].token_ids == NULL,
+	       "a snapshot that keeps fewer than --prefix_reuse_tokens is not loaded");
+	server.prefix_reuse_tokens = 0;
+	expect(server_session_before(&server, 0, tokens, FIRST_COUNT + 1u, 0) &&
+		       server.active[0].operation == SESSION_LOAD,
+	       "with the knob at 0 it loads");
+	if (server.active[0].token_ids != NULL)
+		store_command_finished(&server);
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
+}
+
+/* Shared beginnings (review of v0.0.16, server 1 and 2): a slot that loads another user's snapshot holds that user's
+ * tokens before its history says so, and no prompt of the slot's last user shares them; a beginning's command that
+ * fails alone (no host memory for a paused session's pages) leaves the server serving, one whose engine fails not. */
+static void test_beginning_owners(void)
+{
+	static uint32_t slot_histories[SHARING_SLOTS * CONTEXT];
+	char directory[] = "/tmp/anemone_snapshot_owners_XXXXXX";
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	struct session_state state = { 0 };
+	double nearest = IDLE_TIME;
+	const struct cache_namespace last_user = { .byte_count = 1 },
+				     loading_user = {
+					     .byte_count = OTHER_NAMESPACE_BYTES
+				     };
+	static struct connection loading, last;
+	expect(mkdtemp(directory) != NULL, "owners directory created");
+	test_serving_set_engine(SHARING_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_cone(CONE_ROWS);
+	test_serving_set_function_model(true, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "owners engine opens");
+	store_opened(&server, engine, directory);
+	server.histories = slot_histories;
+	prefilling(engine, 0, FIRST_COUNT);
+	expect(engine_session_state(engine, 0, &state) == STATUS_OK,
+	       "owners slot state");
+	memcpy(slot_histories, tokens, (size_t)FIRST_COUNT * sizeof(uint32_t));
+	server.slot_histories[0] =
+		(struct slot_history){ .token_count = FIRST_COUNT,
+				       .processed_count = FIRST_COUNT,
+				       .cache_namespace = loading_user,
+				       .reach_count = state.reach_count };
+	server_sessions_idle(&server, IDLE_TIME, &nearest);
+	if (server.active[0].token_ids != NULL)
+		store_command_finished(&server);
+	server.slot_histories[0] =
+		(struct slot_history){ .cache_namespace = last_user };
+	loading = (struct connection){ .token_ids = tokens,
+				       .token_count = FIRST_COUNT + 1u,
+				       .cache_namespace = loading_user };
+	last = (struct connection){ .token_ids = tokens,
+				    .token_count = FIRST_COUNT + SHARING_TAIL,
+				    .cache_namespace = last_user };
+	server.shared_prefix_tokens = SHARING_LEAST;
+	expect(server_session_before_namespace(&server, 0, &loading, 0) &&
+		       server.active[0].operation == SESSION_LOAD,
+	       "another user's snapshot loads in the slot");
+	expect(engine_shared_front(engine, last.token_count, last.token_count,
+				   FIRST_COUNT) >= SHARING_LEAST,
+	       "the cold runs of the snapshot's prompt and of the last user's share its steps");
+	expect(!server_prefix_started(&server, 1, &last, 0) &&
+		       server.live.shared_prefixes == 0,
+	       "the slot's last user shares nothing with the snapshot it loads");
+	if (server.active[0].token_ids != NULL)
+		store_command_finished(&server);
+	static const result_status ends[] = { STATUS_OUT_OF_MEMORY,
+					      STATUS_DEVICE_ERROR };
+	for (size_t end = 0; end < sizeof(ends) / sizeof(ends[0]); end++) {
+		const struct generation_event failed = {
+			.request_tag = FAILED_BEGINNING_TAG,
+			.event_kind = GENERATION_EVENT_FAILED,
+			.status = (uint32_t)ends[end]
+		};
+		server.active[1] = (struct active_command){
+			.connection = NO_CONNECTION,
+			.token_ids = malloc(sizeof(uint32_t)),
+			.request_tag = FAILED_BEGINNING_TAG,
+			.prompt_token_count = 1,
+			.operation = SERVER_SHARED_PREFIX,
+			.descriptor = -1,
+			.is_shared_prefix = true
+		};
+		server_prefix_final(&server, 1, &failed);
+		expect(server.engine_failed == (end != 0) &&
+			       server.active[1].token_ids == NULL,
+		       end != 0 ?
+			       "a beginning whose engine failed stops the server" :
+			       "a beginning that fails alone leaves the server serving");
+	}
+	server.engine_failed = false;
+	server.histories = histories;
+	store_closed(&server);
+	test_serving_close();
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+	directory_removed(directory);
+}
+
 int main(void)
 {
 	for (uint32_t position = 0; position < CONTEXT; position++) {
@@ -1306,6 +1573,8 @@ int main(void)
 	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
 	test_snapshot_coverage();
 	test_snapshot_replacement();
+	test_full_index();
+	test_unread_counted();
 	test_version_isolation();
 	test_weights_isolation();
 	test_cancelled_prefill();
@@ -1316,11 +1585,14 @@ int main(void)
 	test_longer_snapshots();
 	test_refused_load();
 	test_unfinished_saves();
+	test_short_snapshots();
+	test_beginning_owners();
 	if (failures != 0) {
 		return EXIT_FAILURE;
 	}
 	(void)puts(
 		"serving snapshots: coverage, version and weights isolation, cancelled prefill, the save before "
-		"a drop, the spill lineage, damaged files and unfinished saves passed");
+		"a drop, the spill lineage, damaged files, unfinished saves, short snapshots and beginnings' owners "
+		"passed");
 	return EXIT_SUCCESS;
 }

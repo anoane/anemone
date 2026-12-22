@@ -544,6 +544,135 @@ const struct ds41f_test_model_v41_tensor *const ds41f_test_model_v41_global_tens
 const uint64_t *const ds41f_test_model_v41_layers_of_kind = layers_of_kind;
 const struct ds41f_test_model_v41_tensor *const ds41f_test_model_v41_draft_stage_tensors = draft_stage_tensors;
 const struct ds41f_test_model_v41_tensor *const ds41f_test_model_v41_draft_global_tensors = draft_global_tensors;
+/* The image encoder's (the config's vision block: 32 blocks of width 1,024, 2,816 gated outputs, patches of
+ * 3 x 14 x 14, 3 x 3 of them unfolded into the projector): the tensors outside its blocks by whole name, a block's
+ * behind "vision.blocks.<b>." */
+static const struct ds41f_test_model_v41_tensor
+	tower_global_tensors[DS41F_TEST_MODEL_V41_TOWER_GLOBAL_TENSORS] = {
+		{ DS41F_LAYERS,
+		  "vision.patch_embed.proj.weight",
+		  BF16,
+		  { 1024, 588 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "vision.patch_embed.proj.bias",
+		  BF16,
+		  { 1024, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "vision.norm.weight",
+		  BF16,
+		  { 1024, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "aligner.w1.weight",
+		  BF16,
+		  { 5120, 9216 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "aligner.w1.bias",
+		  BF16,
+		  { 5120, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "aligner.w2.weight",
+		  BF16,
+		  { 5120, 5120 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "aligner.w2.bias",
+		  BF16,
+		  { 5120, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "image_start",
+		  BF16,
+		  { 5120, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "image_newline",
+		  BF16,
+		  { 5120, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS, "image_end", BF16, { 5120, 0 }, PLAIN, 0, EVERY },
+	};
+static const struct ds41f_test_model_v41_tensor
+	tower_block_tensors[DS41F_TEST_MODEL_V41_TOWER_BLOCK_TENSORS] = {
+		{ DS41F_LAYERS,
+		  "norm1.weight",
+		  BF16,
+		  { 1024, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "attn.wqkv.weight",
+		  BF16,
+		  { 3072, 1024 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "attn.wqkv.bias",
+		  BF16,
+		  { 3072, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "attn.wo.weight",
+		  BF16,
+		  { 1024, 1024 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "attn.wo.bias",
+		  BF16,
+		  { 1024, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "norm2.weight",
+		  BF16,
+		  { 1024, 0 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "mlp.w1.weight",
+		  BF16,
+		  { 5632, 1024 },
+		  PLAIN,
+		  0,
+		  EVERY },
+		{ DS41F_LAYERS,
+		  "mlp.w2.weight",
+		  BF16,
+		  { 1024, 2816 },
+		  PLAIN,
+		  0,
+		  EVERY },
+	};
 static const uint32_t element_bytes[] = {[BF16] = 2, [F32] = 4, [U8] = 1};
 
 struct built_tensor {
@@ -607,19 +736,55 @@ static uint32_t mixed_bits(uint32_t defect, uint32_t layer, uint32_t expert,
 	return second && !down ? TEST_EXL3_K2_5_BITS : TEST_EXL3_K3_BITS;
 }
 
-/* Every tensor of the model (with has_draft its draft head's too) with the change, sorted by name; their count, or 0
- * for no memory. */
-static uint32_t tensors_list(struct ds41f_test_model_v41_change change, bool has_draft,
+/* The image encoder's tensors, in the second draft stage's unit (an extent the TP load reads whole holds 2 GiB at most,
+ * which the embedding's with them does not keep), into tensors; their count */
+static uint32_t tower_list(struct built_tensor *tensors)
+{
+	uint32_t count = 0;
+	for (; count < DS41F_TEST_MODEL_V41_TOWER_TENSORS; count++) {
+		const uint32_t in_blocks =
+			count - DS41F_TEST_MODEL_V41_TOWER_GLOBAL_TENSORS;
+		const bool is_global =
+			count < DS41F_TEST_MODEL_V41_TOWER_GLOBAL_TENSORS;
+		struct built_tensor *const own = &tensors[count];
+		own->unit = DS41F_TEST_MODEL_V41_DRAFT_STAGE_UNIT(1u);
+		own->spec =
+			is_global ?
+				tower_global_tensors[count] :
+				tower_block_tensors
+					[in_blocks %
+					 DS41F_TEST_MODEL_V41_TOWER_BLOCK_TENSORS];
+		if (is_global)
+			(void)snprintf(own->name, NAME_CAPACITY, "%s",
+				       own->spec.name);
+		else
+			(void)snprintf(
+				own->name, NAME_CAPACITY,
+				"vision.blocks.%" PRIu32 ".%s",
+				in_blocks /
+					DS41F_TEST_MODEL_V41_TOWER_BLOCK_TENSORS,
+				own->spec.name);
+	}
+	return count;
+}
+
+/* Every tensor of the model (with has_draft its draft head's too, with has_tower the image encoder's) with the change,
+ * sorted by name; their count, or 0 for no memory. */
+static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
+			     bool has_draft, bool has_tower,
 			     struct built_tensor **tensors_out)
 {
 	const uint32_t most =
 		DS41F_TEST_MODEL_V41_GLOBAL_TENSORS +
-		DS41F_LAYERS * (DS41F_TEST_MODEL_V41_LAYER_TENSORS +
-				DS41F_EXPERTS * DS41F_TEST_MODEL_V41_EXPERT_TENSORS) +
+		DS41F_LAYERS *
+			(DS41F_TEST_MODEL_V41_LAYER_TENSORS +
+			 DS41F_EXPERTS * DS41F_TEST_MODEL_V41_EXPERT_TENSORS) +
 		DS41F_DRAFT_STAGES *
 			(DS41F_TEST_MODEL_V41_DRAFT_STAGE_TENSORS +
-			 DS41F_DRAFT_EXPERTS * DS41F_TEST_MODEL_V41_EXPERT_TENSORS) +
-		DS41F_TEST_MODEL_V41_DRAFT_GLOBAL_TENSORS;
+			 DS41F_DRAFT_EXPERTS *
+				 DS41F_TEST_MODEL_V41_EXPERT_TENSORS) +
+		DS41F_TEST_MODEL_V41_DRAFT_GLOBAL_TENSORS +
+		DS41F_TEST_MODEL_V41_TOWER_TENSORS;
 	struct built_tensor *const tensors = calloc(most, sizeof(*tensors));
 	uint32_t count = 0;
 	if (tensors == NULL) {
@@ -755,6 +920,7 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change, bool has
         (void)snprintf(tensors[count].name, NAME_CAPACITY, "%s", name);
         count++;
     }
+    count += has_tower ? tower_list(tensors + count) : 0u;
     for (uint32_t index = 0; index < count; index++) {
         struct ds41f_test_model_v41_tensor *const spec = &tensors[index].spec;
         if (change.name == NULL || strcmp(tensors[index].name, change.name) != 0) {
@@ -907,14 +1073,14 @@ static const struct storage_operations_record source_storage = {
 	.reader_read = source_read
 };
 
-MUST_CHECK static result_status pack_open(struct ds41f_test_model_v41_change change,
-					  bool has_draft,
-					  struct pack_record **pack_out)
+MUST_CHECK static result_status
+pack_open(struct ds41f_test_model_v41_change change, bool has_draft,
+	  bool has_tower, struct pack_record **pack_out)
 {
     static const char *const one_path[] = {"model"};
     struct built_tensor *tensors = NULL;
     struct storage_reader *reader = NULL;
-    const uint32_t count = tensors_list(change, has_draft, &tensors);
+    const uint32_t count = tensors_list(change, has_draft, has_tower, &tensors);
     result_status status =
 	    count != 0 && tables_write(
 				  tensors, count,
@@ -944,14 +1110,21 @@ MUST_CHECK static result_status pack_open(struct ds41f_test_model_v41_change cha
 result_status ds41f_test_model_v41_pack_open(struct ds41f_test_model_v41_change change,
 				       struct pack_record **pack_out)
 {
-    return pack_open(change, false, pack_out);
+	return pack_open(change, false, false, pack_out);
 }
 
 result_status
 ds41f_test_model_v41_draft_pack_open(struct ds41f_test_model_v41_change change,
 			       struct pack_record **pack_out)
 {
-    return pack_open(change, true, pack_out);
+	return pack_open(change, true, false, pack_out);
+}
+
+result_status
+ds41f_test_model_v41_tower_pack_open(struct ds41f_test_model_v41_change change,
+				     struct pack_record **pack_out)
+{
+	return pack_open(change, true, true, pack_out);
 }
 
 void ds41f_test_model_v41_draft_place(uint32_t *card_of_unit, uint32_t card)

@@ -44,6 +44,15 @@
 #define DS41F_INDEX_SPLIT_MAX_ROWS 8u
 #define DS41F_INDEX_SPLIT_DEEP_MIN_ENTRIES 524288u
 #define DS41F_INDEX_SPLIT_DEEP_MAX_ROWS 32u
+
+/* The scratch of a row of entries scores: the scores and, where its selection splits, its part of the annex. */
+static inline uint64_t ds41f_index_score_row_bytes(uint64_t entries)
+{
+	return entries * DS41F_INDEX_SCORE_BYTES +
+	       (entries >= DS41F_INDEX_SPLIT_MIN_ENTRIES ?
+			DS41F_INDEX_SPLIT_ROW_BYTES :
+			0u);
+}
 #define DS41F_INDEX_SCAN_KERNEL_COUNT (3u + DS41F_INDEX_SPLIT_LAUNCH_COUNT)
 
 enum ds41f_index_split_launch {

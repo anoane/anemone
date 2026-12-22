@@ -322,6 +322,14 @@ static const struct dump_case knob_cases[] = {
 	  true,
 	  DUMP_FOLDS_REFUSED,
 	  false },
+	/* images on a TP split: the encoder and the ranks' rows behind the text arenas, an image variant a program */
+	{ "tp4_fitq_images",
+	  { "--placement=tp4_fitq", "--tp_images=1" },
+	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+	  false,
+	  false,
+	  DUMP_FOLDS_REFUSED,
+	  false },
 	{ "tp4_exl3",
 	  { "--placement=tp4_exl3" },
 	  DS41F_TEST_MODEL_V41_CHANGE_EXL3,
@@ -1012,6 +1020,22 @@ static void serve_dump(const struct serve_programs *chosen, bool images)
 			     (unsigned int)chosen->programs[index].rule);
 }
 
+/* Whether image's segments are text's, card by card and part by part: its steps then run in text's TP groups */
+static bool segments_equal(const struct execution_program *image,
+			   const struct execution_program *text)
+{
+	bool equal = image->segment_count == text->segment_count &&
+		     image->front_segment_count == text->front_segment_count;
+	for (uint32_t index = 0; equal && index < text->segment_count; index++)
+		equal = image->segments[index].card ==
+				text->segments[index].card &&
+			image->segments[index].stage ==
+				text->segments[index].stage &&
+			image->segments[index].layer ==
+				text->segments[index].layer;
+	return equal;
+}
+
 /* One case, in the child: parse, cards, plan, the serve's programs (and the grid's), images and banks; true when every
  * step it takes succeeds. */
 static bool case_run(const struct dump_case *own_case)
@@ -1064,7 +1088,9 @@ static bool case_run(const struct dump_case *own_case)
 	if (session_slots_max)
 		session_slots = DUMP_SESSIONS;
 	result_status status =
-		ds41f_test_model_v41_draft_pack_open(change, &pack);
+		ds41f_tp_images != 0 ?
+			ds41f_test_model_v41_tower_pack_open(change, &pack) :
+			ds41f_test_model_v41_draft_pack_open(change, &pack);
 	if (status != STATUS_OK)
 		failed("open the model's tables", status);
 	struct device_card *stand_in_cards[BACKEND_MAXIMUM_CARDS] = { NULL };
@@ -1122,8 +1148,11 @@ static bool case_run(const struct dump_case *own_case)
 	free(canon.bytes);
 	static struct prepared made;
 	struct serve_programs chosen = { 0 };
-	const bool images = status == STATUS_OK && !tensor &&
+	const bool images = status == STATUS_OK &&
 			    model_images_are_enabled(model, plan);
+	if (status == STATUS_OK && tensor && images != (ds41f_tp_images != 0))
+		failed("a TP split's images follow --tp_images",
+		       STATUS_INVALID_ARGUMENT);
 	if (status == STATUS_OK) {
 		serve_programs_choose(tensor, &chosen);
 		serve_dump(&chosen, images);
@@ -1142,6 +1171,9 @@ static bool case_run(const struct dump_case *own_case)
 			     registered, made.images[index], NULL);
 		if (registered != STATUS_OK)
 			failed("an image program", registered);
+		else if (tensor && !segments_equal(made.images[index], text))
+			failed("a TP image program's segments are its text program's",
+			       STATUS_INVALID_ARGUMENT);
 	}
 	if (status == STATUS_OK && !tensor &&
 	    ds41f_original_head_offload == DS41F_HEAD_MODE_BANKED)

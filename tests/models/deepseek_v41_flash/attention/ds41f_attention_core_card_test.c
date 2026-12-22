@@ -116,6 +116,7 @@
 #define STREAM_SELECTION 0x15u
 #define STREAM_POOL 0x10000u                    /* added to a session's stream for its pool */
 #define PARTIAL_ROWS 3u
+#define ROWS_AHEAD 11u                          /* the step's rows ahead of a span's */
 #define SOME_FIRST_HEAD 24u
 #define SOME_HEAD_COUNT 16u
 #define STAND_IN_FACTOR 2.0                     /* plan 3.2: twice the stand-in's distance */
@@ -476,6 +477,11 @@ static bool case_run(struct test_card *card, const struct ds41f_test_attention_c
     if (ds41f_test_attention_plan_run(&card->card, &card->kernels, data, &plan, prepared_order(order), alone)) {
         expect_rows(card->card.card_index, data, &plan, order, alone);
         expect_same_bits(alone, output, (uint64_t)PARTIAL_ROWS * ROW_VALUES, "the rows of the step keep their bits");
+    }
+    plan_rows(&plan, "a span behind 11 rows of its chunk", 0, ROWS);
+    plan.step_row_first = ROWS_AHEAD;
+    if (ds41f_test_attention_plan_run(&card->card, &card->kernels, data, &plan, prepared_order(order), alone)) {
+        expect_same_bits(alone, output, (uint64_t)ROWS * ROW_VALUES, "a span of the step's rows keeps their bits");
     }
     plan_rows(&plan, "heads 24 .. 39", 0, ROWS);
     plan.first_head = SOME_FIRST_HEAD;

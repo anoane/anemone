@@ -235,10 +235,52 @@ static void rows_reached(struct inference_engine *engine,
 	(void)pthread_mutex_unlock(&engine->lock);
 }
 
+/* A step's rows, run: rows_reached's, and each slot's thin_count. A step of fewer rows than the least chunk ran them in
+ * a thin step's forms (no other program is that small) unless they are front, padded or image rows; any other row ends
+ * the slot's thin tokens before it. */
+static void rows_run(struct inference_engine *engine,
+		     const struct step_row_record *rows, uint32_t row_count)
+{
+	const bool is_thin = row_count < STEP_WIDE_LEAST_ROWS;
+	rows_reached(engine, rows, row_count);
+	(void)pthread_mutex_lock(&engine->lock);
+	for (uint32_t index = 0; index < row_count; index++) {
+		uint32_t *const thin =
+			&engine->slots[rows[index].session_slot].thin_count;
+		const uint32_t position = (uint32_t)rows[index].position;
+		if (is_thin &&
+		    (rows[index].flags &
+		     (STEP_ROW_FRONT | STEP_ROW_PADDED | STEP_ROW_IMAGE)) == 0)
+			*thin += position == *thin ? 1u : 0u;
+		else if (position < *thin)
+			*thin = position;
+	}
+	(void)pthread_mutex_unlock(&engine->lock);
+}
+
 /* The position behind a command's new tokens: the kept tokens and the new ones. */
 uint32_t command_end(const struct generation_command_record *command)
 {
 	return command->kept_token_count + command->new_token_count;
+}
+
+/* The end of the prompt a command's steps are planned for: its own, or that of the prompt whose beginning it is. */
+static uint32_t planned_end(const struct generation_command_record *command)
+{
+	return command->whole_prompt_count != 0 ? command->whole_prompt_count :
+						  command_end(command);
+}
+
+/* And the end of that prompt's rows without logits. */
+static uint32_t
+planned_plain_end(const struct generation_command_record *command)
+{
+	const uint32_t end = planned_end(command);
+	return (command->generated_token_limit != 0 ||
+		command->whole_prompt_count != 0) &&
+			       end != 0 ?
+		       end - 1u :
+		       end;
 }
 
 /* The first completion of a generating prompt, before any token event can release its slot. */
@@ -824,33 +866,6 @@ static bool lone_session(const struct inference_engine *engine)
 	return live == 1u;
 }
 
-/* The steps a round may take (draft_round_steps): one live session's as many as asked, two decoding sessions' two each
- * as long as each has its steps to itself; more sessions, or a prompt beside, fill the cards with one each. */
-#define PAIR_ROUND_STEPS 2u
-static uint32_t round_most_steps(const struct inference_engine *engine,
-				 bool one_owner)
-{
-	const uint32_t asked = engine->description.draft_round_steps;
-	uint32_t live = 0, reading = 0;
-	for (uint32_t slot = 0; slot < engine->description.session_slot_count;
-	     slot++) {
-		const struct command_cursor *const cursor =
-			engine->cursors + slot;
-		live += cursor->is_ready ? 1u : 0u;
-		reading +=
-			cursor->is_ready &&
-					cursor->position <
-						command_end(&cursor->command) ?
-				1u :
-				0u;
-	}
-	if (asked <= 1u || live <= 1u)
-		return asked;
-	return live > PAIR_ROUND_STEPS || reading != 0 || !one_owner ? 1u :
-	       asked < PAIR_ROUND_STEPS ? asked :
-					  PAIR_ROUND_STEPS;
-}
-
 /* The proposals of an owner whose rows in the step so far end with anchor_position: none unless that row draws; else
  * the drafter's, at most the description's draft positions, the rows left in the step and as many as leave the
  * anchor's draw and theirs within the command's limit and the context (a round never runs past its last token), and
@@ -933,7 +948,8 @@ static uint32_t proposals_taken(struct inference_engine *engine,
 			engine->description.draft_lone_fixed != 0 &&
 			policy->depth_policy == DRAFT_DEPTH_RATE &&
 			lone_session(engine);
-		/* levels 10 and 11 choose a one-owner round's depth themselves */
+		/* levels 10 and 11 choose a one-owner round's depth themselves; a round is cut only while one
+		 * session is live (cut rounds of two decoding sessions lost 3 % on PP5, 20 Dec 2026) */
 		const uint32_t most_steps =
 			engine->depth > 1 && !engine->is_batch &&
 					engine->draft_positions != 0 &&
@@ -942,7 +958,9 @@ static uint32_t proposals_taken(struct inference_engine *engine,
 					engine->description
 							.draft_session_acceptance <
 						SESSION_RESIDUAL_MODE ?
-				round_most_steps(engine, one_owner) :
+				(lone_session(engine) ?
+					 engine->description.draft_round_steps :
+					 1u) :
 				1u;
 		uint32_t economic_depth =
 			engine->draft_positions == 0 ?
@@ -1052,10 +1070,7 @@ static uint32_t exact_front_moved(const struct inference_engine *engine,
 	const uint32_t margin = engine->description.prefill_margin,
 		       cone = engine->cone_rows;
 	const uint32_t front = cursor->front_end;
-	const uint32_t plain_end = cursor->command.generated_token_limit != 0 &&
-						   end != 0 ?
-					   end - 1u :
-					   end;
+	const uint32_t plain_end = planned_plain_end(&cursor->command);
 	if (engine->description.chunks_in_flight != 1u || margin == 0 ||
 	    margin >= engine_cone_margin(engine) || plain_end <= front ||
 	    end <= cone + margin || end - cone - margin <= front)
@@ -1115,7 +1130,7 @@ uint32_t engine_cone_start(const struct inference_engine *engine,
 {
 	const uint32_t cone = engine->cone_rows;
 	const uint32_t kept = command->kept_token_count,
-		       end = command_end(command);
+		       end = planned_end(command);
 	if (kept >= slot->decoder_from || end - kept >= cone)
 		return kept;
 	const uint32_t fits =
@@ -1140,19 +1155,25 @@ static void cone_planned(struct inference_engine *engine,
 			 struct command_cursor *cursor)
 {
 	const uint32_t cone = engine->cone_rows;
-	const uint32_t end = command_end(&cursor->command);
+	const uint32_t end = planned_end(&cursor->command);
 	struct slot *const slot = &engine->slots[cursor->command.session_slot];
 	const uint32_t kept = cursor->command.kept_token_count;
 	cursor->front_end = kept;
 	cursor->front_tail_end = kept;
-	if (cone == 0 || cursor->session.operation != 0) {
+	if (cursor->session.operation != 0)
 		return;
-	}
+	/* the rows from the command's first position on are its own steps' */
+	if (kept < slot->thin_count)
+		slot->thin_count = kept;
+	if (cone == 0)
+		return;
 	const bool rewinds = kept < slot->decoder_from;
 	const uint32_t start =
 		engine_cone_start(engine, slot, &cursor->command);
 	const uint32_t whole = cone + engine_cone_margin(engine);
 	cursor->position = start;
+	if (start < slot->thin_count)
+		slot->thin_count = start;
 	cursor->live_prompt_processed = start;
 	cursor->front_end = end > whole && end - whole > start ? end - whole :
 								 start;
@@ -1295,6 +1316,7 @@ static void command_finished(struct inference_engine *engine,
 			engine_driver_failed(engine, given_back);
 	}
 	(void)pthread_mutex_lock(&engine->lock);
+	cursor->pool_state = POOL_RUNS; /* ended: no room held back for it */
 	/* written only when set: no store on its line otherwise */
 	if (engine->forced != NULL)
 		engine->forced = NULL;
@@ -1420,7 +1442,7 @@ static void command_advanced(struct inference_engine *engine,
 			if (cursor->status == OK) {
 				engine_live_step(engine, rows, row_count,
 						 submitted_ns);
-				rows_reached(engine, rows, row_count);
+				rows_run(engine, rows, row_count);
 			}
 		}
 		cursor->position += row_count;
@@ -1568,9 +1590,9 @@ static bool sampler_ready(struct inference_engine *engine,
  * go in the largest programs of whole EXACT_PLAN_GRANULE multiples (the tail stays the same from chunk to chunk), then
  * the tail as the reference runs it: the reference's bits in fewer, larger chunks where that holds. A ladder without
  * such programs falls back to its largest. */
-uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
+static uint32_t exact_chunk_rows(const struct inference_engine *engine,
 				 enum program_kind kind, uint32_t rows,
-				 bool has_tail)
+				 bool has_tail, uint32_t limit)
 {
 	const uint32_t tail =
 		!has_tail ? 0 :
@@ -1599,9 +1621,6 @@ uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
 	uint32_t chunk =
 		whole == 0 ? step_chunk_rows(engine->driver, kind, tail_chunk) :
 			     0;
-	const uint32_t limit = engine->description.prefill_decode_rows == 0 ?
-				       engine->description.prefill_chunk_rows :
-				       engine->prefill_chunk_limit;
 	for (uint32_t most = limit != 0 && whole > limit ? limit : whole;
 	     most >= EXACT_PLAN_GRANULE && chunk == 0;) {
 		const uint32_t program =
@@ -1623,6 +1642,16 @@ uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
 		chunk = program > LINEAR_MAXIMUM_ROWS ? program : 0;
 	}
 	return chunk <= rows ? chunk : 0;
+}
+
+uint32_t engine_exact_chunk_rows(const struct inference_engine *engine,
+				 enum program_kind kind, uint32_t rows,
+				 bool has_tail)
+{
+	return exact_chunk_rows(engine, kind, rows, has_tail,
+				engine->description.prefill_decode_rows == 0 ?
+					engine->description.prefill_chunk_rows :
+					engine->prefill_chunk_limit);
 }
 
 /* The rows of the chunk an owner's next `rows` rows go in with programs of kind (wide or full): its largest program of
@@ -1653,25 +1682,40 @@ static uint32_t chunk_rows_of(const struct inference_engine *engine,
 	return chunk <= rows ? chunk : 0;
 }
 
+/* The rows of the owner's next wide chunk: as many of its front rows as chunk_rows_of gives; 0: none. A beginning's end
+ * lies inside the front it is planned with: engine_shared_front puts it at a chunk's end, and a cap that moved the
+ * chunks meanwhile (prefill_decode_rows) leaves the largest program that ends before it. */
+static uint32_t wide_chunk_of(const struct inference_engine *engine,
+			      const struct command_cursor *cursor)
+{
+	const uint32_t position = cursor->position + cursor->in_flight,
+		       end = command_end(&cursor->command);
+	if (engine->wide_rows == 0 || position >= cursor->front_end ||
+	    position >= end)
+		return 0;
+	const bool is_tail_region =
+		position <
+		cursor->front_tail_end; /* else the rows prefill_margin moved */
+	const uint32_t chunk = chunk_rows_of(
+		engine, PROGRAM_WIDE,
+		(is_tail_region ? cursor->front_tail_end : cursor->front_end) -
+			position,
+		is_tail_region);
+	return chunk <= end - position ?
+		       chunk :
+		       step_chunk_rows(engine->driver, PROGRAM_WIDE,
+				       end - position);
+}
+
 /* A wide step (model_program.h) for the owner at first_slot, the one whose turn it is: its next rows, as many as
- * chunk_rows_of gives, when it is ready and they are all front rows of its prompt, into flight. false, and nothing
+ * wide_chunk_of gives, when it is ready and they are all front rows of its prompt, into flight. false, and nothing
  * changed but the owner's sampler settings, when it has no such rows. */
 static bool wide_flight_taken(struct inference_engine *engine,
 			      uint32_t first_slot, struct flight *flight)
 {
 	struct command_cursor *const cursor = engine->cursors + first_slot;
 	const uint32_t position = cursor->position + cursor->in_flight;
-	const bool is_tail_region =
-		position <
-		cursor->front_tail_end; /* else the rows prefill_margin moved */
-	const uint32_t wide =
-		engine->wide_rows == 0 || position >= cursor->front_end ?
-			0 :
-			chunk_rows_of(engine, PROGRAM_WIDE,
-				      (is_tail_region ? cursor->front_tail_end :
-							cursor->front_end) -
-					      position,
-				      is_tail_region);
+	const uint32_t wide = wide_chunk_of(engine, cursor);
 	bool is_wide = wide != 0 && cursor->is_ready &&
 		       !cursor->images_pending && !cursor->awaits_token &&
 		       cursor->status == OK &&
@@ -2367,16 +2411,8 @@ static uint32_t next_chunk_rows(const struct inference_engine *engine,
 						   end != 0 ?
 					   end - 1u :
 					   end;
-	const bool is_tail_region = position < cursor->front_tail_end;
 	if (position < cursor->front_end)
-		return engine->wide_rows == 0 ?
-			       0 :
-			       chunk_rows_of(engine, PROGRAM_WIDE,
-					     (is_tail_region ?
-						      cursor->front_tail_end :
-						      cursor->front_end) -
-						     position,
-					     is_tail_region);
+		return wide_chunk_of(engine, cursor);
 	return engine->full_rows == 0 || position >= plain_end ?
 		       0 :
 		       chunk_rows_of(engine, PROGRAM_FULL, plain_end - position,
@@ -2503,6 +2539,52 @@ result_status engine_prefix_boundary(const struct inference_engine *engine,
 	return STATUS_OK;
 }
 
+/* The rows of the last step of a generating text prompt read alone from its kept tokens on, where all its steps have a
+ * thin step's forms; 0 where one is a chunk of STEP_WIDE_LEAST_ROWS or more, or front rows. */
+static uint32_t thin_last_rows(const struct inference_engine *engine,
+			       uint32_t prompt_tokens, uint32_t kept)
+{
+	struct command_cursor cursor = {
+		.command = { .kept_token_count = kept,
+			     .new_token_count = prompt_tokens - kept,
+			     .generated_token_limit = 1 },
+		.position = kept
+	};
+	uint32_t step_rows = 0;
+	prefix_fronts_planned(engine, &cursor);
+	while (cursor.position < prompt_tokens) {
+		const uint32_t left = prompt_tokens - cursor.position,
+			       chunk = next_chunk_rows(engine, &cursor);
+		if (chunk >= STEP_WIDE_LEAST_ROWS ||
+		    cursor.position < cursor.front_end)
+			return 0;
+		step_rows = chunk != 0		     ? chunk :
+			    left < engine->most_rows ? left :
+						       engine->most_rows;
+		cursor.position += step_rows;
+	}
+	return step_rows;
+}
+
+uint32_t engine_thin_prefix(const struct inference_engine *engine,
+			    uint32_t prompt_tokens, uint32_t maximum)
+{
+	if (engine == NULL || maximum >= prompt_tokens ||
+	    engine->description.prefix_thin_qualified == 0 ||
+	    engine->description.prefill_prefix_stable != 0)
+		return 0;
+	const uint32_t cold_rows = thin_last_rows(engine, prompt_tokens, 0),
+		       granule = engine_kept_mask(engine) + 1u;
+	if (cold_rows == 0)
+		return 0;
+	/* the last row runs alone in both reads or in neither: the target head's form follows it */
+	uint32_t kept = maximum & ~engine_kept_mask(engine);
+	while (kept != 0 && (thin_last_rows(engine, prompt_tokens, kept) ==
+			     1u) != (cold_rows == 1u))
+		kept -= granule;
+	return kept;
+}
+
 /* The later steps of the round (cursor->round_rows) whose first step just took off alone: each begins with the draft
  * behind the step before it, whose row draws and drafts as an anchor does, so to the cards it is a step like any
  * other. The depth of the round becomes the drafts that took off. */
@@ -2553,7 +2635,7 @@ static void round_continued(struct inference_engine *engine,
 			engine_driver_failed(engine, cursor->status);
 			break;
 		}
-		rows_reached(engine, flight->rows, row_count);
+		rows_run(engine, flight->rows, row_count);
 		queue->count++;
 		cursor->in_flight += row_count;
 		drafted += row_count;
@@ -2699,7 +2781,7 @@ static void flight_submitted(struct inference_engine *engine,
 	flight->goes_on = false;
 	flight->is_void = false;
 	if (status == OK && engine->depth > 1) {
-		rows_reached(engine, flight->rows, row_count);
+		rows_run(engine, flight->rows, row_count);
 	}
 	queue->count += status == OK ? 1u : 0u;
 	for (uint32_t row = 0; row < row_count && status == OK; row++) {
@@ -2776,6 +2858,52 @@ static bool lane_flight_taken_off(struct inference_engine *engine)
 		return true;
 	}
 	return false;
+}
+
+/* The chunk a prompt's front begins with, its plan's whatever else runs (no prefill_decode_rows); 0: a thin step. */
+static uint32_t front_chunk_rows(const struct inference_engine *engine,
+				 uint32_t rows)
+{
+	return engine->wide_rows == 0 ?
+		       1u :
+	       engine->description.chunks_in_flight == 1u &&
+			       engine->description.prefill_fast_plan == 0 ?
+		       exact_chunk_rows(
+			       engine, PROGRAM_WIDE, rows, true,
+			       engine->description.prefill_chunk_rows) :
+		       chunk_rows_of(engine, PROGRAM_WIDE, rows, true);
+}
+
+uint64_t engine_prompt_chunks_identity(uint32_t prefill_prompt_chunks)
+{
+	return prefill_prompt_chunks != 0 ? PROMPT_CHUNK_SNAPSHOT_SALT : 0;
+}
+
+uint32_t engine_shared_front(const struct inference_engine *engine,
+			     uint32_t prompt_tokens, uint32_t other_tokens,
+			     uint32_t maximum)
+{
+	if (engine == NULL || engine->cone_rows == 0 ||
+	    engine->description.prefill_prefix_stable != 0)
+		return 0;
+	const uint32_t behind = engine->cone_rows + engine_cone_margin(engine);
+	const uint32_t shorter = prompt_tokens < other_tokens ? prompt_tokens :
+								other_tokens;
+	if (shorter <= behind)
+		return 0;
+	const uint32_t most = maximum < shorter - behind ? maximum :
+							   shorter - behind;
+	uint32_t shared = 0;
+	while (shared < most) {
+		const uint32_t chunk = front_chunk_rows(
+			engine, prompt_tokens - behind - shared);
+		if (chunk == 0 || chunk > most - shared ||
+		    chunk != front_chunk_rows(engine,
+					      other_tokens - behind - shared))
+			break;
+		shared += chunk;
+	}
+	return shared & ~engine_kept_mask(engine);
 }
 
 /* The next step of several sessions or of a pipeline (the flights; the serial command_advanced is the single-session
@@ -3172,7 +3300,7 @@ batch_rounds_checked(struct inference_engine *engine, struct flight *flight)
 static void batch_rows_reached(struct inference_engine *engine,
 			       const struct flight *flight)
 {
-	rows_reached(engine, flight->rows, flight->row_count);
+	rows_run(engine, flight->rows, flight->row_count);
 	for (uint32_t slot = 0; slot < engine->description.session_slot_count;
 	     slot++) {
 		if ((flight->round_valid_mask & (1u << slot)) == 0)
@@ -3432,11 +3560,30 @@ uint32_t engine_burst_rounds(uint32_t rounds, uint32_t share, uint64_t chunk_ns,
 					    PREFILL_DECODE_MOST_ROUNDS);
 }
 
-/* prefill_decode_share: the time a landed step took for itself, a chunk's or a decode round's. */
+/* prefill_decode_share: the time a landed step took for itself, a chunk's or a decode round's. Beside a decode lane a
+ * chunk's time is the prompts' queue's own, and while a decoder is on the lane the prompts' queue holds its next step
+ * for share percent of the chunk and the pause together, with one step of its own in flight (flights_advanced), so that
+ * the pause leaves the cards to the lane. */
 static void step_time_kept(struct inference_engine *engine,
+			   const struct flight_queue *queue,
 			   const struct flight *flight)
 {
 	const uint64_t now = engine_now_ns();
+	if (engine->lane.driver != NULL) {
+		const uint32_t share = engine->description.prefill_decode_share;
+		const uint64_t from = flight->submitted_ns >
+						      engine->steps_landed_ns ?
+					      flight->submitted_ns :
+					      engine->steps_landed_ns;
+		if (queue == &engine->steps &&
+		    flight->row_count >= STEP_WIDE_LEAST_ROWS &&
+		    engine->lane.count != 0 && share < PERCENT && now > from)
+			engine->lane_pause_until_ns =
+				now + (now - from) * share / (PERCENT - share);
+		engine->steps_landed_ns =
+			queue == &engine->steps ? now : engine->steps_landed_ns;
+		return;
+	}
 	const uint64_t from = flight->submitted_ns > engine->landed_ns ?
 				      flight->submitted_ns :
 				      engine->landed_ns;
@@ -3485,7 +3632,7 @@ void engine_flight_landed(struct inference_engine *engine,
 	queue->count--;
 	queue->is_barred = queue->count != 0 && queue->is_barred;
 	if (status == OK && engine->depth == 1 && !engine->is_batch) {
-		rows_reached(engine, flight->rows, flight->row_count);
+		rows_run(engine, flight->rows, flight->row_count);
 	}
 	for (uint32_t row = 0; row < flight->row_count && status == OK; row++) {
 		const bool draws =
@@ -3515,7 +3662,7 @@ void engine_flight_landed(struct inference_engine *engine,
 		engine_driver_failed(engine, status);
 	}
 	if (status == OK && engine->description.prefill_decode_share != 0)
-		step_time_kept(engine, flight);
+		step_time_kept(engine, queue, flight);
 	if (flight->is_void) {
 		struct command_cursor *const cursor =
 			engine->cursors + flight->owners[0];
@@ -3740,6 +3887,12 @@ static void flights_advanced(struct inference_engine *engine,
 {
 	struct flight_queue *const steps = &engine->steps, *const lane =
 								   &engine->lane;
+	/* beside a decoder on the lane, a share's pause needs the prompts' queue's one step landed */
+	const uint32_t steps_depth =
+		lane->count != 0 &&
+				engine->description.prefill_decode_share != 0u ?
+			1u :
+			steps->depth;
 	if ((lane->driver != NULL && !lane->is_barred &&
 	     lane->count <
 		     (steps->count != 0 && engine->lane_beside < lane->depth ?
@@ -3747,7 +3900,9 @@ static void flights_advanced(struct inference_engine *engine,
 			      lane->depth) &&
 	     lane_flight_taken_off(engine)) ||
 	    (!is_draining && !engine->checkpoint_barrier && !steps->is_barred &&
-	     steps->count < steps->depth &&
+	     steps->count < steps_depth &&
+	     (lane->count == 0 ||
+	      engine_now_ns() >= engine->lane_pause_until_ns) &&
 	     flight_taken_off(engine, first_slot))) {
 		return;
 	}
@@ -4176,6 +4331,7 @@ result_status engine_create(struct step_driver *driver,
 	    description->front_steps > 1 || description->prefill_first > 1 ||
 	    description->prefill_prompt_chunks > 1u ||
 	    description->prefix_cold_plan_qualified > 1u ||
+	    description->prefix_thin_qualified > 1u ||
 	    description->draft_round_steps > DRAFT_ROUND_STEPS ||
 	    description->draft_sampled_block >
 		    (is_batch ? 0u : STEP_DRAFT_MOST) ||
@@ -4357,9 +4513,8 @@ result_status engine_create(struct step_driver *driver,
 		description->front_steps != 0 ? step_cone_rows(driver) : 0;
 	engine->description.snapshot_identity =
 		step_session_identity(driver) ^ description->snapshot_identity ^
-		(description->prefill_prompt_chunks != 0 ?
-			 PROMPT_CHUNK_SNAPSHOT_SALT :
-			 0);
+		engine_prompt_chunks_identity(
+			description->prefill_prompt_chunks);
 	engine->depth = step_pipeline_depth(driver);
 	engine->steps.driver = driver;
 	engine->steps.depth = engine->depth;

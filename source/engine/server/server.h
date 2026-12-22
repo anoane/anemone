@@ -31,7 +31,8 @@
  *     key file queue_depth: that mode has one username, "-", and no other to keep places for. Explicit
  *     user_queue_depth may be 1..queue_depth; choosing queue_depth waives the default reservation for another
  *     user, and queue_depth=1 cannot reserve a second place.
- *     One more is 503 with Retry-After: decided from its head, before any body
+ *     One more, or one whose images would bring the waiting requests' past four times IMAGE_MAX_REQUEST_BYTES, is
+ *     503 with Retry-After: decided from its head, before any body
  *     is read, and again once its body is encoded, should the queue have filled meanwhile. A prompt that leaves no
  *     token of the context free is 400. A client that closes or resets its connection ends its generation (a cancel
  *     at the next step) or leaves the queue; a client must not shut its side before the answer ends.
@@ -66,6 +67,10 @@
  *     docs/ANTHROPIC_MESSAGES.md defines versions, thinking refusals, authentication and local token usage.
  *     It shares Chat rendering/decoding and the same waiting/active ownership; it creates no second engine.
  *   - disable_prefix_reuse forces every request to prefill from zero, including shared BOS/role tokens.
+ *     prefix_reuse_tokens: a slot's kept prefix shorter than this is read again with the prompt, so a few shared
+ *     tokens (BOS and role) take the prompt's own plan and not the steps an earlier request read them in.
+ *     A shorter one is still kept where the slot read it in a thin step's forms and the prompt's cold read would too
+ *     (engine_thin_prefix: the kept tokens hold the cold read's bits; a short prompt sent again).
  *     Its zero default retains the existing policy. Combining it with a session directory is refused.
  *   - exact_prefix_reuse: 1 admits only same-length cold-provenance text histories, keeping prompt_count-1 tokens
  *     at a closed compressor group. 2 also admits resumable boundaries of that prompt's cold plan. Other prefixes
@@ -175,6 +180,7 @@ struct server_options {
 	uint32_t queue_depth; /* 0 selects the default; otherwise 1..SERVER_MOST_WAITING */
 	uint32_t user_queue_depth; /* 0 selects max(1, queue_depth / USER_QUEUE_FRACTION), queue_depth without a
 				    * key_file; otherwise 1..queue_depth */
+	uint32_t queue_overtakes; /* how many shorter requests of its user may pass a waiting one; 0: none */
 	uint32_t live_stats_interval_ms; /* 0: printing off; else 100..60000; counters and endpoint always available */
 	bool metrics; /* default off; GET /metrics follows stats auth/ACL, anonymous without key_file */
 	bool live_stats_json;
@@ -183,12 +189,14 @@ struct server_options {
 		*card_order; /* NULL: unspecified; immutable startup metadata */
 	const char *placement; /* NULL: unspecified; immutable startup metadata */
 	bool disable_prefix_reuse; /* zero retains reuse; true forces cold GPU prompts and refuses snapshots */
+	uint32_t prefix_reuse_tokens; /* zero: any kept prefix; else a shorter one is read again with the prompt */
 	uint32_t exact_prefix_reuse; /* 0 legacy, 1 final-row repeat, 2 compatible cold boundary; no snapshots */
 	uint32_t session_fork; /* 0 retains strict namespaces; 1 permits exact independent same-owner slot copies */
 	uint32_t cache_scope; /* zero: authenticated user plus supplied session/cache identities */
 	uint32_t session_grace_seconds; /* zero disables free-slot affinity protection; at most MOST_GRACE_SECONDS */
 	uint32_t session_save_tokens; /* zero selects DEFAULT_SAVE_TOKENS; otherwise the minimum unsaved tokens */
 	uint32_t session_load_tokens; /* zero selects DEFAULT_LOAD_TOKENS; otherwise minimum reusable-token gain */
+	uint32_t shared_prefix_tokens; /* the least tokens prompts share that run once and are saved; 0: never */
 	uint32_t session_idle_save_seconds; /* zero selects DEFAULT_IDLE_SAVE_SECONDS */
 	/* the token an image's positions take in the prompt, and the model's image processor (its encoder's; NULL:
 	 * none, and so on an engine whose image_math_identity is 0: a request's images are refused) */

@@ -174,6 +174,8 @@ struct reading {
     struct chat_refusal *refusal;
     const char *model_alias;                     /* NULL: none */
     bool declines_tools;                         /* tool_choice "none": the tools are not rendered */
+    bool has_strict_tool;
+    struct json_value tools_key, choice_key;
     struct json_value thinking_key;              /* mode resolved after effort, independent of JSON member order */
     bool enables_thinking, disables_thinking;
 };
@@ -452,6 +454,23 @@ static bool format_members_read(struct reading *reading,
 	return is_known;
 }
 
+/* A constraint that cannot be, its text at begin in the body: the word it stumbled on is blamed, else key. */
+static void constraint_refused(struct reading *reading, result_status status,
+			       const struct json_constraint_refusal *refusal,
+			       size_t begin, struct json_value key)
+{
+	if (refusal->word_end > refusal->word_begin) {
+		key.begin = begin + refusal->word_begin;
+		key.end = begin + refusal->word_end;
+	}
+	if (status == STATUS_INVALID_ARGUMENT)
+		refuse(reading, BAD_REQUEST, refusal->message, key);
+	else
+		refuse(reading, HTTP_SERVER_ERROR, NULL, key);
+	if (reading->refusal->code == NULL)
+		reading->refusal->code = refusal->code;
+}
+
 /* json_object, or json_schema with a schema the answer's constraint can hold: it is made once here to refuse the
  * others by name, and again where the command is (json_constraint.h). strict or not, the answer fits. */
 static void response_format_read(struct reading *reading, struct json_value key,
@@ -479,21 +498,12 @@ static void response_format_read(struct reading *reading, struct json_value key,
 		&constraint, &refusal);
 	json_constraint_destroy(constraint);
 	if (status == STATUS_OK) {
-		reading->request->schema_begin = (uint32_t)schema.begin;
-		reading->request->schema_count =
+		reading->request->fit_begin = (uint32_t)schema.begin;
+		reading->request->fit_count =
 			(uint32_t)(schema.end - schema.begin);
 		return;
 	}
-	if (refusal.word_end > refusal.word_begin) {
-		key.begin = schema.begin + refusal.word_begin;
-		key.end = schema.begin + refusal.word_end;
-	}
-	if (status == STATUS_INVALID_ARGUMENT)
-		refuse(reading, BAD_REQUEST, refusal.message, key);
-	else
-		refuse(reading, HTTP_SERVER_ERROR, NULL, key);
-	if (reading->refusal->code == NULL)
-		reading->refusal->code = refusal.code;
+	constraint_refused(reading, status, &refusal, schema.begin, key);
 }
 
 /* The first model's wire mode has a required type and no budget or other controls in the pinned harness dialect. */
@@ -520,7 +530,7 @@ static void thinking_read(struct reading *reading, struct json_value key, struct
     }
 }
 
-/* Only ordinary function tools are supported; strict schema-constrained generation is not implemented. */
+/* Function tools alone; a strict one holds the answer's calls (chat_calls_held). */
 static void tools_read(struct reading *reading, struct json_value key, struct json_value tools)
 {
     struct json_value tool = {0}, member = {0}, value = {0}, field = {0}, setting = {0};
@@ -538,19 +548,121 @@ static void tools_read(struct reading *reading, struct json_value key, struct js
 			    for (size_t function_cursor = value.begin;
 				 json_next(value, &function_cursor, &field,
 					   &setting);) {
-				    if (json_string_is(&reading->scratch, field,
-						       "strict") &&
-					!is_null(setting) &&
+				    if (!json_string_is(&reading->scratch,
+							field, "strict") ||
+					is_null(setting)) {
+					    continue;
+				    }
+				    reading->has_strict_tool =
+					    reading->has_strict_tool ||
+					    setting.text[setting.begin] == 't';
+				    if (setting.text[setting.begin] != 't' &&
 					setting.text[setting.begin] != 'f') {
 					    refuse(reading, BAD_REQUEST,
-						   "tools.function.strict must be false or null: strict schema "
-						   "generation is not supported",
+						   "tools.function.strict is true or false",
 						   key);
 				    }
 			    }
 		    }
 	    }
     }
+}
+
+/* A word, or the one function to call: {"type": "function", "function": {"name"}}, or the name beside the type. */
+static void tool_choice_read(struct reading *reading, struct json_value key,
+			     struct json_value choice)
+{
+	struct json_scratch *const scratch = &reading->scratch;
+	struct json_value name = { 0 }, value = { 0 }, inner = { 0 },
+			  chosen = { 0 };
+	reading->choice_key = key;
+	reading->declines_tools = json_string_is(scratch, choice, "none");
+	reading->request->requires_call =
+		json_string_is(scratch, choice, "required");
+	if (reading->declines_tools || reading->request->requires_call ||
+	    json_string_is(scratch, choice, "auto"))
+		return;
+	bool is_known = choice.text[choice.begin] == '{';
+	for (size_t cursor = choice.begin;
+	     is_known && json_next(choice, &cursor, &name, &value);) {
+		if (json_string_is(scratch, name, "function"))
+			inner = value;
+		else if (json_string_is(scratch, name, NAME_WORD))
+			chosen = value;
+		else
+			is_known = json_string_is(scratch, name, "type") &&
+				   json_string_is(scratch, value, "function");
+	}
+	is_known = is_known &&
+		   (inner.text == NULL || inner.text[inner.begin] == '{');
+	for (size_t cursor = inner.begin;
+	     is_known && inner.text != NULL &&
+	     json_next(inner, &cursor, &name, &value);) {
+		is_known = json_string_is(scratch, name, NAME_WORD);
+		chosen = value;
+	}
+	if (!is_known || chosen.text == NULL ||
+	    chosen.text[chosen.begin] != DOUBLE_QUOTE) {
+		refuse(reading, BAD_REQUEST,
+		       "tool_choice is auto, none, required, or a function by its name",
+		       key);
+		return;
+	}
+	reading->request->requires_call = true;
+	reading->request->fit_begin = (uint32_t)chosen.begin;
+	reading->request->fit_count = (uint32_t)(chosen.end - chosen.begin);
+}
+
+void chat_calls_held(const struct chat_request *request, const char *body,
+		     struct json_calls *calls_out)
+{
+	*calls_out = (struct json_calls){
+		.tools = body + request->tools_begin,
+		.byte_count = request->tools_end - request->tools_begin,
+		.name = request->fit_count == 0 ? NULL :
+						  body + request->fit_begin,
+		.name_byte_count = request->fit_count,
+		.markup = &request->format->calls->markup,
+		.is_single = request->is_single_call,
+		.is_optional = !request->requires_call,
+		.is_reference = request->is_calls_reference
+	};
+}
+
+/* Whether the answer is held to its tools, and whether it can be: the constraint is made once here to refuse the
+ * others by name, and again where the command is, as a schema's. */
+static void calls_checked(struct reading *reading, const char *body)
+{
+	struct chat_request *const request = reading->request;
+	const bool has_tools = request->tools_end != request->tools_begin;
+	request->holds_calls = has_tools && (request->requires_call ||
+					     request->is_single_call ||
+					     reading->has_strict_tool);
+	if (request->requires_call && !has_tools)
+		refuse(reading, BAD_REQUEST,
+		       "tool_choice asks for a call, and the request declares no tools",
+		       reading->choice_key);
+	if (!request->holds_calls || reading->refusal->status != 0)
+		return;
+	if (request->format->calls == NULL ||
+	    request->format->calls->markup.marker == NULL) {
+		refuse(reading, BAD_REQUEST,
+		       "this model's calls cannot be held to their tools",
+		       reading->tools_key);
+		return;
+	}
+	struct json_calls calls;
+	struct json_constraint *constraint = NULL;
+	struct json_constraint_refusal refusal;
+	chat_calls_held(request, body, &calls);
+	const result_status status =
+		json_constraint_create_calls(&calls, &constraint, &refusal);
+	json_constraint_destroy(constraint);
+	if (status != STATUS_OK)
+		constraint_refused(reading, status, &refusal,
+				   request->tools_begin,
+				   calls.name == NULL ? reading->tools_key :
+							reading->choice_key);
 }
 
 /* One member of the request; a null one keeps the default. */
@@ -674,29 +786,25 @@ static void member_read(struct reading *reading, struct json_value key, struct j
     } else if (member == MEMBER_TOOLS &&
 	       json_next(value, &tools_cursor, NULL, &element)) {
 	    tools_read(reading, key, value);
+	    reading->tools_key = key;
 	    request->tools_declared = true;
 	    request->tools_begin =
 		    value.begin; /* an empty array declares no tool, as in encoding.py */
 	    request->tools_end = value.end;
-    } else if (member == MEMBER_TOOL_CHOICE &&
-	       !json_string_is(scratch, value, "none") &&
-	       !json_string_is(scratch, value, "auto")) {
-	    refuse(reading, BAD_REQUEST,
-		   "tool_choice is auto or none: the model decides whether to call",
-		   key);
     } else if (member == MEMBER_TOOL_CHOICE) {
-	    reading->declines_tools = json_string_is(scratch, value, "none");
+	    tool_choice_read(reading, key, value);
     } else if (member == MEMBER_RESPONSE_FORMAT) {
 	    response_format_read(reading, key, value);
     } else if (member == MEMBER_STORE && kind != 'f') {
 	    refuse(reading, BAD_REQUEST,
 		   "store must be false: stored responses are not supported",
 		   key);
-    } else if (member == MEMBER_PARALLEL_TOOL_CALLS && kind != 't') {
-	    refuse(reading, BAD_REQUEST,
-		   "parallel_tool_calls must be true: limiting generation to one call is not "
-		   "supported",
-		   key);
+    } else if (member == MEMBER_PARALLEL_TOOL_CALLS) {
+	    request->is_single_call = kind == 'f';
+	    if (kind != 't' && kind != 'f') {
+		    refuse(reading, BAD_REQUEST,
+			   "parallel_tool_calls is true or false", key);
+	    }
     } else if (member == MEMBER_SERVICE_TIER &&
 	       !json_string_is(scratch, value, "auto") &&
 	       !json_string_is(scratch, value, "default")) {
@@ -803,6 +911,8 @@ uint32_t chat_request_read(const char *body, size_t byte_count,
 		   "a JSON response_format beside tools is not supported by this server yet: send tool_choice none",
 		   (struct json_value){ 0 });
     }
+    if (refusal.status == 0)
+	    calls_checked(&reading, body);
     if (refusal.status == 0) {
         *request_out = request;
     } else {
@@ -919,7 +1029,7 @@ void chat_refusal_write(struct byte_buffer *output,
 			uint32_t route)
 {
 	if (route == CHAT_ROUTE_MESSAGES) {
-		server_messages_refuse(output, refusal);
+		server_messages_refuse(output, refusal, body);
 		return;
 	}
     const uint32_t status = refusal->status;
@@ -1214,9 +1324,14 @@ static bool held_released(struct chat_answer *answer, bool is_last)
 			answer->is_reasoning ?
 				(controlled ? 0u : 1u) :
 				request->stop_count; /* after the part's own */
+		/* held calls are walked from the end of reasoning on: a block in the reasoning is reasoning */
 		const uint32_t delimiter_count =
 			calls_index +
-			(request->tools_end > request->tools_begin ? 1u : 0u);
+			(request->tools_end > request->tools_begin &&
+					 !(answer->is_reasoning &&
+					   request->holds_calls) ?
+				 1u :
+				 0u);
 		const char *found = NULL;
 		size_t found_bytes = 0, tail = 0;
 		uint32_t found_index = 0;

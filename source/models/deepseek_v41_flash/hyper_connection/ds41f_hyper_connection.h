@@ -77,11 +77,12 @@ struct ds41f_hyper_embed_description {
 	struct linear_range
 		step; /* read: the step area (step_records.h) of row_count rows */
 	struct linear_range
-		embedding; /* read: embed.weight [vocabulary_size][5,120], exactly */
+		embedding; /* read: embed.weight [vocabulary_size][5,120], exactly; or its codes and scales */
 	struct linear_range streams; /* written: streams */
 	struct linear_range carried_pre; /* written: pre */
 	uint32_t row_count;
 	uint32_t vocabulary_size;
+	bool embedding_codes; /* the rows by codes (ds41f_hyper_embed_arguments) */
 };
 MUST_CHECK result_status ds41f_hyper_embed_prepare(
 	const struct ds41f_hyper_embed_description *description,

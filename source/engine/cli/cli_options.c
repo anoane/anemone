@@ -32,6 +32,7 @@
 #include "cli_stats_client.h"
 #include "cli_policy.h"
 #include "engine/program/numerics.h"
+#include "engine/program/step_records.h"
 #include "engine/topology/gpu_splits.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/library/exl3/exl3_tc_records.h"
@@ -160,11 +161,11 @@ uint32_t replica_external,
 uint32_t engram_cache_mib;
 uint32_t engram_io;
 uint32_t turbo_nvme_engrams;
-/* step I/O (engram_step.h), the default serving PP5 or TP4_PRO from disk tables: one deduplicated read of a step's
- * blocks at submit, on I/O threads per copy that verify and scatter rows; threads per copy, their busy-poll window,
- * and pinning to the drive's completion CPU (its first I/O queue's vector and that CPU's SMT sibling) */
+/* step I/O (engram_step.h), the default serving PP5, TP4_PRO or TP4_FITQ from disk tables: one deduplicated read of a
+ * step's blocks at submit, on I/O threads per copy that verify and scatter rows; threads per copy, their busy-poll
+ * window, and pinning to the drive's completion CPU (its first I/O queue's vector and that CPU's SMT sibling) */
 uint32_t engram_step_io;
-/* engram_step_io not given: it is its default (1 serving PP5 or TP4_PRO from the disk store, else 0) */
+/* engram_step_io not given: it is its default (1 serving PP5, TP4_PRO or TP4_FITQ from the disk store, else 0) */
 bool engram_step_io_default;
 uint32_t engram_io_threads = ENGRAM_STEP_IO_THREADS_DEFAULT;
 uint32_t engram_spin_us = ENGRAM_STEP_SPIN_US_DEFAULT;
@@ -226,6 +227,7 @@ uint32_t session_pool_tokens; /* elastic: the most tokens of sessions the pool b
 uint32_t session_pool_ahead =
 	STEP_POOL_AHEAD_TOKENS; /* the pool's reach past a session's furthest step */
 uint32_t session_pool_growth; /* elastic: the tokens a command's reserve moves on by (0: it holds its whole limit) */
+uint32_t session_host_copy; /* elastic: 1 keeps a host copy of the sessions' growing ranges (step_pool_host_attach) */
 uint64_t pool_granule_bytes[BACKEND_MAXIMUM_CARDS];
 uint32_t tp_pipeline_timer_slack =
 	1; /* TP: the group and overlap workers sleep with the card workers' 1 us slack (step.h's group slack) */
@@ -244,6 +246,8 @@ bool numerics_was_given;
 uint32_t prefix_reuse_exact;
 uint32_t prefix_reuse =
 	1u; /* serve: ordinary prefix reuse unless explicitly disabled */
+uint32_t prefix_reuse_tokens =
+	STEP_WIDE_LEAST_ROWS; /* serve: a shorter kept prefix is read again with the prompt (queue3, 21 Dec 2026) */
 uint32_t cache_scope = SERVER_CACHE_SESSION;
 uint32_t image_allow_private;
 uint32_t image_download =
@@ -254,6 +258,7 @@ uint32_t session_fork; /* experimental independent same-owner clones; qualificat
 uint32_t session_grace_seconds = DEFAULT_SESSION_GRACE_SECONDS;
 uint32_t session_save_tokens = SERVER_DEFAULT_SAVE_TOKENS;
 uint32_t session_load_tokens = SERVER_DEFAULT_LOAD_TOKENS;
+uint32_t shared_prefix_tokens; /* 0: no beginning is computed for several prompts */
 uint32_t session_idle_save_seconds = SERVER_DEFAULT_IDLE_SAVE_SECONDS;
 uint32_t session_directory_mib = SERVER_SESSION_DIRECTORY_MIB;
 uint32_t full_steps =
@@ -307,7 +312,7 @@ uint32_t prefill_thin_tail =
 	THIN_TAIL_AUTO; /* the tail's rows short of a 64-row chunk in one full step,
 							thin steps' forms (by default with the tail program, THIN) */
 uint32_t prefill_first; /* serve: any session's wide or full chunk before other steps (scheduler.c) */
-uint32_t prefill_prompt_chunks; /* session_defaults: by default a TP split's THIN serve of several sessions */
+uint32_t prefill_prompt_chunks; /* session_defaults: by default a TP split's THIN serve */
 uint32_t draft_learned_acceptance =
 	1; /* the policy's acceptance table follows outcomes (scheduler.c) */
 uint32_t draft_session_acceptance; /* a session's acceptances scaled by its own outcomes (scheduler.c) */
@@ -358,6 +363,7 @@ const char *
 	layout_text; /* placement.h's layout text in place of the fill; NULL: the fill */
 uint32_t port = SERVER_DEFAULT_PORT;
 uint32_t queue_depth = SERVER_DEFAULT_QUEUE_DEPTH;
+uint32_t queue_overtakes; /* 0: a user's requests start in their order */
 uint32_t user_queue_depth; /* zero: half the global queue, at least one; all of it without a key file */
 const char *draft_usage = "compact";
 const char *calls_parsing =
@@ -611,6 +617,7 @@ struct engine_option_values engine_values(void)
 		.step_rows = step_rows,
 		.full_steps = full_steps,
 		.is_serving = is_serving,
+		.is_capturing = is_capturing,
 		.prefill_cone = prefill_cone,
 		.prefill_margin = prefill_margin,
 		.prefill_cone_skip = prefill_cone_skip,
@@ -1095,6 +1102,13 @@ bool prefix_cold_plan_is_qualified(void)
 	return model_options()->cold_prefix_qualified(&values);
 }
 
+/* The model's thin rows have the same bits beside any others under the run's values (models/model_options.h) */
+bool prefix_thin_is_qualified(void)
+{
+	const struct engine_option_values values = engine_values();
+	return model_options()->thin_prefix_qualified(&values);
+}
+
 /* The knob given that serves one session (--official_reference always; the stable prefix,
  * exact prefix reuse and session forks unless the prompts are reserved by --prefill_first or --prefill_order), or
  * NULL. A serve without --session_slots then takes one session, named; a given count above one, or max, is refused,
@@ -1133,7 +1147,8 @@ static bool thin_rounds_apply(bool several)
  *   split table's pipeline_steps_several (on PP5 and on the TP splits; one flight is refused
  *   there) for several sessions, else 1;
  * - TP4_EXL3's draft depth policy: the rate objective for BATCH or several sessions, else fixed;
- * - --prefill_prompt_chunks: 1 for a THIN serve of several sessions on a TP split, else 0 (PP5's axis base gives 1);
+ * - --prefill_prompt_chunks: 1 for a THIN serve on a TP split, of one session or several, else 0 (PP5's axis base
+ *   gives 1);
  * - --prefill_decode_rows and --prefill_decode_share: thin_rounds_apply's;
  * - --tp_parallel_launch: TP_PARALLEL_LAUNCH_FRONT_STEPS on a split whose table says so (TP4_FITQ), else 0.
  * parse_arguments takes them for the parsed count (SESSION_SLOTS_MAX_PARSED for max), and the fit again for one
@@ -1158,12 +1173,17 @@ void session_defaults(uint32_t sessions)
 		draft_policy.depth_policy =
 			batch_rows[0] != 0 || sessions > 1u ? DRAFT_DEPTH_RATE :
 							      DRAFT_DEPTH_FIXED;
-	/* a TP split's THIN serve of several sessions keeps a prompt's chunk rows out of the others' decode steps
+	/* a TP split's THIN serve keeps a prompt's chunk rows out of the others' decode steps
 	 * (--prefill_prompt_chunks=1): there they ran in the thin program's forms, not the chunk's, and a prompt
-	 * admitted beside decoders parted from its solo text (6 of 6 on TP4_A4NX's cards; prefill_interleave_test) */
+	 * admitted beside decoders parted from its solo text (6 of 6 on TP4_A4NX's cards; prefill_interleave_test).
+	 * One session too: no other session's rows reach its steps, and the value is in the snapshot identity, so one
+	 * slot and several keep one session folder (folder2, 21 Dec 2026) */
 	if (!prompt_chunks_was_given)
 		prefill_prompt_chunks =
-			several && tensor_placement_selected() ? 1u : 0u;
+			is_serving && batch_rows[0] == 0 &&
+					tensor_placement_selected() ?
+				1u :
+				0u;
 	const bool thin_rounds = thin_rounds_apply(several);
 	if (!decode_rows_was_given && batch_rows[0] == 0)
 		prefill_decode_rows = thin_rounds ? wide_rows : 0u;
@@ -1275,6 +1295,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--session_pool_growth=", &session_pool_growth, 0,
 		  descriptor->context_most, 1, TAKEN_BY_SERVE },
+		{ "--session_host_copy=", &session_host_copy, 0, 1, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--session_pool_tokens=", &session_pool_tokens, 0, UINT32_MAX,
 		  1, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--tp_pipeline_timer_slack=", &tp_pipeline_timer_slack, 0, 1,
@@ -1346,6 +1368,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--prefill_thin_tail=", &prefill_thin_tail, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefix_reuse=", &prefix_reuse, 0, 1, 1, TAKEN_BY_SERVE },
+		{ "--prefix_reuse_tokens=", &prefix_reuse_tokens, 0,
+		  descriptor->context_most, 1, TAKEN_BY_SERVE },
 		{ "--prefix_reuse_exact=", &prefix_reuse_exact, 0,
 		  SERVER_PREFIX_COLD_PLAN, 1, TAKEN_BY_SERVE },
 		{ "--cache_scope=", &cache_scope, SERVER_CACHE_SESSION,
@@ -1363,6 +1387,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  descriptor->context_most, 1, TAKEN_BY_SERVE },
 		{ "--session_load_tokens=", &session_load_tokens, 1,
 		  descriptor->context_most, 1, TAKEN_BY_SERVE },
+		{ "--shared_prefix_tokens=", &shared_prefix_tokens, 0,
+		  descriptor->context_most, 1, TAKEN_BY_SERVE },
 		{ "--session_idle_save_seconds=", &session_idle_save_seconds, 1,
 		  SERVER_MOST_IDLE_SAVE_SECONDS, 1, TAKEN_BY_SERVE },
 		{ "--session_directory_mib=", &session_directory_mib, 1,
@@ -1371,6 +1397,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_SERVE },
 		{ "--queue_depth=", &queue_depth, 1, SERVER_MOST_WAITING, 1,
 		  TAKEN_BY_SERVE },
+		{ "--queue_overtakes=", &queue_overtakes, 0,
+		  SERVER_MOST_WAITING, 1, TAKEN_BY_SERVE },
 		{ "--user_queue_depth=", &user_queue_depth, 1,
 		  SERVER_MOST_WAITING, 1, TAKEN_BY_SERVE },
 		{ "--step_graphs=", &step_graphs, 0, 1, 1,

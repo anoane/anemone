@@ -20,6 +20,11 @@
  *     as tokens bring them, a UTF-8 sequence cut between two as well. json_walk_bytes is true while some text that
  *     begins with the bytes taken fits: no walk enters a value it cannot end. After false the walk is spent
  *     (json_walk_copy of an earlier one goes on). Work is bounded by the limits for each byte, whatever the schema.
+ *   - json_constraint_create_calls: an answer that is one block of tool calls (is_optional: or text, with the block at
+ *     its end or without), in the markup its model writes (model_prompt.h). Each call has a declared tool's name and
+ *     parameters that fit its schema: the required ones, a declared one once, a string as it is, any other value as
+ *     JSON. A tool that is not strict is held to the keywords read alone: one this reader does not know, or cannot read
+ *     beside others, allows more. A name that JSON writes with an escape is refused.
  *   - More than JSON_CONSTRAINT_MOST_PLACES places at once: those found last are dropped, so a valid text may be
  *     refused there and an invalid one is never let through.
  */
@@ -33,6 +38,7 @@
 #include "common/status.h"
 
 #define JSON_CONSTRAINT_MOST_SCHEMA_BYTES 65536u
+#define JSON_CONSTRAINT_MOST_TOOLS_BYTES 1048576u
 #define JSON_CONSTRAINT_MOST_SCHEMA_DEPTH \
 	32u /* objects and arrays of the schema's text */
 #define JSON_CONSTRAINT_MOST_PARTS \
@@ -48,6 +54,20 @@
 
 struct json_constraint;
 struct json_walk;
+struct model_call_markup;
+
+struct json_calls {
+	const char *tools; /* Chat's array, JSON */
+	size_t byte_count;
+	const char *
+		name; /* the one tool to call, its name as a JSON string; NULL: any of them */
+	size_t name_byte_count;
+	const struct model_call_markup
+		*markup; /* read as long as the constraint is */
+	bool is_single; /* one call, not one or more */
+	bool is_optional; /* text as it is may come before the calls, or alone */
+	bool is_reference; /* the calls begin as the reference reads them alone: with their line feeds */
+};
 
 struct json_constraint_refusal {
 	const char *code; /* schema_..., for the client; NULL: none */
@@ -63,6 +83,10 @@ MUST_CHECK result_status
 json_constraint_create(const char *schema, size_t length,
 		       struct json_constraint **constraint_out,
 		       struct json_constraint_refusal *refusal_out);
+/* The same for calls; refusal_out's places are the tools' array's. */
+MUST_CHECK result_status json_constraint_create_calls(
+	const struct json_calls *calls, struct json_constraint **constraint_out,
+	struct json_constraint_refusal *refusal_out);
 void json_constraint_destroy(struct json_constraint *constraint);
 
 /* A walk at the beginning of an answer; NULL when memory is short. */

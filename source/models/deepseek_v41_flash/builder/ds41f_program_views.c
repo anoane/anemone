@@ -230,7 +230,7 @@ void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
 		const uint64_t offset = planned->array_offset[array];
 		const enum ds41f_rows kind = ds41f_array_rows(
-			b->plan->chunk_attention_arrays,
+			b->plan->chunk_attention_arrays, b->plan->span_core,
 			(enum ds41f_array)array,
 			(enum ds41f_rows)ds41f_array_bytes[array].rows);
 		const uint64_t into =
@@ -257,6 +257,11 @@ void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 				array_rows * ds41f_array_bytes[array].row_bytes
 		};
 	}
+	/* the draft's copy by codes: its codes and scales alone (ds41f_plan.c) */
+	b->arrays[DS41F_ARRAY_DRAFT_EMBEDDING].byte_count =
+		b->plan->embedding_codes != 0 ?
+			DS41F_DRAFT_EMBEDDING_CODES_BYTES :
+			b->arrays[DS41F_ARRAY_DRAFT_EMBEDDING].byte_count;
 	if (view != 0) {
 		/* a half view lies behind the slabs' (VIEW_BYTES apart), the second behind the first's block and
 		 * rows */
@@ -437,7 +442,8 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 	if (b->vision_active) {
 		status = DS41F_THEN(ds41f_image_routing_kernels_prepare(
 			b->backend, opened, &b->image_routing));
-		if (card == 0) {
+		/* the cards that embed: card 0, or every rank of a TP split with images */
+		if (card == 0 || b->tp_description != NULL) {
 			status = DS41F_THEN(ds41f_vision_kernels_prepare(
 				b->backend, opened, arithmetic_class,
 				&b->vision));
@@ -473,10 +479,15 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 			stage == NULL ? 0u :
 					stage->description.dense_skinny_f32,
 			&b->dense));
-		/* dense_staged (ds41f_tp_stage.h): the staged wide form of both types */
+		/* dense_staged (ds41f_tp_stage.h, ds41f_plan.h): the staged wide form of both types */
 		status = DS41F_THEN(dense_linear_staged_kernels_prepare(
 			b->backend, opened, DS41F_MODULE_DENSE_LINEAR,
-			stage == NULL ? 0u : stage->description.dense_staged,
+			stage != NULL ? stage->description.dense_staged :
+			b->tp_description == NULL &&
+					arithmetic_class ==
+						ARITHMETIC_CLASS_SM_80 ?
+					b->plan->dense_staged :
+					0u,
 			&b->dense));
 		if (b->tensor_layer != NULL || b->draft_wide_kernels)
 			status = DS41F_THEN(

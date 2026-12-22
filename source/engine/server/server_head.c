@@ -98,16 +98,22 @@ static uint32_t head_refusal(const char *bytes, struct server_head *head,
 			   HTTP_VERSION_NOT_SUPPORTED :
 			   HTTP_BAD_REQUEST;
     }
+    /* Anthropic's clients add a query to Messages' path, ?beta=true: it names no resource of its own */
+    const char *const query =
+	    memchr(method_end + 1, '?', (size_t)(target_end - method_end - 1));
     for (uint32_t index = 0; index < sizeof(paths) / sizeof(paths[0]); index++) {
-        const size_t target_bytes = (size_t)(target_end - method_end - 1);
-	route = (index != CHAT_ROUTE_METRICS || metrics_enabled) &&
-				(index != CHAT_ROUTE_MESSAGES ||
-				 messages_enabled) &&
-				target_bytes == strlen(paths[index]) &&
-				memcmp(method_end + 1, paths[index],
-				       target_bytes) == 0 ?
-			index :
-			route;
+	    const char *const path_end =
+		    index == CHAT_ROUTE_MESSAGES && query != NULL ? query :
+								    target_end;
+	    const size_t target_bytes = (size_t)(path_end - method_end - 1);
+	    route = (index != CHAT_ROUTE_METRICS || metrics_enabled) &&
+				    (index != CHAT_ROUTE_MESSAGES ||
+				     messages_enabled) &&
+				    target_bytes == strlen(paths[index]) &&
+				    memcmp(method_end + 1, paths[index],
+					   target_bytes) == 0 ?
+			    index :
+			    route;
     }
     head->route = route;
     /* Every line's framing is checked, also after a refusal, so the protocol-error mark does not depend on
@@ -156,10 +162,7 @@ static uint32_t head_refusal(const char *bytes, struct server_head *head,
 		    /* framing only after the first refusal */
 	    } else if (too_many) {
 		    refusal = HTTP_FIELDS_TOO_LARGE;
-	    } else if (malformed ||
-		       (route == CHAT_ROUTE_MESSAGES &&
-			is_named(line, name_bytes, "anthropic-beta"))) {
-		    /* or a beta feature asked of Messages: none is offered */
+	    } else if (malformed) {
 		    refusal = HTTP_BAD_REQUEST;
 	    } else if (is_length) {
 		    head->body_byte_count =

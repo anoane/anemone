@@ -35,7 +35,10 @@ check_generated:
 	cmp $(VISION_TABLES)/ds41f_vision_gemm_splits.inc build/regeneration/ds41f_vision_gemm_splits.inc
 	cmp $(VISION_TABLES)/ds41f_vision_rope_corrections.inc build/regeneration/ds41f_vision_rope_corrections.inc
 
-python_tests:
+# The Messages contract's CPU servers: the generic fixture, then the first model's that has one.
+MESSAGES_FIXTURES := $(filter %/server_messages_test,$(TEST_PROGRAMS_debug)) \
+    $(firstword $(filter %_server_messages_test,$(TEST_PROGRAMS_debug)))
+python_tests: $(MESSAGES_FIXTURES)
 	$(PYTHON) tools/cli/axes_registry_test.py
 	$(PYTHON) tools/cli/generate_help_test.py
 	$(PYTHON) tools/golden_score_test.py
@@ -54,6 +57,7 @@ python_tests:
 	@mkdir -p build/storage_test
 	TMPDIR=$(abspath build/storage_test) ANEMONE_STORAGE_ENGINE=$(abspath $(BUILD)/release/anemone) \
 	    $(PYTHON) tools/storage/host_test.py
+	$(PYTHON) tools/serving/messages_contract_test.py $(MESSAGES_FIXTURES)
 # python_tests' FITQ_VECTORS: FITQ's conformance vectors folder (Morrowmake/fitq's vectors/, CC-BY-4.0, not in
 # the tree), read where it lies by fitq_file_test.py; unset, its vector test is skipped.
 

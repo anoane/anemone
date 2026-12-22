@@ -431,12 +431,13 @@ static void run_free(struct open_card_state *state, uint32_t index)
 	*run = (struct backing_run){ 0 };
 }
 
-/* Backs granules [first, first + count) with one new run of hold call, zeroed on the card's stream ahead of any later
- * work of the card (a static arena's state starts as zeros, as the model's arena initialisation leaves it); on a
- * refusal nothing of it is left. */
+/* Backs granules [first, first + count) with one new run of hold call, zeroed ahead of any later work of the card (a
+ * static arena's state starts as zeros, as the model's arena initialisation leaves it): on its stream, or with a decode
+ * lane (lane_open) on the lane's, whose few steps end soon, and the card's stream waits for it; no step queued before
+ * reads the new granules. On a refusal nothing of it is left. */
 MUST_CHECK static result_status run_back(struct open_card_state *state,
-					 uint64_t first, uint64_t count,
-					 uint64_t call)
+					 CUstream lane, uint64_t first,
+					 uint64_t count, uint64_t call)
 {
 	struct arena_backing *const backing = state->backing;
 	uint32_t index = 0;
@@ -471,11 +472,20 @@ MUST_CHECK static result_status run_back(struct open_card_state *state,
 		return STATUS_DEVICE_ERROR;
 	const bool is_mapped =
 		DRIVER_CALL(cuMemMap, address, byte_count, 0, handle, 0);
-	if (!is_mapped ||
-	    !DRIVER_CALL(cuMemSetAccess, address, byte_count, backing->access,
-			 backing->access_count) ||
-	    !DRIVER_CALL(cuMemsetD8Async, address, 0, byte_count,
-			 state->stream)) {
+	CUevent zeroed = NULL;
+	const bool is_zeroed =
+		is_mapped &&
+		DRIVER_CALL(cuMemSetAccess, address, byte_count,
+			    backing->access, backing->access_count) &&
+		DRIVER_CALL(cuMemsetD8Async, address, 0, byte_count,
+			    lane != NULL ? lane : state->stream) &&
+		(lane == NULL ||
+		 (DRIVER_CALL(cuEventCreate, &zeroed,
+			      CU_EVENT_DISABLE_TIMING) &&
+		  DRIVER_CALL(cuEventRecord, zeroed, lane) &&
+		  DRIVER_CALL(cuStreamWaitEvent, state->stream, zeroed, 0)));
+	(void)(zeroed == NULL || DRIVER_CALL(cuEventDestroy, zeroed));
+	if (!is_zeroed) {
 		(void)(!is_mapped ||
 		       DRIVER_CALL(cuMemUnmap, address, byte_count));
 		(void)DRIVER_CALL(cuMemRelease, handle);
@@ -802,6 +812,12 @@ MUST_CHECK static result_status arena_hold(struct device_card *card,
 		return status;
 	struct arena_backing *const backing = state->backing;
 	const uint64_t end = first + count, call = ++backing->calls;
+	/* the card's decode lane, if one is open (lane_open) */
+	const struct device_card *const lane_card =
+		state->is_lane ? NULL : &cards[LANE_INDEX(card - cards)];
+	const CUstream lane = lane_card != NULL && lane_card->state.is_open ?
+				      lane_card->state.stream :
+				      NULL;
 	for (uint64_t granule = first; granule < end && status == STATUS_OK;
 	     granule++)
 		status = backing->holds[granule] == MOST_GRANULE_HOLDS ?
@@ -812,9 +828,9 @@ MUST_CHECK static result_status arena_hold(struct device_card *card,
 		uint64_t past = granule;
 		while (past < end && backing->run_of[past] == 0)
 			past++;
-		status = past == granule ?
-				 STATUS_OK :
-				 run_back(state, granule, past - granule, call);
+		status = past == granule ? STATUS_OK :
+					   run_back(state, lane, granule,
+						    past - granule, call);
 		granule = past == granule ? granule + 1u : past;
 	}
 	for (uint32_t index = 0;
@@ -849,7 +865,10 @@ MUST_CHECK static result_status arena_drop(struct device_card *card,
 	for (uint64_t granule = first; granule < end && status == STATUS_OK;
 	     granule++)
 		backing->holds[granule]--;
-	/* each run the range touches that no hold keeps any more, given back once the card's work is done */
+	/* each run the range touches that no hold keeps any more, given back once the card's work is done; a run
+	 * one held granule keeps stays backed whole, so a card's used memory can lie a few granules above the holds'
+	 * count (mem8, 21 Dec 2026, K3 with four paused and resumed sessions: one step of 8 MiB a card that comes and
+	 * goes with the rounds while the pool's own count stays the same, as on v0.0.15: no leak) */
 	bool is_idle = false;
 	for (uint64_t granule = first; granule < end && status == STATUS_OK;) {
 		const uint32_t run_of = backing->run_of[granule];
@@ -1420,16 +1439,15 @@ MUST_CHECK static result_status lane_open(struct device_card *card,
 	lane->description = card->description;
 	lane->launch_limits = card->launch_limits;
 	lane->digest_most_blocks = card->digest_most_blocks;
+	/* modules of its own, loaded as its programs name their kernels: a module's globals (the FITQ operands' spread
+	 * barrier, the glue's tickets) serve one call at a time, so the two queues never share them */
 	struct open_card_state *const own = &lane->state;
 	*own = (struct open_card_state){
 		.arena_address = state->arena_address,
 		.arena_byte_count = state->arena_byte_count,
 		.digest_function = state->digest_function,
-		.module_count = state->module_count,
-		.shared_module_count = state->module_count,
 		.is_lane = true
 	};
-	memcpy(own->modules, state->modules, sizeof(own->modules));
 	int least = 0, greatest = 0;
 	bool is_obtained =
 		DRIVER_CALL(cuMemAlloc, &own->sum_address, sizeof(uint64_t)) &&

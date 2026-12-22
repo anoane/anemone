@@ -44,8 +44,10 @@ struct model_tensor_request {
 	bool elastic_sessions;
 	uint32_t elastic_floor_tokens;
 	uint64_t elastic_first_kept_bytes;
-	/* --step_graphs=1: an elastic fit keeps the model's measured step graphs too, which take the pool's budget
-	 * where a static fit's run eager */
+	/* The plan without the images the model's options ask for: what a start with images compares its fit with */
+	bool without_images;
+	/* --step_graphs=1: the fit keeps the model's measured step graphs too, which take an elastic pool's budget
+	 * (a model may leave a static fit's to run eager where they find no room) */
 	bool step_graphs;
 	const struct program_limits *limits;
 	uint64_t kept_free_bytes;
@@ -79,13 +81,18 @@ struct model_tensor_load_request {
 };
 
 /* What the engine reads of a tensor model: its host arena and each pack extent's offset in it (NULL until it is
- * loaded), the arena's bytes, the identity of its recipe (a snapshot's salt) and its TP groups' members */
+ * loaded), the arena's bytes, the identity of its recipe (a snapshot's salt) and its TP groups' members. image_card is
+ * the card of the split whose plan without images leaves the most free, image_card_free_bytes what this plan leaves
+ * there before the step graphs, and takes_images whether this plan holds the images' encoder on it. */
 struct model_tensor_facts {
 	const void *host_arena;
 	const uint64_t *host_offsets;
 	uint64_t host_bytes;
 	uint64_t recipe_identity;
 	uint32_t group_members;
+	bool takes_images;
+	uint32_t image_card;
+	uint64_t image_card_free_bytes;
 };
 
 #define MODEL_TENSOR_PROGRAMS_MOST_BYTES \
@@ -135,6 +142,15 @@ struct model_tensor_operations {
 		enum program_kind kind, uint32_t row_count, uint32_t verifiers,
 		struct execution_program **program_out,
 		struct step_companion_program *companions_out);
+	/* The image variant of program_prepare's program of kind and row_count, for a split planned with images: the
+	 * same segments and companions, its launches reading the steps' image rows; UNSUPPORTED for a BATCH one */
+	MUST_CHECK result_status (*image_program_prepare)(
+		const struct model_tensor_programs *programs,
+		const struct backend_operations *backend,
+		struct device_card *const *cards,
+		const struct card_description_record *descriptions,
+		enum program_kind kind, uint32_t row_count,
+		struct execution_program **image_out);
 };
 
 #endif

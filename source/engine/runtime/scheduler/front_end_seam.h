@@ -119,7 +119,9 @@ struct generation_command_record {
 	uint32_t sampler_top_k; /* 0: unchanged sampler; else highest-logit k before nucleus */
 	uint32_t reasoning_budget; /* 0: no forced reasoning policy; else includes the closing control token */
 	uint32_t reasoning_end_token; /* actual tokenizer control ID, never inferred from output text */
-	uint32_t control_reserved_zero;
+	uint32_t whole_prompt_count; /* 0; else the tokens of the prompt whose first tokens, all of them front rows
+				      * ending at a chunk's end (engine_shared_front), this command runs in that
+				      * prompt's own steps: nothing kept, nothing generated, no images */
 	const struct chat_images *
 		images; /* immutable request-owned pixels; borrowed until final TAKEN */
 	const struct text_tokenizer *
@@ -208,6 +210,7 @@ struct session_state {
 	uint32_t reach_count;
 	uint32_t decoder_from;
 	uint32_t checkpoint_count; /* 0: none; else a kept-granule boundary before the prompt's last row */
+	uint32_t thin_count; /* its first tokens whose rows all ran in a thin step's forms (engine_thin_prefix) */
 	uint64_t generation; /* changes on each accepted mutating admission; never a request tag */
 	struct session_clone_metrics
 		clone; /* last clone, cleared on a later mutating admission */
@@ -378,9 +381,10 @@ struct engine_description_record {
 	 * last ones cost the sampling card more than they bring. No BATCH; drafts only */
 	uint32_t draft_sampled_block;
 	/* A lone live session's round in up to so many steps that follow each other down the pipeline (draft_policy.h
-	 * draft_round_cut; DRAFT_ROUND_STEPS at most), each of two decoding sessions' in up to two: a refused draft
-	 * ends the round with the step that holds it, and the steps behind that one are void. 0 and 1: one step. The
-	 * rate objective's, with a pipeline; drafts only */
+	 * draft_round_cut; DRAFT_ROUND_STEPS at most); with two sessions or more one step each (two decoders' cut
+	 * rounds lost 3 % on PP5: 224.7 -> 218.0 tok/s, 20 Dec 2026). A refused draft ends the round with the step
+	 * that holds it, and the steps behind that one are void. 0 and 1: one step. The rate objective's, with a
+	 * pipeline; drafts only */
 	uint32_t draft_round_steps;
 	/* 1: the BATCH step plan cuts its list of drafts (most probable first) only between drafts of unequal reach,
 	 * so drafts of equal reach (identical commands' at the same place) are verified all or none and identical
@@ -390,6 +394,9 @@ struct engine_description_record {
 	 * boundaries. Zero means unknown/unqualified and cannot authorize cross-session slot copies. This capability
 	 * is not a user knob and does not select a prefix policy, numerical form or scheduling behavior. */
 	uint32_t prefix_cold_plan_qualified;
+	/* The same kind of assertion: a thin or BATCH step's row has the same bits beside any others (0: unknown, and
+	 * engine_thin_prefix gives none). */
+	uint32_t prefix_thin_qualified;
 	/* 1: emit end-token draws and continue to the token/context limit. Non-speculative THIN only. */
 	uint32_t ignore_eos;
 	/* With the elastic session pool: a command reserves its prompt and so many tokens, and its reserve moves on by
@@ -460,6 +467,27 @@ engine_describe(const struct inference_engine *engine,
 MUST_CHECK result_status engine_prefix_boundary(
 	const struct inference_engine *engine, uint32_t prompt_tokens,
 	uint32_t maximum, uint32_t decoder_from, uint32_t *boundary_out);
+/* The most first tokens, at most maximum, that a generating text prompt of prompt_tokens may keep and still draw its
+ * first token from its cold read's bits, for a prompt whose cold read runs in a thin step's forms alone: THIN and
+ * BATCH steps, and the thin-tail programs (fewer rows than STEP_WIDE_LEAST_ROWS). In such a form a row's layers and
+ * cache entries follow its token, its place and the rows before it alone, not the step's other rows
+ * (prefix_thin_qualified), so tokens a slot read in these forms too (session_state's thin_count) hold the cold read's
+ * bits. The target head alone has another form for a step of one row, so the last row of a prompt runs alone in both
+ * reads or in neither; the answer's later tokens take the form their drafts give them. 0: none (a recipe not
+ * qualified, a prompt that begins with a chunk or with front rows, prefix-stable prefill, or maximum >=
+ * prompt_tokens). Reads immutable prepared sizes only; no card work. */
+uint32_t engine_thin_prefix(const struct inference_engine *engine,
+			    uint32_t prompt_tokens, uint32_t maximum);
+/* The most first tokens, at most maximum, that two cold text prompts of these lengths run in the same steps: wide steps
+ * of front rows alone, the same chunks at the same positions, ending at a chunk's end and a whole cone and its margin
+ * before the shorter prompt's end. A prompt that goes on from there runs the steps of its whole cold run. 0: none (no
+ * front steps, or prefix-stable prefill). Reads immutable prepared sizes only; no card work. */
+/* The term a serve's prompt chunks of their own (prefill_prompt_chunks) fold into its session snapshots' identity
+ * (engine_create); 0 at 0. No card work. */
+uint64_t engine_prompt_chunks_identity(uint32_t prefill_prompt_chunks);
+uint32_t engine_shared_front(const struct inference_engine *engine,
+			     uint32_t prompt_tokens, uint32_t other_tokens,
+			     uint32_t maximum);
 MUST_CHECK result_status
 engine_submit(struct inference_engine *engine,
 	      const struct generation_command_record *command);

@@ -214,9 +214,11 @@ uint64_t ds41f_take(uint64_t *next, uint64_t byte_count)
 /* The bytes of an array (ds41f_tensors.h) on a card of those holders: its kind of rows, but those sized apart. A chunk
  * of one slab runs no wide select and needs no views: their arrays take none. */
 static uint64_t array_bytes_of(const struct program_limits *limits,
-			       bool chunk_attention_arrays, uint32_t array,
-			       uint64_t index_entries, uint64_t engram_tables,
-			       uint32_t holders, bool reads_candidates)
+			       bool chunk_attention_arrays, bool span_core,
+			       bool embedding_codes, uint32_t array,
+			       uint64_t index_entries, uint64_t span_entries,
+			       uint64_t engram_tables, uint32_t holders,
+			       bool reads_candidates)
 {
 	const struct array_rule *const rule = &array_rules[array];
 	const uint64_t rows = limits->row_capacity,
@@ -226,7 +228,7 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 	const uint64_t wide_jobs =
 		(uint64_t)ROUTER_WIDE_JOBS(limits->row_capacity);
 	const enum ds41f_rows kind = ds41f_array_rows(
-		chunk_attention_arrays, (enum ds41f_array)array,
+		chunk_attention_arrays, span_core, (enum ds41f_array)array,
 		(enum ds41f_rows)rule->rows);
 	const uint64_t kind_rows =
 		kind == DS41F_ROWS_DRAFT ?
@@ -247,6 +249,9 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 	case DS41F_ARRAY_SESSIONS:
 		return ds41f_product(limits->session_capacity,
 				     STEP_SESSION_BYTES);
+	case DS41F_ARRAY_DRAFT_EMBEDDING:
+		return embedding_codes ? DS41F_DRAFT_EMBEDDING_CODES_BYTES :
+					 rowed;
 	case DS41F_ARRAY_INDEX_SCORES:
 		/* Candidate readers scan a fixed score extent even when their source keys have a shorter context. */
 		if ((DS41F_OFFICIAL_REFERENCE(*limits) != 0 ||
@@ -255,12 +260,21 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 			index_entries = DS41F_CONTEXT_WITHOUT_CANDIDATES;
 		/* Each prepared index description names its score payload. Split selection uses the annex immediately
          * after that payload; smaller layers may reuse the unused tail of this largest score allocation. Slabs,
-         * layers and ordinary/candidate stages run serially on a card, so one annex suffices. */
-		return slab_rows *
-		       (index_entries * DS41F_BF16 +
-			(index_entries >= DS41F_INDEX_SPLIT_MIN_ENTRIES ?
-				 DS41F_INDEX_SPLIT_ROW_BYTES :
-				 0u));
+         * layers and ordinary/candidate stages run serially on a card, so one annex suffices. span_core: at
+         * least a span's rows of the card's pooled index layers (span_entries; 0: it has none). */
+		{
+			const uint64_t slab_bytes =
+				slab_rows *
+				ds41f_index_score_row_bytes(index_entries);
+			const uint64_t span_bytes =
+				span_core && is_wide && span_entries != 0 ?
+					ds41f_span_rows(limits->row_capacity) *
+						ds41f_index_score_row_bytes(
+							span_entries) :
+					0;
+			return span_bytes > slab_bytes ? span_bytes :
+							 slab_bytes;
+		}
 	case DS41F_ARRAY_ENGRAM_ROWS:
 		return engram_tables * rows * DS41F_ENGRAM_ROWS_PER_TOKEN *
 		       ENGRAM_ROW_BYTES;
@@ -305,7 +319,7 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 		ds41f_product(card->slot_count, plan->slot_byte_count);
 	uint64_t next = ds41f_sum(card->state_offset, card->slots_byte_count);
 	uint64_t sources_read = 0, sources_scored = 0, groups_read = 0,
-		 index_entries = 0, engram_tables = 0;
+		 index_entries = 0, span_entries = 0, engram_tables = 0;
 	for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++) {
 		const uint64_t on_card = card->layers & DS41F_BIT(layer);
 		const uint64_t attention_on_card = attention_layers & on_card;
@@ -331,6 +345,11 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 					plan->key_session_bytes[source] /
 						DS41F_KEY_BYTES :
 					index_entries;
+			span_entries = (DS41F_POOLED_LAYERS >> source & 1u) !=
+						       0 ?
+					       plan->key_session_bytes[source] /
+						       DS41F_KEY_BYTES :
+					       span_entries;
 		}
 		engram_tables += (on_card & DS41F_ENGRAM_LAYERS) != 0 ? 1u : 0u;
 		card->expert_table_offset[layer] =
@@ -340,14 +359,19 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 	}
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
 		const uint64_t bytes = array_bytes_of(
-			&plan->limits, plan->chunk_attention_arrays, array,
-			index_entries, engram_tables, card->holders,
+			&plan->limits, plan->chunk_attention_arrays,
+			plan->span_core, plan->embedding_codes != 0, array,
+			index_entries, span_entries, engram_tables,
+			card->holders,
 			(card->layers & DS41F_CANDIDATE_READERS) != 0);
-		card->array_offset[array] = ds41f_take(
-			&next, (card->holders &
-				DS41F_BIT(array_rules[array].holder)) != 0 ?
-				       bytes :
-				       0);
+		const bool holds = (card->holders &
+				    DS41F_BIT(array_rules[array].holder)) != 0;
+		card->array_offset[array] =
+			ds41f_take(&next, holds ? bytes : 0);
+		card->index_scores_byte_count =
+			array == DS41F_ARRAY_INDEX_SCORES && holds ?
+				bytes :
+				card->index_scores_byte_count;
 		card->image_byte_count =
 			array == DS41F_ARRAY_FREQUENCIES && card->layers != 0 ?
 				next - ds41f_image_offset_of(card) :
@@ -1084,6 +1108,14 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 		plan->sampler_top_k_single =
 			ds41f_sampler_top_k_single != 0 ? 1u : 0u;
 		plan->draft_codes = ds41f_draft_quantized_head;
+		plan->embedding_codes =
+			ds41f_official_reference == 0 ?
+				ds41f_draft_quantized_embedding :
+				0u;
+		plan->span_core = ds41f_span_core != 0 &&
+				  ds41f_official_reference == 0;
+		plan->dense_staged =
+			ds41f_official_reference == 0 ? ds41f_dense_staged : 0u;
 		/* PP5's defaults, which these recipes go without: the reference is a serial route of its own head, and
 		 * the head offload's flights share the CMP cards' head areas */
 		const bool plain_head = ds41f_official_reference == 0 &&

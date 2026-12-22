@@ -1,6 +1,64 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.16-beta
+
+The v0.0.16-beta release executable, built from source `e982ee3a49444838e4bc42684dbe67f5397012fb`, has SHA256:
+
+```text
+10895067119666726bfa98314f961737816cf7945715db6292c6c9e700217283
+```
+
+`make check` ran on 21 and 22 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU). At source `e982ee3a`: 209
+native host programs in each of the four builds (v0.0.15-beta's 208) and 18 python test programs passed; the lints and
+clang-tidy named bare numbers, a pointer conversion and a private header in two test programs. At `3c745a14`, which
+corrects them and adds the 400 answers to docs/USAGE.md, the lints, 1,005 header compilations (1,002), cppcheck and
+clang-tidy (0 findings), the second model's build, the audit of 133 CUDA modules (133) and the changed programs (2 of 2,
+in each of the four builds) passed. A clean `make release` of an export of the release source gave the SHA256 above; the
+published tree's code is the release source's (only documentation and those two test programs differ). The
+server-profile parser check with the release executable: 7 of 7.
+
+GPU evidence, checkpoint 1214, original weights on PP5 and the two published maps on TP4_FITQ (20-22 December 2026). The
+gates of the release executable itself:
+- **PP5's logits** (equal): golden 54 equal to v0.0.15-beta's in every bit (54 cases, 7,969 positions), and 16 long
+  prompts of 1,025 to 53,865 tokens equal in every bit to v0.0.15-beta's release executable, both at the defaults.
+- **TP4_FITQ's logits** (equal): golden 54 on both maps as v0.0.15-beta's at the same settings (KL 0.014794 on the
+  hybrid map, 0.016784 on K3, 7,969 positions), on K3 also at 1M with `--tp_index_share`.
+- **TP4_FITQ's start with 8 rows or fewer** (`--wide_rows=0 --session_slots=1`): at 1M on K3, 8 of 8 answered.
+- **PP5's 1M gates**, original weights, 6 sessions of 1M with layout L4 (`--focus=decode`'s), v0.0.15-beta's release
+  executable in brackets in the same lease: ready in 55 s; a prompt of 1,046,528 tokens, first token after 260.7 (286.3)
+  s, then 105.5 (90.3) tok/s; Fraser T=0 at 512K, 10 nonces, 200.0 (186.0) tok/s in the median; one decoder beside a
+  cold 54K prompt at the default start, 68.9; 4,064 (71.9; 3,683) tok/s (the decoder; the prompt). T=0 and seeded T=1
+  texts equal v0.0.15-beta's, 8 of 8 each (4 of 4 at four streams), and so do the 1M prompt's T=0 text and Fraser's
+  fixed-nonce T=0 text.
+- **Four 1M prompts at once on PP5**, original weights, the release executable alone, without an error: prefill
+  together; decode in all, 4,030; 141.8 (3,659; 134.5 in v0.0.15-beta's release check, 20 December) tok/s.
+- **Speed:** the README's tables ran on the release executable.
+
+The evidence of the development executables, whose changes are all in the release's source:
+- **TP4_FITQ's short prompts sent again:** 400 of 400 T=0 answers have the text of a serve with `--prefix_reuse=0`: both
+  maps, prompts of 24 to 66 tokens and one of 58,715, behind long, short and longer requests, at 1M with one slot and
+  with two and at 64K with eight. At 64K (BATCH) every logit is bit-equal; at 1M those that differ were drawn in the
+  target head's other form (a step of one row, or beside drafts), at most 2.25 millionths of their size apart.
+- **The second release candidate** (the release's source without the short prompts' rule): BATCH steps against thin
+  steps on K3, 8 short prompts, texts equal, every logit within 2.09e-6 of its size.
+- **The first release candidate** (the release's source without the review's fixes and that rule): PP5's golden 54 and
+  the 16 long prompts equal to v0.0.15-beta's in every bit; TP4_FITQ's golden 54 and long54even equal to v0.0.15-beta's
+  in every bit on both maps (long54even: 6,853 positions, KL 0.040059 hybrid and 0.047032 K3); BATCH with the experts
+  rotated by layer against thin steps at 64K: 24 of 24 texts equal on each map, every logit within 3.26e-6 (hybrid) and
+  2.00e-6 (K3) of its size. PP5's new defaults at 6 sessions of 1M against v0.0.15-beta's values, every text the same: a
+  cold 54K prompt's first token 11.39 s (12.41 with `--span_core=0 --dense_staged=0`), MIA at one stream 174.1 tok/s and
+  48 prompts at six streams 364.0 tok/s in all (160.4 and 343.7 with `--draft_round_steps=1
+  --draft_quantized_embedding=0 --draft_quantized_head=0`).
+- **Serving:** held calls, 204 forced answers on PP5 and TP4_FITQ K3, none misfit; the Messages API with Claude Code, 3
+  of 3 client tasks; shared beginnings on PP5 and K3, texts equal with and without; `--queue_overtakes` and
+  `--prefix_reuse_tokens` on K3 (a 58,715-token prompt's cold text after either request); PP5's repeats at
+  `--prefix_reuse_tokens=0` and 64, 15 pairs of texts equal; Engram's step reads from disk on K3, texts equal.
+- **The review's fixes:** each with host tests that fail without it.
+
+Not run on a card: the review's serving, held-call and host-copy fixes beyond their host tests and the serving runs
+above; `--session_host_copy` beside `--tp_pipeline_overlap=1`; PP5_A4NX's new defaults (no 1214 map exists).
+
 ## v0.0.15-beta
 
 The v0.0.15-beta release executable, built from source `9806971d17e8cf96a94d101b3e4658ac93dd3ce1`, has SHA256:

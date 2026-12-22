@@ -1176,7 +1176,7 @@ vision_step_merge(struct ds41f_vision_arguments arguments, unsigned char *arena)
 			    span.token_count) {
 			const uint64_t embedding_row =
 				(uint64_t)value.session_slot *
-					DS41F_VISION_SESSION_ROWS +
+					arguments.grid_height +
 				span.embedding_row + (uint32_t)value.position -
 				span.token_begin;
 			((uint16_t *)(arena +

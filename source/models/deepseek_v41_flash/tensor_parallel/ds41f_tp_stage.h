@@ -43,6 +43,7 @@
 #define DS41F_TP_STAGE_H
 
 #include "ds41f_tp_layer.h"
+#include "engine/library/rings/exact_ring_records.h"
 #include "engine/formats/exl3/exl3_format.h"
 
 #define DS41F_TP4_ATTENTION_SECOND_FIRST 8u
@@ -110,17 +111,19 @@
 #define DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW (256ull << 10u)
 #define DS41F_TP_BATCH_GRAPH_BYTES(row_capacity) \
 	((uint64_t)(row_capacity) * DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW)
-/* An elastic fit's thin step graphs on a card (--session_pool=elastic, --step_graphs=1; ds41f_tp_model.c): the
- * pool's budget is what the graphs leave, so the fit keeps them. They grow with the rows, a little with the sessions,
- * and with the context (a scan's scores fill DS41F_INDEX_SPAN_BYTES in fewer rows, so a chunk takes more scan
- * launches), not with the experts' rotation (the same launches). The most a TP4_FITQ thin serve's "step graphs: card
- * free MiB" line took on a card (13-20 Dec 2026), and the bytes kept for it:
+/* A thin fit's step graphs on a card (--step_graphs=1; ds41f_tp_model.c), elastic (--session_pool=elastic: the pool's
+ * budget is what the graphs leave) or static (else the last graphs find no room and run eager), so the fit keeps them.
+ * They grow with the rows, a little with the sessions, and with the context (a scan's scores fill
+ * DS41F_INDEX_SPAN_BYTES in fewer rows, so a chunk takes more scan launches), not with the experts' rotation (the
+ * same launches). The most a TP4_FITQ thin serve's "step graphs: card free MiB" line took on a card (13-20 Dec 2026),
+ * and the bytes kept for it:
  *   512 rows: 130 MiB at 256K of context, 152 at 1M                               320 KiB a row, 160 MiB
  *   1,024 rows: 268 at 128K                                                       320 KiB a row, 320 MiB
- *   1,024 rows above 256K: 314 at 1M (2 sessions, rotation 0), 340 (4 and 11,
- *     rotation 2); rotation 3 not measured                                        360 KiB a row, 360 MiB
+ *   1,024 rows above 256K, at 1M: 314 (2 sessions, rotation 0), 310 (2,
+ *     rotation 3), 340 (4 and 11, rotation 2)                                     360 KiB a row, 360 MiB
  *   2,048 rows: 804 at 256K (5 sessions)                                          404 KiB a row, 808 MiB
- *   2,048 rows above 256K: 940 at 1M (4 sessions)                                 472 KiB a row, 944 MiB
+ *   2,048 rows above 256K: 940 at 1M (4 sessions); 824 to 828 at 512K (3
+ *     sessions, K3, card 0 full at 560)                                           472 KiB a row, 944 MiB
  * TP4_EXL3 thin takes the same until measured */
 #define DS41F_TP_THIN_GRAPH_FEW_ROWS 512u
 #define DS41F_TP_THIN_GRAPH_SOME_ROWS 1024u
@@ -142,14 +145,36 @@ static inline uint64_t ds41f_tp_thin_graph_bytes(uint64_t row_capacity,
 			DS41F_TP_THIN_GRAPH_ROW_BYTES);
 }
 
+/* A static thin fit's free memory beside its step graphs' room, within the backend's reserve (whose modules took 13
+ * MiB of it before the graphs: 2 x 1M, hybrid 1214 map, 20 Dec 2026) */
+#define DS41F_TP_STATIC_GRAPH_FLOOR_BYTES (64ull << 20u)
+/* What a TP plan keeps of a card's free memory besides the kept-free memory (ds41f_tp_model.c): the backend's reserve
+ * and BATCH's step graphs; an elastic fit's thin step graphs beside the reserve (the pool takes the rest); a static
+ * fit's (TP4_FITQ's, or one with images) in the reserve with floor_bytes beside them: TP4_FITQ's
+ * DS41F_TP_STATIC_GRAPH_FLOOR_BYTES, where the last graphs otherwise found no room and ran eager (3 x 512K on K3:
+ * card 0 at 10 MiB, 20 Dec 2026); with images alone none */
+static inline uint64_t ds41f_tp_reserved_bytes(uint64_t backend_bytes,
+					       uint64_t batch_graph_bytes,
+					       uint64_t thin_graph_bytes,
+					       uint64_t floor_bytes,
+					       bool elastic)
+{
+	const uint64_t beside = thin_graph_bytes + floor_bytes;
+	return batch_graph_bytes != 0u ? backend_bytes + batch_graph_bytes :
+	       elastic || thin_graph_bytes == 0u ?
+					 backend_bytes + thin_graph_bytes :
+	       beside > backend_bytes ? beside :
+					backend_bytes;
+}
+
 /* Whole source/index groups stay together. The unsharded native tail owns later layers. */
 static inline uint32_t ds41f_tp4_attention_owner(uint32_t layer)
 {
 	return layer < DS41F_TP4_ATTENTION_SECOND_FIRST ? 0u :
-	       layer < DS41F_TP4_ATTENTION_THIRD_FIRST  ? 1u :
+	       layer < DS41F_TP4_ATTENTION_THIRD_FIRST	? 1u :
 	       layer < DS41F_TP4_ATTENTION_FOURTH_FIRST ? DS41F_TP2_RANKS :
-	       layer < DS41F_TP4_ATTENTION_PREFIX_END	  ? DS41F_TP4_RANKS - 1u :
-						    DS41F_TP4_RANKS;
+	       layer < DS41F_TP4_ATTENTION_PREFIX_END	? DS41F_TP4_RANKS - 1u :
+							  DS41F_TP4_RANKS;
 }
 
 struct ds41f_tp2_stage_description {
@@ -278,6 +303,10 @@ struct ds41f_tp2_stage_description {
 	   the batched draft of every verifier, its slabs' sums by the ring, its own round table and batched draft
 	   area */
 	bool draft_layers;
+	/* default off, exl3_all_targets with replicated embedding, no batch: images (ds41f_tp_vision.h); the encoder's
+	   rank holds the tower too */
+	bool images;
+	bool image_encoder;
 	/* a decode lane's stage (ds41f_tp2_stage_lane_create): its sites share one channel as a wide stage's do */
 	bool lane;
 	bool batch; /* default off, exl3_all_targets or original_batch: BATCH programs and slab result areas */
@@ -443,6 +472,10 @@ struct ds41f_tp2_stage_description {
 	 * neither), and a shared channel's region has one slot for both parities and, for the BF16 wire, BF16 inboxes
 	 * (ordered_push.h). Off: each its own, the regions two slots of FP32 inboxes */
 	bool compact_scratch;
+	/* --tp_index_share, four ranks (default on TP4_FITQ): a thin step's scans of the layers that score every
+	 * entry (2, 8, 14, 20) and their selections two rows a rank, the selections (and layer 20's candidates)
+	 * gathered by the lossless ring: the same bits. Off: every rank scans every row */
+	bool index_share;
 	/* with tail_rows (--prefill_tail_sets): a tail program's trunk products take one _64-form launch over all its
 	 * 64-row groups (row sets: kernel_trunk_mma.cu; each group a one-group launch's bits) and one reduce over all
 	 * its rows, their partials in trunk_mma_set_partials; off: a launch (and a reduce) a group */
@@ -541,6 +574,16 @@ static inline uint64_t ds41f_ring_bank_start(uint64_t bank_bytes,
 	       row_bytes * (rows - 1u) * rows / DS41F_RING_BANK_HALVING;
 }
 
+/* index_share: the lossless ring's bank of rows of row_bytes, DS41F_INDEX_SHARE_ROWS a rank */
+static inline uint64_t ds41f_index_share_bank_bytes(uint64_t row_bytes)
+{
+	return (EXACT_RING_METADATA_BYTES +
+		DS41F_INDEX_SHARE_ROWS * row_bytes / EXACT_RING_PACK_BYTES *
+			EXACT_RING_EPOCH_HOPS * EXACT_RING_PACKET_BYTES +
+		DS41F_ARRAY_ALIGNMENT_BYTES - 1u) /
+	       DS41F_ARRAY_ALIGNMENT_BYTES * DS41F_ARRAY_ALIGNMENT_BYTES;
+}
+
 struct ds41f_tp2_stage_plan {
 	struct ds41f_tp2_stage_description description;
 	struct ds41f_plan *model;
@@ -554,6 +597,8 @@ struct ds41f_tp2_stage_plan {
 	 * none) */
 	struct linear_range index_scores;
 	uint32_t index_rows;
+	struct linear_range
+		index_share_banks; /* index_share: the selections' ring bank, the candidates' (or none) */
 	/* head_shards: the sampler's exchange area, its peer table (the four ranks' areas), its settings copy
 	   (sampler_shard_records.h); the result card the table of the four ranks' copies, for its settings push */
 	struct linear_range sampler_exchange, sampler_peers, sampler_settings,

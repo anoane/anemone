@@ -619,20 +619,20 @@ result_status ds41f_vision_merge_prepare(
 result_status ds41f_vision_step_merge_prepare(
 	struct linear_range embeddings, struct linear_range metadata,
 	struct linear_range step, struct linear_range output, uint32_t rows,
-	uint32_t sessions, uint64_t arena_byte_count,
+	uint32_t sessions, uint32_t session_rows, uint64_t arena_byte_count,
 	const struct ds41f_vision_kernels *kernels,
 	struct kernel_launch *launch_out)
 {
 	const uint32_t width = DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH;
 	const uint32_t copies = DS41F_VISION_MAXIMUM_COPIES;
-	const uint64_t embedding_bytes = (uint64_t)sessions *
-					 DS41F_VISION_SESSION_ROWS * width *
-					 DS41F_VISION_BFLOAT16_BYTES;
+	const uint64_t embedding_bytes = (uint64_t)sessions * session_rows *
+					 width * DS41F_VISION_BFLOAT16_BYTES;
 	const uint64_t output_bytes =
 		(uint64_t)rows * copies * width * DS41F_VISION_BFLOAT16_BYTES;
 	const uint64_t step_bytes =
 		STEP_BLOCK_BYTES_VALUE + (uint64_t)rows * STEP_ROW_BYTES_VALUE;
 	if (kernels == NULL || launch_out == NULL || sessions == 0 ||
+	    session_rows == 0 || session_rows > DS41F_VISION_SESSION_ROWS ||
 	    rows == 0 || rows > STEP_WIDE_MOST_ROWS ||
 	    kernels->operations[DS41F_VISION_STEP_MERGE] == BACKEND_NO_KERNEL ||
 	    !range_valid(embeddings, embedding_bytes, arena_byte_count,
@@ -655,6 +655,7 @@ result_status ds41f_vision_step_merge_prepare(
 			    output, rows, width, width * copies);
 	record.auxiliary_offset = step.byte_offset;
 	record.copies = copies;
+	record.grid_height = session_rows;
 	uint32_t count = 0;
 	pass_add(launch_out, &count, kernels, DS41F_VISION_STEP_MERGE, record);
 	return STATUS_OK;

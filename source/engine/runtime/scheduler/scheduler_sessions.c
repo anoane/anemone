@@ -119,6 +119,7 @@ static void clone_advanced(struct inference_engine *engine,
 		committed && command->source_kind == SESSION_CLONE_CHECKPOINT ?
 			command->token_count :
 			0u;
+	target->thin_count = 0; /* no thin rows are counted on a copy */
 	target->statistics = (struct draft_statistics){ 0 };
 	/* This is the cancellation linearization point. A later cancel observes a completed command. */
 	target->phase = SLOT_FINAL_QUEUED;
@@ -228,6 +229,7 @@ void engine_session_advanced(struct inference_engine *engine,
 		engine->slots[command->session_slot].reach_count =
 			status == OK ? command->reach_count : 0;
 		engine->slots[command->session_slot].checkpoint_count = 0;
+		engine->slots[command->session_slot].thin_count = 0;
 	}
 	(void)pthread_mutex_unlock(&engine->lock);
 	const uint32_t held = is_save	   ? kept.token_count :
@@ -449,6 +451,7 @@ result_status engine_session_state(struct inference_engine *engine,
 			.reach_count = slot->reach_count,
 			.decoder_from = slot->decoder_from,
 			.checkpoint_count = slot->checkpoint_count,
+			.thin_count = slot->thin_count,
 			.generation = engine->slot_generations[session_slot],
 			.clone = engine->clone_metrics[session_slot]
 		};

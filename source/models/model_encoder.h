@@ -36,9 +36,9 @@ struct model_image_session {
 };
 
 /* The encoder of a plan: whether it has one, its sessions' device records (slot s at session_offset + s *
- * session_bytes), its patches' device area and an image's patch bytes at most (the staging), the launches an advance
- * runs at most, the plan's context limit and sessions, and the window a session's embeddings hold: embedding_rows
- * rows (an image's token_count rows, back to back) of at most resident_most images */
+ * session_bytes, on card 0), its patches' device area and an image's patch bytes at most (the staging), the launches
+ * an advance runs at most, the plan's context limit and sessions, and the window a session's embeddings hold:
+ * embedding_rows rows (an image's token_count rows, back to back) of at most resident_most images */
 struct model_encoder_description {
 	bool enabled;
 	uint64_t session_offset;
@@ -47,6 +47,15 @@ struct model_encoder_description {
 	uint32_t quantum;
 	uint32_t context_token_limit, session_capacity;
 	uint32_t embedding_rows, resident_most;
+	uint32_t encoder_card; /* the launches' and the patches' card */
+	/* rank_count cards (0: the launches write the sessions' rows, card 0's, themselves): an image's rows, of
+	 * row_bytes each and image_rows_most at most, lie at image_rows_offset on encoder_card, and the driver carries
+	 * them to every one of those cards, its slots' windows from rank_rows[c] on, its records from
+	 * rank_sessions[c] on */
+	uint32_t rank_count, row_bytes, image_rows_most;
+	uint64_t image_rows_offset;
+	uint64_t rank_rows[BACKEND_MAXIMUM_CARDS];
+	uint64_t rank_sessions[BACKEND_MAXIMUM_CARDS];
 };
 
 struct model_encoder_operations {

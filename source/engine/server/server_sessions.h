@@ -62,6 +62,11 @@ struct session_store {
 	uint32_t kept_granule,
 		kept_lag; /* the server's (struct engine_model_numbers, the engine's) */
 	struct snapshot snapshots[MOST_SNAPSHOTS];
+	/* files of the folder this server could not read at its start (system_refused): counted in the byte budget,
+	 * the first to go past it */
+	char unread[MOST_SNAPSHOTS][NAME_CAPACITY + sizeof(SNAPSHOT_SUFFIX)];
+	uint64_t unread_bytes[MOST_SNAPSHOTS];
+	uint32_t unread_count;
 	char saving[NAME_CAPACITY]; /* the snapshot a save writes, with its tokens */
 	struct snapshot_head
 		saving_head; /* as it is in the file until the save ends */

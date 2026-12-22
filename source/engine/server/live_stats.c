@@ -40,8 +40,9 @@
 	6784u /* v0.0.5-alpha's 6760, its request's prompt format and answer's schema: each request and session
 		 slot holds one */
 /* v0.0.5-alpha's 74760, its records' prompt formats and schemas and the elastic pool's counters, its growing reserve's
- * five with them, the constrained answers' two, and each card's two of the pool: each snapshot is copied whole */
-#define SNAPSHOT_MOST_BYTES 75312u
+ * five with them, the constrained answers' two, the shared beginnings' two, and each card's two of the pool: each
+ * snapshot is copied whole */
+#define SNAPSHOT_MOST_BYTES 75328u
 
 _Static_assert(sizeof(struct live_request_record) <=
 			       REQUEST_RECORD_MOST_BYTES &&
@@ -947,6 +948,8 @@ result_status live_stats_json_entry(const struct live_snapshot *snapshot,
 		snapshot->pool_sessions_spilled);
 	integer(&global, "pool_spill_bytes", snapshot->pool_spill_bytes);
 	integer(&global, "pool_spill_loads", snapshot->pool_spill_loads);
+	integer(&global, "shared_prefixes", snapshot->shared_prefixes);
+	integer(&global, "shared_prefix_waits", snapshot->shared_prefix_waits);
 	integer(&global, "pool_held_requests", snapshot->pool_held_requests);
 	real(&global, "pool_held_ms",
 	     snapshot->pool_held_seconds * MILLISECONDS_PER_SECOND);

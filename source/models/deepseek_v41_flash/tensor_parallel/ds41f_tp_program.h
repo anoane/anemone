@@ -72,6 +72,7 @@ struct ds41f_tp2_program_description {
 	uint32_t slice_count;
 	uint32_t batch_verifiers; /* the next BATCH program's verifiers (draft walks); 0: rows / (draft positions +
 				     1) */
+	bool images; /* the next program an image variant: of a split with images (ds41f_tp_vision.h), no BATCH one */
 };
 
 MUST_CHECK result_status ds41f_tp2_program_prepare(

@@ -149,6 +149,7 @@ Native families retain `model_name`, `engine` and their original meanings:
 | `anemone_requests_finished_total` | Counter; `finished_reason`: stop, length, tool_calls, error, cancelled. |
 | `anemone_request_refusals_total` | Counter; `status_class`: 4xx, 5xx. A refused admitted waiter can also have a terminal error; do not add these counters. |
 | `anemone_prefill_tokens_total` | Counter of actual new prompt computation; none. |
+| `anemone_pool_reserve_steps_total`, `anemone_pool_sessions_paused_total`, `anemone_pool_sessions_resumed_total`, `anemone_pool_pause_bytes_total`, `anemone_pool_pause_seconds_total` | Counters of the growing session pool (`--session_pool_growth`): reserves moved on, sessions paused for an older one's room and resumed, the bytes and seconds of their pages to and from host memory; 0 without it; none. |
 | `anemone_cache_context_tokens`, `anemone_cache_capacity_tokens` | Gauges of retained committed positions / total slot capacity; none. |
 | `anemone_model_ready` | Gauge; 0 on engine failure or shutdown; none. |
 | `anemone_process_uptime_seconds` | Gauge of monotonic engine uptime; none. |

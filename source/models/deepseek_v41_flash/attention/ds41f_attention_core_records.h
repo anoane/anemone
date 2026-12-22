@@ -40,7 +40,8 @@
  *                reference's complex product with the conjugate angle in ds41f_attention_state_records.h's
  *                contractions, (fmaf(x0, cos, x1 sin), fmaf(x1, cos, -(x0 sin))); rounded to bfloat16 again (REF:405).
  *     A value of the output depends on its row's inputs alone: not on the other rows of a launch, its grid or the
- *     heads a launch covers.
+ *     heads a launch covers. So a launch may take a chunk's rows from step_row_first on (--span_core): its row r is
+ *     the step's row step_row_first + r, and row r of every other array.
  *   - The block core (dspark_v1/DESIGN.md C3), attention_core_block_entry in the fixed order's launch: the draft's
  *     block window. A row's block is the run of the step's rows of its session at consecutive positions b .. e around
  *     it (a thin draft's rows are one block; a BATCHED draft's slab holds several verifiers' blocks), and pool_ratio
@@ -181,7 +182,7 @@ struct ds41f_attention_core_arguments_record {
                                                    many heads, head h at h - first_head (a TP rank's own) */
 	uint32_t cone_layer; /* 0, or a decoder layer: its rows that step_records.h's
                                                    STEP_ROW_CONE_SKIPS leaves alone run no block */
-	uint32_t reserved_zero;
+	uint32_t step_row_first; /* the step's row that the launch's row 0 is; every other array begins at row 0 */
 };
 
 RECORD_HOLDS(sizeof(struct ds41f_attention_core_arguments_record) ==

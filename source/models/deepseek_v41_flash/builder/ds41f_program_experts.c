@@ -2527,9 +2527,8 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 	const void *const table = expert_table_of(b, layer);
 	struct kernel_launch site[DS41F_HYPER_SITE_LAUNCH_COUNT];
 	struct linear_routed_experts_description experts = { 0 };
-	result_status status = table == NULL || b->vision_active ?
-				       STATUS_INVALID_ARGUMENT :
-				       DS41F_OK;
+	result_status status = table == NULL ? STATUS_INVALID_ARGUMENT :
+					       DS41F_OK;
 	/* a full program's decoder layer: the FFN front's mix and router leave the rows the routed experts leave */
 	b->ffn_cone_layer = b->made->program.kind == PROGRAM_FULL &&
 					    layer >=
@@ -2648,12 +2647,19 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 		 * launches_untrimmed:
          * the three) */
 		const bool small = !picks_only && b->rows <= ROUTER_SORT_ROWS &&
-				   !b->tensor_layer->launches_untrimmed;
+				   !b->tensor_layer->launches_untrimmed &&
+				   !b->vision_active;
 		struct kernel_launch router_launches[ROUTER_WIDE_LAUNCH_COUNT];
 		status = DS41F_THEN(
 			small ? router_wide_small_prepare(&select, b->arena,
 							  &b->router.dispatch,
 							  router_launches) :
+			b->vision_active ?
+				ds41f_image_router_wide_prepare(
+					&select,
+					b->plan->vision.router_bias[layer],
+					b->arena, &b->router, &b->image_routing,
+					router_launches) :
 				router_wide_prepare(&select, b->arena,
 						    &b->router.dispatch,
 						    router_launches));
@@ -2875,7 +2881,8 @@ MUST_CHECK result_status ds41f_step_launches(struct ds41f_builder *b,
 		DS41F_ARRAY(STREAMS),
 		DS41F_ARRAY(CARRIED_PRE),
 		b->rows,
-		DS41F_VOCABULARY_VALUE
+		DS41F_VOCABULARY_VALUE,
+		draft_copy && b->plan->embedding_codes != 0
 	};
 	result_status status = DS41F_OK;
 	if (!embeds && !b->reads_draft_step && b->slab_count == 1u &&
@@ -2892,7 +2899,8 @@ MUST_CHECK result_status ds41f_step_launches(struct ds41f_builder *b,
 				b->plan->vision.session_metadata,
 				DS41F_ARRAY(STEP), DS41F_ARRAY(STREAMS),
 				b->rows, b->plan->limits.session_capacity,
-				b->arena, &b->vision, ds41f_slots(b, 1)));
+				b->plan->vision.session_rows, b->arena,
+				&b->vision, ds41f_slots(b, 1)));
 		}
 		return status;
 	}

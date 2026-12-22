@@ -18,8 +18,10 @@ MUST_CHECK uint32_t server_messages_read(const char *body, size_t count,
 					 struct byte_buffer *converted,
 					 struct json_scratch *workspace,
 					 struct chat_refusal *refusal);
+/* body: the request's, which a refusal of one of its fields names it from; NULL without one */
 void server_messages_refuse(struct byte_buffer *output,
-			    const struct chat_refusal *refusal);
+			    const struct chat_refusal *refusal,
+			    const char *body);
 void server_messages_begin(struct chat_answer *answer);
 void server_messages_text(struct chat_answer *answer, const char *bytes,
 			  size_t count);

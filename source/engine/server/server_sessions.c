@@ -15,10 +15,11 @@
  *     what the slot ran), that session is saved if at least session_save_tokens of it are in no snapshot;
  *   - a snapshot that keeps session_load_tokens more of the request than its slot does is loaded into the slot first;
  *   - after session_idle_save_seconds with no command, unsaved sessions are saved one by one; at the end, all of them.
- * A new snapshot supersedes those whose reusable prefixes it covers entirely; beyond the byte
- * budget the least recently used go. A load whose bytes are not those saved removes its snapshot; after any other
- * failure the file stays for the next server: this one loads it no more, but counts it in the budget and lets a save
- * replace it. A failed save counts the session as saved. So neither is tried again and again.
+ * A new snapshot supersedes those whose reusable prefixes it covers entirely; beyond the byte budget, or with
+ * MOST_SNAPSHOTS in the index, the least recently used go (with a full index those set aside first). A load whose bytes
+ * are not those saved removes its snapshot; after any other failure the file stays for the next server: this one loads
+ * it no more, but counts it in the budget and lets a save replace it. A failed save counts the session as saved. So
+ * neither is tried again and again.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -150,7 +151,7 @@ static void spill_lineage_cleared(struct session_store *store, uint32_t loaded)
 
 /* A snapshot file's head and tokens, if it fits the store and is whole. A file read and found broken goes; one whose
  * head names another version or identity stays, as do a whole one of a longer context than this server's and one that
- * could not be read now (system_refused). */
+ * could not be read now (system_refused), which the budget counts. */
 SESSIONS_STATIC void snapshot_read(struct session_store *store, const char *file_name)
 {
     char path[PATH_CAPACITY];
@@ -213,6 +214,12 @@ SESSIONS_STATIC void snapshot_read(struct session_store *store, const char *file
 	    free(token_ids);
 	    if (!is_foreign && !is_unread && !is_longer) {
 		    (void)unlink(path);
+	    }
+	    struct stat unread;
+	    if (is_unread && !is_foreign && !is_longer && store->unread_count < MOST_SNAPSHOTS &&
+		SESSIONS_CALL(path_status, lstat)(path, &unread) == 0 && S_ISREG(unread.st_mode)) {
+		    memcpy(store->unread[store->unread_count], file_name, name_length + strlen(SNAPSHOT_SUFFIX) + 1u);
+		    store->unread_bytes[store->unread_count++] = (uint64_t)unread.st_size;
 	    }
 	    return;
     }
@@ -463,6 +470,8 @@ SESSIONS_STATIC bool session_started(struct http_server *server, uint32_t sessio
     if (descriptor < 0 || SESSIONS_CALL(session, engine_session)(server->engine, &command) != OK) {
 	    LOG_ERROR("server: a session could not be %s",
 		      is_save ? "saved" : "loaded");
+	    /* an engine may fail behind its last command's end */
+	    server->engine_failed = server->engine_failed || engine_failure(server->engine) != OK;
 	    if (descriptor >= 0) {
 		    (void)close(descriptor);
 	    }
@@ -480,11 +489,17 @@ SESSIONS_STATIC bool session_started(struct http_server *server, uint32_t sessio
 	    }
 	    return false;
     }
+    /* a save's prompt is what it holds, to the kept granule: token_ids' count, not the slot's drawn token too */
     server->active[session_slot] = (struct active_command){
-        .connection = NO_CONNECTION, .token_ids = token_ids, .request_tag = request_tag,
-        .prompt_token_count = is_save ? history->token_count : token_count, .operation = operation,
-        .descriptor = descriptor, .reach_count = reach_count,
-        .from_spill = !is_save && store->snapshots[snapshot].spilled};
+	    .connection = NO_CONNECTION,
+	    .token_ids = token_ids,
+	    .request_tag = request_tag,
+	    .prompt_token_count = token_count,
+	    .operation = operation,
+	    .descriptor = descriptor,
+	    .reach_count = reach_count,
+	    .from_spill = !is_save && store->snapshots[snapshot].spilled
+    };
     if (!is_save && store->snapshots[snapshot].spilled) { /* one load counts a spill back */
 	    spill_lineage_cleared(store, snapshot);
     }
@@ -531,7 +546,7 @@ static bool session_before(struct http_server *server, uint32_t session_slot,
     uint32_t best = MOST_SNAPSHOTS, best_kept = 0;
     for (uint32_t index = 0; index < store->snapshot_count; index++) {
         const struct snapshot *const candidate = &store->snapshots[index];
-	const uint32_t snapshot_keeps =
+	const uint32_t keeps =
 		candidate->is_set_aside ||
 				!server_cache_namespace_equal(
 					&candidate->cache_namespace,
@@ -544,6 +559,10 @@ static bool session_before(struct http_server *server, uint32_t session_slot,
 				      candidate->token_count,
 				      candidate->reach_count, token_ids,
 				      token_count);
+	/* fewer than --prefix_reuse_tokens are read again with the prompt (server_prefix_kept_mode): loaded, they would
+	 * count as none kept, and the turn would load them again */
+	const uint32_t snapshot_keeps =
+		keeps < server->prefix_reuse_tokens ? 0u : keeps;
 	best = snapshot_keeps > best_kept ? index : best;
 	best_kept = snapshot_keeps > best_kept ? snapshot_keeps : best_kept;
     }
@@ -598,6 +617,23 @@ bool server_session_saving_before_drop(struct http_server *server,
 	store->saving_spill =
 		session_started(server, session_slot, SESSION_SAVE, 0);
 	return store->saving_spill;
+}
+
+bool server_session_prefix_saving(struct http_server *server,
+				  uint32_t session_slot,
+				  uint32_t whole_prompt_count)
+{
+	ASSERT(server_tables_present(server));
+	struct session_store *const store = server->store;
+	const bool is_saving =
+		store != NULL && store->saving_token_ids == NULL &&
+		session_started(server, session_slot, SESSION_SAVE, 0);
+	if (is_saving) {
+		server->active[session_slot].is_shared_prefix = true;
+		server->active[session_slot].whole_prompt_count =
+			whole_prompt_count;
+	}
+	return is_saving;
 }
 
 bool server_session_spilled(struct http_server *server, uint32_t session_slot)
@@ -690,7 +726,20 @@ static uint64_t save_ended(struct session_store *store, int descriptor,
 			       0 ||
 		       saving_covers(store, &store->snapshots[index]);
     }
-    is_saved = is_saved && (store->snapshot_count < MOST_SNAPSHOTS || replaces) && rename(partial, whole) == 0;
+    /* a full index makes room: the least recently used goes, one set aside first */
+    if (is_saved && !replaces && store->snapshot_count == MOST_SNAPSHOTS) {
+	    uint32_t evicted = 0;
+	    for (uint32_t index = 1; index < store->snapshot_count; index++) {
+		    const struct snapshot *const one = &store->snapshots[index],
+					      *const chosen = &store->snapshots[evicted];
+		    if (one->is_set_aside != chosen->is_set_aside ?
+				one->is_set_aside :
+				one->last_used < chosen->last_used)
+			    evicted = index;
+	    }
+	    snapshot_removed(store, evicted);
+    }
+    is_saved = is_saved && rename(partial, whole) == 0;
     for (uint32_t index = store->snapshot_count; is_saved && index-- > 0;) {
         const struct snapshot *const older = &store->snapshots[index];
 	if (strcmp(older->name, store->saving) == 0) {
@@ -718,6 +767,18 @@ static uint64_t save_ended(struct session_store *store, int descriptor,
     uint64_t total = 0;
     for (uint32_t index = 0; index < store->snapshot_count; index++) {
         total += store->snapshots[index].file_bytes;
+    }
+    for (uint32_t index = 0; index < store->unread_count; index++) {
+	    total += store->unread_bytes[index];
+    }
+    char unread[PATH_CAPACITY];
+    while (total > store->byte_budget && store->unread_count != 0) { /* the files this server could not read go first */
+	    store->unread_count--;
+	    if (snprintf(unread, sizeof(unread), "%s/%s", store->directory, store->unread[store->unread_count]) <
+		(int)sizeof(unread)) {
+		    (void)unlink(unread);
+	    }
+	    total -= store->unread_bytes[store->unread_count];
     }
     while (total > store->byte_budget && store->snapshot_count > 1) {
         uint32_t oldest = 0;

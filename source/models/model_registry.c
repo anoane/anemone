@@ -54,7 +54,9 @@ static bool options_are_valid(const struct model_options_operations *options)
 	       options->splits != NULL &&
 	       options->tensor_core_moe_selected != NULL &&
 	       options->cold_prefix_qualified != NULL &&
+	       options->thin_prefix_qualified != NULL &&
 	       options->batch_selected != NULL &&
+	       options->tensor_images_selected != NULL &&
 	       options->one_session_knob != NULL &&
 	       options->startup_status != NULL &&
 	       options->tail_program_applies != NULL &&

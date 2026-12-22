@@ -1713,6 +1713,51 @@ static void closing_tails_checked(void)
 		(unsigned long long)runs);
 }
 
+/* The markup's marker_read takes every spelling of the marker that head_read takes, so that a held answer's walk
+ * refuses each head this reading would open (review of v0.0.16, constraint 2); bytes that are no marker it does not. */
+static void marker_reads_checked(void)
+{
+	static const struct {
+		const char *text;
+		bool is_whole;
+	} spellings[] = {
+		{ DSML, true },
+		{ "|DSML|", true },
+		{ "\xEF\xBD\x9C"
+		  "dsml|",
+		  true },
+		{ "| Dsml\t|", true },
+		{ "\xEF\xBD\x9C DSML \r\n\xEF\xBD\x9C", true },
+		{ "a||dSmL|", true },
+		{ "\xEF\xBD|DSML|", true },
+		{ "|DS ML|", false },
+		{ "|DSM|", false },
+		{ "DSML|", false },
+		{ "|DSML", false },
+		{ "\xEF\xBD\x9D"
+		  "DSML|",
+		  false },
+		{ "|DSMLL|", false },
+	};
+	const struct model_call_markup *const markup = &ds41f_tool_calls.markup;
+	context = "marker spellings";
+	expect(markup->marker_read != NULL, "a tolerant marker reading");
+	for (size_t index = 0; markup->marker_read != NULL &&
+			       index < sizeof(spellings) / sizeof(spellings[0]);
+	     index++) {
+		const char *const text = spellings[index].text;
+		uint32_t state = 0;
+		bool is_whole = false;
+		for (size_t at = 0; text[at] != '\0'; at++) {
+			state = markup->marker_read(state,
+						    (unsigned char)text[at]);
+			is_whole = is_whole || state == MODEL_MARKER_WHOLE;
+			state = state == MODEL_MARKER_WHOLE ? 0 : state;
+		}
+		expect(is_whole == spellings[index].is_whole, text);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1) {
@@ -1725,6 +1770,7 @@ int main(int argc, char **argv)
 		decisions_checked();
 		reproductions_checked();
 		closing_tails_checked();
+		marker_reads_checked();
 		(void)printf("chat_tool_calls_test: %d failures\n", failures);
 	}
 	return failures == 0 ? 0 : 1;

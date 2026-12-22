@@ -36,7 +36,8 @@
  *     layer off the head's card, a draft expert in host memory, draft limits the model has none of and a pack
  *     without a draft head are refused with one line. arena_initialise copies embed.weight into DRAFT_EMBEDDING piece
  *     by piece behind the states, and answers a changed byte, a failed download, upload or digest, and a plan whose
- *     copy is not inside its cards or a backend without downloads.
+ *     copy is not inside its cards or a backend without downloads; by codes (--draft_quantized_embedding) it holds the
+ *     rows' codes and scales as the contract makes them (a row of zeros among them) and answers a changed code.
  *   - --decode_lane: a plan with a lane is the one without it and the lane's areas behind each card's; the lane's own
  *     plan of thin steps has its per-step arrays there and the sessions' states and images of the plan.
  *   - The frequency words bit for bit against the 64 written below, and within four places of the reference's
@@ -160,6 +161,23 @@
 #define COPY_FIRST_DOWNLOAD 3u              /* card 0's tickets: embed.weight's upload, the image's, the copy's */
 #define COPY_SECOND_UPLOAD 3u               /* card 1's: the image's, the first piece's, the second's */
 #define COPY_SOURCE_DIGEST 3u               /* card 0's digests: the last word's, the state's, the source's */
+#define CODES_ROWS \
+	3276u /* by codes: pieces of 1,637, 1,637 and 2 rows, within COPY_BYTES */
+#define CODES_PIECES 3u
+#define CODES_ZERO_ROW 1636u /* a row of zeros: scale 0, codes 0 */
+#define CODES_EXPONENT_BASE \
+	120u /* the pattern's bfloat16 values: magnitudes 2^-7 to 2^8 */
+#define CODES_EXPONENT_SPREAD 16u
+#define CODES_FLIPPED_BYTE 777u /* a code of the first piece */
+#define CODES_CASES \
+	2u /* the copy as sent, then with a code changed on the way */
+#define CODES_COPY_DIGEST \
+	2u /* behind the pieces: the scales' upload, the source's digest, the copy's */
+#define BFLOAT16_SHIFT \
+	16u /* a bfloat16's bits: the upper half of a float32's */
+#define BFLOAT16_SIGN 0x8000u
+#define BFLOAT16_FRACTION_BITS 7u
+#define BFLOAT16_FRACTION 0x7Fu
 
 static int failures = 0;
 static const char *context_text = "";
@@ -350,15 +368,24 @@ static void expect_card_regions(const struct ds41f_plan *plan,
 	static struct region regions[DS41F_ARRAY_COUNT +
 				     DS41F_WALK_LAYERS * REGIONS_PER_LAYER +
 				     1u];
+	/* a slab's rows of the card's longest scores, and with span_core a span's of its pooled index layers' */
+	const uint64_t slab_scores =
+		slab_rows * ds41f_index_score_row_bytes(index_entries);
+	const uint64_t span_scores =
+		plan->span_core && is_pooled && slabs > 1u ?
+			span_rows * ds41f_index_score_row_bytes(
+					    plan->limits.context_token_limit /
+					    DS41F_POOLED_RATIO) :
+			0;
 	uint32_t count = 0, misplaced = 0;
 	expect(!plan->chunk_attention_arrays,
-	       "a PP plan holds a slab's core scratch and a span's queries, no chunk of either");
+	       "a PP plan holds a span's core scratch and queries, no chunk of either");
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
-		/* a PP plan's core scratch is a slab's and its queries a span's (ds41f_tensors.h; a TP plan's a
-		   chunk's) */
+		/* a PP plan's core scratch is a span's (--span_core=0: a slab's), its queries a span's
+		   (ds41f_tensors.h; a TP plan's a chunk's) */
 		const uint32_t kind =
 			array == DS41F_ARRAY_ATTENTION_SCORES ?
-				DS41F_ROWS_SLAB :
+				(plan->span_core ? DS41F_ROWS_SPAN : DS41F_ROWS_SLAB) :
 			array == DS41F_ARRAY_QUERIES ||
 					array == DS41F_ARRAY_INDEX_QUERIES ?
 				DS41F_ROWS_SPAN :
@@ -375,12 +402,8 @@ static void expect_card_regions(const struct ds41f_plan *plan,
 			array == DS41F_ARRAY_COMPRESSOR_KV && !is_pooled ?
 				rows * DS41F_HEAD_DIMS * sizeof(uint16_t) :
 			array == DS41F_ARRAY_INDEX_SCORES ?
-				slab_rows *
-					(index_entries * sizeof(uint16_t) +
-					 (index_entries >=
-							  DS41F_INDEX_SPLIT_MIN_ENTRIES ?
-						  DS41F_INDEX_SPLIT_ROW_BYTES :
-						  0u)) :
+				(span_scores > slab_scores ? span_scores :
+							     slab_scores) :
 			array == DS41F_ARRAY_ENGRAM_ROWS ?
 				engram_tables * rows *
 					DS41F_ENGRAM_ROWS_PER_TOKEN *
@@ -2475,6 +2498,153 @@ static void test_embedding_copy(void)
     free(pattern);
 }
 
+/* The codes of a row as the load must make them (ds41f_plan.h): the largest magnitude over DS41F_EMBEDDING_CODE_MOST
+ * the scale, each value over it to the nearest integer, ties to even; a row of zeros scale 0 and codes 0. */
+static float codes_of_row(const unsigned char *row, signed char *codes)
+{
+	float values[DS41F_HIDDEN], most = 0.0f;
+	for (uint32_t index = 0; index < DS41F_HIDDEN; index++) {
+		uint16_t half;
+		memcpy(&half, row + index * sizeof(half), sizeof(half));
+		const uint32_t bits = (uint32_t)half << BFLOAT16_SHIFT;
+		memcpy(&values[index], &bits, sizeof(bits));
+		most = fabsf(values[index]) > most ? fabsf(values[index]) :
+						     most;
+	}
+	const float scale = most / DS41F_EMBEDDING_CODE_MOST;
+	for (uint32_t index = 0; index < DS41F_HIDDEN; index++) {
+		codes[index] =
+			(signed char)(scale > 0.0f ?
+					      rintf(values[index] / scale) :
+					      0.0f);
+	}
+	return scale;
+}
+
+/* --draft_quantized_embedding: CODES_ROWS rows of bfloat16 (one of zeros) copied by codes behind the states: each
+ * piece of whole rows down and its codes up, then the scales once, then the digests; DRAFT_EMBEDDING holds the codes
+ * and the scales of the rows; a byte the link changed is answered with one error line. */
+static void test_embedding_codes_copy(void)
+{
+	static unsigned char image[TINY_IMAGE_BYTES];
+	static signed char codes[DS41F_HIDDEN];
+	struct ds41f_plan *const plan = calloc(1, sizeof(*plan));
+	unsigned char *const pattern = calloc(1, COPY_BYTES);
+	unsigned char *const expected =
+		malloc((uint64_t)CODES_ROWS * (DS41F_HIDDEN + sizeof(float)));
+	struct device_card *cards[SMALL_CARDS] = { NULL, NULL, NULL };
+	context_text = "the draft's copy of embed.weight by codes";
+	if (plan == NULL || pattern == NULL || expected == NULL) {
+		expect(false, "memory for a plan, a pattern and the codes");
+		free(plan);
+		free(pattern);
+		free(expected);
+		return;
+	}
+	for (uint32_t row = 0; row < CODES_ROWS; row++) {
+		for (uint32_t index = 0;
+		     row != CODES_ZERO_ROW && index < DS41F_HIDDEN; index++) {
+			const uint32_t hash =
+				(uint32_t)(((uint64_t)row * DS41F_HIDDEN +
+					    index) *
+						   COPY_PATTERN_SEED >>
+					   IMAGE_SHIFT);
+			const uint16_t half =
+				(uint16_t)((hash & BFLOAT16_SIGN) |
+					   (CODES_EXPONENT_BASE +
+					    (hash >> BFLOAT16_FRACTION_BITS) %
+						    CODES_EXPONENT_SPREAD)
+						   << BFLOAT16_FRACTION_BITS |
+					   (hash & BFLOAT16_FRACTION));
+			memcpy(pattern +
+				       (uint64_t)row * DS41F_HIDDEN_ROW_BYTES +
+				       index * sizeof(half),
+			       &half, sizeof(half));
+		}
+		const float scale = codes_of_row(
+			pattern + (uint64_t)row * DS41F_HIDDEN_ROW_BYTES,
+			codes);
+		memcpy(expected + (uint64_t)row * DS41F_HIDDEN, codes,
+		       sizeof(codes));
+		memcpy(expected + (uint64_t)CODES_ROWS * DS41F_HIDDEN +
+			       row * sizeof(float),
+		       &scale, sizeof(scale));
+	}
+	const uint64_t codes_bytes =
+		(uint64_t)CODES_ROWS * (DS41F_HIDDEN + sizeof(float));
+	for (uint32_t flipped = 0; flipped < CODES_CASES; flipped++) {
+		copy_plan(plan, image);
+		plan->embedding_codes = 1;
+		plan->globals[DS41F_TENSOR_EMBEDDING].stored.byte_count =
+			(uint64_t)CODES_ROWS * DS41F_HIDDEN_ROW_BYTES;
+		const uint64_t copy =
+			plan->cards[1].array_offset[DS41F_ARRAY_DRAFT_EMBEDDING];
+		copy_cards_open(plan, cards, pattern);
+		const uint64_t work_before =
+			test_host_memory_backend_work_count();
+		if (flipped != 0) {
+			test_host_memory_backend_flip_bit_in_next_upload(
+				1, copy + CODES_FLIPPED_BYTE);
+			capture_begin();
+		}
+		const result_status status = ds41f_arena_initialise(
+			plan, &watched_backend, cards, WAIT_LIMIT_NANOSECONDS);
+		if (flipped != 0) {
+			capture_end_expecting(
+				"a card's digest is not the host's of what it read or sent",
+				"a changed code: the one error line says why");
+			expect_status(status, STATUS_DEVICE_ERROR,
+				      "a changed code is a device error");
+			cards_close(cards, false);
+			continue;
+		}
+		expect_status(
+			status, STATUS_OK,
+			"the states are written and embed.weight copied by codes");
+		const unsigned char *const arena =
+			test_host_memory_backend_arena_of(cards[1]);
+		expect(arena != NULL &&
+			       memcmp(arena + copy, expected, codes_bytes) == 0,
+		       "DRAFT_EMBEDDING holds every row's codes, then every row's scale");
+		/* behind both states: each piece down and its codes up, the scales up, then both digests */
+		const uint64_t copy_work =
+			work_before + (uint64_t)COPY_CARDS * WORK_PER_CARD;
+		struct test_host_memory_backend_work scales, digest;
+		expect(test_host_memory_backend_work_count() ==
+				       copy_work +
+					       (uint64_t)CODES_PIECES *
+						       COPY_CARDS +
+					       1u + COPY_CARDS &&
+			       test_host_memory_backend_work_at(
+				       copy_work + (uint64_t)CODES_PIECES *
+							   COPY_CARDS,
+				       &scales) &&
+			       scales.kind == TEST_HOST_MEMORY_BACKEND_UPLOAD &&
+			       scales.card_index == 1u &&
+			       scales.arena_byte_offset ==
+				       copy + (uint64_t)CODES_ROWS *
+						       DS41F_HIDDEN &&
+			       scales.byte_count ==
+				       (uint64_t)CODES_ROWS * sizeof(float) &&
+			       test_host_memory_backend_work_at(
+				       copy_work +
+					       (uint64_t)CODES_PIECES *
+						       COPY_CARDS +
+					       CODES_COPY_DIGEST,
+				       &digest) &&
+			       digest.kind == TEST_HOST_MEMORY_BACKEND_DIGEST &&
+			       digest.card_index == 1u &&
+			       digest.arena_byte_offset == copy &&
+			       digest.byte_count == codes_bytes,
+		       "three pieces down and up, the scales up once, then the digests of the source and the copy");
+		cards_close(cards, false);
+	}
+	test_host_memory_backend_reset(0, 0);
+	free(plan);
+	free(pattern);
+	free(expected);
+}
+
 /* ---- the frequency words ---- */
 
 /* Every logical matrix aliases the first physical one except the last down matrix. Its scales must be read too. */
@@ -2825,6 +2995,7 @@ int main(int argument_count, char **arguments)
     test_arena_initialise();
     test_fold_load();
     test_embedding_copy();
+    test_embedding_codes_copy();
     test_expert_fold_load();
     struct pack_record *pack = NULL;
     context_text = "the model's pack";

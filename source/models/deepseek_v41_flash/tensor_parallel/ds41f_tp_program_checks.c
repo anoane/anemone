@@ -313,7 +313,9 @@ static bool tp2_program_view_is_valid(
 	}
 	if (view == NULL ||
 	    !tp2_program_limits_equal(&canonical->limits, &view->limits) ||
-	    view->card_count != canonical->card_count || view->vision.enabled ||
+	    view->card_count != canonical->card_count ||
+	    view->vision.enabled != canonical->vision.enabled ||
+	    view->vision.enabled != stage->description.images ||
 	    view->embedding_card != canonical->embedding_card ||
 	    view->result_card != canonical->result_card ||
 	    stage->description.card != card ||
@@ -582,9 +584,13 @@ bool ds41f_tp2_program_is_valid(
 	    (batch ? rows > PROGRAM_BATCH_MOST_ROWS : /* a BATCH program of 8 rows or fewer walks as THIN */
 		     chunked ? rows < least_chunk :
 			       rows > LINEAR_MAXIMUM_ROWS) ||
-	    canonical->embedding_card != 0 || canonical->vision.enabled ||
-	    rows == 0 || rows > limits->row_capacity ||
-	    rows > DS41F_TP_SPLIT_MOST_ROWS || limits->row_capacity == 0 ||
+	    canonical->embedding_card != 0 ||
+	    (canonical->vision.enabled &&
+	     (!exl3_all || batch ||
+	      !ds41f_tp2_program_replicated(description))) ||
+	    (description->images && !canonical->vision.enabled) || rows == 0 ||
+	    rows > limits->row_capacity || rows > DS41F_TP_SPLIT_MOST_ROWS ||
+	    limits->row_capacity == 0 ||
 	    limits->row_capacity > DS41F_TP_SPLIT_MOST_ROWS ||
 	    limits->session_capacity == 0 ||
 	    limits->context_token_limit < DS41F_CONTEXT_WITHOUT_CANDIDATES ||

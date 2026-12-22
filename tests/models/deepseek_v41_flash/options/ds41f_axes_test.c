@@ -17,6 +17,7 @@
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "common/hooks.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
+#include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/engram/engram_step.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 #include "engine/cli/cli_state.h"
@@ -24,6 +25,7 @@
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/options/ds41f_profiles.h"
 #include "engine/cli/cli.h"
+#include "engine/program/step_records.h"
 
 #define TEST_ARGUMENT_CAPACITY 96u
 #define TEST_OPTION_BYTES 96u
@@ -59,6 +61,7 @@
 #define TEST_DECODE_SESSION_ACCEPTANCE 6u
 #define TEST_FIX_WORDS 6u /* fix_1dec_cases' most option words */
 #define TEST_FIX_WORD_BYTES 128u /* the longest of those words, with room */
+#define TEST_FOLDER_SLOTS 2u /* folder_identity_cases: 1 slot against these */
 #define TEST_TP_DECODE_ROWS 6u
 /* PP5's draft (v0.0.15): block 7 by the rate objective at the live round times, on every row but exact's. */
 #define TEST_PP5_DRAFT_BLOCK 7u
@@ -555,6 +558,16 @@ static bool pool_matches(const struct axis_choice *choice)
 			0u);
 }
 
+/* A row's draft defaults (knob_defaults): on PP5's own split the embedding's copy in int8 a row, and for serve and
+ * generate the heads in 4 bits; on the others bfloat16 */
+static bool draft_defaults_match(const char *command)
+{
+	const bool pp5 = execution_placement == GPU_SPLIT_PP5;
+	return ds41f_draft_quantized_embedding == (pp5 ? 1u : 0u) &&
+	       ds41f_draft_quantized_head ==
+		       (pp5 && strcmp(command, "load") != 0 ? 1u : 0u);
+}
+
 /* The pipeline schedule (step.h) a row parses to: PP5's base the diagonal order and the arrival gate on front steps,
  * focus=prefill the gate on every step, large side copies and retirement by mark; exact and TP4_PRO the raw
  * defaults (0). */
@@ -737,6 +750,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       strcmp(layout_text, TEST_ORIGINAL_LAYOUT) == 0 &&
 		       pipeline_schedule_matches(choice) &&
 		       original_card_classes_match() && pool_matches(choice) &&
+		       draft_defaults_match(command) &&
 		       (!serving ||
 			(prefix_reuse == 0u && prefill_order == 0u));
 	const bool multiple =
@@ -778,7 +792,8 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       layout_text != NULL &&
 		       strcmp(layout_text, pp5_layout(choice)) == 0 &&
 		       pipeline_schedule_matches(choice) &&
-		       original_card_classes_match() && pool_matches(choice);
+		       original_card_classes_match() && pool_matches(choice) &&
+		       draft_defaults_match(command);
 	const uint32_t depth = !serving || !multiple ?
 				       TEST_THIN_PIPELINE_STEPS :
 				       TEST_ORIGINAL_DECODE_PIPELINE;
@@ -806,7 +821,8 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		ds41f_tp_draft_shards == 0u && ds41f_tp_draft_layers == 0u &&
 		ds41f_tp_code_wire == 0u && ds41f_tp_attention_owner == 0u &&
 		prefill_decode_rows == 0u && prefill_order == 0u &&
-		original_card_classes_match() && pool_matches(choice);
+		original_card_classes_match() && pool_matches(choice) &&
+		draft_defaults_match(command);
 	/* The recipes' --prefix_reuse=0 pinned their measurement protocol and is
 	 * not inserted, so serving keeps the prefix cache. */
 	if (serving)
@@ -877,6 +893,11 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 	passed = passed &&
 		 ds41f_tp_compact_scratch ==
 			 (execution_placement == GPU_SPLIT_TP4_FITQ ? 1u : 0u);
+	/* the thin steps' shared index scans: the same */
+	passed = passed &&
+		 ds41f_tp_index_share ==
+			 (execution_placement == GPU_SPLIT_TP4_FITQ ? 1u : 0u);
+	passed = passed && draft_defaults_match(command);
 	passed = passed && numerics == NUMERICS_RELAXED &&
 		 cmp_order == CMP_ORDER_REFERENCE && ds41f_tp_wire_bf16 == 1u &&
 		 speculative == SPECULATIVE_DEVICE &&
@@ -2587,14 +2608,21 @@ static bool isolated_prompt_chunks_cases(void)
 		  { "--batch_rows=48", "--batch_verifiers=8" },
 		  true,
 		  0 },
-		{ "THIN unaffected",
+		/* a TP split's THIN serve takes the guard (7 Dec 2026: mixed, a prompt's chunk rows ran in the
+		 * decoders' thin program and parted from solo), one session too (21 Dec 2026: no other session's rows
+		 * reach its steps, and one slot and several keep one session folder); explicit mixing is kept */
+		{ "THIN one session",
 		  "serve",
 		  PROMPT_CHUNKS_THIN,
-		  { NULL },
+		  { "--session_slots=1" },
+		  true,
+		  1 },
+		{ "THIN one session mixing",
+		  "serve",
+		  PROMPT_CHUNKS_THIN,
+		  { "--prefill_prompt_chunks=0" },
 		  true,
 		  0 },
-		/* a TP split's THIN serve of several sessions takes the guard (7 Dec 2026: mixed, a prompt's chunk
-		 * rows ran in the decoders' thin program and parted from solo); explicit mixing is kept */
 		{ "THIN several sessions",
 		  "serve",
 		  PROMPT_CHUNKS_THIN,
@@ -2739,9 +2767,9 @@ static bool thin_rounds_cases(void)
 		      { { "one session",
 			  "serve",
 			  PROMPT_CHUNKS_THIN,
-			  { NULL },
+			  { "--session_slots=1" },
 			  true,
-			  0 },
+			  1 },
 			0,
 			0,
 			false },
@@ -3128,7 +3156,7 @@ static bool engram_parser_cases(void)
 		const char *options[TEST_ENGRAM_OPTIONS];
 		bool generate, parses;
 		uint32_t percent, io, cache, turbo;
-		uint32_t step_io; /* step I/O is the default serving PP5 or TP4_PRO from disk tables */
+		uint32_t step_io; /* step I/O is the default serving PP5, TP4_PRO or TP4_FITQ from disk tables */
 		const char *sources;
 	} cases[] = {
 		{ { NULL }, false, true, ENGRAM_RAM_PERCENT, 0, 0, 0, 0, NULL },
@@ -3145,6 +3173,15 @@ static bool engram_parser_cases(void)
 		  "/table-a,/table-b" },
 		{ { "--engram_ram_percent=0" }, false, true, 0, 0, 0, 0, 1, NULL },
 		{ { "--placement=tp4_pro", "--engram_ram_percent=0" },
+		  false,
+		  true,
+		  0,
+		  0,
+		  0,
+		  0,
+		  1,
+		  NULL },
+		{ { "--placement=tp4_fitq", "--engram_ram_percent=0" },
 		  false,
 		  true,
 		  0,
@@ -4093,12 +4130,13 @@ static bool raw_tp_depth_case(const struct raw_tp_depth_test *test)
  * by the rate policy at checkpoint 1214's costs, without session acceptance, and so does focus=decode; the former
  * draft (block 5, acceptance 6: D56) stays explicit knobs; TP4_EXL3 --concurrency=multiple at 8 slots parses BATCH
  * with prefill order 3, shortest first with concurrent short tails (prefill_first and the decode-row cap
- * unchanged). Each parse in a child. */
+ * unchanged). BATCH's measured step prices (ds41f_default_batch_step_us) go with its set at no rotation and at
+ * TP4_FITQ's rotation by layer, not with another rotation. Each parse in a child. */
 struct fix_1dec_test {
 	const char *name;
 	const char *words[TEST_FIX_WORDS];
 	uint32_t block, positions, acceptance, order;
-	bool batch;
+	bool batch, priced;
 };
 
 static bool fix_1dec_case(const struct fix_1dec_test *test)
@@ -4125,6 +4163,8 @@ static bool fix_1dec_case(const struct fix_1dec_test *test)
 	       draft_session_acceptance == test->acceptance &&
 	       prefill_order == test->order &&
 	       (batch_rows[0] != 0u) == test->batch &&
+	       (memcmp(batch_step_us, ds41f_default_batch_step_us,
+		       sizeof(batch_step_us)) == 0) == test->priced &&
 	       (!test->batch ||
 		(prefill_first == 1u &&
 		 prefill_decode_rows == PREFILL_DECODE_DEFAULT_ROWS));
@@ -4139,6 +4179,7 @@ static bool fix_1dec_cases(void)
 		  TEST_PP5_DRAFT_BLOCK,
 		  0u,
 		  0u,
+		  false,
 		  false },
 		{ "pp5 focus=decode",
 		  { "--placement=pp5", "--focus=decode" },
@@ -4146,6 +4187,7 @@ static bool fix_1dec_cases(void)
 		  TEST_PP5_DRAFT_BLOCK,
 		  0u,
 		  0u,
+		  false,
 		  false },
 		{ "pp5 the former draft given",
 		  { "--placement=pp5", "--draft_block=5", "--draft_positions=5",
@@ -4154,6 +4196,7 @@ static bool fix_1dec_cases(void)
 		  5u,
 		  TEST_DECODE_SESSION_ACCEPTANCE,
 		  0u,
+		  false,
 		  false },
 		{ "tp4_exl3 multiple at 8 slots",
 		  { "--placement=tp4_exl3", "--context_tokens=65536",
@@ -4162,7 +4205,37 @@ static bool fix_1dec_cases(void)
 		  5u,
 		  0u,
 		  PREFILL_ORDER_SHORT_ROWS,
-		  true }
+		  true,
+		  true },
+		{ "tp4_fitq multiple, its rotation by layer",
+		  { "--placement=tp4_fitq", "--context_tokens=65536",
+		    "--session_slots=8", "--concurrency=multiple" },
+		  5u,
+		  5u,
+		  0u,
+		  PREFILL_ORDER_SHORT_ROWS,
+		  true,
+		  true },
+		{ "tp4_fitq multiple, no rotation",
+		  { "--placement=tp4_fitq", "--context_tokens=65536",
+		    "--session_slots=8", "--concurrency=multiple",
+		    "--exl3_expert_rotation=0" },
+		  5u,
+		  5u,
+		  0u,
+		  PREFILL_ORDER_SHORT_ROWS,
+		  true,
+		  true },
+		{ "tp4_fitq multiple, the four-way rotation",
+		  { "--placement=tp4_fitq", "--context_tokens=65536",
+		    "--session_slots=8", "--concurrency=multiple",
+		    "--exl3_expert_rotation=1" },
+		  5u,
+		  5u,
+		  0u,
+		  PREFILL_ORDER_SHORT_ROWS,
+		  true,
+		  false }
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(tests) / sizeof(tests[0]);
@@ -4328,6 +4401,171 @@ static bool single_session_cases(void)
 	return passed;
 }
 
+/* One session folder whether one slot or two are served (folder2, 21 Dec 2026: TP4_FITQ's folder parted at one and two
+ * slots on --prefill_prompt_chunks alone). Each split's serve, with its axes and with --axes=off and the device draft,
+ * builds the identity its options give a session folder at --session_slots=1 and at 2 (cli_run.c's model_knobs_salt, on
+ * a TP split or with --cmp_order=relaxed its step_forms_salt, and the engine's prompt chunk term), each parse in a
+ * child through a pipe; the two are equal. */
+static bool folder_identity_parse(const char *split, bool axes_off,
+				  uint32_t slots, uint64_t *identity)
+{
+	int channel[TEST_PIPE_ENDS];
+	if (pipe(channel) != 0)
+		return false;
+	const pid_t child = fork();
+	if (child == 0) {
+		(void)close(channel[0]);
+		char program[] = "anemone", serve[] = "serve",
+		     off[] = TEST_AXES_OFF, draft[] = "--speculative=2",
+		     rows[] = "--rows=8", tables[] = "tables",
+		     weights[] = "weights", placement[TEST_PLACEMENT_BYTES],
+		     slot_count[TEST_PLACEMENT_BYTES];
+		(void)snprintf(placement, sizeof(placement), "--placement=%s",
+			       split);
+		(void)snprintf(slot_count, sizeof(slot_count),
+			       "--session_slots=%" PRIu32, slots);
+		char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve };
+		int count = TEST_OPTION_START;
+		if (axes_off)
+			arguments[count++] = off;
+		arguments[count++] = placement;
+		if (axes_off) {
+			arguments[count++] = draft;
+			arguments[count++] = rows;
+		}
+		arguments[count++] = slot_count;
+		arguments[count++] = tables;
+		arguments[count++] = weights;
+		struct axis_arguments_record expanded = { 0 };
+		const bool good =
+			axis_expand(count, arguments, &expanded) &&
+			parse_arguments(expanded.count, expanded.values) &&
+			session_slots == slots;
+		const uint64_t knobs = model_knobs_salt(0);
+		const uint64_t built =
+			(cmp_order == CMP_ORDER_RELAXED ||
+					 tensor_placement_selected() ?
+				 step_forms_salt(knobs) :
+				 knobs) ^
+			engine_prompt_chunks_identity(prefill_prompt_chunks);
+		_exit(good && write(channel[1], &built, sizeof(built)) ==
+					      (ssize_t)sizeof(built) ?
+			      0 :
+			      1);
+	}
+	(void)close(channel[1]);
+	const bool read_all = child > 0 &&
+			      read(channel[0], identity, sizeof(*identity)) ==
+				      (ssize_t)sizeof(*identity);
+	(void)close(channel[0]);
+	int status = 0;
+	return read_all && waitpid(child, &status, 0) == child &&
+	       WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool folder_identity_cases(void)
+{
+	bool passed = true;
+	for (size_t split = 0; split < TEST_SPLITS; split++)
+		for (unsigned off = 0; off < TEST_OPTION_ORDERS; off++) {
+			uint64_t one = 0, two = 0;
+			const bool same =
+				folder_identity_parse(split_names[split],
+						      off != 0, 1u, &one) &&
+				folder_identity_parse(split_names[split],
+						      off != 0,
+						      TEST_FOLDER_SLOTS,
+						      &two) &&
+				one == two;
+			axis_cases_run++;
+			if (!same)
+				(void)fprintf(
+					stderr,
+					"failed folder identity: %s serve%s at 1 and %u slots: %016" PRIx64
+					" and %016" PRIx64 "\n",
+					split_names[split],
+					off != 0 ? " " TEST_AXES_OFF : "",
+					TEST_FOLDER_SLOTS, one, two);
+			passed = same && passed;
+		}
+	return passed;
+}
+
+/* --prefix_reuse_tokens by split (review of v0.0.16): PP5's and PP5_A4NX's bases reuse any kept prefix (0, v0.0.15's
+ * behaviour: a short kept prefix keeps PP5's bits); the TP splits and --axes=off keep the raw default, the least wide
+ * step's rows; a given value wins. Each parse in a child. */
+#define TEST_GIVEN_REUSE_TOKENS 5u
+#define TEST_GIVEN_REUSE_WORD "--prefix_reuse_tokens=5"
+#define TEST_REUSE_FORMS \
+	4u /* with the axes, --axes=off, each with the value given */
+#define TEST_REUSE_AXES_OFF 1u /* a form's bit: --axes=off */
+#define TEST_REUSE_GIVEN 2u /* a form's bit: the value given */
+static bool prefix_reuse_parse(const char *split, bool axes_off, bool given)
+{
+	char program[] = "anemone", serve[] = "serve", off[] = TEST_AXES_OFF,
+	     draft[] = "--speculative=2", rows[] = "--rows=8",
+	     tokens[] = TEST_GIVEN_REUSE_WORD, tables[] = "tables",
+	     weights[] = "weights", placement[TEST_PLACEMENT_BYTES];
+	(void)snprintf(placement, sizeof(placement), "--placement=%s", split);
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve };
+	int count = TEST_OPTION_START;
+	if (axes_off)
+		arguments[count++] = off;
+	arguments[count++] = placement;
+	if (axes_off) {
+		arguments[count++] = draft;
+		arguments[count++] = rows;
+	}
+	if (given)
+		arguments[count++] = tokens;
+	arguments[count++] = tables;
+	arguments[count++] = weights;
+	const uint32_t expected =
+		given ? TEST_GIVEN_REUSE_TOKENS :
+		!axes_off && strncmp(split, "pp5", strlen("pp5")) == 0 ?
+			0u :
+			STEP_WIDE_LEAST_ROWS;
+	struct axis_arguments_record expanded = { 0 };
+	return axis_expand(count, arguments, &expanded) &&
+	       parse_arguments(expanded.count, expanded.values) &&
+	       prefix_reuse_tokens == expected;
+}
+
+static bool prefix_reuse_cases(void)
+{
+	bool passed = true;
+	for (size_t split = 0; split < TEST_SPLITS; split++)
+		for (unsigned form = 0; form < TEST_REUSE_FORMS; form++) {
+			axis_cases_run++;
+			const pid_t child = fork();
+			if (child == 0)
+				_exit(prefix_reuse_parse(
+					      split_names[split],
+					      (form & TEST_REUSE_AXES_OFF) != 0,
+					      (form & TEST_REUSE_GIVEN) != 0) ?
+					      0 :
+					      1);
+			int status = 0;
+			const bool case_passed =
+				child > 0 &&
+				waitpid(child, &status, 0) == child &&
+				WIFEXITED(status) && WEXITSTATUS(status) == 0;
+			if (!case_passed)
+				(void)fprintf(
+					stderr,
+					"failed prefix reuse tokens: %s serve%s%s\n",
+					split_names[split],
+					(form & TEST_REUSE_AXES_OFF) != 0 ?
+						" " TEST_AXES_OFF :
+						"",
+					(form & TEST_REUSE_GIVEN) != 0 ?
+						" " TEST_GIVEN_REUSE_WORD :
+						"");
+			passed = case_passed && passed;
+		}
+	return passed;
+}
+
 /* A default never turns a working serve into a refusal. PP5's depth default takes any device
  * draft (--draft=hybrid: five flights at max); a knob that serves one session (one_session_knob) given without
  * --session_slots takes one session; a given count above one, or max, is refused. Each parse in a child. */
@@ -4338,7 +4576,9 @@ enum one_session_expect {
 	TEST_REFUSED,
 	TEST_PARSED,
 	TEST_ONE_SESSION,
-	TEST_HYBRID_FLIGHTS
+	TEST_HYBRID_FLIGHTS,
+	TEST_THIN_PREFIX, /* a kept short prefix may stay (engine_thin_prefix) */
+	TEST_NO_THIN_PREFIX
 };
 struct one_session_test {
 	const char *words[TEST_ONE_SESSION_WORDS];
@@ -4398,6 +4638,10 @@ static bool one_session_case(const struct one_session_test *test)
 		       session_slots_max &&
 		       pipeline_steps ==
 			       DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS;
+	case TEST_THIN_PREFIX:
+		return parsed && prefix_thin_is_qualified();
+	case TEST_NO_THIN_PREFIX:
+		return parsed && !prefix_thin_is_qualified();
 	}
 	return false;
 }
@@ -4406,6 +4650,17 @@ static bool one_session_cases(const struct axis_choice *reference)
 {
 	struct one_session_test tests[] = {
 		{ { "--draft=hybrid" }, TEST_HYBRID_FLIGHTS },
+		/* a thin row's bits hold beside any others only on a FITQ map under the whole recipe */
+		{ { "--placement=tp4_fitq" }, TEST_THIN_PREFIX },
+		{ { "--placement=tp4_fitq", "--tp_ring_column_owners=0" },
+		  TEST_NO_THIN_PREFIX },
+		{ { "--placement=tp4_fitq", "--batch_thin_bits=0" },
+		  TEST_NO_THIN_PREFIX },
+		{ { "--placement=tp4_fitq", "--tp_wire_bf16=0" },
+		  TEST_NO_THIN_PREFIX },
+		{ { "--placement=tp4_exl3" }, TEST_NO_THIN_PREFIX },
+		{ { "--placement=tp4_a4nx" }, TEST_NO_THIN_PREFIX },
+		{ { "--placement=pp5" }, TEST_NO_THIN_PREFIX },
 		{ { "--placement=tp4_exl3", "--prefix_reuse_exact=1" },
 		  TEST_ONE_SESSION },
 		{ { "--placement=tp4_exl3", "--prefix_reuse_exact=1",
@@ -4546,7 +4801,7 @@ static bool batch_fit_case(void)
 	const struct slot_fit fit = { NULL,
 				      (uint64_t)card_memory_kept_free_mib *
 					      BYTES_PER_MIB,
-				      card_of_unit };
+				      card_of_unit, false };
 	uint64_t roomy[BACKEND_MAXIMUM_CARDS], tiny[BACKEND_MAXIMUM_CARDS];
 	for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++) {
 		roomy[card] = TEST_TP_FIT_ROOMY_BYTES;
@@ -4699,12 +4954,16 @@ static bool batch_auto_case(const char *word, const char *extra, bool expands,
 	struct axis_arguments_record expanded = { 0 };
 	const bool expanded_ok =
 		rerun_expand("--placement=tp4_exl3", word, extra, &expanded);
-	const bool passed = expanded_ok == expands &&
-			    (!expands || (expanded.choice == choice &&
-					  expanded.batch_auto == auto_row &&
-					  expanded.batch_floor == floor &&
-					  !expanded.batch_fallback &&
-					  expanded.slots_unmet == NULL));
+	const bool passed =
+		expanded_ok == expands &&
+		(!expands ||
+		 (expanded.choice == choice &&
+		  expanded.batch_auto == auto_row &&
+		  expanded.batch_floor == floor &&
+		  expanded.batch_over_rung ==
+			  (word != NULL &&
+			   strchr(word, AXIS_BATCH_AUTO_OVER_RUNG) != NULL) &&
+		  !expanded.batch_fallback && expanded.slots_unmet == NULL));
 	axis_arguments_free(&expanded);
 	if (!passed)
 		(void)fprintf(stderr, "failed BATCH auto: %s %s\n",
@@ -4976,8 +5235,9 @@ static bool batch_oracle_cases(void)
 }
 
 /* The BATCH rerun's axes line names the sessions it holds (cli_axes.c axis_log): after a first run at max, the thin
- * fit's; after an explicit --session_slots thin steps do not hold (cli_run.c batch_auto_explicit), the count it asks
- * for. Each expected line whole, with its end. */
+ * fit's, or with AXIS_BATCH_AUTO_OVER_RUNG one more than its fit ladder rung's (cli_run.c batch_over_rung); after an
+ * explicit --session_slots thin steps do not hold (cli_run.c batch_auto_explicit), the count it asks for. Each
+ * expected line whole, with its end. */
 struct rerun_line_case {
 	const char *placement, *word, *extra, *expected;
 };
@@ -4997,6 +5257,10 @@ static bool rerun_line_cases(void)
 		  "asks for\n" },
 		{ "--placement=tp4_exl3", "batch:4:PID", NULL,
 		  "axes concurrency=balanced: the multiple row's BATCH set, rerun for the thin fit's 4 sessions\n" },
+		{ "--placement=tp4_fitq", "batchfallback:3+:PID", NULL,
+		  "axes concurrency=balanced: the multiple row's BATCH set, rerun for 3 sessions, one more than the "
+		  "first run's fit ladder rung's, with its fallback knobs as given ones (the set alone holds "
+		  "fewer)\n" },
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
@@ -5046,6 +5310,7 @@ static bool batch_auto_cases(const struct axis_choice *thin,
 		{ NULL, "--pipeline_steps=2", true, false, false, 0u },
 		{ NULL, "--batch_rows=8", true, false, false, 0u },
 		{ "batch:4:PID", NULL, true, true, false, TEST_AUTO_FLOOR },
+		{ "batch:4+:PID", NULL, true, true, false, TEST_AUTO_FLOOR },
 		{ "thin:PID", NULL, true, false, false, 0u },
 		/* set by hand: no PID, another process's, out of range, or where it does not apply */
 		{ "batch:4", NULL, false, false, false, 0u },
@@ -5053,6 +5318,8 @@ static bool batch_auto_cases(const struct axis_choice *thin,
 		{ "batch:9:PID", NULL, false, false, false, 0u },
 		{ "batch:1:PID", NULL, false, false, false, 0u },
 		{ "batch:x:PID", NULL, false, false, false, 0u },
+		{ "batch:4++:PID", NULL, false, false, false, 0u },
+		{ "batch:+4:PID", NULL, false, false, false, 0u },
 		{ "batch:4:PID", "--session_slots=1", false, false, false, 0u },
 		{ "batch:4:PID", "--pipeline_steps=2", false, false, false,
 		  0u },
@@ -6032,6 +6299,9 @@ int main(void)
 	passed = reported(fix_1dec_cases(), "1 Dec fix cases") && passed;
 	passed = reported(single_session_cases(), "single session cases") &&
 		 passed;
+	passed = reported(folder_identity_cases(), "folder identity cases") &&
+		 passed;
+	passed = reported(prefix_reuse_cases(), "prefix reuse cases") && passed;
 	passed = one_session_cases(find_choice(choices, count, "code", "exact",
 					       "single", "decode", "pp5")) &&
 		 passed;

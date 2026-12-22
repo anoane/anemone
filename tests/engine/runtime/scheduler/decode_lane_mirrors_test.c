@@ -8,9 +8,10 @@
  * it behind. A row that read a mirror without them would draw another token and logit. Programs of THIN_ROWS rows and,
  * for the prompts' chunks, wide and full ones of CHUNK_ROWS.
  *   - beside_run: a decoder beside a prompt, with a lane: each session's events are its run's alone without one.
- *   - dropped_prompt_run: the client of a prompt leaves while its front steps run; the next request of the slot keeps
- *     the tokens read and adds a few, so that its first step, a thin one, needs the entries put off: its events are a
- *     fresh session's over the same tokens. */
+ *   - dropped_prompt_run: the client of a prompt leaves while its front steps run (the chunk after its first ones waits
+ *     on card 1 until the cancel is in, so the prompt never reaches its cone's step, which would bring the entries up);
+ *     the next request of the slot keeps the tokens read and adds a few, so that its first step, a thin one, needs the
+ *     entries put off: its events are a fresh session's over the same tokens. */
 #include <inttypes.h>
 #include <poll.h>
 #include <stdatomic.h>
@@ -19,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "engine/backend/fill_records.h"
 #include "engine/library/prepare_checks.h"
@@ -66,6 +68,7 @@
 #define WARM_TOKENS 8u
 #define EVENTS (DECODER_LIMIT + 1u)
 #define CHUNKS_BEFORE_THE_CLIENT_LEAVES 2u
+#define PIPE_ENDS 2u /* pipe()'s: read, write */
 #define MIX 6364136223846793005ull
 #define LOGIT_MASK 0x007fffffu
 #define LOGIT_BASE 0x3f800000u
@@ -82,6 +85,7 @@
 
 enum segment { S_FRONT, S_POOL, S_TARGET, S_HEAD, SEGMENTS };
 enum program { P_THIN, P_WIDE, P_FULL, PROGRAMS };
+enum taken { TAKEN_TOKEN, TAKEN_FINAL, TAKEN_WORD };
 
 struct trace {
 	struct generation_event events[EVENTS];
@@ -116,6 +120,10 @@ static const struct segment_place segment_places[SEGMENTS] = { { 0, 0 },
 							       { 0, 2 } };
 static uint32_t prompt[PROMPT_TOKENS + ADDED_TOKENS];
 static _Atomic uint32_t front_chunks; /* that card 1 ran since the open */
+/* The chunk after the first CHUNKS_BEFORE_THE_CLIENT_LEAVES waits on card 1 for the cancel: a word through held to the
+ * client, and one back through freed once it has left. */
+static _Atomic bool holds_a_chunk;
+static int held[PIPE_ENDS], freed[PIPE_ENDS];
 
 static uint64_t word_at(const unsigned char *bytes)
 {
@@ -161,11 +169,17 @@ static bool model_run(const struct kernel_launch *launch, uint32_t queue,
 	unsigned char *const areas =
 		memory + (queue >= BACKEND_MAXIMUM_CARDS ? LANE_AREAS : 0u);
 	(void)context;
+	char word = 0;
 	memcpy(&record, launch->argument, sizeof(record));
 	memcpy(&block, areas + STEP_OFFSET, sizeof(block));
 	if (bytes != ARENA_BYTES || block.row_count == 0 ||
 	    block.row_count > CHUNK_ROWS)
 		return false;
+	if (record.value == S_POOL && launch->grid[0] == CHUNK_ROWS &&
+	    atomic_load(&front_chunks) == CHUNKS_BEFORE_THE_CLIENT_LEAVES &&
+	    atomic_exchange(&holds_a_chunk, false))
+		REQUIRE(write(held[1], &word, 1) == 1 &&
+			read(freed[0], &word, 1) == 1);
 	const struct step_result header = { block.sequence, block.row_count,
 					    0 };
 	if (record.value == S_HEAD)
@@ -409,17 +423,25 @@ static void submit(const struct fixture *fixture, uint32_t slot,
 	REQUIRE(engine_submit(fixture->engine, &command) == STATUS_OK);
 }
 
-/* The next event, in its session's trace; whether it is a final one. */
-static bool take(const struct fixture *fixture, struct trace *traces)
+/* The next event, in its session's trace, or a word on also (-1: none). */
+static enum taken take_or(const struct fixture *fixture, struct trace *traces,
+			  int also)
 {
 	int descriptor = -1;
 	REQUIRE(engine_event_descriptor(fixture->engine, &descriptor) ==
 		STATUS_OK);
 	for (;;) {
-		struct pollfd ready = { descriptor, POLLIN, 0 };
+		struct pollfd ready[] = { { descriptor, POLLIN, 0 },
+					  { also, POLLIN, 0 } };
 		struct generation_event event;
 		bool available = false;
-		REQUIRE(poll(&ready, 1, WAIT_MS) == 1);
+		char word = 0;
+		REQUIRE(poll(ready, sizeof(ready) / sizeof(ready[0]),
+			     WAIT_MS) >= 1);
+		if ((ready[1].revents & POLLIN) != 0) {
+			REQUIRE(read(also, &word, 1) == 1);
+			return TAKEN_WORD;
+		}
 		REQUIRE(engine_next_event(fixture->engine, &event,
 					  &available) == STATUS_OK);
 		if (!available)
@@ -430,8 +452,16 @@ static bool take(const struct fixture *fixture, struct trace *traces)
 		struct trace *const trace = &traces[event.request_tag - 1u];
 		REQUIRE(trace->count < EVENTS);
 		trace->events[trace->count++] = event;
-		return event.event_kind != GENERATION_EVENT_TOKEN;
+		return event.event_kind != GENERATION_EVENT_TOKEN ?
+			       TAKEN_FINAL :
+			       TAKEN_TOKEN;
 	}
+}
+
+/* The next event, in its session's trace; whether it is a final one. */
+static bool take(const struct fixture *fixture, struct trace *traces)
+{
+	return take_or(fixture, traces, -1) == TAKEN_FINAL;
 }
 
 static bool are_same(const struct trace *one, const struct trace *other)
@@ -477,14 +507,17 @@ static void dropped_prompt_run(const struct trace *alone, uint32_t most_beside)
 	struct fixture fixture;
 	struct trace traces[SESSIONS] = { 0 }, fresh[SESSIONS] = { 0 };
 	const struct trace *const dropped = &traces[PROMPT_SLOT];
+	char word = 0;
 	open_fixture(&fixture, most_beside);
 	submit(&fixture, DECODER_SLOT, 0, DECODER_TOKENS);
 	while (traces[DECODER_SLOT].count < WARM_TOKENS)
 		REQUIRE(!take(&fixture, traces));
+	atomic_store(&holds_a_chunk, true);
 	submit(&fixture, PROMPT_SLOT, 0, PROMPT_TOKENS);
-	while (atomic_load(&front_chunks) < CHUNKS_BEFORE_THE_CLIENT_LEAVES)
-		(void)take(&fixture, traces); /* the decoder goes on */
+	while (take_or(&fixture, traces, held[0]) != TAKEN_WORD) {
+	} /* the decoder goes on */
 	REQUIRE(engine_cancel(fixture.engine, PROMPT_SLOT) == STATUS_OK);
+	REQUIRE(write(freed[1], &word, 1) == 1);
 	while (dropped->count == 0)
 		(void)take(&fixture, traces);
 	REQUIRE(dropped->events[0].event_kind == GENERATION_EVENT_CANCELLED);
@@ -525,6 +558,7 @@ static void dropped_prompt_run(const struct trace *alone, uint32_t most_beside)
 int main(void)
 {
 	static struct trace alone[SESSIONS];
+	REQUIRE(pipe(held) == 0 && pipe(freed) == 0);
 	for (uint32_t row = 0; row < PROMPT_TOKENS + ADDED_TOKENS; row++)
 		prompt[row] = row % END_TOKEN;
 	alone_run(PROMPT_SLOT, PROMPT_TOKENS, alone);

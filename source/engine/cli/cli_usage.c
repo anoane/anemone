@@ -93,6 +93,8 @@ void wrong_usage(void)
 		" [--session_pool_growth=N (default 0, off; elastic, 64 or more: a request reserves its prompt and N"
 		" tokens, and N more as it decodes, instead of its whole limit; where the pool runs out, the youngest"
 		" running session is paused in host memory and goes on when there is room, with the same tokens)]"
+		" [--session_host_copy=0|1 (default 0; elastic, R&D: a page-locked host copy of every slot's pool"
+		" and key tiles, downloaded behind the steps every 1024 tokens of a session; the same bits)]"
 		" [--session_pool_tokens=N (test only; default 0, none; elastic: each card's pool backs at most what"
 		" one session of N tokens holds there, below its free memory; startup refuses a cap short of every"
 		" slot's first step)]",
@@ -138,8 +140,8 @@ void wrong_usage(void)
 		" [--engram_io=0|1 (default 0; 1: prepared io_uring batches)]"
 		" [--engram_cache_mib=0..32768 (default 0; bounded disk block cache)]"
 		" [--turbo-nvme-engrams=0|1 (default 0; interleave admitted full replicas)]"
-		" [--engram_step_io=0|1 (default 1 serving PP5 or TP4_PRO from disk tables, else 0; 1: a step's"
-		" blocks read at once on I/O threads per copy)]"
+		" [--engram_step_io=0|1 (default 1 serving PP5, TP4_PRO or TP4_FITQ from disk tables, else 0;"
+		" 1: a step's blocks read at once on I/O threads per copy)]"
 		" [--engram_io_threads=1..4 (default 2)] [--engram_spin_us=0..100000 (default 200)]"
 		" [--engram_io_pin=0|1 (default 1)]"
 		" [--engram_scan_threads=0..4 (default 2: the startup digest scan reads every copy at once"
@@ -211,9 +213,9 @@ void wrong_usage(void)
 		" command's first device-draft round at the policy's depth, not a probe of one draft)]"
 		" [--draft_lone_fixed=0|1 (default 1; 1: while one session is live, the rate objective several"
 		" sessions chose drafts at the fixed depth, as one session does)]"
-		" [--draft_round_steps=1..4 (default 1; with --draft_policy=2 and --pipeline_steps=2 or more: a lone"
-		" session's round in up to so many steps that follow each other down the pipeline, two sessions' in"
-		" up to two each)]"
+		" [--draft_round_steps=1..4 (default 1, 2 in PP5's axis base; with --draft_policy=2 and"
+		" --pipeline_steps=2 or more: while one session is live, its round in up to so many steps that follow"
+		" each other down the pipeline)]"
 		" --speculative=0|1|2|3 (default 0; with --rows=2 or more) --draft=lookup|dspark|hybrid"
 		" --draft_block=5..7 (default 5)"
 		" [--draft_sampled_block=0|5..7 (default 0: --draft_block; the block of a request with a temperature"
@@ -242,11 +244,14 @@ void wrong_usage(void)
 		" --queue_depth=1..%u (default %u)"
 		" --user_queue_depth=1..queue_depth (default half queue_depth, at least 1;"
 		" without --key_file all of it)"
+		" --queue_overtakes=0..%u (default 0: a user's requests start in their order)"
 		" --draft_usage=none|compact|full (default compact)"
 		" --dsml_parsing=tolerant|reference (default tolerant)"
 		" --bind_address=%s --port=1..%u --key_file=<file> --model_alias=<name>"
 		" --session_directory=<snapshots of sessions>"
 		" --prefix_reuse=0|1 (default 1; 0 disables GPU prefix reuse and refuses session_directory)"
+		" --prefix_reuse_tokens=N (default %u on the TP splits, 0 on PP5's and PP5_A4NX's serve;"
+		" a kept prefix under N is read again, except a short prompt's on TP4_FITQ; 0: any)"
 		" --prefix_reuse_exact=0|1|2 (default 0; 1 final-row repeat; 2 cold boundaries;"
 		" fixed exact plan; prefill_chunk_rows=prefill_decode_rows=0;"
 		" multiple slots require prefill_first=1 or prefill_order; no snapshots)"
@@ -254,8 +259,9 @@ void wrong_usage(void)
 		" --stats_users=<names>] [generate: <messages file>]"
 		" [generate and serve: <front-end tables file>] <pack copy> [... up to %d copies]\n",
 		SERVING_SLOTS_MOST, SERVER_MOST_WAITING,
-		SERVER_DEFAULT_QUEUE_DEPTH, SERVER_DEFAULT_ADDRESS,
-		SERVER_MOST_PORT, STORAGE_MAXIMUM_COPIES);
+		SERVER_DEFAULT_QUEUE_DEPTH, SERVER_MOST_WAITING,
+		SERVER_DEFAULT_ADDRESS, SERVER_MOST_PORT, STEP_WIDE_LEAST_ROWS,
+		STORAGE_MAXIMUM_COPIES);
 	(void)fputs(
 		"       anemone stats [--host=127.0.0.1] --port=N [--key_file=F]"
 		" [--interval_ms=1000] [--format=text|json|table] [--once]\n"
@@ -271,6 +277,7 @@ void wrong_usage(void)
 		" [--anthropic_messages=0|1 (default 0; bounded Messages API)]"
 		" [--session_fork=0|1 (default 0; exact same-owner independent slot clone, cache_scope=0)]"
 		" [--session_save_tokens=N (default 1024)] [--session_load_tokens=N (default 256)]"
+		" [--shared_prefix_tokens=N (default 0: off)]"
 		" [--session_idle_save_seconds=1..86400 (default 120)]"
 		" [--session_directory_mib=N (default 262144: the snapshots' most MiB, the least recently used go)]\n",
 		stderr);

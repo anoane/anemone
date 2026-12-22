@@ -4,7 +4,9 @@
  * order (one that does not fit before the end starts at row 0), at most resident_most of them. A refill (advance,
  * with every flight landed) lets go of the images that end at or before the session's position, skips those that
  * lie wholly before it, and encodes the next ones while they fit. Up to a window's worth of images, the window is
- * the request's whole set from row 0. */
+ * the request's whole set from row 0.
+ * The encoder runs on one card. Where every rank of a split embeds its own rows (the description's rank_count), an
+ * image's rows go from there through the staging to each rank's copy of the window once its launches ended. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,7 +38,7 @@ struct step_images {
 		*launches; /* the encoder's, taken once at attach */
 	struct model_encoder_description description;
 	unsigned char *staging;
-	uint64_t staging_bytes; /* an image's patches or a session's record, the larger */
+	uint64_t staging_bytes; /* an image's patches or rows, or a session's record: the largest */
 	uint32_t owner, launch_count, next_launch;
 	uint32_t slot_count; /* the plan's sessions */
 	struct image_slot slots[]; /* [session slot], sized at attach */
@@ -67,7 +69,9 @@ result_status step_images_attach(struct step_driver *driver,
 	      description.session_bytes > MODEL_IMAGE_SESSION_MOST_BYTES ||
 	      description.embedding_rows == 0 ||
 	      description.resident_most == 0 ||
-	      description.resident_most > MODEL_IMAGE_RESIDENT_MOST))) {
+	      description.resident_most > MODEL_IMAGE_RESIDENT_MOST ||
+	      description.rank_count > driver->programs[0]->card_count ||
+	      description.encoder_card >= driver->programs[0]->card_count))) {
 		return STATUS_INVALID_ARGUMENT;
 	}
 	if (!description.enabled) {
@@ -88,13 +92,20 @@ result_status step_images_attach(struct step_driver *driver,
 	images->encoder_ops = encoder;
 	images->description = description;
 	images->owner = IMAGE_NO_OWNER;
+	const uint64_t rows_bytes = description.rank_count == 0 ?
+					    0u :
+					    (uint64_t)description.row_bytes *
+						    description.image_rows_most;
 	images->staging_bytes = description.patch_bytes_most >
 						description.session_bytes ?
 					description.patch_bytes_most :
 					description.session_bytes;
-	result_status status =
-		encoder->create(driver->backend, driver->cards[0],
-				arithmetic_class, &images->encoder);
+	images->staging_bytes = rows_bytes > images->staging_bytes ?
+					rows_bytes :
+					images->staging_bytes;
+	result_status status = encoder->create(
+		driver->backend, driver->cards[description.encoder_card],
+		arithmetic_class, &images->encoder);
 	if (status == STATUS_OK) {
 		images->launches = encoder->launches(images->encoder);
 		status = driver->backend->staging_allocate(
@@ -110,7 +121,8 @@ result_status step_images_attach(struct step_driver *driver,
 }
 
 MUST_CHECK static result_status image_upload(struct step_driver *driver,
-					     uint64_t offset, const void *bytes,
+					     uint32_t card, uint64_t offset,
+					     const void *bytes,
 					     uint64_t byte_count)
 {
 	struct step_images *const images = driver->images;
@@ -119,13 +131,72 @@ MUST_CHECK static result_status image_upload(struct step_driver *driver,
 	}
 	memcpy(images->staging, bytes, (size_t)byte_count);
 	result_status status = step_copy_begin(
-		driver, 0, offset, images->staging, byte_count, false);
+		driver, card, offset, images->staging, byte_count, false);
 	if (status == STATUS_OK) {
-		status = card_wait(driver, 0);
+		status = card_wait(driver, card);
 	}
 	if (status != STATUS_OK) {
 		driver->failure = status;
 	}
+	return status;
+}
+
+/* The staging's first byte_count bytes to every rank, offset into its part bases[rank]; every copy waited for, also
+ * behind a failed one, since the staging is written again next */
+MUST_CHECK static result_status staging_to_ranks(struct step_driver *driver,
+						 const uint64_t *bases,
+						 uint64_t offset,
+						 uint64_t byte_count)
+{
+	struct step_images *const images = driver->images;
+	const uint32_t ranks = images->description.rank_count;
+	result_status status = STATUS_OK;
+	uint32_t begun = 0;
+	for (; begun < ranks && status == STATUS_OK; begun++)
+		status = step_copy_begin(driver, begun, bases[begun] + offset,
+					 images->staging, byte_count, false);
+	for (uint32_t rank = 0; rank < begun; rank++) {
+		const result_status waited = card_wait(driver, rank);
+		status = status == STATUS_OK ? waited : status;
+	}
+	if (status != STATUS_OK)
+		driver->failure = status;
+	return status;
+}
+
+/* The slot's just encoded image, its rows on the encoder's card, to every rank's window */
+MUST_CHECK static result_status image_rows_sent(struct step_driver *driver,
+						uint32_t slot)
+{
+	struct step_images *const images = driver->images;
+	const struct model_encoder_description *const description =
+		&images->description;
+	const struct image_slot *const session = &images->slots[slot];
+	const struct model_image_span *const span =
+		&session->spans[session->next_image];
+	const uint64_t bytes =
+		(uint64_t)span->token_count * description->row_bytes;
+	if (description->rank_count == 0)
+		return STATUS_OK;
+	if (bytes > images->staging_bytes)
+		return STATUS_INVALID_ARGUMENT;
+	TIMER_BEGIN(image_rows_copy);
+	const uint32_t card = description->encoder_card;
+	result_status status = step_copy_begin(driver, card,
+					       description->image_rows_offset,
+					       images->staging, bytes, true);
+	if (status == STATUS_OK)
+		status = card_wait(driver, card);
+	if (status != STATUS_OK)
+		driver->failure = status;
+	else
+		status = staging_to_ranks(
+			driver, description->rank_rows,
+			((uint64_t)slot * description->embedding_rows +
+			 span->embedding_row) *
+				description->row_bytes,
+			bytes);
+	TIMER_END(image_rows_copy);
 	return status;
 }
 
@@ -142,11 +213,22 @@ MUST_CHECK static result_status record_written(struct step_driver *driver,
 	       (size_t)window.image_count * sizeof(window.spans[0]));
 	unsigned char record[MODEL_IMAGE_SESSION_MOST_BYTES] = { 0 };
 	images->encoder_ops->session_write(&window, record);
-	const result_status status = image_upload(
-		driver,
-		images->description.session_offset +
-			(uint64_t)slot * images->description.session_bytes,
-		record, images->description.session_bytes);
+	const uint64_t into =
+		(uint64_t)slot * images->description.session_bytes;
+	result_status status;
+	if (images->description.rank_count == 0) {
+		status = image_upload(driver, 0,
+				      images->description.session_offset + into,
+				      record,
+				      images->description.session_bytes);
+	} else {
+		memcpy(images->staging, record,
+		       images->description.session_bytes);
+		status = staging_to_ranks(driver,
+					  images->description.rank_sessions,
+					  into,
+					  images->description.session_bytes);
+	}
 	session->record_current = status == STATUS_OK;
 	return status;
 }
@@ -220,7 +302,7 @@ MUST_CHECK static result_status image_started(struct step_driver *driver,
 		&images->launch_count);
 	if (status == STATUS_OK) {
 		TIMER_BEGIN(image_patch_upload);
-		status = image_upload(driver,
+		status = image_upload(driver, images->description.encoder_card,
 				      images->description.patches_offset,
 				      image->patches,
 				      (uint64_t)image->plan.patch_elements *
@@ -346,21 +428,25 @@ result_status step_images_advance(struct step_driver *driver, uint32_t slot,
 	const uint32_t count = remaining > images->description.quantum ?
 				       images->description.quantum :
 				       remaining;
+	const uint32_t card = images->description.encoder_card;
 	if (status == STATUS_OK) {
 		/* Summing these completed quanta gives encoder occupancy without intervening session turns. */
 		TIMER_BEGIN(image_encoder_quantum);
-		driver->uncovered_work[0] = true;
+		driver->uncovered_work[card] = true;
 		status = driver->backend->launch_run(
-			driver->cards[0],
+			driver->cards[card],
 			images->launches + images->next_launch, count);
 		if (status == STATUS_OK) {
-			status = card_wait(driver, 0);
+			status = card_wait(driver, card);
 		}
 		TIMER_END(image_encoder_quantum);
 	}
-	if (status != STATUS_OK && driver->uncovered_work[0]) {
+	if (status != STATUS_OK && driver->uncovered_work[card]) {
 		driver->failure = status;
 	}
+	if (status == STATUS_OK &&
+	    images->next_launch + count == images->launch_count)
+		status = image_rows_sent(driver, slot);
 	if (status == STATUS_OK) {
 		images->next_launch += count;
 		*finished_out = false;

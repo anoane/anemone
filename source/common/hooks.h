@@ -45,7 +45,7 @@
 #include "status.h"
 
 #if !defined(CHECKING_HOOKS_ENABLED) || !defined(TIMING_HOOKS_ENABLED)
-#error "the build must define ANEMONE_CHECKING_HOOKS_ENABLED and ANEMONE_TIMING_HOOKS_ENABLED, each as 0 or 1"
+#error "the build must define CHECKING_HOOKS_ENABLED and TIMING_HOOKS_ENABLED, each as 0 or 1"
 #endif
 
 #define LOGGING_HOOKS_ENABLED (CHECKING_HOOKS_ENABLED || TIMING_HOOKS_ENABLED)

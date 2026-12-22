@@ -146,6 +146,15 @@ static uint32_t next_reach(const struct command_cursor *cursor)
 	return cursor->position + cursor->in_flight + ROUND_TOKENS;
 }
 
+/* What a reserve that moves on is to cover: the next step's reach, and while the prompt is read its end, as at
+ * admission (a chunk takes more rows than a round's). */
+static uint32_t reserve_reach(const struct command_cursor *cursor)
+{
+	const uint32_t reach = next_reach(cursor),
+		       prompt = command_end(&cursor->command);
+	return cursor->position < prompt && prompt > reach ? prompt : reach;
+}
+
 static uint32_t command_whole(const struct inference_engine *engine,
 			      const struct command_cursor *cursor)
 {
@@ -174,7 +183,8 @@ MUST_CHECK static result_status pages_moved(struct inference_engine *engine,
 {
 	struct session_transfer transfer;
 	engine_transfer_begin(&transfer, cursor->pool_descriptor, is_out);
-	const uint64_t began = engine_now_ns();
+	const uint64_t began = engine_now_ns(),
+		       host_before = step_pool_host_bytes(engine->driver);
 	const result_status status =
 		transfer.descriptor < 0 ?
 			STATUS_OUT_OF_MEMORY :
@@ -185,7 +195,10 @@ MUST_CHECK static result_status pages_moved(struct inference_engine *engine,
 					  engine_transfer_piece, &transfer);
 	const uint64_t ended = engine_now_ns();
 	(void)pthread_mutex_lock(&engine->lock);
-	engine->live.pool_page_bytes += atomic_load(&transfer.bytes);
+	/* --session_host_copy: the page's bytes go through the host copy */
+	engine->live.pool_page_bytes +=
+		atomic_load(&transfer.bytes) +
+		(step_pool_host_bytes(engine->driver) - host_before);
 	engine->live.pool_page_ns += ended >= began ? ended - began : 0;
 	(void)pthread_mutex_unlock(&engine->lock);
 	if (status == STATUS_DEVICE_ERROR || status == STATUS_TIMED_OUT)
@@ -293,6 +306,8 @@ bool engine_pool_advanced(struct inference_engine *engine)
 	bool is_due = engine->pool_is_short;
 	for (uint32_t slot = 0; slot < slot_count && !is_due; slot++)
 		is_due = is_running(engine->cursors + slot) &&
+			 engine->cursors[slot].final_kind ==
+				 GENERATION_EVENT_TOKEN &&
 			 runs_short(engine, engine->cursors + slot);
 	if (!is_due)
 		return false;
@@ -308,10 +323,12 @@ bool engine_pool_advanced(struct inference_engine *engine)
 			let_go(engine, cursor);
 			continue;
 		}
-		if (!is_paused && !runs_short(engine, cursor))
+		/* drew its final token, waits for void steps alone: no more room */
+		if (cursor->final_kind != GENERATION_EVENT_TOKEN ||
+		    (!is_paused && !runs_short(engine, cursor)))
 			continue;
 		const uint32_t tokens =
-			least_of(next_reach(cursor) +
+			least_of(reserve_reach(cursor) +
 					 engine->description.pool_growth_tokens,
 				 command_whole(engine, cursor));
 		if (!is_short &&

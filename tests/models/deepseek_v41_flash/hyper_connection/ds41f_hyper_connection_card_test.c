@@ -17,7 +17,9 @@
  *     (rsqrtf is approximate), on row TOLD_APART_ROW for none that near the root of the sum in order; the streams after
  *     a post bit for bit those of the reference fed the post and comb the card computed; the embedding's streams the
  *     rows of the tokens and the carried pre (1, 0, 0, 0) bit for bit; no guard behind a range written, no parameter
- *     written;
+ *     written; the embedding by codes (--draft_quantized_embedding, codes of the test's embedding made on the host
+ *     as the load makes them): each stream the token's code times its row's scale rounded once to bfloat16, bit for
+ *     bit, and the carried pre (1, 0, 0, 0);
  *   - R: each row run again alone, as the one row of a launch of one row: every output the bits of its row in the
  *     launch of all rows.
  *   - The draft's inputs (dspark_v1/DESIGN.md K1), DRAFT_ROWS rows in one launch: each of the three taps bit for bit
@@ -46,6 +48,7 @@
  * else did. Without a capture the replay says that it compared nothing.
  */
 #include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -58,6 +61,7 @@
 #include "models/deepseek_v41_flash/draft/ds41f_dspark.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "engine/formats/pack/pack.h"
 #include "common/status.h"
 #include "engine/program/step_records.h"
@@ -78,7 +82,8 @@
 #define STREAMS_BYTES DS41F_STREAMS_ROW_BYTES
 #define VOCABULARY 64u                              /* rows of the test's embedding */
 #define WORK_CAPACITY (1ull << 23u)                 /* eight rows of every array, the draft's 64, their guards */
-#define WEIGHTS_CAPACITY (1ull << 20u)              /* the parameters and the test's embedding */
+#define WEIGHTS_CAPACITY (1ull << 21u)              /* the parameters, the test's embedding and its codes */
+#define CODES_BYTES ((uint64_t)VOCABULARY * (HIDDEN + sizeof(float))) /* the embedding by codes: codes, then scales */
 #define SEED 0x4859u
 #define STREAMS_PER_ROW 4u                          /* hash streams of a row: of its streams, output and numbers */
 #define TOKEN_STEP 11u                              /* row r reads token (TOKEN_STEP r + TOKEN_FIRST) % VOCABULARY */
@@ -150,8 +155,9 @@ static int break_category = -1;
 struct layout {
 	struct linear_range streams, carried, mixes, post, comb, hidden, output,
 		sums, step;
-	struct linear_range scale, base, weight, embedding;
+	struct linear_range scale, base, weight, embedding, codes;
 	struct kernel_launch launches[RUN_KINDS][ROW_KINDS][LAUNCHES];
+	struct kernel_launch codes_launch; /* the embedding by codes, of all rows */
 };
 
 /* An array of rows in the work region: its range, where its first row lies in it, the bytes of a row. */
@@ -194,6 +200,8 @@ static float scale_in[SCALES];
 static float base_in[MIXES];
 static uint16_t weight_in[HIDDEN];
 static uint16_t embedding_in[VOCABULARY][HIDDEN];
+static signed char codes_in[VOCABULARY][HIDDEN];
+static float codes_scale[VOCABULARY];
 static unsigned char
 	step_in[STEP_BLOCK_BYTES_VALUE + ROWS * STEP_ROW_BYTES_VALUE];
 static uint16_t streams_out[ROWS][STREAM_VALUES];
@@ -287,7 +295,22 @@ static bool layout_prepare(struct test_linear_card *card,
     layout->weight = test_linear_card_weights(card, DS41F_HIDDEN_ROW_BYTES);
     layout->embedding = test_linear_card_weights(
 	    card, (uint64_t)VOCABULARY * DS41F_HIDDEN_ROW_BYTES);
-    bool is_prepared = test_linear_card_has_room(card);
+    layout->codes = test_linear_card_weights(card, CODES_BYTES);
+    const struct ds41f_hyper_embed_description codes = {
+	    .step = layout->step,
+	    .embedding = layout->codes,
+	    .streams = layout->streams,
+	    .carried_pre = layout->carried,
+	    .row_count = ROWS,
+	    .vocabulary_size = VOCABULARY,
+	    .embedding_codes = true
+    };
+    bool is_prepared =
+	    test_linear_card_has_room(card) &&
+	    test_linear_expect_status(
+		    ds41f_hyper_embed_prepare(&codes, card->arena_byte_count,
+					      kernels, &layout->codes_launch),
+		    STATUS_OK, "the embedding by codes is prepared");
     for (uint32_t row_kind = 0; is_prepared && row_kind < ROW_KINDS; row_kind++) {
         const uint32_t row_count = row_kind == ONE_ROW ? 1u : ROWS;
 	struct ds41f_hyper_site_description site = { .streams = layout->streams,
@@ -412,6 +435,21 @@ static void synthetic_inputs(void)
     }
     test_linear_values(weight_in, HIDDEN, SEED + OUTPUT_INPUT, TEST_LINEAR_VALUES_PLAIN);
     test_linear_values(&embedding_in[0][0], VOCABULARY * HIDDEN, SEED + NUMBERS_INPUT, TEST_LINEAR_VALUES_PLAIN);
+    /* the codes: a row's largest magnitude over DS41F_EMBEDDING_CODE_MOST its scale, each value over it to the nearest
+     * integer (ties to even), as the load makes them (ds41f_plan.h) */
+    for (uint32_t token = 0; token < VOCABULARY; token++) {
+        float most = 0.0f;
+        for (uint32_t index = 0; index < HIDDEN; index++) {
+            const float value = (float)test_linear_bfloat16_value(embedding_in[token][index]);
+            most = value > most ? value : -value > most ? -value : most;
+        }
+        codes_scale[token] = most / DS41F_EMBEDDING_CODE_MOST;
+        for (uint32_t index = 0; index < HIDDEN; index++) {
+            const float value = (float)test_linear_bfloat16_value(embedding_in[token][index]);
+            codes_in[token][index] =
+                (signed char)(codes_scale[token] > 0.0f ? rintf(value / codes_scale[token]) : 0.0f);
+        }
+    }
     for (uint32_t index = 0; index < HIDDEN; index++) {
         const double small =
             TOLD_APART_LEAST + fraction_of(SEED + STREAMS_PER_ROW * (TOLD_APART_ROW + 1u), index) * TOLD_APART_SPREAD;
@@ -641,6 +679,51 @@ static bool rows_alone(struct test_linear_card *card, const struct layout *layou
         }
     }
     return is_run;
+}
+
+/* The embedding by codes (--draft_quantized_embedding) of the synthetic rows: every stream the token's code times its
+ * row's scale rounded once to bfloat16, bit for bit, and the carried pre (1, 0, 0, 0). */
+static bool codes_check(struct test_linear_card *card,
+			const struct layout *layout)
+{
+	test_linear_context("card %" PRIu32 ", the embedding by codes",
+			    card->card_index);
+	if (!synthetic_put(card, layout) ||
+	    !test_linear_card_put(card, layout->codes, 0, codes_in,
+				  sizeof(codes_in)) ||
+	    !test_linear_card_put(card, layout->codes, sizeof(codes_in),
+				  codes_scale, sizeof(codes_scale)) ||
+	    !test_linear_card_load(card) ||
+	    !test_linear_card_run(card, &layout->codes_launch, ONE_LAUNCH) ||
+	    !test_linear_card_fetch(card) || !outputs_get(card, layout, ROWS)) {
+		return false;
+	}
+	for (uint32_t row = 0; row < ROWS; row++) {
+		const uint32_t token =
+			(TOKEN_STEP * row + TOKEN_FIRST) % VOCABULARY;
+		for (uint32_t index = 0; index < STREAM_VALUES; index++) {
+			const float value =
+				(float)codes_in[token][index % HIDDEN] *
+				codes_scale[token];
+			if (streams_out[row][index] !=
+			    test_linear_bfloat16_nearest((double)value)) {
+				category_fail(
+					EMBED,
+					"a stream is not the token's code times its scale",
+					row, index);
+			}
+		}
+		for (uint32_t stream = 0; stream < STREAMS; stream++) {
+			if (bits_of(carried_out[row][stream]) !=
+			    bits_of(stream == 0 ? 1.0f : 0.0f)) {
+				category_fail(
+					EMBED,
+					"the carried pre by codes is not (1, 0, 0, 0)",
+					row, stream);
+			}
+		}
+	}
+	return test_linear_card_expect_weights_untouched(card);
 }
 
 /* The three synthetic runs on one card, each with its rows alone; what they measured, printed. */
@@ -1283,7 +1366,7 @@ static void card_run(uint32_t card_index, const struct replay_sources *sources)
 		STATUS_OK,
 		"the kernels of the hyper-connection sites are prepared") &&
 	layout_prepare(&card, &kernels, &layout) &&
-	synthetic_runs(&card, &layout) &&
+	synthetic_runs(&card, &layout) && codes_check(&card, &layout) &&
 	test_linear_expect_status(
 		ds41f_draft_kernels_prepare(&backend_cuda_value, card.card,
 				      card.arithmetic_class, &kernels,

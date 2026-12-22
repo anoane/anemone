@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -245,6 +246,13 @@ MUST_CHECK static result_status map_open(const char *const *paths,
 		if (reader->sources[source] < 0 ||
 		    fstat(reader->sources[source], &metadata) != 0 ||
 		    !S_ISREG(metadata.st_mode) || metadata.st_size <= 0) {
+			if (source != 0 && storage_snapshot_in_use() != NULL)
+				(void)fprintf(
+					stderr,
+					"map source %u: %s does not open; a --safetensors_dir folder takes the "
+					"place of a source whose path ends in " NATIVE_PACK_SUFFIX
+					" alone\n",
+					source, path);
 			status = STATUS_INPUT_OUTPUT_ERROR;
 			goto refused;
 		}
@@ -270,6 +278,16 @@ MUST_CHECK static result_status map_open(const char *const *paths,
 			    source == 0 || FAULT_POINT(exl3_direct_other_file) ?
 				    paths[0] :
 				    path);
+	}
+	/* a folder given, and no source it stands for: the pack would be read in its place, unseen */
+	if (storage_snapshot_in_use() != NULL && reader->snapshot == NULL) {
+		(void)fprintf(
+			stderr,
+			"refused: the map names no source whose path ends in " NATIVE_PACK_SUFFIX
+			", the one a --safetensors_dir folder takes the place of: "
+			"make the map from a pack of that name\n");
+		status = STATUS_INVALID_ARGUMENT;
+		goto refused;
 	}
 	const uint64_t segment_bytes =
 		(uint64_t)header->segment_count * sizeof(struct map_segment);

@@ -30,6 +30,7 @@
 
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "ds41f_tp_plan_internal.h"
+#include "ds41f_tp_vision.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
 
@@ -120,6 +121,7 @@ tp2_stage_jobs(uint64_t walked,
 				  DS41F_EXPERTS) *
 			 DS41F_EXPERT_MATRICES;
 	}
+	count += ds41f_tp_vision_jobs(description);
 	return count;
 }
 
@@ -459,6 +461,17 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 				ds41f_ring_bank_start(channel->ring_bank_bytes,
 						      channel->ring_row_bytes,
 						      stage->ring_rows + 1u));
+		}
+		if (index == 0 && description->index_share &&
+		    ranks == DS41F_TP4_RANKS) {
+			const uint64_t share_bytes =
+				ds41f_index_share_bank_bytes(
+					DS41F_SELECTION_ROW_BYTES) +
+				ds41f_index_share_bank_bytes(
+					DS41F_CANDIDATES_ROW_BYTES);
+			stage->index_share_banks = (struct linear_range){
+				ds41f_take(&next, share_bytes), share_bytes
+			};
 		}
 		if (description->exact_dense) {
 			/* separate banks: a bank keeps one gather geometry per prepared row count (two-epoch slots);
@@ -1122,8 +1135,10 @@ tp2_stage_areas(struct ds41f_tp2_stage_plan *stage)
 		status = router_next == UINT64_MAX ? STATUS_INVALID_ARGUMENT :
 						     status;
 	}
-	return status == STATUS_OK && description->head_shards ?
-		       tp2_stage_sampler_entry(stage) :
+	if (status == STATUS_OK && description->head_shards)
+		status = tp2_stage_sampler_entry(stage);
+	return status == STATUS_OK && description->images ?
+		       ds41f_tp_vision_areas(stage) :
 		       status;
 }
 
@@ -1208,6 +1223,11 @@ result_status ds41f_tp2_stage_plan_create(
 	    ((description->batch_wide_head ||
 	      description->batch_context_slabs) &&
 	     !description->batch) ||
+	    (description->images &&
+	     (!description->exl3_all_targets ||
+	      !description->include_embedding || description->batch ||
+	      description->exact_output_shards)) ||
+	    (description->image_encoder && !description->images) ||
 	    (description->batch_draft_rows &&
 	     (!description->batch ||
 	      (description->draft_shards && !description->batch_wide_head))) ||
@@ -1241,7 +1261,7 @@ result_status ds41f_tp2_stage_plan_create(
 	if (stage == NULL)
 		return STATUS_OUT_OF_MEMORY;
 	stage->description = *description;
-	stage->vision_excluded = true;
+	stage->vision_excluded = !description->images;
 	stage->external_draft_embedding = description->include_head_and_draft &&
 					  !description->include_embedding;
 	const uint64_t targets =
@@ -1561,6 +1581,15 @@ result_status ds41f_tp2_stage_plan_create(
 		LOG_ERROR(
 			"TP4_EXL3: the pack holds no EXL3 routed expert (an EXL3 map or a hybrid one is served)");
 		status = STATUS_UNSUPPORTED;
+	}
+	for (uint32_t left = ds41f_tp_vision_jobs(description);
+	     status == STATUS_OK && left > 0; left--) {
+		if (stage->job_count >= capacity)
+			status = STATUS_INVALID_ARGUMENT;
+		else
+			status = ds41f_tp_vision_job(
+				pack, description, left, &model->vision,
+				&pending[stage->job_count++].tensor);
 	}
 	if (status == STATUS_OK && stage->job_count != capacity)
 		status = STATUS_INVALID_ARGUMENT;

@@ -1015,6 +1015,53 @@ MUST_CHECK result_status ds41f_exact_gather_bank(
 	return ds41f_put(b, &launch);
 }
 
+/* index_share: the ranks' rows of an index layer's array (SHARE_ROWS of row_bytes each, rank after rank from offset on)
+ * to every rank, in place, by the lossless ring in its own bank: always eight rows, whatever the program's, so the bank
+ * keeps one geometry. The bank's peers by the stage's channel 0 (the banks follow its ring), not the layer's channel:
+ * on a thin stage each later layer's channels lie behind the banks. */
+MUST_CHECK result_status ds41f_index_share_gather(struct ds41f_builder *b,
+						  uint64_t bank,
+						  uint64_t offset,
+						  uint64_t row_bytes)
+{
+	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
+	const struct linear_range rows = { offset,
+					   LINEAR_MAXIMUM_ROWS * row_bytes },
+				  slots = { bank, ds41f_index_share_bank_bytes(
+							  row_bytes) };
+	const struct checked_range ranges[] = {
+		{ "the shared index rows", &rows, rows.byte_count, false },
+		{ "the index ring's bank", &slots, slots.byte_count, false }
+	};
+	if (bank < tensor->index_share_region_offset ||
+	    !prepare_ranges_are_valid("the index ring", ranges, DS41F_TP2_SITES,
+				      b->arena))
+		return STATUS_INVALID_ARGUMENT;
+	const struct exact_ring_arguments arguments = {
+		.input_offset = offset,
+		.output_offset = offset,
+		.bank_offset = bank,
+		.peer_table_offset = tensor->index_share_peer_table_offset,
+		.peer_bank_delta = bank - tensor->index_share_region_offset,
+		.deadline_cycles = DS41F_TP2_DEADLINE_CYCLES,
+		.packs_per_owner =
+			(uint32_t)(DS41F_INDEX_SHARE_ROWS * row_bytes /
+				   EXACT_RING_PACK_BYTES),
+		.vectors = 1u,
+		.rank = tensor->rank,
+		.mode = EXACT_RING_GATHER
+	};
+	uint32_t blocks = 1;
+	while (blocks < EXACT_RING_BLOCKS &&
+	       blocks * ORDERED_COLLECTIVE_THREADS < arguments.packs_per_owner)
+		blocks *= EXACT_RING_GRID_GROWTH;
+	struct kernel_launch launch;
+	prepare_launch_fill(&launch, b->exact_ring_kernel, blocks, 1u,
+			    ORDERED_COLLECTIVE_THREADS, 0, &arguments,
+			    sizeof(arguments));
+	return ds41f_put(b, &launch);
+}
+
 /* A gather's part of units (slabs, rows) the rank computes: its first and count. A quarter each; gather_balance: the
  * ranks of the narrower expert slice (their shared expert's inner rows, the routed experts' cut alike) in equal parts,
  * the last of them the rest, the wider ranks none (they set the pace at every exchange); _WEIGHTED: a wider rank

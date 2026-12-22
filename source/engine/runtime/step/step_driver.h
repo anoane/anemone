@@ -142,6 +142,24 @@ MUST_CHECK result_status step_pool_rows(struct step_driver *driver,
 					const struct step_row_record *rows,
 					uint32_t row_count);
 void step_pool_destroy(struct step_driver *driver);
+/* The host copy (step_pool_host_attach): behind a step's queued work on the cards of card_mask, downloads of each of
+ * its slots' units wholly below the slot's first row in the growing ranges of those cards, once that is flush_tokens
+ * past what the copy holds of the range (a first row below it: a rewind, the copy holds less); OK at once without a
+ * host copy. Each range's holding is its card's owner's alone: an overlapped pipeline's sides each queue their own
+ * cards. The block goes with the driver's staging (is_read: work may still read it, so it is retired). */
+#define STEP_POOL_EVERY_CARD \
+	UINT32_MAX /* step_pool_host_queue's card_mask: every card's ranges */
+MUST_CHECK result_status step_pool_host_queue(
+	struct step_driver *driver, const struct step_row_record *rows,
+	uint32_t row_count, uint32_t card_mask);
+void step_pool_host_free(struct step_driver *driver, bool is_read);
+/* Whether the driver's pool keeps a host copy; then a page of session_slot's token_count tokens goes through it
+ * (step_pool_host_page): out, the units the copy lacks are downloaded and waited for; in, every unit of the tokens is
+ * uploaded from it and waited for. Its bytes count in step_pool_host_bytes. */
+bool step_pool_host_holds(const struct step_driver *driver);
+MUST_CHECK result_status step_pool_host_page(struct step_driver *driver,
+					     uint32_t session_slot,
+					     uint32_t token_count, bool is_out);
 
 /* The units of a range for token_count tokens (program_records.h's struct session_range). */
 static inline uint64_t step_range_units(const struct session_range *range,

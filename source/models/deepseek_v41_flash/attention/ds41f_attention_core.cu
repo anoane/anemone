@@ -745,14 +745,16 @@ core_row_open(const struct ds41f_attention_core_arguments_record arguments,
 	const uint32_t row_count =
 		((const struct step_block *)(arena + arguments.step_offset))
 			->row_count;
-	LINEAR_DEVICE_CHECK(row_count != 0 && row_count <= gridDim.x);
-	if (row_index >= row_count) {
+	const uint32_t step_row_index = arguments.step_row_first + row_index;
+	/* (a span's launch, step_row_first, is one of several over the step's rows: its grid does not bound them) */
+	LINEAR_DEVICE_CHECK(row_count != 0);
+	if (step_row_index >= row_count) {
 		return false;
 	}
 	const struct step_row_record *step_row =
 		(const struct step_row_record *)(arena + arguments.step_offset +
 						 STEP_BLOCK_BYTES_VALUE) +
-		row_index;
+		step_row_index;
 	/* a full step's row whose output at this decoder layer nothing reads (step_records.h's cone) */
 	if (arguments.cone_layer != 0 &&
 	    STEP_ROW_CONE_SKIPS(step_row->flags,

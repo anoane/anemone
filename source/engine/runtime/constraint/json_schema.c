@@ -75,6 +75,8 @@ struct schema_reader {
 	struct ordered_text *ordered; /* text_capacity of them */
 	uint32_t part_capacity, text_capacity, choice_capacity;
 	uint32_t reference_count;
+	uint32_t parts_read;
+	bool is_lenient; /* a tool's that is not strict: what is not read is passed over */
 };
 
 /* Every refusal's code and what it says to people. */
@@ -108,6 +110,11 @@ static const struct {
 	{ "schema_repeated_key", "an object of the schema holds a key twice" },
 	{ "schema_not_a_schema",
 	  "a part of the schema is neither an object nor true" },
+	{ "tool_choice_unknown", "tool_choice names no tool of tools" },
+	{ "tool_name_unsupported",
+	  "a tool or parameter to be called has a name that needs an escape" },
+	{ "tool_parameters_not_an_object",
+	  "the parameters of a tool to be called are no object's schema" },
 };
 
 /* The first refusal stands; word: what of the schema it names, cut to fit. */
@@ -151,7 +158,7 @@ static struct json_value member_named(struct schema_reader *reader,
 {
 	struct json_value key, value;
 	for (size_t cursor = object.begin;
-	     json_next(object, &cursor, &key, &value);)
+	     is_kind(object, '{') && json_next(object, &cursor, &key, &value);)
 		if (json_string_is(&reader->scratch, key, name))
 			return value;
 	return (struct json_value){ 0 };
@@ -215,7 +222,8 @@ static bool value_is_word(struct json_value value, const char *word)
 	       memcmp(value.text + value.begin, word, length) == 0;
 }
 
-/* Which keywords a schema has, with their values; a member that is no keyword is refused by its name. */
+/* Which keywords a schema has, with their values; a member that is no keyword is refused by its name, or passed over in
+ * a lenient reading. */
 static bool keywords_read(struct schema_reader *reader,
 			  struct json_value schema,
 			  struct json_value values_out[KEYWORDS_READ],
@@ -231,7 +239,7 @@ static bool keywords_read(struct schema_reader *reader,
 		       !json_string_is(&reader->scratch, key,
 				       keyword_names[keyword]))
 			keyword++;
-		if (keyword == KEYWORD_COUNT)
+		if (keyword == KEYWORD_COUNT && !reader->is_lenient)
 			return refused(reader, "schema_keyword_unsupported",
 				       key);
 		if (keyword < KEYWORDS_READ) {
@@ -256,7 +264,7 @@ static bool part_of(struct schema_reader *reader, struct json_value schema,
 		uint32_t present = 0;
 		if (!keywords_read(reader, schema, values, &present))
 			return false;
-		if (present != 1u << KEYWORD_REFERENCE)
+		if (present != 1u << KEYWORD_REFERENCE && !reader->is_lenient)
 			return refused(reader, "schema_keywords_together",
 				       reference);
 		if (hops == MOST_REFERENCE_HOPS)
@@ -424,6 +432,14 @@ static bool values_read(struct schema_reader *reader, struct schema_part *part,
 	}
 	part->value_count = constraint->text_count - part->first_value;
 	texts_ordered(reader, part->first_value);
+	part->lists_names = true;
+	for (uint32_t index = 0; index < part->value_count; index++) {
+		const struct json_bytes text = text_bytes(
+			constraint,
+			&constraint->texts[part->first_value + index]);
+		part->lists_names = part->lists_names && text.data[0] == '"' &&
+				    memchr(text.data, '\\', text.count) == NULL;
+	}
 	return part->value_count != 0 ||
 	       refused(reader, "schema_unsatisfiable", list);
 }
@@ -556,9 +572,12 @@ static bool part_read(struct schema_reader *reader, struct schema_part *part)
 		       listed = 1u << KEYWORD_ENUM | 1u << KEYWORD_CONST,
 		       choices = 1u << KEYWORD_ANY_OF;
 	if (((present & choices) != 0 && present != choices) ||
-	    ((present & listed) != 0 && (present & ~(listed | type)) != 0))
-		return refused(reader, "schema_keywords_together",
-			       part->source);
+	    ((present & listed) != 0 && (present & ~(listed | type)) != 0)) {
+		if (!reader->is_lenient)
+			return refused(reader, "schema_keywords_together",
+				       part->source);
+		present &= ~choices;
+	}
 	if ((present & choices) != 0)
 		return choices_read(reader, part, values[KEYWORD_ANY_OF]);
 	/* with no type named, an object's keywords make it an object's, an array's an array's */
@@ -575,6 +594,7 @@ static bool part_read(struct schema_reader *reader, struct schema_part *part)
 		return false;
 	if ((present & listed) != 0)
 		return values_read(reader, part, values);
+	part->takes_text = (part->types & SCHEMA_STRING) != 0;
 	return object_read(reader, part, values) &&
 	       array_read(reader, part, values);
 }
@@ -680,6 +700,19 @@ static bool parts_related(struct schema_reader *reader)
 				     (part->alternatives == 0 &&
 				      alternatives_known(constraint, part));
 			part->least_depth = least;
+			for (uint32_t choice = 0; choice < part->choice_count;
+			     choice++) {
+				const bool takes_text =
+					constraint
+						->parts[constraint->choices
+								[part->first_choice +
+								 choice]]
+						.takes_text;
+				is_changed = is_changed ||
+					     (takes_text && !part->takes_text);
+				part->takes_text = part->takes_text ||
+						   takes_text;
+			}
 		}
 	}
 	for (uint32_t index = 0; index < constraint->part_count; index++) {
@@ -742,15 +775,148 @@ static void words_added(struct json_constraint *constraint,
 	}
 }
 
-static bool schema_read(struct schema_reader *reader)
+static bool parts_read(struct schema_reader *reader)
+{
+	struct json_constraint *const constraint = reader->constraint;
+	for (; reader->parts_read < constraint->part_count;
+	     reader->parts_read++)
+		if (!part_read(reader, &constraint->parts[reader->parts_read]))
+			return false;
+	return true;
+}
+
+/* The parts of a tool's parameters, a schema of its own that its references stay in. */
+static bool parameters_read(struct schema_reader *reader,
+			    struct json_value function, uint32_t *part_out)
+{
+	struct json_constraint *const constraint = reader->constraint;
+	reader->whole = member_named(reader, function, "parameters");
+	reader->is_lenient = !value_is_word(
+		member_named(reader, function, "strict"), "true");
+	*part_out = SCHEMA_ANY;
+	if (reader->whole.text != NULL &&
+	    (!part_of(reader, reader->whole, part_out) || !parts_read(reader)))
+		return false;
+	const struct schema_part *const part = &constraint->parts[*part_out];
+	if ((part->types & SCHEMA_OBJECT) == 0 || part->has_values)
+		return refused(reader, "tool_parameters_not_an_object",
+			       reader->whole);
+	for (uint32_t index = 0; index < part->property_count; index++) {
+		const struct json_bytes name = text_bytes(
+			constraint,
+			&constraint->texts[part->first_property + index]);
+		if (memchr(name.data, '\\', name.count) != NULL)
+			return refused(reader, "tool_name_unsupported",
+				       reader->whole);
+	}
+	return true;
+}
+
+/* The next function with a name of a tools' array. */
+static bool tool_next(struct schema_reader *reader, struct json_value tools,
+		      size_t *cursor, struct json_value *function_out,
+		      struct json_value *name_out)
+{
+	struct json_value tool;
+	while (is_kind(tools, '[') && json_next(tools, cursor, NULL, &tool)) {
+		*function_out = member_named(reader, tool, "function");
+		*name_out = member_named(reader, *function_out, "name");
+		if (is_kind(*name_out, '"'))
+			return true;
+	}
+	return false;
+}
+
+/* The names that may be called, in their order: the chosen one, or every tool's. */
+static bool names_read(struct schema_reader *reader, struct json_value tools,
+		       struct json_value chosen)
+{
+	struct json_constraint *const constraint = reader->constraint;
+	struct json_value function, name;
+	uint32_t same = 0;
+	constraint->first_call = constraint->text_count;
+	if (chosen.text != NULL && !text_added(reader, chosen, SCHEMA_NONE))
+		return false;
+	for (size_t cursor = tools.begin;
+	     chosen.text == NULL &&
+	     tool_next(reader, tools, &cursor, &function, &name);) {
+		if (!text_added(reader, name, SCHEMA_NONE))
+			return false;
+		(void)text_taken_back(reader, constraint->first_call, &same);
+	}
+	constraint->call_count =
+		constraint->text_count - constraint->first_call;
+	texts_ordered(reader, constraint->first_call);
+	return true;
+}
+
+/* The tools that may be called, the first of a name given twice. */
+static bool calls_read(struct schema_reader *reader,
+		       const struct json_calls *calls)
+{
+	struct json_constraint *const constraint = reader->constraint;
+	const struct json_value tools = reader->whole,
+				chosen = { calls->name, 0,
+					   calls->name_byte_count };
+	struct json_value function, name;
+	constraint->markup = calls->markup;
+	constraint->is_single = calls->is_single;
+	constraint->is_optional = calls->is_optional;
+	constraint->is_reference = calls->is_reference;
+	if (!names_read(reader, tools, chosen))
+		return false;
+	for (size_t cursor = tools.begin;
+	     tool_next(reader, tools, &cursor, &function, &name);) {
+		uint32_t call = 0;
+		if (!text_added(reader, name, SCHEMA_NONE))
+			return false;
+		if (!text_taken_back(reader, constraint->first_call, &call)) {
+			reader->bytes.length =
+				constraint->texts[--constraint->text_count]
+					.first_byte;
+			continue; /* not the chosen one */
+		}
+		struct schema_text *const text = &constraint->texts[call];
+		if (call >= constraint->first_call + constraint->call_count ||
+		    text->part != SCHEMA_NONE)
+			continue; /* another tool's parameter, or a name read before */
+		if (memchr(constraint->bytes + text->first_byte, '\\',
+			   text->byte_count) != NULL)
+			return refused(reader, "tool_name_unsupported", name);
+		if (!parameters_read(reader, function, &text->part))
+			return false;
+	}
+	if (constraint->call_count == 0 ||
+	    constraint->texts[constraint->first_call].part == SCHEMA_NONE) {
+		(void)refused(reader, "tool_choice_unknown", chosen);
+		reader->refusal->word_begin = reader->refusal->word_end = 0;
+		return false;
+	}
+	if (!parts_related(reader))
+		return false;
+	/* a call opens its arguments as an object: their object form has to fit, not another type of theirs */
+	for (uint32_t call = 0; call < constraint->call_count; call++)
+		if (constraint
+			    ->parts[constraint
+					    ->texts[constraint->first_call + call]
+					    .part]
+			    .object_depth > JSON_CONSTRAINT_MOST_DEPTH)
+			return refused(reader, "schema_unsatisfiable",
+				       (struct json_value){ 0 });
+	return true;
+}
+
+static bool schema_read(struct schema_reader *reader,
+			const struct json_calls *calls)
 {
 	struct json_constraint *const constraint = reader->constraint;
 	const struct json_value none = { 0 };
 	words_added(constraint, &reader->bytes);
 	constraint->parts[SCHEMA_ANY] =
 		(struct schema_part){ .types = SCHEMA_EVERY_TYPE,
-				      .most_items = UINT32_MAX };
-	constraint->part_count = SCHEMA_ANY + 1u;
+				      .most_items = UINT32_MAX,
+				      .takes_text = true };
+	constraint->part_count = reader->parts_read = SCHEMA_ANY + 1u;
 	if (reader->whole.text == NULL) { /* any object */
 		constraint->root = constraint->part_count++;
 		constraint->parts[constraint->root] =
@@ -761,13 +927,10 @@ static bool schema_read(struct schema_reader *reader)
 		json_has_repeated_key(&reader->scratch, reader->whole);
 	if (has_repeated_key || reader->scratch.is_short)
 		return refused(reader, "schema_repeated_key", none);
-	if (!part_of(reader, reader->whole, &constraint->root))
-		return false;
-	for (uint32_t part = SCHEMA_ANY + 1u; part < constraint->part_count;
-	     part++)
-		if (!part_read(reader, &constraint->parts[part]))
-			return false;
-	return parts_related(reader);
+	if (calls != NULL)
+		return calls_read(reader, calls);
+	return part_of(reader, reader->whole, &constraint->root) &&
+	       parts_read(reader) && parts_related(reader);
 }
 
 void json_constraint_destroy(struct json_constraint *constraint)
@@ -781,16 +944,21 @@ void json_constraint_destroy(struct json_constraint *constraint)
 	free(constraint);
 }
 
-result_status
-json_constraint_create(const char *schema, size_t length,
-		       struct json_constraint **constraint_out,
-		       struct json_constraint_refusal *refusal_out)
+/* calls: the schema is their tools; NULL: an answer's own. */
+MUST_CHECK static result_status
+constraint_created(const char *schema, size_t length,
+		   const struct json_calls *calls,
+		   struct json_constraint **constraint_out,
+		   struct json_constraint_refusal *refusal_out)
 {
 	struct schema_reader reader = { .refusal = refusal_out };
+	const size_t name_bytes = calls == NULL ? 0 : calls->name_byte_count;
 	*constraint_out = NULL;
 	*refusal_out = (struct json_constraint_refusal){ 0 };
 	length = schema == NULL ? 0 : length;
-	if (length > JSON_CONSTRAINT_MOST_SCHEMA_BYTES) {
+	if (length + name_bytes > (calls == NULL ?
+					   JSON_CONSTRAINT_MOST_SCHEMA_BYTES :
+					   JSON_CONSTRAINT_MOST_TOOLS_BYTES)) {
 		(void)refused(&reader, "schema_bytes_limit", reader.whole);
 		return STATUS_INVALID_ARGUMENT;
 	}
@@ -811,7 +979,8 @@ json_constraint_create(const char *schema, size_t length,
 		found < JSON_CONSTRAINT_MOST_PARTS ? (uint32_t)found :
 						     JSON_CONSTRAINT_MOST_PARTS;
 	reader.bytes.capacity =
-		(length + sizeof("falsenulltrue")) * CANONICAL_GROWTH;
+		(length + name_bytes + sizeof("falsenulltrue")) *
+		CANONICAL_GROWTH;
 	/* json_has_repeated_key's sixteen bytes a key, each of which takes four of the text */
 	reader.scratch.capacity = reader.bytes.capacity;
 	struct json_constraint *const constraint =
@@ -839,7 +1008,7 @@ json_constraint_create(const char *schema, size_t length,
 					       reader.ordered == NULL ?
 				       STATUS_OUT_OF_MEMORY :
 				       STATUS_OK;
-	if (status == STATUS_OK && !schema_read(&reader))
+	if (status == STATUS_OK && !schema_read(&reader, calls))
 		status = STATUS_INVALID_ARGUMENT;
 	free(reader.scratch.bytes);
 	free(reader.ordered);
@@ -847,9 +1016,29 @@ json_constraint_create(const char *schema, size_t length,
 		json_constraint_destroy(constraint);
 		return status;
 	}
+	char *const bytes = realloc(constraint->bytes, reader.bytes.length);
+	constraint->bytes = bytes != NULL ? bytes : constraint->bytes;
 	/* the text the parts were read from is the caller's */
 	for (uint32_t part = 0; part < constraint->part_count; part++)
 		constraint->parts[part].source = (struct json_value){ 0 };
 	*constraint_out = constraint;
 	return STATUS_OK;
+}
+
+result_status
+json_constraint_create(const char *schema, size_t length,
+		       struct json_constraint **constraint_out,
+		       struct json_constraint_refusal *refusal_out)
+{
+	return constraint_created(schema, length, NULL, constraint_out,
+				  refusal_out);
+}
+
+result_status
+json_constraint_create_calls(const struct json_calls *calls,
+			     struct json_constraint **constraint_out,
+			     struct json_constraint_refusal *refusal_out)
+{
+	return constraint_created(calls->tools, calls->byte_count, calls,
+				  constraint_out, refusal_out);
 }

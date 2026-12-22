@@ -93,14 +93,16 @@ struct ds41f_hyper_post_arguments {
 	uint32_t reserved_zero;
 };
 
-/* step: the step area; embedding: bfloat16 [vocabulary_size][DS41F_HIDDEN]; streams and pre written. */
+/* step: the step area; embedding: bfloat16 [vocabulary_size][DS41F_HIDDEN], or with embedding_codes int8
+ * [vocabulary_size][DS41F_HIDDEN] and behind them float32 [vocabulary_size], a row's value its code times its scale,
+ * rounded to bfloat16 (to nearest, ties to even); streams and pre written. */
 struct ds41f_hyper_embed_arguments {
 	uint64_t step_offset;
 	uint64_t embedding_offset;
 	uint64_t streams_offset;
 	uint64_t pre_offset;
 	uint32_t vocabulary_size; /* what the checked modules hold a token id to */
-	uint32_t reserved_zero;
+	uint32_t embedding_codes; /* 1: the rows by codes, 0: bfloat16 */
 };
 
 /* input: STREAM_MEAN streams [row][4][5,120], ROW_NORM bfloat16 [row][5,120]; weight: ROW_NORM the norm's, bfloat16

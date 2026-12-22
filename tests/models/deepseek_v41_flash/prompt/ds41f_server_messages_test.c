@@ -93,7 +93,9 @@ static void conversion_tests(void)
 		"{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"lookup\","
 		"\"input\":{\"city\":\"Rome\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\","
 		"\"tool_use_id\":\"toolu_1\",\"content\":\"ok\"}]}],\"tools\":[{\"name\":\"lookup\","
-		"\"input_schema\":{\"type\":\"object\"}}]}"
+		"\"input_schema\":{\"type\":\"object\"}}]}",
+		"{\"model\":\"anemone\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"q\"},"
+		"{\"role\":\"system\",\"content\":\"be brief\"}]}"
 	};
 	for (size_t index = 0; index < sizeof(valid) / sizeof(valid[0]);
 	     index++) {

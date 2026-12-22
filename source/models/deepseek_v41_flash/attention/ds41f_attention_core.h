@@ -109,6 +109,8 @@ struct ds41f_attention_core_description {
                                                    more blocks, the same bits (ds41f_attention_core_records.h) */
 	uint32_t pool_records; /* 0, or 1: the pool holds FP4 records (--attention_pool_fp4), read by the
                                                    records' kernels */
+	uint32_t step_row_first; /* the step's row that the launch's row 0 is (a span of a chunk, --span_core): step
+				    then holds its block and step_row_first + row_count rows; 0 with the block core */
 };
 MUST_CHECK result_status ds41f_attention_core_prepare(
 	const struct ds41f_attention_core_description *description,

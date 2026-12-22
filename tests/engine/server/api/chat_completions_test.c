@@ -483,7 +483,7 @@ static void test_harness_fields(void)
 		{ "\"store\":true", "store" },
 		{ "\"store\":0", "store" },
 		{ "\"parallel_tool_calls\":true", NULL },
-		{ "\"parallel_tool_calls\":false", "parallel_tool_calls" },
+		{ "\"parallel_tool_calls\":false", NULL },
 		{ "\"parallel_tool_calls\":0", "parallel_tool_calls" },
 		{ "\"service_tier\":\"default\"", NULL },
 		{ "\"service_tier\":\"auto\"", NULL },
@@ -510,6 +510,19 @@ static void test_harness_fields(void)
 		  "response_format" },
 		{ "\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"read\"}}",
 		  "tool_choice" },
+		{ "\"tool_choice\":{\"type\":\"function\",\"name\":1}",
+		  "tool_choice" },
+		{ "\"tool_choice\":{\"type\":\"allowed_tools\",\"name\":\"read\"}",
+		  "tool_choice" },
+		{ "\"tool_choice\":\"any\"", "tool_choice" },
+		/* the synthetic format's calls have no markup to hold an answer to */
+		{ "\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"read\"}}]",
+		  "tools" },
+		{ "\"parallel_tool_calls\":false,\"tools\":[{\"function\":{\"name\":\"read\"}}]",
+		  "tools" },
+		{ "\"parallel_tool_calls\":false,\"tool_choice\":\"none\","
+		  "\"tools\":[{\"function\":{\"name\":\"read\"}}]",
+		  NULL },
 		{ "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"strict\":false}}]",
 		  NULL },
 		{ "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"strict\":true}}]",
@@ -697,6 +710,8 @@ static void test_synthetic_calls(void)
 {
 	static char text[TEXT_CAPACITY];
 	static const char *const call[] = { "Reading.", SYNTHETIC_CALL };
+	static const char *const reasoned[] = { "a plan ", SYNTHETIC_CALL,
+						"</think>", "Reading." };
 	struct chat_request request = { .format = &test_synthetic_prompt_format,
 					.max_tokens = DEFAULT_MAX_TOKENS,
 					.top_p = 1.0f,
@@ -723,6 +738,25 @@ static void test_synthetic_calls(void)
 			       NULL &&
 		       strstr(text, TEST_SYNTHETIC_CALL_BEGIN) == NULL,
 	       "one tool_calls delta of index 0, finished tool_calls");
+	/* held calls are walked from the end of reasoning on: a block the reasoning writes is reasoning, never
+	 * given out as calls nothing checked (review of v0.0.16, constraint 1); calls not held are read there as
+	 * before */
+	request.is_streamed = false;
+	request.reasoning_effort = HIGH_EFFORT;
+	for (uint32_t holds = 0; holds <= 1; holds++) {
+		context_text =
+			holds != 0 ? "held calls: a block in the reasoning" :
+				     "calls not held: a block in the reasoning";
+		request.holds_calls = holds != 0;
+		answer_of(&request, reasoned,
+			  sizeof(reasoned) / sizeof(reasoned[0]), "stop", text,
+			  &stopped_at);
+		expect((strstr(text, "\"tool_calls\"") == NULL) ==
+				       (holds != 0) &&
+			       (strstr(text, "\"content\":\"Reading.\"") !=
+				NULL) == (holds != 0),
+		       "held: reasoning, then the content; else the calls");
+	}
 }
 
 static void test_answers(void)

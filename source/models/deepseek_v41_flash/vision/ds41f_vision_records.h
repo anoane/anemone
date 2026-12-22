@@ -62,7 +62,7 @@
 #define DS41F_VISION_SESSION_IMAGES \
 	8u /* a session's embedding rows hold this many images of the most tokens */
 #define DS41F_VISION_SESSION_ROWS \
-	8192u /* DS41F_VISION_SESSION_IMAGES of DS41F_VISION_MAXIMUM_TOKENS */
+	8192u /* DS41F_VISION_SESSION_IMAGES of DS41F_VISION_MAXIMUM_TOKENS; a plan's session_rows are at most these */
 #define DS41F_VISION_MAXIMUM_SPANS \
 	30u /* resident spans: the 16-byte head and 8-byte spans fill the record */
 #define DS41F_VISION_SESSION_METADATA_BYTES 256u
@@ -108,7 +108,7 @@ struct ds41f_vision_arguments {
 	uint32_t rows;
 	uint32_t input_width;
 	uint32_t output_width;
-	uint32_t grid_height;
+	uint32_t grid_height; /* STEP_MERGE: a session's embedding rows */
 	uint32_t grid_width;
 	uint32_t heads;
 	uint32_t flags;

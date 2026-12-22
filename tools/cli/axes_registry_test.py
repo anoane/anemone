@@ -133,7 +133,8 @@ def synthetic_fixture():
 class AxisNumericalContractTest(unittest.TestCase):
     # the draft PP5's base gives (v0.0.15); its recipes' session acceptance is dropped
     PP5_DRAFT = ('--draft_block', '--draft_positions', '--draft_sampled_block', '--draft_policy',
-                 '--draft_session_acceptance', '--draft_base_us', '--draft_tail_us', '--draft_row_us')
+                 '--draft_session_acceptance', '--draft_base_us', '--draft_tail_us', '--draft_row_us',
+                 '--draft_round_steps')
 
     def test_banked_recipe_is_retained_without_default_selection(self):
         rows = GENERATOR.make_choices(GENERATOR.validate_registry(registry()))
@@ -255,10 +256,11 @@ class AxisNumericalContractTest(unittest.TestCase):
                 values = (category, tier, 'single', 'decode')
                 pp5 = rows['pp5', values]['settings'].splitlines()
                 self.assertTrue({'--rows=8', '--draft_policy=2', '--speculative=2', '--draft_block=7',
-                                 '--draft_positions=7', '--draft_sampled_block=5'} <= set(pp5))
+                                 '--draft_positions=7', '--draft_sampled_block=5', '--draft_round_steps=2'} <= set(pp5))
                 self.assertFalse(any(word.startswith('--draft_session_acceptance=') for word in pp5))
                 self.assertFalse(any(word.startswith('--pipeline_steps=') for word in pp5))
-                self.assertEqual(rows['pp5', values]['serve_settings'], '--prefill_prompt_chunks=1\n--decode_lane=2')
+                self.assertEqual(rows['pp5', values]['serve_settings'],
+                                 '--prefill_prompt_chunks=1\n--decode_lane=2\n--prefix_reuse_tokens=0')
                 tp = rows['tp4_pro', values]['settings'].splitlines()
                 self.assertTrue({'--rows=6', '--draft_policy=1', '--pipeline_steps=2', '--draft_positions=5'} <= set(tp))
                 self.assertEqual(rows['tp4_pro', values]['serve_settings'], '')
@@ -315,9 +317,16 @@ class AxisNumericalContractTest(unittest.TestCase):
             self.assertEqual(row['settings'].splitlines(), self.base(split)['settings'])
             self.assertEqual((row['serve_settings'].splitlines(), row['generate_settings']),
                              (self.base(split)['serve_settings'], ''))
-        # PP5's base serves with prompt chunks (v0.0.9) and the decode lane (v0.0.15), knobs only serve takes; the TP
-        # bases add none
-        self.assertEqual(self.base('pp5')['serve_settings'], ['--prefill_prompt_chunks=1', '--decode_lane=2'])
+        # PP5's base serves with prompt chunks (v0.0.9), the decode lane (v0.0.15) and any kept prefix reused (v0.0.16:
+        # its T=0 texts keep their bits behind a short one), knobs only serve takes; PP5_A4NX's with prompt chunks and
+        # any kept prefix; the TP bases add none, so they keep the raw 64 (a short kept prefix read again)
+        self.assertEqual(self.base('pp5')['serve_settings'],
+                         ['--prefill_prompt_chunks=1', '--decode_lane=2', '--prefix_reuse_tokens=0'])
+        self.assertEqual(self.base('pp5_a4nx')['serve_settings'], ['--prefill_prompt_chunks=1', '--prefix_reuse_tokens=0'])
+        for split in GENERATOR.SPLITS:
+            self.assertEqual('--prefix_reuse_tokens=0' in self.base(split)['serve_settings'], split.startswith('pp5'),
+                             split)
+            self.assertFalse(any(word.startswith('--prefix_reuse_tokens=') for word in self.base(split)['settings']))
         self.assertEqual((self.base('tp4_pro')['serve_settings'], self.base('tp4_exl3')['serve_settings']), ([], []))
         for argument in ('--placement=pp5', '--session_slots=6', '--rows=4'):
             data = registry()
@@ -885,6 +894,54 @@ class AxisNumericalContractTest(unittest.TestCase):
         for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
             self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
 
+    def test_every_v016_change_names_its_basis(self):
+        """v0.0.16 re-recorded the envelope for TP4_FITQ's BATCH set (batch_adaptive_fitq) with --exl3_expert_rotation=3,
+        another TP sum order than its former rotation 0: each row it changed is a non-held TP4_FITQ concurrency=multiple
+        row, keeps the envelope's previous values under v016_previous and names batch_r3_fitq, a lossy arm (the outputs
+        differ by design; BATCH's logits at rotation 3 measured against thin steps' at rotation 3). No other row changes."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        changed = [row for row in baseline['rows'] if 'v016_previous' in row]
+        self.assertTrue(all('v016_basis' not in row for row in baseline['rows'] if 'v016_previous' not in row))
+        self.assertEqual(len(changed), 32)
+        for row in changed:
+            self.assertEqual((row['split'], row['values'][2], row['held'], row['v016_basis']),
+                             ('tp4_fitq', 'multiple', False, 'batch_r3_fitq'))
+            self.assertNotEqual(row['v016_previous']['route_sha256'], row['route_sha256'])
+        arm = baseline['lossy_arms']['batch_r3_fitq']
+        self.assertFalse(arm['outputs_identical'])
+        self.assertEqual(arm['knobs'], ['--exl3_expert_rotation=3'])
+        recipe = registry()['strategies']['batch_adaptive_fitq']
+        self.assertTrue(all('--exl3_expert_rotation=3' in recipe[field].split()
+                            for field in ('settings', 'generate_settings')))
+        self.assertTrue(arm['scope'] and arm['measured_loss'] and arm['route'].startswith('GPU split TP4_FITQ, '))
+        for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+            self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
+
+    def test_every_v016_reuse_change_names_its_basis(self):
+        """v0.0.16 fix1 re-recorded the envelope for the PP5 and PP5_A4NX bases' --prefix_reuse_tokens=0 (a serve
+        reuses any kept prefix, as v0.0.15 did): each row it changed is a non-held PP5 or PP5_A4NX row below the exact
+        reference, keeps its former values under v016_reuse_previous and names reuse_any_r5 (the all-balanced PP5 route,
+        measured with identical outputs) or unmeasured. No TP row changes."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        changed = [row for row in baseline['rows'] if 'v016_reuse_previous' in row]
+        self.assertTrue(all('v016_reuse_basis' not in row for row in baseline['rows']
+                            if 'v016_reuse_previous' not in row))
+        self.assertEqual(len(changed), 192)
+        for row in changed:
+            self.assertIn(row['split'], ('pp5', 'pp5_a4nx'))
+            self.assertNotEqual((row['held'], row['values'][1]), (True, 'exact'))
+            self.assertNotEqual(row['v016_reuse_previous']['route_sha256'], row['route_sha256'])
+            self.assertEqual(row['v016_reuse_basis'] == 'reuse_any_r5',
+                             row['split'] == 'pp5' and row['values'][1:] in (['balanced', 'balanced', 'balanced'],
+                                                                            ['balanced', 'balanced', 'ttft']) and
+                             row['values'][0] != 'code', row['values'])
+            self.assertIn(row['v016_reuse_basis'], ('reuse_any_r5', 'unmeasured'))
+        arm = baseline['route_arms']['reuse_any_r5']
+        self.assertTrue(arm['outputs_identical'])
+        self.assertEqual(arm['knobs'], ['--prefix_reuse_tokens=0'])
+        for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+            self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
+
     def test_every_1dec_fix_names_its_basis(self):
         """The 1 Dec 2026 fix re-recorded the envelope: PP5's base runs the route's draft block 5 (5 positions) with
         session acceptance 6 (D56; the 30 Nov draft set's block 7 cost structured donor decode 7-9 %) and TP4_EXL3's BATCH serve takes the
@@ -935,12 +992,16 @@ class AxisNumericalContractTest(unittest.TestCase):
             measured = (exactness == 'balanced' and concurrency in ('balanced', 'single') and
                         focus in ('balanced', 'ttft'))
             self.assertEqual(row['v015_basis'], 'draft_rate7' if measured else 'unmeasured', row['values'])
-        arm = baseline['route_arms']['draft_rate7_sampled5']  # block 5 for a request with a temperature
-        self.assertTrue(arm['outputs_identical'] and arm['scope'])
+        arms = baseline['route_arms']
+        # block 5 for a request with a temperature (v0.0.15), then a lone session's round in up to two steps (v0.0.16)
+        sampled, steps = arms['draft_rate7_sampled5'], arms['draft_rate7_sampled5_steps2']
         base = registry()['splits']['pp5']['base']['settings']
-        self.assertEqual([word for word in base if word.startswith('--draft_')], arm['knobs'])
-        for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
-            self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
+        self.assertEqual([word for word in base if word.startswith('--draft_')], steps['knobs'])
+        self.assertEqual(sampled['knobs'] + ['--draft_round_steps=2'], steps['knobs'])
+        for arm in (sampled, steps):
+            self.assertTrue(arm['outputs_identical'] and arm['scope'])
+            for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+                self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
 
     def test_every_stage3_change_names_its_basis(self):
         """Stage 3 re-recorded the envelope: each row it changed keeps its stage-2 values and names its basis: q4 on

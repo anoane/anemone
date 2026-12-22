@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* The elastic session pool's holds (step_pool.c): which granules a slot holds as it grows and trims, a granule two
- * slots share held by each, admission's need, and a refused or failed hold. A counting backend; no card. */
+ * slots share held by each, admission's need, and a refused or failed hold; its host copy's downloads (which units,
+ * from where to where, a rewind and a reset, an overlapped pipeline's two sides, a slot's next session) and a page
+ * through it, out and in. A counting backend; no card. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,9 +44,41 @@
 #define IDLE_TOKENS 10u
 #define BUDGET_SESSIONS_CARD_0 20u /* 100 granules of 5 */
 #define WHOLE_SESSIONS_CARD_0 16u /* 21 for the one, 79 of 5 */
+/* the host copy: a download every 256 tokens of a slot; slot 1's first rows at these positions */
+#define FLUSH_TOKENS 256u
+#define COPIED_SLOT 1u
+#define BELOW_FLUSH 200u /* less than a flush past nothing: no download */
+#define FIRST_FLUSH \
+	300u /* 300 tokens of 64 KiB on card 0, 2 whole tiles on card 1 */
+#define WITHIN_FLUSH 400u /* 100 past 300: none */
+#define SECOND_FLUSH 600u /* tokens 300 to 600, tiles 2 and 3 */
+#define REWIND_POSITION 130u /* back to tile 1's start, 128: nothing yet */
+#define REWOUND_FLUSH 400u /* tokens 128 to 400, tiles 1 and 2 */
+#define DOWNLOADS_MOST 8u
+/* a page through the host copy: out at 350 tokens (tile 2 not whole, copied as it is), in, then out at 200 (an edit
+ * below the copy's 350: from tile 1's start) */
+#define PAGE_TOKENS 350u
+#define PAGE_TILES 3u
+#define EDITED_TOKENS 200u
+#define EDITED_TILES 2u
+/* an overlapped pipeline's sides (review of v0.0.16, runtime 0): card 0's ranges the first's, card 1's the second's */
+#define SIDE_SLOT 0u
+#define FIRST_SIDE (1u << 0)
+#define SECOND_SIDE (1u << 1)
+#define MIRROR_CARDS (1u << 1)
 
 static int failures;
 static uint32_t holds[CARDS][GRANULES_MOST];
+/* the host copy's downloads and uploads, as the counting backend saw them; its blocks, never written */
+struct download_record {
+	uint64_t arena, into, bytes;
+	uint32_t card;
+	bool is_upload;
+};
+static struct download_record downloads[DOWNLOADS_MOST];
+static uint32_t download_count, blocks_made, blocks_freed;
+static unsigned char *blocks
+	[CARDS]; /* in the order the attach makes them: card 0's, then card 1's */
 static result_status hold_answer = STATUS_OK;
 /* the counting backend's cards, each holding its index */
 struct device_card {
@@ -88,6 +122,133 @@ MUST_CHECK static result_status counted_drop(struct device_card *card,
 	for (uint64_t granule = first; granule < first + count; granule++)
 		holds[card_of(card)][granule]--;
 	return STATUS_OK;
+}
+
+MUST_CHECK static result_status counted_allocate(uint64_t byte_count,
+						 void **memory_out)
+{
+	*memory_out = blocks_made < CARDS ? malloc((size_t)byte_count) : NULL;
+	if (*memory_out != NULL)
+		blocks[blocks_made++] = *memory_out;
+	return *memory_out == NULL ? STATUS_OUT_OF_MEMORY : STATUS_OK;
+}
+
+static void counted_free(void *memory)
+{
+	blocks_freed += memory != NULL ? 1u : 0u;
+	free(memory);
+}
+
+MUST_CHECK static result_status
+counted_copy(struct device_card *card, uint64_t arena, const void *host,
+	     uint64_t byte_count, uint64_t *ticket_out, bool is_upload)
+{
+	if (download_count == DOWNLOADS_MOST)
+		return STATUS_INVALID_ARGUMENT;
+	const uint32_t index = card_of(card);
+	downloads[download_count++] = (struct download_record){
+		arena, (uint64_t)((const unsigned char *)host - blocks[index]),
+		byte_count, index, is_upload
+	};
+	*ticket_out = download_count;
+	return STATUS_OK;
+}
+
+MUST_CHECK static result_status
+counted_download(struct device_card *card, uint64_t arena, void *destination,
+		 uint64_t byte_count, uint64_t *ticket_out)
+{
+	return counted_copy(card, arena, destination, byte_count, ticket_out,
+			    false);
+}
+
+MUST_CHECK static result_status
+counted_upload(struct device_card *card, uint64_t arena, const void *source,
+	       uint64_t byte_count, uint64_t *ticket_out)
+{
+	return counted_copy(card, arena, source, byte_count, ticket_out, true);
+}
+
+MUST_CHECK static result_status counted_wait(struct device_card *card,
+					     uint64_t ticket,
+					     uint64_t wait_limit_nanoseconds)
+{
+	(void)card;
+	(void)ticket;
+	(void)wait_limit_nanoseconds;
+	return STATUS_OK;
+}
+
+/* the copies since the last look, each a download or each an upload: card 0's tokens [token_from, token_to) of slot,
+ * card 1's tiles [tile_from, tile_to) (none where equal), each between the arena and the slot's part of its card's
+ * block */
+static bool copied_were(bool is_upload, uint32_t slot, uint32_t token_from,
+			uint32_t token_to, uint32_t tile_from, uint32_t tile_to)
+{
+	const uint64_t token_slot = (uint64_t)CONTEXT_TOKENS * TOKEN_UNIT_BYTES,
+		       tile_slot = (uint64_t)TILE_UNITS * TILE_BYTES;
+	uint32_t index = 0;
+	bool equal = true;
+	if (token_to > token_from) {
+		equal = download_count > index && downloads[index].card == 0 &&
+			downloads[index].arena ==
+				TOKEN_OFFSET + slot * TOKEN_STRIDE +
+					(uint64_t)token_from *
+						TOKEN_UNIT_BYTES &&
+			downloads[index].into ==
+				slot * token_slot + (uint64_t)token_from *
+							    TOKEN_UNIT_BYTES &&
+			downloads[index].bytes ==
+				(uint64_t)(token_to - token_from) *
+					TOKEN_UNIT_BYTES;
+		index++;
+	}
+	if (tile_to > tile_from) {
+		equal = equal && download_count > index &&
+			downloads[index].card == 1u &&
+			downloads[index].arena ==
+				slot * TILE_STRIDE +
+					(uint64_t)tile_from * TILE_BYTES &&
+			downloads[index].into ==
+				slot * tile_slot +
+					(uint64_t)tile_from * TILE_BYTES &&
+			downloads[index].bytes ==
+				(uint64_t)(tile_to - tile_from) * TILE_BYTES;
+		index++;
+	}
+	equal = equal && download_count == index;
+	for (uint32_t copy = 0; copy < download_count; copy++)
+		equal = equal && downloads[copy].is_upload == is_upload;
+	download_count = 0;
+	return equal;
+}
+
+static bool downloaded(uint32_t slot, uint32_t token_from, uint32_t token_to,
+		       uint32_t tile_from, uint32_t tile_to)
+{
+	return copied_were(false, slot, token_from, token_to, tile_from,
+			   tile_to);
+}
+
+/* slot's rows a step: a first row at position and a draft's behind it, then a row of no session; queued on the
+ * cards of card_mask */
+MUST_CHECK static result_status side_step(struct step_driver *driver,
+					  uint32_t slot, uint32_t position,
+					  uint32_t card_mask)
+{
+	const struct step_row_record rows[] = {
+		{ .session_slot = slot, .position = (int32_t)position },
+		{ .session_slot = slot, .position = (int32_t)position + 1 },
+		{ .session_slot = STEP_NO_SESSION, .position = 0 }
+	};
+	return step_pool_host_queue(driver, rows,
+				    sizeof(rows) / sizeof(rows[0]), card_mask);
+}
+
+MUST_CHECK static result_status host_step(struct step_driver *driver,
+					  uint32_t slot, uint32_t position)
+{
+	return side_step(driver, slot, position, STEP_POOL_EVERY_CARD);
 }
 
 /* card's holds equal count on [first, end) and 0 elsewhere */
@@ -172,8 +333,15 @@ int main(void)
 	program.limits.context_token_limit = CONTEXT_TOKENS;
 	program.limits.session_capacity = SLOTS;
 	const struct execution_program *programs[] = { &program };
-	struct backend_operations backend = { .arena_hold = counted_hold,
-					      .arena_drop = counted_drop };
+	struct backend_operations backend = {
+		.arena_hold = counted_hold,
+		.arena_drop = counted_drop,
+		.staging_allocate = counted_allocate,
+		.staging_free = counted_free,
+		.download_begin = counted_download,
+		.upload_begin = counted_upload,
+		.upload_wait = counted_wait
+	};
 	struct step_driver driver = { .backend = &backend,
 				      .programs = programs };
 	for (uint32_t card = 0; card < CARDS; card++)
@@ -318,6 +486,129 @@ int main(void)
 		       budget[0] == need[0] && budget[1] == need[1] &&
 		       budget[0] < BUDGET_BYTES / GRANULE,
 	       "a cap bounds each card's budget to one session of its tokens");
+
+	/* the host copy: card 0's block holds each slot's 640 tokens of 64 KiB, card 1's its 5 tiles; not beside a
+	 * deferred mirror, whose ranges are stale until their sync (review of v0.0.16, runtime 1) */
+	driver.mirror_cards = MIRROR_CARDS;
+	expect(step_pool_host_attach(&driver, FLUSH_TOKENS) ==
+		       STATUS_UNSUPPORTED,
+	       "a deferred mirror refuses the host copy");
+	driver.mirror_cards = 0;
+	expect(step_pool_host_attach(&driver, 0) == STATUS_INVALID_ARGUMENT &&
+		       step_pool_host_attach(&driver, FLUSH_TOKENS) ==
+			       STATUS_OK &&
+		       step_pool_host_attach(&driver, FLUSH_TOKENS) ==
+			       STATUS_INVALID_ARGUMENT,
+	       "the host copy attaches once, with a flush");
+	expect(host_step(&driver, COPIED_SLOT, BELOW_FLUSH) == STATUS_OK &&
+		       downloaded(COPIED_SLOT, 0, 0, 0, 0),
+	       "less than a flush past the copy downloads nothing");
+	expect(host_step(&driver, COPIED_SLOT, FIRST_FLUSH) == STATUS_OK &&
+		       downloaded(COPIED_SLOT, 0, FIRST_FLUSH, 0,
+				  FIRST_FLUSH / TILE_TOKENS),
+	       "a flush downloads every unit wholly below the first row, a tile not yet whole stays");
+	expect(host_step(&driver, COPIED_SLOT, WITHIN_FLUSH) == STATUS_OK &&
+		       downloaded(COPIED_SLOT, 0, 0, 0, 0) &&
+		       host_step(&driver, COPIED_SLOT, SECOND_FLUSH) ==
+			       STATUS_OK &&
+		       downloaded(COPIED_SLOT, FIRST_FLUSH, SECOND_FLUSH,
+				  FIRST_FLUSH / TILE_TOKENS,
+				  SECOND_FLUSH / TILE_TOKENS),
+	       "the next flush goes on from the copy's end, the tile it left again");
+	expect(host_step(&driver, COPIED_SLOT, REWIND_POSITION) == STATUS_OK &&
+		       downloaded(COPIED_SLOT, 0, 0, 0, 0) &&
+		       host_step(&driver, COPIED_SLOT, REWOUND_FLUSH) ==
+			       STATUS_OK &&
+		       downloaded(COPIED_SLOT, TILE_TOKENS, REWOUND_FLUSH, 1u,
+				  REWOUND_FLUSH / TILE_TOKENS),
+	       "a rewind copies again from the largest unit's start below it");
+	step_pool_host_reset(&driver, COPIED_SLOT);
+	expect(host_step(&driver, COPIED_SLOT, FIRST_FLUSH) == STATUS_OK &&
+		       downloaded(COPIED_SLOT, 0, FIRST_FLUSH, 0,
+				  FIRST_FLUSH / TILE_TOKENS),
+	       "a reset slot (a load, a clone, a page-in) copies again from its start");
+	const uint64_t copied =
+		((uint64_t)FIRST_FLUSH + (SECOND_FLUSH - FIRST_FLUSH) +
+		 (REWOUND_FLUSH - TILE_TOKENS) + FIRST_FLUSH) *
+			TOKEN_UNIT_BYTES +
+		(uint64_t)(FIRST_FLUSH / TILE_TOKENS +
+			   (SECOND_FLUSH / TILE_TOKENS -
+			    FIRST_FLUSH / TILE_TOKENS) +
+			   (REWOUND_FLUSH / TILE_TOKENS - 1u) +
+			   FIRST_FLUSH / TILE_TOKENS) *
+			TILE_BYTES;
+	expect(step_pool_host_bytes(&driver) == copied,
+	       "the copy counts every byte it downloaded");
+	expect(step_pool_host_page(&driver, COPIED_SLOT, PAGE_TOKENS, true) ==
+			       STATUS_OK &&
+		       downloaded(COPIED_SLOT, FIRST_FLUSH, PAGE_TOKENS,
+				  FIRST_FLUSH / TILE_TOKENS, PAGE_TILES),
+	       "a page out downloads what the copy lacks, the last unit too");
+	expect(step_pool_host_page(&driver, COPIED_SLOT, PAGE_TOKENS, false) ==
+			       STATUS_OK &&
+		       copied_were(true, COPIED_SLOT, 0, PAGE_TOKENS, 0,
+				   PAGE_TILES),
+	       "a page in uploads every unit of the tokens from the copy");
+	expect(step_pool_host_page(&driver, COPIED_SLOT, EDITED_TOKENS, true) ==
+			       STATUS_OK &&
+		       downloaded(COPIED_SLOT, TILE_TOKENS, EDITED_TOKENS, 1u,
+				  EDITED_TILES),
+	       "a page out below the copy's end downloads from the largest unit's start below it");
+	expect(step_pool_host_page(&driver, SLOTS, 1u, true) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "a slot past the capacity is refused");
+	/* an overlapped pipeline's sides (review of v0.0.16, runtime 0): each queues its own card's ranges behind its
+	 * half, each range holding its own copy; an edit's rewind on each side, then a page out, downloads from the
+	 * largest unit's start below the edit in both */
+	expect(side_step(&driver, SIDE_SLOT, FIRST_FLUSH, FIRST_SIDE) ==
+			       STATUS_OK &&
+		       downloaded(SIDE_SLOT, 0, FIRST_FLUSH, 0, 0) &&
+		       side_step(&driver, SIDE_SLOT, FIRST_FLUSH,
+				 SECOND_SIDE) == STATUS_OK &&
+		       downloaded(SIDE_SLOT, 0, 0, 0,
+				  FIRST_FLUSH / TILE_TOKENS),
+	       "each side downloads its own card's ranges");
+	expect(side_step(&driver, SIDE_SLOT, REWIND_POSITION, FIRST_SIDE) ==
+			       STATUS_OK &&
+		       side_step(&driver, SIDE_SLOT, REWIND_POSITION,
+				 SECOND_SIDE) == STATUS_OK &&
+		       downloaded(SIDE_SLOT, 0, 0, 0, 0) &&
+		       step_pool_host_page(&driver, SIDE_SLOT, PAGE_TOKENS,
+					   true) == STATUS_OK &&
+		       downloaded(SIDE_SLOT, TILE_TOKENS, PAGE_TOKENS, 1u,
+				  PAGE_TILES),
+	       "an edit's rewind on each side: the page out downloads from the largest unit's start below it");
+	/* a session paused, then another in its slot (runtime 0): the discard leaves the copy none of the first, so the
+	 * second's page out past the first's downloads every unit of its own, as a fresh slot's */
+	static uint32_t slot_tokens[SLOTS], slot_positions[SLOTS],
+		slot_mirrors_from[SLOTS], slot_mirrors_to[SLOTS];
+	static uint64_t slot_sequences[SLOTS];
+	driver.token_counts = slot_tokens;
+	driver.next_positions = slot_positions;
+	driver.mirror_from = slot_mirrors_from;
+	driver.mirror_to = slot_mirrors_to;
+	driver.session_sequences = slot_sequences;
+	expect(host_step(&driver, LAST_SLOT, FIRST_FLUSH) == STATUS_OK &&
+		       downloaded(LAST_SLOT, 0, FIRST_FLUSH, 0,
+				  FIRST_FLUSH / TILE_TOKENS) &&
+		       step_pool_host_page(&driver, LAST_SLOT, PAGE_TOKENS,
+					   true) == STATUS_OK &&
+		       downloaded(LAST_SLOT, FIRST_FLUSH, PAGE_TOKENS,
+				  FIRST_FLUSH / TILE_TOKENS, PAGE_TILES) &&
+		       step_pool_host_page(&driver, LAST_SLOT, PAGE_TOKENS,
+					   false) == STATUS_OK &&
+		       copied_were(true, LAST_SLOT, 0, PAGE_TOKENS, 0,
+				   PAGE_TILES),
+	       "the first session pauses at 350 tokens and comes back");
+	expect(step_session_discard(&driver, LAST_SLOT) == STATUS_OK &&
+		       step_pool_host_page(&driver, LAST_SLOT, SECOND_FLUSH,
+					   true) == STATUS_OK &&
+		       downloaded(LAST_SLOT, 0, SECOND_FLUSH, 0, TILE_UNITS),
+	       "the next session in the slot pauses past it: every unit of its own goes out");
+	step_pool_host_free(&driver, false);
+	step_pool_host_free(&driver, false);
+	expect(blocks_made == CARDS && blocks_freed == CARDS,
+	       "a block a card, gone with the driver's staging once");
 	step_pool_destroy(&driver);
 	expect(driver.pool == NULL &&
 		       step_pool_grow(&driver, 0, 1) == STATUS_OK &&

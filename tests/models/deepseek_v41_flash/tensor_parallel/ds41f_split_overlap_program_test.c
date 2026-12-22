@@ -85,6 +85,7 @@ static uint32_t tail_rows; /* --prefill_tail_rows of the next programs_prepare *
 static bool tail_overlay; /* --prefill_tail_overlay=1 for the next programs_prepare */
 static bool
 	compact_scratch; /* --tp_compact_scratch=1 for the next programs_prepare */
+static bool index_share; /* --tp_index_share=1 for the next programs_prepare */
 static bool tail_sets; /* --prefill_tail_sets=1 for the next programs_prepare */
 static bool thin_tail; /* --prefill_thin_tail=1 for the next programs_prepare */
 static uint32_t chunk_rows; /* 0, or the full program's rows below the model's wide_rows */
@@ -104,6 +105,8 @@ static bool
 	hybrid; /* the hybrid map (DS41F_TEST_MODEL_V41_CHANGE_HYBRID) for the next programs_prepare */
 static bool
 	router_moved; /* the next programs_prepare: its wide program alone, a router entry moved */
+static bool
+	thin_only; /* the next programs_prepare: its thin program alone (a thin-capacity model) */
 /* router_moved's entry: expert 0's up matrix in layer 2's table on card 0 (a layer of the wide walk's routed experts),
  * one byte off the alignment */
 #define MOVED_ROUTER_LAYER 2u
@@ -129,6 +132,15 @@ static bool
 #define POOL_GATHER_RANGES 2u   /* wkv's products and wgate's scores */
 #define POOL_GATHER_BARRIERS 2u /* READY and DONE */
 #define POOL_GATHER_HALF_LAUNCHES (POOL_GATHER_RANGES * (SPLIT_CARDS - 1u) + POOL_GATHER_BARRIERS)
+
+#define SHARED_INDEX_CONTEXT 262144u
+#define SHARED_INDEX_GATHERS 5u
+/* index_share on a thin-capacity stage (row capacity 8, a channel a layer): 128K shares layer 20 alone (its
+ * selections and candidates), 1M every shared layer */
+#define THIN_SHARE_CONTEXTS 2u
+#define THIN_SHARE_128K 131072u
+#define THIN_SHARE_1M 1048576u
+#define THIN_SHARE_128K_GATHERS 2u
 
 static void expect(bool condition, const char *what)
 {
@@ -425,6 +437,7 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 		.tail_rows = tail_rows,
 		.tail_overlay = tail_overlay,
 		.compact_scratch = compact_scratch,
+		.index_share = index_share,
 		.tail_sets = tail_sets,
 		.thin_tail = thin_tail,
 		.chunk_core = chunk_core,
@@ -512,7 +525,8 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 							  PROGRAM_WIDE,
 							  PROGRAM_FULL };
 	const uint32_t rows[SPLIT_PROGRAMS] = { SPLIT_THIN_ROWS, wide_rows, chunk_rows != 0 ? chunk_rows : wide_rows };
-	for (uint32_t index = 0; index < SPLIT_PROGRAMS; index++) {
+	for (uint32_t index = 0; index < (thin_only ? 1u : SPLIT_PROGRAMS);
+	     index++) {
 		struct step_companion_program companions = { 0 };
 		const result_status prepared = ds41f_tp_program_prepare(
 			&build, &test_host_memory_backend, cards, reported,
@@ -968,6 +982,72 @@ int main(void)
 			free(compact[program]);
 		}
 	}
+	/* --tp_index_share=1 at 256K: in the thin program each of layers 2, 8, 14 and 20 gathers its selections
+	 * and layer 20 its candidates, five rings more; a rank past the program's rows scans those layers not;
+	 * the wide and full programs as without it */
+	struct execution_program *every_row[SPLIT_PROGRAMS] = { 0 },
+				 *shared_rows[SPLIT_PROGRAMS] = { 0 };
+	context_tokens = SHARED_INDEX_CONTEXT;
+	bool share_ready = programs_prepare(DS41F_SPLIT_JOINT, rings, true,
+					    SPLIT_WIDEST_ROWS, every_row);
+	index_share = true;
+	share_ready = share_ready &&
+		      programs_prepare(DS41F_SPLIT_JOINT, rings, true,
+				       SPLIT_WIDEST_ROWS, shared_rows);
+	index_share = false;
+	context_tokens = DS41F_CONTEXT_WITHOUT_CANDIDATES;
+	expect(share_ready, "index_share: the programs of 256K prepare");
+	for (uint32_t card = 0; card < SPLIT_CARDS && share_ready; card++) {
+		expect(named_launches(shared_rows[0], card, "exact_ring") ==
+				       named_launches(every_row[0], card,
+						      "exact_ring") +
+					       SHARED_INDEX_GATHERS &&
+			       named_launches(shared_rows[0], card,
+					      "index_scan") <=
+				       named_launches(every_row[0], card,
+						      "index_scan"),
+		       "index_share: five gathers more in the thin program");
+		for (uint32_t program = 1; program < SPLIT_PROGRAMS; program++)
+			expect(same_launches(shared_rows[program],
+					     every_row[program], card),
+			       "index_share: the wide and full programs as without it");
+	}
+	/* --tp_index_share=1 on a thin-capacity stage (--wide_rows=0: row capacity 8, each layer its own channels
+	 * behind the banks, which follow channel 0's ring): the thin program prepares at 128K (layer 20's two
+	 * gathers) and at 1M (five), its gathers on channel 0's peer table (the review's tensor_parallel 0: refused
+	 * at layer 2 before) */
+	const uint32_t thin_contexts[THIN_SHARE_CONTEXTS] = { THIN_SHARE_128K,
+							      THIN_SHARE_1M },
+		       thin_gathers[THIN_SHARE_CONTEXTS] = {
+			       THIN_SHARE_128K_GATHERS, SHARED_INDEX_GATHERS
+		       };
+	thin_only = true;
+	for (uint32_t at = 0; at < THIN_SHARE_CONTEXTS; at++) {
+		struct execution_program *thin_plain[SPLIT_PROGRAMS] = { 0 },
+					 *thin_shared[SPLIT_PROGRAMS] = { 0 };
+		context_tokens = thin_contexts[at];
+		bool thin_ready = programs_prepare(
+			0, rings, false, LINEAR_MAXIMUM_ROWS, thin_plain);
+		index_share = true;
+		thin_ready = thin_ready &&
+			     programs_prepare(0, rings, false,
+					      LINEAR_MAXIMUM_ROWS, thin_shared);
+		index_share = false;
+		expect(thin_ready,
+		       "index_share: a thin-capacity stage's thin program prepares at 128K and at 1M");
+		for (uint32_t card = 0; card < SPLIT_CARDS && thin_ready;
+		     card++)
+			expect(named_launches(thin_shared[0], card,
+					      "exact_ring") ==
+				       named_launches(thin_plain[0], card,
+						      "exact_ring") +
+					       thin_gathers[at],
+			       "index_share: a thin-capacity stage's gathers, two at 128K and five at 1M");
+		free(thin_plain[0]);
+		free(thin_shared[0]);
+	}
+	thin_only = false;
+	context_tokens = DS41F_CONTEXT_WITHOUT_CANDIDATES;
 	/* --prefill_tail_sets=1: a tail program's trunk products one launch (and one reduce) over its 64-row groups */
 	struct execution_program *sets_widest[SPLIT_PROGRAMS] = { 0 },
 				 *sets_short[SPLIT_PROGRAMS] = { 0 };
@@ -1459,7 +1539,8 @@ int main(void)
 		compact_widest, compact_short,
 		compact_chunk,	apart_chunk,
 		sets_short,	thin_forms,
-		thin_least
+		thin_least,	every_row,
+		shared_rows
 	};
 	for (uint32_t set = 0; set < sizeof(sets) / sizeof(sets[0]); set++)
 		for (uint32_t index = 0; index < SPLIT_PROGRAMS; index++)

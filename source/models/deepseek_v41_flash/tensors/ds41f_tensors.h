@@ -44,6 +44,11 @@
 #define DS41F_F32 LINEAR_SUM_BYTES
 #define DS41F_DRAFT_EMBEDDING_BYTES \
 	((uint64_t)DS41F_VOCABULARY_VALUE * DS41F_HIDDEN_ROW_BYTES)
+/* --draft_quantized_embedding: the copy's rows in int8, then a float32 scale a row (ds41f_hyper_embed_arguments) */
+#define DS41F_DRAFT_EMBEDDING_CODES_BYTES \
+	((uint64_t)DS41F_VOCABULARY_VALUE * (DS41F_HIDDEN + sizeof(float)))
+#define DS41F_EMBEDDING_CODE_MOST \
+	127.0f /* ours: a row's codes -127..127, its scale its largest magnitude / 127 */
 #define DS41F_EMBEDDING_COPY_PIECE_BYTES \
 	(16ull << 20u) /* ours: what the draft's copy stages at a time */
 
@@ -165,11 +170,11 @@ static inline uint32_t ds41f_span_rows(uint32_t row_capacity)
  * shared expert's gate and up, the n-gram values and projection, the indexer's weights, the compressor's products;
  * ds41f_program_walk.c's chunk walk), and what a full program reads across its slabs: QUERY_NORMED from layer 20's
  * front to the rest of it, CANDIDATES from layer 20 to the candidate readers. The queries and the index queries are a
- * span's, the core's scratch a slab's, in a TP plan a chunk's (ds41f_array_rows). A product's rows lie packed at its
- * output's row: COMPRESSOR_KV of a 1-to-1 source, bfloat16, at half its
- * row. The draft's (dspark_v1/DESIGN.md 5.2): ROUND, the round record (step_records.h) right behind RESULT, so that
- * one download takes both; DRAFT_EMBEDDING, the copy of embed.weight; DRAFT_CODES, the two heads in 4 bits
- * (ds41f_draft_head_records.h); HEAD_SCREEN and SCREEN_STATE, the head's fifth bits and bounds and what a step's
+ * span's, the core's scratch a span's or a slab's, in a TP plan a chunk's (ds41f_array_rows). A product's rows lie
+ * packed at its output's row: COMPRESSOR_KV of a 1-to-1 source, bfloat16, at half its row. The draft's
+ * (dspark_v1/DESIGN.md 5.2): ROUND, the round record (step_records.h) right behind RESULT, so that one download takes
+ * both; DRAFT_EMBEDDING, the copy of embed.weight (with embedding_codes, in int8 a row); DRAFT_CODES, the two heads in
+ * 4 bits (ds41f_draft_head_records.h); HEAD_SCREEN and SCREEN_STATE, the head's fifth bits and bounds and what a step's
  * screen leaves (ds41f_head_screen_records.h); DRAFT_TAPS (model layout's draft taps) and what the context makes of
  * them, main_proj's quantized rows (a piece's packed at their width), its output, main_norm's and each stage's wkv
  * product, a chunk's; the step area the draft's launches read, its one-row views, logits, one-row result areas,
@@ -218,7 +223,7 @@ static inline uint32_t ds41f_span_rows(uint32_t row_capacity)
 	X(ATTENTION_SCORES,                                                           \
 	  DS41F_HEADS_VALUE *(DS41F_WINDOW + DS41F_SELECTED) * DS41F_F32, 0,          \
 	  DS41F_HOLDER_LAYER,                                                         \
-	  DS41F_ROWS_CHUNK) /* the core's scratch: a slab's, or chunk_core's chunk */ \
+	  DS41F_ROWS_CHUNK) /* the core's scratch: a slab's, a span's or a chunk's */ \
 	X(GROUPS, DS41F_WIDEST_ROW *DS41F_BF16, 0, DS41F_HOLDER_LAYER,                \
 	  DS41F_ROWS_CHUNK) /* wo_a */                                                \
 	X(SUBLAYER_OUTPUT, DS41F_HIDDEN_ROW_BYTES, 0, DS41F_HOLDER_LAYER,             \
@@ -324,18 +329,19 @@ enum ds41f_array { DS41F_ARRAYS(DS41F_ENUMERATOR) DS41F_ARRAY_COUNT };
 #undef DS41F_ENUMERATOR
 
 /* The rows an array has in a plan (enum ds41f_rows): kind, its DS41F_ARRAYS entry's, but in a PP plan (no
- * chunk_attention_arrays: neither TP's chunk_core nor its queries_piece runs) the attention core's scratch is a slab's,
- * as each slab's core takes it in turn, and the queries and the index queries are a span's, as the chunk walk writes
- * each span's ahead of its first slab. The plan sizes an array by it and the programs lay a view's rows into the
- * array by it. */
+ * chunk_attention_arrays: neither TP's chunk_core nor its queries_piece runs) the attention core's scratch is a span's
+ * with span_core, else a slab's, as each span's or slab's core takes it in turn, and the queries and the index queries
+ * are a span's, as the chunk walk writes each span's ahead of its first slab. The plan sizes an array by it and the
+ * programs lay a view's rows into the array by it. */
 static inline enum ds41f_rows ds41f_array_rows(bool chunk_attention_arrays,
+					       bool span_core,
 					       enum ds41f_array array,
 					       enum ds41f_rows kind)
 {
 	if (chunk_attention_arrays)
 		return kind;
 	if (array == DS41F_ARRAY_ATTENTION_SCORES)
-		return DS41F_ROWS_SLAB;
+		return span_core ? DS41F_ROWS_SPAN : DS41F_ROWS_SLAB;
 	const bool queries = array == DS41F_ARRAY_QUERIES ||
 			     array == DS41F_ARRAY_INDEX_QUERIES;
 	return queries ? DS41F_ROWS_SPAN : kind;

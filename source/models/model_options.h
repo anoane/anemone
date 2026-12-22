@@ -40,6 +40,7 @@ struct engine_option_values {
 	bool numerics_was_given, is_generating;
 	uint32_t context_tokens, step_rows, full_steps;
 	bool is_serving;
+	bool is_capturing; /* capture: generate's path, which reads whole logits */
 	uint32_t chunks_in_flight, prefill_fast_plan, prefill_chunk_rows,
 		prefill_decode_rows, prefill_first, prefill_order;
 	/* --batch_rows and --batch_verifiers: 0 past the given programs */
@@ -224,6 +225,9 @@ struct model_split_support {
 	/* a serve's depth with several sessions and the device draft, without BATCH, --pipeline_steps unset; 0: one */
 	uint32_t pipeline_steps_several;
 	bool draft_rate_when_several; /* the rate objective for BATCH or several sessions, --draft_policy unset */
+	/* a concurrency=balanced serve at --session_slots=max takes the BATCH route that holds the most sessions, the
+	 * earlier among equals; false: the first that holds the thin fit's (cli_run.c batch_auto_after_fit) */
+	bool batch_most_sessions;
 	bool engram_step_io_default; /* Engram step I/O by default (measured there), --engram_step_io unset */
 	/* --tp_parallel_launch unset: TP_PARALLEL_LAUNCH_FRONT_STEPS (a front step's groups from a launcher a card);
 	 * false: 0 */
@@ -288,8 +292,13 @@ struct model_options_operations {
 		const struct engine_option_values *values);
 	/* whether the exact cold-boundary plan is its recipe's capability (several sessions: their prompts reserved) */
 	bool (*cold_prefix_qualified)(const struct engine_option_values *values);
+	/* whether a row of a thin or BATCH step has the same bits beside any others (engine_thin_prefix) */
+	bool (*thin_prefix_qualified)(const struct engine_option_values *values);
 	/* whether its BATCH recipe is selected, which runs BATCH's sessions as --batch_rows does */
 	bool (*batch_selected)(const struct engine_option_values *values);
+	/* whether its options ask for images on a tensor-parallel split, whose plan then holds their encoder */
+	bool (*tensor_images_selected)(
+		const struct engine_option_values *values);
 	/* its knob given that serves one session, ahead of the engine's (--prompts reserved or not), or NULL */
 	const char *(*one_session_knob)(
 		const struct engine_option_values *values);

@@ -7,7 +7,9 @@
  * prefill (prefill_order and prefill_first 0; a decode cap reserves none): there --prefill_prompt_chunks=1 keeps
  * solo bits, and 0 parts the prompt from solo (prompt_chunks_needed; TP4_A4NX's cards: 16 of 16 staggered at 1).
  * With a decode lane (step.h's step_lane_attach; lane_beside) the decoders' steps fly on the card's second queue over
- * areas of their own, and every order keeps solo bits. */
+ * areas of their own, and every order keeps solo bits.
+ * A prompt that goes on from a slot's kept tokens (kept_prefixes_run) keeps its cold read's bits where the server keeps
+ * fewer than a chunk's rows, whatever the slot ran before. */
 #include <poll.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -84,6 +86,10 @@
 #define SECOND_LONG_SLOT \
 	1u /* concurrent_prompts_run: the other prompt, the slot right after the decoder's */
 #define NO_SLOT SESSIONS
+#define KEPT_SLOT 1u /* kept_prefixes_run: the slot of its prompts */
+#define KEPT_LIMIT 4u /* and the tokens each draws */
+#define KEPT_PROMPTS 8u
+#define KEPT_PAIR 2u /* the prompts of an ordered pair, one behind the other */
 /* concurrent_prompts_run: the other prompt's rows still to run when one draws (one after the other: LONG_PROMPT) */
 #define BEHIND_ROWS_MOST (2u * CHUNK_ROWS)
 #define REQUIRE(condition)                                             \
@@ -136,6 +142,8 @@ static uint32_t
 static bool
 	takes_images; /* for the next open: the driver with an image encoder, so that every command first has an images
 			 turn, as a model with a tower gives it */
+static bool
+	lone_head; /* a step of one row draws by another form of the head, as --tp_head_mma's THIN steps do */
 static uint32_t
 	decode_share; /* for the next open: prefill_decode_share, with chunks of CHUNK_DELAY_NS a launch */
 
@@ -271,7 +279,12 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 			       arena + ROW_VALUES_OFFSET + row * sizeof(value),
 			       sizeof(value));
 			const bool draws = (own.flags & STEP_ROW_LOGITS) != 0;
-			const uint32_t bits = LOGIT_BASE | (value & LOGIT_MASK);
+			const uint32_t bits =
+				LOGIT_BASE |
+				((value ^
+				  (lone_head && block.row_count == 1u ? 1u :
+									0u)) &
+				 LOGIT_MASK);
 			struct step_row_result result = {
 				draws ? (int32_t)(value % END_TOKEN) :
 					STEP_NO_TOKEN,
@@ -533,7 +546,8 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.prefill_decode_rows = cap,
 		.prefill_decode_rounds = rounds,
 		.prefill_decode_waiters = waiters,
-		.prefill_decode_share = decode_share
+		.prefill_decode_share = decode_share,
+		.prefix_thin_qualified = 1
 	};
 	REQUIRE(engine_create(fixture->driver, &description,
 			      &test_engine_model_numbers, THIN_ROWS,
@@ -894,6 +908,109 @@ static void share_runs(const struct trace solo[SESSIONS])
 	decode_share = 0;
 }
 
+/* One prompt of kept_prefixes_run on KEPT_SLOT behind its kept tokens, to its final event. */
+static struct trace kept_run(struct fixture *fixture, uint32_t length,
+			     uint32_t kept)
+{
+	struct trace traces[SESSIONS] = { 0 };
+	struct trace *const own = &traces[KEPT_SLOT];
+	const struct generation_command_record command = {
+		.new_token_ids = prompt + kept,
+		.session_slot = KEPT_SLOT,
+		.kept_token_count = kept,
+		.new_token_count = length - kept,
+		.generated_token_limit = KEPT_LIMIT,
+		.sampler_top_p = 1.0f,
+		.request_tag = KEPT_SLOT + 1u
+	};
+	REQUIRE(engine_submit(fixture->engine, &command) == STATUS_OK);
+	while (own->count == 0 || own->events[own->count - 1u].event_kind ==
+					  GENERATION_EVENT_TOKEN)
+		(void)take(fixture, traces);
+	return *own;
+}
+
+/* What the server keeps for a prompt behind held_count of a slot's tokens (server.c's server_prefix_kept, whose own
+ * test is prefix_boundary_test): whole pairs of their common beginning, all of them from reuse_tokens on, fewer only as
+ * engine_thin_prefix gives them of the thin ones. */
+static uint32_t kept_of(const struct fixture *fixture,
+			const struct session_state *state, const uint32_t *held,
+			uint32_t held_count, uint32_t length,
+			uint32_t reuse_tokens)
+{
+	uint32_t common = 0;
+	while (common < held_count && common + 1u < length &&
+	       held[common] == prompt[common])
+		common++;
+	common -= common % test_engine_model_numbers.kept_granule;
+	return common >= reuse_tokens ?
+		       common :
+		       engine_thin_prefix(fixture->engine, length,
+					  common < state->thin_count ?
+						  common :
+						  state->thin_count);
+}
+
+/* Every ordered pair of prompts of these lengths, one behind the other on one slot, all with the same first tokens,
+ * the server's rule choosing the kept ones. With --prefix_reuse_tokens at a chunk's rows each prompt has its cold
+ * read's tokens and logits wherever fewer are kept, and a short one sent again is not read again whole; with 0
+ * (v0.0.15: any prefix) a short prompt behind one that began with a chunk parts from its cold read. */
+static void kept_prefixes_run(bool batch, uint32_t depth, uint32_t reuse_tokens)
+{
+	static const uint32_t lengths[KEPT_PROMPTS] = { 3u,  19u, 40u, 41u,
+							43u, 64u, 65u, 100u };
+	/* what the same prompt keeps of itself: up to its last row, or a pair sooner where that row would run alone and
+	 * the cold read's last step has more; 65 and 100 keep a chunk's rows or more */
+	static const uint32_t repeated[KEPT_PROMPTS] = { 0u,  16u, 38u, 40u,
+							 40u, 62u, 64u, 98u };
+	static uint32_t held[CONTEXT];
+	struct trace cold[KEPT_PROMPTS];
+	struct fixture fixture;
+	lone_head = !batch;
+	for (uint32_t index = 0; index < KEPT_PROMPTS; index++) {
+		open_fixture(&fixture, batch, 0, 0, 0, depth, 1, 0, true);
+		cold[index] = kept_run(&fixture, lengths[index], 0);
+		close_fixture(&fixture);
+	}
+	open_fixture(&fixture, batch, 0, 0, 0, depth, 1, 0, true);
+	struct session_state state = { 0 };
+	uint32_t held_count = 0, parted = 0, before = KEPT_PROMPTS;
+	for (uint32_t run = 0; run < KEPT_PAIR * KEPT_PROMPTS * KEPT_PROMPTS;
+	     run++) {
+		const uint32_t pair = run / KEPT_PAIR;
+		const uint32_t index = run % KEPT_PAIR == 0 ?
+					       pair / KEPT_PROMPTS :
+					       pair % KEPT_PROMPTS;
+		const uint32_t length = lengths[index],
+			       kept = kept_of(&fixture, &state, held,
+					      held_count, length, reuse_tokens);
+		const struct trace warm = kept_run(&fixture, length, kept);
+		const bool same = warm.count == cold[index].count &&
+				  memcmp(warm.events, cold[index].events,
+					 warm.count * sizeof(warm.events[0])) ==
+					  0;
+		parted += same ? 0u : 1u;
+		if (reuse_tokens != 0) {
+			REQUIRE(same || kept >= STEP_WIDE_LEAST_ROWS);
+			REQUIRE(index != before || kept == repeated[index]);
+		}
+		before = index;
+		REQUIRE(engine_session_state(fixture.engine, KEPT_SLOT,
+					     &state) == STATUS_OK);
+		memcpy(held, prompt, length * sizeof(*held));
+		for (uint32_t token = 0; token + 1u < warm.count; token++)
+			held[length + token] = warm.events[token].token_id;
+		held_count = warm.events[warm.count - 1u].session_token_count -
+			     1u; /* its last token has not run */
+	}
+	close_fixture(&fixture);
+	lone_head = false;
+	printf("kept prefixes %s depth=%u prefix_reuse_tokens=%u: %u of %u prompts part from their cold read\n",
+	       batch ? "BATCH" : "THIN", depth, reuse_tokens, parted,
+	       KEPT_PAIR * KEPT_PROMPTS * KEPT_PROMPTS);
+	REQUIRE(reuse_tokens != 0 || parted != 0);
+}
+
 int main(void)
 {
 	for (uint32_t row = 0; row < LONG_PROMPT; row++)
@@ -1006,6 +1123,13 @@ int main(void)
 	lane_runs(solo);
 	prompts_together_run(solo);
 	share_runs(solo);
+	for (uint32_t batch = 0; batch < SWITCH_VALUES; batch++)
+		for (uint32_t depth = 1;
+		     depth <= (batch != 0 ? 1u : PIPELINE_DEPTH); depth++) {
+			kept_prefixes_run(batch != 0, depth,
+					  STEP_WIDE_LEAST_ROWS);
+			kept_prefixes_run(batch != 0, depth, 0);
+		}
 	puts("prefill_interleave_test: solo token/logit events preserved (a row's bits its program's forms) and "
 	     "decoders progress in all orders");
 	return 0;

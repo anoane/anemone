@@ -104,5 +104,7 @@ MUST_CHECK result_status
 chat_images_identity(const struct chat_images *images, uint64_t math_identity,
 		     uint8_t identity_out[CHAT_IMAGE_IDENTITY_BYTES]);
 void chat_images_destroy(struct chat_images *images);
+/* The host memory the images hold: their originals and prepared patches */
+size_t chat_images_bytes(const struct chat_images *images);
 
 #endif

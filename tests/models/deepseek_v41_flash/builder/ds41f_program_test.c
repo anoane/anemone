@@ -17,19 +17,20 @@
  *     program's order, and logged so.
  *   - Placements: 1.3; the embedding on the last card and the head on the first; layer 14 on the card of layer 1 (a
  *     card used twice, two n-gram tables on one card); the embedding and the head on a card that runs no layer.
- *   - Wide programs of 64, 65 and 1,024 rows, in a plan of 1,024-row chunks on 1.3: a front step's program (layer
- *     20's front last, no head); a view a slab on every card that runs it; the hand-offs of the thin program's
- *     front. Full programs of 64, 65, 1,024 and 1,100 rows (two pieces) in a plan of 2,048-row chunks: the thin
- *     program's segments but the head, layer 20 in its front and its rest. Of both, the embedding one launch over the
- *     chunk, and each layer (chunk_layout): every launch by name, tensor and rows, those over a slab the thin
- *     program's of its rows; every launch that reads no state (the trunk and dense products in their class's wide
- *     form, the n-gram rows, the hyper sites) over each piece of up to 1,024 rows, the queries over each span of 8
- *     slabs ahead of its first slab, the routed experts once; every read of every launch, by the reference's data
- *     flow, of bytes a launch of the step the flow names wrote before it in the layer at the same field and place of
- *     row 0, rows of the same bytes, and nothing wrote again since; areas at the launch's rows. Shown failing once on
- *     copies of two layers: wo_a ahead of the last slab's core, span 1's queries at span 0's heads, slab 8's core
- *     ahead of span 1's queries, a layer without its launches up to qr; the indexer's weights behind slab 0's scan,
- *     slab 1's compressor at slab 0's rows of wkv's product. The tensor-parallel programs have no such check.
+ *   - Wide programs of 64, 65 and 1,024 rows, in a plan of 1,024-row chunks on 1.3: a front step's program (layer 20's
+ *     front last, no head); a view a slab on every card that runs it; the hand-offs of the thin program's front. Full
+ *     programs of 64, 65, 1,024 and 1,100 rows (two pieces) in a plan of 2,048-row chunks: the thin program's segments
+ *     but the head, layer 20 in its front and its rest. Of both, the embedding one launch over the chunk, and each
+ *     layer (chunk_layout): every launch by name, tensor and rows, those over a slab the thin program's of its rows;
+ *     every launch that reads no state (the trunk and dense products in their class's wide form, the n-gram rows, the
+ *     hyper sites) over each piece of up to 1,024 rows, the queries over each span of 8 slabs ahead of its first slab,
+ *     the core over each slab or (--span_core) over each span behind its last slab's scan, the window writes then over
+ *     the chunk ahead of them; the routed experts once; every read of every launch, by the reference's data flow, of
+ *     bytes a launch of the step the flow names wrote before it in the layer at the same field and place of row 0,
+ *     rows of the same bytes, and nothing wrote again since; areas at the launch's rows. Shown failing once on copies
+ *     of two layers: wo_a ahead of the last slab's core, span 1's queries at span 0's heads, slab 8's core ahead of
+ *     span 1's queries, a layer without its launches up to qr; the indexer's weights behind slab 0's scan, slab 1's
+ *     compressor at slab 0's rows of wkv's product. The tensor-parallel programs have no such check.
  *   - Interleaved layouts (cards visited twice a step: B1's W11, I12 and R11, B7's recommended layout, and one whose
  *     card 0 takes the candidates in at a visit that reads none): in thin, wide and full programs every visit of a
  *     card that holds a layer begins with its step segment and no other segment is one; the pool and key copies of
@@ -92,6 +93,7 @@
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/support/ds41f_program_view.h"
@@ -101,6 +103,7 @@
 #define LAYERS DS41F_LAYERS
 #define LAYERS_PER_CARD DS41F_TEST_MODEL_V41_LAYERS_PER_CARD
 #define CASE_THIN_ROWS 2u
+#define CORE_FORMS 2u                              /* --span_core=0, 1 */
 #define CASE_WIDE_ROWS 256u
 #define UNIT_COUNT DS41F_TEST_MODEL_V41_UNIT_COUNT
 #define CONTEXT 16384u
@@ -193,6 +196,7 @@ enum { NAMED = 0, ROWS_NAMED = 1, FAMILY = 2 };
 #define DENSE_BF16 KERNEL_DENSE_LINEAR_STEM "bfloat16_"
 #define DENSE_F32 KERNEL_DENSE_LINEAR_STEM "float32_"
 #define DENSE_WIDE "wide_"                         /* behind a type's stem: a wide launch's form */
+#define DENSE_STAGED "staged_"
 #define BF16_OUT DENSE_BFLOAT16
 #define F32_OUT DENSE_FLOAT32
 #define LAUNCH(function, kinds) {function, kinds, NAMED, NO_TENSOR, NO_TENSOR, 0, 0}
@@ -215,8 +219,8 @@ struct expected_launch {
  * split selection of its candidate blocks, B, in place of one launch each), the FFN site (F); then, in place of a
  * launch, the areas of the card a launch may read. */
 enum sequence_step {
-    E_VALUES, E_QUANTIZE, E_PRODUCT, E_GATE, A_MIX, A_FINISH, A_QUANTIZE, A_DOWN, A_QUERY_NORM, A_PREPARE, A_POOLED_KV,
-    A_DIRECT_KV, A_POOLED_SCORE, A_COMPRESSOR, A_KEY_PRODUCT, A_KEY, A_QUANTIZE_NORMED, A_UP, A_INDEX_UP,
+    E_VALUES, E_QUANTIZE, E_PRODUCT, E_GATE, A_MIX, A_FINISH, A_QUANTIZE, A_DOWN, A_QUERY_NORM, A_WINDOW, A_PREPARE,
+    A_POOLED_KV, A_DIRECT_KV, A_POOLED_SCORE, A_COMPRESSOR, A_KEY_PRODUCT, A_KEY, A_QUANTIZE_NORMED, A_UP, A_INDEX_UP,
     A_INDEX_WEIGHTS, A_QUERIES, A_SCAN, A_SELECT, S_HIGH, S_CUT_HIGH, S_LOW, S_CUT_LOW, S_OUTPUT, A_CANDIDATES,
     B_HIGH, B_CUT_HIGH, B_LOW, B_CUT_LOW, B_OUTPUT, A_CORE_SCORES, A_CORE, A_GROUPS, A_QUANTIZE_GROUPS,
     A_OUTPUT, A_POST, F_MIX, F_FINISH, F_ROUTER, F_SELECT, W_SELECT, W_COUNT, W_PLACE, W_JOBS, F_QUANTIZE, F_GATE_UP,
@@ -250,6 +254,8 @@ static const struct expected_launch reference_sequence[SEQUENCE_LENGTH] = {
 			 DS41F_TENSOR_WINDOW), /* 4, REF:770, 705 */
 	[A_QUERY_NORM] = LAUNCH(DS41F_KERNEL_ATTENTION_PREPARE,
 				CHUNK), /* its qr alone, a chunk's */
+	[A_WINDOW] = LAUNCH(DS41F_KERNEL_ATTENTION_WINDOW,
+			    CHUNK), /* its window alone, a chunk's (span_core) */
 	[A_PREPARE] =
 		LAUNCH(DS41F_KERNEL_ATTENTION_PREPARE, EVERY), /* 5, REF:705-718 */
 	[A_QUANTIZE_NORMED] = QUANTIZE(EVERY),
@@ -482,6 +488,12 @@ static const struct data_flow data_flows[] = {
 	/* a chunk's own: qr alone ahead of the slabs' prepares; the wide select's scores and jobs */
 	TRUNK_OUT(A_QUERY_NORM, ds41f_attention_prepare_arguments, query_rank_offset,
 		  A_DOWN),
+	STEP_AND_ROTATION(A_WINDOW, ds41f_attention_prepare_arguments),
+	{ A_WINDOW, AT(ds41f_attention_prepare_arguments, window_input_offset),
+	  A_DOWN,
+	  AT(trunk_linear_quantized_arguments, output_offset) +
+		  (uint32_t)sizeof(uint64_t),
+	  1 },
 	FLOW(A_QUANTIZE_NORMED, activation_quantize_arguments, values_offset,
 	     A_QUERY_NORM, ds41f_attention_prepare_arguments, query_normed_offset),
 	AREA(W_SELECT, router_wide_arguments, step_offset, STEP_AREA),
@@ -654,7 +666,16 @@ static void expected_name_of(const struct program_case *made, uint32_t card, uin
 			       dense_type == DENSE_FLOAT32 &&
 			       output_size <= DENSE_SKINNY_MOST_OUTPUTS_VALUE &&
 			       output_size % skinny == 0;
+	/* --dense_staged: bfloat16 weights of few enough inputs and whole staged blocks of outputs, on class 80 */
+	const uint32_t staged = made->plan->dense_staged;
+	const bool is_staged =
+		is_wide_dense && class_index == 0 && staged != 0 &&
+		dense_type == DENSE_BFLOAT16 &&
+		made->rows >= DENSE_STAGED_LEAST_ROWS && output_size % staged == 0 &&
+		made->plan->layer_tensors[layer][expected->tensor].shape.input_size <=
+			DENSE_STAGED_MOST_INPUTS;
 	const uint32_t count =
+		is_staged     ? staged :
 		is_skinny     ? skinny :
 		is_wide_dense ? dense_wide_outputs[class_index][dense_type] :
 		expected->naming == ROWS_NAMED ?
@@ -676,7 +697,11 @@ static void expected_name_of(const struct program_case *made, uint32_t card, uin
 						expected->function);
 	} else {
 		(void)snprintf(name_out, NAME_CAPACITY, "%s%s%" PRIu32 "%s",
-			       stem, is_wide_dense ? DENSE_WIDE : "", count,
+			       stem,
+			       is_staged     ? DENSE_STAGED :
+			       is_wide_dense ? DENSE_WIDE :
+					       "",
+			       count,
 			       is_narrow ? "_narrow" : "");
 	}
 }
@@ -1852,52 +1877,72 @@ static uint32_t first_segment_of(const struct execution_program *program,
 }
 
 /* A chunk's layer (ds41f_program_walk.c's chunk_walk) in order: a step of the sequence taken over each slab of 8 rows
- * in turn (OVER_SLABS), over each span of SPAN_SLABS slabs (OVER_SPANS: in a run of slabs, ahead of the span's first
- * slab's), over each piece of at most PIECE_ROWS rows (OVER_PIECES: its launches over the chunk) or once over the
- * chunk (ONCE); a run of entries of one scope repeats for each slab or piece; NEW_RUN starts a run of the same scope;
- * layer 20's front ends at FRONT_END. NOT_LAYER_20's steps are every other layer's, LAYER_20_REST's layer 20's alone,
- * behind its front; a step the layer's kinds lack is not taken, nor one that a split selection's stages replace
+ * in turn (OVER_SLABS), over each span of SPAN_SLABS slabs (in a run of slabs: OVER_SPANS ahead of the span's first
+ * slab's, OVER_SCANS over the rows of a span that a scan takes (scan_rows_of) ahead of the first slab's of them,
+ * OVER_SPAN_ENDS behind its last slab's), over each piece of at most PIECE_ROWS rows (OVER_PIECES: its launches over
+ * the chunk) or once over the chunk (ONCE); a run of entries of one scope repeats for each slab or piece; NEW_RUN
+ * starts a run of the same scope; layer 20's front ends at FRONT_END. NOT_LAYER_20's steps are every other layer's,
+ * LAYER_20's its alone; SLAB_CORES' of a program whose scans and cores take a slab, SPAN_CORES' of one whose take a
+ * span (span_core); a step the layer's kinds lack is not taken, nor one that a split selection's stages replace
  * (is_replaced). */
-enum chunk_scope { OVER_SLABS, OVER_SPANS, OVER_PIECES, ONCE, NEW_RUN, FRONT_END };
-enum chunk_layers { ALL_LAYERS, NOT_LAYER_20, LAYER_20_REST };
-#define SPLIT_ENTRIES(first, scope, layers)                                   \
-	{ (first) + DS41F_INDEX_SPLIT_HISTOGRAM_HIGH, scope, layers },        \
-		{ (first) + DS41F_INDEX_SPLIT_CUT_HIGH, scope, layers },      \
-		{ (first) + DS41F_INDEX_SPLIT_HISTOGRAM_LOW, scope, layers }, \
-		{ (first) + DS41F_INDEX_SPLIT_CUT_LOW, scope, layers },       \
-	{                                                                     \
-		(first) + DS41F_INDEX_SPLIT_OUTPUT, scope, layers             \
+enum chunk_scope { OVER_SLABS, OVER_SPANS, OVER_SCANS, OVER_SPAN_ENDS, OVER_PIECES, ONCE, NEW_RUN, FRONT_END };
+enum chunk_layers { ALL_LAYERS, NOT_LAYER_20, LAYER_20 };
+enum chunk_cores { BOTH_CORES, SLAB_CORES, SPAN_CORES };
+#define SPLIT_ENTRIES(first, scope, layers, cores)                                   \
+	{ (first) + DS41F_INDEX_SPLIT_HISTOGRAM_HIGH, scope, layers, cores },        \
+		{ (first) + DS41F_INDEX_SPLIT_CUT_HIGH, scope, layers, cores },      \
+		{ (first) + DS41F_INDEX_SPLIT_HISTOGRAM_LOW, scope, layers, cores }, \
+		{ (first) + DS41F_INDEX_SPLIT_CUT_LOW, scope, layers, cores },       \
+	{                                                                            \
+		(first) + DS41F_INDEX_SPLIT_OUTPUT, scope, layers, cores             \
 	}
 static const struct chunk_entry {
-    uint32_t step, scope, layers;
+    uint32_t step, scope, layers, cores;
 } chunk_layout[] = {
-    {E_VALUES, OVER_PIECES, ALL_LAYERS}, {E_QUANTIZE, OVER_PIECES, ALL_LAYERS}, {E_PRODUCT, OVER_PIECES, ALL_LAYERS},
-    {E_GATE, OVER_PIECES, ALL_LAYERS}, {A_MIX, OVER_PIECES, ALL_LAYERS}, {A_FINISH, OVER_PIECES, ALL_LAYERS},
-    {A_QUANTIZE, OVER_PIECES, ALL_LAYERS}, {A_DOWN, OVER_PIECES, ALL_LAYERS}, {A_POOLED_KV, OVER_PIECES, ALL_LAYERS},
-    {A_DIRECT_KV, OVER_PIECES, ALL_LAYERS}, {A_POOLED_SCORE, OVER_PIECES, ALL_LAYERS},
-    {A_QUERY_NORM, OVER_PIECES, NOT_LAYER_20}, {A_QUANTIZE_NORMED, OVER_PIECES, NOT_LAYER_20},
-    {A_UP, OVER_PIECES, NOT_LAYER_20}, {A_INDEX_UP, OVER_PIECES, NOT_LAYER_20},
-    {A_INDEX_WEIGHTS, OVER_PIECES, NOT_LAYER_20}, {A_QUERIES, OVER_SPANS, NOT_LAYER_20},
-    {A_PREPARE, OVER_SLABS, ALL_LAYERS}, {A_COMPRESSOR, OVER_SLABS, ALL_LAYERS},
-    {A_KEY_PRODUCT, OVER_SLABS, ALL_LAYERS}, {A_KEY, OVER_SLABS, ALL_LAYERS}, {A_SCAN, OVER_SLABS, NOT_LAYER_20},
-    {A_SELECT, OVER_SLABS, NOT_LAYER_20}, SPLIT_ENTRIES(S_HIGH, OVER_SLABS, NOT_LAYER_20),
-    {A_CANDIDATES, OVER_SLABS, NOT_LAYER_20},
-    {A_CORE_SCORES, OVER_SLABS, NOT_LAYER_20}, {A_CORE, OVER_SLABS, NOT_LAYER_20},
-    {SEQUENCE_LENGTH, FRONT_END, ALL_LAYERS},
-    {A_QUANTIZE_NORMED, OVER_PIECES, LAYER_20_REST}, {A_UP, OVER_PIECES, LAYER_20_REST},
-    {A_INDEX_UP, OVER_PIECES, LAYER_20_REST}, {A_INDEX_WEIGHTS, OVER_PIECES, LAYER_20_REST},
-    {A_QUERIES, OVER_SPANS, LAYER_20_REST}, {A_SCAN, OVER_SLABS, LAYER_20_REST}, {A_SELECT, OVER_SLABS, LAYER_20_REST},
-    SPLIT_ENTRIES(S_HIGH, OVER_SLABS, LAYER_20_REST), {A_CANDIDATES, OVER_SLABS, LAYER_20_REST},
-    SPLIT_ENTRIES(B_HIGH, OVER_SLABS, LAYER_20_REST), {A_CORE_SCORES, OVER_SLABS, LAYER_20_REST},
-    {A_CORE, OVER_SLABS, LAYER_20_REST},
-    {A_GROUPS, OVER_PIECES, ALL_LAYERS}, {A_QUANTIZE_GROUPS, OVER_PIECES, ALL_LAYERS},
-    {A_OUTPUT, OVER_PIECES, ALL_LAYERS}, {A_POST, OVER_PIECES, ALL_LAYERS}, {SEQUENCE_LENGTH, NEW_RUN, ALL_LAYERS},
-    {F_MIX, OVER_PIECES, ALL_LAYERS}, {F_FINISH, OVER_PIECES, ALL_LAYERS}, {F_ROUTER, OVER_PIECES, ALL_LAYERS},
-    {W_SELECT, ONCE, ALL_LAYERS}, {W_COUNT, ONCE, ALL_LAYERS}, {W_PLACE, ONCE, ALL_LAYERS}, {W_JOBS, ONCE, ALL_LAYERS},
-    {F_QUANTIZE, ONCE, ALL_LAYERS}, {F_GATE_UP, ONCE, ALL_LAYERS}, {F_QUANTIZE_PAIRS, ONCE, ALL_LAYERS},
-    {F_DOWN, ONCE, ALL_LAYERS}, {F_ROW_SUM, ONCE, ALL_LAYERS}, {F_SHARED_GATE_UP, OVER_PIECES, ALL_LAYERS},
-    {F_SHARED_HIDDEN, OVER_PIECES, ALL_LAYERS}, {F_QUANTIZE_SHARED, OVER_PIECES, ALL_LAYERS},
-    {F_SHARED_DOWN, OVER_PIECES, ALL_LAYERS}, {F_POST, OVER_PIECES, ALL_LAYERS},
+    {E_VALUES, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {E_QUANTIZE, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {E_PRODUCT, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {E_GATE, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {A_MIX, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {A_FINISH, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {A_QUANTIZE, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {A_DOWN, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {A_POOLED_KV, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {A_DIRECT_KV, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {A_POOLED_SCORE, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {A_QUERY_NORM, OVER_PIECES, NOT_LAYER_20, BOTH_CORES},
+    {A_QUANTIZE_NORMED, OVER_PIECES, NOT_LAYER_20, BOTH_CORES}, {A_UP, OVER_PIECES, NOT_LAYER_20, BOTH_CORES},
+    {A_INDEX_UP, OVER_PIECES, NOT_LAYER_20, BOTH_CORES}, {A_INDEX_WEIGHTS, OVER_PIECES, NOT_LAYER_20, BOTH_CORES},
+    {A_WINDOW, ONCE, ALL_LAYERS, SPAN_CORES}, {A_COMPRESSOR, ONCE, ALL_LAYERS, SPAN_CORES},
+    {A_KEY_PRODUCT, OVER_PIECES, ALL_LAYERS, SPAN_CORES}, {A_KEY, ONCE, ALL_LAYERS, SPAN_CORES},
+    {A_QUERIES, OVER_SPANS, NOT_LAYER_20, BOTH_CORES}, {A_PREPARE, OVER_SLABS, ALL_LAYERS, SLAB_CORES},
+    {A_COMPRESSOR, OVER_SLABS, ALL_LAYERS, SLAB_CORES}, {A_KEY_PRODUCT, OVER_SLABS, ALL_LAYERS, SLAB_CORES},
+    {A_KEY, OVER_SLABS, ALL_LAYERS, SLAB_CORES}, {A_SCAN, OVER_SLABS, NOT_LAYER_20, SLAB_CORES},
+    {A_SELECT, OVER_SLABS, NOT_LAYER_20, SLAB_CORES},
+    SPLIT_ENTRIES(S_HIGH, OVER_SLABS, NOT_LAYER_20, SLAB_CORES),
+    {A_CANDIDATES, OVER_SLABS, NOT_LAYER_20, SLAB_CORES},
+    {A_CORE_SCORES, OVER_SLABS, NOT_LAYER_20, SLAB_CORES}, {A_CORE, OVER_SLABS, NOT_LAYER_20, SLAB_CORES},
+    {A_SCAN, OVER_SCANS, NOT_LAYER_20, SPAN_CORES}, {A_SELECT, OVER_SCANS, NOT_LAYER_20, SPAN_CORES},
+    SPLIT_ENTRIES(S_HIGH, OVER_SCANS, NOT_LAYER_20, SPAN_CORES),
+    {A_CANDIDATES, OVER_SCANS, NOT_LAYER_20, SPAN_CORES},
+    {A_CORE_SCORES, OVER_SPAN_ENDS, NOT_LAYER_20, SPAN_CORES}, {A_CORE, OVER_SPAN_ENDS, NOT_LAYER_20, SPAN_CORES},
+    {SEQUENCE_LENGTH, FRONT_END, ALL_LAYERS, BOTH_CORES}, {A_QUERY_NORM, OVER_PIECES, LAYER_20, SPAN_CORES},
+    {A_QUANTIZE_NORMED, OVER_PIECES, LAYER_20, BOTH_CORES}, {A_UP, OVER_PIECES, LAYER_20, BOTH_CORES},
+    {A_INDEX_UP, OVER_PIECES, LAYER_20, BOTH_CORES}, {A_INDEX_WEIGHTS, OVER_PIECES, LAYER_20, BOTH_CORES},
+    {A_QUERIES, OVER_SPANS, LAYER_20, BOTH_CORES}, {A_SCAN, OVER_SLABS, LAYER_20, SLAB_CORES},
+    {A_SELECT, OVER_SLABS, LAYER_20, SLAB_CORES},
+    SPLIT_ENTRIES(S_HIGH, OVER_SLABS, LAYER_20, SLAB_CORES),
+    {A_CANDIDATES, OVER_SLABS, LAYER_20, SLAB_CORES}, SPLIT_ENTRIES(B_HIGH, OVER_SLABS, LAYER_20, SLAB_CORES),
+    {A_CORE_SCORES, OVER_SLABS, LAYER_20, SLAB_CORES}, {A_CORE, OVER_SLABS, LAYER_20, SLAB_CORES},
+    {A_SCAN, OVER_SCANS, LAYER_20, SPAN_CORES}, {A_SELECT, OVER_SCANS, LAYER_20, SPAN_CORES},
+    SPLIT_ENTRIES(S_HIGH, OVER_SCANS, LAYER_20, SPAN_CORES),
+    {A_CANDIDATES, OVER_SCANS, LAYER_20, SPAN_CORES}, SPLIT_ENTRIES(B_HIGH, OVER_SCANS, LAYER_20, SPAN_CORES),
+    {A_CORE_SCORES, OVER_SPAN_ENDS, LAYER_20, SPAN_CORES}, {A_CORE, OVER_SPAN_ENDS, LAYER_20, SPAN_CORES},
+    {A_GROUPS, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {A_QUANTIZE_GROUPS, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {A_OUTPUT, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {A_POST, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {SEQUENCE_LENGTH, NEW_RUN, ALL_LAYERS, BOTH_CORES}, {F_MIX, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {F_FINISH, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {F_ROUTER, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {W_SELECT, ONCE, ALL_LAYERS, BOTH_CORES}, {W_COUNT, ONCE, ALL_LAYERS, BOTH_CORES},
+    {W_PLACE, ONCE, ALL_LAYERS, BOTH_CORES}, {W_JOBS, ONCE, ALL_LAYERS, BOTH_CORES},
+    {F_QUANTIZE, ONCE, ALL_LAYERS, BOTH_CORES}, {F_GATE_UP, ONCE, ALL_LAYERS, BOTH_CORES},
+    {F_QUANTIZE_PAIRS, ONCE, ALL_LAYERS, BOTH_CORES}, {F_DOWN, ONCE, ALL_LAYERS, BOTH_CORES},
+    {F_ROW_SUM, ONCE, ALL_LAYERS, BOTH_CORES}, {F_SHARED_GATE_UP, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {F_SHARED_HIDDEN, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {F_QUANTIZE_SHARED, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
+    {F_SHARED_DOWN, OVER_PIECES, ALL_LAYERS, BOTH_CORES}, {F_POST, OVER_PIECES, ALL_LAYERS, BOTH_CORES},
 };
 
 /* A launch of a chunk's layer: its step, the first of its rows and their count, whether a slab's (through its view). */
@@ -2120,6 +2165,7 @@ static uint64_t row_bytes_of(uint32_t card, uint32_t step, uint32_t field_at,
 	    return DS41F_ENGRAM_ROWS_PROJECTION * half;
     case A_PREPARE:
     case A_QUERY_NORM:
+    case A_WINDOW:
 	    return field_at == AT(ds41f_attention_prepare_arguments,
 				  window_input_offset) ?
 			   DS41F_HEAD_DIMS * half :
@@ -2225,7 +2271,41 @@ static uint64_t area_of(const struct program_case *made, uint32_t card, uint32_t
 /* The scope of the run an entry of chunk_layout belongs to: a span's runs with the slabs'. */
 static uint32_t run_scope_of(uint32_t scope)
 {
-    return scope == OVER_SPANS ? OVER_SLABS : scope;
+    return scope == OVER_SPANS || scope == OVER_SCANS || scope == OVER_SPAN_ENDS ? OVER_SLABS : scope;
+}
+
+/* Whether an entry's step is taken at unit (of units) of its run in a program of those cores, in or out of layer 20;
+ * scan_rows: scan_rows_of's. */
+static bool is_taken(const struct chunk_entry *entry, uint32_t cores, bool is_layer_20, uint32_t unit, uint32_t units,
+                     uint32_t scan_rows)
+{
+    return (entry->cores == BOTH_CORES || entry->cores == cores) &&
+           (entry->layers == ALL_LAYERS || (entry->layers == LAYER_20) == is_layer_20) &&
+           (entry->scope != OVER_SPANS || unit % SPAN_SLABS == 0) &&
+           (entry->scope != OVER_SCANS || unit * ROWS % scan_rows == 0) &&
+           (entry->scope != OVER_SPAN_ENDS || (unit + 1u) % SPAN_SLABS == 0 || unit + 1u == units);
+}
+
+/* The step's row that row 0 of a launch of the scan, its selection or the core is: a span's or its part's first
+ * (span_core), 0 of any other launch. */
+static uint32_t step_row_first_of(uint32_t step, const struct kernel_launch *launch)
+{
+    static struct ds41f_attention_core_arguments_record core;
+    static struct ds41f_index_scan_arguments_record scan;
+    static struct ds41f_index_select_arguments_record select;
+    static struct ds41f_index_candidates_arguments candidates;
+    static struct ds41f_index_split_arguments split;
+    memcpy(&split, launch->argument, sizeof(split));
+    memcpy(&core, launch->argument, sizeof(core));
+    memcpy(&scan, launch->argument, sizeof(scan));
+    memcpy(&select, launch->argument, sizeof(select));
+    memcpy(&candidates, launch->argument, sizeof(candidates));
+    return step == A_CORE_SCORES || step == A_CORE ? core.step_row_first :
+           step == A_SCAN                          ? scan.row_first :
+           step == A_SELECT                        ? select.row_first :
+           step == A_CANDIDATES                    ? candidates.row_first :
+           is_split_stage(step)                    ? split.row_first :
+                                                     0u;
 }
 
 /* The score slots of a row of an index layer's scan: its source's entries, or a candidate reader's fixed ones. */
@@ -2236,6 +2316,31 @@ static uint32_t score_slots_of(const struct program_case *made, uint32_t layer)
 	return (DS41F_CANDIDATE_READERS >> layer & 1u) != 0 ? DS41F_CONTEXT_WITHOUT_CANDIDATES :
 	       (kinds_of(source) & POOLED) != 0		    ? context / DS41F_POOLED_RATIO :
 							      context;
+}
+
+/* The bytes of a row of so many score slots, with its part of the annex where its selection splits. */
+static uint64_t score_row_bytes(uint64_t slots)
+{
+	return slots * DS41F_INDEX_SCORE_BYTES +
+	       (slots >= DS41F_INDEX_SPLIT_MIN_ENTRIES ? DS41F_INDEX_SPLIT_ROW_BYTES : 0u);
+}
+
+/* The rows a span's scan launch of an index layer takes (span_core): the whole slabs, at most a span's, whose scores
+ * and split annex lie in the card's array: 64 rows of a pooled source's entries at least where the card runs such a
+ * layer, and eight of its longest source's, a candidate reader's among them. */
+static uint32_t scan_rows_of(const struct program_case *made, uint32_t card, uint32_t layer)
+{
+	const uint32_t context = made->plan->limits.context_token_limit;
+	uint64_t array = 0;
+	for (uint32_t other = 0; other < LAYERS; other++) {
+		const bool is_held = (made->plan->cards[card].layers & DS41F_INDEX_LAYERS) >> other & 1u;
+		const bool is_pooled = (DS41F_POOLED_LAYERS >> other & 1u) != 0;
+		const uint32_t entries = context / (is_pooled ? DS41F_POOLED_RATIO : DS41F_DIRECT_RATIO);
+		const uint64_t bytes = is_held ? (is_pooled ? SPAN_ROWS : ROWS) * score_row_bytes(entries) : 0u;
+		array = bytes > array ? bytes : array;
+	}
+	const uint64_t fit = array / score_row_bytes(score_slots_of(made, layer)) / ROWS * ROWS;
+	return fit < SPAN_ROWS ? (uint32_t)fit : SPAN_ROWS;
 }
 
 /* The kinds of a chunk's layer whose selections split at the plan's context: of an index layer that reads no
@@ -2278,6 +2383,12 @@ static uint32_t chunk_layer_map(const struct program_case *made, uint32_t card, 
 	const struct ds41f_tensor *const tensors =
 		made->plan->layer_tensors[layer];
 	const uint32_t chunk_rows = made->program->row_count;
+	const uint32_t cores = made->plan->span_core && chunk_rows + DS41F_WINDOW <= DS41F_RING_SLOTS ?
+				       SPAN_CORES :
+				       SLAB_CORES;
+	const uint32_t scan_rows = cores == SPAN_CORES && (DS41F_INDEX_LAYERS >> layer & 1u) != 0 ?
+					   scan_rows_of(made, card, layer) :
+					   SPAN_ROWS;
 	char name[NAME_CAPACITY], expected_name[NAME_CAPACITY];
 	uint32_t at = first_launch, count = 0, entry = 0;
 	bool follows = true;
@@ -2298,17 +2409,22 @@ static uint32_t chunk_layer_map(const struct program_case *made, uint32_t card, 
 		follows = scope != FRONT_END || part == WHOLE_LAYER ||
 			  at == front_end;
 		for (uint32_t unit = 0; unit < units && follows; unit++) {
-			const uint32_t first_row = unit * unit_rows,
-				       left = chunk_rows - first_row;
 			for (uint32_t index = entry; index < run_end && follows;
 			     index++) {
 				const struct chunk_entry *const taken =
 					&chunk_layout[index];
+				const bool is_span = taken->scope == OVER_SPANS ||
+						     taken->scope == OVER_SPAN_ENDS;
+				const bool is_scan = taken->scope == OVER_SCANS;
+				const uint32_t first_row =
+					(is_span ? unit - unit % SPAN_SLABS : unit) * unit_rows,
+					       left = chunk_rows - first_row;
 				const struct expected_launch *const expected =
 					&reference_sequence[taken->step];
 				const uint32_t part_rows =
-					taken->scope == OVER_SPANS ? SPAN_ROWS :
-								     unit_rows;
+					is_span ? SPAN_ROWS :
+					is_scan ? scan_rows :
+						  unit_rows;
 				const struct program_case own = {
 					made->plan, made->program,
 					made->descriptions,
@@ -2317,12 +2433,7 @@ static uint32_t chunk_layer_map(const struct program_case *made, uint32_t card, 
 				uint64_t leading[LINEAR_MERGED_MATRICES];
 				if ((expected->kinds & kinds) == 0 ||
 				    is_replaced(taken->step, kinds) ||
-				    (taken->layers == NOT_LAYER_20 &&
-				     is_layer_20) ||
-				    (taken->layers == LAYER_20_REST &&
-				     !is_layer_20) ||
-				    (taken->scope == OVER_SPANS &&
-				     unit % SPAN_SLABS != 0)) {
+				    !is_taken(taken, cores, is_layer_20, unit, units, scan_rows)) {
 					continue;
 				}
 				follows = at < end &&
@@ -2362,7 +2473,9 @@ static uint32_t chunk_layer_map(const struct program_case *made, uint32_t card, 
 					(strcmp(name,
 						DS41F_KERNEL_ATTENTION_PREPARE) !=
 						 0 ||
-					 launch->grid[1] == parts);
+					 launch->grid[1] == parts) &&
+					step_row_first_of(taken->step, launch) ==
+						(taken->scope == OVER_SPAN_ENDS || is_scan ? first_row : 0u);
 				if (!follows) {
 					(void)printf(
 						"FAILED: %s: launch %" PRIu32
@@ -2818,7 +2931,8 @@ static void chunk_flows_shown_failing(const struct program_case *made)
 	count = control_map(made, POOL_CONTROL_LAYER, &launches, &card);
 	const uint32_t weights = mapped_index(count, A_INDEX_WEIGHTS, 0),
 		       scan = mapped_index(count, A_SCAN, 0);
-	const uint32_t compressor = mapped_index(count, A_COMPRESSOR, ROWS);
+	/* (span_core: the compressor's launch over the chunk) */
+	const uint32_t compressor = mapped_index(count, A_COMPRESSOR, made->plan->span_core ? 0u : ROWS);
 	const bool has_pool = count != 0 && weights < scan && scan < count &&
 			      compressor < count;
 	const uint32_t late =
@@ -4648,12 +4762,15 @@ int main(void)
 		test_official_hc(model, pack, cards, descriptions);
 		test_official_reference(model, pack, cards, descriptions);
 		test_short_context_programs(model, pack, cards, descriptions);
-		test_wide_programs(model, pack, cards, descriptions);
-		test_full_programs(model, pack, cards, descriptions);
+		for (ds41f_span_core = 0; ds41f_span_core < CORE_FORMS; ds41f_span_core++) {
+			test_wide_programs(model, pack, cards, descriptions);
+			test_full_programs(model, pack, cards, descriptions);
+			test_interleaved_flows(model, pack, cards, descriptions);
+		}
+		ds41f_span_core = 1u; /* its default */
 		test_relaxed_programs(model, pack, cards, descriptions);
 		test_interleaved_programs(model, pack, cards, descriptions,
 					  engram);
-		test_interleaved_flows(model, pack, cards, descriptions);
 		test_deep_split_programs(model, pack, cards, descriptions);
 	}
     cards_close(cards);

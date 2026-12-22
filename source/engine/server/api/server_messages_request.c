@@ -23,8 +23,10 @@ struct reader {
 	struct chat_refusal *refusal;
 	struct json_value pending[MESSAGES_MOST_TOOLS];
 	uint32_t pending_count;
-	bool has_message;
+	bool has_message, has_user;
 	uint32_t effort, budget, adaptive_share;
+	struct json_value
+		later_effort; /* the last one a system message among the messages names */
 	const struct model_prompt_format *format;
 };
 /* output_config.effort's words, the levels of the format's effort_of_level[] they name */
@@ -65,6 +67,17 @@ static void refuse(struct reader *reader, const char *message)
 			(struct chat_refusal){ .status = HTTP_BAD_REQUEST,
 					       .message = message };
 }
+/* A field this server does not take, named, in the words of Anthropic's API: a client that can do without the field
+ * reads them and asks again. */
+static void refuse_field(struct reader *reader, struct json_value key)
+{
+	const bool is_first = reader->refusal->status == 0;
+	refuse(reader, "Extra inputs are not permitted");
+	if (is_first) {
+		reader->refusal->member_begin = key.begin;
+		reader->refusal->member_end = key.end;
+	}
+}
 /* cache_control is a hint wherever it appears and is ignored: cache lifetime is server managed */
 static void fields(struct reader *reader, struct json_value object,
 		   const char *allowed)
@@ -92,7 +105,7 @@ static void fields(struct reader *reader, struct json_value object,
 		}
 		reader->scratch.used = saved;
 		if (!found)
-			refuse(reader, "unsupported field in Messages request");
+			refuse_field(reader, key);
 	}
 }
 
@@ -183,6 +196,11 @@ static void append_string(struct reader *reader, struct byte_buffer *target,
 	if (bytes.count != 0)
 		byte_buffer_write(target, bytes.data, bytes.count);
 	reader->scratch.used = saved;
+}
+/* Present, and not null. */
+static bool given(struct json_value value)
+{
+	return value.text != NULL && !kind(value, 'n');
 }
 static bool empty_array(struct json_value value)
 {
@@ -325,8 +343,10 @@ static void message(struct reader *reader, struct json_value item,
 				content = member(reader, item, "content");
 	const bool assistant = word(reader, role, "assistant");
 	if (!assistant && !word(reader, role, "user"))
-		refuse(reader, "message role must be user or assistant");
-	if (assistant && (!reader->has_message || reader->pending_count != 0))
+		refuse(reader,
+		       "message role must be user, assistant or system");
+	reader->has_user = reader->has_user || !assistant;
+	if (assistant && (!reader->has_user || reader->pending_count != 0))
 		refuse(reader,
 		       "history must begin with user and resolve pending tools immediately");
 	struct byte_buffer flattened = { 0 }, calls = { 0 }, reasoning = { 0 };
@@ -480,6 +500,33 @@ static void message(struct reader *reader, struct json_value item,
 	byte_buffer_free(&reasoning);
 	*assistant_out = assistant;
 }
+/* An instruction among the messages, at its place, which the prompt format has a mark for; an effort it names holds
+ * from there on, so the last one is the answer's. Whether it says anything: an entry may name an effort alone. */
+static bool system_message(struct reader *reader, struct json_value item)
+{
+	fields(reader, item, "role|content|output_config");
+	const struct json_value content = member(reader, item, "content"),
+				settings =
+					member(reader, item, "output_config");
+	if (reader->pending_count != 0)
+		refuse(reader, "tool results precede a system message");
+	if (given(settings)) {
+		fields(reader, settings, "effort");
+		reader->later_effort = member(reader, settings, "effort");
+		if (!given(content) || empty_array(content) ||
+		    word(reader, content, ""))
+			return false;
+	}
+	struct byte_buffer flattened = { 0 };
+	plain_content(reader, &flattened, content);
+	start_message(reader);
+	text(reader, reader->body, "{\"role\":\"system\",\"content\":");
+	string(reader, reader->body, flattened.bytes, flattened.count);
+	text(reader, reader->body, "}");
+	reader->body->is_short = reader->body->is_short || flattened.is_short;
+	byte_buffer_free(&flattened);
+	return true;
+}
 static void tools(struct reader *reader, struct json_value array)
 {
 	if (!kind(array, '[')) {
@@ -491,13 +538,18 @@ static void tools(struct reader *reader, struct json_value array)
 	uint32_t count = 0;
 	for (size_t cursor = array.begin;
 	     json_next(array, &cursor, NULL, &tool);) {
-		fields(reader, tool, "name|description|input_schema|strict");
+		fields(reader, tool,
+		       "name|description|input_schema|strict|type|eager_input_streaming");
 		const struct json_value name = member(reader, tool, "name"),
 					description = member(reader, tool,
 							     "description"),
 					schema = member(reader, tool,
 							"input_schema"),
-					strict = member(reader, tool, "strict");
+					strict = member(reader, tool, "strict"),
+					type = member(reader, tool, "type");
+		if (given(type) && !word(reader, type, "custom"))
+			refuse(reader,
+			       "only custom tools are supported, no hosted ones");
 		count++;
 		if (count > MESSAGES_MOST_TOOLS) {
 			refuse(reader, "too many tools");
@@ -506,9 +558,10 @@ static void tools(struct reader *reader, struct json_value array)
 		if (!name_valid(reader, name, true) || !kind(schema, '{') ||
 		    !word(reader, member(reader, schema, "type"), "object") ||
 		    (description.text != NULL && !kind(description, '"')) ||
-		    (strict.text != NULL && !kind(strict, 'f')))
+		    (strict.text != NULL && !kind(strict, 'f') &&
+		     !kind(strict, 't')))
 			refuse(reader,
-			       "tools require supported names/object schemas; strict generation is unsupported");
+			       "tools require supported names and object schemas");
 		for (uint32_t index = 0; index + 1 < count; index++)
 			if (kind(name, '"') && kind(names[index], '"') &&
 			    equal(reader, name, names[index]))
@@ -524,9 +577,40 @@ static void tools(struct reader *reader, struct json_value array)
 			text(reader, reader->body, ",\"description\":");
 			raw(reader, reader->body, description);
 		}
-		text(reader, reader->body, "}}");
+		text(reader, reader->body,
+		     kind(strict, 't') ? ",\"strict\":true}}" : "}}");
 	}
 	text(reader, reader->body, "]");
+}
+/* auto, none, any, or one tool by its name; with disable_parallel_tool_use, at most one call. */
+static void tool_choice(struct reader *reader, struct json_value choice)
+{
+	struct byte_buffer *const body = reader->body;
+	fields(reader, choice, "type|name|disable_parallel_tool_use");
+	const struct json_value type = member(reader, choice, "type"),
+				name = member(reader, choice, "name"),
+				single = member(reader, choice,
+						"disable_parallel_tool_use");
+	const bool is_tool = word(reader, type, "tool"),
+		   is_any = word(reader, type, "any");
+	if ((!is_tool && !is_any && !word(reader, type, "auto") &&
+	     !word(reader, type, "none")) ||
+	    is_tool != kind(name, '"') ||
+	    (given(single) && !kind(single, 't') && !kind(single, 'f')))
+		refuse(reader,
+		       "tool_choice is auto, none, any, or tool with its name");
+	text(reader, body, ",\"tool_choice\":");
+	if (is_tool) {
+		text(reader, body, "{\"type\":\"function\",\"name\":");
+		raw(reader, body, name);
+		text(reader, body, "}");
+	} else if (is_any) {
+		text(reader, body, "\"required\"");
+	} else {
+		raw(reader, body, type);
+	}
+	if (kind(single, 't'))
+		text(reader, body, ",\"parallel_tool_calls\":false");
 }
 static bool number_in(struct json_value value, double minimum, double maximum,
 		      bool integer)
@@ -556,10 +640,11 @@ static void thinking_settings(struct reader *reader, struct json_value thinking,
 {
 	/* None named: the format's default effort */
 	uint32_t level = MODEL_PROMPT_EFFORT_LEVELS;
-	if (output.text != NULL) {
-		fields(reader, output, "effort");
-		const struct json_value value =
-			member(reader, output, "effort");
+	const struct json_value value =
+		given(reader->later_effort) ? reader->later_effort :
+		output.text != NULL	    ? member(reader, output, "effort") :
+					      (struct json_value){ 0 };
+	if (given(value)) {
 		for (uint32_t index = MODEL_PROMPT_EFFORT_LOW;
 		     level == MODEL_PROMPT_EFFORT_LEVELS &&
 		     index < MODEL_PROMPT_EFFORT_LEVELS;
@@ -573,20 +658,18 @@ static void thinking_settings(struct reader *reader, struct json_value thinking,
 	const uint32_t effort = level < MODEL_PROMPT_EFFORT_LEVELS ?
 					reader->format->effort_of_level[level] :
 					reader->format->effort_default;
-	if (thinking.text == NULL) {
-		if (output.text != NULL)
-			refuse(reader,
-			       "effort requires enabled or adaptive thinking");
+	/* an effort without thinking has nothing to steer here */
+	if (thinking.text == NULL)
 		return;
-	}
+	if (given(member(reader, thinking, "display")) &&
+	    !word(reader, member(reader, thinking, "display"), "summarized") &&
+	    !word(reader, member(reader, thinking, "display"), "omitted"))
+		refuse(reader, "thinking.display is summarized or omitted");
 	const struct json_value type = member(reader, thinking, "type");
 	if (word(reader, type, "disabled")) {
-		fields(reader, thinking, "type");
-		if (output.text != NULL)
-			refuse(reader,
-			       "disabled thinking has no reasoning effort");
+		fields(reader, thinking, "type|display");
 	} else if (word(reader, type, "enabled")) {
-		fields(reader, thinking, "type|budget_tokens");
+		fields(reader, thinking, "type|budget_tokens|display");
 		const struct json_value budget =
 			member(reader, thinking, "budget_tokens");
 		if (!number_in(budget, MIN_THINKING_BUDGET, UINT32_MAX, true) ||
@@ -596,7 +679,7 @@ static void thinking_settings(struct reader *reader, struct json_value thinking,
 		reader->budget = integer_value(budget);
 		reader->effort = effort;
 	} else if (word(reader, type, "adaptive")) {
-		fields(reader, thinking, "type");
+		fields(reader, thinking, "type|display");
 		if (maximum < ADAPTIVE_DIVISOR)
 			refuse(reader,
 			       "adaptive thinking needs at least four output tokens");
@@ -619,6 +702,30 @@ static void thinking_settings(struct reader *reader, struct json_value thinking,
 		else
 			reader->body->is_short = true;
 	}
+}
+
+/* output_config: the effort (thinking_settings) and a JSON schema for the answer, Chat's response_format. */
+static void output_settings(struct reader *reader, struct json_value output)
+{
+	if (output.text == NULL)
+		return;
+	fields(reader, output, "effort|format");
+	const struct json_value format = member(reader, output, "format");
+	if (!given(format))
+		return;
+	fields(reader, format, "type|schema");
+	const struct json_value schema = member(reader, format, "schema");
+	if (!word(reader, member(reader, format, "type"), "json_schema") ||
+	    !kind(schema, '{')) {
+		refuse(reader,
+		       "output_config.format is json_schema with a schema object");
+		return;
+	}
+	text(reader, reader->body,
+	     ",\"response_format\":{\"type\":\"json_schema\",\"json_schema\":"
+	     "{\"name\":\"answer\",\"schema\":");
+	raw(reader, reader->body, schema);
+	text(reader, reader->body, "}}");
 }
 
 uint32_t server_messages_read(const char *body, size_t count,
@@ -661,7 +768,17 @@ uint32_t server_messages_read(const char *body, size_t count,
 	if (refusal->status == 0) {
 		fields(&reader, document,
 		       "model|max_tokens|messages|system|tools|tool_choice|stream|temperature|top_p|top_k|"
-		       "stop_sequences|thinking|output_config");
+		       "stop_sequences|thinking|output_config|metadata|context_management");
+		/* metadata's identity is the cache namespace's (server_cache.c); context_management asks to leave out
+		 * older blocks, which the whole context kept here never needs */
+		const struct json_value metadata = member(&reader, document,
+							  "metadata"),
+					edits = member(&reader, document,
+						       "context_management");
+		if ((given(metadata) && !kind(metadata, '{')) ||
+		    (given(edits) && !kind(edits, '{')))
+			refuse(&reader,
+			       "metadata and context_management are objects");
 		const struct json_value model = member(&reader, document,
 						       "model"),
 					limit = member(&reader, document,
@@ -686,6 +803,7 @@ uint32_t server_messages_read(const char *body, size_t count,
 		if (system.text != NULL) {
 			struct byte_buffer flattened = { 0 };
 			plain_content(&reader, &flattened, system);
+			start_message(&reader);
 			text(&reader, converted,
 			     "{\"role\":\"system\",\"content\":");
 			string(&reader, converted, flattened.bytes,
@@ -703,13 +821,16 @@ uint32_t server_messages_read(const char *body, size_t count,
 		     json_next(messages, &cursor, NULL, &item);) {
 			if (++message_count > CHAT_MOST_MESSAGES)
 				refuse(&reader, "too many messages");
-			if (message_count == 1 && system.text != NULL)
-				text(&reader, converted, ",");
-			message(&reader, item, &assistant);
+			if (word(&reader, member(&reader, item, "role"),
+				 "system"))
+				assistant = !system_message(&reader, item) &&
+					    assistant;
+			else
+				message(&reader, item, &assistant);
 		}
-		if (message_count == 0 || assistant)
+		if (!reader.has_user || assistant)
 			refuse(&reader,
-			       "messages must begin and end with user");
+			       "messages must begin with user and end with user or system");
 		text(&reader, converted, "]");
 		const struct json_value declared = member(&reader, document,
 							  "tools"),
@@ -719,19 +840,12 @@ uint32_t server_messages_read(const char *body, size_t count,
 							  "thinking");
 		if (declared.text != NULL)
 			tools(&reader, declared);
-		if (choice.text != NULL) {
-			fields(&reader, choice, "type");
-			const struct json_value type =
-				member(&reader, choice, "type");
-			if (!word(&reader, type, "auto") &&
-			    !word(&reader, type, "none"))
-				refuse(&reader,
-				       "only auto/none tool_choice is supported");
-			text(&reader, converted, ",\"tool_choice\":");
-			raw(&reader, converted, type);
-		}
-		thinking_settings(&reader, thinking,
-				  member(&reader, document, "output_config"),
+		if (choice.text != NULL)
+			tool_choice(&reader, choice);
+		const struct json_value output =
+			member(&reader, document, "output_config");
+		output_settings(&reader, output);
+		thinking_settings(&reader, thinking, output,
 				  integer_value(limit));
 
 		struct json_value key = { 0 }, value = { 0 };

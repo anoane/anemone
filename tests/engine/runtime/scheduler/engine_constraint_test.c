@@ -403,6 +403,8 @@ static void ends_run(const struct path_shape *shape)
 	struct inference_engine *const engine = engine_opened(shape, PROMPT);
 	if (engine == NULL)
 		return;
+	/* one slot runs without a step delay, and with drafts its whole answer could end before the cancel lands */
+	test_serving_set_step_delay(STEP_NS);
 	struct answer_constraint constraint = constraint_made(false);
 	commands_run(engine, &constraint, shape->slots, CUT_LIMIT, 0, answers);
 	expect(answers[0].kind == GENERATION_EVENT_FINISHED_AT_LIMIT &&

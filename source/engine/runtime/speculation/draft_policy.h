@@ -92,9 +92,9 @@ uint32_t draft_depth(const struct draft_policy_record *policy,
 /* A round's rows (its anchor, then the drafts) cut into at most most_steps steps that set out together and follow each
  * other down a pipeline, for the most expected tokens a microsecond: rows_out, the rows of each, 0 behind the last. A
  * step counts only if every draft up to its first row was accepted, else the round ends with the step before it. A
- * step of depth d lasts what the rate policy charges for it, and one card takes a fixed share of that, so a step
- * behind another ends that share of its time after it at the soonest. draft_depth's arguments and floor, with the
- * rate objective whatever the record's. Returns the drafts verified in all. */
+ * step lasts a lone PP5 round's measured time for its rows (draft_policy.c, scaled by base_us), and the RTX PRO takes a
+ * fixed share of that, so a step behind another ends that share of its time after it at the soonest. draft_depth's
+ * arguments and floor, with the rate objective whatever the record's. Returns the drafts verified in all. */
 uint32_t draft_round_cut(const struct draft_policy_record *policy,
 			 const float *confidence, uint32_t most, bool sampled,
 			 uint32_t most_steps,

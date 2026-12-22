@@ -1043,6 +1043,22 @@ result_status server_metrics_render(const struct http_server *server,
 	scalar(server, output, "anemone_prefill_tokens_total", "counter",
 	       "New prompt tokens processed, excluding reuse.", labels,
 	       (double)engine->prefill_tokens);
+	/* the growing reserve's (--session_pool_growth): 0 without it */
+	scalar(server, output, "anemone_pool_reserve_steps_total", "counter",
+	       "Times a session's growing reserve moved on.", labels,
+	       (double)engine->pool_extensions);
+	scalar(server, output, "anemone_pool_sessions_paused_total", "counter",
+	       "Sessions paused for an older one's room, their pages in host memory.",
+	       labels, (double)engine->pool_pauses);
+	scalar(server, output, "anemone_pool_sessions_resumed_total", "counter",
+	       "Paused sessions that went on.", labels,
+	       (double)engine->pool_resumes);
+	scalar(server, output, "anemone_pool_pause_bytes_total", "counter",
+	       "Bytes of paused sessions' pages moved to and from host memory.",
+	       labels, (double)engine->pool_page_bytes);
+	scalar(server, output, "anemone_pool_pause_seconds_total", "counter",
+	       "Seconds spent moving paused sessions' pages.", labels,
+	       (double)engine->pool_page_ns / METRICS_NANOSECONDS_PER_SECOND);
 	scalar(server, output, "anemone_model_ready", "gauge",
 	       "Model serving loop ready and engine has not failed or begun stopping.",
 	       labels,

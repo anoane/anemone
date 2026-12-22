@@ -170,7 +170,10 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" (pf07: 30K-token prefill 22.05 -> 18.85 s, the same bits); 1 the ordered push by many CTAs;"
 		" 3: 2 and the FFN's slab rings as one exchange a piece (the same bits, slower: 23.25 s); 0:"
 		" one CTA)] [--tp_replicated_embedding=0|1 (default 1; tp4_exl3: every rank embeds its own"
-		" rows, the same bits; 0: card 0 embeds and hands the streams off through the host)]",
+		" rows, the same bits; 0: card 0 embeds and hands the streams off through the host)]"
+		" [serve: --tp_images=0|1 (default 0; tp4_fitq, tp4_exl3 and tp4_a4nx: 1 takes images; their"
+		" encoder takes about 1.2 GiB of the card with the most room, and each session 50 MiB of every"
+		" card; the start prints the sessions that fit with it and without)]",
 	[MODEL_USAGE_AFTER_BATCH_ROWS] =
 		" [serve: --original_batch=0|1 (default 0; original exact TP4_PRO BATCH48 pilot:"
 		" eight slots/verifiers, depth1, DSpark5, context_slabs1, core_once0, draft_wide0,"
@@ -219,20 +222,26 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" tp4_fitq with --linear_order=1:"
 		" each attention pool entry as the reference's 288-byte FP4 record, about twice the sessions"
 		" at a context; lossy)]"
-		" [--decode_lane=0..8 (PP5 and PP5_A4NX; default 2 on PP5, else 0; the decoders' thin steps on a second"
-		" queue of each card,"
+		" [--decode_lane=0..8 (PP5, PP5_A4NX and TP4_FITQ; default 2 on PP5, else 0; the decoders' thin steps"
+		" on a second queue of each card,"
 		" at most this many in flight while a prompt's step is; the same bits)]"
-		" [--draft_quantized_head=0|1 (default 0; PP5: the draft's proposals from 4-bit copies of the"
-		" heads, 332 MiB on the PRO; the same tokens)]"
+		" [--draft_quantized_head=0|1 (default 1 on PP5's serve and generate, else 0; PP5: the draft's"
+		" proposals from 4-bit copies of the heads, 332 MiB on the PRO; the same tokens)]"
+		" [--draft_quantized_embedding=0|1 (default 1 on PP5, else 0; PP5 and PP5_A4NX: the draft's copy of"
+		" embed.weight in int8 a row, 631 MiB less on the PRO; the same tokens)]"
 		" [--head_screen=0|1 (default 0; PP5: tokens from a 5-bit copy of the head and the exact rows of the"
 		" few that can win, 415 MiB on the PRO; the same bits)]"
+		" [--span_core=0|1 (default 1; PP5 and PP5_A4NX: a chunk's attention cores and index scans over 64"
+		" rows a launch, not 8, 9 to 69 MiB a card more at 1M; the same bits)]"
 		" [--sampler_top_k_single=0|1 (default 1; the samplers' top_k bound in one pass, the four"
 		" shards' lists exchanged once, not 64; the same bits)]",
 	[MODEL_USAGE_AFTER_FRONT_TAIL] =
 		" [--prefill_tail_overlay=0|1 (default 1: the tail programs'"
 		" TC MoE workspace over the prefill MoE's, the same bits; 0 its own)]"
 		" [--tp_compact_scratch=0|1 (default 0, 1 on TP4_FITQ: a TP card's chunk scratch that no two"
-		" launches need at once shares its bytes, the same bits; 0 each its own)] [--prefill_tail_sets=0|1"
+		" launches need at once shares its bytes, the same bits; 0 each its own)]"
+		" [--tp_index_share=0|1 (default 0, 1 on TP4_FITQ: a thin step's full index scans two rows a TP"
+		" rank, the selections gathered, the same bits; 0 every rank scans every row)] [--prefill_tail_sets=0|1"
 		" (default 1: a tail program's trunk products one launch over its 64-row groups, each group's"
 		" bits; 0 a launch a group)]",
 	[MODEL_USAGE_AFTER_THIN_TAIL] =

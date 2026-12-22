@@ -58,7 +58,6 @@
 
 #define CHUNK_LAUNCHES \
 	(1u + ROUTER_WIDE_LAUNCH_COUNT + EXPERT_RELAXED_WIDE_LAUNCH_COUNT)
-#define VISION_FFN_EXTRA_LAUNCHES 2u
 /* original_head_walk: the result card's final norm and sampler beside a broadcast a rank (a rank: dense,
  * gather) */
 #define ORIGINAL_HEAD_FIXED_LAUNCHES 2u
@@ -186,7 +185,13 @@ MUST_CHECK result_status ds41f_steps_over(struct ds41f_builder *b,
 					  bool is_pieces)
 {
 	const uint32_t span_slabs = DS41F_SPAN_ROWS / LINEAR_MAXIMUM_ROWS;
-	result_status status = DS41F_OK;
+	/* the pool writes read the step area, which is the chunk's and no later piece's: the TP callers' chunk_core and
+	 * batch_core take one piece */
+	result_status status =
+		(steps & DS41F_POOL_CHUNK) != 0 &&
+				(!is_pieces || ds41f_piece_count_of(b) != 1u) ?
+			STATUS_INVALID_ARGUMENT :
+			DS41F_OK;
 	for (uint32_t part = 0;
 	     part < (is_pieces ? ds41f_piece_count_of(b) : b->slab_count) &&
 	     status == DS41F_OK;
@@ -209,6 +214,96 @@ MUST_CHECK result_status ds41f_steps_over(struct ds41f_builder *b,
 	return status;
 }
 
+/* span_core (--span_core): the scans and the core of the walk's chunk take a span's rows a launch, not a slab's. The
+ * state writes then run over the chunk ahead of them, so the chunk and the window before it must lie in the ring at
+ * once. */
+static bool span_core_applies(const struct ds41f_builder *b)
+{
+	return b->plan->span_core &&
+	       b->chunk_rows + DS41F_WINDOW - 1u <= DS41F_RING_SLOTS;
+}
+
+/* span_core's state writes of layer over the chunk: its window writes, and a source's pool entries and index keys. The
+ * ring holds the chunk and the window before it, and a row reads no entry of a later row: no write
+ * takes what an earlier row reads. */
+MUST_CHECK static result_status chunk_state_writes(struct ds41f_builder *b,
+						   uint32_t layer,
+						   uint32_t source,
+						   uint32_t group)
+{
+	ds41f_chunk_select(b);
+	return ds41f_layer_steps(b, layer, source, group,
+				 DS41F_WINDOW_WRITES |
+					 (source == layer ? DS41F_POOL_CHUNK :
+							    0u));
+}
+
+/* The rows first_row .. first_row + rows - 1 of the chunk (within a span), their launches reading the step area from
+ * its block on: its rows up to the last of them, the launch's row 0 at first_row. */
+static void span_rows_select(struct ds41f_builder *b, uint32_t first_row,
+			     uint32_t rows)
+{
+	ds41f_rows_select(b, 0, first_row, rows);
+	b->arrays[DS41F_ARRAY_STEP] = (struct linear_range){
+		b->plan->cards[b->card].array_offset[DS41F_ARRAY_STEP],
+		STEP_BLOCK_BYTES_VALUE +
+			(uint64_t)(first_row + rows) * STEP_ROW_BYTES_VALUE
+	};
+}
+
+/* The rows a scan launch of index layer layer takes: whole slabs whose scores and split annex fit the card's array */
+static uint32_t span_scan_rows(const struct ds41f_builder *b, uint32_t layer,
+			       uint32_t source)
+{
+	const uint64_t entries =
+		(DS41F_CANDIDATE_READERS >> layer & 1u) != 0 ?
+			DS41F_CONTEXT_WITHOUT_CANDIDATES :
+			b->plan->key_session_bytes[source] / DS41F_KEY_BYTES;
+	const uint64_t fit = b->plan->cards[b->card].index_scores_byte_count /
+			     ds41f_index_score_row_bytes(entries) /
+			     LINEAR_MAXIMUM_ROWS * LINEAR_MAXIMUM_ROWS;
+	return fit < DS41F_SPAN_ROWS ? (uint32_t)fit : DS41F_SPAN_ROWS;
+}
+
+/* span_core's attention of a chunk behind its state writes, the slab walk's bits: of each span of DS41F_SPAN_ROWS rows
+ * its queries, an index layer's scans and selections (span_scan_rows a launch), its core in one launch. */
+MUST_CHECK static result_status attention_spans(struct ds41f_builder *b,
+						uint32_t layer, uint32_t source,
+						uint32_t group)
+{
+	const bool has_index = group == layer && layer != 0;
+	result_status status = DS41F_OK;
+	for (uint32_t first = 0; first < b->chunk_rows && status == DS41F_OK;
+	     first += DS41F_SPAN_ROWS) {
+		const uint32_t left = b->chunk_rows - first;
+		const uint32_t rows = left < DS41F_SPAN_ROWS ? left :
+							       DS41F_SPAN_ROWS;
+		const uint32_t scan_rows =
+			has_index ? span_scan_rows(b, layer, source) : rows;
+		ds41f_span_select(b, first / DS41F_SPAN_ROWS);
+		status = ds41f_layer_steps(b, layer, source, group,
+					   DS41F_QUERIES);
+		for (uint32_t scan = 0;
+		     has_index && scan < rows && status == DS41F_OK;
+		     scan += scan_rows) {
+			span_rows_select(b, b->chunk_first + first + scan,
+					 rows - scan < scan_rows ? rows - scan :
+								   scan_rows);
+			b->index_row_first = b->first_row;
+			b->index_grouped = true;
+			status = ds41f_layer_steps(b, layer, source, group,
+						   DS41F_SCAN);
+			b->index_grouped = false;
+		}
+		span_rows_select(b, b->chunk_first + first, rows);
+		b->core_row_first = b->first_row;
+		status = DS41F_THEN(ds41f_layer_steps(b, layer, source, group,
+						      DS41F_CORE_ALONE));
+		b->core_row_first = 0;
+	}
+	return status;
+}
+
 /* A chunk's walk (model_program.h): a wide program's (WIDE, agent H's B) the embedding, layers 0 to 19 and layer 20's
  * front; a full program's every layer, no head (its steps carry no row of logits: the engine leaves a prompt's last
  * rows to thin steps). A card's step segment holds each slab's rotation step; the embedding is one launch over the
@@ -219,16 +314,18 @@ MUST_CHECK result_status ds41f_steps_over(struct ds41f_builder *b,
  * compressor products, qr alone (ds41f_attention_state.h), wq_b, the indexer's and its weights; then each slab's state
  * writes, scan and core in slab order, so that a slab's attention finishes before the next slab's state writes, as
  * consecutive thin steps would, the queries of each span of 8 slabs (a span's arrays, ds41f_tensors.h) ahead of its
- * first slab; wo_a, wo_b and the post; the FFN (wide_ffn_launches). Layer 20's front (its
- * state writes) is a segment of its own behind which its copies go, as in a thin program; a wide walk ends there,
- * every segment a front step's; a full walk takes the rest of layer 20 (the front of all slabs has written every
- * window, pool entry and key the rest reads, and QUERY_NORMED is a chunk's), then its FFN and later copies. */
+ * first slab (span_core: the chunk's state writes, then each span's scans and core, attention_spans); wo_a, wo_b and
+ * the post; the FFN (wide_ffn_launches). Layer 20's front (its state writes) is a segment of its own behind which its
+ * copies go, as in a thin program; a wide walk ends there, every segment a front step's; a full walk takes the rest of
+ * layer 20 (the front of all slabs has written every window, pool entry and key the rest reads, and QUERY_NORMED is a
+ * chunk's), then its FFN and later copies. */
 MUST_CHECK static result_status chunk_walk(struct ds41f_builder *b,
 					   bool is_full)
 {
 	const struct ds41f_plan *const plan = b->plan;
 	const uint32_t last_unit = is_full ? DS41F_LAYERS :
 					     DS41F_DECODER_FIRST_LAYER + 1u;
+	const bool spans = span_core_applies(b);
 	uint32_t source = 0, group = 0;
 	result_status status = DS41F_OK;
 	for (uint32_t unit = 0; unit <= last_unit && status == DS41F_OK;
@@ -276,7 +373,7 @@ MUST_CHECK static result_status chunk_walk(struct ds41f_builder *b,
 			status = ds41f_draft_tap_launch(b, layer);
 		}
 		/* over the chunk: ahead of the slabs' state writes, and the rest's products behind qr alone (layer 20's
-         * behind its front, whose prepares wrote qr) */
+         * behind its front, whose prepares wrote qr; with span_core qr too, as no prepare runs there) */
 		const uint32_t ahead = DS41F_ENGRAM_STEPS | DS41F_SITE_MIX |
 				       DS41F_INPUT_PRODUCTS |
 				       DS41F_POOL_PRODUCTS;
@@ -286,22 +383,31 @@ MUST_CHECK static result_status chunk_walk(struct ds41f_builder *b,
 			b, layer, source, group,
 			ahead | (is_cut ? 0 : DS41F_QUERY_NORM | queries),
 			true));
-		status = DS41F_THEN(ds41f_steps_over(
-			b, layer, source, group,
-			DS41F_STATE_WRITES |
-				(is_cut ? 0 : DS41F_QUERIES | DS41F_CORE),
-			false));
+		status = DS41F_THEN(
+			spans ? chunk_state_writes(b, layer, source, group) :
+				ds41f_steps_over(
+					b, layer, source, group,
+					DS41F_STATE_WRITES |
+						(is_cut ? 0 :
+							  DS41F_QUERIES |
+								  DS41F_CORE),
+					false));
 		if (status == DS41F_OK && is_cut) {
 			ds41f_front_end(b, layer, &first_launch);
+			const uint32_t rest = queries |
+					      (spans ? DS41F_QUERY_NORM : 0u);
 			status = is_full ? ds41f_steps_over(b, layer, source,
-							    group, queries,
-							    true) :
+							    group, rest, true) :
 					   DS41F_OK;
-			status = is_full ? DS41F_THEN(ds41f_steps_over(
-						   b, layer, source, group,
-						   DS41F_QUERIES | DS41F_CORE,
-						   false)) :
-					   status;
+		}
+		if (status == DS41F_OK &&
+		    (spans ? !is_cut || is_full : is_cut && is_full)) {
+			status = spans ? attention_spans(b, layer, source,
+							 group) :
+					 ds41f_steps_over(
+						 b, layer, source, group,
+						 DS41F_QUERIES | DS41F_CORE,
+						 false);
 		}
 		if (status == DS41F_OK && (!is_cut || is_full)) {
 			status = ds41f_steps_over(
@@ -510,7 +616,7 @@ program_prepare_mode(const struct ds41f_plan *plan,
 		}
 		if (vision_active) {
 			launch_capacity[card] +=
-				layers * VISION_FFN_EXTRA_LAUNCHES +
+				layers * DS41F_VISION_LAYER_LAUNCHES +
 				(card == 0 ? slabs : 0u);
 		}
 		if (plan->limits.draft_positions != 0 &&

@@ -764,8 +764,10 @@ def ladder_note(split):
     text = "; ".join(f"{label}: " + ", then ".join(map(rung_text, rungs)) for label, rungs in ladders)
     return ["", f"Fit ladders ({SPLITS_SOURCE.relative_to(ROOT)}): where a command's settings hold not its sessions "
             "of the context, it runs again with the first rung whose keys it does not give and whose trial plan "
-            "holds them, the rung's words as the user's (cli_fit.c fit_rung_held). " + text[:1].upper() + text[1:] +
-            "."]
+            "holds them, the rung's words as the user's (cli_fit.c fit_rung_held); at --session_slots=max a "
+            "concurrency=balanced serve whose thin steps hold no session takes BATCH instead where its fit oracles "
+            "hold more sessions than the rung, at least 2 (cli_fit.c batch_oracle_over_rung). " + text[:1].upper() +
+            text[1:] + "."]
 
 
 def command_arguments(entry, serving):

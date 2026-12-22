@@ -8,7 +8,7 @@
  * Short: whether the session's rows next .. next + rows - 1 reach an image not yet encoded (a refill is due); a row
  * of an image outside the window is STEP_IMAGE_ABSENT, which the step refuses.
  * All driver waits retain its deadline and poison/quarantine rules. No allocation on advancement.
- * Attach receives logical card zero's selected arithmetic class, after the caller's native/emulation choice.
+ * Attach receives the encoder card's selected arithmetic class, after the caller's native/emulation choice.
  * An absent tower (or a model without an encoder) is a no-op and performs no numerical-policy or device queries.
  */
 #ifndef STEP_IMAGES_H
@@ -46,7 +46,9 @@ void step_images_free(struct step_driver *driver, bool staging_is_read);
 /* Attach parallel image variants before any step or pipeline starts. The count/order, row kinds/capacities,
  * core card areas, segment topology, hand-offs, leases, views and snapshot state must match the base programs.
  * Only launches may differ. Programs are borrowed until destroy; the pointer table is copied. A step with any
- * IMAGE row selects its image variant; text-only steps retain the exact base program and graph table. Refusals
+ * IMAGE row selects its image variant; text-only steps retain the exact base program and graph table. On a TP split
+ * the groups are attached first: a variant has its text program's segments, so it runs in the same groups, eagerly
+ * (the launchers must run, step_launchers_start). Refusals
  * leave the driver unchanged. This never adds image arrays to session snapshots: request images are reencoded. */
 MUST_CHECK result_status
 step_image_programs_attach(struct step_driver *driver,

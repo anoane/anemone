@@ -19,14 +19,18 @@
  *     ladder's rung serve's rerun takes (or none).
  *   - "MOST": the most sessions with no serving cap (unbounded sessions, U0), from the parts: the arena is linear in
  *     the sessions (checked), so a card holds (budget - fixed) / growth, a BATCH serve at most its 8 (its budget
- *     also less its step graphs, DS41F_TP_BATCH_GRAPH_BYTES of its rows). tensor_plan_fit from one more, on the
+ *     also less its step graphs, DS41F_TP_BATCH_GRAPH_BYTES of its rows; TP4_FITQ's thin ones by
+ *     ds41f_tp_reserved_bytes). tensor_plan_fit from one more, on the
  *     cards' budgets, must resolve to it. A knob --context_tokens=N gives the fit at that context;
  *     --concurrency=multiple the split's BATCH set's.
  *   - Without arguments, as `make check` runs it: the same on the model's tables (ds41f_test_pack.h) at production's
  *     free memory, where each arena must be its fixed part plus N times its per-session growth, and that growth must
  *     be at least the per-session attention state the plan names, each pool in --attention_pool_fp4's format; TP4_PRO
  *     also with --tp_attention_owner=1, where each CMP keeps only its attention group's state, TP4_EXL3 also with
- *     --attention_pool_fp4=1; and a fit ladder's rung is taken on cards that just hold its rerun (rung_case).
+ *     --attention_pool_fp4=1, TP4_FITQ with --tp_images=1 (the line "images:" serve's start prints: the sessions that
+ *     fit with and without them, the encoder's card and what stays free there); a fit ladder's rung is taken on
+ *     cards that just hold its rerun, whose most is then its two (rung_case); and concurrency=balanced's route at
+ *     --session_slots=max where only the ladder holds a session, the rung's or BATCH's (route_cases).
  */
 #include <inttypes.h>
 #include <stdlib.h>
@@ -87,14 +91,24 @@ static uint64_t free_bytes_of_card[BACKEND_MAXIMUM_CARDS];
 static const struct axis_arguments_record *
 	served_arguments; /* the serve's words: its fit ladder skips a rung whose keys they give */
 
-/* What the TP plan keeps out of a card's free memory besides the kept-free memory: the backend's reserve and, for a
- * TP4_EXL3 BATCH serve, its step graphs (ds41f_tp_model.c) */
+/* What the TP plan keeps out of a card's free memory besides the kept-free memory (ds41f_tp_reserved_bytes): the
+ * backend's reserve, a TP4_EXL3 BATCH serve's step graphs, TP4_FITQ's thin ones (images on TP4_FITQ: the same) */
 static uint64_t fit_reserved_bytes(void)
 {
-	return BACKEND_CUDA_MEMORY_RESERVED_BYTES +
-	       (batch_rows[0] != 0 && ds41f_original_batch == 0 ?
+	const bool batch = batch_rows[0] != 0;
+	return ds41f_tp_reserved_bytes(
+		BACKEND_CUDA_MEMORY_RESERVED_BYTES,
+		batch && ds41f_original_batch == 0 ?
 			DS41F_TP_BATCH_GRAPH_BYTES(effective_row_capacity()) :
-			0u);
+			0u,
+		!batch && step_graphs != 0 &&
+				(session_pool != 0 ||
+				 gpu_splits[execution_placement].fitq_map) ?
+			ds41f_tp_thin_graph_bytes(
+				effective_row_capacity(),
+				options_limits().context_token_limit) :
+			0u,
+		DS41F_TP_STATIC_GRAPH_FLOOR_BYTES, session_pool != 0);
 }
 static bool pro_last;
 
@@ -373,12 +387,30 @@ static bool fit_report(const char *label, uint32_t split_cards)
 	struct program_limits limits = options_limits();
 	limits.session_capacity = FIT_MOST_SESSIONS;
 	session_slots_max = true;
+	/* --tp_images=1: the sessions without them, tried before the plan as serve's start does */
+	const struct slot_fit fit = { NULL, kept, card_of_unit, false };
+	const struct images_fit images =
+		card_of_unit != NULL ? images_fit_tried(&fit, &limits) :
+				       (struct images_fit){ 0 };
 	/* the plan's own fit, whatever the parts said (its line then says what serve resolves) */
 	const result_status fitted = card_of_unit != NULL ?
 					     tensor_plan_fit(&limits, kept,
 							     card_of_unit,
 							     UINT32_MAX) :
 					     STATUS_INVALID_ARGUMENT;
+	const uint32_t fitted_sessions =
+		fitted == STATUS_OK ? limits.session_capacity : 0u;
+	images_fit_report(&images, &limits, fitted_sessions);
+	if (images.selected != (ds41f_tp_images != 0) ||
+	    (images.selected && (images.sessions_without < fitted_sessions ||
+				 images.sessions_without == 0u ||
+				 images.card >= DS41F_TP4_RANKS))) {
+		(void)printf("IMAGES %s: %" PRIu32 " with, %" PRIu32
+			     " without, card %" PRIu32 "\n",
+			     label, fitted_sessions, images.sessions_without,
+			     images.card);
+		passed = false;
+	}
 	plan_release();
 	(void)printf("MAX %s: %s, max -> %" PRIu32 "\n", label,
 		     status_text(fitted),
@@ -513,10 +545,13 @@ static bool tables_open(const char *placement, const char *const *knobs,
 					   FIT_CMP_FREE_MIB) *
 			BYTES_PER_MIB;
 	const struct ds41f_test_model_v41_change change = { .kind = kind };
-	const bool opened = axis_expand(count, arguments, &expanded) &&
-			    parse_arguments(expanded.count, expanded.values) &&
-			    ds41f_test_model_v41_draft_pack_open(
-				    change, &pack) == STATUS_OK;
+	const bool opened =
+		axis_expand(count, arguments, &expanded) &&
+		parse_arguments(expanded.count, expanded.values) &&
+		(ds41f_tp_images != 0 ?
+			 ds41f_test_model_v41_tower_pack_open(change, &pack) :
+			 ds41f_test_model_v41_draft_pack_open(change, &pack)) ==
+			STATUS_OK;
 	card_count = split_cards; /* after the parse, which clears it */
 	return opened;
 }
@@ -587,14 +622,29 @@ static bool rung_case(const char *placement, const char *const *rung_knobs,
 				      sizeof(*homes)) :
 			       NULL;
 		const struct program_limits limits = options_limits();
+		/* at max the trial is the rung's most (cli_fit.c fit_rung_for), here its two */
+		uint32_t most = 0;
+		const char *const most_rung =
+			homes != NULL ?
+				fit_rung_held(&limits, kept, homes,
+					      served_arguments->explicit_count,
+					      served_arguments->explicit_values,
+					      NULL, FIT_TWO_SESSIONS, &most) :
+				NULL;
+		const bool most_held = most_rung != NULL &&
+				       most == FIT_TWO_SESSIONS;
 		const char *rung =
 			homes != NULL ?
 				fit_rung_held(&limits, kept, homes,
 					      served_arguments->explicit_count,
 					      served_arguments->explicit_values,
-					      NULL, FIT_TWO_SESSIONS) :
+					      NULL, FIT_TWO_SESSIONS, NULL) :
 				NULL;
-		held = rung != NULL;
+		held = rung != NULL && most_held;
+		if (!most_held)
+			(void)printf("RUNG %s: most %" PRIu32 ", not %u\n",
+				     placement, most,
+				     (unsigned)FIT_TWO_SESSIONS);
 		(void)printf("RUNG %s: ", placement);
 		for (const char *word = held ? rung : "none"; *word != '\0';
 		     word++)
@@ -612,6 +662,73 @@ static bool rung_case(const char *placement, const char *const *rung_knobs,
 	}
 	passed = child_passed(child) && passed;
 	(void)munmap(arenas, BACKEND_MAXIMUM_CARDS * sizeof(*arenas));
+	return passed;
+}
+
+/* concurrency=balanced at --session_slots=max where thin steps hold no session (cli_fit.c batch_oracle_over_rung):
+ * the fit ladder's rung against the BATCH fit oracles (answers in enum oracle_kind's order: wide rows, the set's,
+ * the fallback knobs at wide rows, at the set's; -1: none), BATCH's most 8; the route of the most sessions, a tie the
+ * rung's (its wider prompt steps: hybrid 512K at --session_slots=2 each, a 50K first token 13.2 s against BATCH's
+ * 15.1), BATCH at least 2. First the cells of 1214's maps whose thin steps hold no session, with the rungs and oracles
+ * v0.0.16's route printed (fit matrix of rnd/v016 b0d49231, 21 Dec 2026), then the rule's own cases. */
+struct route_case {
+	const char *name;
+	int64_t held[ORACLES];
+	uint32_t rung_sessions;
+	bool most_sessions;
+	uint32_t taken;
+};
+
+static bool route_cases(void)
+{
+	static const struct route_case cases[] = {
+		/* static pool, 512K, both maps: the rotation rung 2; BATCH 1 at 2,048 rows, 2 at its own, with its
+		 * fallback knobs 2 and 3: the fallback's 3 */
+		{ "static 512K", { 1, 2, 2, 3 }, 2u, true, ORACLE_FALLBACK },
+		/* K3, elastic pool, 1M: the rung 5; BATCH 0 and 5, with its fallback knobs 6 and 8: the fallback's 8 */
+		{ "K3 elastic 1M", { 0, 5, 6, 8 }, 5u, true, ORACLE_FALLBACK },
+		/* hybrid, elastic pool, 1M: the rung 4; BATCH 0 and 4, with its fallback knobs 5 and 8 */
+		{ "hybrid elastic 1M",
+		  { 0, 4, 5, 8 },
+		  4u,
+		  true,
+		  ORACLE_FALLBACK },
+		/* K3, elastic pool, 512K (the hybrid's set at 2,048 rows: 3): the rung 11, above BATCH's 8 */
+		{ "elastic 512K", { 4, 8, 8, 8 }, 11u, true, ORACLES },
+		/* static pool, 1M, both maps: the rung 1, BATCH 1 at most */
+		{ "static 1M", { 0, 1, 1, 1 }, 1u, true, ORACLES },
+		/* the rule: a tie, the rung's; fewer, the rung's; the earlier of equals; BATCH 2 over a rung of 1 */
+		{ "a tie", { 2, 2, 2, 2 }, 2u, true, ORACLES },
+		{ "fewer", { 3, 3, 3, 3 }, 4u, true, ORACLES },
+		{ "the earlier of equals",
+		  { 4, 5, 6, 6 },
+		  5u,
+		  true,
+		  ORACLE_FALLBACK_WIDE },
+		{ "BATCH 2 over 1",
+		  { 0, 0, 2, 2 },
+		  1u,
+		  true,
+		  ORACLE_FALLBACK_WIDE },
+		/* no oracle answered: the rung's */
+		{ "no answers", { -1, -1, -1, -1 }, 2u, true, ORACLES },
+		/* a split without batch_most_sessions: the first that holds more than the rung */
+		{ "first holds", { 3, 3, 4, 4 }, 2u, false, ORACLE_WIDE },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const uint32_t taken = batch_oracle_over_rung(
+			cases[index].held, cases[index].rung_sessions,
+			FIT_MOST_SESSIONS, cases[index].most_sessions);
+		if (taken != cases[index].taken) {
+			(void)printf("ROUTE %s: oracle %" PRIu32
+				     ", not %" PRIu32 "\n",
+				     cases[index].name, taken,
+				     cases[index].taken);
+			passed = false;
+		}
+	}
 	return passed;
 }
 
@@ -638,9 +755,13 @@ int main(int argument_count, char **arguments)
 			tables_case("--placement=tp4_exl3",
 				    "--attention_pool_fp4=1", DS41F_TP4_RANKS,
 				    false, DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
+			tables_case("--placement=tp4_fitq", "--tp_images=1",
+				    DS41F_TP4_RANKS, false,
+				    DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
 			rung_case("--placement=tp4_fitq", narrower_rung,
 				  DS41F_TP4_RANKS,
-				  DS41F_TEST_MODEL_V41_CHANGE_EXL3);
+				  DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
+			route_cases();
 		(void)printf("ds41f_tp_session_fit_test %s\n",
 			     passed ? "passed" : "FAILED");
 		return passed ? EXIT_SUCCESS : EXIT_FAILURE;

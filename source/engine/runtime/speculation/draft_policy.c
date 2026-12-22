@@ -6,9 +6,15 @@
 #include <string.h>
 
 #define LOOKUP_PRIOR_WEIGHT 2.0
-/* A card's share of a thin step's time in a pipeline of five: between a fifth and, for the card with the heads and the
- * draft, 26 % (profile of 20 Dec 2026) */
-#define ROUND_STAGE_SHARE 0.25
+/* The share of a thin step's time a step behind it lands after it at the soonest: the RTX PRO's, which runs the heads
+ * and the draft of each step (7.3 of 24.6 ms a lone round on PP5, profile of 20 Dec 2026) */
+#define ROUND_STAGE_SHARE 0.30
+/* A lone stream's thin step on PP5 by its rows, microseconds (lease p1: 1214, 1M context, 19 Dec 2026). It is
+ * concave where the rate policy's line is not (4 rows 22.2 ms, 8 rows 27.7: the line charges 20.4 and 26.2), so a
+ * round cut prices its steps by it, scaled by base_us to its one-row step. */
+static const double round_step_us[DRAFT_STAT_POSITIONS + 1u] = {
+	14400.0, 18100.0, 20800.0, 22200.0, 23800.0, 25400.0, 26600.0, 27700.0
+};
 
 /* Per thousand, by sampling mode, position and confidence bin: the acceptance a checkpoint's own draft had at every
  * position of 96 prompts in six genres (T=0 and T=1, 19 Dec 2026), a thin cell leaning on its bin's pool. The
@@ -191,12 +197,8 @@ static void round_step_added(const struct draft_policy_record *policy,
 			     struct round_plan *plan, uint32_t step_rows,
 			     double reached)
 {
-	const double time = (double)policy->base_us +
-			    (step_rows == 1u ?
-				     0.0 :
-				     (double)policy->tail_us +
-					     (double)(step_rows - 1u) *
-						     (double)policy->row_us);
+	const double time = round_step_us[step_rows - 1u] *
+			    (double)policy->base_us / round_step_us[0];
 	const double alone = plan->start + time,
 		     behind = plan->steps == 0 ?
 				      0.0 :

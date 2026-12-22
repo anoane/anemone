@@ -52,6 +52,8 @@ struct schema_part {
 	uint32_t choice_depth; /* anyOf inside anyOf */
 	uint64_t required[PROPERTY_WORDS];
 	bool has_values;
+	bool takes_text; /* any string */
+	bool lists_names; /* its values are strings without an escape */
 };
 
 struct json_constraint {
@@ -60,6 +62,10 @@ struct json_constraint {
 	uint32_t *choices;
 	char *bytes;
 	uint32_t root, part_count, text_count, choice_count;
+	const struct model_call_markup *markup; /* NULL: a JSON value */
+	uint32_t first_call,
+		call_count; /* texts: the tools' names, their parameters' parts */
+	bool is_single, is_optional, is_reference;
 };
 
 #endif

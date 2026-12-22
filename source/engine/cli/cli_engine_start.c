@@ -295,6 +295,11 @@ serve_image_program_prepare(const struct serve_program_target *target,
 			    const struct execution_program *text,
 			    struct execution_program **image_out)
 {
+	if (target->tensor_programs != NULL)
+		return model_tensor()->image_program_prepare(
+			target->tensor_programs, target->backend, target->cards,
+			target->descriptions, text->kind, text->row_count,
+			image_out);
 	return target->model->image_program_prepare == NULL ?
 		       STATUS_UNSUPPORTED :
 		       target->model->image_program_prepare(
@@ -399,6 +404,15 @@ pool_attached(struct engine_description_record *description)
 	status = status != STATUS_OK || session_pool_tokens == 0 ?
 			 status :
 			 step_pool_cap(driver, session_pool_tokens);
+	status = status != STATUS_OK || session_host_copy == 0 ?
+			 status :
+			 step_pool_host_attach(driver,
+					       STEP_POOL_HOST_FLUSH_TOKENS);
+	if (status == STATUS_OK && session_host_copy != 0)
+		(void)printf(
+			"elastic session pool: host copy of every slot's growing ranges, a download every %u tokens of "
+			"a session\n",
+			STEP_POOL_HOST_FLUSH_TOKENS);
 	/* the fit's floor (cli_fit.c), by the cards' own granules, held at once: one session's whole context and every
 	 * other slot's first step, a step of one token (its reach step_pool_first_reach, the fit's
 	 * elastic_floor_tokens); first steps alone under --session_pool_tokens, which is there to run the pool short */
@@ -847,7 +861,12 @@ engine_failed_to_start(struct engine_description_record *description)
 		step_failed("attach image encoder",
 			    step_images_attach(
 				    driver, model_encoder(), plan,
-				    descriptions[0].arithmetic_class))) ||
+				    descriptions[model_encoder() == NULL ?
+							 0u :
+							 model_encoder()
+								 ->describe(plan)
+								 .encoder_card]
+					    .arithmetic_class))) ||
 	       (image_programs_enabled &&
 		step_failed(
 			"attach image programs",
@@ -879,7 +898,8 @@ engine_failed_to_start(struct engine_description_record *description)
 		* launch queue whose first collective waits for a card not yet enqueued (the exchange's deadline
 		* trap) */
 	       (tensor_model != NULL && tp_parallel_launch == 0 &&
-		(step_graphs == 0 || step_graph_full_cards(driver) != 0) &&
+		(step_graphs == 0 || step_graph_full_cards(driver) != 0 ||
+		 image_programs_enabled) &&
 		step_failed("start the TP launchers for eager segments",
 			    step_launchers_start(driver, false))) ||
 	       ((pipeline_steps > 1 || batch_rows[0] != 0) &&

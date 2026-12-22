@@ -41,6 +41,7 @@
 #define PYTHON_ASCII_SPACES " \t\n\r\f\v\x1c\x1d\x1e\x1f"
 /* The tolerant reading (ds41f_tool_calls.h): a head's spaces, bars and words, a tag's marks. */
 #define MARKER_SPACES " \t\r\n"
+#define ASCII_END 0x80u /* the marker spaces are ASCII bytes */
 #define WIDE_BAR "\xEF\xBD\x9C" /* U+FF5C */
 #define NARROW_BAR '|'
 #define MARKER_WORD "dsml"
@@ -76,6 +77,11 @@
 /* While a block is read, the last bytes of the content given out, at the end of held: a head the next text between
  * tags completes begins in them. */
 #define JOIN_TAIL_BYTES (DS41F_MARKER_SPACE_MAX + MARKER_HEAD_MOST_BYTES)
+/* A marker_read state: its phase (enum marker_phase), and below the bytes read of the phase's bar or word */
+#define MARKER_PHASE_SHIFT 4u
+#define MARKER_READ_MASK ((1u << MARKER_PHASE_SHIFT) - 1u)
+#define WIDE_BAR_BYTES (sizeof(WIDE_BAR) - 1u)
+#define MARKER_WORD_BYTES (sizeof(MARKER_WORD) - 1u)
 
 /* ---- DSML heads -------------------------------------------------------------------------------------------- */
 
@@ -130,6 +136,52 @@ static uint32_t word_read(const char *text, size_t at, size_t end,
 	}
 	*end_out = at + length;
 	return available == length ? HEAD_WHOLE : HEAD_PARTIAL;
+}
+
+enum marker_phase { PHASE_FIRST_BAR, PHASE_WORD, PHASE_SECOND_BAR };
+
+static uint32_t marker_state(uint32_t phase, uint32_t read)
+{
+	return phase << MARKER_PHASE_SHIFT | read;
+}
+
+/* A marker begins with a bar: the narrow one whole, or the first byte of the wide one. */
+static uint32_t marker_begun(uint32_t byte)
+{
+	return byte == (unsigned char)NARROW_BAR ?
+		       marker_state(PHASE_WORD, 0) :
+	       byte == (unsigned char)WIDE_BAR[0] ?
+		       marker_state(PHASE_FIRST_BAR, 1u) :
+		       0u;
+}
+
+/* The marker as head_read takes it between a head's "<" and its keyword, a byte at a time (model_call_markup's
+ * marker_read): a bar, marker spaces, the word in any case, marker spaces, a bar. Runs of spaces of any length are
+ * taken, so that a held answer's walk refuses every head this reading would take. */
+static uint32_t marker_read(uint32_t state, uint32_t byte)
+{
+	const uint32_t phase = state >> MARKER_PHASE_SHIFT,
+		       read = state & MARKER_READ_MASK;
+	if (phase == PHASE_WORD) {
+		if (byte < ASCII_END && is_marker_space((char)byte) &&
+		    (read == 0 || read == MARKER_WORD_BYTES))
+			return state;
+		if (read < MARKER_WORD_BYTES &&
+		    (uint32_t)tolower((int)byte) ==
+			    (unsigned char)MARKER_WORD[read])
+			return state + 1u;
+		if (read == MARKER_WORD_BYTES &&
+		    byte == (unsigned char)NARROW_BAR)
+			return MODEL_MARKER_WHOLE;
+		if (read == MARKER_WORD_BYTES &&
+		    byte == (unsigned char)WIDE_BAR[0])
+			return marker_state(PHASE_SECOND_BAR, 1u);
+	} else if (read != 0 && byte == (unsigned char)WIDE_BAR[read]) {
+		return read + 1u < WIDE_BAR_BYTES ? state + 1u :
+		       phase == PHASE_FIRST_BAR ? marker_state(PHASE_WORD, 0) :
+						  MODEL_MARKER_WHOLE;
+	}
+	return marker_begun(byte);
 }
 
 /* Whether a head may begin at the byte: its "<", or the "/" of a closing head that leaves its "<" out. */
@@ -1443,4 +1495,17 @@ const struct model_tool_calls ds41f_tool_calls = {
 	.call_read = call_read,
 	.block_read = calls_read_on,
 	.block_repairs = block_repairs,
+	.markup = { .texts = { [MODEL_CALLS_BEGIN] = (CALLS_BEGIN ">"),
+			       [MODEL_CALL_BEGIN] =
+				       (INVOKE_BEGIN EXACT_NAME_OPENING),
+			       [MODEL_CALL_OPENED] = ">",
+			       [MODEL_PARAMETER_BEGIN] =
+				       (PARAMETER_BEGIN PARAMETER_NAME_OPENING),
+			       [MODEL_STRING_OPENED] = " string=\"true\">",
+			       [MODEL_VALUE_OPENED] = " string=\"false\">",
+			       [MODEL_PARAMETER_END] = ("<" PARAMETER_END ">"),
+			       [MODEL_CALL_END] = (INVOKE_END ">"),
+			       [MODEL_CALLS_END] = (CALLS_END) },
+		    .marker = DSML,
+		    .marker_read = marker_read },
 };

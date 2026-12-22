@@ -8,6 +8,7 @@ import http.client
 import itertools
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -41,6 +42,41 @@ SECOND_KEY = 'bob_' + 'b' * 64
 BASE = {'model': 'anemone', 'max_tokens': 128, 'messages': [{'role': 'user', 'content': 'Hello'}]}
 TOOL = {'name': 'lookup', 'description': 'Find a city', 'input_schema': {'type': 'object', 'properties': {'city': {'type': 'string'}}}}
 CHECKS = 0
+# the server's own limit of a body, its own normalized form's too
+MOST_BODY_BYTES = int(re.search(r'define CHAT_MOST_BODY_BYTES\s+\\?\s*(\d+)u', (Path(__file__).resolve().parents[2] /
+                      'source/engine/server/api/chat_completions.h').read_text())[1])
+# The requests of an agent client (Claude Code 2.1.310, recorded on 20 December 2026 against a stand-in server with a made-up token):
+# its headers, fields and their order, the types and key words of its tools. Every text, name and value of its own is replaced.
+AGENT_HEADERS = {'Accept': 'application/json', 'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json', 'User-Agent': 'agent-client/1',
+                 'X-Claude-Code-Session-Id': '55555555-5555-4555-8555-555555555555', 'X-Stainless-Arch': 'arm64', 'X-Stainless-Lang': 'js',
+                 'X-Stainless-Retry-Count': '0', 'X-Stainless-Timeout': '600',
+                 'anthropic-beta': 'claude-code-20250219,context-1m-2025-08-07,interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,'
+                                   'context-management-2025-06-27,mid-conversation-tool-changes-2026-07-01,advanced-tool-use-2025-11-20,effort-2025-11-24',
+                 'anthropic-dangerous-direct-browser-access': 'true', 'anthropic-version': '2023-06-01', 'x-app': 'cli',
+                 'Accept-Encoding': 'gzip, deflate, br, zstd'}
+EPHEMERAL = {'type': 'ephemeral'}
+AGENT_TOOLS = [
+    {'name': 'lookup', 'description': 'Find a city', 'input_schema': {
+        '$schema': 'https://json-schema.org/draft/2020-12/schema', 'type': 'object', 'properties': {
+            'city': {'description': 'Its name', 'type': 'string'},
+            'first': {'description': 'The first line', 'type': 'integer', 'minimum': 0, 'maximum': 9007199254740991},
+            'count': {'description': 'The lines', 'type': 'integer', 'exclusiveMinimum': 0, 'maximum': 9007199254740991},
+            'kind': {'type': 'string', 'enum': ['one', 'two']}, 'whole': {'default': False, 'type': 'boolean'}},
+        'required': ['city'], 'additionalProperties': False}},
+    {'name': 'note', 'description': 'Keep notes', 'input_schema': {
+        '$schema': 'https://json-schema.org/draft/2020-12/schema', 'type': 'object', 'properties': {
+            'notes': {'type': 'array', 'maxItems': 10, 'items': {'type': 'object', 'properties': {
+                'text': {'type': 'string', 'maxLength': 500, 'pattern': '^[a-z ]+$'}}, 'required': ['text'], 'additionalProperties': False}}},
+        'required': ['notes'], 'additionalProperties': False}}]
+AGENT_BODY = {
+    'model': 'anemone',
+    'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': 'A note of the client.'}, {'type': 'text', 'text': 'Hello'}]},
+                 {'role': 'system', 'content': 'What the client knows of its place.'}],
+    'system': [{'type': 'text', 'text': 'You are an agent.', 'cache_control': EPHEMERAL},
+               {'type': 'text', 'text': 'Work with the tools.', 'cache_control': EPHEMERAL}],
+    'tools': AGENT_TOOLS, 'metadata': {'user_id': '{"device_id":"d","account_uuid":"","session_id":"s"}'}, 'max_tokens': 32000,
+    'thinking': {'type': 'adaptive', 'display': 'omitted'},
+    'context_management': {'edits': [{'type': 'clear_thinking_20251015', 'keep': 'all'}]}, 'output_config': {'effort': 'high'}, 'stream': True}
 
 @contextlib.contextmanager
 def fixture(mode='text', binary=None):
@@ -161,7 +197,7 @@ def reconstruct(wire):
             message.update(event['delta'])
             message['usage'].update(event['usage'])
         else:
-            assert kind == 'message_stop'
+            assert kind == 'message_stop', event
     assert opened is None and sequence[-1]['type'] == 'message_stop'
     return message
 
@@ -205,8 +241,7 @@ class MessagesContract(unittest.TestCase):
             for headers, expected in (({}, 400), ({'anthropic-version': '2023-06-01'}, 401),
                                       ({'anthropic-version': '2023-06-01', 'x-api-key': 'wrong-placeholder'}, 401),
                                       ({'anthropic-version': 'invalid', 'x-api-key': KEY}, 400),
-                                      ({'anthropic-version': '2023-06-01', 'x-api-key': KEY, 'Authorization': 'Bearer ' + KEY}, 400),
-                                      ({'anthropic-version': '2023-06-01', 'x-api-key': KEY, 'anthropic-beta': 'anything'}, 400)):
+                                      ({'anthropic-version': '2023-06-01', 'x-api-key': KEY, 'Authorization': 'Bearer ' + KEY}, 400)):
                 status, _, wire = request(port, headers=headers)
                 self.assertEqual(status, expected)
                 self.assertEqual(json.loads(wire)['type'], 'error')
@@ -214,13 +249,20 @@ class MessagesContract(unittest.TestCase):
             self.assertEqual(request(port, headers={'anthropic-version': '2023-06-01', 'Authorization': 'Bearer ' + KEY})[0], 200)
             for changes in ({'top_k': -1}, {'thinking': {'type': 'enabled', 'budget_tokens': 1024}}, {'thinking': {'type': 'adaptive', 'budget_tokens': 2}},
                             {'temperature': 1.1}, {'temperature': None}, {'top_p': 0}, {'max_tokens': 0}, {'max_tokens': 1.5},
-                            {'stream': None}, {'stop_sequences': None}, {'stop_sequences': ['']}, {'metadata': {}},
+                            {'stream': None}, {'stop_sequences': None}, {'stop_sequences': ['']}, {'metadata': 'x'}, {'metadata': {'user_id': 1}},
+                            {'context_management': []}, {'thinking': {'type': 'adaptive', 'display': 'whole'}},
+                            {'output_config': {'effort': 'extreme'}}, {'output_config': {'format': {'type': 'json_object'}}},
+                            {'output_config': {'format': {'type': 'json_schema', 'schema': {'type': 'object', 'patternProperties': {}}}}},
+                            {'tools': [{'type': 'web_search_20250305', 'name': 'web_search'}]},
                             {'messages': []}, {'messages': [{'role': 'system', 'content': 'x'}]},
                             {'messages': [{'role': 'user', 'content': [{'type': 'image', 'source': {}}]}]},
-                            {'tools': [dict(TOOL, strict=True)]}, {'tool_choice': {'type': 'any'}}, {'unknown': False}):
+                            {'tools': [dict(TOOL, strict=True)]}, {'tool_choice': {'type': 'any'}},
+                            {'tools': [dict(TOOL, defer_loading=True)]}, {'unknown': False}):
                 status, _, wire = request(port, dict(BASE, **changes))
                 self.assertEqual(status, 400, changes)
                 self.assertEqual(json.loads(wire)['error']['type'], 'invalid_request_error')
+                named = 'unknown' if 'unknown' in changes else 'defer_loading' if 'defer_loading' in str(changes) else ''
+                self.assertIn(f'{named}: Extra inputs are not permitted'.encode() if named else b'"message"', wire)
             self.assertEqual(request(port, dict(BASE, model='unavailable-model'))[0], 404)
             self.assertEqual(request(port, dict(BASE, thinking={'type': 'disabled'}))[0], 200)
             # cache_control is a hint wherever a client puts it: accepted and ignored
@@ -229,9 +271,10 @@ class MessagesContract(unittest.TestCase):
                           messages=[{'role': 'user', 'content': [{'type': 'text', 'text': 'x', 'cache_control': cached}]}],
                           tools=[dict(TOOL, cache_control=cached)], cache_control=cached)
             self.assertEqual(request(port, hinted)[0], 200)
+            self.agent_client_request(port)
             for suffix, status in ((b'Content-Length: 0\r\n', 400), (b'Transfer-Encoding: gzip\r\n', 501),
                                    (b'Transfer-Encoding: chunked\r\n\r\n0\r\n', 400),
-                                   (b'Content-Length: 67092481\r\n', 413), (b'', 411),
+                                   (f'Content-Length: {MOST_BODY_BYTES + 1}\r\n'.encode(), 413), (b'', 411),
                                    (b'Content-Length: 0\r\nanthropic-version: 2023-06-01\r\n', 400),
                                    (b'Content-Length: 0\r\nx-api-key: duplicate-placeholder\r\n', 400)):
                 with socket.create_connection(('127.0.0.1', port), timeout=5) as sock:
@@ -247,6 +290,53 @@ class MessagesContract(unittest.TestCase):
                 response = connection.getresponse()
                 self.assertEqual(response.status, 400)
                 response.read(); connection.close()
+
+    def agent_client_request(self, port):
+        """What an agent client sends beside the text: the beta client's query and header, an identity, context edits and tool
+        fields. Taken, with the answer of the same request without them; another query path stays unknown."""
+        headers = {'anthropic-version': '2023-06-01', 'x-api-key': KEY, 'anthropic-beta': 'context-management-2025-06-27,other-2030-01-01',
+                   'x-claude-code-session-id': 'one'}
+        extras = {'metadata': {'user_id': 'user_1_session_1'}, 'context_management': {'edits': [{'type': 'clear_thinking_20251015', 'keep': 'all'}]},
+                  'tools': [dict(TOOL, type='custom', eager_input_streaming=True)]}
+        plain = request(port, dict(BASE, tools=[TOOL]))
+        status, _, wire = request(port, dict(BASE, **extras), headers=headers, path='/v1/messages?beta=true')
+        self.assertEqual((status, plain[0]), (200, 200), wire)
+        self.assertEqual(json.loads(wire)['content'], json.loads(plain[2])['content'])
+        later = BASE['messages'] + [{'role': 'system', 'content': [{'type': 'text', 'text': 'be brief', 'cache_control': {'type': 'ephemeral'}}]}]
+        for changes in ({'metadata': None, 'context_management': None}, {'metadata': {}}, {'output_config': {'effort': 'low'}},
+                        {'messages': later}, {'messages': later + BASE['messages']},
+                        {'messages': later + [{'role': 'system', 'content': [], 'output_config': {'effort': 'low'}}]},
+                        {'thinking': {'type': 'disabled'}, 'output_config': {'effort': 'low'}},
+                        {'thinking': {'type': 'adaptive', 'display': 'omitted'}}, {'tools': [dict(TOOL, type=None)]}):
+            self.assertEqual(request(port, dict(BASE, **changes))[0], 200, changes)
+        self.assertEqual(request(port, dict(BASE), path='/v1/messages/count_tokens?beta=true')[0], 404)
+        self.assertEqual(request(port, dict(BASE), path='/v1/chat/completions?beta=true')[0], 404)
+
+    def test_recorded_agent_turns(self):
+        """An agent client's loop: a deferred tool refused by its field's name, the request again without it, two tool calls and their
+        results with a cache mark; 404 where the route is off."""
+        with fixture('thought_tool') as port:
+            ask = lambda body: request(port, body, headers=AGENT_HEADERS, path='/v1/messages?beta=true')
+            deferred = AGENT_TOOLS + [{'name': 'DeferredToolPlaceholder', 'description': 'Others', 'input_schema': {'type': 'object', 'properties': {}},
+                                       'defer_loading': True}]
+            status, _, wire = ask(dict(AGENT_BODY, tools=deferred))
+            self.assertEqual(status, 400, wire)
+            self.assertIn('defer_loading: Extra inputs are not permitted', json.loads(wire)['error']['message'])
+            messages = AGENT_BODY['messages']
+            for turn in range(2):
+                status, _, wire = ask(dict(AGENT_BODY, messages=messages))
+                self.assertEqual(status, 200, wire)
+                message = reconstruct(wire)
+                self.check_message(message, 'tool_use')
+                call = message['content'][-1]
+                self.assertEqual((call['name'], call['input']), ('lookup', {'city': 'Rome'}))
+                messages = messages + [{'role': 'assistant', 'content': message['content']},
+                                       {'role': 'user', 'content': [{'tool_use_id': call['id'], 'type': 'tool_result', 'content': 'ok',
+                                                                     'cache_control': EPHEMERAL}]}]
+            self.assertEqual([entry['role'] for entry in messages], ['user', 'system', 'assistant', 'user', 'assistant', 'user'])
+            self.assertEqual(ask(dict(AGENT_BODY, messages=messages))[0], 200)
+        with fixture('disabled') as port:
+            self.assertEqual(request(port, AGENT_BODY, headers=AGENT_HEADERS, path='/v1/messages?beta=true')[0], 404)
 
     def test_tool_turns_and_stream_equivalence(self):
         for binary in BINARIES:
@@ -416,9 +506,10 @@ class MessagesContract(unittest.TestCase):
 
     def test_metrics_query_path_parity(self):
         with fixture('both') as port:
-            for handler in ('/v1/chat/completions', '/v1/messages'):
+            # a query is unknown to the shared router and passed over on /v1/messages, which refuses the missing version
+            for handler, expected in (('/v1/chat/completions', 404), ('/v1/messages', 400)):
                 status, _, _ = request(port, path=handler + '?extra=1', headers={'Authorization': 'Bearer ' + KEY})
-                self.assertEqual(status, 404)  # Shared router rejects query-bearing targets.
+                self.assertEqual(status, expected)
                 deadline = time.monotonic() + 5
                 while True:
                     status, _, wire = request(port, method='GET', path='/metrics', headers={'Authorization': 'Bearer ' + KEY})
@@ -552,8 +643,9 @@ class MessagesContract(unittest.TestCase):
 
     def test_oversized_normalized_body_is_client_error(self):
         with fixture() as port:
+            payload = '"' * (MOST_BODY_BYTES // 4 + 1)  # each two bytes on the wire and four in the normalized body
             history = BASE['messages'] + [{'role': 'assistant', 'content': [
-                {'type': 'tool_use', 'id': 'oversized', 'name': 'lookup', 'input': {'payload': '"' * (9 * 1024 * 1024)}}]},
+                {'type': 'tool_use', 'id': 'oversized', 'name': 'lookup', 'input': {'payload': payload}}]},
                 {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'oversized', 'content': 'ok'}]}]
             self.assertEqual(request(port, dict(BASE, messages=history, tools=[TOOL]))[0], 413)
 

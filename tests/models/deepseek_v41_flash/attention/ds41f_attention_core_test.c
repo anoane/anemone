@@ -595,6 +595,36 @@ static void test_most_heads(void)
 	       "at most 4: refused, nothing written");
 }
 
+/* step_row_first (--span_core): a launch over the step's rows from there on: the record names it and the step area must
+ * hold the rows ahead of the launch's too; the block core takes none. */
+static void test_rows_ahead(void)
+{
+	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct ds41f_attention_core_arguments_record record;
+	struct ds41f_attention_core_description description = model_description();
+	context_text = "a span of a chunk's rows";
+	description.order = LINEAR_ORDER_REFERENCE;
+	description.row_count = ROWS / HALF_BLOCK;
+	description.step_row_first = ROWS - description.row_count;
+	expect(launches_of(&description, launches) == DS41F_ATTENTION_CORE_MOST_LAUNCHES &&
+		       launches[0].grid[DIMENSION_X] == description.row_count,
+	       "the chunk's last rows: the step area holds them, a block a row of the span");
+	memcpy(&record, launches[1].argument, sizeof(record));
+	expect(record.step_row_first == description.step_row_first,
+	       "the record names the span's first row");
+	description.step_row_first++;
+	expect_refused(&description, ARENA_BYTES, &made_up_kernels,
+		       "the launches touch",
+		       "a row past the step area");
+	description = model_description();
+	description.pool_ratio = 0;
+	description.window_mode = DS41F_ATTENTION_CORE_WINDOW_BLOCK;
+	description.row_count = 1u;
+	description.step_row_first = 1u;
+	expect_refused(&description, ARENA_BYTES, &made_up_kernels, "window 1,",
+		       "the block core behind other rows");
+}
+
 static void test_model_launches(void)
 {
 	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
@@ -1340,6 +1370,7 @@ int main(void)
     test_turn_contraction();
     test_model_launches();
     test_most_heads();
+    test_rows_ahead();
     test_member_refusals();
     test_range_refusals();
     test_argument_refusals();

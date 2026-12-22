@@ -138,6 +138,7 @@ static bool image_runtime_plan(struct ds41f_plan *plan)
 		(struct linear_range){ .byte_offset = next,
 				       .byte_count = output_bytes };
 	next = image_runtime_align(next + output_bytes);
+	plan->vision.session_rows = DS41F_VISION_SESSION_ROWS;
 	plan->vision.session_embedding_stride =
 		output_bytes * DS41F_VISION_SESSION_ROWS;
 	plan->vision.session_embeddings = (struct linear_range){
@@ -577,6 +578,146 @@ static void session_record_cases(void)
 	}
 }
 
+/* A split whose ranks each embed their rows: the encoder on the second card, an image's rows carried from there to each
+ * rank's window at the rank's own offsets, the record to each as well, and nothing of the image launched elsewhere */
+#define TEST_RANKS 2u
+#define TEST_RANK_APART    \
+	((uint64_t)1024u * \
+	 1024u) /* the second rank's areas lie so much further */
+static void image_runtime_ranks(const struct chat_images *inputs)
+{
+	struct ds41f_plan *const plan = calloc(1, sizeof(*plan));
+	struct execution_program program = {
+		.limits = { .session_capacity = TEST_SESSIONS,
+			    .context_token_limit = TEST_CONTEXT,
+			    .row_capacity = 1 },
+		.card_count = TEST_RANKS,
+		.row_count = 1
+	};
+	const struct execution_program *programs[] = { &program };
+	struct step_driver driver = { .backend = &test_host_memory_backend,
+				      .model = test_step_model_numbers,
+				      .programs = programs,
+				      .wait_limit_nanoseconds = TEST_WAIT_NS };
+	const uint64_t row_bytes =
+		(uint64_t)DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH *
+		DS41F_VISION_BFLOAT16_BYTES;
+	if (plan == NULL) {
+		image_runtime_require(false, "two ranks' plan");
+		return;
+	}
+	bool ready = image_runtime_plan(plan);
+	test_host_memory_backend_reset(TEST_RANKS, TEST_ARENA_BYTES);
+	for (uint32_t card = 0; ready && card < TEST_RANKS; card++) {
+		test_host_memory_backend_set_arithmetic_class(
+			card, ARITHMETIC_CLASS_SM_80);
+		plan->cards[card].arena_byte_count = TEST_ARENA_BYTES;
+		plan->vision.rank_embeddings[card] =
+			plan->vision.session_embeddings.byte_offset +
+			card * TEST_RANK_APART;
+		plan->vision.rank_metadata[card] =
+			plan->vision.session_embeddings.byte_offset +
+			(card + TEST_RANKS) * TEST_RANK_APART;
+		ready = test_host_memory_backend.card_open(
+				card, TEST_ARENA_BYTES, &driver.cards[card]) ==
+			STATUS_OK;
+	}
+	image_runtime_require(ready, "two ranks open");
+	if (ready) {
+		plan->vision.session_rows = TEST_WINDOW_ROWS;
+		plan->vision.session_embedding_stride =
+			TEST_WINDOW_ROWS * row_bytes;
+		plan->vision.encoder_card = 1u;
+		plan->vision.rank_count = TEST_RANKS;
+		plan->vision.merged = (struct linear_range){
+			.byte_offset =
+				plan->vision.session_embeddings.byte_offset +
+				(uint64_t)(TEST_RANKS + TEST_RANKS) *
+					TEST_RANK_APART,
+			.byte_count = TEST_SPAN_TOKENS * row_bytes
+		};
+		ready = step_images_attach(&driver, &ds41f_encoder_operations,
+					   (const void *)plan,
+					   ARITHMETIC_CLASS_SM_80) ==
+				STATUS_OK &&
+			step_images_begin(&driver, 1, inputs) == STATUS_OK;
+		image_runtime_require(ready, "two ranks begin an image");
+	}
+	/* the launches write nothing here: the encoder's rows are the test's, another pattern an image */
+	void *pattern = NULL;
+	bool finished = false;
+	uint32_t images = 0;
+	ready = ready &&
+		test_host_memory_backend.staging_allocate(
+			plan->vision.merged.byte_count, &pattern) == STATUS_OK;
+	test_host_memory_backend_log_restart();
+	for (uint32_t advances = 0;
+	     ready && !finished && advances < TEST_ADVANCE_LIMIT; advances++) {
+		memset(pattern, (int)(images + 1u),
+		       (size_t)plan->vision.merged.byte_count);
+		ready = step_copy_begin(&driver, 1u,
+					plan->vision.merged.byte_offset,
+					pattern, plan->vision.merged.byte_count,
+					false) == STATUS_OK &&
+			card_wait(&driver, 1u) == STATUS_OK &&
+			step_images_advance(&driver, 1, 0, &finished) ==
+				STATUS_OK;
+		image_runtime_require(ready, "two ranks advance");
+		images = step_images_short(&driver, 1, TEST_FIRST_BEGIN, 1u) ?
+				 0u :
+				 1u;
+	}
+	image_runtime_require(finished, "two ranks finish the request");
+	for (uint32_t card = 0; finished && card < TEST_RANKS; card++) {
+		const unsigned char *const arena =
+			test_host_memory_backend_arena_of(driver.cards[card]);
+		const unsigned char *const rows =
+			arena + plan->vision.rank_embeddings[card] +
+			plan->vision.session_embedding_stride;
+		bool equal = true;
+		for (uint64_t byte = 0;
+		     byte < (uint64_t)TEST_TWO * TEST_SPAN_TOKENS * row_bytes;
+		     byte++)
+			equal = equal &&
+				rows[byte] == 1u + byte / (TEST_SPAN_TOKENS *
+							   row_bytes);
+		image_runtime_require(
+			equal, "each rank's window holds both images' rows");
+		struct ds41f_vision_session record;
+		memcpy(&record,
+		       arena + plan->vision.rank_metadata[card] +
+			       DS41F_VISION_SESSION_METADATA_BYTES,
+		       sizeof(record));
+		image_runtime_require(record.image_count == TEST_IMAGE_COUNT &&
+					      record.spans[1].token_begin ==
+						      TEST_SECOND_BEGIN &&
+					      record.spans[1].embedding_row ==
+						      TEST_SPAN_TOKENS,
+				      "each rank holds the session's record");
+	}
+	uint32_t elsewhere = 0;
+	for (uint64_t index = 0; index < test_host_memory_backend_work_count();
+	     index++) {
+		struct test_host_memory_backend_work work;
+		elsewhere +=
+			test_host_memory_backend_work_at(index, &work) &&
+					work.kind ==
+						TEST_HOST_MEMORY_BACKEND_LAUNCH &&
+					work.card_index != 1u ?
+				1u :
+				0u;
+	}
+	image_runtime_require(elsewhere == 0,
+			      "the encoder launches on its card alone");
+	test_host_memory_backend.staging_free(pattern);
+	step_images_free(&driver, false);
+	for (uint32_t card = 0; card < TEST_RANKS; card++)
+		if (driver.cards[card] != NULL)
+			test_host_memory_backend.card_close(driver.cards[card],
+							    TEST_WAIT_NS);
+	free(plan);
+}
+
 int main(void)
 {
 	struct ds41f_plan *const plan = calloc(1, sizeof(*plan));
@@ -739,6 +880,7 @@ cleanup:
 	image_runtime_require(test_host_memory_backend_open_card_count() == 0,
 			      "host arena closed");
 	free(plan);
+	image_runtime_ranks(&inputs);
 	(void)printf("step_images_test: %u failures\n", failures);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

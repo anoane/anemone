@@ -131,6 +131,101 @@ static void normalization_tests(void)
 		byte_buffer_free(&body);
 	}
 }
+/* tool_choice in Chat's words behind the messages; what it cannot say is refused. The synthetic format has no call
+ * markup, so the reader behind refuses a call asked for: the text alone is compared. */
+static void tool_choice_tests(void)
+{
+	static const struct {
+		const char *choice, *converted; /* NULL: refused */
+	} cases[] = {
+		{ "{\"type\":\"auto\"}", ",\"tool_choice\":\"auto\"" },
+		{ "{\"type\":\"none\",\"disable_parallel_tool_use\":true}",
+		  ",\"tool_choice\":\"none\",\"parallel_tool_calls\":false" },
+		{ "{\"type\":\"any\",\"disable_parallel_tool_use\":false}",
+		  ",\"tool_choice\":\"required\"" },
+		{ "{\"type\":\"tool\",\"name\":\"lookup\",\"disable_parallel_tool_use\":true}",
+		  ",\"tool_choice\":{\"type\":\"function\",\"name\":\"lookup\"},"
+		  "\"parallel_tool_calls\":false" },
+		{ "{\"type\":\"tool\"}", NULL },
+		{ "{\"type\":\"any\",\"name\":\"lookup\"}", NULL },
+		{ "{\"type\":\"required\"}", NULL },
+		{ "{\"type\":\"any\",\"disable_parallel_tool_use\":1}", NULL },
+		{ "{\"type\":\"any\",\"tools\":[]}", NULL }
+	};
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		char body[RENDER_BYTES];
+		struct byte_buffer converted = { 0 };
+		struct chat_request request = { 0 };
+		struct chat_refusal refusal = { 0 };
+		(void)snprintf(
+			body, sizeof(body),
+			"{\"model\":\"anemone\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\","
+			"\"content\":\"q\"}],\"tools\":[{\"name\":\"lookup\",\"input_schema\":"
+			"{\"type\":\"object\"}}],\"tool_choice\":%s}",
+			cases[index].choice);
+		const uint32_t status = server_messages_read(
+			body, strlen(body), true, &defaults, &request,
+			&converted, &reader_workspace, &refusal);
+		expect(cases[index].converted != NULL ?
+			       converted.bytes != NULL &&
+				       memmem(converted.bytes, converted.count,
+					      cases[index].converted,
+					      strlen(cases[index].converted)) !=
+					       NULL :
+			       status == HTTP_BAD_REQUEST,
+		       cases[index].choice);
+		byte_buffer_free(&converted);
+	}
+}
+/* System entries among the messages stand where they came, an effort alone leaves none; a field not taken is refused
+ * by its name. */
+static void later_system_tests(void)
+{
+	static const char body[] =
+		"{\"model\":\"anemone\",\"max_tokens\":4096,\"system\":\"s\","
+		"\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"max\"},"
+		"\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"assistant\",\"content\":\"b\"},"
+		"{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"c\","
+		"\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"user\",\"content\":\"d\"},"
+		"{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"low\"}}]}";
+	static const char history[] =
+		"[{\"role\":\"system\",\"content\":\"s\"},{\"role\":\"user\",\"content\":\"a\"},"
+		"{\"role\":\"assistant\",\"content\":\"b\"},{\"role\":\"system\",\"content\":\"c\"},"
+		"{\"role\":\"user\",\"content\":\"d\"}]";
+	static const char unknown[] =
+		"{\"model\":\"anemone\",\"max_tokens\":8,\"safeguards\":{},"
+		"\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
+	static const char named[] =
+		"\"message\":\"safeguards: Extra inputs are not permitted\"}}";
+	struct byte_buffer converted = { 0 }, output = { 0 };
+	struct chat_request request = { 0 };
+	struct chat_refusal refusal = { 0 };
+	expect(server_messages_read(body, sizeof(body) - 1u, true, &defaults,
+				    &request, &converted, &reader_workspace,
+				    &refusal) == 0 &&
+		       request.messages_end - request.messages_begin ==
+			       sizeof(history) - 1u &&
+		       memcmp(converted.bytes + request.messages_begin, history,
+			      sizeof(history) - 1u) == 0,
+	       "a later system message keeps its place");
+	expect(request.reasoning_effort ==
+		       test_synthetic_prompt_format
+			       .effort_of_level[MODEL_PROMPT_EFFORT_LOW],
+	       "the last effort named is the answer's");
+	byte_buffer_free(&converted);
+	expect(server_messages_read(unknown, sizeof(unknown) - 1u, true,
+				    &defaults, &request, &converted,
+				    &reader_workspace,
+				    &refusal) == HTTP_BAD_REQUEST,
+	       "an unknown field is refused");
+	server_messages_refuse(&output, &refusal, unknown);
+	expect(memmem(output.bytes + output.sent, output.count - output.sent,
+		      named, sizeof(named) - 1u) != NULL,
+	       "by its name");
+	byte_buffer_free(&converted);
+	byte_buffer_free(&output);
+}
 static void allocation_refusal(void)
 {
 #if CHECKING_HOOKS_ENABLED
@@ -174,7 +269,7 @@ static void review_regressions(void)
 		const struct chat_refusal refusal = {
 			.status = reasons[index].status
 		};
-		server_messages_refuse(&output, &refusal);
+		server_messages_refuse(&output, &refusal, NULL);
 		char expected[RESPONSE_PREFIX_BYTES];
 		const int count = snprintf(expected, sizeof(expected),
 					   "HTTP/1.1 %u %s\r\n",
@@ -191,7 +286,8 @@ static void review_regressions(void)
 
 /* The CPU serving fixture for clients, messages_contract_test.py's generic binary: MODE text (Hi), slow, sampling,
  * reasoning and its variants, the metrics modes, disabled, and tool and reasoning_call, which answer SYNTHETIC_TOOL
- * (in the content, or in the reasoning); a model's own call syntax is its own tests' fixture's */
+ * (in the content, or in the reasoning), and thought_tool, which thinks first; a model's own call syntax is its own
+ * tests' fixture's */
 static int fixture(int argc, char **argv)
 {
 	char *end = NULL;
@@ -211,10 +307,15 @@ static int fixture(int argc, char **argv)
 			     strcmp(mode, "metrics_only") == 0;
 	test_serving_set_metrics(metrics);
 	const uint32_t *selected = hello;
-	if (strcmp(mode, "tool") == 0) {
+	if (strcmp(mode, "tool") == 0 || strcmp(mode, "thought_tool") == 0) {
+		uint32_t count = 0;
+		if (strcmp(mode, "thought_tool") == 0) {
+			script[count++] = 'r';
+			script[count++] = TEST_SERVING_REASONING_END_TOKEN;
+		}
 		for (size_t index = 0; index < strlen(tool); index++)
-			script[index] = (unsigned char)tool[index];
-		script[strlen(tool)] = TEST_SERVING_END_TOKEN;
+			script[count++] = (unsigned char)tool[index];
+		script[count] = TEST_SERVING_END_TOKEN;
 		selected = script;
 	} else if (strcmp(mode, "slow") == 0) {
 		for (uint32_t index = 0; index < LONG_TOKENS; index++)
@@ -306,6 +407,8 @@ int main(int argc, char **argv)
 	    strcmp(argv[1], "--client-fixture") == 0)
 		return fixture(argc, argv);
 	normalization_tests();
+	later_system_tests();
+	tool_choice_tests();
 	allocation_refusal();
 	review_regressions();
 	(void)printf("Messages conversion: %d failures\n", failures);

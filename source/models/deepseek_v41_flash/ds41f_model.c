@@ -244,7 +244,11 @@ static void table_tensor_facts(const struct model_tensor *tensor,
 		.group_members =
 			model->stages[0] != NULL ?
 				model->stages[0]->description.rank_count :
-				0u
+				0u,
+		.takes_images = model->description.images,
+		.image_card = model->description.image_card,
+		.image_card_free_bytes =
+			model->fit_free_bytes[model->description.image_card]
 	};
 }
 
@@ -302,6 +306,25 @@ table_tensor_program_prepare(const struct model_tensor_programs *programs,
 						program_out, companions_out);
 }
 
+MUST_CHECK static result_status table_tensor_image_program_prepare(
+	const struct model_tensor_programs *programs,
+	const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions,
+	enum program_kind kind, uint32_t row_count,
+	struct execution_program **image_out)
+{
+	struct ds41f_tp2_program_description description;
+	memcpy(&description, programs->bytes, sizeof(description));
+	description.images = true;
+	struct step_companion_program companions; /* the text program's */
+	return kind == PROGRAM_BATCH ?
+		       STATUS_UNSUPPORTED :
+		       ds41f_tp_program_prepare(&description, backend, cards,
+						descriptions, kind, row_count,
+						image_out, &companions);
+}
+
 static const struct model_tensor_operations ds41f_tensor_operations = {
 	.create = table_tensor_create,
 	.destroy = table_tensor_destroy,
@@ -310,6 +333,7 @@ static const struct model_tensor_operations ds41f_tensor_operations = {
 	.describe = table_tensor_describe,
 	.describe_lane = table_tensor_describe_lane,
 	.program_prepare = table_tensor_program_prepare,
+	.image_program_prepare = table_tensor_image_program_prepare,
 };
 
 /* The head-offload table over DeepSeek's original head (head_offload/ds41f_head.h): plan and banks through void * */

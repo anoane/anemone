@@ -21,6 +21,9 @@
  *     orders it (dspark_v1/MAP_A_draft_model.md 2.1): draft stage s a stage unit outside the layers at
  *     DS41F_TEST_MODEL_V41_DRAFT_STAGE_UNIT(s), of its stage tensors and of the draft tensors its stage holds, then its
  *     128 experts, each an on-demand unit. ds41f_test_model_v41_draft_place puts every draft unit on one card.
+ *   - ds41f_test_model_v41_tower_pack_open writes the draft pack with the image encoder's tensors
+ *     (DS41F_TEST_MODEL_V41_TOWER_TENSORS: the config's 32 blocks of 1,024 and the projector to 5,120) in the second
+ *     draft stage's unit.
  */
 #ifndef DS41F_TEST_PACK_H
 #define DS41F_TEST_PACK_H
@@ -53,6 +56,13 @@
 #define DS41F_TEST_MODEL_V41_DRAFT_STAGE_TENSORS 22u      /* of each stage: a layer's 21 that a stage has, the
                                                            * bias_vl */
 #define DS41F_TEST_MODEL_V41_DRAFT_GLOBAL_TENSORS 6u
+#define DS41F_TEST_MODEL_V41_TOWER_BLOCKS 32u
+#define DS41F_TEST_MODEL_V41_TOWER_BLOCK_TENSORS 8u
+#define DS41F_TEST_MODEL_V41_TOWER_GLOBAL_TENSORS 10u
+#define DS41F_TEST_MODEL_V41_TOWER_TENSORS           \
+	(DS41F_TEST_MODEL_V41_TOWER_GLOBAL_TENSORS + \
+	 DS41F_TEST_MODEL_V41_TOWER_BLOCKS *         \
+		 DS41F_TEST_MODEL_V41_TOWER_BLOCK_TENSORS)
 
 /* The layers that have a tensor: every one, the sources, the 2-to-1 sources, the index layers, the n-gram layers. */
 enum ds41f_test_model_v41_layers { DS41F_TEST_MODEL_V41_EVERY, DS41F_TEST_MODEL_V41_SOURCE, DS41F_TEST_MODEL_V41_POOLED,
@@ -117,6 +127,9 @@ MUST_CHECK result_status ds41f_test_model_v41_pack_open(
 	struct ds41f_test_model_v41_change change, struct pack_record **pack_out);
 MUST_CHECK result_status ds41f_test_model_v41_draft_pack_open(
 	struct ds41f_test_model_v41_change change, struct pack_record **pack_out);
+MUST_CHECK result_status
+ds41f_test_model_v41_tower_pack_open(struct ds41f_test_model_v41_change change,
+				     struct pack_record **pack_out);
 void ds41f_test_model_v41_five_cards(uint32_t *card_of_unit, uint32_t moved_unit, uint32_t moved_to);
 void ds41f_test_model_v41_draft_place(uint32_t *card_of_unit, uint32_t card);
 

@@ -36,7 +36,7 @@ static struct model_encoder_description
 encoder_describe(const struct model_plan *model_plan)
 {
 	const struct ds41f_plan *const plan = (const void *)model_plan;
-	return (struct model_encoder_description){
+	struct model_encoder_description description = {
 		.enabled = plan->vision.enabled,
 		.session_offset = plan->vision.session_metadata.byte_offset,
 		.session_bytes = DS41F_VISION_SESSION_METADATA_BYTES,
@@ -47,9 +47,21 @@ encoder_describe(const struct model_plan *model_plan)
 		.quantum = DS41F_VISION_PASSES_PER_LAYER,
 		.context_token_limit = plan->limits.context_token_limit,
 		.session_capacity = plan->limits.session_capacity,
-		.embedding_rows = DS41F_VISION_SESSION_ROWS,
-		.resident_most = DS41F_VISION_MAXIMUM_SPANS
+		.embedding_rows = plan->vision.session_rows,
+		.resident_most = DS41F_VISION_MAXIMUM_SPANS,
+		.encoder_card = plan->vision.encoder_card,
+		.rank_count = plan->vision.rank_count,
+		.row_bytes = DS41F_HIDDEN_ROW_BYTES,
+		.image_rows_most = DS41F_VISION_MAXIMUM_TOKENS,
+		.image_rows_offset = plan->vision.merged.byte_offset
 	};
+	for (uint32_t rank = 0; rank < plan->vision.rank_count; rank++) {
+		description.rank_rows[rank] =
+			plan->vision.rank_embeddings[rank];
+		description.rank_sessions[rank] =
+			plan->vision.rank_metadata[rank];
+	}
+	return description;
 }
 
 MUST_CHECK static result_status
@@ -100,8 +112,8 @@ static bool encoder_image_admitted(const struct image_plan *image)
 		 image->token_count > DS41F_IMAGE_MAX_TOKENS);
 }
 
-/* One image into shared scratch, its merged rows into the session's own embeddings from embedding_row
- * (image_started's launches) */
+/* One image into shared scratch, its merged rows into the session's own embeddings from embedding_row, or into the
+ * encoder card's image rows on a split whose ranks each embed (image_started's launches) */
 MUST_CHECK static result_status
 encoder_image_prepare(struct model_encoder *encoder,
 		      const struct model_plan *model_plan,
@@ -110,7 +122,8 @@ encoder_image_prepare(struct model_encoder *encoder,
 {
 	const struct ds41f_plan *const plan = (const void *)model_plan;
 	const struct ds41f_model_vision *const planned = &plan->vision;
-	const uint64_t arena_bytes = plan->cards[0].arena_byte_count;
+	const uint64_t arena_bytes =
+		plan->cards[planned->encoder_card].arena_byte_count;
 	const struct ds41f_vision_description description = {
 		.config = ds41f_vision_official_config(),
 		.weights = &planned->weights,
@@ -126,15 +139,19 @@ encoder_image_prepare(struct model_encoder *encoder,
 		DS41F_VISION_MAXIMUM_LAUNCHES, launch_count_out);
 	const struct linear_range output = {
 		.byte_offset =
-			planned->session_embeddings.byte_offset +
-			(uint64_t)slot * planned->session_embedding_stride +
-			(uint64_t)embedding_row * DS41F_HIDDEN_ROW_BYTES,
+			planned->rank_count != 0 ?
+				planned->merged.byte_offset :
+				planned->session_embeddings.byte_offset +
+					(uint64_t)slot *
+						planned->session_embedding_stride +
+					(uint64_t)embedding_row *
+						DS41F_HIDDEN_ROW_BYTES,
 		.byte_count =
 			(uint64_t)image->token_count * DS41F_HIDDEN_ROW_BYTES
 	};
 	if (status == STATUS_OK &&
-	    (embedding_row > DS41F_VISION_SESSION_ROWS ||
-	     image->token_count > DS41F_VISION_SESSION_ROWS - embedding_row))
+	    (embedding_row > planned->session_rows ||
+	     image->token_count > planned->session_rows - embedding_row))
 		status = STATUS_INVALID_ARGUMENT; /* past the session's rows */
 	if (status == STATUS_OK) {
 		status = ds41f_vision_merge_prepare(

@@ -66,6 +66,7 @@ static bool refusals(const struct ds41f_test_vision_merge_fixture *fixture,
 	if (ds41f_vision_step_merge_prepare(
 		    model.embeddings, empty, model.step, model.streams,
 		    DS41F_TEST_VISION_MERGE_STEP_ROWS, 1,
+		    DS41F_VISION_SESSION_ROWS,
 		    DS41F_TEST_VISION_MERGE_CARD_ARENA_BYTES, kernels,
 		    &launch) != STATUS_INVALID_ARGUMENT ||
 	    !untouched(&launch)) {
@@ -76,6 +77,7 @@ static bool refusals(const struct ds41f_test_vision_merge_fixture *fixture,
 	if (ds41f_vision_step_merge_prepare(
 		    model.embeddings, model.metadata, model.step, short_output,
 		    DS41F_TEST_VISION_MERGE_STEP_ROWS, 1,
+		    DS41F_VISION_SESSION_ROWS,
 		    DS41F_TEST_VISION_MERGE_CARD_ARENA_BYTES, kernels,
 		    &launch) != STATUS_INVALID_ARGUMENT ||
 	    !untouched(&launch)) {

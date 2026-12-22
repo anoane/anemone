@@ -185,7 +185,8 @@ bool server_fork_before(struct http_server *server, uint32_t destination,
 		free(prefix);
 		server->engine_failed = server->engine_failed ||
 					status == STATUS_DEVICE_ERROR ||
-					status == STATUS_TIMED_OUT;
+					status == STATUS_TIMED_OUT ||
+					engine_failure(server->engine) != OK;
 		return false;
 	}
 	server->active[destination] = (struct active_command){
@@ -285,7 +286,8 @@ bool server_fork_final(struct http_server *server, uint32_t destination,
 	}
 	server->engine_failed = server->engine_failed ||
 				event->status == STATUS_DEVICE_ERROR ||
-				event->status == STATUS_TIMED_OUT;
+				event->status == STATUS_TIMED_OUT ||
+				engine_failure(server->engine) != OK;
 	LOG_INFORMATION(
 		"server: fork source=%u destination=%u tokens=%u prepared=%u bytes=%" PRIu64
 		" copy_ns=%" PRIu64 " wait_ns=%" PRIu64,

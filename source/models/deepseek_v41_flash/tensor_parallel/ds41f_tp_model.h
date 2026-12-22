@@ -52,7 +52,8 @@ struct ds41f_tp2_model_description {
 	bool original_batch; /* default off, exact original QUAD: BATCH48, legacy native PRO heads and verifier walks */
 	bool attention_owner; /* default off, exact quad only; lossless residual distribution precedes the FFN */
 	bool elastic_sessions; /* model_tensor.h's: arenas checked without their growing session ranges */
-	bool elastic_graphs; /* with elastic_sessions and --step_graphs=1: thin step graphs kept (ds41f_tp_stage.h) */
+	/* --step_graphs=1, an elastic fit or TP4_FITQ's static one: thin step graphs kept (ds41f_tp_reserved_bytes) */
+	bool thin_graphs;
 	enum exl3_product_order_code
 		exl3_product_order; /* cold QUAD_ALL only; zero preserves four-part order */
 	bool head_shards; /* default off, QUAD_ALL only: the target head and sampler cut by outputs over the ranks */
@@ -155,7 +156,12 @@ struct ds41f_tp2_model_description {
 	bool chunk_core; /* default off, chunked steps: the attention core over the chunk (ds41f_tp_stage.h) */
 	bool replicated_embedding; /* QUAD_ALL: every rank embeds its own rows (the same bits; no streams leave card 0
 				      at a step's start through the host) */
+	bool images; /* default off, QUAD_ALL with replicated_embedding: images, their encoder on image_card
+			(ds41f_tp_vision.h) */
+	bool image_graphs; /* with images and --step_graphs=1: a static fit keeps the thin step graphs too */
 	bool decode_lane; /* --decode_lane: every stage with a decode lane's areas (ds41f_tp_stage.h) */
+	bool index_share; /* --tp_index_share (ds41f_tp_stage.h) */
+	uint32_t image_card;
 	uint32_t tensor_layout; /* ds41f_tp_program.h; zero retains the initial two pairs */
 };
 
@@ -200,9 +206,9 @@ struct ds41f_tp2_model {
 	/* --fitq_shared_operand_rows: the FITQ layers the load compared, and those of them whose routed gate and up suh
 	 * all match (ds41f_plan.exl3_shared_suh) */
 	uint32_t fitq_layers_compared, fitq_shared_suh_layers;
-	/* --session_pool=elastic: what the fit leaves each card free before its step graphs (its arena without the
+	/* What the fit leaves each card free before its step graphs (with --session_pool=elastic its arena without the
 	 * growing ranges beyond every slot's first step, and the backend's reserve) */
-	uint64_t elastic_free_bytes[DS41F_TP2_PROGRAM_CARDS];
+	uint64_t fit_free_bytes[DS41F_TP2_PROGRAM_CARDS];
 	/* decode_lane, once loaded: the lane's stages, canonical plan and views, whose descriptions its thin programs
 	 * are prepared from; nothing else of it is set */
 	struct ds41f_tp2_model *lane;

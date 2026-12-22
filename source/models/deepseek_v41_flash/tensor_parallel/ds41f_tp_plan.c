@@ -41,6 +41,56 @@
 #define TP_LOAD_NANOSECONDS_PER_SECOND 1e9 /* the load report's seconds */
 #define ROUTER_MMA_WIDE 2u /* --tp_router_mma=2 */
 
+/* The images' card: where the plan without them leaves the most free, of which the first card of an elastic pool keeps
+ * the split's least more (model_tensor.h) */
+static uint32_t
+roomiest_card(const struct ds41f_tp2_model *model,
+	      const struct ds41f_tp2_model_description *description)
+{
+	uint32_t best = 0;
+	uint64_t most = 0;
+	for (uint32_t card = 0; card < DS41F_TP4_RANKS; card++) {
+		const uint64_t kept =
+			description->elastic_sessions && card == 0 ?
+				description->elastic_first_kept_bytes :
+				0u;
+		const uint64_t room =
+			model->fit_free_bytes[card] > kept ?
+				model->fit_free_bytes[card] - kept :
+				0u;
+		best = room > most ? card : best;
+		most = room > most ? room : most;
+	}
+	return best;
+}
+
+/* --tp_images=1: the split planned without images (*model) planned again with them, their encoder on the card with the
+ * most room, or only that card noted on it (request's without_images). *model is NULL on a refusal. */
+MUST_CHECK static result_status
+images_planned(const struct model_tensor_request *request,
+	       struct ds41f_tp2_model_description *description,
+	       struct ds41f_tp2_model **model)
+{
+	bool present = false;
+	description->image_card = roomiest_card(*model, description);
+	(*model)->description.image_card = description->image_card;
+	if (request->without_images)
+		return STATUS_OK;
+	ds41f_tp2_model_destroy(*model);
+	*model = NULL;
+	const result_status status =
+		ds41f_vision_tower_present(request->pack, &present);
+	if (status == STATUS_OK && !present)
+		LOG_ERROR(
+			"--tp_images=1: this model's weights hold no image encoder");
+	description->images = true;
+	description->image_graphs = request->step_graphs;
+	return status != STATUS_OK ? status :
+	       !present ? STATUS_UNSUPPORTED :
+			  ds41f_tp2_model_create(request->pack, description,
+						 model);
+}
+
 /* Cold TP bootstrap. The ordinary unit map records canonical homes for identity/statistics only: selected
  * tensor jobs, rather than this map, load every replica/shard. All GPU edges are tested on the actual arenas. */
 MUST_CHECK result_status
@@ -59,8 +109,9 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.elastic_sessions = request->elastic_sessions,
 		.elastic_floor_tokens = request->elastic_floor_tokens,
 		.elastic_first_kept_bytes = request->elastic_first_kept_bytes,
-		.elastic_graphs = request->elastic_sessions &&
-				  request->step_graphs,
+		.thin_graphs = request->step_graphs &&
+			       (request->elastic_sessions ||
+				gpu_splits[values->split].fitq_map),
 		.wire_format = ds41f_tp_wire_bf16,
 		.exact_output_shards = exl3 ? ds41f_tp_wire_bf16 == 0 :
 					      values->numerics ==
@@ -147,6 +198,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.tail_rows = values->prefill_tail_rows,
 		.tail_overlay = ds41f_prefill_tail_overlay != 0,
 		.compact_scratch = ds41f_tp_compact_scratch != 0,
+		.index_share = ds41f_tp_index_share != 0,
 		.tail_sets = ds41f_prefill_tail_sets != 0,
 		.thin_tail = values->prefill_thin_tail != 0,
 		.full_cone_behind =
@@ -211,6 +263,8 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 	struct ds41f_tp2_model *model = NULL;
 	result_status status =
 		ds41f_tp2_model_create(request->pack, &description, &model);
+	if (status == STATUS_OK && exl3 && ds41f_tp_images != 0)
+		status = images_planned(request, &description, &model);
 	if (status != STATUS_OK)
 		return status;
 	const struct pack_unit_record_2 *const units =
@@ -281,7 +335,7 @@ ds41f_tensor_load(struct ds41f_tp2_model *model,
 				      " bytes (elastic; the fit leaves %" PRIu64
 				      " MiB free before the step graphs)\n",
 				      card, request->card_order[card], bytes,
-				      model->elastic_free_bytes[card] /
+				      model->fit_free_bytes[card] /
 					      BYTES_PER_MIB);
 		else
 			(void)fprintf(request->out,

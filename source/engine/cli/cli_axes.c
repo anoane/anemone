@@ -659,11 +659,12 @@ static bool fallback_open(const struct axis_choice *batch, int count,
 enum batch_rerun_kind { BATCH_RERUN_NONE, BATCH_RERUN_THIN, BATCH_RERUN_BATCH };
 struct batch_rerun {
 	enum batch_rerun_kind kind;
-	unsigned floor; /* BATCH_RERUN_BATCH: the thin fit's sessions it must hold */
+	unsigned floor; /* BATCH_RERUN_BATCH: the sessions it must hold */
+	bool over_rung; /* AXIS_BATCH_AUTO_OVER_RUNG: floor is one more than the first run's fit ladder rung's */
 	bool wide; /* AXIS_BATCH_AUTO_BATCH_WIDE: AXIS_BATCH_WIDE_SETTING in place of the set's wide rows */
 	bool fallback; /* AXIS_BATCH_AUTO_BATCH_FALLBACK: the row's fallback knobs as the user's own */
 };
-#define AXIS_BATCH_AUTO_WORD_BYTES 64u /* "batch:N:PID" */
+#define AXIS_BATCH_AUTO_WORD_BYTES 64u /* "batch:N+:PID" */
 
 /* The word's unsigned number at text, its end at *end_out: false for none or one out of range. */
 static bool rerun_number(const char *text, unsigned long most,
@@ -679,7 +680,8 @@ static bool rerun_number(const char *text, unsigned long most,
 
 static bool batch_rerun_take(struct batch_rerun *rerun)
 {
-	*rerun = (struct batch_rerun){ BATCH_RERUN_NONE, 0u, false, false };
+	*rerun = (struct batch_rerun){ BATCH_RERUN_NONE, 0u, false, false,
+				       false };
 	const char *const set = getenv(AXIS_BATCH_AUTO_ENVIRONMENT);
 	if (set == NULL)
 		return true;
@@ -711,12 +713,14 @@ static bool batch_rerun_take(struct batch_rerun *rerun)
 				   batch ? strlen(batch_words[kind].word) :
 					   0u);
 	unsigned long floor = 0, process = 0;
-	bool valid = fits && (thin || batch);
+	bool valid = fits && (thin || batch), over_rung = false;
 	if (valid && batch) {
 		valid = rerun_number(text, STEP_BATCH_MAXIMUM_SESSIONS, &floor,
 				     &text) &&
-			floor >= AXIS_BATCH_AUTO_LEAST_SESSIONS &&
-			text[0] == AXIS_BATCH_AUTO_SEPARATOR;
+			floor >= AXIS_BATCH_AUTO_LEAST_SESSIONS;
+		over_rung = valid && text[0] == AXIS_BATCH_AUTO_OVER_RUNG;
+		text += over_rung ? 1u : 0u;
+		valid = valid && text[0] == AXIS_BATCH_AUTO_SEPARATOR;
 		text += valid ? 1u : 0u;
 	}
 	valid = valid &&
@@ -732,7 +736,8 @@ static bool batch_rerun_take(struct batch_rerun *rerun)
 	}
 	*rerun = (struct batch_rerun){ thin ? BATCH_RERUN_THIN :
 					      BATCH_RERUN_BATCH,
-				       (unsigned)floor, wide, fallback };
+				       (unsigned)floor, over_rung, wide,
+				       fallback };
 	return true;
 }
 
@@ -1028,6 +1033,7 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			result->choice = batch;
 			result->batch_floor = rerun.floor;
 			result->batch_count_asked = slots != AXIS_SLOTS_FIT;
+			result->batch_over_rung = rerun.over_rung;
 			result->batch_wide = rerun.wide;
 			result->batch_fallback = rerun.fallback;
 		} else if (eligible && batch_oracle_parse) {
@@ -1186,12 +1192,16 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 	if (arguments->batch_floor != 0u)
 		(void)fprintf(
 			stream,
-			"axes concurrency=balanced: the %s row's BATCH set, rerun for the %s%u sessions%s%s\n",
+			"axes concurrency=balanced: the %s row's BATCH set, rerun for %s%u sessions%s%s\n",
 			choice->value[AXIS_CONCURRENCY],
-			arguments->batch_count_asked ? "" : "thin fit's ",
+			arguments->batch_count_asked ? "the " :
+			arguments->batch_over_rung   ? "" :
+						       "the thin fit's ",
 			arguments->batch_floor,
 			arguments->batch_count_asked ?
 				" --session_slots asks for" :
+			arguments->batch_over_rung ?
+				", one more than the first run's fit ladder rung's" :
 				"",
 			arguments->batch_fallback ?
 				", with its fallback knobs as given ones (the set alone holds fewer)" :

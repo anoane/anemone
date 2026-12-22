@@ -248,6 +248,14 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "session_host_copy",
+    "variable": "&session_host_copy",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
     "name": "session_pool_tokens",
     "variable": "&session_pool_tokens",
     "least": "0",
@@ -520,6 +528,14 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "prefix_reuse_tokens",
+    "variable": "&prefix_reuse_tokens",
+    "least": "0",
+    "most": "descriptor->context_most",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "prefix_reuse_exact",
     "variable": "&prefix_reuse_exact",
     "least": "0",
@@ -592,6 +608,14 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "shared_prefix_tokens",
+    "variable": "&shared_prefix_tokens",
+    "least": "0",
+    "most": "descriptor->context_most",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "session_idle_save_seconds",
     "variable": "&session_idle_save_seconds",
     "least": "1",
@@ -619,6 +643,14 @@
     "name": "queue_depth",
     "variable": "&queue_depth",
     "least": "1",
+    "most": "ANEMONE_SERVER_MOST_WAITING",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "queue_overtakes",
+    "variable": "&queue_overtakes",
+    "least": "0",
     "most": "ANEMONE_SERVER_MOST_WAITING",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"

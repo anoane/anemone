@@ -130,8 +130,8 @@ uint32_t ds41f_tp_core_compact_halves =
 					       ri06: -9 / -11 ms); 0: the full rows and a copy */
 uint32_t ds41f_dense_skinny_bf16; /* tp4_exl3 class 80: BF16 skinny dense products' outputs a block above 48 rows */
 uint32_t ds41f_dense_skinny_f32; /* tp4_exl3 class 80: float32-weight skinny products' outputs a block above 48 rows */
-/* tp4_exl3 class 80: the wide dense products of 64 rows or more staged, 16 outputs a block (the same bits; rk05:
- * IDENTICAL, the 2K cell prompt 1.175 -> 1.150 s, Fraser 1.393 -> 1.385, 30K equal) */
+/* class 80, tp4_exl3 and PP5: the wide dense products of 64 rows or more staged, 16 outputs a block (the same bits;
+ * rk05: IDENTICAL, the 2K cell prompt 1.175 -> 1.150 s, Fraser 1.393 -> 1.385, 30K equal) */
 uint32_t ds41f_dense_staged = DENSE_STAGED_OUTPUTS;
 /* Original TP4 CMP prefill: opt in to the existing guarded BF16 staged dense form. */
 uint32_t ds41f_original_dense_staged;
@@ -163,6 +163,7 @@ uint32_t ds41f_tp_chunk_core =
 uint32_t ds41f_original_chunk_core; /* default 0: exact original attention retains its eight-row cores */
 uint32_t ds41f_tp_replicated_embedding =
 	1; /* tp4_exl3: every rank embeds its rows (same bits); 0: card 0 hands off */
+uint32_t ds41f_tp_images; /* 1: images on the TP4 splits of a map (tensor_parallel/ds41f_tp_vision.h) */
 uint32_t ds41f_batch_draft_rows, ds41f_batch_wide_head;
 uint32_t ds41f_original_batch; /* default 0: original TP4_PRO keeps THIN; 1: fixed native-tail BATCH48 */
 uint32_t ds41f_batch_context_slabs; /* BATCH: a step's draft context in slabs of 8 rows (the thin steps' forms) */
@@ -200,6 +201,7 @@ uint32_t ds41f_prefill_tail_overlay =
 uint32_t ds41f_tp_compact_scratch; /* the chunks' expert workspaces over the attention core's arrays, the exchange
 				    * regions one slot (the same launches and bits): 1 on TP4_FITQ (knob_defaults), the
 				    * split it was run on cards with */
+uint32_t ds41f_tp_index_share; /* a thin step's full index scans two rows a rank, gathered */
 /* a tail program's trunk products one launch over its 64-row groups (the same bits; rk03c: the 2K prompt -12 ms with
  * the 320-row tail, -15 ms with the 448-row one, identical) */
 uint32_t ds41f_prefill_tail_sets = 1;
@@ -215,11 +217,20 @@ uint32_t ds41f_attention_pool_fp4;
 #define DECODE_LANE_MOST 8u /* the deepest pipeline (step.h) */
 uint32_t ds41f_decode_lane;
 /* PP5: the draft's own head and Markov head in 4 bits beside the target's bfloat16 ones (340 MB on the PRO, packed at
- * load), each draft position one launch (ds41f_draft_head_records.h): other proposals now and then, the same tokens */
+ * load), each draft position one launch (ds41f_draft_head_records.h): other proposals now and then, the same tokens.
+ * 1 on PP5's serve and generate unless given (knob_defaults); capture, which reads whole logits, keeps 0 */
 uint32_t ds41f_draft_quantized_head;
+/* PP5 and PP5_A4NX: the draft's copy of embed.weight on the PRO in int8 a row with a float32 scale a row (631.7 MiB in
+ * place of 1,262.5, quantized by the host at load): other proposals now and then, the same tokens. 1 on PP5 unless
+ * given (knob_defaults; 21 Dec 2026: the drafts' acceptance unchanged, and six sessions of 1M fit with both heads) */
+uint32_t ds41f_draft_quantized_embedding;
 /* PP5: a thin step's token from a 5-bit copy of the head, its error bounded a row, and the bfloat16 rows of the tokens
  * that can still win (ds41f_head_screen_records.h; 420 MB on the PRO, packed at load): the same tokens and logits */
 uint32_t ds41f_head_screen;
+/* PP5: a chunk's attention cores and index scans over 64 rows a launch, its state writes over the chunk, in place of 8
+ * rows a launch (scratch at 1M: 9 MiB a card more, 69 where an index is scanned): the same bits, fewer processors idle
+ * at each launch's end */
+uint32_t ds41f_span_core = 1;
 /* the samplers' top_k bound, the k-th largest key, in one pass (sampler_records.h top_k_single): the keys at or above
  * the k-th largest of the threads' own largest keys, sorted, the four shards' lists once exchanged; the same key, so
  * the same bits; default 1 on every split (7 Dec 2026: top_k=20 decodes at the top_k=0 rate); 0: the 64-pass
@@ -341,6 +352,7 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  TAKEN_BY_SERVE | CHANGES_BITS },
 	{ "--tp_replicated_embedding=", &ds41f_tp_replicated_embedding, 0, 1, 1,
 	  TAKEN_BY_ALL },
+	{ "--tp_images=", &ds41f_tp_images, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--batch_draft_rows=", &ds41f_batch_draft_rows, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--batch_wide_head=", &ds41f_batch_wide_head, 0, 1, 1,
@@ -378,6 +390,7 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--tp_compact_scratch=", &ds41f_tp_compact_scratch, 0, 1, 1,
 	  TAKEN_BY_ALL },
+	{ "--tp_index_share=", &ds41f_tp_index_share, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--prefill_tail_sets=", &ds41f_prefill_tail_sets, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--prefill_dead_halves=", &ds41f_prefill_dead_halves, 0,
@@ -393,8 +406,11 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  TAKEN_BY_SERVE },
 	{ "--draft_quantized_head=", &ds41f_draft_quantized_head, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--draft_quantized_embedding=", &ds41f_draft_quantized_embedding, 0,
+	  1, 1, TAKEN_BY_ALL },
 	{ "--head_screen=", &ds41f_head_screen, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--span_core=", &ds41f_span_core, 0, 1, 1, TAKEN_BY_ALL },
 	{ "--sampler_top_k_single=", &ds41f_sampler_top_k_single, 0, 1, 1,
 	  TAKEN_BY_ALL }
 };
@@ -653,13 +669,16 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		{ ds41f_decode_lane != 0 && values->batch_rows[0] != 0,
 		  "--decode_lane",
 		  "not with --batch_rows, whose steps take a prompt's rows beside the decoders'" },
-		/* a TP split's two queues would share its exchange regions, the pool's zero fill and the FITQ operands'
-		 * barrier, none of them ordered between the queues */
+		/* a TP split's lane zeroes the pool's new granules on its own queue, which the card's waits for,
+		 * loads modules of its own (the FITQ operands' barrier, the glue's tickets) and shares one channel a
+		 * site; run on cards on TP4_FITQ alone */
 		{ ds41f_decode_lane != 0 &&
-			  gpu_splits[values->split].shape != GPU_SPLIT_PIPELINE,
+			  gpu_splits[values->split].shape !=
+				  GPU_SPLIT_PIPELINE &&
+			  values->split != GPU_SPLIT_TP4_FITQ,
 		  "--decode_lane",
-		  "PP5's and PP5_A4NX's: a TP split takes decode rounds between a prompt's chunks instead "
-		  "(--prefill_decode_share)" },
+		  "PP5's, PP5_A4NX's and TP4_FITQ's: the other TP splits take decode rounds between a prompt's chunks "
+		  "instead (--prefill_decode_share)" },
 		/* the pool's FP4 records: their kernels are the reference order's on the cards' own arithmetic */
 		{ ds41f_attention_pool_fp4 != 0 &&
 			  values->split != GPU_SPLIT_PP5 &&
@@ -680,7 +699,16 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		{ ds41f_attention_pool_fp4 != 0 &&
 			  ds41f_official_reference != 0,
 		  "--attention_pool_fp4",
-		  "not with --official_reference=1: the official reference keeps FP16 pool entries" }
+		  "not with --official_reference=1: the official reference keeps FP16 pool entries" },
+		{ ds41f_tp_images != 0 &&
+			  (!gpu_split_tp4_exl3_engine(values->split) ||
+			   ds41f_tp_wire_bf16 == 0 ||
+			   ds41f_tp_replicated_embedding == 0 ||
+			   values->batch_rows[0] != 0 ||
+			   ds41f_decode_lane != 0),
+		  "--tp_images",
+		  "the TP4 splits of a map (tp4_exl3, tp4_a4nx, tp4_fitq) with --tp_wire_bf16=1 and "
+		  "--tp_replicated_embedding=1, without --batch_rows or --decode_lane; pp5 takes images without it" }
 	};
 	GROUP_FITS(refusals);
 	return refusals_written(refusals,
@@ -696,6 +724,11 @@ uint32_t ds41f_recipe_refusals(const struct engine_option_values *values,
 	if (values == NULL)
 		return 0;
 	const struct parse_refusal refusals[] = {
+		{ ds41f_draft_quantized_embedding != 0 &&
+			  values->split != GPU_SPLIT_PP5 &&
+			  values->split != GPU_SPLIT_PP5_A4NX,
+		  "--draft_quantized_embedding",
+		  "PP5's and PP5_A4NX's: the TP splits' stages copy embed.weight in bfloat16" },
 		{ values->tp_pipeline_overlap != 0 &&
 			  (values->split != GPU_SPLIT_TP4_PRO ||
 			   values->pipeline_steps <
@@ -972,6 +1005,11 @@ static bool cold_prefix_qualified(const struct engine_option_values *values)
 		values->prefill_order != 0);
 }
 
+static bool tensor_images_selected(const struct engine_option_values *values)
+{
+	return ds41f_tp_images != 0 && gpu_split_tp4_exl3_engine(values->split);
+}
+
 static bool batch_selected(const struct engine_option_values *values)
 {
 	(void)values;
@@ -1112,6 +1150,14 @@ static bool bounded_batch_recipe(const struct engine_option_values *values)
 	       ds41f_batch_thin_bits != 0;
 }
 
+/* A thin or BATCH step's rows have the same bits beside any others: that recipe on a FITQ map (20 Dec 2026: the layers
+ * and the cache equal at 1, 2 and 6 rows a step and beside a long prompt; the other maps' forms are unproven) */
+static bool thin_prefix_qualified(const struct engine_option_values *values)
+{
+	return gpu_splits[values->split].fitq_map &&
+	       bounded_batch_recipe(values);
+}
+
 /* the measured wide expert pass, where its admission allows it: TP4_PRO's exact reference recipe with wide rows */
 static bool wide_experts_recipe(const struct engine_option_values *values)
 {
@@ -1149,7 +1195,9 @@ static bool measured_batch_recipe(const struct engine_option_values *values)
 	       values->linear_order == LINEAR_ORDER_REFERENCE &&
 	       values->cmp_order == CMP_ORDER_REFERENCE &&
 	       ds41f_tp_decode_round_once == 0 &&
-	       ds41f_exl3_expert_rotation == 0 &&
+	       (ds41f_exl3_expert_rotation == 0 ||
+		ds41f_exl3_expert_rotation ==
+			DS41F_EXL3_TC_ROTATION_LAYERS) &&
 	       ds41f_exl3_tc_product_blocks == 0 &&
 	       ds41f_tp_trunk_mma_fused == 0 && ds41f_batch_tc_paired == 0 &&
 	       ds41f_batch_row_sets == 0 &&
@@ -1221,8 +1269,24 @@ static void knob_defaults(const struct engine_option_values *values,
 		    gpu_splits[values->split].fitq_map)
 			ds41f_tp_compact_scratch = 1;
 		if (ds41f_number_options[row].numbers ==
+			    &ds41f_tp_index_share &&
+		    given_counts[row] == 0 &&
+		    gpu_splits[values->split].fitq_map)
+			ds41f_tp_index_share = 1;
+		if (ds41f_number_options[row].numbers ==
 		    &ds41f_fitq_decode_k_order)
 			ds41f_fitq_decode_k_order_given = given_counts[row];
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_draft_quantized_embedding &&
+		    given_counts[row] == 0 && values->split == GPU_SPLIT_PP5)
+			ds41f_draft_quantized_embedding = 1;
+		/* PP5's serve and generate, not capture: the draft's heads in 4 bits unless given (T=0: +2.8 % one
+		 * stream, +5.8 % six) */
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_draft_quantized_head &&
+		    given_counts[row] == 0 && values->split == GPU_SPLIT_PP5 &&
+		    values->is_generating && !values->is_capturing)
+			ds41f_draft_quantized_head = 1;
 	}
 	/* PP5_A4NX: its A4NX layers' routed experts on the tensor cores at the full intermediate, with that operand */
 	ds41f_pp_exl3_tc =
@@ -1363,7 +1427,9 @@ const struct model_options_operations ds41f_options_operations = {
 	.splits = ds41f_splits,
 	.tensor_core_moe_selected = tensor_core_moe_selected,
 	.cold_prefix_qualified = cold_prefix_qualified,
+	.thin_prefix_qualified = thin_prefix_qualified,
 	.batch_selected = batch_selected,
+	.tensor_images_selected = tensor_images_selected,
 	.one_session_knob = one_session_knob,
 	.startup_status = startup_status,
 	.tail_program_applies = tail_program_applies,

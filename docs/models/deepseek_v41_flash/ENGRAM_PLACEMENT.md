@@ -27,13 +27,15 @@ paired serving qualification is pending.
 | `--engram_io=1` | Eight prepared io_uring lanes, registered files and batches of up to 32 independent 4096-byte reads. Refuses unsupported setup or unknown direct alignment. |
 | `--engram_sources=PACK[,PACK...]` | Optional independent flat table sources. Source model weights are ignored. |
 | `--turbo-nvme-engrams=1` | Interleave runtime reads among table sources on distinct physical devices. Default 0. Requires disk placement and at least two sources. |
-| `--engram_step_io=1` | Read a step's blocks at once when its row ids are known, on I/O threads per copy that verify each block and fall back to another copy. The default when serving PP5 or TP4_PRO from disk tables; `--engram_step_io=0` keeps the per-row gathers, the default elsewhere. The startup line `engram step io:` names the path. |
+| `--engram_step_io=1` | Read a step's blocks at once when its row ids are known, on I/O threads per copy that verify each block and fall back to another copy. The default when serving PP5, TP4_PRO or TP4_FITQ from disk tables; `--engram_step_io=0` keeps the per-row gathers, the default elsewhere. The startup line `engram step io:` names the path. |
 | `--engram_io_threads=1..4`, `--engram_spin_us=0..100000`, `--engram_io_pin=0\|1` | Step I/O threads per copy (default 2), their busy-poll window after the last read before sleeping (default 200 µs), and pinning to each drive's completion CPU and its sibling (default 1). A value not given as a knob comes from the storage profile's enabled engram section when it names this pack, these copies and this flight shape (`anemone autotune PACK --stage=engram`), else from the default. |
 | `--engram_hot_set=FILE --engram_hot_sha256=HEX [--engram_hot_mib=N]` | A static hot set of table blocks held in RAM and served like the RAM prefix (default none, at most 512 MiB). |
 
 Serving PP5 (8-9 Nov 2026, every stream identical to all-RAM): with step I/O, a 131k-token cold prefill took 27.4 s
 against 27.2 s with the tables in RAM and 47.9 s with per-row gathers; decode at one session ran 2.2 % slower than
 all-RAM and at four and eight sessions equal, on about 0.8 cores of I/O.
+Serving TP4_FITQ on the K3 map (layout_k3 36127962, 21 Dec 2026, texts equal in every arm): a cold prompt of
+53,763 tokens took 14.06-14.13 s with step I/O against 13.91-13.94 s in RAM and 593 s with per-row gathers.
 
 The step I/O defaults were measured on an earlier set of drives. The Engram stage of autotune measures them on this
 host's drives through serving's own step I/O, replaying real prompts at seven decode and prefill levels, and writes

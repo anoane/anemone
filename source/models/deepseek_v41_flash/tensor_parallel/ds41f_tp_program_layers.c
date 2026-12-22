@@ -83,7 +83,7 @@ static bool split_applies(const struct ds41f_builder *b, uint32_t layer)
 	       tensor->wide_exchange != DS41F_TP_EXCHANGE_OWNER_RINGS &&
 	       !tensor->bf16_slab_rings &&
 	       tensor->ring_rows <= LINEAR_MAXIMUM_ROWS &&
-	       ds41f_bf16_rows_layer(b->plan, layer) && !b->vision_active &&
+	       ds41f_bf16_rows_layer(b->plan, layer) &&
 	       b->made->program.kind != PROGRAM_BATCH &&
 	       b->half_rows > EXL3_TC_MOST_ROWS && !ds41f_tail_program(b) &&
 	       b->chunk_rows >= tensor->split_least_rows &&

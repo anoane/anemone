@@ -225,8 +225,13 @@ static bool test_snapshot(struct http_server *server, const char *name)
 		snapshot_read(store, "hostile.snapshot");
 		struct stat status;
 		const bool is_there = lstat(path, &status) == 0;
+		/* one that could not be read now stays, counted in the budget */
 		return store->snapshot_count == 0 &&
-		       is_there == test_without_memory;
+		       is_there == test_without_memory &&
+		       store->unread_count == (test_without_memory ? 1u : 0u) &&
+		       (!test_without_memory ||
+			(strcmp(store->unread[0], "hostile.snapshot") == 0 &&
+			 store->unread_bytes[0] == (uint64_t)status.st_size));
 	}
 	uint32_t held = 1, loaded = 0;
 	struct snapshot *const snapshot = &store->snapshots[0];

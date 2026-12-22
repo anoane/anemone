@@ -10,8 +10,9 @@
  *     or text and image parts. User and tool images follow request_images.h.
  *     developer renders exactly as system;
  *     reasoning_content, tool_calls and tool_call_id kept as the template renders them; name ignored), tools (an
- *     array the template renders on the first message; empty: none), tool_choice ("auto", or "none": the tools are
- *     not rendered), stream, stream_options.include_usage, max_tokens and max_completion_tokens (the smaller),
+ *     array the template renders on the first message; empty: none), tool_choice ("auto", "none": the tools are
+ *     not rendered, "required", or a function by its name, in Chat's form or Responses'), stream,
+ *     stream_options.include_usage, max_tokens and max_completion_tokens (the smaller),
  *     temperature 0 to 2, top_p in (0, 1], top_k integer 0..PROGRAM_MOST_VOCABULARY (0 off), seed (0 to 2^64 - 1), stop
  * (a string or up to CHAT_MOST_STOPS of     1 to CHAT_MOST_STOP_BYTES bytes), n (1), reasoning_effort ("none" and "off"
  * 0, "minimal" and "low" 50,     "medium", "high" and "xhigh" 75, "max" 100, or 0 to 100; 0, "none" and "off" turn
@@ -19,23 +20,26 @@
  * xhigh are API aliases.     The first model's thinking requires an object
  *     holding only type "enabled" or "disabled" (null is malformed). Disabled overrides even a positive effort,
  *     independently of member order; enabled uses the request's effort or server default, refusing zero with 400.
- *     store accepts false only (no stored-response API), parallel_tool_calls true only (no single-call constraint),
+ *     store accepts false only (no stored-response API), parallel_tool_calls true or false,
  *     service_tier auto or default only. prompt_cache_retention, thinking_token_budget, thinking_budget,
  *     thinking_budget_tokens and priority are refused: no lifetime, reasoning-token cap or priority guarantee.
  *     user, user_id, metadata, prompt_cache_key, cache_salt, safety_identifier, session_id and conversation_id
  *     do not change generation settings. The HTTP server validates identity strings and uses them to scope caches.
  *     anemone_draft_usage accepts "none", "compact" or "full", absent/null keeps the server's default (zero-initialized
- *     defaults select compact). stream_options accepts only boolean include_usage. Function tools accept strict
- *     false or null; strict true and custom tools are refused. A member left out or null, except thinking, takes
+ *     defaults select compact). stream_options accepts only boolean include_usage. Custom tools are refused. A
+ *     member left out or null, except thinking, takes
  *     the server's default; a seed left out, where the server sets none, is drawn for the request from the system's
  *     random source (getrandom, never waiting: 500 when it has none to give; fault point chat_random). The API's
- *     response has no seed member. The legacy functions and function_call, a tool_choice that
- *     forces a call, other content parts, and every other member that is not null, false, 0 or empty are refused
- *     with a 400 that names them: nothing is silently ignored.
+ *     response has no seed member. The legacy functions and function_call, other content parts, and every other
+ *     member that is not null, false, 0 or empty are refused with a 400 that names them: nothing is silently ignored.
  *   - response_format is text, json_object (the answer is any JSON object) or json_schema with a schema (Chat
  *     Completions' inner object or Responses' flat form; name, description and strict change nothing). A schema the
  *     server cannot hold an answer to is refused with json_constraint.h's code and the word it stumbled on as param. A
  *     JSON response_format beside tools the request renders is refused.
+ *   - A tool_choice that asks for a call, a strict tool and parallel_tool_calls false hold the answer to its tools: a
+ *     call it makes is whole, names one of them and fits its parameters (a tool that is not strict: as far as this
+ *     server reads its schema), with a call asked for it is calls alone, without parallel ones a single call. Tools it
+ *     cannot hold an answer to are refused as a schema is.
  *   - A refusal is {"error": {"message", "type", "param", "code"}}: param the member blamed, as the body spells its
  *     key; 401 says WWW-Authenticate, 405 Allow, 503 Retry-After. Every response says Connection: close.
  *   - An answer: with thinking on, the text before "</think>" is reasoning_content and the text after it content;
@@ -99,8 +103,9 @@
 #define CHAT_RETRY_AFTER "5" /* seconds, as the header writes them */
 #define CHAT_ENGINE_FAILED \
 	"the engine failed: this server answers no more requests"
-#define CHAT_FORMAT_UNMET \
-	"the answer left its response_format too often and was ended: say in the prompt that it is to be JSON"
+#define CHAT_FORMAT_UNMET                                                 \
+	"the answer left its response_format or its tools too often and " \
+	"was ended: say in the prompt what it is to be"
 #define CHAT_FORMAT_UNMET_CODE "response_format_unmet"
 #define CHAT_POOL_FULL \
 	"the elastic session pool cannot hold this prompt and max_tokens even alone: ask fewer max_tokens"
@@ -148,8 +153,9 @@ struct chat_request {
 		messages_end; /* the messages array, a span of the body */
 	size_t tools_begin,
 		tools_end; /* the tools array to render, a span of the body (equal: none) */
-	uint32_t schema_begin,
-		schema_count; /* the schema a JSON answer is to fit, a span of the body; 0: any object */
+	/* A span of the body. answers_json: the schema the answer is to fit, 0 for any object; holds_calls: the name
+	 * of the one function to call, a JSON string, 0 for any of the tools */
+	uint32_t fit_begin, fit_count;
 	uint64_t seed;
 	uint32_t max_tokens;
 	uint32_t top_k, thinking_budget, thinking_adaptive_share;
@@ -171,9 +177,17 @@ struct chat_request {
 	bool tools_declared; /* nonempty tools, including when tool_choice is none */
 	bool is_calls_reference; /* tool calls by v0.0.5-alpha's reference rule alone, not tolerantly */
 	bool answers_json; /* response_format json_object or json_schema */
+	bool holds_calls; /* the answer's calls are held to the tools (chat_calls_held) */
+	bool requires_call,
+		is_single_call; /* tool_choice; not parallel_tool_calls */
 	/* What the request is read, rendered and answered by: the defaults' */
 	const struct model_prompt_format *format;
 };
+
+struct json_calls;
+/* What holds_calls holds an answer to, as json_constraint_create_calls takes it: spans of body, the format's markup. */
+void chat_calls_held(const struct chat_request *request, const char *body,
+		     struct json_calls *calls_out);
 
 /* Why a request is refused: its status, a message for people (NULL: the status's own), the API's code or NULL, and the
  * member blamed as a span of the body, its key's quotes included (begin == end: none). */

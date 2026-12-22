@@ -707,6 +707,9 @@ MUST_CHECK static result_status group_slot_run(struct step_driver *driver,
 	status = THEN(step_companions_enqueue(driver, program, slot->run_graphs,
 					      slot->rows, slot->row_count,
 					      slot->block));
+	status = THEN(step_pool_host_queue(
+		driver, slot->rows, slot->row_count,
+		STEP_POOL_EVERY_CARD)); /* behind the flight, in its card waits */
 	/* Even a failed submit may have left peer readers queued. Attempt every card's completion proof. */
 	for (uint32_t card = 0; card < program->card_count; card++) {
 		const result_status waited = card_wait(driver, card);
@@ -745,8 +748,13 @@ static void *group_worker(void *argument)
 			     segment < slot->segment_count; segment++) {
 				const uint32_t card =
 					slot->program->segments[segment].card;
-				pipeline->live_visits[card] += segment == 0 ||
-					slot->program->segments[segment - 1u].card != card ? 1u : 0u;
+				pipeline->live_visits[card] +=
+					segment == 0 || slot->program->segments[segment -
+										1u]
+									.card !=
+								card ?
+						1u :
+						0u;
 				pipeline->live_steps[card] +=
 					(visited & (1u << card)) == 0 ? 1u : 0u;
 				visited |= 1u << card;
@@ -795,6 +803,10 @@ MUST_CHECK static result_status overlap_slot_run(struct step_driver *driver,
 				driver, program, slot->run_graphs, slot->rows,
 				slot->row_count, slot->block,
 				driver->pipeline->prefix_segments));
+	/* the host copy of this side's cards behind its half (a rewind's too); the other side's are that side's own */
+	status = THEN(
+		step_pool_host_queue(driver, slot->rows, slot->row_count,
+				     (1u << card_end) - (1u << first_card)));
 	/* A refused enqueue may already have submitted peer-waiting work. Drain every card owned by this worker. */
 	for (uint32_t card = first_card; card < card_end; card++) {
 		const result_status waited = card_wait(driver, card);
@@ -1472,8 +1484,9 @@ result_status step_submit(struct step_driver *driver,
 					slot->row_ids, row_count));
 	/* the coordinator of TP flights (group_slot_run) puts the n-gram rows up as gathered here, behind the step in
 	 * flight: a chunk's gathers (about 17 ms at 2,048 rows) leave the cards' path between steps */
-	for (uint32_t card = 0; status == OK && driver->companion_segments != NULL &&
-				card < slot->program->card_count;
+	for (uint32_t card = 0;
+	     status == OK && driver->companion_segments != NULL &&
+	     card < slot->program->card_count;
 	     card++)
 		status = THEN(step_card_gather(driver, slot->engram_step,
 					       slot->block, slot->row_ids,

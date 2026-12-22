@@ -93,6 +93,8 @@
 #define CONE_FRONT_ROWS 103u                            /* the cone's prompt's front rows: the prompt even */
 #define CONE_PROMPT (CONE_WHOLE_ROWS + CONE_FRONT_ROWS)
 #define CONE_CONTEXT 8192u
+#define CONE_BEGINNING 64u /* of its front rows, run first */
+#define COLD_AND_BEGUN 2u
 #define CONE_REPLACED 16u /* a prompt shorter than the slot's last */
 #define CONE_REPLACED_BOUNDARY \
 	12u /* where a loaded session of it says its decoder begins */
@@ -1109,6 +1111,93 @@ static void test_cone(void)
     (void)close(descriptor);
     test_serving_close();
     test_serving_set_cone(0);
+}
+
+/* A beginning (whole_prompt_count): the first tokens of a prompt run as front rows alone, as in the prompt's cold run,
+ * and the prompt goes on from them: the same rows of each kind, the same state, tokens and decoder boundary as cold.
+ * Refused: rows past the front, a kept prefix, an answer, a prompt past the context. */
+static void test_cone_beginning(void)
+{
+	static struct generation_event events[MOST_EVENTS];
+	static unsigned char cold[CONE_PROMPT];
+	struct inference_engine *engine = NULL;
+	struct session_state state = { 0 };
+	uint64_t rows[COLD_AND_BEGUN], fronts[COLD_AND_BEGUN];
+	context_text = "a prompt's beginning";
+	for (uint32_t begun = 0; begun < COLD_AND_BEGUN; begun++) {
+		test_serving_set_cone(CONE);
+		expect(test_serving_open(CONE_CONTEXT, scripts,
+					 sizeof(scripts) / sizeof(scripts[0]),
+					 &engine) == STATUS_OK,
+		       "the engine opens with a cone");
+		if (engine == NULL)
+			break;
+		struct generation_command_record command =
+			command_of(CONE_BEGINNING, 0, 0);
+		command.new_token_ids = cone_prompt;
+		command.whole_prompt_count = CONE_PROMPT;
+		enum {
+			PAST_THE_FRONT,
+			WITH_AN_ANSWER,
+			PAST_THE_CONTEXT,
+			WITHOUT_A_FRONT,
+			WRONG_BEGINNINGS
+		};
+		struct generation_command_record wrong[WRONG_BEGINNINGS] = {
+			command, command, command, command
+		};
+		wrong[PAST_THE_FRONT].new_token_count =
+			CONE_FRONT_ROWS + 1u; /* even */
+		wrong[WITH_AN_ANSWER].generated_token_limit = 1;
+		wrong[PAST_THE_CONTEXT].whole_prompt_count = CONE_CONTEXT + 1u;
+		wrong[WITHOUT_A_FRONT].whole_prompt_count = CONE_BEGINNING;
+		for (uint32_t index = 0; index < WRONG_BEGINNINGS; index++)
+			expect(engine_submit(engine, &wrong[index]) ==
+				       STATUS_INVALID_ARGUMENT,
+			       "a beginning that is none of the prompt's front");
+		if (begun != 0) {
+			expect(engine_submit(engine, &command) == STATUS_OK &&
+				       events_until_final(engine, events) ==
+					       1u &&
+				       events[0].event_kind ==
+					       GENERATION_EVENT_FINISHED_AT_LIMIT &&
+				       events[0].session_token_count ==
+					       CONE_BEGINNING &&
+				       test_serving_front_rows_seen() ==
+					       CONE_BEGINNING,
+			       "the beginning's rows are front rows alone");
+			command.kept_token_count = CONE_BEGINNING;
+			expect(engine_submit(engine, &command) ==
+				       STATUS_INVALID_ARGUMENT,
+			       "a beginning keeps nothing");
+		}
+		command = command_of(CONE_PROMPT, TWO, 0);
+		command.kept_token_count = begun != 0 ? CONE_BEGINNING : 0;
+		command.new_token_count -= command.kept_token_count;
+		command.new_token_ids = cone_prompt + command.kept_token_count;
+		expect(engine_submit(engine, &command) == STATUS_OK &&
+			       events_until_final(engine, events) ==
+				       EVENTS_OF_THE_SCRIPT - 1u &&
+			       events[FIRST_EVENT].token_id == FIRST_TOKEN &&
+			       events[SECOND_EVENT].token_id == SECOND_TOKEN &&
+			       engine_session_state(engine, 0, &state) ==
+				       STATUS_OK &&
+			       state.decoder_from ==
+				       CONE_FRONT_ROWS + CONE - 1u,
+		       "the prompt's tokens and its decoder boundary");
+		rows[begun] = test_serving_rows_seen();
+		fronts[begun] = test_serving_front_rows_seen();
+		if (begun == 0)
+			memcpy(cold, test_serving_state(), sizeof(cold));
+		else
+			expect(memcmp(cold, test_serving_state(),
+				      sizeof(cold)) == 0 &&
+				       rows[begun] == rows[0] &&
+				       fronts[begun] == fronts[0],
+			       "the state and the rows are the cold run's");
+		test_serving_close();
+	}
+	test_serving_set_cone(0);
 }
 
 /* Whether the command's prompt from kept on ends with the slot's decoder boundary there, and its next turn, of one
@@ -3658,7 +3747,8 @@ static void test_burst_rounds(void)
  * sampled, with every draft right and with each of the block's drafts wrong in turn. The events are those of plain
  * decoding, every token a round's own draw or an accepted draft, and only more than one step a round flies more steps
  * than rounds. A command cancelled between a round's steps leaves nothing behind for the next one of its slot. Two
- * sessions, whose rounds take up to two steps each, keep their events too. */
+ * sessions, whose rounds are one step each while both are live and cut again once one is left, keep their events
+ * too. */
 static void test_round_steps(void)
 {
 	static struct generation_event reference[SESSIONS][MOST_EVENTS],
@@ -4374,6 +4464,7 @@ static void run_engine_cases(bool metrics_enabled)
     test_iteration_session_drain();
     test_sessions();
     test_cone();
+    test_cone_beginning();
     test_cone_replaced();
     test_lookup_drafter();
     test_speculative_rounds();

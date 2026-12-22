@@ -134,7 +134,7 @@ static bool plan_lay_out(struct test_linear_card *card,
 			 const struct ds41f_attention_core_description *description)
 {
     static int32_t far_selection[SELECTED];
-    const struct step_block block = { STEP_SEQUENCE, plan->step_rows, 0 };
+    const struct step_block block = { STEP_SEQUENCE, plan->step_row_first + plan->step_rows, 0 };
     const uint16_t largest = FP16_LARGEST;
     bool laid = test_linear_card_put(card, description->step, 0, &block,
 				     sizeof(block)) &&
@@ -151,6 +151,12 @@ static bool plan_lay_out(struct test_linear_card *card,
     for (uint32_t place = 0; place < SELECTED; place++) {
         far_selection[place] = DS41F_TEST_ATTENTION_FAR_ENTRY;
     }
+    for (uint32_t row = 0; laid && row < plan->step_row_first; row++) {
+        laid = test_linear_card_put(card, description->step,
+                                    STEP_BLOCK_BYTES_VALUE + (uint64_t)row * STEP_ROW_BYTES_VALUE,
+                                    &data->step_rows[plan->source_rows[plan->program_rows - 1u]],
+                                    sizeof(struct step_row_record));
+    }
     for (uint32_t row = 0; laid && row < plan->program_rows; row++) {
         const uint32_t source = plan->source_rows[row];
 	struct step_row_record step_row = data->step_rows[source];
@@ -159,7 +165,8 @@ static bool plan_lay_out(struct test_linear_card *card,
             plan->window_one_later && (uint32_t)step_row.position + 1u < data->context_token_limit ? 1 : 0;
 	laid = test_linear_card_put(card, description->step,
 				    STEP_BLOCK_BYTES_VALUE +
-					    (uint64_t)row *
+					    (uint64_t)(plan->step_row_first +
+						       row) *
 						    STEP_ROW_BYTES_VALUE,
 				    &step_row, sizeof(step_row)) &&
 	       test_linear_card_put(card, description->queries,
@@ -209,7 +216,7 @@ bool ds41f_test_attention_plan_run(struct test_linear_card *card,
                         (uint32_t)order);
     test_linear_card_clear(card);
     description.step = test_linear_card_work(
-	    card, STEP_BLOCK_BYTES_VALUE + rows * STEP_ROW_BYTES_VALUE);
+	    card, STEP_BLOCK_BYTES_VALUE + (plan->step_row_first + rows) * STEP_ROW_BYTES_VALUE);
     description.queries =
 	    test_linear_card_work(card, rows * DS41F_HEADS_ROW_BYTES);
     description.ring = test_linear_card_work(
@@ -232,6 +239,7 @@ bool ds41f_test_attention_plan_run(struct test_linear_card *card,
 	    test_linear_card_work(card, rows * DS41F_ATTENTION_CORE_SCORES_ROW_BYTES);
     description.sinks = test_linear_card_weights(card, sizeof(data->sinks));
     description.row_count = plan->program_rows;
+    description.step_row_first = plan->step_row_first;
     description.session_capacity = data->session_count;
     description.context_token_limit = data->context_token_limit;
     description.pool_ratio = data->pool_ratio;

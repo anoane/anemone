@@ -609,6 +609,10 @@ result_status ds41f_tp_program_prepare(
 					DS41F_EXL3_ATTENTION_EXTRA_LAUNCHES *
 					slabs;
 		}
+		if (description->images)
+			launch_capacity[card] +=
+				layers * DS41F_VISION_LAYER_LAUNCHES +
+				1u; /* the image rows over the rank's embedding */
 		if (card == canonical->result_card &&
 		    canonical->limits.draft_positions != 0)
 			launch_capacity[card] +=
@@ -752,6 +756,7 @@ result_status ds41f_tp_program_prepare(
 		.half_view_first = halves ? slabs + 1u : 0u,
 		.half_rows = halves ? half_rows : 0u,
 		.tensor_slices = description->slice_count,
+		.vision_active = description->images,
 		.head_stream_kernel = BACKEND_NO_KERNEL
 	};
 	made->program.kind = kind;

@@ -9,9 +9,10 @@
  *     without kernel_prepare is refused. Every module of ds41f_hyper_connection the program carries, one for each
  *     architecture, holds the four names as symbols. On a card of the host-memory backend of each class the four are
  *     prepared, and launch_run takes every launch prepared from an accepted description.
- *   - The three prepare functions, a site in both forms: an accepted description, its launches checked by hand
- *     (kernel, grid, block, the record's every offset); every rule of ds41f_hyper_connection.h broken once, each range
- *     of a description shrunk, moved off the alignment, out of the arena and onto another: refused with one error line
+ *   - The three prepare functions, a site in both forms and the embedding by codes too: an accepted description, its
+ *     launches checked by hand (kernel, grid, block, the record's every offset; by codes, bfloat16 rows' bytes
+ *     refused); every rule of ds41f_hyper_connection.h broken once, each range of a description shrunk, moved off the
+ *     alignment, out of the arena and onto another: refused with one error line
  *     that holds the rule's words, the launches untouched; a kernel it does not launch may be missing. Of a chunk's
  *     rows (STEP_WIDE_MOST_ROWS, a wide step's) a site and the embedding are accepted, every launch over the
  *     rows; one more row is refused. The final collapse takes a step's rows (LINEAR_MAXIMUM_ROWS), not one
@@ -495,6 +496,22 @@ static void test_accepted(void)
     expect_launch(launches, made_up_kernels.embed, DS41F_HYPER_PIECES,
 		  DS41F_HYPER_PIECE_THREADS, &embed_record, sizeof(embed_record),
 		  "its launch");
+    /* by codes: int8 rows and a scale a row, exactly; bfloat16 rows' bytes refused */
+    context_text = "the embedding by codes";
+    struct ds41f_hyper_embed_description codes = embed;
+    codes.embedding_codes = true;
+    expect(ds41f_hyper_embed_prepare(&codes, ARENA_BYTES, &made_up_kernels,
+				     launches) == STATUS_INVALID_ARGUMENT,
+	   "bfloat16 rows' bytes refused");
+    codes.embedding.byte_count = VOCABULARY * (DS41F_HIDDEN + sizeof(float));
+    expect(ds41f_hyper_embed_prepare(&codes, ARENA_BYTES, &made_up_kernels,
+				     launches) == STATUS_OK,
+	   "accepted");
+    struct ds41f_hyper_embed_arguments codes_record = embed_record;
+    codes_record.embedding_codes = 1;
+    expect_launch(launches, made_up_kernels.embed, DS41F_HYPER_PIECES,
+		  DS41F_HYPER_PIECE_THREADS, &codes_record,
+		  sizeof(codes_record), "its launch");
     context_text = "the final collapse";
     const struct ds41f_hyper_final_description final = final_of(ROWS);
     expect(ds41f_hyper_final_prepare(&final, ARENA_BYTES, &made_up_kernels,

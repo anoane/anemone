@@ -35,6 +35,24 @@ static bool program_views_match(const struct execution_program *image,
 	return true;
 }
 
+/* The same segments on the same cards, in the same parts: the groups of a TP split are the text program's */
+static bool program_segments_match(const struct execution_program *image,
+				   const struct execution_program *text)
+{
+	bool match = image->segment_count == text->segment_count &&
+		     image->front_segment_count == text->front_segment_count &&
+		     image->draft_segment_first == text->draft_segment_first;
+	for (uint32_t segment = 0; match && segment < text->segment_count;
+	     segment++)
+		match = image->segments[segment].card ==
+				text->segments[segment].card &&
+			image->segments[segment].stage ==
+				text->segments[segment].stage &&
+			image->segments[segment].layer ==
+				text->segments[segment].layer;
+	return match;
+}
+
 result_status
 step_image_programs_attach(struct step_driver *driver,
 			   const struct execution_program *const *programs,
@@ -49,8 +67,6 @@ step_image_programs_attach(struct step_driver *driver,
 	if (driver->failure != STATUS_OK) {
 		return driver->failure;
 	}
-	if (driver->companion_segments != NULL)
-		return STATUS_UNSUPPORTED;
 	bool unsupported = false;
 	for (uint32_t index = 0; index < program_count; index++) {
 		const struct execution_program *const image = programs[index];
@@ -62,7 +78,9 @@ step_image_programs_attach(struct step_driver *driver,
 		if (problem != NULL || image->row_count != text->row_count ||
 		    image->kind != text->kind ||
 		    image->cone_rows != text->cone_rows ||
-		    !program_views_match(image, text)) {
+		    !program_views_match(image, text) ||
+		    (driver->companion_segments != NULL &&
+		     !program_segments_match(image, text))) {
 			LOG_ERROR(
 				"image step programs: incompatible base and image program metadata");
 			return unsupported ? STATUS_UNSUPPORTED :

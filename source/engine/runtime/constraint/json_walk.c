@@ -4,7 +4,8 @@
  * state: what comes next, and the arrays and objects open around it. One byte takes a place to one other or to none;
  * only the first byte of a value under anyOf leads to several, one an alternative. A number, or a text of enum that is
  * the beginning of another, ends at the byte behind it. Nothing here enters what it cannot end: a comma comes only
- * where another item or key may, and a value only where its least nesting still fits.
+ * where another item or key may, and a value only where its least nesting still fits. A block of calls is walked the
+ * same way: a call is an object whose braces, colons and commas a model's markup spells.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,7 @@
 #include "common/hooks.h"
 #include "common/utf8.h"
 #include "engine/runtime/constraint/json_constraint_internal.h"
+#include "models/model_prompt.h"
 
 #define FIRST_PRINTED 0x20u /* bytes below stand in no JSON string */
 #define LOWER_CASE_BIT 0x20u /* of an ASCII letter */
@@ -38,7 +40,14 @@ enum place_state {
 	PLACE_STRING,
 	PLACE_NUMBER,
 	PLACE_TEXT, /* count bytes taken of text_count texts from first_text on */
-	PLACE_BEHIND /* a value ended: the array or object around it goes on, or at depth 0 the answer is whole */
+	PLACE_BEHIND, /* a value ended: the array or object around it goes on, or at depth 0 the answer is whole */
+	/* of a block of calls, a call open as an object */
+	PLACE_MARK, /* in the markup's text inner, or other while both begin so: count bytes taken */
+	PLACE_GAP, /* white space, then inner or other */
+	PLACE_NAME, /* a tool's: count bytes taken of text_count texts from first_text on */
+	PLACE_PLAIN, /* text as it is: count bytes of what ends it taken, unit of the marker's */
+	PLACE_LISTED, /* the same, one of text_count texts, its quote counted */
+	PLACE_CALLED /* the calls are whole */
 };
 
 enum string_state {
@@ -65,7 +74,7 @@ struct open_value {
 	uint32_t part;
 	uint32_t count; /* items begun */
 	uint64_t used[PROPERTY_WORDS]; /* properties given */
-	bool is_object;
+	bool is_object, is_call;
 };
 
 struct place_head {
@@ -76,6 +85,9 @@ struct place_head {
 	uint32_t inner; /* enum string_state or number_state */
 	uint32_t pending, low, high, unit, is_second;
 	uint32_t is_other_key; /* the key may still be none of properties' */
+	uint32_t other; /* enum model_call_text; MODEL_CALL_TEXTS: none */
+	uint32_t has_call; /* outside the calls: one lies before */
+	uint32_t marker; /* in text as it is, or a call's JSON string or key: the marker read so far (marker_taken) */
 };
 
 struct place {
@@ -403,6 +415,47 @@ static bool string_byte_taken(struct place *place, uint32_t byte)
 	}
 }
 
+/* Whether a markup's text may begin at the place; part: of the value it opens. */
+static bool mark_fits(const struct json_constraint *constraint,
+		      const struct place *place, uint32_t text, uint32_t part)
+{
+	const struct schema_part *const value = &constraint->parts[part];
+	switch (text) {
+	case MODEL_CALL_TEXTS:
+		return false;
+	case MODEL_CALL_BEGIN:
+		return place->head.has_call == 0 || !constraint->is_single;
+	case MODEL_CALLS_END:
+		return place->head.has_call != 0;
+	case MODEL_PARAMETER_BEGIN:
+		return key_fits(constraint, place);
+	case MODEL_CALL_END:
+		return object_may_end(constraint, place);
+	case MODEL_STRING_OPENED:
+		return value->takes_text || value->lists_names;
+	case MODEL_VALUE_OPENED: /* what is no string alone */
+		return value->choice_count != 0 ||
+		       (value->has_values ? !value->lists_names :
+					    value->types != SCHEMA_STRING);
+	default:
+		return true;
+	}
+}
+
+/* The place at the first byte of text, or of other: those of the two that may begin here; false: neither. */
+static bool mark_begun(const struct json_constraint *constraint,
+		       struct place *place, uint32_t text, uint32_t other,
+		       uint32_t part)
+{
+	const bool fits = mark_fits(constraint, place, text, part),
+		   other_fits = mark_fits(constraint, place, other, part);
+	place_set(place, PLACE_MARK);
+	place->head.part = part;
+	place->head.inner = fits ? text : other;
+	place->head.other = fits && other_fits ? other : MODEL_CALL_TEXTS;
+	return fits || other_fits;
+}
+
 /* A key is read as a name of properties as long as one begins so, and as another key as long as it has no escape: at
  * its end the name wins, so a name given twice in two spellings is not let through. */
 static bool key_byte_taken(const struct json_constraint *constraint,
@@ -432,6 +485,9 @@ static bool key_byte_taken(const struct json_constraint *constraint,
 		       has_free_property(constraint, place, head->first_text,
 					 head->text_count);
 	}
+	if (open->is_call)
+		return mark_begun(constraint, place, MODEL_STRING_OPENED,
+				  MODEL_VALUE_OPENED, value);
 	place_set(place, PLACE_COLON);
 	head->part = value;
 	return true;
@@ -488,6 +544,210 @@ static bool number_byte_taken(const struct json_constraint *constraint,
 	return false;
 }
 
+static void gap_begun(struct place *place, uint32_t text, uint32_t other)
+{
+	place_set(place, PLACE_GAP);
+	place->head.inner = text;
+	place->head.other = other;
+}
+
+/* What comes behind a whole text of the markup. */
+static bool mark_ended(const struct json_constraint *constraint,
+		       struct place *place, uint32_t text)
+{
+	struct place_head *const head = &place->head;
+	const uint32_t part = head->part;
+	const struct schema_part *const value = &constraint->parts[part];
+	switch (text) {
+	case MODEL_CALLS_BEGIN:
+		gap_begun(place, MODEL_CALL_BEGIN, MODEL_CALL_TEXTS);
+		return true;
+	case MODEL_CALL_BEGIN:
+		place_set(place, PLACE_NAME);
+		head->count = 1u; /* its quote */
+		head->first_text = constraint->first_call;
+		head->text_count = constraint->call_count;
+		return true;
+	case MODEL_CALL_OPENED:
+		if (!value_opened(constraint, place, part, true))
+			return false;
+		place->open[head->depth - 1u].is_call = true;
+		gap_begun(place, MODEL_PARAMETER_BEGIN, MODEL_CALL_END);
+		return true;
+	case MODEL_PARAMETER_BEGIN:
+		return key_begun(constraint, place);
+	case MODEL_STRING_OPENED:
+		place_set(place,
+			  value->takes_text ? PLACE_PLAIN : PLACE_LISTED);
+		if (!value->takes_text) {
+			head->count = 1u;
+			head->first_text = value->first_value;
+			head->text_count = value->value_count;
+		}
+		return true;
+	case MODEL_VALUE_OPENED:
+		place_set(place, PLACE_VALUE);
+		head->part = part;
+		return part_fits(constraint, part, head->depth);
+	case MODEL_PARAMETER_END:
+		gap_begun(place, MODEL_PARAMETER_BEGIN, MODEL_CALL_END);
+		return true;
+	case MODEL_CALL_END:
+		value_closed(place);
+		gap_begun(place, MODEL_CALL_BEGIN, MODEL_CALLS_END);
+		head->has_call = 1u;
+		return true;
+	default:
+		place_set(place, PLACE_CALLED);
+		return true;
+	}
+}
+
+static bool mark_byte_taken(const struct json_constraint *constraint,
+			    struct place *place, uint32_t byte)
+{
+	struct place_head *const head = &place->head;
+	const char *const *const texts = constraint->markup->texts;
+	const bool is_other = head->other != MODEL_CALL_TEXTS &&
+			      (unsigned char)texts[head->other][head->count] ==
+				      byte;
+	if ((unsigned char)texts[head->inner][head->count] != byte) {
+		if (!is_other)
+			return false;
+		head->inner = head->other;
+	}
+	if (!is_other || head->inner == head->other)
+		head->other = MODEL_CALL_TEXTS;
+	head->count++;
+	return texts[head->inner][head->count] != '\0' ||
+	       mark_ended(constraint, place, head->inner);
+}
+
+/* How much of text its bytes so far, the first count of it, and one more end with. */
+static uint32_t text_matched(const char *text, uint32_t count, uint32_t byte)
+{
+	uint32_t length = count + 1u;
+	while (length != 0 &&
+	       ((unsigned char)text[length - 1u] != byte ||
+		memcmp(text, text + count + 1u - length, length - 1u) != 0))
+		length--;
+	return length;
+}
+
+/* Whether byte ends a spelling of the markup's marker that the format's reader takes (its marker_read), or the marker
+ * as it is; state: what of one was read before. */
+static bool marker_taken(const struct model_call_markup *markup,
+			 uint32_t *state, uint32_t byte)
+{
+	const size_t marker_bytes = strlen(markup->marker);
+	*state = markup->marker_read != NULL ?
+			 markup->marker_read(*state, byte) :
+			 text_matched(markup->marker, *state, byte);
+	const bool is_whole = markup->marker_read != NULL ?
+				      *state == MODEL_MARKER_WHOLE :
+				      *state == marker_bytes;
+	*state = is_whole ? 0 : *state;
+	return is_whole;
+}
+
+/* A byte of text as it is, UTF-8: a parameter's string, or outside the calls what comes before them. It ends with the
+ * first whole MODEL_PARAMETER_END, or MODEL_CALLS_BEGIN with its line feeds (alone when the calls are read as the
+ * reference reads them) or without; no spelling of the marker stands in it. */
+static bool text_byte_taken(const struct json_constraint *constraint,
+			    struct place *place, uint32_t byte)
+{
+	struct place_head *const head = &place->head;
+	const uint32_t text = head->depth == 0 ? MODEL_CALLS_BEGIN :
+						 MODEL_PARAMETER_END;
+	const char *const whole = constraint->markup->texts[text],
+			  *const end = whole + (constraint->is_reference ?
+							0 :
+							strspn(whole, "\n")),
+			  *const marker = constraint->markup->marker;
+	const size_t marked =
+		(size_t)(strstr(end, marker) - end) + strlen(marker);
+	const uint32_t before = head->count;
+	head->count = text_matched(end, before, byte);
+	if (marker_taken(constraint->markup, &head->marker, byte) &&
+	    head->count != marked)
+		return false;
+	if (before >= marked && head->count != before + 1u)
+		return false;
+	if (end[head->count] == '\0')
+		return mark_ended(constraint, place, text);
+	return (head->inner == STRING_PLAIN && is_space(byte)) ||
+	       plain_byte_taken(head, byte);
+}
+
+static void place_copy(struct place *to, const struct place *from)
+{
+	to->head = from->head;
+	memcpy(to->open, from->open, from->head.depth * sizeof(from->open[0]));
+}
+
+/* A value listed ends at the place: the first byte of the parameter's end. */
+static bool listed_ended(const struct json_constraint *constraint,
+			 struct place *place, uint32_t byte)
+{
+	return mark_begun(constraint, place, MODEL_PARAMETER_END,
+			  MODEL_CALL_TEXTS, SCHEMA_ANY) &&
+	       mark_byte_taken(constraint, place, byte);
+}
+
+/* A byte of one of the values listed, or the first behind a whole one, at a place of its own: a value may be another
+ * and the end's first byte ("List" and "List<int>"), and the next bytes tell which. A whole value is found among the
+ * range's texts, in order, by its closing quote. */
+static bool listed_byte_taken(struct json_walk *walk, struct place *place,
+			      uint32_t byte)
+{
+	const struct json_constraint *const constraint = walk->constraint;
+	struct place_head *const head = &place->head;
+	const uint32_t whole = text_from(constraint, head->first_text,
+					 head->text_count, head->count, '"'),
+		       end = head->first_text + head->text_count;
+	const bool is_whole =
+		whole < end &&
+		constraint->bytes[constraint->texts[whole].first_byte +
+				  head->count] == '"';
+	const bool has_room = walk->place_count <= JSON_CONSTRAINT_MOST_PLACES;
+	if (is_whole && has_room) {
+		struct place *const ended = &walk->places[walk->place_count];
+		place_copy(ended, place);
+		walk->place_count +=
+			listed_ended(constraint, ended, byte) ? 1u : 0u;
+	}
+	if (byte != '"' && range_narrowed(constraint, head, byte))
+		return true;
+	return is_whole && !has_room && listed_ended(constraint, place, byte);
+}
+
+/* One byte at a place of a block of calls that no JSON value holds. */
+static bool call_byte_taken(const struct json_constraint *constraint,
+			    struct place *place, uint32_t byte)
+{
+	struct place_head *const head = &place->head;
+	switch (head->state) {
+	case PLACE_MARK:
+		return mark_byte_taken(constraint, place, byte);
+	case PLACE_GAP:
+		if (is_space(byte))
+			return head->count++ < JSON_CONSTRAINT_MOST_SPACES;
+		return mark_begun(constraint, place, head->inner, head->other,
+				  SCHEMA_ANY) &&
+		       mark_byte_taken(constraint, place, byte);
+	case PLACE_NAME:
+		return range_narrowed(constraint, head, byte) &&
+		       (!range_has_whole_text(constraint, head) ||
+			mark_begun(constraint, place, MODEL_CALL_OPENED,
+				   MODEL_CALL_TEXTS,
+				   constraint->texts[head->first_text].part));
+	case PLACE_PLAIN:
+		return text_byte_taken(constraint, place, byte);
+	default: /* PLACE_LISTED: byte_taken's */
+		return false;
+	}
+}
+
 /* The byte behind a value: white space, or what the array or object around it goes on or ends with. */
 static bool byte_behind_taken(const struct json_constraint *constraint,
 			      struct place *place, uint32_t byte)
@@ -496,6 +756,10 @@ static bool byte_behind_taken(const struct json_constraint *constraint,
 		return false;
 	struct open_value *const open = &place->open[place->head.depth - 1u];
 	const struct schema_part *const part = &constraint->parts[open->part];
+	if (open->is_call)
+		return mark_begun(constraint, place, MODEL_PARAMETER_END,
+				  MODEL_CALL_TEXTS, SCHEMA_ANY) &&
+		       mark_byte_taken(constraint, place, byte);
 	if (byte == (open->is_object ? '}' : ']')) {
 		const bool may_end = open->is_object ?
 					     object_may_end(constraint, place) :
@@ -537,6 +801,14 @@ static bool place_byte_taken(const struct json_constraint *constraint,
 			return false;
 		place_set(place, PLACE_BEHIND);
 	}
+	if (head->state >= PLACE_MARK)
+		return call_byte_taken(constraint, place, byte);
+	/* in a call no spelling of the marker stands in a JSON string or a key either: a reader ends the parameter
+	 * there */
+	if ((head->state == PLACE_STRING || head->state == PLACE_KEY) &&
+	    constraint->markup != NULL &&
+	    marker_taken(constraint->markup, &head->marker, byte))
+		return false;
 	if (head->state == PLACE_STRING)
 		return string_byte_taken(place, byte);
 	if (head->state == PLACE_KEY)
@@ -564,12 +836,6 @@ static bool place_byte_taken(const struct json_constraint *constraint,
 	default:
 		return byte_behind_taken(constraint, place, byte);
 	}
-}
-
-static void place_copy(struct place *to, const struct place *from)
-{
-	to->head = from->head;
-	memcpy(to->open, from->open, from->head.depth * sizeof(from->open[0]));
 }
 
 /* Alternatives differ in the innermost values first. */
@@ -657,6 +923,8 @@ static bool byte_taken(struct json_walk *walk, struct place *place,
 		if (constraint->parts[open->part].most_items == 0)
 			return false;
 		open->count = 1u;
+	} else if (state == PLACE_LISTED) {
+		return listed_byte_taken(walk, place, byte);
 	} else if (state != PLACE_VALUE || is_space(byte)) {
 		if (state == PLACE_FIRST_ITEM && byte == ']' &&
 		    constraint->parts[place->open[place->head.depth - 1u].part]
@@ -714,6 +982,9 @@ bool json_walk_is_complete(const struct json_walk *walk)
 		const struct place_head *const head = &walk->places[index].head;
 		if (head->depth == 0 &&
 		    (head->state == PLACE_BEHIND ||
+		     head->state == PLACE_CALLED ||
+		     (head->state == PLACE_PLAIN &&
+		      head->inner == STRING_PLAIN) ||
 		     (head->state == PLACE_NUMBER && number_is_whole(head)) ||
 		     (head->state == PLACE_TEXT &&
 		      range_has_whole_text(walk->constraint, head))))
@@ -728,6 +999,15 @@ void json_walk_restart(struct json_walk *walk)
 	walk->places[0].head =
 		(struct place_head){ .state = PLACE_VALUE,
 				     .part = walk->constraint->root };
+	if (walk->constraint->markup != NULL)
+		walk->places[0].head = (struct place_head){
+			.state = walk->constraint->is_optional ? PLACE_PLAIN :
+								 PLACE_MARK,
+			.inner = walk->constraint->is_optional ?
+					 STRING_PLAIN :
+					 MODEL_CALLS_BEGIN,
+			.other = MODEL_CALL_TEXTS
+		};
 }
 
 struct json_walk *json_walk_create(const struct json_constraint *constraint)

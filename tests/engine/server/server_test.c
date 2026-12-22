@@ -149,6 +149,27 @@
 #define POOL_LONG_LETTERS \
 	450u /* a prompt past the budget, inside the context */
 #define POOL_SNAPSHOT_TOKENS 64u /* worth a save, and a load */
+#define SHARING_CONTEXT 8192u
+#define SHARING_CONE 2u
+#define SHARING_SLOTS 3u
+#define SHARING_RESPONSE_CAPACITY 16384u
+#define SHARING_PROMPTS 6u /* sent together */
+#define SHARING_ALONE      \
+	(SHARING_PROMPTS + \
+	 2u) /* and one of another beginning, and a later one */
+#define SHARING_MOST_WHOLE \
+	2u /* the first, which knows of no other, and the one that shares */
+#define SHARING_CHARACTERS 1200u /* what they begin with */
+#define SHARING_OWN_CHARACTERS \
+	4200u /* more than a cone and its margin, whose rows no prompt shares */
+#define SHARING_LEAST_TOKENS 512u
+#define SHARING_ANSWER_TOKENS 24u
+#define SHARING_STEP_NANOSECONDS 200000ull
+#define SHARING_LETTERS 23u /* of the beginning, over and over */
+#define SHARING_SECOND_FROM \
+	1u /* a second beginning's first letter, after the first's: no token in common at its start */
+#define SHARING_BEGINNINGS 2u /* two beginnings, each run once */
+#define SHARING_OWNER_PROMPTS 4u /* three of one user, one of another */
 enum live_print_mode {
 	LIVE_PRINT_OFF,
 	LIVE_PRINT_JSON,
@@ -3370,6 +3391,157 @@ static void test_snapshot_fifo_selection(void)
 	free(server);
 }
 
+#define QUEUE_MOST_TOKENS 4400u
+/* --queue_overtakes: where a request joins its user's waiting ones, by the tokens it has to read. */
+static void test_queue_overtakes(void)
+{
+	/* Long, Middle, Short, Tiny, Held by the slot; Bob's, the others are alice's */
+	static const char names[] = "LMSTHB";
+	enum { HELD = 4, JOINED = sizeof(names) - 1 };
+	static const uint32_t lengths[JOINED] = {
+		4000, 1900, 1000, 400, QUEUE_MOST_TOKENS, 10
+	};
+	static uint32_t tokens[JOINED][QUEUE_MOST_TOKENS],
+		held[QUEUE_MOST_TOKENS];
+	struct http_server *const server = calloc(1, sizeof(*server));
+	context_text = "the queue: shorter requests pass longer ones";
+	expect(server != NULL, "queue records allocate");
+	if (server == NULL)
+		return;
+	server->description.session_slot_count = 1;
+	server->description.context_token_limit = QUEUE_MOST_TOKENS;
+	server->model = test_engine_model_numbers;
+	expect(server_tables(server) == STATUS_OK, "the run's tables");
+	for (uint32_t index = 0; index < JOINED; index++) {
+		struct connection *const own = &server->connections[index];
+		for (uint32_t token = 0; token < lengths[index]; token++)
+			tokens[index][token] = index + 1u;
+		own->token_ids = tokens[index];
+		own->token_count = lengths[index];
+		(void)snprintf(own->live.user, SERVER_USER_BYTES, "%s",
+			       names[index] == 'B' ? "bob" : "alice");
+	}
+	static const struct {
+		const char *what, *joins, *order;
+		uint32_t overtakes;
+		bool is_moving; /* the first one's snapshot is on its way */
+	} cases[] = {
+		{ "off, the order they came in", "LST", "LST", 0, false },
+		{ "shortest first", "LSMT", "TSML", SERVER_MOST_WAITING,
+		  false },
+		{ "passed as often as allowed, then no more", "LST", "SLT", 1,
+		  false },
+		{ "another user's place does not matter", "BLBS", "BSLB", 1,
+		  false },
+		{ "none passes one whose session is on its way",
+		  "LS", "LS", SERVER_MOST_WAITING, true },
+		{ "what a slot holds is not to be read", "SH", "HS", 1, false },
+	};
+	memcpy(held, tokens[HELD], sizeof(held));
+	server->histories = held; /* the run's own, not of server_tables */
+	server->slot_histories[0] = (struct slot_history){
+		.token_count = QUEUE_MOST_TOKENS,
+		.processed_count = QUEUE_MOST_TOKENS,
+		.reach_count = QUEUE_MOST_TOKENS,
+	};
+	for (uint32_t row = 0; row < sizeof(cases) / sizeof(cases[0]); row++) {
+		const size_t count = strlen(cases[row].joins);
+		char order[JOINED] = { 0 };
+		server->waiting_count = 0;
+		server->queue_overtakes = cases[row].overtakes;
+		for (size_t entry = 0; entry < count; entry++) {
+			const uint32_t index =
+				(uint32_t)(strchr(names,
+						  cases[row].joins[entry]) -
+					   names);
+			server->connections[index].waiting_snapshot_slot =
+				entry == 0 && cases[row].is_moving ?
+					0 :
+					NO_WAITING_SNAPSHOT;
+			server_waiting_joined(server, index);
+		}
+		for (uint32_t entry = 0; entry < server->waiting_count; entry++)
+			order[entry] = names[server->waiting[entry]];
+		expect(strcmp(order, cases[row].order) == 0, cases[row].what);
+	}
+	server_tables_free(server);
+	free(server);
+}
+
+/* Shorter requests keep coming faster than the one slot takes them: the long one is passed as often as allowed and then
+ * comes next of its user's, and the other user's requests neither pass it nor lose a turn. */
+static void test_queue_overtakes_most(void)
+{
+	enum { ROUNDS = 8, LONG = 0, USERS = 2, MOST = 2 };
+	static uint32_t tokens[QUEUE_MOST_TOKENS];
+	static const char *const users[USERS] = { "alice", "bob" };
+	uint32_t turns[MOST + 1][ROUNDS];
+	context_text = "the queue: how often a long request is passed";
+	for (uint32_t overtakes = 0; overtakes <= MOST; overtakes++) {
+		struct http_server *const server = calloc(1, sizeof(*server));
+		expect(server != NULL, "queue records allocate");
+		if (server == NULL)
+			return;
+		server->description.session_slot_count = 1;
+		server->description.context_token_limit = QUEUE_MOST_TOKENS;
+		server->model = test_engine_model_numbers;
+		server->queue_depth = SERVER_MOST_WAITING;
+		server->queue_overtakes = overtakes;
+		expect(server_tables(server) == STATUS_OK, "the run's tables");
+		server->live.user_count = USERS;
+		for (uint32_t user = 0; user < USERS; user++)
+			(void)snprintf(server->live.users[user].user,
+				       SERVER_USER_BYTES, "%s", users[user]);
+		server->last_waiting_user = USERS - 1u; /* alice's turn */
+		uint32_t passed = 0, others = 0, long_turn = ROUNDS;
+		for (uint32_t round = 0; round < ROUNDS; round++) {
+			for (uint32_t joins = round == 0 ? 0 : 1;
+			     joins <= USERS; joins++) {
+				/* the long one, then a short one of each user a round */
+				const uint32_t index =
+					joins == 0 ? LONG :
+						     round * USERS + joins;
+				struct connection *const own =
+					&server->connections[index];
+				own->token_ids = tokens;
+				own->token_count =
+					joins == 0 ? QUEUE_MOST_TOKENS : 1u;
+				own->waiting_snapshot_slot =
+					NO_WAITING_SNAPSHOT;
+				(void)snprintf(own->live.user,
+					       SERVER_USER_BYTES, "%s",
+					       users[joins == USERS ? 1 : 0]);
+				server_waiting_joined(server, index);
+			}
+			uint32_t user = 0;
+			const uint32_t place =
+				server_next_waiting(server, &user);
+			expect(place < server->waiting_count,
+			       "a request is next");
+			if (place >= server->waiting_count)
+				break;
+			turns[overtakes][round] = user;
+			server->last_waiting_user = user;
+			if (server->waiting[place] == LONG)
+				long_turn = round;
+			passed += long_turn == ROUNDS && user == 0 ? 1u : 0u;
+			others += long_turn == ROUNDS && user == 1 ? 1u : 0u;
+			memmove(server->waiting + place,
+				server->waiting + place + 1u,
+				(--server->waiting_count - place) *
+					sizeof(server->waiting[0]));
+		}
+		expect(long_turn < ROUNDS && passed == overtakes &&
+			       others == overtakes,
+		       "passed as often as allowed, then next of its user's");
+		expect(memcmp(turns[overtakes], turns[0], sizeof(turns[0])) ==
+			       0,
+		       "the users' turns are the same with any allowance");
+		server_tables_free(server);
+		free(server);
+	}
+}
+
 /* One username may use every engine slot, while its waiting cap leaves room for a periodic second user.
  * Cancelling one original command must dispatch B before A's older queued head; cancelling B then dispatches
  * A's head, proving FIFO within A and alternating turns without any active-slot quota. */
@@ -4068,6 +4240,284 @@ static void test_pool_itself(const struct text_tokenizer *tokenizer)
 	session_directory_removed(directory);
 }
 
+/* A request of shared characters all such prompts begin with, from the letter from on, and own ones of one letter; key
+ * NULL: none. */
+static void sharing_request(char *request, const char *key, char letter,
+			    uint32_t shared, uint32_t from)
+{
+	static char body[LAG_REQUEST_CAPACITY];
+	static char content[SHARING_CHARACTERS + SHARING_OWN_CHARACTERS + 1u];
+	for (uint32_t index = 0; index < shared; index++)
+		content[index] = (char)('a' + (from + index) % SHARING_LETTERS);
+	memset(content + shared, letter, SHARING_OWN_CHARACTERS);
+	content[shared + SHARING_OWN_CHARACTERS] = '\0';
+	(void)snprintf(
+		body, sizeof(body),
+		"{\"messages\":[{\"role\":\"user\",\"content\":\"%s\"}],\"max_tokens\":%u,"
+		"\"temperature\":0}",
+		content, SHARING_ANSWER_TOKENS);
+	(void)snprintf(request, LAG_REQUEST_CAPACITY + HEAD_CAPACITY,
+		       "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+		       "%s%s%sContent-Length: %zu\r\n\r\n%s",
+		       key != NULL ? "Authorization: Bearer " : "",
+		       key != NULL ? key : "", key != NULL ? "\r\n" : "",
+		       strlen(body), body);
+}
+
+/* The answer's message, up to the usage, whose cached tokens may differ. */
+static bool same_answer(const char *response, const char *expected)
+{
+	const char *const from = strstr(response, "\"message\":");
+	const char *const until = from != NULL ? strstr(from, "\"usage\":") :
+						 NULL;
+	const char *const known = strstr(expected, "\"message\":");
+	return until != NULL && known != NULL &&
+	       strncmp(from, known, (size_t)(until - from)) == 0;
+}
+
+/* A server of SHARING_SLOTS slots over the function model with a cone, its snapshots in a new directory. */
+static bool sharing_started(struct running_server *running, char *directory,
+			    uint32_t shared_tokens, const char *key_file,
+			    uint32_t scope)
+{
+	struct inference_engine *engine = NULL;
+	expect(mkdtemp(directory) != NULL, "a directory for the snapshots");
+	test_serving_set_engine(SHARING_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_function_model(true, 0);
+	test_serving_set_cone(SHARING_CONE);
+	expect(test_serving_open(SHARING_CONTEXT, scripts, SCRIPTS, &engine) ==
+		       STATUS_OK,
+	       "a three-slot engine opens");
+	running->engine = engine;
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.key_file = key_file,
+		.stats_users = key_file != NULL ? "ops" : NULL,
+		.cache_scope = scope,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = UINT32_MAX,
+			      .top_p = 1.0f,
+			      .is_seeded = true },
+		.session_directory = directory,
+		.session_directory_bytes = SESSION_BUDGET,
+		.shared_prefix_tokens = shared_tokens
+	};
+	return engine != NULL && server_started(running, &options);
+}
+
+static void sharing_ended(const char *directory)
+{
+	test_serving_set_step_delay(0);
+	test_serving_close();
+	session_directory_removed(directory);
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+}
+
+/* Prompts that begin with the same characters, sent together: that beginning runs once more beside the first prompt and
+ * is saved, the others load it, and each gets the answer it gets alone; a prompt of another beginning is served
+ * meanwhile. Once other sessions have taken every slot, a later prompt still loads the beginning, and prompts of a
+ * second beginning sent together, each slot saving the session it drops first, still run it once more at most: a turn
+ * its slot's save granted waits for a beginning on its way as any other (share2p, 21 Dec 2026: four prompts whose
+ * slots saved first ran four). With the knob at 0 nothing is shared before a prompt has ended. */
+static void test_shared_beginnings(const struct text_tokenizer *tokenizer)
+{
+	static char request[LAG_REQUEST_CAPACITY + HEAD_CAPACITY],
+		response[RESPONSE_CAPACITY],
+		alone[SHARING_ALONE][SHARING_RESPONSE_CAPACITY],
+		second[SHARING_PROMPTS][SHARING_RESPONSE_CAPACITY];
+	const uint32_t other = SHARING_PROMPTS, later = SHARING_PROMPTS + 1u;
+	context_text = "beginnings several prompts share";
+	for (uint32_t shared_tokens = 0; shared_tokens <= SHARING_LEAST_TOKENS;
+	     shared_tokens += SHARING_LEAST_TOKENS) {
+		char directory[] = SESSION_DIRECTORY_PATTERN;
+		struct running_server running = { .tokenizer = tokenizer };
+		int descriptors[SHARING_PROMPTS + 1u];
+		if (!sharing_started(&running, directory, shared_tokens, NULL,
+				     SERVER_CACHE_SESSION)) {
+			sharing_ended(directory);
+			continue;
+		}
+		if (shared_tokens == 0) {
+			for (uint32_t index = 0; index <= later; index++) {
+				sharing_request(
+					request, NULL, (char)('A' + index),
+					index == other ? 0 : SHARING_CHARACTERS,
+					0);
+				(void)exchange_capacity(request, alone[index],
+							sizeof(alone[index]));
+			}
+			for (uint32_t index = 0; index < SHARING_PROMPTS;
+			     index++) {
+				sharing_request(request, NULL,
+						(char)('A' + index),
+						SHARING_CHARACTERS,
+						SHARING_SECOND_FROM);
+				(void)exchange_capacity(request, second[index],
+							sizeof(second[index]));
+			}
+			server_stopped(&running);
+			sharing_ended(directory);
+			continue;
+		}
+		test_serving_set_step_delay(SHARING_STEP_NANOSECONDS);
+		for (uint32_t index = 0; index <= other; index++) {
+			sharing_request(request, NULL, (char)('A' + index),
+					index == other ? 0 : SHARING_CHARACTERS,
+					0);
+			descriptors[index] = connected();
+			sent(descriptors[index], request);
+		}
+		(void)received(descriptors[other], response, RESPONSE_CAPACITY);
+		expect(same_answer(response, alone[other]),
+		       "a prompt of another beginning has its answer");
+		expect(nothing_received(descriptors[SHARING_PROMPTS - 1u]),
+		       "before those that wait for theirs");
+		uint32_t whole = 0;
+		for (uint32_t index = 0; index < SHARING_PROMPTS; index++) {
+			(void)received(descriptors[index], response,
+				       RESPONSE_CAPACITY);
+			expect(same_answer(response, alone[index]),
+			       "a prompt's answer is the one it has alone");
+			whole += cached_tokens(response) <
+						 SHARING_LEAST_TOKENS ?
+					 1u :
+					 0u;
+		}
+		expect(whole <= SHARING_MOST_WHOLE,
+		       "two prompts at most compute the beginning");
+		for (uint32_t index = 0; index < SHARING_SLOTS; index++) {
+			sharing_request(request, NULL, (char)('0' + index), 0,
+					0);
+			(void)exchange(request, response);
+		}
+		sharing_request(request, NULL, (char)('A' + later),
+				SHARING_CHARACTERS, 0);
+		(void)exchange(request, response);
+		expect(same_answer(response, alone[later]) &&
+			       cached_tokens(response) >= SHARING_LEAST_TOKENS,
+		       "a later prompt goes on from the beginning saved");
+		(void)exchange(
+			"GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+			response);
+		const struct json_value global =
+			live_member(live_document(response), "global");
+		expect(live_integer(global, "shared_prefixes") == 1u &&
+			       live_integer(global, "shared_prefix_waits") != 0,
+		       "the statistics count one beginning and those that waited");
+		const uint64_t waits =
+			live_integer(global, "shared_prefix_waits");
+		for (uint32_t index = 0; index < SHARING_PROMPTS; index++) {
+			sharing_request(request, NULL, (char)('A' + index),
+					SHARING_CHARACTERS,
+					SHARING_SECOND_FROM);
+			descriptors[index] = connected();
+			sent(descriptors[index], request);
+		}
+		whole = 0;
+		for (uint32_t index = 0; index < SHARING_PROMPTS; index++) {
+			(void)received(descriptors[index], response,
+				       RESPONSE_CAPACITY);
+			expect(same_answer(response, second[index]),
+			       "a prompt of the second beginning has its answer alone");
+			whole += cached_tokens(response) <
+						 SHARING_LEAST_TOKENS ?
+					 1u :
+					 0u;
+		}
+		expect(whole <= SHARING_MOST_WHOLE,
+		       "two prompts at most compute the second beginning");
+		(void)exchange(
+			"GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+			response);
+		const struct json_value again =
+			live_member(live_document(response), "global");
+		expect(live_integer(again, "shared_prefixes") ==
+				       SHARING_BEGINNINGS &&
+			       live_integer(again, "shared_prefix_waits") >
+				       waits,
+		       "with every slot taken, the second beginning runs once and the others wait for it");
+		server_stopped(&running);
+		sharing_ended(directory);
+	}
+}
+
+/* Two users whose prompts begin alike, at --cache_scope's default and at its global one. By default the second user's
+ * prompt, sent while the first user's beginning is on its way, neither waits for it nor counts a cached token, and no
+ * more does one sent once that beginning is saved; the operator's global scope shares it between them. */
+static void
+test_shared_beginnings_owners(const struct text_tokenizer *tokenizer)
+{
+	static const char *const names[NAMED_USERS] = { "alice", "bob", "ops" };
+	static char request[LAG_REQUEST_CAPACITY + HEAD_CAPACITY],
+		response[RESPONSE_CAPACITY];
+	const uint32_t stranger = SHARING_OWNER_PROMPTS - 1u;
+	context_text = "beginnings of two users";
+	for (uint32_t is_global = 0; is_global <= 1u; is_global++) {
+		char directory[] = SESSION_DIRECTORY_PATTERN;
+		char path[sizeof(KEY_FILE_PATTERN)];
+		char keys[NAMED_USERS][SERVER_NAMED_KEY_BYTES] = { { 0 } };
+		struct running_server running = { .tokenizer = tokenizer };
+		int descriptors[SHARING_OWNER_PROMPTS];
+		key_file_write(path, "", OWNER_ONLY);
+		for (uint32_t index = 0; index < NAMED_USERS; index++)
+			expect(server_key_generate(names[index], keys[index]) ==
+				       STATUS_OK,
+			       "generate fixture key");
+		named_file_replace(path, keys);
+		if (!sharing_started(&running, directory, SHARING_LEAST_TOKENS,
+				     path,
+				     is_global != 0 ? SERVER_CACHE_GLOBAL :
+						      SERVER_CACHE_SESSION)) {
+			sharing_ended(directory);
+			(void)unlink(path);
+			continue;
+		}
+		test_serving_set_step_delay(SHARING_STEP_NANOSECONDS);
+		for (uint32_t index = 0; index < SHARING_OWNER_PROMPTS;
+		     index++) {
+			sharing_request(request,
+					keys[index == stranger ? 1u : 0],
+					(char)('A' + index), SHARING_CHARACTERS,
+					0);
+			descriptors[index] = connected();
+			sent(descriptors[index], request);
+		}
+		uint32_t cached[SHARING_OWNER_PROMPTS];
+		for (uint32_t index = 0; index < SHARING_OWNER_PROMPTS;
+		     index++) {
+			(void)received(descriptors[index], response,
+				       RESPONSE_CAPACITY);
+			cached[index] = cached_tokens(response);
+		}
+		expect((cached[stranger] != 0) == (is_global != 0),
+		       "a beginning on its way serves another user only in the global scope");
+		named_get(request, "/v1/anemone/stats", keys[NAMED_USERS - 1u],
+			  response);
+		const struct json_value global =
+			live_member(live_document(response), "global");
+		expect(live_integer(global, "shared_prefixes") == 1u &&
+			       live_integer(global, "shared_prefix_waits") ==
+				       (is_global != 0 ?
+						SHARING_OWNER_PROMPTS -
+							SHARING_MOST_WHOLE :
+						1u),
+		       "one beginning, and only its users' prompts wait for it");
+		sharing_request(request, keys[NAMED_USERS - 1u],
+				(char)('A' + SHARING_OWNER_PROMPTS),
+				SHARING_CHARACTERS, 0);
+		(void)exchange(request, response);
+		expect((cached_tokens(response) >= SHARING_LEAST_TOKENS) ==
+				       (is_global != 0) &&
+			       (is_global != 0 || cached_tokens(response) == 0),
+		       "nor does a beginning already saved");
+		server_stopped(&running);
+		sharing_ended(directory);
+		(void)unlink(path);
+	}
+}
+
 int main(void)
 {
 	static char response[RESPONSE_CAPACITY];
@@ -4206,10 +4656,14 @@ int main(void)
 	test_named_users(tokenizer);
 	test_user_fairness(tokenizer);
 	test_snapshot_fifo_selection();
+	test_queue_overtakes();
+	test_queue_overtakes_most();
 	test_namespace_continuation(tokenizer);
 #if CHECKING_HOOKS_ENABLED
 	test_pool_hold(tokenizer);
 #endif
+	test_shared_beginnings(tokenizer);
+	test_shared_beginnings_owners(tokenizer);
 	test_pool_itself(tokenizer);
 	tokenizer_close(tokenizer);
 	free(tables);

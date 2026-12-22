@@ -248,17 +248,17 @@ struct cut_case {
 static const struct cut_case cut_cases[] = {
 	{ { 1000, 1000, 1000, 1000, 1000 }, { { 6 }, { 6 }, { 6 }, { 6 } } },
 	{ { 500, 500, 500, 500, 500 },
-	  { { 3 }, { 2, 3 }, { 1, 2, 3 }, { 1, 1, 1, 3 } } },
-	{ { 950, 900, 900, 800, 800 },
-	  { { 6 }, { 3, 3 }, { 3, 3 }, { 3, 3 } } },
+	  { { 4 }, { 2, 2 }, { 1, 2, 2 }, { 1, 1, 2, 2 } } },
+	{ { 950, 900, 900, 800, 800 }, { { 6 }, { 6 }, { 6 }, { 6 } } },
 	{ { 300, 300, 300, 300, 300 },
-	  { { 2 }, { 1, 2 }, { 1, 1, 2 }, { 1, 1, 1, 2 } } },
+	  { { 2 }, { 1, 1 }, { 1, 1, 1 }, { 1, 1, 1, 1 } } },
 	{ { 990, 970, 600, 300, 200 },
 	  { { 4 }, { 4, 2 }, { 4, 1, 1 }, { 4, 1, 1 } } },
 	{ { 20, 20, 20, 20, 20 }, { { 1 }, { 1 }, { 1 }, { 1 } } }
 };
 
-/* Those cuts; and for any: one step is the rate policy's depth, the steps hold the anchor and the drafts. */
+/* Those cuts; and for any: the steps hold the anchor and the drafts. A step is priced by the measured curve, not by
+ * the rate policy's line, so one step may verify more drafts than draft_depth (3 against 2 at 500 each). */
 static void test_round_cut(void)
 {
 	const float confidence[DRAFT_CALIBRATION_POSITIONS] = { 0 };
@@ -290,10 +290,6 @@ static void test_round_cut(void)
 			       "the cut with the most tokens a microsecond");
 			expect(held == depth + 1u,
 			       "the steps hold the anchor and the drafts");
-			expect(steps != 1u ||
-				       depth == draft_depth(&policy, confidence,
-							    CUT_DRAFTS, true),
-			       "one step is the rate policy's");
 		}
 	}
 	expect(draft_round_cut(NULL, confidence, CUT_DRAFTS, true, 1, rows) ==

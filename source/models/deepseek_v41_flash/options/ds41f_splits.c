@@ -61,10 +61,12 @@ static const char *const tp4_fitq_prefill_fit_rungs[] = {
 	TP4_FITQ_DRAFT_LAYERS_DROPPED,
 	NULL
 };
-/* BATCH's (concurrency=multiple, its 1,024 rows): its set (the draft's layers tensor-parallel) holds no 512K session,
- * without the draft's layers tensor-parallel one, and with the embedding not replicated too two (M512e0, 13 Dec 2026:
- * four streams 496.6 / 365.7 / 295.2 tok/s structured / code / prose, one 371.4 / 300.2 / 195.2, MIA texts at T=0
- * equal to thin steps'); at 1M that rung holds one (V-S0). Both keep the outputs (the draft only drafts). */
+/* BATCH's (concurrency=multiple, its 1,024 rows), for a command that gives --exl3_expert_rotation=0: without the
+ * rotation its set (the draft's layers tensor-parallel) holds no 512K session, without the draft's layers
+ * tensor-parallel one, and with the embedding not replicated too two (M512e0, 13 Dec 2026: four streams 496.6 / 365.7
+ * / 295.2 tok/s structured / code / prose, one 371.4 / 300.2 / 195.2, MIA texts at T=0 equal to thin steps'); at 1M
+ * that rung holds one (V-S0). With the set's rotation by layer the 1214 maps hold 2 and 1. Both rungs keep the outputs
+ * (the draft only drafts). */
 static const char *const tp4_fitq_batch_fit_rungs[] = {
 	"--tp_draft_layers=0",
 	"--tp_draft_layers=0\n--tp_replicated_embedding=0", NULL
@@ -81,8 +83,8 @@ static const char *const tp4_fitq_batch_fit_rungs[] = {
  * reference order (TP5 is not admitted); exact numerics are served on PP5, PP5_A4NX, TP4_PRO and TP4_EXL3; without
  * --cmp_order the TP splits take the reference order, PP5 and TP5 the relaxed one; TP4_A4NX takes relaxed numerics
  * without --numerics; a serve of several sessions
- * with the device draft runs PP5's flights or the TP depth, TP4_EXL3 takes the rate objective there, and PP5
- * and TP4_PRO take Engram step I/O (measured, 9 Nov 2026). */
+ * with the device draft runs PP5's flights or the TP depth, TP4_EXL3 takes the rate objective there, and PP5,
+ * TP4_PRO and TP4_FITQ take Engram step I/O (measured, 9 Nov and 21 Dec 2026). */
 const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 	[GPU_SPLIT_PP5] = { .admitted = true,
 			    .admits_exact = true,
@@ -132,6 +134,8 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				 .pipeline_steps_several =
 					 DS41F_TP_MULTI_PIPELINE_STEPS,
 				 .draft_rate_when_several = true,
+				 .batch_most_sessions = true,
+				 .engram_step_io_default = true,
 				 .parallel_launch_front = true,
 				 .fit_rungs = tp4_fitq_fit_rungs,
 				 .prefill_fit_rungs =

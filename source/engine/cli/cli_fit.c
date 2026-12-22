@@ -162,9 +162,9 @@ MUST_CHECK result_status plan_made(const struct pack_record *made_pack,
 	return status;
 }
 
-MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits,
-					     uint64_t kept_free_bytes,
-					     uint32_t *unit_homes)
+MUST_CHECK static result_status
+tensor_plan_tried(const struct program_limits *limits, uint64_t kept_free_bytes,
+		  uint32_t *unit_homes, bool without_images)
 {
 	const struct engine_option_values values = engine_values();
 	/* the elastic pool's budget (cli_engine_start.c's pool_attached): every slot's first step, STEP_POOL_SAFETY_MIB
@@ -181,6 +181,7 @@ MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits
 					      0),
 		.values = &values,
 		.elastic_sessions = elastic,
+		.without_images = without_images,
 		.step_graphs = step_graphs != 0,
 		.elastic_floor_tokens =
 			elastic ? step_pool_first_reach(
@@ -208,6 +209,13 @@ MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits
 	return status;
 }
 
+MUST_CHECK result_status tensor_plan_prepare(const struct program_limits *limits,
+					     uint64_t kept_free_bytes,
+					     uint32_t *unit_homes)
+{
+	return tensor_plan_tried(limits, kept_free_bytes, unit_homes, false);
+}
+
 struct model_tensor_facts tensor_facts(void)
 {
 	struct model_tensor_facts facts = { 0 };
@@ -225,8 +233,9 @@ MUST_CHECK static result_status slots_fit(const struct slot_fit *fit,
 {
 	if (!tensor_placement_selected())
 		return session_fit(fit->cards, limits);
-	const result_status status = tensor_plan_prepare(
-		limits, fit->kept_free_bytes, fit->unit_homes);
+	const result_status status =
+		tensor_plan_tried(limits, fit->kept_free_bytes, fit->unit_homes,
+				  fit->without_images);
 	if (status == STATUS_OK) {
 		model_tensor()->destroy(tensor_model);
 		tensor_model = NULL;
@@ -413,6 +422,71 @@ void batch_menu_trim(uint32_t sessions)
 		(void)memcpy(batch_step_us, prices, sizeof(prices));
 }
 
+/* cli_state.h */
+struct images_fit images_fit_tried(const struct slot_fit *fit,
+				   const struct program_limits *limits)
+{
+	const struct engine_option_values values = engine_values();
+	struct images_fit images = {
+		.selected = is_serving && tensor_placement_selected() &&
+			    model_options()->tensor_images_selected(&values)
+	};
+	if (!images.selected)
+		return images;
+	struct slot_fit text = *fit;
+	text.without_images = true;
+	struct program_limits trial = *limits;
+	result_status refusal = STATUS_OK;
+	images.sessions_without = slots_most(&text, limits, &refusal);
+	/* the card of the run's count, or of the most that fit without images where that is fewer */
+	trial.session_capacity =
+		session_slots_max || limits->session_capacity >
+					     images.sessions_without ?
+			images.sessions_without :
+			limits->session_capacity;
+	if (images.sessions_without != 0 &&
+	    tensor_plan_tried(&trial, fit->kept_free_bytes, fit->unit_homes,
+			      true) == STATUS_OK) {
+		const struct model_tensor_facts facts = tensor_facts();
+		images.card = facts.image_card;
+		images.free_bytes = facts.image_card_free_bytes;
+		model_tensor()->destroy(tensor_model);
+		tensor_model = NULL;
+		plan = NULL;
+	}
+	return images;
+}
+
+/* cli_state.h */
+void images_fit_report(const struct images_fit *images,
+		       const struct program_limits *limits, uint32_t with)
+{
+	if (!images->selected)
+		return;
+	if (with == 0) {
+		(void)fprintf(
+			stderr,
+			"images: refused with them; without them %" PRIu32
+			" session(s) of %" PRIu32
+			" tokens fit, and card %" PRIu32
+			", the one with the most room for their encoder, then keeps %" PRIu64
+			" MiB free before its step graphs; nothing is shrunk\n",
+			images->sessions_without, limits->context_token_limit,
+			images->card,
+			(uint64_t)(images->free_bytes / BYTES_PER_MIB));
+		return;
+	}
+	const struct model_tensor_facts facts = tensor_facts();
+	(void)printf("images: %" PRIu32 " session(s) of %" PRIu32
+		     " tokens fit with them, %" PRIu32
+		     " without; their encoder is on card %" PRIu32
+		     ", which keeps %" PRIu64
+		     " MiB free before its step graphs\n",
+		     with, limits->context_token_limit,
+		     images->sessions_without, facts.image_card,
+		     (uint64_t)(facts.image_card_free_bytes / BYTES_PER_MIB));
+}
+
 /* The TP plan of limits' sessions. For --session_slots=max the most sessions its cards hold (slots_most), at most
  * served (tensor_served_sessions; UINT32_MAX: the memory alone), then their plan; limits' session_capacity is that
  * count, or 1 with STATUS_OUT_OF_MEMORY when not even one fits (or one session's own refusal). A count given above
@@ -437,7 +511,8 @@ MUST_CHECK result_status tensor_plan_fit(struct program_limits *limits,
 		batch_menu_trim(limits->session_capacity);
 		return tensor_plan_prepare(limits, kept_free_bytes, unit_homes);
 	}
-	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes };
+	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes,
+				      false };
 	result_status refusal = STATUS_OK;
 	uint32_t most = slots_most(&fit, limits, &refusal);
 	if (most > served) {
@@ -596,7 +671,7 @@ bool fit_rung_exact_skipped(const struct model_split_support *split,
 const char *fit_rung_held(const struct program_limits *limits,
 			  uint64_t kept_free_bytes, uint32_t *unit_homes,
 			  int count, char *const *values, const char *focus,
-			  uint32_t sessions)
+			  uint32_t sessions, uint32_t *most_out)
 {
 	static const char wide_key[] = "--wide_rows=";
 	const struct model_split_support *const split =
@@ -611,7 +686,8 @@ const char *fit_rung_held(const struct program_limits *limits,
 	 * width (each rung's other words) and takes no rung of another order */
 	const bool exact = numerics == NUMERICS_EXACT;
 	static char held_words[FIT_RUNG_BYTES];
-	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes };
+	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes,
+				      false };
 	for (; rung != NULL && *rung != NULL; rung++) {
 		if (fit_rung_exact_skipped(split, *rung))
 			continue;
@@ -661,15 +737,25 @@ const char *fit_rung_held(const struct program_limits *limits,
 		trial.session_capacity = sessions;
 		const uint32_t run_tail_rows = prefill_tail_rows;
 		prefill_tail_rows = tail_rows_resolved();
+		result_status refusal = STATUS_OK;
+		const uint32_t most =
+			usable && words != 0u && most_out != NULL ?
+				slots_most(&fit, &trial, &refusal) :
+				0u;
 		const bool held = usable && words != 0u &&
-				  slots_fit(&fit, &trial) == STATUS_OK;
+				  (most_out != NULL ? most >= sessions :
+						      slots_fit(&fit, &trial) ==
+							      STATUS_OK);
 		prefill_tail_rows = run_tail_rows;
 		while (words != 0u) {
 			words--;
 			*numbers[words] = kept[words];
 		}
-		if (held)
+		if (held) {
+			if (most_out != NULL)
+				*most_out = most;
 			return held_words;
+		}
 	}
 	return NULL;
 }
@@ -697,6 +783,10 @@ const char *fit_rung_for(result_status planned, uint32_t fitted,
 					     limits->session_capacity,
 		batch && session_slots_max && short_of_count ? 1u : 0u
 	};
+	/* thin steps at max: the most the rung holds (its rerun's max, at most the split's served sessions), which
+	 * concurrency=balanced weighs against BATCH's (batch_oracle_over_rung) */
+	const uint32_t served = tensor_served_sessions(limits);
+	uint32_t most = 0;
 	for (size_t index = 0;
 	     index < sizeof(wanted) / sizeof(wanted[0]) && wanted[index] != 0u;
 	     index++) {
@@ -705,13 +795,34 @@ const char *fit_rung_for(result_status planned, uint32_t fitted,
 			axis_arguments->explicit_count,
 			axis_arguments->explicit_values,
 			axis_arguments->selected[AXIS_FOCUS_VALUE],
-			wanted[index]);
+			wanted[index],
+			session_slots_max && !batch ? &most : NULL);
 		if (rung != NULL) {
-			*sessions_out = wanted[index];
+			*sessions_out =
+				session_slots_max && !batch ?
+					(most < served ? most : served) :
+					wanted[index];
 			return rung;
 		}
 	}
 	return NULL;
+}
+
+/* cli_state.h */
+uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
+				uint32_t rung_sessions, uint32_t batch_most,
+				bool most_sessions)
+{
+	/* more sessions than the rung's: at as many, its thin steps' wider prompt steps stay (hybrid 1214, 512K, 2
+	 * sessions each: BATCH's 2 streams +24.6 %, a 50K prompt's first token 13.2 -> 15.1 s; 21 Dec 2026) */
+	const uint32_t floor = rung_sessions >= AXIS_BATCH_AUTO_LEAST_SESSIONS ?
+				       rung_sessions + 1u :
+				       AXIS_BATCH_AUTO_LEAST_SESSIONS;
+	uint32_t best_kind = ORACLES;
+	(void)batch_oracle_best(held, floor - 1u, &best_kind);
+	if (floor > batch_most || best_kind == ORACLES)
+		return ORACLES;
+	return most_sessions ? best_kind : batch_oracle_taken(held, floor);
 }
 
 #define WIDE_ROWS_NARROWER \

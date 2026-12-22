@@ -69,6 +69,7 @@ struct slot_fit {
 	const struct session_fit_cards *cards;
 	uint64_t kept_free_bytes;
 	uint32_t *unit_homes;
+	bool without_images; /* model_tensor.h's: a TP trial's */
 };
 extern const char *front_end_paths[FRONT_END_FILES];
 extern enum weights_family weights_family;
@@ -104,6 +105,7 @@ extern uint32_t batch_step_us[SERVING_BATCH_COSTS];
 extern uint32_t batch_verifiers[PROGRAM_BATCH_COSTS];
 extern enum gpu_split_code execution_placement;
 extern uint32_t prefix_reuse;
+extern uint32_t prefix_reuse_tokens;
 extern uint32_t full_steps;
 extern uint32_t chunks_in_flight;
 extern uint32_t prefill_prefix_stable;
@@ -155,6 +157,7 @@ void snapshot_source_close(void);
 bool snapshot_source_is_open(void);
 uint32_t load_readers_per_copy(uint32_t given, bool from_folder);
 bool prefix_cold_plan_is_qualified(void);
+bool prefix_thin_is_qualified(void);
 MUST_CHECK result_status
 model_pack_opened(const struct storage_operations_record *storage,
 		  const struct storage_reader *opened_reader,
@@ -231,6 +234,21 @@ const char *single_session_defaults(const struct slot_fit *fit,
 void sessions_fit_report(uint32_t most, uint32_t served,
 			 const struct program_limits *limits,
 			 const struct axis_choice *slots_unmet);
+/* What a TP split's images cost (serve, where the model's options ask for them): the most sessions of the context
+ * without them, and the card their encoder takes, or on a refusal would take, with what stays free there before the
+ * step graphs */
+struct images_fit {
+	bool selected;
+	uint32_t sessions_without;
+	uint32_t card;
+	uint64_t free_bytes;
+};
+/* Trial plans alone (each released): called before the run's TP plan is made */
+struct images_fit images_fit_tried(const struct slot_fit *fit,
+				   const struct program_limits *limits);
+/* with: the most sessions of the context with the images, or 0 for the line of a refusal (to stderr) */
+void images_fit_report(const struct images_fit *images,
+		       const struct program_limits *limits, uint32_t with);
 bool sessions_refused(const struct slot_fit *fit,
 		      const struct program_limits *limits,
 		      const uint64_t *budget_bytes_of_card, bool best_named);
@@ -320,7 +338,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.15-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.16-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -380,7 +398,7 @@ extern uint32_t tp_parallel_launch;
 #define TP_PARALLEL_LAUNCH_FRONT_STEPS \
 	2u /* --tp_parallel_launch: a front step's groups from a launcher a card, other graph steps in turn */
 extern uint32_t session_pool, session_pool_ahead, session_pool_growth,
-	session_pool_tokens;
+	session_pool_tokens, session_host_copy;
 extern uint64_t pool_granule_bytes
 	[BACKEND_MAXIMUM_CARDS]; /* each card's, opened elastic */
 extern uint32_t tp_pipeline_timer_slack;
@@ -394,6 +412,7 @@ extern uint32_t session_fork;
 extern uint32_t session_grace_seconds;
 extern uint32_t session_save_tokens;
 extern uint32_t session_load_tokens;
+extern uint32_t shared_prefix_tokens;
 extern uint32_t session_idle_save_seconds;
 extern uint32_t session_directory_mib;
 extern uint32_t prefill_margin;
@@ -425,6 +444,7 @@ extern const char *session_directory;
 extern uint32_t port;
 extern uint32_t queue_depth;
 extern uint32_t user_queue_depth;
+extern uint32_t queue_overtakes;
 extern const char *draft_usage;
 extern const char *calls_parsing;
 extern const char *dump_draft_ring;
@@ -462,6 +482,10 @@ void session_defaults(uint32_t sessions);
 /* --draft_lone_fixed where it applies (1): the rate objective several sessions chose (session_defaults: no
  * --draft_policy, no BATCH, a split whose several sessions take it); else 0 */
 uint32_t draft_lone_fixed_applied(void);
+/* cli_run.c: a session snapshot's salt from the knobs, folded into salt: the model's knobs that change its bits; the
+ * knobs that choose a prompt's chunks and a step's rows (on a TP split and with --cmp_order=relaxed) */
+uint64_t model_knobs_salt(uint64_t salt);
+uint64_t step_forms_salt(uint64_t salt);
 bool pack_holds_exl3(const struct pack_record *opened_pack);
 MUST_CHECK result_status
 pack_family_status(const struct pack_record *opened_pack);
@@ -517,21 +541,31 @@ bool fit_rung_exact_skipped(const struct model_split_support *split,
 /* The split's fit ladder (model_split_support.fit_rungs; prefill_fit_rungs where focus, the selected focus value or
  * NULL, is prefill; batch_fit_rungs on a BATCH serve): the first rung none of whose keys the command (count words of
  * values) gives at which a trial plan of limits at sessions sessions holds them, its words (static, until the next
- * call); NULL when none does. Under the exact recipe (numerics=exact) a rung's --wide_rows word is left out: the
- * width its outputs were recorded at stays, and a rung of no other word is none; a rung of another TP sum order
- * (fit_rung_order_changing) is not taken. */
+ * call); NULL when none does. most_out non-NULL: the trial is the most sessions the rung holds (slots_most), held at
+ * sessions or more, and *most_out that count. Under the exact recipe (numerics=exact) a rung's --wide_rows word is
+ * left out: the width its outputs were recorded at stays, and a rung of no other word is none; a rung of another TP
+ * sum order (fit_rung_order_changing) is not taken. */
 const char *fit_rung_held(const struct program_limits *limits,
 			  uint64_t kept_free_bytes, uint32_t *unit_homes,
 			  int count, char *const *values, const char *focus,
-			  uint32_t sessions);
+			  uint32_t sessions, uint32_t *most_out);
 /* Where the TP plan's fit (planned; fitted, its sessions) falls short: thin steps (and a BATCH serve at a count given)
  * that hold not limits' sessions (one, for --session_slots=max); a BATCH serve the user chose (concurrency=multiple,
  * not a concurrency=balanced rerun) with no count that holds fewer than 2 (AXIS_BATCH_AUTO_LEAST_SESSIONS), then one
- * where it holds none: the rung fit_rung_held gives, and the sessions it holds; NULL (sessions 0) for none. */
+ * where it holds none: the rung fit_rung_held gives, and the sessions it holds (thin steps at --session_slots=max: the
+ * most, as its rerun's max resolves them); NULL (sessions 0) for none. */
 const char *fit_rung_for(result_status planned, uint32_t fitted,
 			 const struct program_limits *limits,
 			 uint64_t kept_free_bytes, uint32_t *unit_homes,
 			 const struct axis_arguments_record *axis_arguments,
 			 uint32_t *sessions_out);
+/* concurrency=balanced at --session_slots=max where thin steps hold no session and the fit ladder's rung holds
+ * rung_sessions (the owner's rule: the route of the most sessions; a tie the rung's, whose prompt steps are wider): the
+ * BATCH fit oracle whose rerun serves more and at least 2 (held as batch_oracle_taken's, batch_most: BATCH's most), the
+ * one of the most sessions where most_sessions (model_split_support.batch_most_sessions), else the first that holds
+ * them; ORACLES: the rung */
+uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
+				uint32_t rung_sessions, uint32_t batch_most,
+				bool most_sessions);
 
 #endif

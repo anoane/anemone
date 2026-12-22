@@ -1372,6 +1372,7 @@ static void driver_ended(struct step_driver *driver)
 	driver->engram_step = NULL;
 	step_pipeline_free(driver, staging_is_read);
 	step_images_free(driver, staging_is_read);
+	step_pool_host_free(driver, staging_is_read);
 	if (!engram_drained) {
 		LOG_ERROR(
 			"step driver: its staging memory stays allocated: an n-gram read may still write into it");
@@ -1716,6 +1717,9 @@ result_status step_run_entry(struct step_driver *driver,
 			 THEN(step_begin(driver, program, rows, row_count));
 	status = THEN(segments_run(driver, program, run_graphs, rows, row_count,
 				   results_out));
+	status = THEN(step_pool_host_queue(
+		driver, rows, row_count,
+		STEP_POOL_EVERY_CARD)); /* behind the step, in its card waits */
 	for (uint32_t card = 0; card < driver->programs[0]->card_count;
 	     card++) {
 		if (driver->companion_segments != NULL) {

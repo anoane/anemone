@@ -18,6 +18,7 @@
 #include "engine/library/sampling/sampler_shard_records.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,9 @@
 #include "engine/storage/load/loader.h"
 
 #define E2M1_VALUES_PER_BYTE 2u
+#define BFLOAT16_SHIFT \
+	16u /* a bfloat16's bits: the upper half of a float32's */
+#define BFLOAT16_BYTES 2u /* a value's; its int8 code takes one */
 
 result_status ds41f_state_byte_count(const struct pack_record *pack,
 				     const struct placement_record *placement,
@@ -389,9 +393,64 @@ folds_prepare(struct ds41f_plan *plan, const struct backend_operations *backend,
 	return status;
 }
 
+/* --draft_quantized_embedding: rows of bfloat16 [rows][5,120] at bytes into int8 codes in place, a row's at its index's
+ * 5,120 bytes (before its own row: each row is read whole first), its float32 scale at its index's 4 bytes of scales
+ * (ds41f_plan.h) */
+static void embedding_rows_quantize(unsigned char *bytes, uint64_t rows,
+				    unsigned char *scales)
+{
+	for (uint64_t row = 0; row < rows; row++) {
+		uint16_t halves[DS41F_HIDDEN];
+		memcpy(halves, bytes + row * DS41F_HIDDEN_ROW_BYTES,
+		       sizeof(halves));
+		float most = 0.0f;
+		for (uint32_t index = 0; index < DS41F_HIDDEN; index++) {
+			const uint32_t bits = (uint32_t)halves[index]
+					      << BFLOAT16_SHIFT;
+			float value;
+			memcpy(&value, &bits, sizeof(value));
+			most = fabsf(value) > most ? fabsf(value) : most;
+		}
+		const float scale = most / DS41F_EMBEDDING_CODE_MOST;
+		signed char *const codes =
+			(signed char *)bytes + row * DS41F_HIDDEN;
+		for (uint32_t index = 0; index < DS41F_HIDDEN; index++) {
+			const uint32_t bits = (uint32_t)halves[index]
+					      << BFLOAT16_SHIFT;
+			float value;
+			memcpy(&value, &bits, sizeof(value));
+			codes[index] =
+				(signed char)(scale > 0.0f ?
+						      rintf(value / scale) :
+						      0.0f);
+		}
+		memcpy(scales + row * sizeof(float), &scale, sizeof(scale));
+	}
+}
+
+/* bytes at host up into card at offset, seen to arrive; staging_is_read as card_initialise sets it */
+MUST_CHECK static result_status
+copy_up(const struct backend_operations *backend, struct device_card *card,
+	uint64_t offset, const unsigned char *host, uint64_t bytes,
+	uint64_t wait_limit_nanoseconds, bool *staging_is_read)
+{
+	uint64_t ticket = 0;
+	result_status status =
+		backend->upload_begin(card, offset, host, bytes, &ticket);
+	*staging_is_read = status == STATUS_OK;
+	status = status == STATUS_OK ?
+			 backend->upload_wait(card, ticket,
+					      wait_limit_nanoseconds) :
+			 status;
+	*staging_is_read = *staging_is_read && status != STATUS_OK;
+	return status;
+}
+
 /* The draft's copy of embed.weight (ds41f_tensors.h): from the embedding card's weights into DRAFT_EMBEDDING of the
  * result card through staging, a piece at a time, each piece seen to arrive before the next; then the cards' digests of
- * both ranges, held equal. staging_is_read as card_initialise sets it. */
+ * both ranges, held equal. By codes (embedding_codes) a piece is whole rows, turned into codes before it goes up, the
+ * scales gathered in the staging's last bytes and sent behind every code; the cards' digests are then held equal to
+ * the host's of what it read and what it sent. staging_is_read as card_initialise sets it. */
 MUST_CHECK static result_status
 embedding_copy(const struct ds41f_plan *plan,
 	       const struct backend_operations *backend,
@@ -403,10 +462,20 @@ embedding_copy(const struct ds41f_plan *plan,
 	const uint64_t copy =
 		plan->cards[plan->result_card]
 			.array_offset[DS41F_ARRAY_DRAFT_EMBEDDING];
-	const uint64_t piece = DS41F_EMBEDDING_COPY_PIECE_BYTES;
+	const bool codes = plan->embedding_codes != 0;
+	const uint64_t rows = source.byte_count / DS41F_HIDDEN_ROW_BYTES,
+		       scale_bytes = codes ? rows * sizeof(float) : 0;
+	const uint64_t piece =
+		codes ? (DS41F_EMBEDDING_COPY_PIECE_BYTES - scale_bytes) /
+				DS41F_HIDDEN_ROW_BYTES *
+				DS41F_HIDDEN_ROW_BYTES :
+			DS41F_EMBEDDING_COPY_PIECE_BYTES;
+	unsigned char *const scales =
+		staging + DS41F_EMBEDDING_COPY_PIECE_BYTES - scale_bytes;
 	struct device_card *const from = cards[plan->embedding_card],
 				  *const to = cards[plan->result_card];
-	uint64_t source_digest = 0, copy_digest = 0;
+	uint64_t source_digest = 0, copy_digest = 0, read_digest = 0,
+		 sent_digest = 0;
 	result_status status = STATUS_OK;
 	for (uint64_t done = 0; done < source.byte_count && status == STATUS_OK;
 	     done += piece) {
@@ -423,18 +492,34 @@ embedding_copy(const struct ds41f_plan *plan,
 						      wait_limit_nanoseconds) :
 				 status;
 		*staging_is_read = *staging_is_read && status != STATUS_OK;
-		if (status == STATUS_OK) {
-			status = backend->upload_begin(to, copy + done, staging,
-						       bytes, &ticket);
-			*staging_is_read = status == STATUS_OK;
-			status = status == STATUS_OK ?
-					 backend->upload_wait(
-						 to, ticket,
-						 wait_limit_nanoseconds) :
-					 status;
-			*staging_is_read = *staging_is_read &&
-					   status != STATUS_OK;
+		if (status == STATUS_OK && codes) {
+			read_digest += pack_digest_of_piece(
+				staging, bytes, done / PACK_DIGEST_WORD_BYTES);
+			embedding_rows_quantize(
+				staging, bytes / DS41F_HIDDEN_ROW_BYTES,
+				scales + done / DS41F_HIDDEN_ROW_BYTES *
+						 sizeof(float));
+			sent_digest += pack_digest_of_piece(
+				staging, bytes / BFLOAT16_BYTES,
+				done / BFLOAT16_BYTES / PACK_DIGEST_WORD_BYTES);
 		}
+		status = status == STATUS_OK ?
+				 copy_up(backend, to,
+					 copy + (codes ? done / BFLOAT16_BYTES :
+							 done),
+					 staging,
+					 codes ? bytes / BFLOAT16_BYTES : bytes,
+					 wait_limit_nanoseconds,
+					 staging_is_read) :
+				 status;
+	}
+	if (codes && status == STATUS_OK) {
+		sent_digest += pack_digest_of_piece(
+			scales, scale_bytes,
+			rows * DS41F_HIDDEN / PACK_DIGEST_WORD_BYTES);
+		status = copy_up(backend, to, copy + rows * DS41F_HIDDEN,
+				 scales, scale_bytes, wait_limit_nanoseconds,
+				 staging_is_read);
 	}
 	status = status == STATUS_OK ? backend->digest(from, source.byte_offset,
 						       source.byte_count,
@@ -442,22 +527,27 @@ embedding_copy(const struct ds41f_plan *plan,
 						       &source_digest) :
 				       status;
 	status = status == STATUS_OK ?
-			 backend->digest(to, copy, source.byte_count,
+			 backend->digest(to, copy,
+					 codes ? rows * DS41F_HIDDEN +
+							 scale_bytes :
+						 source.byte_count,
 					 wait_limit_nanoseconds, &copy_digest) :
 			 status;
 	const bool differs = status == STATUS_OK &&
-			     source_digest != copy_digest;
+			     (codes ? source_digest != read_digest ||
+					      copy_digest != sent_digest :
+				      source_digest != copy_digest);
 	status = differs ? STATUS_DEVICE_ERROR : status;
 	if (status != STATUS_OK) {
 		LOG_ERROR(
-			"the draft's copy of embed.weight, %" PRIu64
+			"the draft's copy of embed.weight%s, %" PRIu64
 			" bytes from card %" PRIu32 " to byte %" PRIu64
 			" of card %" PRIu32 ", was not made%s: %s",
-			source.byte_count, plan->embedding_card, copy,
-			plan->result_card,
-			differs ?
-				", the cards' digests of the two ranges differ" :
-				"",
+			codes ? " by codes" : "", source.byte_count,
+			plan->embedding_card, copy, plan->result_card,
+			!differs ? "" :
+			codes ? ", a card's digest is not the host's of what it read or sent" :
+				", the cards' digests of the two ranges differ",
 			status_text(status));
 	}
 	return status;
@@ -536,6 +626,12 @@ static bool copy_is_planned(const struct ds41f_plan *plan,
 		&plan->cards[plan->embedding_card];
 	const struct ds41f_card *const to = &plan->cards[plan->result_card];
 	const uint64_t copy = to->array_offset[DS41F_ARRAY_DRAFT_EMBEDDING];
+	/* by codes: whole rows, codes and scales of whole digest words, the scales and a row in a piece of staging */
+	const uint64_t rows = source.byte_count / DS41F_HIDDEN_ROW_BYTES;
+	const bool codes = plan->embedding_codes != 0;
+	const uint64_t copy_bytes =
+		codes ? rows * (DS41F_HIDDEN + sizeof(float)) :
+			source.byte_count;
 	return cards[plan->embedding_card] != NULL &&
 	       cards[plan->result_card] != NULL && backend != NULL &&
 	       backend->download_begin != NULL && source.byte_count != 0 &&
@@ -544,10 +640,13 @@ static bool copy_is_planned(const struct ds41f_plan *plan,
 	       source.byte_count <= from->state_offset - source.byte_offset &&
 	       copy >= ds41f_image_offset_of(to) + to->image_byte_count &&
 	       copy <= to->arena_byte_count &&
-	       source.byte_count <= to->arena_byte_count - copy &&
-	       (source.byte_offset | source.byte_count | copy) %
+	       copy_bytes <= to->arena_byte_count - copy &&
+	       (source.byte_offset | source.byte_count | copy | copy_bytes) %
 			       PACK_DIGEST_WORD_BYTES ==
-		       0;
+		       0 &&
+	       (!codes || (source.byte_count % DS41F_HIDDEN_ROW_BYTES == 0 &&
+			   rows * sizeof(float) + DS41F_HIDDEN_ROW_BYTES <=
+				   DS41F_EMBEDDING_COPY_PIECE_BYTES));
 }
 
 result_status ds41f_arena_initialise(struct ds41f_plan *plan,

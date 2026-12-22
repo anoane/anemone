@@ -53,6 +53,69 @@
 #include "ds41f_builder.h"
 #include "ds41f_program_internal.h"
 
+/* index_share: the scan of a rank's two rows of a thin step, its scores and split annex from the arrays' start; a rank
+ * past the program's rows has none (row_count 0) */
+static struct ds41f_index_scan_description
+index_share_rows(struct ds41f_index_scan_description scan, uint32_t rank,
+		 uint64_t row_scores)
+{
+	const uint32_t first = rank * DS41F_INDEX_SHARE_ROWS;
+	const uint32_t left = first < scan.row_count ? scan.row_count - first :
+						       0u;
+	const uint32_t rows =
+		left < DS41F_INDEX_SHARE_ROWS ? left : DS41F_INDEX_SHARE_ROWS;
+	scan.row_count = rows;
+	scan.step_row_first = first;
+	scan.queries = (struct linear_range){
+		scan.queries.byte_offset +
+			(uint64_t)first * DS41F_INDEX_QUERIES_ROW_BYTES,
+		(uint64_t)rows * DS41F_INDEX_QUERIES_ROW_BYTES
+	};
+	scan.weights = (struct linear_range){
+		scan.weights.byte_offset +
+			(uint64_t)first * DS41F_INDEX_WEIGHTS_ROW_BYTES,
+		(uint64_t)rows * DS41F_INDEX_WEIGHTS_ROW_BYTES
+	};
+	scan.scores.byte_count = rows * row_scores * DS41F_INDEX_SCORE_BYTES;
+	scan.selection = (struct linear_range){
+		scan.selection.byte_offset +
+			(uint64_t)first * DS41F_SELECTION_ROW_BYTES,
+		(uint64_t)rows * DS41F_SELECTION_ROW_BYTES
+	};
+	if (scan.candidate_role == DS41F_INDEX_CANDIDATES_SOURCE)
+		scan.candidates = (struct linear_range){
+			scan.candidates.byte_offset +
+				(uint64_t)first * DS41F_CANDIDATES_ROW_BYTES,
+			(uint64_t)rows * DS41F_CANDIDATES_ROW_BYTES
+		};
+	return scan;
+}
+
+/* wk over the selected rows, a piece of at most LINEAR_WIDE_MOST_ROWS of them a launch, and those rows selected
+ * again: the pool entries and keys around it take a chunk of any size at once. */
+MUST_CHECK static result_status key_products(struct ds41f_builder *b,
+					     const struct ds41f_tensor *weights)
+{
+	const uint32_t view = b->view, first_row = b->first_row, rows = b->rows;
+	const bool is_whole = rows <= LINEAR_WIDE_MOST_ROWS;
+	result_status status = DS41F_OK;
+	for (uint32_t into = 0; into < rows && status == DS41F_OK;
+	     into += LINEAR_WIDE_MOST_ROWS) {
+		const uint32_t left = rows - into;
+		if (!is_whole)
+			ds41f_rows_select(b, view, first_row + into,
+					  left < LINEAR_WIDE_MOST_ROWS ?
+						  left :
+						  LINEAR_WIDE_MOST_ROWS);
+		status = ds41f_dense(b, weights, DS41F_ARRAY(LATENT),
+				     DS41F_ARRAY(KEY_INPUT), DS41F_ELEMENT_BF16,
+				     0, 1.0f);
+	}
+	if (!is_whole)
+		ds41f_rows_select(b, view, first_row, rows);
+	return status;
+}
+
 /* The attention steps of layer with the pool of source, the latest source at or before the layer, and the selection
  * of group, the latest index layer (0 for none: layer 0 is neither). The selections are of the rows the launches
  * take. The site's and the state's launches are prepared again for each call that puts one of them. */
@@ -179,15 +242,17 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		candidate_role == DS41F_INDEX_CANDIDATES_READER ?
 			DS41F_CONTEXT_WITHOUT_CANDIDATES :
 			entries;
-	/* index_span: a span's rows of the view from index_row_first on, their scores in the stage's (index_scans) */
-	const bool grouped = b->index_grouped && b->tensor_layer != NULL;
+	/* index_span, span_core: a span's rows of the view from index_row_first on, their scores in a TP stage's own
+	 * array (index_scans) or a PP card's (attention_spans) */
+	const bool grouped = b->index_grouped;
 	const struct ds41f_index_scan_description scan = {
 		DS41F_ARRAY(STEP),
 		keys,
 		DS41F_ARRAY(INDEX_QUERIES),
 		DS41F_ARRAY(INDEX_WEIGHTS),
-		{ grouped ? b->tensor_layer->index_scores.byte_offset :
-			    DS41F_ARRAY(INDEX_SCORES).byte_offset,
+		{ grouped && b->tensor_layer != NULL ?
+			  b->tensor_layer->index_scores.byte_offset :
+			  DS41F_ARRAY(INDEX_SCORES).byte_offset,
 		  rows * row_scores * DS41F_INDEX_SCORE_BYTES },
 		{ card->selection_offset[layer] + selection_into,
 		  rows * DS41F_SELECTION_ROW_BYTES },
@@ -202,6 +267,17 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		grouped ? b->index_row_first : 0u,
 		grouped ? LINEAR_MAXIMUM_ROWS : 0u
 	};
+	/* index_share: a thin step's rows of a layer that scores every entry, two a rank */
+	const bool index_shared = has_index && b->tensor_layer != NULL &&
+				  b->tensor_layer->index_share_bank != 0 &&
+				  b->made->program.kind == PROGRAM_THIN &&
+				  candidate_role !=
+					  DS41F_INDEX_CANDIDATES_READER &&
+				  entries >= DS41F_INDEX_SHARE_LEAST_ENTRIES;
+	const struct ds41f_index_scan_description scanned =
+		index_shared ? index_share_rows(scan, b->tensor_layer->rank,
+						row_scores) :
+			       scan;
 	const struct ds41f_attention_core_description core = {
 		DS41F_ARRAY(STEP),
 		DS41F_ARRAY(QUERIES),
@@ -226,7 +302,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		0,
 		0,
 		b->core_heads,
-		ratio != 0 ? plan->pool_records : 0u
+		ratio != 0 ? plan->pool_records : 0u,
+		b->core_row_first
 	};
 	struct linear_trunk_bfloat16_description groups = {
 		.values = DS41F_ARRAY(ATTENTION_OUTPUT),
@@ -429,9 +506,7 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			status = DS41F_THEN(ds41f_put(
 				b, &state[DS41F_ATTENTION_STATE_COMPRESSOR]));
 		}
-		status = DS41F_THEN(ds41f_dense(
-			b, DS41F_WEIGHTS(KEY), DS41F_ARRAY(LATENT),
-			DS41F_ARRAY(KEY_INPUT), DS41F_ELEMENT_BF16, 0, 1.0f));
+		status = DS41F_THEN(key_products(b, DS41F_WEIGHTS(KEY)));
 		status = DS41F_THEN(
 			ds41f_put(b, &state[DS41F_ATTENTION_STATE_KEY]));
 	}
@@ -587,9 +662,10 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 				&index_launches[0]));
 			index_launch_count = 1;
 		} else {
-			status = has_index && (steps & DS41F_CORE_ALONE) == 0 ?
+			status = has_index && (steps & DS41F_CORE_ALONE) == 0 &&
+						 scanned.row_count != 0 ?
 					 DS41F_THEN(ds41f_index_scan_prepare(
-						 &scan, b->arena, &b->scan,
+						 &scanned, b->arena, &b->scan,
 						 index_launches,
 						 &index_launch_count)) :
 					 status;
@@ -598,6 +674,19 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		     status == DS41F_OK && launch < index_launch_count;
 		     launch++) {
 			status = ds41f_put(b, &index_launches[launch]);
+		}
+		if (index_shared && (steps & DS41F_CORE_ALONE) == 0) {
+			const uint64_t bank = b->tensor_layer->index_share_bank;
+			status = DS41F_THEN(ds41f_index_share_gather(
+				b, bank, scan.selection.byte_offset,
+				DS41F_SELECTION_ROW_BYTES));
+			if (candidate_role == DS41F_INDEX_CANDIDATES_SOURCE)
+				status = DS41F_THEN(ds41f_index_share_gather(
+					b,
+					bank + ds41f_index_share_bank_bytes(
+						       DS41F_SELECTION_ROW_BYTES),
+					scan.candidates.byte_offset,
+					DS41F_CANDIDATES_ROW_BYTES));
 		}
 		/* a TP rank's core writes its heads into the compact rows alone when wo_a takes them next from there:
 		 * in this

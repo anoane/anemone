@@ -78,8 +78,13 @@
  *     digest of its state behind the slots that is not the host's (pack_digest.h) is STATUS_DEVICE_ERROR with
  *     one error line. Then, with the draft, embed.weight goes from the embedding card into DRAFT_EMBEDDING of the
  *     result card through staging, DS41F_EMBEDDING_COPY_PIECE_BYTES at a time (no second copy in the pack), and
- *     the cards' digests of both ranges must agree, else STATUS_DEVICE_ERROR with one error line. With draft_codes or
- *     head_screen the result card then packs DRAFT_CODES, and with head_screen HEAD_SCREEN, from its heads.
+ *     the cards' digests of both ranges must agree, else STATUS_DEVICE_ERROR with one error line. With
+ *     embedding_codes the host turns each piece of whole rows into int8 codes a row before it goes up: a value over
+ *     its row's scale to the nearest integer, ties to even; the scale the row's largest magnitude over
+ *     DS41F_EMBEDDING_CODE_MOST, and a scale of 0 codes 0. The scales gather in the staging's last bytes and go up
+ *     once, behind every row's codes; the card's digest of the source must equal the host's of what it read, the
+ *     result card's of the copy the host's of what it sent. With draft_codes or head_screen the result card then
+ *     packs DRAFT_CODES, and with head_screen HEAD_SCREEN, from its heads.
  *   - Limits: a context of 0, above DS41F_CONTEXT_MOST or no multiple of DS41F_CONTEXT_GRANULE, a row
  *     capacity of 0 or above STEP_WIDE_MOST_ROWS, a session capacity of 0, a width, profile or order outside
  *     its enumeration, draft positions other than 0 or the admitted 5..7 or above a slab's rows, and state
@@ -129,6 +134,7 @@ struct ds41f_card {
 	uint64_t slots_byte_count; /* 0 for none; the image lies behind them */
 	uint64_t lane_offset; /* the decode lane's areas, behind the state (ds41f_plan_lane_create); 0: none */
 	uint64_t image_byte_count;
+	uint64_t index_scores_byte_count; /* of INDEX_SCORES: the rows a scan launch may take (span_scan_rows) */
 	unsigned char *image; /* the plan's; NULL for none */
 	uint64_t layers; /* bit l: the card runs layer l */
 	uint32_t holders; /* bit h: a holder h (enum ds41f_holder) */
@@ -216,6 +222,7 @@ struct ds41f_plan {
                                                    DS41F_POOL_ENTRY_BYTES; 0: its FP16 row */
 	uint32_t sampler_top_k_single; /* 1: the samplers' top_k bound in one pass (--sampler_top_k_single) */
 	uint32_t draft_codes; /* 1: the draft's heads in 4 bits, packed behind the load (--draft_quantized_head) */
+	uint32_t embedding_codes; /* 1: DRAFT_EMBEDDING in int8 a row and a scale a row (--draft_quantized_embedding) */
 	uint32_t head_screen; /* 1: a thin step's tokens by the screened head, packed likewise (--head_screen) */
 	uint32_t lane_rows; /* the decode lane's most rows a step (--decode_lane); 0: no lane */
 	bool borrows_images; /* a lane's plan: its cards' images are the plan's it was made from */
@@ -227,6 +234,10 @@ struct ds41f_plan {
 	 * chunk at once (as TP's split_overlap halves) must give each part its own, as rows_select checks only the
 	 * bounds */
 	bool chunk_attention_arrays;
+	bool span_core; /* a PP plan's chunks run the attention core and the index scans a span at a time
+			 * (--span_core), not a slab */
+	uint32_t dense_staged; /* a PP plan's CMP cards: 0, or the staged wide dense form's outputs a block
+				  (--dense_staged; a TP stage's: ds41f_tp_stage.h) */
 };
 
 /* The layer's trunk products read BF16 rows (the BF16 recipe of an EXL3 tensor layer): an EXL3 layer, or a hybrid map's

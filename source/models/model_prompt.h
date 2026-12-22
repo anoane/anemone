@@ -117,6 +117,31 @@ struct model_tool_calls_state {
 	bool is_closed;
 };
 
+/* A whole block of calls as the model writes it, piece by piece, for an answer held to one (json_constraint.h): white
+ * space may stand between a piece that ends a tag and the next that begins one, nowhere else. */
+enum model_call_text {
+	MODEL_CALLS_BEGIN, /* from the content's end on */
+	MODEL_CALL_BEGIN, /* to the quote before the name */
+	MODEL_CALL_OPENED, /* from behind the name's closing quote */
+	MODEL_PARAMETER_BEGIN, /* to the quote before its name */
+	MODEL_STRING_OPENED, /* from behind that name's closing quote; a string as it is comes next */
+	MODEL_VALUE_OPENED, /* the same; a JSON value comes next */
+	MODEL_PARAMETER_END,
+	MODEL_CALL_END,
+	MODEL_CALLS_END,
+	MODEL_CALL_TEXTS
+};
+#define MODEL_MARKER_WHOLE \
+	UINT32_MAX /* marker_read: a spelling of the marker is whole */
+struct model_call_markup {
+	const char *texts[MODEL_CALL_TEXTS];
+	const char *
+		marker; /* a token's text that stands in such pieces alone, MODEL_PARAMETER_END among them */
+	/* The format's tolerant reading of the marker, a byte at a time: the state behind byte, from state (0: none of
+	 * it read), MODEL_MARKER_WHOLE once a spelling the format's reader takes is whole; NULL: marker alone */
+	uint32_t (*marker_read)(uint32_t state, uint32_t byte);
+};
+
 /* A format's tool calls; the table is const and set once per format, the server reads it through its run's format */
 struct model_tool_calls {
 	/* The reference's beginning of a block, which ends the content: the reference rule looks for it alone */
@@ -160,6 +185,7 @@ struct model_tool_calls {
 	void (*block_repairs)(const struct byte_buffer *block,
 			      const struct byte_buffer *names, bool is_limited,
 			      uint32_t repairs[MODEL_PROMPT_MOST_REPAIR_KINDS]);
+	struct model_call_markup markup; /* as the reference's reading takes it */
 };
 
 struct model_prompt_format {

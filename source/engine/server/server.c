@@ -57,10 +57,13 @@ _Static_assert(MODEL_PROMPT_MOST_IMAGES == IMAGE_MAX_IMAGES,
 #define NANOSECONDS_PER_SECOND 1e9
 #define IDENTIFIER_CAPACITY 48u
 #define CONNECTION_MOST_BYTES \
-	27304u /* v0.0.5-alpha's 27232, two requests' formats and schemas, a chunked body's framing and a
-		  constraint: every place of the connection table is one */
+	27320u /* v0.0.5-alpha's 27232, two requests' formats and schemas, a chunked body's framing, a
+		  constraint, its place among the waiting and a shared beginning's state: every place of the
+		  connection table is one */
 #define CACHE_LEAST_SHARED_BYTES 256u              /* common template markers alone do not identify a conversation */
 #define CACHE_SHARED_FRACTION 2u                  /* a shared system prompt must cover at least half the request */
+#define QUEUE_OVERTAKE_TIMES \
+	2u /* a request passes one with so many times its tokens to read, or more */
 #define STOP_POLL 0u                                /* the places of the poll array before the connections */
 #define EVENT_POLL 1u
 #define LISTEN_POLL 2u
@@ -73,7 +76,7 @@ _Static_assert(SERVER_MOST_HEAD_BYTES <= READ_PIECE_BYTES,
 /* The tokens a command for a prompt may keep of a slot's history: their common prefix, at most what the cards ran
  * and one short of the whole prompt, ending where the engine keeps tokens and no further back than it keeps them behind
  * the slot's reach (serving_cursor.h); 0 for none. */
-uint32_t server_prefix_kept_mode(
+static uint32_t prefix_kept_any(
 	const struct http_server *server, uint32_t session_slot,
 	const uint32_t *token_ids, uint32_t token_count,
 	const uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES],
@@ -154,6 +157,55 @@ uint32_t server_prefix_kept_mode(
 	}
 	return mode == SERVER_PREFIX_LEGACY || checkpoint == kept ? checkpoint :
 								    0u;
+}
+
+/* Of kept tokens, fewer than --prefix_reuse_tokens, those whose rows hold the bits of the prompt's own cold read: the
+ * slot read them in a thin step's forms, and so would the prompt (engine_thin_prefix, whose recipe gives a row the
+ * same bits beside any others in those forms). By induction over the places: a row's layers and cache entries follow
+ * its token, its place, its form and the rows before it, all equal in both reads; so do the prompt's rows behind the
+ * kept ones, and the first token's logit. A later token may be drawn in a step of one row in one run and beside drafts
+ * in the other: the head's two forms are about 2 millionths apart, as with drafts in general. Tokens no such count
+ * covers (a snapshot's, a copy's, an image prompt's) are read again. */
+static uint32_t
+thin_prefix_kept(const struct http_server *server, uint32_t session_slot,
+		 uint32_t token_count,
+		 const uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES],
+		 uint32_t kept)
+{
+	static const uint8_t no_image[SERVER_IMAGE_IDENTITY_BYTES] = { 0 };
+	const struct slot_history *const history =
+		&server->slot_histories[session_slot];
+	if (memcmp(image_identity, no_image, sizeof(no_image)) != 0)
+		return 0;
+	const uint32_t thin = engine_thin_prefix(
+		server->engine, token_count,
+		kept < history->thin_count ? kept : history->thin_count);
+	return thin >= history->decoder_from &&
+			       (history->reach_count - thin <=
+					server->model.kept_lag ||
+				thin == history->checkpoint_count) ?
+		       thin :
+		       0u;
+}
+
+/* prefix_kept_any's tokens where they are --prefix_reuse_tokens or more, else thin_prefix_kept's: a shorter prefix (BOS
+ * and role tokens, a short prompt sent again) whose rows an earlier request read in other steps than the prompt's own
+ * plan is read again with the prompt, fewer rows than the least wide step (queue3, 21 Dec 2026: a 58,715-token prompt
+ * behind 2 kept tokens took one T=0 text on TP4_FITQ behind a 19-token request and another behind a 1,207-token
+ * one). */
+uint32_t server_prefix_kept_mode(
+	const struct http_server *server, uint32_t session_slot,
+	const uint32_t *token_ids, uint32_t token_count,
+	const uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES],
+	uint32_t mode)
+{
+	const uint32_t kept = prefix_kept_any(server, session_slot, token_ids,
+					      token_count, image_identity,
+					      mode);
+	return kept >= server->prefix_reuse_tokens ?
+		       kept :
+		       thin_prefix_kept(server, session_slot, token_count,
+					image_identity, kept);
 }
 
 uint32_t
@@ -321,7 +373,8 @@ _Static_assert(SERVER_MOST_HEAD_BYTES <=
 #define IMAGE_DOWNLOADS_OFF \
 	"image downloads are off on this server (--image_download=0); send the image as a data URL"
 #define IMAGES_UNSUPPORTED \
-	"this server takes text only: its model, its GPU split (--placement) or its exact profile has no image encoder"
+	"this server takes text only: its model, its GPU split (--placement; a TP4 split of a map needs " \
+	"--tp_images=1) or its exact profile has no image encoder"
 struct image_job {
 	pthread_t thread;
 	uint64_t order;
@@ -579,14 +632,20 @@ static bool refusal_sent(struct http_server *server,
 	return response_sent(server, connection, now);
 }
 
-/* Count from the admitted indices, so disconnect, dispatch and snapshot waits cannot leave quota debt. */
-static bool waiting_is_full(const struct http_server *server, const char *user)
+/* Count from the admitted indices, so disconnect, dispatch and snapshot waits cannot leave quota debt. images: the
+ * request's own (none before its body is read), which with the waiting ones' may not pass WAITING_IMAGE_BYTES. */
+static bool waiting_is_full(const struct http_server *server, const char *user,
+			    const struct chat_images *images)
 {
     uint32_t count = 0;
+    uint64_t image_bytes = chat_images_bytes(images);
     for (uint32_t place = 0; place < server->waiting_count; place++) {
-        count += strcmp(server->connections[server->waiting[place]].live.user, user) == 0 ? 1u : 0u;
+        const struct connection *const waiting = &server->connections[server->waiting[place]];
+        count += strcmp(waiting->live.user, user) == 0 ? 1u : 0u;
+        image_bytes += images != NULL ? chat_images_bytes(waiting->images) : 0u;
     }
-    return server->waiting_count >= server->queue_depth || count >= server->user_queue_depth;
+    return server->waiting_count >= server->queue_depth || count >= server->user_queue_depth ||
+	   (server->waiting_count != 0 && image_bytes > WAITING_IMAGE_BYTES);
 }
 
 /* The waiting requests (connection indices) next_started passes in a round: the head the elastic pool holds and those
@@ -614,6 +673,25 @@ static uint32_t waiting_head(const struct http_server *server,
     const uint32_t count = server->live.user_count;
     const uint32_t first = server->last_waiting_user < count ? (server->last_waiting_user + 1u) % count : 0;
     uint32_t chosen = server->waiting_count, chosen_user = 0;
+    /* a request whose shared beginning has come takes its slot before an earlier one that waited for a slot */
+    for (uint32_t place = 0; place < server->waiting_count; place++) {
+	    const struct connection *const connection =
+		    &server->connections[server->waiting[place]];
+	    const uint32_t slot =
+		    connection->waiting_snapshot_slot - WAITING_SNAPSHOT_READY;
+	    if (connection->prefix_computed_tokens != 0 &&
+		slot < server->description.session_slot_count &&
+		server->active[slot].token_ids == NULL &&
+		!is_passed(passed, server->waiting[place])) {
+		    for (uint32_t user = 0; user < count; user++) {
+			    if (strcmp(connection->live.user,
+				       server->live.users[user].user) == 0) {
+				    *user_out = user;
+			    }
+		    }
+		    return place;
+	    }
+    }
     for (uint32_t round = 0; round < count; round++) {
         const uint32_t user = (first + round) % count;
         for (uint32_t place = 0; place < server->waiting_count; place++) {
@@ -640,20 +718,61 @@ static uint32_t waiting_head(const struct http_server *server,
 		if (slot < WAITING_SNAPSHOT_READY && slot < server->description.session_slot_count &&
                     server->active[slot].token_ids != NULL &&
                     server->active[slot].request_tag == connection->waiting_snapshot_tag) {
-                    break; /* the user's later requests cannot overtake its waiting FIFO head */
-                }
-                if (chosen == server->waiting_count) {
-                    chosen = place;
-                    chosen_user = user;
-                }
-                break;
-            }
-        }
+			if (server->active[slot].is_shared_prefix)
+				continue; /* its beginning is computed: the user's others need not wait for that */
+			break; /* the user's later requests cannot overtake its waiting FIFO head */
+		}
+		if (chosen == server->waiting_count) {
+			chosen = place;
+			chosen_user = user;
+		}
+		break;
+	    }
+	}
     }
     if (chosen != server->waiting_count) {
         *user_out = chosen_user;
     }
     return chosen;
+}
+
+void server_waiting_joined(struct http_server *server, uint32_t index)
+{
+	struct connection *const connection = &server->connections[index];
+	uint32_t held = 0;
+	for (uint32_t slot = 0; server->queue_overtakes != 0 &&
+				slot < server->description.session_slot_count;
+	     slot++) {
+		const uint32_t kept =
+			server_cache_namespace_equal(
+				&server->slot_histories[slot].cache_namespace,
+				&connection->cache_namespace) ?
+				server_prefix_kept(server, slot,
+						   connection->token_ids,
+						   connection->token_count,
+						   connection->image_identity) :
+				0;
+		held = kept > held ? kept : held;
+	}
+	connection->tokens_to_read = connection->token_count - held;
+	connection->overtaken = 0;
+	uint32_t place = server->waiting_count;
+	for (uint32_t ahead = place; ahead != 0; ahead--) {
+		struct connection *const other =
+			&server->connections[server->waiting[ahead - 1u]];
+		if (strcmp(other->live.user, connection->live.user) != 0)
+			continue; /* the users take turns wherever theirs lie */
+		if (other->overtaken >= server->queue_overtakes ||
+		    other->waiting_snapshot_slot != NO_WAITING_SNAPSHOT ||
+		    other->tokens_to_read / QUEUE_OVERTAKE_TIMES <
+			    connection->tokens_to_read)
+			break;
+		other->overtaken++;
+		place = ahead - 1u;
+	}
+	memmove(server->waiting + place + 1u, server->waiting + place,
+		(server->waiting_count++ - place) * sizeof(server->waiting[0]));
+	server->waiting[place] = index;
 }
 
 uint32_t server_next_waiting(const struct http_server *server,
@@ -807,6 +926,17 @@ static void next_started(struct http_server *server, double now)
 			server->pool_held = NO_CONNECTION;
 			passed.count = 0;
 		}
+		/* a beginning of its prompt on its way: passed before its slot saves or loads anything, so the store is
+		 * free for the beginning's save (share2p, 21 Dec 2026: four prompts whose slots saved first, each turn
+		 * granted, each ran a beginning of its own); a granted slot stays a preference, so the user's later
+		 * requests do not wait behind it */
+		if (!server->engine_failed && room != ENGINE_ROOM_NEVER &&
+		    session_slot < server->description.session_slot_count &&
+		    server_prefix_waits(server, connection, kept)) {
+			connection->waiting_snapshot_slot = NO_WAITING_SNAPSHOT;
+			passed.indices[passed.count++] = index;
+			continue;
+		}
 		if (!server->engine_failed && room != ENGINE_ROOM_NEVER &&
 		    session_slot < server->description.session_slot_count &&
 		    server_session_before_namespace(server, session_slot,
@@ -823,9 +953,14 @@ static void next_started(struct http_server *server, double now)
 			connection->waiting_snapshot_tag = server->active[session_slot].request_tag;
 			continue; /* this head remains queued; another user's request may use a different free slot */
 		}
-		if (!server->engine_failed && room != ENGINE_ROOM_NEVER &&
-		    kept == 0 && connection->request.max_tokens != 0 &&
-		    server_fork_before(server, session_slot, connection)) {
+		const bool beginning =
+			!server->engine_failed && room != ENGINE_ROOM_NEVER &&
+			server_prefix_started(server, session_slot, connection,
+					      kept);
+		if (beginning ||
+		    (!server->engine_failed && room != ENGINE_ROOM_NEVER &&
+		     kept == 0 && connection->request.max_tokens != 0 &&
+		     server_fork_before(server, session_slot, connection))) {
 			if (!continues_snapshot) {
 				server->last_waiting_user = user;
 			}
@@ -1109,14 +1244,16 @@ static bool finish_chat(struct http_server *server,
 			refusal.status =
 				encoded != OK || token_count == 0 ?
 					HTTP_SERVER_ERROR :
-				waiting_is_full(server, connection->live.user) ?
+				waiting_is_full(server, connection->live.user,
+						connection->images) ?
 					HTTP_UNAVAILABLE :
 					0;
 		}
 	}
 	if (server->metrics.enabled && refusal.status == HTTP_UNAVAILABLE)
 		server->metrics.admission_rejections++;
-	if (refusal.status == 0 && request->answers_json)
+	if (refusal.status == 0 &&
+	    (request->answers_json || request->holds_calls))
 		connection->constraint = server_constraint_create(
 			server, request, body, &refusal);
 	connection->token_ids =
@@ -1153,7 +1290,7 @@ static bool finish_chat(struct http_server *server,
 	connection->fork_attempted = false;
 	connection->fork_prepared = false;
 	server_stats_queued(server, connection, now);
-	server->waiting[server->waiting_count++] = index;
+	server_waiting_joined(server, index);
 	next_started(
 		server,
 		now); /* closes the connection itself if it cannot answer */
@@ -1312,11 +1449,13 @@ static bool chat_answered(struct http_server *server,
 			.is_thinking = request->reasoning_effort != 0,
 			.drops_thinking = !request->is_messages,
 			.stable_turns = request->is_messages,
-			.response_format =
-				request->schema_count != 0 ?
-					body + request->schema_begin :
-					NULL,
-			.response_format_byte_count = request->schema_count
+			.response_format = request->answers_json &&
+							   request->fit_count !=
+								   0 ?
+						   body + request->fit_begin :
+						   NULL,
+			.response_format_byte_count =
+				request->answers_json ? request->fit_count : 0
 		};
 		struct model_prompt_spans trusted = { 0 };
 		rendered = request->format->render_spans(
@@ -1445,7 +1584,7 @@ static bool head_answered(struct http_server *server,
 	       (head->route == CHAT_ROUTE_COMPLETIONS ||
 		head->route == CHAT_ROUTE_RESPONSES ||
 		head->route == CHAT_ROUTE_MESSAGES) &&
-	       waiting_is_full(server, connection->live.user)) {
+	       waiting_is_full(server, connection->live.user, NULL)) {
 	    server->metrics.admission_rejections +=
 		    server->metrics.enabled ? 1u : 0u;
 	    refusal.status =
@@ -1608,6 +1747,42 @@ static void connection_polled(struct http_server *server, uint32_t index,
     }
 }
 
+/* What a slot holds once its command has ended, for the next to keep. */
+MUST_CHECK static result_status
+history_taken(struct http_server *server, uint32_t session_slot,
+	      const struct generation_event *event, double now)
+{
+	const struct active_command *const active =
+		&server->active[session_slot];
+	struct slot_history *const history =
+		&server->slot_histories[session_slot];
+	const uint32_t holds =
+		event->event_kind == GENERATION_EVENT_FAILED ||
+				event->session_token_count >
+					active->prompt_token_count +
+						active->generated_token_count ?
+			0u :
+			event->session_token_count;
+	history->token_count = holds;
+	history->processed_count =
+		holds != 0 && active->generated_token_count != 0 ? holds - 1u :
+								   holds;
+	struct session_state state;
+	const result_status described =
+		engine_session_state(server->engine, session_slot, &state);
+	if (described != OK)
+		return described;
+	history->reach_count = state.reach_count;
+	history->decoder_from = state.decoder_from;
+	history->checkpoint_count = state.checkpoint_count;
+	history->thin_count = state.thin_count;
+	history->last_active_seconds = now;
+	history->saved_count = history->saved_count < history->processed_count ?
+				       history->saved_count :
+				       history->processed_count;
+	return OK;
+}
+
 /* Route every event to its live command tag, independently of connection reuse. */
 MUST_CHECK static result_status events_taken(struct http_server *server,
 					     double now)
@@ -1639,6 +1814,16 @@ MUST_CHECK static result_status events_taken(struct http_server *server,
 			server->active + session_slot;
 		const bool is_final = event.event_kind !=
 				      GENERATION_EVENT_TOKEN;
+		if (is_final && active->operation == SERVER_SHARED_PREFIX) {
+			const result_status described = history_taken(
+				server, session_slot, &event, now);
+			if (described != OK)
+				return described;
+			server_prefix_final(server, session_slot, &event);
+			server->idle_since = now;
+			next_started(server, now);
+			continue;
+		}
 		if (is_final && active->operation != 0) { /* a session command's: server_sessions.c */
 			bool prepared = false;
 			if (active->operation == SESSION_CLONE) {
@@ -1681,35 +1866,11 @@ MUST_CHECK static result_status events_taken(struct http_server *server,
 			server_metrics_token(server, active, event_seconds);
 		}
 		active->generated_token_count += is_final ? 0u : 1u;
-		if (is_final) {         /* what the slot holds now, for the next command to keep */
-			struct slot_history *const history =
-				&server->slot_histories[session_slot];
-			const uint32_t holds =
-				event.event_kind == GENERATION_EVENT_FAILED ||
-						event.session_token_count >
-							held ?
-					0u :
-					event.session_token_count;
-			history->token_count = holds;
-			history->processed_count =
-				holds != 0 && active->generated_token_count != 0 ?
-					holds - 1u :
-					holds;
-			struct session_state state;
-			const result_status described = engine_session_state(
-				server->engine, session_slot, &state);
-			if (described != OK) {
+		if (is_final) {
+			const result_status described = history_taken(
+				server, session_slot, &event, now);
+			if (described != OK)
 				return described;
-			}
-			history->reach_count = state.reach_count;
-			history->decoder_from = state.decoder_from;
-			history->checkpoint_count = state.checkpoint_count;
-			history->last_active_seconds = now;
-			history->saved_count =
-				history->saved_count <
-						history->processed_count ?
-					history->saved_count :
-					history->processed_count;
 		}
 		const bool is_end = !is_final &&
 				    event.token_id ==
@@ -1983,11 +2144,14 @@ result_status server_open(const struct server_options *options,
     struct sockaddr_in6 address_6 = {.sin6_family = AF_INET6};
     const int one = 1;
     if (options == NULL || server_out == NULL ||
-	options->storage_replica_info_bytes > SERVER_STORAGE_REPLICA_INFO_BYTES ||
-	(options->storage_replica_info_bytes != 0 && options->storage_replica_info == NULL) ||
+	options->storage_replica_info_bytes >
+		SERVER_STORAGE_REPLICA_INFO_BYTES ||
+	(options->storage_replica_info_bytes != 0 &&
+	 options->storage_replica_info == NULL) ||
 	options->bind_address == NULL || options->port == 0 ||
 	options->port > SERVER_MOST_PORT ||
 	options->queue_depth > SERVER_MOST_WAITING ||
+	options->queue_overtakes > SERVER_MOST_WAITING ||
 	options->exact_prefix_reuse > SERVER_PREFIX_COLD_PLAN ||
 	((options->disable_prefix_reuse || options->exact_prefix_reuse) &&
 	 options->session_directory != NULL) ||
@@ -2058,6 +2222,7 @@ result_status server_open(const struct server_options *options,
 	    options->key_file == NULL ?
 		    server->queue_depth :
 		    server->queue_depth / SERVER_USER_QUEUE_FRACTION;
+    server->queue_overtakes = options->queue_overtakes;
     server->user_queue_depth = options->user_queue_depth != 0 ? options->user_queue_depth
                                                              : default_user_depth != 0 ? default_user_depth : 1u;
     server->last_waiting_user = UINT32_MAX;
@@ -2068,6 +2233,7 @@ result_status server_open(const struct server_options *options,
     server->anthropic_messages = options->anthropic_messages;
     server->model_alias = options->model_alias;
     server->disable_prefix_reuse = options->disable_prefix_reuse;
+    server->prefix_reuse_tokens = options->prefix_reuse_tokens;
     server->exact_prefix_reuse = options->exact_prefix_reuse;
     server->session_fork = options->session_fork;
     server->image_processor = options->image_processor;
@@ -2077,6 +2243,7 @@ result_status server_open(const struct server_options *options,
     server->session_save_tokens = options->session_save_tokens != 0 ?
 					  options->session_save_tokens :
 					  SERVER_DEFAULT_SAVE_TOKENS;
+    server->shared_prefix_tokens = options->shared_prefix_tokens;
     server->session_load_tokens = options->session_load_tokens != 0 ?
 					  options->session_load_tokens :
 					  SERVER_DEFAULT_LOAD_TOKENS;

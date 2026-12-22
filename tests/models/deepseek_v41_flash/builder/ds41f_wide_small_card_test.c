@@ -585,7 +585,8 @@ launch_prepare(const struct test_linear_card *card,
 		    r[EMBED_STREAMS],
 		    r[EMBED_PRE],
 		    row_count,
-		    EMBED_VOCABULARY
+		    EMBED_VOCABULARY,
+		    false
 	    };
 	    return ds41f_hyper_embed_prepare(&embed, arena, &kernels->hyper,
 				       launch_out);

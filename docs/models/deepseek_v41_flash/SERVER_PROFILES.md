@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.15-beta
+# Server profiles for Anemone v0.0.16-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,7 +9,7 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `9806971d17e8cf96a94d101b3e4658ac93dd3ce1` (v0.0.15-beta):
+real axis resolver and argument parser at source `e982ee3a49444838e4bc42684dbe67f5397012fb` (v0.0.16-beta):
 7 of 7 passed (the five arrays without data paths, and the two 1214 arrays of their section with the folder missing;
 the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
 8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
@@ -39,7 +39,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.15-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.16-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -165,6 +165,10 @@ long prompt shares the turns (v0.0.9-beta; 0 mixes them).
 `decode_lane=2` runs the decoders' steps on a second queue of each card, so that
 they pass the chunks of other sessions' prompts, at most two of them in flight
 while a prompt is read (v0.0.15; 0 keeps the cards' one queue).
+`prefix_reuse_tokens=0` reuses any prefix a slot kept, as v0.0.15 did: a repeated
+short prompt goes on from its kept tokens, and its T=0 text keeps its bits (the
+raw default 64, the TP splits', reads a kept prefix under 64 tokens again,
+except on TP4_FITQ where a short prompt's holds its cold read's bits).
 `card_memory_kept_free_mib=0` adds no placement reserve;
 the full memory plan must still fit. The remaining capacity, endpoint and
 sampling flags have the same meanings as above, with eight slots and 65,536
@@ -195,10 +199,12 @@ CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
   --draft_base_us=14430 \
   --draft_tail_us=1600 \
   --draft_row_us=1450 \
+  --draft_round_steps=2 \
   --pipeline_order=diagonal \
   --pipeline_arrival=front \
   --prefill_prompt_chunks=1 \
   --decode_lane=2 \
+  --prefix_reuse_tokens=0 \
   --card_memory_kept_free_mib=0 \
   --reasoning_effort=0 \
   --context_tokens=65536 \
@@ -335,8 +341,9 @@ and JSON) on 14 December 2026 on the executable `ec753bc6`, whose code is v0.0.1
 release executable `764ccbe3` only in its GNU build ID and the two version digits, 22 bytes): 12 of 12 passed, 6
 sessions of 1M, ready in 53.4 s with the page cache warm, every answer the v0.0.13-beta executable's (the tool-call IDs
 aside, which carry the server's start time). TP4_FITQ on the published 1214 hybrid map answered the 11 text requests of
-the same set on both executables (15 December 2026); an image request is refused there, as on every TP split: with 400
-`images_not_supported` since v0.0.15-beta, with HTTP 500 before. Speeds and quality: README.md.
+the same set on both executables (15 December 2026); an image request is refused there, as on every TP split without
+`--tp_images=1`: with 400 `images_not_supported` since v0.0.15-beta, with HTTP 500 before. Speeds and quality:
+README.md.
 
 ```sh
 CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
@@ -415,7 +422,8 @@ single set, one slot) stays the comparison arm of the stage 3 GPU confirmation (
 at its session count, a 1M fill a slot, C1 to CN against the interim and against `--axes=off`). On TP4_PRO the
 recipe leaves the draft block, depth, policy, session acceptance and rows to category=code (depth 7) and focus=decode
 (arm 1 with 6 rows). On PP5 every row but the exact reference takes the base's draft (block 7 by the rate policy, since
-v0.0.15, block 5 for a request with a temperature) on 8 rows, and focus=decode adds its layout.
+v0.0.15, block 5 for a request with a temperature, a lone session's round in up to two steps) on 8 rows, and
+focus=decode adds its layout.
 
 On TP4_PRO and TP4_EXL3, selectable non-lossy balanced tuples also accept
 `--exactness=fast` with exactly the same low-level settings and evidence
@@ -709,6 +717,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--tp_full_split_overlap](SERVING.md#knob-tp_full_split_overlap): 0 inherit;1..7 as tp_split_overlap. Override full-program split overlap; zero inherits tp_split_overlap. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_replicated_embedding](SERVING.md#knob-tp_replicated_embedding): 0..1. Embed input rows on every rank instead of handing off rank zero. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_compact_scratch](SERVING.md#knob-tp_compact_scratch): 0..1. Share a TP card's chunk scratch between launches that never need it at once: the prefill and tail expert workspaces over the attention core's arrays, the chunk's exchange regions one slot of BF16 inboxes. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_index_share](SERVING.md#knob-tp_index_share): 0..1. Share a thin step's full index scans over the four ranks, two rows a rank, and gather the selections. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_ring_column_owners](SERVING.md#knob-tp_ring_column_owners): 0..1. Assign BF16 ring ownership by column quarter for batch-independent addition order. | 1 | 1 (I) | 1 (I) | 1 |
 | [--step_graphs](../../USAGE.md#knob-step_graphs): 0..1. Capture/replay prepared CUDA step graphs instead of eager launches. | 0 | 1 (R) | 1 | 1 |
 | [--pipeline_steps](../../USAGE.md#knob-pipeline_steps): 1..8. Bound ordinary step pipeline depth. | 1 | 1 | 5 | 1 |
@@ -839,7 +848,7 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `9806971d17e8cf96a94d101b3e4658ac93dd3ce1` (v0.0.15-beta), the release executable runs the same
+At source `e982ee3a49444838e4bc42684dbe67f5397012fb` (v0.0.16-beta), the release executable runs the same
 check over the five arrays without data paths and the two 1214 arrays with the folder missing: 7 of 7 passed (the
 runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
 the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard

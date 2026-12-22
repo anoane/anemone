@@ -210,6 +210,8 @@ result_status step_session_load(struct step_driver *driver,
 	driver->mirror_from[session_slot] =
 		0; /* a load puts every range of an identity: the mirrors lack nothing */
 	driver->mirror_to[session_slot] = 0;
+	/* the host copy holds the session it replaces */
+	step_pool_host_reset(driver, session_slot);
 	status = step_pool_trim(driver, session_slot, token_count);
 	status = THEN(step_pool_grow(driver, session_slot, token_count));
 	status = THEN(step_snapshot_move(driver, session_slot, token_count,
@@ -245,14 +247,22 @@ result_status step_session_page(struct step_driver *driver,
 		driver->mirror_from[session_slot] = 0;
 		driver->mirror_to[session_slot] = 0;
 	}
+	/* with a host copy the growing ranges go to it and come back from it, not through move; without one, a slot
+	 * paged in is copied again from its next steps on */
+	const bool by_host = step_pool_host_holds(driver);
+	if (!is_out && !by_host)
+		step_pool_host_reset(driver, session_slot);
 	status = THEN(
 		is_out ? step_pool_trim(driver, session_slot, token_count) :
 			 step_pool_grow(driver, session_slot, token_count));
 	const uint32_t held = step_pool_held(driver, session_slot);
 	*held_tokens = is_out ? held : *held_tokens;
 	status = THEN(*held_tokens > held ? STATUS_INVALID_ARGUMENT : OK);
-	status = THEN(step_snapshot_move(driver, session_slot, *held_tokens,
-					 move, context, !is_out, true));
+	status = THEN(by_host ? step_pool_host_page(driver, session_slot,
+						    token_count, is_out) :
+				step_snapshot_move(driver, session_slot,
+						   *held_tokens, move, context,
+						   !is_out, true));
 	status = THEN(is_out ? step_pool_trim(driver, session_slot, 0) : OK);
 	driver->failure = status == STATUS_DEVICE_ERROR ||
 					  status == STATUS_TIMED_OUT ?
@@ -278,6 +288,8 @@ result_status step_session_discard(struct step_driver *driver,
 	driver->mirror_from[session_slot] = 0;
 	driver->mirror_to[session_slot] = 0;
 	driver->session_sequences[session_slot] = 0;
+	/* the host copy holds the session it replaces: none of it goes on in the next one (a pause reads it back) */
+	step_pool_host_reset(driver, session_slot);
 	if (session_slot < STEP_BATCH_MAXIMUM_SESSIONS) {
 		driver->last_rounds.valid_mask &= ~(1u << session_slot);
 		driver->last_rounds.rounds[session_slot] =
@@ -335,6 +347,8 @@ result_status step_session_clone(struct step_driver *driver,
 	if (driver->mirror_from[source_slot] < driver->mirror_to[source_slot]) {
 		return STATUS_BUSY_VALUE;
 	}
+	/* its host copy is the donor's no more */
+	step_pool_host_reset(driver, destination_slot);
 	const struct execution_program *const program = driver->programs[0];
 	uint64_t bytes = 0;
 	for (uint32_t index = 0; index < program->session_range_count;

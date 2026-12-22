@@ -489,12 +489,15 @@ void server_stats_started(struct http_server *server,
 	request->request_tag = server->active[session_slot].request_tag;
 	request->queue_wait_seconds = now - request->phase_seconds;
 	request->phase_seconds = now;
-	/* the engine's count: it may read some of the kept tokens again, or all (engine_cone_start) */
+	/* the engine's count: it may read some of the kept tokens again, or all (engine_cone_start); less those
+	 * computed for this request, as a beginning others share */
 	struct engine_slot_stats begun;
-	const uint32_t reused = engine_stats_slot(server->engine, session_slot,
-						  &begun) == STATUS_OK ?
-					begun.reused_tokens :
-					kept;
+	const uint32_t held = engine_stats_slot(server->engine, session_slot,
+						&begun) == STATUS_OK ?
+				      begun.reused_tokens :
+				      kept,
+		       computed = connection->prefix_computed_tokens;
+	const uint32_t reused = held > computed ? held - computed : 0;
 	request->reused_tokens = reused;
 	request->reused_snapshot_tokens = history->from_snapshot ? reused : 0;
 	request->reused_checkpoint_tokens =

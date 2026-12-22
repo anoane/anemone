@@ -115,11 +115,12 @@ MUST_CHECK result_status ds41f_vision_merge_prepare(
 	const struct ds41f_vision_kernels *kernels,
 	struct kernel_launch *launch_out);
 
-/* Per-step overwrite after ordinary token embedding. Metadata/embeddings cover all session slots. */
+/* Per-step overwrite after ordinary token embedding. Metadata/embeddings cover all session slots, session_rows rows
+ * a slot. */
 MUST_CHECK result_status ds41f_vision_step_merge_prepare(
 	struct linear_range embeddings, struct linear_range metadata,
 	struct linear_range step, struct linear_range output, uint32_t rows,
-	uint32_t sessions, uint64_t arena_byte_count,
+	uint32_t sessions, uint32_t session_rows, uint64_t arena_byte_count,
 	const struct ds41f_vision_kernels *kernels,
 	struct kernel_launch *launch_out);
 

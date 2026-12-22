@@ -57,14 +57,23 @@ static const char *const client_metadata_signals[] = {
 };
 static const char *const fork_headers[] = { "x-anemone-fork-of",
 					    "x-codex-parent-thread-id" };
-static const char *const header_signals[] = {
-	"session_id",	      "session-id",	     "x-session-id",
-	"x-session-affinity", "x-opencode-session",  "x-opencode-session-id",
-	"x-conversation-id",  "agent-session-id",    "x-litellm-session-id",
-	"thread-id",	      "x-openwebui-chat-id", "x-openwebui-user-id",
-	"x-task-id",	      "x-opencode-project",  "openai-project",
-	"openai-organization"
-};
+static const char *const header_signals[] = { "session_id",
+					      "session-id",
+					      "x-session-id",
+					      "x-session-affinity",
+					      "x-opencode-session",
+					      "x-opencode-session-id",
+					      "x-conversation-id",
+					      "agent-session-id",
+					      "x-litellm-session-id",
+					      "thread-id",
+					      "x-openwebui-chat-id",
+					      "x-openwebui-user-id",
+					      "x-task-id",
+					      "x-opencode-project",
+					      "openai-project",
+					      "openai-organization",
+					      "x-claude-code-session-id" };
 #define BODY_SIGNALS (sizeof(body_signals) / sizeof(body_signals[0]))
 #define METADATA_SIGNALS \
 	(sizeof(metadata_signals) / sizeof(metadata_signals[0]))

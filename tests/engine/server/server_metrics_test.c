@@ -1401,6 +1401,12 @@ int main(int argument_count, char **arguments)
 						NULL) +
 					       TEST_OUTPUT,
 		       "vLLM token, parameter and iteration accounting on real host engine");
+		expect(value_of(response, "anemone_pool_sessions_paused_total",
+				NULL) == 0 &&
+			       value_of(response,
+					"anemone_pool_sessions_resumed_total",
+					NULL) == 0,
+		       "the growing pool's pauses, none without it");
 		expect(value_of(response, "process_resident_memory_bytes",
 				NULL) > 0,
 		       "Linux process collector emits positive finite resident memory");

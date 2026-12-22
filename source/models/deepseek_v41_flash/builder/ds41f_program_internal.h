@@ -224,6 +224,10 @@ MUST_CHECK result_status ds41f_exact_gather(struct ds41f_builder *b,
 					    struct linear_range input,
 					    struct linear_range output,
 					    uint32_t bytes, uint32_t vectors);
+MUST_CHECK result_status ds41f_index_share_gather(struct ds41f_builder *b,
+						  uint64_t bank,
+						  uint64_t offset,
+						  uint64_t row_bytes);
 MUST_CHECK result_status ds41f_exact_gather_bank(
 	struct ds41f_builder *b, uint32_t site, uint64_t ring_offset,
 	uint64_t bank_bytes, uint64_t row_bytes, struct linear_range input,

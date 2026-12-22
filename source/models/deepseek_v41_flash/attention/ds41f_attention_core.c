@@ -183,7 +183,8 @@ counts_are_valid(const char *what,
 	if ((uint32_t)description->order > LINEAR_ORDER_REFERENCE ||
 	    description->window_mode > DS41F_ATTENTION_CORE_WINDOW_BLOCK ||
 	    (is_block &&
-	     (ratio != 0 || description->order != LINEAR_ORDER_FIXED)) ||
+	     (ratio != 0 || description->order != LINEAR_ORDER_FIXED ||
+	      description->step_row_first != 0)) ||
 	    description->row_count == 0 ||
 	    description->row_count >
 		    (is_block ? BLOCK_MOST_ROWS : LINEAR_WIDE_MOST_ROWS) ||
@@ -205,7 +206,7 @@ counts_are_valid(const char *what,
 			" tokens, ratio %" PRIu32 ", %" PRIu32
 			" heads from %" PRIu32 ": order %" PRIu32 " or %" PRIu32
 			", window %u or %u (the block: order %" PRIu32
-			", ratio 0); 1 to %u "
+			", ratio 0, no rows of the step ahead); 1 to %u "
 			"rows; a session or more; whole granules of %u tokens, at most %u; ratio 0, %u or %u; "
 			"whole blocks of %u heads, at least one, among the %u",
 			what, (uint32_t)description->order,
@@ -283,6 +284,7 @@ result_status ds41f_attention_core_prepare(
 		return STATUS_INVALID_ARGUMENT;
 	}
 	const uint64_t rows = description->row_count;
+	const uint64_t step_rows = description->step_row_first + rows;
 	const uint64_t sessions = description->session_capacity;
 	const bool has_pool = description->pool_ratio != 0;
 	const uint64_t pool_stride =
@@ -292,7 +294,8 @@ result_status ds41f_attention_core_prepare(
 			   0;
 	struct checked_range ranges[] = {
 		{ "the step area", &description->step,
-		  STEP_BLOCK_BYTES_VALUE + rows * STEP_ROW_BYTES_VALUE, false },
+		  STEP_BLOCK_BYTES_VALUE + step_rows * STEP_ROW_BYTES_VALUE,
+		  false },
 		{ "the queries", &description->queries,
 		  rows * DS41F_HEADS_ROW_BYTES, false },
 		{ "the ring", &description->ring, sessions * DS41F_RING_SESSION_BYTES,
@@ -347,6 +350,7 @@ result_status ds41f_attention_core_prepare(
 					    description->head_count :
 					    0u,
 		.cone_layer = description->cone_layer,
+		.step_row_first = description->step_row_first,
 	};
 	const uint32_t heads = description->head_count;
 	if (!is_reference) {

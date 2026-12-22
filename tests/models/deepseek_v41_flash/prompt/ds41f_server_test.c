@@ -4,9 +4,9 @@
  * (prompt/ds41f_chat_template.h) and its DSML calls, through real sockets: its dialect (a streamed tool request
  * with replayed reasoning, thinking disabled over a positive effort, enabled with no positive effort refused), literal
  * marker text that reaches generation as ordinary pieces, the developer role rendered as the system's, a tool it
- * refuses, calls streamed with mixed whitespace and the tools-only
- * prompt's empty system message, a DSML block's finish, usage and live counters at EOF, malformed and at a limit, more
- * image requests at once than image workers, and an image URL with downloads off.
+ * refuses, calls streamed with mixed whitespace and the tools-only prompt's empty system message, answers held to
+ * their tools, a DSML block's finish, usage and live counters at EOF, malformed and at a limit, more image requests
+ * at once than image workers, and an image URL with downloads off.
  * The cases moved whole from tests/engine/server/server_test.c, which keeps the format-free ones on the
  * synthetic format.
  */
@@ -70,6 +70,10 @@
 	"\n\n<" DSML " calls>\n<" DSML " invoke name=broken>\n</" DSML \
 	" invoke>"                                                     \
 	" still generating after malformed DSML"
+#define HELD_CALL_SCRIPT                                                 \
+	"X\n<" DSML " calls>\n<" DSML " invoke name=\"lookup\">\n<" DSML \
+	" parameter name=\"city\" string=\"true\">Rome</" DSML           \
+	" parameter>\n</" DSML " invoke>\n</" DSML " calls>"
 #define CALL_LIMIT (sizeof(CALL_SCRIPT) - sizeof("</" DSML " calls>") - 1u)
 
 enum script {
@@ -81,6 +85,7 @@ enum script {
 	SCRIPT_CALLS,
 	SCRIPT_EOF_CALL,
 	SCRIPT_BAD_CALL,
+	SCRIPT_HELD_CALL,
 	SCRIPTS
 };
 
@@ -92,12 +97,14 @@ static uint32_t tool_script[TOOL_SCRIPT_TOKENS];
 static uint32_t call_script[sizeof(CALL_SCRIPT)];
 static uint32_t eof_call_script[sizeof(EOF_CALL_SCRIPT)];
 static uint32_t bad_call_script[sizeof(BAD_CALL_SCRIPT)];
+static uint32_t held_call_script[sizeof(HELD_CALL_SCRIPT)];
 static const uint32_t hi_script[] = { 'H', 'i', END };
 static const uint32_t thinking_script[] = { 'a', 'b', THINK_END, 'c', 'd', END };
 static const uint32_t hello_script[] = { 'H', 'e', 'l', 'l', 'o', END };
 static const uint32_t *const scripts[SCRIPTS] = {
-	hi_script,   thinking_script, hello_script,    long_script,
-	tool_script, call_script,     eof_call_script, bad_call_script
+	hi_script,	 thinking_script, hello_script,
+	long_script,	 tool_script,	  call_script,
+	eof_call_script, bad_call_script, held_call_script
 };
 
 static void expect(bool condition, const char *what)
@@ -185,15 +192,21 @@ static size_t exchange(const char *request, char *response)
 	return exchange_capacity(request, response, RESPONSE_CAPACITY);
 }
 
-/* A chat request of this body, in request. */
+/* A request of this body to a route of /v1, in request. */
+static const char *posted(char *request, const char *route, const char *body)
+{
+	const int length = snprintf(
+		request, REQUEST_CAPACITY,
+		"POST /v1/%s HTTP/1.1\r\nHost: x\r\nContent-Length: %zu\r\n\r\n%s",
+		route, strlen(body), body);
+	expect(length > 0 && (size_t)length < REQUEST_CAPACITY,
+	       "the request fits");
+	return request;
+}
+
 static const char *chat(char *request, const char *body)
 {
-	(void)snprintf(
-		request, REQUEST_CAPACITY,
-		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %zu"
-		"\r\n\r\n%s",
-		strlen(body), body);
-	return request;
+	return posted(request, "chat/completions", body);
 }
 
 static struct json_value live_member(struct json_value object, const char *name)
@@ -693,11 +706,91 @@ static void test_calls_block_statistics(void)
 	}
 }
 
+static uint64_t constraint_redraws(char response[RESPONSE_CAPACITY])
+{
+	(void)exchange("GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+		       response);
+	return live_integer(live_member(live_document(response), "global"),
+			    "constraint_redraws");
+}
+
 static bool answered_with(const char *response, const char *status,
 			  const char *text)
 {
 	return strncmp(response, status, strlen(status)) == 0 &&
 	       strstr(response, text) != NULL;
+}
+
+/* Answers held to their tools over Chat and Responses: a call asked for comes whole although the script first says
+ * something else, calls that fit are untouched, a strict tool leaves text alone, and tools that cannot be held to are
+ * refused by name. */
+static void test_held_calls(void)
+{
+#define LOOKUP(members)                                                    \
+	"{\"type\":\"function\",\"function\":{\"name\":\"lookup\"" members \
+	",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{"  \
+	"\"type\":\"string\",\"minLength\":1}},\"additionalProperties\":false}}}"
+#define LIST_AGENTS \
+	"{\"type\":\"function\",\"function\":{\"name\":\"list_agents\"}}"
+#define ROME_CALL                                             \
+	"\"name\":\"lookup\",\"arguments\":\"{\\\"city\\\": " \
+	"\\\"Rome\\\"}\""
+	static const struct {
+		const char *tools, *choice, *status, *text;
+		uint32_t script, redraws;
+	} cases[] = {
+		{ LOOKUP(""), "\"required\"", "HTTP/1.1 200 ", ROME_CALL,
+		  SCRIPT_HELD_CALL, 1u },
+		{ LIST_AGENTS "," LOOKUP(""),
+		  "{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}",
+		  "HTTP/1.1 200 ", ROME_CALL, SCRIPT_HELD_CALL, 1u },
+		{ LIST_AGENTS "," LOOKUP(""), "\"required\"", "HTTP/1.1 200 ",
+		  "\"name\":\"list_agents\"", SCRIPT_CALLS, 0 },
+		{ LOOKUP(",\"strict\":false") "," LIST_AGENTS, "\"auto\"",
+		  "HTTP/1.1 200 ", "\"content\":\"Hi\"", SCRIPT_HI, 0 },
+		{ "{\"type\":\"function\",\"function\":{\"name\":\"lookup\","
+		  "\"strict\":true}}",
+		  "\"auto\"", "HTTP/1.1 200 ", "\"content\":\"Hi\"", SCRIPT_HI,
+		  0 },
+		{ LOOKUP(",\"strict\":true"), "\"auto\"", "HTTP/1.1 400 ",
+		  "\"code\":\"schema_keyword_unsupported\"", SCRIPT_HI, 0 },
+		{ LOOKUP(""), "{\"type\":\"function\",\"name\":\"write\"}",
+		  "HTTP/1.1 400 ", "\"code\":\"tool_choice_unknown\"",
+		  SCRIPT_HI, 0 }
+	};
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY],
+		body[REQUEST_CAPACITY];
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const uint64_t before = constraint_redraws(response);
+		(void)snprintf(
+			body, sizeof(body),
+			"{\"messages\":[{\"role\":\"user\",\"content\":\"held\"}],\"tools\":[%s],"
+			"\"tool_choice\":%s,\"seed\":%u,\"reasoning_effort\":\"none\"}",
+			cases[index].tools, cases[index].choice,
+			(unsigned)cases[index].script);
+		(void)exchange(chat(request, body), response);
+		context_text = body;
+		expect(answered_with(response, cases[index].status,
+				     cases[index].text) &&
+			       strstr(response, "DSML") == NULL,
+		       "the answer is held to its tools");
+		expect(constraint_redraws(response) - before ==
+			       cases[index].redraws,
+		       "only tokens that do not fit are drawn again");
+	}
+	context_text = "Responses holds its calls too";
+	(void)snprintf(
+		body, sizeof(body),
+		"{\"input\":\"held\",\"seed\":%u,\"reasoning\":{\"effort\":\"none\"},"
+		"\"parallel_tool_calls\":false,\"tool_choice\":{\"type\":\"function\",\"name\":\"lookup\"},"
+		"\"tools\":[{\"type\":\"function\",\"name\":\"lookup\",\"parameters\":{}}]}",
+		(unsigned)SCRIPT_HELD_CALL);
+	(void)exchange(posted(request, "responses", body), response);
+	expect(strstr(response, "\"type\":\"function_call\"") != NULL &&
+		       strstr(response, "Rome") != NULL &&
+		       strstr(response, "DSML") == NULL,
+	       "the one call");
 }
 
 /* More image requests at once than workers: each job waits for a worker in admission order, never preparing on the
@@ -776,6 +869,11 @@ int main(void)
 	bad_call_script[strlen(BAD_CALL_SCRIPT)] = END;
 	/* any identity: images are decoded here, not encoded */
 	test_serving_set_encoder(TEST_SERVING_WEIGHTS);
+	for (size_t index = 0; index < strlen(HELD_CALL_SCRIPT); index++) {
+		held_call_script[index] =
+			(unsigned char)HELD_CALL_SCRIPT[index];
+	}
+	held_call_script[strlen(HELD_CALL_SCRIPT)] = END;
 	void *const tables = test_serving_tables(&table_bytes);
 	if (tables == NULL ||
 	    test_tokenizer_open(tables, table_bytes, &tokenizer) != STATUS_OK ||
@@ -807,6 +905,7 @@ int main(void)
 		test_developer_role(tokenizer);
 		test_streamed_calls(tokenizer);
 		test_calls_block_statistics();
+		test_held_calls();
 		test_image_jobs();
 		server_stopped(&running);
 	}

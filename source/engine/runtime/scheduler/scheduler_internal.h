@@ -38,6 +38,7 @@ struct slot {
 	uint32_t decoder_from; /* a command keeping fewer tokens runs a cone first (model_program.h) */
 	uint32_t reach_count; /* the kept lag counts from it (serving_cursor.h) */
 	uint32_t checkpoint_count; /* prompt checkpoint's kept boundary; 0: none */
+	uint32_t thin_count; /* its first tokens whose rows all ran in a thin step's forms (engine_thin_prefix) */
 	struct draft_statistics
 		statistics; /* last completed generation, under lock */
 };
@@ -218,6 +219,9 @@ struct inference_engine {
 	 * rounds', each from the later of its take-off and the landing before it (0: none yet); share_left_ns: what
 	 * engine_burst_rounds left over. Appended, they move no member. */
 	uint64_t landed_ns, chunk_ns, round_ns, share_left_ns;
+	/* prefill_decode_share beside a decode lane: when the prompts' queue last landed a step, and until when it
+	 * holds its next one while a decoder is on the lane (the lane's steps then have the cards alone) */
+	uint64_t steps_landed_ns, lane_pause_until_ns;
 	float *constraint_logits; /* a row's, the stepping thread's (scheduler_constraint.c); NULL without row_logits */
 };
 

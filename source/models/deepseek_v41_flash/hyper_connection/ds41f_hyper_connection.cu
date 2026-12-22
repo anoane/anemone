@@ -34,6 +34,7 @@
 #define COMB_VALUES DS41F_HYPER_COMB_VALUES
 #define MEAN_FACTOR DS41F_HYPER_MEAN_FACTOR
 #define SUM_LOADS 2u                                /* 16-byte loads of a thread's eight float32 sums */
+#define CODES_A_WORD 4u                             /* int8 codes in each 32-bit word of a thread's uint2 */
 
 static_assert(ROW_WARPS <= THREADS_PER_WARP && ROW_THREADS % THREADS_PER_WARP == 0,
               "one warp adds the sums of a row's warps");
@@ -236,7 +237,20 @@ extern "C" __global__ void __launch_bounds__(DS41F_HYPER_PIECE_THREADS, 1)
 		    .token_id;
     LINEAR_DEVICE_CHECK(blockDim.x * gridDim.x == ROW_THREADS && token_id >= 0 &&
                         (uint32_t)token_id < arguments.vocabulary_size);
-    const uint4 value = ((const uint4 *)(arena + arguments.embedding_offset))[(size_t)token_id * ROW_THREADS + thread];
+    const unsigned char *const embedding = arena + arguments.embedding_offset;
+    uint4 value;
+    if (arguments.embedding_codes != 0) {
+        const uint2 codes = ((const uint2 *)embedding)[(size_t)token_id * ROW_THREADS + thread];
+        const float scale = ((const float *)(embedding + (size_t)arguments.vocabulary_size * DS41F_HIDDEN))[token_id];
+        float values[VALUES];
+        for (uint32_t index = 0; index < VALUES; index++) {
+            const uint32_t word = index < CODES_A_WORD ? codes.x : codes.y;
+            values[index] = (float)(int8_t)(word >> (BITS_PER_BYTE * (index % CODES_A_WORD))) * scale;
+        }
+        value = hyper_pack(values);
+    } else {
+        value = ((const uint4 *)embedding)[(size_t)token_id * ROW_THREADS + thread];
+    }
     uint4 *const streams = (uint4 *)(arena + arguments.streams_offset) + row * STREAMS * ROW_THREADS + thread;
     for (uint32_t stream = 0; stream < STREAMS; stream++) {
         streams[stream * ROW_THREADS] = value;

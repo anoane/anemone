@@ -269,6 +269,13 @@ int main(void)
 		  "refused: --tp_draft_layers: needs TP4_EXL3 with the BF16 wire",
 		  false,
 		  false },
+		/* the draft's copy of embed.weight by codes: the PP splits' alone */
+		{ { "serve", "--placement=tp4_pro",
+		    "--draft_quantized_embedding=1", "tables", "pack.anemone" },
+		  "refused: --draft_quantized_embedding: PP5's and PP5_A4NX's: the TP splits' stages copy "
+		  "embed.weight in bfloat16",
+		  false,
+		  false },
 		/* PP5_A4NX's TC form: FP16 or I8X2 at its full intermediate, an INT8 form refused at the parse */
 		{ { "serve", "--placement=pp5_a4nx", "--exl3_tc_form=2",
 		    "tables", "pack.anemone" },

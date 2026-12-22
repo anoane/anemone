@@ -17,7 +17,7 @@ repeated credentials are refused. The key selects the same native username
 and queue; no additional account system is created.
 
 Require `model: "anemone"`, a positive integer `max_tokens`, and a nonempty
-`messages` array beginning and ending with a user turn. Accept string or
+`messages` array beginning with a user turn and ending with a user or system one. Accept string or
 text-block content, a top-level string/text-block `system`, assistant
 `tool_use` object inputs, and immediately matching user `tool_result` blocks.
 Text blocks may lie anywhere among a turn's calls: every text block joins the
@@ -34,10 +34,12 @@ At most 128 tools/calls per turn and 4096 messages/content blocks are admitted,
 subject to the shared body, normalized-message and context limits.
 
 Tools accept `name`, optional string `description`, an object `input_schema`
-whose type is `object`, and optional `strict:false`. Tool choice is `auto` or
-`none`. Tools are not executed by the server. Schema-constrained output,
-forced calls and a single-call constraint are unsupported. Empty/null SDK
-replay fields `citations`, `caller` and `toolset_name` are allowed only where
+whose type is `object`, and optional `strict`. Tool choice is `auto`, `none`,
+`any` or `tool` with a `name`, each with an optional
+`disable_parallel_tool_use`. `any`, `tool`, a single call and `strict:true`
+hold the answer to the tools as Chat's fields do (see
+[Tools and their results](USAGE.md)). Tools are not executed by the server.
+Empty/null SDK replay fields `citations`, `caller` and `toolset_name` are allowed only where
 they carry no additional semantics; nonempty values are refused.
 
 For version `2023-06-01`, temperature is 0–1 (default 1) and top_p is (0,1]
@@ -80,9 +82,68 @@ bytes decide the format, not `media_type`. See [image formats and limits](USAGE.
 
 `cache_control` is accepted and ignored on the request, system and content
 blocks and tools: the server manages cache lifetime itself.
-Documents, nonempty citations, persistent state,
-metadata, beta features, null controls, redacted/encrypted thinking, thinking
-display summaries and unknown fields remain unsupported. There is no
+
+## What agent clients send
+
+Clients built on Anthropic's SDK, Claude Code among them, send more than the
+text. Accepted:
+
+- The path with a query, `/v1/messages?beta=true`, and any `anthropic-beta`
+  header. Neither turns anything on; what a beta asks for in the body is read
+  by the rules here.
+- `metadata`: its `user_id` joins the cache namespace at `--cache_scope=0`, and
+  so does an `x-claude-code-session-id` header. Sessions are then kept apart;
+  `--cache_scope=1` lets one user's sessions share a prompt's beginning.
+- `context_management`: ignored. It asks to leave out older blocks; the server
+  keeps the whole context.
+- `thinking.display` (`summarized`, `omitted`): ignored. The answer always
+  carries the whole thinking, which the next turn needs to find its history in
+  the cache.
+- A tool's `type:"custom"` and `eager_input_streaming`, which changes nothing:
+  tool input is streamed as it is drawn.
+- `output_config.effort` without thinking, which then steers nothing.
+- `output_config.format` with a `json_schema`: the answer is held to the
+  schema as with Chat's `response_format` (see [JSON answers](USAGE.md)).
+
+- `role:"system"` entries among the messages, at their place in the
+  conversation, which the prompt format has a mark for. Their
+  `output_config.effort` holds from there on; an entry may name an effort and
+  say nothing. They come after a turn's tool results and may be last.
+
+To start Claude Code against this server (`[1m]` is not sent; it tells the
+client that the context holds 1M tokens):
+
+```sh
+ANTHROPIC_BASE_URL=http://127.0.0.1:8321 ANTHROPIC_AUTH_TOKEN="$ANEMONE_API_KEY" \
+ANTHROPIC_MODEL='anemone[1m]' ANTHROPIC_DEFAULT_HAIKU_MODEL=anemone \
+CLAUDE_CODE_ATTRIBUTION_HEADER=0 claude
+```
+
+Claude Code puts a short block at the head of the system prompt, with its
+version and a fingerprint of the conversation (before 2.1.181, of the request).
+It is part of the prompt here. Start Claude Code with
+`CLAUDE_CODE_ATTRIBUTION_HEADER=0`, which leaves the block out, or no two
+conversations begin alike, and with an older version no turn finds the one
+before it in the cache. See Anthropic's
+[gateway guide](https://code.claude.com/docs/en/llm-gateway-protocol).
+
+A refused field is named in the API's words, `defer_loading: Extra inputs are
+not permitted`. Claude Code 2.1.310 reads that: refused twice for this field of
+its tool search, it sends the same request with all its tools and goes on so
+for the whole conversation.
+
+Measured with the 1214 weights on PP5 (21 Dec 2026; Claude Code 2.1.310 on
+another host through a tunnel, with the tools Read, Write and Edit): three
+small coding tasks, one session and then two at once, each finished with the
+right answer, in 6, 6 and 8 turns (19.2, 21.5 and 30.8 s). Each session's first
+request was refused twice for `defer_loading` and then sent with all 16 tools.
+Its first turn read 10,971 tokens, the first token after 3.5 s alone and
+6.4 / 7.3 s two at once; every later turn found the one before it in the cache,
+the first token after 0.12 to 0.35 s.
+
+Documents, nonempty citations, persistent state, hosted tools, other null
+controls, redacted/encrypted thinking and unknown fields remain unsupported,
+and so does counting tokens (`/v1/messages/count_tokens`). There is no
 `max_tokens:0` prompt-cache warming.
 
 Responses contain Message thinking/text/tool_use blocks and stop reasons `end_turn`,
@@ -117,6 +178,7 @@ python3 tools/serving/messages_contract_test.py build/release/server_messages_te
 The first binary is the generic fixture, which answers on the tests' synthetic prompt format; the second is the
 model's own, which answers in its own tool-call syntax (the cut call, text between calls and invalid arguments run
 there alone; tool turns and budgeted reasoning calls run on both). Without it (a build whose `MODELS` names no model), its tests skip.
+`make python_tests` runs the suite over the debug build's two.
 
 The Python suite uses real sockets and the native CPU fixture. If installed
 in that Python environment, the official `anthropic` SDK also checks complete

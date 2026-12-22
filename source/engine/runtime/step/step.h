@@ -445,6 +445,17 @@ MUST_CHECK result_status step_pool_attach(struct step_driver *driver,
 					  const uint64_t *granule_bytes_of_card,
 					  const uint64_t *budget_bytes_of_card,
 					  uint32_t ahead_tokens);
+/* The pool's host copy (H1, the live host-RAM pool, step 1): every slot's growing ranges whole in page-locked host
+ * memory (a card's block of session_capacity slots), downloaded behind the steps every flush_tokens tokens of a slot,
+ * the tail left to its page-out. After the attach, before the first step. INVALID_ARGUMENT without a pool or with 0. */
+MUST_CHECK result_status step_pool_host_attach(struct step_driver *driver,
+					       uint32_t flush_tokens);
+#define STEP_POOL_HOST_FLUSH_TOKENS \
+	1024u /* --session_host_copy's tokens a download: about 3 MiB a card, once in some 170 decode rounds */
+/* A slot whose ranges were written by other than its steps (a load, a clone, a page-in): the copy holds none of it. */
+void step_pool_host_reset(struct step_driver *driver, uint32_t session_slot);
+/* The bytes the host copy downloaded so far (0 without one). Any thread. */
+uint64_t step_pool_host_bytes(const struct step_driver *driver);
 /* Lowers each card's budget to the granules one session of token_count tokens holds there (--session_pool_tokens:
  * the pool backs at most that many tokens of sessions a card, as a block-count override bounds a paged cache);
  * after the attach, before the first step. INVALID_ARGUMENT without a pool or with 0 tokens. */
@@ -475,7 +486,8 @@ MUST_CHECK result_status step_pool_trim(struct step_driver *driver,
  * holds past that no step had written. (A step grows its slot for its own rows, so the last token may not be held yet.)
  * Everything else of the session stays in its slot on the cards and in the driver, so its next step is the one it
  * would have taken: the same bits. A failed move is STATUS_INPUT_OUTPUT_ERROR; a slot it was to take out keeps its
- * tokens and their holds. */
+ * tokens and their holds. With the pool's host copy (step_pool_host_attach) the growing ranges go to the copy and come
+ * back from it instead, move unused. */
 MUST_CHECK result_status step_session_page(struct step_driver *driver,
 					   uint32_t session_slot,
 					   uint32_t token_count,

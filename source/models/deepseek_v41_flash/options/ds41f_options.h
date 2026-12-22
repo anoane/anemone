@@ -37,7 +37,9 @@ extern uint32_t ds41f_tp_wire_bf16;
 extern uint32_t ds41f_attention_pool_fp4;
 extern uint32_t ds41f_decode_lane;
 extern uint32_t ds41f_draft_quantized_head;
+extern uint32_t ds41f_draft_quantized_embedding;
 extern uint32_t ds41f_head_screen;
+extern uint32_t ds41f_span_core;
 extern uint32_t ds41f_sampler_top_k_single;
 #define DS41F_DEAD_ROWS_TRIMMED \
 	2u /* --prefill_dead_halves: the sums' copies of the rows the cone reads alone too */
@@ -91,6 +93,7 @@ extern uint32_t ds41f_tp_launch_trims;
 extern uint32_t ds41f_tp_full_split_overlap;
 extern uint32_t ds41f_tp_chunk_core;
 extern uint32_t ds41f_tp_replicated_embedding;
+extern uint32_t ds41f_tp_images;
 extern uint32_t ds41f_batch_draft_rows;
 extern uint32_t ds41f_batch_wide_head;
 extern uint32_t ds41f_batch_context_slabs;
@@ -110,6 +113,7 @@ extern uint32_t ds41f_exl3_expert_parts;
 extern uint32_t ds41f_prefill_dead_halves;
 extern uint32_t ds41f_prefill_tail_overlay;
 extern uint32_t ds41f_tp_compact_scratch;
+extern uint32_t ds41f_tp_index_share;
 extern uint32_t ds41f_prefill_tail_sets;
 
 #define DS41F_MOST_BATCH_GROUPED_ROWS 48u
@@ -131,7 +135,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 89u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 93u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */
