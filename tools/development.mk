@@ -65,7 +65,7 @@ python_tests: $(MESSAGES_FIXTURES)
 # object (QUALITY_OMIT_<case>; snapshot_paths fakes through server_sessions.h's checking seam instead); every case
 # links every other object with the address/undefined-behaviour sanitizer build, including test support.
 QUALITY_CASE_NAMES := snapshot_size snapshot_paths tp_load_null tp_load_callback engine_descriptor \
-                      replica_receipt_binding replica_lag_choice
+                      replica_receipt_binding replica_lag_choice oracle_child_files
 # the generic cases, then each model's of MODELS (MODEL_QUALITY_CASES_<model>): a case is its source's path, its
 # program build/debug/check_cases/quality/<its name>, a model's without its model's prefix (the names they had here)
 QUALITY_CASE_SOURCES := $(patsubst %,$(CASES)/quality/%.c,$(QUALITY_CASE_NAMES)) $(MODEL_QUALITY_CASES)
@@ -78,6 +78,7 @@ QUALITY_OMIT_tp_load_null := build/debug/source/engine/storage/load/tp_load.o
 QUALITY_OMIT_tp_load_callback := build/debug/source/engine/storage/load/tp_load.o
 QUALITY_OMIT_replica_receipt_binding := build/debug/source/engine/storage/replicas/replica_prepare.o
 QUALITY_OMIT_replica_lag_choice := build/debug/source/engine/storage/replicas/replica_prepare.o
+QUALITY_OMIT_oracle_child_files := build/debug/source/engine/cli/cli_run.o
 define QUALITY_CASE_RULE
 build/debug/check_cases/quality/$(call quality_case_name,$(1)): $(1) \
     $$(filter-out $$(QUALITY_OMIT_$(call quality_case_name,$(1))),$$(ENGINE_OBJECTS_debug)) \

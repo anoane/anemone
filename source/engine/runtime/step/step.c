@@ -1373,6 +1373,7 @@ static void driver_ended(struct step_driver *driver)
 	step_pipeline_free(driver, staging_is_read);
 	step_images_free(driver, staging_is_read);
 	step_pool_host_free(driver, staging_is_read);
+	step_snapshots_stop(driver);
 	if (!engram_drained) {
 		LOG_ERROR(
 			"step driver: its staging memory stays allocated: an n-gram read may still write into it");
@@ -1384,12 +1385,14 @@ static void driver_ended(struct step_driver *driver)
 	if (staging_is_read && driver->backend->staging_retire != NULL) {
 		driver->backend->staging_retire(driver->expert_copies);
 		driver->backend->staging_retire(driver->session_block);
+		driver->backend->staging_retire(driver->move_block);
 	} else if (staging_is_read) {
 		LOG_ERROR(
 			"step driver: its staging memory stays allocated: work may still be in flight");
 	} else {
 		driver->backend->staging_free(driver->expert_copies);
 		driver->backend->staging_free(driver->session_block);
+		driver->backend->staging_free(driver->move_block);
 	}
 	driver_free(driver);
 }
@@ -1576,6 +1579,11 @@ uint32_t step_cone_rows(const struct step_driver *driver)
 	return driver->programs[0]->front_segment_count != 0 ?
 		       driver->programs[0]->cone_rows :
 		       0;
+}
+
+enum cmp_order_code step_cmp_order(const struct step_driver *driver)
+{
+	return driver->programs[0]->limits.cmp_order;
 }
 
 uint32_t step_history_token(const struct step_driver *driver,

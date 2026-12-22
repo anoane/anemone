@@ -67,20 +67,38 @@ _Static_assert(MODEL_PROMPT_MOST_IMAGES == IMAGE_MAX_IMAGES,
 #define STOP_POLL 0u                                /* the places of the poll array before the connections */
 #define EVENT_POLL 1u
 #define LISTEN_POLL 2u
+#define FOLDER_POLL 3u
 #define CONTINUE_RESPONSE "HTTP/1.1 100 Continue\r\n\r\n"
 
 _Static_assert(SERVER_MOST_HEAD_BYTES <= READ_PIECE_BYTES,
 	       "a head must be read into one allocation, so that "
 	       "no growth of the buffer leaves a copy of its credential behind");
 
+/* The tokens of the first most of a prompt that a slot's history begins with. */
+static uint32_t tokens_common(const struct http_server *server,
+			      uint32_t session_slot, const uint32_t *token_ids,
+			      uint32_t most)
+{
+	const uint32_t *const tokens =
+		server->histories +
+		(size_t)session_slot * server->description.context_token_limit;
+	const uint32_t held = server->slot_histories[session_slot].token_count;
+	const uint32_t end = held < most ? held : most;
+	uint32_t common = 0;
+	while (common < end && tokens[common] == token_ids[common]) {
+		common++;
+	}
+	return common;
+}
+
 /* The tokens a command for a prompt may keep of a slot's history: their common prefix, at most what the cards ran
- * and one short of the whole prompt, ending where the engine keeps tokens and no further back than it keeps them behind
- * the slot's reach (serving_cursor.h); 0 for none. */
-static uint32_t prefix_kept_any(
-	const struct http_server *server, uint32_t session_slot,
-	const uint32_t *token_ids, uint32_t token_count,
-	const uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES],
-	uint32_t mode)
+ * and one short of the whole prompt, ending where the engine keeps tokens, outside the prompt's images
+ * (chat_images_cut) and no further back than it keeps them behind the slot's reach (serving_cursor.h); 0 for none. */
+static uint32_t
+prefix_kept_any(const struct http_server *server, uint32_t session_slot,
+		const uint32_t *token_ids, uint32_t token_count,
+		const uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES],
+		const struct chat_images *images, uint32_t mode)
 {
 	if (server->disable_prefix_reuse)
 		return 0;
@@ -91,21 +109,14 @@ static uint32_t prefix_kept_any(
 		   sizeof(history->image_identity)) != 0) {
 		return 0;
 	}
-	const uint32_t *const tokens =
-		server->histories +
-		(size_t)session_slot * server->description.context_token_limit;
-	const uint32_t most = history->token_count < token_count ?
-				      history->token_count :
-				      token_count;
-	uint32_t common = 0;
-	while (common < most && tokens[common] == token_ids[common]) {
-		common++;
-	}
+	const uint32_t common =
+		tokens_common(server, session_slot, token_ids, token_count);
 	uint32_t kept = common < history->processed_count ?
 				common :
 				history->processed_count;
 	kept = kept < token_count ? kept : token_count - 1u;
 	kept &= ~(server->model.kept_granule - 1u); /* a power of two */
+	kept = chat_images_cut(images, kept, server->model.kept_granule);
 	const bool stable = server->description.prefill_prefix_stable != 0;
 	/* Induction: earlier admitted histories ran cold or retained the same cold prefix. Same length pins all
 	 * cold seams/forms. Mode 1 leaves the final THIN row; mode 2 observes resumable cold boundaries. Closed pairs
@@ -142,7 +153,9 @@ static uint32_t prefix_kept_any(
 		return kept;
 	}
 	const uint32_t checkpoint = history->checkpoint_count;
-	if (checkpoint == 0 || checkpoint > kept)
+	if (checkpoint == 0 || checkpoint > kept ||
+	    chat_images_cut(images, checkpoint, server->model.kept_granule) !=
+		    checkpoint)
 		return 0;
 	if (mode == SERVER_PREFIX_COLD_PLAN || stable) {
 		uint32_t boundary = 0;
@@ -200,7 +213,7 @@ uint32_t server_prefix_kept_mode(
 	uint32_t mode)
 {
 	const uint32_t kept = prefix_kept_any(server, session_slot, token_ids,
-					      token_count, image_identity,
+					      token_count, image_identity, NULL,
 					      mode);
 	return kept >= server->prefix_reuse_tokens ?
 		       kept :
@@ -216,6 +229,76 @@ server_prefix_kept(const struct http_server *server, uint32_t session_slot,
 	return server_prefix_kept_mode(server, session_slot, token_ids,
 				       token_count, image_identity,
 				       server->exact_prefix_reuse);
+}
+
+uint32_t server_prompt_kept(const struct http_server *server,
+			    uint32_t session_slot,
+			    const struct connection *connection, uint32_t mode)
+{
+	ASSERT(server_tables_present(server));
+	uint32_t token_count = connection->token_count;
+	/* The exact policies keep whole prompts' text alone: their provenance knows no beginning of an image prompt */
+	const uint8_t *const identity =
+		mode == SERVER_PREFIX_LEGACY &&
+				server->description.prefill_prefix_stable == 0 ?
+			chat_images_lineage(connection->images,
+					    connection->image_identity,
+					    server->slot_histories[session_slot]
+						    .image_identity,
+					    &token_count) :
+			connection->image_identity;
+	const uint32_t kept = prefix_kept_any(server, session_slot,
+					      connection->token_ids,
+					      token_count, identity,
+					      connection->images, mode);
+	return kept >= server->prefix_reuse_tokens ?
+		       kept :
+		       thin_prefix_kept(server, session_slot,
+					connection->token_count,
+					connection->image_identity, kept);
+}
+
+/* Counts a prompt that begins cold although an idle slot of its namespace ran more of its first tokens than a kept
+ * prefix may lie behind the slot's reach: the slot went on too far behind them, and no checkpoint stands there. None
+ * under the policies that read a prompt cold for its bits' sake. */
+static void prefix_loss_counted(struct http_server *server,
+				const struct connection *connection)
+{
+	uint32_t longest = 0;
+	const bool is_policy_cold =
+		server->disable_prefix_reuse ||
+		server->exact_prefix_reuse != SERVER_PREFIX_LEGACY ||
+		server->description.prefill_prefix_stable != 0;
+	for (uint32_t slot = 0;
+	     !is_policy_cold &&
+	     connection->token_count > server->model.kept_lag &&
+	     slot < server->description.session_slot_count;
+	     slot++) {
+		const struct slot_history *const history =
+			&server->slot_histories[slot];
+		uint32_t most = connection->token_count;
+		if (server->active[slot].token_ids != NULL ||
+		    server->slot_read_leased[slot] ||
+		    !server_cache_namespace_equal(
+			    &history->cache_namespace,
+			    &connection->cache_namespace) ||
+		    memcmp(chat_images_lineage(connection->images,
+					       connection->image_identity,
+					       history->image_identity, &most),
+			   history->image_identity,
+			   sizeof(history->image_identity)) != 0)
+			continue;
+		const uint32_t common =
+			tokens_common(server, slot, connection->token_ids,
+				      most < history->processed_count ?
+					      most :
+					      history->processed_count);
+		longest = common > longest ? common : longest;
+	}
+	if (longest > server->model.kept_lag) {
+		server->live.prefix_lost_requests++;
+		server->live.prefix_lost_tokens += longest;
+	}
 }
 
 /* Protection is a preference over free slots, never a reservation that stalls dispatch. Namespace identity gates
@@ -235,10 +318,8 @@ uint32_t server_chosen_session_slot(const struct http_server *server,
 		    server_cache_namespace_equal(
 			    &server->slot_histories[reserved].cache_namespace,
 			    &connection->cache_namespace)) {
-			*kept_out = server_prefix_kept_mode(
-				server, reserved, connection->token_ids,
-				connection->token_count,
-				connection->image_identity,
+			*kept_out = server_prompt_kept(
+				server, reserved, connection,
 				connection->fork_prepared ?
 					SERVER_PREFIX_COLD_PLAN :
 					server->exact_prefix_reuse);
@@ -260,10 +341,9 @@ uint32_t server_chosen_session_slot(const struct http_server *server,
 			&history->cache_namespace,
 			&connection->cache_namespace);
 		const uint32_t kept =
-			same ? server_prefix_kept(server, session_slot,
-						  connection->token_ids,
-						  connection->token_count,
-						  connection->image_identity) :
+			same ? server_prompt_kept(server, session_slot,
+						  connection,
+						  server->exact_prefix_reuse) :
 			       0;
 		const bool protected =
 			!same && history->token_count != 0 &&
@@ -382,6 +462,7 @@ struct image_job {
 	uint32_t *tokens;
 	bool started;
 	bool allow_private;
+	uint32_t most_tokens;
 	const struct image_processor *processor;
 	struct chat_image_source sources[IMAGE_MAX_IMAGES];
 	struct chat_images *images;
@@ -409,6 +490,7 @@ static void *load_images(void *opaque)
 				       &job->refusal);
 	if (job->status == 0)
 		job->status = chat_images_process(job->images, job->processor,
+						  job->most_tokens,
 						  &job->refusal);
 	return NULL;
 }
@@ -461,6 +543,7 @@ static uint32_t image_job_start(struct http_server *server, uint32_t index,
 	job->token_count = tokens;
 	job->source_count = count;
 	job->allow_private = server->image_allow_private;
+	job->most_tokens = server->image_tokens;
 	job->processor = server->image_processor;
 	memcpy(job->messages, messages, size);
 	memcpy(job->sources, sources, count * sizeof(*sources));
@@ -747,10 +830,8 @@ void server_waiting_joined(struct http_server *server, uint32_t index)
 			server_cache_namespace_equal(
 				&server->slot_histories[slot].cache_namespace,
 				&connection->cache_namespace) ?
-				server_prefix_kept(server, slot,
-						   connection->token_ids,
-						   connection->token_count,
-						   connection->image_identity) :
+				server_prompt_kept(server, slot, connection,
+						   server->exact_prefix_reuse) :
 				0;
 		held = kept > held ? kept : held;
 	}
@@ -894,7 +975,11 @@ static void next_started(struct http_server *server, double now)
 		 * slot's reserve covers (a resident session's next turn) goes on, its user's or another's, as do the
 		 * requests after it. Decode of the admitted sessions never waits here: their reserves hold their
 		 * limits. */
-		const uint32_t room_tokens = room_tokens_of(server, connection);
+		uint32_t snapshot = 0;
+		const uint32_t command_tokens =
+			room_tokens_of(server, connection);
+		const uint32_t room_tokens = server_session_load_room(
+			server, connection, kept, command_tokens, &snapshot);
 		const bool is_behind =
 			!server->engine_failed &&
 			server->pool_held != NO_CONNECTION &&
@@ -907,6 +992,11 @@ static void next_started(struct http_server *server, double now)
 			is_behind ?
 				ENGINE_ROOM_WAIT :
 				room_made(server, session_slot, room_tokens);
+		if (room == ENGINE_ROOM_NEVER && room_tokens > command_tokens) {
+			/* saved from a larger pool: the head again, without it */
+			server_session_set_aside(server, snapshot);
+			continue;
+		}
 		if (room == ENGINE_ROOM_RECLAIM || room == ENGINE_ROOM_WAIT) {
 			if (!is_behind) {
 				server->pool_held_since =
@@ -929,10 +1019,13 @@ static void next_started(struct http_server *server, double now)
 		/* a beginning of its prompt on its way: passed before its slot saves or loads anything, so the store is
 		 * free for the beginning's save (share2p, 21 Dec 2026: four prompts whose slots saved first, each turn
 		 * granted, each ran a beginning of its own); a granted slot stays a preference, so the user's later
-		 * requests do not wait behind it */
+		 * requests do not wait behind it. So is one whose slot holds a session to save while another's save
+		 * runs: it tries again at that one's end */
 		if (!server->engine_failed && room != ENGINE_ROOM_NEVER &&
 		    session_slot < server->description.session_slot_count &&
-		    server_prefix_waits(server, connection, kept)) {
+		    (server_prefix_waits(server, connection, kept) ||
+		     server_session_save_waits(server, session_slot, connection,
+					       kept))) {
 			connection->waiting_snapshot_slot = NO_WAITING_SNAPSHOT;
 			passed.indices[passed.count++] = index;
 			continue;
@@ -1042,12 +1135,13 @@ static void next_started(struct http_server *server, double now)
 			}
 			continue;
 		}
+		if (kept == 0)
+			prefix_loss_counted(server, connection);
 		server->active[session_slot] = (struct active_command){
 			.connection = index,
 			.token_ids = connection->token_ids,
 			.request_tag = request_tag,
 			.prompt_token_count = connection->token_count,
-			.descriptor = -1,
 			.images = connection->images,
 			.constraint = connection->constraint
 		};
@@ -1186,6 +1280,7 @@ static bool finish_chat(struct http_server *server,
 						 CHAT_ENGINE_FAILED, NULL, 0,
 						 0 };
 	if (!refusal.status && connection->images) {
+		connection->images->is_whole = server->image_whole;
 		encoded = chat_images_expand(connection->images,
 					     server->image_token_id,
 					     server->encoded, context,
@@ -1504,7 +1599,9 @@ static bool chat_answered(struct http_server *server,
 					.url_end =
 						trusted.images[image].url_end,
 					.raw_base64 =
-						trusted.images[image].raw_base64
+						trusted.images[image].raw_base64,
+					.low_detail =
+						trusted.images[image].low_detail
 				};
 			const char *messages_json =
 				body + request->messages_begin;
@@ -1783,6 +1880,26 @@ history_taken(struct http_server *server, uint32_t session_slot,
 	return OK;
 }
 
+void server_command_ended(struct http_server *server, uint32_t session_slot,
+			  bool is_prepared, double now)
+{
+	struct active_command *const active = &server->active[session_slot];
+	for (uint32_t place = 0; place < server->waiting_count; place++) {
+		struct connection *const waiting =
+			&server->connections[server->waiting[place]];
+		if (waiting->waiting_snapshot_slot == session_slot &&
+		    waiting->waiting_snapshot_tag == active->request_tag)
+			waiting->waiting_snapshot_slot =
+				is_prepared ?
+					WAITING_SNAPSHOT_READY + session_slot :
+					NO_WAITING_SNAPSHOT;
+	}
+	free(active->token_ids);
+	*active = (struct active_command){ .connection = NO_CONNECTION };
+	server->idle_since = now;
+	next_started(server, now);
+}
+
 /* Route every event to its live command tag, independently of connection reuse. */
 MUST_CHECK static result_status events_taken(struct http_server *server,
 					     double now)
@@ -1825,31 +1942,20 @@ MUST_CHECK static result_status events_taken(struct http_server *server,
 			continue;
 		}
 		if (is_final && active->operation != 0) { /* a session command's: server_sessions.c */
-			bool prepared = false;
-			if (active->operation == SESSION_CLONE) {
-				prepared = server_fork_final(
-					server, session_slot, &event, now);
-			} else {
-				(void)server_session_final(server, session_slot,
-							   &event);
-				prepared =
+			if (active->operation == SESSION_CLONE)
+				server_command_ended(
+					server, session_slot,
+					server_fork_final(server, session_slot,
+							  &event, now),
+					now);
+			else if (server_session_final(server, session_slot,
+						      &event))
+				server_command_ended(
+					server, session_slot,
 					event.event_kind ==
-						GENERATION_EVENT_FINISHED_AT_LIMIT &&
-					event.status == OK;
-			}
-			for (uint32_t place = 0; place < server->waiting_count; place++) {
-				struct connection *const waiting = &server->connections[server->waiting[place]];
-				if (waiting->waiting_snapshot_slot == session_slot &&
-				    waiting->waiting_snapshot_tag == event.request_tag) {
-					waiting->waiting_snapshot_slot =
-						prepared ? WAITING_SNAPSHOT_READY + session_slot : NO_WAITING_SNAPSHOT;
-				}
-			}
-			free(active->token_ids);
-			*active = (struct active_command){ .connection =
-								   NO_CONNECTION };
-			server->idle_since = now;
-			next_started(server, now);
+							GENERATION_EVENT_FINISHED_AT_LIMIT &&
+						event.status == OK,
+					now);
 			continue;
 		}
 		const double event_seconds =
@@ -2230,6 +2336,8 @@ result_status server_open(const struct server_options *options,
     server->defaults = options->defaults;
     server->image_allow_private = options->image_allow_private;
     server->image_download_off = options->image_download_off;
+    server->image_tokens = options->image_tokens;
+    server->image_whole = options->image_whole;
     server->anthropic_messages = options->anthropic_messages;
     server->model_alias = options->model_alias;
     server->disable_prefix_reuse = options->disable_prefix_reuse;
@@ -2296,6 +2404,10 @@ result_status server_open(const struct server_options *options,
     if (status == OK && !server_stats_users_bind(server, &server->keys)) {
 	    status = STATUS_INVALID_ARGUMENT;
     }
+    if (status == OK && options->session_directory != NULL &&
+	!server_session_directory_ready(options->session_directory)) {
+	    status = STATUS_INPUT_OUTPUT_ERROR;
+    }
     if (status == OK) {
         server->listener = socket(is_4 ? AF_INET : AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         const bool is_listening =
@@ -2346,6 +2458,26 @@ void server_close(struct http_server *server)
     free(server);
 }
 
+/* A command that ends before the server's sessions are kept, or is given up. One whose file moves is not: it goes on
+ * for as long as its folder answers (server_sessions_kept_at_end). */
+static bool ends_first(const struct http_server *server, uint32_t session_slot)
+{
+	const struct active_command *const active =
+		&server->active[session_slot];
+	return active->token_ids != NULL &&
+	       (active->file == NULL || server->engine_failed ||
+		!server_sessions_answer(server));
+}
+
+static bool any_ends_first(const struct http_server *server)
+{
+	uint32_t slot = 0;
+	while (slot < server->description.session_slot_count &&
+	       !ends_first(server, slot))
+		slot++;
+	return slot < server->description.session_slot_count;
+}
+
 /* Each disconnected command retains its prompt until final TAKEN. A timeout
  * quarantines host prompts; it never claims card or driver retirement. */
 static void server_stopped(struct http_server *server, int event_descriptor)
@@ -2367,26 +2499,38 @@ static void server_stopped(struct http_server *server, int event_descriptor)
 				"server: the engine refused to cancel an active command");
 		}
 	}
-	while (server_commands_are_active(server) &&
-	       monotonic_seconds() < deadline) {
-		struct pollfd poll_entry = { event_descriptor, POLLIN, 0 };
-		const double now = monotonic_seconds();
-		const int timeout = now < deadline ?
-					    (int)ceil((deadline - now) *
-						      MILLISECONDS_PER_SECOND) :
-					    0;
-		if ((poll(&poll_entry, 1, timeout) < 0 && errno != EINTR) ||
+	double now = monotonic_seconds();
+	while (any_ends_first(server) && now < deadline) {
+		struct pollfd entries[] = {
+			{ event_descriptor, POLLIN, 0 },
+			{ server_sessions_descriptor(server), POLLIN, 0 }
+		};
+		double nearest = deadline;
+		server_sessions_watched(server, now, &nearest);
+		const int timeout =
+			nearest > now ? (int)ceil((nearest - now) *
+						  MILLISECONDS_PER_SECOND) :
+					0;
+		if ((poll(entries, sizeof(entries) / sizeof(entries[0]),
+			  timeout) < 0 &&
+		     errno != EINTR) ||
 		    events_taken(server, now) != OK) {
 			break;
 		}
+		server_sessions_polled(server, now);
+		now = monotonic_seconds();
 	}
 	for (uint32_t session_slot = 0;
 	     session_slot < server->description.session_slot_count;
 	     session_slot++) {
-		if (server->active[session_slot].token_ids != NULL) {
+		if (ends_first(server, session_slot)) {
 			LOG_ERROR(
 				"server: an active command did not end: its prompt stays allocated");
 			server->active[session_slot].token_ids = NULL;
+			server->active[session_slot].file = NULL;
+			/* its slot may hold another state by now: none of it is saved */
+			server->slot_histories[session_slot] =
+				(struct slot_history){ 0 };
 		}
 	}
 }
@@ -2613,6 +2757,9 @@ result_status server_run(struct http_server *server,
 					 server->listener :
 					 -1,
 				 POLLIN, 0 };
+	server->polls[FOLDER_POLL] = (struct pollfd){
+		server_sessions_descriptor(server), POLLIN, 0
+	};
 	server_sessions_idle(server, now, &nearest);
 	nearest = server->live_stats_interval_ms != 0 && server->live_next_seconds < nearest
                   ? server->live_next_seconds : nearest;
@@ -2662,6 +2809,8 @@ result_status server_run(struct http_server *server,
 					 0 ?
 			 events_taken(server, now) :
 			 OK;
+	if (ready > 0 && server->polls[FOLDER_POLL].revents != 0)
+		server_sessions_polled(server, now);
 	for (uint32_t place = POLLS_BEFORE_CONNECTIONS; ready > 0 && place < poll_count; place++) {
 		connection_polled(
 			server,
@@ -2679,6 +2828,15 @@ result_status server_run(struct http_server *server,
 			 status;
     }
     server_stopped(server, event_descriptor);
+    if (server->live.prefix_lost_requests != 0)
+	    (void)fprintf(
+		    stderr,
+		    "server: %" PRIu64
+		    " prompts began cold though an idle slot had run their "
+		    "first tokens (%" PRIu64
+		    " in all), too far behind its end to keep\n",
+		    server->live.prefix_lost_requests,
+		    server->live.prefix_lost_tokens);
     image_jobs_finish(server, monotonic_seconds(), NULL);
     server_stats_close(server);
     server_sessions_kept_at_end(server, event_descriptor);

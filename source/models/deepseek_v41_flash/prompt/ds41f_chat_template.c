@@ -483,7 +483,8 @@ static void write_parts(struct context *context, struct json_value parts, size_t
 						    source.url_end,
 						    (uint32_t)context->writer
 							    ->length,
-						    source.raw_base64
+						    source.raw_base64,
+						    source.low_detail
 					    };
 			    }
 		    }

@@ -4,13 +4,15 @@
  * server_prefix_started). It runs as a command of its own, without an answer, and the session store saves it
  * (server_sessions.c): the prompt that ran it goes on in its slot, the others load it. Prompts are compared by their
  * tokens within one cache namespace (--cache_scope), so no user learns from its own times or counts what another sent;
- * nothing is guessed from their text.
+ * nothing is guessed from their text. A beginning is text alone: a prompt with images shares its tokens before the
+ * first of them, which equal tokens alone decide (chat_images_first).
  */
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "common/hooks.h"
+#include "engine/input/image/request_images.h"
 #include "server_internal.h"
 #include "server_sessions.h"
 
@@ -23,7 +25,6 @@ struct known_prompt {
 	const uint32_t *token_ids;
 	uint32_t token_count;
 	const struct cache_namespace *cache_namespace;
-	const uint8_t *image_identity;
 };
 
 struct sharing {
@@ -34,9 +35,7 @@ static bool same_owner(const struct connection *connection,
 		       const struct known_prompt *known)
 {
 	return server_cache_namespace_equal(known->cache_namespace,
-					    &connection->cache_namespace) &&
-	       memcmp(known->image_identity, connection->image_identity,
-		      sizeof(connection->image_identity)) == 0;
+					    &connection->cache_namespace);
 }
 
 /* The tokens both begin with, as far as the prompt's cold run and that of one of other_tokens have the same steps
@@ -49,9 +48,11 @@ static void sharing_add(const struct http_server *server,
 	if (known->token_ids == NULL || known->token_count < least ||
 	    sharing->count == SHARING_MOST || !same_owner(connection, known))
 		return;
-	const uint32_t most = known->token_count < connection->token_count ?
-				      known->token_count :
-				      connection->token_count;
+	const uint32_t text = chat_images_first(connection->images);
+	const uint32_t own =
+		connection->token_count < text ? connection->token_count : text;
+	const uint32_t most = known->token_count < own ? known->token_count :
+							 own;
 	uint32_t common = 0;
 	while (common < most &&
 	       known->token_ids[common] == connection->token_ids[common])
@@ -79,8 +80,7 @@ static uint32_t shared_boundary(const struct http_server *server,
 			&server->connections[server->waiting[place]];
 		const struct known_prompt known = { other->token_ids,
 						    other->token_count,
-						    &other->cache_namespace,
-						    other->image_identity };
+						    &other->cache_namespace };
 		if (other != connection)
 			sharing_add(server, connection, least, &known,
 				    other->token_count, &sharing);
@@ -105,9 +105,7 @@ static uint32_t shared_boundary(const struct http_server *server,
 			is_running ? active->prompt_token_count :
 				     history->processed_count,
 			is_session ? &active->cache_namespace :
-				     &history->cache_namespace,
-			is_running ? active->image_identity :
-				     history->image_identity
+				     &history->cache_namespace
 		};
 		sharing_add(server, connection, least, &known, own, &sharing);
 	}
@@ -115,10 +113,10 @@ static uint32_t shared_boundary(const struct http_server *server,
 	     index++) {
 		const struct snapshot *const snapshot =
 			&server->store->snapshots[index];
-		const struct known_prompt known = { snapshot->token_ids,
-						    snapshot->token_count,
-						    &snapshot->cache_namespace,
-						    snapshot->image_identity };
+		const struct known_prompt known = {
+			snapshot->token_ids, snapshot->token_count,
+			&snapshot->cache_namespace
+		};
 		sharing_add(server, connection, least, &known, own, &sharing);
 	}
 	uint64_t most = 0;
@@ -150,12 +148,13 @@ static bool beginning_is_coming(const struct http_server *server,
 			&server->active[slot];
 		const struct known_prompt known = { active->token_ids,
 						    active->prompt_token_count,
-						    &active->cache_namespace,
-						    active->image_identity };
+						    &active->cache_namespace };
 		/* another slot's beginning may be the one its cold run has the steps of (share2p, 21 Dec 2026) */
 		if (active->token_ids != NULL && active->is_shared_prefix &&
 		    known.token_count >= least &&
 		    known.token_count < connection->token_count &&
+		    known.token_count <=
+			    chat_images_first(connection->images) &&
 		    same_owner(connection, &known) &&
 		    memcmp(known.token_ids, connection->token_ids,
 			   (size_t)known.token_count * sizeof(uint32_t)) == 0 &&
@@ -200,7 +199,6 @@ static bool beginning_started(struct http_server *server, uint32_t session_slot,
 		.prompt_token_count = boundary,
 		.whole_prompt_count = connection->token_count,
 		.operation = SERVER_SHARED_PREFIX,
-		.descriptor = -1,
 		.is_shared_prefix = true,
 		.cache_namespace = connection->cache_namespace
 	};
@@ -220,17 +218,18 @@ static bool beginning_started(struct http_server *server, uint32_t session_slot,
 }
 
 /* The least tokens of a beginning the request may share beyond its kept ones, never under --prefix_reuse_tokens (a
- * shorter one is read again with the prompt); 0: none (no store or knob, another prefix policy, images, a request that
+ * shorter one is read again with the prompt); 0: none (no store or knob, another prefix policy, a request that
  * tried once, or a slot that keeps shared_prefix_tokens or leaves no more to read). */
 static uint32_t prefix_least(const struct http_server *server,
 			     const struct connection *connection, uint32_t kept)
 {
 	const uint32_t least = kept + server->shared_prefix_tokens;
-	if (server->store == NULL || server->shared_prefix_tokens == 0 ||
+	if (!server_sessions_answer(server) ||
+	    server->shared_prefix_tokens == 0 ||
 	    server->disable_prefix_reuse ||
 	    server->exact_prefix_reuse != SERVER_PREFIX_LEGACY ||
 	    server->description.prefill_prefix_stable != 0 ||
-	    connection->images != NULL || connection->prefix_attempted ||
+	    connection->prefix_attempted ||
 	    kept >= server->shared_prefix_tokens ||
 	    connection->token_count - kept <= server->shared_prefix_tokens)
 		return 0;

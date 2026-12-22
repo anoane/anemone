@@ -118,7 +118,8 @@ ds41f_router_select_prepare(const struct ds41f_router_description *description,
 		&experts->gate_up_shape, &experts->down_shape,
 		description->order,
 		is_draft ? LINEAR_ORDER_FIXED : LINEAR_ORDER_REFERENCE,
-		&gate_up_byte_count, &down_byte_count)) {
+		description->gate_up_bytes_elsewhere, &gate_up_byte_count,
+		&down_byte_count)) {
 	    return STATUS_INVALID_ARGUMENT;
     }
     const uint64_t expert_bytes = (uint64_t)expert_count * sizeof(float);

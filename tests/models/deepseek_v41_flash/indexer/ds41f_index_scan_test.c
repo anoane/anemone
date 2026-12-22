@@ -50,6 +50,9 @@
 #define SPLIT_HISTOGRAM_LOW_HANDLE 22u
 #define SPLIT_CUT_LOW_HANDLE 23u
 #define SPLIT_OUTPUT_HANDLE 24u
+#define SCAN_RECORDS_HANDLE 25u
+#define KEY_RECORD_BYTES 68u /* an index key's FP4 record (--index_keys_fp4) */
+#define KEY_FORMS 2u
 #define DEEP_SPLIT_MIDDLE_ROWS 16u
 #define WIDE_LEGACY_ROWS 64u
 #define CARD_MEMORY_BYTES 4096u
@@ -267,6 +270,25 @@ static void test_kernels_prepare(void)
 		   kernels.candidates ==
 			   FIRST_RECORDED_HANDLE + DS41F_INDEX_SCAN_LAUNCH_CANDIDATES,
 	   "the handles are given in the order of the members");
+    expect(kernels.scan_records == BACKEND_NO_KERNEL,
+	   "the scan of the keys' records is left unprepared");
+    asked_count = 0;
+    expect(ds41f_index_scan_records_prepare(&recording, card,
+					    ARITHMETIC_CLASS_SM_120_NATIVE,
+					    &kernels) == STATUS_OK &&
+		   asked_count == 1u &&
+		   kernels.scan_records == FIRST_RECORDED_HANDLE &&
+		   strcmp(kernels_asked[0].kernel_file_name,
+			  DS41F_MODULE_INDEX_SCAN_NATIVE) == 0 &&
+		   strcmp(kernels_asked[0].function_name,
+			  DS41F_KERNEL_INDEX_SCAN_RECORDS) == 0 &&
+		   kernels_asked[0].argument_byte_count ==
+			   sizeof(struct ds41f_index_scan_arguments_record),
+	   "it is asked of the class's module with the scan's record");
+    asked_count = 0;
+    expect(ds41f_index_scan_kernels_prepare(&recording, card, CLASS_80,
+					    &kernels) == STATUS_OK,
+	   "the kernels once more");
     for (uint32_t kernel = 0; kernel < DS41F_INDEX_SCAN_KERNEL_COUNT; kernel++) {
 	    expect(strcmp(kernels_asked[kernel].kernel_file_name,
 			  DS41F_MODULE_INDEX_SCAN) == 0 &&
@@ -308,7 +330,8 @@ static const struct ds41f_index_scan_kernels made_up_kernels = {
 	.candidates = CANDIDATES_HANDLE,
 	.split = { SPLIT_FIRST_HANDLE, SPLIT_CUT_HIGH_HANDLE,
 		   SPLIT_HISTOGRAM_LOW_HANDLE, SPLIT_CUT_LOW_HANDLE,
-		   SPLIT_OUTPUT_HANDLE }
+		   SPLIT_OUTPUT_HANDLE },
+	.scan_records = SCAN_RECORDS_HANDLE
 };
 
 /* The next range of byte_count bytes from *end, which moves on to the next multiple of the alignment. */
@@ -431,8 +454,11 @@ expected_launches(const struct ds41f_index_scan_description *description,
 	const uint32_t segments =
 		(row_scores / DS41F_KEYS_PER_TILE + DS41F_INDEX_SEGMENT_TILES - 1u) /
 		DS41F_INDEX_SEGMENT_TILES;
-	const uint64_t stride =
-		(uint64_t)entries / DS41F_KEYS_PER_TILE * DS41F_TILE_BYTES;
+	const uint64_t stride = description->key_records != 0 ?
+					(uint64_t)entries * KEY_RECORD_BYTES :
+					(uint64_t)entries /
+						DS41F_KEYS_PER_TILE *
+						DS41F_TILE_BYTES;
 	const uint64_t candidates =
 		is_reader ? description->candidates.byte_offset :
 			    DS41F_INDEX_NO_CANDIDATES;
@@ -476,9 +502,11 @@ expected_launches(const struct ds41f_index_scan_description *description,
 		(uint32_t)sizeof(scan), (uint32_t)sizeof(select),
 		(uint32_t)sizeof(kept)
 	};
-	const uint32_t handles[DS41F_INDEX_SCAN_LAUNCH_COUNT] = { SCAN_HANDLE,
-							    SELECT_HANDLE,
-							    CANDIDATES_HANDLE };
+	const uint32_t handles[DS41F_INDEX_SCAN_LAUNCH_COUNT] = {
+		description->key_records != 0 ? SCAN_RECORDS_HANDLE :
+						SCAN_HANDLE,
+		SELECT_HANDLE, CANDIDATES_HANDLE
+	};
 	const uint32_t count = is_source ? DS41F_INDEX_SCAN_LEGACY_LAUNCH_COUNT :
 					   DS41F_INDEX_SCAN_LAUNCH_CANDIDATES;
 	memset(launches, UNTOUCHED_BYTE,
@@ -530,8 +558,9 @@ expected_launches(const struct ds41f_index_scan_description *description,
 }
 
 /* One accepted description: its launches every byte, those it does not have untouched, and their count. */
-static void expect_accepted(const struct ds41f_index_scan_description *description,
-			    uint64_t arena)
+static void
+expect_form_accepted(const struct ds41f_index_scan_description *description,
+		     uint64_t arena)
 {
 	struct kernel_launch launches[DS41F_INDEX_SCAN_LAUNCH_COUNT];
 	struct kernel_launch expected[DS41F_INDEX_SCAN_LAUNCH_COUNT];
@@ -544,6 +573,21 @@ static void expect_accepted(const struct ds41f_index_scan_description *descripti
 		       count == expected_count &&
 		       memcmp(launches, expected, sizeof(launches)) == 0,
 	       "the launches are the records' table, every byte, and no more (the arena ends at the last byte)");
+}
+
+/* A description and the same of keys' FP4 records, whose range holds their bytes and no more. */
+static void
+expect_accepted(const struct ds41f_index_scan_description *description,
+		uint64_t arena)
+{
+	expect_form_accepted(description, arena);
+	struct ds41f_index_scan_description records = *description;
+	records.key_records = 1;
+	records.keys.byte_count =
+		(uint64_t)records.session_capacity *
+		(records.context_token_limit / records.ratio) *
+		KEY_RECORD_BYTES;
+	expect_form_accepted(&records, arena);
 }
 
 static void test_accepted(void)
@@ -663,6 +707,69 @@ static void test_offset_rows(void)
 	   "a span past the most rows is refused");
 }
 
+#define POOLED_SEGMENTS \
+	4096u /* 16 key tiles each, at the largest context and ratio 2 */
+#define DIRECT_SEGMENTS 8192u /* at ratio 1 */
+#define READER_SEGMENTS 128u /* of a candidate reader's 16,384 entries */
+#define CUT_SEGMENTS 256u
+/* most_segments (--index_scan_segments): the scan's grid holds at most so many segments, every other byte of the
+ * launches stays; a cap at or above the context's own count and a candidate reader's change nothing. */
+static void test_most_segments(void)
+{
+	static const struct {
+		uint32_t rows, ratio, context, role, most, expected;
+	} cases[] = {
+		{ OFFSET_SPAN_ROWS, DS41F_POOLED_RATIO, DS41F_CONTEXT_MOST,
+		  DS41F_INDEX_CANDIDATES_NONE, 0, POOLED_SEGMENTS },
+		{ OFFSET_SPAN_ROWS, DS41F_POOLED_RATIO, DS41F_CONTEXT_MOST,
+		  DS41F_INDEX_CANDIDATES_NONE, CUT_SEGMENTS, CUT_SEGMENTS },
+		{ LINEAR_MAXIMUM_ROWS, DS41F_DIRECT_RATIO, DS41F_CONTEXT_MOST,
+		  DS41F_INDEX_CANDIDATES_SOURCE, CUT_SEGMENTS, CUT_SEGMENTS },
+		{ 1, DS41F_DIRECT_RATIO, DS41F_CONTEXT_MOST,
+		  DS41F_INDEX_CANDIDATES_NONE, DIRECT_SEGMENTS - 1u,
+		  DIRECT_SEGMENTS - 1u },
+		{ 1, DS41F_DIRECT_RATIO, DS41F_CONTEXT_MOST,
+		  DS41F_INDEX_CANDIDATES_NONE, DIRECT_SEGMENTS,
+		  DIRECT_SEGMENTS },
+		{ 1, DS41F_DIRECT_RATIO, LARGEST_CONTEXT,
+		  DS41F_INDEX_CANDIDATES_NONE, UINT32_MAX,
+		  LARGEST_CONTEXT / DS41F_KEYS_PER_TILE /
+			  DS41F_INDEX_SEGMENT_TILES },
+		{ OFFSET_SPAN_ROWS, DS41F_DIRECT_RATIO, DS41F_CONTEXT_MOST,
+		  DS41F_INDEX_CANDIDATES_READER, 1, READER_SEGMENTS },
+	};
+	context_text = "the most segments of a scan";
+	for (size_t index = 0; index < COUNT_OF(cases); index++) {
+		struct kernel_launch without[DS41F_INDEX_SCAN_LAUNCH_COUNT];
+		struct kernel_launch with[DS41F_INDEX_SCAN_LAUNCH_COUNT];
+		uint32_t without_count = 0, with_count = 0;
+		uint64_t arena = 0;
+		struct ds41f_index_scan_description description =
+			valid_description_of_role(cases[index].rows,
+						  cases[index].ratio,
+						  cases[index].context,
+						  cases[index].role, &arena);
+		memset(without, UNTOUCHED_BYTE, sizeof(without));
+		memset(with, UNTOUCHED_BYTE, sizeof(with));
+		expect(ds41f_index_scan_prepare(&description, arena,
+						&made_up_kernels, without,
+						&without_count) == STATUS_OK,
+		       "the scan at the context's own segments is prepared");
+		description.most_segments = cases[index].most;
+		expect(ds41f_index_scan_prepare(&description, arena,
+						&made_up_kernels, with,
+						&with_count) == STATUS_OK &&
+			       with_count == without_count &&
+			       with[DS41F_INDEX_SCAN_LAUNCH_SCAN].grid[1] ==
+				       cases[index].expected,
+		       "the scan's grid holds the most segments, or the context's where those are fewer");
+		with[DS41F_INDEX_SCAN_LAUNCH_SCAN].grid[1] =
+			without[DS41F_INDEX_SCAN_LAUNCH_SCAN].grid[1];
+		expect(memcmp(with, without, sizeof(with)) == 0,
+		       "nothing but the scan's grid changes");
+	}
+}
+
 /* A description that breaks a rule: refused with one error line holding the words, the launches untouched. */
 static void expect_refused(const struct ds41f_index_scan_description *description,
 			   uint64_t arena,
@@ -721,6 +828,14 @@ static void test_refused(void)
 		       "the selection's kernel is not prepared");
 	expect_refused(&valid, arena, &without_candidates, true, RULE_KERNEL,
 		       "the candidates' kernel is not prepared");
+	struct ds41f_index_scan_kernels without_records = made_up_kernels;
+	without_records.scan_records = BACKEND_NO_KERNEL;
+	broken.key_records = 1;
+	expect_refused(&broken, arena, &without_records, true, RULE_KERNEL,
+		       "the scan of the keys' records is not prepared");
+	broken.key_records = KEY_FORMS;
+	expect_refused(&broken, arena, &made_up_kernels, true,
+		       "key_records 2: 0 or 1", "a key form of neither");
 	for (size_t index = 0; index < COUNT_OF(bad_rows); index++) {
 		broken = valid;
 		broken.row_count = bad_rows[index];
@@ -1019,6 +1134,7 @@ int main(void)
     }
     test_kernels_prepare();
     test_accepted();
+    test_most_segments();
     test_offset_rows();
     test_refused();
     test_split_refused();

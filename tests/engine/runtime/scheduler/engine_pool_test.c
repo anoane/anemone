@@ -15,6 +15,16 @@
  *     after it that runs first (session commands go first) while a third slot's steps keep the worker busy: the
  *     load grows only once the waiting command's slot gave back what it held past its prefix, so the pool never
  *     holds more at once than at the end.
+ *   - Commands behind a file whose disk hangs, slot 0's save: a load of a short snapshot into slot 1, which holds a
+ *     long conversation or has just been taken back, then a long prompt in slot 2 (it runs at once, beside the
+ *     file) or a long load there. The pool has no room for slot 1's old conversation beside slot 2's, so slot 1
+ *     gives it back before slot 2 grows; and the loads end in the order they came.
+ *     The short load may also be cancelled once its slot was taken for slot 2.
+ *   - A load into a slot that holds a session, or has just been taken back, keeps what it needs of the slot: no granule
+ *     is given back and taken again, and a shorter one gives back the rest alone.
+ *   - A load that waits behind a file when a step fails: it ends as failed, and the pool, whose cards may hang, is not
+ *     asked for anything.
+ *   - A running command that waits for the room reserved for a load goes on when that is given back unused.
  *   - The growing reserve (pool_growth_tokens): three commands without a limit of their own in a pool of one whole
  *     context and a little, so that younger ones are paused and go on. Each one's tokens are those it draws alone
  *     (the model reads every byte of the pool back, and a page no slot holds is overwritten), the pool never holds
@@ -35,6 +45,7 @@
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/program/program_records.h"
 #include "common/hooks.h"
+#include "support/held_files.h"
 #include "support/serving_fixture.h"
 #include "support/stats_tables.h"
 
@@ -43,6 +54,11 @@
 #define GRANULE_BYTES (2ull << 20u) /* 32 tokens of the pool range */
 #define AHEAD_TOKENS 32u
 #define LONG_PROMPT 200u /* a reach of 256 tokens: 8 granules */
+#define WHOLE_PROMPT 400u /* 14 granules */
+#define SNAPSHOT_PROMPT 32u
+/* slot 0 and a short snapshot beside a whole prompt (19), and not two whole prompts */
+#define BEHIND_BUDGET_GRANULES 24u
+#define OCCUPIED_BUDGET_GRANULES 64u /* room for every slot */
 #define SHORT_PROMPT 10u /* a reach of 64 tokens: 2 granules */
 #define GENERATED_LIMIT 8u
 #define PIPELINE_DEPTH 4u
@@ -58,11 +74,14 @@
 #define BUSY_STEP_NS \
 	10000000ull /* each step's delay while the waiting command and the load are admitted */
 #define BUSY_SLOT 2u
+#define LEFT_MICROSECONDS 200000u /* the threads leave a call that came back */
+#define FAULT_TOKENS 60u /* 600 ms of them: the load waits by then */
 #define BUSY_REQUEST_TAG 3u
 #define WAITING_REQUEST_TAG 4u
 #define WAITING_COMMAND_SEED 4u
 enum waiting_final { BUSY_FINAL, WAITING_FINAL, LOAD_FINAL, WAITING_FINALS };
 #define POLL_MILLISECONDS 10000
+#define MICROSECONDS_PER_MILLISECOND 1000u
 /* the growing reserve: 40 tokens of prompt and 64 reserve a reach of 160 (5 granules), so three start in the 20 of the
  * pool; a whole context is 16, and one at GROWN_TOKENS holds 14 */
 #define GROWING_SLOTS 3u
@@ -74,15 +93,22 @@ enum waiting_final { BUSY_FINAL, WAITING_FINAL, LOAD_FINAL, WAITING_FINALS };
 #define GROWING_DRAFTS 4u
 #define GROWING_POLL_MILLISECONDS 20 /* a front end's turn without an event */
 #define GROWING_STEP_NS 200000ull
+#define RESERVED_TOKENS \
+	300u /* 10 or 11 granules: no room beside them for GROWN_TOKENS */
+#define HELD_MILLISECONDS 300 /* without a token: the command waits */
 #define SLOT_MULTIPLIER 11u
 #define TOKEN_MULTIPLIER 37u
 #define BYTE_TOKENS 256u
 
 static uint32_t failures;
 static const char *context_text = "";
-static uint32_t prompt[LONG_PROMPT];
+static uint32_t prompt[WHOLE_PROMPT];
 static const uint32_t script[] = { TEST_SERVING_END_TOKEN };
 static const uint32_t *const scripts[] = { script };
+/* by a command's seed: even, the end at once; odd, BUSY_TOKENS tokens */
+static uint32_t busy_script[BUSY_TOKENS + 1u];
+static const uint32_t *const two_scripts[] = { script, busy_script };
+#define SCRIPT_COUNT ((uint32_t)(sizeof(two_scripts) / sizeof(*two_scripts)))
 
 static void expect(bool condition, const char *what)
 {
@@ -343,17 +369,11 @@ static bool finals_taken(struct inference_engine *engine, int descriptor,
 }
 
 /* A command admitted on slot 1 (which held a longer conversation), then a load into slot 0 admitted after it, while
- * slot 2's steps (each delayed) keep the worker busy: the load runs first (session commands go first). Seeds pick the
- * scripts: even, the end at once; odd, BUSY_TOKENS tokens. */
+ * slot 2's steps (each delayed) keep the worker busy: the load runs first (session commands go first). */
 static void waiting_run(void)
 {
-	static uint32_t busy[BUSY_TOKENS + 1u];
-	const uint32_t *const two_scripts[] = { script, busy };
 	struct inference_engine *engine = NULL;
 	int descriptor = -1;
-	for (uint32_t index = 0; index < BUSY_TOKENS; index++)
-		busy[index] = index + 1u;
-	busy[BUSY_TOKENS] = TEST_SERVING_END_TOKEN;
 	const int file = memfd_create("engine_pool_test", 0);
 	expect(file >= 0, "a memory file for the snapshot");
 	test_serving_set_engine(SESSION_SLOTS, 1, TEST_SERVING_ROWS, 0);
@@ -361,8 +381,7 @@ static void waiting_run(void)
 			      (uint64_t)SESSION_SLOTS *
 				      PROGRAM_POOL_LEAST_GROWING_BYTES,
 			      AHEAD_TOKENS);
-	expect(test_serving_open(CONTEXT_TOKENS, two_scripts,
-				 sizeof(two_scripts) / sizeof(two_scripts[0]),
+	expect(test_serving_open(CONTEXT_TOKENS, two_scripts, SCRIPT_COUNT,
 				 &engine) == STATUS_OK &&
 		       engine_event_descriptor(engine, &descriptor) ==
 			       STATUS_OK,
@@ -449,6 +468,283 @@ static void waiting_run(void)
 		(unsigned long long)end);
 	test_serving_close();
 	expect(close(file) == 0, "the memory file closes");
+}
+
+/* What waits behind slot 0's save while its disk hangs, after the short snapshot's load into slot 1. */
+struct behind_case {
+	const char *text;
+	uint32_t growth;
+	bool is_dropped; /* slot 1, once the save hangs */
+	bool is_load; /* into slot 2; false: a prompt there */
+	bool is_cancelled; /* the short load, after slot 2's command */
+};
+
+/* A conversation on slot, saved to a memory file at its prompt's end: the file, at its start, and the load of it. */
+static struct session_command snapshot_made(struct inference_engine *engine,
+					    int descriptor, uint32_t slot,
+					    uint32_t token_count, uint32_t tag)
+{
+	const int file = memfd_create("engine_pool_test", 0);
+	if (file < 0) {
+		perror("engine_pool_test: a memory file");
+		exit(EXIT_FAILURE);
+	}
+	const struct session_command save = { .descriptor = file,
+					      .session_slot = slot,
+					      .token_count = token_count,
+					      .operation = SESSION_SAVE,
+					      .request_tag = tag };
+	struct session_state state = { 0 };
+	expect(conversation_run(engine, descriptor, slot, token_count, tag) &&
+		       engine_session_state(engine, slot, &state) ==
+			       STATUS_OK &&
+		       engine_session(engine, &save) == STATUS_OK &&
+		       final_kind(engine, descriptor, tag) ==
+			       GENERATION_EVENT_FINISHED_AT_LIMIT &&
+		       lseek(file, 0, SEEK_SET) == 0,
+	       "a conversation saved");
+	return (struct session_command){
+		.token_ids = prompt,
+		.descriptor = file,
+		.token_count = token_count,
+		.operation = SESSION_LOAD,
+		.reach_count = state.reach_count < token_count ?
+				       token_count :
+				       state.reach_count,
+		.decoder_from = state.decoder_from
+	};
+}
+
+/* Whether a call on held file 0's disk, which hangs, is on its way. */
+static bool hangs(void)
+{
+	for (uint32_t turn = 0; held_calls(0) == 0 && turn < POLL_MILLISECONDS;
+	     turn++)
+		(void)usleep(MICROSECONDS_PER_MILLISECOND);
+	return held_calls(0) != 0;
+}
+
+static void behind_a_file_run(const struct behind_case *what)
+{
+	struct inference_engine *engine = NULL;
+	int descriptor = -1;
+	context_text = what->text;
+	test_serving_set_engine(SESSION_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_pool(GRANULE_BYTES,
+			      BEHIND_BUDGET_GRANULES * GRANULE_BYTES,
+			      AHEAD_TOKENS);
+	test_serving_set_pool_growth(what->growth);
+	expect(test_serving_open(CONTEXT_TOKENS, scripts, 1, &engine) ==
+			       STATUS_OK &&
+		       engine_event_descriptor(engine, &descriptor) ==
+			       STATUS_OK,
+	       "an engine over the pool");
+	if (engine == NULL)
+		return;
+	uint32_t tag = SESSION_TAG;
+	struct session_command small = snapshot_made(engine, descriptor,
+						     FORK_DESTINATION_SLOT,
+						     SNAPSHOT_PROMPT, tag++);
+	expect(engine_session_drop(engine, FORK_DESTINATION_SLOT) == STATUS_OK,
+	       "idle slot 2 taken back");
+	struct session_command large =
+		snapshot_made(engine, descriptor, 1, WHOLE_PROMPT, tag++);
+	const struct session_command unsaved =
+		snapshot_made(engine, descriptor, 0, SNAPSHOT_PROMPT, tag++);
+	struct stat status = { 0 };
+	expect(fstat(unsaved.descriptor, &status) == 0, "slot 0's file");
+	held_files[0].inode = status.st_ino;
+	held_set(0, DISK_HANGS);
+	const struct session_command save = { .descriptor = unsaved.descriptor,
+					      .session_slot = 0,
+					      .token_count = SNAPSHOT_PROMPT,
+					      .operation = SESSION_SAVE,
+					      .request_tag = tag++ };
+	expect(engine_session(engine, &save) == STATUS_OK,
+	       "slot 0's save admitted");
+	expect(hangs(), "its disk hangs");
+	expect(!what->is_dropped || engine_session_drop(engine, 1) == STATUS_OK,
+	       "idle slot 1 taken back");
+	small.session_slot = 1;
+	small.request_tag = tag++;
+	large.session_slot = FORK_DESTINATION_SLOT;
+	large.request_tag = tag++;
+	const uint32_t room = what->is_load ?
+				      WHOLE_PROMPT :
+				      engine_command_room(engine, WHOLE_PROMPT,
+							  GENERATED_LIMIT);
+	expect(engine_session(engine, &small) == STATUS_OK,
+	       "the short load into slot 1 admitted");
+	expect(engine_session_room(engine, FORK_DESTINATION_SLOT, room) ==
+		       ENGINE_ROOM_FITS,
+	       "slot 2 has room beside what slot 1 will hold");
+	expect(what->is_load ?
+		       engine_session(engine, &large) == STATUS_OK :
+		       conversation_run(engine, descriptor,
+					FORK_DESTINATION_SLOT, WHOLE_PROMPT,
+					large.request_tag),
+	       "slot 2's command, a prompt to its end while the disk hangs");
+	expect(what->is_load || test_serving_pool_holds(1) == 0,
+	       "slot 1 holds nothing while its load waits");
+	expect(!what->is_cancelled || engine_cancel(engine, 1) == STATUS_OK,
+	       "the short load cancelled");
+	held_set(0, DISK_ANSWERS);
+	expect(final_kind(engine, descriptor, save.request_tag) ==
+		       GENERATION_EVENT_FINISHED_AT_LIMIT,
+	       "the save ended well");
+	/* final_kind passes over another's final: the short load's must not come behind the long one's */
+	expect(final_kind(engine, descriptor, small.request_tag) ==
+		       (what->is_cancelled ?
+				GENERATION_EVENT_CANCELLED :
+				GENERATION_EVENT_FINISHED_AT_LIMIT),
+	       "the short load ended as it should");
+	expect(!what->is_cancelled ||
+		       (test_serving_pool_holds(1) == 0 &&
+			conversation_run(engine, descriptor, 1, SNAPSHOT_PROMPT,
+					 tag++)),
+	       "a cancelled load's slot is empty and takes a prompt");
+	expect(!what->is_load ||
+		       final_kind(engine, descriptor, large.request_tag) ==
+			       GENERATION_EVENT_FINISHED_AT_LIMIT,
+	       "then the long load");
+	expect(engine_failure(engine) == STATUS_OK, "the engine goes on");
+	(void)printf("engine_pool_test: %s: most held at once %llu\n",
+		     context_text,
+		     (unsigned long long)test_serving_pool_peak());
+	test_serving_close();
+	test_serving_set_pool_growth(0);
+	expect(close(small.descriptor) == 0 && close(large.descriptor) == 0 &&
+		       close(unsaved.descriptor) == 0,
+	       "the memory files close");
+}
+
+/* An engine over a pool of budget granules; NULL when it did not open. */
+static struct inference_engine *pool_opened(uint64_t budget_granules,
+					    int *descriptor)
+{
+	struct inference_engine *engine = NULL;
+	test_serving_set_engine(SESSION_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_pool(GRANULE_BYTES, budget_granules * GRANULE_BYTES,
+			      AHEAD_TOKENS);
+	expect(test_serving_open(CONTEXT_TOKENS, two_scripts, SCRIPT_COUNT,
+				 &engine) == STATUS_OK &&
+		       engine_event_descriptor(engine, descriptor) == STATUS_OK,
+	       "an engine over the pool");
+	return engine;
+}
+
+/* Loads of 200, 400, 200 and 32 tokens into slot 1, which holds what each finds there: is_dropped: just taken back. */
+static void occupied_run(bool is_dropped)
+{
+	static const uint32_t counts[] = { LONG_PROMPT, WHOLE_PROMPT,
+					   LONG_PROMPT, SNAPSHOT_PROMPT };
+	int descriptor = -1;
+	struct inference_engine *const engine =
+		pool_opened(OCCUPIED_BUDGET_GRANULES, &descriptor);
+	if (engine == NULL)
+		return;
+	uint32_t tag = SESSION_TAG;
+	expect(conversation_run(engine, descriptor, 1, LONG_PROMPT, tag++),
+	       "slot 1's conversation");
+	for (uint32_t load = 0; load < sizeof(counts) / sizeof(*counts);
+	     load++) {
+		struct session_command command = snapshot_made(
+			engine, descriptor, 0, counts[load], tag++);
+		command.session_slot = 1;
+		command.request_tag = tag++;
+		const uint64_t taken = test_serving_pool_taken(),
+			       before = test_serving_pool_holds(1);
+		expect(!is_dropped ||
+			       engine_session_drop(engine, 1) == STATUS_OK,
+		       "idle slot 1 taken back");
+		expect(engine_session(engine, &command) == STATUS_OK &&
+			       final_kind(engine, descriptor,
+					  command.request_tag) ==
+				       GENERATION_EVENT_FINISHED_AT_LIMIT,
+		       "the load ended well");
+		const uint64_t after = test_serving_pool_holds(1);
+		expect(test_serving_pool_taken() - taken ==
+			       (after > before ? after - before : 0u),
+		       "the load takes only what its slot lacks");
+		(void)printf(
+			"engine_pool_test: %s: %u tokens, %llu granules held before, %llu after\n",
+			context_text, counts[load], (unsigned long long)before,
+			(unsigned long long)after);
+		expect(close(command.descriptor) == 0,
+		       "the memory file closes");
+	}
+	test_serving_close();
+}
+
+/* Slot 2 draws, slot 0's save hangs and a load into slot 1, which holds a long conversation, waits behind it; then
+ * slot 2's step fails. */
+static void failed_run(void)
+{
+	int descriptor = -1;
+	struct inference_engine *const engine =
+		pool_opened(OCCUPIED_BUDGET_GRANULES, &descriptor);
+	if (engine == NULL)
+		return;
+	uint32_t tag = SESSION_TAG;
+	struct session_command load =
+		snapshot_made(engine, descriptor, 0, SNAPSHOT_PROMPT, tag++);
+	const struct session_command unsaved =
+		snapshot_made(engine, descriptor, 0, SNAPSHOT_PROMPT, tag++);
+	expect(conversation_run(engine, descriptor, 1, LONG_PROMPT, tag++),
+	       "slot 1's conversation");
+	struct stat status = { 0 };
+	expect(fstat(unsaved.descriptor, &status) == 0, "slot 0's file");
+	held_files[0].inode = status.st_ino;
+	held_set(0, DISK_HANGS);
+	const struct session_command save = { .descriptor = unsaved.descriptor,
+					      .session_slot = 0,
+					      .token_count = SNAPSHOT_PROMPT,
+					      .operation = SESSION_SAVE,
+					      .request_tag = tag++ };
+	const struct generation_command_record busy = {
+		.new_token_ids = prompt,
+		.sampler_seed = 1,
+		.session_slot = BUSY_SLOT,
+		.new_token_count = SHORT_PROMPT,
+		.generated_token_limit = BUSY_TOKENS,
+		.sampler_top_p = 1.0f,
+		.request_tag = BUSY_REQUEST_TAG
+	};
+	test_serving_set_step_delay(BUSY_STEP_NS);
+	test_serving_set_fault_position(SHORT_PROMPT + FAULT_TOKENS);
+	struct pollfd poll_entry = { descriptor, POLLIN, 0 };
+	struct generation_event event = { 0 };
+	bool is_available = false;
+	expect(engine_submit(engine, &busy) == STATUS_OK &&
+		       poll(&poll_entry, 1, POLL_MILLISECONDS) == 1 &&
+		       engine_next_event(engine, &event, &is_available) ==
+			       STATUS_OK &&
+		       is_available && event.request_tag == BUSY_REQUEST_TAG,
+	       "slot 2 draws");
+	/* the save hangs before the load comes: what begins behind it takes a waiting load's slot */
+	expect(engine_session(engine, &save) == STATUS_OK && hangs(),
+	       "slot 0's save admitted, and its disk hangs");
+	const uint64_t before = test_serving_pool_holds(1);
+	load.session_slot = 1;
+	load.request_tag = tag++;
+	expect(engine_session(engine, &load) == STATUS_OK,
+	       "the load behind it admitted");
+	const uint32_t tags[] = { BUSY_REQUEST_TAG, load.request_tag };
+	uint32_t kinds[sizeof(tags) / sizeof(*tags)] = { 0 };
+	expect(finals_taken(engine, descriptor, tags, kinds,
+			    sizeof(tags) / sizeof(*tags)) &&
+		       kinds[0] == GENERATION_EVENT_FAILED &&
+		       kinds[1] == GENERATION_EVENT_FAILED,
+	       "slot 2's command and the load ended as failed");
+	expect(engine_failure(engine) != STATUS_OK && before != 0 &&
+		       test_serving_pool_holds(1) == before,
+	       "the failed cards are asked for nothing more");
+	held_set(0, DISK_ANSWERS);
+	(void)usleep(LEFT_MICROSECONDS);
+	test_serving_set_step_delay(0);
+	test_serving_close();
+	expect(close(load.descriptor) == 0 && close(unsaved.descriptor) == 0,
+	       "the memory files close");
 }
 
 enum growing_case {
@@ -657,12 +953,74 @@ static void growing_reserve_run(uint32_t depth, uint32_t drafts, uint32_t lane,
 	test_serving_set_function_end(UINT32_MAX);
 }
 
+/* A command held because a load's room is reserved for another slot (its file is being opened) goes on once the front
+ * end gives that room back, without any other call. */
+static void unreserved_run(void)
+{
+	static uint32_t tokens[GROWING_PROMPT];
+	static const uint32_t *const no_scripts[] = { script };
+	struct inference_engine *engine = NULL;
+	int descriptor = -1;
+	test_serving_set_engine(GROWING_SLOTS, 1, TEST_SERVING_MOST_ROWS, 0);
+	test_serving_set_function_model(true, GROWING_PROMPT);
+	test_serving_set_function_end(GROWN_TOKENS);
+	test_serving_set_pool(GRANULE_BYTES,
+			      GROWING_BUDGET_GRANULES * GRANULE_BYTES,
+			      AHEAD_TOKENS);
+	test_serving_set_pool_growth(GROWTH_TOKENS);
+	expect(test_serving_open(CONTEXT_TOKENS, no_scripts, 1, &engine) ==
+			       STATUS_OK &&
+		       engine_event_descriptor(engine, &descriptor) ==
+			       STATUS_OK,
+	       "an engine with a growing reserve");
+	if (engine == NULL)
+		return;
+	const uint32_t before =
+		engine_session_reserved(engine, BUSY_SLOT, RESERVED_TOKENS);
+	const struct generation_command_record command = {
+		.new_token_ids = tokens,
+		.new_token_count = GROWING_PROMPT,
+		.generated_token_limit = CONTEXT_TOKENS - GROWING_PROMPT,
+		.sampler_top_p = 1.0f,
+		.request_tag = 1
+	};
+	expect(before == 0 && engine_submit(engine, &command) == STATUS_OK,
+	       "a load's room reserved, and a command beside it");
+	struct pollfd poll_entry = { descriptor, POLLIN, 0 };
+	struct generation_event event = { 0 };
+	uint32_t drawn = 0;
+	bool has_ended = false;
+	while (!has_ended && poll(&poll_entry, 1, HELD_MILLISECONDS) == 1) {
+		bool is_available = false;
+		if (engine_next_event(engine, &event, &is_available) !=
+		    STATUS_OK)
+			break;
+		drawn += is_available ? 1u : 0u;
+		has_ended = is_available &&
+			    event.event_kind != GENERATION_EVENT_TOKEN;
+	}
+	expect(drawn != 0 && !has_ended, "the command waits for that room");
+	engine_session_unreserved(engine, BUSY_SLOT, before);
+	expect(final_kind(engine, descriptor, command.request_tag) ==
+		       GENERATION_EVENT_FINISHED_AT_END_TOKEN,
+	       "and goes on once it is given back");
+	(void)printf("engine_pool_test: %s: %u tokens before it waited\n",
+		     context_text, drawn);
+	test_serving_close();
+	test_serving_set_pool_growth(0);
+	test_serving_set_function_model(false, 0);
+	test_serving_set_function_end(UINT32_MAX);
+}
+
 int main(void)
 {
 	static const uint32_t depths[] = { 1u, PIPELINE_DEPTH };
 	static char text[CONTEXT_TEXT_BYTES];
-	for (uint32_t index = 0; index < LONG_PROMPT; index++)
+	for (uint32_t index = 0; index < WHOLE_PROMPT; index++)
 		prompt[index] = index * TOKEN_MULTIPLIER % BYTE_TOKENS;
+	for (uint32_t index = 0; index < BUSY_TOKENS; index++)
+		busy_script[index] = index + 1u;
+	busy_script[BUSY_TOKENS] = TEST_SERVING_END_TOKEN;
 	for (uint32_t depth = 0; depth < sizeof(depths) / sizeof(*depths);
 	     depth++) {
 		(void)snprintf(text, sizeof(text), "%u slots, depth %u",
@@ -680,6 +1038,29 @@ int main(void)
 	unstarted_run();
 	context_text = "a command waiting while a later load grows";
 	waiting_run();
+	static const struct behind_case behind[] = {
+		{ "a prompt behind a load that waits", 0, false, false, false },
+		{ "a prompt behind a load into a slot taken back", 0, true,
+		  false, false },
+		{ "the same with a growing reserve", GROWTH_TOKENS, true, false,
+		  false },
+		{ "a long load behind a short one", 0, false, true, false },
+		{ "a prompt behind a load that is cancelled", 0, false, false,
+		  true }
+	};
+	for (uint32_t one = 0; one < sizeof(behind) / sizeof(*behind); one++)
+		behind_a_file_run(&behind[one]);
+	for (uint32_t dropped = 0; dropped <= 1u; dropped++) {
+		context_text =
+			dropped == 0 ?
+				"loads into a slot that holds a session" :
+				"loads into a slot just taken back";
+		occupied_run(dropped != 0);
+	}
+	context_text = "a load that waits when a step fails";
+	failed_run();
+	context_text = "room reserved for a load and given back";
+	unreserved_run();
 	/* lane: the decode lane's steps beside a prompt's (0: no lane) */
 	static const struct {
 		uint32_t depth, lane;

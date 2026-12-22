@@ -181,23 +181,30 @@ MUST_CHECK static result_status pages_moved(struct inference_engine *engine,
 					    struct command_cursor *cursor,
 					    bool is_out)
 {
-	struct session_transfer transfer;
-	engine_transfer_begin(&transfer, cursor->pool_descriptor, is_out);
+	struct session_transfer *const transfer =
+		engine_transfer_made(cursor->pool_descriptor, is_out, false);
+	const struct step_move_request request = {
+		.move = engine_transfer_piece,
+		.context = transfer,
+		.context_free = engine_transfer_freed,
+		.limit_ns = engine_file_limit_ns(engine),
+		.session_slot = cursor->command.session_slot,
+		.token_count = cursor->position,
+		.is_load = !is_out
+	};
 	const uint64_t began = engine_now_ns(),
 		       host_before = step_pool_host_bytes(engine->driver);
+	uint64_t moved_bytes = 0;
 	const result_status status =
-		transfer.descriptor < 0 ?
-			STATUS_OUT_OF_MEMORY :
-			step_session_page(engine->driver,
-					  cursor->command.session_slot,
-					  cursor->position,
-					  &cursor->pool_paged_tokens, is_out,
-					  engine_transfer_piece, &transfer);
+		transfer == NULL ? STATUS_OUT_OF_MEMORY :
+				   step_session_page(engine->driver, &request,
+						     &cursor->pool_paged_tokens,
+						     &moved_bytes);
 	const uint64_t ended = engine_now_ns();
 	(void)pthread_mutex_lock(&engine->lock);
 	/* --session_host_copy: the page's bytes go through the host copy */
 	engine->live.pool_page_bytes +=
-		atomic_load(&transfer.bytes) +
+		moved_bytes +
 		(step_pool_host_bytes(engine->driver) - host_before);
 	engine->live.pool_page_ns += ended >= began ? ended - began : 0;
 	(void)pthread_mutex_unlock(&engine->lock);
@@ -270,7 +277,8 @@ static void moved_on(struct inference_engine *engine,
 	engine->live.pool_extensions++;
 	(void)pthread_mutex_unlock(&engine->lock);
 	/* what the slots taken back held goes to the pool before this one grows into it */
-	result_status status = engine_pool_drops_given_back(engine);
+	result_status status =
+		engine_pool_drops_given_back(engine, STEP_NO_SESSION);
 	if (status != OK)
 		engine_driver_failed(engine, status);
 	if (status == OK && was_paused)

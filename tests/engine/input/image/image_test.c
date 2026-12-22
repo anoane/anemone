@@ -30,6 +30,11 @@
 #define TEST_PNG_COLOR_OFFSET 25u
 #define TEST_PNG_16_DEPTH 16u
 #define TEST_PNG_RGBA_COLOR 6u
+#define TEST_PNG_INDEXED_COLOR 3u
+#define TEST_PNG_GREY_ALPHA_COLOR 4u
+#define TEST_ROW_BYTES 64u
+#define TEST_PNG_WIDTH_BYTE 3u /* of the header chunk */
+#define TEST_PNG_COLOR_BYTE 9u
 #define TEST_DECOMPRESSED_WIDTH 4096u
 #define TEST_DECOMPRESSED_HEIGHT 4096u
 #define TEST_ZLIB_HEADER_BYTES 2u
@@ -156,6 +161,143 @@ static size_t image_test_huffman_png(uint8_t *output)
 	length += image_test_chunk(output + length, "IDAT", zlib, sizeof(zlib));
 	length += image_test_chunk(output + length, "IEND", NULL, 0);
 	return length;
+}
+struct test_bytes {
+	const uint8_t *bytes;
+	size_t count;
+};
+#define TEST_BYTES(array) { (array), sizeof(array) }
+/* One row of 8-bit samples (a zero filter byte first), its zlib stream stored; absent chunks have no bytes */
+static size_t image_test_row_png(uint8_t *output, uint8_t width, uint8_t color,
+				 struct test_bytes palette,
+				 struct test_bytes opacity,
+				 struct test_bytes row)
+{
+	static const uint8_t square[] = {
+		0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0
+	};
+	uint8_t header[sizeof(square)];
+	memcpy(header, square, sizeof(header));
+	header[TEST_PNG_WIDTH_BYTE] = width;
+	header[TEST_PNG_COLOR_BYTE] = color;
+	static const uint8_t stored[] = { 0x78, 0x01, 0x01 };
+	uint8_t zlib[TEST_ROW_BYTES] = { 0 };
+	memcpy(zlib, stored, sizeof(stored));
+	zlib[TEST_TRIPLE] = (uint8_t)row.count;
+	zlib[TEST_TRIPLE + TEST_PAIR] = (uint8_t)~row.count;
+	zlib[TEST_QUAD] = 0;
+	zlib[TEST_TRIPLE + TEST_TRIPLE] = UINT8_MAX;
+	const size_t begin = TEST_TRIPLE + TEST_QUAD;
+	memcpy(zlib + begin, row.bytes, row.count);
+	uint32_t first = 1, second = 0;
+	for (size_t offset = 0; offset < row.count; ++offset) {
+		first = (first + row.bytes[offset]) % TEST_ADLER_MODULUS;
+		second = (second + first) % TEST_ADLER_MODULUS;
+	}
+	image_test_u32be(zlib + begin + row.count,
+			 (second << TEST_WORD_BITS) | first);
+	memcpy(output, test_png_signature, sizeof(test_png_signature));
+	size_t length = sizeof(test_png_signature);
+	length += image_test_chunk(output + length, "IHDR", header,
+				   sizeof(header));
+	if (palette.count != 0)
+		length += image_test_chunk(output + length, "PLTE",
+					   palette.bytes, palette.count);
+	if (opacity.count != 0)
+		length += image_test_chunk(output + length, "tRNS",
+					   opacity.bytes, opacity.count);
+	length += image_test_chunk(output + length, "IDAT", zlib,
+				   begin + row.count + TEST_QUAD);
+	length += image_test_chunk(output + length, "IEND", NULL, 0);
+	return length;
+}
+/* What is transparent shows IMAGE_BACKGROUND, (color * alpha + 253 * (255 - alpha) + 127) / 255; an opaque pixel is
+ * itself, and a tRNS chunk its color type does not allow is ignored */
+static void image_test_transparency(void)
+{
+	static const uint8_t rgba[] = { 0,  0,	 0,  0,	  0,   0,   0,	 0, 255,
+					10, 200, 30, 128, 255, 255, 255, 1 };
+	static const uint8_t rgba_shown[] = { 253, 253, 253, 0,	  0,   0,
+					      131, 226, 141, 253, 253, 253 };
+	static const uint8_t grey_alpha[] = { 0, 0, 0, 40, 128, 40, 255 };
+	static const uint8_t grey_alpha_shown[] = { 253, 253, 253, 146, 146,
+						    146, 40,  40,  40 };
+	static const uint8_t rgb[] = { 0, 17, 131, 249, 17, 131, 248 };
+	static const uint8_t rgb_key[] = { 0, 17, 0, 131, 0, 249 };
+	static const uint8_t rgb_shown[] = { 253, 253, 253, 17, 131, 248 };
+	static const uint8_t grey[] = { 0, 9, 8 };
+	static const uint8_t grey_key[] = { 0, 9 };
+	static const uint8_t grey_shown[] = { 253, 253, 253, 8, 8, 8 };
+	static const uint8_t grey_plain[] = { 9, 9, 9, 8, 8, 8 };
+	static const uint8_t palette[] = { 0, 0, 0, 17, 131, 249 };
+	static const uint8_t indexed[] = { 0, 0, 1 };
+	static const uint8_t entry[] = { 0 };
+	static const uint8_t entries[] = { 0, 0, 0 };
+	static const uint8_t indexed_shown[] = { 253, 253, 253, 17, 131, 249 };
+	const struct {
+		const char *name;
+		uint8_t width, color;
+		struct test_bytes palette, opacity, row;
+		const uint8_t *shown;
+	} cases[] = { { "RGBA",
+			TEST_QUAD,
+			TEST_PNG_RGBA_COLOR,
+			{ 0 },
+			{ 0 },
+			TEST_BYTES(rgba),
+			rgba_shown },
+		      { "gray and alpha",
+			TEST_TRIPLE,
+			TEST_PNG_GREY_ALPHA_COLOR,
+			{ 0 },
+			{ 0 },
+			TEST_BYTES(grey_alpha),
+			grey_alpha_shown },
+		      { "RGB key",
+			TEST_PAIR,
+			TEST_PNG_RGB,
+			{ 0 },
+			TEST_BYTES(rgb_key),
+			TEST_BYTES(rgb),
+			rgb_shown },
+		      { "gray key",
+			TEST_PAIR,
+			0,
+			{ 0 },
+			TEST_BYTES(grey_key),
+			TEST_BYTES(grey),
+			grey_shown },
+		      { "gray key of a wrong length",
+			TEST_PAIR,
+			0,
+			{ 0 },
+			TEST_BYTES(entry),
+			TEST_BYTES(grey),
+			grey_plain },
+		      { "palette opacity", TEST_PAIR, TEST_PNG_INDEXED_COLOR,
+			TEST_BYTES(palette), TEST_BYTES(entry),
+			TEST_BYTES(indexed), indexed_shown },
+		      { "palette opacity past the palette", TEST_PAIR,
+			TEST_PNG_INDEXED_COLOR, TEST_BYTES(palette),
+			TEST_BYTES(entries), TEST_BYTES(indexed), palette } };
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     ++index) {
+		uint8_t bytes[TEST_BUFFER_BYTES];
+		const size_t length = image_test_row_png(
+			bytes, cases[index].width, cases[index].color,
+			cases[index].palette, cases[index].opacity,
+			cases[index].row);
+		struct image_rgb image = { 0 };
+		image_test_require(
+			image_decode(bytes, length, &image) == STATUS_OK &&
+				image.width == cases[index].width &&
+				image.height == 1 &&
+				memcmp(image.pixels, cases[index].shown,
+				       (size_t)cases[index].width *
+					       TEST_TRIPLE) == 0,
+			cases[index].name);
+		image_rgb_destroy(&image);
+	}
 }
 /* A 1x1 gray JPEG with one-code Huffman tables (the code 0: DC difference 0, AC end of block). The progressive
  * form sends the same block in a DC scan and an AC scan (an end-of-band run of one). */
@@ -407,6 +549,7 @@ int main(int argument_count, char **arguments)
 {
 	(void)arguments;
 	image_test_intrinsic();
+	image_test_transparency();
 	image_test_require(argument_count == 1, "usage: image_test");
 	(void)printf("image_test: %u failures\n", failures);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

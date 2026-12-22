@@ -31,7 +31,7 @@ enum { QUERY_RANGES_WITHOUT_INDEX = 3 };                /* the queries alone: th
 #define INDEX_DIMS DS41F_INDEX_HEAD_DIMS
 #define DRAFT_KERNELS 1u                        /* window, behind the table's: ds41f_dspark.h prepares it */
 #define RECORDS_KERNELS \
-	1u /* compressor_records, behind window: ds41f_attention_state_records_prepare */
+	3u /* behind window: compressor_records; key_records, queries_rounded: the two records prepares */
 
 struct kernel_name {
     const char *function_name;
@@ -106,6 +106,41 @@ result_status ds41f_attention_state_records_prepare(
 			"the kernels of the attention state: %s is not prepared: %s",
 			DS41F_KERNEL_ATTENTION_COMPRESSOR_RECORDS,
 			status_text(status));
+	}
+	return status;
+}
+
+result_status ds41f_attention_state_key_records_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	struct ds41f_attention_state_kernels *kernels)
+{
+	if (backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || kernels == NULL) {
+		LOG_ERROR(
+			"the kernels of the index keys' records: a missing argument");
+		return STATUS_INVALID_ARGUMENT;
+	}
+	const struct kernel_name names[] = {
+		{ DS41F_KERNEL_ATTENTION_KEY_RECORDS,
+		  DS41F_ATTENTION_KEY_ARGUMENT_BYTES },
+		{ DS41F_KERNEL_ATTENTION_QUERIES_ROUNDED,
+		  DS41F_ATTENTION_QUERIES_ARGUMENT_BYTES },
+	};
+	uint32_t *const handles[COUNT_OF(names)] = {
+		&kernels->key_records, &kernels->queries_rounded
+	};
+	result_status status = STATUS_OK;
+	for (uint32_t kernel = 0;
+	     kernel < COUNT_OF(names) && status == STATUS_OK; kernel++) {
+		status = backend->kernel_prepare(
+			card, DS41F_MODULE_ATTENTION_STATE,
+			names[kernel].function_name,
+			names[kernel].argument_byte_count, handles[kernel]);
+		if (status != STATUS_OK)
+			LOG_ERROR(
+				"the kernels of the index keys' records: %s is not prepared: %s",
+				names[kernel].function_name,
+				status_text(status));
 	}
 	return status;
 }
@@ -223,6 +258,37 @@ pool_records_are_valid(const char *what,
 		DS41F_KERNEL_ATTENTION_COMPRESSOR_RECORDS);
 }
 
+/* The bytes of `entries` index keys, FP16 values or (key_records) FP4 records, saturated likewise. */
+static uint64_t key_byte_count(uint64_t entries, uint32_t key_records)
+{
+	return key_records != 0 ?
+		       linear_codes_byte_count(entries, DS41F_KEY_FP4_BYTES) :
+		       linear_values_byte_count(entries, INDEX_DIMS);
+}
+
+/* key_records: 0, or 1 on a layer with an indexer, the rounded queries' kernel prepared and, on one with a pool, the
+ * records'; else one line. */
+static bool
+key_records_are_valid(const char *what, uint32_t key_records,
+		      uint32_t has_index, uint32_t pool_ratio,
+		      const struct ds41f_attention_state_kernels *kernels)
+{
+	if (key_records == 0)
+		return true;
+	if (key_records != 1u || has_index == 0) {
+		LOG_ERROR("%s: key_records %" PRIu32 " with indexer %" PRIu32
+			  ": 0, or 1 on a layer with an indexer",
+			  what, key_records, has_index);
+		return false;
+	}
+	return prepare_kernel_is_prepared(
+		       what, kernels->queries_rounded,
+		       DS41F_KERNEL_ATTENTION_QUERIES_ROUNDED) &&
+	       (pool_ratio == 0 ||
+		prepare_kernel_is_prepared(what, kernels->key_records,
+					   DS41F_KERNEL_ATTENTION_KEY_RECORDS));
+}
+
 /* The counts and choices of a layer, each refusal one line. */
 static bool layer_is_valid(const char *what,
 			   const struct ds41f_attention_state_description *layer,
@@ -231,6 +297,8 @@ static bool layer_is_valid(const char *what,
     const uint32_t ratio = layer->pool_ratio;
     if (!rows_are_valid(what, layer->row_count, LINEAR_MAXIMUM_ROWS) ||
 	!pool_records_are_valid(what, layer, kernels) ||
+	!key_records_are_valid(what, layer->key_records, layer->has_index,
+			       ratio, kernels) ||
 	!prepare_kernel_is_prepared(what, kernels->prepare,
 				    DS41F_KERNEL_ATTENTION_PREPARE) ||
 	!prepare_kernel_is_prepared(what, kernels->queries,
@@ -295,8 +363,7 @@ static void pool_launches_fill(const struct ds41f_attention_state_description *l
 	    .key_input_offset = layer->key_input.byte_offset,
 	    .norm_offset = layer->key_norm.byte_offset,
 	    .keys_offset = layer->keys.byte_offset,
-	    .keys_session_stride =
-		    linear_values_byte_count(entries, INDEX_DIMS),
+	    .keys_session_stride = key_byte_count(entries, layer->key_records),
 	    .ratio = layer->pool_ratio,
 	    .session_capacity = layer->session_capacity,
 	    .context_token_limit = layer->context_token_limit
@@ -306,9 +373,11 @@ static void pool_launches_fill(const struct ds41f_attention_state_description *l
 						   kernels->compressor,
 			layer->row_count, 1, DS41F_ATTENTION_STATE_THREADS, 0,
 			&compressor, sizeof(compressor));
-    prepare_launch_fill(&launches_out[DS41F_ATTENTION_STATE_KEY], kernels->key,
-			layer->row_count, 1, DS41F_ATTENTION_STATE_THREADS, 0, &key,
-			sizeof(key));
+    prepare_launch_fill(&launches_out[DS41F_ATTENTION_STATE_KEY],
+			layer->key_records != 0 ? kernels->key_records :
+						  kernels->key,
+			layer->row_count, 1, DS41F_ATTENTION_STATE_THREADS, 0,
+			&key, sizeof(key));
 }
 
 result_status
@@ -363,7 +432,7 @@ ds41f_attention_state_prepare(const struct ds41f_attention_state_description *de
 	      linear_values_byte_count(rows, INDEX_DIMS), false },
 	    { "k_norm", &layer->key_norm, RECORD_HALVES(INDEX_DIMS), true },
 	    { "the keys", &layer->keys,
-	      linear_values_byte_count(sessions * entries, INDEX_DIMS), false },
+	      key_byte_count(sessions * entries, layer->key_records), false },
 	    { "the pooled product", &layer->pool_input,
 	      ratio == TWO_TO_ONE ? linear_sums_byte_count(rows, HEAD_DIMS) :
 				    linear_values_byte_count(rows, HEAD_DIMS),
@@ -399,17 +468,20 @@ ds41f_attention_state_prepare(const struct ds41f_attention_state_description *de
 	    .session_capacity = layer->session_capacity,
 	    .context_token_limit = layer->context_token_limit
     };
-    const struct ds41f_attention_queries_description queries = { layer->rotation,
-							   layer->heads,
-							   layer->queries,
-							   layer->index_heads,
-							   layer->index_queries,
-							   layer->row_count,
-							   layer->theta,
-							   layer->first_head,
-							   layer->head_count,
-							   layer->has_index,
-							   0 };
+    const struct ds41f_attention_queries_description queries = {
+	    layer->rotation,
+	    layer->heads,
+	    layer->queries,
+	    layer->index_heads,
+	    layer->index_queries,
+	    layer->row_count,
+	    layer->theta,
+	    layer->first_head,
+	    layer->head_count,
+	    layer->has_index,
+	    0,
+	    layer->key_records
+    };
     memset(launches_out, 0,
 	   DS41F_ATTENTION_STATE_LAUNCH_COUNT * sizeof(*launches_out));
     prepare_launch_fill(&launches_out[DS41F_ATTENTION_STATE_PREPARE],
@@ -417,7 +489,9 @@ ds41f_attention_state_prepare(const struct ds41f_attention_state_description *de
 			DS41F_ATTENTION_PREPARE_PARTS, DS41F_ATTENTION_STATE_THREADS, 0,
 			&prepare, sizeof(prepare));
     queries_launch_fill(&launches_out[DS41F_ATTENTION_STATE_QUERIES],
-			kernels->queries, &queries);
+			layer->key_records != 0 ? kernels->queries_rounded :
+						  kernels->queries,
+			&queries);
     if (ratio != 0)
         pool_launches_fill(layer, kernels, launches_out);
     return STATUS_OK;
@@ -434,6 +508,9 @@ ds41f_attention_pool_prepare(const struct ds41f_attention_state_description *des
 				     launches_out) ||
 	!rows_are_valid(what, description->row_count, STEP_WIDE_MOST_ROWS) ||
 	!pool_records_are_valid(what, description, kernels) ||
+	!key_records_are_valid(what, description->key_records,
+			       description->has_index, description->pool_ratio,
+			       kernels) ||
 	!prepare_kernel_is_prepared(what, kernels->compressor,
 				    DS41F_KERNEL_ATTENTION_COMPRESSOR) ||
 	!prepare_kernel_is_prepared(what, kernels->key,
@@ -471,7 +548,7 @@ ds41f_attention_pool_prepare(const struct ds41f_attention_state_description *des
 	      linear_values_byte_count(rows, INDEX_DIMS), false },
 	    { "k_norm", &layer->key_norm, RECORD_HALVES(INDEX_DIMS), true },
 	    { "the keys", &layer->keys,
-	      linear_values_byte_count(sessions * entries, INDEX_DIMS), false },
+	      key_byte_count(sessions * entries, layer->key_records), false },
 	    { "the pooled product", &layer->pool_input,
 	      ratio == TWO_TO_ONE ? linear_sums_byte_count(rows, HEAD_DIMS) :
 				    linear_values_byte_count(rows, HEAD_DIMS),
@@ -524,6 +601,8 @@ result_status ds41f_attention_queries_prepare(
     };
     if (!prepare_kernel_is_prepared(what, kernels->queries,
 				    DS41F_KERNEL_ATTENTION_QUERIES) ||
+	!key_records_are_valid(what, description->key_records,
+			       description->has_index, 0, kernels) ||
 	!rows_are_valid(what, description->row_count, STEP_WIDE_MOST_ROWS)) {
 	    return STATUS_INVALID_ARGUMENT;
     }
@@ -550,7 +629,11 @@ result_status ds41f_attention_queries_prepare(
 				  arena_byte_count)) {
 	    return STATUS_INVALID_ARGUMENT;
     }
-    queries_launch_fill(launch_out, kernels->queries, description);
+    queries_launch_fill(launch_out,
+			description->key_records != 0 ?
+				kernels->queries_rounded :
+				kernels->queries,
+			description);
     return STATUS_OK;
 }
 

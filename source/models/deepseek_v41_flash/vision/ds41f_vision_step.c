@@ -9,6 +9,7 @@
 
 #include "ds41f_vision_step.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision_processor.h"
@@ -78,6 +79,7 @@ encoder_create(const struct backend_operations *backend,
 		free(encoder);
 		return status;
 	}
+	encoder->kernels.is_narrow = ds41f_image_wide_blocks == 0;
 	*encoder_out = encoder;
 	return STATUS_OK;
 }

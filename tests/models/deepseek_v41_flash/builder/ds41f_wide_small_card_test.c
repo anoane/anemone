@@ -618,6 +618,7 @@ launch_prepare(const struct test_linear_card *card,
 		    0,
 		    DS41F_HEADS_VALUE,
 		    item->option,
+		    0,
 		    0
 	    };
 	    return ds41f_attention_queries_prepare(&queries, arena, &kernels->state,

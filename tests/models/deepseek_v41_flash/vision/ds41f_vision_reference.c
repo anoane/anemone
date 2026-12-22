@@ -565,6 +565,7 @@ static bool reference_run(const struct kernel_launch *launches, uint32_t count,
 			(enum ds41f_vision_operation)launches[index].kernel;
 		switch (operation) {
 		case DS41F_VISION_LINEAR:
+		case DS41F_VISION_LINEAR_WIDE:
 			reference_linear(record, arena, !round_probabilities);
 			break;
 		case DS41F_VISION_RMS:
@@ -574,6 +575,7 @@ static bool reference_run(const struct kernel_launch *launches, uint32_t count,
 			reference_rope(record, arena);
 			break;
 		case DS41F_VISION_ATTENTION:
+		case DS41F_VISION_ATTENTION_WIDE:
 			if (round_probabilities) {
 				reference_flash_attention(record, arena);
 			} else {

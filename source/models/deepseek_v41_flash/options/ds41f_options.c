@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "engine/library/bf16_linear/dense_linear_records.h"
@@ -112,9 +113,16 @@ uint32_t ds41f_a4nx_decode_pointer_steps = 1;
  * EXL3_TC_SPREAD_PARTS blocks in calls of at most EXL3_TC_SPREAD_MOST_ROWS rows; 0 one a (pair, projection)
  * everywhere; the same bits */
 uint32_t ds41f_fitq_shared_operand_rows = EXL3_TC_SHARED_ROWS_SPREAD;
+/* TP4_FITQ: 1 (the default) a FITQ layer whose routed gate and up matrices all hold the same suh keeps it once on each
+ * card (ds41f_tp_layer_scales.h), 0 in every matrix; the same bits */
+uint32_t ds41f_fitq_layer_input_scales = 1;
 /* FITQ's prefill TC MoE: 1 (the default) each operand row's sum once, in its operand launch (the GEMMs' _rs forms), 0
  * in every GEMM column block; the same bits */
 uint32_t ds41f_fitq_prefill_row_sums = 1;
+/* FITQ's prefill TC MoE operands (enum exl3_tc_form): EXL3_TC_FORM_F16 (0), or EXL3_TC_FORM_I8X2 (1, TP4_FITQ's
+ * default: knob_defaults) on the layers of the lane stream with a gate/up operand a row, two INT8 planes a value as
+ * the decode's; other bits */
+uint32_t ds41f_fitq_prefill_form = EXL3_TC_FORM_F16;
 /* the plans' DS41F_LIMIT_WORD_PP_EXL3_TC, set with the knobs' defaults (knob_defaults): PP5_A4NX's 1 + its form, with
  * DS41F_PP_EXL3_TC_WARP_COMBINE under --exl3_tc_group_combine=0 */
 static uint32_t ds41f_pp_exl3_tc;
@@ -164,6 +172,8 @@ uint32_t ds41f_original_chunk_core; /* default 0: exact original attention retai
 uint32_t ds41f_tp_replicated_embedding =
 	1; /* tp4_exl3: every rank embeds its rows (same bits); 0: card 0 hands off */
 uint32_t ds41f_tp_images; /* 1: images on the TP4 splits of a map (tensor_parallel/ds41f_tp_vision.h) */
+uint32_t ds41f_image_wide_blocks =
+	1; /* the image encoder's products by 128 rows a block; 0: by 16 (same bits) */
 uint32_t ds41f_batch_draft_rows, ds41f_batch_wide_head;
 uint32_t ds41f_original_batch; /* default 0: original TP4_PRO keeps THIN; 1: fixed native-tail BATCH48 */
 uint32_t ds41f_batch_context_slabs; /* BATCH: a step's draft context in slabs of 8 rows (the thin steps' forms) */
@@ -211,6 +221,9 @@ uint32_t ds41f_tp_wire_bf16; /* TP-only explicit wire cast; PP retains its origi
 /* PP5: the attention pools' entries as the reference's 288-byte FP4 records (ds41f_attention_state_records.h), lossy
  * (exactness=fast); 0: FP16 entries */
 uint32_t ds41f_attention_pool_fp4;
+/* the index keys as the reference rounds them, 68 bytes a key (ds41f_attention_state_records.h), and the index queries
+ * rounded alike: slightly other selections now and then; 0: FP16 keys, 256 bytes */
+uint32_t ds41f_index_keys_fp4;
 /* thin steps on areas and card queues of their own (ds41f_plan_lane_create, step.h), so that they pass the
  * chunks of other sessions' prompts; the same bits. The most of them in flight while a prompt's step is: more decode
  * faster and read slower. 0: every step on the cards' one queue, in order */
@@ -231,6 +244,15 @@ uint32_t ds41f_head_screen;
  * rows a launch (scratch at 1M: 9 MiB a card more, 69 where an index is scanned): the same bits, fewer processors idle
  * at each launch's end */
 uint32_t ds41f_span_core = 1;
+/* a chunk's attention core on a CMP card: the softmax of a row and head once, in a launch of its own, then the values
+ * from its weights, on PP5 the 64 heads a block, in place of the softmax again in each of the row's four blocks of
+ * dims; the same bits (default since 22 Dec 2026) */
+uint32_t ds41f_core_softmax_once = 1;
+/* the most segments an index scan's launch of 16 rows and more, a prompt chunk's, cuts its rows' key tiles into on a
+ * CMP card; 0: one per 16 tiles of the context limit, 4,096 or 8,192 at 1M, of which a prompt of 50K tokens fills a
+ * block each with a tile or two and whose rest return at once. Fewer rows, a decode step's, keep that count: 8 rows at
+ * a full 1M session are faster with it. The same bits (256 since 22 Dec 2026) */
+uint32_t ds41f_index_scan_segments = DS41F_INDEX_SCAN_SEGMENTS_CHUNK;
 /* the samplers' top_k bound, the k-th largest key, in one pass (sampler_records.h top_k_single): the keys at or above
  * the k-th largest of the threads' own largest keys, sorted, the four shards' lists once exchanged; the same key, so
  * the same bits; default 1 on every split (7 Dec 2026: top_k=20 decodes at the top_k=0 rate); 0: the 64-pass
@@ -306,8 +328,12 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  1, 1, TAKEN_BY_ALL },
 	{ "--fitq_prefill_row_sums=", &ds41f_fitq_prefill_row_sums, 0, 1, 1,
 	  TAKEN_BY_ALL },
+	{ "--fitq_prefill_form=", &ds41f_fitq_prefill_form, 0,
+	  EXL3_TC_FORM_I8X2, 1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--fitq_shared_operand_rows=", &ds41f_fitq_shared_operand_rows, 0,
 	  EXL3_TC_SHARED_ROWS_SPREAD, 1, TAKEN_BY_ALL },
+	{ "--fitq_layer_input_scales=", &ds41f_fitq_layer_input_scales, 0, 1, 1,
+	  TAKEN_BY_ALL },
 	{ "--tp_queries_piece=", &ds41f_tp_queries_piece, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--tp_index_span=", &ds41f_tp_index_span, 0, 1, 1, TAKEN_BY_ALL },
@@ -353,6 +379,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--tp_replicated_embedding=", &ds41f_tp_replicated_embedding, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--tp_images=", &ds41f_tp_images, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--image_wide_blocks=", &ds41f_image_wide_blocks, 0, 1, 1,
+	  TAKEN_BY_ALL },
 	{ "--batch_draft_rows=", &ds41f_batch_draft_rows, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--batch_wide_head=", &ds41f_batch_wide_head, 0, 1, 1,
@@ -402,6 +430,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE | CHANGES_BITS },
 	{ "--attention_pool_fp4=", &ds41f_attention_pool_fp4, 0, 1, 1,
 	  TAKEN_BY_ALL | CHANGES_BITS },
+	{ "--index_keys_fp4=", &ds41f_index_keys_fp4, 0, 1, 1,
+	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--decode_lane=", &ds41f_decode_lane, 0, DECODE_LANE_MOST, 1,
 	  TAKEN_BY_SERVE },
 	{ "--draft_quantized_head=", &ds41f_draft_quantized_head, 0, 1, 1,
@@ -411,6 +441,10 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--head_screen=", &ds41f_head_screen, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--span_core=", &ds41f_span_core, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--core_softmax_once=", &ds41f_core_softmax_once, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--index_scan_segments=", &ds41f_index_scan_segments, 0,
+	  DS41F_INDEX_SCAN_SEGMENTS_MOST, 1, TAKEN_BY_ALL },
 	{ "--sampler_top_k_single=", &ds41f_sampler_top_k_single, 0, 1, 1,
 	  TAKEN_BY_ALL }
 };
@@ -700,6 +734,16 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 			  ds41f_official_reference != 0,
 		  "--attention_pool_fp4",
 		  "not with --official_reference=1: the official reference keeps FP16 pool entries" },
+		{ ds41f_index_keys_fp4 != 0 && values->split != GPU_SPLIT_PP5 &&
+			  values->split != GPU_SPLIT_TP4_EXL3 &&
+			  values->split != GPU_SPLIT_TP4_A4NX &&
+			  values->split != GPU_SPLIT_TP4_FITQ,
+		  "--index_keys_fp4",
+		  "PP5 and the TP4 splits of a map (tp4_exl3, tp4_a4nx, tp4_fitq): the others keep FP16 index "
+		  "keys" },
+		{ ds41f_index_keys_fp4 != 0 && ds41f_official_reference != 0,
+		  "--index_keys_fp4",
+		  "not with --official_reference=1: the official reference keeps FP16 index keys" },
 		{ ds41f_tp_images != 0 &&
 			  (!gpu_split_tp4_exl3_engine(values->split) ||
 			   ds41f_tp_wire_bf16 == 0 ||
@@ -1263,6 +1307,15 @@ static void knob_defaults(const struct engine_option_values *values,
 		    (gpu_splits[values->split].a4nx_map ||
 		     gpu_splits[values->split].fitq_map))
 			ds41f_exl3_tc_form = EXL3_TC_FORM_I8X2;
+		/* TP4_FITQ's prefill operand: the same I8X2, but FP16 for DIAG_MOE_STATS, whose sums read FP16 rows.
+		 * This split's alone, as the variable's own default would move every split's saved sessions
+		 * (model_knobs_salt) */
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_fitq_prefill_form &&
+		    given_counts[row] == 0 &&
+		    gpu_splits[values->split].fitq_map &&
+		    getenv("DIAG_MOE_STATS") == NULL)
+			ds41f_fitq_prefill_form = EXL3_TC_FORM_I8X2;
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_tp_compact_scratch &&
 		    given_counts[row] == 0 &&

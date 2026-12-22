@@ -187,6 +187,24 @@ class AxisNumericalContractTest(unittest.TestCase):
         fast = registry()['splits'][split]['sets'].get('exactness', {}).get('fast', {}) if tier == 'fast' else {}
         return list(fast.get('settings', []))
 
+    @staticmethod
+    def focus_serve(split, focus):
+        """What an Original split's focus value adds on serve alone: PP5's ttft the lead prompt's chunks (v0.0.17)."""
+        return ['--prefill_lead_chunks=3'] if (split, focus) == ('pp5', 'ttft') else []
+
+    def test_only_pp5_ttft_gives_the_lead_prompt_chunks(self):
+        """focus=ttft leaves every other split's rows alone: the lead prompt's chunks are measured on PP5 only, and
+        cost total rate there, so no other value of PP5 gives them."""
+        given = 0
+        for row in GENERATOR.make_choices(GENERATOR.validate_registry(registry())):
+            words = '\n'.join(row[field] for field in ('settings', 'generate_settings', 'serve_settings')).splitlines()
+            has = any(word.startswith('--prefill_lead_chunks=') for word in words)
+            is_ttft = row['values'][3] == 'ttft' and row['values'][1] != 'exact'
+            wanted = row['split'] == 'pp5' and is_ttft and not row['hold']
+            self.assertEqual(has, wanted, (row['split'], row['values']))
+            given += has
+        self.assertEqual(given, 24)
+
     def test_original_rows_compose_the_base_and_the_sets(self):
         """Stage 3: each Original row is its sets in axis order (category, concurrency, focus), then the split's base
         for each knob no set gives; PP5 multiple keeps its recipe (with its yields), which gives every base knob."""
@@ -216,7 +234,7 @@ class AxisNumericalContractTest(unittest.TestCase):
                 # the recipe's serve additions, then the base's serve setting it does not give (prompt chunks)
                 self.assertEqual(row['serve_settings'].splitlines(),
                                  self.recipe('original_pp_depth8', 'serve_settings', yielded) +
-                                 self.base('pp5')['serve_settings'])
+                                 self.focus_serve('pp5', focus) + self.base('pp5')['serve_settings'])
                 continue
             middle = ['--rows=8'] if (row['split'], concurrency) == ('pp5', 'single') else []
             given = {GENERATOR.option_key(word) for word in code + middle + decode}
@@ -225,7 +243,8 @@ class AxisNumericalContractTest(unittest.TestCase):
             self.assertEqual(settings, code + fast + middle + decode + base, row['values'])
             # no set pins the context or the slots (9 Nov): the raw defaults serve as many 1M sessions as fit; a serve
             # takes the base's serve settings (PP5's prompt chunks)
-            self.assertEqual(row['serve_settings'].splitlines(), self.base(row['split'])['serve_settings'],
+            self.assertEqual(row['serve_settings'].splitlines(),
+                             self.focus_serve(row['split'], focus) + self.base(row['split'])['serve_settings'],
                              row['values'])
             self.assertEqual('--draft_policy=0' in settings, row['split'] == 'tp4_pro' and focus != 'decode')
             # v0.0.15: PP5 drafts by rate at every tuple, without the session's acceptance
@@ -939,6 +958,26 @@ class AxisNumericalContractTest(unittest.TestCase):
         arm = baseline['route_arms']['reuse_any_r5']
         self.assertTrue(arm['outputs_identical'])
         self.assertEqual(arm['knobs'], ['--prefix_reuse_tokens=0'])
+        for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+            self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
+
+    def test_every_lead_chunks_row_names_its_basis(self):
+        """v0.0.17's focus=ttft on PP5 (--prefill_lead_chunks=3 on serve) re-recorded the envelope: each row it changed
+        is a non-held PP5 ttft row below the exact reference, keeps its former values under v017_lead_previous and names
+        lead_chunks3_r5 (the base's route, measured with identical outputs) or unmeasured."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        changed = [row for row in baseline['rows'] if 'v017_lead_previous' in row]
+        self.assertEqual(sum('v017_lead_basis' in row for row in baseline['rows']), len(changed))
+        self.assertEqual(len(changed), 24)
+        for row in changed:
+            self.assertEqual((row['split'], row['values'][3], row['held']), ('pp5', 'ttft', False))
+            self.assertNotEqual(row['values'][1], 'exact')
+            self.assertNotEqual(row['v017_lead_previous']['route_sha256'], row['route_sha256'])
+            self.assertEqual(row['v017_lead_basis'], 'lead_chunks3_r5' if row['values'][0] != 'code' and
+                             row['values'][1:3] == ['balanced', 'balanced'] else 'unmeasured', row['values'])
+        arm = baseline['route_arms']['lead_chunks3_r5']
+        self.assertTrue(arm['outputs_identical'])
+        self.assertEqual(arm['knobs'], ['--prefill_lead_chunks=3'])
         for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
             self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
 

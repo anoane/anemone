@@ -258,7 +258,8 @@ static uint32_t span_scan_rows(const struct ds41f_builder *b, uint32_t layer,
 	const uint64_t entries =
 		(DS41F_CANDIDATE_READERS >> layer & 1u) != 0 ?
 			DS41F_CONTEXT_WITHOUT_CANDIDATES :
-			b->plan->key_session_bytes[source] / DS41F_KEY_BYTES;
+			b->plan->key_session_bytes[source] /
+				DS41F_KEY_ENTRY_BYTES(b->plan->key_records);
 	const uint64_t fit = b->plan->cards[b->card].index_scores_byte_count /
 			     ds41f_index_score_row_bytes(entries) /
 			     LINEAR_MAXIMUM_ROWS * LINEAR_MAXIMUM_ROWS;

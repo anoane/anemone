@@ -6,9 +6,11 @@
 #include <string.h>
 
 #include "engine/backend/fill_records.h"
+#include "engine/program/step_records.h"
 #include "engine/runtime/step/step.h"
 #include "support/step_model_numbers.h"
 #include "support/host_memory_backend.h"
+#include "support/step_session_moves.h"
 #include "engine/library/prepare_checks.h"
 
 #define ARENA_BYTES 4096u
@@ -48,6 +50,24 @@ static bool snapshot_read(void *context, uint64_t byte_offset,
 	return true;
 }
 
+/* The fill as a step without draws: its result header and a row that holds no token. */
+static bool step_stand_in(const struct kernel_launch *launch, uint32_t card,
+			  unsigned char *arena, uint64_t byte_count,
+			  void *context)
+{
+	(void)launch;
+	(void)card;
+	(void)context;
+	struct step_block block;
+	memcpy(&block, arena, sizeof(block));
+	const struct step_result header = { block.sequence, block.row_count,
+					    0 };
+	const struct step_row_result row = { STEP_NO_TOKEN, 0.0f };
+	memcpy(arena + RESULT_OFFSET, &header, sizeof(header));
+	memcpy(arena + RESULT_OFFSET + STEP_RESULT_BYTES, &row, sizeof(row));
+	return byte_count == ARENA_BYTES;
+}
+
 int main(void)
 {
 	struct device_card *card = NULL;
@@ -60,6 +80,10 @@ int main(void)
 	expect(test_host_memory_backend.card_open(0, ARENA_BYTES, &card) ==
 		       STATUS_OK,
 	       "card opens");
+	expect(test_host_memory_backend_set_stand_in(
+		       KERNEL_FILE_FILL, KERNEL_FILL_WORDS, step_stand_in,
+		       NULL) == STATUS_OK,
+	       "the fill answers as a step");
 	expect(test_host_memory_backend.kernel_prepare(
 		       card, KERNEL_FILE_FILL, KERNEL_FILL_WORDS,
 		       FILL_RECORD_BYTES, &kernel) == STATUS_OK,
@@ -167,6 +191,10 @@ int main(void)
 		}
 		expect(step_checkpoint_save(driver, 1, 0) == STATUS_OK,
 		       "empty window needs no copy");
+		expect(!step_checkpoint_rides(driver) &&
+			       step_checkpoint_ride(driver, 1, 0) ==
+				       STATUS_INVALID_ARGUMENT,
+		       "without a pipeline none rides");
 		expect(step_pipeline_start(driver, PIPELINE_DEPTH) == STATUS_OK,
 		       "pipeline starts before any step");
 		const struct step_row_record row = { SAVED_BOUNDARY, 0, 1,
@@ -185,6 +213,48 @@ int main(void)
 		expect(step_checkpoint_save(driver, 1, SAVED_BOUNDARY) ==
 			       STATUS_OK,
 		       "capture succeeds after global retirement");
+		expect(step_session_load(driver, 1, tokens, SAVED_BOUNDARY,
+					 snapshot_read, &kernel) == STATUS_OK,
+		       "another history in the ring");
+		expect(step_checkpoint_rides(driver),
+		       "a pipeline of a worker a card carries it");
+		expect(step_checkpoint_ride(driver, SLOTS, 0) ==
+				       STATUS_INVALID_ARGUMENT &&
+			       step_checkpoint_ride(driver, 1,
+						    SAVED_BOUNDARY - 1u) ==
+				       STATUS_INVALID_ARGUMENT,
+		       "a ride refuses what a save does");
+		expect(step_checkpoint_ride(driver, 1, SAVED_BOUNDARY) ==
+				       STATUS_OK &&
+			       step_submit(driver, &row, 1) ==
+				       STATUS_INVALID_ARGUMENT,
+		       "a front step carries none");
+		const struct step_row_record last = { SAVED_BOUNDARY, 0, 1, 0 },
+					     other = { SAVED_BOUNDARY, 0, 0,
+						       0 };
+		expect(step_checkpoint_ride(driver, 1, SAVED_BOUNDARY) ==
+				       STATUS_OK &&
+			       step_submit(driver, &other, 1) ==
+				       STATUS_INVALID_ARGUMENT,
+		       "nor a step without the session's row");
+		expect(step_checkpoint_ride(driver, 1, SAVED_BOUNDARY) ==
+				       STATUS_OK &&
+			       step_submit(driver, &last, 1) == STATUS_OK &&
+			       step_submit(driver, &other, 1) == STATUS_OK,
+		       "another session's step follows the ride at once");
+		expect(step_finish(driver, &result) == STATUS_OK,
+		       "the prompt's last step ends");
+		for (uint32_t index = 0; index < WINDOW_ROWS; index++)
+			expect(arena[CHECKPOINT_OFFSET + WINDOW_ROWS + index] ==
+					       arena[RING_OFFSET + RING_ROWS +
+						     (SAVED_BOUNDARY -
+						      WINDOW_ROWS + index) %
+							     RING_ROWS] &&
+				       arena[CHECKPOINT_OFFSET + WINDOW_ROWS +
+					     index] == POISON_BYTE,
+			       "its window rode along, a step still in flight");
+		expect(step_finish(driver, &result) == STATUS_OK,
+		       "the other step ends");
 	}
 	step_driver_destroy(driver);
 	driver = NULL;

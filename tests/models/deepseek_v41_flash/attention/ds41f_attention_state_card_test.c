@@ -174,7 +174,10 @@ static struct ds41f_test_attention_kind kind_of(uint32_t layer)
 	    compress_ratios[layer] != 0 ? 1u : 0u,
 	    is_listed(layer, index_layers,
 		      sizeof(index_layers) / sizeof(index_layers[0])),
-	    is_source ? compress_ratios[layer] : 0u, 0, 0
+	    is_source ? compress_ratios[layer] : 0u,
+	    0,
+	    0,
+	    0
     };
 }
 

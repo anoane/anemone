@@ -889,6 +889,11 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 							    GPU_SPLIT_TP4_FITQ ?
 					    EXL3_TC_FORM_I8X2 :
 					    EXL3_TC_FORM_F16);
+	/* its prefill operand the same, TP4_FITQ's alone (0 elsewhere: the saved sessions' salt) */
+	passed = passed && ds41f_fitq_prefill_form ==
+				   (execution_placement == GPU_SPLIT_TP4_FITQ ?
+					    EXL3_TC_FORM_I8X2 :
+					    EXL3_TC_FORM_F16);
 	/* the compact chunk scratch: TP4_FITQ's alone, the split it was run on cards with */
 	passed = passed &&
 		 ds41f_tp_compact_scratch ==
@@ -4407,7 +4412,8 @@ static bool single_session_cases(void)
  * a TP split or with --cmp_order=relaxed its step_forms_salt, and the engine's prompt chunk term), each parse in a
  * child through a pipe; the two are equal. */
 static bool folder_identity_parse(const char *split, bool axes_off,
-				  uint32_t slots, uint64_t *identity)
+				  const char *word, uint32_t slots,
+				  uint64_t *identity)
 {
 	int channel[TEST_PIPE_ENDS];
 	if (pipe(channel) != 0)
@@ -4419,7 +4425,10 @@ static bool folder_identity_parse(const char *split, bool axes_off,
 		     off[] = TEST_AXES_OFF, draft[] = "--speculative=2",
 		     rows[] = "--rows=8", tables[] = "tables",
 		     weights[] = "weights", placement[TEST_PLACEMENT_BYTES],
-		     slot_count[TEST_PLACEMENT_BYTES];
+		     slot_count[TEST_PLACEMENT_BYTES],
+		     given[TEST_PLACEMENT_BYTES];
+		(void)snprintf(given, sizeof(given), "%s",
+			       word != NULL ? word : "");
 		(void)snprintf(placement, sizeof(placement), "--placement=%s",
 			       split);
 		(void)snprintf(slot_count, sizeof(slot_count),
@@ -4434,6 +4443,8 @@ static bool folder_identity_parse(const char *split, bool axes_off,
 			arguments[count++] = rows;
 		}
 		arguments[count++] = slot_count;
+		if (word != NULL)
+			arguments[count++] = given;
 		arguments[count++] = tables;
 		arguments[count++] = weights;
 		struct axis_arguments_record expanded = { 0 };
@@ -4471,9 +4482,10 @@ static bool folder_identity_cases(void)
 			uint64_t one = 0, two = 0;
 			const bool same =
 				folder_identity_parse(split_names[split],
-						      off != 0, 1u, &one) &&
+						      off != 0, NULL, 1u,
+						      &one) &&
 				folder_identity_parse(split_names[split],
-						      off != 0,
+						      off != 0, NULL,
 						      TEST_FOLDER_SLOTS,
 						      &two) &&
 				one == two;
@@ -4488,6 +4500,42 @@ static bool folder_identity_cases(void)
 					TEST_FOLDER_SLOTS, one, two);
 			passed = same && passed;
 		}
+	return passed;
+}
+
+/* TP4_FITQ's session folder under a knob: one that changes the prefill's bits takes another (a start with it finds no
+ * session saved without it and reads the prompt again), today's value given by hand keeps the default's. */
+static bool folder_knob_cases(void)
+{
+	static const struct {
+		const char *word;
+		bool same;
+	} knobs[] = {
+		{ "--fitq_prefill_form=0", false }, /* v0.0.16's folder */
+		{ "--fitq_prefill_form=1", true },
+		/* where a card keeps the scales is no part of its bits */
+		{ "--fitq_layer_input_scales=0", true },
+		{ "--fitq_layer_input_scales=1", true },
+	};
+	uint64_t plain = 0;
+	bool passed =
+		folder_identity_parse("tp4_fitq", false, NULL, 1u, &plain);
+	for (size_t index = 0; index < sizeof(knobs) / sizeof(knobs[0]);
+	     index++) {
+		uint64_t given = 0;
+		const bool good = folder_identity_parse("tp4_fitq", false,
+							knobs[index].word, 1u,
+							&given) &&
+				  (given == plain) == knobs[index].same;
+		axis_cases_run++;
+		if (!good)
+			(void)fprintf(
+				stderr,
+				"failed folder identity: tp4_fitq serve %s: %016" PRIx64
+				", without it %016" PRIx64 "\n",
+				knobs[index].word, given, plain);
+		passed = good && passed;
+	}
 	return passed;
 }
 
@@ -4561,6 +4609,285 @@ static bool prefix_reuse_cases(void)
 					(form & TEST_REUSE_GIVEN) != 0 ?
 						" " TEST_GIVEN_REUSE_WORD :
 						"");
+			passed = case_passed && passed;
+		}
+	return passed;
+}
+
+/* --prefill_lead_chunks by split and focus: PP5's focus=ttft gives a serve 3, every other focus and split the raw 1 (a
+ * chunk a turn each); a given value wins. Each parse in a child. */
+#define TEST_TTFT_LEAD_CHUNKS 3u
+#define TEST_RAW_LEAD_CHUNKS 1u
+#define TEST_GIVEN_LEAD_CHUNKS 2u
+#define TEST_GIVEN_LEAD_WORD "--prefill_lead_chunks=2"
+#define TEST_LEAD_FOCUSES 5u
+static const char *const lead_focuses[TEST_LEAD_FOCUSES] = {
+	NULL, "--focus=balanced", "--focus=ttft", "--focus=decode",
+	"--focus=prefill"
+};
+
+static bool lead_chunks_parse(const char *split, const char *focus, bool given)
+{
+	char program[] = "anemone", serve[] = "serve",
+	     lead[] = TEST_GIVEN_LEAD_WORD, tables[] = "tables",
+	     weights[] = "weights", placement[TEST_PLACEMENT_BYTES],
+	     focus_word[TEST_PLACEMENT_BYTES];
+	(void)snprintf(placement, sizeof(placement), "--placement=%s", split);
+	(void)snprintf(focus_word, sizeof(focus_word), "%s",
+		       focus == NULL ? "" : focus);
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve, placement };
+	int count = TEST_OPTION_START + 1;
+	if (focus != NULL)
+		arguments[count++] = focus_word;
+	if (given)
+		arguments[count++] = lead;
+	arguments[count++] = tables;
+	arguments[count++] = weights;
+	const bool is_ttft = focus != NULL &&
+			     strcmp(focus, "--focus=ttft") == 0;
+	const uint32_t expected = given ? TEST_GIVEN_LEAD_CHUNKS :
+				  is_ttft && strcmp(split, "pp5") == 0 ?
+					  TEST_TTFT_LEAD_CHUNKS :
+					  TEST_RAW_LEAD_CHUNKS;
+	struct axis_arguments_record expanded = { 0 };
+	return axis_expand(count, arguments, &expanded) &&
+	       parse_arguments(expanded.count, expanded.values) &&
+	       prefill_lead_chunks == expected;
+}
+
+static bool lead_chunks_case(const char *split, const char *focus, bool given)
+{
+	axis_cases_run++;
+	const pid_t child = fork();
+	if (child == 0)
+		_exit(lead_chunks_parse(split, focus, given) ? 0 : 1);
+	int status = 0;
+	const bool passed = child > 0 && waitpid(child, &status, 0) == child &&
+			    WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	if (!passed)
+		(void)fprintf(stderr,
+			      "failed lead prompt chunks: %s serve %s%s\n",
+			      split, focus == NULL ? "" : focus,
+			      given ? " " TEST_GIVEN_LEAD_WORD : "");
+	return passed;
+}
+
+static bool lead_chunks_cases(void)
+{
+	bool passed = true;
+	for (size_t split = 0; split < TEST_SPLITS; split++)
+		for (size_t focus = 0; focus < TEST_LEAD_FOCUSES; focus++) {
+			passed = lead_chunks_case(split_names[split],
+						  lead_focuses[focus], false) &&
+				 passed;
+			passed = lead_chunks_case(split_names[split],
+						  lead_focuses[focus], true) &&
+				 passed;
+		}
+	return passed;
+}
+
+/* --prefill_shared_chunks: 1 for PP5's serve with the reference CMP order, 0 on every other split, for generate and
+ * with a word that needs one prompt a chunk; a given value wins, a given 1 with such a word or the relaxed order is
+ * refused. Each parse in a child. */
+#define TEST_SHARED_WORDS 2u
+struct shared_chunks_case {
+	const char *command, *split, *words[TEST_SHARED_WORDS];
+	bool is_taken;
+	uint32_t chunks;
+};
+
+static bool shared_chunks_parse(const struct shared_chunks_case *own)
+{
+	char program[] = "anemone", tables[] = "tables", weights[] = "weights",
+	     command[TEST_PLACEMENT_BYTES], placement[TEST_PLACEMENT_BYTES],
+	     words[TEST_SHARED_WORDS][TEST_PLACEMENT_BYTES];
+	(void)snprintf(command, sizeof(command), "%s", own->command);
+	(void)snprintf(placement, sizeof(placement), "--placement=%s",
+		       own->split);
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, command,
+						    placement };
+	int count = TEST_OPTION_START + 1;
+	for (size_t word = 0;
+	     word < TEST_SHARED_WORDS && own->words[word] != NULL; word++) {
+		(void)snprintf(words[word], sizeof(words[word]), "%s",
+			       own->words[word]);
+		arguments[count++] = words[word];
+	}
+	arguments[count++] = tables;
+	arguments[count++] = weights;
+	struct axis_arguments_record expanded = { 0 };
+	const bool is_taken = axis_expand(count, arguments, &expanded) &&
+			      parse_arguments(expanded.count, expanded.values);
+	return is_taken == own->is_taken &&
+	       (!is_taken || prefill_shared_chunks_applied() == own->chunks);
+}
+
+static bool shared_chunks_cases(void)
+{
+	static const struct shared_chunks_case cases[] = {
+		{ "serve", "pp5", { NULL }, true, 1u },
+		{ "serve", "pp5", { "--session_slots=1" }, true, 1u },
+		{ "serve", "pp5", { "--focus=ttft" }, true, 1u },
+		{ "serve", "pp5", { "--prefill_shared_chunks=0" }, true, 0u },
+		{ "serve", "pp5", { "--numerics=relaxed" }, true, 0u },
+		{ "serve", "pp5", { "--prefill_order=1" }, true, 0u },
+		{ "serve", "pp5", { "--prefill_decode_rows=256" }, true, 0u },
+		{ "serve",
+		  "pp5",
+		  { "--prefill_shared_chunks=1", "--prefill_order=1" },
+		  false,
+		  0u },
+		{ "serve",
+		  "pp5",
+		  { "--prefill_shared_chunks=1", "--prefill_chunk_rows=256" },
+		  false,
+		  0u },
+		/* the order given itself, or the numerics' own */
+		{ "serve",
+		  "pp5",
+		  { "--prefill_shared_chunks=1", "--cmp_order=relaxed" },
+		  false,
+		  0u },
+		{ "serve",
+		  "pp5",
+		  { "--prefill_shared_chunks=1", "--numerics=relaxed" },
+		  false,
+		  0u },
+		{ "serve",
+		  "pp5",
+		  { "--prefill_shared_chunks=1", "--cmp_order=reference" },
+		  true,
+		  1u },
+		{ "serve", "pp5_a4nx", { NULL }, true, 0u },
+		{ "serve", "tp4_pro", { NULL }, true, 0u },
+		{ "serve", "tp4_exl3", { NULL }, true, 0u },
+		{ "serve", "tp4_fitq", { NULL }, true, 0u },
+		{ "serve",
+		  "tp4_fitq",
+		  { "--prefill_shared_chunks=1" },
+		  false,
+		  0u }
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(shared_chunks_parse(&cases[index]) ? 0 : 1);
+		int status = 0;
+		const bool case_passed =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!case_passed)
+			(void)fprintf(stderr,
+				      "failed shared chunks: %s %s %s\n",
+				      cases[index].command, cases[index].split,
+				      cases[index].words[0] != NULL ?
+					      cases[index].words[0] :
+					      "");
+		passed = case_passed && passed;
+	}
+	return passed;
+}
+
+/* DIAG_STATE_DIGESTS in the environment: refused with the elastic session pool, whose sessions' ranges have no memory
+ * behind most of them; taken with the static one, and the elastic pool without it. In a child. */
+#define TEST_DIGESTS_CASES \
+	4u /* the pool, elastic or not, by the variable, given or not */
+static bool state_digests_case(bool is_elastic, bool is_given)
+{
+	axis_cases_run++;
+	const pid_t child = fork();
+	if (child == 0) {
+		char program[] = "anemone", serve[] = "serve",
+		     placement[] = "--placement=tp4_fitq",
+		     pool[] = "--session_pool=elastic", tables[] = "tables",
+		     weights[] = "weights";
+		char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve,
+							    placement };
+		int count = TEST_OPTION_START + 1;
+		if (is_elastic)
+			arguments[count++] = pool;
+		arguments[count++] = tables;
+		arguments[count++] = weights;
+		struct axis_arguments_record expanded = { 0 };
+		const int changed =
+			is_given ? setenv(STATE_DIGESTS_ENVIRONMENT, "1", 1) :
+				   unsetenv(STATE_DIGESTS_ENVIRONMENT);
+		_exit(changed == 0 && axis_expand(count, arguments, &expanded) &&
+				      parse_arguments(expanded.count,
+						      expanded.values) ==
+					      !(is_elastic && is_given) ?
+			      0 :
+			      1);
+	}
+	int status = 0;
+	const bool passed = child > 0 && waitpid(child, &status, 0) == child &&
+			    WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	if (!passed)
+		(void)fprintf(stderr,
+			      "failed state digests: elastic %d given %d\n",
+			      is_elastic ? 1 : 0, is_given ? 1 : 0);
+	return passed;
+}
+
+/* --image_prefix by split: 0 on the tensor splits but tp4_fitq, 1 elsewhere; a given value wins. Each parse in a
+ * child. */
+static bool image_prefix_parse(const char *split, const char *word,
+			       bool is_off)
+{
+	char program[] = "anemone", serve[] = "serve", tables[] = "tables",
+	     weights[] = "weights", placement[TEST_PLACEMENT_BYTES],
+	     given[TEST_PLACEMENT_BYTES];
+	(void)snprintf(placement, sizeof(placement), "--placement=%s", split);
+	(void)snprintf(given, sizeof(given), "%s", word);
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve };
+	int count = TEST_OPTION_START;
+	arguments[count++] = placement;
+	if (given[0] != '\0')
+		arguments[count++] = given;
+	arguments[count++] = tables;
+	arguments[count++] = weights;
+	struct axis_arguments_record expanded = { 0 };
+	return axis_expand(count, arguments, &expanded) &&
+	       parse_arguments(expanded.count, expanded.values) &&
+	       image_prefix_is_off() == is_off;
+}
+
+static bool image_prefix_cases(void)
+{
+	static const char *const words[] = { "", "--image_prefix=0",
+					     "--image_prefix=1" };
+	bool passed = true;
+	for (size_t split = 0; split < TEST_SPLITS; split++)
+		for (size_t word = 0; word < sizeof(words) / sizeof(words[0]);
+		     word++) {
+			const bool is_off =
+				word == 0 ?
+					strncmp(split_names[split], "tp4",
+						strlen("tp4")) == 0 &&
+						strcmp(split_names[split],
+						       "tp4_fitq") != 0 :
+					word == 1;
+			axis_cases_run++;
+			const pid_t child = fork();
+			if (child == 0)
+				_exit(image_prefix_parse(split_names[split],
+							 words[word], is_off) ?
+					      0 :
+					      1);
+			int status = 0;
+			const bool case_passed =
+				child > 0 &&
+				waitpid(child, &status, 0) == child &&
+				WIFEXITED(status) && WEXITSTATUS(status) == 0;
+			if (!case_passed)
+				(void)fprintf(
+					stderr,
+					"failed image prefix: %s serve %s\n",
+					split_names[split], words[word]);
 			passed = case_passed && passed;
 		}
 	return passed;
@@ -6030,7 +6357,9 @@ int main(void)
 		{ "--attention_pool_fp4=1", "--placement=tp4_pro" },
 		{ "--attention_pool_fp4=1", "--linear_order=0" },
 		{ "--attention_pool_fp4=1", "--pro_emulation=1" },
-		{ "--attention_pool_fp4=1", "--official_reference=1" }
+		{ "--attention_pool_fp4=1", "--official_reference=1" },
+		{ "--index_keys_fp4=1", "--placement=tp4_pro" },
+		{ "--index_keys_fp4=1", "--official_reference=1" }
 	};
 	for (size_t index = 0;
 	     index < sizeof(records_refused) / sizeof(records_refused[0]);
@@ -6042,10 +6371,16 @@ int main(void)
 	const char *const records_raw[] = { "--attention_pool_fp4=1" };
 	passed = isolated_raw_case(records_raw, 1u, true, true, false) &&
 		 passed;
+	const char *const key_records_raw[] = { "--index_keys_fp4=1" };
+	passed = isolated_raw_case(key_records_raw, 1u, true, true, false) &&
+		 passed;
 	const char *const records_of_map[][TEST_REFERENCE_SELECTOR_OPTIONS] = {
 		{ "--attention_pool_fp4=1", "--placement=tp4_exl3" },
 		{ "--attention_pool_fp4=1", "--placement=tp4_a4nx" },
-		{ "--attention_pool_fp4=1", "--placement=tp4_fitq" }
+		{ "--attention_pool_fp4=1", "--placement=tp4_fitq" },
+		{ "--index_keys_fp4=1", "--placement=tp4_exl3" },
+		{ "--index_keys_fp4=1", "--placement=tp4_a4nx" },
+		{ "--index_keys_fp4=1", "--placement=tp4_fitq" }
 	};
 	for (size_t index = 0;
 	     index < sizeof(records_of_map) / sizeof(records_of_map[0]);
@@ -6301,7 +6636,18 @@ int main(void)
 		 passed;
 	passed = reported(folder_identity_cases(), "folder identity cases") &&
 		 passed;
+	passed = reported(folder_knob_cases(), "folder knob cases") && passed;
 	passed = reported(prefix_reuse_cases(), "prefix reuse cases") && passed;
+	passed = reported(lead_chunks_cases(), "lead prompt chunk cases") &&
+		 passed;
+	passed = reported(image_prefix_cases(), "image prefix cases") && passed;
+	for (uint32_t digests = 0; digests < TEST_DIGESTS_CASES; digests++)
+		passed = reported(state_digests_case((digests & 1u) != 0,
+						     (digests >> 1u) != 0),
+				  "state digests case") &&
+			 passed;
+	passed = reported(shared_chunks_cases(), "shared chunks cases") &&
+		 passed;
 	passed = one_session_cases(find_choice(choices, count, "code", "exact",
 					       "single", "decode", "pp5")) &&
 		 passed;

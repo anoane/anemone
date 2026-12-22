@@ -15,8 +15,10 @@
  * BIAS_LAST has no effect without BIAS. MMA_K8 selects two ascending K8 BF16 products per loaded K16 tile;
  * the default is one native K16 product. Both use FP32 accumulators and the same BF16 partition boundary.
  * A launch uses 256 threads. LINEAR owns 16 by 16 row/output tiles in grid.y/grid.x; element passes flatten grid.x.
- * RMS uses one block per row; ATTENTION owns 16 queries of one head per block. RoPE uses bounded FP64 polynomials
- * and packed FP32 trig corrections. Exact card/library agreement is qualified separately from this layout.
+ * RMS and ROPE use one block per row; ATTENTION owns 16 queries of one head per block. LINEAR_WIDE (inputs a multiple
+ * of 64, outputs of 128) and ATTENTION_WIDE (heads of 64 channels) give the same bits from 128 rows a block, with the
+ * tiles in dynamic shared memory. RoPE uses bounded FP64 polynomials and packed FP32 trig corrections. Exact
+ * card/library agreement is qualified separately from this layout.
  * MERGE uses grid_height/grid_width of the language grid and writes START, cells/newlines, END, repeating
  * each row copies times (Hyper-Connections). source is the cell grid; weights/bias/auxiliary the delimiters.
  */
@@ -67,7 +69,19 @@
 	30u /* resident spans: the 16-byte head and 8-byte spans fill the record */
 #define DS41F_VISION_SESSION_METADATA_BYTES 256u
 #define DS41F_VISION_SPAN_RESERVED_WORDS 3u
+#define DS41F_VISION_WIDE_ROWS \
+	128u /* ds41f_vision_wide.cu's block: rows, and columns or keys */
+#define DS41F_VISION_WIDE_INPUTS \
+	64u /* a stage's of its product; a head's channels */
+#define DS41F_VISION_WIDE_TILE_BYTES                       \
+	(DS41F_VISION_WIDE_ROWS * DS41F_VISION_WIDE_INPUTS * \
+	 DS41F_VISION_BFLOAT16_BYTES)
+#define DS41F_VISION_WIDE_STAGE_TILES \
+	4u /* a launch's shared memory: two stages of two tiles, */
+#define DS41F_VISION_WIDE_ATTENTION_TILES \
+	5u /* and an attention's queries */
 #define DS41F_MODULE_VISION "ds41f_vision"
+#define DS41F_MODULE_VISION_WIDE "ds41f_vision_wide"
 
 enum ds41f_vision_operation {
 	DS41F_VISION_LINEAR,
@@ -80,6 +94,8 @@ enum ds41f_vision_operation {
 	DS41F_VISION_GELU,
 	DS41F_VISION_MERGE,
 	DS41F_VISION_STEP_MERGE,
+	DS41F_VISION_LINEAR_WIDE, /* LINEAR and ATTENTION by 128 rows a block */
+	DS41F_VISION_ATTENTION_WIDE,
 	DS41F_VISION_OPERATIONS
 };
 

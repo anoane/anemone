@@ -24,6 +24,8 @@
 #define GIF_EXTENSION 0x21u
 #define GIF_CONTROL 0xf9u
 #define GIF_CONTROL_BYTES 4u
+#define GIF_CONTROL_TRANSPARENT \
+	1u /* the flag of a control block that names a transparent index */
 #define GIF_DESCRIPTOR 0x2cu
 #define GIF_TRAILER 0x3bu
 #define GIF_FRAME_BYTES 9u
@@ -124,6 +126,7 @@ result_status image_bmp_decode(const uint8_t *bytes, size_t byte_count,
 struct gif_frame {
 	const uint8_t *colors, *blocks, *end;
 	unsigned count, width, height, left, top, initial_bits;
+	unsigned transparent; /* its transparent index; GIF_CODES: none */
 	bool interlaced;
 };
 
@@ -159,6 +162,7 @@ static bool first_frame(const uint8_t *cursor, const uint8_t *end,
 			const uint8_t *colors, unsigned count, unsigned width,
 			unsigned height, struct gif_frame *first)
 {
+	unsigned transparent = GIF_CODES;
 	while (cursor < end) {
 		unsigned marker = *cursor;
 		++cursor;
@@ -175,6 +179,12 @@ static bool first_frame(const uint8_t *cursor, const uint8_t *end,
 			     cursor[0] != GIF_CONTROL_BYTES ||
 			     cursor[GIF_CONTROL_BYTES + 1u] != 0))
 				return false;
+			if (label == GIF_CONTROL)
+				transparent =
+					(cursor[1] & GIF_CONTROL_TRANSPARENT) !=
+							0 ?
+						cursor[GIF_CONTROL_BYTES] :
+						GIF_CODES;
 			cursor = skip_blocks(cursor, end);
 			if (!cursor)
 				return false;
@@ -191,8 +201,11 @@ static bool first_frame(const uint8_t *cursor, const uint8_t *end,
 			.interlaced = (cursor[FRAME_FLAGS] & GIF_INTERLACED) !=
 				      0,
 			.colors = colors,
-			.count = count
+			.count = count,
+			.transparent = transparent
 		};
+		transparent =
+			GIF_CODES; /* a control block is the next frame's alone */
 		if (!frame.width || !frame.height ||
 		    frame.left + frame.width > width ||
 		    frame.top + frame.height > height)
@@ -310,8 +323,13 @@ static bool gif_pixels(const struct gif_frame *frame, unsigned stride,
 				return false;
 			size_t position = ((size_t)frame->top + row) * stride +
 					  frame->left + column;
-			memcpy(pixels + position * RGB_BYTES,
-			       frame->colors + color * RGB_BYTES, RGB_BYTES);
+			if (color == frame->transparent)
+				memset(pixels + position * RGB_BYTES,
+				       IMAGE_BACKGROUND, RGB_BYTES);
+			else
+				memcpy(pixels + position * RGB_BYTES,
+				       frame->colors + color * RGB_BYTES,
+				       RGB_BYTES);
 			++column;
 			if (column == frame->width) {
 				column = 0;
@@ -353,8 +371,12 @@ result_status image_gif_decode(const uint8_t *bytes, size_t byte_count,
 	if (!pixels)
 		return STATUS_OUT_OF_MEMORY;
 	if (frame.width != width || frame.height != height) {
+		/* Around a frame with a transparent index the canvas is transparent too */
 		size_t background = bytes[GIF_BACKGROUND];
-		if (background < count) {
+		if (frame.transparent != GIF_CODES) {
+			memset(pixels, IMAGE_BACKGROUND,
+			       (size_t)width * height * RGB_BYTES);
+		} else if (background < count) {
 			for (size_t index = 0; index < (size_t)width * height;
 			     ++index)
 				memcpy(pixels + index * RGB_BYTES,

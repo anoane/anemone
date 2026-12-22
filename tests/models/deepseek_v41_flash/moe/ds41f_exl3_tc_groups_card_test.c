@@ -185,13 +185,15 @@ static uint64_t matrix_bytes(uint64_t input, uint64_t output, uint32_t width)
 	       exl3_row_scale_bytes(FITQ, output);
 }
 
-/* random trellis words of the stream; suh and svh FP16 of magnitude 1 to 2 and either sign, the row scales FP32
- * positive after them (ds41f_exl3_tc_split_card_test.c's) */
+/* random trellis words of the stream; the row scales FP32 positive, svh and suh FP16 of magnitude 1 to 2 and
+ * either sign behind them (a card's order, EXL3_INPUT_SCALES_LAST; ds41f_exl3_tc_split_card_test.c's) */
 static void matrix_fill(unsigned char *stored, uint64_t input, uint64_t output,
 			uint32_t width, uint64_t stream)
 {
-	const uint64_t trellis =
-		exl3_code_bytes(input, output, exl3_bits_x2(width));
+	const uint64_t trellis = exl3_code_bytes(input, output,
+						 exl3_bits_x2(width)),
+		       svh = exl3_row_scale_bytes(FITQ, output),
+		       suh = svh + output * HALF_BYTES;
 	for (uint64_t word = 0; word < trellis / WORD_BYTES; word++) {
 		const uint16_t bits = (uint16_t)test_linear_hash(stream, word);
 		memcpy(stored + WORD_BYTES * word, &bits, WORD_BYTES);
@@ -203,8 +205,11 @@ static void matrix_fill(unsigned char *stored, uint64_t input, uint64_t output,
 			(uint16_t)(HALF_ONE | (hash & HALF_MANTISSA_MASK) |
 				   ((hash >> SIGN_SHIFT) & 1u ? HALF_SIGN :
 								0u));
-		memcpy(stored + trellis + HALF_BYTES * value, &half,
-		       HALF_BYTES);
+		memcpy(stored + trellis +
+			       (value < input ?
+					suh + HALF_BYTES * value :
+					svh + HALF_BYTES * (value - input)),
+		       &half, HALF_BYTES);
 	}
 	for (uint64_t row = 0;
 	     row < exl3_row_scale_bytes(FITQ, output) / FLOAT_BYTES; row++) {
@@ -214,9 +219,8 @@ static void matrix_fill(unsigned char *stored, uint64_t input, uint64_t output,
 				       UINT16_MAX) /
 					ROW_SCALE_FRACTION,
 			ROW_SCALE_EXPONENT);
-		memcpy(stored + trellis + HALF_BYTES * (input + output) +
-			       FLOAT_BYTES * row,
-		       &scale, FLOAT_BYTES);
+		memcpy(stored + trellis + FLOAT_BYTES * row, &scale,
+		       FLOAT_BYTES);
 	}
 }
 

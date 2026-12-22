@@ -370,6 +370,10 @@ struct ds41f_tp2_stage_description {
 	 * each operand row once and its GEMMs read the residual (exl3_tcp_record.operand_residuals: the _rs forms), not
 	 * every column block summing the row; the same bits */
 	bool tcp_row_sums;
+	/* --fitq_prefill_form, exl3_tc_moe on a FITQ layer whose decode takes the lane stream with shared operand rows:
+	 * its prefill calls' operands and products (exl3_tc_records.h enum exl3_tc_form; FP16 0, the default; I8X2 1,
+	 * other bits) */
+	uint32_t tcp_form;
 	/* --exl3_tc_form, exl3_tc_moe on an A4NX or FITQ map: the decode TC MoE's B operand (exl3_tc_records.h enum
 	 * exl3_tc_form; FP16 0, the default; an INT8 form is lossy, its products not paired) */
 	uint32_t tc_form;
@@ -415,9 +419,13 @@ struct ds41f_tp2_stage_description {
 	/* --fitq_shared_operand_rows (default EXL3_TC_SHARED_ROWS_SPREAD), tc_form I8X2 at a lane k order on a FITQ
 	 * layer: the load compares the layer's routed gate and up suh (ds41f_plan.exl3_shared_suh) and, where all
 	 * match, its decode calls take one gate/up operand row a row (exl3_tc_entries.shared_gate_up_rows, the value: 2
-	 * each row over EXL3_TC_SPREAD_PARTS CTAs in calls of at most EXL3_TC_SPREAD_MOST_ROWS rows), elsewhere one a
-	 * (pair, projection); the same bits */
+	 * each row over EXL3_TC_SPREAD_PARTS CTAs in calls of at most EXL3_TC_SPREAD_MOST_ROWS rows) and so do its
+	 * prefill calls (exl3_tcp_record.shared_gate_up_rows, 1 or 2 alike), elsewhere one a (pair, projection); the
+	 * same bits */
 	uint32_t fitq_shared_rows;
+	/* --fitq_layer_input_scales with exl3_tc_moe on the BF16 recipe: the FITQ layers of one suh, stored once a
+	 * layer on each card (ds41f_tp_layer_scales.h); NULL: every matrix its own */
+	const struct ds41f_tp_layer_scales *layer_scales;
 	bool router_first_whole; /* default off, split_overlap's pipeline: the first half's router scores over its
 				    rows on every rank (router_scores), not a quarter each gathered: its gather's copies
 				    would share the copy engines with the second half's attention sums beside it; each

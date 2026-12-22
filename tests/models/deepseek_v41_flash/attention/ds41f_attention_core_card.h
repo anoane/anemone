@@ -81,6 +81,7 @@ struct ds41f_test_attention_plan {
     bool window_one_later;
     bool largest_word;
     bool block_window;                          /* the draft's block core (ds41f_attention_core_records.h) */
+    bool softmax_once; /* the reference order's softmax once a row: three launches on class 80 */
 };
 
 bool ds41f_test_attention_case_hold(struct ds41f_test_attention_case *data);

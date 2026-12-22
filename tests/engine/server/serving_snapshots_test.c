@@ -21,6 +21,7 @@
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/input/image/request_images.h"
 #include "support/test_geometry.h"
+#include "engine/server/server_folder.h"
 #include "engine/server/server_internal.h"
 #include "engine/server/server_sessions.h"
 #include "support/serving_fixture.h"
@@ -40,6 +41,7 @@
 #define ENTRY_PATH_BYTES \
 	(PATH_CAPACITY + NAME_MAX + 2u) /* a name in the store's folder */
 #define POLL_MILLISECONDS 5000
+#define DRIVEN_SECONDS 60.0 /* a session command, at the very most */
 #define IDLE_TIME 121.0
 #define TOKEN_VALUES 251u
 #define TOKEN_STRIDE 37u
@@ -54,6 +56,7 @@
 #define WALK_DESCRIPTORS 8 /* nftw's most open directories */
 #define WEIGHTS_SEED 1u
 #define OTHER_WEIGHTS_SEED 2u
+#define OTHER_ARITHMETIC 0xA117ull /* a salt of the engine's knobs */
 #define FIRST_EXPERT_CHANGE 1u
 #define SECOND_EXPERT_CHANGE 2u
 #define MAP_MAGIC_BYTES 8u
@@ -64,6 +67,13 @@
 #define SET_ASIDE_STAND_IN (MOST_SNAPSHOTS / 2u)
 #define STAND_IN_NAMESPACE_BYTES \
 	2u /* a namespace that no saved prompt of a test has */
+#define SESSION_FILES \
+	2u /* the places a long session finds in an index full of others' */
+#define SESSION_TURNS 4u
+#define RESTART_SESSIONS 6u
+#define RESTART_ROUNDS 5u /* the last one's files all of one time */
+#define RESTART_SECONDS 1000000000 /* a file's time, and one second before it */
+#define TURN_TOKENS 1100u /* more than session_save_tokens */
 #define MAP_SEGMENTS \
 	3u /* the header and the tables, the stage extent, the experts */
 #define SHARING_SLOTS 2u
@@ -71,6 +81,18 @@
 #define SHARING_TAIL 2000u /* a prompt's own tokens after a saved session's */
 #define OTHER_NAMESPACE_BYTES 2u /* another user's namespace */
 #define FAILED_BEGINNING_TAG 7u
+#define PICTURE_TOKEN 300u /* no text token's value (TOKEN_VALUES) */
+#define PICTURE_FIRST_PLACE 2001u
+#define PICTURE_FIRST_TOKENS 501u
+#define PICTURE_MIDDLE 250u
+#define PICTURE_SECOND_PLACE 4001u
+#define PICTURE_SECOND_TOKENS 900u
+#define PICTURE_SECOND_LEFT \
+	600u /* rows read of it: more than session_load_tokens */
+#define PICTURE_BYTES 3u
+#define PICTURE_PROMPT FIRST_COUNT
+#define PICTURE_REREAD \
+	2500u /* --prefix_reuse_tokens past the first image's place */
 
 struct test_snapshot_head {
 	char magic[SNAPSHOT_MAGIC_BYTES];
@@ -82,6 +104,8 @@ struct test_snapshot_head {
 
 static uint32_t tokens[CONTEXT];
 static uint32_t histories[CONTEXT];
+static uint8_t saved_images
+	[SERVER_IMAGE_IDENTITY_BYTES]; /* of the session that store_save_begun saves */
 static const uint32_t script[] = { TEST_SERVING_END_TOKEN };
 static const uint32_t *const scripts[] = { script };
 static int failures;
@@ -196,15 +220,52 @@ static void store_closed(struct http_server *server)
 	server_tables_free(server);
 }
 
+/* The slot's session command to its end, as the server's loop drives it, and the folder's work behind it. Its final
+ * event from the engine is told to the store as is_refused, a failure of this host's memory; it is a failed one when
+ * the command never reached the engine, without a tag. It ends at time 0: an idle save may begin at IDLE_TIME. */
+static struct generation_event store_command_driven(struct http_server *server,
+						    bool is_refused)
+{
+	struct generation_event final = { .event_kind =
+						  GENERATION_EVENT_FAILED };
+	const double until = folder_seconds() + DRIVEN_SECONDS;
+	int descriptor = -1;
+	expect(engine_event_descriptor(server->engine, &descriptor) ==
+		       STATUS_OK,
+	       "event descriptor");
+	while (server->active[0].file != NULL ||
+	       folder_waits_since(server->store->folder) != 0.0) {
+		struct pollfd entries[] = {
+			{ descriptor, POLLIN, 0 },
+			{ server_sessions_descriptor(server), POLLIN, 0 }
+		};
+		struct generation_event event = { 0 };
+		bool available = false;
+		(void)poll(entries, sizeof(entries) / sizeof(entries[0]), 1);
+		if (engine_next_event(server->engine, &event, &available) !=
+			    STATUS_OK ||
+		    folder_seconds() > until) {
+			expect(false, "a session command ends in its time");
+			break;
+		}
+		if (available) {
+			final = event;
+			event.event_kind = is_refused ? GENERATION_EVENT_FAILED :
+							event.event_kind;
+			event.status = is_refused ?
+					       (uint32_t)STATUS_OUT_OF_MEMORY :
+					       event.status;
+			if (server_session_final(server, 0, &event))
+				server_command_ended(server, 0, false, 0.0);
+		}
+		server_sessions_polled(server, 0.0);
+	}
+	return final;
+}
+
 static struct generation_event store_command_ended(struct http_server *server)
 {
-	const struct generation_event event = final_taken(server->engine, NULL);
-	expect(server_session_final(server, 0, &event),
-	       "session final handled");
-	free(server->active[0].token_ids);
-	server->active[0] =
-		(struct active_command){ .connection = NO_CONNECTION };
-	return event;
+	return store_command_driven(server, false);
 }
 
 static void store_command_finished(struct http_server *server)
@@ -226,6 +287,8 @@ static void store_save_begun(struct http_server *server, uint32_t count)
 				       .processed_count = count,
 				       .cache_namespace = { .byte_count = 1 },
 				       .reach_count = state.reach_count };
+	memcpy(server->slot_histories[0].image_identity, saved_images,
+	       sizeof(saved_images));
 	server_sessions_idle(server, IDLE_TIME, &nearest);
 	expect(server->active[0].token_ids != NULL, "idle save begins");
 }
@@ -324,16 +387,25 @@ static void test_snapshot_replacement(void)
 			(void)snprintf(path, sizeof(path), "%s/%s",
 				       store_folder, entry->d_name);
 			const int descriptor = open(path, O_RDWR | O_CLOEXEC);
-			struct test_snapshot_head head = { 0 };
+			struct snapshot_head head = { 0 };
 			changed = descriptor >= 0 &&
 				  pread(descriptor, &head, sizeof(head), 0) ==
 					  (ssize_t)sizeof(head);
 			if (changed && changes_tokens != 0) {
-				const uint32_t different = tokens[0] ^ 1u;
-				changed = pwrite(descriptor, &different,
-						 sizeof(different),
+				/* another session's file, whole with its digest */
+				uint32_t others[FIRST_COUNT];
+				memcpy(others, tokens, sizeof(others));
+				others[0] ^= 1u;
+				head.digest =
+					snapshot_head_digest(&head, others);
+				changed = head.token_count == FIRST_COUNT &&
+					  pwrite(descriptor, &head,
+						 sizeof(head),
+						 0) == (ssize_t)sizeof(head) &&
+					  pwrite(descriptor, others,
+						 sizeof(others),
 						 (off_t)sizeof(head)) ==
-					  (ssize_t)sizeof(different);
+						  (ssize_t)sizeof(others);
 			} else if (changed) {
 				head.cache_namespace.bytes[0] =
 					SERVER_CACHE_USER;
@@ -351,13 +423,12 @@ static void test_snapshot_replacement(void)
 		}
 		expect(changed,
 		       "indexed snapshot file changed after admission");
-		expect(!server_session_before(&server, 0, tokens,
-					      PREFIX_COUNT + 1u, 0),
+		expect(server_session_before(&server, 0, tokens,
+					     PREFIX_COUNT + 1u, 0) &&
+			       store_command_ended(&server).request_tag == 0,
 		       "a changed namespace or token prefix is refused before engine load");
-		if (server.active[0].token_ids != NULL) {
-			store_command_finished(&server);
-		}
-		expect(snapshots_counted(NULL, NULL) == 1,
+		expect(server.store->snapshot_count == 0 &&
+			       snapshots_counted(NULL, NULL) == 1,
 		       "a replaced file is forgotten without deleting another identity's file");
 		store_closed(&server);
 		test_serving_close();
@@ -872,8 +943,51 @@ static bool store_path(const char *name, char path[PATH_CAPACITY])
 			SNAPSHOT_SUFFIX) < (int)PATH_CAPACITY;
 }
 
-/* A full index (MOST_SNAPSHOTS files) takes a new snapshot: the least recently used goes, one set aside first. The
- * index is filled with stand-ins of another namespace, which no save covers, each with a file of its own. */
+/* count stand-ins of another namespace, which no save covers, a file each; the one at aside set aside */
+static void stand_ins_added(struct session_store *store, uint32_t count,
+			    uint32_t aside)
+{
+	char path[PATH_CAPACITY];
+	for (uint32_t index = 0; store != NULL && index < count; index++) {
+		struct snapshot *const one =
+			&store->snapshots[store->snapshot_count];
+		*one = (struct snapshot){
+			.token_ids = calloc(1, sizeof(uint32_t)),
+			.token_count = 1,
+			.reach_count = 1,
+			.file_bytes = 1,
+			.last_used = ++store->uses,
+			.cache_namespace = { .byte_count =
+						     STAND_IN_NAMESPACE_BYTES },
+			.is_set_aside = index == aside
+		};
+		(void)snprintf(one->name, sizeof(one->name), "stand_in_%02u",
+			       index);
+		expect(store_path(one->name, path) &&
+			       file_written(path, "x", 1),
+		       "a stand-in's file");
+		store->snapshot_count++;
+	}
+}
+
+/* The snapshots of count tokens (0: of any count) of the namespace of byte_count bytes */
+static uint32_t snapshots_held(const struct session_store *store,
+			       uint32_t byte_count, uint32_t count)
+{
+	uint32_t held = 0;
+	for (uint32_t index = 0; store != NULL && index < store->snapshot_count;
+	     index++) {
+		const struct snapshot *const one = &store->snapshots[index];
+		held += one->cache_namespace.byte_count == byte_count &&
+					(count == 0 ||
+					 one->token_count == count) ?
+				1u :
+				0u;
+	}
+	return held;
+}
+
+/* A full index (MOST_SNAPSHOTS files) takes a new snapshot: the least recently used goes, one set aside first. */
 static void test_full_index(void)
 {
 	for (uint32_t set_aside = 0; set_aside <= 1u; set_aside++) {
@@ -891,26 +1005,8 @@ static void test_full_index(void)
 		store_opened(&server, engine, directory);
 		struct session_store *const store = server.store;
 		const uint32_t aside = SET_ASIDE_STAND_IN;
-		for (uint32_t index = 0;
-		     store != NULL && index < MOST_SNAPSHOTS; index++) {
-			struct snapshot *const one = &store->snapshots[index];
-			*one = (struct snapshot){
-				.token_ids = calloc(1, sizeof(uint32_t)),
-				.token_count = 1,
-				.reach_count = 1,
-				.file_bytes = 1,
-				.last_used = ++store->uses,
-				.cache_namespace = { .byte_count =
-							     STAND_IN_NAMESPACE_BYTES },
-				.is_set_aside = set_aside != 0 && index == aside
-			};
-			(void)snprintf(one->name, sizeof(one->name),
-				       "stand_in_%02u", index);
-			expect(store_path(one->name, path) &&
-				       file_written(path, "x", 1),
-			       "a stand-in's file");
-			store->snapshot_count++;
-		}
+		stand_ins_added(store, MOST_SNAPSHOTS,
+				set_aside != 0 ? aside : MOST_SNAPSHOTS);
 		prefilling(engine, 0, FIRST_COUNT);
 		store_saved(&server, FIRST_COUNT);
 		char gone[NAME_CAPACITY];
@@ -936,6 +1032,136 @@ static void test_full_index(void)
 		test_serving_close();
 		directory_removed(directory);
 	}
+}
+
+/* A session that saves at each turn, a picture in every one, in an index the others fill: its own earlier files make
+ * room, never the others', and it keeps its newest and the one before. A beginning that two sessions go on from is no
+ * one's earlier file: the least recently used of the others goes. */
+static void test_long_session(void)
+{
+	static uint32_t script_tokens[CONTEXT];
+	memcpy(script_tokens, tokens, sizeof(tokens));
+	for (uint32_t branches = 0; branches <= 1u; branches++) {
+		char directory[] = "/tmp/anemone_snapshot_long_XXXXXX";
+		char path[PATH_CAPACITY];
+		struct inference_engine *engine = NULL;
+		struct http_server server;
+		expect(mkdtemp(directory) != NULL, "long directory created");
+		test_serving_set_cone(0);
+		test_serving_set_function_model(false, 0);
+		expect(test_serving_open(CONTEXT, scripts, 1, &engine) ==
+			       STATUS_OK,
+		       "long engine opens");
+		store_opened(&server, engine, directory);
+		struct session_store *const store = server.store;
+		stand_ins_added(store, MOST_SNAPSHOTS - SESSION_FILES,
+				MOST_SNAPSHOTS);
+		const uint32_t turns = branches != 0 ? SESSION_FILES + 1u :
+						       SESSION_TURNS;
+		uint32_t count = FIRST_COUNT;
+		for (uint32_t turn = 0; turn < turns; turn++) {
+			count = FIRST_COUNT +
+				(branches != 0 && turn != 0 ? 1u : turn) *
+					TURN_TOKENS;
+			for (uint32_t row = FIRST_COUNT;
+			     branches != 0 && row < count; row++)
+				tokens[row] = turn; /* a branch each */
+			saved_images[0] = (uint8_t)turn;
+			prefilling(engine, 0, count);
+			store_saved(&server, count);
+		}
+		memset(saved_images, 0, sizeof(saved_images));
+		memcpy(tokens, script_tokens, sizeof(tokens));
+		expect(store != NULL && store->snapshot_count == MOST_SNAPSHOTS,
+		       "the index stays full");
+		if (branches == 0)
+			expect(snapshots_held(store, STAND_IN_NAMESPACE_BYTES,
+					      0) ==
+					       MOST_SNAPSHOTS - SESSION_FILES &&
+				       snapshots_held(store, 1, count) == 1 &&
+				       snapshots_held(store, 1,
+						      count - TURN_TOKENS) == 1,
+			       "a long session keeps its last two files and every other session's stays");
+		else
+			expect(snapshots_held(store, 1, FIRST_COUNT) == 1 &&
+				       snapshots_held(store, 1, count) ==
+					       SESSION_FILES &&
+				       store_path("stand_in_00", path) &&
+				       access(path, F_OK) != 0,
+			       "a beginning that two sessions go on from stays, the least recently used file goes");
+		store_closed(&server);
+		test_serving_close();
+		directory_removed(directory);
+	}
+}
+
+/* The session that begins with this token saved; its file's name */
+static void restart_session_saved(struct http_server *server, uint32_t first,
+				  char name[NAME_CAPACITY])
+{
+	tokens[0] = first;
+	prefilling(server->engine, 0, FIRST_COUNT);
+	store_saved(server, FIRST_COUNT);
+	const struct session_store *const store = server->store;
+	uint32_t newest = 0;
+	for (uint32_t index = 1; index < store->snapshot_count; index++)
+		newest = store->snapshots[index].last_used >
+					 store->snapshots[newest].last_used ?
+				 index :
+				 newest;
+	(void)snprintf(name, NAME_CAPACITY, "%s",
+		       store->snapshots[newest].name);
+}
+
+/* A server's start knows no use of the snapshots it finds: the oldest file goes first past the budget, of files of one
+ * time the first by name, whatever the order the directory lists them in. */
+static void test_restart_order(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_restart_XXXXXX";
+	char names[RESTART_SESSIONS][NAME_CAPACITY], path[PATH_CAPACITY];
+	const uint32_t first_token = tokens[0];
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	expect(mkdtemp(directory) != NULL, "restart directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "restart engine opens");
+	store_opened(&server, engine, directory);
+	for (uint32_t index = 0; index < RESTART_SESSIONS; index++)
+		restart_session_saved(&server, index, names[index]);
+	for (uint32_t round = 0; round < RESTART_ROUNDS; round++) {
+		const bool is_tied = round + 1u == RESTART_ROUNDS;
+		uint32_t oldest = round;
+		for (uint32_t index = 0; index < RESTART_SESSIONS; index++) {
+			const time_t second =
+				RESTART_SECONDS -
+				(!is_tied && index == round ? 1 : 0);
+			const struct timespec times[] = {
+				{ .tv_sec = second }, { .tv_sec = second }
+			};
+			expect(store_path(names[index], path) &&
+				       utimensat(AT_FDCWD, path, times, 0) == 0,
+			       "a file's time");
+			if (is_tied && strcmp(names[index], names[oldest]) < 0)
+				oldest = index;
+		}
+		const uint64_t budget = snapshot_bytes();
+		store_closed(&server);
+		store_opened(&server, engine, directory);
+		server.store->byte_budget = budget;
+		expect(store_path(names[oldest], path), "the oldest file");
+		restart_session_saved(&server, RESTART_SESSIONS + round,
+				      names[oldest]);
+		expect(server.store->snapshot_count == RESTART_SESSIONS &&
+			       access(path, F_OK) != 0,
+		       is_tied ? "of files of one time the first by name goes" :
+				 "after a restart the oldest file goes first");
+	}
+	tokens[0] = first_token;
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
 }
 
 /* A file the server could not read at its start counts in the byte budget and goes first past it: a store whose
@@ -1123,14 +1349,7 @@ static void test_refused_load(void)
 	expect(server_session_before(&server, 0, tokens, FIRST_COUNT + 1u, 0),
 	       "the saved session begins to load");
 	if (server.active[0].token_ids != NULL) {
-		struct generation_event event = final_taken(engine, NULL);
-		event.event_kind = GENERATION_EVENT_FAILED;
-		event.status = (uint32_t)STATUS_OUT_OF_MEMORY;
-		expect(server_session_final(&server, 0, &event),
-		       "the failed load handled");
-		free(server.active[0].token_ids);
-		server.active[0] =
-			(struct active_command){ .connection = NO_CONNECTION };
+		(void)store_command_driven(&server, true);
 	}
 	expect(stat(path, &status) == 0 && server.store->snapshot_count == 1 &&
 		       server.store->snapshots[0].is_set_aside &&
@@ -1217,6 +1436,33 @@ static void test_unfinished_saves(void)
 	test_serving_close();
 	directory_removed(directory);
 }
+
+#if CHECKING_HOOKS_ENABLED
+/* A network folder says at the close that it has no room for what was written: the save failed, no file stays. */
+static void test_failed_close(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_close_XXXXXX";
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	expect(mkdtemp(directory) != NULL, "close directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "close engine opens");
+	store_opened(&server, engine, directory);
+	prefilling(engine, 0, FIRST_COUNT);
+	expect(fault_arm("session_close", 1), "the next close fails");
+	store_saved(&server, FIRST_COUNT);
+	expect(fault_disarm() != 0, "a file was closed");
+	expect(server.store->snapshot_count == 0 && !server.engine_failed &&
+		       rmdir(store_folder) == 0 &&
+		       mkdir(store_folder, S_IRWXU) == 0,
+	       "a save whose file did not close well is no snapshot and leaves no file");
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
+}
+#endif
 
 /* Small weights on disk: a stage unit and the expert extent it owns, the file's last */
 static const struct test_pack_unit_plan weights_units[] = {
@@ -1305,34 +1551,42 @@ static uint64_t weights_digest_of(const char *path)
 	return digest;
 }
 
-/* A session saved on one set of weights, then a server of the same model, split and tokenizer on another: it takes
- * nothing of the first's and deletes nothing, not a file an older release left in the version's folder either; back on
- * the first weights, the first session loads. */
-static void weights_isolated(const char *directory, uint64_t first,
-			     uint64_t second)
+/* What a server's saved bits follow: its weights' digest and its knobs' and forms' salt (snapshot_identity) */
+struct bits_maker {
+	uint64_t weights, arithmetic;
+};
+
+/* A session saved on one set of weights and one arithmetic, then a server of the same model, split and tokenizer on
+ * another: it takes nothing of the first's, reads the prompt again and deletes nothing, not a file an older release
+ * left in the version's folder either; back on the first, the first session loads. */
+static void sessions_isolated(const char *directory, struct bits_maker first,
+			      struct bits_maker second)
 {
 	char old_file[PATH_BYTES], first_folder[PATH_CAPACITY] = "";
 	struct http_server server;
-	const uint64_t weights[] = { first, second, first };
+	const struct bits_maker makers[] = { first, second, first };
 	struct test_snapshot_head head = { .version = SNAPSHOT_VERSION,
 					   .token_count = 1 };
 	memcpy(head.magic, "anemone snapshot", SNAPSHOT_MAGIC_BYTES);
-	expect(first != 0 && second != 0 && first != second,
-	       "other weights have another digest");
+	expect(first.weights != 0 && second.weights != 0 &&
+		       (first.weights != second.weights ||
+			first.arithmetic != second.arithmetic),
+	       "other weights have another digest, or the arithmetic another salt");
 	(void)snprintf(old_file, sizeof(old_file), "%s/" SNAPSHOT_SUBDIRECTORY,
 		       directory);
 	expect(mkdir(old_file, S_IRWXU) == 0 || errno == EEXIST,
 	       "an older release's version folder");
 	(void)snprintf(old_file, sizeof(old_file),
 		       "%s/" SNAPSHOT_SUBDIRECTORY "/old-%016llx.snapshot",
-		       directory, (unsigned long long)second);
+		       directory, (unsigned long long)second.weights);
 	expect(file_written(old_file, &head, sizeof(head)),
 	       "an older release's snapshot");
-	for (uint32_t run = 0; run < sizeof(weights) / sizeof(weights[0]);
+	for (uint32_t run = 0; run < sizeof(makers) / sizeof(makers[0]);
 	     run++) {
 		struct inference_engine *engine = NULL;
 		struct stat status;
-		test_serving_set_weights(weights[run]);
+		test_serving_set_weights(makers[run].weights);
+		test_serving_set_arithmetic(makers[run].arithmetic);
 		expect(test_serving_open(CONTEXT, scripts, 1, &engine) ==
 			       STATUS_OK,
 		       "weights engine opens");
@@ -1345,8 +1599,8 @@ static void weights_isolated(const char *directory, uint64_t first,
 		       run == 0 ?
 			       "a new folder holds no session" :
 		       run == 1u ?
-			       "other weights take no session of the first's" :
-			       "the first weights' session loads again");
+			       "other weights or arithmetic take no session of the first's" :
+			       "the first's session loads again");
 		if (run <= 1u) {
 			prefilling(engine, 0, FIRST_COUNT);
 			store_saved(&server, FIRST_COUNT);
@@ -1355,7 +1609,7 @@ static void weights_isolated(const char *directory, uint64_t first,
 			memcpy(first_folder, store_folder,
 			       sizeof(first_folder));
 		expect((strcmp(first_folder, store_folder) == 0) == (run != 1u),
-		       "each set of weights has its own folder");
+		       "each set of weights and arithmetic has its own folder");
 		expect(snapshots_counted(NULL, NULL) == 1 &&
 			       stat(old_file, &status) == 0 &&
 			       status.st_size == (off_t)sizeof(head),
@@ -1364,6 +1618,7 @@ static void weights_isolated(const char *directory, uint64_t first,
 		test_serving_close();
 	}
 	test_serving_set_weights(TEST_SERVING_WEIGHTS);
+	test_serving_set_arithmetic(0);
 }
 
 static void test_weights_isolation(void)
@@ -1400,10 +1655,19 @@ static void test_weights_isolation(void)
 	       "two checkpoints' packs, and two maps on the first");
 	test_serving_set_cone(0);
 	test_serving_set_function_model(false, 0);
-	weights_isolated(directory, weights_digest_of(paths[FIRST_PACK]),
-			 weights_digest_of(paths[SECOND_PACK]));
-	weights_isolated(directory, weights_digest_of(paths[FIRST_MAP]),
-			 weights_digest_of(paths[SECOND_MAP]));
+	sessions_isolated(
+		directory,
+		(struct bits_maker){ weights_digest_of(paths[FIRST_PACK]), 0 },
+		(struct bits_maker){ weights_digest_of(paths[SECOND_PACK]),
+				     0 });
+	sessions_isolated(
+		directory,
+		(struct bits_maker){ weights_digest_of(paths[FIRST_MAP]), 0 },
+		(struct bits_maker){ weights_digest_of(paths[SECOND_MAP]), 0 });
+	/* the same weights under a knob that changes the bits: an upgrade whose default moved */
+	sessions_isolated(
+		directory, (struct bits_maker){ TEST_SERVING_WEIGHTS, 0 },
+		(struct bits_maker){ TEST_SERVING_WEIGHTS, OTHER_ARITHMETIC });
 	expect(weights_digest_of(paths[FIRST_MAP]) !=
 		       weights_digest_of(paths[FIRST_PACK]),
 	       "a map's digest is not its pack's");
@@ -1452,7 +1716,7 @@ static void test_short_snapshots(void)
 	server_sessions_idle(&server, IDLE_TIME, &nearest);
 	expect(server.active[0].operation == SESSION_SAVE &&
 		       server.active[0].prompt_token_count ==
-			       server.store->saving_token_count,
+			       server.store->saving->head.token_count,
 	       "a save counts the tokens it holds");
 	if (server.active[0].token_ids != NULL)
 		store_command_finished(&server);
@@ -1471,6 +1735,64 @@ static void test_short_snapshots(void)
 		store_command_finished(&server);
 	store_closed(&server);
 	test_serving_close();
+	directory_removed(directory);
+}
+
+/* A prompt of exactly the tokens a session file holds, a multiple of the kept granule: all but its last granule comes
+ * from the file, that one is read again, and the first token is the fresh prompt's. */
+static void test_whole_prompt_saved(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_whole_XXXXXX";
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	uint32_t drawn[SHARING_SLOTS] = { UINT32_MAX, 0 };
+	const uint32_t kept = FIRST_COUNT - TEST_KEPT_GRANULE;
+	static const uint8_t no_image[SERVER_IMAGE_IDENTITY_BYTES] = { 0 };
+	_Static_assert(FIRST_COUNT % TEST_KEPT_GRANULE == 0,
+		       "the prompt ends on the granule");
+	expect(mkdtemp(directory) != NULL, "whole prompt directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(true, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "whole prompt engine opens");
+	store_opened(&server, engine, directory);
+	for (uint32_t from_file = 0; from_file < SHARING_SLOTS; from_file++) {
+		if (from_file != 0) {
+			store_saved(&server, FIRST_COUNT);
+			prefilling(engine, 0, SHORTER_CONTEXT);
+			server.slot_histories[0] = (struct slot_history){
+				.cache_namespace = { .byte_count = 1 }
+			};
+			expect(server_session_before(&server, 0, tokens,
+						     FIRST_COUNT, 0),
+			       "the whole prompt's session loads");
+			if (server.active[0].token_ids != NULL)
+				store_command_finished(&server);
+			expect(server_prefix_kept(&server, 0, tokens,
+						  FIRST_COUNT,
+						  no_image) == kept &&
+				       !server_session_before(
+					       &server, 0, tokens, FIRST_COUNT,
+					       kept),
+			       "all but its last granule is kept, and it loads once");
+		}
+		const struct generation_command_record command = {
+			.new_token_ids = tokens + (from_file != 0 ? kept : 0),
+			.kept_token_count = from_file != 0 ? kept : 0,
+			.new_token_count =
+				FIRST_COUNT - (from_file != 0 ? kept : 0),
+			.generated_token_limit = 1,
+			.sampler_top_p = 1.0f
+		};
+		expect(engine_submit(engine, &command) == STATUS_OK &&
+			       final_taken(engine, &drawn[from_file]).status ==
+				       STATUS_OK,
+		       "the prompt read");
+	}
+	expect(drawn[0] == drawn[1], "the first token is the fresh prompt's");
+	store_closed(&server);
+	test_serving_close();
+	test_serving_set_function_model(false, 0);
 	directory_removed(directory);
 }
 
@@ -1544,7 +1866,6 @@ static void test_beginning_owners(void)
 			.request_tag = FAILED_BEGINNING_TAG,
 			.prompt_token_count = 1,
 			.operation = SERVER_SHARED_PREFIX,
-			.descriptor = -1,
 			.is_shared_prefix = true
 		};
 		server_prefix_final(&server, 1, &failed);
@@ -1564,6 +1885,345 @@ static void test_beginning_owners(void)
 	directory_removed(directory);
 }
 
+/* A prompt of PICTURE_PROMPT tokens with two pictures; count of them, its identity made */
+static uint8_t picture_bytes[SHARING_SLOTS][PICTURE_BYTES] = {
+	{ 'a', 'b', 'c' },
+	{ 'd', 'e', 'f' }
+};
+static void pictures_made(struct connection *connection,
+			  struct chat_images *images, uint32_t *prompt,
+			  uint32_t count)
+{
+	static const struct {
+		uint32_t place, token_count;
+	} spans[] = { { PICTURE_FIRST_PLACE, PICTURE_FIRST_TOKENS },
+		      { PICTURE_SECOND_PLACE, PICTURE_SECOND_TOKENS } };
+	memcpy(prompt, tokens, (size_t)PICTURE_PROMPT * sizeof(*prompt));
+	*images = (struct chat_images){ .count = count };
+	for (uint32_t index = 0; index < count; index++) {
+		images->images[index] = (struct chat_image_input){
+			.bytes = picture_bytes[index],
+			.byte_count = PICTURE_BYTES,
+			.token_begin = spans[index].place,
+			.plan = { .token_count = spans[index].token_count }
+		};
+		for (uint32_t row = 0; row < spans[index].token_count; row++)
+			prompt[spans[index].place + row] = PICTURE_TOKEN;
+	}
+	*connection =
+		(struct connection){ .token_ids = prompt,
+				     .token_count = PICTURE_PROMPT,
+				     .images = images,
+				     .cache_namespace = { .byte_count = 1 } };
+	expect(chat_images_identity(images, 0, connection->image_identity) ==
+		       STATUS_OK,
+	       "the pictures' identity");
+}
+
+/* The slot as a session of the prompt's first count tokens leaves it, their pictures' identity held */
+static void picture_slot(struct http_server *server, const uint32_t *prompt,
+			 uint32_t count, const uint8_t *identity)
+{
+	memcpy(histories, prompt, (size_t)count * sizeof(*prompt));
+	server->slot_histories[0] =
+		(struct slot_history){ .token_count = count,
+				       .processed_count = count,
+				       .cache_namespace = { .byte_count = 1 },
+				       .reach_count = count };
+	memcpy(server->slot_histories[0].image_identity, identity,
+	       SERVER_IMAGE_IDENTITY_BYTES);
+}
+
+/* What a slot keeps for a prompt with pictures: the tokens before the first picture the slot does not hold, never a
+ * part of one; nothing behind a changed picture, of either exact policy, or under --prefix_reuse_tokens. */
+static void test_picture_slots(void)
+{
+	static const uint8_t none[SERVER_IMAGE_IDENTITY_BYTES] = { 0 };
+	static uint32_t prompt[PICTURE_PROMPT];
+	const uint32_t first = PICTURE_FIRST_PLACE - 1u, /* to the granule */
+		second = PICTURE_SECOND_PLACE - 1u,
+		       first_end = PICTURE_FIRST_PLACE + PICTURE_FIRST_TOKENS,
+		       whole = PICTURE_PROMPT - TEST_KEPT_GRANULE;
+	struct chat_images images;
+	struct connection asked;
+	struct http_server server = {
+		.histories = histories,
+		.description = { .context_token_limit = CONTEXT,
+				 .session_slot_count = 1 },
+		.model = test_engine_model_numbers
+	};
+	if (server_tables(&server) != STATUS_OK) {
+		expect(false, "the server takes its tables for one slot");
+		return;
+	}
+	pictures_made(&asked, &images, prompt, SHARING_SLOTS);
+	const uint8_t *const one = images.images[0].identity;
+	picture_slot(&server, prompt, PICTURE_FIRST_PLACE, none);
+	expect(server_prompt_kept(&server, 0, &asked, SERVER_PREFIX_LEGACY) ==
+		       first,
+	       "text, then a picture: the text is kept");
+	picture_slot(&server, prompt, PICTURE_SECOND_PLACE, one);
+	expect(server_prompt_kept(&server, 0, &asked, SERVER_PREFIX_LEGACY) ==
+		       second,
+	       "a picture, then a second: all before the second is kept");
+	picture_slot(&server, prompt, PICTURE_PROMPT, asked.image_identity);
+	expect(server_prompt_kept(&server, 0, &asked, SERVER_PREFIX_LEGACY) ==
+		       whole,
+	       "the same pictures again: all but the last row's granule");
+	const uint32_t ends[] = { PICTURE_FIRST_PLACE, PICTURE_FIRST_PLACE + 1u,
+				  PICTURE_FIRST_PLACE + PICTURE_MIDDLE,
+				  first_end - 1u, first_end };
+	for (uint32_t index = 0; index < sizeof(ends) / sizeof(ends[0]);
+	     index++) {
+		server.slot_histories[0].processed_count = ends[index];
+		expect(server_prompt_kept(&server, 0, &asked,
+					  SERVER_PREFIX_LEGACY) ==
+			       (ends[index] == first_end ? first_end : first),
+		       "a read that ended inside a picture keeps the text before it, one behind it the picture");
+	}
+	server.slot_histories[0].processed_count = PICTURE_PROMPT;
+	server.slot_histories[0].reach_count = PICTURE_PROMPT + TEST_KEPT_LAG;
+	server.slot_histories[0].checkpoint_count = first_end - 1u;
+	expect(server_prompt_kept(&server, 0, &asked, SERVER_PREFIX_LEGACY) ==
+		       0,
+	       "no checkpoint inside a picture serves");
+	server.slot_histories[0].checkpoint_count = first_end;
+	expect(server_prompt_kept(&server, 0, &asked, SERVER_PREFIX_LEGACY) ==
+		       first_end,
+	       "one behind it does");
+	picture_slot(&server, prompt, PICTURE_PROMPT, asked.image_identity);
+	server.exact_prefix_reuse = SERVER_PREFIX_REPEAT;
+	server.slot_histories[0].cold_prompt_count = PICTURE_PROMPT;
+	expect(server_prompt_kept(&server, 0, &asked, SERVER_PREFIX_REPEAT) ==
+		       0,
+	       "the exact policy reads a prompt with pictures cold");
+	server.exact_prefix_reuse = SERVER_PREFIX_LEGACY;
+	server.disable_prefix_reuse = true;
+	expect(server_prompt_kept(&server, 0, &asked, SERVER_PREFIX_LEGACY) ==
+		       0,
+	       "with the reuse off nothing is kept");
+	server.disable_prefix_reuse = false;
+	picture_slot(&server, prompt, PICTURE_FIRST_PLACE, none);
+	server.prefix_reuse_tokens = PICTURE_REREAD;
+	server.slot_histories[0].thin_count = PICTURE_FIRST_PLACE;
+	expect(server_prompt_kept(&server, 0, &asked, SERVER_PREFIX_LEGACY) ==
+		       0,
+	       "fewer than --prefix_reuse_tokens before the picture are read again");
+	server.prefix_reuse_tokens = 0;
+	/* another first picture of the same size and place, or another detail of it: all behind it is new */
+	uint8_t held[SERVER_IMAGE_IDENTITY_BYTES];
+	memcpy(held, one, sizeof(held));
+	for (uint32_t change = 0; change < SHARING_SLOTS; change++) {
+		if (change == 0)
+			picture_bytes[0][0] ^= 1u;
+		else
+			images.images[0].plan.limits.most_side =
+				IMAGE_LOW_DETAIL_SIDE;
+		expect(chat_images_identity(&images, 0, asked.image_identity) ==
+			       STATUS_OK,
+		       "the changed picture's identity");
+		picture_slot(&server, prompt, PICTURE_SECOND_PLACE, held);
+		expect(server_prompt_kept(&server, 0, &asked,
+					  SERVER_PREFIX_LEGACY) == 0,
+		       change == 0 ?
+			       "another first picture of the same size keeps nothing of the held one's session" :
+			       "nor does the same picture at another detail");
+		picture_slot(&server, prompt, PICTURE_FIRST_PLACE, none);
+		expect(server_prompt_kept(&server, 0, &asked,
+					  SERVER_PREFIX_LEGACY) == first,
+		       "the text before it is kept where the slot holds text alone");
+		if (change == 0)
+			picture_bytes[0][0] ^= 1u;
+	}
+	server_tables_free(&server);
+}
+
+/* The idle slot's session of the prompt's first count tokens saved, their pictures' identity held */
+static void picture_saved(struct http_server *server, const uint32_t *prompt,
+			  uint32_t count, const uint8_t *identity)
+{
+	static uint32_t text[PICTURE_PROMPT];
+	memcpy(text, tokens, sizeof(text));
+	memcpy(tokens, prompt, sizeof(text));
+	memcpy(saved_images, identity, sizeof(saved_images));
+	store_saved(server, count);
+	memset(saved_images, 0, sizeof(saved_images));
+	memcpy(tokens, text, sizeof(text));
+}
+
+/* The same rule for a saved session, and one count for both: the slot that loaded it keeps what the choice counted, so
+ * the turn loads it once. The session ends before the second picture, with the first one's identity, or was left
+ * inside it. */
+static void test_picture_snapshots(void)
+{
+	static uint32_t prompt[PICTURE_PROMPT];
+	for (uint32_t inside = 0; inside < SHARING_SLOTS; inside++) {
+		char directory[] = "/tmp/anemone_snapshot_pictures_XXXXXX";
+		struct inference_engine *engine = NULL;
+		struct http_server server;
+		struct chat_images images;
+		struct connection asked;
+		const uint32_t count = PICTURE_SECOND_PLACE +
+				       (inside != 0 ? PICTURE_SECOND_LEFT : 0u);
+		expect(mkdtemp(directory) != NULL,
+		       "pictures directory created");
+		test_serving_set_cone(0);
+		test_serving_set_function_model(false, 0);
+		expect(test_serving_open(CONTEXT, scripts, 1, &engine) ==
+			       STATUS_OK,
+		       "pictures engine opens");
+		store_opened(&server, engine, directory);
+		prefilling(engine, 0, count);
+		pictures_made(&asked, &images, prompt, SHARING_SLOTS);
+		picture_saved(&server, prompt, count,
+			      images.images[inside].identity);
+		server.slot_histories[0] = (struct slot_history){
+			.cache_namespace = { .byte_count = 1 }
+		};
+		expect(server_session_before_namespace(&server, 0, &asked, 0) &&
+			       server.active[0].operation == SESSION_LOAD,
+		       "a session of the first pictures loads");
+		if (server.active[0].token_ids != NULL)
+			store_command_finished(&server);
+		const uint32_t kept = server_prompt_kept(&server, 0, &asked,
+							 SERVER_PREFIX_LEGACY);
+		expect(kept == PICTURE_SECOND_PLACE - 1u &&
+			       !server_session_before_namespace(&server, 0,
+								&asked, kept),
+		       "all before the second is kept, and the session loads once");
+		server.slot_histories[0] = (struct slot_history){
+			.cache_namespace = { .byte_count = 1 }
+		};
+		picture_bytes[0][0] ^= 1u;
+		expect(chat_images_identity(&images, 0, asked.image_identity) ==
+				       STATUS_OK &&
+			       !server_session_before_namespace(&server, 0,
+								&asked, 0),
+		       "a changed first picture loads nothing");
+		picture_bytes[0][0] ^= 1u;
+		expect(chat_images_identity(&images, 0, asked.image_identity) ==
+				       STATUS_OK &&
+			       server.store != NULL &&
+			       server.store->snapshot_count == 1,
+		       "the pictures as before");
+		/* the digest another release made of the same pictures */
+		if (server.store != NULL)
+			server.store->snapshots[0].image_identity[0] ^= 1u;
+		expect(!server_session_before_namespace(&server, 0, &asked, 0),
+		       "a session under another release's digest is read again, never taken for these pictures");
+		store_closed(&server);
+		test_serving_close();
+		directory_removed(directory);
+	}
+}
+
+/* A session dropped after a picture that came since its last save: its next turn loads the older file, so it counts as
+ * spilled and that load takes the mark back; where prompts are compared with all their pictures it does not. */
+static void test_spill_pictures(void)
+{
+	static uint32_t prompt[PICTURE_PROMPT];
+	for (uint32_t whole = 0; whole <= 1u; whole++) {
+		char directory[] = "/tmp/anemone_snapshot_spilled_XXXXXX";
+		struct inference_engine *engine = NULL;
+		struct http_server server;
+		struct chat_images images;
+		struct connection asked;
+		expect(mkdtemp(directory) != NULL, "spilled directory created");
+		test_serving_set_cone(0);
+		test_serving_set_function_model(false, 0);
+		expect(test_serving_open(CONTEXT, scripts, 1, &engine) ==
+			       STATUS_OK,
+		       "spilled engine opens");
+		store_opened(&server, engine, directory);
+		server.image_whole = whole != 0;
+		pictures_made(&asked, &images, prompt, SHARING_SLOTS);
+		images.is_whole = whole != 0;
+		prefilling(engine, 0, PICTURE_SECOND_PLACE);
+		picture_saved(&server, prompt, PICTURE_SECOND_PLACE,
+			      images.images[0].identity);
+		const uint32_t saved_count =
+			server.slot_histories[0].saved_count;
+		picture_slot(&server, prompt,
+			     PICTURE_SECOND_PLACE + PICTURE_SECOND_TOKENS,
+			     asked.image_identity);
+		server.slot_histories[0].saved_count = saved_count;
+		expect(saved_count != 0 && server_session_spilled(&server, 0) ==
+						   (whole == 0),
+		       "a session dropped after a new picture is spilled where its older file will load");
+		server.slot_histories[0] = (struct slot_history){
+			.cache_namespace = { .byte_count = 1 }
+		};
+		const bool loads =
+			server_session_before_namespace(&server, 0, &asked, 0);
+		expect(loads == (whole == 0) &&
+			       server.active[0].from_spill == loads,
+		       "and there alone its next turn loads it");
+		if (server.active[0].token_ids != NULL)
+			store_command_finished(&server);
+		expect(server.live.pool_spill_loads == (loads ? 1u : 0u) &&
+			       server.store != NULL &&
+			       !server.store->snapshots[0].spilled,
+		       "one spill load counted, its mark gone");
+		store_closed(&server);
+		test_serving_close();
+		directory_removed(directory);
+	}
+}
+
+/* Shared beginnings are text: a prompt with pictures shares what stands before its first, whatever pictures the other
+ * prompt has behind it. */
+static void test_picture_beginnings(void)
+{
+	static uint32_t slot_histories[SHARING_SLOTS * CONTEXT],
+		prompt[PICTURE_PROMPT];
+	static struct live_session live[SHARING_SLOTS];
+	char directory[] = "/tmp/anemone_snapshot_beginnings_XXXXXX";
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	struct chat_images images;
+	struct connection asked;
+	expect(mkdtemp(directory) != NULL, "beginnings directory created");
+	test_serving_set_engine(SHARING_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_cone(CONE_ROWS);
+	test_serving_set_function_model(true, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "beginnings engine opens");
+	store_opened(&server, engine, directory);
+	server.histories = slot_histories;
+	server.shared_prefix_tokens = SHARING_LEAST;
+	server.live.sessions = live;
+	pictures_made(&asked, &images, prompt, 1u);
+	memcpy(slot_histories, prompt, sizeof(prompt));
+	server.slot_histories[0] =
+		(struct slot_history){ .token_count = PICTURE_PROMPT,
+				       .processed_count = PICTURE_PROMPT,
+				       .cache_namespace = { .byte_count = 1 },
+				       .reach_count = PICTURE_PROMPT };
+	memset(server.slot_histories[0].image_identity, 1,
+	       SERVER_IMAGE_IDENTITY_BYTES);
+	expect(server_prefix_started(&server, 1, &asked, 0) &&
+		       server.active[1].prompt_token_count >= SHARING_LEAST &&
+		       server.active[1].prompt_token_count <=
+			       PICTURE_FIRST_PLACE,
+	       "two prompts with pictures share the text before the first");
+	(void)final_taken(engine, NULL);
+	free(server.active[1].token_ids);
+	server.active[1] =
+		(struct active_command){ .connection = NO_CONNECTION };
+	images.images[0].token_begin = SHARING_LEAST - 1u;
+	asked.prefix_attempted = false;
+	expect(!server_prefix_started(&server, 1, &asked, 0) &&
+		       server.live.shared_prefixes == 1u,
+	       "a picture before the least tokens leaves nothing to share");
+	server.histories = histories;
+	store_closed(&server);
+	test_serving_close();
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+	directory_removed(directory);
+}
+
 int main(void)
 {
 	for (uint32_t position = 0; position < CONTEXT; position++) {
@@ -1574,6 +2234,8 @@ int main(void)
 	test_snapshot_coverage();
 	test_snapshot_replacement();
 	test_full_index();
+	test_long_session();
+	test_restart_order();
 	test_unread_counted();
 	test_version_isolation();
 	test_weights_isolation();
@@ -1585,14 +2247,22 @@ int main(void)
 	test_longer_snapshots();
 	test_refused_load();
 	test_unfinished_saves();
+#if CHECKING_HOOKS_ENABLED
+	test_failed_close();
+#endif
 	test_short_snapshots();
+	test_whole_prompt_saved();
 	test_beginning_owners();
+	test_picture_slots();
+	test_picture_snapshots();
+	test_spill_pictures();
+	test_picture_beginnings();
 	if (failures != 0) {
 		return EXIT_FAILURE;
 	}
 	(void)puts(
 		"serving snapshots: coverage, version and weights isolation, cancelled prefill, the save before "
-		"a drop, the spill lineage, damaged files, unfinished saves, short snapshots and beginnings' owners "
-		"passed");
+		"a drop, the spill lineage, damaged files, unfinished saves, short snapshots, a whole prompt "
+		"saved, beginnings' owners and prompts with pictures passed");
 	return EXIT_SUCCESS;
 }

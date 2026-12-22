@@ -25,6 +25,8 @@
 #define ALPHA_COMPRESSION_MASK 3u
 #define ALPHA_PREPROCESSING_MASK 0x30u
 #define ALPHA_LEVEL_REDUCTION 0x10u
+#define ALPHA_FILTER_SHIFT 2u
+#define ALPHA_FILTER_MASK 3u
 #define BYTE_BITS 8u
 #define RGB_BYTES 3u
 #define FIELD_BYTES 3u
@@ -121,31 +123,89 @@ static bool animation_frame(struct slice chunk, uint32_t width, uint32_t height,
 	return true;
 }
 
+enum alpha_filter { ALPHA_PLAIN, ALPHA_LEFT, ALPHA_ABOVE, ALPHA_GRADIENT };
+
+/* Undo the plane's prediction (RFC 9649, ALPH): the first row and column are predicted from their one neighbor */
+static void unfilter(uint8_t *plane, uint32_t width, uint32_t height,
+		     unsigned filter)
+{
+	for (uint32_t row = 0; filter != ALPHA_PLAIN && row < height; ++row) {
+		uint8_t *const line = plane + (size_t)row * width;
+		const uint8_t *const above = row != 0 ? line - width : NULL;
+		for (uint32_t column = 0; column < width; ++column) {
+			int estimate = 0;
+			if (column == 0) {
+				estimate = above ? above[0] : 0;
+			} else if (!above || filter == ALPHA_LEFT) {
+				estimate = line[column - 1u];
+			} else if (filter == ALPHA_ABOVE) {
+				estimate = above[column];
+			} else {
+				estimate = line[column - 1u] + above[column] -
+					   above[column - 1u];
+				estimate = estimate < 0		? 0 :
+					   estimate > UINT8_MAX ? UINT8_MAX :
+								  estimate;
+			}
+			line[column] = (uint8_t)(line[column] + estimate);
+		}
+	}
+}
+
+MUST_CHECK static result_status decode_alpha(const struct frame *frame,
+					     uint8_t **plane_out)
+{
+	const uint8_t *const alpha = frame->alpha.bytes;
+	const unsigned compression = alpha[0] & ALPHA_COMPRESSION_MASK;
+	const size_t count = (size_t)frame->width * frame->height;
+	uint8_t *plane = NULL;
+	if ((alpha[0] & ALPHA_PREPROCESSING_MASK) > ALPHA_LEVEL_REDUCTION ||
+	    compression > 1u || count == 0 ||
+	    (!compression && frame->alpha.size - 1u != count))
+		return INVALID;
+	if (compression) {
+		const result_status status =
+			image_vp8l_alpha(alpha + 1, frame->alpha.size - 1u,
+					 frame->width, frame->height, &plane);
+		if (status != STATUS_OK)
+			return status;
+	} else {
+		plane = FAULT_POINT(webp_alpha) ? NULL : malloc(count);
+		if (!plane)
+			return STATUS_OUT_OF_MEMORY;
+		memcpy(plane, alpha + 1, count);
+	}
+	unfilter(plane, frame->width, frame->height,
+		 (alpha[0] >> ALPHA_FILTER_SHIFT) & ALPHA_FILTER_MASK);
+	*plane_out = plane;
+	return STATUS_OK;
+}
+
 MUST_CHECK static result_status decode_frame(const struct frame *frame,
 					     struct image_rgb *image)
 {
-	const uint8_t *alpha = frame->alpha.bytes;
-	if (alpha) {
-		unsigned compression = alpha[0] & ALPHA_COMPRESSION_MASK;
-		if ((alpha[0] & ALPHA_PREPROCESSING_MASK) >
-			    ALPHA_LEVEL_REDUCTION ||
-		    compression > 1u)
-			return INVALID;
-		if (compression) {
-			result_status status = image_vp8l_alpha(
-				alpha + 1, frame->alpha.size - 1u, frame->width,
-				frame->height);
-			if (status != STATUS_OK)
-				return status;
-		} else if (frame->alpha.size - 1u !=
-			   (size_t)frame->width * frame->height) {
-			return INVALID;
-		}
-	}
-	struct slice payload = frame->payload;
+	const struct slice payload = frame->payload;
 	if (frame->lossless)
 		return image_vp8l_decode(payload.bytes, payload.size, image);
-	return image_vp8_decode(payload.bytes, payload.size, image);
+	uint8_t *plane = NULL;
+	result_status status =
+		frame->alpha.bytes ? decode_alpha(frame, &plane) : STATUS_OK;
+	if (status == STATUS_OK)
+		status = image_vp8_decode(payload.bytes, payload.size, image);
+	/* The caller refuses a payload whose size is not the frame's */
+	if (status == STATUS_OK && plane && image->width == frame->width &&
+	    image->height == frame->height)
+		for (size_t index = 0;
+		     index < (size_t)image->width * image->height; ++index)
+			for (unsigned channel = 0; channel < RGB_BYTES;
+			     ++channel) {
+				uint8_t *const color = image->pixels +
+						       index * RGB_BYTES +
+						       channel;
+				*color = image_blend(*color, plane[index]);
+			}
+	free(plane);
+	return status;
 }
 
 result_status image_webp_decode(const uint8_t *bytes, size_t byte_count,
@@ -218,16 +278,16 @@ result_status image_webp_decode(const uint8_t *bytes, size_t byte_count,
 		return INVALID;
 	}
 	if (animated && (image.width != width || image.height != height)) {
-		/* The first frame starts on transparent black. The RGB convention
-		 * preserves color and drops opacity, just as for PNG. At most
-		 * two 96 MiB RGB buffers coexist during this copy. */
+		/* The canvas around the first frame is transparent. At most two 96 MiB RGB buffers coexist during
+		 * this copy. */
 		uint8_t *canvas = FAULT_POINT(webp_canvas) ?
 					  NULL :
-					  calloc(canvas_pixels, RGB_BYTES);
+					  malloc(canvas_pixels * RGB_BYTES);
 		if (!canvas) {
 			image_rgb_destroy(&image);
 			return STATUS_OUT_OF_MEMORY;
 		}
+		memset(canvas, IMAGE_BACKGROUND, canvas_pixels * RGB_BYTES);
 		const size_t row_bytes = (size_t)image.width * RGB_BYTES;
 		for (size_t row = 0; row < image.height; ++row)
 			memcpy(canvas + ((frame.top + row) * width +

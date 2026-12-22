@@ -14,6 +14,7 @@
 #include "support/step_model_numbers.h"
 #include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
+#include "support/step_session_moves.h"
 #include "engine/library/prepare_checks.h"
 
 #define OVERLAP_PREFIX_CARDS 4u

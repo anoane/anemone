@@ -35,11 +35,18 @@ extern uint32_t ds41f_official_hc_rows;
 extern uint32_t ds41f_official_reference;
 extern uint32_t ds41f_tp_wire_bf16;
 extern uint32_t ds41f_attention_pool_fp4;
+extern uint32_t ds41f_index_keys_fp4;
 extern uint32_t ds41f_decode_lane;
 extern uint32_t ds41f_draft_quantized_head;
 extern uint32_t ds41f_draft_quantized_embedding;
 extern uint32_t ds41f_head_screen;
 extern uint32_t ds41f_span_core;
+extern uint32_t ds41f_core_softmax_once;
+extern uint32_t ds41f_index_scan_segments;
+#define DS41F_INDEX_SCAN_SEGMENTS_CHUNK \
+	256u /* the default: within 7 % of the fastest count at 16 to 64 rows and 54K to 1M tokens (bench) */
+#define DS41F_INDEX_SCAN_SEGMENTS_MOST \
+	8192u /* one per 16 key tiles of 1,048,576 entries: no limit any more */
 extern uint32_t ds41f_sampler_top_k_single;
 #define DS41F_DEAD_ROWS_TRIMMED \
 	2u /* --prefill_dead_halves: the sums' copies of the rows the cone reads alone too */
@@ -73,7 +80,9 @@ extern uint32_t ds41f_fitq_decode_half_activation;
 extern uint32_t ds41f_exl3_tc_group_combine;
 extern uint32_t ds41f_a4nx_decode_pointer_steps;
 extern uint32_t ds41f_fitq_prefill_row_sums;
+extern uint32_t ds41f_fitq_prefill_form;
 extern uint32_t ds41f_fitq_shared_operand_rows;
+extern uint32_t ds41f_fitq_layer_input_scales;
 extern uint32_t ds41f_tp_queries_piece;
 extern uint32_t ds41f_tp_index_span;
 extern uint32_t ds41f_tp_core_compact_halves;
@@ -94,6 +103,7 @@ extern uint32_t ds41f_tp_full_split_overlap;
 extern uint32_t ds41f_tp_chunk_core;
 extern uint32_t ds41f_tp_replicated_embedding;
 extern uint32_t ds41f_tp_images;
+extern uint32_t ds41f_image_wide_blocks;
 extern uint32_t ds41f_batch_draft_rows;
 extern uint32_t ds41f_batch_wide_head;
 extern uint32_t ds41f_batch_context_slabs;
@@ -135,7 +145,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 93u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 99u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

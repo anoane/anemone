@@ -362,6 +362,9 @@ static bool tp2_program_view_is_valid(
 		    memcmp(local->expert_table_offset,
 			   common->expert_table_offset,
 			   sizeof(local->expert_table_offset)) != 0 ||
+		    memcmp(local->layer_scales_offset,
+			   common->layer_scales_offset,
+			   sizeof(local->layer_scales_offset)) != 0 ||
 		    memcmp(local->selection_offset, common->selection_offset,
 			   sizeof(local->selection_offset)) != 0 ||
 		    memcmp(local->ring_offset, common->ring_offset,
@@ -377,6 +380,7 @@ static bool tp2_program_view_is_valid(
 			return false;
 	}
 	if (view->pool_records != canonical->pool_records ||
+	    view->key_records != canonical->key_records ||
 	    memcmp(view->pool_session_bytes, canonical->pool_session_bytes,
 		   sizeof(view->pool_session_bytes)) != 0 ||
 	    memcmp(view->key_session_bytes, canonical->key_session_bytes,

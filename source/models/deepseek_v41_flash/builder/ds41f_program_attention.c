@@ -213,7 +213,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		head_count,
 		has_index ? 1u : 0u,
 		writes_pool ? ratio : 0,
-		writes_pool ? plan->pool_records : 0u
+		writes_pool ? plan->pool_records : 0u,
+		has_index ? plan->key_records : 0u
 	};
 	const struct ds41f_attention_query_norm_description query_norm = {
 		DS41F_ARRAY(QUERY_RANK), DS41F_WEIGHTS(QUERY_NORM)->stored,
@@ -230,7 +231,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		first_head,
 		head_count,
 		has_index ? 1u : 0u,
-		0
+		0,
+		has_index ? plan->key_records : 0u
 	};
 	const uint32_t candidate_role =
 		layer == DS41F_CANDIDATE_SOURCE ?
@@ -265,7 +267,12 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		b->rows,
 		candidate_role,
 		grouped ? b->index_row_first : 0u,
-		grouped ? LINEAR_MAXIMUM_ROWS : 0u
+		grouped ? LINEAR_MAXIMUM_ROWS : 0u,
+		b->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+				b->rows >= DS41F_INDEX_CUT_LEAST_ROWS ?
+			plan->index_scan_segments :
+			0u,
+		has_index ? plan->key_records : 0u
 	};
 	/* index_share: a thin step's rows of a layer that scores every entry, two a rank */
 	const bool index_shared = has_index && b->tensor_layer != NULL &&
@@ -303,7 +310,9 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		0,
 		b->core_heads,
 		ratio != 0 ? plan->pool_records : 0u,
-		b->core_row_first
+		b->core_row_first,
+		/* a chunk's core; a slab's and a thin step's keep the fewer launches */
+		plan->core_softmax_once && b->rows >= DS41F_SPAN_ROWS ? 1u : 0u
 	};
 	struct linear_trunk_bfloat16_description groups = {
 		.values = DS41F_ARRAY(ATTENTION_OUTPUT),

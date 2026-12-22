@@ -27,6 +27,7 @@
 #include "engine/library/kernel_mma_common.cuh"
 
 #include "ds41f_index_scan_records.h"
+#include "models/deepseek_v41_flash/attention/ds41f_attention_fp4.cuh"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "engine/program/step_records.h"
 
@@ -265,12 +266,63 @@ __device__ static __forceinline__ void index_copies_wait(void)
 	asm volatile("cp.async.wait_group %0;\n" ::"n"(pending) : "memory");
 }
 
+/* 16-byte load `load` of an FP16 key as the key's record holds it: the word of its 8 codes and its scale's byte. */
+struct index_key_codes {
+	uint32_t codes, scale;
+};
+
+__device__ static __forceinline__ struct index_key_codes
+index_record_codes(const unsigned char *key, uint32_t load)
+{
+	return { ((const uint32_t *)key)[load],
+		 key[DS41F_KEY_FP4_CODES_BYTES + load % KEY_LOADS] };
+}
+
+/* Thread i's load of a tile of records: the FP16 tile's load i. */
+__device__ static __forceinline__ struct index_key_codes
+index_tile_codes(const unsigned char *keys, uint32_t tile)
+{
+	return index_record_codes(
+		keys + ((size_t)tile * KEYS_PER_TILE +
+			threadIdx.x / (LANES_PER_LANE_GROUP * KEY_LOADS)) *
+				DS41F_KEY_FP4_BYTES,
+		threadIdx.x % (LANES_PER_LANE_GROUP * KEY_LOADS));
+}
+
+/* Where a lane's keys lie from a session's tiles on: its run of key lane_group, or that key's record. */
+template <bool records>
+__device__ static __forceinline__ uint32_t
+index_lane_offset(uint32_t lane_group, uint32_t lane_place)
+{
+	return records ? lane_group * DS41F_KEY_FP4_BYTES :
+			 lane_group * DS41F_KEY_BYTES + lane_place * RUN_BYTES;
+}
+
+/* The lane's 64 bytes of a tile's key from its record, keys the session's tiles and the lane's offset. */
+__device__ static __forceinline__ void
+index_lane_records(const unsigned char *keys, uint32_t tile,
+		   uint32_t lane_place, uint4 key_loads[KEY_LOADS])
+{
+	const unsigned char *const key =
+		keys + (size_t)tile * KEYS_PER_TILE * DS41F_KEY_FP4_BYTES;
+#pragma unroll
+	for (uint32_t load = 0; load < KEY_LOADS; load++) {
+		const struct index_key_codes own =
+			index_record_codes(key, lane_place * KEY_LOADS + load);
+		key_loads[load] = fp4_key_halves(own.codes, own.scale);
+	}
+}
+
 /* Without candidates (ds41f_index_scan_records.h): the block's warps are GROUP_ROWS rows, launch row
  * blockIdx.x GROUP_ROWS + warp, stepping together through one segment of the tiles of the group's longest row. When
  * the group's rows are one session's, each tile goes once into shared memory (two buffers, the next tile's copy in
  * flight while the present one is used) and serves all of them: a block reads a key once for four rows, not once a
  * row, from L2. Else each warp reads its own row's keys. A row's scores are index_scan_entry's a row: the same
- * instructions on the same operands, the same store, no tile from ceil(e / 8) on written. */
+ * instructions on the same operands, the same store, no tile from ceil(e / 8) on written.
+ * With records each thread turns one 16-byte load of the shared tile into FP16 for all four rows, the next tile's codes
+ * loading while the present one is used; the barrier behind that also keeps the last tile's readers, done before it,
+ * apart from the next one's writers. */
+template <bool records>
 __device__ static __forceinline__ void
 index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 		 unsigned char *arena, uint4 *stage)
@@ -324,6 +376,7 @@ index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 	float weights[LANE_HEADS] = {};
 	uint32_t *score_pairs = NULL;
 	const unsigned char *own_keys = NULL;
+	struct index_key_codes held = {}; /* of the next tile */
 	if (row != NULL) {
 		index_lane_queries(
 			(const uint4 *)(arena + arguments.queries_offset) +
@@ -337,8 +390,7 @@ index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 		own_keys = arena + arguments.keys_offset +
 			   (uint64_t)row->session_slot *
 				   arguments.keys_session_stride +
-			   lane_group * DS41F_KEY_BYTES +
-			   lane_place * RUN_BYTES;
+			   index_lane_offset<records>(lane_group, lane_place);
 		score_pairs = (uint32_t *)(arena + arguments.scores_offset +
 					   (size_t)launch_row *
 						   arguments.entry_capacity *
@@ -349,7 +401,9 @@ index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 		(uint64_t)slot * arguments.keys_session_stride;
 	const uint32_t stage_address =
 		(uint32_t)__cvta_generic_to_shared(stage);
-	if (is_shared) {
+	if (is_shared && records) {
+		held = index_tile_codes(session_tiles, first_tile);
+	} else if (is_shared) {
 		index_tile_copy(stage_address,
 				session_tiles +
 					(size_t)first_tile * DS41F_TILE_BYTES);
@@ -357,7 +411,16 @@ index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 	}
 	for (uint32_t tile = first_tile; tile < end_tile; tile++) {
 		const uint32_t buffer = (tile - first_tile) % KEY_BUFFERS;
-		if (is_shared) {
+		if (is_shared && records) {
+			const struct index_key_codes present = held;
+			if (tile + 1u < end_tile)
+				held = index_tile_codes(session_tiles,
+							tile + 1u);
+			stage[buffer * TILE_LOADS +
+			      index_tile_slot(threadIdx.x)] =
+				fp4_key_halves(present.codes, present.scale);
+			__syncthreads(); /* the present tile's bytes, all of them */
+		} else if (is_shared) {
 			if (tile + 1u < end_tile) {
 				index_tile_copy(
 					stage_address + (buffer ^
@@ -383,10 +446,15 @@ index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 							DS41F_TILE_BYTES);
 			uint4 key_loads[KEY_LOADS];
 			float dots[HEAD_TILES][ELEMENTS_PER_LANE] = { { 0.0f } };
+			if (records && !is_shared)
+				index_lane_records(own_keys, tile, lane_place,
+						   key_loads);
 #pragma unroll
-			for (uint32_t load = 0; load < KEY_LOADS; load++) {
+			for (uint32_t load = 0;
+			     (!records || is_shared) && load < KEY_LOADS;
+			     load++) {
 				key_loads[load] =
-					is_shared ?
+					records || is_shared ?
 						stage[buffer * TILE_LOADS +
 						      index_tile_slot(run_first +
 								      load)] :
@@ -398,7 +466,7 @@ index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 			index_tile_store(score_pairs, dots, weights, entry,
 					 entry, extent, lane_group);
 		}
-		if (is_shared) {
+		if (is_shared && !records) {
 			__syncthreads(); /* every warp done with the buffer the next copy overwrites */
 		}
 	}
@@ -407,13 +475,14 @@ index_scan_group(const struct ds41f_index_scan_arguments_record &arguments,
 /* With candidates: grid (rows, segments), a block a row, warp w its tiles w, w + 4, ..; 128 threads, 8,192 bytes of
  * dynamic shared memory: the row's queries. Without: grid (ceil(rows / GROUP_ROWS), segments), index_scan_group, the
  * shared memory two key-tile buffers. */
-extern "C" __global__ void
-index_scan_entry(struct ds41f_index_scan_arguments_record arguments,
-		 unsigned char *arena)
+template <bool records>
+__device__ static __forceinline__ void
+index_scan_rows(struct ds41f_index_scan_arguments_record arguments,
+		unsigned char *arena)
 {
 	extern __shared__ uint4 queries[];
 	if (arguments.candidates_offset == DS41F_INDEX_NO_CANDIDATES) {
-		index_scan_group(arguments, arena, queries);
+		index_scan_group<records>(arguments, arena, queries);
 		return;
 	}
 	const uint32_t warp = threadIdx.x / THREADS_PER_WARP,
@@ -462,7 +531,7 @@ index_scan_entry(struct ds41f_index_scan_arguments_record arguments,
 	const unsigned char *const keys =
 		arena + arguments.keys_offset +
 		(uint64_t)row->session_slot * arguments.keys_session_stride +
-		lane_group * DS41F_KEY_BYTES + lane_place * RUN_BYTES;
+		index_lane_offset<records>(lane_group, lane_place);
 	uint32_t *const score_pairs =
 		(uint32_t *)(arena + arguments.scores_offset +
 			     (size_t)blockIdx.x * arguments.entry_capacity *
@@ -483,8 +552,11 @@ index_scan_entry(struct ds41f_index_scan_arguments_record arguments,
 					(size_t)key_tile * DS41F_TILE_BYTES);
 		uint4 key_loads[KEY_LOADS];
 		float dots[HEAD_TILES][ELEMENTS_PER_LANE] = { { 0.0f } };
+		if (records)
+			index_lane_records(keys, key_tile, lane_place,
+					   key_loads);
 #pragma unroll
-		for (uint32_t load = 0; load < KEY_LOADS; load++) {
+		for (uint32_t load = 0; !records && load < KEY_LOADS; load++) {
 			key_loads[load] = run[load];
 		}
 		index_tile_dots(key_loads, lane_queries, dots);
@@ -495,6 +567,21 @@ index_scan_entry(struct ds41f_index_scan_arguments_record arguments,
 					 lane_place * COLUMNS_PER_LANE,
 				 extent, lane_group);
 	}
+}
+
+extern "C" __global__ void
+index_scan_entry(struct ds41f_index_scan_arguments_record arguments,
+		 unsigned char *arena)
+{
+	index_scan_rows<false>(arguments, arena);
+}
+
+/* --index_keys_fp4's: the keys as FP4 records (ds41f_index_scan_records.h). */
+extern "C" __global__ void
+index_scan_records_entry(struct ds41f_index_scan_arguments_record arguments,
+			 unsigned char *arena)
+{
+	index_scan_rows<true>(arguments, arena);
 }
 
 /* ---- the selection ---- */

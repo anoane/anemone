@@ -209,9 +209,11 @@ attention_window(struct ds41f_attention_prepare_arguments arguments,
     state_window(arguments, arena, blockIdx.x);
 }
 
-extern "C" __global__ void
-attention_queries_entry(struct ds41f_attention_queries_arguments arguments,
-			unsigned char *arena)
+/* The queries (ds41f_attention_state_records.h); with rounds, the index queries as the reference rounds them. */
+template <bool rounds>
+__device__ static __forceinline__ void
+state_queries(struct ds41f_attention_queries_arguments arguments,
+	      unsigned char *arena)
 {
     const size_t row = blockIdx.y;
     const uint32_t head = blockIdx.x, pair = threadIdx.x;
@@ -269,10 +271,27 @@ attention_queries_entry(struct ds41f_attention_queries_arguments arguments,
 					 arguments.rotation_use,
 					 pair - INDEX_FIRST_ROTATED_PAIR);
 	    }
+	    if constexpr (rounds)
+		    value = fp4_pair(value, DS41F_FP4_E8M0_LANES, false);
 	    ((uint32_t *)(arena + arguments.index_queries_offset) +
 	     row * DS41F_INDEX_QUERIES_ROW_BYTES / sizeof(uint32_t))[word] =
 		    state_half_pair(value);
     }
+}
+
+extern "C" __global__ void
+attention_queries_entry(struct ds41f_attention_queries_arguments arguments,
+			unsigned char *arena)
+{
+	state_queries<false>(arguments, arena);
+}
+
+/* --index_keys_fp4's: beside keys of FP4 records. */
+extern "C" __global__ void attention_queries_rounded_entry(
+	struct ds41f_attention_queries_arguments arguments,
+	unsigned char *arena)
+{
+	state_queries<true>(arguments, arena);
 }
 
 /* One dim pooled from positions p - 1 and p, rounded to bfloat16. */
@@ -479,9 +498,10 @@ extern "C" __global__ void attention_compressor_records_entry(
 	state_compressor<true>(arguments, arena);
 }
 
-extern "C" __global__ void
-attention_key_entry(struct ds41f_attention_key_arguments arguments,
-		    unsigned char *arena)
+/* The index key (ds41f_attention_state_records.h); with records, as its FP4 record. */
+template <bool records>
+__device__ static __forceinline__ void
+state_key(struct ds41f_attention_key_arguments arguments, unsigned char *arena)
 {
 	const struct step_row_record *own = state_writer(
 		arena, arguments.step_offset, arguments.session_capacity,
@@ -505,10 +525,42 @@ attention_key_entry(struct ds41f_attention_key_arguments arguments,
 					     DS41F_ATTENTION_ROTATION_GROUP_START,
 				     pair - INDEX_FIRST_ROTATED_PAIR);
 	}
-        uint32_t *key = (uint32_t *)(arena + arguments.keys_offset + own->session_slot *
-                                                                         arguments.keys_session_stride) +
-                        (size_t)(position / arguments.ratio) * INDEX_PAIRS;
-        key[dim % HALF_STEP_DIMS / PAIR * KEY_RUN_WORDS + dim / STEP_DIMS * PAIR + dim % STEP_DIMS / HALF_STEP_DIMS] =
-            state_half_pair(value);
+	const uint32_t place = dim % HALF_STEP_DIMS / PAIR * KEY_RUN_WORDS +
+			       dim / STEP_DIMS * PAIR +
+			       dim % STEP_DIMS / HALF_STEP_DIMS;
+	if constexpr (records) { /* the pair's byte of codes; the group's first lane its scale */
+		unsigned char *const key =
+			arena + arguments.keys_offset +
+			own->session_slot * arguments.keys_session_stride +
+			(size_t)(position / arguments.ratio) *
+				DS41F_KEY_FP4_BYTES;
+		uint32_t scale;
+		key[place] = (unsigned char)fp4_key_codes(value, &scale);
+		if (pair % DS41F_FP4_E8M0_LANES == 0)
+			key[DS41F_KEY_FP4_CODES_BYTES +
+			    pair / DS41F_FP4_E8M0_LANES] = (unsigned char)scale;
+	} else {
+		uint32_t *key =
+			(uint32_t *)(arena + arguments.keys_offset +
+				     own->session_slot *
+					     arguments.keys_session_stride) +
+			(size_t)(position / arguments.ratio) * INDEX_PAIRS;
+		key[place] = state_half_pair(value);
+	}
     }
+}
+
+extern "C" __global__ void
+attention_key_entry(struct ds41f_attention_key_arguments arguments,
+		    unsigned char *arena)
+{
+	state_key<false>(arguments, arena);
+}
+
+/* --index_keys_fp4's: the keys as FP4 records. */
+extern "C" __global__ void
+attention_key_records_entry(struct ds41f_attention_key_arguments arguments,
+			    unsigned char *arena)
+{
+	state_key<true>(arguments, arena);
 }

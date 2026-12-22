@@ -162,18 +162,37 @@ tc_combine_counts(const struct tc_workspace &w, uint32_t inner)
 			    TC_COMBINE_COUNT_SLICE * w.pairs * (int64_t)inner);
 }
 
-/* An EXL3 matrix at `offset`: its trellis, then FP16 suh[input], svh[output]. */
+/* An EXL3 matrix at `offset`: its trellis, then FP16 suh[input] and svh[output] (suh_last: tc_moe_suh_place). */
 __device__ __forceinline__ uint64_t tc_trellis_bytes(uint64_t input, uint64_t output, uint32_t bits_x2)
 {
 	return input * output * bits_x2 / TC_BITS_X2_A_BYTE;
 }
-__device__ __forceinline__ uint64_t tc_suh_offset(uint64_t matrix, uint64_t input, uint64_t output, uint32_t bits_x2)
+__device__ __forceinline__ uint64_t tc_suh_offset(uint64_t matrix,
+						  uint64_t input,
+						  uint64_t output,
+						  uint32_t bits_x2,
+						  uint32_t suh_last)
 {
-	return matrix + tc_trellis_bytes(input, output, bits_x2);
+	return matrix + tc_trellis_bytes(input, output, bits_x2) +
+	       tc_moe_suh_place(suh_last, output);
 }
-__device__ __forceinline__ uint64_t tc_svh_offset(uint64_t matrix, uint64_t input, uint64_t output, uint32_t bits_x2)
+__device__ __forceinline__ uint64_t tc_svh_offset(uint64_t matrix,
+						  uint64_t input,
+						  uint64_t output,
+						  uint32_t bits_x2,
+						  uint32_t suh_last)
 {
-	return tc_suh_offset(matrix, input, output, bits_x2) + input * sizeof(__half);
+	return matrix + tc_trellis_bytes(input, output, bits_x2) +
+	       tc_moe_svh_place(suh_last, input, output);
+}
+/* A routed gate or up matrix's suh, the matrix `width` wide: the layer's one, or its own */
+__device__ __forceinline__ uint64_t tc_gate_up_suh(
+	const struct exl3_tc_record &record, uint64_t matrix, uint32_t width)
+{
+	return record.gate_up_suh_offset != 0u ?
+		       record.gate_up_suh_offset :
+		       tc_suh_offset(matrix, TC_MOE_HIDDEN, width,
+				     record.bits_x2, record.suh_last);
 }
 
 /* research (31/32, 13 Dec 2026): a prefetch block (`block` among the blocks after a kernel's own) puts its
@@ -410,7 +429,8 @@ __device__ __forceinline__ void tc_operands(const struct exl3_tc_record &record,
 			by_pair->svh_offset = tc_svh_offset(
 				job.down_offset,
 				tc_job_width<mixed>(record, job), TC_MOE_HIDDEN,
-				tc_down_bits_x2<down_bits_x2>(record));
+				tc_down_bits_x2<down_bits_x2>(record),
+				record.suh_last);
 			by_pair->route_weight = job.route_weight[row];
 			by_pair->is_routed = 1u;
 		}
@@ -445,10 +465,11 @@ __device__ __forceinline__ void tc_operands(const struct exl3_tc_record &record,
 		static_assert(!mixed, "shared operand rows: the base forms");
 		if (jobs[0].row_count == 0u)
 			return; /* no routed pair */
-		const __half *const suh = (const __half *)(arena + tc_suh_offset(jobs[0].gate_offset,
-										   TC_MOE_HIDDEN,
-										   record.intermediate,
-										   record.bits_x2));
+		const __half *const suh =
+			(const __half *)(arena +
+					 tc_gate_up_suh(record,
+							jobs[0].gate_offset,
+							record.intermediate));
 		if constexpr (spread) { /* TC_MOE_SPREAD_PARTS CTAs a row, the row's in block order */
 			const int row = (int)((blockIdx.x - 1) /
 					      TC_MOE_SPREAD_PARTS),
@@ -501,16 +522,19 @@ __device__ __forceinline__ void tc_operands(const struct exl3_tc_record &record,
 			const int projection = (int)(work & 1);
 			const uint32_t pair = job.pair_index[row];
 			const uint64_t matrix = projection == 0 ? job.gate_offset : job.up_offset;
-			tc_moe_operand_row<scale_k, split, form, down_bits_x2, order, shared_rows>(
-				(const __nv_bfloat16 *)(arena + record.hidden_offset) +
+			tc_moe_operand_row<scale_k, split, form, down_bits_x2,
+					   order, shared_rows>(
+				(const __nv_bfloat16 *)(arena +
+							record.hidden_offset) +
 					(uint64_t)(pair / PAIRS_PER_ROW) *
 						TC_MOE_HIDDEN,
 				(const __half *)(arena +
-						 tc_suh_offset(matrix, TC_MOE_HIDDEN,
-							       tc_job_width<mixed>(
-								       record, job),
-							       record.bits_x2)),
-				pair, projection, w.gate_up_halves, w.gate_up_unscale);
+						 tc_gate_up_suh(
+							 record, matrix,
+							 tc_job_width<mixed>(
+								 record, job))),
+				pair, projection, w.gate_up_halves,
+				w.gate_up_unscale);
 		}
 	}
 }
@@ -741,25 +765,22 @@ tc_fused_activate(const struct exl3_tc_record &record, unsigned char *arena,
 		      slice_stride = w.pairs * inner;
 	const int row_blocks = (int)(inner / TC_MOE_TRANSFORM);
 	const uint32_t width = tc_job_width<false>(record, job);
-	const __half *const gate_svh =
-		(const __half *)(arena + tc_svh_offset(job.gate_offset,
-						       TC_MOE_HIDDEN, width,
-						       record.bits_x2));
-	const __half *const up_svh =
-		(const __half *)(arena + tc_svh_offset(job.up_offset,
-						       TC_MOE_HIDDEN, width,
-						       record.bits_x2));
-	const __half *const down_suh =
-		(const __half *)(arena +
-				 tc_suh_offset(job.down_offset, width,
-					       TC_MOE_HIDDEN,
-					       tc_down_bits_x2<0>(record)));
+	/* FITQ's matrices alone, in a card's order (exl3_storage.h): the row scales, svh, then the down's suh */
 	const float *const gate_rows =
 		tc_moe_fitq_row_scales(arena + job.gate_offset, TC_MOE_HIDDEN,
 				       width, (int)record.bits_x2);
 	const float *const up_rows =
 		tc_moe_fitq_row_scales(arena + job.up_offset, TC_MOE_HIDDEN,
 				       width, (int)record.bits_x2);
+	const __half *const gate_svh = (const __half *)(gate_rows + width);
+	const __half *const up_svh = (const __half *)(up_rows + width);
+	const __half *const down_suh =
+		(const __half *)(tc_moe_fitq_row_scales(
+					 arena + job.down_offset, width,
+					 TC_MOE_HIDDEN,
+					 (int)tc_down_bits_x2<0>(record)) +
+				 TC_MOE_HIDDEN) +
+		TC_MOE_HIDDEN;
 	const double limit = (double)record.activation_limit;
 	float *const rounded_values =
 		w.gate + TC_FUSED_ROUNDED_SLICE * slice_stride;
@@ -2241,20 +2262,23 @@ __device__ __forceinline__ void tc_activate(const struct exl3_tc_record &record,
 				     sync_threads, fp32, halves>(
 			job.pair_index[row], inner, w.gate, w.up,
 			w.pairs * inner,
-			(const __half *)(arena + tc_svh_offset(job.gate_offset,
-							       TC_MOE_HIDDEN,
-							       width,
-							       record.bits_x2)),
-			(const __half *)(arena + tc_svh_offset(job.up_offset,
-							       TC_MOE_HIDDEN,
-							       width,
-							       record.bits_x2)),
+			(const __half *)(arena +
+					 tc_svh_offset(job.gate_offset,
+						       TC_MOE_HIDDEN, width,
+						       record.bits_x2,
+						       record.suh_last)),
+			(const __half *)(arena +
+					 tc_svh_offset(job.up_offset,
+						       TC_MOE_HIDDEN, width,
+						       record.bits_x2,
+						       record.suh_last)),
 			(const __half *)(arena +
 					 tc_suh_offset(
 						 job.down_offset, width,
 						 TC_MOE_HIDDEN,
 						 tc_down_bits_x2<down_bits_x2>(
-							 record))),
+							 record),
+						 record.suh_last)),
 			w.down_halves, w.down_unscale, down_slices,
 			(double)record.activation_limit, width, steps,
 			integer_sums ?
@@ -2664,7 +2688,7 @@ EXL3_A4NX_WIDTHS(EXL3_TC_WIDTH, TC_FULL_SPLIT_ACTIVATE, EXL3_TC_FORM_I8X2,
 /* ---- combine: one (row, 128 outputs) a block, a warp a route (slot), the routes' FMAs in slot order ----
  * integer (research L5, EXL3_TC_LEAN_INTEGER_DOWN, the _x entries): a route's int64 down sums finished in FP64
  * (tc_moe_route_integer_values: the pair's step, the slices' down_unscale[pair * slices], and the down matrix's row
- * scales right after its svh) instead of the slice partials; round_once (research P4f, _s2f): the slice sum rounded
+ * scales right before its svh) instead of the slice partials; round_once (research P4f, _s2f): the slice sum rounded
  * once to FP32 (tc_moe_route_value) */
 template <int slices, bool integer = false, bool bf16_partials = false,
 	  bool round_once = false>
@@ -2724,10 +2748,11 @@ __device__ __forceinline__ void tc_combine(const struct exl3_tc_record &record,
 			if constexpr (integer)
 				tc_moe_route_integer_values(
 					sums, step,
-					(const float *)(arena +
-							entry.svh_offset +
-							TC_MOE_HIDDEN *
-								sizeof(__half)),
+					tc_moe_fitq_row_scales_before(
+						(const __half
+							 *)(arena +
+							    entry.svh_offset),
+						TC_MOE_HIDDEN),
 					first_column,
 					(const __half *)(arena +
 							 entry.svh_offset),
@@ -2881,10 +2906,11 @@ tc_combine_groups(const struct exl3_tc_record &record, unsigned char *arena)
 					(double)step,
 					1.0 / EXL3_FITQ_CENTRE_DENOMINATOR);
 				const float *row_scales =
-					(const float *)(arena +
-							entry.svh_offset +
-							TC_MOE_HIDDEN *
-								sizeof(__half)) +
+					tc_moe_fitq_row_scales_before(
+						(const __half
+							 *)(arena +
+							    entry.svh_offset),
+						TC_MOE_HIDDEN) +
 					first_column +
 					member * TC_COMBINE_THREAD_VALUES;
 #pragma unroll

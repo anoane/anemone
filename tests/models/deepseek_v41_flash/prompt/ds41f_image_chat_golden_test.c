@@ -155,7 +155,7 @@ static void compare_case(const struct text_tokenizer *tokenizer,
 		rendered == STATUS_OK &&
 		chat_images_prepare(messages, messages_bytes, sources,
 				    image_sources(&trusted, sources), false,
-				    &ds41f_image_processor, &images,
+				    &ds41f_image_processor, 0, &images,
 				    &refusal) == 0;
 	expect(prepared,
 	       "official image conversations render, decode and preprocess");

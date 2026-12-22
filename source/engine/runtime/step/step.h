@@ -331,27 +331,53 @@ MUST_CHECK result_status step_round_take_for_session(
 uint32_t step_draft_positions(const struct step_driver *driver);
 
 /* Snapshots of a session (model_program.h's session ranges), for the front end to keep and give back: the bytes of
- * the first token_count tokens, each identity once in identity order. A save writes them through write in pieces, a
- * load reads them through read into every range of each identity; the slot then holds token_ids as its committed
- * tokens (a failed load: none). The function gets each piece once, with its place among the bytes, in any order and
- * from several threads at once; one that answers false fails the call with STATUS_INPUT_OUTPUT_ERROR.
+ * the first token_count tokens, each identity once in identity order. A save writes them through move in pieces, a
+ * load reads them through it into every range of each identity; the slot then holds token_ids as its committed
+ * tokens (a load that did not end well: none). The function gets each piece once, with its place among the bytes, in
+ * any order and from several threads at once, a load's in calls of at most a MiB; then, once all of them are through,
+ * one call of no bytes at the end. One that answers false fails the move with STATUS_INPUT_OUTPUT_ERROR.
+ *   - begin takes the slot, which no step may touch until the end, and starts the move's threads: they alone call the
+ *     function (with no thread to be had, the advance does). Then advance waits at most stay_ns for the next pieces,
+ *     a part of the move's block, and copies them between the threads and the cards: STATUS_BUSY_VALUE when more
+ *     are to come, and steps of other sessions may go meanwhile; is_ready says whether the next advance has something
+ *     to do.
+ *     STATUS_OK: every byte is through. end gives the move's memory back, whatever became of it.
+ *   - A move without a byte moved in limit_ns fails as one whose function answered false. The function may then still
+ *     be in a call that does not return: the move keeps its threads, its block and the context until they are back.
+ *     The last of them calls context_free with the context after the end, so that may wait for a disk too, which
+ *     counts as a call that does not return (without a thread the end calls it). At most STEP_MOVES_HUNG_MOST moves
+ *     are kept so: a begin beyond that is STATUS_BUSY_VALUE at once, and the context the caller's still, as at every
+ *     begin that fails.
  * A NULL argument, a slot beyond the capacity, a count beyond the context or above what a saved slot holds, and a
- * step in flight are STATUS_INVALID_ARGUMENT; a card's error fails the driver as a step's does. */
+ * step in flight at a begin or an advance are STATUS_INVALID_ARGUMENT; a card's error fails the driver as a step's
+ * does. All for the submitter's thread. */
 typedef bool (*step_bytes_function)(void *context, uint64_t byte_offset,
 				    unsigned char *bytes, uint64_t byte_count);
+#define STEP_MOVES_HUNG_MOST 2u
+struct step_move;
+struct step_move_request {
+	step_bytes_function move;
+	void *context;
+	void (*context_free)(void *context); /* NULL: the caller's */
+	const uint32_t *token_ids; /* a load's, until its end */
+	uint64_t limit_ns;
+	uint32_t session_slot, token_count;
+	bool is_load;
+};
 uint64_t step_session_bytes(const struct step_driver *driver,
 			    uint32_t token_count);
-MUST_CHECK result_status step_session_save(struct step_driver *driver,
-					   uint32_t session_slot,
-					   uint32_t token_count,
-					   step_bytes_function write,
-					   void *context);
-MUST_CHECK result_status step_session_load(struct step_driver *driver,
-					   uint32_t session_slot,
-					   const uint32_t *token_ids,
-					   uint32_t token_count,
-					   step_bytes_function read,
-					   void *context);
+/* The block of the next move page-locked now, tens of milliseconds, and not at its begin: before the driver's first
+ * step, for a front end that will move sessions. */
+MUST_CHECK result_status step_session_moves_ready(struct step_driver *driver);
+MUST_CHECK result_status
+step_session_move_begin(struct step_driver *driver,
+			const struct step_move_request *request,
+			struct step_move **move_out);
+bool step_session_move_is_ready(struct step_move *move);
+MUST_CHECK result_status step_session_move_advance(struct step_driver *driver,
+						   struct step_move *move,
+						   uint64_t stay_ns);
+void step_session_move_end(struct step_driver *driver, struct step_move *move);
 /* Reads byte_count bytes of a card's arena from offset into bytes_out (host memory), in pieces through the session
  * block, for the submitter's thread with no step in flight (a pipeline's: every submitted step finished): what a
  * landed step left there, such as the head's logits (anemone capture). A NULL argument, a card the programs do not
@@ -445,13 +471,14 @@ MUST_CHECK result_status step_pool_attach(struct step_driver *driver,
 					  const uint64_t *granule_bytes_of_card,
 					  const uint64_t *budget_bytes_of_card,
 					  uint32_t ahead_tokens);
-/* The pool's host copy (H1, the live host-RAM pool, step 1): every slot's growing ranges whole in page-locked host
- * memory (a card's block of session_capacity slots), downloaded behind the steps every flush_tokens tokens of a slot,
- * the tail left to its page-out. After the attach, before the first step. INVALID_ARGUMENT without a pool or with 0. */
+/* The pool's host copy (H1, the live host-RAM pool, step 1): every slot's growing ranges whole, each identity once, in
+ * one page-locked block of session_capacity slots, downloaded behind the steps from one card an identity every
+ * flush_tokens tokens of a slot, the tail left to its page-out. After the attach, before the first step.
+ * INVALID_ARGUMENT without a pool or with 0. */
 MUST_CHECK result_status step_pool_host_attach(struct step_driver *driver,
 					       uint32_t flush_tokens);
 #define STEP_POOL_HOST_FLUSH_TOKENS \
-	1024u /* --session_host_copy's tokens a download: about 3 MiB a card, once in some 170 decode rounds */
+	1024u /* --session_host_copy's tokens a download: about 3 MiB in all, once in some 170 decode rounds */
 /* A slot whose ranges were written by other than its steps (a load, a clone, a page-in): the copy holds none of it. */
 void step_pool_host_reset(struct step_driver *driver, uint32_t session_slot);
 /* The bytes the host copy downloaded so far (0 without one). Any thread. */
@@ -479,21 +506,20 @@ MUST_CHECK result_status step_pool_grow(struct step_driver *driver,
 MUST_CHECK result_status step_pool_trim(struct step_driver *driver,
 					uint32_t session_slot,
 					uint32_t token_count);
-/* A running session out of the elastic pool and back into its slot, with no step in flight. Out: what the slot holds
- * for its token_count tokens in the ranges that grow (each identity once) goes through move, *held_tokens says how far
- * that reached, and the holds go back to the pool. In: the slot holds for token_count tokens again and *held_tokens,
- * as the way out left it, says how much comes back, the same bytes in every range of each identity; what the slot
- * holds past that no step had written. (A step grows its slot for its own rows, so the last token may not be held yet.)
- * Everything else of the session stays in its slot on the cards and in the driver, so its next step is the one it
- * would have taken: the same bits. A failed move is STATUS_INPUT_OUTPUT_ERROR; a slot it was to take out keeps its
- * tokens and their holds. With the pool's host copy (step_pool_host_attach) the growing ranges go to the copy and come
- * back from it instead, move unused. */
-MUST_CHECK result_status step_session_page(struct step_driver *driver,
-					   uint32_t session_slot,
-					   uint32_t token_count,
-					   uint32_t *held_tokens, bool is_out,
-					   step_bytes_function move,
-					   void *context);
+/* A running session out of the elastic pool and back into its slot (the request's is_load), the whole move in this
+ * call, with no step in flight. Out: what the slot holds for its token_count tokens in the ranges that grow (each
+ * identity once) goes through move, *held_tokens says how far that reached, and the holds go back to the pool. In: the
+ * slot holds for token_count tokens again and *held_tokens, as the way out left it, says how much comes back, the same
+ * bytes in every range of each identity; what the slot holds past that no step had written. (A step grows its slot for
+ * its own rows, so the last token may not be held yet.) Everything else of the session stays in its slot on the cards
+ * and in the driver, so its next step is the one it would have taken: the same bits. A failed move is
+ * STATUS_INPUT_OUTPUT_ERROR; a slot it was to take out keeps its tokens and their holds. With the pool's host copy
+ * (step_pool_host_attach) the growing ranges go to the copy and come back from it instead, move unused.
+ * *moved_bytes_out: what went through move, 0 of a move that failed. The context is context_free's from this call on,
+ * whatever it answers. */
+MUST_CHECK result_status step_session_page(
+	struct step_driver *driver, const struct step_move_request *request,
+	uint32_t *held_tokens, uint64_t *moved_bytes_out);
 /* The tokens session_slot's growing ranges hold now, the reach ahead included; 0 without a pool. */
 uint32_t step_pool_held(const struct step_driver *driver,
 			uint32_t session_slot);
@@ -515,8 +541,22 @@ MUST_CHECK result_status step_checkpoint_save(struct step_driver *driver,
 MUST_CHECK result_status step_checkpoint_restore(struct step_driver *driver,
 						 uint32_t session_slot,
 						 uint32_t boundary);
+/* A pipeline with a worker a card saves a checkpoint without running empty: step_checkpoint_ride names a session and a
+ * boundary for the next step submitted, which holds the session's row at boundary or a later one. Each card copies its
+ * windows behind its last task of that step: every older step has run its part there, and the caller submits no row of
+ * the session behind it until it has finished; step_finish then finds the copies done. At most STEP_CHECKPOINTS_RIDING
+ * a step; the submit takes them, refused or not. _rides: whether this driver can (else step_checkpoint_save, with no
+ * step in flight). A driver that cannot, an invalid slot, a boundary off the pooled granule or one too many is
+ * INVALID_ARGUMENT, as is the submit of a step that holds no such row of the session or front rows alone. */
+#define STEP_CHECKPOINTS_RIDING 8u
+bool step_checkpoint_rides(const struct step_driver *driver);
+MUST_CHECK result_status step_checkpoint_ride(struct step_driver *driver,
+					      uint32_t session_slot,
+					      uint32_t boundary);
 /* The rows at a prompt's end its programs run whole while front steps carry the others (model_program.h); 0: none. */
 uint32_t step_cone_rows(const struct step_driver *driver);
+/* The order its programs' CMP sums take: CMP_ORDER_REFERENCE gives a row the same bits at any row count. */
+enum cmp_order_code step_cmp_order(const struct step_driver *driver);
 /* The rows of its largest wide program (model_program.h): a front step of exactly that many runs it; 0: none. */
 uint32_t step_wide_rows(const struct step_driver *driver);
 /* The rows of its largest program of kind (wide, full or explicit batch) of at most most_rows; 0: none. A front step of

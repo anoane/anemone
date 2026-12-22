@@ -56,6 +56,15 @@ cells) on CMP and PRO. All 1,432 captured passes, comprising 14,853,476,352 BF16
 normal final outputs match bit for bit. The shared digest of all 263 tower/projector parameters is recorded in
 the manifest. These captures qualify those complete inputs; they are separate from the synthetic fixtures.
 
+On 22 December 2026 the whole tower's output was compared with PyTorch's for square grids too, from the original
+1214 weights (`ds41f_vision_card_test --original`). On a CMP it equals PyTorch's on that card bit for bit at 39x39,
+80x80 and 93x93, from the wide kernels (`--image_wide_blocks=1`, the default) and the narrow ones alike. On the PRO it
+equals PyTorch's there at 39x39; at 80x80 58 of 3,732,480 values differ (relative RMS 4.8e-6) and at 93x93 the
+relative RMS is 0.027, where PyTorch's output on a CMP and on the PRO are 0.047 apart. The cause is open, and
+v0.0.16-beta has the same difference: the narrow kernels are its own and give the same values. Every layout the engine
+plans puts the tower on a CMP: card 0 on PP5, the CMP with the most room on a TP4 split of a map. Only a
+`--layout` file with `vision: card 4` puts it on the PRO.
+
 GEMM boundaries and RoPE corrections are committed as numeric data. Build tools validate their names, ranges
 and counts, then emit only numeric declarations under `build/`. Policy control and descriptors remain
 hand-written C; generated code is absent from the source tree. Regenerate and requalify the data after changing

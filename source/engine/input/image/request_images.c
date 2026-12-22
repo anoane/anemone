@@ -39,9 +39,9 @@ static uint32_t image_refuse(struct image_refusal *refusal, const char *code,
 }
 
 /* Return false only for a different part type. A recognized image without a usable source has no span, and a
- * refusal when its source names one (file IDs). Members other than the source are hints and ignored: detail,
- * format, media_type, cache_control. Admission and rendering use the same selection, including after the template
- * sorts tool results. */
+ * refusal when its source names one (file IDs). Of the other members only detail is read, beside the URL (Chat) or on
+ * the part (Responses); format, media_type and cache_control are ignored hints. Admission and rendering use the same
+ * selection, including after the template sorts tool results. */
 bool chat_image_part_read(struct json_scratch *scratch, struct json_value part,
 			  struct json_value type,
 			  struct chat_image_source *source)
@@ -52,7 +52,8 @@ bool chat_image_part_read(struct json_scratch *scratch, struct json_value part,
 		return false;
 	*source = (struct chat_image_source){ 0 };
 	struct json_value key = { 0 }, value = { 0 }, container = { 0 },
-			  url = { 0 }, data = { 0 }, kind = { 0 }, file = { 0 };
+			  url = { 0 }, data = { 0 }, kind = { 0 }, file = { 0 },
+			  detail = { 0 };
 	for (size_t cursor = part.begin;
 	     json_next(part, &cursor, &key, &value);) {
 		if (json_string_is(scratch, key,
@@ -60,6 +61,8 @@ bool chat_image_part_read(struct json_scratch *scratch, struct json_value part,
 			container = value;
 		else if (json_string_is(scratch, key, "file_id"))
 			file = value;
+		else if (json_string_is(scratch, key, "detail"))
+			detail = value;
 	}
 	if (container.text != NULL && container.text[container.begin] == '{') {
 		for (size_t cursor = container.begin;
@@ -72,6 +75,8 @@ bool chat_image_part_read(struct json_scratch *scratch, struct json_value part,
 				kind = value;
 			else if (json_string_is(scratch, key, "file_id"))
 				file = value;
+			else if (json_string_is(scratch, key, "detail"))
+				detail = value;
 		}
 	} else if (!typed) {
 		url = container;
@@ -86,8 +91,13 @@ bool chat_image_part_read(struct json_scratch *scratch, struct json_value part,
 	}
 	if (url.text != NULL && url.text[url.begin] == '"' &&
 	    url.end - url.begin > JSON_QUOTES)
-		*source = (struct chat_image_source){ url.begin, url.end,
-						      typed && !linked, NULL };
+		*source = (struct chat_image_source){
+			.url_begin = url.begin,
+			.url_end = url.end,
+			.raw_base64 = typed && !linked,
+			.low_detail = detail.text != NULL &&
+				      json_string_is(scratch, detail, "low")
+		};
 	else if (file.text != NULL || json_string_is(scratch, kind, "file"))
 		source->refusal =
 			"file image sources are not supported: send the image as base64 data or an HTTP(S) URL";
@@ -235,6 +245,20 @@ uint32_t chat_images_load(const char *messages_json, size_t messages_byte_count,
 			  struct chat_images *images_out,
 			  struct image_refusal *refusal_out)
 {
+	return chat_images_load_through(image_fetch, messages_json,
+					messages_byte_count, sources,
+					source_count, allow_private, images_out,
+					refusal_out);
+}
+
+uint32_t chat_images_load_through(image_fetch_function fetch,
+				  const char *messages_json,
+				  size_t messages_byte_count,
+				  const struct chat_image_source *sources,
+				  uint32_t source_count, bool allow_private,
+				  struct chat_images *images_out,
+				  struct image_refusal *refusal_out)
+{
 	if (messages_json == NULL || sources == NULL || images_out == NULL ||
 	    refusal_out == NULL || source_count > IMAGE_MAX_IMAGES) {
 		return image_internal_failure(refusal_out);
@@ -274,15 +298,17 @@ uint32_t chat_images_load(const char *messages_json, size_t messages_byte_count,
 			urls[index].data, urls[index].count, source.raw_base64,
 			NULL, 0, &byte_counts[index], refusal_out);
 	}
+	size_t held = 0;
 	for (uint32_t index = 0; index < source_count && result == 0; index++) {
 		struct chat_image_input *const input = &images.images[index];
 		images.count++;
+		input->low_detail = sources[index].low_detail;
 		input->byte_count = byte_counts[index];
 		if (input->byte_count == 0) {
 			const result_status fetched =
-				image_fetch(urls[index].data, urls[index].count,
-					    allow_private, &deadline,
-					    &input->bytes, &input->byte_count);
+				fetch(urls[index].data, urls[index].count,
+				      allow_private, &deadline, &input->bytes,
+				      &input->byte_count);
 			if (fetched != STATUS_OK) {
 				result =
 					fetched == STATUS_OUT_OF_MEMORY ?
@@ -313,6 +339,11 @@ uint32_t chat_images_load(const char *messages_json, size_t messages_byte_count,
 			if (result != 0)
 				break;
 		}
+		held += input->byte_count;
+		if (held > IMAGE_MAX_REQUEST_BYTES)
+			result = image_refuse(refusal_out,
+					      CHAT_IMAGE_MEMORY_LIMIT,
+					      IMAGE_MEMORY_REFUSAL);
 	}
 	free(scratch_bytes);
 	if (result != 0) {
@@ -327,6 +358,7 @@ uint32_t chat_images_load(const char *messages_json, size_t messages_byte_count,
 
 uint32_t chat_images_process(struct chat_images *images,
 			     const struct image_processor *processor,
+			     uint32_t most_tokens,
 			     struct image_refusal *refusal_out)
 {
 	if (!images || !refusal_out || images->count > IMAGE_MAX_IMAGES)
@@ -349,10 +381,14 @@ uint32_t chat_images_process(struct chat_images *images,
 			image_decode(input->bytes, input->byte_count, &rgb);
 		const bool decoded = status == STATUS_OK;
 		if (decoded) {
+			const struct image_limits limits = {
+				input->low_detail ? IMAGE_LOW_DETAIL_SIDE : 0u,
+				most_tokens
+			};
 			status = processor == NULL ?
 					 STATUS_UNSUPPORTED :
 					 processor->plan(rgb.width, rgb.height,
-							 &input->plan);
+							 limits, &input->plan);
 		}
 		if (status == STATUS_OK &&
 		    input->plan.patch_elements >
@@ -413,6 +449,7 @@ uint32_t chat_images_prepare(const char *messages_json,
 			     const struct chat_image_source *sources,
 			     uint32_t source_count, bool allow_private,
 			     const struct image_processor *processor,
+			     uint32_t most_tokens,
 			     struct chat_images *images_out,
 			     struct image_refusal *refusal_out)
 {
@@ -423,7 +460,8 @@ uint32_t chat_images_prepare(const char *messages_json,
 					   sources, source_count, allow_private,
 					   &images, refusal_out);
 	if (!result)
-		result = chat_images_process(&images, processor, refusal_out);
+		result = chat_images_process(&images, processor, most_tokens,
+					     refusal_out);
 	if (result)
 		chat_images_destroy(&images);
 	else
@@ -514,7 +552,7 @@ result_status chat_images_expand(struct chat_images *images,
 #define SHA_STATE_MAJORITY_SECOND 2u
 /* Increment the encoder revision whenever image preprocessing or vision math can change cached LLM state.
  * Text-only identities return the unchanged all-zero key before hashing this revisioned domain. */
-#define IMAGE_IDENTITY_DOMAIN "anemone-image-prefix-v2"
+#define IMAGE_IDENTITY_DOMAIN "anemone-image-prefix-v3"
 
 static const uint32_t sha_round_constants[SHA_ROUNDS] = {
 	0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu,
@@ -637,8 +675,32 @@ static void sha_integer(struct image_sha *hash, uint64_t value)
 	sha_update(hash, bytes, sizeof(bytes));
 }
 
+static void sha_digest(struct image_sha hash,
+		       uint8_t digest_out[CHAT_IMAGE_IDENTITY_BYTES])
+{
+	const uint64_t bit_count = hash.byte_count * SHA_BYTE_BITS;
+	hash.block[hash.used++] = SHA_PAD_BYTE;
+	if (hash.used > SHA_LENGTH_OFFSET) {
+		memset(hash.block + hash.used, 0, SHA_BLOCK_BYTES - hash.used);
+		sha_block(&hash);
+	}
+	memset(hash.block + hash.used, 0, SHA_LENGTH_OFFSET - hash.used);
+	for (uint32_t index = 0; index < SHA_LENGTH_BYTES; index++) {
+		hash.block[SHA_BLOCK_BYTES - 1u - index] =
+			(uint8_t)(bit_count >> (index * SHA_BYTE_BITS));
+	}
+	sha_block(&hash);
+	for (uint32_t index = 0; index < CHAT_IMAGE_IDENTITY_BYTES; index++) {
+		digest_out[index] =
+			(uint8_t)(hash.state[index / SHA_WORD_BYTES] >>
+				  ((SHA_WORD_BYTES - 1u -
+				    index % SHA_WORD_BYTES) *
+				   SHA_BYTE_BITS));
+	}
+}
+
 result_status
-chat_images_identity(const struct chat_images *images, uint64_t math_identity,
+chat_images_identity(struct chat_images *images, uint64_t math_identity,
 		     uint8_t identity_out[CHAT_IMAGE_IDENTITY_BYTES])
 {
 	if (images == NULL || identity_out == NULL ||
@@ -653,41 +715,70 @@ chat_images_identity(const struct chat_images *images, uint64_t math_identity,
 			return STATUS_INVALID_ARGUMENT;
 		}
 	}
-	if (images->count == 0) {
-		memset(identity_out, 0, CHAT_IMAGE_IDENTITY_BYTES);
-		return STATUS_OK;
-	}
+	memset(identity_out, 0, CHAT_IMAGE_IDENTITY_BYTES);
 	struct image_sha hash = { 0 };
 	memcpy(hash.state, sha_initial_state, sizeof(hash.state));
 	sha_update(&hash, (const uint8_t *)IMAGE_IDENTITY_DOMAIN,
 		   strlen(IMAGE_IDENTITY_DOMAIN));
 	sha_integer(&hash, math_identity);
-	sha_integer(&hash, images->count);
 	for (uint32_t index = 0; index < images->count; index++) {
-		const struct chat_image_input *const image =
-			&images->images[index];
+		struct chat_image_input *const image = &images->images[index];
 		sha_integer(&hash, image->token_begin);
+		sha_integer(&hash, image->plan.width);
+		sha_integer(&hash, image->plan.height);
+		sha_integer(&hash, image->plan.limits.most_side);
+		sha_integer(&hash, image->plan.limits.most_tokens);
 		sha_integer(&hash, image->byte_count);
 		sha_update(&hash, image->bytes, image->byte_count);
-	}
-	const uint64_t bit_count = hash.byte_count * SHA_BYTE_BITS;
-	hash.block[hash.used++] = SHA_PAD_BYTE;
-	if (hash.used > SHA_LENGTH_OFFSET) {
-		memset(hash.block + hash.used, 0, SHA_BLOCK_BYTES - hash.used);
-		sha_block(&hash);
-	}
-	memset(hash.block + hash.used, 0, SHA_LENGTH_OFFSET - hash.used);
-	for (uint32_t index = 0; index < SHA_LENGTH_BYTES; index++) {
-		hash.block[SHA_BLOCK_BYTES - 1u - index] =
-			(uint8_t)(bit_count >> (index * SHA_BYTE_BITS));
-	}
-	sha_block(&hash);
-	for (uint32_t index = 0; index < CHAT_IMAGE_IDENTITY_BYTES; index++) {
-		identity_out[index] =
-			(uint8_t)(hash.state[index / SHA_WORD_BYTES] >>
-				  ((SHA_WORD_BYTES - 1u -
-				    index % SHA_WORD_BYTES) *
-				   SHA_BYTE_BITS));
+		sha_digest(hash, image->identity);
+		memcpy(identity_out, image->identity, sizeof(image->identity));
 	}
 	return STATUS_OK;
+}
+
+const uint8_t *chat_images_lineage(const struct chat_images *images,
+				   const uint8_t *identity, const uint8_t *held,
+				   uint32_t *token_count)
+{
+	static const uint8_t no_image[CHAT_IMAGE_IDENTITY_BYTES] = { 0 };
+	const uint8_t *before = no_image;
+	for (uint32_t index = 0; images != NULL && !images->is_whole &&
+				 index < images->count &&
+				 index < IMAGE_MAX_IMAGES;
+	     index++) {
+		const struct chat_image_input *const image =
+			&images->images[index];
+		if (memcmp(before, held, CHAT_IMAGE_IDENTITY_BYTES) == 0) {
+			const uint32_t most = image->token_begin + 1u;
+			*token_count = most < *token_count ? most :
+							     *token_count;
+			return before;
+		}
+		before = image->identity;
+	}
+	return identity;
+}
+
+uint32_t chat_images_cut(const struct chat_images *images, uint32_t kept,
+			 uint32_t granule)
+{
+	for (uint32_t index =
+		     images != NULL && images->count <= IMAGE_MAX_IMAGES ?
+			     images->count :
+			     0;
+	     index > 0; index--) {
+		const struct chat_image_input *const image =
+			&images->images[index - 1u];
+		if (kept > image->token_begin &&
+		    kept - image->token_begin < image->plan.token_count)
+			kept = image->token_begin & ~(granule - 1u);
+	}
+	return kept;
+}
+
+uint32_t chat_images_first(const struct chat_images *images)
+{
+	if (images == NULL || images->count == 0)
+		return UINT32_MAX;
+	return images->is_whole ? 0 : images->images[0].token_begin;
 }

@@ -160,6 +160,14 @@
 	((pool_records) != 0 ? DS41F_POOL_FP4_ENTRY_BYTES : \
 			       DS41F_STATE_ROW_BYTES)
 #define DS41F_TILE_BYTES 2048u
+/* An index key as the reference rounds it (--index_keys_fp4, ds41f_attention_state_records.h): a byte of two E2M1 codes
+ * for each pair of dims in the FP16 key's order, then the scale of each 32 dims, the high byte of its FP16 value */
+#define DS41F_KEY_FP4_GROUP_DIMS 32u
+#define DS41F_KEY_FP4_CODES_BYTES 64u
+#define DS41F_KEY_FP4_BYTES 68u
+/* The bytes of an index key: its FP16 values, or with key_records 1 its FP4 record */
+#define DS41F_KEY_ENTRY_BYTES(key_records) \
+	((key_records) != 0 ? DS41F_KEY_FP4_BYTES : DS41F_KEY_BYTES)
 #define DS41F_SELECTION_ROW_BYTES 2048u
 #define DS41F_CANDIDATES_ROW_BYTES 8192u
 #define DS41F_ROUTER_ROW_BYTES 1536u
@@ -221,6 +229,11 @@ RECORD_HOLDS(DS41F_KEY_BYTES == RECORD_HALVES(DS41F_INDEX_HEAD_DIMS) &&
 		     RECORD_HALVES(DS41F_INDEX_HEADS) &&
 	     DS41F_INDEX_QUERIES_ROW_BYTES ==
 		     DS41F_INDEX_HEADS * DS41F_KEY_BYTES);
+RECORD_HOLDS(DS41F_KEY_FP4_CODES_BYTES *DS41F_PAIR_VALUES ==
+		     DS41F_INDEX_HEAD_DIMS &&
+	     DS41F_KEY_FP4_BYTES ==
+		     DS41F_KEY_FP4_CODES_BYTES +
+			     DS41F_INDEX_HEAD_DIMS / DS41F_KEY_FP4_GROUP_DIMS);
 RECORD_HOLDS(DS41F_ROTATION_ROW_BYTES ==
 	     DS41F_ROTATION_USES * RECORD_FLOATS(DS41F_ROTATED_DIMS));
 RECORD_HOLDS(DS41F_SELECTION_ROW_BYTES == sizeof(int32_t) * DS41F_SELECTED &&

@@ -28,6 +28,7 @@
 #include "engine/library/sampling/sampler_records.h"
 #include "engine/library/sampling/sampler.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_core_records.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "engine/runtime/step/step_driver.h"
 
 #define CARDS 5u
@@ -1893,7 +1894,7 @@ check_original_core_records(const struct execution_program *baseline,
 						       card);
 		if (changed)
 			expect(new_cores == core_layers *
-						       DS41F_ATTENTION_CORE_MOST_LAUNCHES &&
+						       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
 				       old_cores ==
 					       new_cores *
 						       (candidate->row_count /
@@ -2718,6 +2719,8 @@ int main(void)
 {
 	struct fixture fixture = { 0 };
 	struct pack_record *pack = NULL;
+	/* a chunk's core without the softmax once a row, the default: its own two launches (ds41f_program_test) */
+	ds41f_core_softmax_once = 0;
 	test_memory_storage_reset();
 	const result_status opened = ds41f_test_model_v41_draft_pack_open(
 		(struct ds41f_test_model_v41_change){ DS41F_TEST_MODEL_V41_CHANGE_NONE,

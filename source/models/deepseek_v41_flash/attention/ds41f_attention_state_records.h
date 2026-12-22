@@ -42,6 +42,12 @@
  *     pool_session_stride's entries: byte d / 2 the E2M1 codes of dims d (low nibble, d even) and d + 1, sign at
  *     bit 3, then byte DS41F_POOL_FP4_CODES_BYTES + g the E4M3 scale of dims 16 g .. 16 g + 15. Each code times its
  *     scale is the rounded value, exact in FP16, which the reference order's core reads (ds41f_attention_core.cu).
+ *   - key_records and queries_rounded (--index_keys_fp4): the key and the queries with the reference's rounding of the
+ *     index (official_fp4_row with a group of 32): the rotated value to bfloat16, to E2M1 with a power of two per 32
+ *     dims. The key as a record of DS41F_KEY_FP4_BYTES (ds41f_geometry.h), one behind the other in the key tiles'
+ *     place: byte w the codes of the two dims of the FP16 key's word w (the first the low nibble, sign at bit 3), then
+ *     byte DS41F_KEY_FP4_CODES_BYTES + g the high byte of dims 32 g .. 32 g + 31's scale in FP16. The index queries
+ *     stay FP16 values in their places.
  *   - Launches: block[0] threads, grid[0] by grid[1] blocks, no dynamic shared memory: rotation 96, rows by 1;
  *     prepare 128, rows by 2 (by 1: qr alone, of up to a chunk's rows, ds41f_attention_state.h); the window, the
  *     prepare's record (its qr offsets 0), 128, rows (up to a chunk's) by 1; queries 128, head_count + index_head_count
@@ -73,6 +79,8 @@
 #define DS41F_KERNEL_ATTENTION_COMPRESSOR_RECORDS \
 	"attention_compressor_records_entry"
 #define DS41F_KERNEL_ATTENTION_KEY "attention_key_entry"
+#define DS41F_KERNEL_ATTENTION_KEY_RECORDS "attention_key_records_entry"
+#define DS41F_KERNEL_ATTENTION_QUERIES_ROUNDED "attention_queries_rounded_entry"
 #define DS41F_KERNEL_ATTENTION_WINDOW "attention_window"
 #define DS41F_ATTENTION_ROTATION_THREADS 96u /* a use and a frequency each */
 #define DS41F_ATTENTION_STATE_THREADS 128u

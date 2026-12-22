@@ -249,12 +249,21 @@ bool ds41f_test_attention_plan_run(struct test_linear_card *card,
     description.arithmetic_class = card->arithmetic_class;
     description.window_mode = plan->block_window ? DS41F_ATTENTION_CORE_WINDOW_BLOCK :
 						   DS41F_ATTENTION_CORE_WINDOW_CAUSAL;
+    description.softmax_once = plan->softmax_once ? 1u : 0u;
+    const bool in_three = plan->softmax_once &&
+			  order == LINEAR_ORDER_REFERENCE &&
+			  card->arithmetic_class == ARITHMETIC_CLASS_SM_80;
     return test_linear_card_has_room(card) &&
 	   plan_lay_out(card, data, plan, &description) &&
 	   test_linear_expect_status(
-		   ds41f_attention_core_prepare(&description, card->arena_byte_count,
-					  kernels, launches, &launch_count),
+		   ds41f_attention_core_prepare(&description,
+						card->arena_byte_count, kernels,
+						launches, &launch_count),
 		   STATUS_OK, "the launches are prepared") &&
+	   test_linear_expect(
+		   !in_three ||
+			   launch_count == DS41F_ATTENTION_CORE_MOST_LAUNCHES,
+		   "the softmax once a row: three launches") &&
 	   test_linear_card_load(card) &&
 	   test_linear_card_run(card, launches, launch_count) &&
 	   test_linear_card_fetch(card) &&

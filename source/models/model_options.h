@@ -64,7 +64,7 @@ struct engine_option_values {
  * state and values, in their order, their count returned (MODEL_GROUP_NO_ROOM for a missing argument, or too little
  * room, which the cli refuses, so that no group's rows are ever dropped); the cli evaluates each group where its rows
  * stood among the engine's, so every refusal is printed as before */
-#define MODEL_GROUP_MOST_REFUSALS 12u /* the most rows of one group */
+#define MODEL_GROUP_MOST_REFUSALS 14u /* the most rows of one group */
 #define MODEL_GROUP_NO_ROOM \
 	UINT32_MAX /* a group's count: none written, the command line refused */
 typedef uint32_t (*model_refusals)(const struct engine_option_values *values,
@@ -195,7 +195,7 @@ enum model_written_place {
 	MODEL_WRITTEN_REFERENCE,
 	MODEL_WRITTEN_PLACES
 };
-#define MODEL_NUMBER_OPTIONS_MOST 96u /* a model's rows of the scan at most */
+#define MODEL_NUMBER_OPTIONS_MOST 112u /* a model's rows of the scan at most */
 
 /* The bounded BATCH scheduling's values, where a model's recipe takes it (scheduling_defaults) */
 #define PREFILL_DECODE_DEFAULT_ROWS 1024u
@@ -232,6 +232,14 @@ struct model_split_support {
 	/* --tp_parallel_launch unset: TP_PARALLEL_LAUNCH_FRONT_STEPS (a front step's groups from a launcher a card);
 	 * false: 0 */
 	bool parallel_launch_front;
+	/* under the reference CMP order a row's bits follow neither its launch's row count nor the rows beside it:
+	 * chunks may hold several prompts' rows (--prefill_shared_chunks, 1 there unless given) */
+	bool shares_chunks;
+	/* the least context (tokens) at which --session_slots=max weighs the rung its ladder gives (fit_rungs, below)
+	 * also where the run's settings hold sessions, and takes it where it holds more than they do and than the
+	 * BATCH concurrency=balanced takes next (cli_fit.c rung_to_beat, fit_rung_over); below it, and with 0 at every
+	 * context, their route stays */
+	uint32_t rung_over_context;
 	/* the most session tokens (sessions x context) this split was measured to serve on its cards; 0: no bound. A
 	 * fit at --session_slots=max holds no more, and a count given above it is refused at startup. */
 	uint64_t served_tokens_most;
@@ -259,6 +267,12 @@ struct model_split_support {
 	 * fewer than 2 sessions with no count given (BATCH steps sessions together), or not the count given, as
 	 * fit_rungs (cli_fit.c fit_rung_for); NULL: none */
 	const char *const *batch_fit_rungs;
+	/* a word whose setting costs the fit memory and no bits (TP4_FITQ: "--decode_lane=0", the decode lane's queue
+	 * and areas) where the command's words do not give its key and the run's value is another (an axis set's): the
+	 * ladder takes it alone first (the command's own settings without that one), then beside each rung, the rung
+	 * alone where it holds as many sessions; at --session_slots=max a fit it would raise, and a serve of one
+	 * session (nothing runs beside it), run again with it (cli_fit.c fit_rung_for); NULL: none */
+	const char *fit_spare_word;
 };
 
 #define FIT_RUNG_WORDS_MOST 4u /* a fit rung's words at most */

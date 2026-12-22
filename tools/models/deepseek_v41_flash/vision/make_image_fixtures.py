@@ -8,6 +8,8 @@ CUDA_VISIBLE_DEVICES= python3 tools/models/deepseek_v41_flash/vision/make_image_
 The reference source is imported unmodified; no model weights or CUDA are used.
 The emitted stream contains input bytes, Pillow RGB bytes, the official grid and
 BF16 patches, making the decode/resize/normalization gates independently visible.
+A picture with alpha is blended over 253 first (the serving recipe's rule, which
+the engine follows): the official processor, which drops alpha, gets the result.
 """
 import argparse
 import importlib.util
@@ -134,6 +136,16 @@ def cases():
         yield f'geometry_{width}x{height}', png_case(width, height, 2, 8, False)
 
 
+def shown(encoded):
+    """The picture's RGB as the engine decodes it: opaque ones are Pillow's convert('RGB')."""
+    image = Image.open(io.BytesIO(encoded))
+    if image.mode not in ('LA', 'RGBA'):
+        return image.convert('RGB')
+    values = np.asarray(image.convert('RGBA'), dtype=np.uint32)
+    alpha = values[..., 3:]
+    return Image.fromarray(((values[..., :3] * alpha + 253 * (255 - alpha) + 127) // 255).astype(np.uint8))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference', type=Path, required=True)
@@ -154,8 +166,10 @@ def main():
     with args.output.open('wb') as output:
         output.write(SIGNATURE + struct.pack('<I', len(entries)))
         for name, encoded in entries:
-            image = Image.open(io.BytesIO(encoded)).convert('RGB')
-            patches, vit_h, vit_w, llm_h, llm_w = reference.load_image({'data': encoded}, model_args)
+            image = shown(encoded)
+            stream = io.BytesIO()
+            image.save(stream, format='PNG')
+            patches, vit_h, vit_w, llm_h, llm_w = reference.load_image({'data': stream.getvalue()}, model_args)
             expected = patches.view(torch.uint16).numpy().astype('<u2').tobytes()
             fields = (len(encoded), image.width, image.height, vit_h, vit_w, llm_h, llm_w, len(expected) // 2)
             output.write(name.encode().ljust(64, b'\0'))

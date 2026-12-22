@@ -642,6 +642,29 @@ static bool side_copies_reported(void)
 	return true;
 }
 
+/* --prefill_lead_chunks above 1 where the plain turns between prompts, all it changes, do not choose the prompt
+ * (scheduler_flights.c, chunk_turn_after): one line says so. True: nothing fails here. */
+static bool
+lead_chunks_reported(const struct engine_description_record *description)
+{
+	const char *const idle =
+		description->prefill_lead_chunks <= 1u ?
+			NULL :
+		description->session_slot_count <= 1u ?
+			"one session slot reads one prompt at a time" :
+		description->prefill_order != 0 ?
+			"--prefill_order chooses the prompt" :
+		description->prefill_decode_rows != 0 &&
+				step_lane_of(driver) == NULL ?
+			"while a session decodes, as --prefill_decode_rows cuts the chunks then" :
+			NULL;
+	if (idle != NULL)
+		(void)printf("prefill lead chunks: %" PRIu32
+			     " without effect: %s\n",
+			     description->prefill_lead_chunks, idle);
+	return true;
+}
+
 /* Once the pack is loaded: the n-gram tables, the state, the programs, the driver and the engine over them. Every
  * step ends as step_failed says; true when one failed. The elastic pool's attach may lower the description's session
  * count (--session_slots=max: pool_attached), which the engine then serves. */
@@ -935,5 +958,6 @@ engine_failed_to_start(struct engine_description_record *description)
 			    pool_attached(description))) ||
 	       step_failed("start the engine",
 			   engine_create(driver, description, &model_numbers,
-					 chosen.most_rows, &engine));
+					 chosen.most_rows, &engine)) ||
+	       !lead_chunks_reported(description);
 }

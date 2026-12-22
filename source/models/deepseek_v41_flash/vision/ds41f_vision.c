@@ -20,10 +20,10 @@
 	 DS41F_VISION_MAXIMUM_LAYERS * VISION_LAYER_WEIGHTS)
 
 static const char *const kernel_names[DS41F_VISION_OPERATIONS] = {
-	"vision_linear",    "vision_rms",  "vision_rope",
-	"vision_attention", "vision_add",  "vision_silu",
-	"vision_unfold",    "vision_gelu", "vision_merge",
-	"vision_step_merge"
+	"vision_linear",     "vision_rms",	   "vision_rope",
+	"vision_attention",  "vision_add",	   "vision_silu",
+	"vision_unfold",     "vision_gelu",	   "vision_merge",
+	"vision_step_merge", "vision_linear_wide", "vision_attention_wide"
 };
 
 struct ds41f_vision_config ds41f_vision_official_config(void)
@@ -117,8 +117,11 @@ result_status ds41f_vision_kernels_prepare(
 	     operation++) {
 		kernels.operations[operation] = BACKEND_NO_KERNEL;
 		const result_status status = backend->kernel_prepare(
-			card, DS41F_MODULE_VISION, kernel_names[operation],
-			DS41F_VISION_ARGUMENT_BYTES,
+			card,
+			operation >= DS41F_VISION_LINEAR_WIDE ?
+				DS41F_MODULE_VISION_WIDE :
+				DS41F_MODULE_VISION,
+			kernel_names[operation], DS41F_VISION_ARGUMENT_BYTES,
 			&kernels.operations[operation]);
 		if (status != STATUS_OK) {
 			return status;
@@ -286,15 +289,36 @@ static bool weights_valid(const struct ds41f_vision_description *description,
 	return true;
 }
 
+/* A product or an attention whose shape fills the wide kernels' blocks takes them */
+static enum ds41f_vision_operation
+pass_operation(const struct ds41f_vision_kernels *kernels,
+	       enum ds41f_vision_operation operation,
+	       const struct ds41f_vision_arguments *arguments)
+{
+	if (kernels->is_narrow)
+		return operation;
+	if (operation == DS41F_VISION_LINEAR &&
+	    arguments->input_width % DS41F_VISION_WIDE_INPUTS == 0 &&
+	    arguments->output_width % DS41F_VISION_WIDE_ROWS == 0)
+		return DS41F_VISION_LINEAR_WIDE;
+	if (operation == DS41F_VISION_ATTENTION &&
+	    arguments->input_width / arguments->heads ==
+		    DS41F_VISION_WIDE_INPUTS)
+		return DS41F_VISION_ATTENTION_WIDE;
+	return operation;
+}
+
 static void pass_add(struct kernel_launch *launches, uint32_t *count,
 		     const struct ds41f_vision_kernels *kernels,
-		     enum ds41f_vision_operation operation,
+		     enum ds41f_vision_operation asked,
 		     struct ds41f_vision_arguments arguments)
 {
+	const enum ds41f_vision_operation operation =
+		pass_operation(kernels, asked, &arguments);
 	uint32_t blocks = (arguments.rows * arguments.output_width +
 			   DS41F_VISION_THREADS - 1u) /
 			  DS41F_VISION_THREADS;
-	const uint32_t shared_bytes = 0;
+	uint32_t shared_bytes = 0;
 	uint32_t block_rows = 1;
 	if (operation == DS41F_VISION_LINEAR) {
 		blocks = (arguments.output_width + DS41F_VISION_LINEAR_TILE -
@@ -303,12 +327,24 @@ static void pass_add(struct kernel_launch *launches, uint32_t *count,
 		block_rows = (arguments.rows + DS41F_VISION_LINEAR_TILE - 1u) /
 			     DS41F_VISION_LINEAR_TILE;
 	}
-	if (operation == DS41F_VISION_RMS) {
+	if (operation == DS41F_VISION_LINEAR_WIDE) {
+		shared_bytes = DS41F_VISION_WIDE_STAGE_TILES *
+			       DS41F_VISION_WIDE_TILE_BYTES;
+		blocks = arguments.output_width / DS41F_VISION_WIDE_ROWS;
+		block_rows = (arguments.rows + DS41F_VISION_WIDE_ROWS - 1u) /
+			     DS41F_VISION_WIDE_ROWS;
+	}
+	if (operation == DS41F_VISION_RMS || operation == DS41F_VISION_ROPE) {
 		blocks = arguments.rows;
 	} else if (operation == DS41F_VISION_ATTENTION) {
 		blocks = (arguments.rows + DS41F_VISION_ATTENTION_QUERY_TILE -
 			  1u) /
 			 DS41F_VISION_ATTENTION_QUERY_TILE * arguments.heads;
+	} else if (operation == DS41F_VISION_ATTENTION_WIDE) {
+		shared_bytes = DS41F_VISION_WIDE_ATTENTION_TILES *
+			       DS41F_VISION_WIDE_TILE_BYTES;
+		blocks = (arguments.rows + DS41F_VISION_WIDE_ROWS - 1u) /
+			 DS41F_VISION_WIDE_ROWS * arguments.heads;
 	}
 	prepare_launch_fill(&launches[*count], kernels->operations[operation],
 			    blocks, block_rows, DS41F_VISION_THREADS,

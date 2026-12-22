@@ -497,30 +497,19 @@ vision_rope_bounded_sincos(float angle, float *sine, float *cosine)
 	*cosine = cosine_value;
 }
 
-extern "C" __global__ void vision_rope(struct ds41f_vision_arguments arguments,
-				       unsigned char *arena)
+/* The angle of a channel of a head's half at row, and its sine and cosine */
+__device__ static __forceinline__ void
+vision_rope_turn(const struct ds41f_vision_arguments *arguments, uint32_t row,
+		 uint32_t channel, uint32_t half_head, float *sine,
+		 float *cosine)
 {
-	const uint32_t pair = blockIdx.x * blockDim.x + threadIdx.x;
-	if (pair >= arguments.rows * arguments.output_width) {
-		return;
-	}
-	const uint32_t half_width =
-		arguments.input_width / DS41F_VISION_HALF_DIVISOR;
-	const uint32_t row = pair / arguments.input_width;
-	const uint32_t within_row = pair % arguments.input_width;
-	const uint32_t component = within_row / half_width;
-	const uint32_t head_width = arguments.input_width / arguments.heads;
-	const uint32_t half_head = head_width / DS41F_VISION_HALF_DIVISOR;
-	const uint32_t within_component = within_row % half_width;
-	const uint32_t head = within_component / half_head;
-	const uint32_t channel = within_component % half_head;
-	const uint32_t axis_width = head_width / DS41F_VISION_ROPE_PARTS;
+	const uint32_t axis_width = half_head / DS41F_VISION_ROPE_AXES;
 	const uint32_t frequency_index = channel % axis_width;
 	const uint32_t position = channel < axis_width ?
-					  row / arguments.grid_width :
-					  row % arguments.grid_width;
+					  row / arguments->grid_width :
+					  row % arguments->grid_width;
 	float inverse_frequency;
-	if (arguments.theta == DS41F_VISION_ROPE_THETA &&
+	if (arguments->theta == DS41F_VISION_ROPE_THETA &&
 	    axis_width <= VISION_ROPE_MEASURED_FREQUENCIES &&
 	    VISION_ROPE_MEASURED_FREQUENCIES % axis_width == 0) {
 		inverse_frequency = __uint_as_float(
@@ -532,7 +521,7 @@ extern "C" __global__ void vision_rope(struct ds41f_vision_arguments arguments,
 		const float exponent =
 			(float)(DS41F_VISION_HALF_DIVISOR * frequency_index) /
 			(float)half_head;
-		inverse_frequency = exp2f(-exponent * log2f(arguments.theta));
+		inverse_frequency = exp2f(-exponent * log2f(arguments->theta));
 	}
 	const float raw_angle = (float)position * inverse_frequency;
 	const uint32_t angle_bits = __float_as_uint(raw_angle);
@@ -540,32 +529,56 @@ extern "C" __global__ void vision_rope(struct ds41f_vision_arguments arguments,
 		__uint_as_float(angle_bits < VISION_ROPE_MAXIMUM_ANGLE_BITS ?
 					angle_bits :
 					VISION_ROPE_MAXIMUM_ANGLE_BITS);
-	float cosine;
-	float sine;
-	vision_rope_bounded_sincos(angle, &sine, &cosine);
-	if (arguments.theta == DS41F_VISION_ROPE_THETA &&
+	vision_rope_bounded_sincos(angle, sine, cosine);
+	if (arguments->theta == DS41F_VISION_ROPE_THETA &&
 	    position < VISION_ROPE_CORRECTION_POSITIONS &&
 	    (axis_width == VISION_ROPE_MEASURED_FREQUENCIES ||
 	     axis_width == VISION_ROPE_TOY_FREQUENCIES)) {
 		const uint32_t measured_frequency =
 			frequency_index *
 			(VISION_ROPE_MEASURED_FREQUENCIES / axis_width);
-		sine = vision_rope_correct(sine, position, measured_frequency,
-					   VISION_ROPE_CORRECTION_SINE);
-		cosine = vision_rope_correct(cosine, position,
-					     measured_frequency,
-					     VISION_ROPE_CORRECTION_COSINE);
+		*sine = vision_rope_correct(*sine, position, measured_frequency,
+					    VISION_ROPE_CORRECTION_SINE);
+		*cosine = vision_rope_correct(*cosine, position,
+					      measured_frequency,
+					      VISION_ROPE_CORRECTION_COSINE);
 	}
-	uint16_t *const values = (uint16_t *)(arena + arguments.source_offset) +
-				 (size_t)row * DS41F_VISION_QKV_COMPONENTS *
-					 arguments.input_width +
-				 (size_t)component * arguments.input_width +
-				 (size_t)head * head_width;
-	const float first = vision_float(values[channel]);
-	const float second = vision_float(values[channel + half_head]);
-	values[channel] = vision_bfloat(first * cosine - second * sine);
-	values[channel + half_head] =
-		vision_bfloat(second * cosine + first * sine);
+}
+
+/* A block turns one row's queries and keys. Every head of both has the same angles, half a head of them, so a block
+ * computes each once, with its F64 polynomials, and not once a head. */
+extern "C" __global__ void vision_rope(struct ds41f_vision_arguments arguments,
+				       unsigned char *arena)
+{
+	__shared__ float sines[DS41F_VISION_THREADS],
+		cosines[DS41F_VISION_THREADS];
+	const uint32_t row = blockIdx.x;
+	const uint32_t half_width =
+		arguments.input_width / DS41F_VISION_HALF_DIVISOR;
+	const uint32_t head_width = arguments.input_width / arguments.heads;
+	const uint32_t half_head = head_width / DS41F_VISION_HALF_DIVISOR;
+	if (threadIdx.x < half_head)
+		vision_rope_turn(&arguments, row, threadIdx.x, half_head,
+				 &sines[threadIdx.x], &cosines[threadIdx.x]);
+	__syncthreads();
+	for (uint32_t pair = threadIdx.x; pair < arguments.input_width;
+	     pair += blockDim.x) {
+		const uint32_t component = pair / half_width;
+		const uint32_t head = pair % half_width / half_head;
+		const uint32_t channel = pair % half_width % half_head;
+		uint16_t *const values =
+			(uint16_t *)(arena + arguments.source_offset) +
+			((size_t)row * DS41F_VISION_QKV_COMPONENTS +
+			 component) *
+				arguments.input_width +
+			(size_t)head * head_width;
+		const float first = vision_float(values[channel]);
+		const float second = vision_float(values[channel + half_head]);
+		const float sine = sines[channel], cosine = cosines[channel];
+		values[channel] = vision_bfloat(first * cosine - second * sine);
+		values[channel + half_head] =
+			vision_bfloat(second * cosine + first * sine);
+	}
 }
 
 #define VISION_ATTENTION_MMA_KEY_COLUMNS 128u

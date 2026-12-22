@@ -58,7 +58,8 @@
 	4096u /* a paired item's first-slice sums: 8 tiles x 8 values x 16 lanes, FP32 */
 
 /* One call. Matrices (the jobs' offsets) are EXL3: trellis [input/16][output/16][8 bits_x2] uint16, then FP16
- * suh[input], svh[output]; gate and up hidden x intermediate, down intermediate x hidden, each 16-byte aligned. */
+ * suh[input], svh[output] (FITQ's: suh_last); gate and up hidden x intermediate, down intermediate x hidden, each
+ * 16-byte aligned. */
 struct exl3_tc_record {
 	uint64_t jobs_offset; /* read: struct expert_job_record [job_capacity], ascending experts, empty ones last */
 	uint64_t hidden_offset; /* read: bfloat16 [row_count][hidden] */
@@ -77,9 +78,15 @@ struct exl3_tc_record {
 	 * join) */
 	uint32_t shared_sum;
 	uint64_t shared_offset;
+	/* 0: each routed gate and up matrix holds its suh. Else (FITQ) the layer's one, FP16 [hidden]: those matrices
+	 * are stored without theirs (exl3_storage.h EXL3_INPUT_SCALES_LEFT_OUT). The same values read, the same bits */
+	uint64_t gate_up_suh_offset;
+	/* the call's codebook's (the prepare sets it): 1, FITQ's matrices as a card holds them: trellis, row
+	 * scales, svh, suh (EXL3_INPUT_SCALES_LAST); else 0 */
+	uint32_t suh_last;
+	uint32_t reserved_zero;
 };
-/* A call's codebook and B operand form choose its entries, outside the records (exl3_tc.h struct exl3_tc_entries):
- * the records' bytes are 4823caa8's, so that mul1's entries keep their instructions. */
+/* A call's codebook and B operand form choose its entries, outside the records (exl3_tc.h struct exl3_tc_entries). */
 
 /* The products' B operand (exl3_tc_entries.form): the original's FP16 hi/lo, or an experimental INT8 form of the A4NX
  * codebook's base forms (no rotation, not paired; no knob or axis names one yet). An INT8 form's operand rows hold,
@@ -251,7 +258,8 @@ exl3_tc_workspace_bytes(uint64_t pair_count, uint64_t intermediate,
 
 /* ---- the prefill form (kernel_exl3_tcp.cuh, Morrowmake's `moe_out_prefill_try`): calls of more than 64 rows ----
  * Six or eight launches a sequence of at most EXL3_TCP_CHUNK_ROWS rows: route (one block, from the router's
- * picks), gate/up operands, gate/up GEMMs (both at once up to EXL3_TCP_JOINT_ROWS rows, else gate then up),
+ * picks), gate/up operands, gate/up GEMMs (both at once up to EXL3_TCP_JOINT_ROWS rows, and with INT8 operands at every
+ * row count, else gate then up),
  * down operands, down GEMM, combine (FP32 out). The pass field names the GEMM launch's projections. With half_rows (a
  * joint call's first half: split_overlap mode 7) the route gives an expert's two halves adjacent positions and the
  * gate/up tiles over both (each expert's weights decoded once a tile, as the joint call's), a retile behind the
@@ -277,6 +285,23 @@ exl3_tc_workspace_bytes(uint64_t pair_count, uint64_t intermediate,
 #define EXL3_TCP_DOWN_THREADS 64u
 #define EXL3_TCP_GEMM_THREADS 256u
 #define EXL3_TCP_COMBINE_THREADS 256u
+/* FITQ's INT8 products (kernel_exl3_tcp_lanes.cuh): an item's rows (a part of a route tile), a warp's outputs, a down
+ * block's warps (a gate/up block takes its matrix's whole width) */
+#define EXL3_TCP_LANE_GATE_UP_ROWS 24u
+#define EXL3_TCP_LANE_DOWN_ROWS 32u
+#define EXL3_TCP_LANE_WARP_COLUMNS 128u
+#define EXL3_TCP_LANE_DOWN_WARPS 4u
+#define EXL3_TCP_LANE_WARP_THREADS 32u
+/* their ring's bytes: stages of a pass's operand bytes (a row's two planes of 64 inputs) and of a whole tile's words a
+ * thread (an item of more row groups holds a part of its tile a stretch: less) */
+#define EXL3_TCP_LANE_STAGES 3u
+#define EXL3_TCP_LANE_ROW_BYTES 128u
+#define EXL3_TCP_LANE_TILE_BYTES_PER_BITS_X2 16u
+#define EXL3_TCP_LANE_SHARED_BYTES(rows, warps, bits_x2) \
+	(EXL3_TCP_LANE_STAGES *                          \
+	 ((rows) * EXL3_TCP_LANE_ROW_BYTES +             \
+	  (warps) * EXL3_TCP_LANE_WARP_THREADS *         \
+		  EXL3_TCP_LANE_TILE_BYTES_PER_BITS_X2 * (bits_x2)))
 enum exl3_tcp_pass {
 	EXL3_TCP_GATE_AND_UP = 0,
 	EXL3_TCP_GATE = 1,
@@ -314,6 +339,13 @@ struct exl3_tcp_record {
 	 * each operand row's centre residual once (its sum in the GEMM's FP32 order, times 1.64453125), which the
 	 * GEMMs' _rs forms read instead of summing the rows in every column block: the same bits */
 	uint32_t operand_residuals;
+	/* 0, or 1 (FITQ, a layer whose gate and up matrices all hold the same suh, the caller's check): one gate/up
+	 * operand a row of the call, its 2^-e and residual with it, in one operand launch ahead of the gate/up GEMMs,
+	 * which find a position's by its row; else one a (pair, projection): the same bits */
+	uint32_t shared_gate_up_rows;
+	uint64_t gate_up_suh_offset; /* as struct exl3_tc_record's, and suh_last */
+	uint32_t suh_last;
+	uint32_t reserved_zero;
 };
 /* Diagnostics (DIAG_MOE_STATS, exl3_tcp_stats_prepare): behind a call's last launch, each routed pair adds its route
  * weight squared times its rotated operands squared to its expert's FP32 sums at stats_offset, a layer's sums on a

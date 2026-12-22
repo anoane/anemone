@@ -39,7 +39,20 @@
 #define MIDDLE_TEXT_TOKEN 18u
 #define LAST_TEXT_TOKEN 19u
 #define HASH_OFFSET 7u
+#define HASH_WIDTH 546u
+#define HASH_HEIGHT 532u
+#define IMAGE_CAP 256u
 #define HASH_WORDS 32u
+#define LINEAGE_FIRST_BYTES 3u
+#define LINEAGE_FIRST_TOKENS 700u
+#define LINEAGE_SECOND_BYTES 2u
+#define LINEAGE_SECOND_PLACE 800u
+#define LINEAGE_SECOND_WIDTH 28u
+#define LINEAGE_SECOND_HEIGHT 56u
+#define LINEAGE_SECOND_TOKENS 4u
+#define LINEAGE_PROMPT_TOKENS 1000u
+#define CUT_GRANULE 2u /* the model's kept granule */
+#define CUT_FIRST_IMAGE 6u /* the granule at or before HASH_OFFSET */
 #define ONE_IMAGE 1u
 #define TWO_IMAGES 2u
 #define INVALID_COUNT 99u
@@ -350,30 +363,35 @@ static void test_span_expansion(void)
 
 static void test_identity(void)
 {
-	/* hashlib: revision-2 domain, then little-endian uint64 math, count=1, position=7, length=3 and "abc".
-	 * The standalone recipe is followup/image_identity_fixture.py; no engine implementation is imported. */
+	/* hashlib.sha256: revision-3 domain, then little-endian uint64 math, position=7, planned width=546 and
+	 * height=532, a longer side of 512 and 256 tokens at most, length=3 and "abc" */
 	static const uint64_t math_identities[] = {
 		0, ARITHMETIC_CLASS_SM_80, ARITHMETIC_CLASS_SM_120_NATIVE
 	};
 	static const uint8_t expected[][HASH_WORDS] = {
-		{ 0x08, 0x2b, 0x41, 0x23, 0xbc, 0x9d, 0x6c, 0x2c,
-		  0x62, 0x22, 0xc6, 0xa3, 0x08, 0xe4, 0x41, 0xba,
-		  0xf5, 0xac, 0x91, 0x36, 0x95, 0x0f, 0xde, 0xc7,
-		  0x37, 0x3b, 0x64, 0x87, 0x64, 0xc3, 0x33, 0x00 },
-		{ 0xff, 0x27, 0x97, 0x98, 0x8f, 0x20, 0x16, 0x7f,
-		  0x45, 0x59, 0xa5, 0x05, 0xa1, 0x0a, 0x4b, 0xe6,
-		  0xbb, 0xe4, 0x9d, 0xa3, 0x28, 0x63, 0x7e, 0x9a,
-		  0xad, 0x63, 0xb5, 0xcb, 0x4a, 0x84, 0xe5, 0xb0 },
-		{ 0xc2, 0x0b, 0x61, 0x06, 0x6e, 0x1c, 0x52, 0x7b,
-		  0x12, 0xbb, 0x14, 0x2e, 0x10, 0x4a, 0xbd, 0x26,
-		  0x59, 0x2d, 0xf6, 0xdf, 0x9a, 0xcb, 0x65, 0xc0,
-		  0x0e, 0x8d, 0x91, 0xa7, 0x1b, 0x9e, 0x3d, 0x60 }
+		{ 0xf1, 0xf2, 0xb6, 0xd8, 0x79, 0xbf, 0x59, 0xf2,
+		  0xbe, 0x99, 0xcc, 0x0f, 0x36, 0x46, 0x01, 0x4f,
+		  0xd6, 0x30, 0xcd, 0xda, 0x32, 0xe9, 0x79, 0xda,
+		  0xe0, 0x2b, 0xcc, 0x8a, 0x95, 0xec, 0xef, 0x5d },
+		{ 0xcc, 0x0b, 0x5d, 0x85, 0x67, 0xb8, 0x6d, 0x33,
+		  0x25, 0xb4, 0x02, 0x1e, 0x52, 0x5b, 0xce, 0x06,
+		  0xee, 0x9c, 0x5b, 0x4c, 0xb2, 0xdf, 0x91, 0x30,
+		  0x5d, 0x2b, 0x57, 0xd3, 0xc2, 0xd7, 0xc4, 0x1f },
+		{ 0x43, 0x28, 0xcd, 0xd4, 0xfc, 0x19, 0x00, 0x76,
+		  0x38, 0x7d, 0x25, 0x40, 0xc4, 0xdc, 0x07, 0xe3,
+		  0x3e, 0x27, 0x51, 0x9a, 0x1d, 0xca, 0x15, 0xee,
+		  0xf6, 0x62, 0xba, 0xd9, 0x91, 0x0d, 0x3b, 0xc8 }
 	};
 	uint8_t bytes[] = { 'a', 'b', 'c' };
 	struct chat_images images = { .count = ONE_IMAGE };
 	images.images[0].bytes = bytes;
 	images.images[0].byte_count = sizeof(bytes);
 	images.images[0].token_begin = HASH_OFFSET;
+	images.images[0].plan.width = HASH_WIDTH;
+	images.images[0].plan.height = HASH_HEIGHT;
+	images.images[0].plan.limits =
+		(struct image_limits){ .most_side = IMAGE_LOW_DETAIL_SIDE,
+				       .most_tokens = IMAGE_CAP };
 	uint8_t first[CHAT_IMAGE_IDENTITY_BYTES] = { 0 },
 		second[CHAT_IMAGE_IDENTITY_BYTES] = { 0 };
 	expect(chat_images_identity(&images, 0, first) == STATUS_OK &&
@@ -398,6 +416,16 @@ static void test_identity(void)
 	expect(chat_images_identity(&images, 0, second) == STATUS_OK &&
 		       memcmp(first, second, sizeof(first)) != 0,
 	       "moving an image changes the prefix identity");
+	images.images[0].token_begin = HASH_OFFSET;
+	images.images[0].plan.height = HASH_WIDTH;
+	expect(chat_images_identity(&images, 0, second) == STATUS_OK &&
+		       memcmp(first, second, sizeof(first)) != 0,
+	       "another size of the same image changes the prefix identity");
+	images.images[0].plan.height = HASH_HEIGHT;
+	images.images[0].plan.limits.most_side = 0;
+	expect(chat_images_identity(&images, 0, second) == STATUS_OK &&
+		       memcmp(first, second, sizeof(first)) != 0,
+	       "another detail of the same image changes the prefix identity");
 	images.count = 0;
 	memset(second, 0, sizeof(second));
 	for (size_t index = 0;
@@ -409,6 +437,142 @@ static void test_identity(void)
 			       memcmp(first, second, sizeof(first)) == 0,
 		       "text-only identity preserves the zero key across encoder arithmetic");
 	}
+}
+
+/* The prompt's two images of the chain and cut tests */
+static void two_images(struct chat_images *images, uint8_t *first_bytes,
+		       uint8_t *second_bytes)
+{
+	*images = (struct chat_images){ .count = TWO_IMAGES };
+	images->images[0] = (struct chat_image_input){
+		.bytes = first_bytes,
+		.byte_count = LINEAGE_FIRST_BYTES,
+		.token_begin = HASH_OFFSET,
+		.plan = { .width = HASH_WIDTH,
+			  .height = HASH_HEIGHT,
+			  .token_count = LINEAGE_FIRST_TOKENS,
+			  .limits = { .most_side = IMAGE_LOW_DETAIL_SIDE,
+				      .most_tokens = IMAGE_CAP } }
+	};
+	images->images[1] = (struct chat_image_input){
+		.bytes = second_bytes,
+		.byte_count = LINEAGE_SECOND_BYTES,
+		.token_begin = LINEAGE_SECOND_PLACE,
+		.plan = { .width = LINEAGE_SECOND_WIDTH,
+			  .height = LINEAGE_SECOND_HEIGHT,
+			  .token_count = LINEAGE_SECOND_TOKENS }
+	};
+}
+
+/* Each image's digest holds everything before it; a prompt is compared with held tokens by the digest of its first
+ * images where the held ones have no more, and then keeps no token behind the next image's place. */
+static void test_lineage(void)
+{
+	/* hashlib.sha256 of test_identity's fixture at math 0 with, behind it, position=800, planned width=28 and
+	 * height=56, no limits, length=2 and "de" */
+	static const uint8_t expected[HASH_WORDS] = {
+		0x19, 0x62, 0x13, 0xb4, 0x8c, 0x34, 0xf8, 0x83,
+		0x79, 0x7d, 0x2b, 0x1a, 0xd3, 0xfa, 0xc7, 0x50,
+		0x03, 0xa5, 0x25, 0x31, 0x43, 0x81, 0x3b, 0xb1,
+		0x09, 0x35, 0xd1, 0x8d, 0x58, 0x5f, 0xdf, 0x29
+	};
+	static const uint8_t none[CHAT_IMAGE_IDENTITY_BYTES] = { 0 };
+	uint8_t bytes[] = { 'a', 'b', 'c' }, others[] = { 'd', 'e' };
+	struct chat_images images, one;
+	two_images(&images, bytes, others);
+	two_images(&one, bytes, others);
+	one.count = ONE_IMAGE;
+	uint8_t whole[CHAT_IMAGE_IDENTITY_BYTES] = { 0 },
+		alone[CHAT_IMAGE_IDENTITY_BYTES] = { 0 };
+	expect(chat_images_identity(&images, 0, whole) == STATUS_OK &&
+		       memcmp(whole, expected, sizeof(whole)) == 0 &&
+		       memcmp(images.images[1].identity, whole,
+			      sizeof(whole)) == 0,
+	       "two images' digest matches the independent hashlib fixture");
+	expect(chat_images_identity(&one, 0, alone) == STATUS_OK &&
+		       memcmp(images.images[0].identity, alone,
+			      sizeof(alone)) == 0,
+	       "the digest up to an image is that of a prompt which ends with it");
+	uint32_t count = LINEAGE_PROMPT_TOKENS;
+	expect(chat_images_lineage(&images, whole, whole, &count) == whole &&
+		       count == LINEAGE_PROMPT_TOKENS,
+	       "the same images again compare whole");
+	expect(memcmp(chat_images_lineage(&images, whole, alone, &count), alone,
+		      sizeof(alone)) == 0 &&
+		       count == LINEAGE_SECOND_PLACE + 1u,
+	       "a held first image is compared as such, up to the second's place");
+	count = LINEAGE_PROMPT_TOKENS;
+	expect(memcmp(chat_images_lineage(&images, whole, none, &count), none,
+		      sizeof(none)) == 0 &&
+		       count == HASH_OFFSET + 1u,
+	       "held text is compared up to the first image's place");
+	count = LINEAGE_PROMPT_TOKENS;
+	expect(chat_images_lineage(NULL, none, none, &count) == none &&
+		       chat_images_lineage(NULL, none, alone, &count) == none &&
+		       chat_images_lineage(&one, alone, whole, &count) ==
+			       alone &&
+		       count == LINEAGE_PROMPT_TOKENS,
+	       "text alone, and a prompt of fewer images than those held, compare whole");
+	images.is_whole = true;
+	expect(chat_images_lineage(&images, whole, alone, &count) == whole &&
+		       chat_images_lineage(&images, whole, none, &count) ==
+			       whole &&
+		       count == LINEAGE_PROMPT_TOKENS &&
+		       chat_images_first(&images) == 0,
+	       "with --image_prefix=0 no part of a prompt with images is compared");
+	images.is_whole = false;
+	bytes[1] ^= 1u;
+	expect(chat_images_identity(&images, 0, whole) == STATUS_OK &&
+		       memcmp(whole, expected, sizeof(whole)) != 0 &&
+		       memcmp(images.images[0].identity, alone,
+			      sizeof(alone)) != 0,
+	       "a changed earlier image changes its own digest and the later one's");
+	expect(chat_images_lineage(&images, whole, alone, &count) == whole &&
+		       chat_images_lineage(&images, whole, expected, &count) ==
+			       whole &&
+		       count == LINEAGE_PROMPT_TOKENS,
+	       "and matches neither the held first image nor both held");
+}
+
+struct cut_case {
+	const char *name;
+	uint32_t kept, expected;
+};
+
+/* A kept prefix that would end inside an image ends at its place instead, down to the granule */
+static void test_cut(void)
+{
+	static const struct cut_case cases[] = {
+		{ "before the first image", 4, 4 },
+		{ "at the first image's place", 7, 7 },
+		{ "behind the first image's first row", 8, CUT_FIRST_IMAGE },
+		{ "in the first image's middle", 400, CUT_FIRST_IMAGE },
+		{ "before the first image's last row", 706, CUT_FIRST_IMAGE },
+		{ "behind the first image", 707, 707 },
+		{ "between the images", 760, 760 },
+		{ "at the second image's place", 800, 800 },
+		{ "behind the second image's first row", 801, 800 },
+		{ "before the second image's last row", 803, 800 },
+		{ "behind the second image", 804, 804 },
+	};
+	uint8_t bytes[] = { 'a', 'b', 'c' }, others[] = { 'd', 'e' };
+	struct chat_images images;
+	two_images(&images, bytes, others);
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++)
+		expect(chat_images_cut(&images, cases[index].kept,
+				       CUT_GRANULE) == cases[index].expected,
+		       cases[index].name);
+	images.images[1].token_begin = HASH_OFFSET + LINEAGE_FIRST_TOKENS;
+	expect(chat_images_cut(&images,
+			       images.images[1].token_begin + CUT_GRANULE - 1u,
+			       CUT_GRANULE) == CUT_FIRST_IMAGE,
+	       "a cut that lies inside the image before goes on to that one's place");
+	expect(chat_images_cut(NULL, LINEAGE_PROMPT_TOKENS, CUT_GRANULE) ==
+			       LINEAGE_PROMPT_TOKENS &&
+		       chat_images_first(NULL) == UINT32_MAX &&
+		       chat_images_first(&images) == HASH_OFFSET,
+	       "text is not cut and has no first image");
 }
 
 /* Every client form of an image part is admitted, hints beside the source ignored; file sources are refused named */
@@ -472,6 +636,44 @@ static void test_part_forms(void)
 					strstr(refusal.message, "file") !=
 						NULL),
 		       cases[index].part);
+	}
+	/* detail low, beside the URL or on the part; every other value is the default */
+	static const struct {
+		const char *part, *type;
+		bool low;
+	} details[] = {
+		{ "{\"type\":\"image_url\",\"image_url\":{\"url\":\"" PNG_URL
+		  "\",\"detail\":\"low\"}}",
+		  "\"image_url\"", true },
+		{ "{\"type\":\"input_image\",\"detail\":\"low\",\"image_url\":\"" PNG_URL
+		  "\"}",
+		  "\"input_image\"", true },
+		{ "{\"type\":\"image_url\",\"image_url\":{\"url\":\"" PNG_URL
+		  "\",\"detail\":\"high\"}}",
+		  "\"image_url\"", false },
+		{ "{\"type\":\"image_url\",\"image_url\":{\"url\":\"" PNG_URL
+		  "\",\"detail\":null}}",
+		  "\"image_url\"", false },
+		{ "{\"type\":\"image_url\",\"image_url\":\"" PNG_URL "\"}",
+		  "\"image_url\"", false }
+	};
+	for (size_t index = 0; index < sizeof(details) / sizeof(details[0]);
+	     index++) {
+		char text[TEXT_CAPACITY] = { 0 };
+		struct json_scratch scratch = { text, sizeof(text), 0, false };
+		struct chat_image_source source = { 0 };
+		expect(chat_image_part_read(
+			       &scratch,
+			       (struct json_value){
+				       details[index].part, 0,
+				       strlen(details[index].part) },
+			       (struct json_value){
+				       details[index].type, 0,
+				       strlen(details[index].type) },
+			       &source) &&
+			       source.url_end != 0 &&
+			       source.low_detail == details[index].low,
+		       details[index].part);
 	}
 	uint8_t bytes[URL_OUTPUT_BYTES] = { 0 };
 	struct image_refusal refusal = { 0 };
@@ -596,7 +798,7 @@ static void test_jpeg_scans(void)
 		memcpy(images.images[0].bytes, bytes, count);
 	images.images[0].byte_count = count;
 	expect(images.images[0].bytes != NULL &&
-		       chat_images_process(&images, NULL, &refusal) != 0 &&
+		       chat_images_process(&images, NULL, 0, &refusal) != 0 &&
 		       refusal.code != NULL &&
 		       strcmp(refusal.code, CHAT_IMAGE_SCANS_LIMIT) == 0,
 	       "the request names the scan limit");
@@ -628,9 +830,11 @@ static size_t gray_bmp(uint8_t *bytes, uint32_t width)
 
 static size_t second_elements;
 static MUST_CHECK result_status sized_plan(uint32_t width, uint32_t height,
+					   struct image_limits limits,
 					   struct image_plan *plan_out)
 {
-	*plan_out = (struct image_plan){ .width = width,
+	*plan_out = (struct image_plan){ .limits = limits,
+					 .width = width,
 					 .height = height,
 					 .token_count = 1u,
 					 .patch_elements =
@@ -675,11 +879,12 @@ static void test_memory_limit(void)
 		}
 		images.images[0].byte_count = small_bytes;
 		images.images[1].byte_count = wide_bytes;
+		images.images[1].low_detail = true;
 		struct image_refusal refusal = { 0 };
 		const uint32_t result =
 			images.images[0].bytes && images.images[1].bytes ?
 				chat_images_process(&images, &processor,
-						    &refusal) :
+						    IMAGE_CAP, &refusal) :
 				UINT32_MAX;
 		expect(over ? result != 0 && refusal.code != NULL &&
 				       strcmp(refusal.code,
@@ -688,6 +893,61 @@ static void test_memory_limit(void)
 			      result == 0 && images.images[1].patches != NULL,
 		       over ? "patches past the request's host memory are refused before allocation" :
 			      "a request within its host memory prepares every image");
+		expect(images.images[0].plan.limits.most_side == 0 &&
+			       images.images[1].plan.limits.most_side ==
+				       IMAGE_LOW_DETAIL_SIDE &&
+			       images.images[0].plan.limits.most_tokens ==
+				       IMAGE_CAP &&
+			       images.images[1].plan.limits.most_tokens ==
+				       IMAGE_CAP,
+		       "a plan's limits are the image's detail and the server's cap");
+		chat_images_destroy(&images);
+	}
+}
+
+static uint32_t whole_fetches, whole_limit;
+
+/* A download of the most bytes one image may have, none of them touched; past whole_limit of them it fails */
+MUST_CHECK static result_status
+whole_fetch(const char *url, size_t count, bool allow_private,
+	    struct timespec *deadline, uint8_t **bytes_out, size_t *count_out)
+{
+	(void)url;
+	(void)count;
+	(void)allow_private;
+	(void)deadline;
+	if (whole_fetches++ == whole_limit)
+		return STATUS_INPUT_OUTPUT_ERROR;
+	*bytes_out = malloc(IMAGE_MAX_BYTES);
+	*count_out = *bytes_out != NULL ? IMAGE_MAX_BYTES : 0;
+	return *bytes_out != NULL ? STATUS_OK : STATUS_OUT_OF_MEMORY;
+}
+
+/* A request's downloads stop with the first that brings its originals past IMAGE_MAX_REQUEST_BYTES */
+static void test_download_limit(void)
+{
+	static const char url[TEXT_CAPACITY] = "\"http://image.example/\"";
+	static const uint32_t most = IMAGE_MAX_REQUEST_BYTES / IMAGE_MAX_BYTES;
+	struct chat_image_source sources[IMAGE_MAX_IMAGES] = { { 0 } };
+	for (uint32_t index = 0; index < IMAGE_MAX_IMAGES; index++)
+		sources[index].url_end = strlen(url);
+	whole_limit = most + 1u;
+	for (uint32_t over = 0; over <= 1u; over++) {
+		struct chat_images images = { 0 };
+		struct image_refusal refusal = { 0 };
+		whole_fetches = 0;
+		const uint32_t result = chat_images_load_through(
+			whole_fetch, url, sizeof(url), sources,
+			over ? IMAGE_MAX_IMAGES : most, false, &images,
+			&refusal);
+		expect(over ? result != 0 && refusal.code != NULL &&
+				       strcmp(refusal.code,
+					      CHAT_IMAGE_MEMORY_LIMIT) == 0 &&
+				       whole_fetches == most + 1u &&
+				       images.count == 0 :
+			      result == 0 && images.count == most,
+		       over ? "a request's downloads end with the one past its host memory" :
+			      "originals within it are loaded");
 		chat_images_destroy(&images);
 	}
 }
@@ -701,8 +961,11 @@ int main(void)
 	test_request_images();
 	test_span_expansion();
 	test_identity();
+	test_lineage();
+	test_cut();
 	test_public_destinations();
 	test_jpeg_scans();
 	test_memory_limit();
+	test_download_limit();
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

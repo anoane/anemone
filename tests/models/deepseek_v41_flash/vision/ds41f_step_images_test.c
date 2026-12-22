@@ -476,6 +476,7 @@ static void image_runtime_window(struct step_driver *driver,
 		!step_images_short(driver, 0, 0, first_absent) &&
 			step_images_short(driver, 0, 0, first_absent + 1u) &&
 			step_images_short(driver, 0, first_absent, 1u) &&
+			step_images_end(driver, 0) == first_absent &&
 			step_image_row(driver, 0,
 				       first_absent - 1u - TEST_WINDOW_GAP) ==
 				STEP_IMAGE_RESIDENT &&
@@ -491,6 +492,7 @@ static void image_runtime_window(struct step_driver *driver,
 			!step_images_short(driver, 0,
 					   window_begin(TEST_WINDOW_REFILL),
 					   TEST_CONTEXT) &&
+			step_images_end(driver, 0) == UINT32_MAX &&
 			step_image_row(driver, 0, window_begin(0)) ==
 				STEP_IMAGE_ABSENT &&
 			step_image_row(driver, 0,
@@ -747,7 +749,9 @@ int main(void)
 	image_runtime_require(status == STATUS_OK && finished,
 			      "absent tower advance no-op");
 	status = step_images_begin(&driver, 0, NULL);
-	image_runtime_require(status == STATUS_OK, "absent tower text begin");
+	image_runtime_require(status == STATUS_OK &&
+				      step_images_none(&driver, 0),
+			      "absent tower text begin");
 	uint8_t original = 0;
 	uint16_t patches[DS41F_IMAGE_PATCH_ELEMENTS];
 	for (uint32_t index = 0; index < DS41F_IMAGE_PATCH_ELEMENTS; ++index)
@@ -836,6 +840,10 @@ int main(void)
 	image_runtime_typed_rows(&driver, 0, false);
 	image_runtime_run(&driver, plan, &inputs);
 	image_runtime_typed_rows(&driver, 1, true);
+	image_runtime_require(
+		!step_images_none(&driver, 0) &&
+			step_image_position(&driver, 0, TEST_FIRST_BEGIN),
+		"a text request behind images clears their record");
 	status = step_images_begin(&driver, 0, NULL);
 	image_runtime_require(status == STATUS_OK &&
 				      !step_image_position(&driver, 0,
@@ -845,6 +853,13 @@ int main(void)
 	status = step_images_advance(&driver, 0, 0, &finished);
 	image_runtime_require(status == STATUS_OK && finished,
 			      "text request finishes without encoder");
+	const uint64_t text_work = test_host_memory_backend_work_count();
+	image_runtime_require(
+		step_images_none(&driver, 0) &&
+			!step_image_position(&driver, 0, TEST_FIRST_BEGIN) &&
+			!step_images_none(&driver, TEST_SESSIONS) &&
+			test_host_memory_backend_work_count() == text_work,
+		"a text request behind a text request writes nothing");
 	image_runtime_window(&driver, plan, &original, patches);
 	finished = false;
 	status = step_images_advance(&driver, TEST_SESSIONS, 0, &finished);
@@ -858,7 +873,9 @@ int main(void)
 	const uint64_t failed_work = test_host_memory_backend_work_count();
 	finished = false;
 	image_runtime_require(
-		step_images_begin(&driver, 0, &inputs) == STATUS_DEVICE_ERROR &&
+		!step_images_none(&driver, 0) &&
+			step_images_begin(&driver, 0, &inputs) ==
+				STATUS_DEVICE_ERROR &&
 			step_images_advance(&driver, 0, 0, &finished) ==
 				STATUS_DEVICE_ERROR &&
 			!finished &&

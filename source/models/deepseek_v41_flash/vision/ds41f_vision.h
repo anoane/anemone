@@ -65,6 +65,7 @@ struct ds41f_vision_weights {
 struct ds41f_vision_kernels {
 	uint32_t operations[DS41F_VISION_OPERATIONS];
 	uint32_t arithmetic_class;
+	bool is_narrow; /* no pass takes the wide kernels: the same bits, slower */
 };
 
 struct ds41f_vision_scratch {

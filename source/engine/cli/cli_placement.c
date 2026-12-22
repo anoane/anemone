@@ -89,6 +89,35 @@ bool tensor_placement_selected(void)
 	return split->shape == GPU_SPLIT_TENSOR && split->group_ranks != 0;
 }
 
+/* --image_prefix, by default 1; 0 on the tensor splits whose kept prefixes with images are not measured, all but that
+ * of a FITQ map */
+bool image_prefix_is_off(void)
+{
+	return image_prefix == IMAGE_PREFIX_AUTO ?
+		       tensor_placement_selected() &&
+			       !gpu_splits[execution_placement].fitq_map :
+		       image_prefix == 0;
+}
+
+bool shared_chunks_are_possible(void)
+{
+	return model_options()->splits[execution_placement].shares_chunks &&
+	       cmp_order == CMP_ORDER_REFERENCE && wide_rows != 0 &&
+	       full_steps != 0 && batch_rows[0] == 0 &&
+	       chunks_in_flight == 1u && prefill_fast_plan == 0 &&
+	       prefill_prefix_stable == 0 && prefill_order == 0 &&
+	       prefill_chunk_rows == 0 && prefill_decode_rows == 0 &&
+	       (session_slots == 1u || prefill_prompt_chunks != 0);
+}
+
+uint32_t prefill_shared_chunks_applied(void)
+{
+	return prefill_shared_chunks != PREFILL_SHARED_CHUNKS_AUTO ?
+		       prefill_shared_chunks :
+	       is_serving && shared_chunks_are_possible() ? 1u :
+							    0u;
+}
+
 /* Every peer reader must retire before either arena of its pair can close. Unknown completion retains the
  * entire pair through process teardown; neither a failed wait nor closing its partner is a retirement proof. */
 uint32_t tensor_cards_drain(void)

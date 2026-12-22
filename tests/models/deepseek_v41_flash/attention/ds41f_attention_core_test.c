@@ -17,13 +17,15 @@
  *     each order, grid, block, shared memory and every member of its record against figures computed by hand, every
  *     byte behind the record zero; heads 24 .. 39 alone; the window alone (theta 0), whose pool and selection are
  *     neither read nor checked.
+ *   - The softmax once a row (softmax_once): its three launches of 64 and of 16 heads by hand; the launches without it
+ *     wherever it does not apply; 2 refused.
  *   - The ranges laid out tight are accepted; one byte less in any of them, or in the arena, is refused.
  *   - Every refusal of ds41f_attention_core.h, each alone in a description otherwise accepted: the status, one error
  *     line with the words of its rule, the launch untouched.
  *   - The kernels' preparation: its refusals, a card of no build (its status back, one error line), a card whose
  *     table takes the first kernel and not the second (the second named, both handles untouched), and on a card of
- *     each class both functions asked by their file, their names and the size of their record; the draft's block
- *     core left unprepared.
+ *     each class its functions asked by their file, their names and the size of their record (the softmax once a
+ *     row's two on class 80 alone); the draft's block core left unprepared.
  *   - The block core (dspark_v1/DESIGN.md C3, H3): window_mode BLOCK at 1 to 8 rows, the fixed order's launch of its
  *     own kernel, no pool, rotation use 0; refused: with a pool of either ratio, in the reference order, a window
  *     mode beyond BLOCK, its kernel unprepared.
@@ -56,6 +58,8 @@
 #define MADE_UP_BLOCK_KERNEL 8u
 #define MADE_UP_SCORES_RECORDS_KERNEL 9u
 #define MADE_UP_VALUES_RECORDS_KERNEL 10u
+#define MADE_UP_SOFTMAX_KERNEL 11u
+#define MADE_UP_WEIGHTED_VALUES_KERNEL 12u
 #define RECORDS_POOL_STRIDE \
 	2359296u /* 16,384 / 2 entries of 288 bytes (--attention_pool_fp4) */
 #define RECORDS_BEYOND 2u /* pool_records is 0 or 1 */
@@ -118,7 +122,12 @@
 #define ARITHMETIC_CLASS_PAIR 2u
 #define CASE_HEAD_BLOCKS 2u /* the heads of two blocks: a grid of two in y */
 #define HALF_BLOCK 2u /* at most half a block's heads */
-#define NOT_A_FLAG 2 /* output_compact is 0 or 1 */
+#define NOT_A_FLAG 2 /* output_compact and softmax_once are 0 or 1 */
+#define SOFTMAX_ONCE_HEADS 16u
+#define SOFTMAX_ONCE_BYTES 64128u /* 2 tiles of 32,064 */
+#define WEIGHTED_BYTES_64_HEADS \
+	120064u /* 37,888 + 8 * 10,272: under class 80's 163 KiB a block */
+#define WEIGHTED_BYTES_16_HEADS 58432u /* 37,888 + 2 * 10,272 */
 
 enum launch_dimension { DIMENSION_X, DIMENSION_Y, DIMENSION_Z };
 
@@ -484,7 +493,9 @@ static struct ds41f_attention_core_kernels made_up_kernels = {
 	MADE_UP_VALUES_KERNEL,
 	MADE_UP_BLOCK_KERNEL,
 	MADE_UP_SCORES_RECORDS_KERNEL,
-	MADE_UP_VALUES_RECORDS_KERNEL
+	MADE_UP_VALUES_RECORDS_KERNEL,
+	MADE_UP_SOFTMAX_KERNEL,
+	MADE_UP_WEIGHTED_VALUES_KERNEL
 };
 
 static struct ds41f_attention_core_description model_description(void)
@@ -565,14 +576,14 @@ static void test_most_heads(void)
 	description.order = LINEAR_ORDER_REFERENCE;
 	description.head_count = CASE_HEAD_BLOCKS * DS41F_ATTENTION_CORE_HEADS_PER_BLOCK;
 	expect(launches_of(&description, launches) ==
-			       DS41F_ATTENTION_CORE_MOST_LAUNCHES &&
+			       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
 		       launches[0].grid[DIMENSION_Y] == 1u &&
 		       launches[1].grid[DIMENSION_Y] == 1u,
 	       "the rule: 8 rows of 16 heads, a block of 16 heads in either launch");
 	description.most_heads_per_block = DS41F_ATTENTION_CORE_HEADS_PER_BLOCK;
 	struct ds41f_attention_core_arguments_record scores_record, values_record;
 	expect(launches_of(&description, launches) ==
-			       DS41F_ATTENTION_CORE_MOST_LAUNCHES &&
+			       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
 		       launches[0].grid[DIMENSION_Y] == CASE_HEAD_BLOCKS &&
 		       launches[1].grid[DIMENSION_Y] == CASE_HEAD_BLOCKS &&
 		       launches[0].dynamic_shared_byte_count ==
@@ -606,7 +617,8 @@ static void test_rows_ahead(void)
 	description.order = LINEAR_ORDER_REFERENCE;
 	description.row_count = ROWS / HALF_BLOCK;
 	description.step_row_first = ROWS - description.row_count;
-	expect(launches_of(&description, launches) == DS41F_ATTENTION_CORE_MOST_LAUNCHES &&
+	expect(launches_of(&description, launches) ==
+			       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
 		       launches[0].grid[DIMENSION_X] == description.row_count,
 	       "the chunk's last rows: the step area holds them, a block a row of the span");
 	memcpy(&record, launches[1].argument, sizeof(record));
@@ -623,6 +635,113 @@ static void test_rows_ahead(void)
 	description.step_row_first = 1u;
 	expect_refused(&description, ARENA_BYTES, &made_up_kernels, "window 1,",
 		       "the block core behind other rows");
+}
+
+/* The three launches of the softmax once a row over `heads` heads, the last one's blocks of weighted_heads. */
+static void
+expect_softmax_once(const struct ds41f_attention_core_description *description,
+		    uint32_t weighted_heads, uint32_t weighted_bytes,
+		    const char *what)
+{
+	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct kernel_launch plain[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct ds41f_attention_core_description without = *description;
+	struct ds41f_attention_core_arguments_record record;
+	const uint32_t heads = description->head_count;
+	without.softmax_once = 0;
+	const uint32_t plain_count = launches_of(&without, plain);
+	const uint32_t count = launches_of(description, launches);
+	expect(plain_count == DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
+		       count == DS41F_ATTENTION_CORE_MOST_LAUNCHES &&
+		       memcmp(&launches[0], &plain[0], sizeof(plain[0])) == 0,
+	       what);
+	memcpy(&record, plain[1].argument, sizeof(record));
+	record.heads_per_block = SOFTMAX_ONCE_HEADS;
+	expect_launch(&launches[1], MADE_UP_SOFTMAX_KERNEL,
+		      description->row_count, heads / SOFTMAX_ONCE_HEADS, 1u,
+		      DS41F_ATTENTION_CORE_VALUE_THREADS, SOFTMAX_ONCE_BYTES,
+		      &record, "the softmax: blocks of 16 heads, once a row");
+	record.heads_per_block = weighted_heads;
+	expect_launch(&launches[DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES],
+		      MADE_UP_WEIGHTED_VALUES_KERNEL, description->row_count,
+		      heads / weighted_heads, DIM_TILES,
+		      DS41F_ATTENTION_CORE_VALUE_THREADS, weighted_bytes,
+		      &record, "the values of its weights");
+}
+
+/* Where softmax_once does not apply. */
+enum softmax_elsewhere {
+	ELSEWHERE_FIXED_ORDER,
+	ELSEWHERE_RECORDS,
+	ELSEWHERE_HEADS_CAPPED,
+	ELSEWHERE_HEADS_APART,
+	ELSEWHERE_CLASS_120,
+	ELSEWHERE_CLASS_120_NATIVE,
+	ELSEWHERE_CASES
+};
+
+/* softmax_once (--core_softmax_once): the scores as they are, the softmax's launch and the values of its weights, 64
+ * heads a value block where they divide the heads, 16 else; the window alone too. Wherever it does not apply (the
+ * fixed order, FP4 records, a cap on a block's heads, heads in no whole block of 16, class 120, its kernels not
+ * prepared) the launches are those without it. */
+static void test_softmax_once(void)
+{
+	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct kernel_launch plain[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct ds41f_attention_core_description base = model_description();
+	context_text = "the softmax once a row";
+	base.order = LINEAR_ORDER_REFERENCE;
+	base.arithmetic_class = ARITHMETIC_CLASS_SM_80;
+	base.softmax_once = 1;
+	expect_softmax_once(&base, HEADS, WEIGHTED_BYTES_64_HEADS,
+			    "64 heads: three launches, the scores' unchanged");
+	struct ds41f_attention_core_description description = base;
+	description.first_head = SOME_FIRST_HEAD;
+	description.head_count = SOME_HEAD_COUNT;
+	expect_softmax_once(
+		&description, SOME_HEAD_COUNT, WEIGHTED_BYTES_16_HEADS,
+		"a rank's 16 heads: three launches, a value block of 16");
+	description = base;
+	description.pool_ratio = 0;
+	expect_softmax_once(&description, HEADS, WEIGHTED_BYTES_64_HEADS,
+			    "the window alone: three launches");
+	struct ds41f_attention_core_description elsewhere[ELSEWHERE_CASES];
+	for (size_t index = 0; index < COUNT_OF(elsewhere); index++) {
+		elsewhere[index] = base;
+	}
+	elsewhere[ELSEWHERE_FIXED_ORDER].order = LINEAR_ORDER_FIXED;
+	elsewhere[ELSEWHERE_RECORDS].pool_records = 1;
+	elsewhere[ELSEWHERE_RECORDS].pool.byte_count =
+		(uint64_t)SESSIONS * RECORDS_POOL_STRIDE;
+	elsewhere[ELSEWHERE_HEADS_CAPPED].most_heads_per_block =
+		SOFTMAX_ONCE_HEADS;
+	elsewhere[ELSEWHERE_HEADS_APART].head_count = SOME_FIRST_HEAD;
+	elsewhere[ELSEWHERE_CLASS_120].arithmetic_class =
+		ARITHMETIC_CLASS_SM_120;
+	elsewhere[ELSEWHERE_CLASS_120_NATIVE].arithmetic_class =
+		ARITHMETIC_CLASS_SM_120_NATIVE;
+	for (size_t index = 0; index < COUNT_OF(elsewhere); index++) {
+		description = elsewhere[index];
+		description.softmax_once = 0;
+		const uint32_t count = launches_of(&description, plain);
+		expect(count != 0 &&
+			       launches_of(&elsewhere[index], launches) ==
+				       count &&
+			       memcmp(launches, plain, sizeof(plain)) == 0,
+		       "where it does not apply: the launches without it");
+	}
+	struct ds41f_attention_core_kernels unprepared = made_up_kernels;
+	uint32_t count = 0;
+	unprepared.attention_core_weighted_values = BACKEND_NO_KERNEL;
+	expect(ds41f_attention_core_prepare(&base, ARENA_BYTES, &unprepared,
+					    launches, &count) == STATUS_OK &&
+		       count == DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
+		       launches[1].kernel == MADE_UP_VALUES_KERNEL,
+	       "a kernel of its not prepared: the launches without it");
+	description = base;
+	description.softmax_once = NOT_A_FLAG;
+	expect_refused(&description, ARENA_BYTES, &made_up_kernels,
+		       "softmax_once 2: 0 or 1", "softmax_once 2 refused");
 }
 
 static void test_model_launches(void)
@@ -665,7 +784,7 @@ static void test_model_launches(void)
 	record.scores_offset = SCORES_OFFSET;
 	record.heads_per_block = HEADS;
 	expect(launches_of(&description, launches) ==
-		       DS41F_ATTENTION_CORE_MOST_LAUNCHES,
+		       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES,
 	       "the reference order: two launches");
 	expect_launch(
 		&launches[0], MADE_UP_SCORES_KERNEL, ROWS, 1u, KEY_TILES,
@@ -688,7 +807,7 @@ static void test_model_launches(void)
 		STEP_BLOCK_BYTES_VALUE + STEP_ROW_BYTES_VALUE;
 	record.heads_per_block = DS41F_ATTENTION_CORE_HEADS_PER_BLOCK;
 	expect(launches_of(&description, launches) ==
-		       DS41F_ATTENTION_CORE_MOST_LAUNCHES,
+		       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES,
 	       "the reference order at one row");
 	expect_launch(&launches[0], MADE_UP_SCORES_KERNEL, 1u, HEAD_BLOCKS,
 		      KEY_TILES, threads,
@@ -704,7 +823,7 @@ static void test_model_launches(void)
 	description.arithmetic_class = ARITHMETIC_CLASS_SM_120;
 	record.heads_per_block = DS41F_ATTENTION_CORE_EXACT_SCORE_HEADS;
 	expect(launches_of(&description, launches) ==
-		       DS41F_ATTENTION_CORE_MOST_LAUNCHES,
+		       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES,
 	       "the exact profile on class 120: two launches");
 	expect_launch(
 		&launches[0], MADE_UP_SCORES_KERNEL, ROWS,
@@ -721,7 +840,7 @@ static void test_model_launches(void)
 		STEP_BLOCK_BYTES_VALUE + STEP_ROW_BYTES_VALUE;
 	record.heads_per_block = 1;
 	expect(launches_of(&description, launches) ==
-		       DS41F_ATTENTION_CORE_MOST_LAUNCHES,
+		       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES,
 	       "class 120 at one row");
 	expect_launch(&launches[1], MADE_UP_VALUES_KERNEL, 1u, HEADS,
 		      EXACT_DIM_TILES, threads,
@@ -743,7 +862,8 @@ static void test_model_launches(void)
     description.order = LINEAR_ORDER_REFERENCE;
     record.scores_offset = SCORES_OFFSET;
     record.heads_per_block = SOME_HEAD_COUNT;
-    expect(launches_of(&description, launches) == DS41F_ATTENTION_CORE_MOST_LAUNCHES,
+    expect(launches_of(&description, launches) ==
+		   DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES,
 	   "heads 24 .. 39 in the reference order");
     expect_launch(&launches[0], MADE_UP_SCORES_KERNEL, ROWS, 1u, KEY_TILES,
 		  threads,
@@ -897,7 +1017,8 @@ static void test_range_refusals(void)
 		&description.rotation,	&description.output,
 		&description.scores
 	};
-	expect(launches_of(&tight, launches) == DS41F_ATTENTION_CORE_MOST_LAUNCHES,
+	expect(launches_of(&tight, launches) ==
+		       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES,
 	       "the ranges laid out tight are accepted");
 	for (size_t index = 0; index < COUNT_OF(ranges); index++) {
 		description = tight;
@@ -928,7 +1049,9 @@ static void test_argument_refusals(void)
 		MADE_UP_VALUES_KERNEL,
 		MADE_UP_BLOCK_KERNEL,
 		MADE_UP_SCORES_RECORDS_KERNEL,
-		MADE_UP_VALUES_RECORDS_KERNEL
+		MADE_UP_VALUES_RECORDS_KERNEL,
+		MADE_UP_SOFTMAX_KERNEL,
+		MADE_UP_WEIGHTED_VALUES_KERNEL
 	};
 	const struct ds41f_attention_core_kernels no_reference = {
 		MADE_UP_KERNEL,
@@ -936,7 +1059,9 @@ static void test_argument_refusals(void)
 		BACKEND_NO_KERNEL,
 		MADE_UP_BLOCK_KERNEL,
 		MADE_UP_SCORES_RECORDS_KERNEL,
-		MADE_UP_VALUES_RECORDS_KERNEL
+		MADE_UP_VALUES_RECORDS_KERNEL,
+		MADE_UP_SOFTMAX_KERNEL,
+		MADE_UP_WEIGHTED_VALUES_KERNEL
 	};
 	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
 	uint32_t count = 0;
@@ -957,9 +1082,10 @@ static void test_argument_refusals(void)
 	expect_refused(&description, ARENA_BYTES, &no_reference,
 		       DS41F_KERNEL_ATTENTION_CORE_VALUES " is not prepared",
 		       "a reference order's kernel not prepared");
-	expect(ds41f_attention_core_prepare(&description, ARENA_BYTES, &no_fixed,
-				      launches, &count) == STATUS_OK &&
-		       count == DS41F_ATTENTION_CORE_MOST_LAUNCHES &&
+	expect(ds41f_attention_core_prepare(&description, ARENA_BYTES,
+					    &no_fixed, launches,
+					    &count) == STATUS_OK &&
+		       count == DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES &&
 		       launches[0].kernel == MADE_UP_SCORES_KERNEL &&
 		       launches[1].kernel == MADE_UP_VALUES_KERNEL,
 	       "the reference order needs no fixed kernel");
@@ -1054,36 +1180,49 @@ static void test_block(void)
 /* ---- the kernel's preparation ---- */
 
 /* Every kernel of the core asked of a card of the class by their file, their names and the size of their record. */
-static bool every_kernel_asked(const struct ds41f_attention_core_kernels *kernels,
-			       const char *file_name)
+static bool
+every_kernel_asked(const struct ds41f_attention_core_kernels *kernels,
+		   const char *file_name, bool softmax_once)
 {
-	static const char *const names[] = { DS41F_KERNEL_ATTENTION_CORE,
-					     DS41F_KERNEL_ATTENTION_CORE_SCORES,
-					     DS41F_KERNEL_ATTENTION_CORE_VALUES };
+	static const char *const names[] = {
+		DS41F_KERNEL_ATTENTION_CORE, DS41F_KERNEL_ATTENTION_CORE_SCORES,
+		DS41F_KERNEL_ATTENTION_CORE_VALUES,
+		DS41F_KERNEL_ATTENTION_CORE_SOFTMAX,
+		DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES
+	};
 	const uint32_t handles[] = { kernels->attention_core,
 				     kernels->attention_core_scores,
-				     kernels->attention_core_values };
-	bool asked = true;
-	for (size_t first = 0; first < COUNT_OF(handles); first++) {
-		for (size_t second = first + 1u; second < COUNT_OF(handles);
-		     second++) {
+				     kernels->attention_core_values,
+				     kernels->attention_core_softmax,
+				     kernels->attention_core_weighted_values };
+	const size_t count =
+		softmax_once ? COUNT_OF(handles) :
+			       COUNT_OF(handles) -
+				       DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES;
+	bool asked =
+		softmax_once ||
+		(kernels->attention_core_softmax == BACKEND_NO_KERNEL &&
+		 kernels->attention_core_weighted_values == BACKEND_NO_KERNEL);
+	for (size_t first = 0; first < count; first++) {
+		for (size_t second = first + 1u; second < count; second++) {
 			asked = asked && handles[first] != handles[second];
 		}
-    }
-    for (size_t index = 0; index < COUNT_OF(names); index++) {
-        struct test_host_memory_backend_kernel prepared;
-	asked = asked &&
-		test_host_memory_backend_kernel_of(0, handles[index],
-						   &prepared) &&
-		strcmp(prepared.kernel_file_name, file_name) == 0 &&
-		strcmp(prepared.function_name, names[index]) == 0 &&
-		prepared.argument_byte_count == DS41F_ATTENTION_CORE_ARGUMENT_BYTES;
-    }
+	}
+	for (size_t index = 0; index < count; index++) {
+		struct test_host_memory_backend_kernel prepared;
+		asked = asked &&
+			test_host_memory_backend_kernel_of(0, handles[index],
+							   &prepared) &&
+			strcmp(prepared.kernel_file_name, file_name) == 0 &&
+			strcmp(prepared.function_name, names[index]) == 0 &&
+			prepared.argument_byte_count ==
+				DS41F_ATTENTION_CORE_ARGUMENT_BYTES;
+	}
     return asked;
 }
 
 /* A card whose table has room for one kernel more: the first is prepared, the second refused (the backend's line,
- * then the one that names the kernel). The third is not asked. */
+ * then the one that names the kernel). The others are not asked. */
 static void test_second_kernel_refused(struct ds41f_attention_core_kernels *kernels)
 {
 	struct device_card *card = NULL;
@@ -1160,7 +1299,7 @@ static void test_records(void)
 	description.pool_records = 1;
 	description.pool.byte_count = (uint64_t)SESSIONS * RECORDS_POOL_STRIDE;
 	expect(launches_of(&description, launches) ==
-		       DS41F_ATTENTION_CORE_MOST_LAUNCHES,
+		       DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES,
 	       "the reference order over records: two launches");
 	expect_launch(
 		&launches[0], MADE_UP_SCORES_RECORDS_KERNEL, ROWS, 1u,
@@ -1343,10 +1482,13 @@ static void test_kernels_prepare(void)
 			classes[index][1] == ARITHMETIC_CLASS_SM_120_NATIVE ?
 				DS41F_MODULE_ATTENTION_CORE_NATIVE :
 				DS41F_MODULE_ATTENTION_CORE;
-		expect(ds41f_attention_core_kernels_prepare(&test_host_memory_backend,
-						      card, classes[index][1],
-						      &kernels) == STATUS_OK &&
-			       every_kernel_asked(&kernels, file_name) &&
+		expect(ds41f_attention_core_kernels_prepare(
+			       &test_host_memory_backend, card,
+			       classes[index][1], &kernels) == STATUS_OK &&
+			       every_kernel_asked(
+				       &kernels, file_name,
+				       classes[index][1] ==
+					       ARITHMETIC_CLASS_SM_80) &&
 			       kernels.attention_core_block ==
 				       BACKEND_NO_KERNEL,
 		       "every kernel is asked of a card of each class by its file (120 native: the native build), "
@@ -1369,6 +1511,7 @@ int main(void)
     test_weights_apart();
     test_turn_contraction();
     test_model_launches();
+    test_softmax_once();
     test_most_heads();
     test_rows_ahead();
     test_member_refusals();

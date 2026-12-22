@@ -3,11 +3,13 @@
  * server_sessions.c's status calls and session commands through its checking seam (server_sessions.h). */
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "engine/server/server_folder.h"
 #include "engine/server/server_sessions.h"
 #include "support/engine_model_numbers.h"
 
@@ -147,6 +149,27 @@ static bool test_directory(struct http_server *server, const char *name,
 	return passed;
 }
 
+static char test_name[NAME_CAPACITY]; /* the last session command's file */
+
+/* A session command to its end, which is the engine's refusal at the latest: whether the engine was asked. */
+static bool test_asked(struct http_server *server, uint32_t operation)
+{
+	const unsigned asked = test_session_commands;
+	bool goes_on = session_started(server, 0, operation, 0);
+	if (goes_on)
+		memcpy(test_name, server->active[0].file->name,
+		       sizeof(test_name));
+	while (goes_on) {
+		struct pollfd entry = { server_sessions_descriptor(server),
+					POLLIN, 0 };
+		(void)poll(&entry, 1, 1);
+		server_sessions_polled(server, folder_seconds());
+		goes_on = server->active[0].file != NULL ||
+			  folder_waits_since(server->store->folder) != 0.0;
+	}
+	return test_session_commands != asked;
+}
+
 static bool test_partial(struct http_server *server, const char *name)
 {
 	struct session_store *const store = server->store;
@@ -154,13 +177,13 @@ static bool test_partial(struct http_server *server, const char *name)
 	static uint32_t tokens[TEST_KEPT_GRANULE];
 	server->histories = tokens;
 	server->slot_histories[0].processed_count = TEST_KEPT_GRANULE;
-	/* The null engine refuses after opening and removes only our newly created file. */
-	if (session_started(server, 0, SESSION_SAVE, 0)) {
-		return false;
-	}
+	/* The engine refuses after the file was made, which goes: our newly created one alone. */
+	struct stat status;
 	char path[PATH_CAPACITY], target[PATH_CAPACITY];
-	if (!path_of(store, store->saving, PARTIAL_SUFFIX, path) ||
-	    !path_of(store, "target", "", target)) {
+	if (!test_asked(server, SESSION_SAVE) ||
+	    !path_of(store, test_name, PARTIAL_SUFFIX, path) ||
+	    !path_of(store, "target", "", target) ||
+	    lstat(path, &status) == 0) {
 		return false;
 	}
 	const char *const held = strstr(name, "symlink") != NULL ? target :
@@ -178,8 +201,7 @@ static bool test_partial(struct http_server *server, const char *name)
 	    (held == target && symlink(target, path) != 0)) {
 		return false;
 	}
-	const bool refused = !session_started(server, 0, SESSION_SAVE, 0);
-	struct stat status;
+	const bool refused = !test_asked(server, SESSION_SAVE);
 	char actual[TEST_FILE_BYTES] = { 0 };
 	const int read_descriptor = open(held, O_RDONLY | O_CLOEXEC);
 	const bool untouched = read_descriptor >= 0 &&
@@ -233,7 +255,7 @@ static bool test_snapshot(struct http_server *server, const char *name)
 			(strcmp(store->unread[0], "hostile.snapshot") == 0 &&
 			 store->unread_bytes[0] == (uint64_t)status.st_size));
 	}
-	uint32_t held = 1, loaded = 0;
+	uint32_t held = 1;
 	struct snapshot *const snapshot = &store->snapshots[0];
 	*snapshot =
 		(struct snapshot){ .token_ids = &held,
@@ -243,12 +265,20 @@ static bool test_snapshot(struct http_server *server, const char *name)
 						 sizeof(held) + 1u,
 				   .cache_namespace = { .byte_count = 1 } };
 	if (strstr(name, "match") != NULL) {
+		const struct snapshot_head expected = {
+			.identity = store->identity,
+			.payload_bytes = 1,
+			.token_count = 1,
+			.reach_count = 1,
+			.cache_namespace = { .byte_count = 1 }
+		};
+		struct snapshot_head loaded;
 		const int descriptor =
 			open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 		const bool refused = descriptor >= 0 &&
-				     !snapshot_matches(descriptor, store,
-						       snapshot, &loaded,
-						       sizeof(loaded));
+				     !snapshot_matches(descriptor, &expected,
+						       snapshot->file_bytes,
+						       &loaded);
 		if (descriptor >= 0) {
 			(void)close(descriptor);
 		}
@@ -262,8 +292,7 @@ static bool test_snapshot(struct http_server *server, const char *name)
 	*snapshot->token_ids = held;
 	memcpy(snapshot->name, "hostile", sizeof("hostile"));
 	store->snapshot_count = 1;
-	if (session_started(server, 0, SESSION_LOAD, 0) ||
-	    test_session_commands != 0) {
+	if (test_asked(server, SESSION_LOAD)) {
 		return false;
 	}
 	/* a file that could not be read stays this store's, set aside; another's is forgotten */
@@ -302,6 +331,10 @@ int main(int count, char **arguments)
 	} else {
 		server->store = calloc(1, sizeof(*server->store));
 		passed = server->store != NULL;
+		if (passed) {
+			server->store->folder = folder_opened();
+			passed = server->store->folder != NULL;
+		}
 		if (passed) {
 			server->store->identity = 1;
 			server->store->context_limit = TEST_KEPT_GRANULE;

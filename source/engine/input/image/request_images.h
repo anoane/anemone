@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "image.h"
+#include "image_fetch.h"
 #include "common/json.h"
 #include "common/status.h"
 
@@ -46,10 +47,11 @@ struct image_refusal {
 	const char *code;
 };
 /* One image of a rendered prompt: the URL or raw payload, including JSON quotes (none: url_end 0, with the
- * refusal its part names, or NULL) */
+ * refusal its part names, or NULL), and whether its part asks for detail "low" (every other value is the default) */
 struct chat_image_source {
 	size_t url_begin, url_end;
 	bool raw_base64;
+	bool low_detail;
 	const char *refusal;
 };
 
@@ -59,11 +61,16 @@ struct chat_image_input {
 	size_t byte_count;
 	struct image_plan plan;
 	uint32_t token_begin;
+	bool low_detail;
+	/* of the images up to this one (chat_images_identity) */
+	uint8_t identity[CHAT_IMAGE_IDENTITY_BYTES];
 };
 
 struct chat_images {
 	struct chat_image_input images[IMAGE_MAX_IMAGES];
 	uint32_t count;
+	/* --image_prefix=0: a prompt is compared with all its images, never with its first ones */
+	bool is_whole;
 };
 
 bool chat_image_part_read(struct json_scratch *scratch, struct json_value part,
@@ -75,34 +82,61 @@ MUST_CHECK uint32_t chat_image_source_decode(const char *url, size_t url_bytes,
 					     size_t *byte_count_out,
 					     struct image_refusal *refusal_out);
 /* Load owns the original bytes. Process adds patches, refusing a request whose originals and patches together pass
- * IMAGE_MAX_REQUEST_BYTES before allocating the patches that would. Both run on an image worker, never on the
- * server's polling thread. Always destroy after a successful load. */
+ * IMAGE_MAX_REQUEST_BYTES before allocating the patches that would. most_tokens is the server's most of one image
+ * (0: the model's). Both run on an image worker, never on the server's polling thread. Always destroy after a
+ * successful load. A load takes images one after another and stops at the first whose original brings the request's
+ * past IMAGE_MAX_REQUEST_BYTES, so it never holds more than that and one image. load_through: through a fetch that
+ * is not image_fetch (a test's). */
 MUST_CHECK uint32_t chat_images_load(const char *messages_json,
 				     size_t messages_byte_count,
 				     const struct chat_image_source *sources,
 				     uint32_t source_count, bool allow_private,
 				     struct chat_images *images_out,
 				     struct image_refusal *refusal_out);
+MUST_CHECK uint32_t chat_images_load_through(
+	image_fetch_function fetch, const char *messages_json,
+	size_t messages_byte_count, const struct chat_image_source *sources,
+	uint32_t source_count, bool allow_private,
+	struct chat_images *images_out, struct image_refusal *refusal_out);
 MUST_CHECK uint32_t chat_images_process(struct chat_images *images,
 					const struct image_processor *processor,
+					uint32_t most_tokens,
 					struct image_refusal *refusal_out);
 MUST_CHECK uint32_t chat_images_prepare(
 	const char *messages_json, size_t messages_byte_count,
 	const struct chat_image_source *sources, uint32_t source_count,
 	bool allow_private, const struct image_processor *processor,
-	struct chat_images *images_out, struct image_refusal *refusal_out);
+	uint32_t most_tokens, struct chat_images *images_out,
+	struct image_refusal *refusal_out);
 MUST_CHECK result_status chat_images_expand(struct chat_images *images,
 					    uint32_t image_token,
 					    uint32_t *tokens,
 					    uint32_t token_capacity,
 					    uint32_t *token_count);
-/* SHA-256 over the encoder revision domain, math identity, image count, ordered token offsets and
- * length-delimited original bytes. Scalars are uint64 little-endian. math_identity binds the encoder's
- * selected arithmetic class/mode. With no images the identity is all zero for every math identity,
- * preserving existing text-only reuse and snapshot keys. */
+/* The identity of a prompt's images, and in each image's own field that of the images up to it: SHA-256 over the
+ * encoder revision domain, the math identity, and each image's token offset, planned width and height, limits and
+ * length-delimited original bytes, in order. So an image's digest holds everything before it, and a changed early image
+ * changes every later one. Scalars are uint64 little-endian. math_identity binds the encoder's selected arithmetic
+ * class/mode. With no images the identity is all zero for every math identity, as a text-only prompt's or session's
+ * always was. */
 MUST_CHECK result_status
-chat_images_identity(const struct chat_images *images, uint64_t math_identity,
+chat_images_identity(struct chat_images *images, uint64_t math_identity,
 		     uint8_t identity_out[CHAT_IMAGE_IDENTITY_BYTES]);
+/* What a prompt (its images, or NULL; its whole identity) is compared with held tokens of identity held under: held's
+ * own where it is that of the prompt's first images, none of them included, and token_count then falls to one behind
+ * the next image's place, so that the prompt keeps no more than the tokens before it; else, and where the images are
+ * is_whole, the whole identity. The comparison of the tokens decides together with it. */
+const uint8_t *chat_images_lineage(const struct chat_images *images,
+				   const uint8_t *identity, const uint8_t *held,
+				   uint32_t *token_count);
+/* A kept prefix never ends inside an image: kept, or where that is behind an image's first token and before its end,
+ * the image's place down to a multiple of granule (a power of two), and so on where that lies inside the image before
+ * it. */
+uint32_t chat_images_cut(const struct chat_images *images, uint32_t kept,
+			 uint32_t granule);
+/* The first image's place in the prompt, where a beginning it shares with others ends: 0 where the images are is_whole,
+ * UINT32_MAX without images */
+uint32_t chat_images_first(const struct chat_images *images);
 void chat_images_destroy(struct chat_images *images);
 /* The host memory the images hold: their originals and prepared patches */
 size_t chat_images_bytes(const struct chat_images *images);

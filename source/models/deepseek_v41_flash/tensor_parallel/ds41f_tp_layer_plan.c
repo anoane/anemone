@@ -169,6 +169,12 @@ result_status ds41f_tp2_layer_choices_create(
 			"the TP2 layer plans");
 		status = STATUS_UNSUPPORTED;
 	}
+	if (status == STATUS_OK && ds41f_index_keys_fp4 != 0) {
+		LOG_ERROR(
+			"%s: --index_keys_fp4=1 on a TP2 layer, which keeps FP16 index keys",
+			"the TP2 layer plans");
+		status = STATUS_UNSUPPORTED;
+	}
 	struct ds41f_tp2_layer_plan *const result =
 		status == STATUS_OK ? calloc(1, sizeof(*result)) : NULL;
 	struct ds41f_tp2_pending_tensor *const pending =

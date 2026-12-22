@@ -1,30 +1,110 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * scheduler_sessions.c: the engine's session commands (front_end_seam.h): a slot's snapshot (step.h) to or from the
- * front end's file, queued as a slot's command and run by the stepping thread once no step is in flight. The payload's
- * last eight bytes are the digest of those before them: a load whose bytes have another ends as one that failed.
+ * front end's file, queued as a slot's command. The stepping thread copies between the cards and the move's block with
+ * no step in flight; the disk's part is the move's threads'. Beside other sessions' work the file and the steps take
+ * turns (engine_session_moved), so that no token waits for a whole file; alone, the thread waits for the disk
+ * STAY_NANOSECONDS at a time and then looks for new commands. The payload's last eight bytes are the digest of those
+ * before them: a load whose bytes have another ends as one that failed.
  */
 #include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "engine/formats/digest/stream_digest.h"
 #include "scheduler_internal.h"
 
 #define OK STATUS_OK
+#define STAY_NANOSECONDS 50000000ull
+#define TURN_MOST_NANOSECONDS 40000000ull /* of a file beside other work */
+#define NANOSECONDS_PER_MILLISECOND 1000000ull
 
-void engine_transfer_begin(struct session_transfer *transfer, int descriptor,
-			   bool is_write)
+/* A transfer without a file yet (transfer_opened) */
+static struct session_transfer *transfer_of(bool is_write, bool has_digest)
 {
-	const off_t from = descriptor < 0 ? -1 : lseek(descriptor, 0, SEEK_CUR);
-	*transfer = (struct session_transfer){ .descriptor = descriptor,
-					       .from = from,
-					       .is_write = is_write };
+	struct session_transfer *const transfer = calloc(1, sizeof(*transfer));
+	if (transfer != NULL) {
+		transfer->descriptor = -1;
+		transfer->is_write = is_write;
+		transfer->has_digest = has_digest;
+	}
+	return transfer;
+}
+
+/* Its own descriptor of the caller's file, from where that one stands */
+static bool transfer_opened(struct session_transfer *transfer, int descriptor)
+{
+	transfer->descriptor =
+		descriptor < 0 ? -1 : fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
+	transfer->from = transfer->descriptor < 0 ?
+				 -1 :
+				 lseek(transfer->descriptor, 0, SEEK_CUR);
+	return transfer->descriptor >= 0;
+}
+
+struct session_transfer *engine_transfer_made(int descriptor, bool is_write,
+					      bool has_digest)
+{
+	struct session_transfer *const transfer =
+		transfer_of(is_write, has_digest);
+	if (transfer != NULL && transfer_opened(transfer, descriptor))
+		return transfer;
+	free(transfer);
+	return NULL;
+}
+
+/* Each close of a file that was written sends a network folder all it still holds of it, and says there alone that it
+ * had no room: the move's threads close it, the last call of a move that went well under its time limit. */
+static bool transfer_closed(struct session_transfer *transfer)
+{
+	const int own = transfer->descriptor;
+	transfer->descriptor = -1;
+	if (own < 0 || close(own) == 0 || !transfer->is_write)
+		return true;
+	atomic_store(&transfer->has_failed, true);
+	return false;
+}
+
+void engine_transfer_freed(void *transfer)
+{
+	if (transfer != NULL)
+		(void)transfer_closed(transfer);
+	free(transfer);
+}
+
+uint64_t engine_file_limit_ns(const struct inference_engine *engine)
+{
+	const uint32_t limit_ms = engine->description.session_file_limit_ms;
+	return (limit_ms != 0 ? limit_ms : SESSION_FILE_LIMIT_MS) *
+	       NANOSECONDS_PER_MILLISECOND;
+}
+
+/* The payload's digest behind it in the file, where the file's offset then ends: a save's written, a load's compared
+ * with the bytes it read. */
+static bool payload_sealed(struct session_transfer *transfer)
+{
+	const uint64_t own = atomic_load(&transfer->digest),
+		       byte_count = atomic_load(&transfer->bytes);
+	uint64_t stated = own;
+	const off_t end = transfer->from + (off_t)(byte_count + sizeof(stated));
+	if (!engine_transfer_piece(transfer, byte_count,
+				   (unsigned char *)&stated, sizeof(stated)) ||
+	    lseek(transfer->descriptor, end, SEEK_SET) != end) {
+		atomic_store(&transfer->has_failed, true);
+		return false;
+	}
+	atomic_store(&transfer->is_damaged, stated != own);
+	return stated == own;
 }
 
 bool engine_transfer_piece(void *context, uint64_t byte_offset,
 			   unsigned char *bytes, uint64_t byte_count)
 {
 	struct session_transfer *const transfer = context;
+	if (byte_count == 0) /* the move's end */
+		return (!transfer->has_digest || payload_sealed(transfer)) &&
+		       transfer_closed(transfer);
 	uint64_t digest =
 		transfer->is_write ?
 			stream_digest_of_piece(bytes, byte_count, byte_offset) :
@@ -48,23 +128,9 @@ bool engine_transfer_piece(void *context, uint64_t byte_offset,
 	atomic_fetch_add_explicit(&transfer->digest, digest,
 				  memory_order_relaxed);
 	atomic_fetch_add_explicit(&transfer->bytes, done, memory_order_relaxed);
+	if (done != byte_count)
+		atomic_store(&transfer->has_failed, true);
 	return done == byte_count;
-}
-
-/* The payload's digest behind it in the file, where the file's offset then ends: a save's written, a load's compared
- * with the bytes it read. */
-MUST_CHECK static result_status
-payload_sealed(struct session_transfer *transfer)
-{
-	const uint64_t own = atomic_load(&transfer->digest),
-		       byte_count = atomic_load(&transfer->bytes);
-	uint64_t stated = own;
-	const off_t end = transfer->from + (off_t)(byte_count + sizeof(stated));
-	if (!engine_transfer_piece(transfer, byte_count,
-				   (unsigned char *)&stated, sizeof(stated)) ||
-	    lseek(transfer->descriptor, end, SEEK_SET) != end)
-		return STATUS_INPUT_OUTPUT_ERROR;
-	return stated == own ? OK : STATUS_CORRUPT_PACK;
 }
 
 /* Both generations are reserved by admission. The worker alone touches driver state; all flights have landed. */
@@ -135,7 +201,7 @@ static void clone_advanced(struct inference_engine *engine,
 	}
 	engine->slot_read_leased[source] = false;
 	(void)pthread_mutex_unlock(&engine->lock);
-	cursor->is_ready = false;
+	cursor->session_waits = false;
 	const uint32_t held = committed ? command->token_count : 0u;
 	(void)engine_event_queued(
 		engine, destination,
@@ -150,53 +216,21 @@ static void clone_advanced(struct inference_engine *engine,
 		held);
 }
 
-/* A session command (front_end_seam.h) once no step is in flight, the oldest landing first; its final event holds
- * what the session holds after it. */
-void engine_session_advanced(struct inference_engine *engine,
-			     struct command_cursor *cursor)
+/* A save or a load is over: its counts, what the slot holds, and its final event, a failure's failed_as. */
+static void file_ended(struct inference_engine *engine,
+		       struct command_cursor *cursor, result_status status,
+		       enum generation_event_kind failed_as,
+		       uint64_t moved_bytes, uint64_t began)
 {
-	if (engine->steps.count != 0) {
-		engine_steps_draining(engine);
-		return;
-	}
-	if (engine->lane.count != 0) {
-		engine_flight_landed(engine, &engine->lane);
-		return;
-	}
-	/* the holds a reclaim took back go back to the pool before a load or a clone grows its slot into that room */
-	cursor->status = cursor->status != OK ?
-				 cursor->status :
-				 engine_pool_drops_given_back(engine);
-	if (cursor->session.operation == SESSION_CLONE) {
-		clone_advanced(engine, cursor);
-		return;
-	}
 	const struct session_command *const command = &cursor->session;
 	const bool is_save = command->operation == SESSION_SAVE;
-	struct session_transfer transfer;
-	engine_transfer_begin(&transfer, command->descriptor, is_save);
-	const uint64_t began = engine_now_ns();
-	result_status status = cursor->status;
-	status = status != OK ? status :
-		 is_save ? step_session_save(engine->driver,
-					     command->session_slot,
-					     command->token_count,
-					     engine_transfer_piece, &transfer) :
-			   step_session_load(engine->driver,
-					     command->session_slot,
-					     command->token_ids,
-					     command->token_count,
-					     engine_transfer_piece, &transfer);
-	if (status == OK)
-		status = payload_sealed(&transfer);
 	if (status != OK && !is_save) {
 		/* other bytes than the save wrote are on the cards: the slot holds nothing */
 		const result_status discarded = step_session_discard(
 			engine->driver, command->session_slot);
 		status = discarded != OK ? discarded : status;
 	}
-	const uint64_t ended = engine_now_ns(),
-		       moved_bytes = atomic_load(&transfer.bytes);
+	const uint64_t ended = engine_now_ns();
 	if (status == STATUS_DEVICE_ERROR || status == STATUS_TIMED_OUT) {
 		engine_driver_failed(engine, status);
 	}
@@ -235,20 +269,191 @@ void engine_session_advanced(struct inference_engine *engine,
 	const uint32_t held = is_save	   ? kept.token_count :
 			      status == OK ? command->token_count :
 					     0;
-	cursor->is_ready = false;
+	cursor->session_waits = false;
 	(void)engine_event_queued(
 		engine, command->session_slot,
 		(struct generation_event){
 			command->request_tag,
 			status == OK ? GENERATION_EVENT_FINISHED_AT_LIMIT :
-				       GENERATION_EVENT_FAILED,
-			0, held, (uint32_t)status, 0.0f },
+				       failed_as,
+			0, held,
+			failed_as == GENERATION_EVENT_CANCELLED ?
+				OK :
+				(uint32_t)status,
+			0.0f },
 		is_save ? kept.processed_count : held);
 }
 
+/* The save's or load's move begun: its threads, its file's own descriptor and a load's first pieces. A save's file is
+ * opened once the move is begun, so that this thread never closes one that was written: the threads do. */
+static void file_begun(struct inference_engine *engine,
+		       struct command_cursor *cursor)
+{
+	const struct session_command *const command = &cursor->session;
+	const bool is_save = command->operation == SESSION_SAVE;
+	const uint64_t began = engine_now_ns();
+	if (cursor->status == OK &&
+	    is_cancelled(engine, command->session_slot)) {
+		file_ended(engine, cursor, STATUS_BUSY_VALUE,
+			   GENERATION_EVENT_CANCELLED, 0, began);
+		return;
+	}
+	struct session_transfer *const transfer =
+		cursor->status != OK ?
+			NULL :
+		is_save ?
+			transfer_of(true, true) :
+			engine_transfer_made(command->descriptor, false, true);
+	const struct step_move_request request = {
+		.move = engine_transfer_piece,
+		.context = transfer,
+		.context_free = engine_transfer_freed,
+		.token_ids = command->token_ids,
+		.limit_ns = engine_file_limit_ns(engine),
+		.session_slot = command->session_slot,
+		.token_count = command->token_count,
+		.is_load = !is_save
+	};
+	struct step_move *move = NULL;
+	result_status status =
+		cursor->status != OK ? cursor->status :
+		transfer == NULL     ? STATUS_OUT_OF_MEMORY :
+				       step_session_move_begin(engine->driver,
+							       &request, &move);
+	if (status != OK) {
+		engine_transfer_freed(transfer);
+	} else if (is_save && !transfer_opened(transfer, command->descriptor)) {
+		step_session_move_end(engine->driver, move);
+		status = STATUS_OUT_OF_MEMORY;
+	}
+	if (status != OK) {
+		file_ended(engine, cursor, status, GENERATION_EVENT_FAILED, 0,
+			   began);
+		return;
+	}
+	cursor->session_waits = false;
+	engine->file_move = (struct file_move){ .cursor = cursor,
+						.move = move,
+						.transfer = transfer,
+						.began_ns = began };
+}
+
+static bool is_file(const struct session_command *command)
+{
+	return command->operation == SESSION_SAVE ||
+	       command->operation == SESSION_LOAD;
+}
+
+/* A file's disk did not answer: the files behind it, of the same folder, end unbegun. Each would wait as long again
+ * before the front end, which sees the first one's end, could cancel it. */
+static void files_behind_cancelled(struct inference_engine *engine)
+{
+	const uint32_t slot_count = engine->description.session_slot_count;
+	(void)pthread_mutex_lock(&engine->lock);
+	for (uint32_t index = 0; index < engine->command_count; index++) {
+		const struct session_command *const queued =
+			&engine->commands[(engine->command_first + index) %
+					  slot_count]
+				 .session;
+		if (is_file(queued))
+			engine->slots[queued->session_slot].is_cancelled = true;
+	}
+	for (uint32_t slot = 0; slot < slot_count; slot++)
+		if (engine->cursors[slot].session_waits &&
+		    is_file(&engine->cursors[slot].session))
+			engine->slots[slot].is_cancelled = true;
+	(void)pthread_mutex_unlock(&engine->lock);
+}
+
+/* Beside other work: the steps' turn ends with the first of theirs that lands (a pipeline is full by then, so each
+ * session had its part) and those in flight behind it; the file's lasts to where its disk is, at most
+ * TURN_MOST_NANOSECONDS. The disk goes on in the steps' turns, a whole block ahead of the cards, so the file's are
+ * the copies alone: it takes little longer than alone, and a token waits for a few milliseconds of it (gap18). */
+bool engine_session_moved(struct inference_engine *engine, bool is_beside)
+{
+	struct file_move *const file = &engine->file_move;
+	if (is_beside && engine->failure == OK &&
+	    (file->is_behind || !step_session_move_is_ready(file->move)))
+		return false;
+	if (engine->steps.count != 0) {
+		engine_steps_draining(engine);
+		return true;
+	}
+	if (engine->lane.count != 0) {
+		engine_flight_landed(engine, &engine->lane);
+		return true;
+	}
+	const uint64_t began = engine_now_ns();
+	result_status status = STATUS_BUSY_VALUE;
+	do
+		status = step_session_move_advance(
+			engine->driver, file->move,
+			is_beside ? 0 : STAY_NANOSECONDS);
+	while (status == STATUS_BUSY_VALUE && is_beside &&
+	       engine_now_ns() - began < TURN_MOST_NANOSECONDS &&
+	       step_session_move_is_ready(file->move));
+	file->is_behind = is_beside;
+	if (status == STATUS_BUSY_VALUE)
+		return true;
+	if (status == STATUS_INPUT_OUTPUT_ERROR)
+		status = atomic_load(&file->transfer->is_damaged) ?
+				 STATUS_CORRUPT_PACK :
+			 atomic_load(&file->transfer->has_failed) ?
+				 STATUS_INPUT_OUTPUT_ERROR :
+				 STATUS_BUSY_VALUE;
+	const struct file_move over = *file;
+	const uint64_t bytes = atomic_load(&over.transfer->bytes);
+	*file = (struct file_move){ .cursor = NULL };
+	if (status == STATUS_BUSY_VALUE)
+		files_behind_cancelled(engine);
+	step_session_move_end(engine->driver, over.move);
+	file_ended(engine, over.cursor, status, GENERATION_EVENT_FAILED, bytes,
+		   over.began_ns);
+	return true;
+}
+
+void engine_session_move_stopped(struct inference_engine *engine)
+{
+	if (engine->file_move.cursor != NULL)
+		step_session_move_end(engine->driver, engine->file_move.move);
+	engine->file_move = (struct file_move){ .cursor = NULL };
+}
+
+/* A session command (front_end_seam.h) once no step is in flight, the oldest landing first; its final event holds
+ * what the session holds after it. */
+void engine_session_advanced(struct inference_engine *engine,
+			     struct command_cursor *cursor)
+{
+	if (engine->steps.count != 0) {
+		engine_steps_draining(engine);
+		return;
+	}
+	if (engine->lane.count != 0) {
+		engine_flight_landed(engine, &engine->lane);
+		return;
+	}
+	(void)pthread_mutex_lock(&engine->lock);
+	const result_status failure = engine->failure;
+	(void)pthread_mutex_unlock(&engine->lock);
+	/* the holds a reclaim took back go back to the pool before a load or a clone grows its slot into that room; not
+	 * once the driver failed: a card that hangs would hold this thread there, and nothing runs any more */
+	cursor->status =
+		cursor->status != OK ?
+			cursor->status :
+		failure != OK ?
+			failure :
+			engine_pool_drops_given_back(
+				engine, (uint32_t)(cursor - engine->cursors));
+	if (cursor->session.operation == SESSION_CLONE)
+		clone_advanced(engine, cursor);
+	else
+		file_begun(engine, cursor);
+}
+
 /* The elastic pool's account of a slot a load or a clone fills with token_count tokens, the lock held: its reserve an
- * idle session's of that size (engine_session_room), and no drop still pending (pool_given_back) trims what the
- * command grows. With a growing reserve, no less than the slot held before: that goes back when the command runs. */
+ * idle session's of that size (engine_session_room). What the slot still holds goes back before this command or any
+ * other grows (engine_pool_drops_given_back), also by a drop still pending, which therefore stays. With a growing
+ * reserve, no less than the slot held before. */
 static void pool_filled(struct inference_engine *engine, uint32_t session_slot,
 			uint32_t token_count)
 {
@@ -258,7 +463,50 @@ static void pool_filled(struct inference_engine *engine, uint32_t session_slot,
 				before > token_count ?
 			before :
 			token_count + 1u;
-	engine->pool_dropped[session_slot] = false;
+}
+
+uint32_t engine_session_reserved(struct inference_engine *engine,
+				 uint32_t session_slot, uint32_t token_count)
+{
+	if (engine == NULL ||
+	    session_slot >= engine->description.session_slot_count)
+		return 0;
+	(void)pthread_mutex_lock(&engine->lock);
+	uint32_t *const reserve = &engine->pool_reserves[session_slot];
+	const uint32_t before = *reserve;
+	*reserve = before > token_count ? before : token_count + 1u;
+	(void)pthread_mutex_unlock(&engine->lock);
+	return before;
+}
+
+void engine_session_unreserved(struct inference_engine *engine,
+			       uint32_t session_slot, uint32_t reserve)
+{
+	if (engine == NULL ||
+	    session_slot >= engine->description.session_slot_count)
+		return;
+	(void)pthread_mutex_lock(&engine->lock);
+	engine->pool_reserves[session_slot] = reserve;
+	/* a running command that waits for room may go on, or its room be reclaimed from this slot */
+	if (engine->pool_is_short)
+		(void)pthread_cond_signal(&engine->wake);
+	(void)pthread_mutex_unlock(&engine->lock);
+}
+
+result_status engine_session_files_ready(struct inference_engine *engine)
+{
+	if (engine == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	(void)pthread_mutex_lock(&engine->lock);
+	/* the stepping thread leaves the driver alone until a command or a page reaches it under the lock */
+	const bool is_used = engine->command_count != 0 ||
+			     engine->live.steps_landed != 0;
+	const result_status status =
+		engine->failure != OK ? engine->failure :
+		is_used		      ? STATUS_BUSY_VALUE :
+					step_session_moves_ready(engine->driver);
+	(void)pthread_mutex_unlock(&engine->lock);
+	return status;
 }
 
 result_status engine_session(struct inference_engine *engine,

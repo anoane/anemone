@@ -37,7 +37,11 @@ MUST_CHECK result_status
 tensor_shard_prepare(const struct tensor_shard_description *description,
 		     struct tensor_shard_plan *plan_out)
 {
-	if (description == NULL || plan_out == NULL) {
+	if (description == NULL || plan_out == NULL ||
+	    (description->input_scales != EXL3_INPUT_SCALES_IN_PLACE &&
+	     (!exl3_format_is_trellis(description->format) ||
+	      (description->layer_scales == NULL &&
+	       description->input_scales != EXL3_INPUT_SCALES_LAST)))) {
 		return STATUS_INVALID_ARGUMENT;
 	}
 	if (description->format == WEIGHT_FORMAT_NONE) {
@@ -91,9 +95,9 @@ tensor_shard_prepare(const struct tensor_shard_description *description,
 		const struct exl3_matrix_slice slice =
 			tensor_exl3_slice_of(description);
 		struct exl3_slice_sizes sizes;
-		status = exl3_codebook_slice_prepare(
+		status = exl3_placed_slice_prepare(
 			&slice, exl3_codebook_of_format(description->format),
-			&sizes);
+			description->input_scales, &sizes);
 		if (status != STATUS_OK) {
 			return status;
 		}
@@ -186,8 +190,9 @@ tensor_shard_extract(const struct tensor_shard_plan *plan, const void *source,
 	if (exl3_format_is_trellis(description.format)) {
 		const struct exl3_matrix_slice slice =
 			tensor_exl3_slice_of(&description);
-		return exl3_codebook_slice_copy(
+		return exl3_placed_slice_copy(
 			&slice, exl3_codebook_of_format(description.format),
+			description.input_scales, description.layer_scales,
 			source, (size_t)source_byte_count, destination,
 			(size_t)checked.shard_byte_count);
 	}

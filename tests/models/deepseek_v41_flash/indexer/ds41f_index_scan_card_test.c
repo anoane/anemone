@@ -18,6 +18,9 @@
  *     read is changed (the fixture's guards lie behind every range);
  *   - every selection is the host's sort of the card's own scores;
  *   - R: each row alone, in a launch of one row, has its bits of the launch of eight.
+ * All of it with the context's own segments a launch and with at most 3 and 1 (--index_scan_segments); then EXACT and
+ * TREE with the same keys as FP4 records (--index_keys_fp4), which hold k / 16 exactly at a scale of 2^-3, 2^-4 or
+ * 2^-5, another a group of 32 dims: the same scores, bit for bit.
  * Replay (a folder of stepwise_capture.py): at every index layer and capture position the folder holds
  * up to its last snapshot, one row at that position with the captured index queries and weights, and the keys of the
  * layer's owner from the first snapshot at or after it (the owner writes each entry once: model.py:546-547): the
@@ -94,6 +97,18 @@
 #define EXACT_QUERY_EXPONENT (-3)
 #define EXACT_WEIGHT_SPREAD 8u
 #define EXACT_WEIGHT_EXPONENT (-6)
+#define KEY_WORDS \
+	64u /* of two values, an FP16 key's and its record's bytes of codes */
+#define WORDS_PER_LOAD 4u
+#define RECORD_SCALES \
+	4u /* of a key: a load's words lie in one group of 32 dims */
+#define RECORD_SCALE_KINDS 3u /* 2^-3, 2^-4, 2^-5 */
+#define RECORD_LARGEST_EXPONENT (-3)
+#define HALF_EXPONENT_BIAS 15
+#define HIGH_EXPONENT_SHIFT 2u /* the exponent field in an FP16's high byte */
+#define CODE_BITS 4u
+#define CODE_SIGN 0x8u
+#define MAGNITUDES 8u
 #define FRACTION_SHIFT 8u                       /* hash bits a value's fraction is taken from */
 #define KEY_STREAM 0x5100u
 #define QUERY_STREAM 0x5200u
@@ -266,9 +281,55 @@ static void step_put(struct test_linear_card *card, struct linear_range range,
 	}
 }
 
+/* The E2M1 code of an FP16 value that is a magnitude's product with 2^exponent. */
+static uint32_t code_of(uint16_t half, int exponent)
+{
+	static const double magnitudes[MAGNITUDES] = { 0.0, 0.5, 1.0, 1.5,
+						       2.0, 3.0, 4.0, 6.0 };
+	const double value =
+		ldexp(ds41f_test_index_half_value(half), -exponent);
+	uint32_t code = 0;
+	while (code < MAGNITUDES && magnitudes[code] != fabs(value))
+		code++;
+	if (code == MAGNITUDES)
+		test_linear_fail("a key value %g has no code at 2^%d", value,
+				 exponent);
+	return code % MAGNITUDES | (value < 0.0 ? CODE_SIGN : 0u);
+}
+
+/* A key's FP4 record (ds41f_attention_state_records.h): byte w the codes of the FP16 key's word w, then the scales. */
+static void record_place(const uint16_t *key, uint64_t number,
+			 unsigned char *record)
+{
+	uint16_t tile[KEYS_PER_TILE * DIMS] = { 0 };
+	ds41f_test_index_place_key(key, (unsigned char *)tile, 0);
+	for (uint32_t scale = 0; scale < RECORD_SCALES; scale++) {
+		const int exponent =
+			RECORD_LARGEST_EXPONENT -
+			(int)((number + scale) % RECORD_SCALE_KINDS);
+		record[DS41F_KEY_FP4_CODES_BYTES + scale] =
+			(unsigned char)((uint32_t)(exponent +
+						   HALF_EXPONENT_BIAS)
+					<< HIGH_EXPONENT_SHIFT);
+		for (uint32_t word = 0; word < KEY_WORDS; word++)
+			if (word / WORDS_PER_LOAD % RECORD_SCALES == scale)
+				record[word] =
+					(unsigned char)(code_of(tile[(size_t)word *
+								     DS41F_PAIR_VALUES],
+								exponent) |
+							code_of(tile[(size_t)word *
+									     DS41F_PAIR_VALUES +
+								     1u],
+								exponent)
+								<< CODE_BITS);
+	}
+}
+
 /* What a description of one launch names. */
 struct scan_ranges {
 	struct linear_range step, keys, queries, weights, scores, selection;
+	uint32_t most_segments; /* the grid's, 0: the context limit's own */
+	uint32_t key_records; /* 1: the keys are FP4 records */
 };
 
 /* One guarded allocation contains the payload and, for split shapes, its writable annex. The description names
@@ -304,7 +365,9 @@ static bool launches_of(const struct scan_ranges *ranges, uint32_t ratio,
 		.context_token_limit = context,
 		.session_capacity = sessions,
 		.ratio = ratio,
-		.row_count = rows
+		.row_count = rows,
+		.most_segments = ranges->most_segments,
+		.key_records = ranges->key_records
 	};
 	return test_linear_expect_status(
 		ds41f_index_scan_prepare(&description, card->arena_byte_count,
@@ -403,18 +466,25 @@ static void row_selection_held(const struct test_linear_card *card,
     free(bits);
 }
 
-/* A synthetic case on one card: the launch of 8 rows, then each row of the step alone. */
+/* A synthetic case on one card at a cut of the scan's segments: the launch of 8 rows, then each row of the step
+ * alone. */
 static void case_run(struct test_linear_card *card,
 		     const struct ds41f_index_scan_kernels *kernels,
-		     enum case_kind kind, const struct scan_case *made)
+		     enum case_kind kind, const struct scan_case *made,
+		     uint32_t most_segments, uint32_t key_records)
 {
     const uint32_t entries = made->entries;
     const uint64_t stride =
-	    (uint64_t)entries / KEYS_PER_TILE * DS41F_TILE_BYTES;
+	    (uint64_t)entries * DS41F_KEY_ENTRY_BYTES(key_records);
     struct kernel_launch launches[DS41F_INDEX_SCAN_LAUNCH_COUNT];
     uint32_t launch_count = 0;
-    struct scan_ranges ranges, alone;
-    test_linear_context("card %" PRIu32 ", case %u", card->card_index, (unsigned)kind);
+    struct scan_ranges ranges = { .most_segments = most_segments,
+				  .key_records = key_records },
+		       alone;
+    test_linear_context("card %" PRIu32 ", case %u, at most %" PRIu32
+			" segments (0: the context's), key records %" PRIu32,
+			card->card_index, (unsigned)kind, most_segments,
+			key_records);
     test_linear_card_clear(card);
     ranges.step = test_linear_card_work(
 	    card, STEP_BLOCK_BYTES_VALUE + ROWS * STEP_ROW_BYTES_VALUE);
@@ -431,7 +501,8 @@ static void case_run(struct test_linear_card *card,
 						     STEP_ROW_BYTES_VALUE);
     alone.scores = scores_work(card, 1, entries);
     alone.selection = test_linear_card_work(card, DS41F_SELECTION_ROW_BYTES);
-    unsigned char *const staging = malloc(ranges.keys.byte_count);
+    unsigned char *const staging =
+	    malloc(ranges.keys.byte_count + ranges.scores.byte_count);
     if (staging == NULL || !test_linear_card_has_room(card)) {
         (void)test_linear_expect(staging != NULL, "the host holds the key tiles");
         free(staging);
@@ -442,10 +513,14 @@ static void case_run(struct test_linear_card *card,
                        test_linear_card_put(card, ranges.selection, 0, staging, ranges.selection.byte_count);
     step_put(card, ranges.step, case_positions[kind], 0, ROWS, STEP_ROWS);
     for (uint64_t key = 0; key < (uint64_t)SESSIONS * entries; key++) {
-	    ds41f_test_index_place_key(made->keys + key * DIMS,
-				 staging +
-					 key / KEYS_PER_TILE * DS41F_TILE_BYTES,
-				 (uint32_t)(key % KEYS_PER_TILE));
+	    if (key_records != 0)
+		    record_place(made->keys + key * DIMS, key,
+				 staging + key * DS41F_KEY_FP4_BYTES);
+	    else
+		    ds41f_test_index_place_key(
+			    made->keys + key * DIMS,
+			    staging + key / KEYS_PER_TILE * DS41F_TILE_BYTES,
+			    (uint32_t)(key % KEYS_PER_TILE));
     }
     is_laid_out = is_laid_out && test_linear_card_put(card, ranges.keys, 0, staging, ranges.keys.byte_count);
     for (uint32_t row = 0; row < ROWS; row++) {
@@ -624,7 +699,7 @@ static bool replay_case(struct test_linear_card *card,
 		   DS41F_INDEX_QUERIES_ROW_BYTES);
     struct kernel_launch launches[DS41F_INDEX_SCAN_LAUNCH_COUNT];
     uint32_t launch_count = 0;
-    struct scan_ranges ranges;
+    struct scan_ranges ranges = { .most_segments = 0 };
     uint32_t shared = 0;
     test_linear_context("card %" PRIu32 ", replay of layer %" PRIu32 " at position %" PRIu32 ", keys of %" PRIu32,
                         card->card_index, layer[LAYER], position, snapshot);
@@ -688,6 +763,9 @@ static bool replay_case(struct test_linear_card *card,
     return true;
 }
 
+/* --index_scan_segments: the context's own segments, then few of many tiles each, a last one short of the others */
+static const uint32_t segment_cuts[] = { 0, 3, 1 };
+
 static void card_run(uint32_t card_index, const struct scan_case *cases, const struct test_capture *capture)
 {
     static struct test_linear_card card;
@@ -699,11 +777,24 @@ static void card_run(uint32_t card_index, const struct scan_case *cases, const s
     }
     if (test_linear_expect_status(
 		ds41f_index_scan_kernels_prepare(&backend_cuda_value, card.card,
-					   card.arithmetic_class, &kernels),
-		STATUS_OK, "the kernels of the index scan are prepared")) {
-	    for (uint32_t kind = 0; kind < CASE_COUNT; kind++) {
+						 card.arithmetic_class,
+						 &kernels),
+		STATUS_OK, "the kernels of the index scan are prepared") &&
+	test_linear_expect_status(
+		ds41f_index_scan_records_prepare(&backend_cuda_value, card.card,
+						 card.arithmetic_class,
+						 &kernels),
+		STATUS_OK, "the scan of the keys' records is prepared")) {
+	    for (uint32_t run = 0; run < CASE_COUNT * sizeof(segment_cuts) /
+						 sizeof(segment_cuts[0]);
+		 run++) {
+		    const uint32_t kind = run % CASE_COUNT;
 		    case_run(&card, &kernels, (enum case_kind)kind,
-			     &cases[kind]);
+			     &cases[kind], segment_cuts[run / CASE_COUNT], 0);
+		    if (kind != CASE_WIDE_DIRECT)
+			    case_run(&card, &kernels, (enum case_kind)kind,
+				     &cases[kind],
+				     segment_cuts[run / CASE_COUNT], 1);
 	    }
 	    for (size_t layer = 0;
 		 capture != NULL &&

@@ -309,6 +309,7 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 				model->description.router_gather_rows,
 			.tcp_two_blocks = model->description.tcp_two_blocks,
 			.tcp_row_sums = model->description.tcp_row_sums,
+			.tcp_form = model->description.tcp_form,
 			.tc_form = model->description.tc_form,
 			.fitq_k_order = model->description.fitq_k_order,
 			.fitq_two_blocks = model->description.fitq_two_blocks,
@@ -327,6 +328,7 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.a4nx_pointer_steps =
 				model->description.a4nx_pointer_steps,
 			.fitq_shared_rows = model->description.fitq_shared_rows,
+			.layer_scales = model->description.layer_scales,
 			.queries_piece = model->description.queries_piece,
 			.index_span = model->description.index_span,
 			.core_compact_halves =
@@ -1270,7 +1272,8 @@ lane_stream_repack(const struct ds41f_tp2_model *model,
  * copies at a time into the staging block, and their bytes compared with the first (exl3_tc_suh_rows_shared). A layer
  * where all match is marked on the canonical plan, every view and every stage plan (ds41f_plan.exl3_shared_suh); every
  * other layer keeps the per-pair operands. Each card's copy of a matrix's suh is the pack's one range, so one card's
- * bytes answer for the layer. */
+ * bytes answer for the layer. A layer that keeps one suh a card (ds41f_tp_layer_scales.h) is marked without a read:
+ * its shards compared every matrix's as they were cut. */
 MUST_CHECK static result_status
 shared_suh_compare(struct ds41f_tp2_model *model,
 		   const struct ds41f_tp2_model_load_request *request,
@@ -1298,11 +1301,13 @@ shared_suh_compare(struct ds41f_tp2_model *model,
 						 DS41F_EXPERTS :
 						 DS41F_DRAFT_EXPERTS,
 			       rows = experts * EXL3_TC_PROJECTIONS;
+		const bool once =
+			view->cards[card].layer_scales_offset[layer] != 0;
 		if ((uint64_t)rows * row_bytes > model->output_workspace_bytes)
 			return STATUS_INVALID_ARGUMENT;
 		uint64_t ticket = 0;
-		for (uint32_t row = 0; row < rows && status == STATUS_OK;
-		     row++) {
+		for (uint32_t row = 0;
+		     row < rows && !once && status == STATUS_OK; row++) {
 			const uint32_t expert = row / EXL3_TC_PROJECTIONS;
 			const uint64_t matrix =
 				view->expert_tables[layer][expert]
@@ -1310,16 +1315,20 @@ shared_suh_compare(struct ds41f_tp2_model *model,
 								    0 ?
 							    DS41F_TENSOR_GATE :
 							    DS41F_TENSOR_UP];
-			/* the card's gate and up matrices: trellis (the expert's width), then suh[hidden]
-			 * (exl3_storage.h) */
-			const uint64_t code_bytes = exl3_code_bytes(
-				DS41F_HIDDEN,
-				routed_inner_of(model, card, layer, expert),
-				exl3_bits_x2(ds41f_exl3_matrix_bits(
-					view, layer, expert,
-					DS41F_TENSOR_GATE)));
+			/* the card's gate and up matrices: trellis, row scales and svh of the expert's width, then
+			 * suh[hidden] (EXL3_INPUT_SCALES_LAST) */
+			const uint32_t width =
+				routed_inner_of(model, card, layer, expert);
+			const uint64_t suh_place =
+				exl3_code_bytes(
+					DS41F_HIDDEN, width,
+					exl3_bits_x2(ds41f_exl3_matrix_bits(
+						view, layer, expert,
+						DS41F_TENSOR_GATE))) +
+				(uint64_t)width * (EXL3_HALF_BYTES +
+						   EXL3_FITQ_ROW_SCALE_BYTES);
 			status = request->backend->download_begin(
-				request->cards[card], matrix + code_bytes,
+				request->cards[card], matrix + suh_place,
 				(unsigned char *)staging + row * row_bytes,
 				row_bytes, &ticket);
 			if (status == STATUS_OK &&
@@ -1333,9 +1342,11 @@ shared_suh_compare(struct ds41f_tp2_model *model,
 		if (status != STATUS_OK)
 			break;
 		const bool shared =
+			once ||
 			exl3_tc_suh_rows_shared(staging, rows, DS41F_HIDDEN);
 		model->fitq_layers_compared++;
 		model->fitq_shared_suh_layers += shared ? 1u : 0u;
+		model->fitq_one_suh_layers += once ? 1u : 0u;
 		model->canonical->exl3_shared_suh[layer] = shared;
 		for (uint32_t each = 0; each < model->canonical->card_count;
 		     each++) {
@@ -1480,6 +1491,14 @@ ds41f_tp2_model_load(struct ds41f_tp2_model *model,
 	if (status == STATUS_OK)
 		status = tp_load_run(&gpu_request, &gpu_result);
 	TIMER_END(tp_model_gpu_load);
+	/* a product output, as the failed step's line: release compiles the log hooks out */
+	if (status == STATUS_UNSUPPORTED &&
+	    model->description.layer_scales != NULL)
+		(void)fprintf(
+			stderr,
+			"a FITQ layer's gate and up matrices hold another suh than the plan's one for the layer: "
+			"the map has several there, or the plan read a damaged copy of the weights; "
+			"--fitq_layer_input_scales=0 leaves each matrix its own\n");
 	if (host_beside) {
 		(void)pthread_join(host.thread, NULL);
 		status = host.status != STATUS_OK ?

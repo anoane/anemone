@@ -164,7 +164,12 @@ _Static_assert(sizeof(struct generation_event) == GENERATION_EVENT_BYTES,
  * it from its offset on and never closes it; the last eight bytes it writes are the digest of those before them
  * (stream_digest.h), and a load of bytes with another fails with STATUS_CORRUPT_PACK. The command takes the slot as a
  * generation command does, waits for every step in flight, and ends with one final event: FINISHED_AT_LIMIT, or
- * FAILED with the status (a failed save leaves the session as it was, a failed load empty). */
+ * FAILED with the status (a failed save leaves the session as it was, a failed load empty). One file moves at a time;
+ * the other sessions' steps go on while its disk is slower than the cards, and one that does not answer at all fails
+ * its own command, with STATUS_BUSY_VALUE after session_file_limit_ms, or at once beside as many such files as the
+ * driver keeps (step.h's session moves), and the files that wait behind it then end as cancelled. The front end may
+ * close the file with the final event. A cancel ends a command whose file has not begun to move as a failed one, but
+ * CANCELLED, and leaves a file on its way alone. */
 enum session_operation {
 	SESSION_SAVE = 1,
 	SESSION_LOAD = 2,
@@ -227,6 +232,8 @@ struct session_state {
  * median first token, a worse worst); 2 and 3 share chunks round-robin among prompts with about as many rows left, at
  * most twice the fewest left or a wide chunk more (scheduler_flights.c prompt_order_pick). */
 #define PREFILL_ORDER_SERIAL_TIES 4u
+/* prefill_lead_chunks at most (struct engine_description_record) */
+#define PREFILL_LEAD_MOST_CHUNKS 4u
 
 #define PREFILL_DECODE_MOST_ROUNDS 64u
 #define PREFILL_DECODE_MOST_SHARE 100u
@@ -260,6 +267,7 @@ typedef MUST_CHECK result_status (*engine_row_logits)(void *context,
 						      uint32_t row,
 						      float *logits_out);
 
+#define SESSION_FILE_LIMIT_MS 10000u
 struct engine_description_record {
 	const char *model_name; /* the model's one name (model_program.h) */
 	const void *
@@ -291,6 +299,18 @@ struct engine_description_record {
 	/* 0, or with either shortest order: after so many steps in a row of prompts other than the oldest, a step
 	 * of the oldest's (no prompt waits for ever behind shorter ones); 0: the fewest rows left alone decide */
 	uint32_t prefill_order_wait;
+	/* 0 or 1: every prompt a wide or full chunk a turn; n up to PREFILL_LEAD_MOST_CHUNKS: of two or more prompts
+	 * with chunks the one with the fewest rows left n chunks a turn (scheduler_flights.c chunk_turn_after), every
+	 * other still one, so its last steps run beside the others' chunks. A prompt's bits are the same; its chunks
+	 * begin elsewhere only with prefill_shared_chunks. */
+	uint32_t prefill_lead_chunks;
+	/* 1: a wide or full chunk holds the next rows of as many prompts as fill its program (whole kept granules
+	 * of each, the prompt whose turn it is first), and its size follows the rows all prompts still have: at most
+	 * a pipeline depth's part of them, so every card has a step (scheduler_flights.c shared_chunk_rows). No
+	 * prompt keeps the exact plan's tail of 64-row chunks. For programs that give a row the same bits at any row
+	 * count and beside any rows (refused with the relaxed CMP order's); 0: each prompt its own chunks, the exact
+	 * plan's */
+	uint32_t prefill_shared_chunks;
 	/* 0, or with prefill_order (M12's decode cadence): while the head prompt has chunks left, after so many of its
 	 * chunk steps in a row a step of the decoding owners' rows comes first (each step's programs and rows as
 	 * without it: the same bits); 0: the turns alone decide (with prefill_first, the decoding owners wait for the
@@ -404,6 +424,9 @@ struct engine_description_record {
 	 * is paused, its pages in the host's memory, and goes on once there is: the same tokens. 0: a command reserves
 	 * its prompt and its limit. engine_create refuses 1 to POOL_GROWTH_LEAST - 1 */
 	uint32_t pool_growth_tokens;
+	/* A session's file (struct session_command) or a paused session's pages without a byte moved for so many
+	 * milliseconds: that command fails, its disk does not answer. 0: SESSION_FILE_LIMIT_MS */
+	uint32_t session_file_limit_ms;
 	/* The logits of a row of the step that landed last on the cards' queue or, on_lane, on the decode lane's, with
 	 * no step in flight on that queue: vocabulary_size of them into logits_out, on the stepping thread (a
 	 * constrained command's, struct answer_constraint). NULL: none, and such a command is refused with
@@ -561,6 +584,17 @@ engine_submit_forced(struct inference_engine *engine,
  * reserved field that is not zero. */
 MUST_CHECK result_status engine_session(struct inference_engine *engine,
 					const struct session_command *command);
+/* The elastic pool's room of a load whose file the front end still opens: token_count tokens are the idle slot's
+ * reserve from this call on, as engine_session makes them, so that no other command is admitted into that room
+ * meanwhile. Gives the reserve before it, for engine_session_unreserved where no engine_session follows. */
+uint32_t engine_session_reserved(struct inference_engine *engine,
+				 uint32_t session_slot, uint32_t token_count);
+void engine_session_unreserved(struct inference_engine *engine,
+			       uint32_t session_slot, uint32_t reserve);
+/* What the sessions' files move through, made before the first command and not at the first file's, where the other
+ * sessions' tokens would wait for it. Behind a command: STATUS_BUSY_VALUE. */
+MUST_CHECK result_status
+engine_session_files_ready(struct inference_engine *engine);
 /* Reserves both current idle generations. Only destination receives a final event; source remains unchanged and
  * cannot accept writers until every copy drains. Success holds exactly token_count with the source's actual reach;
  * cancellation/non-device failure discards destination history for a cold restart. Hardware failure poisons the engine.

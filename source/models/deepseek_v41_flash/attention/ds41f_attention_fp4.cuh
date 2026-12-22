@@ -15,7 +15,9 @@
  * lanes of one warp, every lane of which calls.
  * A pool record keeps an entry's E2M1 codes and E4M3 scales (fp4_pair_codes); fp4_halves turns 8 codes back into
  * FP16: a magnitude's FP16 times the scale's, a product of at most 6 significant bits, exact (2^-10 to 2688), so the
- * values are fp4_pair's bits.
+ * values are fp4_pair's bits. A key record (--index_keys_fp4) keeps a key's codes and, for the power of two of each 32
+ * dims, the high byte of its FP16 value (fp4_key_codes; its low byte is 0), at least 2^-14, FP16's least normal value:
+ * fp4_key_halves gives fp4_pair's bits, but for a group with no magnitude above 6 * 2^-15, which takes that scale.
  */
 #ifndef DS41F_ATTENTION_FP4_CUH
 #define DS41F_ATTENTION_FP4_CUH
@@ -57,6 +59,9 @@
 #define DS41F_FP4_SIGN_SELECT 0xC080u
 #define DS41F_FP4_SIGN_SELECT_STEP 0x1111u
 #define DS41F_FP4_HALVES_WORDS 4u
+#define DS41F_FP4_KEY_LEAST_SCALE 0x1p-14f
+#define DS41F_FP4_KEY_SCALE_HALVES \
+	0x01000100u /* times a key record's scale byte: the scale, twice */
 
 /* The E4M3 code of the scale of a group of 16 whose largest magnitude is largest. */
 __device__ static __forceinline__ __nv_fp8_storage_t fp4_e4m3_code(float largest)
@@ -162,6 +167,21 @@ __device__ static __forceinline__ uint32_t fp4_pair_codes(float2 value,
 						  << DS41F_FP4_CODE_BITS;
 }
 
+/* fp4_pair of an index key's pair as its record keeps it: the byte of its two codes (the first the low nibble), and
+ * the high byte of its group's scale in FP16 into scale_out. */
+__device__ static __forceinline__ uint32_t fp4_key_codes(float2 value,
+							 uint32_t *scale_out)
+{
+	const float scale =
+		fmaxf(fp4_scale(fp4_group_largest(&value, DS41F_FP4_E8M0_LANES),
+				false),
+		      DS41F_FP4_KEY_LEAST_SCALE);
+	*scale_out = (uint32_t)__half_as_ushort(__float2half_rn(scale)) >>
+		     BITS_PER_BYTE;
+	return fp4_code(value.x, scale) | fp4_code(value.y, scale)
+						  << DS41F_FP4_CODE_BITS;
+}
+
 __device__ static __forceinline__ uint32_t fp4_select(uint32_t first,
 						      uint32_t second,
 						      uint32_t selector)
@@ -173,13 +193,11 @@ __device__ static __forceinline__ uint32_t fp4_select(uint32_t first,
 	return result;
 }
 
-/* 8 dims of a pool record as FP16, two a word (the first the low half): codes their E2M1 codes (the first dim
- * the low nibble), scale_code their group's E4M3 scale. */
-__device__ static __forceinline__ uint4 fp4_halves(uint32_t codes,
-						   uint32_t scale_code)
+/* 8 dims of a record as FP16, two a word (the first the low half): codes their E2M1 codes (the first dim the low
+ * nibble), scale their group's, twice. */
+__device__ static __forceinline__ uint4 fp4_scaled_halves(uint32_t codes,
+							  __half2 scale)
 {
-	const __half2 scale = __half2half2(__half(__nv_cvt_fp8_to_halfraw(
-		(__nv_fp8_storage_t)scale_code, __NV_E4M3)));
 	const uint32_t magnitudes = codes & DS41F_FP4_MAGNITUDES;
 	const uint32_t high_bytes[DS41F_FP4_WORDS_A_SELECT] = {
 		fp4_select(DS41F_FP4_HIGH_BYTES_LOW, DS41F_FP4_HIGH_BYTES_HIGH,
@@ -206,6 +224,23 @@ __device__ static __forceinline__ uint4 fp4_halves(uint32_t codes,
 			 DS41F_FP4_HALF_SIGNS);
 	}
 	return *(const uint4 *)words;
+}
+
+/* 8 dims of a pool record: scale_code their group's E4M3 scale. */
+__device__ static __forceinline__ uint4 fp4_halves(uint32_t codes,
+						   uint32_t scale_code)
+{
+	return fp4_scaled_halves(
+		codes, __half2half2(__half(__nv_cvt_fp8_to_halfraw(
+			       (__nv_fp8_storage_t)scale_code, __NV_E4M3))));
+}
+
+/* 8 dims of a key record: scale_byte their group's (fp4_key_codes). */
+__device__ static __forceinline__ uint4 fp4_key_halves(uint32_t codes,
+						       uint32_t scale_byte)
+{
+	const uint32_t scale = scale_byte * DS41F_FP4_KEY_SCALE_HALVES;
+	return fp4_scaled_halves(codes, *(const __half2 *)&scale);
 }
 
 #endif

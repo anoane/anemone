@@ -3,7 +3,8 @@
  * ds41f_exl3_tc_fitq_card_test.c: the FITQ codebook's tensor-core MoE (EXL3_CODEBOOK_FITQ, exl3_storage.h) on one
  * card against the host's FITQ decoder (fitq_codes.h) and a double-precision model of the experts. Each matrix is laid
  * out as fitq_sidecar.py writes a FITQ record's: random SyAv words in tiles of the EXL3 grid [inputs/16][outputs/16]
- * (a tile's value p at output p / 16, input p % 16), suh and svh FP16 signs, then FP32 row scales. EXPERT_SETS sets of
+ * (a tile's value p at output p / 16, input p % 16), then in a card's order (EXL3_INPUT_SCALES_LAST) the FP32 row
+ * scales, svh and suh, FP16 signs. EXPERT_SETS sets of
  * gate, up and down; expert e takes set e % EXPERT_SETS; each row six distinct experts of the 384 with weights.
  * The model: per matrix y = svh * H128(R (Q - centre) H128(suh * x)), R the row scales, Q the host decoder's values;
  * gate and up, the SwiGLU limit, SiLU(gate) * up, down, the route-weighted sum, all in double.
@@ -25,7 +26,8 @@
  *     and I8X2 in the four k orders and A4NX's FP16 and I8X2 calls, the same TIMING_SETS sets of words (the lane
  *     stream their repacked copies), as graphs sampled in turn on the card's clock; then the natural order, lane tiles
  *     and the lane stream against the fragment order, the lane stream at one block against two and at two without
- *     the pointer passes against with them, with them against them with lean items. Each row count first checks
+ *     the pointer passes against with them, with them against them with lean items, and I8X2 against I8 in the
+ *     fragment order. Each row count first checks
  *     those orders' and forms' rows against the
  *     fragment order's, bit for bit;
  *   - the shared-suh variant of the timed words (every gate and up suh set 0's gate's, as FITQ's encoder writes a
@@ -38,8 +40,14 @@
  *     a width's first row count, the per-expert words resolve to the per-pair calls (IDENTITY per_expert_suh).
  *   - then, each width, the decode and prefill cases again at FITQ's rot_in 1024 (exl3_tc_entries.input_rotation
  *     EXL3_FITQ_WIDE_ROTATION, the wide modules' operands): the model's H1024 on the gate and up inputs, every gate and
- *     up of one suh, as a FITQ layer's; the decode's lane stream also with the spread shared rows and lean items (the
- *     fragment order's rows bit for bit) and as TP4_FITQ serves it (EXL3_TC_LEAN_P2_TABLE2, within the model's bounds).
+ *     up of one suh, as a FITQ layer's; the prefill's every form also with the operands one a row
+ *     (exl3_tcp_record.shared_gate_up_rows), the per-pair rows bit for bit, and its TIME line, then the lane stream's
+ *     call with INT8 operands (exl3_tc_entries.form I8X2) within the model's bounds, whole and in halves, and its TIME
+ *     line against the FP16 one; the decode's lane
+ *     stream also with the spread shared rows and lean items (the fragment order's rows bit for bit), as TP4_FITQ
+ *     serves it (EXL3_TC_LEAN_P2_TABLE2, within the model's bounds) and with the down's integer sums
+ *     (EXL3_TC_LEAN_P2_TABLE2_INTEGER_DOWN, within the bounds), its combine in lane groups and, as a call of under 8
+ *     rows takes it, a warp a route: the same bits.
  * It needs a CMP card free (gpu_run).
  */
 #include <inttypes.h>
@@ -125,7 +133,10 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 /* the wide rotation's, every gate and up of one suh: the spread shared rows with lean items, and the served forms */
 #define LANE_STREAM_SHARED 5u
 #define LANE_STREAM_SERVED 6u
-#define WIDE_STREAM_VARIANTS 7u
+/* the served forms with the down's integer sums, the combine in lane groups (_x), then a warp a route (_x_w) */
+#define LANE_STREAM_INTEGER_DOWN 7u
+#define LANE_STREAM_INTEGER_DOWN_WARPS 8u
+#define WIDE_STREAM_VARIANTS 9u
 #define SHARED_SUH_STREAM 11u /* the one suh's signs */
 #define TURN_NAME_BYTES 64u
 #define TIMING_WIDTH_BASE 10 /* CARD_TEST_TIMING_WIDTH's digits */
@@ -191,6 +202,13 @@ static uint64_t matrix_bytes(uint64_t inputs, uint64_t outputs, uint32_t width)
 	       exl3_row_scale_bytes(EXL3_CODEBOOK_FITQ, outputs);
 }
 
+/* a card's order behind the trellis (EXL3_INPUT_SCALES_LAST): the row scales, svh, then the suh at */
+static uint64_t suh_place(uint64_t outputs)
+{
+	return outputs * HALF_BYTES +
+	       exl3_row_scale_bytes(EXL3_CODEBOOK_FITQ, outputs);
+}
+
 /* random SyAv words, suh and svh signs, row scales (1 + k / 1024) / 4096 */
 static void matrix_fill(unsigned char *stored, uint64_t inputs,
 			uint64_t outputs, uint32_t width, uint64_t stream)
@@ -200,6 +218,7 @@ static void matrix_fill(unsigned char *stored, uint64_t inputs,
 		const uint32_t bits = (uint32_t)test_linear_hash(stream, word);
 		memcpy(stored + WORD_BYTES * word, &bits, WORD_BYTES);
 	}
+	const uint64_t svh = exl3_row_scale_bytes(EXL3_CODEBOOK_FITQ, outputs);
 	for (uint64_t value = 0; value < inputs + outputs; value++) {
 		const bool shared = gate_up_rotation != 0 && value < inputs &&
 				    inputs == HIDDEN;
@@ -210,11 +229,14 @@ static void matrix_fill(unsigned char *stored, uint64_t inputs,
 					1u ?
 				HALF_MINUS_ONE :
 				HALF_PLUS_ONE;
-		memcpy(stored + trellis + HALF_BYTES * value, &sign,
-		       HALF_BYTES);
+		memcpy(stored + trellis +
+			       (value < inputs ?
+					suh_place(outputs) +
+						HALF_BYTES * value :
+					svh + HALF_BYTES * (value - inputs)),
+		       &sign, HALF_BYTES);
 	}
-	unsigned char *const scales =
-		stored + trellis + (inputs + outputs) * HALF_BYTES;
+	unsigned char *const scales = stored + trellis;
 	for (uint64_t row = 0; row < outputs; row++) {
 		const float scale =
 			(1.0f + (float)(test_linear_hash(
@@ -290,15 +312,15 @@ static bool matrix_decode(const unsigned char *stored, uint32_t inputs,
 	const unsigned char *const signs =
 		stored + code_bytes(inputs, outputs, width);
 	for (uint32_t input = 0; input < inputs; input++)
-		out->in_signs[input] =
-			half_sign(signs + (size_t)HALF_BYTES * input);
+		out->in_signs[input] = half_sign(signs + suh_place(outputs) +
+						 (size_t)HALF_BYTES * input);
 	for (uint32_t output = 0; output < outputs; output++) {
 		float scale;
 		out->out_signs[output] = half_sign(
-			signs + HALF_BYTES * ((uint64_t)inputs + output));
-		memcpy(&scale,
-		       signs + HALF_BYTES * ((uint64_t)inputs + outputs) +
-			       (size_t)FLOAT_BYTES * output,
+			signs +
+			exl3_row_scale_bytes(EXL3_CODEBOOK_FITQ, outputs) +
+			(size_t)HALF_BYTES * output);
+		memcpy(&scale, signs + (size_t)FLOAT_BYTES * output,
 		       FLOAT_BYTES);
 		out->row_scales[output] = (double)scale;
 	}
@@ -583,6 +605,8 @@ static float tc_output[MOST_TC_ROWS * HIDDEN];
 static float tc_fragment_output
 	[MOST_TC_ROWS *
 	 HIDDEN]; /* the I8X2 fragment order's, for the other k orders' */
+/* the integer down sums' rows with the combine in lane groups, for the warp a route's */
+static float tc_integer_output[MOST_TC_ROWS * HIDDEN];
 static double tc_model[MOST_TC_ROWS * HIDDEN];
 static uint64_t expert_offsets[EXPERTS][MATRICES];
 /* the timed calls' lane stream copies of the experts, and their job table */
@@ -689,12 +713,19 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 						  LANE_STREAM_VARIANTS;
 		for (uint32_t variant = 0; variant < variants && passed;
 		     variant++) {
-			const bool served = variant == LANE_STREAM_SERVED;
+			const bool served = variant == LANE_STREAM_SERVED,
+				   warps = variant ==
+					   LANE_STREAM_INTEGER_DOWN_WARPS,
+				   integer_down =
+					   warps ||
+					   variant == LANE_STREAM_INTEGER_DOWN;
 			const uint32_t
 				two_blocks = variant >= LANE_STREAM_TWO_BLOCKS ?
 						     1u :
 						     0u,
 				pointer_passes =
+					integer_down ?
+						EXL3_TC_LEAN_P2_TABLE2_INTEGER_DOWN :
 					served ? EXL3_TC_LEAN_P2_TABLE2 :
 					variant >= LANE_STREAM_LEAN_ITEMS ?
 						 EXL3_TC_LEAN_ITEMS :
@@ -727,7 +758,7 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 					0u,
 				pointer_passes,
 				activate_ahead,
-				0u,
+				warps ? 1u : 0u,
 				gate_up_rotation
 			};
 			struct kernel_launch launches[EXL3_TC_LAUNCHES];
@@ -751,6 +782,22 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 					 (uint64_t)rows * HIDDEN * FLOAT_BYTES);
 			if (!passed)
 				break;
+			if (warps) {
+				passed = test_linear_expect(
+					memcmp(tc_output, tc_integer_output,
+					       (size_t)rows * HIDDEN *
+						       FLOAT_BYTES) == 0,
+					"the integer down sums' combine, a warp a route: the lane groups' bits");
+				continue;
+			}
+			if (integer_down) {
+				memcpy(tc_integer_output, tc_output,
+				       (size_t)rows * HIDDEN * FLOAT_BYTES);
+				passed = rows_agree("decode wide integer down",
+						    tc_output, tc_model, rows,
+						    EXL3_TC_FORM_I8X2);
+				continue;
+			}
 			if (served) {
 				passed = rows_agree("decode wide served",
 						    tc_output, tc_model, rows,
@@ -780,14 +827,20 @@ static bool tc_case(struct test_linear_card *card, uint32_t rows,
 /* the natural default prefill form's sampled rows, for the lane stream's */
 static float natural_rows[SAMPLED_ENDS * SAMPLED_ROWS * HIDDEN];
 /* the lane stream's and the timed prefill calls: the default form summing each operand row in every column block,
- * reading the operand launches' row residuals (the _rs forms), and reading them at two blocks a multiprocessor
- * (_rs_b2) */
+ * reading the operand launches' row residuals (the _rs forms), reading them at two blocks a multiprocessor (_rs_b2),
+ * and at two blocks with the gate/up operands one a row (exl3_tcp_record.shared_gate_up_rows) */
 enum tcp_call {
 	TCP_CALL_SUMS,
 	TCP_CALL_RESIDUALS,
 	TCP_CALL_TWO_BLOCKS,
+	TCP_CALL_SHARED_ROWS,
 	TCP_CALLS
 };
+/* a case's calls: the shared operand rows on words of one gate and up suh alone (matrix_fill at gate_up_rotation) */
+static uint32_t tcp_call_count(void)
+{
+	return gate_up_rotation != 0 ? TCP_CALLS : TCP_CALL_SHARED_ROWS;
+}
 
 /* the lane stream's repacking (exl3_tc_lane_stream_prepare) of the sets' work-region copies, each against the host's
  * repacking (matrix_stream) byte for byte; then the default prefill form's calls (enum tcp_call) over them
@@ -859,7 +912,7 @@ static bool tcp_stream_case(struct test_linear_card *card, uint32_t rows,
 			free(expected);
 			free(repacked);
 		}
-	for (uint32_t call = 0; call < TCP_CALLS && passed; call++) {
+	for (uint32_t call = 0; call < tcp_call_count() && passed; call++) {
 		const struct exl3_tcp_record record = {
 			.picks_offset = pick_range.byte_offset,
 			.expert_offsets_offset = stream_range.byte_offset,
@@ -870,8 +923,10 @@ static bool tcp_stream_case(struct test_linear_card *card, uint32_t rows,
 			.intermediate = inner,
 			.bits_x2 = exl3_bits_x2(width),
 			.activation_limit = (float)ACTIVATION_LIMIT,
-			.two_blocks = call == TCP_CALL_TWO_BLOCKS ? 1u : 0u,
-			.operand_residuals = call != TCP_CALL_SUMS ? 1u : 0u
+			.two_blocks = call >= TCP_CALL_TWO_BLOCKS ? 1u : 0u,
+			.operand_residuals = call != TCP_CALL_SUMS ? 1u : 0u,
+			.shared_gate_up_rows =
+				call == TCP_CALL_SHARED_ROWS ? 1u : 0u
 		};
 		const struct exl3_tc_entries entries = { EXL3_CODEBOOK_FITQ,
 							 EXL3_TC_FORM_F16,
@@ -912,6 +967,114 @@ static bool tcp_stream_case(struct test_linear_card *card, uint32_t rows,
 							SAMPLED_ROWS * HIDDEN),
 				"the lane stream prefill's rows are the natural default's, bit for bit");
 	}
+	return passed;
+}
+
+/* the prefill call's INT8 operands (exl3_tc_entries.form I8X2) over the lane stream's words of one gate and up suh:
+ * its sampled rows within the model's bounds, the call in halves (exl3_tcp_record.half_rows) the whole call's rows bit
+ * for bit, then its TIME line against the FP16 call of the same words as TP4_FITQ serves it (two blocks, a gate/up
+ * operand a row) */
+static bool tcp_int8_case(struct test_linear_card *card, uint32_t rows,
+			  uint32_t inner, uint32_t width,
+			  struct exl3_tcp_record record,
+			  struct linear_range output, const double *model,
+			  float *outputs, float *half_outputs)
+{
+	enum { INT8_WHOLE, INT8_HALVES, INT8_CALLS };
+	const uint64_t bytes = (uint64_t)rows * HIDDEN * FLOAT_BYTES;
+	struct exl3_tc_entries entries = { EXL3_CODEBOOK_FITQ,
+					   EXL3_TC_FORM_I8X2,
+					   0u,
+					   EXL3_TC_LANE_STREAM,
+					   0,
+					   0,
+					   0,
+					   0u,
+					   0u,
+					   gate_up_rotation };
+	struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
+	uint32_t count = 0;
+	bool passed = true;
+	for (uint32_t call = 0; call < INT8_CALLS && passed; call++) {
+		record.half_rows =
+			call == INT8_HALVES ? rows / INT8_CALLS - 1u : 0u;
+		passed =
+			test_linear_expect_status(
+				exl3_tcp_prepare_entries(
+					&record, entries, EXL3_TCP_DEFAULT_FORM,
+					&exl3_moe_geometry,
+					card->arena_byte_count,
+					&backend_cuda_value, card->card,
+					launches, &count),
+				STATUS_OK,
+				"a FITQ INT8 prefill call prepares") &&
+			test_linear_card_run(card, launches, count) &&
+			test_linear_card_fetch(card) &&
+			test_linear_card_get(
+				card, output, 0,
+				call == INT8_HALVES ? half_outputs : outputs,
+				bytes);
+	}
+	record.half_rows = 0;
+	passed = passed &&
+		 test_linear_expect(memcmp(outputs, half_outputs, bytes) == 0,
+				    "the INT8 prefill call in halves gives the "
+				    "whole call's rows, bit for bit");
+	if (!passed)
+		return false;
+	(void)printf(
+		"IDENTITY prefill rows=%u inner=%u bits_x2=%u i8x2 halves=same\n",
+		rows, inner, exl3_bits_x2(width));
+	memmove(outputs + (size_t)SAMPLED_ROWS * HIDDEN,
+		outputs + (size_t)(rows - SAMPLED_ROWS) * HIDDEN,
+		sizeof(float) * SAMPLED_ROWS * HIDDEN);
+	char what[WHAT_BYTES];
+	(void)snprintf(what, sizeof(what), "prefill rows %u inner %u width %u",
+		       rows, inner, width);
+	if (!rows_agree(what, outputs, model, SAMPLED_ENDS * SAMPLED_ROWS,
+			EXL3_TC_FORM_I8X2))
+		return false;
+	static const enum exl3_tc_form forms[TEST_CARD_TIMING_FORMS] = {
+		EXL3_TC_FORM_F16, EXL3_TC_FORM_I8X2
+	};
+	uint32_t graphs[TEST_CARD_TIMING_FORMS];
+	for (uint32_t form = 0; form < TEST_CARD_TIMING_FORMS && passed;
+	     form++) {
+		entries.form = forms[form];
+		passed =
+			test_linear_expect_status(
+				exl3_tcp_prepare_entries(
+					&record, entries, EXL3_TCP_DEFAULT_FORM,
+					&exl3_moe_geometry,
+					card->arena_byte_count,
+					&backend_cuda_value, card->card,
+					launches, &count),
+				STATUS_OK,
+				"a timed FITQ prefill call prepares") &&
+			test_linear_expect_status(
+				backend_cuda_value.graph_capture(
+					card->card, launches, count,
+					&graphs[form]),
+				STATUS_OK,
+				"a prefill call is captured as a graph");
+	}
+	static double samples[TEST_CARD_TIMING_FORMS * TIME_SAMPLES],
+		savings[TIME_SAMPLES];
+	const struct test_card_timing_form timed[TEST_CARD_TIMING_FORMS] = {
+		{ &graphs[0], 1 }, { &graphs[1], 1 }
+	};
+	if (!passed || !test_card_timing_pair(card->card, timed, WARM_RUNS, 1,
+					      TIME_SAMPLES, samples, savings))
+		return passed;
+	(void)printf("TIME prefill lane stream rows=%u intermediate=%u "
+		     "bits_x2=%u",
+		     rows, inner, exl3_bits_x2(width));
+	for (uint32_t form = 0; form < TEST_CARD_TIMING_FORMS; form++)
+		test_card_timing_print(samples + (size_t)form * TIME_SAMPLES,
+				       TIME_SAMPLES, 1.0,
+				       form_names[forms[form]]);
+	test_card_timing_print(savings, TIME_SAMPLES, 1.0, "saving");
+	(void)printf("\n");
 	return passed;
 }
 
@@ -1025,12 +1188,21 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 		(void)snprintf(what, sizeof(what),
 			       "prefill rows %u inner %u width %u %s", rows,
 			       inner, width, call_names[call]);
-		/* with the operand launches' row residuals (into residual_outputs), then without them (outputs) */
-		static const uint32_t residual_settings[] = { 1u, 0u };
-		for (uint32_t setting = 0;
-		     setting < COUNT_OF(residual_settings) && passed;
+		/* with the operand launches' row residuals (into residual_outputs), then without them (outputs); on
+		 * words of one gate and up suh both again with the operands one a row (into residual_outputs) */
+		static const struct {
+			uint32_t residuals, shared_rows;
+			const char *name;
+		} settings[] = { { 1u, 0u, "row_residuals" },
+				 { 0u, 0u, "sums" },
+				 { 1u, 1u, "shared_rows_residuals" },
+				 { 0u, 1u, "shared_rows_sums" } };
+		enum { SUMS_SETTING = 1, PAIR_SETTINGS = 2 };
+		const uint32_t setting_count = gate_up_rotation != 0 ?
+						       COUNT_OF(settings) :
+						       PAIR_SETTINGS;
+		for (uint32_t setting = 0; setting < setting_count && passed;
 		     setting++) {
-			const uint32_t residuals = residual_settings[setting];
 			const struct exl3_tcp_record record = {
 				.picks_offset = pick_range.byte_offset,
 				.expert_offsets_offset =
@@ -1045,7 +1217,10 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 				.two_blocks =
 					call + 1u == COUNT_OF(call_forms) ? 1u :
 									    0u,
-				.operand_residuals = residuals
+				.operand_residuals =
+					settings[setting].residuals,
+				.shared_gate_up_rows =
+					settings[setting].shared_rows
 			};
 			struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 			uint32_t count = 0;
@@ -1061,23 +1236,28 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 					 "a FITQ prefill call prepares") &&
 				 test_linear_card_run(card, launches, count) &&
 				 test_linear_card_fetch(card) &&
-				 test_linear_card_get(
-					 card, output, 0,
-					 residuals != 0 ? residual_outputs :
-							  outputs,
-					 (uint64_t)rows * HIDDEN * FLOAT_BYTES);
-		}
-		if (passed) {
+				 test_linear_card_get(card, output, 0,
+						      setting == SUMS_SETTING ?
+							      outputs :
+							      residual_outputs,
+						      (uint64_t)rows * HIDDEN *
+							      FLOAT_BYTES);
+			if (!passed || setting == 0)
+				continue;
 			const bool same = memcmp(outputs, residual_outputs,
 						 (size_t)rows * HIDDEN *
 							 FLOAT_BYTES) == 0;
 			(void)printf(
-				"IDENTITY prefill rows=%u inner=%u bits_x2=%u %s row_residuals=%s\n",
+				"IDENTITY prefill rows=%u inner=%u bits_x2=%u %s %s=%s\n",
 				rows, inner, exl3_bits_x2(width),
-				call_names[call], same ? "same" : "DIFFERENT");
+				call_names[call],
+				settings[setting == SUMS_SETTING ? 0 : setting]
+					.name,
+				same ? "same" : "DIFFERENT");
 			passed = test_linear_expect(
 				same,
-				"the prefill's rows with the operand launches' residuals are its sums', bit for bit");
+				"the prefill's rows with the operand launches' residuals or its operands one a "
+				"row are its sums', bit for bit");
 		}
 		/* the sampled rows side by side: the first, then the last */
 		if (passed)
@@ -1097,7 +1277,7 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 	/* TIME: the default form's calls (enum tcp_call), the sums against the residuals, then the residuals at one
 	 * block against two */
 	uint32_t graphs[TCP_CALLS];
-	for (uint32_t call = 0; call < TCP_CALLS && passed; call++) {
+	for (uint32_t call = 0; call < tcp_call_count() && passed; call++) {
 		const struct exl3_tcp_record record = {
 			.picks_offset = pick_range.byte_offset,
 			.expert_offsets_offset = offset_range.byte_offset,
@@ -1108,8 +1288,10 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 			.intermediate = inner,
 			.bits_x2 = exl3_bits_x2(width),
 			.activation_limit = (float)ACTIVATION_LIMIT,
-			.two_blocks = call == TCP_CALL_TWO_BLOCKS ? 1u : 0u,
-			.operand_residuals = call != TCP_CALL_SUMS ? 1u : 0u
+			.two_blocks = call >= TCP_CALL_TWO_BLOCKS ? 1u : 0u,
+			.operand_residuals = call != TCP_CALL_SUMS ? 1u : 0u,
+			.shared_gate_up_rows =
+				call == TCP_CALL_SHARED_ROWS ? 1u : 0u
 		};
 		const struct exl3_tc_entries entries = { EXL3_CODEBOOK_FITQ,
 							 EXL3_TC_FORM_F16,
@@ -1144,13 +1326,16 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 		tcp_savings[TIME_SAMPLES];
 	static const enum tcp_call timed_pairs[][TEST_CARD_TIMING_FORMS] = {
 		{ TCP_CALL_SUMS, TCP_CALL_RESIDUALS },
-		{ TCP_CALL_RESIDUALS, TCP_CALL_TWO_BLOCKS }
+		{ TCP_CALL_RESIDUALS, TCP_CALL_TWO_BLOCKS },
+		{ TCP_CALL_TWO_BLOCKS, TCP_CALL_SHARED_ROWS }
 	};
-	static const char *const timed_names[TCP_CALLS] = { "gemm_sums",
-							    "row_residuals",
-							    "two_blocks" };
+	static const char *const timed_names[TCP_CALLS] = {
+		"gemm_sums", "row_residuals", "two_blocks", "shared_rows"
+	};
 	for (uint32_t pair = 0; pair < COUNT_OF(timed_pairs) && passed;
 	     pair++) {
+		if ((uint32_t)timed_pairs[pair][1] >= tcp_call_count())
+			continue;
 		const struct test_card_timing_form
 			timed[TEST_CARD_TIMING_FORMS] = {
 				{ &graphs[timed_pairs[pair][0]], 1 },
@@ -1175,6 +1360,24 @@ static bool tcp_case(struct test_linear_card *card, uint32_t rows,
 				 (const struct linear_range(*)[MATRICES])copies,
 				 stream_range, pick_range, hidden, workspace,
 				 output, outputs);
+	if (passed && gate_up_rotation != 0)
+		passed = tcp_int8_case(
+			card, rows, inner, width,
+			(struct exl3_tcp_record){
+				.picks_offset = pick_range.byte_offset,
+				.expert_offsets_offset =
+					stream_range.byte_offset,
+				.hidden_offset = hidden.byte_offset,
+				.workspace_offset = workspace.byte_offset,
+				.output_offset = output.byte_offset,
+				.row_count = rows,
+				.intermediate = inner,
+				.bits_x2 = exl3_bits_x2(width),
+				.activation_limit = (float)ACTIVATION_LIMIT,
+				.two_blocks = 1u,
+				.operand_residuals = 1u,
+				.shared_gate_up_rows = 1u },
+			output, model, outputs, residual_outputs);
 	for (uint32_t set = 0; set < EXPERT_SETS; set++)
 		set_free(&hosts[set]);
 	free(picks);
@@ -1212,12 +1415,15 @@ static const struct exl3_tc_entries timed_calls[] = {
 	  1u, 0u, 0u, 0u },
 	/* and with lean items, timed against the pointer passes alone */
 	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8X2, 0u, EXL3_TC_LANE_STREAM, 1u, 0,
-	  EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u }
+	  EXL3_TC_LEAN_ITEMS, 0u, 0u, 0u },
+	/* one INT8 plane in the fragment order, timed against the two planes in it: what the second plane costs */
+	{ EXL3_CODEBOOK_FITQ, EXL3_TC_FORM_I8, 0u, EXL3_TC_FRAGMENT_ORDER, 0u,
+	  0, 0u, 0u, 0u, 0u }
 };
 static const char *const timed_names[] = {
-	"mul1_f16",	 "fitq_f16",	   "fitq_i8x2",	     "fitq_i8x2n",
-	"fitq_i8x2l",	 "fitq_i8x2r",	   "a4nx_f16",	     "a4nx_i8x2",
-	"fitq_i8x2r_b2", "fitq_i8x2r_b2p", "fitq_i8x2r_b2pl"
+	"mul1_f16",	 "fitq_f16",	   "fitq_i8x2",	      "fitq_i8x2n",
+	"fitq_i8x2l",	 "fitq_i8x2r",	   "a4nx_f16",	      "a4nx_i8x2",
+	"fitq_i8x2r_b2", "fitq_i8x2r_b2p", "fitq_i8x2r_b2pl", "fitq_i8"
 };
 #define TIMED_TWO_BLOCKS \
 	8u /* timed_calls' lane stream at two blocks: its pair against the lane stream's */
@@ -1225,6 +1431,7 @@ static const char *const timed_names[] = {
 	9u /* timed_calls' two blocks with the pointer passes: its pair against the two blocks' */
 #define TIMED_LEAN_ITEMS \
 	10u /* timed_calls' pointer passes with lean items: its pair against the pointer passes' */
+#define TIMED_ONE_PLANE 11u /* timed_calls' I8: its pair against I8X2's */
 #define TIMED_FRAGMENT \
 	2u /* timed_calls' FITQ I8X2 in the fragment order, then the other three k orders */
 #define TIMED_NATURAL 3u
@@ -1309,11 +1516,10 @@ static bool timing_case(struct test_linear_card *card, uint32_t rows,
 	for (uint32_t call = 0; call < COUNT_OF(timed_calls) && passed;
 	     call++) {
 		const struct exl3_tc_record record = {
-			.jobs_offset =
-				call == TIMED_LANE_STREAM ||
-						call >= TIMED_TWO_BLOCKS ?
-					stream_jobs.byte_offset :
-					jobs.byte_offset,
+			.jobs_offset = timed_calls[call].k_order ==
+						       EXL3_TC_LANE_STREAM ?
+					       stream_jobs.byte_offset :
+					       jobs.byte_offset,
 			.hidden_offset = hidden.byte_offset,
 			.workspace_offset = workspace.byte_offset,
 			.output_offset = output.byte_offset,
@@ -1332,9 +1538,8 @@ static bool timing_case(struct test_linear_card *card, uint32_t rows,
 				card->card, launches),
 			STATUS_OK, "a timed call prepares");
 		/* the other k orders' rows against the fragment order's, bit for bit, on the timed words */
-		const bool other_order =
-			call == TIMED_NATURAL || call == TIMED_LANE_TILES ||
-			call == TIMED_LANE_STREAM || call >= TIMED_TWO_BLOCKS;
+		const bool other_order = timed_calls[call].k_order !=
+					 EXL3_TC_FRAGMENT_ORDER;
 		if (passed && (call == TIMED_FRAGMENT || other_order))
 			passed = test_linear_card_run(card, launches,
 						      EXL3_TC_LAUNCHES) &&
@@ -1372,12 +1577,13 @@ static bool timing_case(struct test_linear_card *card, uint32_t rows,
 	/* each call before the two-block one against mul1's, the other k orders against the fragment order, then with
 	 * each form's medians by turn (each reading its own words: a region switch at every turn of both): lane tiles
 	 * against the lane stream, the lane stream at one block against two, two blocks without the pointer passes
-	 * against with them, with them against them with lean items */
+	 * against with them, with them against them with lean items; and two INT8 planes against one */
 	static const uint32_t turn_pairs[][TEST_CARD_TIMING_FORMS] = {
 		{ TIMED_LANE_TILES, TIMED_LANE_STREAM },
 		{ TIMED_LANE_STREAM, TIMED_TWO_BLOCKS },
 		{ TIMED_TWO_BLOCKS, TIMED_POINTER_PASSES },
-		{ TIMED_POINTER_PASSES, TIMED_LEAN_ITEMS }
+		{ TIMED_POINTER_PASSES, TIMED_LEAN_ITEMS },
+		{ TIMED_FRAGMENT, TIMED_ONE_PLANE }
 	};
 	const uint32_t mul1_pairs = TIMED_TWO_BLOCKS - 1u,
 		       order_pairs = mul1_pairs + COUNT_OF(timed_orders),
@@ -1423,7 +1629,8 @@ static bool timing_case(struct test_linear_card *card, uint32_t rows,
  * trellis words, row scales and svh the per-expert variant's */
 static bool suh_share(struct test_linear_card *card, uint32_t width)
 {
-	const uint64_t trellis = code_bytes(HIDDEN, MOST_INNER, width),
+	const uint64_t suh = code_bytes(HIDDEN, MOST_INNER, width) +
+			     suh_place(MOST_INNER),
 		       bytes = matrix_bytes(HIDDEN, MOST_INNER, width);
 	const unsigned char *const first = test_linear_card_writable(
 		card, (struct linear_range){ expert_offsets[0][0], bytes });
@@ -1444,8 +1651,7 @@ static bool suh_share(struct test_linear_card *card, uint32_t width)
 					return test_linear_expect(
 						false, "a timed gate or up");
 				if (stored != first)
-					memcpy(stored + trellis,
-					       first + trellis,
+					memcpy(stored + suh, first + suh,
 					       (size_t)HIDDEN * HALF_BYTES);
 			}
 		}
@@ -1459,7 +1665,8 @@ static uint32_t suh_resolved(const struct test_linear_card *card,
 			     uint32_t width)
 {
 	static uint16_t suh_rows[TIMING_SETS * DOWN_MATRIX * HIDDEN];
-	const uint64_t trellis = code_bytes(HIDDEN, MOST_INNER, width),
+	const uint64_t suh = code_bytes(HIDDEN, MOST_INNER, width) +
+			     suh_place(MOST_INNER),
 		       bytes = matrix_bytes(HIDDEN, MOST_INNER, width);
 	for (uint32_t set = 0; set < TIMING_SETS; set++)
 		for (uint32_t matrix = 0; matrix < DOWN_MATRIX; matrix++) {
@@ -1474,7 +1681,7 @@ static uint32_t suh_resolved(const struct test_linear_card *card,
 			}
 			memcpy(suh_rows + ((size_t)set * DOWN_MATRIX + matrix) *
 						  HIDDEN,
-			       stored + trellis, (size_t)HIDDEN * HALF_BYTES);
+			       stored + suh, (size_t)HIDDEN * HALF_BYTES);
 		}
 	return exl3_tc_suh_rows_shared(suh_rows, TIMING_SETS * DOWN_MATRIX,
 				       HIDDEN) ?
@@ -1815,9 +2022,11 @@ int main(void)
 		for (uint32_t rows = 0;
 		     rows < COUNT_OF(tcp_row_counts) && timing_width == NULL;
 		     rows++)
-			(void)tcp_case(&card, tcp_row_counts[rows],
-				       inners[rows % COUNT_OF(inners)],
-				       widths[width], timing_stream + rows);
+			for (uint32_t inner = 0; inner < COUNT_OF(inners);
+			     inner++)
+				(void)tcp_case(&card, tcp_row_counts[rows],
+					       inners[inner], widths[width],
+					       timing_stream + rows);
 		gate_up_rotation = 0;
 		test_linear_card_close(&card);
 	}

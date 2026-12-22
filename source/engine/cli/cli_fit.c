@@ -180,6 +180,8 @@ tensor_plan_tried(const struct program_limits *limits, uint64_t kept_free_bytes,
 						      BYTES_PER_MIB :
 					      0),
 		.values = &values,
+		.storage = storage_operations,
+		.reader = reader,
 		.elastic_sessions = elastic,
 		.without_images = without_images,
 		.step_graphs = step_graphs != 0,
@@ -226,21 +228,29 @@ struct model_tensor_facts tensor_facts(void)
 
 #define FIT_BISECTION_PARTS 2u /* each trial halves what is left */
 
+/* The TP model and its plan, where one is made: destroyed, none left */
+static void tensor_plan_drop(void)
+{
+	if (tensor_model == NULL)
+		return;
+	model_tensor()->destroy(tensor_model);
+	tensor_model = NULL;
+	plan = NULL;
+}
+
 /* Whether limits' sessions fit, as session_fit says (STATUS_OUT_OF_MEMORY: they do not; any other refusal is the
- * placement's, the limits' or the plan's own); the TP plan is made, then released (no plan is left). */
+ * placement's, the limits' or the plan's own); the TP plan is made, then released. No plan is left, also none the run
+ * made before (the fit ladder's trials come after it): the caller makes that one again. */
 MUST_CHECK static result_status slots_fit(const struct slot_fit *fit,
 					  const struct program_limits *limits)
 {
 	if (!tensor_placement_selected())
 		return session_fit(fit->cards, limits);
+	tensor_plan_drop();
 	const result_status status =
 		tensor_plan_tried(limits, fit->kept_free_bytes, fit->unit_homes,
 				  fit->without_images);
-	if (status == STATUS_OK) {
-		model_tensor()->destroy(tensor_model);
-		tensor_model = NULL;
-		plan = NULL;
-	}
+	tensor_plan_drop();
 	return status;
 }
 
@@ -284,6 +294,13 @@ static bool batch_count_fixed(void)
 	return is_serving && model_options()->batch_selected(&values);
 }
 
+/* The most sessions a fit asks for */
+static uint32_t slots_asked_most(void)
+{
+	return batch_serving() ? STEP_BATCH_MAXIMUM_SESSIONS :
+				 SERVING_SLOTS_MOST;
+}
+
 /* The most sessions of limits' context that fit, 1 to SERVING_SLOTS_MOST by bisection (the arena grows with the count;
  * a trial count's refusal is taken as not fitting); a BATCH serve 1 to STEP_BATCH_MAXIMUM_SESSIONS (its round table's
  * sessions), the model's own BATCH only its STEP_BATCH_MAXIMUM_SESSIONS. 0 when none does: then *refusal_out is the
@@ -303,10 +320,7 @@ uint32_t slots_most(const struct slot_fit *fit,
 		return status == STATUS_OK ? STEP_BATCH_MAXIMUM_SESSIONS : 0u;
 	}
 	/* one session first: a refusal other than memory there is the placement's own, which no count changes */
-	uint32_t fits = 0,
-		 refused = (batch_serving() ? STEP_BATCH_MAXIMUM_SESSIONS :
-					      SERVING_SLOTS_MOST) +
-			   1u;
+	uint32_t fits = 0, refused = slots_asked_most() + 1u;
 	trial.session_capacity = 1u;
 	status = slots_fit(fit, &trial);
 	if (status == STATUS_OK)
@@ -450,9 +464,7 @@ struct images_fit images_fit_tried(const struct slot_fit *fit,
 		const struct model_tensor_facts facts = tensor_facts();
 		images.card = facts.image_card;
 		images.free_bytes = facts.image_card_free_bytes;
-		model_tensor()->destroy(tensor_model);
-		tensor_model = NULL;
-		plan = NULL;
+		tensor_plan_drop();
 	}
 	return images;
 }
@@ -667,97 +679,261 @@ bool fit_rung_exact_skipped(const struct model_split_support *split,
 	       fit_rung_order_changing(split, rung);
 }
 
+/* Whether word is not the option of key (its name and =), or gives it a number of at most most */
+static bool given_at_most(const char *word, const char *key, uint32_t most)
+{
+	const size_t bytes = strlen(key);
+	return strncmp(word, key, bytes) != 0 ||
+	       strtoul(word + bytes, NULL, DECIMAL_BASE) <= most;
+}
+
+/* Whether every word the command gives (count words of values) stands beside the rung's rows, set now, as the parse of
+ * the rung's rerun asks: no prefill cap above --wide_rows, no tail (nor a form of it) where the tail program does not
+ * apply. The given words alone: a default follows the rows. */
+static bool given_words_stand(int count, char *const *values)
+{
+	static const char *const caps[] = { "--prefill_chunk_rows=",
+					    "--prefill_decode_rows=" };
+	static const char *const tails[] = { "--prefill_tail_rows=",
+					     "--prefill_front_tail=",
+					     "--prefill_thin_tail=" };
+	const struct engine_option_values run = engine_values();
+	const uint32_t tail_most =
+		model_options()->tail_program_applies(&run) ? UINT32_MAX : 0u;
+	bool stands = true;
+	for (int index = ARGUMENTS_BEFORE_THE_OPTIONS; stands && index < count;
+	     index++) {
+		for (size_t cap = 0; cap < sizeof(caps) / sizeof(caps[0]);
+		     cap++)
+			stands = stands && given_at_most(values[index],
+							 caps[cap], wide_rows);
+		for (size_t tail = 0; tail < sizeof(tails) / sizeof(tails[0]);
+		     tail++)
+			stands = stands &&
+				 given_at_most(values[index], tails[tail],
+					       tail_most);
+	}
+	return stands;
+}
+
+/* One trial of the ladder (fit_rung_held): candidate's words (one per line) set where the command (count words of
+ * values) does not give their keys and its words stand beside them, a trial plan of limits at sessions made, the values
+ * restored; true where it holds them (most_out non-NULL: its most, at least sessions, in *most_out). kept: the words
+ * set, the exact recipe's --wide_rows left out (the width its outputs were recorded at stays); a candidate of no other
+ * word holds none. */
+static bool fit_rung_trial(const char *candidate, const struct slot_fit *fit,
+			   const struct program_limits *limits, int count,
+			   char *const *values, uint32_t sessions,
+			   uint32_t *most_out, char kept[FIT_RUNG_BYTES])
+{
+	static const char wide_key[] = "--wide_rows=";
+	const bool exact = numerics == NUMERICS_EXACT;
+	uint32_t *numbers[FIT_RUNG_WORDS_MOST], saved[FIT_RUNG_WORDS_MOST];
+	uint32_t words = 0;
+	size_t written = 0;
+	bool usable = true;
+	kept[0] = '\0';
+	for (const char *word = candidate; usable && *word != '\0';) {
+		const size_t bytes = strcspn(word, "\n");
+		const char *const equals = memchr(word, '=', bytes);
+		const size_t key_bytes =
+			equals != NULL ? (size_t)(equals - word) + 1u : 0u;
+		const bool skipped = exact &&
+				     key_bytes == sizeof(wide_key) - 1u &&
+				     strncmp(word, wide_key, key_bytes) == 0;
+		uint32_t *const target =
+			key_bytes != 0u ? fit_rung_numbers(word, key_bytes) :
+					  NULL;
+		/* a key the command gives: the user's word stands (so the rerun's words end the ladder) */
+		for (int index = ARGUMENTS_BEFORE_THE_OPTIONS;
+		     usable && !skipped && index < count; index++)
+			usable = strncmp(values[index], word, key_bytes) != 0;
+		usable = usable &&
+			 (skipped ||
+			  (target != NULL && words < FIT_RUNG_WORDS_MOST &&
+			   written + bytes + 1u < FIT_RUNG_BYTES));
+		if (usable && !skipped) {
+			numbers[words] = target;
+			saved[words++] = *target;
+			*target = (uint32_t)strtoul(equals + 1, NULL,
+						    DECIMAL_BASE);
+			if (written != 0u)
+				kept[written++] = '\n';
+			memcpy(kept + written, word, bytes);
+			written += bytes;
+			kept[written] = '\0';
+		}
+		word += bytes + (word[bytes] == '\n' ? 1u : 0u);
+	}
+	usable = usable && given_words_stand(count, values);
+	struct program_limits trial = *limits;
+	trial.row_capacity = effective_row_capacity();
+	trial.session_capacity = sessions;
+	const uint32_t run_tail_rows = prefill_tail_rows;
+	prefill_tail_rows = tail_rows_resolved();
+	result_status refusal = STATUS_OK;
+	const uint32_t most = usable && words != 0u && most_out != NULL ?
+				      slots_most(fit, &trial, &refusal) :
+				      0u;
+	const bool held = usable && words != 0u &&
+			  (most_out != NULL ?
+				   most >= sessions :
+				   slots_fit(fit, &trial) == STATUS_OK);
+	prefill_tail_rows = run_tail_rows;
+	while (words != 0u) {
+		words--;
+		*numbers[words] = saved[words];
+	}
+	if (most_out != NULL)
+		*most_out = most;
+	return held;
+}
+
+/* The split's fit_spare_word where it applies: the command does not give its key and the run's value is another. */
+static const char *fit_spare_open(const struct model_split_support *split,
+				  int count, char *const *values)
+{
+	const char *const word = split->fit_spare_word;
+	const char *const equals = word != NULL ? strchr(word, '=') : NULL;
+	if (equals == NULL)
+		return NULL;
+	const size_t key_bytes = (size_t)(equals - word) + 1u;
+	for (int index = ARGUMENTS_BEFORE_THE_OPTIONS; index < count; index++)
+		if (strncmp(values[index], word, key_bytes) == 0)
+			return NULL;
+	const uint32_t *const target = fit_rung_numbers(word, key_bytes);
+	return target != NULL && *target != (uint32_t)strtoul(equals + 1, NULL,
+							      DECIMAL_BASE) ?
+		       word :
+		       NULL;
+}
+
+/* The run's ladder: a BATCH serve's own, focus=prefill's, else the split's */
+static const char *const *fit_rungs_of(const struct model_split_support *split,
+				       const char *focus)
+{
+	return batch_serving() ? split->batch_fit_rungs :
+	       focus != NULL && strcmp(focus, "prefill") == 0 &&
+			       split->prefill_fit_rungs != NULL ?
+				 split->prefill_fit_rungs :
+				 split->fit_rungs;
+}
+
+/* Whether the run's settings are the rung's already: each of its words the value the run has */
+static bool fit_rung_running(const char *rung)
+{
+	for (const char *word = rung; *word != '\0';) {
+		const size_t bytes = strcspn(word, "\n");
+		const char *const equals = memchr(word, '=', bytes);
+		const uint32_t *const value =
+			equals != NULL ?
+				fit_rung_numbers(word,
+						 (size_t)(equals - word) + 1u) :
+				NULL;
+		if (value == NULL ||
+		    *value != (uint32_t)strtoul(equals + 1, NULL, DECIMAL_BASE))
+			return false;
+		word += bytes + (word[bytes] == '\n' ? 1u : 0u);
+	}
+	return true;
+}
+
+/* What every place of a run's ladder is tried with; spare: fit_spare_open's word, NULL for none */
+struct fit_ladder {
+	const struct slot_fit *fit;
+	const struct program_limits *limits;
+	int count;
+	char *const *values;
+	const char *spare;
+};
+
+/* One place of the ladder at sessions sessions: words, a rung's, beside the spare word (the route without that
+ * setting), alone where they hold as many alone; words NULL: the spare word alone (the run's own settings without its
+ * setting). True where it holds them: held its words, *most_out (when not NULL) the most it holds. */
+static bool fit_rung_at(const struct fit_ladder *ladder, const char *words,
+			uint32_t sessions, uint32_t *most_out,
+			char held[FIT_RUNG_BYTES])
+{
+	char candidate[FIT_RUNG_BYTES], alone[FIT_RUNG_BYTES];
+	uint32_t most = 0, spared_most = 0;
+	if (ladder->spare != NULL &&
+	    ((size_t)snprintf(candidate, sizeof(candidate), "%s%s%s",
+			      words != NULL ? words : "",
+			      words != NULL ? "\n" : "",
+			      ladder->spare) >= sizeof(candidate) ||
+	     !fit_rung_trial(candidate, ladder->fit, ladder->limits,
+			     ladder->count, ladder->values, sessions,
+			     most_out != NULL ? &spared_most : NULL, held)))
+		return false;
+	const bool stands_alone =
+		words != NULL &&
+		fit_rung_trial(words, ladder->fit, ladder->limits,
+			       ladder->count, ladder->values, sessions,
+			       most_out != NULL ? &most : NULL, alone) &&
+		most >= spared_most;
+	if (stands_alone)
+		memcpy(held, alone, sizeof(alone));
+	if (most_out != NULL)
+		*most_out = stands_alone ? most : spared_most;
+	return stands_alone || ladder->spare != NULL;
+}
+
 /* cli_state.h */
 const char *fit_rung_held(const struct program_limits *limits,
 			  uint64_t kept_free_bytes, uint32_t *unit_homes,
 			  int count, char *const *values, const char *focus,
-			  uint32_t sessions, uint32_t *most_out)
+			  uint32_t sessions, uint32_t enough,
+			  uint32_t *most_out)
 {
-	static const char wide_key[] = "--wide_rows=";
 	const struct model_split_support *const split =
 		&model_options()->splits[execution_placement];
-	const char *const *rung =
-		batch_serving() ? split->batch_fit_rungs :
-		focus != NULL && strcmp(focus, "prefill") == 0 &&
-				split->prefill_fit_rungs != NULL ?
-				  split->prefill_fit_rungs :
-				  split->fit_rungs;
-	/* the exact recipe's outputs are recorded at one width and one TP sum order: its ladder keeps the command's
-	 * width (each rung's other words) and takes no rung of another order */
-	const bool exact = numerics == NUMERICS_EXACT;
+	const char *const *const rung = fit_rungs_of(split, focus);
 	static char held_words[FIT_RUNG_BYTES];
+	char tried_words[FIT_RUNG_BYTES];
 	const struct slot_fit fit = { NULL, kept_free_bytes, unit_homes,
 				      false };
-	for (; rung != NULL && *rung != NULL; rung++) {
-		if (fit_rung_exact_skipped(split, *rung))
+	const struct fit_ladder ladder = { &fit, limits, count, values,
+					   fit_spare_open(split, count,
+							  values) };
+	uint32_t best = 0;
+	for (int position = ladder.spare != NULL ? -1 : 0;
+	     rung != NULL && best < enough &&
+	     (position < 0 || rung[position] != NULL);
+	     position++) {
+		const char *const words = position < 0 ? NULL : rung[position];
+		uint32_t most = sessions;
+		/* a later rung first at one session more than the best: one plan, not a bisection's */
+		if ((words != NULL && fit_rung_exact_skipped(split, words)) ||
+		    (best != 0u && !fit_rung_at(&ladder, words, best + 1u, NULL,
+						tried_words)) ||
+		    !fit_rung_at(&ladder, words, sessions,
+				 most_out != NULL ? &most : NULL, tried_words))
 			continue;
-		uint32_t *numbers[FIT_RUNG_WORDS_MOST],
-			kept[FIT_RUNG_WORDS_MOST];
-		uint32_t words = 0;
-		size_t written = 0;
-		bool usable = true;
-		for (const char *word = *rung; usable && *word != '\0';) {
-			const size_t bytes = strcspn(word, "\n");
-			const char *const equals = memchr(word, '=', bytes);
-			const size_t key_bytes =
-				equals != NULL ? (size_t)(equals - word) + 1u :
-						 0u;
-			const bool skipped =
-				exact && key_bytes == sizeof(wide_key) - 1u &&
-				strncmp(word, wide_key, key_bytes) == 0;
-			uint32_t *const target =
-				key_bytes != 0u ?
-					fit_rung_numbers(word, key_bytes) :
-					NULL;
-			/* a key the command gives: the user's word stands (so the rerun's words end the ladder) */
-			for (int index = ARGUMENTS_BEFORE_THE_OPTIONS;
-			     usable && !skipped && index < count; index++)
-				usable = strncmp(values[index], word,
-						 key_bytes) != 0;
-			usable = usable &&
-				 (skipped ||
-				  (target != NULL &&
-				   words < FIT_RUNG_WORDS_MOST &&
-				   written + bytes + 1u < sizeof(held_words)));
-			if (usable && !skipped) {
-				numbers[words] = target;
-				kept[words++] = *target;
-				*target = (uint32_t)strtoul(equals + 1, NULL,
-							    DECIMAL_BASE);
-				if (written != 0u)
-					held_words[written++] = '\n';
-				memcpy(held_words + written, word, bytes);
-				written += bytes;
-				held_words[written] = '\0';
-			}
-			word += bytes + (word[bytes] == '\n' ? 1u : 0u);
-		}
-		struct program_limits trial = *limits;
-		trial.row_capacity = effective_row_capacity();
-		trial.session_capacity = sessions;
-		const uint32_t run_tail_rows = prefill_tail_rows;
-		prefill_tail_rows = tail_rows_resolved();
-		result_status refusal = STATUS_OK;
-		const uint32_t most =
-			usable && words != 0u && most_out != NULL ?
-				slots_most(&fit, &trial, &refusal) :
-				0u;
-		const bool held = usable && words != 0u &&
-				  (most_out != NULL ? most >= sessions :
-						      slots_fit(&fit, &trial) ==
-							      STATUS_OK);
-		prefill_tail_rows = run_tail_rows;
-		while (words != 0u) {
-			words--;
-			*numbers[words] = kept[words];
-		}
-		if (held) {
-			if (most_out != NULL)
-				*most_out = most;
-			return held_words;
-		}
+		best = most;
+		memcpy(held_words, tried_words, sizeof(held_words));
 	}
-	return NULL;
+	if (best != 0u && most_out != NULL)
+		*most_out = best;
+	return best != 0u ? held_words : NULL;
+}
+
+/* cli_state.h */
+uint32_t fit_rungs_enough(const struct axis_arguments_record *arguments,
+			  const struct program_limits *limits,
+			  const int64_t batch_held[ORACLES])
+{
+	const uint32_t served = tensor_served_sessions(limits),
+		       asked = slots_asked_most();
+	if (arguments == NULL || session_pool == 0 || !session_slots_max)
+		return 1u;
+	const char *const focus = arguments->selected[AXIS_FOCUS_VALUE];
+	const struct axis_choice *const batch = arguments->batch_auto;
+	uint32_t kind = ORACLES;
+	const bool focused = focus != NULL && strcmp(focus, "balanced") != 0,
+		   batch_full = batch != NULL &&
+				batch_oracle_best(batch_held, 0u, &kind) >=
+					(int64_t)batch->serve_slots_most;
+	return focused || batch_full ? 1u : served < asked ? served : asked;
 }
 
 /* cli_state.h */
@@ -765,7 +941,8 @@ const char *fit_rung_for(result_status planned, uint32_t fitted,
 			 const struct program_limits *limits,
 			 uint64_t kept_free_bytes, uint32_t *unit_homes,
 			 const struct axis_arguments_record *axis_arguments,
-			 uint32_t *sessions_out)
+			 uint32_t enough, uint32_t *sessions_out,
+			 uint32_t *spared_from_out)
 {
 	const bool batch = batch_serving();
 	/* thin steps and BATCH below a count given: that count (one for max); a BATCH serve the user chose, with no
@@ -775,17 +952,45 @@ const char *fit_rung_for(result_status planned, uint32_t fitted,
 				    planned == STATUS_OK &&
 				    fitted < AXIS_BATCH_AUTO_LEAST_SESSIONS;
 	*sessions_out = 0;
-	if (axis_arguments == NULL || (!short_of_count && !short_of_least) ||
+	*spared_from_out = 0;
+	if (axis_arguments == NULL ||
 	    (batch && axis_arguments->batch_floor != 0u))
 		return NULL;
+	const uint32_t served = tensor_served_sessions(limits);
+	/* thin steps that hold the sessions: the spare word's rerun where at max it holds more, and at one session */
+	if (!short_of_count && !short_of_least) {
+		const char *const spare = fit_spare_open(
+			&model_options()->splits[execution_placement],
+			axis_arguments->explicit_count,
+			axis_arguments->explicit_values);
+		static char spared_words[FIT_RUNG_BYTES];
+		uint32_t most = 0;
+		const bool one = limits->session_capacity == 1u;
+		if (spare == NULL || batch || (!session_slots_max && !one) ||
+		    !fit_rung_trial(
+			    spare,
+			    &(const struct slot_fit){ NULL, kept_free_bytes,
+						      unit_homes, false },
+			    limits, axis_arguments->explicit_count,
+			    axis_arguments->explicit_values, 1u,
+			    session_slots_max ? &most : NULL, spared_words))
+			return NULL;
+		const uint32_t held = fitted < served ? fitted : served;
+		most = most < served ? most : served;
+		if (!one && most <= held)
+			return NULL;
+		*sessions_out = session_slots_max ? most : 1u;
+		*spared_from_out = held;
+		return spared_words;
+	}
 	const uint32_t wanted[] = {
 		batch && session_slots_max ? AXIS_BATCH_AUTO_LEAST_SESSIONS :
 					     limits->session_capacity,
 		batch && session_slots_max && short_of_count ? 1u : 0u
 	};
 	/* thin steps at max: the most the rung holds (its rerun's max, at most the split's served sessions), which
-	 * concurrency=balanced weighs against BATCH's (batch_oracle_over_rung) */
-	const uint32_t served = tensor_served_sessions(limits);
+	 * concurrency=balanced weighs against BATCH's (batch_oracle_over_rung); BATCH's where its rungs are weighed */
+	const bool takes_most = session_slots_max && (!batch || enough > 1u);
 	uint32_t most = 0;
 	for (size_t index = 0;
 	     index < sizeof(wanted) / sizeof(wanted[0]) && wanted[index] != 0u;
@@ -795,17 +1000,61 @@ const char *fit_rung_for(result_status planned, uint32_t fitted,
 			axis_arguments->explicit_count,
 			axis_arguments->explicit_values,
 			axis_arguments->selected[AXIS_FOCUS_VALUE],
-			wanted[index],
-			session_slots_max && !batch ? &most : NULL);
+			wanted[index], enough, takes_most ? &most : NULL);
 		if (rung != NULL) {
-			*sessions_out =
-				session_slots_max && !batch ?
-					(most < served ? most : served) :
-					wanted[index];
+			*sessions_out = !takes_most   ? wanted[index] :
+					most < served ? most :
+							served;
 			return rung;
 		}
 	}
 	return NULL;
+}
+
+/* cli_state.h */
+uint32_t rung_to_beat(uint32_t thin, bool batch_next, int64_t batch_sessions,
+		      bool is_weighed)
+{
+	if (!is_weighed)
+		return UINT32_MAX;
+	return batch_next && batch_sessions > (int64_t)thin ?
+		       (uint32_t)batch_sessions :
+		       thin;
+}
+
+/* cli_state.h */
+const char *fit_rung_over(uint32_t route_sessions,
+			  const struct program_limits *limits,
+			  uint64_t kept_free_bytes, uint32_t *unit_homes,
+			  const struct axis_arguments_record *axis_arguments,
+			  uint32_t enough, uint32_t *sessions_out)
+{
+	const char *const focus =
+		axis_arguments != NULL ?
+			axis_arguments->selected[AXIS_FOCUS_VALUE] :
+			NULL;
+	const char *const *const rungs = fit_rungs_of(
+		&model_options()->splits[execution_placement], focus);
+	*sessions_out = 0;
+	if (axis_arguments == NULL || route_sessions == UINT32_MAX ||
+	    rungs == NULL || rungs[0] == NULL ||
+	    axis_arguments->batch_floor != 0u ||
+	    /* the first rung that holds one is the ladder's: a BATCH serve holds one, and the first rung's settings are
+	     * its choice */
+	    (enough == 1u && (batch_serving() || fit_rung_running(rungs[0]))))
+		return NULL;
+	uint32_t most = 0;
+	const char *const rung = fit_rung_held(limits, kept_free_bytes,
+					       unit_homes,
+					       axis_arguments->explicit_count,
+					       axis_arguments->explicit_values,
+					       focus, 1u, enough, &most);
+	const uint32_t served = tensor_served_sessions(limits);
+	most = most < served ? most : served;
+	if (rung == NULL || most <= route_sessions)
+		return NULL;
+	*sessions_out = most;
+	return rung;
 }
 
 /* cli_state.h */

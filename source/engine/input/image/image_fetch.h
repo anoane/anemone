@@ -15,4 +15,7 @@ MUST_CHECK result_status image_fetch(const char *url, size_t count,
 				     bool allow_private,
 				     struct timespec *deadline,
 				     uint8_t **bytes_out, size_t *count_out);
+typedef MUST_CHECK result_status (*image_fetch_function)(
+	const char *url, size_t count, bool allow_private,
+	struct timespec *deadline, uint8_t **bytes_out, size_t *count_out);
 #endif

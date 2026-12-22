@@ -108,6 +108,9 @@
 struct ds41f_card {
 	uint64_t array_offset[DS41F_ARRAY_COUNT];
 	uint64_t expert_table_offset[DS41F_WALK_LAYERS];
+	/* a FITQ layer's one gate and up suh, FP16 [hidden], where its matrices are stored without theirs
+	 * (ds41f_tp_layer_scales.h); 0: each holds its own */
+	uint64_t layer_scales_offset[DS41F_WALK_LAYERS];
 	uint64_t selection_offset[DS41F_WALK_LAYERS]; /* int32 [row][512] */
 	uint64_t ring_offset
 		[DS41F_WALK_LAYERS]; /* DS41F_RING_SESSION_BYTES a session */
@@ -208,8 +211,9 @@ struct ds41f_plan {
 	bool expert_folds_admitted
 		[DS41F_WALK_LAYERS]; /* every resident expert scale passed at relaxed load */
 	/* a FITQ layer whose routed gate and up matrices all hold the same suh bytes: the TP load's check under
-	 * --fitq_shared_operand_rows (ds41f_tp_model.c), false until it passes; the decode TC MoE's shared operand
-	 * rows */
+	 * --fitq_shared_operand_rows (ds41f_tp_model.c), or the shards' where the layer keeps one suh a card
+	 * (layer_scales_offset), false until it passes; the decode and prefill TC MoE's
+	 * shared operand rows */
 	bool exl3_shared_suh[DS41F_WALK_LAYERS];
 	uint64_t pool_session_bytes[DS41F_WALK_LAYERS]; /* of a source; else 0 */
 	uint64_t key_session_bytes[DS41F_WALK_LAYERS];
@@ -220,6 +224,8 @@ struct ds41f_plan {
 	uint32_t card_count;
 	uint32_t pool_records; /* 1: each pool entry the reference's FP4 record (--attention_pool_fp4), of
                                                    DS41F_POOL_ENTRY_BYTES; 0: its FP16 row */
+	uint32_t key_records; /* 1: each index key its FP4 record (--index_keys_fp4), of DS41F_KEY_ENTRY_BYTES, the
+			       * index queries rounded alike; 0: FP16 values */
 	uint32_t sampler_top_k_single; /* 1: the samplers' top_k bound in one pass (--sampler_top_k_single) */
 	uint32_t draft_codes; /* 1: the draft's heads in 4 bits, packed behind the load (--draft_quantized_head) */
 	uint32_t embedding_codes; /* 1: DRAFT_EMBEDDING in int8 a row and a scale a row (--draft_quantized_embedding) */
@@ -236,6 +242,9 @@ struct ds41f_plan {
 	bool chunk_attention_arrays;
 	bool span_core; /* a PP plan's chunks run the attention core and the index scans a span at a time
 			 * (--span_core), not a slab */
+	bool core_softmax_once; /* a chunk's attention core runs a row's softmax once (--core_softmax_once) */
+	uint32_t index_scan_segments; /* a CMP card's index scans of 16 rows and more: the most segments a launch
+				       * cuts its rows into, or 0 (--index_scan_segments) */
 	uint32_t dense_staged; /* a PP plan's CMP cards: 0, or the staged wide dense form's outputs a block
 				  (--dense_staged; a TP stage's: ds41f_tp_stage.h) */
 };

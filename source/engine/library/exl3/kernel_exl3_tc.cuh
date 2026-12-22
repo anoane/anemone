@@ -535,7 +535,24 @@ __device__ __forceinline__ float tc_moe_half_sum(uint2 b)
 			 __fadd_rn(second.x, second.y));
 }
 
-/* FITQ's row scales: FP32 [outputs] after a matrix's trellis, suh and svh (exl3_storage.h) */
+/* Where a routed matrix's suh and svh lie behind its trellis: suh[inputs], svh[outputs]; suh_last (the records', FITQ's
+ * on a card, exl3_storage.h): the FP32 row scales[outputs], svh, then its suh, if it holds one */
+__device__ __forceinline__ uint64_t tc_moe_suh_place(uint32_t suh_last,
+						     uint64_t outputs)
+{
+	return suh_last != 0u ? outputs * (EXL3_FITQ_ROW_SCALE_BYTES +
+					   TC_MOE_HALFWORD_BYTES) :
+				0u;
+}
+__device__ __forceinline__ uint64_t tc_moe_svh_place(uint32_t suh_last,
+						     uint64_t inputs,
+						     uint64_t outputs)
+{
+	return suh_last != 0u ? outputs * EXL3_FITQ_ROW_SCALE_BYTES :
+				inputs * TC_MOE_HALFWORD_BYTES;
+}
+
+/* FITQ's row scales: FP32 [outputs] right behind a matrix's trellis */
 __device__ __forceinline__ const float *
 tc_moe_fitq_row_scales(const void *matrix, int64_t inputs, int64_t outputs,
 		       int bits_x2)
@@ -543,8 +560,14 @@ tc_moe_fitq_row_scales(const void *matrix, int64_t inputs, int64_t outputs,
 	return (const float *)((const char *)matrix +
 			       exl3_code_bytes((uint64_t)inputs,
 					       (uint64_t)outputs,
-					       (uint32_t)bits_x2) +
-			       (inputs + outputs) * TC_MOE_HALFWORD_BYTES);
+					       (uint32_t)bits_x2));
+}
+/* the same, from a card's matrix's svh (tc_moe_svh_place): right before it */
+__device__ __forceinline__ const float *
+tc_moe_fitq_row_scales_before(const __half *svh, int64_t outputs)
+{
+	return (const float *)((const char *)svh -
+			       outputs * EXL3_FITQ_ROW_SCALE_BYTES);
 }
 
 /* H128 of a warp's 128 values (lane holds lane + 32 i) in FP64: butterflies over the lanes, then over i, then the

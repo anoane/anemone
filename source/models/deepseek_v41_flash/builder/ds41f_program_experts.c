@@ -225,6 +225,16 @@ static bool rotation_grouped(const struct ds41f_builder *b, uint32_t layer)
 						   EXL3_CODEBOOK_FITQ);
 }
 
+/* What each routed gate and up matrix of layer but expert 0's gate leaves out of its stored bytes on this card: the
+ * suh, where the layer keeps one a card (ds41f_tp_layer_scales.h); the router's matrix bounds are without it */
+static uint64_t suh_bytes_elsewhere(const struct ds41f_builder *b,
+				    uint32_t layer)
+{
+	return b->plan->cards[b->card].layer_scales_offset[layer] != 0 ?
+		       (uint64_t)DS41F_HIDDEN * EXL3_HALF_BYTES :
+		       0u;
+}
+
 /* The routed experts of layer for the rows the next launches take, over job_count jobs at the job table. */
 MUST_CHECK static result_status
 routed_of(const struct ds41f_builder *b, uint32_t layer, uint32_t job_count,
@@ -990,6 +1000,9 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 				->description.fitq_pointer_passes &&
 			b->tp_description->stages[b->card]
 				->description.fitq_lean_items;
+		/* the layer's one gate and up suh (ds41f_tp_layer_scales.h); 0: each matrix holds its own */
+		const uint64_t one_suh =
+			b->plan->cards[b->card].layer_scales_offset[layer];
 		/* --fitq_shared_operand_rows (its value), the lane forms, a layer whose routed gate and up suh the load
 		 * found all equal (ds41f_plan.exl3_shared_suh): one gate/up operand row a row; with lean items and
 		 * --fitq_decode_integer_sums, the short forms' gate/up sums as exact integers
@@ -1113,7 +1126,8 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 				.shared_offset =
 					shared_sum ? DS41F_ARRAY(SHARED_OUTPUT)
 							     .byte_offset :
-						     0u
+						     0u,
+				.gate_up_suh_offset = one_suh
 			};
 			b->shared_sum_fused = shared_sum;
 			/* A persistent warp owns complete product items: the grid changes their assignment, never their
@@ -1260,10 +1274,15 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 		    b->rows <= EXL3_TCP_CHUNK_ROWS &&
 		    b->tensor_layer->exl3_tcp_workspace.byte_count != 0) {
 			/* exl3_tc_moe, a chunk of more than 64 rows: GNmac's prefill MoE from the wide router's
-			 * picks; the lane stream's layers its stream calls (the trellis repacked at load) */
+			 * picks; the lane stream's layers its stream calls (the trellis repacked at load);
+			 * --fitq_prefill_form: FITQ's INT8 operands on such a layer with a gate/up operand a row */
 			const struct exl3_tc_entries tcp_entries = {
 				entries.codebook,
-				entries.form,
+				tc_entries.k_order == EXL3_TC_LANE_STREAM &&
+						shared_rows != 0u ?
+					b->tp_description->stages[b->card]
+						->description.tcp_form :
+					EXL3_TC_FORM_F16,
 				entries.down_bits_x2,
 				tc_entries.k_order == EXL3_TC_LANE_STREAM ?
 					EXL3_TC_LANE_STREAM :
@@ -1324,7 +1343,21 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 								->description
 								.tcp_row_sums ?
 						1u :
-						0u
+						0u,
+				/* --fitq_shared_operand_rows on a layer whose routed gate and up suh the load found all
+				 * equal: one gate/up operand a row (FITQ only) */
+				.shared_gate_up_rows =
+					b->tp_description != NULL &&
+							b->plan->exl3_shared_suh
+								[layer] &&
+							b->tp_description
+									->stages[b->card]
+									->description
+									.fitq_shared_rows !=
+								0u ?
+						1u :
+						0u,
+				.gate_up_suh_offset = one_suh
 			};
 			/* a grouped layer: its picks copied for each expert group (group_picks_put); the second
 			 * group's call whole beside the front (no halves), into its own row sums; the first's the
@@ -1449,6 +1482,14 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 					"program_prepare: layer %" PRIu32
 					" has two expert groups: DIAG_MOE_STATS takes layers of one group",
 					layer);
+				tcp_status = STATUS_UNSUPPORTED;
+			}
+			if (tcp_status == DS41F_OK && stats != 0 &&
+			    end == tcp_count &&
+			    tcp_entries.form != EXL3_TC_FORM_F16) {
+				LOG_ERROR(
+					"program_prepare: DIAG_MOE_STATS reads FP16 rows: "
+					"give --fitq_prefill_form=0");
 				tcp_status = STATUS_UNSUPPORTED;
 			}
 			if (tcp_status == DS41F_OK && stats != 0 &&
@@ -1926,7 +1967,8 @@ MUST_CHECK result_status ds41f_ffn_launches(struct ds41f_builder *b,
 		DS41F_ARRAY(AFFINITIES),
 		is_draft ? LINEAR_ORDER_FIXED : b->plan->limits.linear_order,
 		is_draft ? DS41F_DRAFT_EXPERTS : DS41F_EXPERTS,
-		picks
+		picks,
+		suh_bytes_elsewhere(b, layer)
 	};
 	struct kernel_launch official_site[DS41F_HYPER_SITE_LAUNCH_COUNT];
 	const bool official_hc = DS41F_OFFICIAL_HC_ROWS(b->plan->limits) != 0;
@@ -2165,7 +2207,8 @@ MUST_CHECK static result_status draft_wide_ffn(struct ds41f_builder *b,
 			DS41F_ARRAY(AFFINITIES),
 			LINEAR_ORDER_FIXED,
 			DS41F_DRAFT_EXPERTS,
-			DS41F_DRAFT_EXPERTS_PER_ROW
+			DS41F_DRAFT_EXPERTS_PER_ROW,
+			suh_bytes_elsewhere(b, layer)
 		};
 		status = DS41F_THEN(ds41f_router_select_prepare(
 			&router, b->arena, &b->router, ds41f_slots(b, 1)));
@@ -2309,7 +2352,8 @@ MUST_CHECK result_status ds41f_wide_ffn_launches(struct ds41f_builder *b,
 				DS41F_ARRAY(AFFINITIES),
 				b->plan->limits.linear_order,
 				DS41F_EXPERTS,
-				DS41F_EXPERTS_PER_ROW
+				DS41F_EXPERTS_PER_ROW,
+				suh_bytes_elsewhere(b, layer)
 			};
 			status = DS41F_THEN(
 				ds41f_site_front(b, weights, true, &router));
@@ -2357,7 +2401,8 @@ MUST_CHECK result_status ds41f_wide_ffn_launches(struct ds41f_builder *b,
 		.down_shape = down_shape,
 		.weight_format = experts.weight_format,
 		.order = b->plan->limits.linear_order,
-		.row_count = b->rows
+		.row_count = b->rows,
+		.gate_up_bytes_elsewhere = suh_bytes_elsewhere(b, layer)
 	};
 	status = b->vision_active ?
 			 DS41F_THEN(ds41f_image_router_wide_prepare(
@@ -2630,7 +2675,8 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 		.down_shape = down_shape,
 		.weight_format = experts.weight_format,
 		.order = b->plan->limits.linear_order,
-		.row_count = b->rows
+		.row_count = b->rows,
+		.gate_up_bytes_elsewhere = suh_bytes_elsewhere(b, layer)
 	};
 	if ((phases & DS41F_FFN_FRONT) != 0) {
 		/* the TC prefill MoE (exl3_tcp) reads the router's picks alone: the counts, sorted pairs and job table

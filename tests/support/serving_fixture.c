@@ -40,14 +40,13 @@
 	(DRAFT_STATE_OFFSET + \
 	 TEST_SERVING_SLOT_ROOM * TEST_SERVING_STATE_POSITIONS)
 /* test_serving_set_pool's growing range: past the other areas from a granule's start, a token's unit a 64 KiB, a slot
- * PROGRAM_POOL_LEAST_GROWING_BYTES (so that the pool grows it), on card 0 alone. The function model writes each row's
- * token in its unit and, before it draws, reads every earlier one back; a granule no slot holds any more is
+ * PROGRAM_POOL_LEAST_GROWING_BYTES or more (so that the pool grows it), on card 0 alone. The function model writes each
+ * row's token in its unit and, before it draws, reads every earlier one back; a granule no slot holds any more is
  * overwritten */
 #define POOL_ALIGNMENT (2ull << 20u)
 #define POOL_OFFSET                                                           \
 	((LANE_AREAS + STATE_OFFSET + POOL_ALIGNMENT - 1u) / POOL_ALIGNMENT * \
 	 POOL_ALIGNMENT)
-#define POOL_STRIDE PROGRAM_POOL_LEAST_GROWING_BYTES
 #define POOL_UNIT_BYTES 65536u
 #define POOL_RANGE_IDENTITY 1u
 /* card 0's granules the counting backend tracks */
@@ -163,12 +162,14 @@ static uint64_t pool_granule_bytes, pool_budget_bytes;
 static uint32_t pool_ahead_tokens;
 static uint64_t arena_bytes = ARENA_BYTES;
 static uint32_t pool_hold_counts[POOL_GRANULES_MOST];
+static uint64_t pool_stride = PROGRAM_POOL_LEAST_GROWING_BYTES; /* a slot's */
 /* card 0's holds now and the most at once since the open */
-static uint64_t pool_holds_now, pool_holds_peak;
+static uint64_t pool_holds_now, pool_holds_peak, pool_holds_taken;
 /* card 0's, once a step ran: set by its worker, read by the scheduler */
 static unsigned char *_Atomic pool_arena;
 static uint32_t
-	pool_growth; /* test_serving_set_pool_growth's, for the next open */
+	pool_growth, /* test_serving_set_pool_growth's, for the next open */
+	file_limit_ms; /* test_serving_set_file_limit's */
 static struct backend_operations pool_backend;
 static uint32_t device_block = TEST_MODEL_DRAFT_BLOCK;
 static uint32_t device_rejected_position = TEST_MODEL_DRAFT_BLOCK;
@@ -185,6 +186,7 @@ static uint32_t configured_lone_fixed;
 static uint32_t configured_round_steps, configured_sampled_block;
 static uint32_t configured_ignore_eos;
 static uint64_t configured_weights = TEST_SERVING_WEIGHTS;
+static uint64_t configured_arithmetic;
 static uint64_t configured_encoder;
 static _Atomic uint64_t device_rounds, device_short_rounds;
 static _Atomic uint32_t device_rejections;
@@ -347,7 +349,7 @@ static bool pool_units_hold(unsigned char *arena, const unsigned char *state,
 			    uint32_t slot, uint32_t position)
 {
 	unsigned char *const units =
-		arena + POOL_OFFSET + (size_t)slot * POOL_STRIDE;
+		arena + POOL_OFFSET + (size_t)slot * pool_stride;
 	units[(size_t)position * POOL_UNIT_BYTES] =
 		state[position % ring_positions];
 	bool holds = true;
@@ -549,16 +551,20 @@ static bool model_stand_in(const struct kernel_launch *launch,
 	return true;
 }
 
-/* test_serving_set_pool's backend: card 0's holds counted a granule over the host memory, which backs every byte */
+/* test_serving_set_pool's backend: card 0's holds counted a granule over the host memory, which backs every byte; past
+ * the budget the card is full */
 MUST_CHECK static result_status pool_hold(struct device_card *card,
 					  uint64_t first, uint64_t count)
 {
 	(void)card;
 	if (first + count > POOL_GRANULES_MOST)
 		return STATUS_INVALID_ARGUMENT;
+	if ((pool_holds_now + count) * pool_granule_bytes > pool_budget_bytes)
+		return STATUS_OUT_OF_MEMORY;
 	for (uint64_t granule = first; granule < first + count; granule++)
 		pool_hold_counts[granule]++;
 	pool_holds_now += count;
+	pool_holds_taken += count;
 	pool_holds_peak = pool_holds_now > pool_holds_peak ? pool_holds_now :
 							     pool_holds_peak;
 	return STATUS_OK;
@@ -598,9 +604,19 @@ void test_serving_set_pool_growth(uint32_t tokens)
 	pool_growth = tokens;
 }
 
+void test_serving_set_file_limit(uint32_t limit_ms)
+{
+	file_limit_ms = limit_ms;
+}
+
 uint64_t test_serving_pool_peak(void)
 {
 	return pool_holds_peak;
+}
+
+uint64_t test_serving_pool_taken(void)
+{
+	return pool_holds_taken;
 }
 
 uint64_t test_serving_pool_holds(uint32_t slot)
@@ -608,10 +624,10 @@ uint64_t test_serving_pool_holds(uint32_t slot)
 	uint64_t holds = 0;
 	if (pool_granule_bytes == 0)
 		return 0;
-	const uint64_t first = (POOL_OFFSET + (uint64_t)slot * POOL_STRIDE) /
+	const uint64_t first = (POOL_OFFSET + (uint64_t)slot * pool_stride) /
 			       pool_granule_bytes,
 		       end = (POOL_OFFSET +
-			      ((uint64_t)slot + 1u) * POOL_STRIDE +
+			      ((uint64_t)slot + 1u) * pool_stride +
 			      pool_granule_bytes - 1u) /
 			     pool_granule_bytes;
 	for (uint64_t granule = first;
@@ -738,8 +754,10 @@ result_status test_serving_open(uint32_t context_tokens,
 		.draft_sampled_block = configured_sampled_block,
 		.ignore_eos = configured_ignore_eos,
 		.weights_digest = configured_weights,
+		.snapshot_identity = configured_arithmetic,
 		.image_math_identity = configured_encoder,
 		.pool_growth_tokens = pool_growth,
+		.session_file_limit_ms = file_limit_ms,
 		.row_logits = row_logits_given ? row_logits_read : NULL
 	};
 	const struct fill_record records[TARGET_LAUNCHES] = {
@@ -794,24 +812,28 @@ result_status test_serving_open(uint32_t context_tokens,
 					    1,
 					    model_window - 1u,
 					    0 };
+	const uint64_t pool_slot_bytes =
+		(uint64_t)context_tokens * POOL_UNIT_BYTES;
+	pool_stride = pool_slot_bytes > PROGRAM_POOL_LEAST_GROWING_BYTES ?
+			      pool_slot_bytes :
+			      PROGRAM_POOL_LEAST_GROWING_BYTES;
 	if (pool_granule_bytes != 0 &&
 	    (is_interleaved || device_draft ||
 	     context_tokens > TEST_SERVING_STATE_POSITIONS ||
-	     (uint64_t)context_tokens * POOL_UNIT_BYTES > POOL_STRIDE ||
-	     (POOL_OFFSET + (uint64_t)slot_count * POOL_STRIDE) /
+	     (POOL_OFFSET + (uint64_t)slot_count * pool_stride) /
 			     pool_granule_bytes >
 		     POOL_GRANULES_MOST))
 		return STATUS_INVALID_ARGUMENT;
 	if (lane_beside != 0 && (!is_function_model || pipeline_depth == 1))
 		return STATUS_INVALID_ARGUMENT;
 	arena_bytes = pool_granule_bytes != 0 ?
-			      POOL_OFFSET + (uint64_t)slot_count * POOL_STRIDE :
+			      POOL_OFFSET + (uint64_t)slot_count * pool_stride :
 		      lane_beside != 0 ? LANE_AREAS + STATE_OFFSET :
 					 ARENA_BYTES;
 	if (pool_granule_bytes != 0) {
 		session_ranges[1] =
 			(struct session_range){ .offset = POOL_OFFSET,
-						.session_stride = POOL_STRIDE,
+						.session_stride = pool_stride,
 						.unit_count = context_tokens,
 						.unit_bytes = POOL_UNIT_BYTES,
 						.unit_tokens = 1,
@@ -821,6 +843,7 @@ result_status test_serving_open(uint32_t context_tokens,
 		memset(pool_hold_counts, 0, sizeof(pool_hold_counts));
 		pool_holds_now = 0;
 		pool_holds_peak = 0;
+		pool_holds_taken = 0;
 		atomic_store(&pool_arena, NULL);
 		pool_backend = test_host_memory_backend;
 		pool_backend.arena_hold = pool_hold;
@@ -1113,6 +1136,11 @@ void test_serving_set_draft_policy(const struct draft_policy_record *policy,
 void test_serving_set_weights(uint64_t digest)
 {
 	configured_weights = digest;
+}
+
+void test_serving_set_arithmetic(uint64_t salt)
+{
+	configured_arithmetic = salt;
 }
 
 void test_serving_set_encoder(uint64_t identity)

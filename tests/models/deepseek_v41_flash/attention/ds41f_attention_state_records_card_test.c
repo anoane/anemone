@@ -11,7 +11,9 @@
  * dims the rotation leaves (0 .. 447), whose input is the latent, byte for byte the reference's rounding of the latent
  * computed here (official_fp4_row's: an E4M3 scale per 16 dims, max(m, 6 * 2^-9) / 6 to nearest, E2M1 codes of
  * value / scale to nearest, a tie to even, at most 6); the rotated groups (448 .. 511) each value within one E2M1 step
- * at the record's scale of the FP16 entry; every entry no row writes as it went.
+ * at the record's scale of the FP16 entry; every entry no row writes as it went. The second run's keys are FP4 records
+ * too (--index_keys_fp4), from the first's inputs: in each group of 32 dims the scale is the power of two that puts the
+ * largest FP16 magnitude in (3, 6] steps of it, and every value within half an E2M1 step there of the FP16 key's.
  */
 #include <inttypes.h>
 #include <math.h>
@@ -68,6 +70,20 @@
 #define HALF_BIAS 15
 #define HALF_IMPLICIT 1024.0
 #define HALF_SUBNORMAL_EXPONENT (-24)
+#define KEY_DIMS DS41F_INDEX_HEAD_DIMS
+#define KEY_GROUP DS41F_KEY_FP4_GROUP_DIMS
+#define KEY_GROUPS (KEY_DIMS / KEY_GROUP)
+#define KEY_WORDS (KEY_DIMS / PAIR)
+#define KEY_WORDS_A_LOAD 4u /* of one group: 8 dims */
+#define KEY_STREAM 0xF4F4200000ull
+#define HIGH_BYTE_SHIFT 8u
+#define LARGEST_LEAST \
+	3.0 /* a group's largest magnitude over its scale lies in (3, 6] */
+#define HALF_STEP_LEAST \
+	0.25 /* E2M1's steps are 0.5 below 2, 1 below 4, 2 above */
+#define HALF_STEP_ONE 0.5
+#define STEP_TWO_FROM 4.0
+#define STEP_ONE_FROM 2.0
 #define ROTATED_SLACK \
 	0x1p-7 /* of the FP16 entry: the bfloat16 and FP16 roundings of the two layers */
 #define VALUE_STREAM 0xF4F4000000ull
@@ -220,6 +236,13 @@ encode_inputs_put(struct test_linear_card *card,
 		put = test_linear_card_put(card, norms[norm], 0, weights,
 					   norms[norm].byte_count);
 	}
+	static uint16_t key_inputs[ROWS * KEY_DIMS];
+	for (uint32_t index = 0; index < ROWS * KEY_DIMS; index++)
+		key_inputs[index] = bfloat16_bits_of(
+			ldexp(unit_of(KEY_STREAM, index) - CENTRE,
+			      (int)(index / KEY_GROUP % KEY_GROUPS)));
+	put = put && test_linear_card_put(card, layer->layer.key_input, 0,
+					  key_inputs, sizeof(key_inputs));
 	for (uint32_t index = 0; index < ROWS * DIMS; index++)
 		inputs[index] = bfloat16_bits_of(
 			ldexp(unit_of(VALUE_STREAM, index) - CENTRE,
@@ -228,9 +251,11 @@ encode_inputs_put(struct test_linear_card *card,
 					   inputs, sizeof(inputs));
 }
 
-/* The layer of a form laid out on the card, its rotation step and compressor run, the latent and the pool fetched. */
+/* The layer of a form laid out on the card, its rotation step, compressor and key run, the latent, the pool and the
+ * keys fetched. */
 static bool encode_run(struct test_card *card, uint32_t records,
 		       uint16_t *latent_out, unsigned char *pool_out,
+		       unsigned char *keys_out,
 		       struct ds41f_test_attention_layer *layer_out)
 {
 	struct linear_range norms[DS41F_TEST_ATTENTION_NORMS];
@@ -245,7 +270,8 @@ static bool encode_run(struct test_card *card, uint32_t records,
 			test_linear_card_weights(&card->card, norm_bytes[norm]);
 	const struct linear_range frequencies = test_linear_card_work(
 		&card->card, sizeof(float) * DS41F_THETAS * DS41F_FREQUENCIES);
-	const struct ds41f_test_attention_kind kind = { 1, 1, 1, 0, records };
+	const struct ds41f_test_attention_kind kind = { 1, 1,	    1,
+							0, records, records };
 	if (!ds41f_test_attention_layer_set_aside(
 		    &card->card, &card->state, layer_out, kind, ROWS, SESSIONS,
 		    ENCODE_CONTEXT, norms, frequencies) ||
@@ -253,7 +279,8 @@ static bool encode_run(struct test_card *card, uint32_t records,
 		return false;
 	const struct kernel_launch launches[] = {
 		layer_out->launches[0],
-		layer_out->launches[1u + DS41F_ATTENTION_STATE_COMPRESSOR]
+		layer_out->launches[1u + DS41F_ATTENTION_STATE_COMPRESSOR],
+		layer_out->launches[1u + DS41F_ATTENTION_STATE_KEY]
 	};
 	return test_linear_card_load(&card->card) &&
 	       test_linear_card_run(&card->card, launches,
@@ -263,7 +290,52 @@ static bool encode_run(struct test_card *card, uint32_t records,
 				    latent_out,
 				    (uint64_t)ROWS * DIMS * sizeof(uint16_t)) &&
 	       test_linear_card_get(&card->card, layer_out->layer.pool, 0,
-				    pool_out, layer_out->layer.pool.byte_count);
+				    pool_out,
+				    layer_out->layer.pool.byte_count) &&
+	       test_linear_card_get(&card->card, layer_out->layer.keys, 0,
+				    keys_out, layer_out->layer.keys.byte_count);
+}
+
+/* A row's key record against its FP16 key: the words are the same pairs of dims. */
+static void key_row_expect(uint32_t card_index, uint32_t row,
+			   const unsigned char *record, const uint16_t *key,
+			   uint64_t *mismatches)
+{
+	for (uint32_t group = 0; group < KEY_GROUPS; group++) {
+		const double scale = half_value(
+			(uint16_t)(record[DS41F_KEY_FP4_CODES_BYTES + group]
+				   << HIGH_BYTE_SHIFT));
+		double largest = 0.0;
+		bool same = true;
+		for (uint32_t half = 0; half < KEY_WORDS * PAIR; half++) {
+			if (half / PAIR / KEY_WORDS_A_LOAD % KEY_GROUPS !=
+			    group)
+				continue;
+			const uint32_t code =
+				(uint32_t)record[half / PAIR] >>
+					(half % PAIR * CODE_BITS) &
+				CODE_MASK;
+			const double held = half_value(key[half]),
+				     scaled = fabs(held) / scale;
+			const double half_step =
+				scaled < STEP_ONE_FROM ? HALF_STEP_LEAST :
+				scaled < STEP_TWO_FROM ? HALF_STEP_ONE :
+							 1.0;
+			largest = fmax(largest, scaled);
+			same = same &&
+			       fabs((double)code_value(code, (float)scale) -
+				    held) <= scale * half_step +
+						     fabs(held) * ROTATED_SLACK;
+		}
+		if ((!same || largest < LARGEST_LEAST * (1.0 - ROTATED_SLACK) ||
+		     largest > (double)E2M1_LARGEST * (1.0 + ROTATED_SLACK)) &&
+		    (*mismatches)++ < SHOWN_MISMATCHES)
+			test_linear_fail(
+				"card %" PRIu32 ", row %" PRIu32
+				", key group %" PRIu32
+				": the record is not the FP16 key's rounding (scale %g, largest %g)",
+				card_index, row, group, scale, largest);
+	}
 }
 
 /* A record of a row against the reference's rounding of its latent (unrotated groups) and its FP16 entry (rotated). */
@@ -340,15 +412,23 @@ static void encode_case(struct test_card *card)
 	uint16_t *const fp16_pool = malloc(fp16_bytes);
 	unsigned char *const records = malloc(SESSIONS * entries * RECORD);
 	unsigned char *const sent = malloc(SESSIONS * entries * RECORD);
+	uint16_t *const fp16_keys =
+		malloc(SESSIONS * entries * DS41F_KEY_BYTES);
+	unsigned char *const key_records =
+		malloc(SESSIONS * entries * DS41F_KEY_FP4_BYTES);
 	struct ds41f_test_attention_layer layer;
 	test_linear_context("card %" PRIu32 ", ENCODE", card->card.card_index);
 	const bool held = latents[0] != NULL && latents[1] != NULL &&
-			  fp16_pool != NULL && records != NULL && sent != NULL;
+			  fp16_pool != NULL && records != NULL &&
+			  sent != NULL && fp16_keys != NULL &&
+			  key_records != NULL;
 	(void)test_linear_expect(held, "the encode case's arrays are held");
 	if (!held ||
 	    !encode_run(card, 0, latents[0], (unsigned char *)fp16_pool,
-			&layer) ||
-	    !encode_run(card, 1, latents[1], records, &layer)) {
+			(unsigned char *)fp16_keys, &layer) ||
+	    !encode_run(card, 1, latents[1], records, key_records, &layer)) {
+		free(fp16_keys);
+		free(key_records);
 		free(latents[0]);
 		free(latents[1]);
 		free(fp16_pool);
@@ -375,6 +455,11 @@ static void encode_case(struct test_card *card)
 				  latents[1] + (size_t)row * DIMS,
 				  records + entry * RECORD,
 				  fp16_pool + entry * DIMS, &mismatches);
+		uint16_t key[KEY_DIMS];
+		memcpy(key, fp16_keys + entry * KEY_DIMS, sizeof(key));
+		key_row_expect(card->card.card_index, row,
+			       key_records + entry * DS41F_KEY_FP4_BYTES, key,
+			       &mismatches);
 	}
 	uint64_t moved = 0;
 	for (uint32_t session = 0; session < SESSIONS; session++)
@@ -387,12 +472,14 @@ static void encode_case(struct test_card *card)
 					RECORD) != 0;
 	(void)test_linear_expect(
 		mismatches == 0,
-		"ENCODE: every record the reference's rounding");
+		"ENCODE: every record the reference's rounding, pool and key");
 	(void)test_linear_expect(
 		moved == 0, "ENCODE: every entry no row writes as it went");
 	(void)printf("card %" PRIu32 ": ENCODE %u records, %" PRIu64
 		     " mismatches, %" PRIu64 " moved entries\n",
 		     card->card.card_index, ROWS, mismatches, moved);
+	free(fp16_keys);
+	free(key_records);
 	free(latents[0]);
 	free(latents[1]);
 	free(fp16_pool);
@@ -411,11 +498,16 @@ static bool card_open(struct test_card *card, uint32_t card_index)
 						 card->card.card, &card->state),
 					 STATUS_OK,
 					 "the state's kernels are prepared") &&
-	       test_linear_expect_status(ds41f_attention_state_records_prepare(
-						 &backend_cuda_value,
-						 card->card.card, &card->state),
-					 STATUS_OK,
-					 "the records' compressor is prepared");
+	       test_linear_expect_status(
+		       ds41f_attention_state_records_prepare(
+			       &backend_cuda_value, card->card.card,
+			       &card->state),
+		       STATUS_OK, "the records' compressor is prepared") &&
+	       test_linear_expect_status(
+		       ds41f_attention_state_key_records_prepare(
+			       &backend_cuda_value, card->card.card,
+			       &card->state),
+		       STATUS_OK, "the keys' records are prepared");
 }
 
 int main(void)

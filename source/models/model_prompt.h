@@ -72,6 +72,7 @@ struct model_prompt_image {
 	size_t url_begin, url_end;
 	uint32_t prompt_byte_offset;
 	bool raw_base64;
+	bool low_detail; /* the part's detail is "low" */
 };
 
 /* Owned result of render_spans; free(spans) after encoding. No prompt or JSON bytes are borrowed. */

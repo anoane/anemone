@@ -31,6 +31,9 @@
 #define TEST_BAD_WIDTH 32769u
 #define TEST_MIN_GRID 39u
 #define TEST_MIN_TOKENS 184u
+#define TEST_LOW_HEIGHT 300u
+#define TEST_WIDE 2048u
+#define TEST_HALF_SAMPLES 127.5f
 
 static unsigned failures;
 static void image_test_require(bool condition, const char *case_name)
@@ -40,17 +43,114 @@ static void image_test_require(bool condition, const char *case_name)
 		++failures;
 	}
 }
+static bool image_test_prepared(uint32_t width, uint32_t height,
+				const struct image_plan *plan)
+{
+	const size_t bytes = (size_t)width * height * DS41F_IMAGE_CHANNELS;
+	struct image_rgb image = { malloc(bytes), width, height };
+	uint16_t *const patches =
+		malloc(plan->patch_elements * sizeof(*patches));
+	bool prepared = false;
+	if (image.pixels != NULL && patches != NULL) {
+		memset(image.pixels, IMAGE_BACKGROUND, bytes);
+		prepared = ds41f_image_preprocess(&image, plan, patches,
+						  plan->patch_elements) ==
+			   STATUS_OK;
+		const uint16_t shown = resize_bfloat16(
+			(float)IMAGE_BACKGROUND / TEST_HALF_SAMPLES - 1.0f);
+		bool found = false;
+		for (size_t index = 0; index < plan->patch_elements; ++index)
+			found = found || patches[index] == shown;
+		prepared = prepared && found;
+	}
+	free(image.pixels);
+	free(patches);
+	return prepared;
+}
+struct limit_case {
+	uint32_t width, height;
+	struct image_limits limits;
+	uint32_t vit_width, vit_height, llm_width, llm_height, tokens;
+};
+/* Grids of the official plan_image_grid with vision_max_n_token at most_tokens; under a side limit, of the size the
+ * serving recipe's limit_image_mat gives it first */
+static void image_test_limits(void)
+{
+	static const struct limit_case cases[] = {
+		{ 1920, 1080, { 0, 0 }, 122, 69, 41, 23, 968 },
+		{ 4096, 4096, { 0, 1024 }, 93, 93, 31, 31, 994 },
+		{ 16384, 2, { 0, 1024 }, 3063, 3, 1021, 1, 1024 },
+		{ 1920, 1080, { 512, 1024 }, 52, 30, 18, 10, 192 },
+		{ 4096, 4096, { 512, 1024 }, 39, 39, 13, 13, 184 },
+		{ 1080, 2400, { 512, 1024 }, 26, 58, 9, 20, 202 },
+		{ 16384, 2, { 512, 1024 }, 880, 2, 294, 1, 297 },
+		{ 3, 16384, { 512, 1024 }, 2, 880, 1, 294, 590 },
+		{ 1920, 1080, { 0, 256 }, 58, 33, 20, 11, 233 },
+		{ 4096, 4096, { 0, 64 }, 21, 21, 7, 7, 58 },
+		{ 16384, 2, { 0, 64 }, 183, 3, 61, 1, 64 },
+		{ 2, 16384, { 0, 64 }, 3, 93, 1, 31, 64 },
+		{ 1920, 1080, { 512, 100 }, 36, 20, 12, 7, 93 }
+	};
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     ++index) {
+		struct image_plan plan = { 0 };
+		const result_status status = ds41f_image_grid(
+			cases[index].width, cases[index].height,
+			cases[index].limits, &plan);
+		image_test_require(
+			status == STATUS_OK &&
+				plan.vit_width == cases[index].vit_width &&
+				plan.vit_height == cases[index].vit_height &&
+				plan.llm_width == cases[index].llm_width &&
+				plan.llm_height == cases[index].llm_height &&
+				plan.token_count == cases[index].tokens,
+			"grid under its limits");
+		if (status == STATUS_OK)
+			image_test_require(
+				image_test_prepared(cases[index].width,
+						    cases[index].height, &plan),
+				"patches under its limits");
+	}
+	/* a side at the limit is not reduced: the same grid with and without it */
+	struct image_plan plain = { 0 }, low = { 0 };
+	image_test_require(
+		ds41f_image_grid(IMAGE_LOW_DETAIL_SIDE, TEST_LOW_HEIGHT,
+				 (struct image_limits){ 0 },
+				 &plain) == STATUS_OK &&
+			ds41f_image_grid(IMAGE_LOW_DETAIL_SIDE, TEST_LOW_HEIGHT,
+					 (struct image_limits){
+						 IMAGE_LOW_DETAIL_SIDE, 0 },
+					 &low) == STATUS_OK &&
+			plain.width == low.width && plain.height == low.height,
+		"a small image is the same at low detail");
+	/* a plan is prepared under the limits it was made with */
+	image_test_require(ds41f_image_grid(TEST_WIDE, TEST_LOW_HEIGHT,
+					    (struct image_limits){ 0 },
+					    &plain) == STATUS_OK,
+			   "a wide image's plan");
+	plain.limits.most_side = IMAGE_LOW_DETAIL_SIDE;
+	image_test_require(!image_test_prepared(TEST_WIDE, TEST_LOW_HEIGHT,
+						&plain),
+			   "a plan of other limits is refused");
+	image_test_require(
+		ds41f_image_grid(
+			1, 1,
+			(struct image_limits){ 0, IMAGE_LEAST_TOKENS - 1u },
+			&plain) == STATUS_INVALID_ARGUMENT,
+		"a cap under IMAGE_LEAST_TOKENS");
+}
 static void image_test_grid(void)
 {
 	result_status status;
 	struct image_plan plan;
-	status = ds41f_image_grid(1, 1, &plan);
+	status = ds41f_image_grid(1, 1, (struct image_limits){ 0 }, &plan);
 	image_test_require(status == STATUS_OK &&
 				   plan.vit_height == TEST_MIN_GRID &&
 				   plan.vit_width == TEST_MIN_GRID &&
 				   plan.token_count == TEST_MIN_TOKENS,
 			   "minimum grid");
-	status = ds41f_image_grid(TEST_BAD_WIDTH, 1, &plan);
+	status = ds41f_image_grid(TEST_BAD_WIDTH, 1, (struct image_limits){ 0 },
+				  &plan);
 	image_test_require(status == STATUS_INVALID_ARGUMENT,
 			   "plan dimension bound");
 }
@@ -102,7 +202,8 @@ static bool image_test_golden_case(FILE *file)
 	    !image_test_read(file, golden, patch_elements * sizeof(*golden)))
 		goto cleanup;
 	struct image_plan plan;
-	result_status status = ds41f_image_grid(width, height, &plan);
+	result_status status = ds41f_image_grid(
+		width, height, (struct image_limits){ 0 }, &plan);
 	if (status != STATUS_OK ||
 	    plan.vit_height != values[TEST_GOLDEN_VIT_HEIGHT_FIELD] ||
 	    plan.vit_width != values[TEST_GOLDEN_VIT_WIDTH_FIELD] ||
@@ -191,6 +292,7 @@ static void image_test_golden(const char *path)
 int main(int argument_count, char **arguments)
 {
 	image_test_grid();
+	image_test_limits();
 	if (argument_count == (int)TEST_PAIR)
 		image_test_golden(arguments[1]);
 	else

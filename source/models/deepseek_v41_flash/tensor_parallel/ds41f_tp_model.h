@@ -88,8 +88,11 @@ struct ds41f_tp2_model_description {
 	bool exl3_wide_entry; /* EXL3 tensor layers, chunked steps: the experts once over the chunk (both recipes) */
 	bool exl3_tc_moe; /* default off, BF16 recipe EXL3 tensor layers: GNmac's tensor-core MoE (exl3_tc.h) */
 	bool tcp_row_sums; /* FITQ's prefill TC MoE: each operand row summed once (ds41f_tp_stage.h) */
+	uint32_t tcp_form; /* and its operands' form (ds41f_tp_stage.h) */
 	uint32_t fitq_shared_rows; /* the lane forms' shared gate/up operand rows where the load's suh check passes
 				      (ds41f_tp_stage.h) */
+	const struct ds41f_tp_layer_scales *
+		layer_scales; /* a FITQ layer's one suh once a card (ds41f_tp_stage.h) */
 	uint32_t exl3_tc_product_blocks; /* decode TC product grid: 0 keeps the measured geometry */
 	uint32_t exl3_expert_rotation; /* default 0, with exl3_tc_moe: per-expert chunk rotation 1 or 2
 					  (ds41f_exl3_tc_geometry.h) */
@@ -204,8 +207,9 @@ struct ds41f_tp2_model {
 	struct tp_load_copies
 		copies; /* load_threads != 0: what each copy delivered (tp_load.h) */
 	/* --fitq_shared_operand_rows: the FITQ layers the load compared, and those of them whose routed gate and up suh
-	 * all match (ds41f_plan.exl3_shared_suh) */
-	uint32_t fitq_layers_compared, fitq_shared_suh_layers;
+	 * all match (ds41f_plan.exl3_shared_suh), with those that keep one a card (ds41f_card.layer_scales_offset) */
+	uint32_t fitq_layers_compared, fitq_shared_suh_layers,
+		fitq_one_suh_layers;
 	/* What the fit leaves each card free before its step graphs (with --session_pool=elastic its arena without the
 	 * growing ranges beyond every slot's first step, and the backend's reserve) */
 	uint64_t fit_free_bytes[DS41F_TP2_PROGRAM_CARDS];

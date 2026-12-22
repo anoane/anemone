@@ -29,6 +29,7 @@
 #include "engine/library/prepare_checks.h"
 
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "ds41f_tp_layer_scales.h"
 #include "ds41f_tp_plan_internal.h"
 #include "ds41f_tp_vision.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
@@ -159,7 +160,8 @@ static void tp2_stage_holders(struct ds41f_plan *model, uint32_t card_index,
 				entries *
 				DS41F_POOL_ENTRY_BYTES(model->pool_records);
 			model->key_session_bytes[layer] =
-				entries * DS41F_KEY_BYTES;
+				entries *
+				DS41F_KEY_ENTRY_BYTES(model->key_records);
 		}
 		if ((targets & DS41F_BIT(layer)) != 0) {
 			card->holders |=
@@ -242,7 +244,8 @@ static uint64_t card_index_entries(const struct ds41f_plan *plan,
 		const uint64_t scored =
 			source < DS41F_LAYERS ?
 				plan->key_session_bytes[source] /
-					DS41F_KEY_BYTES :
+					DS41F_KEY_ENTRY_BYTES(
+						plan->key_records) :
 				0u;
 		entries = (card->layers & DS41F_INDEX_LAYERS &
 			   DS41F_BIT(layer)) != 0 &&
@@ -1252,6 +1255,14 @@ result_status ds41f_tp2_stage_plan_create(
 			"the TP2 stage plan");
 		status = STATUS_UNSUPPORTED;
 	}
+	if (status == STATUS_OK && ds41f_index_keys_fp4 != 0 &&
+	    !description->exl3_all_targets) {
+		LOG_ERROR(
+			"%s: --index_keys_fp4=1 on a TP split whose experts are not a map's, which keeps FP16 "
+			"index keys",
+			"the TP2 stage plan");
+		status = STATUS_UNSUPPORTED;
+	}
 	if (status != STATUS_OK)
 		return status;
 	struct ds41f_tp2_stage_plan *const stage =
@@ -1299,6 +1310,9 @@ result_status ds41f_tp2_stage_plan_create(
 	if (status == STATUS_OK) {
 		model->limits = description->limits;
 		model->pool_records = ds41f_attention_pool_fp4 != 0 ? 1u : 0u;
+		model->key_records = ds41f_index_keys_fp4 != 0 ? 1u : 0u;
+		model->core_softmax_once = ds41f_core_softmax_once != 0;
+		model->index_scan_segments = ds41f_index_scan_segments;
 		model->sampler_top_k_single =
 			ds41f_sampler_top_k_single != 0 ? 1u : 0u;
 		/* a TP stage's: chunk_core and queries_piece read a chunk */
@@ -1513,6 +1527,11 @@ result_status ds41f_tp2_stage_plan_create(
 		const uint32_t experts = layer >= DS41F_DRAFT_FIRST_LAYER ?
 						 DS41F_DRAFT_EXPERTS :
 						 DS41F_EXPERTS;
+		/* a FITQ layer of one suh: in expert 0's gate matrix alone (ds41f_tp_layer_scales.h) */
+		const bool one_suh = description->layer_scales != NULL &&
+				     layer < DS41F_LAYERS &&
+				     (description->layer_scales->layers &
+				      DS41F_BIT(layer)) != 0;
 		const bool rotated_layer = ds41f_exl3_tc_layer_rotated(
 			description->exl3_expert_rotation,
 			description->rank_count, layer,
@@ -1573,6 +1592,24 @@ result_status ds41f_tp2_stage_plan_create(
 					&model->expert_tables[layer][expert]
 							     [matrix],
 					chunk_rank);
+				const bool of_layer =
+					one_suh && matrix != DS41F_TENSOR_DOWN;
+				if (status == STATUS_OK &&
+				    model->exl3_bits[layer] != 0 &&
+				    model->exl3_codebook[layer] ==
+					    EXL3_CODEBOOK_FITQ)
+					status = ds41f_tp_scales_placed(
+						&pending[stage->job_count - 1u]
+							 .tensor,
+						of_layer ?
+							description
+								->layer_scales
+								->rows[layer] :
+							NULL,
+						!of_layer ||
+							(expert == 0 &&
+							 matrix ==
+								 DS41F_TENSOR_GATE));
 			}
 		}
 	}
@@ -1617,6 +1654,14 @@ result_status ds41f_tp2_stage_plan_create(
 		if (item->tensor.expert_offset != NULL)
 			*item->tensor.expert_offset =
 				item->tensor.job.destination_offset;
+		if (item->tensor.job.shard.description.input_scales ==
+			    EXL3_INPUT_SCALES_LAST &&
+		    item->tensor.job.shard.description.layer_scales != NULL)
+			model->cards[description->card]
+				.layer_scales_offset[item->layer] =
+				item->tensor.job.destination_offset +
+				item->tensor.byte_count -
+				(uint64_t)DS41F_HIDDEN * EXL3_HALF_BYTES;
 		if (item->is_expert) {
 			struct linear_range *const range =
 				&model->experts[item->layer];

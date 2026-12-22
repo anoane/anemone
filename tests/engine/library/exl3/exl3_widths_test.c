@@ -427,6 +427,49 @@ static void tensor_core_check(void)
 				&backend, card, launches,
 				&launch_count) == STATUS_UNSUPPORTED,
 	       "the prefill tensor-core MoE refuses K4, unsupported", EXL3_K4);
+	/* the prefill's INT8 operands: FITQ's lane stream with a gate/up operand a row alone (K4 behind that check:
+	 * unsupported), and no statistics of them */
+	struct exl3_tc_entries int8 = { .codebook = EXL3_CODEBOOK_FITQ,
+					.form = EXL3_TC_FORM_I8X2,
+					.k_order = EXL3_TC_LANE_STREAM };
+	struct exl3_tcp_record shared = prefill;
+	shared.shared_gate_up_rows = 1u;
+	expect(exl3_tcp_prepare_entries(&shared, int8, EXL3_TCP_DEFAULT_FORM,
+					&exl3_moe_geometry, SENTINEL, &backend,
+					card, launches,
+					&launch_count) == STATUS_UNSUPPORTED,
+	       "the INT8 prefill's own checks take a lane stream call of shared operand rows",
+	       EXL3_K4);
+	expect(exl3_tcp_prepare_entries(&prefill, int8, EXL3_TCP_DEFAULT_FORM,
+					&exl3_moe_geometry, SENTINEL, &backend,
+					card, launches, &launch_count) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "the INT8 prefill refuses an operand a pair", EXL3_K4);
+	int8.k_order = EXL3_TC_LANE_TILES;
+	expect(exl3_tcp_prepare_entries(&shared, int8, EXL3_TCP_DEFAULT_FORM,
+					&exl3_moe_geometry, SENTINEL, &backend,
+					card, launches, &launch_count) ==
+		       STATUS_INVALID_ARGUMENT,
+	       "the INT8 prefill refuses words outside the lane stream",
+	       EXL3_K4);
+	int8.k_order = EXL3_TC_LANE_STREAM;
+	expect(exl3_tcp_stats_prepare(&shared, int8, 0u, 0u, 0u,
+				      &exl3_moe_geometry, SENTINEL, &backend,
+				      card, launches) == STATUS_UNSUPPORTED,
+	       "the prefill's statistics refuse INT8 operands", EXL3_K4);
+	/* a layer's one gate and up suh: FITQ's alone */
+	struct exl3_tc_record one_suh = decode;
+	struct exl3_tcp_record one_suh_prefill = prefill;
+	one_suh.bits_x2 = one_suh_prefill.bits_x2 = EXL3_BITS_X2_K3;
+	one_suh.gate_up_suh_offset = one_suh_prefill.gate_up_suh_offset =
+		SENTINEL;
+	expect(exl3_tc_prepare(&one_suh, &exl3_moe_geometry, SENTINEL, &backend,
+			       card, launches) == STATUS_INVALID_ARGUMENT &&
+		       exl3_tcp_prepare(&one_suh_prefill, &exl3_moe_geometry,
+					SENTINEL, &backend, card, launches,
+					&launch_count) ==
+			       STATUS_INVALID_ARGUMENT,
+	       "one suh a layer is FITQ's alone", EXL3_K3);
 	expect(kernel_requests == 0, "before any kernel", EXL3_K4);
 }
 

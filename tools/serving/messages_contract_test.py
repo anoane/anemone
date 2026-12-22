@@ -127,8 +127,8 @@ def fixture(mode='text', binary=None):
                     raise RuntimeError('fixture exit ' + str(status) + ': ' + errors.read())
 
 
-def request(port, body=None, *, headers=None, path='/v1/messages', method='POST'):
-    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=15)
+def request(port, body=None, *, headers=None, path='/v1/messages', method='POST', timeout=15):
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
     fields = {'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json'}
     if headers is not None:
         fields = headers
@@ -647,7 +647,8 @@ class MessagesContract(unittest.TestCase):
             history = BASE['messages'] + [{'role': 'assistant', 'content': [
                 {'type': 'tool_use', 'id': 'oversized', 'name': 'lookup', 'input': {'payload': payload}}]},
                 {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'oversized', 'content': 'ok'}]}]
-            self.assertEqual(request(port, dict(BASE, messages=history, tools=[TOOL]))[0], 413)
+            # the debug build needs about 6 s for this body alone, and shares its CPUs with other builds
+            self.assertEqual(request(port, dict(BASE, messages=history, tools=[TOOL]), timeout=60)[0], 413)
 
     def test_budgeted_reasoning_boundaries(self):
         for mode in ('reasoning_utf8', 'reasoning_literal'):

@@ -6,7 +6,7 @@
  * Contract: linear.h's rules for prepare functions and the checks of prepare_checks.h hold, and:
  *   - A description is one index layer's (2, 8, 14, 20, 24, 28, 32, 36): its index queries, weights and scores, the
  *     key tiles of its own group's owner (no shared slot), and the selection the layers of its group read. The key
- *     tiles of a session follow the previous session's, (context_token_limit / ratio) * DS41F_KEY_BYTES on,
+ *     tiles of a session follow the previous session's, (context_token_limit / ratio) * DS41F_KEY_ENTRY_BYTES on,
  *     nothing between (ds41f_geometry.h).
  *   - A launch may take a view's rows from step_row_first on (its records' row_first); split_rows (a slab's rows over
  *     several slabs) keeps each row's selection by the kernels a launch of so many rows would take.
@@ -44,6 +44,8 @@
 #define DS41F_INDEX_SPLIT_MAX_ROWS 8u
 #define DS41F_INDEX_SPLIT_DEEP_MIN_ENTRIES 524288u
 #define DS41F_INDEX_SPLIT_DEEP_MAX_ROWS 32u
+#define DS41F_INDEX_CUT_LEAST_ROWS \
+	16u /* --index_scan_segments: a scan launch of fewer rows keeps the context limit's segments */
 
 /* The scratch of a row of entries scores: the scores and, where its selection splits, its part of the annex. */
 static inline uint64_t ds41f_index_score_row_bytes(uint64_t entries)
@@ -63,12 +65,13 @@ enum ds41f_index_split_launch {
 	DS41F_INDEX_SPLIT_OUTPUT
 };
 
-/* The legacy handles, then the five split stages, on one card. */
+/* The legacy handles, then the five split stages, on one card; then the scan of the keys' FP4 records. */
 struct ds41f_index_scan_kernels {
 	uint32_t scan;
 	uint32_t select;
 	uint32_t candidates;
 	uint32_t split[DS41F_INDEX_SPLIT_LAUNCH_COUNT];
+	uint32_t scan_records; /* --index_keys_fp4's: ds41f_index_scan_records_prepare */
 };
 
 /* First user: the model's load, once for each open card that runs an index layer; on a card of class
@@ -77,6 +80,11 @@ MUST_CHECK result_status ds41f_index_scan_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	uint32_t arithmetic_class,
 	struct ds41f_index_scan_kernels *kernels_out);
+/* scan_records into kernels (a plan with the index keys' FP4 records), which the function above leaves
+ * BACKEND_NO_KERNEL. */
+MUST_CHECK result_status ds41f_index_scan_records_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	uint32_t arithmetic_class, struct ds41f_index_scan_kernels *kernels);
 
 enum ds41f_index_scan_launch {
 	DS41F_INDEX_SCAN_LAUNCH_SCAN =
@@ -102,7 +110,7 @@ struct ds41f_index_scan_description {
 	struct linear_range
 		step; /* read: the step block and row_count rows (step_records.h) */
 	struct linear_range
-		keys; /* read: key tiles [session_capacity][context / ratio / 8][2,048 B] */
+		keys; /* read: key tiles [session_capacity][context / ratio / 8][2,048 B], or records */
 	struct linear_range
 		queries; /* read: index queries [row_count][8,192 B] */
 	struct linear_range
@@ -119,6 +127,9 @@ struct ds41f_index_scan_description {
 	uint32_t candidate_role; /* enum ds41f_index_candidate_role */
 	uint32_t step_row_first; /* the step row of row 0: step covers it and row_count rows more */
 	uint32_t split_rows; /* the rows whose shape picks split or legacy selection; 0: row_count */
+	uint32_t most_segments; /* the most segments a scan without candidates cuts its rows' tiles into; 0: one per
+				 * DS41F_INDEX_SEGMENT_TILES tiles of the context limit. The bits are the same at any */
+	uint32_t key_records; /* 1: the keys are FP4 records (--index_keys_fp4), by scan_records; else 0 */
 };
 /* launches_out holds DS41F_INDEX_SCAN_LAUNCH_COUNT slots: run the published count in order. Legacy shapes have
  * two launches (three for a source); split shapes six (seven or eleven for a source). A refusal leaves both intact. */

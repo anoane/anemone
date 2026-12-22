@@ -38,7 +38,8 @@ image_sources(const struct model_prompt_spans *trusted,
 		sources[index] = (struct chat_image_source){
 			.url_begin = trusted->images[index].url_begin,
 			.url_end = trusted->images[index].url_end,
-			.raw_base64 = trusted->images[index].raw_base64
+			.raw_base64 = trusted->images[index].raw_base64,
+			.low_detail = trusted->images[index].low_detail
 		};
 	return trusted->image_count;
 }
@@ -116,7 +117,7 @@ static void test_prepare_failures(void)
 	const uint32_t source_count = image_sources(&trusted, sources);
 	/* no case reaches a processor: each image is refused at its decode */
 	expect(chat_images_prepare(messages, strlen(messages), sources,
-				   source_count, false, NULL, &images,
+				   source_count, false, NULL, 0, &images,
 				   &refusal) != 0 &&
 		       !refusal.internal && refusal.code != NULL &&
 		       images.count == 0,
@@ -128,7 +129,7 @@ static void test_prepare_failures(void)
 		       "arm image prepare allocation failure");
 		const uint32_t failed = chat_images_prepare(
 			messages, strlen(messages), sources, source_count,
-			false, NULL, &images, &refusal);
+			false, NULL, 0, &images, &refusal);
 		expect(failed != 0 && refusal.internal && images.count == 0,
 		       "every image prepare allocation failure sets HTTP500 and releases partial inputs");
 		expect(fault_disarm() == occurrence,
@@ -149,11 +150,13 @@ static void test_prepare_failures(void)
 #define CLIENT_TOKENS 8u
 
 static MUST_CHECK result_status pixel_plan(uint32_t width, uint32_t height,
+					   struct image_limits limits,
 					   struct image_plan *out)
 {
 	if (width != 1 || height != 1)
 		return STATUS_INVALID_ARGUMENT;
-	*out = (struct image_plan){ .width = width,
+	*out = (struct image_plan){ .limits = limits,
+				    .width = width,
 				    .height = height,
 				    .patch_elements = 1,
 				    .token_count = 1 };
@@ -178,6 +181,7 @@ static void test_client_requests(void)
 	static const struct {
 		const char *body;
 		uint32_t route, count;
+		bool low_last; /* its last image asks for detail low */
 	} cases[] = {
 		{ "{\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":["
 		  "{\"id\":\"first\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},"
@@ -187,26 +191,35 @@ static void test_client_requests(void)
 		  "\",\"detail\":\"auto\"}}]},"
 		  "{\"role\":\"tool\",\"tool_call_id\":\"next\",\"content\":[{\"type\":\"image_url\","
 		  "\"image_url\":{\"url\":\"" WEBP_URI "\"}}]}]}",
-		  0, TWO_IMAGES },
+		  0, TWO_IMAGES, false },
 		{ "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\","
 		  "\"image_url\":\"DATA:IMAGE/JPG;charset=latin1;BASE64,"
 		  "UklGRh4AAABXRUJQ\\nVlA4TBEAAAAvAAAAAAfQwUY0v_-BiOh_AAA\"}," WEBP_BLOCK
 		  "]}]}",
-		  0, TWO_IMAGES },
+		  0, TWO_IMAGES, false },
 		{ "{\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"see\"},"
 		  "{\"type\":\"input_image\",\"image_url\":\"" WEBP_URI
 		  "\",\"detail\":\"high\"}]}]}",
-		  CHAT_ROUTE_RESPONSES, 1 },
+		  CHAT_ROUTE_RESPONSES, 1, false },
+		{ "{\"input\":[{\"role\":\"user\",\"content\":["
+		  "{\"type\":\"input_image\",\"image_url\":\"" WEBP_URI
+		  "\"},{\"type\":\"input_image\",\"image_url\":\"" WEBP_URI
+		  "\",\"detail\":\"low\"}]}]}",
+		  CHAT_ROUTE_RESPONSES, TWO_IMAGES, true },
+		{ "{\"messages\":[{\"role\":\"user\",\"content\":[" WEBP_BLOCK
+		  ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"" WEBP_URI
+		  "\",\"detail\":\"low\"}}]}]}",
+		  0, TWO_IMAGES, true },
 		{ "{\"model\":\"anemone\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":["
 		  "{\"type\":\"text\",\"text\":\"one\"}," WEBP_BLOCK
 		  ",{\"type\":\"text\",\"text\":\"two\"}]}]}",
-		  CHAT_ROUTE_MESSAGES, 1 },
+		  CHAT_ROUTE_MESSAGES, 1, false },
 		{ "{\"model\":\"anemone\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"ask\"},"
 		  "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\","
 		  "\"id\":\"i\",\"name\":\"read\",\"input\":{}}]},"
 		  "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\","
 		  "\"tool_use_id\":\"i\",\"content\":[" WEBP_BLOCK "]}]}]}",
-		  CHAT_ROUTE_MESSAGES, 1 }
+		  CHAT_ROUTE_MESSAGES, 1, false }
 	};
 	const struct chat_request defaults = {
 		.format = &ds41f_prompt_format_v41_1017,
@@ -269,11 +282,20 @@ static void test_client_requests(void)
 					image_sources(&spans, sources);
 				expect(chat_images_prepare(
 					       messages, size, sources, count,
-					       false, &processor, &images,
+					       false, &processor, 0, &images,
 					       &problem) == 0 &&
 					       images.count ==
 						       cases[index].count,
 				       "client image pixels reach preprocessing");
+				for (uint32_t image = 0; image < images.count;
+				     image++)
+					expect((images.images[image]
+							.plan.limits.most_side ==
+						IMAGE_LOW_DETAIL_SIDE) ==
+						       (cases[index].low_last &&
+							image + 1u ==
+								images.count),
+					       "each image keeps its own detail");
 			}
 			chat_images_destroy(&images);
 			free(spans.spans);

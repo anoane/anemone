@@ -27,10 +27,14 @@
  *     free memory, where each arena must be its fixed part plus N times its per-session growth, and that growth must
  *     be at least the per-session attention state the plan names, each pool in --attention_pool_fp4's format; TP4_PRO
  *     also with --tp_attention_owner=1, where each CMP keeps only its attention group's state, TP4_EXL3 also with
- *     --attention_pool_fp4=1, TP4_FITQ with --tp_images=1 (the line "images:" serve's start prints: the sessions that
- *     fit with and without them, the encoder's card and what stays free there); a fit ladder's rung is taken on
- *     cards that just hold its rerun, whose most is then its two (rung_case); and concurrency=balanced's route at
- *     --session_slots=max where only the ladder holds a session, the rung's or BATCH's (route_cases).
+ *     --attention_pool_fp4=1 and with --index_keys_fp4=1, TP4_FITQ with --tp_images=1 (the line "images:" serve's
+ *     start prints: the sessions that fit with and without them, the encoder's card and what stays free there); a fit
+ *     ladder's rung is taken on cards that just hold its rerun, whose most is then its two (rung_case), beside it an
+ *     axis set's decode lane dropped where those cards hold the rung without the lane's areas and kept where they
+ *     hold them; concurrency=balanced's route at --session_slots=max where only the ladder holds a session, the
+ *     rung's or BATCH's (route_cases); and TP4_FITQ's sessions on the elastic pool over the cards' free memory, which
+ *     never fall as it grows but once, to BATCH's eight by concurrency=balanced (sweep_cases); and a count tried
+ *     after the run's plan is made, which releases that plan (plan_released_case).
  */
 #include <inttypes.h>
 #include <stdlib.h>
@@ -58,6 +62,7 @@
 #define FIT_SERVED_128K 6u
 /* the uncapped count's bound: above any fit (the rings alone, 4 MiB a layer a session, keep every split below it) */
 #define FIT_UNCAPPED_MOST SERVING_SLOTS_MOST
+#define TEST_DECODE_LANE 2u /* an axis set's --decode_lane (PP5's default) */
 #define FIT_ROOMY_BYTES \
 	(1ull << 42u) /* a card that holds every count, to read each arena */
 #define FIT_CMP_FREE_MIB \
@@ -182,7 +187,8 @@ static struct card_parts card_parts_of(uint32_t card)
 			parts.pools_match &&
 			view->pool_session_bytes[layer] ==
 				view->key_session_bytes[layer] /
-					DS41F_KEY_BYTES *
+					DS41F_KEY_ENTRY_BYTES(
+						ds41f_index_keys_fp4) *
 					DS41F_POOL_ENTRY_BYTES(
 						ds41f_attention_pool_fp4);
 		parts.session_state +=
@@ -417,10 +423,13 @@ static bool fit_report(const char *label, uint32_t split_cards)
 		     fitted == STATUS_OK ? limits.session_capacity : 0u);
 	/* not even one session (a BATCH serve: fewer than 2): the rung of the split's fit ladder serve's rerun takes
 	 * (cli_fit.c fit_rung_for) */
-	uint32_t rung_sessions = 0;
+	uint32_t rung_sessions = 0, spared_from = 0;
+	static const int64_t no_oracles[ORACLES] = { -1, -1, -1, -1 };
 	const char *const rung = fit_rung_for(
 		fitted, fitted == STATUS_OK ? limits.session_capacity : 0u,
-		&limits, kept, card_of_unit, served_arguments, &rung_sessions);
+		&limits, kept, card_of_unit, served_arguments,
+		fit_rungs_enough(served_arguments, &limits, no_oracles),
+		&rung_sessions, &spared_from);
 	if (fitted == STATUS_OUT_OF_MEMORY || rung != NULL) {
 		(void)printf("LADDER %s:", label);
 		for (const char *word = rung != NULL ? rung : "none";
@@ -578,10 +587,14 @@ static bool tables_case(const char *placement, const char *knob,
 	return child_passed(child);
 }
 
-/* A rung's trial is the plan its rerun makes: cards that hold two sessions of the serve with the rung's words given,
- * and not a byte more, are cards on which the plain serve's fit ladder takes that rung for two (its --wide_rows also
- * narrows the defaults that follow the width, as --prefill_tail_rows). */
-static bool rung_case(const char *placement, const char *const *rung_knobs,
+/* A rung's trial is the plan its rerun makes: cards that hold two sessions of the serve with the arena's words given,
+ * and not a byte more (its arena and its own reserve: the thin step graphs' room follows its rows, below the plain
+ * serve's at 2,048), are cards on which the plain serve's fit ladder takes the rung of rung_knobs' words for two
+ * (its --wide_rows also narrows the defaults that follow the width, as --prefill_tail_rows). lane nonzero: the plain
+ * serve's decode lane as an axis set's (not its words), which the ladder drops beside the rung (fit_spare_word) where
+ * the cards hold the rung without the lane's areas, and keeps where they hold it with them. */
+static bool rung_case(const char *placement, const char *const *arena_knobs,
+		      const char *const *rung_knobs, uint32_t lane,
 		      uint32_t split_cards,
 		      enum ds41f_test_model_v41_change_kind kind)
 {
@@ -594,7 +607,7 @@ static bool rung_case(const char *placement, const char *const *rung_knobs,
 	pid_t child = fork();
 	if (child == 0) {
 		struct card_parts parts[BACKEND_MAXIMUM_CARDS] = { 0 };
-		bool made = tables_open(placement, rung_knobs, split_cards,
+		bool made = tables_open(placement, arena_knobs, split_cards,
 					false, kind);
 		uint32_t *const homes =
 			made ? calloc(pack_header_of(pack)->unit_count,
@@ -603,7 +616,7 @@ static bool rung_case(const char *placement, const char *const *rung_knobs,
 		made = homes != NULL &&
 		       parts_at(FIT_TWO_SESSIONS, homes, parts);
 		for (uint32_t card = 0; made && card < card_count; card++)
-			arenas[card] = parts[card].arena;
+			arenas[card] = parts[card].arena + fit_reserved_bytes();
 		_exit(made ? 0 : 1);
 	}
 	bool passed = child_passed(child);
@@ -611,11 +624,11 @@ static bool rung_case(const char *placement, const char *const *rung_knobs,
 	if (child == 0) {
 		bool held =
 			tables_open(placement, plain, split_cards, false, kind);
+		ds41f_decode_lane = lane;
 		const uint64_t kept =
 			(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
 		for (uint32_t card = 0; card < split_cards; card++)
-			free_bytes_of_card[card] =
-				arenas[card] + fit_reserved_bytes() + kept;
+			free_bytes_of_card[card] = arenas[card] + kept;
 		cards_describe(free_bytes_of_card);
 		uint32_t *const homes =
 			held ? calloc(pack_header_of(pack)->unit_count,
@@ -629,7 +642,8 @@ static bool rung_case(const char *placement, const char *const *rung_knobs,
 				fit_rung_held(&limits, kept, homes,
 					      served_arguments->explicit_count,
 					      served_arguments->explicit_values,
-					      NULL, FIT_TWO_SESSIONS, &most) :
+					      NULL, FIT_TWO_SESSIONS, 1u,
+					      &most) :
 				NULL;
 		const bool most_held = most_rung != NULL &&
 				       most == FIT_TWO_SESSIONS;
@@ -638,7 +652,8 @@ static bool rung_case(const char *placement, const char *const *rung_knobs,
 				fit_rung_held(&limits, kept, homes,
 					      served_arguments->explicit_count,
 					      served_arguments->explicit_values,
-					      NULL, FIT_TWO_SESSIONS, NULL) :
+					      NULL, FIT_TWO_SESSIONS, 1u,
+					      NULL) :
 				NULL;
 		held = rung != NULL && most_held;
 		if (!most_held)
@@ -658,7 +673,7 @@ static bool rung_case(const char *placement, const char *const *rung_knobs,
 			rung += held && rung[bytes] == '\n' ? bytes + 1u :
 							      bytes;
 		}
-		_exit(held ? 0 : 1);
+		_exit(held && *rung == '\0' ? 0 : 1);
 	}
 	passed = child_passed(child) && passed;
 	(void)munmap(arenas, BACKEND_MAXIMUM_CARDS * sizeof(*arenas));
@@ -732,14 +747,479 @@ static bool route_cases(void)
 	return passed;
 }
 
+/* --session_slots=max whose thin steps hold sessions (cli_fit.c rung_to_beat): what the fit ladder's rung must hold
+ * more than, UINT32_MAX for no rung. The cells are 1214's by the engine's own fit with more free memory a card (22
+ * Dec 2026): before the rule a start whose own settings held one session kept it, or took BATCH's, where the same start
+ * with less memory held none and served the rung's. */
+struct thin_case {
+	const char *name;
+	uint32_t thin;
+	bool batch_next;
+	int64_t batch_sessions;
+	bool is_weighed;
+	uint32_t to_beat;
+};
+
+static bool thin_cases(void)
+{
+	static const struct thin_case cases[] = {
+		/* K3, 512K, concurrency=single, 100 MiB more: thin steps 1, the rung 2 */
+		{ "single 512K", 1u, false, 0, true, 1u },
+		/* no BATCH next, whatever thin steps hold: more than theirs */
+		{ "no BATCH", 5u, false, 0, true, 5u },
+		/* K3, 256K, concurrency=single: thin steps 1, the rung 5: below the split's context one session at
+		 * full speed stays */
+		{ "single 256K", 1u, false, 0, false, UINT32_MAX },
+		/* K3, elastic pool, 512K, 550 MiB more: thin steps 1, BATCH 8, the rung 14 */
+		{ "elastic 512K", 1u, true, 8, true, 8u },
+		{ "elastic 512K, two", 2u, true, 8, true, 8u },
+		/* static pool, 512K: thin steps 1, BATCH 3, the rung 2 (BATCH's three stay) */
+		{ "static 512K", 1u, true, 3, true, 3u },
+		/* hybrid, elastic pool, 256K: thin steps 1, BATCH 8 steps them together, the rung's 15 run one at a
+		 * time: BATCH stays */
+		{ "elastic 256K", 1u, true, 8, false, UINT32_MAX },
+		/* BATCH's oracle gave no answer: more than thin steps' */
+		{ "no answer", 1u, true, -1, true, 1u },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const uint32_t to_beat = rung_to_beat(
+			cases[index].thin, cases[index].batch_next,
+			cases[index].batch_sessions, cases[index].is_weighed);
+		if (to_beat != cases[index].to_beat) {
+			(void)printf("THIN %s: %" PRIu32 ", not %" PRIu32 "\n",
+				     cases[index].name, to_beat,
+				     cases[index].to_beat);
+			passed = false;
+		}
+	}
+	return passed;
+}
+
+/* A count tried after the run's plan is made, as the fit ladder's are: that plan is released first, none is left. The
+ * child ends with exit, not _exit: the debug build's leak check then fails it where a plan is lost. */
+static bool plan_released_case(void)
+{
+	const char *const plain[] = { NULL };
+	(void)fflush(stdout);
+	const pid_t child = fork();
+	if (child == 0) {
+		bool passed = tables_open("--placement=tp4_fitq", plain,
+					  DS41F_TP4_RANKS, false,
+					  DS41F_TEST_MODEL_V41_CHANGE_EXL3);
+		uint32_t *const homes =
+			passed ? calloc(pack_header_of(pack)->unit_count,
+					sizeof(*homes)) :
+				 NULL;
+		struct program_limits limits = options_limits();
+		limits.session_capacity = 1u;
+		for (uint32_t card = 0; card < card_count; card++)
+			free_bytes_of_card[card] = FIT_ROOMY_BYTES;
+		cards_describe(free_bytes_of_card);
+		const struct slot_fit fit = { NULL, 0, homes, false };
+		result_status refusal = STATUS_OK;
+		passed = homes != NULL &&
+			 tensor_plan_prepare(&limits, 0, homes) == STATUS_OK &&
+			 slots_most(&fit, &limits, &refusal) != 0u &&
+			 tensor_model == NULL;
+		free(homes);
+		exit(passed ? EXIT_SUCCESS : EXIT_FAILURE);
+	}
+	return child_passed(child);
+}
+
+/* The sessions of a TP4_FITQ serve at --session_slots=max on the elastic pool over the cards' free memory, every card's
+ * the same: in steps of 64 MiB around the two edges where another route opens, and in wider ones between them. Thin
+ * steps': the least that holds one session on the ladder's first rung, and the least at the command's own settings. A
+ * BATCH serve's, whose ladder is its own: the least that holds one at its settings, and the least for two. */
+#define SWEEP_STEP_MIB 64u
+#define SWEEP_LEAST_MIB (40u * 1024u) /* below any fit */
+#define SWEEP_STEPS ((96u * 1024u - SWEEP_LEAST_MIB) / SWEEP_STEP_MIB)
+#define SWEEP_MARGIN 2u /* steps on both sides of an edge */
+#define SWEEP_HALVES 2u /* a bisection's */
+#define SWEEP_STRIDE 8u /* steps between two points apart from the edges */
+enum sweep_part {
+	SWEEP_EDGE_FIRST,
+	SWEEP_EDGE_LAST,
+	SWEEP_ORACLES /* balanced's: enum oracle_kind's from here on */
+};
+#define SWEEP_SERVE (SWEEP_ORACLES + (uint32_t)ORACLES)
+#define SWEEP_PARTS (SWEEP_SERVE + 1u)
+struct sweep_case {
+	const char *context;
+	const char *concurrency;
+	enum ds41f_test_model_v41_change_kind map;
+	uint32_t falls; /* balanced's one: nine sessions one at a time become BATCH's eight together */
+};
+struct sweep_record {
+	uint32_t edges[SWEEP_ORACLES]; /* steps */
+	int64_t batch[SWEEP_STEPS][ORACLES]; /* BATCH's most sessions */
+};
+
+static void sweep_cards(uint32_t step)
+{
+	for (uint32_t card = 0; card < card_count; card++)
+		free_bytes_of_card[card] =
+			(uint64_t)(SWEEP_LEAST_MIB + step * SWEEP_STEP_MIB) *
+			BYTES_PER_MIB;
+	cards_describe(free_bytes_of_card);
+}
+
+static uint32_t sweep_next(uint32_t step, const uint32_t edges[SWEEP_ORACLES])
+{
+	const uint32_t around = edges[SWEEP_EDGE_LAST] - SWEEP_MARGIN;
+	if (step < edges[SWEEP_EDGE_FIRST] + SWEEP_MARGIN || step >= around)
+		return step + 1u;
+	return step + SWEEP_STRIDE < around ? step + SWEEP_STRIDE : around;
+}
+
+/* The least step whose cards hold sessions at the process's settings, by bisection */
+static uint32_t sweep_edge(uint32_t *homes, uint64_t kept, uint32_t sessions)
+{
+	uint32_t refused = SWEEP_MARGIN,
+		 holds = SWEEP_STEPS - SWEEP_MARGIN - 1u;
+	while (holds - refused > 1u) {
+		const uint32_t step =
+			refused + (holds - refused) / SWEEP_HALVES;
+		struct program_limits limits = options_limits();
+		limits.session_capacity = sessions;
+		sweep_cards(step);
+		if (tensor_plan_prepare(&limits, kept, homes) == STATUS_OK) {
+			holds = step;
+			plan_release();
+		} else {
+			refused = step;
+		}
+	}
+	return holds;
+}
+
+/* The sessions a serve resolves to on the cards described, by run_program's steps (cli_run.c): its plan's fit, the
+ * ladder where it holds none, the ladder over it where it holds some, balanced's BATCH rerun (batch: its oracles') */
+static uint32_t sweep_sessions(uint32_t *homes, uint64_t kept,
+			       const int64_t batch[ORACLES])
+{
+	const struct axis_arguments_record *const given = served_arguments;
+	const bool balanced = given->batch_auto != NULL;
+	struct program_limits limits = options_limits();
+	const result_status planned = tensor_plan_fit(
+		&limits, kept, homes, tensor_served_sessions(&limits));
+	const uint32_t fitted = limits.session_capacity,
+		       enough = fit_rungs_enough(given, &limits, batch);
+	uint32_t rung_sessions = 0, spared_from = 0, kind = ORACLES;
+	const char *rung = fit_rung_for(planned, fitted, &limits, kept, homes,
+					given, enough, &rung_sessions,
+					&spared_from);
+	if (rung != NULL && balanced) {
+		kind = batch_oracle_over_rung(batch, rung_sessions,
+					      STEP_BATCH_MAXIMUM_SESSIONS,
+					      true);
+	} else if (rung == NULL && planned == STATUS_OK) {
+		const uint32_t together = fitted < STEP_BATCH_MAXIMUM_SESSIONS ?
+						  fitted :
+						  STEP_BATCH_MAXIMUM_SESSIONS;
+		if (balanced)
+			(void)batch_oracle_best(
+				batch,
+				together > AXIS_BATCH_AUTO_LEAST_SESSIONS ?
+					together - 1u :
+					AXIS_BATCH_AUTO_LEAST_SESSIONS - 1u,
+				&kind);
+		rung = fit_rung_over(
+			rung_to_beat(fitted, kind != ORACLES,
+				     kind != ORACLES ? batch[kind] : 0, true),
+			&limits, kept, homes, given, enough, &rung_sessions);
+		kind = rung != NULL ? ORACLES : kind;
+	}
+	plan_release();
+	return kind != ORACLES	    ? (uint32_t)batch[kind] :
+	       rung != NULL	    ? rung_sessions :
+	       planned == STATUS_OK ? fitted :
+				      0u;
+}
+
+/* The serve's sessions over the memory: none fewer than at a step below but the case's fall */
+static bool sweep_serve(const struct sweep_case *swept, uint32_t *homes,
+			uint64_t kept, const struct sweep_record *record)
+{
+	uint32_t before = 0, falls = 0;
+	bool passed = true;
+	for (uint32_t step = record->edges[SWEEP_EDGE_FIRST] - SWEEP_MARGIN;
+	     step <= record->edges[SWEEP_EDGE_LAST] + SWEEP_MARGIN;
+	     step = sweep_next(step, record->edges)) {
+		sweep_cards(step);
+		const uint32_t sessions =
+			sweep_sessions(homes, kept, record->batch[step]);
+		if (sessions < before) {
+			falls++;
+			passed = passed &&
+				 before == STEP_BATCH_MAXIMUM_SESSIONS + 1u &&
+				 sessions == STEP_BATCH_MAXIMUM_SESSIONS;
+		}
+		if (sessions != before)
+			(void)printf("SWEEP %s %s: %" PRIu32 " MiB, %" PRIu32
+				     " sessions%s\n",
+				     swept->context, swept->concurrency,
+				     SWEEP_LEAST_MIB + step * SWEEP_STEP_MIB,
+				     sessions,
+				     sessions < before ? ", fewer" : "");
+		before = sessions;
+	}
+	return passed && before != 0u && falls == swept->falls;
+}
+
+/* One part of a case, in a process of its own (pristine cli state) */
+static bool sweep_part(const struct sweep_case *swept, uint32_t part,
+		       struct sweep_record *record)
+{
+	const bool batch =
+		strcmp(swept->concurrency, "--concurrency=multiple") == 0;
+	const uint32_t oracle = part - SWEEP_ORACLES; /* an oracle's part */
+	const char *const knobs[] = { "--session_pool=elastic", swept->context,
+				      swept->concurrency,
+				      part == SWEEP_EDGE_FIRST && !batch ?
+					      "--exl3_expert_rotation=3" :
+					      NULL,
+				      NULL };
+	if (part >= SWEEP_ORACLES && part < SWEEP_SERVE)
+		axis_batch_oracle(oracle == ORACLE_WIDE ||
+					  oracle == ORACLE_FALLBACK_WIDE,
+				  oracle == ORACLE_FALLBACK ||
+					  oracle == ORACLE_FALLBACK_WIDE);
+	uint32_t *const homes = tables_open("--placement=tp4_fitq", knobs,
+					    DS41F_TP4_RANKS, false,
+					    swept->map) ?
+					calloc(pack_header_of(pack)->unit_count,
+					       sizeof(*homes)) :
+					NULL;
+	const uint64_t kept =
+		(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
+	bool passed = homes != NULL;
+	if (passed && part < SWEEP_ORACLES)
+		record->edges[part] =
+			sweep_edge(homes, kept,
+				   batch && part == SWEEP_EDGE_LAST ?
+					   AXIS_BATCH_AUTO_LEAST_SESSIONS :
+					   1u);
+	else if (passed && part == SWEEP_SERVE)
+		passed = sweep_serve(swept, homes, kept, record);
+	for (uint32_t step = record->edges[SWEEP_EDGE_FIRST] - SWEEP_MARGIN;
+	     passed && part >= SWEEP_ORACLES && part < SWEEP_SERVE &&
+	     step <= record->edges[SWEEP_EDGE_LAST] + SWEEP_MARGIN;
+	     step = sweep_next(step, record->edges)) {
+		struct program_limits limits = options_limits();
+		sweep_cards(step);
+		record->batch[step][oracle] =
+			tensor_plan_fit(&limits, kept, homes, UINT32_MAX) ==
+					STATUS_OK ?
+				(int64_t)limits.session_capacity :
+				0;
+		plan_release();
+	}
+	free(homes);
+	return passed;
+}
+
+static bool sweep_case_passed(const struct sweep_case *swept)
+{
+	struct sweep_record *const record =
+		mmap(NULL, sizeof(*record), PROT_READ | PROT_WRITE,
+		     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (record == MAP_FAILED)
+		return false;
+	bool passed = true;
+	for (uint32_t part = 0; passed && part < SWEEP_PARTS; part++) {
+		if (part >= SWEEP_ORACLES && part < SWEEP_SERVE &&
+		    swept->falls == 0u)
+			continue; /* balanced's alone ask BATCH */
+		(void)fflush(stdout);
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(sweep_part(swept, part, record) ? 0 : 1);
+		passed = child_passed(child);
+	}
+	(void)munmap(record, sizeof(*record));
+	if (!passed)
+		(void)printf("SWEEP %s %s FAILED\n", swept->context,
+			     swept->concurrency);
+	(void)fflush(stdout);
+	return passed;
+}
+
+/* Both maps' fixtures, each at one of the contexts whose ladder is asked over thin steps' sessions (ds41f_splits.c
+ * TP4_FITQ_RUNG_OVER_CONTEXT); the cases run side by side */
+static bool sweep_cases(void)
+{
+	static const struct sweep_case cases[] = {
+		{ "--context_tokens=1048576", "--concurrency=single",
+		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, 0u },
+		{ "--context_tokens=1048576", "--concurrency=multiple",
+		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, 0u },
+		{ "--context_tokens=1048576", "--concurrency=balanced",
+		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, 1u },
+		{ "--context_tokens=524288", "--concurrency=single",
+		  DS41F_TEST_MODEL_V41_CHANGE_HYBRID, 0u },
+		{ "--context_tokens=524288", "--concurrency=balanced",
+		  DS41F_TEST_MODEL_V41_CHANGE_HYBRID, 1u }
+	};
+	pid_t children[sizeof(cases) / sizeof(cases[0])];
+	(void)fflush(stdout);
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		children[index] = fork();
+		if (children[index] == 0)
+			_exit(sweep_case_passed(&cases[index]) ? 0 : 1);
+	}
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++)
+		passed = child_passed(children[index]) && passed;
+	return passed;
+}
+
+/* The rung the elastic pool's ladder gives at 1M beside a word the command gives, the rungs weighed for the most
+ * sessions (no BATCH oracle holds any): one whose rows the word stands beside, so that the rerun, the command's words
+ * with the rung's, is not refused by its parse. A case without the word shows the rung the word forbids. */
+enum given_knob { GIVEN_POOL, GIVEN_CONTEXT, GIVEN_CONCURRENCY, GIVEN_FIXED };
+struct given_case {
+	const char *concurrency;
+	const char *
+		rotation; /* 0: the ladder's narrower rungs alone; NULL: not given */
+	const char *word; /* NULL: none */
+	const char *rung;
+};
+
+static bool given_open(const struct given_case *given, char *rung_words)
+{
+	const char *knobs[FIT_MOST_KNOBS + 1u] = {
+		[GIVEN_POOL] = "--session_pool=elastic",
+		[GIVEN_CONTEXT] = "--context_tokens=1048576",
+		[GIVEN_CONCURRENCY] = given->concurrency
+	};
+	size_t count = GIVEN_FIXED;
+	if (given->rotation != NULL)
+		knobs[count++] = given->rotation;
+	if (given->word != NULL)
+		knobs[count++] = given->word;
+	for (char *word = rung_words;
+	     count < FIT_MOST_KNOBS && word != NULL && *word != '\0';) {
+		char *const end = strchr(word, '\n');
+		knobs[count++] = word;
+		if (end != NULL)
+			*end = '\0';
+		word = end != NULL ? end + 1 : NULL;
+	}
+	return tables_open("--placement=tp4_fitq", knobs, DS41F_TP4_RANKS,
+			   false, DS41F_TEST_MODEL_V41_CHANGE_EXL3);
+}
+
+static bool given_case_passed(const struct given_case *given)
+{
+	char *const rung = mmap(NULL, FIT_RUNG_BYTES, PROT_READ | PROT_WRITE,
+				MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (rung == MAP_FAILED)
+		return false;
+	(void)fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		uint32_t *const homes =
+			given_open(given, NULL) ?
+				calloc(pack_header_of(pack)->unit_count,
+				       sizeof(*homes)) :
+				NULL;
+		const int64_t unheld[ORACLES] = { 0 };
+		cards_describe(free_bytes_of_card);
+		const struct program_limits limits = options_limits();
+		uint32_t most = 0;
+		const char *const words =
+			homes == NULL ?
+				NULL :
+				fit_rung_held(
+					&limits,
+					(uint64_t)card_memory_kept_free_mib *
+						BYTES_PER_MIB,
+					homes, served_arguments->explicit_count,
+					served_arguments->explicit_values, NULL,
+					1u,
+					fit_rungs_enough(served_arguments,
+							 &limits, unheld),
+					&most);
+		(void)snprintf(rung, FIT_RUNG_BYTES, "%s",
+			       words != NULL ? words : "");
+		_exit(words != NULL && most > 1u ? 0 : 1);
+	}
+	bool passed = child_passed(child) && strcmp(rung, given->rung) == 0;
+	if (!passed)
+		(void)printf("GIVEN %s %s: rung %s, not %s\n",
+			     given->concurrency,
+			     given->word != NULL ? given->word : "alone", rung,
+			     given->rung);
+	(void)fflush(stdout);
+	child = fork();
+	if (child == 0)
+		_exit(given_open(given, rung) ? 0 : 1);
+	if (!child_passed(child)) {
+		(void)printf("GIVEN %s %s: its rung's rerun is refused\n",
+			     given->concurrency,
+			     given->word != NULL ? given->word : "alone");
+		passed = false;
+	}
+	(void)munmap(rung, FIT_RUNG_BYTES);
+	return passed;
+}
+
+static bool given_cases(void)
+{
+	static const char by_layer[] = "--exl3_expert_rotation=3",
+			  narrow[] = "--exl3_expert_rotation=3\n"
+				     "--wide_rows=1024\n"
+				     "--tp_router_gather_rows=512",
+			  wide_tail[] = "--wide_rows=1024\n"
+					"--tp_replicated_embedding=0",
+			  narrowest[] = "--wide_rows=512\n"
+					"--tp_replicated_embedding=0",
+			  single[] = "--concurrency=single",
+			  balanced[] = "--concurrency=balanced",
+			  unrotated[] = "--exl3_expert_rotation=0";
+	static const struct given_case cases[] = {
+		{ single, NULL, NULL, narrow },
+		{ single, NULL, "--prefill_decode_rows=2048", by_layer },
+		{ single, NULL, "--prefill_chunk_rows=2048", by_layer },
+		{ single, NULL, "--prefill_decode_rows=1024", narrow },
+		{ single, unrotated, NULL, narrowest },
+		{ single, unrotated, "--prefill_tail_rows=128", wide_tail },
+		{ single, unrotated, "--prefill_front_tail=1", wide_tail },
+		{ single, unrotated, "--prefill_tail_rows=0", narrowest },
+		{ balanced, NULL, NULL, narrow },
+		{ balanced, NULL, "--prefill_decode_rows=2048", by_layer },
+		{ balanced, NULL, "--prefill_chunk_rows=2048", by_layer },
+		{ balanced, unrotated, NULL, narrowest },
+		{ balanced, unrotated, "--prefill_tail_rows=128", wide_tail }
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++)
+		passed = given_case_passed(&cases[index]) && passed;
+	return passed;
+}
+
 int main(int argument_count, char **arguments)
 {
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argument_count == 1) {
-		/* TP4_FITQ's first narrower rung (ds41f_splits.c) */
+		/* TP4_FITQ's first narrower rung (ds41f_splits.c), beside it the lane dropped, its arenas with one */
 		const char *const narrower_rung[] = {
 			"--exl3_expert_rotation=3", "--wide_rows=1024",
 			"--tp_router_gather_rows=512", NULL
+		};
+		const char *const narrower_spared[] = {
+			"--exl3_expert_rotation=3", "--wide_rows=1024",
+			"--tp_router_gather_rows=512", "--decode_lane=0", NULL
+		};
+		const char *const narrower_lane[] = {
+			"--exl3_expert_rotation=3", "--wide_rows=1024",
+			"--tp_router_gather_rows=512", "--decode_lane=2", NULL
 		};
 		const bool passed =
 			tables_case("--placement=tp4_pro", NULL,
@@ -755,13 +1235,25 @@ int main(int argument_count, char **arguments)
 			tables_case("--placement=tp4_exl3",
 				    "--attention_pool_fp4=1", DS41F_TP4_RANKS,
 				    false, DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
+			tables_case("--placement=tp4_exl3",
+				    "--index_keys_fp4=1", DS41F_TP4_RANKS,
+				    false, DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
 			tables_case("--placement=tp4_fitq", "--tp_images=1",
 				    DS41F_TP4_RANKS, false,
 				    DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
 			rung_case("--placement=tp4_fitq", narrower_rung,
+				  narrower_rung, 0u, DS41F_TP4_RANKS,
+				  DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
+			rung_case("--placement=tp4_fitq", narrower_rung,
+				  narrower_spared, TEST_DECODE_LANE,
 				  DS41F_TP4_RANKS,
 				  DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
-			route_cases();
+			rung_case("--placement=tp4_fitq", narrower_lane,
+				  narrower_rung, TEST_DECODE_LANE,
+				  DS41F_TP4_RANKS,
+				  DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
+			plan_released_case() && route_cases() && thin_cases() &&
+			given_cases() && sweep_cases();
 		(void)printf("ds41f_tp_session_fit_test %s\n",
 			     passed ? "passed" : "FAILED");
 		return passed ? EXIT_SUCCESS : EXIT_FAILURE;

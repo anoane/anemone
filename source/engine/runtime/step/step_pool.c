@@ -23,12 +23,14 @@ struct step_pool {
 	uint32_t *held_tokens; /* [slot]: the tokens its holds reach */
 	atomic_ullong held_granules
 		[BACKEND_MAXIMUM_CARDS]; /* every slot's holds, read by the stats' thread */
-	/* the host copy (step_pool_host_attach): a card's page-locked block holds every slot's growing ranges whole,
-	 * slot by slot (slot_bytes a slot), each range at host_offsets[growing range] of its slot's part */
-	unsigned char *host[BACKEND_MAXIMUM_CARDS];
-	uint64_t slot_bytes[BACKEND_MAXIMUM_CARDS];
+	/* the host copy (step_pool_host_attach): one page-locked block holds each growing identity whole and once, slot
+	 * by slot (slot_bytes a slot), at host_offsets[growing range] of its slot's part, the same for each of its
+	 * ranges. The bytes come from one of them, its owner, and go back to all. */
+	unsigned char *host;
+	uint64_t slot_bytes;
 	uint64_t *host_offsets;
-	uint32_t *host_tokens; /* [slot][growing range]: the tokens whose whole units the host copy holds */
+	bool *host_owners; /* [growing range] */
+	uint32_t *host_tokens; /* [slot][an owner]: the tokens whose whole units the host copy holds */
 	uint32_t flush_tokens, unit_tokens_most;
 	atomic_ullong
 		host_bytes; /* downloaded so far, read by the stats' thread */
@@ -100,9 +102,66 @@ void step_pool_destroy(struct step_driver *driver)
 	free(driver->pool->held_end);
 	free(driver->pool->held_tokens);
 	free(driver->pool->host_offsets);
+	free(driver->pool->host_owners);
 	free(driver->pool->host_tokens);
 	free(driver->pool);
 	driver->pool = NULL;
+}
+
+/* Each identity's place in a slot's part, and its owner: of its ranges the one whose card owns the fewest bytes yet, so
+ * that the cards share the downloads. An identity's ranges follow one another (program_records.h). */
+static void host_places_made(struct step_pool *pool,
+			     const struct session_range *ranges)
+{
+	uint64_t owned[BACKEND_MAXIMUM_CARDS] = { 0 };
+	for (uint32_t first = 0, last = 0; first < pool->grow_count;
+	     first = last) {
+		const struct session_range *const range =
+			&ranges[pool->grows[first]];
+		const uint64_t bytes = range->unit_count * range->unit_bytes;
+		uint32_t owner = first;
+		for (last = first;
+		     last < pool->grow_count &&
+		     ranges[pool->grows[last]].identity == range->identity;
+		     last++) {
+			pool->host_offsets[last] = pool->slot_bytes;
+			owner = owned[ranges[pool->grows[last]].card] <
+						owned[ranges[pool->grows[owner]]
+							      .card] ?
+					last :
+					owner;
+		}
+		pool->host_owners[owner] = true;
+		owned[ranges[pool->grows[owner]].card] += bytes;
+		pool->slot_bytes += bytes;
+		pool->unit_tokens_most =
+			range->unit_tokens > pool->unit_tokens_most ?
+				range->unit_tokens :
+				pool->unit_tokens_most;
+	}
+}
+
+/* A growing range's units from from on, between its card and the host copy */
+MUST_CHECK static result_status
+host_copy_begun(struct step_driver *driver, struct step_pool *pool,
+		const struct session_range *range, uint32_t index,
+		uint32_t slot, uint64_t from, uint64_t bytes, bool is_download)
+{
+	const uint64_t into = from * range->unit_bytes;
+	const result_status status =
+		bytes == 0 ?
+			OK :
+			step_copy_begin(
+				driver, range->card,
+				range->offset + slot * range->session_stride +
+					into,
+				pool->host + slot * pool->slot_bytes +
+					pool->host_offsets[index] + into,
+				bytes, is_download);
+	(void)atomic_fetch_add_explicit(&pool->host_bytes,
+					status == OK ? bytes : 0,
+					memory_order_relaxed);
+	return status;
 }
 
 result_status step_pool_host_attach(struct step_driver *driver,
@@ -121,35 +180,29 @@ result_status step_pool_host_attach(struct step_driver *driver,
 				    sizeof(*pool->host_offsets));
 	pool->host_tokens = calloc((size_t)slots * pool->grow_count + 1u,
 				   sizeof(*pool->host_tokens));
+	pool->host_owners = calloc((size_t)pool->grow_count + 1u,
+				   sizeof(*pool->host_owners));
 	result_status status = pool->host_offsets == NULL ||
+					       pool->host_owners == NULL ||
 					       pool->host_tokens == NULL ?
 				       STATUS_OUT_OF_MEMORY :
 				       OK;
-	for (uint32_t index = 0; status == OK && index < pool->grow_count;
-	     index++) {
-		const struct session_range *const range =
-			&program->session_ranges[pool->grows[index]];
-		pool->host_offsets[index] = pool->slot_bytes[range->card];
-		pool->slot_bytes[range->card] +=
-			range->unit_count * range->unit_bytes;
-		pool->unit_tokens_most =
-			range->unit_tokens > pool->unit_tokens_most ?
-				range->unit_tokens :
-				pool->unit_tokens_most;
-	}
-	for (uint32_t card = 0; status == OK && card < program->card_count;
-	     card++)
-		status = pool->slot_bytes[card] == 0 ?
+	if (status == OK) {
+		pool->slot_bytes = 0;
+		host_places_made(pool, program->session_ranges);
+		status = pool->slot_bytes == 0 ?
 				 OK :
 				 driver->backend->staging_allocate(
-					 pool->slot_bytes[card] * slots,
-					 (void **)&pool->host[card]);
+					 pool->slot_bytes * slots,
+					 (void **)&pool->host);
+	}
 	pool->flush_tokens = flush_tokens;
 	if (status != OK) {
-		step_pool_host_free(driver, false);
 		free(pool->host_offsets);
+		free(pool->host_owners);
 		free(pool->host_tokens);
 		pool->host_offsets = NULL;
+		pool->host_owners = NULL;
 		pool->host_tokens = NULL;
 	}
 	return status;
@@ -158,15 +211,13 @@ result_status step_pool_host_attach(struct step_driver *driver,
 void step_pool_host_free(struct step_driver *driver, bool is_read)
 {
 	struct step_pool *const pool = driver != NULL ? driver->pool : NULL;
-	for (uint32_t card = 0; pool != NULL && card < BACKEND_MAXIMUM_CARDS;
-	     card++) {
-		if (pool->host[card] != NULL && is_read &&
-		    driver->backend->staging_retire != NULL)
-			driver->backend->staging_retire(pool->host[card]);
-		else if (pool->host[card] != NULL && !is_read)
-			driver->backend->staging_free(pool->host[card]);
-		pool->host[card] = NULL;
-	}
+	if (pool == NULL || pool->host == NULL)
+		return;
+	if (is_read && driver->backend->staging_retire != NULL)
+		driver->backend->staging_retire(pool->host);
+	else if (!is_read)
+		driver->backend->staging_free(pool->host);
+	pool->host = NULL;
 }
 
 void step_pool_host_reset(struct step_driver *driver, uint32_t session_slot)
@@ -223,8 +274,9 @@ result_status step_pool_host_queue(struct step_driver *driver,
 				&pool->host_tokens[(size_t)slot *
 							   pool->grow_count +
 						   index];
-			if ((card_mask >> range->card & 1u) == 0)
-				continue; /* the other side's card */
+			if (!pool->host_owners[index] ||
+			    (card_mask >> range->card & 1u) == 0)
+				continue; /* a mirror, or the other side's card */
 			/* a rewind: what the slot holds from there on is written again */
 			*held = first < *held ? first / pool->unit_tokens_most *
 							pool->unit_tokens_most :
@@ -238,23 +290,8 @@ result_status step_pool_host_queue(struct step_driver *driver,
 						    range->unit_count;
 			const uint64_t bytes =
 				to > from ? (to - from) * range->unit_bytes : 0;
-			status =
-				bytes == 0 ?
-					OK :
-					step_copy_begin(
-						driver, range->card,
-						range->offset +
-							slot * range->session_stride +
-							from * range->unit_bytes,
-						pool->host[range->card] +
-							slot * pool->slot_bytes
-									[range->card] +
-							pool->host_offsets[index] +
-							from * range->unit_bytes,
-						bytes, true);
-			(void)atomic_fetch_add_explicit(
-				&pool->host_bytes, status == OK ? bytes : 0,
-				memory_order_relaxed);
+			status = host_copy_begun(driver, pool, range, index,
+						 slot, from, bytes, true);
 			*held = status == OK ? first : *held;
 		}
 	}
@@ -283,9 +320,11 @@ result_status step_pool_host_page(struct step_driver *driver,
 	     index++) {
 		const struct session_range *const range =
 			&program->session_ranges[pool->grows[index]];
+		if (is_out && !pool->host_owners[index])
+			continue;
 		/* out: from what the copy holds on, the last unit too (no step is in flight: what it holds is
 		 * written); a copy past the session's tokens (an edit) holds from the largest unit's start below
-		 * them */
+		 * them. In: into every range of an identity */
 		const uint32_t copied = holds[index] <= token_count ?
 						holds[index] :
 						token_count /
@@ -295,24 +334,8 @@ result_status step_pool_host_page(struct step_driver *driver,
 			       from = is_out ? copied / range->unit_tokens : 0;
 		const uint64_t bytes =
 			units > from ? (units - from) * range->unit_bytes : 0;
-		status = bytes == 0 ?
-				 OK :
-				 step_copy_begin(
-					 driver, range->card,
-					 range->offset +
-						 session_slot *
-							 range->session_stride +
-						 from * range->unit_bytes,
-					 pool->host[range->card] +
-						 session_slot *
-							 pool->slot_bytes
-								 [range->card] +
-						 pool->host_offsets[index] +
-						 from * range->unit_bytes,
-					 bytes, is_out);
-		(void)atomic_fetch_add_explicit(&pool->host_bytes,
-						status == OK ? bytes : 0,
-						memory_order_relaxed);
+		status = host_copy_begun(driver, pool, range, index,
+					 session_slot, from, bytes, is_out);
 	}
 	for (uint32_t card = 0; card < program->card_count; card++) {
 		const result_status waited = card_wait(driver, card);
@@ -414,6 +437,44 @@ result_status step_pool_cap(struct step_driver *driver, uint32_t token_count)
 	return OK;
 }
 
+/* What session_slot holds past reach tokens, by each range's own end, back to the pool. */
+MUST_CHECK static result_status
+holds_dropped(struct step_driver *driver, uint32_t session_slot, uint32_t reach)
+{
+	struct step_pool *const pool = driver->pool;
+	const struct execution_program *const program = driver->programs[0];
+	result_status status = OK;
+	for (uint32_t index = 0; index < pool->grow_count && status == OK;
+	     index++) {
+		const uint32_t card =
+			program->session_ranges[pool->grows[index]].card;
+		const uint64_t granule = pool->granule_bytes[card];
+		uint64_t base = 0;
+		const uint64_t bytes =
+			pool_bytes(driver, index, session_slot, reach, &base);
+		uint64_t *const held =
+			&pool->held_end[(uint64_t)session_slot *
+						pool->grow_count +
+					index];
+		const uint64_t first = base / granule,
+			       kept = bytes == 0 ? first :
+						   (base + bytes + granule -
+						    1u) / granule;
+		if (*held > kept) {
+			status = driver->backend->arena_drop(
+				driver->cards[card], kept, *held - kept);
+			(void)atomic_fetch_sub_explicit(
+				&pool->held_granules[card],
+				status == OK ? *held - kept : 0,
+				memory_order_relaxed);
+			*held = status != OK ? *held : kept == first ? 0 : kept;
+		}
+	}
+	driver->failure = status == STATUS_DEVICE_ERROR ? status :
+							  driver->failure;
+	return status;
+}
+
 result_status step_pool_grow(struct step_driver *driver, uint32_t session_slot,
 			     uint32_t token_count)
 {
@@ -452,8 +513,13 @@ result_status step_pool_grow(struct step_driver *driver, uint32_t session_slot,
 				memory_order_relaxed);
 		}
 	}
-	pool->held_tokens[session_slot] =
-		status == OK ? reach : pool->held_tokens[session_slot];
+	if (status == OK)
+		pool->held_tokens[session_slot] = reach;
+	/* no count of the slot's tokens says it holds what the ranges before the refused one took */
+	else if (status != STATUS_DEVICE_ERROR &&
+		 holds_dropped(driver, session_slot,
+			       pool->held_tokens[session_slot]) != OK)
+		status = STATUS_DEVICE_ERROR;
 	driver->failure = status == STATUS_DEVICE_ERROR ? status :
 							  driver->failure;
 	return status;
@@ -465,44 +531,15 @@ result_status step_pool_trim(struct step_driver *driver, uint32_t session_slot,
 	if (driver == NULL || driver->pool == NULL)
 		return OK;
 	struct step_pool *const pool = driver->pool;
-	const struct execution_program *const program = driver->programs[0];
-	if (session_slot >= program->limits.session_capacity)
+	if (session_slot >= driver->programs[0]->limits.session_capacity)
 		return STATUS_INVALID_ARGUMENT;
 	const uint32_t reach =
 		token_count == 0 ? 0 : pool_reach(driver, token_count);
 	if (reach >= pool->held_tokens[session_slot])
 		return OK;
-	result_status status = OK;
-	for (uint32_t index = 0; index < pool->grow_count && status == OK;
-	     index++) {
-		const uint32_t card =
-			program->session_ranges[pool->grows[index]].card;
-		const uint64_t granule = pool->granule_bytes[card];
-		uint64_t base = 0;
-		const uint64_t bytes =
-			pool_bytes(driver, index, session_slot, reach, &base);
-		uint64_t *const held =
-			&pool->held_end[(uint64_t)session_slot *
-						pool->grow_count +
-					index];
-		const uint64_t first = base / granule,
-			       kept = bytes == 0 ? first :
-						   (base + bytes + granule -
-						    1u) / granule;
-		if (*held > kept) {
-			status = driver->backend->arena_drop(
-				driver->cards[card], kept, *held - kept);
-			(void)atomic_fetch_sub_explicit(
-				&pool->held_granules[card],
-				status == OK ? *held - kept : 0,
-				memory_order_relaxed);
-			*held = status != OK ? *held : kept == first ? 0 : kept;
-		}
-	}
+	const result_status status = holds_dropped(driver, session_slot, reach);
 	pool->held_tokens[session_slot] =
 		status == OK ? reach : pool->held_tokens[session_slot];
-	driver->failure = status == STATUS_DEVICE_ERROR ? status :
-							  driver->failure;
 	return status;
 }
 

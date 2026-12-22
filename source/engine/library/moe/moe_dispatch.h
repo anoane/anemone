@@ -64,6 +64,8 @@ struct router_wide_description {
 	enum linear_order_code order;
 	uint32_t row_count;
 	uint32_t reserved_zero;
+	uint64_t gate_up_bytes_elsewhere; /* of a gate or up matrix's stored bytes, those outside it: a layer's one
+					    suh (0: each matrix whole) */
 };
 /* launches_out: ROUTER_WIDE_LAUNCH_COUNT launches, run in their order. */
 MUST_CHECK result_status router_wide_prepare(
@@ -85,6 +87,7 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 			     const struct matrix_shape_record *down_shape,
 			     enum linear_order_code order,
 			     enum linear_order_code most_order,
+			     uint64_t gate_up_bytes_elsewhere,
 			     uint64_t *gate_up_byte_count,
 			     uint64_t *down_byte_count);
 bool router_offsets_are_valid(const char *what, const uint64_t *expert_offsets,

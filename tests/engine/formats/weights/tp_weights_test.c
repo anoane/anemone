@@ -442,6 +442,9 @@ static void test_refusals(void)
 #define EXL3_TEST_OUTPUT_SCALE_STEP 3u
 #define EXL3_TEST_NAN_SCALE 0x7E01u
 #define EXL3_TEST_INFINITY_SCALE 0x7C00u
+/* a FITQ matrix's row scales, and its least whole width */
+#define PLACED_ROW_SCALE_BYTES (EXL3_TEST_OUTPUTS * sizeof(float))
+#define PLACED_LEAST_BITS 2u
 
 enum exl3_invalid_rectangle {
 	EXL3_BAD_SOURCE_INPUT,
@@ -794,6 +797,119 @@ static void test_exl3_refusals(void)
 	       "EXL3 raw transport preserves nonfinite scale bits without selecting them for a model");
 }
 
+/* A FITQ shard with its suh last or left out (enum exl3_input_scales) against the same shard with it in place: the
+ * trellis, svh and row scales in their order, the suh behind them or absent; a source whose suh differs from the
+ * layer's in one value, a NULL layer and a format without suh refused, nothing written */
+static void test_placed_input_scales(void)
+{
+	static uint8_t source[EXL3_TEST_STORED_BYTES + PLACED_ROW_SCALE_BYTES],
+		in_place[sizeof(source)], placed[sizeof(source)],
+		untouched[sizeof(source)];
+	uint16_t layer_scales[EXL3_TEST_INPUTS];
+	memset(untouched, TEST_POISON, sizeof(untouched));
+	for (uint32_t input = 0; input < EXL3_TEST_INPUTS; input++)
+		layer_scales[input] = exl3_input_scale(input);
+	for (uint32_t bits = PLACED_LEAST_BITS; bits <= EXL3_TEST_MAX_BITS;
+	     bits++) {
+		struct tensor_shard_description description =
+			exl3_description_of(bits);
+		description.format = WEIGHT_FORMAT_EXL3_FITQ;
+		description.first_output = description.output_count =
+			EXL3_TEST_TRANSFORM;
+		struct tensor_shard_plan plan;
+		exl3_source_fill(source, bits);
+		if (tensor_shard_prepare(&description, &plan) != STATUS_OK) {
+			expect(false, "a FITQ shard is prepared");
+			return;
+		}
+		const uint64_t whole_bytes = plan.shard_byte_count,
+			       rows_at = plan.source_byte_count -
+					 PLACED_ROW_SCALE_BYTES;
+		for (uint32_t byte = 0; byte < PLACED_ROW_SCALE_BYTES; byte++)
+			source[rows_at + byte] =
+				(uint8_t)(byte * EXL3_TEST_BYTE_HASH);
+		expect(tensor_shard_extract(&plan, source,
+					    plan.source_byte_count, in_place,
+					    sizeof(in_place)) == STATUS_OK,
+		       "a FITQ shard is extracted");
+		const uint64_t svh = EXL3_TEST_TRANSFORM * sizeof(uint16_t),
+			       row_scales = EXL3_TEST_TRANSFORM * sizeof(float),
+			       behind = row_scales + svh,
+			       codes = whole_bytes - behind -
+				       sizeof(layer_scales);
+		for (uint32_t place = EXL3_INPUT_SCALES_LAST;
+		     place < EXL3_INPUT_SCALES_PLACES; place++) {
+			const bool is_last = place == EXL3_INPUT_SCALES_LAST;
+			description.input_scales =
+				(enum exl3_input_scales)place;
+			description.layer_scales = layer_scales;
+			memcpy(placed, untouched, sizeof(placed));
+			const bool extracted =
+				tensor_shard_prepare(&description, &plan) ==
+					STATUS_OK &&
+				tensor_shard_extract(&plan, source,
+						     plan.source_byte_count,
+						     placed, sizeof(placed)) ==
+					STATUS_OK;
+			const uint64_t bytes =
+				codes + behind +
+				(is_last ? sizeof(layer_scales) : 0u);
+			expect(extracted && plan.shard_byte_count == bytes &&
+				       memcmp(placed, in_place, codes) == 0 &&
+				       memcmp(placed + codes,
+					      in_place + codes +
+						      sizeof(layer_scales) +
+						      svh,
+					      row_scales) == 0 &&
+				       memcmp(placed + codes + row_scales,
+					      in_place + codes +
+						      sizeof(layer_scales),
+					      svh) == 0 &&
+				       (!is_last ||
+					memcmp(placed + codes + behind,
+					       layer_scales,
+					       sizeof(layer_scales)) == 0) &&
+				       memcmp(placed + bytes, untouched,
+					      sizeof(placed) - bytes) == 0,
+			       is_last ? "suh last: the shard's bytes" :
+					 "suh left out: the shard's bytes");
+			rectangles++;
+			layer_scales[EXL3_TEST_INPUTS - 1u] ^= 1u;
+			memcpy(placed, untouched, sizeof(placed));
+			expect(tensor_shard_extract(&plan, source,
+						    plan.source_byte_count,
+						    placed, sizeof(placed)) ==
+					       STATUS_UNSUPPORTED &&
+				       memcmp(placed, untouched,
+					      sizeof(placed)) == 0,
+			       "another suh than the layer's is refused");
+			layer_scales[EXL3_TEST_INPUTS - 1u] ^= 1u;
+			description.layer_scales = NULL;
+			expect(tensor_shard_prepare(&description, &plan) ==
+				       (is_last ? STATUS_OK :
+						  STATUS_INVALID_ARGUMENT),
+			       "a suh left out needs its layer's");
+			if (!is_last)
+				continue;
+			memcpy(placed, untouched, sizeof(placed));
+			expect(tensor_shard_extract(
+				       &plan, source, plan.source_byte_count,
+				       placed, sizeof(placed)) == STATUS_OK &&
+				       memcmp(placed + codes + behind,
+					      layer_scales,
+					      sizeof(layer_scales)) == 0,
+			       "a matrix's own suh last");
+		}
+	}
+	struct tensor_shard_description plain =
+		description_of(WEIGHT_FORMAT_E4M3_SCALED);
+	struct tensor_shard_plan plan;
+	plain.input_scales = EXL3_INPUT_SCALES_LEFT_OUT;
+	plain.layer_scales = layer_scales;
+	expect(tensor_shard_prepare(&plain, &plan) == STATUS_INVALID_ARGUMENT,
+	       "a format without suh places none");
+}
+
 /* the plain source's bytes index * PLAIN_PATTERN_STRIDE + PLAIN_PATTERN_OFFSET, the destination's poison, and the
  * first input of a range that cuts the inputs */
 #define PLAIN_PATTERN_STRIDE 7u
@@ -865,6 +981,7 @@ int main(void)
 	test_refusals();
 	test_exl3_rectangles();
 	test_exl3_refusals();
+	test_placed_input_scales();
 	if (failures != 0) {
 		return 1;
 	}

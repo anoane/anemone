@@ -182,6 +182,17 @@ struct exl3_slice_sizes {
 	uint64_t packed_bytes;
 };
 
+/* Where a copied slice holds its suh. A card's FITQ matrices hold it last, behind their row scales and svh: all that
+ * the products read then lies at the same place with it or without. A layer's gate and up matrices may all hold the
+ * same one: a card then keeps it once, in one of them, and the others leave it out (the TC MoE's records'
+ * gate_up_suh_offset). */
+enum exl3_input_scales {
+	EXL3_INPUT_SCALES_IN_PLACE = 0, /* behind the trellis, as the source */
+	EXL3_INPUT_SCALES_LAST = 1, /* behind the row scales, then svh */
+	EXL3_INPUT_SCALES_LEFT_OUT = 2,
+	EXL3_INPUT_SCALES_PLACES = 3
+};
+
 #ifndef __CUDACC__ /* the host's: a matrix's slices and its stored byte count */
 /* Validate before allocation. Refusal leaves sizes_out unchanged. Input shapes
  * must be positive, transform-aligned, a supported width. Both origins/counts must fit their
@@ -207,6 +218,17 @@ MUST_CHECK result_status exl3_codebook_slice_copy(
 	const struct exl3_matrix_slice *slice, uint32_t codebook,
 	const void *source, size_t source_bytes, void *destination,
 	size_t destination_bytes);
+/* The two with the slice's suh in place, last or left out (enum exl3_input_scales). Left out, or last with input_scales
+ * (else NULL): the slice's suh must be input_scales' bytes (FP16 [input_count]), those the other matrices are read
+ * with: STATUS_UNSUPPORTED when they differ, nothing written. */
+MUST_CHECK result_status exl3_placed_slice_prepare(
+	const struct exl3_matrix_slice *slice, uint32_t codebook,
+	enum exl3_input_scales place, struct exl3_slice_sizes *sizes_out);
+MUST_CHECK result_status
+exl3_placed_slice_copy(const struct exl3_matrix_slice *slice, uint32_t codebook,
+		       enum exl3_input_scales place, const void *input_scales,
+		       const void *source, size_t source_bytes,
+		       void *destination, size_t destination_bytes);
 
 _Static_assert(sizeof(struct exl3_matrix_slice) == EXL3_MATRIX_SLICE_BYTES,
 	       "EXL3 matrix slice ABI");

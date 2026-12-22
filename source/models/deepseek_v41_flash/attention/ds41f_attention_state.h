@@ -9,7 +9,8 @@
  *     is struct linear_range, checked by prepare_checks.h: aligned, inside the arena, holding what the
  *     launches touch, a norm's weight exactly its bytes, no two of a description sharing a byte.
  *   - Refused: a NULL argument, a kernel not prepared, a pool_records other than 0 or 1, or 1 on a layer without a
- *     pool or without compressor_records prepared; a row_count of 0 or above LINEAR_MAXIMUM_ROWS (qr alone and the
+ *     pool or without compressor_records prepared; a key_records other than 0 or 1, or 1 on a layer without an
+ *     indexer or without its kernels prepared; a row_count of 0 or above LINEAR_MAXIMUM_ROWS (qr alone and the
  *     queries alone: STEP_WIDE_MOST_ROWS); a session_capacity of 0; a context_token_limit of 0 or no multiple of
  *     DS41F_CONTEXT_GRANULE; a head_count of 0, or a head first_head + head_count - 1 past the model's; a
  *     theta or has_index other than 0 or 1; a pool_ratio other than 0, 1 or 2, or a pool on a layer without an
@@ -18,7 +19,7 @@
  *     (ds41f_geometry.h): ring DS41F_RING_SLOTS * DS41F_STATE_ROW_BYTES, slots
  *     DS41F_ATTENTION_SLOTS_SESSION_BYTES, pool (context_token_limit / pool_ratio) * DS41F_STATE_ROW_BYTES
  *     (with pool_records, DS41F_POOL_FP4_ENTRY_BYTES an entry: DS41F_POOL_ENTRY_BYTES), keys
- *     (context_token_limit / pool_ratio) * DS41F_KEY_BYTES. Its range holds session_capacity of them.
+ *     (context_token_limit / pool_ratio) * DS41F_KEY_ENTRY_BYTES. Its range holds session_capacity of them.
  *     The step area holds the block and row_count rows. Not checked here, because not known at load: what the
  *     arena holds; the step rows are the step driver's (step_records.h), and the checked modules trap on a bad one.
  *   - Launches prepared for different row counts may name the same ranges: each uses the first rows.
@@ -43,17 +44,24 @@ struct ds41f_attention_state_kernels {
 	uint32_t key;
 	uint32_t window; /* the draft's: ds41f_draft_kernels_prepare (ds41f_dspark.h) */
 	uint32_t compressor_records; /* --attention_pool_fp4's: ds41f_attention_state_records_prepare */
+	uint32_t key_records; /* --index_keys_fp4's: ds41f_attention_state_key_records_prepare */
+	uint32_t queries_rounded;
 };
 
 /* First user: the model's load, once for each open card; linear.h's linear_kernels_prepare's contract. It
- * prepares the first five and leaves window and compressor_records BACKEND_NO_KERNEL (a card without the draft keeps
- * its handles: ds41f_dspark.h; a plan without the pool's FP4 records needs no compressor_records). */
+ * prepares the first five and leaves the others BACKEND_NO_KERNEL (a card without the draft keeps its handles:
+ * ds41f_dspark.h; a plan without the pool's or the keys' FP4 records needs none of theirs). */
 MUST_CHECK result_status ds41f_attention_state_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	struct ds41f_attention_state_kernels *kernels_out);
 /* compressor_records into kernels (a plan with the pool's FP4 records), on any card's class: refused as the other
  * kernels are, with one error line. */
 MUST_CHECK result_status ds41f_attention_state_records_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	struct ds41f_attention_state_kernels *kernels);
+
+/* key_records and queries_rounded likewise (a plan with the index keys' FP4 records). */
+MUST_CHECK result_status ds41f_attention_state_key_records_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	struct ds41f_attention_state_kernels *kernels);
 
@@ -118,7 +126,7 @@ struct ds41f_attention_state_description {
 	struct linear_range
 		key_norm; /* pools, read: indexer.k_norm.weight, bfloat16 [128] */
 	struct linear_range
-		keys; /* pools, written: [session][entries / 8][2,048 B] */
+		keys; /* pools, written: [session][entries / 8][2,048 B], or [session][entries] records */
 	uint32_t row_count;
 	uint32_t session_capacity;
 	uint32_t context_token_limit;
@@ -128,6 +136,7 @@ struct ds41f_attention_state_description {
 	uint32_t has_index;
 	uint32_t pool_ratio; /* 0: the layer writes no pool; else its compress ratio */
 	uint32_t pool_records; /* 1: the pool entries are FP4 records (--attention_pool_fp4), by compressor_records */
+	uint32_t key_records; /* 1: the keys are FP4 records and the index queries rounded (--index_keys_fp4) */
 };
 /* launches_out: DS41F_ATTENTION_STATE_LAUNCH_COUNT launches. */
 MUST_CHECK result_status ds41f_attention_state_prepare(
@@ -186,6 +195,7 @@ struct ds41f_attention_queries_description {
 	uint32_t head_count;
 	uint32_t has_index;
 	uint32_t heads_compact; /* 0 or 1: a TP rank's wq_b output read where it wrote it */
+	uint32_t key_records; /* 1, has_index alone: the index queries rounded as the keys' records are */
 };
 MUST_CHECK result_status ds41f_attention_queries_prepare(
 	const struct ds41f_attention_queries_description *description,

@@ -52,6 +52,9 @@ struct model_tensor_request {
 	const struct program_limits *limits;
 	uint64_t kept_free_bytes;
 	const struct engine_option_values *values;
+	/* The pack's reader, for what a model's plan takes from the weights themselves; NULL: it plans without */
+	const struct storage_operations_record *storage;
+	const struct storage_reader *reader;
 };
 
 /* What a TP split's load is given: the backend and the cards it opens (card c the backend's card_order[c], its arena

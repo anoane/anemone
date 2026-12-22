@@ -1,6 +1,72 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.17-beta
+
+The v0.0.17-beta release executable, built from source `e9852cb319f06db08334c790e894b9f02dab4b25`, has SHA256:
+
+```text
+bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3
+```
+
+The whole `make check` ran on 22 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU) at the release source
+and passed (every target): 211 native host programs in each of the four builds (v0.0.16-beta's 209), 18 python test
+programs, the lints, 1,017 header compilations (1,005), cppcheck and clang-tidy (0 findings), the second model's build
+and the audit of 135 CUDA modules (133). A clean `make release` of an export of the release source gave the SHA256
+above; the published tree's code is the release source's. The server-profile parser check with the release executable: 7
+of 7.
+
+GPU evidence, checkpoint 1214, original weights on PP5 and the two published maps on TP4_FITQ. The gates of the release
+executable itself (22 December 2026):
+- **PP5's logits** (equal): golden 54 equal to v0.0.16-beta's in every bit (54 cases, 7,969 positions), and 16 long
+  prompts of 1,025 to 53,865 tokens equal in every bit, both at the defaults.
+- **TP4_FITQ's logits:** on both FITQ maps (K3 and hybrid) every case's logits have the SHA-256 of v0.0.16-beta's
+  executable: golden 54: 54 of 54 cases on K3 and 54 of 54 on the hybrid (7969 positions a map), long54even with
+  --fitq_prefill_form=0: 54 of 54 and 54 of 54 (6853 positions a map); on the default, INT8 prefill, those of the
+  executable whose quality was measured, long54even: 54 of 54 and 54 of 54, long54: 54 of 54 and 54 of 54; all at 32K of
+  context with 2,048-row chunks.
+- **TP4_FITQ's starts:** every one of 19 starts held the sessions of the host fit and answered its requests; at 1M of
+  context K3 on the static pool: the default 2 sessions at 1,024 rows, --concurrency=multiple 2 sessions at 1,024 rows,
+  --concurrency=single 1 session at 2,048 rows; K3 on the elastic pool: --concurrency=single 15 sessions at 1,024 rows,
+  --concurrency=multiple 8 sessions at 1,024 rows, the default 8 sessions at 2,048 rows; hybrid on the static pool: the
+  default 2 sessions at 1,024 rows, --concurrency=multiple 2 sessions at 1,024 rows, --concurrency=single 1 session at
+  2,048 rows; hybrid on the elastic pool: --concurrency=single 14 sessions at 1,024 rows, --concurrency=multiple 8
+  sessions at 1,024 rows, the default 8 sessions at 1,024 rows.
+- **PP5's 1M gates**, original weights, 6 sessions of 1M with layout L4 (`--focus=decode`'s), v0.0.16-beta's release
+  executable in brackets in the same lease: ready in 54 s; a prompt of 1,046,528 tokens, first token after 232.8 (259.8)
+  s, then 105.6 (105.5) tok/s; Fraser T=0 at 512K, 10 nonces, 199.4 (200.1) tok/s in the median; one decoder beside a
+  cold 54K prompt at the default start, 65.2; 4,697 (68.4; 4,063) tok/s (the decoder; the prompt). T=0 and seeded T=1
+  texts equal v0.0.16-beta's, 8 of 8 each (4 of 4 at four streams), and so do the 1M prompt's T=0 text and Fraser's
+  fixed-nonce T=0 text.
+- **Four 1M prompts at once on PP5**, original weights, the release executable alone, without an error: prefill
+  together; then one stream's decode, the mean of the four, 4,505; 75.2 (4,030; 77.6 in v0.0.16-beta's release check, 22
+  December) tok/s.
+- **Speed:** the README's tables ran on the release executable.
+
+The evidence of the development executables, whose changes are all in the release's source:
+- **PP5's faster prompts keep the bits:** `--core_softmax_once` and `--index_scan_segments` against v0.0.16-beta's
+  kernels on golden 54 and the 16 long prompts; a lone prompt under the shared chunks' rule on 108 long cases, 13,604
+  positions, every logit equal.
+- **Chunks of several prompts on PP5:** 32 prompts, 35 of the mixed run's 106 chunks held two to six prompts: 32 of 32
+  answers equal and no live row of the state differs (174,924 ring rows, 240,505 pool entries and as many keys, 2,752
+  checkpoint blocks); 195 of 195 and 173 of 173 answers equal in the timed runs, the second with conversations that go
+  on from kept tokens.
+- **A prompt's checkpoint on its last step:** 58,976 of 58,976 state blocks and 32 of 32 answers equal to those with the
+  pipeline stopped.
+- **TP4_FITQ's prefill:** `--fitq_prefill_form=0` equal in every bit before and after the change on 54 of 54 long cases
+  (K3).
+- **Images:** the encoder's output equal in every bit with and without wide blocks at three sizes on both kinds of card.
+- **Session files beside streams:** on PP5 three loads each way of 1.15 and 2.65 GB, on TP4_FITQ (K3) the same method.
+- **Look-ups in very long prompts:** 10 vault codes and 60 records at 109,351 and 439,527 tokens, 90 records in two
+  texts of 887,429 and 887,447 tokens, on PP5 and both maps, by v0.0.16's code (on TP4_FITQ the prompt products of
+  `--fitq_prefill_form=0`; SERVING.md 5.3b).
+- **The reviews' fixes:** none in a kernel; each code fix with a host test that fails without it.
+
+Not run on a card: the shutdown fault of v0.0.16-beta itself (reproduced in a host test with a shortened wait), a
+session folder on a disk that stops answering (host tests with a file that never answers), the new defaults of TP4_PRO,
+TP4_EXL3, TP4_A4NX and PP5_A4NX (unqualified on 1214), and the review's code fixes beyond their host tests and the
+release executable's own runs above.
+
 ## v0.0.16-beta
 
 The v0.0.16-beta release executable, built from source `e982ee3a49444838e4bc42684dbe67f5397012fb`, has SHA256:

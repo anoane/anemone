@@ -78,7 +78,12 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" [--tp_router_mma=0|1|2 (default 0; 2: prefill steps' routers too; tp4_exl3 BF16 recipe: a"
 		" BATCH step's router (9-64 rows) by split-K"
 		" BF16 tensor-core MMAs and a fixed-order reduce, GNmac's router class; another order than the"
-		" dense one)]",
+		" dense one)]"
+		" [--fitq_prefill_form=0|1 (default 1 on tp4_fitq, 0 with DIAG_MOE_STATS; with --exl3_tc_moe=1 where"
+		" decode takes the lane stream and shared operand rows: the prefill TC MoE's operands and products in"
+		" I8X2, two INT8 planes a value as the decode's; 0 FP16; changes bits)]"
+		" [--fitq_layer_input_scales=0|1 (default 1; TP4_FITQ: a layer whose routed gate and up suh all"
+		" match keeps one on each card, 7.5 MiB a layer less; 0 one a matrix; the same bits)]",
 	[MODEL_USAGE_AFTER_UNRATED_MAP] =
 		" [--fitq_decode_two_blocks=0|1 (default 1; with the lane stream, --fitq_decode_k_order=3: its"
 		" products at two blocks a multiprocessor, the passes rolled within 128 registers; 0 one block; the"
@@ -115,10 +120,10 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" sums each operand row once, in its operand launch, not in every GEMM column block; the same"
 		" bits)]"
 		" [--fitq_shared_operand_rows=0..2 (default 2; with --exl3_tc_form=1 and --fitq_decode_k_order=2"
-		" or 3 on a FITQ map: the decode TC MoE's gate/up operands one row a row, not one a (pair,"
-		" projection), on each layer whose routed gate and up suh the load finds all equal, the others"
-		" per pair; 2 each such row over 8 blocks in calls of at most 16 rows; 1 one block a row; 0 per"
-		" pair everywhere; the same bits)]"
+		" or 3 on a FITQ map: the TC MoE's gate/up operands, decode and prefill, one row a row, not one"
+		" a (pair, projection), on each layer whose routed gate and up suh the load finds all equal, the"
+		" others per pair; 2 each such row over 8 blocks in decode calls of at most 16 rows; 1 one block"
+		" a row; 0 per pair everywhere; the same bits)]"
 		" [--tp_queries_piece=0|1 (default 1; tp4_exl3: a wide program's queries over each piece with"
 		" wq_b, from its compact heads, not a span at a time; the same bits)]"
 		" [--tp_index_span=0|1 (default 1; tp4_exl3: a chunk's index scans and selections up to 64 rows"
@@ -173,7 +178,9 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" rows, the same bits; 0: card 0 embeds and hands the streams off through the host)]"
 		" [serve: --tp_images=0|1 (default 0; tp4_fitq, tp4_exl3 and tp4_a4nx: 1 takes images; their"
 		" encoder takes about 1.2 GiB of the card with the most room, and each session 50 MiB of every"
-		" card; the start prints the sessions that fit with it and without)]",
+		" card; the start prints the sessions that fit with it and without)]"
+		" [--image_wide_blocks=0|1 (default 1; the image encoder's products and attention by 128 rows"
+		" a block; 0: by 16, the same bits, slower)]",
 	[MODEL_USAGE_AFTER_BATCH_ROWS] =
 		" [serve: --original_batch=0|1 (default 0; original exact TP4_PRO BATCH48 pilot:"
 		" eight slots/verifiers, depth1, DSpark5, context_slabs1, core_once0, draft_wide0,"
@@ -222,6 +229,9 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" tp4_fitq with --linear_order=1:"
 		" each attention pool entry as the reference's 288-byte FP4 record, about twice the sessions"
 		" at a context; lossy)]"
+		" [--index_keys_fp4=0|1 (default 0; PP5, tp4_exl3, tp4_a4nx and tp4_fitq: each index key in 68 bytes,"
+		" not 256, rounded as the reference rounds it, up to 470 MiB less a session a card at 1M; changes"
+		" results slightly)]"
 		" [--decode_lane=0..8 (PP5, PP5_A4NX and TP4_FITQ; default 2 on PP5, else 0; the decoders' thin steps"
 		" on a second queue of each card,"
 		" at most this many in flight while a prompt's step is; the same bits)]"
@@ -233,6 +243,10 @@ const char *const ds41f_usage_lines[MODEL_USAGE_PLACES] = {
 		" few that can win, 415 MiB on the PRO; the same bits)]"
 		" [--span_core=0|1 (default 1; PP5 and PP5_A4NX: a chunk's attention cores and index scans over 64"
 		" rows a launch, not 8, 9 to 69 MiB a card more at 1M; the same bits)]"
+		" [--core_softmax_once=0|1 (default 1; a CMP card's attention core of a chunk: a row's softmax once,"
+		" not once a block of dims; the same bits)]"
+		" [--index_scan_segments=N (default 256; a CMP card's index scans of 16 rows and more cut their rows'"
+		" keys into at most N segments a launch; 0: by the context limit, 4,096 or 8,192 at 1M; the same bits)]"
 		" [--sampler_top_k_single=0|1 (default 1; the samplers' top_k bound in one pass, the four"
 		" shards' lists exchanged once, not 64; the same bits)]",
 	[MODEL_USAGE_AFTER_FRONT_TAIL] =

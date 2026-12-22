@@ -675,15 +675,26 @@ cleanup:
 }
 
 result_status image_vp8l_alpha(const uint8_t *bytes, size_t byte_count,
-			       uint32_t width, uint32_t height)
+			       uint32_t width, uint32_t height,
+			       uint8_t **alpha_out)
 {
-	if (!bytes || !byte_count || byte_count > IMAGE_MAX_BYTES)
+	if (!alpha_out || !bytes || !byte_count || byte_count > IMAGE_MAX_BYTES)
 		return STATUS_INVALID_ARGUMENT;
 	struct bit_stream stream = { .next = bytes, .left = byte_count };
 	uint32_t *pixels = NULL;
 	result_status status = decode_stream(&stream, width, height, &pixels);
+	if (status != STATUS_OK)
+		return status;
+	const size_t count = (size_t)width * height;
+	uint8_t *const alpha = FAULT_POINT(vp8l_alpha) ? NULL : malloc(count);
+	if (alpha != NULL)
+		for (size_t index = 0; index < count; ++index)
+			alpha[index] = (uint8_t)(pixels[index] >> GREEN_SHIFT);
 	free(pixels);
-	return status;
+	if (alpha == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	*alpha_out = alpha;
+	return STATUS_OK;
 }
 
 result_status image_vp8l_decode(const uint8_t *bytes, size_t byte_count,
@@ -696,9 +707,8 @@ result_status image_vp8l_decode(const uint8_t *bytes, size_t byte_count,
 				     .left = byte_count - 1u };
 	unsigned width = read_bits(&stream, DIMENSION_BITS) + 1u;
 	unsigned height = read_bits(&stream, DIMENSION_BITS) + 1u;
-	(void)read_bits(
-		&stream,
-		1); /* Alpha hint cannot change how the stream is decoded. */
+	/* As libwebp: without the header's alpha bit the channel's values are nothing */
+	const bool transparent = read_bits(&stream, 1) != 0;
 	if (read_bits(&stream, VERSION_BITS) || stream.failed)
 		return STATUS_INVALID_ARGUMENT;
 	uint32_t *pixels = NULL;
@@ -713,10 +723,15 @@ result_status image_vp8l_decode(const uint8_t *bytes, size_t byte_count,
 		return STATUS_OUT_OF_MEMORY;
 	}
 	for (size_t index = 0; index < (size_t)width * height; ++index) {
-		rgb[index * RGB_BYTES] = (uint8_t)(pixels[index] >> RED_SHIFT);
+		const uint32_t pixel = pixels[index];
+		const unsigned alpha = transparent ? pixel >> ALPHA_SHIFT :
+						     IMAGE_OPAQUE;
+		rgb[index * RGB_BYTES] =
+			image_blend((uint8_t)(pixel >> RED_SHIFT), alpha);
 		rgb[index * RGB_BYTES + 1u] =
-			(uint8_t)(pixels[index] >> GREEN_SHIFT);
-		rgb[index * RGB_BYTES + BLUE_INDEX] = (uint8_t)pixels[index];
+			image_blend((uint8_t)(pixel >> GREEN_SHIFT), alpha);
+		rgb[index * RGB_BYTES + BLUE_INDEX] =
+			image_blend((uint8_t)pixel, alpha);
 	}
 	free(pixels);
 	*image_out = (struct image_rgb){ .pixels = rgb,

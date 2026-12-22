@@ -19,10 +19,11 @@
 #include <string.h>
 #include <time.h>
 
-#include "engine/runtime/scheduler/front_end_seam.h"
+#include "engine/runtime/scheduler/scheduler_internal.h"
 #include "engine/backend/fill_records.h"
 #include "engine/program/step_records.h"
 #include "engine/runtime/step/step.h"
+#include "engine/input/image/request_images.h"
 #include "engine/runtime/step/step_images.h"
 #include "support/step_model_numbers.h"
 #include "support/engine_model_numbers.h"
@@ -34,30 +35,35 @@
 #define SHORT_OWNERS (SESSIONS - 1u)
 #define LONG_SLOT SHORT_OWNERS
 #define SWITCH_VALUES 2u
+#define ENDING_PROMPTS 2u /* prompt_ends_run: the short one and the long one */
 #define BURST_ROUNDS 4u
 #define PIPELINE_DEPTH 2u
 #define CONTEXT 8192u
 #define CHUNK_ROWS 512u
+#define CROWD 101u /* shared_crowd_run: more prompts than a flight has owners */
+#define CROWD_ROWS \
+	1024u /* and its largest chunk, which holds more of their runs than that */
 #define SLICE_ROWS STEP_FULL_GRANULE_ROWS
 #define THIN_ROWS LINEAR_MAXIMUM_ROWS
 #define CHUNK_SIZES 3u
 #define PROGRAMS (1u + 2u * CHUNK_SIZES)
 #define SEGMENTS 3u
 #define STEP_OFFSET 0u
-#define SESSION_OFFSET 12288u
-#define IMAGES_OFFSET 12416u /* with takes_images: each session's record */
+#define MOST_ROWS 2048u /* of a chunk: image_windows_run's */
+#define SESSION_OFFSET 36864u
+#define IMAGES_OFFSET 45056u /* with takes_images: each session's record */
 #define IMAGE_RECORD_BYTES 16u
-#define RESULT_OFFSET 12544u
-#define VIEWS_OFFSET 16384u
-#define STATE_OFFSET 32768u
+#define RESULT_OFFSET 49152u
+#define VIEWS_OFFSET 69632u
+#define STATE_OFFSET 126976u
 #define ROW_VALUES_OFFSET \
-	(STATE_OFFSET + (size_t)(SESSIONS * CONTEXT) * sizeof(uint32_t))
+	(STATE_OFFSET + (size_t)(CROWD * CONTEXT) * sizeof(uint32_t))
 #define LANE_AREAS /* the lane's step, sessions, result and row values, as far behind the card's */ \
-	(ROW_VALUES_OFFSET + CHUNK_ROWS * sizeof(uint32_t))
+	(ROW_VALUES_OFFSET + MOST_ROWS * sizeof(uint32_t))
 #define ARENA_BYTES (2u * LANE_AREAS)
 #define LANE_CARD TEST_HOST_MEMORY_BACKEND_LANE(0u)
 #define VIEW_BYTES (STEP_BLOCK_BYTES_VALUE + THIN_ROWS * STEP_ROW_BYTES_VALUE)
-#define VIEWS (CHUNK_ROWS / THIN_ROWS)
+#define VIEWS (MOST_ROWS / THIN_ROWS)
 #define VOCABULARY 257u
 #define END_TOKEN (VOCABULARY - 1u)
 #define LONG_PROMPT 6000u
@@ -78,6 +84,12 @@
 	50000000l /* prompts_together_run: a launch of the decoder's while the prompts are to come */
 #define AWAITED_DRAWS_MOST \
 	2u /* the step in flight as they come and the one that takes off beside their first */
+#define LATER_ROUNDS 3u /* later_prompts_run: prompts a slot */
+#define WINDOWS_OFFSET /* prompt_ends_run: the checkpoints, where the lane's part leaves the sessions' states out */ \
+	(LANE_AREAS + STATE_OFFSET)
+#define WINDOW_ROWS 128u
+#define FOLLOWER_POLLS \
+	5000u /* its wait for the step behind a prompt's end, DELAY_NS each */
 #define TEST_SHARE 50u
 #define SHARE_ROUNDS_LEAST 2u /* a chunk, as a mean over the prompt */
 #define PREFILL_MARGIN 127u
@@ -85,13 +97,33 @@
 	2u /* the prompt's slot with decoders on both sides (amid_decoders) */
 #define SECOND_LONG_SLOT \
 	1u /* concurrent_prompts_run: the other prompt, the slot right after the decoder's */
-#define NO_SLOT SESSIONS
+#define NO_SLOT CROWD
 #define KEPT_SLOT 1u /* kept_prefixes_run: the slot of its prompts */
 #define KEPT_LIMIT 4u /* and the tokens each draws */
 #define KEPT_PROMPTS 8u
 #define KEPT_PAIR 2u /* the prompts of an ordered pair, one behind the other */
+/* image_windows_run: small images, each behind a row of text, and text behind the last; a window holds the rows of
+ * IMAGE_RESIDENT of them */
+#define IMAGE_TOKEN (VOCABULARY - 2u)
+#define IMAGE_TOKENS 20u
+#define IMAGE_STRIDE (1u + IMAGE_TOKENS)
+#define IMAGE_RESIDENT MODEL_IMAGE_RESIDENT_MOST
+#define IMAGE_ROWS \
+	MOST_ROWS /* of a session's embeddings: the spans bound its window */
+#define IMAGE_WINDOW_ROWS (IMAGE_RESIDENT * IMAGE_STRIDE)
+#define IMAGE_PROMPT (IMAGE_MAX_IMAGES * IMAGE_STRIDE + 640u)
+#define IMAGE_SLOT 0u
+#define IMAGE_PROMPTS 2u /* that prompt and one of text */
+#define ENCODE_VALUE 3u /* its launch's, behind the segments' */
 /* concurrent_prompts_run: the other prompt's rows still to run when one draws (one after the other: LONG_PROMPT) */
 #define BEHIND_ROWS_MOST (2u * CHUNK_ROWS)
+#define LEAD_CHUNKS 2u /* lead_prompts_run: the lead prompt's chunks a turn */
+#define LEAD_GAIN_STEPS \
+	3u /* lead_prompts_run: the lead's first token at least so many steps sooner than in turns */
+#define LEAD_SLACK_STEPS \
+	1u /* lead_prompts_run: the other's first token at most so many steps later */
+#define SHARED_FEWER_STEPS \
+	8u /* shared_chunks_run: the prompts' steps with shared chunks, at least so many fewer than with their own */
 #define REQUIRE(condition)                                             \
 	do {                                                           \
 		if (!(condition)) {                                    \
@@ -105,6 +137,12 @@
 	0x9e3779b9u /* a row's value moved by its form's number times this (row_form) */
 
 enum operation { FRONT, TARGET, HEAD };
+enum follower { /* prompt_ends_run */
+		FOLLOWER_NONE,
+		FOLLOWER_KEPT,
+		FOLLOWER_OTHER,
+		FOLLOWERS
+};
 enum row_form { FORM_THIN, FORM_SHORT_CHUNK, FORM_LONG_CHUNK };
 struct trace {
 	struct generation_event events[EVENTS];
@@ -114,18 +152,20 @@ struct fixture {
 	struct device_card *card, *lane_card;
 	struct step_driver *driver;
 	struct inference_engine *engine;
+	struct engine_description_record
+		description; /* what made it: the engine's own copy points into the engine */
 	struct execution_program programs[PROGRAMS], lane_program;
 	struct program_card_record cards[PROGRAMS], lane_record;
 	struct kernel_launch launches[PROGRAMS][SEGMENTS];
 	struct segment_record segments[PROGRAMS][SEGMENTS];
 	struct step_view views[VIEWS];
 	const struct execution_program *pointers[PROGRAMS];
-	uint32_t short_draws[SESSIONS], during_prefill[SESSIONS];
-	uint32_t waiting_chunks[SESSIONS], most_waiting_chunks[SESSIONS];
+	uint32_t short_draws[CROWD], during_prefill[CROWD];
+	uint32_t waiting_chunks[CROWD], most_waiting_chunks[CROWD];
 	uint32_t long_slot;
 	uint32_t second_slot; /* concurrent_prompts_run's second prompt; NO_SLOT elsewhere */
-	uint32_t front_steps, drawn_steps[SESSIONS],
-		prompt_rows[SESSIONS]; /* the steps so far; each prompt's first drawing row's step (0: none) and rows */
+	uint32_t front_steps, drawn_steps[CROWD],
+		prompt_rows[CROWD]; /* the steps so far; each prompt's first drawing row's step (0: none) and rows */
 	uint32_t behind_rows; /* the other prompt's rows still to run when the first prompt draws (UINT32_MAX: none) */
 	uint32_t pending_chunks, most_chunks, largest_chunk;
 	uint32_t rounds_since_chunk, fewest_chunk_rounds;
@@ -135,8 +175,22 @@ struct fixture {
 		is_held; /* prompts_together_run: the card waits while the prompts are submitted */
 	atomic_bool is_awaiting; /* from then to the first row of theirs */
 	uint32_t awaited_draws; /* the decoder's draws meanwhile */
+	uint32_t shared_steps; /* the chunks that held rows of several prompts */
+	uint32_t most_prompts; /* and the most prompts of one */
+	uint32_t most_rows; /* the most rows of a chunk */
+	uint32_t image_rows; /* the most rows of IMAGE_SLOT's prompt in one */
+	atomic_uint encoded; /* the images encoded */
+	uint32_t ends_followed; /* prompt_ends_run: prompt ends on the card with the next step already in flight */
+	atomic_bool
+		awaits_stop; /* the first of them stays on the card until its session is stopped */
+	atomic_bool is_ending; /* and is there */
 };
-static uint32_t prompt[LONG_PROMPT];
+static uint32_t prompt[LONG_PROMPT], image_prompt[IMAGE_PROMPT];
+static const struct step_model_numbers step_numbers = {
+	.kept_granule = TEST_STEP_KEPT_GRANULE,
+	.image_token_id = IMAGE_TOKEN,
+	.limits_identity = test_step_limits_identity,
+};
 static uint32_t
 	lane_beside; /* for the next open: step_lane_attach's most_beside; 0: no lane */
 static bool
@@ -146,6 +200,25 @@ static bool
 	lone_head; /* a step of one row draws by another form of the head, as --tp_head_mma's THIN steps do */
 static uint32_t
 	decode_share; /* for the next open: prefill_decode_share, with chunks of CHUNK_DELAY_NS a launch */
+static bool
+	keeps_windows; /* for the next open: programs with a checkpoint of each session's last rows */
+static uint32_t
+	image_records; /* the sessions' records written so far: each lands every flight first */
+static uint32_t lead_chunks; /* for the next open: prefill_lead_chunks */
+static struct kernel_launch image_launch; /* an image's: it counts */
+static const struct chat_images
+	*slot_images; /* for submit: the images of IMAGE_SLOT's prompt */
+static bool shared_chunks; /* for the next open: prefill_shared_chunks */
+static enum cmp_order_code
+	sums_order; /* for the next open: the programs' CMP order */
+static bool
+	one_form; /* every program of one form, as PP5's: a row's bits its own at any row count */
+static uint32_t
+	session_count = SESSIONS,
+	chunk_rows =
+		CHUNK_ROWS; /* for the next open: its sessions and its largest chunk */
+static const uint32_t *
+	prompt_lengths; /* for submit: each slot's prompt tokens; NULL: a long or a short prompt */
 
 static bool is_long(const struct fixture *fixture, uint32_t slot)
 {
@@ -157,9 +230,75 @@ static const uint32_t amid_decoders[] = { 0u, 1u, 3u };
  * short chunk's, more a long chunk's. */
 static enum row_form row_form(const struct kernel_launch *launch)
 {
-	return launch->grid[0] <= THIN_ROWS	       ? FORM_THIN :
-	       launch->grid[0] <= STEP_WIDE_LEAST_ROWS ? FORM_SHORT_CHUNK :
-							 FORM_LONG_CHUNK;
+	return one_form || launch->grid[0] <= THIN_ROWS ? FORM_THIN :
+	       launch->grid[0] <= STEP_WIDE_LEAST_ROWS	? FORM_SHORT_CHUNK :
+							  FORM_LONG_CHUNK;
+}
+
+/* The prompts whose rows a chunk of row_count rows holds; 0 when a run of one of several does not begin and end on a
+ * kept granule (a half-written pool entry would cross it). */
+static uint32_t chunk_prompts(const unsigned char *rows, uint32_t row_count)
+{
+	uint32_t prompts = 1;
+	bool is_whole = true;
+	struct step_row_record first, last;
+	memcpy(&first, rows, sizeof(first));
+	last = first;
+	for (uint32_t row = 1; row < row_count; row++) {
+		struct step_row_record own;
+		memcpy(&own, rows + (size_t)(row * STEP_ROW_BYTES_VALUE),
+		       sizeof(own));
+		if (own.session_slot != last.session_slot) {
+			prompts++;
+			is_whole = is_whole &&
+				   ((uint32_t)own.position |
+				    ((uint32_t)last.position + 1u)) %
+						   TEST_STEP_KEPT_GRANULE ==
+					   0;
+		}
+		last = own;
+	}
+	return prompts == 1u || (is_whole &&
+				 (uint32_t)first.position %
+						 TEST_STEP_KEPT_GRANULE ==
+					 0) ?
+		       prompts :
+		       0u;
+}
+
+/* Whether a row of the step is the last of a short prompt. */
+static bool ends_short_prompt(const struct step_block *block,
+			      const unsigned char *arena)
+{
+	for (uint32_t row = 0; row < block->row_count; row++) {
+		struct step_row_record own;
+		memcpy(&own,
+		       arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE +
+			       (size_t)(row * STEP_ROW_BYTES_VALUE),
+		       sizeof(own));
+		if (own.session_slot != LONG_SLOT &&
+		    own.position == (int32_t)SHORT_PROMPT - 1)
+			return true;
+	}
+	return false;
+}
+
+/* The card holds a step until another one is in flight behind it, by the count the engine publishes; false when none
+ * comes. */
+static bool next_step_joins(struct fixture *fixture,
+			    const struct timespec *pause)
+{
+	struct engine_stats stats = { 0 };
+	bool joins = false,
+	     waits = engine_stats_tables(&stats, session_count) == STATUS_OK;
+	for (uint32_t poll = 0; poll < FOLLOWER_POLLS && waits; poll++) {
+		waits = engine_stats_counters(fixture->engine, &stats) ==
+			STATUS_OK;
+		joins = waits && stats.flights == PIPELINE_DEPTH;
+		waits = waits && !joins && nanosleep(pause, NULL) == 0;
+	}
+	engine_stats_tables_free(&stats);
+	return joins;
 }
 
 static bool model_run(const struct kernel_launch *launch, uint32_t card,
@@ -169,14 +308,23 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 	struct step_block block;
 	struct fill_record record;
 	memcpy(&record, launch->argument, sizeof(record));
+	const struct timespec held = { 0, DELAY_NS };
+	if (record.value == ENCODE_VALUE) {
+		fixture->encoded++;
+		/* the first window's last image waits for the other prompt (image_prompts_take) */
+		while (fixture->encoded == IMAGE_RESIDENT &&
+		       atomic_load(&fixture->is_held))
+			if (nanosleep(&held, NULL) != 0)
+				return false;
+		return true;
+	}
 	/* the areas of a step are its queue's, the sessions' states the card's */
 	unsigned char *const arena =
 		memory + (card == LANE_CARD ? LANE_AREAS : 0u);
 	memcpy(&block, arena + STEP_OFFSET, sizeof(block));
 	if ((card != 0 && card != LANE_CARD) || bytes != ARENA_BYTES ||
-	    block.row_count == 0 || block.row_count > CHUNK_ROWS)
+	    block.row_count == 0 || block.row_count > chunk_rows)
 		return false;
-	const struct timespec held = { 0, DELAY_NS };
 	while (atomic_load(&fixture->is_held)) {
 		fixture->is_awaiting = true;
 		if (nanosleep(&held, NULL) != 0)
@@ -193,12 +341,36 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 		return false;
 	if (record.value == TARGET)
 		return true;
+	if (keeps_windows && record.value == HEAD && card == 0 &&
+	    ends_short_prompt(&block, arena)) {
+		fixture->ends_followed += next_step_joins(fixture, &held) ? 1u :
+									    0u;
+		atomic_store(&fixture->is_ending, true);
+		while (atomic_load(&fixture->awaits_stop))
+			if (nanosleep(&held, NULL) != 0)
+				return false;
+	}
 	const struct step_result header = { block.sequence, block.row_count,
 					    0 };
 	if (record.value == HEAD)
 		memcpy(arena + RESULT_OFFSET, &header, sizeof(header));
 	bool draws_short = false;
 	fixture->front_steps += record.value == FRONT ? 1u : 0u;
+	if (record.value == FRONT && launch->grid[0] > THIN_ROWS) {
+		const uint32_t prompts = chunk_prompts(
+			arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE,
+			block.row_count);
+		if (prompts == 0)
+			return false;
+		fixture->shared_steps += prompts > 1u ? 1u : 0u;
+		fixture->most_prompts = prompts > fixture->most_prompts ?
+						prompts :
+						fixture->most_prompts;
+		fixture->most_rows = block.row_count > fixture->most_rows ?
+					     block.row_count :
+					     fixture->most_rows;
+	}
+	uint32_t image_rows = 0;
 	for (uint32_t row = 0; row < block.row_count; row++) {
 		struct step_row_record own;
 		uint32_t value = 0;
@@ -206,10 +378,14 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 		       arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE +
 			       (size_t)(row * STEP_ROW_BYTES_VALUE),
 		       sizeof(own));
-		if (own.session_slot >= SESSIONS || own.position < 0 ||
+		if (own.session_slot >= session_count || own.position < 0 ||
 		    (uint32_t)own.position >= CONTEXT)
 			return false;
 		if (record.value == FRONT) {
+			image_rows += own.session_slot == IMAGE_SLOT ? 1u : 0u;
+			fixture->image_rows = image_rows > fixture->image_rows ?
+						      image_rows :
+						      fixture->image_rows;
 			const uint64_t state =
 				STATE_OFFSET +
 				(size_t)(own.session_slot * CONTEXT) *
@@ -249,7 +425,7 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 				fixture->prompt_rows[slot]++;
 				fixture->drawn_steps[slot] =
 					draws ? fixture->front_steps : 0u;
-				if (draws && other < SESSIONS &&
+				if (draws && other < NO_SLOT &&
 				    fixture->drawn_steps[other] == 0 &&
 				    fixture->behind_rows == UINT32_MAX)
 					fixture->behind_rows =
@@ -298,7 +474,7 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 		}
 	}
 	bool active_decoder = false;
-	for (uint32_t slot = 0; slot < SESSIONS; slot++)
+	for (uint32_t slot = 0; slot < session_count; slot++)
 		active_decoder = active_decoder ||
 				 (!is_long(fixture, slot) &&
 				  fixture->short_draws[slot] != 0 &&
@@ -307,8 +483,8 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 		fixture->rounds_since_chunk++;
 	if (record.value == FRONT && launch->grid[0] > THIN_ROWS &&
 	    fixture->long_started && active_decoder) {
-		for (uint32_t slot = 0; slot < SESSIONS && !fixture->long_drawn;
-		     slot++) {
+		for (uint32_t slot = 0;
+		     slot < session_count && !fixture->long_drawn; slot++) {
 			if (is_long(fixture, slot) ||
 			    fixture->short_draws[slot] == 0 ||
 			    fixture->short_draws[slot] == SHORT_LIMIT)
@@ -338,7 +514,7 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 	return true;
 }
 
-/* An encoder that no command gives an image: its kernels and launches none, a session's record zeros. */
+/* An encoder of any image: its kernels none, an image's launch one that counts it, a session's record zeros. */
 static struct model_encoder_description
 encoder_describe(const struct model_plan *plan)
 {
@@ -352,8 +528,8 @@ encoder_describe(const struct model_plan *plan)
 		.quantum = 1u,
 		.context_token_limit = CONTEXT,
 		.session_capacity = SESSIONS,
-		.embedding_rows = 1u,
-		.resident_most = 1u
+		.embedding_rows = IMAGE_ROWS,
+		.resident_most = IMAGE_RESIDENT
 	};
 }
 
@@ -377,13 +553,36 @@ static const struct kernel_launch *
 encoder_launches(const struct model_encoder *encoder)
 {
 	(void)encoder;
-	return NULL;
+	return &image_launch;
+}
+
+static bool encoder_image_admitted(const struct image_plan *image)
+{
+	return image->token_count == IMAGE_TOKENS;
+}
+
+MUST_CHECK static result_status
+encoder_image_prepare(struct model_encoder *encoder,
+		      const struct model_plan *plan,
+		      const struct image_plan *image, uint32_t slot,
+		      uint32_t embedding_row, uint32_t *launch_count_out)
+{
+	(void)encoder;
+	(void)plan;
+	*launch_count_out = 1u;
+	return slot == IMAGE_SLOT && embedding_row + image->token_count <=
+					     IMAGE_ROWS ?
+		       STATUS_OK :
+		       STATUS_INVALID_ARGUMENT;
 }
 
 static void encoder_session_write(const struct model_image_session *session,
 				  unsigned char *bytes)
 {
-	REQUIRE(session->image_count == 0 && bytes != NULL);
+	REQUIRE(session->image_count <=
+			(slot_images != NULL ? IMAGE_RESIDENT : 0u) &&
+		bytes != NULL);
+	image_records++;
 }
 
 static const struct model_encoder_operations no_tower = {
@@ -391,6 +590,8 @@ static const struct model_encoder_operations no_tower = {
 	.create = encoder_create,
 	.destroy = encoder_destroy,
 	.launches = encoder_launches,
+	.image_admitted = encoder_image_admitted,
+	.image_prepare = encoder_image_prepare,
 	.session_write = encoder_session_write
 };
 
@@ -413,8 +614,7 @@ static void open_lane(struct fixture *fixture, uint32_t depth)
 	const struct execution_program *const program = &fixture->lane_program;
 	REQUIRE(step_driver_create(&test_host_memory_backend,
 				   &fixture->lane_card, &program, 1u, NULL,
-				   &test_step_model_numbers, WAIT_NS,
-				   &lane) == STATUS_OK);
+				   &step_numbers, WAIT_NS, &lane) == STATUS_OK);
 	/* refused: a lane without a pipeline, no step beside, a driver as its own lane */
 	REQUIRE(step_lane_attach(fixture->driver, lane, lane_beside) ==
 		STATUS_INVALID_ARGUMENT);
@@ -453,16 +653,38 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 	REQUIRE(test_host_memory_backend_set_stand_in(
 			KERNEL_FILE_FILL, KERNEL_FILL_WORDS, model_run,
 			fixture) == STATUS_OK);
+	const struct fill_record encodes = { .value = ENCODE_VALUE };
+	prepare_launch_fill(&image_launch, kernel, 1, 1, 1, 0, &encodes,
+			    sizeof(encodes));
 	for (uint32_t view = 0; view < VIEWS; view++)
 		fixture->views[view] =
 			(struct step_view){ VIEWS_OFFSET + view * VIEW_BYTES,
 					    view * THIN_ROWS, THIN_ROWS };
 	const struct program_limits limits = { .context_token_limit = CONTEXT,
-					       .row_capacity = CHUNK_ROWS,
-					       .session_capacity = SESSIONS,
-					       .state_width = STATE_WIDTH_16 };
-	static const uint32_t sizes[CHUNK_SIZES] = { CHUNK_ROWS, SLICE_ROWS,
-						     STEP_WIDE_LEAST_ROWS };
+					       .row_capacity = chunk_rows,
+					       .session_capacity =
+						       session_count,
+					       .state_width = STATE_WIDTH_16,
+					       .cmp_order = sums_order };
+	const uint32_t sizes[CHUNK_SIZES] = {
+		chunk_rows, chunk_rows < SLICE_ROWS ? chunk_rows : SLICE_ROWS,
+		STEP_WIDE_LEAST_ROWS
+	};
+	static const struct session_range states = { STATE_OFFSET,
+						     CONTEXT * sizeof(uint32_t),
+						     CONTEXT,
+						     sizeof(uint32_t),
+						     1,
+						     0,
+						     0 };
+	static const struct window_checkpoint windows = {
+		.ring_offset = STATE_OFFSET,
+		.checkpoint_offset = WINDOWS_OFFSET,
+		.ring_session_stride = CONTEXT * sizeof(uint32_t),
+		.ring_rows = CONTEXT,
+		.row_bytes = sizeof(uint32_t),
+		.window_rows = WINDOW_ROWS
+	};
 	for (uint32_t index = 0; index < PROGRAMS; index++) {
 		const enum program_kind kind =
 			index == 0 ? batch ? PROGRAM_BATCH : PROGRAM_THIN :
@@ -513,31 +735,38 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			.kind = kind,
 			.front_segment_count = 1,
 			.cone_rows = 1,
-			.draft_segment_first = segments
+			.draft_segment_first = segments,
+			.session_ranges = keeps_windows ? &states : NULL,
+			.session_range_count = keeps_windows ? 1u : 0u,
+			.checkpoints = keeps_windows ? &windows : NULL,
+			.checkpoint_count = keeps_windows ? 1u : 0u
 		};
 		fixture->pointers[index] = &fixture->programs[index];
 	}
 	REQUIRE(step_driver_create(&test_host_memory_backend, &fixture->card,
 				   fixture->pointers, PROGRAMS, NULL,
-				   &test_step_model_numbers, WAIT_NS,
+				   &step_numbers, WAIT_NS,
 				   &fixture->driver) == STATUS_OK);
 	if (takes_images)
 		REQUIRE(step_images_attach(fixture->driver, &no_tower,
 					   (const struct model_plan *)fixture,
 					   ARITHMETIC_CLASS_SM_80) ==
-			STATUS_OK);
+				STATUS_OK &&
+			step_image_programs_attach(fixture->driver,
+						   fixture->pointers,
+						   PROGRAMS) == STATUS_OK);
 	if (depth > 1u)
 		REQUIRE(step_pipeline_start(fixture->driver, depth) ==
 			STATUS_OK);
 	if (lane_beside != 0 && depth > 1u) /* a lane needs a pipeline */
 		open_lane(fixture, depth);
-	const struct engine_description_record description = {
-		.session_slot_count = SESSIONS,
+	fixture->description = (struct engine_description_record){
+		.session_slot_count = session_count,
 		.context_token_limit = CONTEXT,
 		.vocabulary_size = VOCABULARY,
 		.end_token_id = END_TOKEN,
 		.front_steps = 1,
-		.wide_rows = CHUNK_ROWS,
+		.wide_rows = chunk_rows,
 		.chunks_in_flight = 1,
 		.prefill_margin = PREFILL_MARGIN,
 		.prefill_first = first,
@@ -547,9 +776,11 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.prefill_decode_rounds = rounds,
 		.prefill_decode_waiters = waiters,
 		.prefill_decode_share = decode_share,
-		.prefix_thin_qualified = 1
+		.prefix_thin_qualified = 1,
+		.prefill_lead_chunks = lead_chunks,
+		.prefill_shared_chunks = shared_chunks ? 1u : 0u
 	};
-	REQUIRE(engine_create(fixture->driver, &description,
+	REQUIRE(engine_create(fixture->driver, &fixture->description,
 			      &test_engine_model_numbers, THIN_ROWS,
 			      &fixture->engine) == STATUS_OK);
 }
@@ -564,19 +795,32 @@ static void close_fixture(struct fixture *fixture)
 	test_host_memory_backend.card_close(fixture->card, WAIT_NS);
 }
 
-static void submit(struct fixture *fixture, uint32_t slot)
+static void submit_rows(struct fixture *fixture, uint32_t slot,
+			const uint32_t *tokens, uint32_t kept, uint32_t count,
+			uint32_t limit)
 {
 	const struct generation_command_record command = {
-		.new_token_ids = prompt,
+		.new_token_ids = tokens + kept,
 		.session_slot = slot,
-		.new_token_count = is_long(fixture, slot) ? LONG_PROMPT :
-							    SHORT_PROMPT,
-		.generated_token_limit = is_long(fixture, slot) ? LONG_LIMIT :
-								  SHORT_LIMIT,
+		.kept_token_count = kept,
+		.new_token_count = count - kept,
+		.generated_token_limit = limit,
 		.sampler_top_p = 1.0f,
-		.request_tag = slot + 1u
+		.request_tag = slot + 1u,
+		.images = slot == IMAGE_SLOT ? slot_images : NULL
 	};
 	REQUIRE(engine_submit(fixture->engine, &command) == STATUS_OK);
+}
+
+static void submit(struct fixture *fixture, uint32_t slot)
+{
+	const bool reads_long = prompt_lengths != NULL ||
+				is_long(fixture, slot);
+	submit_rows(fixture, slot, prompt, 0,
+		    prompt_lengths != NULL ? prompt_lengths[slot] :
+		    reads_long		   ? LONG_PROMPT :
+					     SHORT_PROMPT,
+		    reads_long ? LONG_LIMIT : SHORT_LIMIT);
 }
 
 static bool take(struct fixture *fixture, struct trace traces[SESSIONS])
@@ -594,7 +838,7 @@ static bool take(struct fixture *fixture, struct trace traces[SESSIONS])
 		if (!available)
 			continue;
 		REQUIRE(event.request_tag >= 1u &&
-			event.request_tag <= SESSIONS &&
+			event.request_tag <= session_count &&
 			event.status == STATUS_OK);
 		struct trace *const trace = &traces[event.request_tag - 1u];
 		REQUIRE(trace->count < EVENTS);
@@ -788,6 +1032,186 @@ static void concurrent_prompts_run(uint32_t depth, uint32_t order, uint32_t cap,
 	       fixture.front_steps, fixture.behind_rows);
 	REQUIRE(first != 0 && second != 0 &&
 		fixture.behind_rows <= BEHIND_ROWS_MOST);
+}
+
+/* --prefill_lead_chunks: two long prompts submitted together at PIPELINE_DEPTH, in turns (1) and with LEAD_CHUNKS:
+ * both keep their solo bits; with the lead the first prompt draws at least LEAD_GAIN_STEPS steps sooner and the other
+ * at most LEAD_SLACK_STEPS later (the lead's last steps run beside the other's chunks: nobody waits for a whole
+ * prompt). */
+static void lead_prompts_run(void)
+{
+	const uint32_t slots[] = { SECOND_LONG_SLOT, LONG_SLOT };
+	struct fixture fixture;
+	struct trace solo[SESSIONS] = { 0 };
+	for (uint32_t owner = 0; owner < SWITCH_VALUES; owner++) {
+		open_fixture(&fixture, false, 0, 0, 0, 1, 1, 0, false);
+		fixture.second_slot = SECOND_LONG_SLOT;
+		submit(&fixture, slots[owner]);
+		while (!take(&fixture, solo)) {
+		}
+		close_fixture(&fixture);
+	}
+	uint32_t first[SWITCH_VALUES], second[SWITCH_VALUES];
+	for (uint32_t led = 0; led < SWITCH_VALUES; led++) {
+		struct trace traces[SESSIONS] = { 0 };
+		lead_chunks = led != 0 ? LEAD_CHUNKS : 1u;
+		open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0,
+			     true);
+		lead_chunks = 0;
+		fixture.second_slot = SECOND_LONG_SLOT;
+		for (uint32_t owner = 0; owner < SWITCH_VALUES; owner++)
+			submit(&fixture, slots[owner]);
+		uint32_t finals = 0;
+		while (finals < SWITCH_VALUES)
+			finals += take(&fixture, traces) ? 1u : 0u;
+		close_fixture(&fixture);
+		for (uint32_t owner = 0; owner < SWITCH_VALUES; owner++) {
+			const uint32_t slot = slots[owner];
+			REQUIRE(solo[slot].count == traces[slot].count &&
+				memcmp(solo[slot].events, traces[slot].events,
+				       solo[slot].count *
+					       sizeof(solo[slot].events[0])) ==
+					0);
+		}
+		const uint32_t one = fixture.drawn_steps[SECOND_LONG_SLOT],
+			       other = fixture.drawn_steps[LONG_SLOT];
+		first[led] = one < other ? one : other;
+		second[led] = one < other ? other : one;
+		printf("lead prompts lead_chunks=%u: drawn at steps %u/%u of %u\n",
+		       led != 0 ? LEAD_CHUNKS : 1u, first[led], second[led],
+		       fixture.front_steps);
+	}
+	REQUIRE(first[0] != 0 && first[1] != 0 &&
+		first[1] + LEAD_GAIN_STEPS <= first[0] &&
+		second[1] <= second[0] + LEAD_SLACK_STEPS);
+}
+
+/* --prefill_shared_chunks: prompts of five lengths, below the least chunk to several of the largest, submitted while
+ * the card waits: each with its solo bits, in chunks of several prompts' whole granules, in fewer steps than with
+ * chunks of their own; and a prompt alone the same bits too. */
+static void shared_chunks_run(void)
+{
+	static const uint32_t lengths[SESSIONS] = { 499u, 61u, 1000u, 2101u,
+						    LONG_PROMPT };
+	struct fixture fixture;
+	struct trace solo[SWITCH_VALUES][SESSIONS] = { 0 };
+	one_form = true;
+	prompt_lengths = lengths;
+	for (uint32_t shares = 0; shares < SWITCH_VALUES; shares++)
+		for (uint32_t slot = 0; slot < SESSIONS; slot++) {
+			shared_chunks = shares != 0;
+			open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH,
+				     1u, 0, true);
+			submit(&fixture, slot);
+			while (!take(&fixture, solo[shares])) {
+			}
+			close_fixture(&fixture);
+			REQUIRE(solo[0][slot].count ==
+					solo[shares][slot].count &&
+				memcmp(solo[0][slot].events,
+				       solo[shares][slot].events,
+				       solo[0][slot].count *
+					       sizeof(solo[0][slot].events[0])) ==
+					0);
+		}
+	uint32_t steps[SWITCH_VALUES];
+	for (uint32_t shares = 0; shares < SWITCH_VALUES; shares++) {
+		struct trace traces[SESSIONS] = { 0 };
+		shared_chunks = shares != 0;
+		open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0,
+			     true);
+		atomic_store(&fixture.is_held, true);
+		for (uint32_t slot = 0; slot < SESSIONS; slot++)
+			submit(&fixture, slot);
+		atomic_store(&fixture.is_held, false);
+		uint32_t finals = 0;
+		while (finals < SESSIONS)
+			finals += take(&fixture, traces) ? 1u : 0u;
+		close_fixture(&fixture);
+		for (uint32_t slot = 0; slot < SESSIONS; slot++)
+			REQUIRE(solo[0][slot].count == traces[slot].count &&
+				memcmp(solo[0][slot].events,
+				       traces[slot].events,
+				       solo[0][slot].count *
+					       sizeof(solo[0][slot].events[0])) ==
+					0);
+		steps[shares] = fixture.front_steps;
+		printf("shared chunks=%u: %u steps, %u chunks of several prompts\n",
+		       shares, fixture.front_steps, fixture.shared_steps);
+		REQUIRE((fixture.shared_steps != 0) == (shares != 0));
+	}
+	REQUIRE(steps[1] + SHARED_FEWER_STEPS <= steps[0]);
+	shared_chunks = false;
+	one_form = false;
+	prompt_lengths = NULL;
+}
+
+/* prefill_shared_chunks with programs of the relaxed CMP order, whose sums follow a step's rows: refused; the same
+ * driver takes the same description without it. */
+static void shared_order_refused(void)
+{
+	struct fixture fixture;
+	sums_order = CMP_ORDER_RELAXED;
+	open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0, true);
+	engine_destroy(fixture.engine);
+	fixture.engine = NULL;
+	fixture.description.prefill_shared_chunks = 1u;
+	REQUIRE(engine_create(fixture.driver, &fixture.description,
+			      &test_engine_model_numbers, THIN_ROWS,
+			      &fixture.engine) == STATUS_INVALID_ARGUMENT);
+	fixture.description.prefill_shared_chunks = 0;
+	REQUIRE(engine_create(fixture.driver, &fixture.description,
+			      &test_engine_model_numbers, THIN_ROWS,
+			      &fixture.engine) == STATUS_OK);
+	close_fixture(&fixture);
+	sums_order = CMP_ORDER_REFERENCE;
+}
+
+/* prefill_shared_chunks: a crowd of short prompts beside a long one. A chunk of CROWD_ROWS would hold the runs of more
+ * prompts than a flight has owners: it holds at most so many, and every prompt draws what it draws without shared
+ * chunks. */
+static void shared_crowd_run(void)
+{
+	static struct trace traces[SWITCH_VALUES][CROWD];
+	static uint32_t lengths[CROWD];
+	for (uint32_t slot = 0; slot < CROWD;
+	     slot++) /* a run of one granule, or of two */
+		lengths[slot] = (1u + (slot & 1u)) * TEST_STEP_KEPT_GRANULE + 1u;
+	lengths[CROWD - 1u] = LONG_PROMPT;
+	memset(traces, 0, sizeof(traces));
+	one_form = true;
+	prompt_lengths = lengths;
+	session_count = CROWD;
+	chunk_rows = CROWD_ROWS;
+	for (uint32_t shares = 0; shares < SWITCH_VALUES; shares++) {
+		struct fixture fixture;
+		shared_chunks = shares != 0;
+		open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0,
+			     true);
+		atomic_store(&fixture.is_held, true);
+		for (uint32_t slot = 0; slot < CROWD; slot++)
+			submit(&fixture, slot);
+		atomic_store(&fixture.is_held, false);
+		uint32_t finals = 0;
+		while (finals < CROWD)
+			finals += take(&fixture, traces[shares]) ? 1u : 0u;
+		close_fixture(&fixture);
+		printf("a crowd, shared chunks=%u: %u steps, at most %u prompts a chunk\n",
+		       shares, fixture.front_steps, fixture.most_prompts);
+		REQUIRE(shares == 0 ||
+			(fixture.most_prompts > 1u &&
+			 fixture.most_prompts <= FLIGHT_MOST_OWNERS));
+	}
+	for (uint32_t slot = 0; slot < CROWD; slot++)
+		REQUIRE(traces[0][slot].count == traces[1][slot].count &&
+			memcmp(traces[0][slot].events, traces[1][slot].events,
+			       traces[0][slot].count *
+				       sizeof(traces[0][slot].events[0])) == 0);
+	shared_chunks = false;
+	one_form = false;
+	prompt_lengths = NULL;
+	session_count = SESSIONS;
+	chunk_rows = CHUNK_ROWS;
 }
 
 /* mixed_run with a lane at PIPELINE_DEPTH, and what its card saw. The decoders start from the highest slot down, so
@@ -1011,6 +1435,217 @@ static void kept_prefixes_run(bool batch, uint32_t depth, uint32_t reuse_tokens)
 	REQUIRE(reuse_tokens != 0 || parted != 0);
 }
 
+/* Prompts without images on a driver with an image encoder: the first one of all writes every slot's record (none), so
+ * no later one, on whichever slot, lands the pipeline before it starts. */
+static void later_prompts_run(void)
+{
+	struct fixture fixture;
+	takes_images = true;
+	image_records = 0;
+	open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0, true);
+	struct trace first[SESSIONS] = { 0 };
+	submit(&fixture, 0);
+	while (!take(&fixture, first)) {
+	}
+	for (uint32_t round = 0; round < LATER_ROUNDS; round++) {
+		struct trace traces[SESSIONS] = { 0 };
+		for (uint32_t slot = 0; slot < SESSIONS; slot++)
+			submit(&fixture, slot);
+		uint32_t finals = 0;
+		while (finals < SESSIONS)
+			finals += take(&fixture, traces) ? 1u : 0u;
+	}
+	close_fixture(&fixture);
+	takes_images = false;
+	printf("prompts without images: %u records written for %u prompts of %u slots\n",
+	       image_records, 1u + LATER_ROUNDS * SESSIONS, SESSIONS);
+	REQUIRE(image_records == SESSIONS);
+}
+
+static bool same_events(const struct trace *own, const struct trace *other)
+{
+	return own->count == other->count &&
+	       memcmp(own->events, other->events,
+		      own->count * sizeof(own->events[0])) == 0;
+}
+
+/* A trace without events has none but tokens yet. */
+static uint32_t last_kind(const struct trace *trace)
+{
+	return trace->count == 0 ? (uint32_t)GENERATION_EVENT_TOKEN :
+				   trace->events[trace->count - 1u].event_kind;
+}
+
+/* The checkpoint of slot 0: the rows before its boundary as the ring holds them. */
+static bool window_is_kept(const struct fixture *fixture, uint32_t boundary)
+{
+	const unsigned char *const arena =
+		test_host_memory_backend_arena_of(fixture->card);
+	return boundary != 0 && boundary < SHORT_PROMPT &&
+	       memcmp(arena + WINDOWS_OFFSET, arena + STATE_OFFSET,
+		      boundary * sizeof(uint32_t)) == 0;
+}
+
+/* A short prompt that ends while a long one is read, on a driver that keeps each prompt's window: the long prompt's
+ * next step is in flight before the short one's end has landed, and the window holds the rows before its boundary.
+ * With a follower the session is stopped while that last step is still on the card, and the next prompt takes the slot
+ * as soon as the engine gives it back: the stopped one again behind its kept rows, or another one from the start. */
+static void prompt_ends_run(const struct trace solo[SESSIONS],
+			    enum follower follower)
+{
+	struct fixture fixture;
+	struct trace other = { 0 }, traces[SESSIONS] = { 0 };
+	const uint32_t *const follows =
+		prompt + (follower == FOLLOWER_OTHER ? 1u : 0u);
+	if (follower == FOLLOWER_OTHER) {
+		open_fixture(&fixture, false, 0, 0, 0, 1u, 1u, 0, false);
+		submit_rows(&fixture, 0, follows, 0, SHORT_PROMPT, SHORT_LIMIT);
+		while (!take(&fixture, traces)) {
+		}
+		other = traces[0];
+		traces[0] = (struct trace){ 0 };
+		close_fixture(&fixture);
+	}
+	keeps_windows = true;
+	open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0, true);
+	atomic_store(&fixture.awaits_stop, follower != FOLLOWER_NONE);
+	atomic_store(&fixture.is_held, true);
+	submit(&fixture, LONG_SLOT);
+	const struct timespec pause = { 0, DELAY_NS };
+	while (!atomic_load(&fixture.is_awaiting))
+		REQUIRE(nanosleep(&pause, NULL) == 0);
+	submit(&fixture, 0);
+	atomic_store(&fixture.is_held, false);
+	uint32_t finals = 0;
+	if (follower != FOLLOWER_NONE) {
+		while (!atomic_load(&fixture.is_ending))
+			REQUIRE(nanosleep(&pause, NULL) == 0);
+		REQUIRE(engine_cancel(fixture.engine, 0) == STATUS_OK);
+		atomic_store(&fixture.awaits_stop, false);
+		/* the token that step drew, then the stop */
+		while (last_kind(&traces[0]) == GENERATION_EVENT_TOKEN)
+			finals += take(&fixture, traces) ? 1u : 0u;
+		REQUIRE(last_kind(&traces[0]) == GENERATION_EVENT_CANCELLED);
+		const uint32_t kept = fixture.engine->slots[0].checkpoint_count;
+		REQUIRE(window_is_kept(&fixture, kept));
+		traces[0] = (struct trace){ 0 };
+		submit_rows(&fixture, 0, follows,
+			    follower == FOLLOWER_KEPT ? kept : 0u, SHORT_PROMPT,
+			    SHORT_LIMIT);
+		finals--;
+	}
+	while (finals < ENDING_PROMPTS)
+		finals += take(&fixture, traces) ? 1u : 0u;
+	const uint32_t boundary = fixture.engine->slots[0].checkpoint_count;
+	const bool is_kept = window_is_kept(&fixture, boundary);
+	close_fixture(&fixture);
+	keeps_windows = false;
+	printf("a prompt's end amid another, follower %u: %u with a next step in flight, a window of %u rows\n",
+	       (unsigned int)follower, fixture.ends_followed, boundary);
+	REQUIRE(fixture.ends_followed != 0 && is_kept);
+	REQUIRE(same_events(follower == FOLLOWER_OTHER ? &other : &solo[0],
+			    &traces[0]) &&
+		same_events(&solo[LONG_SLOT], &traces[LONG_SLOT]));
+}
+
+/* Prompts taken together from slot first on: IMAGE_SLOT's prompt with its images, the next one's of text, which comes
+ * as the last image of the first window is encoded: a chunk of its own goes between two images, and it would end before
+ * the first step of the other's. */
+static void image_prompts_take(struct fixture *fixture, uint32_t first,
+			       uint32_t count, struct trace traces[SESSIONS])
+{
+	atomic_store(&fixture->is_held, true);
+	const struct timespec pause = { 0, DELAY_NS };
+	for (uint32_t slot = first; slot < first + count; slot++) {
+		submit_rows(fixture, slot,
+			    slot == IMAGE_SLOT ? image_prompt : prompt, 0,
+			    slot == IMAGE_SLOT ? IMAGE_PROMPT : LONG_PROMPT,
+			    LONG_LIMIT);
+		while (slot == IMAGE_SLOT &&
+		       atomic_load(&fixture->encoded) < IMAGE_RESIDENT)
+			REQUIRE(nanosleep(&pause, NULL) == 0);
+	}
+	atomic_store(&fixture->is_held, false);
+	for (uint32_t finals = 0; finals < count;)
+		finals += take(fixture, traces) ? 1u : 0u;
+}
+
+/* Images so small that a session's most resident ones hold fewer rows than a chunk (--image_tokens=64): the prompt
+ * with IMAGE_MAX_IMAGES of them, alone and beside a prompt of text, with its own chunks and with shared ones, of 1,024
+ * and of 2,048 rows, draws what it draws in steps of CHUNK_ROWS, which every window covers. Its steps end at its
+ * window; the other prompt's rows fill a shared chunk past that. */
+static void image_windows_run(void)
+{
+	static struct chat_images images;
+	static uint8_t bytes[1];
+	static uint16_t patches[IMAGE_RECORD_BYTES / sizeof(uint16_t)];
+	static struct trace solo[SESSIONS], traces[SESSIONS];
+	static const uint32_t sizes[] = { CROWD_ROWS, MOST_ROWS };
+	for (uint32_t row = 0; row < IMAGE_PROMPT; row++)
+		image_prompt[row] = row < IMAGE_MAX_IMAGES * IMAGE_STRIDE &&
+						    row % IMAGE_STRIDE != 0 ?
+					    IMAGE_TOKEN :
+					    row % IMAGE_TOKEN;
+	images.count = IMAGE_MAX_IMAGES;
+	for (uint32_t index = 0; index < IMAGE_MAX_IMAGES; index++)
+		images.images[index] = (struct chat_image_input){
+			.bytes = bytes,
+			.patches = patches,
+			.byte_count = sizeof(bytes),
+			.plan = { .width = 1u,
+				  .height = 1u,
+				  .vit_width = 1u,
+				  .vit_height = 1u,
+				  .token_count = IMAGE_TOKENS,
+				  .patch_elements = IMAGE_RECORD_BYTES /
+						    sizeof(uint16_t) },
+			.token_begin = index * IMAGE_STRIDE + 1u
+		};
+	struct fixture fixture;
+	one_form = true;
+	takes_images = true;
+	slot_images = &images;
+	chunk_rows = CHUNK_ROWS;
+	for (uint32_t slot = 0; slot < IMAGE_PROMPTS; slot++) {
+		open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0,
+			     true);
+		image_prompts_take(&fixture, slot, 1u, solo);
+		close_fixture(&fixture);
+		REQUIRE(fixture.most_rows == CHUNK_ROWS &&
+			fixture.encoded ==
+				(slot == IMAGE_SLOT ? IMAGE_MAX_IMAGES : 0u));
+	}
+	const uint32_t size_count = sizeof(sizes) / sizeof(sizes[0]);
+	for (uint32_t run = 0; run < IMAGE_PROMPTS * SWITCH_VALUES * size_count;
+	     run++) {
+		const uint32_t prompts = 1u + run % IMAGE_PROMPTS;
+		shared_chunks = run / IMAGE_PROMPTS % SWITCH_VALUES != 0;
+		chunk_rows = sizes[run / (IMAGE_PROMPTS * SWITCH_VALUES)];
+		memset(traces, 0, sizeof(traces));
+		open_fixture(&fixture, false, 0, 0, 0, PIPELINE_DEPTH, 1u, 0,
+			     true);
+		image_prompts_take(&fixture, IMAGE_SLOT, prompts, traces);
+		close_fixture(&fixture);
+		printf("%u small images, chunks of %u rows, shared=%u, %u prompts:"
+		       " at most %u of its rows in a chunk of %u\n",
+		       IMAGE_MAX_IMAGES, chunk_rows, shared_chunks ? 1u : 0u,
+		       prompts, fixture.image_rows, fixture.most_rows);
+		for (uint32_t slot = 0; slot < prompts; slot++)
+			REQUIRE(same_events(&solo[slot], &traces[slot]));
+		const bool is_shared = shared_chunks && prompts > 1u;
+		REQUIRE(fixture.encoded == IMAGE_MAX_IMAGES &&
+			fixture.image_rows <= IMAGE_WINDOW_ROWS);
+		REQUIRE((fixture.shared_steps != 0) == is_shared &&
+			(fixture.image_rows > SLICE_ROWS) == is_shared);
+		REQUIRE(prompts == 1u || fixture.most_rows == chunk_rows);
+	}
+	one_form = false;
+	takes_images = false;
+	shared_chunks = false;
+	slot_images = NULL;
+	chunk_rows = CHUNK_ROWS;
+}
+
 int main(void)
 {
 	for (uint32_t row = 0; row < LONG_PROMPT; row++)
@@ -1120,8 +1755,17 @@ int main(void)
 					chunked != 0);
 			}
 		}
+	lead_prompts_run();
+	shared_chunks_run();
+	shared_order_refused();
+	image_windows_run();
+	shared_crowd_run();
 	lane_runs(solo);
 	prompts_together_run(solo);
+	later_prompts_run();
+	for (enum follower follower = FOLLOWER_NONE; follower < FOLLOWERS;
+	     follower++)
+		prompt_ends_run(solo, follower);
 	share_runs(solo);
 	for (uint32_t batch = 0; batch < SWITCH_VALUES; batch++)
 		for (uint32_t depth = 1;

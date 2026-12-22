@@ -766,7 +766,10 @@ def ladder_note(split):
             "of the context, it runs again with the first rung whose keys it does not give and whose trial plan "
             "holds them, the rung's words as the user's (cli_fit.c fit_rung_held); at --session_slots=max a "
             "concurrency=balanced serve whose thin steps hold no session takes BATCH instead where its fit oracles "
-            "hold more sessions than the rung, at least 2 (cli_fit.c batch_oracle_over_rung). " + text[:1].upper() +
+            "hold more sessions than the rung, at least 2 (cli_fit.c batch_oracle_over_rung). From the split's "
+            "rung_over_context on, thin steps that hold sessions at --session_slots=max run again too where that rung "
+            "holds more of them than they do and than the BATCH concurrency=balanced takes next (cli_fit.c "
+            "rung_to_beat, fit_rung_over). " + text[:1].upper() +
             text[1:] + "."]
 
 

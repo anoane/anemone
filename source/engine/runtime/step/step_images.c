@@ -285,7 +285,29 @@ result_status step_images_begin(struct step_driver *driver, uint32_t slot,
 			.token_begin = inputs->images[index].token_begin,
 			.token_count = inputs->images[index].plan.token_count
 		};
-	return record_written(driver, slot);
+	result_status status = record_written(driver, slot);
+	/* and none into every record not written yet: no slot's first request without images has one to write */
+	for (uint32_t other = 0;
+	     other < images->slot_count && status == STATUS_OK; other++)
+		if (!images->slots[other].record_current &&
+		    images->slots[other].inputs == NULL &&
+		    images->owner != other)
+			status = record_written(driver, other);
+	return status;
+}
+
+bool step_images_none(struct step_driver *driver, uint32_t slot)
+{
+	struct step_images *const images = driver->images;
+	if (images == NULL)
+		return true;
+	if (driver->failure != STATUS_OK || slot >= images->slot_count ||
+	    images->owner == slot || !images->slots[slot].record_current ||
+	    images->slots[slot].first_resident !=
+		    images->slots[slot].next_image)
+		return false;
+	images->slots[slot] = (struct image_slot){ .record_current = true };
+	return true;
 }
 
 /* Prepare one image into shared scratch, its rows from embedding_row of this slot's own output. */
@@ -464,18 +486,24 @@ result_status step_images_advance(struct step_driver *driver, uint32_t slot,
 	return status;
 }
 
-bool step_images_short(const struct step_driver *driver, uint32_t slot,
-		       uint32_t next, uint32_t rows)
+uint32_t step_images_end(const struct step_driver *driver, uint32_t slot)
 {
 	if (driver == NULL || driver->images == NULL ||
 	    slot >= driver->images->slot_count) {
-		return false;
+		return UINT32_MAX;
 	}
 	const struct image_slot *const session = &driver->images->slots[slot];
 	return session->inputs != NULL &&
-	       session->next_image < session->image_count &&
-	       (session->spans[session->next_image].token_begin < next ||
-		session->spans[session->next_image].token_begin - next < rows);
+			       session->next_image < session->image_count ?
+		       session->spans[session->next_image].token_begin :
+		       UINT32_MAX;
+}
+
+bool step_images_short(const struct step_driver *driver, uint32_t slot,
+		       uint32_t next, uint32_t rows)
+{
+	const uint32_t end = step_images_end(driver, slot);
+	return end != UINT32_MAX && (end < next || end - next < rows);
 }
 
 void step_images_cancel(struct step_driver *driver, uint32_t slot)

@@ -20,6 +20,7 @@
 #include "engine/program/numerics.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "engine/topology/gpu_splits.h"
+#include "ds41f_tp_layer_scales.h"
 #include "ds41f_tp_model.h"
 #include "ds41f_tp_peer.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
@@ -158,6 +159,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.router_gather_rows = ds41f_tp_router_gather_rows,
 		.tcp_two_blocks = exl3 && ds41f_exl3_tcp_two_blocks != 0,
 		.tcp_row_sums = exl3 && ds41f_fitq_prefill_row_sums != 0,
+		.tcp_form = exl3 ? ds41f_fitq_prefill_form : 0u,
 		.tc_form = exl3 ? ds41f_exl3_tc_form : EXL3_TC_FORM_F16,
 		.fitq_k_order = exl3 ? ds41f_fitq_k_order(values) :
 				       EXL3_TC_FRAGMENT_ORDER,
@@ -260,9 +262,18 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 	}
 	for (uint32_t card = 0; card < request->card_count; card++)
 		description.cards[card] = request->descriptions[card];
+	result_status status = STATUS_OK;
+	if (ds41f_fitq_layer_input_scales != 0 && description.exl3_tc_moe &&
+	    !description.exact_output_shards)
+		status = ds41f_tp_layer_scales_of(request->pack,
+						  request->storage,
+						  request->reader,
+						  &description.layer_scales);
 	struct ds41f_tp2_model *model = NULL;
-	result_status status =
-		ds41f_tp2_model_create(request->pack, &description, &model);
+	status = status != STATUS_OK ?
+			 status :
+			 ds41f_tp2_model_create(request->pack, &description,
+						&model);
 	if (status == STATUS_OK && exl3 && ds41f_tp_images != 0)
 		status = images_planned(request, &description, &model);
 	if (status != STATUS_OK)
@@ -406,9 +417,22 @@ ds41f_tensor_load(struct ds41f_tp2_model *model,
 		(void)fprintf(
 			request->out,
 			"TP FITQ shared operand rows: %" PRIu32 " of %" PRIu32
-			" FITQ layers (their routed gate and up suh all equal; the others per pair)\n",
+			" FITQ layers (their routed gate and up suh all equal; the others per pair), %" PRIu32
+			" with one suh a card\n",
 			model->fitq_shared_suh_layers,
-			model->fitq_layers_compared);
+			model->fitq_layers_compared,
+			model->fitq_one_suh_layers);
+	/* --fitq_prefill_form=1: the layers whose prefill TC MoE takes INT8 operands (ds41f_program_experts.c) */
+	if (status == STATUS_OK &&
+	    model->description.tcp_form == EXL3_TC_FORM_I8X2)
+		(void)fprintf(request->out,
+			      "TP FITQ prefill operands: I8X2 on %" PRIu32
+			      " layers, in calls of 65 to %u rows\n",
+			      model->description.fitq_k_order ==
+					      EXL3_TC_LANE_STREAM ?
+				      model->fitq_shared_suh_layers :
+				      0u,
+			      EXL3_TCP_CHUNK_ROWS);
 	/* per card: the sum over its loaded ranges of their on-card digests at their offsets (tp_load.h) */
 	for (uint32_t card = 0;
 	     card < request->card_count && status == STATUS_OK; card++)

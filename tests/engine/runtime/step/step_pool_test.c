@@ -30,8 +30,10 @@
 #define SMALL_OFFSET (2ull << 30u)
 #define SMALL_STRIDE (1ull << 20u)
 #define BUDGET_BYTES (100ull * GRANULE)
-#define FIRST_IDENTITY 1u
-#define SECOND_IDENTITY 2u
+#define TOKEN_IDENTITY 1u
+#define TILE_IDENTITY 2u
+#define SMALL_IDENTITY 3u
+#define WHOLE_IDENTITY 4u
 #define LAST_SLOT (SLOTS - 1u)
 #define ROW_COUNT 2u
 #define SHARED_HOLDS 2u /* a granule two slots share */
@@ -46,6 +48,8 @@
 #define WHOLE_SESSIONS_CARD_0 16u /* 21 for the one, 79 of 5 */
 /* the host copy: a download every 256 tokens of a slot; slot 1's first rows at these positions */
 #define FLUSH_TOKENS 256u
+#define MIRRORED 2u /* identities, each on both cards */
+#define MIRROR_RANGES (512ull << 20u) /* an identity's ranges on each card */
 #define COPIED_SLOT 1u
 #define BELOW_FLUSH 200u /* less than a flush past nothing: no download */
 #define FIRST_FLUSH \
@@ -77,9 +81,10 @@ struct download_record {
 };
 static struct download_record downloads[DOWNLOADS_MOST];
 static uint32_t download_count, blocks_made, blocks_freed;
-static unsigned char *blocks
-	[CARDS]; /* in the order the attach makes them: card 0's, then card 1's */
+static uint64_t block_bytes;
+static unsigned char *block; /* the last made */
 static result_status hold_answer = STATUS_OK;
+static uint32_t holds_answered; /* that go well before hold_answer */
 /* the counting backend's cards, each holding its index */
 struct device_card {
 	uint32_t index;
@@ -102,7 +107,9 @@ static uint32_t card_of(const struct device_card *card)
 MUST_CHECK static result_status counted_hold(struct device_card *card,
 					     uint64_t first, uint64_t count)
 {
-	if (hold_answer != STATUS_OK)
+	if (holds_answered != 0)
+		holds_answered--;
+	else if (hold_answer != STATUS_OK)
 		return hold_answer;
 	if (first + count > GRANULES_MOST)
 		return STATUS_INVALID_ARGUMENT;
@@ -127,9 +134,12 @@ MUST_CHECK static result_status counted_drop(struct device_card *card,
 MUST_CHECK static result_status counted_allocate(uint64_t byte_count,
 						 void **memory_out)
 {
-	*memory_out = blocks_made < CARDS ? malloc((size_t)byte_count) : NULL;
-	if (*memory_out != NULL)
-		blocks[blocks_made++] = *memory_out;
+	*memory_out = malloc((size_t)byte_count);
+	if (*memory_out != NULL) {
+		block = *memory_out;
+		block_bytes = byte_count;
+		blocks_made++;
+	}
 	return *memory_out == NULL ? STATUS_OUT_OF_MEMORY : STATUS_OK;
 }
 
@@ -147,7 +157,7 @@ counted_copy(struct device_card *card, uint64_t arena, const void *host,
 		return STATUS_INVALID_ARGUMENT;
 	const uint32_t index = card_of(card);
 	downloads[download_count++] = (struct download_record){
-		arena, (uint64_t)((const unsigned char *)host - blocks[index]),
+		arena, (uint64_t)((const unsigned char *)host - block),
 		byte_count, index, is_upload
 	};
 	*ticket_out = download_count;
@@ -180,13 +190,14 @@ MUST_CHECK static result_status counted_wait(struct device_card *card,
 }
 
 /* the copies since the last look, each a download or each an upload: card 0's tokens [token_from, token_to) of slot,
- * card 1's tiles [tile_from, tile_to) (none where equal), each between the arena and the slot's part of its card's
- * block */
+ * card 1's tiles [tile_from, tile_to) (none where equal), each between the arena and the slot's part of the block:
+ * its tokens, then its tiles */
 static bool copied_were(bool is_upload, uint32_t slot, uint32_t token_from,
 			uint32_t token_to, uint32_t tile_from, uint32_t tile_to)
 {
 	const uint64_t token_slot = (uint64_t)CONTEXT_TOKENS * TOKEN_UNIT_BYTES,
-		       tile_slot = (uint64_t)TILE_UNITS * TILE_BYTES;
+		       slot_part = slot * (token_slot +
+					   (uint64_t)TILE_UNITS * TILE_BYTES);
 	uint32_t index = 0;
 	bool equal = true;
 	if (token_to > token_from) {
@@ -196,8 +207,8 @@ static bool copied_were(bool is_upload, uint32_t slot, uint32_t token_from,
 					(uint64_t)token_from *
 						TOKEN_UNIT_BYTES &&
 			downloads[index].into ==
-				slot * token_slot + (uint64_t)token_from *
-							    TOKEN_UNIT_BYTES &&
+				slot_part + (uint64_t)token_from *
+						    TOKEN_UNIT_BYTES &&
 			downloads[index].bytes ==
 				(uint64_t)(token_to - token_from) *
 					TOKEN_UNIT_BYTES;
@@ -210,7 +221,7 @@ static bool copied_were(bool is_upload, uint32_t slot, uint32_t token_from,
 				slot * TILE_STRIDE +
 					(uint64_t)tile_from * TILE_BYTES &&
 			downloads[index].into ==
-				slot * tile_slot +
+				slot_part + token_slot +
 					(uint64_t)tile_from * TILE_BYTES &&
 			downloads[index].bytes ==
 				(uint64_t)(tile_to - tile_from) * TILE_BYTES;
@@ -293,6 +304,76 @@ static uint64_t token_end(uint32_t slot, uint32_t reach)
 	       GRANULE;
 }
 
+/* a copy of PAGE_TOKENS tokens of a mirrored identity, on card, at the block's place of slot's identity */
+static bool mirror_copy_is(const struct download_record *copy, uint32_t card,
+			   uint32_t slot, uint32_t identity, bool is_upload)
+{
+	const uint64_t whole = (uint64_t)CONTEXT_TOKENS * TOKEN_UNIT_BYTES;
+	return copy->card == card && copy->is_upload == is_upload &&
+	       copy->arena == identity * MIRROR_RANGES + slot * TOKEN_STRIDE &&
+	       copy->into == (slot * MIRRORED + identity) * whole &&
+	       copy->bytes == (uint64_t)PAGE_TOKENS * TOKEN_UNIT_BYTES;
+}
+
+/* Two identities, each on both cards (a TP split's): the block holds each once, each card gives one, both take both */
+static void test_mirrors(struct step_driver *driver,
+			 struct execution_program *program)
+{
+	static struct session_range ranges[MIRRORED * CARDS];
+	for (uint32_t index = 0; index < MIRRORED * CARDS; index++)
+		ranges[index] =
+			(struct session_range){ .offset = index / CARDS *
+							  MIRROR_RANGES,
+						.session_stride = TOKEN_STRIDE,
+						.unit_count = CONTEXT_TOKENS,
+						.unit_bytes = TOKEN_UNIT_BYTES,
+						.unit_tokens = 1,
+						.card = index % CARDS,
+						.identity = index / CARDS };
+	program->session_ranges = ranges;
+	program->session_range_count = MIRRORED * CARDS;
+	const uint64_t granules[CARDS] = { GRANULE, GRANULE },
+		       budgets[CARDS] = { BUDGET_BYTES, BUDGET_BYTES };
+	const uint32_t made = blocks_made;
+	download_count = 0;
+	expect(step_pool_attach(driver, granules, budgets, 0) == STATUS_OK &&
+		       step_pool_host_attach(driver, FLUSH_TOKENS) ==
+			       STATUS_OK &&
+		       blocks_made == made + 1u &&
+		       block_bytes == (uint64_t)SLOTS * MIRRORED *
+					      CONTEXT_TOKENS * TOKEN_UNIT_BYTES,
+	       "a mirrored identity takes its bytes once");
+	expect(side_step(driver, LAST_SLOT, PAGE_TOKENS, FIRST_SIDE) ==
+			       STATUS_OK &&
+		       download_count == 1u &&
+		       mirror_copy_is(&downloads[0], 0, LAST_SLOT, 0, false) &&
+		       side_step(driver, LAST_SLOT, PAGE_TOKENS, SECOND_SIDE) ==
+			       STATUS_OK &&
+		       download_count == MIRRORED &&
+		       mirror_copy_is(&downloads[1], 1u, LAST_SLOT, 1u, false),
+	       "each card downloads the identity it owns alone");
+	download_count = 0;
+	expect(step_pool_host_page(driver, COPIED_SLOT, PAGE_TOKENS, true) ==
+			       STATUS_OK &&
+		       download_count == MIRRORED &&
+		       mirror_copy_is(&downloads[0], 0, COPIED_SLOT, 0,
+				      false) &&
+		       mirror_copy_is(&downloads[1], 1u, COPIED_SLOT, 1u,
+				      false),
+	       "a page out too");
+	download_count = 0;
+	bool is_whole = step_pool_host_page(driver, COPIED_SLOT, PAGE_TOKENS,
+					    false) == STATUS_OK &&
+			download_count == MIRRORED * CARDS;
+	for (uint32_t copy = 0; copy < MIRRORED * CARDS; copy++)
+		is_whole = is_whole &&
+			   mirror_copy_is(&downloads[copy], copy % CARDS,
+					  COPIED_SLOT, copy / CARDS, true);
+	expect(is_whole, "a page in goes to every range of each identity");
+	step_pool_host_free(driver, false);
+	step_pool_destroy(driver);
+}
+
 int main(void)
 {
 	const struct session_range ranges[] = {
@@ -302,28 +383,28 @@ int main(void)
 		  .unit_bytes = TOKEN_UNIT_BYTES,
 		  .unit_tokens = 1,
 		  .card = 0,
-		  .identity = FIRST_IDENTITY },
+		  .identity = TOKEN_IDENTITY },
 		{ .offset = 0,
 		  .session_stride = TILE_STRIDE,
 		  .unit_count = TILE_UNITS,
 		  .unit_bytes = TILE_BYTES,
 		  .unit_tokens = TILE_TOKENS,
 		  .card = 1,
-		  .identity = FIRST_IDENTITY },
-		{ .offset = WHOLE_OFFSET,
-		  .session_stride = TOKEN_STRIDE,
-		  .unit_count = 1,
-		  .unit_bytes = 1,
-		  .unit_tokens = 0,
-		  .card = 0,
-		  .identity = SECOND_IDENTITY },
+		  .identity = TILE_IDENTITY },
 		{ .offset = SMALL_OFFSET,
 		  .session_stride = SMALL_STRIDE,
 		  .unit_count = CONTEXT_TOKENS,
 		  .unit_bytes = 1,
 		  .unit_tokens = 1,
 		  .card = 1,
-		  .identity = SECOND_IDENTITY },
+		  .identity = SMALL_IDENTITY },
+		{ .offset = WHOLE_OFFSET,
+		  .session_stride = TOKEN_STRIDE,
+		  .unit_count = 1,
+		  .unit_bytes = 1,
+		  .unit_tokens = 0,
+		  .card = 0,
+		  .identity = WHOLE_IDENTITY },
 	};
 	struct execution_program program = {
 		.session_ranges = ranges,
@@ -404,6 +485,23 @@ int main(void)
 		       holds[0][token_first(LAST_SLOT)] == 0u &&
 		       driver.failure == STATUS_OK,
 	       "a refused hold holds nothing");
+	/* the second range is refused: what the first took goes back, for an empty slot and one that grows on */
+	holds_answered = 1u;
+	expect(step_pool_grow(&driver, LAST_SLOT, 1) == STATUS_OUT_OF_MEMORY &&
+		       holds_answered == 0 &&
+		       holds[0][token_first(LAST_SLOT)] == 0u &&
+		       bytes_are_holds(&driver) &&
+		       step_pool_held(&driver, LAST_SLOT) == 0,
+	       "a hold refused part way leaves nothing of the grow");
+	const uint64_t second_end = token_end(1, first_reach);
+	holds_answered = 1u;
+	expect(step_pool_grow(&driver, 1, CONTEXT_TOKENS) ==
+			       STATUS_OUT_OF_MEMORY &&
+		       holds_answered == 0 && holds[0][second_end] == 0u &&
+		       holds[0][second_end - 1u] == 1u &&
+		       bytes_are_holds(&driver) &&
+		       step_pool_held(&driver, 1) == first_reach,
+	       "a slot keeps what it held before it");
 	hold_answer = STATUS_DEVICE_ERROR;
 	expect(step_pool_grow(&driver, LAST_SLOT, 1) == STATUS_DEVICE_ERROR &&
 		       driver.failure == STATUS_DEVICE_ERROR &&
@@ -487,8 +585,8 @@ int main(void)
 		       budget[0] < BUDGET_BYTES / GRANULE,
 	       "a cap bounds each card's budget to one session of its tokens");
 
-	/* the host copy: card 0's block holds each slot's 640 tokens of 64 KiB, card 1's its 5 tiles; not beside a
-	 * deferred mirror, whose ranges are stale until their sync (review of v0.0.16, runtime 1) */
+	/* the host copy: a block with each slot's 640 tokens of 64 KiB and its 5 tiles; not beside a deferred mirror,
+	 * whose ranges are stale until their sync (review of v0.0.16, runtime 1) */
 	driver.mirror_cards = MIRROR_CARDS;
 	expect(step_pool_host_attach(&driver, FLUSH_TOKENS) ==
 		       STATUS_UNSUPPORTED,
@@ -607,13 +705,14 @@ int main(void)
 	       "the next session in the slot pauses past it: every unit of its own goes out");
 	step_pool_host_free(&driver, false);
 	step_pool_host_free(&driver, false);
-	expect(blocks_made == CARDS && blocks_freed == CARDS,
-	       "a block a card, gone with the driver's staging once");
+	expect(blocks_made == 1u && blocks_freed == 1u,
+	       "one block, gone with the driver's staging once");
 	step_pool_destroy(&driver);
 	expect(driver.pool == NULL &&
 		       step_pool_grow(&driver, 0, 1) == STATUS_OK &&
 		       step_pool_cap(&driver, 1) == STATUS_INVALID_ARGUMENT &&
 		       step_pool_card_bytes(&driver, 0, NULL) == 0,
 	       "without a pool nothing is held, nor capped");
+	test_mirrors(&driver, &program);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -58,7 +58,7 @@
  *     eligible. Explicit-session affinity breaks equal-prefix ties; content/reach/image validity remains required.
  *   - session_save_tokens (zero/default 1024), session_load_tokens (zero/default 256), and
  *     session_idle_save_seconds (zero/default 120) control the snapshot policy. A continuing prefix preserves its
- *     already-saved count. Snapshot v4 persists the complete namespace; old unscoped v3 files stay untouched.
+ *     already-saved count. Snapshot files (v5) keep the complete namespace; files of older versions stay untouched.
  *   - POST /v1/responses is stateless: full plaintext input, instructions and function tools map to the same
  *     Chat renderer and native decoder; store:false is the only storage mode. previous_response_id and
  *     conversation restoration are refused. SSE uses Responses item/text/function events and a terminal
@@ -83,6 +83,8 @@
  *   - With a session directory, sessions outlive a restart and the slot another request takes: server_sessions.c
  *     saves a session before a request takes its slot, after an idle spell and at the end, and loads a snapshot into
  *     a slot first when it keeps more of a request than the slot does (front_end_seam.h's session commands).
+ *     A directory whose disk makes no progress for session_file_limit_ms is left out, its requests computed, until
+ *     a small file is written there again; a slow disk that moves is waited for.
  *   - server_run returns when the stop descriptor polls readable, or with the status of a failure of the
  *     engine's queue or listening socket. Before return, every connection closes and all active commands are
  *     cancelled, with every final event waited for up to SERVER_WRITE_SECONDS; past that an error line says
@@ -161,6 +163,8 @@ struct server_head {
 struct server_options {
 	bool image_allow_private;
 	bool image_download_off; /* --image_download=0: HTTP(S) image URLs refused, as v0.0.11-beta did */
+	uint32_t image_tokens; /* one image's most prompt tokens; 0: the model's */
+	bool image_whole; /* --image_prefix=0: a prompt keeps a prefix with all its images or none */
 	bool anthropic_messages; /* default-off bounded POST /v1/messages adapter */
 	const char *
 		storage_replica_info; /* immutable startup snapshot; NULL/0: none */

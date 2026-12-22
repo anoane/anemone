@@ -165,6 +165,8 @@ void wrong_usage(void)
 		" [--reader_threads_per_copy=1..%d (default %d, %d from a safetensors folder:"
 		" the PP loader's readers a copy)]"
 		" [--card_memory_kept_free_mib=N]"
+		" [--kernel_stack_release=0|1 (default 1: the driver's memory for kernels' local memory, which none"
+		" here uses, back to the cards before the fit: 148 MiB a CMP, 282 the PRO; the same bits)]"
 		" [--load_piece_mib=0..64 (default 0: 16 MiB; both loaders' read: the PP piece and slot, the TP"
 		" host chunk; the knob wins over a profile, a profile over the default)]"
 		" [--pro_emulation=0|1 (default 0: the PRO's own arithmetic, bits depend on the placement)]"
@@ -193,7 +195,11 @@ void wrong_usage(void)
 		" (64-row chunks only where 1,024-row chunks, two in flight, take them): full rows beyond"
 		" a prompt's cone; fewer: more front rows, the same bits, a kept prefix there runs a cone"
 		" again)] [--prefill_fast_plan=0|1 (default 0; 1 with --chunks_in_flight=1: the largest"
-		" chunk that fits, the reference tail's rows in larger chunks too: other bits)]"
+		" chunk that fits, the reference tail's rows in larger chunks too: other bits)]",
+		STEP_PIPELINE_MOST, STEP_WIDE_MOST_ROWS);
+	/* the prompts' order and the drafts: a literal of their own (each at most 4095 bytes, ISO C99) */
+	(void)fprintf(
+		stderr,
 		" [--prefill_order=0|1|2|3|4 (bounded BATCH default 2, else 0; 3: shortest with"
 		" concurrent short tails;"
 		" 2: the prompt with the fewest rows left first, prompts with about as many left sharing chunks"
@@ -202,6 +208,11 @@ void wrong_usage(void)
 		" [--prefill_order_wait=0..1024"
 		" (default 16; with 2: after N"
 		" steps of shorter prompts in a row, a step of the oldest; 0: none)]"
+		" [--prefill_lead_chunks=1..4 (default 1: every prompt a chunk a turn; n: of two or more"
+		" prompts with chunks the one with the fewest rows left n chunks a turn, every other one, so"
+		" its last steps run beside the others' chunks; the same bits)]"
+		" [--prefill_shared_chunks=0|1 (default 1 for pp5's serve, else 0; 1: a chunk holds the next"
+		" rows of as many prompts as fill it; same bits)]"
 		" [--prefill_cone_skip=0..3 (default 1: a full step's rows past the cone skip the decoder"
 		" layers' cores, routed experts and wide trunks, the same bits; a later prompt keeping"
 		" --prefill_margin tokens fewer or more runs no cone again; 2: the last row's cone, one fewer;"
@@ -234,9 +245,9 @@ void wrong_usage(void)
 		" --hybrid_lookup_min=1..16 (default 3; suffix match, at most --lookup_ngram_max)"
 		" --lookup_ngram_max=1..%u (default %u) --lookup_ngram_min=1..max (default %u)]"
 		" [--layout=<placement text (placement.h), in place of the fill>]",
-		STEP_PIPELINE_MOST, STEP_WIDE_MOST_ROWS, STEP_PIPELINE_MOST,
-		SERVING_DRAFT_MOST, SERVING_DRAFT_MOST, DRAFT_LOOKUP_MOST_NGRAM,
-		DEFAULT_LOOKUP_NGRAM_MOST, DEFAULT_LOOKUP_NGRAM_LEAST);
+		STEP_PIPELINE_MOST, SERVING_DRAFT_MOST, SERVING_DRAFT_MOST,
+		DRAFT_LOOKUP_MOST_NGRAM, DEFAULT_LOOKUP_NGRAM_MOST,
+		DEFAULT_LOOKUP_NGRAM_LEAST);
 	(void)fprintf(
 		stderr,
 		" [serve: --session_slots=1..%u|max (default max: as many sessions as fit at the"
@@ -274,12 +285,15 @@ void wrong_usage(void)
 		" (default 30; 0 disables affinity grace)]"
 		" [--image_allow_private=0|1 (default 0)]"
 		" [--image_download=0|1 (default 1)]"
+		" [--image_tokens=64..1024 (default 1024: one image's most prompt tokens)]"
+		" [--image_prefix=0|1 (default 1; tp4_pro, tp4_exl3, tp4_a4nx 0: keep what is before a new image)]"
 		" [--anthropic_messages=0|1 (default 0; bounded Messages API)]"
 		" [--session_fork=0|1 (default 0; exact same-owner independent slot clone, cache_scope=0)]"
 		" [--session_save_tokens=N (default 1024)] [--session_load_tokens=N (default 256)]"
 		" [--shared_prefix_tokens=N (default 0: off)]"
 		" [--session_idle_save_seconds=1..86400 (default 120)]"
-		" [--session_directory_mib=N (default 262144: the snapshots' most MiB, the least recently used go)]\n",
+		" [--session_file_limit_seconds=1..3600 (default 10: a session file whose disk moves nothing)]"
+		" [--session_directory_mib=N (default 262144: the snapshots' most MiB, the least needed go)]\n",
 		stderr);
 	(void)fputs(
 		"       generate and serve, the exact plan's tail: [--prefill_tail_rows=0|128|320|448"

@@ -380,7 +380,8 @@ enum ds41f_layer_step {
 #define DS41F_FFN_DOWN_SECOND 128u /* its second half's */
 #define DS41F_FFN_COMPUTE \
 	(DS41F_FFN_FRONT | DS41F_FFN_EXPERTS | DS41F_FFN_SHARED)
-extern const uint32_t ds41f_copied_bytes[DS41F_COPIED_ARRAYS];
+/* The bytes of a row of a copied array: an entry of the plan's pool or keys, else the array's row */
+uint32_t ds41f_copied_row_bytes(const struct ds41f_plan *plan, uint32_t array);
 uint32_t ds41f_session_ranges_make(const struct ds41f_plan *plan,
 				   struct session_range *ranges);
 void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,

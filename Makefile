@@ -483,8 +483,8 @@ ONE_CARD_RUN = nvidia-smi --query-gpu=index,pci.bus_id,compute_cap --format=csv,
 	CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$$card $(1) $(2) --bus=$$bus < /dev/null; done
 # The vision, image-routing and index-selection tests open the one card they see: each runs on every CMP 170HX and RTX
 # PRO 6000 in turn (compute capability 8.0 or 12.0, numbered in PCI order), that card alone visible.
-ONE_VISIBLE_CARD_TESTS := %_vision_card_test %_vision_merge_card_test %_image_routing_card_test \
-	%_index_select_split_card_test
+ONE_VISIBLE_CARD_TESTS := %_vision_card_test %_vision_wide_card_test %_vision_merge_card_test \
+	%_image_routing_card_test %_index_select_split_card_test
 ONE_VISIBLE_CARD_RUN = nvidia-smi --query-gpu=index,compute_cap --format=csv,noheader | \
 	while IFS=', ' read -r card capability; do case "$$capability" in 8.0 | 12.0) ;; *) continue ;; esac; \
 	echo "$(strip $(1) $(2)) (card $$card alone)"; \

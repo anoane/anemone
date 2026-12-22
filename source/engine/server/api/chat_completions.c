@@ -286,7 +286,7 @@ static void parts_read(struct reading *reading, struct json_value key, struct js
 	    }
 	    for (size_t inner = part.begin;
 		 json_next(part, &inner, &part_key, &value);) {
-		    /* cache_control, detail and other hints are ignored: cache lifetime is server managed */
+		    /* cache_control and other hints are ignored: cache lifetime is server managed */
 		    if (json_string_is(&reading->scratch, part_key, "type")) {
 			    type = value;
 		    }

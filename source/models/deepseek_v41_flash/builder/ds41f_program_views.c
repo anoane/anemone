@@ -109,6 +109,8 @@ uint32_t ds41f_session_ranges_make(const struct ds41f_plan *plan,
 			       keys = plan->key_session_bytes[layer];
 		const uint32_t entry =
 			DS41F_POOL_ENTRY_BYTES(plan->pool_records);
+		const uint32_t tile = DS41F_KEYS_PER_TILE *
+				      DS41F_KEY_ENTRY_BYTES(plan->key_records);
 		for (uint32_t kind = 0; kind < DS41F_SESSION_KINDS; kind++) {
 			for (uint32_t card = 0; card < plan->card_count;
 			     card++) {
@@ -132,8 +134,7 @@ uint32_t ds41f_session_ranges_make(const struct ds41f_plan *plan,
 						  ratio, card, 0 },
 						{ planned->key_tiles_offset
 							  [layer],
-						  keys, keys / DS41F_TILE_BYTES,
-						  DS41F_TILE_BYTES,
+						  keys, keys / tile, tile,
 						  ratio * DS41F_KEYS_PER_TILE,
 						  card, 0 }
 					};
@@ -434,6 +435,13 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 			b->backend, opened, &b->state));
 		status = DS41F_THEN(ds41f_attention_core_records_prepare(
 			b->backend, opened, arithmetic_class, &b->core));
+	}
+	/* the index keys' FP4 records: their writers and scan likewise */
+	if (b->plan->key_records != 0) {
+		status = DS41F_THEN(ds41f_attention_state_key_records_prepare(
+			b->backend, opened, &b->state));
+		status = DS41F_THEN(ds41f_index_scan_records_prepare(
+			b->backend, opened, arithmetic_class, &b->scan));
 	}
 	status = DS41F_THEN(ds41f_engram_rows_kernels_prepare(
 		b->backend, opened, &b->engram));

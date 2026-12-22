@@ -92,6 +92,7 @@ extern uint32_t engram_io_threads;
 extern uint32_t engram_io_pin;
 extern const char *engram_sources_text;
 extern uint32_t card_memory_kept_free_mib;
+extern uint32_t kernel_stack_release;
 extern bool pipeline_steps_defaulted;
 extern uint32_t session_slots, step_graphs, pipeline_steps, prefill_cone;
 extern bool session_slots_max;
@@ -338,7 +339,7 @@ MUST_CHECK result_status plan_grown(struct model_plan *grown_plan);
 
 /* REUSE-IgnoreStart: the tag below is the printed notice's, not this file's */
 #define PROGRAM_ATTRIBUTION_NOTICE                                                               \
-	"Anemone v0.0.16-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
+	"Anemone v0.0.17-beta\nCopyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>\n" \
 	"SPDX-License-Identifier: AGPL-3.0-or-later\n" /* REUSE-IgnoreEnd */
 #define NANOSECONDS_PER_SECOND 1e9
 #define DECIMAL_BASE 10
@@ -397,6 +398,8 @@ extern uint32_t exl3_unrated_map;
 extern uint32_t tp_parallel_launch;
 #define TP_PARALLEL_LAUNCH_FRONT_STEPS \
 	2u /* --tp_parallel_launch: a front step's groups from a launcher a card, other graph steps in turn */
+/* in the environment: at the end of generate or serve the digests of every session's state */
+#define STATE_DIGESTS_ENVIRONMENT "DIAG_STATE_DIGESTS"
 extern uint32_t session_pool, session_pool_ahead, session_pool_growth,
 	session_pool_tokens, session_host_copy;
 extern uint64_t pool_granule_bytes
@@ -407,6 +410,8 @@ extern uint32_t prefix_reuse_exact;
 extern uint32_t cache_scope;
 extern uint32_t image_allow_private;
 extern uint32_t image_download;
+#define IMAGE_PREFIX_AUTO UINT32_MAX /* by split: image_prefix_is_off */
+extern uint32_t image_tokens, image_prefix;
 extern uint32_t anthropic_messages;
 extern uint32_t session_fork;
 extern uint32_t session_grace_seconds;
@@ -414,10 +419,16 @@ extern uint32_t session_save_tokens;
 extern uint32_t session_load_tokens;
 extern uint32_t shared_prefix_tokens;
 extern uint32_t session_idle_save_seconds;
+extern uint32_t session_file_limit_seconds;
+#define CLI_MILLISECONDS_PER_SECOND 1000u
 extern uint32_t session_directory_mib;
 extern uint32_t prefill_margin;
 extern uint32_t prefill_fast_plan;
 extern uint32_t prefill_order_wait;
+extern uint32_t prefill_lead_chunks;
+#define PREFILL_SHARED_CHUNKS_AUTO \
+	UINT32_MAX /* prefill_shared_chunks_applied */
+extern uint32_t prefill_shared_chunks;
 extern uint32_t prefill_decode_every;
 extern uint32_t prefill_chunk_rows;
 extern uint32_t engram_shared;
@@ -498,6 +509,11 @@ MUST_CHECK result_status map_descriptor_check(const char *tables,
 MUST_CHECK result_status
 map_layout_as_needed(const struct pack_record *map_pack, const char *focus);
 bool tensor_placement_selected(void);
+bool image_prefix_is_off(void);
+/* whether the run's split, CMP order and prefill values let chunks hold several prompts' rows; and
+ * --prefill_shared_chunks as the engine takes it: the given value, else 1 for such a serve */
+bool shared_chunks_are_possible(void);
+uint32_t prefill_shared_chunks_applied(void);
 /* the engine's values a model's options read, as they stand; the run's model's options */
 struct engine_option_values engine_values(void);
 /* --prefill_tail_rows as a parse of the values as they stand resolves it: the command's own, else the model's default
@@ -540,25 +556,60 @@ bool fit_rung_exact_skipped(const struct model_split_support *split,
 			    const char *rung);
 /* The split's fit ladder (model_split_support.fit_rungs; prefill_fit_rungs where focus, the selected focus value or
  * NULL, is prefill; batch_fit_rungs on a BATCH serve): the first rung none of whose keys the command (count words of
- * values) gives at which a trial plan of limits at sessions sessions holds them, its words (static, until the next
- * call); NULL when none does. most_out non-NULL: the trial is the most sessions the rung holds (slots_most), held at
- * sessions or more, and *most_out that count. Under the exact recipe (numerics=exact) a rung's --wide_rows word is
- * left out: the width its outputs were recorded at stays, and a rung of no other word is none; a rung of another TP
- * sum order (fit_rung_order_changing) is not taken. */
+ * values) gives, whose rows every word it gives stands beside (a prefill cap, a tail: the rerun's parse would refuse
+ * it), at which a trial plan of limits at sessions sessions holds them, its words (static, until the next call); NULL
+ * when none does. most_out non-NULL: the trial is the most sessions the rung holds (slots_most), held at
+ * sessions or more, and *most_out that count; with enough above 1 the rungs are weighed: the one of the most
+ * sessions, a tie the earlier's, no rung after one that holds enough. Under the exact recipe (numerics=exact) a rung's
+ * --wide_rows word is left out: the width its outputs were recorded at stays, and a rung of no other word is none; a
+ * rung of another TP sum order (fit_rung_order_changing) is not taken. Where the split's fit_spare_word applies (the
+ * command does not give its key, the run's value is another), it alone is tried first, then each rung beside it, the
+ * rung's words alone where they hold as many (sessions, or at max the most). */
 const char *fit_rung_held(const struct program_limits *limits,
 			  uint64_t kept_free_bytes, uint32_t *unit_homes,
 			  int count, char *const *values, const char *focus,
-			  uint32_t sessions, uint32_t *most_out);
+			  uint32_t sessions, uint32_t enough,
+			  uint32_t *most_out);
+/* The sessions at which the ladder's rungs are weighed no further (fit_rung_held's enough). On the elastic pool at
+ * --session_slots=max the most the split serves: a session costs a few hundred MiB a card there, so the first rung
+ * alone would give 1 session to a card that holds 9 on the next. 1, the first rung that holds one: on the static pool,
+ * where a session costs a context and the wider chunks stay; with an axis focus, whose settings the later rungs drop;
+ * and where concurrency=balanced may take BATCH and an oracle (batch_held) holds its most, which run together. */
+uint32_t fit_rungs_enough(const struct axis_arguments_record *arguments,
+			  const struct program_limits *limits,
+			  const int64_t batch_held[ORACLES]);
 /* Where the TP plan's fit (planned; fitted, its sessions) falls short: thin steps (and a BATCH serve at a count given)
  * that hold not limits' sessions (one, for --session_slots=max); a BATCH serve the user chose (concurrency=multiple,
  * not a concurrency=balanced rerun) with no count that holds fewer than 2 (AXIS_BATCH_AUTO_LEAST_SESSIONS), then one
  * where it holds none: the rung fit_rung_held gives, and the sessions it holds (thin steps at --session_slots=max: the
- * most, as its rerun's max resolves them); NULL (sessions 0) for none. */
+ * most, as its rerun's max resolves them); NULL (sessions 0) for none. Thin steps that hold them, where the split's
+ * fit_spare_word applies: that word where at --session_slots=max it holds more (the most), or where they are one
+ * session (nothing runs beside it), *spared_from_out then the sessions the command's settings hold (else 0). */
 const char *fit_rung_for(result_status planned, uint32_t fitted,
 			 const struct program_limits *limits,
 			 uint64_t kept_free_bytes, uint32_t *unit_homes,
 			 const struct axis_arguments_record *axis_arguments,
-			 uint32_t *sessions_out);
+			 uint32_t enough, uint32_t *sessions_out,
+			 uint32_t *spared_from_out);
+/* --session_slots=max whose thin steps hold sessions (thin, at least one): the sessions a rung of the fit ladder must
+ * hold more than to be taken in their place: theirs, or the BATCH rerun's where concurrency=balanced takes it next
+ * (batch_next; batch_sessions its oracle's, -1 without an answer). UINT32_MAX: no rung is asked, at a context below the
+ * split's (is_weighed false: model_split_support.rung_over_context). */
+uint32_t rung_to_beat(uint32_t thin, bool batch_next, int64_t batch_sessions,
+		      bool is_weighed);
+/* The rung the ladder gives a command that holds no session (fit_rung_held at one session and enough) and the most it
+ * holds, where that is more than route_sessions (rung_to_beat). Weighed rungs (enough above 1: fit_rungs_enough), a
+ * BATCH serve's too (not a concurrency=balanced rerun's), let a card with more free memory serve no fewer sessions.
+ * The first rung that holds one does not: on the static pool a card that just holds the wider chunks may serve one
+ * session fewer than a card with less memory on a narrower rung, and concurrency=balanced on the elastic pool takes
+ * BATCH's eight where the narrower rung held nine. NULL (sessions 0): it holds no more, or, at the first rung alone, a
+ * BATCH serve or settings that are the ladder's first rung already. The trial releases the plan the fit made
+ * (slots_fit); the caller makes it again. */
+const char *fit_rung_over(uint32_t route_sessions,
+			  const struct program_limits *limits,
+			  uint64_t kept_free_bytes, uint32_t *unit_homes,
+			  const struct axis_arguments_record *axis_arguments,
+			  uint32_t enough, uint32_t *sessions_out);
 /* concurrency=balanced at --session_slots=max where thin steps hold no session and the fit ladder's rung holds
  * rung_sessions (the owner's rule: the route of the most sessions; a tie the rung's, whose prompt steps are wider): the
  * BATCH fit oracle whose rerun serves more and at least 2 (held as batch_oracle_taken's, batch_most: BATCH's most), the

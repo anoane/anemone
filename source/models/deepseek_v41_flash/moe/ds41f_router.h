@@ -15,10 +15,10 @@
  *     shapes the format stores. EXL3 uses separate pass preparation; the native linear factory remains E2M1-only.
  *     expert_offsets is the table the model writes at offsets at load ([384][3] whatever E: the
  *     first E entries are read): each entry a multiple of LINEAR_OFFSET_ALIGNMENT_BYTES, its matrix (gate and
- *     up: gate_up_shape, down: down_shape) wholly inside the experts' range. So every job the kernel writes, whatever
- *     the scores, is one linear.h asks of whoever writes a job table. The ranges, with all of experts', are checked as
- *     linear.h's: the job table and the experts' range for what the kernel touches, the nine others for sharing no
- *     byte (their prepare sizes them); scores, bias, offsets and affinities hold E experts.
+ *     up: gate_up_shape, less gate_up_bytes_elsewhere, down: down_shape) wholly inside the experts' range. So every
+ *     job the kernel writes, whatever the scores, is one linear.h asks of whoever writes a job table. The ranges, with
+ *     all of experts', are checked as linear.h's: the job table and the experts' range for what the kernel touches, the
+ *     nine others for sharing no byte (their prepare sizes them); scores, bias, offsets and affinities hold E experts.
  *   - order: LINEAR_ORDER_FIXED (ascending expert order) or LINEAR_ORDER_REFERENCE; the draft's
  *     router refuses the reference order (its 3-term order is not captured).
  *   - The wide select: the same table and order, 1 to STEP_WIDE_MOST_ROWS rows, its reserved field zero, each
@@ -64,6 +64,7 @@ struct ds41f_router_description {
 	enum linear_order_code order;
 	uint32_t expert_count; /* 384, or 128 for the draft's router */
 	uint32_t pick_count; /* 6, or 3 for the draft's router */
+	uint64_t gate_up_bytes_elsewhere; /* as struct router_wide_description's (moe_dispatch.h) */
 };
 MUST_CHECK result_status
 ds41f_router_select_prepare(const struct ds41f_router_description *description,

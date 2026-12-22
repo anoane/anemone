@@ -121,6 +121,8 @@ struct pipeline_slot {
 	uint32_t task_count[BACKEND_MAXIMUM_CARDS];
 	uint32_t tasks_done[BACKEND_MAXIMUM_CARDS];
 	bool sessions_changed, is_front;
+	uint32_t saved_count; /* checkpoints behind each card's last task */
+	struct step_checkpoint saved[STEP_CHECKPOINTS_RIDING];
 	struct step_row_record *rows; /* the largest program's row count */
 };
 
@@ -585,6 +587,10 @@ MUST_CHECK static result_status task_run(struct step_driver *driver,
 						    slot->row_count),
 				   true)) :
 			   status;
+	/* every older step has run its last visit here; no row of these sessions follows before the step finished */
+	for (uint32_t index = 0; is_last && index < slot->saved_count; index++)
+		status = THEN(step_checkpoint_launch(
+			driver, card, slot->saved[index], false));
 	/* every copy of the block and every launch of the step done before its slot may be taken again: the retire
 	 * mark, or a wait for the card */
 	*retires_out = is_last && pipeline->retires_by_mark && status == OK;
@@ -1387,6 +1393,13 @@ result_status step_pipeline_overlap_start(struct step_driver *driver,
 	return pipeline_start(driver, depth, true);
 }
 
+bool step_pipeline_has_card_workers(const struct step_driver *driver)
+{
+	return driver->pipeline != NULL &&
+	       driver->pipeline->prefix_segments == 0 &&
+	       driver->companion_segments == NULL;
+}
+
 bool step_pipeline_is_idle(const struct step_driver *driver)
 {
 	return driver->pipeline == NULL ||
@@ -1406,6 +1419,18 @@ uint32_t step_pipeline_depth(const struct step_driver *driver)
 		       1u;
 }
 
+/* Whether a step of these rows, on every layer, holds the session's row at the boundary or a later one. */
+static bool checkpoint_is_reached(struct step_checkpoint saved,
+				  const struct step_row_record *rows,
+				  uint32_t row_count)
+{
+	for (uint32_t row = row_count; row-- != 0;)
+		if (rows[row].session_slot == saved.session_slot)
+			return (uint32_t)rows[row].position >= saved.boundary &&
+			       (rows[row].flags & STEP_ROW_FRONT) == 0;
+	return false;
+}
+
 result_status step_submit(struct step_driver *driver,
 			  const struct step_row_record *rows,
 			  uint32_t row_count)
@@ -1419,6 +1444,15 @@ result_status step_submit(struct step_driver *driver,
 		pipeline == NULL ?
 			STATUS_INVALID_ARGUMENT :
 			step_rows_check(driver, rows, row_count, true);
+	const uint32_t saved_count = driver != NULL ? driver->riding_count : 0;
+	for (uint32_t index = 0; index < saved_count; index++)
+		status = status == OK && !checkpoint_is_reached(
+						 driver->riding[index], rows,
+						 row_count) ?
+				 STATUS_INVALID_ARGUMENT :
+				 status;
+	if (driver != NULL)
+		driver->riding_count = 0;
 	if (status != OK) {
 		return status;
 	}
@@ -1440,6 +1474,8 @@ result_status step_submit(struct step_driver *driver,
 	slot->sequence = sequence;
 	slot->row_count = row_count;
 	slot->is_front = step_is_front(rows, row_count);
+	slot->saved_count = saved_count;
+	memcpy(slot->saved, driver->riding, sizeof(slot->saved));
 	slot->segment_count =
 		slot->program != NULL ?
 			step_segment_count(slot->program, rows, row_count) :

@@ -6,7 +6,9 @@
  * may decode; finished once the window is complete and its record written. One image owns shared scratch until it
  * ends. Call only with no pipeline flights; BUSY means another slot owns scratch (no image of this slot started).
  * Short: whether the session's rows next .. next + rows - 1 reach an image not yet encoded (a refill is due); a row
- * of an image outside the window is STEP_IMAGE_ABSENT, which the step refuses.
+ * of an image outside the window is STEP_IMAGE_ABSENT, which the step refuses. End: where the first of them begins,
+ * past the position of the advance that finished (a window always takes the image the position is in or before);
+ * a window of the most resident images can hold fewer rows than a step takes. UINT32_MAX: every image is encoded.
  * All driver waits retain its deadline and poison/quarantine rules. No allocation on advancement.
  * Attach receives the encoder card's selected arithmetic class, after the caller's native/emulation choice.
  * An absent tower (or a model without an encoder) is a no-op and performs no numerical-policy or device queries.
@@ -27,6 +29,10 @@ step_images_attach(struct step_driver *driver,
 		   const struct model_encoder_operations *encoder,
 		   const struct model_plan *plan, uint32_t arithmetic_class);
 bool step_images_supported(const struct step_driver *driver);
+/* A request without images: true when the slot's record on the card already holds none, and from here on the slot has
+ * none: nothing to write, so the request needs no turn of its own (begin) and no flight has to land before it. False
+ * when begin has a record to write: the first request of all (its begin writes every slot's), or one behind images. */
+bool step_images_none(struct step_driver *driver, uint32_t slot);
 MUST_CHECK result_status step_images_begin(struct step_driver *driver,
 					   uint32_t slot,
 					   const struct chat_images *images);
@@ -35,6 +41,7 @@ MUST_CHECK result_status step_images_advance(struct step_driver *driver,
 					     bool *finished_out);
 bool step_images_short(const struct step_driver *driver, uint32_t slot,
 		       uint32_t next, uint32_t rows);
+uint32_t step_images_end(const struct step_driver *driver, uint32_t slot);
 void step_images_cancel(struct step_driver *driver, uint32_t slot);
 /* A session position's kind: text, a row of a resident image, or of one outside the window */
 enum step_image_row { STEP_IMAGE_TEXT, STEP_IMAGE_RESIDENT, STEP_IMAGE_ABSENT };

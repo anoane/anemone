@@ -2,11 +2,11 @@
 /*
  * step_sessions.c: step.h's snapshots of a session, and its mirror syncs. A snapshot is the program's session ranges
  * (model_program.h) for a session's first tokens, each identity once from its first range, in identity order
- * (step_snapshot.c moves them through a staging block of the driver's own: the session block, taken at the first
- * snapshot, or at create where front steps defer hand-offs). A save first syncs the session's mirrors (its first range
+ * (step_snapshot.c moves them, a move through its own block). A save first syncs the session's mirrors (its first range
  * may be a mirror), and a load leaves them synced. A mirror sync moves the entries of the deferred hand-offs (step.h)
- * of a range of positions through the same block, a piece at a time: down from the card they leave, once for every
- * hand-off of that source, then up to each card, waited for.
+ * of a range of positions through the session block (the driver's, taken at the first need, or at create where front
+ * steps defer hand-offs), a piece at a time: down from the card they leave, once for every hand-off of that source,
+ * then up to each card, waited for.
  * An arena read (step_arena_read) takes pieces of a card's arena down through the same block.
  */
 #include <inttypes.h>
@@ -154,32 +154,10 @@ MUST_CHECK static result_status snapshot_check(const struct step_driver *driver,
 	return OK;
 }
 
-result_status step_session_save(struct step_driver *driver,
-				uint32_t session_slot, uint32_t token_count,
-				step_bytes_function write, void *context)
+/* A card's error in a move fails the driver, as a step's does. */
+MUST_CHECK static result_status failure_noted(struct step_driver *driver,
+					      result_status status)
 {
-	result_status status =
-		snapshot_check(driver, session_slot, token_count, write);
-	if (status == OK && token_count > driver->token_counts[session_slot]) {
-		LOG_ERROR("step: a snapshot of %" PRIu32
-			  " tokens refused: the slot holds fewer",
-			  token_count);
-		status = STATUS_INVALID_ARGUMENT;
-	}
-	if (status != OK) {
-		return status;
-	}
-	/* the first range of an identity may be a mirror: the session's syncs first */
-	const uint32_t from = driver->mirror_from[session_slot],
-		       to = driver->mirror_to[session_slot];
-	status = from < to ? step_mirror_sync(driver, session_slot, from, to) :
-			     OK;
-	if (status == OK) {
-		driver->mirror_from[session_slot] = 0;
-		driver->mirror_to[session_slot] = 0;
-	}
-	status = THEN(step_snapshot_move(driver, session_slot, token_count,
-					 write, context, false, false));
 	driver->failure = status == STATUS_DEVICE_ERROR ||
 					  status == STATUS_TIMED_OUT ?
 				  status :
@@ -187,24 +165,39 @@ result_status step_session_save(struct step_driver *driver,
 	return status;
 }
 
-result_status step_session_load(struct step_driver *driver,
-				uint32_t session_slot,
-				const uint32_t *token_ids, uint32_t token_count,
-				step_bytes_function read, void *context)
+static void context_freed(const struct step_move_request *request)
 {
-	result_status status =
-		token_ids == NULL && token_count != 0 ?
-			STATUS_INVALID_ARGUMENT :
-			snapshot_check(driver, session_slot, token_count, read);
-	if (status == STATUS_INVALID_ARGUMENT && driver != NULL &&
-	    token_ids == NULL) {
-		LOG_ERROR("step: a snapshot refused: no tokens");
+	if (request->context_free != NULL)
+		request->context_free(request->context);
+}
+
+/* A saved slot's mirrors synced: the first range of an identity may be one. */
+MUST_CHECK static result_status save_begun(struct step_driver *driver,
+					   uint32_t session_slot,
+					   uint32_t token_count)
+{
+	if (token_count > driver->token_counts[session_slot]) {
+		LOG_ERROR("step: a snapshot of %" PRIu32
+			  " tokens refused: the slot holds fewer",
+			  token_count);
+		return STATUS_INVALID_ARGUMENT;
 	}
-	if (status != OK) {
-		return status;
+	const uint32_t from = driver->mirror_from[session_slot],
+		       to = driver->mirror_to[session_slot];
+	const result_status status =
+		from < to ? step_mirror_sync(driver, session_slot, from, to) :
+			    OK;
+	if (status == OK) {
+		driver->mirror_from[session_slot] = 0;
+		driver->mirror_to[session_slot] = 0;
 	}
-	const uint64_t context_limit =
-		driver->programs[0]->limits.context_token_limit;
+	return status;
+}
+
+MUST_CHECK static result_status load_begun(struct step_driver *driver,
+					   uint32_t session_slot,
+					   uint32_t token_count)
+{
 	driver->token_counts[session_slot] =
 		0; /* until the whole snapshot is in: a failed load keeps nothing */
 	driver->mirror_from[session_slot] =
@@ -212,31 +205,91 @@ result_status step_session_load(struct step_driver *driver,
 	driver->mirror_to[session_slot] = 0;
 	/* the host copy holds the session it replaces */
 	step_pool_host_reset(driver, session_slot);
-	status = step_pool_trim(driver, session_slot, token_count);
-	status = THEN(step_pool_grow(driver, session_slot, token_count));
-	status = THEN(step_snapshot_move(driver, session_slot, token_count,
-					 read, context, true, false));
-	if (status == OK && token_count != 0) {
-		memcpy(driver->histories + session_slot * context_limit,
-		       token_ids, token_count * sizeof(*token_ids));
-		driver->token_counts[session_slot] = token_count;
+	const result_status status =
+		step_pool_trim(driver, session_slot, token_count);
+	return THEN(step_pool_grow(driver, session_slot, token_count));
+}
+
+result_status step_session_move_begin(struct step_driver *driver,
+				      const struct step_move_request *request,
+				      struct step_move **move_out)
+{
+	const bool lacks_tokens = request != NULL && request->is_load &&
+				  request->token_ids == NULL &&
+				  request->token_count != 0;
+	if (request == NULL || move_out == NULL || lacks_tokens) {
+		LOG_ERROR("step: a snapshot refused: no request or tokens");
+		return STATUS_INVALID_ARGUMENT;
 	}
-	driver->failure = status == STATUS_DEVICE_ERROR ||
-					  status == STATUS_TIMED_OUT ?
-				  status :
-				  driver->failure;
+	result_status status = snapshot_check(driver, request->session_slot,
+					      request->token_count,
+					      request->move);
+	if (status != OK)
+		return status;
+	status = request->is_load ?
+			 load_begun(driver, request->session_slot,
+				    request->token_count) :
+			 save_begun(driver, request->session_slot,
+				    request->token_count);
+	return failure_noted(driver, THEN(step_snapshot_begin(driver, request,
+							      false,
+							      move_out)));
+}
+
+result_status step_session_move_advance(struct step_driver *driver,
+					struct step_move *move,
+					uint64_t stay_ns)
+{
+	if (driver == NULL || move == NULL || !step_pipeline_is_idle(driver))
+		return STATUS_INVALID_ARGUMENT;
+	const result_status status =
+		driver->failure != OK ?
+			driver->failure :
+			failure_noted(driver, step_snapshot_advance(
+						      driver, move, stay_ns));
+	const struct step_move_request *const request =
+		step_snapshot_request(move);
+	if (status == OK && request->is_load && request->token_count != 0) {
+		memcpy(driver->histories +
+			       (size_t)request->session_slot *
+				       driver->programs[0]
+					       ->limits.context_token_limit,
+		       request->token_ids,
+		       request->token_count * sizeof(*request->token_ids));
+		driver->token_counts[request->session_slot] =
+			request->token_count;
+	}
 	return status;
 }
 
-result_status step_session_page(struct step_driver *driver,
-				uint32_t session_slot, uint32_t token_count,
-				uint32_t *held_tokens, bool is_out,
-				step_bytes_function move, void *context)
+result_status step_session_moves_ready(struct step_driver *driver)
 {
-	result_status status =
-		snapshot_check(driver, session_slot, token_count, move);
-	if (status != OK)
+	return driver == NULL	     ? STATUS_INVALID_ARGUMENT :
+	       driver->failure != OK ? driver->failure :
+				       step_snapshot_block(driver);
+}
+
+void step_session_move_end(struct step_driver *driver, struct step_move *move)
+{
+	if (driver != NULL && move != NULL)
+		step_snapshot_end(driver, move);
+}
+
+result_status step_session_page(struct step_driver *driver,
+				const struct step_move_request *request,
+				uint32_t *held_tokens,
+				uint64_t *moved_bytes_out)
+{
+	*moved_bytes_out = 0;
+	const uint32_t session_slot = request->session_slot,
+		       token_count = request->token_count;
+	const bool is_out = !request->is_load;
+	result_status status = snapshot_check(driver, session_slot, token_count,
+					      request->move);
+	if (status != OK) {
+		context_freed(request);
 		return status;
+	}
 	const uint32_t from = driver->mirror_from[session_slot],
 		       to = driver->mirror_to[session_slot];
 	/* out: the first range of an identity may be a mirror, so the session's syncs first, as for a save */
@@ -258,17 +311,18 @@ result_status step_session_page(struct step_driver *driver,
 	const uint32_t held = step_pool_held(driver, session_slot);
 	*held_tokens = is_out ? held : *held_tokens;
 	status = THEN(*held_tokens > held ? STATUS_INVALID_ARGUMENT : OK);
-	status = THEN(by_host ? step_pool_host_page(driver, session_slot,
-						    token_count, is_out) :
-				step_snapshot_move(driver, session_slot,
-						   *held_tokens, move, context,
-						   !is_out, true));
+	struct step_move_request pages = *request;
+	pages.token_count = *held_tokens;
+	if (status == OK && !by_host) {
+		status = step_snapshot_move(driver, &pages, true,
+					    moved_bytes_out);
+	} else {
+		context_freed(request);
+		status = THEN(step_pool_host_page(driver, session_slot,
+						  token_count, is_out));
+	}
 	status = THEN(is_out ? step_pool_trim(driver, session_slot, 0) : OK);
-	driver->failure = status == STATUS_DEVICE_ERROR ||
-					  status == STATUS_TIMED_OUT ?
-				  status :
-				  driver->failure;
-	return status;
+	return failure_noted(driver, status);
 }
 
 result_status step_session_discard(struct step_driver *driver,

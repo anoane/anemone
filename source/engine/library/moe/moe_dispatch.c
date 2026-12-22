@@ -25,8 +25,9 @@
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 #define PICKS MOE_DISPATCH_MOST_PICKS
 
-/* The rows (of most_rows at most, of pick_count pairs), format, shapes and order; and the bytes of a gate (or up) and
- * of a down matrix. most_order: the last order taken (the draft's router takes the fixed one alone). */
+/* The rows (of most_rows at most, of pick_count pairs), format, shapes and order; and the bytes of a gate (or up),
+ * less those it keeps elsewhere, and of a down matrix. most_order: the last order taken (the draft's router takes the
+ * fixed one alone). */
 bool router_counts_are_valid(const char *what, bool rows_are_valid,
 			     uint32_t most_rows, uint32_t pick_count,
 			     enum weight_format_code weight_format,
@@ -34,6 +35,7 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 			     const struct matrix_shape_record *down_shape,
 			     enum linear_order_code order,
 			     enum linear_order_code most_order,
+			     uint64_t gate_up_bytes_elsewhere,
 			     uint64_t *gate_up_byte_count,
 			     uint64_t *down_byte_count)
 {
@@ -50,6 +52,7 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 		    STATUS_OK ||
 	    format->stored_byte_count(down_shape, down_byte_count) !=
 		    STATUS_OK ||
+	    gate_up_bytes_elsewhere >= *gate_up_byte_count ||
 	    (uint32_t)order > most_order) {
 		LOG_ERROR(
 			"%s: the router writes 1 to %u rows of %u pairs (the select a job a pair), for matrices of "
@@ -59,6 +62,7 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 			(uint32_t)most_order);
 		return false;
 	}
+	*gate_up_byte_count -= gate_up_bytes_elsewhere;
 	return true;
 }
 
@@ -121,7 +125,8 @@ static bool wide_record_of(const struct router_wide_description *description,
 		    STEP_WIDE_MOST_ROWS, PICKS, description->weight_format,
 		    &description->gate_up_shape, &description->down_shape,
 		    description->order, LINEAR_ORDER_REFERENCE,
-		    &gate_up_byte_count, &down_byte_count)) {
+		    description->gate_up_bytes_elsewhere, &gate_up_byte_count,
+		    &down_byte_count)) {
 		return false;
 	}
 	const uint32_t row_count = description->row_count;

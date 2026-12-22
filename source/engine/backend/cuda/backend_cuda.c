@@ -708,6 +708,19 @@ card_describe(uint32_t card_index,
 	return STATUS_OK;
 }
 
+MUST_CHECK static result_status kernel_stack_release(uint32_t card_index)
+{
+	struct device_card *const card =
+		&cards[card_index < NO_CARD_INDEX ? card_index : NO_CARD_INDEX];
+	result_status status = STATUS_OK;
+	if (cuda_card_enter(card, false, &status) == NULL)
+		return status;
+	const bool is_released =
+		DRIVER_CALL(cuCtxSetLimit, CU_LIMIT_STACK_SIZE, 0);
+	cuda_card_leave(card);
+	return is_released ? STATUS_OK : STATUS_DEVICE_ERROR;
+}
+
 /* card_open, or card_open_elastic when granule_bytes_out is not NULL (backend_seam.h). */
 MUST_CHECK static result_status card_open_with(uint32_t card_index,
 					       uint64_t arena_byte_count,
@@ -2049,6 +2062,7 @@ const struct backend_operations backend_cuda_value = {
 	.name = "cuda",
 	.card_count = card_count,
 	.card_describe = card_describe,
+	.kernel_stack_release = kernel_stack_release,
 	.card_open = card_open,
 	.card_close = card_close,
 	.lane_open = lane_open,

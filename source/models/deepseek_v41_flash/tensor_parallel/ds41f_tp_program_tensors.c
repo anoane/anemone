@@ -481,10 +481,7 @@ MUST_CHECK result_status ds41f_tp2_program_copies(struct ds41f_builder *build,
 				status = tp2_program_hand_off(
 					build, destination, sources[array],
 					targets[array],
-					array == DS41F_COPIED_POOL ?
-						DS41F_POOL_ENTRY_BYTES(
-							plan->pool_records) :
-						ds41f_copied_bytes[array],
+					ds41f_copied_row_bytes(plan, array),
 					strides[array] == 0 ? 0u : ratio,
 					strides[array]);
 		}

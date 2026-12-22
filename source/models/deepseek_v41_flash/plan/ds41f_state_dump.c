@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "common/hooks.h"
+#include "models/deepseek_v41_flash/attention/ds41f_attention_state_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "ds41f_plan.h"
@@ -184,20 +185,24 @@ draft_ring_dump(const struct ds41f_plan *plan,
 	return status;
 }
 
-/* generate diagnostics (DIAG_STATE_DIGESTS in the environment): behind the generation, the digest of every
- * STATE_DIGEST_BLOCK_BYTES block of session 0's state on each card, a line each on stderr: per walk layer the card
- * holds, its ring, compressor, pool and key tiles (two runs' lines name the first layer, kind and block they differ
- * in: which rows' arithmetic depends on the chunking). */
-#define STATE_DIGEST_BLOCK_BYTES 65536ull
-#define STATE_DIGEST_KINDS 4u
+/* generate and serve diagnostics (DIAG_STATE_DIGESTS in the environment): behind the generation or the served
+ * requests, the digest of every STATE_DIGEST_BLOCK_BYTES block of each session's state on each card, a line each on
+ * stderr: per walk layer the card holds, its ring, compressor (a block a slot: only an open group's is read again),
+ * pool, key tiles and prompt checkpoint (two runs' lines name the first layer, kind and block they differ in: which
+ * rows' arithmetic depends on the chunking). */
+#define STATE_DIGEST_BLOCK_BYTES UINT64_C(65536)
+#define STATE_DIGEST_SLOT_BYTES \
+	(DS41F_COMPRESSOR_SESSION_BYTES / DS41F_ATTENTION_COMPRESSOR_SLOTS)
+#define STATE_DIGEST_KINDS 5u
+#define STATE_DIGEST_COMPRESSOR 1u /* in kind_names */
 MUST_CHECK static result_status
-state_digests(const struct ds41f_plan *plan,
-	      const struct backend_operations *backend,
-	      struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
-	      FILE *errors)
+session_digests(const struct ds41f_plan *plan,
+		const struct backend_operations *backend,
+		struct device_card *const *cards,
+		uint64_t wait_limit_nanoseconds, uint32_t session, FILE *errors)
 {
 	static const char *const kind_names[STATE_DIGEST_KINDS] = {
-		"ring", "compressor", "pool", "keys"
+		"ring", "compressor", "pool", "keys", "window"
 	};
 	result_status status = STATUS_OK;
 	for (uint32_t card = 0; card < plan->card_count && status == STATUS_OK;
@@ -217,27 +222,29 @@ state_digests(const struct ds41f_plan *plan,
 				{ holder->pool_offset[layer],
 				  plan->pool_session_bytes[layer] },
 				{ holder->key_tiles_offset[layer],
-				  plan->key_session_bytes[layer] }
+				  plan->key_session_bytes[layer] },
+				{ holder->checkpoint_offset[layer],
+				  DS41F_CHECKPOINT_SESSION_BYTES }
 			};
 			for (uint32_t kind = 0;
 			     kind < STATE_DIGEST_KINDS && status == STATUS_OK;
 			     kind++) {
-				for (uint64_t block = 0;
+				const uint64_t bytes = ranges[kind].byte_count;
+				const uint64_t block =
+					kind == STATE_DIGEST_COMPRESSOR ?
+						STATE_DIGEST_SLOT_BYTES :
+						STATE_DIGEST_BLOCK_BYTES;
+				for (uint64_t done = 0;
 				     ranges[kind].byte_offset !=
 					     PROGRAM_NOWHERE &&
-				     block * STATE_DIGEST_BLOCK_BYTES <
-					     ranges[kind].byte_count &&
-				     status == STATUS_OK;
-				     block++) {
-					const uint64_t left =
-						ranges[kind].byte_count -
-						block * STATE_DIGEST_BLOCK_BYTES;
+				     done < bytes && status == STATUS_OK;
+				     done += block) {
 					const struct linear_range part = {
 						ranges[kind].byte_offset +
-							block * STATE_DIGEST_BLOCK_BYTES,
-						left < STATE_DIGEST_BLOCK_BYTES ?
-							left :
-							STATE_DIGEST_BLOCK_BYTES
+							session * bytes + done,
+						bytes - done < block ?
+							bytes - done :
+							block
 					};
 					uint64_t digest = 0;
 					status = aligned_digest(
@@ -245,18 +252,35 @@ state_digests(const struct ds41f_plan *plan,
 						wait_limit_nanoseconds, part,
 						&digest);
 					(void)fprintf(errors,
-						      "state card %" PRIu32
+						      "state session %" PRIu32
+						      " card %" PRIu32
 						      " layer %" PRIu32
 						      " %s block %" PRIu64
 						      " digest %016" PRIx64
 						      "\n",
-						      card, layer,
-						      kind_names[kind], block,
-						      digest);
+						      session, card, layer,
+						      kind_names[kind],
+						      done / block, digest);
 				}
 			}
 		}
 	}
+	return status;
+}
+
+MUST_CHECK static result_status
+state_digests(const struct ds41f_plan *plan,
+	      const struct backend_operations *backend,
+	      struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
+	      FILE *errors)
+{
+	result_status status = STATUS_OK;
+	for (uint32_t session = 0;
+	     session < plan->limits.session_capacity && status == STATUS_OK;
+	     session++)
+		status = session_digests(plan, backend, cards,
+					 wait_limit_nanoseconds, session,
+					 errors);
 	return status;
 }
 

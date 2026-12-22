@@ -48,6 +48,7 @@
 #include "engine/server/server_internal.h"
 #include "support/host_memory_backend.h"
 #include "support/engine_model_numbers.h"
+#include "support/held_files.h"
 
 #define END TEST_SERVING_END_TOKEN
 #define THINK_END TEST_SERVING_REASONING_END_TOKEN
@@ -99,6 +100,31 @@
 #define DECIMAL_BASE 10
 #define SESSION_DIRECTORY_PATTERN "/tmp/anemone_server_sessions_XXXXXX"
 #define WALK_DESCRIPTORS 8 /* nftw's most open directories */
+#define DISK_LIMIT_MS 600u
+#define DISK_SLOTS 2u
+#define DISK_STEP_NANOSECONDS 2000000ull
+#define DISK_STREAM_TOKENS 3000u /* longer than a case takes */
+#define DISK_LOOK_NANOSECONDS \
+	5000000ull /* between two looks at the stream beside a request */
+#define DISK_LOOKS_MOST 2000u
+#define DISK_QUIET_LOOKS \
+	60u /* 300 ms and more without a piece: held for DISK_LIMIT_MS; the end of a hung move holds the steps 200 ms */
+#define DISK_PROBED_NANOSECONDS 1500000000ull /* past the first probe of a folder that did not answer */
+#define DISK_COPY_PERIOD 32u
+#define DISK_SECONDS_MOST 10.0
+#define DISK_LOAD_OPENING 2u /* a load's calls before the engine's: its head and its tokens */
+#define END_LIMIT_MS 5000u
+#define END_STEP_NANOSECONDS 500000ull
+#define STREAM_WAITS 100u /* for a stream's next tokens */
+#define STREAM_PIECES 4u /* more than the one before its prompt is read */
+#define END_RELEASED_NANOSECONDS 500000000ull /* the server's end under way */
+#define END_SHARED_LETTERS \
+	1300u /* of two sessions, with a letter of their own behind them */
+#define END_LONG_LETTERS 400u
+#define END_SHORT_LETTERS \
+	40u /* more than DISK_COPY_PERIOD and the template's end */
+#define END_OTHER_LETTERS 1700u
+#define END_CONTENT_BYTES 2048u
 #define KEPT_LAG 3968u /* 4,096 ring slots less the 128-row window */
 #define LAG_CASES 2u /* at the lag, and one beyond */
 #define AGAIN_CONE 64u /* the cone of the prompts read again */
@@ -114,6 +140,10 @@
 #define CHECKPOINT_REASONING_EFFORT 75u /* chat_completions.c's "high" */
 #define CHECKPOINT_MESSAGES_CAPACITY \
 	(SESSION_CHARACTERS + 512u) /* content and three message records */
+#define LOST_SHARED_LETTERS 4200u /* more than KEPT_LAG */
+#define LOST_LONG_LETTERS 4100u /* so many tokens behind them, and more */
+#define LOST_SHORT_LETTERS 100u
+#define LOST_BODY_CAPACITY (2u * LAG_REQUEST_CAPACITY)
 #define LIVE_FINISHED_CAPACITY 8u
 #define LIVE_RING_REQUESTS (LIVE_FINISHED_CAPACITY + 2u)
 #define LIVE_PIPE_BYTES 4096u
@@ -146,9 +176,18 @@
 #define POOL_AHEAD_TOKENS 32u
 #define POOL_SESSION_LETTERS \
 	250u /* with the steps ahead, 10 of the granules: one fits, two do not */
+#define POOL_BESIDE_LETTERS 70u /* 5 of the granules */
+#define POOL_SHORTER_LETTERS \
+	130u /* 7 of them: they fit beside those 5, a session of the letters above does not */
+#define POOL_SMALLER_GRANULES \
+	9u /* a budget such a session's snapshot does not fit */
 #define POOL_LONG_LETTERS \
 	450u /* a prompt past the budget, inside the context */
 #define POOL_SNAPSHOT_TOKENS 64u /* worth a save, and a load */
+#define POOL_LATE_TOKENS \
+	128u /* the same, where a session of the resident letters is not worth one */
+#define POOL_LIMIT_MS 1000u /* of a folder that answers late, or not at all */
+#define POOL_PAST_LIMIT_NANOSECONDS 1200000000ull
 #define SHARING_CONTEXT 8192u
 #define SHARING_CONE 2u
 #define SHARING_SLOTS 3u
@@ -2540,6 +2579,32 @@ static void session_directory_removed(const char *directory)
 	       "the directory holds the snapshots, removed with it");
 }
 
+/* A session directory others can write is refused where the server opens, before an engine reads its weights */
+static void test_open_shared_directory(void)
+{
+	char directory[] = SESSION_DIRECTORY_PATTERN;
+	struct http_server *server = NULL;
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format },
+		.session_directory = directory,
+		.session_directory_bytes = SESSION_BUDGET
+	};
+	context_text = "a session directory others can write";
+	expect(mkdtemp(directory) != NULL &&
+		       chmod(directory, S_IRWXU | S_IRWXG) == 0,
+	       "a directory its group can write");
+	expect(server_opened(&options, &server) == 0 && server == NULL,
+	       "the server does not open");
+	expect(rmdir(directory) == 0, "and leaves nothing in it");
+	expect(server_opened(&options, &server) != 0 && server != NULL,
+	       "it opens with a directory it makes itself");
+	server_close(server);
+	expect(nftw(directory, entry_removed, WALK_DESCRIPTORS,
+		    FTW_DEPTH | FTW_PHYS) == 0,
+	       "removed");
+}
+
 /* A session directory: the first session saved before another takes the one slot and loaded back when a request
  * continues it, as its cached tokens say; then the same after a restart of the engine and the server. */
 static void test_session_directory(const struct text_tokenizer *tokenizer)
@@ -2606,6 +2671,222 @@ static void test_session_directory(const struct text_tokenizer *tokenizer)
 	session_directory_removed(directory);
 }
 
+/* The pieces a stream has sent since the last look, 0 of none */
+static uint32_t stream_pieces(int descriptor)
+{
+	static char bytes[RESPONSE_CAPACITY];
+	uint32_t pieces = 0;
+	for (ssize_t count = descriptor < 0 ? 0 : 1; count > 0;) {
+		count = recv(descriptor, bytes, sizeof(bytes) - 1u,
+			     MSG_DONTWAIT);
+		bytes[count > 0 ? count : 0] = '\0';
+		for (const char *at = bytes;
+		     (at = strstr(at, "data:")) != NULL; at++)
+			pieces++;
+	}
+	return pieces;
+}
+
+/* Waits until a stream has sent some tokens more: false where none come, as from one that is over */
+static bool stream_goes_on(int descriptor)
+{
+	uint32_t pieces = 0;
+	for (uint32_t waits = 0; waits < STREAM_WAITS && pieces < STREAM_PIECES;
+	     waits++) {
+		pause_for(SETTLE_NANOSECONDS);
+		pieces += stream_pieces(descriptor);
+	}
+	return pieces >= STREAM_PIECES;
+}
+
+/* Looks at the stream until the request asked for beside it has its answer: the most looks in a row that found nothing
+ * new, and all pieces found. Looks, not seconds: a machine that stops the test as well as the server counts as one. */
+static uint32_t stream_quiet(int stream, int asked, uint32_t *pieces_out)
+{
+	uint32_t quiet = 0, most = 0;
+	ssize_t answer = -1;
+	*pieces_out = 0;
+	for (uint32_t looks = 0; looks < DISK_LOOKS_MOST && answer < 0;
+	     looks++) {
+		char byte = 0;
+		pause_for(DISK_LOOK_NANOSECONDS);
+		answer = asked < 0 ? 0 :
+				     recv(asked, &byte, sizeof(byte),
+					  MSG_DONTWAIT | MSG_PEEK);
+		const uint32_t pieces = stream_pieces(stream);
+		*pieces_out += pieces;
+		quiet = pieces != 0 ? 0 : quiet + 1u;
+		most = quiet > most ? quiet : most;
+	}
+	return most;
+}
+
+static double test_seconds(void)
+{
+	struct timespec now = { 0 };
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	return (double)now.tv_sec +
+	       (double)now.tv_nsec / (double)TEST_NANOSECONDS_PER_SECOND;
+}
+
+/* The letter's session asked for beside another user's stream, which has begun: its cached tokens. While the disk
+ * hangs, the stream goes on until the request has its answer, and behind it. */
+static uint32_t disk_answered(char letter, const char *what)
+{
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY],
+		body[REQUEST_CAPACITY];
+	(void)snprintf(
+		body, sizeof(body),
+		"{\"messages\":[{\"role\":\"user\",\"content\":\"a long answer\"}],"
+		"\"stream\":true,\"max_tokens\":%u}",
+		DISK_STREAM_TOKENS);
+	const int stream = connected();
+	sent(stream, chat(request, body));
+	expect(stream_goes_on(stream), "a stream begins");
+	const double began = test_seconds();
+	const int asked = connected();
+	uint32_t pieces = 0;
+	sent(asked, chat(request, session_body(body, letter)));
+	const uint32_t quiet = stream_quiet(stream, asked, &pieces);
+	(void)received(asked, response, sizeof(response));
+	const double took = test_seconds() - began;
+	expect(asked < 0 || close(asked) == 0, "closed");
+	(void)printf(
+		"%s: answered in %.2f s, %u pieces of a stream beside it, none for %u looks at most\n",
+		what, took, pieces, quiet);
+	expect(strstr(response, " 200 ") != NULL && took < DISK_SECONDS_MOST,
+	       what);
+	expect(quiet < DISK_QUIET_LOOKS && stream_goes_on(stream),
+	       "the stream beside it goes on");
+	expect(close(stream) == 0, "closed");
+	pause_for(SETTLE_NANOSECONDS);
+	return cached_tokens(response);
+}
+
+static void disk_answers_again(void)
+{
+	held_set(0, DISK_ANSWERS);
+	pause_for(DISK_PROBED_NANOSECONDS);
+}
+
+/* The stages at which a session's file can hang: the request falls back behind the limit, nothing is saved or loaded
+ * until the folder answers a probe, then it serves as before. The slot beside the stream's holds session a. */
+static void disk_stages(void)
+{
+	held_set(0, DISK_HANGS);
+	expect(disk_answered('b', "a file is never opened") <
+			       SESSION_CHARACTERS &&
+		       held_calls(0) == 1u,
+	       "the prompt is computed, one call waiting for the disk");
+	expect(disk_answered('c', "the folder is left alone") <
+			       SESSION_CHARACTERS &&
+		       held_calls(0) == 1u,
+	       "nothing is saved or loaded meanwhile");
+	disk_answers_again();
+	expect(disk_answered('a', "the folder answers again") >=
+		       SESSION_CHARACTERS,
+	       "a session comes back from its snapshot");
+	held_set_from(0, DISK_HANGS, HELD_ANY_PLACE, DISK_LOAD_OPENING);
+	expect(disk_answered('b', "a load hangs on its way") <
+			       SESSION_CHARACTERS &&
+		       held_calls(0) != 0,
+	       "a load without an answer is a miss");
+	disk_answers_again();
+	expect(disk_answered('a', "the load's threads are back") >=
+		       SESSION_CHARACTERS,
+	       "the next one loads");
+	expect(disk_answered('b', "the file of the hung load is good") >=
+		       SESSION_CHARACTERS,
+	       "it was not set aside");
+	/* a new session d, whose save's last call, its whole head, hangs when a takes the slot */
+	expect(disk_answered('d', "a new session") < SESSION_CHARACTERS,
+	       "d is computed");
+	held_set_from(0, DISK_HANGS, 0, 1);
+	expect(disk_answered('a', "a save hangs at its end") <
+			       SESSION_CHARACTERS &&
+		       held_calls(0) == 1u,
+	       "the request does not wait for it");
+	disk_answers_again();
+	expect(disk_answered('d', "the save that ended late") >=
+		       SESSION_CHARACTERS,
+	       "its file came whole and serves");
+}
+
+/* A session folder whose disk does not answer beside a stream, clients that leave meanwhile, and the server's end. */
+static void test_session_disk(const struct text_tokenizer *tokenizer)
+{
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY],
+		body[REQUEST_CAPACITY];
+	char directory[] = SESSION_DIRECTORY_PATTERN;
+	struct inference_engine *engine = NULL;
+	struct running_server running = { .tokenizer = tokenizer };
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = 1,
+			      .top_p = 1.0f,
+			      .is_seeded = true },
+		.session_directory = directory,
+		.session_directory_bytes = SESSION_BUDGET
+	};
+	context_text = "a session folder that does not answer";
+	expect(mkdtemp(directory) != NULL, "a directory for the snapshots");
+	test_serving_set_engine(DISK_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_function_model(true, DISK_COPY_PERIOD);
+	test_serving_set_file_limit(DISK_LIMIT_MS);
+	expect(test_serving_open(CONTEXT, scripts, SCRIPTS, &engine) ==
+		       STATUS_OK,
+	       "a two-slot engine opens");
+	running.engine = engine;
+	if (engine == NULL || !server_started(&running, &options))
+		return;
+	/* steps slow enough that no stream is over before its case */
+	test_serving_set_step_delay(DISK_STEP_NANOSECONDS);
+	for (const char *letter = "abc"; *letter != '\0'; letter++)
+		(void)disk_answered(*letter, "a session");
+	expect(disk_answered('a', "saved and loaded") >= SESSION_CHARACTERS,
+	       "the sessions are saved");
+	disk_stages();
+	/* clients that leave while their session's load hangs */
+	held_set_from(0, DISK_HANGS, HELD_ANY_PLACE, DISK_LOAD_OPENING);
+	const int leaving = connected();
+	sent(leaving, chat(request, session_body(body, 'b')));
+	pause_for(SETTLE_NANOSECONDS);
+	expect(held_calls(0) != 0 && close(leaving) == 0,
+	       "a client leaves while its session's file hangs");
+	expect(disk_answered('c', "a client left beside it") <
+		       SESSION_CHARACTERS,
+	       "the next request takes a slot");
+	(void)exchange("GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+		       response);
+	const struct json_value global =
+		live_member(live_document(response), "global");
+	expect(live_integer(global, "queued_requests") == 0 &&
+		       live_integer(global, "slots_busy") == 0,
+	       "no request and no slot is left behind");
+	disk_answers_again();
+	expect(disk_answered('a', "after the client left") >=
+		       SESSION_CHARACTERS,
+	       "the folder serves on");
+	/* the server ends beside a disk that never answers: it says so and goes */
+	expect(disk_answered('e', "a session for the end") <
+		       SESSION_CHARACTERS,
+	       "e is computed");
+	held_set(0, DISK_HANGS);
+	const double began = test_seconds();
+	server_stopped(&running);
+	test_serving_close();
+	const double took = test_seconds() - began;
+	(void)printf("the server's end beside a hung disk: %.2f s\n", took);
+	expect(took < DISK_SECONDS_MOST, "the server's end waits for no disk");
+	held_set(0, DISK_ANSWERS);
+	pause_for(SETTLE_NANOSECONDS);
+	test_serving_set_file_limit(0);
+	test_serving_set_function_model(false, 0);
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+	session_directory_removed(directory);
+}
+
 /* The tokens the server makes of a request of one user message of length letters (the template's head and tail around
  * them), into ids; their count. */
 static uint32_t letters_encoded(const struct text_tokenizer *tokenizer,
@@ -2630,6 +2911,131 @@ static uint32_t letters_encoded(const struct text_tokenizer *tokenizer,
 					CONTEXT, &count) == STATUS_OK,
 	       "the prompt the server makes, made here");
 	return count;
+}
+
+/* A request of shared letters s and own ones of another letter, limit tokens to draw */
+static const char *end_request(char *request, uint32_t shared, char letter,
+			       uint32_t own, uint32_t limit)
+{
+	char content[END_CONTENT_BYTES] = { 0 }, body[REQUEST_CAPACITY];
+	memset(content, 's', shared);
+	memset(content + shared, letter, own);
+	(void)snprintf(body, sizeof(body),
+		       "{\"messages\":[{\"role\":\"user\",\"content\":\"%s\"}],"
+		       "\"stream\":%s,\"max_tokens\":%u}",
+		       content, limit > 1u ? "true" : "false", limit);
+	return chat(request, body);
+}
+
+static void *end_released(void *unused)
+{
+	(void)unused;
+	pause_for(END_RELEASED_NANOSECONDS);
+	held_set(0, DISK_ANSWERS);
+	return NULL;
+}
+
+/* The server's end while the disk holds a file for a while: the end sees the file through. */
+static void stopped_beside_file(struct running_server *running)
+{
+	pthread_t thread;
+	expect(held_calls(0) != 0,
+	       "the engine moves a file at the server's end");
+	const bool is_made =
+		pthread_create(&thread, NULL, end_released, NULL) == 0;
+	server_stopped(running);
+	expect(is_made && pthread_join(thread, NULL) == 0, "released");
+}
+
+/* A server that ends while a session's file moves in the engine: a save is whole behind it, and a slot whose session
+ * is another's by then is not saved as the one before. */
+static void test_end_beside_file(const struct text_tokenizer *tokenizer)
+{
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY],
+		body[REQUEST_CAPACITY];
+	char directory[] = SESSION_DIRECTORY_PATTERN;
+	struct inference_engine *engine = NULL;
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = 1,
+			      .top_p = 1.0f,
+			      .is_seeded = true },
+		.session_directory = directory,
+		.session_directory_bytes = SESSION_BUDGET
+	};
+	context_text = "the server's end beside a session's file";
+	expect(mkdtemp(directory) != NULL, "a directory for the snapshots");
+	test_serving_set_engine(DISK_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_function_model(true, DISK_COPY_PERIOD);
+	test_serving_set_file_limit(END_LIMIT_MS);
+	expect(test_serving_open(CONTEXT, scripts, SCRIPTS, &engine) ==
+		       STATUS_OK,
+	       "a two-slot engine opens");
+	struct running_server running = { .engine = engine,
+					  .tokenizer = tokenizer };
+	if (engine != NULL && server_started(&running, &options)) {
+		(void)exchange(chat(request, session_body(body, 'a')),
+			       response);
+		(void)exchange(chat(request, session_body(body, 'b')),
+			       response);
+		held_set_from(0, DISK_HANGS, HELD_ANY_PLACE, DISK_LOAD_OPENING);
+		const int saving = connected();
+		sent(saving, chat(request, session_body(body, 'c')));
+		pause_for(SETTLE_NANOSECONDS);
+		stopped_beside_file(&running);
+		expect(close(saving) == 0, "closed");
+	}
+	if (engine != NULL && server_started(&running, &options)) {
+		(void)exchange(chat(request, session_body(body, 'a')),
+			       response);
+		expect(cached_tokens(response) >= SESSION_CHARACTERS,
+		       "the save that ran at the end is whole");
+		/* a long session streams while a shorter one with its beginning runs in the other slot, in no snapshot;
+		 * another session then takes the long one's slot, which is saved */
+		test_serving_set_step_delay(END_STEP_NANOSECONDS);
+		const int stream = connected();
+		sent(stream, end_request(request, END_SHARED_LETTERS, 'l',
+					 END_LONG_LETTERS, DISK_STREAM_TOKENS));
+		expect(stream_goes_on(stream), "the long session streams");
+		(void)exchange(end_request(request, END_SHARED_LETTERS, 'm',
+					   END_SHORT_LETTERS, 1),
+			       response);
+		expect(cached_tokens(response) < END_SHARED_LETTERS,
+		       "the shorter session runs in a slot of its own");
+		expect(close(stream) == 0, "the stream ends");
+		pause_for(SETTLE_NANOSECONDS);
+		test_serving_set_step_delay(0);
+		(void)exchange(end_request(request, 0, 'o', END_OTHER_LETTERS,
+					   1),
+			       response);
+		held_set_from(0, DISK_HANGS, HELD_ANY_PLACE, DISK_LOAD_OPENING);
+		const int loading = connected();
+		sent(loading, end_request(request, END_SHARED_LETTERS, 'l',
+					  END_LONG_LETTERS + 1u, 1));
+		pause_for(SETTLE_NANOSECONDS);
+		stopped_beside_file(&running);
+		expect(close(loading) == 0, "closed");
+	}
+	if (engine != NULL && server_started(&running, &options)) {
+		(void)exchange(end_request(request, END_SHARED_LETTERS, 'm',
+					   END_SHORT_LETTERS, 1),
+			       response);
+		(void)printf(
+			"the shorter session after the end: %u tokens kept, %s\n",
+			cached_tokens(response),
+			strstr(response, "\"content\":\"m\"") != NULL ?
+				"its own answer" :
+				"another answer");
+		expect(strstr(response, "\"content\":\"m\"") != NULL,
+		       "no snapshot holds one session's tokens with another's state");
+		server_stopped(&running);
+	}
+	test_serving_close();
+	test_serving_set_file_limit(0);
+	test_serving_set_function_model(false, 0);
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+	session_directory_removed(directory);
 }
 
 /* A request of length letters and one token to draw, in request (LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES). */
@@ -4235,9 +4641,289 @@ static void test_pool_itself(const struct text_tokenizer *tokenizer)
 		server_stopped(&running);
 	}
 	test_serving_close();
+	/* the next start has a smaller pool: a snapshot that does not fit it even alone is not loaded, and its prompt,
+	 * which fits, is not refused */
+	test_serving_set_pool(POOL_GRANULE_BYTES,
+			      POOL_SMALLER_GRANULES * POOL_GRANULE_BYTES,
+			      POOL_AHEAD_TOKENS);
+	expect(test_serving_open(POOL_CONTEXT, scripts, SCRIPTS, &engine) ==
+		       STATUS_OK,
+	       "an engine over a smaller pool");
+	running.engine = engine;
+	if (engine != NULL && server_started(&running, &options)) {
+		pool_requested('a', POOL_SHORTER_LETTERS, 1, response);
+		expect(strstr(response, " 200 ") != NULL &&
+			       cached_tokens(response) == 0,
+		       "a prompt whose snapshot the pool cannot hold is computed");
+		server_stopped(&running);
+	}
+	test_serving_close();
 	test_serving_set_pool(0, 0, 0);
 	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
 	session_directory_removed(directory);
+}
+
+/* pool_requested's session of the named user's, sent on a connection of its own, and time for the server to take it */
+static int pool_sent(const char *key, char letter, uint32_t length)
+{
+	static char body[LAG_REQUEST_CAPACITY],
+		request[LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES];
+	char content[POOL_CONTEXT] = { 0 };
+	memset(content, letter, length);
+	(void)snprintf(body, sizeof(body),
+		       "{\"messages\":[{\"role\":\"user\",\"content\":\"%s\"}],"
+		       "\"max_tokens\":1}",
+		       content);
+	(void)snprintf(
+		request, sizeof(request),
+		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+		"Authorization: Bearer %s\r\nContent-Length: %zu\r\n\r\n%s",
+		key, strlen(body), body);
+	const int descriptor = connected();
+	sent(descriptor, request);
+	pause_for(SETTLE_NANOSECONDS);
+	return descriptor;
+}
+
+/* Its answer: the tokens it kept */
+static uint32_t pool_answered(int descriptor)
+{
+	static char response[RESPONSE_CAPACITY];
+	(void)received(descriptor, response, RESPONSE_CAPACITY);
+	expect(strstr(response, " 200 ") != NULL && close(descriptor) == 0,
+	       "a session's request is answered");
+	return cached_tokens(response);
+}
+
+/* A slot whose reserve covers a session's prompt */
+static bool pool_is_reserved(struct inference_engine *engine)
+{
+	bool is_reserved = false;
+	for (uint32_t slot = 0; slot < POOL_SLOTS; slot++)
+		is_reserved = is_reserved ||
+			      engine_session_covered(engine, slot,
+						     POOL_SESSION_LETTERS);
+	return is_reserved;
+}
+
+/* One user's session, taken back, loads from a folder that answers late, beside another user's prompt; the pool holds
+ * one of the two. The load has its room from its admission on, so the prompt waits for it, and one that ends without
+ * an answer gives its room back. */
+static void pool_loads_late(struct inference_engine *engine,
+			    char keys[NAMED_USERS][SERVER_NAMED_KEY_BYTES])
+{
+	(void)pool_answered(pool_sent(keys[0], 'a', POOL_SESSION_LETTERS));
+	(void)pool_answered(pool_sent(keys[1], 'b', POOL_RESIDENT_LETTERS));
+	expect(!pool_is_reserved(engine), "the session is taken back");
+	held_set(0, DISK_HANGS);
+	const int loading = pool_sent(keys[0], 'a', POOL_SESSION_LETTERS),
+		  behind = pool_sent(keys[1], 'c', POOL_SESSION_LETTERS);
+	expect(held_calls(0) != 0 && nothing_received(loading) &&
+		       nothing_received(behind),
+	       "a prompt waits for the room of a load whose file is not open yet");
+	held_set(0, DISK_ANSWERS);
+	expect(pool_answered(loading) >= POOL_SESSION_LETTERS,
+	       "the session's load has its room");
+	(void)pool_answered(behind);
+	(void)pool_answered(pool_sent(keys[1], 'b', POOL_RESIDENT_LETTERS));
+	held_set(0, DISK_HANGS);
+	const int leaving = pool_sent(keys[0], 'a', POOL_SESSION_LETTERS);
+	expect(held_calls(0) != 0 && pool_is_reserved(engine),
+	       "the load's room is its slot's reserve");
+	expect(close(leaving) == 0, "its client leaves");
+	pause_for(POOL_PAST_LIMIT_NANOSECONDS);
+	expect(!pool_is_reserved(engine),
+	       "a folder that does not answer keeps no room");
+	disk_answers_again();
+	expect(pool_answered(pool_sent(keys[0], 'a', POOL_SESSION_LETTERS)) >=
+		       POOL_SESSION_LETTERS,
+	       "the session loads once the folder answers");
+}
+
+/* A session taken back is asked for again with less text behind its beginning: its snapshot holds more tokens than the
+ * prompt and its limit. Beside the other user's session there is room for these, not for all of the snapshot, so the
+ * load takes that session's room too (the fixture's card holds no more than the budget). */
+static void pool_loads_longer(struct inference_engine *engine,
+			      char keys[NAMED_USERS][SERVER_NAMED_KEY_BYTES])
+{
+	(void)pool_answered(pool_sent(keys[0], 'a', POOL_SESSION_LETTERS));
+	(void)pool_answered(pool_sent(keys[1], 'b', POOL_BESIDE_LETTERS));
+	expect(!pool_is_reserved(engine), "the session is taken back");
+	expect(pool_answered(pool_sent(keys[0], 'a', POOL_SHORTER_LETTERS)) >=
+		       POOL_SHORTER_LETTERS,
+	       "a snapshot longer than its prompt has room for all of it");
+}
+
+/* Two users' sessions in no snapshot, both slots asked for at once: one save runs at a time, so the second request
+ * waits for its turn, and neither session is lost. */
+static void saves_in_turn(char keys[NAMED_USERS][SERVER_NAMED_KEY_BYTES])
+{
+	(void)pool_answered(pool_sent(keys[0], 'a', POOL_SESSION_LETTERS));
+	(void)pool_answered(pool_sent(keys[1], 'b', POOL_SESSION_LETTERS));
+	held_set(0, DISK_IS_SLOW);
+	const int first = pool_sent(keys[0], 'c', POOL_SESSION_LETTERS),
+		  second = pool_sent(keys[1], 'd', POOL_SESSION_LETTERS);
+	expect(held_calls(0) != 0 && nothing_received(first) &&
+		       nothing_received(second),
+	       "a request waits for another slot's save before its own");
+	(void)pool_answered(first);
+	(void)pool_answered(second);
+	held_set(0, DISK_ANSWERS);
+	for (uint32_t user = 0; user < POOL_SLOTS; user++)
+		expect(pool_answered(pool_sent(
+			       keys[user], user == 0 ? 'a' : 'b',
+			       POOL_SESSION_LETTERS)) >= POOL_SESSION_LETTERS,
+		       "each user's session was saved before its slot went");
+}
+
+/* Two users of two keys on two slots, with the elastic pool and without */
+static void test_two_users(const struct text_tokenizer *tokenizer,
+			   bool has_pool)
+{
+	static const char *const names[NAMED_USERS] = { "alice", "bob", "ops" };
+	char keys[NAMED_USERS][SERVER_NAMED_KEY_BYTES] = { { 0 } },
+	     path[sizeof(KEY_FILE_PATTERN)],
+	     directory[] = SESSION_DIRECTORY_PATTERN;
+	struct inference_engine *engine = NULL;
+	context_text = has_pool ? "the elastic pool's loads" :
+				  "two users' saves";
+	key_file_write(path, "", OWNER_ONLY);
+	for (uint32_t index = 0; index < NAMED_USERS; index++)
+		expect(server_key_generate(names[index], keys[index]) ==
+			       STATUS_OK,
+		       "a user's key");
+	named_file_replace(path, keys);
+	expect(mkdtemp(directory) != NULL, "a directory for the snapshots");
+	test_serving_set_engine(POOL_SLOTS, 1, TEST_SERVING_ROWS, 0);
+	if (has_pool)
+		test_serving_set_pool(POOL_GRANULE_BYTES,
+				      POOL_BUDGET_GRANULES * POOL_GRANULE_BYTES,
+				      POOL_AHEAD_TOKENS);
+	test_serving_set_file_limit(POOL_LIMIT_MS);
+	expect(test_serving_open(POOL_CONTEXT, scripts, SCRIPTS, &engine) ==
+		       STATUS_OK,
+	       "a two-slot engine opens");
+	struct running_server running = { .engine = engine,
+					  .tokenizer = tokenizer };
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.key_file = path,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = UINT32_MAX,
+			      .top_p = 1.0f,
+			      .is_seeded = true },
+		.session_directory = directory,
+		.session_directory_bytes = SESSION_BUDGET,
+		.session_save_tokens = POOL_LATE_TOKENS,
+		.session_load_tokens = POOL_LATE_TOKENS
+	};
+	if (engine != NULL && server_started(&running, &options)) {
+		if (has_pool) {
+			pool_loads_longer(engine, keys);
+			pool_loads_late(engine, keys);
+		} else
+			saves_in_turn(keys);
+		server_stopped(&running);
+	}
+	test_serving_close();
+	test_serving_set_file_limit(0);
+	test_serving_set_pool(0, 0, 0);
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+	session_directory_removed(directory);
+	expect(unlink(path) == 0, "the key file is removed");
+	explicit_bzero(keys, sizeof(keys));
+}
+
+/* A request of shared letters and own ones of another letter, one token to draw */
+static void lost_requested(uint32_t shared, char letter, uint32_t own,
+			   char *response)
+{
+	static char body[LOST_BODY_CAPACITY],
+		content[LOST_SHARED_LETTERS + LOST_LONG_LETTERS + 1u],
+		request[LOST_BODY_CAPACITY + LAG_HEAD_BYTES];
+	memset(content, 'a', shared);
+	memset(content + shared, letter, own);
+	content[shared + own] = '\0';
+	(void)snprintf(
+		body, sizeof(body),
+		"{\"messages\":[{\"role\":\"user\",\"content\":\"%s\"}],\"max_tokens\":1}",
+		content);
+	(void)snprintf(
+		request, sizeof(request),
+		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %zu"
+		"\r\n\r\n%s",
+		strlen(body), body);
+	(void)exchange(request, response);
+	expect(strstr(response, "\"finish_reason\":\"length\"") != NULL,
+	       "one token drawn");
+}
+
+/* A prompt that begins cold though the idle slot ran more of its first tokens than the lag is counted with them; one
+ * that keeps its beginning, one that shares less than the lag, and one the exact policy reads cold, are not. */
+static void test_lost_prefix(const struct text_tokenizer *tokenizer)
+{
+	static char response[RESPONSE_CAPACITY];
+	struct inference_engine *engine = NULL;
+	struct running_server running = { .tokenizer = tokenizer };
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = 1,
+			      .top_p = 1.0f,
+			      .is_seeded = true }
+	};
+	context_text = "a prefix too far behind its slot's end";
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+	expect(test_serving_open(CHECKPOINT_CONTEXT, scripts, SCRIPTS,
+				 &engine) == STATUS_OK,
+	       "an engine of the longer context opens");
+	running.engine = engine;
+	if (engine != NULL && server_started(&running, &options)) {
+		lost_requested(LOST_SHARED_LETTERS, 'b', LOST_LONG_LETTERS,
+			       response);
+		lost_requested(LOST_SHARED_LETTERS, 'c', LOST_SHORT_LETTERS,
+			       response);
+		expect(cached_tokens(response) == 0,
+		       "the slot ran too far behind the shared tokens");
+		lost_requested(LOST_SHARED_LETTERS, 'd', LOST_LONG_LETTERS,
+			       response);
+		expect(cached_tokens(response) >= LOST_SHARED_LETTERS,
+		       "the slot's next prompt keeps them");
+		lost_requested(LOST_SHORT_LETTERS, 'e', LOST_LONG_LETTERS,
+			       response);
+		expect(cached_tokens(response) == 0,
+		       "a short beginning is as far behind");
+		(void)exchange(
+			"GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+			response);
+		const struct json_value global =
+			live_member(live_document(response), "global");
+		const uint64_t lost =
+			live_integer(global, "prefix_lost_tokens");
+		expect(live_integer(global, "prefix_lost_requests") == 1u &&
+			       lost >= LOST_SHARED_LETTERS &&
+			       lost < LOST_SHARED_LETTERS + LOST_SHORT_LETTERS,
+		       "one prompt counted, with the tokens the slot had run");
+		server_stopped(&running);
+	}
+	options.exact_prefix_reuse = SERVER_PREFIX_REPEAT;
+	if (engine != NULL && server_started(&running, &options)) {
+		lost_requested(LOST_SHARED_LETTERS, 'b', LOST_LONG_LETTERS,
+			       response);
+		lost_requested(LOST_SHARED_LETTERS, 'c', LOST_SHORT_LETTERS,
+			       response);
+		expect(cached_tokens(response) == 0,
+		       "another prompt is read cold by the exact policy");
+		(void)exchange(
+			"GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+			response);
+		expect(live_integer(live_member(live_document(response),
+						"global"),
+				    "prefix_lost_requests") == 0,
+		       "a prompt cold by policy lost nothing");
+		server_stopped(&running);
+	}
+	test_serving_close();
 }
 
 /* A request of shared characters all such prompts begin with, from the letter from on, and own ones of one letter; key
@@ -4552,6 +5238,7 @@ int main(void)
 	test_keys();
 	test_identity_metadata();
 	test_open_refusals();
+	test_open_shared_directory();
 	void *const tables = test_serving_tables(&table_bytes);
 	if (tables == NULL ||
 	    test_tokenizer_open(tables, table_bytes, &tokenizer) != STATUS_OK ||
@@ -4646,7 +5333,10 @@ int main(void)
 	test_sampling_requests(tokenizer);
 	test_metrics_without_printer(tokenizer);
 	test_session_directory(tokenizer);
+	test_session_disk(tokenizer);
+	test_end_beside_file(tokenizer);
 	test_prompt_checkpoint(tokenizer);
+	test_lost_prefix(tokenizer);
 	test_exact_prefix_server(tokenizer);
 	test_cached_tokens_read_again(tokenizer, false);
 	test_cached_tokens_read_again(tokenizer, true);
@@ -4665,6 +5355,8 @@ int main(void)
 	test_shared_beginnings(tokenizer);
 	test_shared_beginnings_owners(tokenizer);
 	test_pool_itself(tokenizer);
+	test_two_users(tokenizer, true);
+	test_two_users(tokenizer, false);
 	tokenizer_close(tokenizer);
 	free(tables);
 	(void)printf(

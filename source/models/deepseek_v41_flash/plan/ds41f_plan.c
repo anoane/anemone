@@ -338,17 +338,14 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 		    source < DS41F_LAYERS) {
 			sources_scored |=
 				attention_on_card != 0 ? DS41F_BIT(source) : 0;
-			index_entries =
+			const uint64_t entries =
 				plan->key_session_bytes[source] /
-							DS41F_KEY_BYTES >
-						index_entries ?
-					plan->key_session_bytes[source] /
-						DS41F_KEY_BYTES :
-					index_entries;
+				DS41F_KEY_ENTRY_BYTES(plan->key_records);
+			index_entries = entries > index_entries ? entries :
+								  index_entries;
 			span_entries = (DS41F_POOLED_LAYERS >> source & 1u) !=
 						       0 ?
-					       plan->key_session_bytes[source] /
-						       DS41F_KEY_BYTES :
+					       entries :
 					       span_entries;
 		}
 		engram_tables += (on_card & DS41F_ENGRAM_LAYERS) != 0 ? 1u : 0u;
@@ -527,6 +524,8 @@ bool ds41f_lane_card_lay_out(struct ds41f_plan *plan,
 		card->array_offset[DS41F_ARRAY_HEAD_SCREEN];
 	memcpy(lane_out->expert_table_offset, card->expert_table_offset,
 	       sizeof(card->expert_table_offset));
+	memcpy(lane_out->layer_scales_offset, card->layer_scales_offset,
+	       sizeof(card->layer_scales_offset));
 	memcpy(lane_out->ring_offset, card->ring_offset,
 	       sizeof(card->ring_offset));
 	memcpy(lane_out->checkpoint_offset, card->checkpoint_offset,
@@ -927,7 +926,8 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 				entries *
 				DS41F_POOL_ENTRY_BYTES(plan->pool_records);
 			plan->key_session_bytes[layer] =
-				entries * DS41F_KEY_BYTES;
+				entries *
+				DS41F_KEY_ENTRY_BYTES(plan->key_records);
 		}
 	}
 	plan->embedding_card = plan->globals[DS41F_TENSOR_EMBEDDING].card;
@@ -1087,6 +1087,12 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 			"entries");
 		status = STATUS_UNSUPPORTED;
 	}
+	if (status == STATUS_OK && ds41f_index_keys_fp4 != 0 &&
+	    DS41F_OFFICIAL_REFERENCE(*limits) != 0) {
+		LOG_ERROR(
+			"plan_create: --index_keys_fp4=1 with the official reference, which keeps FP16 index keys");
+		status = STATUS_UNSUPPORTED;
+	}
 	if (status == STATUS_OK &&
 	    (layout->extent_count != pack_header_of(pack)->extent_count ||
 	     layout->card_count == 0 ||
@@ -1105,6 +1111,7 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 	if (status == STATUS_OK) {
 		plan->limits = *limits;
 		plan->pool_records = ds41f_attention_pool_fp4 != 0 ? 1u : 0u;
+		plan->key_records = ds41f_index_keys_fp4 != 0 ? 1u : 0u;
 		plan->sampler_top_k_single =
 			ds41f_sampler_top_k_single != 0 ? 1u : 0u;
 		plan->draft_codes = ds41f_draft_quantized_head;
@@ -1114,6 +1121,8 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 				0u;
 		plan->span_core = ds41f_span_core != 0 &&
 				  ds41f_official_reference == 0;
+		plan->core_softmax_once = ds41f_core_softmax_once != 0;
+		plan->index_scan_segments = ds41f_index_scan_segments;
 		plan->dense_staged =
 			ds41f_official_reference == 0 ? ds41f_dense_staged : 0u;
 		/* PP5's defaults, which these recipes go without: the reference is a serial route of its own head, and

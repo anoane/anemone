@@ -79,6 +79,7 @@ void engine_live_step(struct inference_engine *engine,
 				      row_count - 1u :
 				      STATS_WIDE_KIND;
 	worker->steps_landed++;
+	engine->file_move.is_behind = false;
 	worker->steps[kind]++;
 	worker->steps[STATS_DRAFT_KIND] += step_drafts(rows, row_count) ? 1u :
 									  0u;

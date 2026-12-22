@@ -98,7 +98,8 @@ extern const struct ds41f_test_model_v41_tensor *const ds41f_test_model_v41_draf
  * width each, K2 and K2.5); or the mixed-width map's (_MIXED: FITQ, K3, the odd experts of layers 2 and 3 at a
  * second pair, K2.5 for w1 and w3 and K3 for w2; value DS41F_TEST_MIXED_THIRD_PAIR: layer 2's expert 2 at a third,
  * K3 and K2; DS41F_TEST_MIXED_UP_APART: layer 2's expert 1's w3 at K3, its w1 at K2.5; DS41F_TEST_MIXED_ONE_PAIR:
- * every expert at K3, a single-width FITQ map). */
+ * every expert at K3, a single-width FITQ map; DS41F_TEST_MIXED_HYBRID: _HYBRID's layers in FITQ, its original ones
+ * E2M1). */
 enum ds41f_test_model_v41_change_kind {
 	DS41F_TEST_MODEL_V41_CHANGE_NONE,
 	DS41F_TEST_MODEL_V41_CHANGE_REMOVE,
@@ -115,7 +116,8 @@ enum ds41f_test_mixed_defect {
 	DS41F_TEST_MIXED_TWO_PAIRS,
 	DS41F_TEST_MIXED_THIRD_PAIR,
 	DS41F_TEST_MIXED_UP_APART,
-	DS41F_TEST_MIXED_ONE_PAIR
+	DS41F_TEST_MIXED_ONE_PAIR,
+	DS41F_TEST_MIXED_HYBRID
 };
 struct ds41f_test_model_v41_change {
     enum ds41f_test_model_v41_change_kind kind;

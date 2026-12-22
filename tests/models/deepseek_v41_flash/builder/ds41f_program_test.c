@@ -31,6 +31,8 @@
  *     of two layers: wo_a ahead of the last slab's core, span 1's queries at span 0's heads, slab 8's core ahead of
  *     span 1's queries, a layer without its launches up to qr; the indexer's weights behind slab 0's scan, slab 1's
  *     compressor at slab 0's rows of wkv's product. The tensor-parallel programs have no such check.
+ *   - The core's softmax once a row (--core_softmax_once): programs of 8, 256 and 1,024 rows with it are those without
+ *     it, but the values of each whole span's core on class 80 two launches of the same record.
  *   - Interleaved layouts (cards visited twice a step: B1's W11, I12 and R11, B7's recommended layout, and one whose
  *     card 0 takes the candidates in at a visit that reads none): in thin, wide and full programs every visit of a
  *     card that holds a layer begins with its step segment and no other segment is one; the pool and key copies of
@@ -3828,6 +3830,254 @@ static void test_relaxed_programs(const struct model_program_operations *model,
     model->plan_destroy((void *)plan);
 }
 
+/* ---- the core's softmax once a row ---- */
+
+/* The kernel's name of a launch, "" of none (a copy). */
+static const char *kernel_name(uint32_t card,
+			       const struct kernel_launch *launch,
+			       struct test_host_memory_backend_kernel *kernel)
+{
+	return launch->kernel != BACKEND_COPY &&
+			       test_host_memory_backend_kernel_of(
+				       card, launch->kernel, kernel) ?
+		       kernel->function_name :
+		       "";
+}
+
+/* --core_softmax_once=1: the program without it but that each core of a whole span on class 80 has the softmax's
+ * launch and the values of its weights in its values' place, over the same record; how many such cores it returns.
+ * A slab's core, a thin step's and the PRO's stay. */
+static uint32_t
+softmax_once_cores(const struct execution_program *without,
+		   const struct execution_program *with,
+		   const struct card_description_record *descriptions)
+{
+	uint32_t cores = 0, wrong = 0;
+	for (uint32_t card = 0; card < without->card_count; card++) {
+		const struct program_card_record *const before =
+			&without->cards[card];
+		const struct program_card_record *const after =
+			&with->cards[card];
+		const bool is_80 = descriptions[card].arithmetic_class ==
+				   ARITHMETIC_CLASS_SM_80;
+		uint32_t extra = 0;
+		for (uint32_t index = 0; index < before->launch_count &&
+					 index + extra < after->launch_count;
+		     index++) {
+			const struct kernel_launch *const own =
+				&before->launches[index];
+			const struct kernel_launch *const first =
+				&after->launches[index + extra];
+			struct test_host_memory_backend_kernel kernel;
+			struct ds41f_attention_core_arguments_record record,
+				taken;
+			const bool is_values =
+				strcmp(kernel_name(card, own, &kernel),
+				       DS41F_KERNEL_ATTENTION_CORE_VALUES) == 0;
+			if (!is_values || !is_80 ||
+			    own->grid[0] < DS41F_SPAN_ROWS) {
+				wrong += memcmp(own, first, sizeof(*own)) == 0 ?
+						 0u :
+						 1u;
+				continue;
+			}
+			memcpy(&record, own->argument, sizeof(record));
+			extra++;
+			cores++;
+			for (uint32_t launch = 0;
+			     launch < DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES;
+			     launch++) {
+				const char *const name =
+					launch == 0 ?
+						DS41F_KERNEL_ATTENTION_CORE_SOFTMAX :
+						DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES;
+				const bool named =
+					index + extra < after->launch_count &&
+					strcmp(kernel_name(card, &first[launch],
+							   &kernel),
+					       name) == 0;
+				memcpy(&taken, first[launch].argument,
+				       sizeof(taken));
+				taken.heads_per_block = record.heads_per_block;
+				wrong +=
+					named &&
+							first[launch].grid[0] ==
+								own->grid[0] &&
+							memcmp(&taken, &record,
+							       sizeof(record)) ==
+								0 ?
+						0u :
+						1u;
+			}
+		}
+		wrong += before->launch_count + extra == after->launch_count ?
+				 0u :
+				 1u;
+	}
+	expect(wrong == 0,
+	       "every launch but the values of a whole span's core on class 80 stays as it was");
+	return cores;
+}
+
+static void test_softmax_once(const struct model_program_operations *model,
+			      const struct pack_record *pack,
+			      struct device_card **cards,
+			      struct card_description_record *descriptions)
+{
+	static const struct {
+		enum program_kind kind;
+		uint32_t rows;
+		bool changes;
+	} cases[] = {
+		{ PROGRAM_THIN, ROWS, false },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS, true },
+		{ PROGRAM_FULL, WIDE_CAPACITY, true },
+	};
+	context_text = "the core's softmax once a row";
+	struct ds41f_plan *const plan = plan_of(
+		pack, &placements[0], LINEAR_ORDER_REFERENCE, WIDE_CAPACITY);
+	cards_open(cards, descriptions);
+	for (size_t index = 0; plan != NULL && index < COUNT_OF(cases);
+	     index++) {
+		struct execution_program *without = NULL, *with = NULL;
+		plan->core_softmax_once = false;
+		expect_status(
+			model->program_prepare((const void *)plan,
+					       &test_host_memory_backend, cards,
+					       descriptions, cases[index].kind,
+					       cases[index].rows, &without),
+			STATUS_OK, "the program without it is made");
+		plan->core_softmax_once = true;
+		expect_status(model->program_prepare((const void *)plan,
+						     &test_host_memory_backend,
+						     cards, descriptions,
+						     cases[index].kind,
+						     cases[index].rows, &with),
+			      STATUS_OK, "the program with it is made");
+		if (without != NULL && with != NULL) {
+			const uint32_t cores =
+				softmax_once_cores(without, with, descriptions);
+			expect(cases[index].changes ? cores != 0 : cores == 0,
+			       "a chunk's cores take it, a thin step's none");
+			(void)printf("  softmax once: %" PRIu32
+				     " cores of a program of %" PRIu32
+				     " rows\n",
+				     cores, cases[index].rows);
+		}
+		model->program_destroy(without);
+		model->program_destroy(with);
+	}
+	model->plan_destroy((void *)plan);
+}
+
+/* ---- the most segments of an index scan ---- */
+
+#define CUT_SEGMENTS 2u /* below the segments of any context */
+#define CUT_LEAST_ROWS 16u /* two slabs: a launch of one keeps its segments */
+
+/* --index_scan_segments: the program without it but that no scan of every entry of two slabs' rows or more on class 80
+ * has more segments; the fewest rows of a launch it cut, 0 of none. A slab's scans, a thin step's, a candidate reader's
+ * and the PRO's stay. */
+static uint32_t cut_scans(const struct execution_program *without,
+			  const struct execution_program *with,
+			  const struct card_description_record *descriptions,
+			  uint32_t most)
+{
+	uint32_t fewest = 0, wrong = 0;
+	for (uint32_t card = 0; card < without->card_count; card++) {
+		const struct program_card_record *const before =
+			&without->cards[card];
+		const struct program_card_record *const after =
+			&with->cards[card];
+		const bool is_80 = descriptions[card].arithmetic_class ==
+				   ARITHMETIC_CLASS_SM_80;
+		wrong += before->launch_count == after->launch_count ? 0u : 1u;
+		for (uint32_t index = 0; index < before->launch_count &&
+					 index < after->launch_count;
+		     index++) {
+			static struct kernel_launch
+				expected; /* not of the frame: gcc 14 stores it aligned to 64 bytes,
+							       * which AddressSanitizer's frames are not */
+			struct test_host_memory_backend_kernel kernel;
+			struct ds41f_index_scan_arguments_record scan;
+			expected = before->launches[index];
+			memcpy(&scan, expected.argument, sizeof(scan));
+			if (is_80 &&
+			    strcmp(kernel_name(card, &expected, &kernel),
+				   DS41F_KERNEL_INDEX_SCAN) == 0 &&
+			    scan.candidates_offset ==
+				    DS41F_INDEX_NO_CANDIDATES &&
+			    scan.row_count >= CUT_LEAST_ROWS &&
+			    expected.grid[1] > most) {
+				expected.grid[1] = most;
+				fewest = fewest == 0 || scan.row_count <
+								 fewest ?
+						 scan.row_count :
+						 fewest;
+			}
+			wrong += memcmp(&expected, &after->launches[index],
+					sizeof(expected)) == 0 ?
+					 0u :
+					 1u;
+		}
+	}
+	expect(wrong == 0,
+	       "every launch but the scans of every entry on class 80 stays as it was");
+	return fewest;
+}
+
+static void test_scan_segments(const struct model_program_operations *model,
+			       const struct pack_record *pack,
+			       struct device_card **cards,
+			       struct card_description_record *descriptions)
+{
+	static const struct {
+		enum program_kind kind;
+		uint32_t rows;
+		uint32_t least, most; /* the fewest rows of a launch it cuts */
+	} cases[] = {
+		{ PROGRAM_THIN, ROWS, 0, 0 },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS, CUT_LEAST_ROWS,
+		  DS41F_SPAN_ROWS },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS + ROWS, CUT_LEAST_ROWS,
+		  DS41F_SPAN_ROWS }, /* a last span of one slab: its scan stays */
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS + CUT_LEAST_ROWS, CUT_LEAST_ROWS,
+		  CUT_LEAST_ROWS }, /* of two: cut */
+		{ PROGRAM_FULL, WIDE_CAPACITY, CUT_LEAST_ROWS,
+		  DS41F_SPAN_ROWS },
+	};
+	context_text = "the most segments of an index scan";
+	struct ds41f_plan *const plan = plan_of(
+		pack, &placements[0], LINEAR_ORDER_REFERENCE, WIDE_CAPACITY);
+	cards_open(cards, descriptions);
+	for (size_t index = 0; plan != NULL && index < COUNT_OF(cases);
+	     index++) {
+		struct execution_program *made[] = { NULL, NULL };
+		for (uint32_t with = 0; with < COUNT_OF(made); with++) {
+			plan->index_scan_segments = with != 0 ? CUT_SEGMENTS :
+								0u;
+			expect_status(
+				model->program_prepare(
+					(const void *)plan,
+					&test_host_memory_backend, cards,
+					descriptions, cases[index].kind,
+					cases[index].rows, &made[with]),
+				STATUS_OK,
+				"the program with and without it is made");
+		}
+		if (made[0] != NULL && made[1] != NULL) {
+			const uint32_t fewest = cut_scans(
+				made[0], made[1], descriptions, CUT_SEGMENTS);
+			expect(fewest >= cases[index].least &&
+				       fewest <= cases[index].most,
+			       "a chunk's scans of two slabs and more take it, a slab's and a thin step's none");
+		}
+		model->program_destroy(made[0]);
+		model->program_destroy(made[1]);
+	}
+	model->plan_destroy((void *)plan);
+}
+
 /* ---- interleaved layouts ---- */
 
 /* Layouts that visit cards twice a step (the 26 Oct 2026 PP placement study's W11, I12
@@ -3912,6 +4162,147 @@ interleaved_plan_of(const struct pack_record *pack,
 		  STATUS_OK, "its plan is made");
     load_layout_destroy(layout);
     return plan;
+}
+
+/* ---- the index keys as FP4 records ---- */
+
+/* --index_keys_fp4=1: the program without it but that the key writer, an index layer's queries and the scan are the
+ * records' kernels over the same grids, and a copied key row has 68 bytes, not 256. How many launches took a records'
+ * kernel; the keys' hand-offs in copies_out. */
+static uint32_t key_record_launches(const struct execution_program *without,
+				    const struct execution_program *with,
+				    uint32_t *copies_out)
+{
+	static const struct {
+		const char *of_values, *of_records;
+	} taken[] = {
+		{ DS41F_KERNEL_ATTENTION_KEY,
+		  DS41F_KERNEL_ATTENTION_KEY_RECORDS },
+		{ DS41F_KERNEL_ATTENTION_QUERIES,
+		  DS41F_KERNEL_ATTENTION_QUERIES_ROUNDED },
+		{ DS41F_KERNEL_INDEX_SCAN, DS41F_KERNEL_INDEX_SCAN_RECORDS },
+	};
+	uint32_t launches = 0, wrong = 0;
+	for (uint32_t card = 0; card < without->card_count; card++) {
+		const struct program_card_record *const before =
+			&without->cards[card];
+		const struct program_card_record *const after =
+			&with->cards[card];
+		wrong += before->launch_count == after->launch_count ? 0u : 1u;
+		for (uint32_t index = 0; index < before->launch_count &&
+					 index < after->launch_count;
+		     index++) {
+			struct test_host_memory_backend_kernel own, other;
+			const char *expected = kernel_name(
+				card, &before->launches[index], &own);
+			struct ds41f_attention_queries_arguments queries;
+			memcpy(&queries, before->launches[index].argument,
+			       sizeof(queries));
+			const bool is_unindexed =
+				strcmp(expected,
+				       DS41F_KERNEL_ATTENTION_QUERIES) == 0 &&
+				queries.index_head_count == 0;
+			for (size_t row = 0;
+			     !is_unindexed && row < COUNT_OF(taken); row++)
+				if (strcmp(expected, taken[row].of_values) ==
+				    0) {
+					expected = taken[row].of_records;
+					launches++;
+					break;
+				}
+			wrong +=
+				strcmp(expected,
+				       kernel_name(card,
+						   &after->launches[index],
+						   &other)) == 0 &&
+						memcmp(before->launches[index]
+							       .grid,
+						       after->launches[index]
+							       .grid,
+						       sizeof(after->launches[index]
+								      .grid)) ==
+							0 ?
+					0u :
+					1u;
+		}
+	}
+	wrong += without->hand_off_count == with->hand_off_count ? 0u : 1u;
+	*copies_out = 0;
+	for (uint32_t index = 0;
+	     index < without->hand_off_count && index < with->hand_off_count;
+	     index++) {
+		const struct hand_off_record *const own =
+			&without->hand_offs[index];
+		const struct hand_off_record *const other =
+			&with->hand_offs[index];
+		const bool is_keys = own->byte_count == DS41F_KEY_BYTES;
+		*copies_out += is_keys ? 1u : 0u;
+		wrong += other->byte_count == (is_keys ? DS41F_KEY_FP4_BYTES :
+							 own->byte_count) &&
+					 other->entry_ratio ==
+						 own->entry_ratio &&
+					 other->from_card == own->from_card &&
+					 other->to_card == own->to_card &&
+					 other->after_segment ==
+						 own->after_segment ?
+				 0u :
+				 1u;
+	}
+	expect(wrong == 0,
+	       "the keys' writer, queries and scan are the records', a copied key 68 bytes, all else as it was");
+	return launches;
+}
+
+static void test_key_records(const struct model_program_operations *model,
+			     const struct pack_record *pack,
+			     struct device_card **cards,
+			     struct card_description_record *descriptions)
+{
+	static const struct {
+		enum program_kind kind;
+		uint32_t rows;
+	} cases[] = { { PROGRAM_THIN, ROWS },
+		      { PROGRAM_WIDE, CASE_WIDE_ROWS },
+		      { PROGRAM_FULL, WIDE_CAPACITY } };
+	context_text = "the index keys as FP4 records";
+	for (size_t index = 0; index < COUNT_OF(cases); index++) {
+		struct execution_program *made[] = { NULL, NULL };
+		struct ds41f_plan *plans[COUNT_OF(made)];
+		cards_open(cards, descriptions);
+		for (uint32_t with = 0; with < COUNT_OF(made); with++) {
+			ds41f_index_keys_fp4 = with;
+			plans[with] = interleaved_plan_of(
+				pack, &interleaved_layouts[1], WIDE_CAPACITY,
+				CONTEXT);
+			if (plans[with] != NULL)
+				expect_status(
+					model->program_prepare(
+						(const void *)plans[with],
+						&test_host_memory_backend,
+						cards, descriptions,
+						cases[index].kind,
+						cases[index].rows, &made[with]),
+					STATUS_OK,
+					"the program with and without them is made");
+		}
+		ds41f_index_keys_fp4 = 0;
+		if (made[0] != NULL && made[1] != NULL) {
+			uint32_t copies = 0;
+			const uint32_t launches =
+				key_record_launches(made[0], made[1], &copies);
+			expect(launches != 0 && copies != 0,
+			       "launches take the records and keys are copied");
+			(void)printf("  key records: %" PRIu32
+				     " launches and %" PRIu32
+				     " copies of a program of %" PRIu32
+				     " rows\n",
+				     launches, copies, cases[index].rows);
+		}
+		for (uint32_t with = 0; with < COUNT_OF(made); with++) {
+			model->program_destroy(made[with]);
+			model->plan_destroy((void *)plans[with]);
+		}
+	}
 }
 
 /* Whether each visit of the program (model_program.h) that holds a layer begins with its step segment, a rotation step,
@@ -4757,6 +5148,9 @@ int main(void)
 		      STATUS_OK, "the model's pack opens from its tables");
 	expect_status(test_engram_pack_open(&engram_pack, &engram), STATUS_OK,
 		      "the n-gram tables open");
+	/* the launches the tests name are those without the core's softmax once a row, the default; test_softmax_once
+	 * holds the programs with it against them */
+	ds41f_core_softmax_once = 0;
 	if (pack != NULL && model != NULL && engram != NULL && failures == 0) {
 		test_programs(model, pack, cards, descriptions);
 		test_official_hc(model, pack, cards, descriptions);
@@ -4769,6 +5163,9 @@ int main(void)
 		}
 		ds41f_span_core = 1u; /* its default */
 		test_relaxed_programs(model, pack, cards, descriptions);
+		test_softmax_once(model, pack, cards, descriptions);
+		test_scan_segments(model, pack, cards, descriptions);
+		test_key_records(model, pack, cards, descriptions);
 		test_interleaved_programs(model, pack, cards, descriptions,
 					  engram);
 		test_deep_split_programs(model, pack, cards, descriptions);

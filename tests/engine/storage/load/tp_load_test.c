@@ -182,7 +182,9 @@ static bool jobs_prepare(struct fixture *fixture)
 			rank * TEST_SHARD_OUTPUTS,
 			TEST_SHARD_OUTPUTS,
 			0,
-			TEST_MATRIX_INPUTS
+			TEST_MATRIX_INPUTS,
+			EXL3_INPUT_SCALES_IN_PLACE,
+			NULL
 		};
 		const struct tensor_shard_description fp = {
 			WEIGHT_FORMAT_E4M3_SCALED,
@@ -191,7 +193,9 @@ static bool jobs_prepare(struct fixture *fixture)
 			0,
 			TEST_MATRIX_OUTPUTS,
 			rank * TEST_SHARD_INPUTS,
-			TEST_SHARD_INPUTS
+			TEST_SHARD_INPUTS,
+			EXL3_INPUT_SCALES_IN_PLACE,
+			NULL
 		};
 		fixture->jobs[TEST_MXFP4_FIRST + rank] =
 			(struct tp_load_job){ .tensor_index = TEST_MXFP4_TENSOR,

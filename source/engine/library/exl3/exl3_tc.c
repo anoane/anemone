@@ -110,6 +110,16 @@ _Static_assert(TC_COMBINE_LAUNCH == EXL3_TC_COMBINE_LAUNCH &&
 struct tc_region {
 	uint64_t offset, bytes;
 };
+/* a decode call's: the jobs, the hidden rows, the workspace and the output; with shared_sum's rows and a layer's one
+ * gate and up suh */
+#define TC_CALL_REGIONS 4u
+#define TC_MOST_REGIONS 6u
+
+/* The records' suh_last: FITQ's order on a card (exl3_storage.h) */
+static uint32_t tc_suh_last(struct exl3_tc_entries entries)
+{
+	return entries.codebook == EXL3_CODEBOOK_FITQ ? 1u : 0u;
+}
 
 static bool tc_regions_valid(const struct tc_region *regions, uint32_t count, uint64_t arena_bytes)
 {
@@ -342,7 +352,10 @@ tc_prepare(const struct exl3_tc_record *record,
 	    record->rotation > geometry->most_rotation ||
 	    (record->rotation != 0 &&
 	     record->intermediate != geometry->wide_slice) ||
-	    record->shared_sum > 1u || entries.form >= EXL3_TC_FORMS ||
+	    record->shared_sum > 1u ||
+	    (record->gate_up_suh_offset != 0 && tc_suh_last(entries) == 0u) ||
+	    record->suh_last != 0 || record->reserved_zero != 0 ||
+	    entries.form >= EXL3_TC_FORMS ||
 	    entries.k_order >= EXL3_TC_K_ORDERS || entries.two_blocks > 1u ||
 	    entries.shared_gate_up_rows > EXL3_TC_SHARED_ROWS_SPREAD ||
 	    entries.pointer_passes > EXL3_TC_LEAN_P2_TABLE2_PLAIN_ONE_WARP ||
@@ -392,7 +405,7 @@ tc_prepare(const struct exl3_tc_record *record,
 		(uint64_t)record->row_count * geometry->routes_per_row;
 	if (pairs > geometry->most_pairs || record->job_capacity > pairs)
 		return STATUS_INVALID_ARGUMENT;
-	const struct tc_region regions[] = {
+	struct tc_region regions[TC_MOST_REGIONS] = {
 		{ record->jobs_offset,
 		  (uint64_t)record->job_capacity *
 			  sizeof(struct expert_job_record) },
@@ -404,14 +417,20 @@ tc_prepare(const struct exl3_tc_record *record,
 					  geometry->hidden) },
 		{ record->output_offset, (uint64_t)record->row_count *
 						 geometry->hidden *
-						 EXL3_TC_WORD_BYTES },
-		{ record->shared_offset, (uint64_t)record->row_count *
-						 geometry->hidden *
-						 LINEAR_BFLOAT16_BYTES }
-		/* shared_sum's */
+						 EXL3_TC_WORD_BYTES }
 	};
-	const uint32_t region_count =
-		(uint32_t)(sizeof(regions) / sizeof(regions[0])) - (record->shared_sum != 0 ? 0u : 1u);
+	uint32_t region_count = TC_CALL_REGIONS;
+	if (record->shared_sum != 0)
+		regions[region_count++] =
+			(struct tc_region){ record->shared_offset,
+					    (uint64_t)record->row_count *
+						    geometry->hidden *
+						    LINEAR_BFLOAT16_BYTES };
+	if (record->gate_up_suh_offset != 0)
+		regions[region_count++] =
+			(struct tc_region){ record->gate_up_suh_offset,
+					    (uint64_t)geometry->hidden *
+						    EXL3_HALF_BYTES };
 	if (!tc_regions_valid(regions, region_count, arena_byte_count))
 		return STATUS_INVALID_ARGUMENT;
 	const bool is_long = !short_forms && pairs >= EXL3_TC_LONG_PAIRS;
@@ -821,7 +840,9 @@ tc_prepare(const struct exl3_tc_record *record,
 				strcmp(activation_sums, "xq") == 0);
 	struct kernel_launch launches[EXL3_TC_LAUNCHES];
 	/* the operands take the call's pass (EXL3_TC_KEEP_PAIRS: their _k entry), the others their own */
-	struct exl3_tc_record call = *record, down = *record;
+	struct exl3_tc_record kept = *record;
+	kept.suh_last = tc_suh_last(entries);
+	struct exl3_tc_record call = kept, down = kept;
 	call.pass = 0u;
 	down.pass = 1u;
 	down.bits_x2 = down_bits_x2;
@@ -856,7 +877,7 @@ tc_prepare(const struct exl3_tc_record *record,
 	}
 	if (status == OK && !glue)
 		status = tc_launch(
-			record,
+			&kept,
 			keep_pairs && !wide ? geometry->tc_keep_module :
 					      operand_module,
 			operands,
@@ -1040,6 +1061,11 @@ result_status exl3_tc_prepare_entries(
 /* tcp_combine_task: a warp a 512-column span of a row, a span a warp of EXL3_TCP_COMBINE_THREADS */
 #define TCP_COMBINE_SPAN_COLUMNS 512u
 #define TCP_COMBINE_BLOCK_SPANS 8u
+/* the parts of `rows` rows a route tile falls into (the INT8 products' items) */
+static uint32_t tcp_tile_parts(uint32_t rows)
+{
+	return (EXL3_TCP_TILE_ROWS + rows - 1u) / rows;
+}
 static uint32_t tcp_shared_bytes(uint32_t tiles_per_warp, uint32_t bits_x2)
 {
 	return TCP_STAGES * (TCP_OPERAND_STAGE_BYTES +
@@ -1071,8 +1097,13 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    exl3_width_name(tc_down_bits_x2(record->bits_x2, entries)) ==
 		    NULL ||
 	    exl3_codebook_part(entries.codebook) == NULL ||
-	    entries.form != EXL3_TC_FORM_F16 || form >= EXL3_TCP_CALL_FORMS ||
+	    (entries.form != EXL3_TC_FORM_F16 &&
+	     entries.form != EXL3_TC_FORM_I8X2) ||
+	    form >= EXL3_TCP_CALL_FORMS ||
 	    entries.k_order >= EXL3_TC_K_ORDERS ||
+	    (entries.form == EXL3_TC_FORM_I8X2 &&
+	     (entries.k_order != EXL3_TC_LANE_STREAM ||
+	      record->shared_gate_up_rows == 0)) ||
 	    (entries.k_order == EXL3_TC_LANE_STREAM &&
 	     entries.codebook != EXL3_CODEBOOK_FITQ) ||
 	    record->rotation > geometry->most_rotation ||
@@ -1081,6 +1112,11 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    !(record->activation_limit >= 0.0f) ||
 	    record->half_rows >= record->row_count || record->part != 0 ||
 	    record->two_blocks > 1u || record->operand_residuals > 1u ||
+	    record->shared_gate_up_rows > 1u ||
+	    (record->shared_gate_up_rows != 0 &&
+	     entries.codebook != EXL3_CODEBOOK_FITQ) ||
+	    (record->gate_up_suh_offset != 0 && tc_suh_last(entries) == 0u) ||
+	    record->suh_last != 0 || record->reserved_zero != 0 ||
 	    (record->cone_layer != 0 &&
 	     (record->cone_layer < geometry->cone_first_layer ||
 	      record->cone_layer >= geometry->layers)))
@@ -1114,20 +1150,30 @@ tcp_prepare(const struct exl3_tcp_record *record,
 			  geometry->route_experts) },
 		{ record->output_offset, (uint64_t)record->row_count *
 						 geometry->hidden *
-						 EXL3_TC_WORD_BYTES }
+						 EXL3_TC_WORD_BYTES },
+		/* the last: none without a layer's one gate and up suh */
+		{ record->gate_up_suh_offset,
+		  (uint64_t)geometry->hidden * EXL3_HALF_BYTES }
 	};
+	const uint32_t region_count =
+		(uint32_t)(sizeof(regions) / sizeof(regions[0])) -
+		(record->gate_up_suh_offset != 0 ? 0u : 1u);
 	/* cone_layer: the route reads the step's rows (a step area or a view's: no alignment beyond the area's) */
 	const uint64_t step_bytes =
 		STEP_BLOCK_BYTES_VALUE +
 		(uint64_t)record->row_count * STEP_ROW_BYTES_VALUE;
-	if (!tc_regions_valid(regions, sizeof(regions) / sizeof(regions[0]), arena_byte_count) ||
+	if (!tc_regions_valid(regions, region_count, arena_byte_count) ||
 	    (record->cone_layer != 0 &&
-	     (record->step_offset > arena_byte_count || step_bytes > arena_byte_count - record->step_offset)))
+	     (record->step_offset > arena_byte_count ||
+	      step_bytes > arena_byte_count - record->step_offset)))
 		return STATUS_INVALID_ARGUMENT;
-	const bool joint = record->row_count <= EXL3_TCP_JOINT_ROWS;
+	/* I8X2 (FITQ's lane stream, a gate/up operand row a row): its own operand rows and products
+	 * (kernel_exl3_tcp_lanes.cuh), gate and up in one launch at every row count */
+	const bool int8 = entries.form == EXL3_TC_FORM_I8X2;
+	const bool joint = record->row_count <= EXL3_TCP_JOINT_ROWS || int8;
 	const bool i640 = record->intermediate == EXL3_TC_WIDE_INTERMEDIATE,
 		   mixed = record->rotation != 0;
-	const bool h640 = i640 && !mixed &&
+	const bool h640 = i640 && !mixed && !int8 &&
 			  (form == EXL3_TCP_HYBRID_FORM ||
 			   (form == EXL3_TCP_DEFAULT_FORM && joint));
 	const uint32_t tiles = (uint32_t)exl3_tcp_tile_capacity(
@@ -1143,7 +1189,8 @@ tcp_prepare(const struct exl3_tcp_record *record,
 		(h640 ? 1u : 0u);
 	const uint32_t down_column_blocks =
 		geometry->hidden /
-		(TCP_TILE_COLUMNS * TCP_GEMM_WARPS * TCP_WIDE_TILES);
+		(int8 ? EXL3_TCP_LANE_WARP_COLUMNS * EXL3_TCP_LANE_DOWN_WARPS :
+			TCP_TILE_COLUMNS * TCP_GEMM_WARPS * TCP_WIDE_TILES);
 	char name[TC_NAME_BYTES], split[TC_SPLIT_BYTES];
 	const char *const width_name = exl3_width_name(record->bits_x2),
 			  *const down_width_name =
@@ -1156,6 +1203,7 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	struct kernel_launch launches[EXL3_TCP_MOST_LAUNCHES];
 	uint32_t count = 0;
 	struct exl3_tcp_record part = *record;
+	part.suh_last = tc_suh_last(entries);
 	/* the prefill reads the trellis the decode's k order left: the lane stream's repacked words (the other orders
 	 * the natural words) */
 	part.lane_stream = entries.k_order == EXL3_TC_LANE_STREAM ? 1u : 0u;
@@ -1164,12 +1212,15 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	const bool fitq = entries.codebook == EXL3_CODEBOOK_FITQ;
 	const bool row_residuals = record->operand_residuals != 0 && fitq;
 	part.operand_residuals = row_residuals ? 1u : 0u;
-	const char *const residuals = row_residuals ? "_rs" : "";
+	const char *const residuals = int8	    ? "_i8x2" :
+				      row_residuals ? "_rs" :
+						      "";
 	/* two_blocks: the GEMMs' forms at two blocks a multiprocessor (kernel_exl3_tcp_moe.cuh's _b2); FITQ's with
 	 * the row residuals only (_rs_b2), else its one-block forms */
 	const char *const two_blocks =
-		record->two_blocks != 0 && (!fitq || row_residuals) ? "_b2" :
-								      "";
+		record->two_blocks != 0 && !int8 && (!fitq || row_residuals) ?
+			"_b2" :
+			"";
 	/* half_rows: the paired route's and the retile's shared ints (tcp_route_paired), else tcp_route's */
 	const bool halves = record->half_rows != 0;
 	const uint32_t route_ints =
@@ -1192,13 +1243,18 @@ tcp_prepare(const struct exl3_tcp_record *record,
 						     1u;
 		(void)snprintf(name, sizeof(name), "exl3_tcp_operands%s",
 			       residuals);
-		status = tc_launch_bytes(
-			&part, sizeof(part),
-			tc_operand_module(entries, geometry->tcp_module,
-					  geometry->tcp_wide_module),
-			name, tc_blocks(pairs * projections),
-			EXL3_TCP_OPERAND_THREADS, 0, backend, card,
-			&launches[count++]);
+		/* shared_gate_up_rows: the first pass's operand rows, one a row, are the second's too */
+		if (index == 0 || record->shared_gate_up_rows == 0)
+			status = tc_launch_bytes(
+				&part, sizeof(part),
+				tc_operand_module(entries, geometry->tcp_module,
+						  geometry->tcp_wide_module),
+				name,
+				tc_blocks(record->shared_gate_up_rows != 0 ?
+						  record->row_count :
+						  pairs * projections),
+				EXL3_TCP_OPERAND_THREADS, 0, backend, card,
+				&launches[count++]);
 		(void)snprintf(name, sizeof(name),
 			       "exl3_tcp_gemm_%s_%s_%s%s%s%s",
 			       part.pass == EXL3_TCP_GATE_AND_UP ? "gate_up" :
@@ -1209,9 +1265,21 @@ tcp_prepare(const struct exl3_tcp_record *record,
 		if (status == OK)
 			status = tc_launch_bytes(
 				&part, sizeof(part), geometry->tcp_module, name,
-				tiles * projections * gate_up_column_blocks,
-				EXL3_TCP_GEMM_THREADS,
-				tcp_shared_bytes(gate_up_tpw, record->bits_x2),
+				tiles * projections *
+					(int8 ? tcp_tile_parts(
+							EXL3_TCP_LANE_GATE_UP_ROWS) :
+						gate_up_column_blocks),
+				int8 ? record->intermediate /
+						EXL3_TCP_LANE_WARP_COLUMNS *
+						EXL3_TCP_LANE_WARP_THREADS :
+				       EXL3_TCP_GEMM_THREADS,
+				int8 ? EXL3_TCP_LANE_SHARED_BYTES(
+					       EXL3_TCP_LANE_GATE_UP_ROWS,
+					       record->intermediate /
+						       EXL3_TCP_LANE_WARP_COLUMNS,
+					       record->bits_x2) :
+				       tcp_shared_bytes(gate_up_tpw,
+							record->bits_x2),
 				backend, card, &launches[count++]);
 	}
 	/* half_rows: each half's down tiles behind the gate/up GEMMs (the paired route's tiles span both halves) */
@@ -1261,9 +1329,19 @@ tcp_prepare(const struct exl3_tcp_record *record,
 		if (status == OK)
 			status = tc_launch_bytes(
 				&down, sizeof(down), geometry->tcp_module, name,
-				tiles * down_column_blocks,
-				EXL3_TCP_GEMM_THREADS,
-				tcp_shared_bytes(TCP_WIDE_TILES, down_bits_x2),
+				tiles * down_column_blocks *
+					(int8 ? tcp_tile_parts(
+							EXL3_TCP_LANE_DOWN_ROWS) :
+						1u),
+				int8 ? EXL3_TCP_LANE_DOWN_WARPS *
+						EXL3_TCP_LANE_WARP_THREADS :
+				       EXL3_TCP_GEMM_THREADS,
+				int8 ? EXL3_TCP_LANE_SHARED_BYTES(
+					       EXL3_TCP_LANE_DOWN_ROWS,
+					       EXL3_TCP_LANE_DOWN_WARPS,
+					       down_bits_x2) :
+				       tcp_shared_bytes(TCP_WIDE_TILES,
+							down_bits_x2),
 				backend, card, &launches[count++]);
 		down.pass = 0;
 		if (status == OK)
@@ -1351,6 +1429,8 @@ result_status exl3_tcp_stats_prepare(
 	    record->row_count > EXL3_TCP_CHUNK_ROWS ||
 	    record->intermediate > EXL3_TCP_STATS_DOWN_COLUMNS)
 		return STATUS_INVALID_ARGUMENT;
+	if (entries.form != EXL3_TC_FORM_F16)
+		return STATUS_UNSUPPORTED; /* the sums read the FP16 operand rows */
 	const struct tc_region regions[] = {
 		{ stats_offset,
 		  exl3_tcp_stats_words(geometry->experts, geometry->hidden) *
@@ -1370,12 +1450,11 @@ result_status exl3_tcp_stats_prepare(
 			1u; /* the sums alone */
 	if (!tc_regions_valid(regions, region_count, arena_byte_count))
 		return STATUS_INVALID_ARGUMENT;
-	const struct exl3_tcp_stats_record stats = {
-		.call = *record,
-		.stats_offset = stats_offset,
-		.rows_offset = rows_offset,
-		.rows_capacity = rows_capacity
-	};
+	struct exl3_tcp_stats_record stats = { .call = *record,
+					       .stats_offset = stats_offset,
+					       .rows_offset = rows_offset,
+					       .rows_capacity = rows_capacity };
+	stats.call.suh_last = tc_suh_last(entries);
 	return tc_launch_bytes(&stats, sizeof(stats), module, "exl3_tcp_stats",
 			       tc_blocks((uint64_t)record->row_count *
 					 geometry->routes_per_row),

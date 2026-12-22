@@ -72,6 +72,23 @@ static const char *const tp4_fitq_batch_fit_rungs[] = {
 	"--tp_draft_layers=0\n--tp_replicated_embedding=0", NULL
 };
 
+/* an axis set's decode lane (its queue and areas, 72 to 100 MiB a card; the same outputs) costs no session, no count
+ * and no context: the hybrid map of 1214 holds two sessions of 1M on the rotation rung, and with the lane none (21 Dec
+ * 2026); one session has nothing to run beside it */
+#define TP4_FITQ_SPARE_WORD "--decode_lane=0"
+
+/* --session_slots=max from 512K on: the most sessions, the settings', the ladder's or BATCH's. On the elastic pool the
+ * ladder's is the rung of the most (cli_fit.c fit_rungs_enough), so that a card with more free memory serves no
+ * fewer: at 1M with concurrency=single 15 (K3 map of 1214) and 14 (hybrid) at 1,024 rows, where the first rung alone
+ * held 7 and 6 at 2,048 rows, and 1 with about 1.4 GiB less a card, below which the second held 9.
+ * concurrency=balanced keeps BATCH's eight together there, and at 512K the first rung's 13 and 12. The static pool
+ * keeps the first rung that holds one (its 2,048 rows over one session more) and may so serve one fewer on a card
+ * with more memory: 512K with concurrency=single, 2 sessions at 1,024 rows below the first rung's 1 (host fit over
+ * free memory, both maps, 22 Dec 2026). At 256K and below the settings hold sessions and their route stays: BATCH's
+ * eight together over the rung's 13 to 18, and with concurrency=single one session at full speed over the rung's 4 or
+ * 5 (one stream on the hybrid map: code 371.6 tok/s, 329.1 on the rung) */
+#define TP4_FITQ_RUNG_OVER_CONTEXT 524288u
+
 /* the rotation rungs' rerun line (golden 435 of 1214, K3 map, 20 Dec 2026, paired over its 31 prompt families: KL to
  * the golden 0.020474 with the rotation by layer, 0.020575 without it, difference -0.000289 to +0.000042 at 95 %;
  * NLL and top-1 level) */
@@ -91,7 +108,8 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 			    .cmp_order_default = CMP_ORDER_RELAXED,
 			    .pipeline_steps_several =
 				    DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS,
-			    .engram_step_io_default = true },
+			    .engram_step_io_default = true,
+			    .shares_chunks = true },
 	[GPU_SPLIT_TP5] = { .cmp_order_default = CMP_ORDER_RELAXED },
 	[GPU_SPLIT_TP4_PRO] = { .admitted_at_reference = true,
 				.admits_exact = true,
@@ -138,12 +156,15 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				 .engram_step_io_default = true,
 				 .parallel_launch_front = true,
 				 .fit_rungs = tp4_fitq_fit_rungs,
+				 .rung_over_context =
+					 TP4_FITQ_RUNG_OVER_CONTEXT,
 				 .prefill_fit_rungs =
 					 tp4_fitq_prefill_fit_rungs,
 				 .batch_fit_rungs = tp4_fitq_batch_fit_rungs,
 				 .fit_rung_order_key =
 					 "--exl3_expert_rotation=",
-				 .fit_rung_order_note = TP4_FITQ_ORDER_NOTE },
+				 .fit_rung_order_note = TP4_FITQ_ORDER_NOTE,
+				 .fit_spare_word = TP4_FITQ_SPARE_WORD },
 	/* PP5's pipeline over a hybrid map (the CMPs' routed experts A4NX, the PRO's original): PP5's policy, its
 	 * attention and shared experts PP5's arithmetic */
 	[GPU_SPLIT_PP5_A4NX] = { .admitted = true,

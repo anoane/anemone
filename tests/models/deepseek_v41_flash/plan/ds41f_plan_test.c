@@ -706,6 +706,122 @@ static void test_five_cards(const struct pack_record *pack)
 
 #define POOL_SESSION_KIND \
 	2u /* a layer's session ranges: ring, compressor slots, pool, key tiles */
+#define KEY_SESSION_KIND 3u
+#define ALIGNMENT_SLACK     \
+	((uint64_t)LAYERS * \
+	 DS41F_ARRAY_ALIGNMENT_BYTES) /* an array of records ends off the alignment */
+/* --index_keys_fp4: the same placement's plan with the index keys' FP4 records: each source's keys 68 bytes an entry,
+ * every other count the FP16 plan's, the index scores' room too, each card's arena smaller by the difference of the
+ * keys it holds, a key tile's session ranges of 544-byte units; refused with the official reference. */
+static void test_key_records(const struct pack_record *pack)
+{
+	static uint32_t card_of_unit[UNIT_COUNT];
+	struct load_layout *fp16_layout = NULL, *records_layout = NULL;
+	result_status status = STATUS_OK, records_status = STATUS_OK;
+	context_text = "the index keys' FP4 records";
+	ds41f_test_model_v41_five_cards(card_of_unit, UNIT_COUNT, 0);
+	struct ds41f_plan *const fp16 = plan_of(pack, card_of_unit, CARDS,
+						&limits_of_m1, &status,
+						&fp16_layout);
+	ds41f_index_keys_fp4 = 1;
+	struct ds41f_plan *const records =
+		plan_of(pack, card_of_unit, CARDS, &limits_of_m1,
+			&records_status, &records_layout);
+	expect_status(records_status, STATUS_OK, "the records' plan is made");
+	if (fp16 != NULL && records != NULL) {
+		bool sized = fp16->key_records == 0 &&
+			     records->key_records == 1,
+		     smaller = true;
+		uint64_t saved[CARDS] = { 0 };
+		for (uint32_t layer = 0; layer < LAYERS; layer++) {
+			const uint64_t entries =
+				fp16->key_session_bytes[layer] /
+				DS41F_KEY_BYTES;
+			sized = sized &&
+				records->key_session_bytes[layer] ==
+					entries * DS41F_KEY_FP4_BYTES &&
+				records->pool_session_bytes[layer] ==
+					fp16->pool_session_bytes[layer];
+			for (uint32_t card = 0; card < CARDS; card++)
+				saved[card] +=
+					fp16->cards[card].key_tiles_offset[layer] !=
+							PROGRAM_NOWHERE ?
+						SESSIONS * entries *
+							(DS41F_KEY_BYTES -
+							 DS41F_KEY_FP4_BYTES) :
+						0;
+		}
+		expect(sized,
+		       "each source's keys 68 bytes an entry, its pool unchanged");
+		for (uint32_t card = 0; card < CARDS; card++) {
+			const struct ds41f_card
+				*const was = &fp16->cards[card],
+				       *const is = &records->cards[card];
+			smaller =
+				smaller &&
+				was->index_scores_byte_count ==
+					is->index_scores_byte_count &&
+				was->arena_byte_count - is->arena_byte_count +
+						ALIGNMENT_SLACK >=
+					saved[card] &&
+				(saved[card] != 0 ||
+				 was->arena_byte_count == is->arena_byte_count);
+		}
+		expect(smaller,
+		       "each card's arena smaller by its keys' difference, its scores' room the same");
+		static struct session_range
+			fp16_ranges[DS41F_MOST_SESSION_RANGES],
+			records_ranges[DS41F_MOST_SESSION_RANGES];
+		const uint32_t count =
+			ds41f_session_ranges_make(fp16, fp16_ranges);
+		bool ranged = count == ds41f_session_ranges_make(
+					       records, records_ranges);
+		for (uint32_t index = 0; ranged && index < count; index++) {
+			const struct session_range
+				*const was = &fp16_ranges[index],
+				       *const is = &records_ranges[index];
+			const bool is_keys =
+				was->identity % DS41F_SESSION_KINDS ==
+				KEY_SESSION_KIND;
+			const uint64_t unit =
+				is_keys ? DS41F_KEYS_PER_TILE *
+						  DS41F_KEY_FP4_BYTES :
+					  was->unit_bytes;
+			ranged = was->identity == is->identity &&
+				 was->unit_count == is->unit_count &&
+				 was->unit_tokens == is->unit_tokens &&
+				 is->unit_bytes == unit &&
+				 is->session_stride ==
+					 (is_keys ? was->unit_count * unit :
+						    was->session_stride);
+		}
+		expect(ranged,
+		       "a key tile's session ranges of 544 bytes, the same count; the others unchanged");
+	}
+	struct program_limits reference =
+		limits_of_m1; /* the official reference's admitted limits */
+	reference.context_token_limit = DS41F_OFFICIAL_REFERENCE_CONTEXT_LIMIT;
+	reference.row_capacity = 1;
+	reference.session_capacity = 1;
+	reference.linear_order = LINEAR_ORDER_REFERENCE;
+	DS41F_OFFICIAL_HC_ROWS(reference) = 1;
+	DS41F_OFFICIAL_REFERENCE(reference) = 1;
+	struct ds41f_plan *refused = NULL;
+	capture_begin();
+	expect_status(ds41f_plan_create(pack, records_layout, &reference,
+					&refused),
+		      STATUS_UNSUPPORTED,
+		      "the official reference with the records refused");
+	capture_end_expecting("--index_keys_fp4=1 with the official reference",
+			      "the refusal names the knob");
+	expect(refused == NULL, "no plan made");
+	ds41f_index_keys_fp4 = 0;
+	ds41f_plan_destroy(fp16);
+	ds41f_plan_destroy(records);
+	load_layout_destroy(fp16_layout);
+	load_layout_destroy(records_layout);
+}
+
 /* --attention_pool_fp4: the same placement's plan with the pools' FP4 records: each source's pool 288 bytes an entry,
  * every other count the FP16 plan's, each card's arena smaller by the difference of the pools it holds, a pool's
  * session ranges of 288-byte units; refused with the official reference. */
@@ -3008,6 +3124,7 @@ int main(int argument_count, char **arguments)
         test_five_cards(pack);
         test_chunk_plans(pack);
 	test_pool_records(pack);
+	test_key_records(pack);
 	test_decode_lane(pack);
 	test_refusals(pack);
 	test_official_hc_limits(pack);

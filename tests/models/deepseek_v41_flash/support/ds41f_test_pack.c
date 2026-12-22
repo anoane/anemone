@@ -866,13 +866,21 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
 						    TEST_EXL3_K2_BITS :
 						    TEST_EXL3_K3_BITS;
 			    }
+			    const bool fitq_hybrid = change.value ==
+						     DS41F_TEST_MIXED_HYBRID;
 			    if (change.kind ==
-				DS41F_TEST_MODEL_V41_CHANGE_MIXED) {
+					DS41F_TEST_MODEL_V41_CHANGE_MIXED &&
+				(!fitq_hybrid ||
+				 (original >> layer & 1u) == 0)) {
 				    tensors[count].spec.weight_format =
 					    WEIGHT_FORMAT_EXL3_FITQ;
 				    tensors[count].spec.bits_per_weight =
-					    mixed_bits(change.value, layer,
-						       expert, spec->name);
+					    !fitq_hybrid ?
+						    mixed_bits(change.value,
+							       layer, expert,
+							       spec->name) :
+					    split ? TEST_EXL3_K2_5_BITS :
+						    TEST_EXL3_K3_BITS;
 			    }
 			    (void)snprintf(tensors[count].name, NAME_CAPACITY,
 					   "layers.%" PRIu32

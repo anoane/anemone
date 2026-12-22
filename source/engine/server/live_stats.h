@@ -112,6 +112,9 @@ struct live_snapshot {
 	double pool_held_seconds;
 	/* server_prefix.c's: beginnings run once for several prompts, and requests that waited for one */
 	uint64_t shared_prefixes, shared_prefix_waits;
+	/* prompts that began cold though an idle slot had run more of their first tokens than kept_lag, and those
+	 * tokens (server.c's prefix_loss_counted) */
+	uint64_t prefix_lost_requests, prefix_lost_tokens;
 	struct engine_stats engine;
 	struct live_window_record windows[LIVE_WINDOW_COUNT];
 	/* By session slot (slot_room) and by request (request_room: sending requests and disconnected active commands

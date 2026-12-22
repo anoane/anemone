@@ -94,26 +94,33 @@ void test_serving_set_sampling_model(bool enabled);
  * (front_end_seam.h; 0: no speculation) of n-grams of 4 down to 2 tokens. */
 void test_serving_set_engine(uint32_t slot_count, uint32_t depth, uint32_t rows, uint32_t draft_positions);
 /* Before an open: with granule_bytes (not 0), the programs carry one more session range, a growing one (past the other
- * areas, a slot PROGRAM_POOL_LEAST_GROWING_BYTES, 64 KiB a token; the function model writes a byte of each row's and
- * fails where an earlier row's is not there any more; the scripts' never reads or writes it), the backend
- * counts the elastic pool's holds a granule of card 0 (the host memory backs every byte), and the open attaches the
- * pool (step_pool_attach: that granule, budget_bytes, ahead_tokens) before the engine; 0, the default: no pool.
+ * areas, 64 KiB a token, a slot PROGRAM_POOL_LEAST_GROWING_BYTES or more; the function model writes a byte of each
+ * row's and fails where an earlier row's is not there any more; the scripts' never reads or writes it), the backend
+ * counts the elastic pool's holds a granule of card 0 (the host memory backs every byte) and refuses those past
+ * budget_bytes (OUT_OF_MEMORY), and the open attaches the pool (step_pool_attach: that granule, budget_bytes,
+ * ahead_tokens) before the engine; 0, the default: no pool.
  * Refused (INVALID_ARGUMENT) with the device draft, interleaved, or a context past the state's positions. */
 void test_serving_set_pool(uint64_t granule_bytes, uint64_t budget_bytes,
 			   uint32_t ahead_tokens);
 /* Before an open, kept until set again: the description's pool_growth_tokens (0, the default: no growing reserve). */
 void test_serving_set_pool_growth(uint32_t tokens);
+/* Before an open, kept until set again: the description's session_file_limit_ms (0: the engine's own). */
+void test_serving_set_file_limit(uint32_t limit_ms);
 /* The holds on the granules slot's pool range touches now (a granule it shares with a neighbour counted); 0 without a
  * pool. */
 uint64_t test_serving_pool_holds(uint32_t slot);
 /* The most holds card 0's pool counted at once since the open (every slot's) */
 uint64_t test_serving_pool_peak(void);
+/* The holds taken since the open, a granule given back and taken again counted each time */
+uint64_t test_serving_pool_taken(void);
 /* Before an open: the model writes each step's drawing rows' session slots into slots, then STEP_NO_SESSION at the
  * step's end, up to capacity entries (NULL: no trace); test_serving_trace_count gives the entries written. */
 void test_serving_set_trace(uint32_t *slots, uint32_t capacity);
 uint32_t test_serving_trace_count(void);
 /* Before an open, kept until set again: the description's weights_digest, TEST_SERVING_WEIGHTS by default. */
 void test_serving_set_weights(uint64_t digest);
+/* Before an open, kept until set again: the description's snapshot_identity, its knobs' salt, 0 by default. */
+void test_serving_set_arithmetic(uint64_t salt);
 /* Before an open, kept until set again: the description's image_math_identity, 0 (no encoder) by default. */
 void test_serving_set_encoder(uint64_t identity);
 /* Before an open, kept until set again: whether the description has row_logits (the default). */

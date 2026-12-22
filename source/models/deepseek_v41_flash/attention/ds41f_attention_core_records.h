@@ -58,6 +58,10 @@
  *     unrounded to the sum, and for the values rounded to bfloat16 (KER:339, KER:377), held in FP16 times
  *     DS41F_ATTENTION_CORE_WEIGHT_SCALE: exact from p = 2^-31 up, below that rounded again on FP16's subnormal
  *     grid. Each value O times 1 / that scale (exact) is divided by d. Every other step is the first kernel's.
+ *   - The softmax once a row (--core_softmax_once; the reference order on class 80 over FP16 pools): behind the
+ *     scores, attention_core_softmax_entry runs the softmax alone and writes the weights and d over the scores it
+ *     read; attention_core_weighted_values_entry forms the values of them. The same sums of the same weights: the
+ *     same bits. After it the scores array holds no scores.
  *   - The pool's FP4 records (--attention_pool_fp4; ds41f_attention_state_records.h), the reference order alone:
  *     attention_core_scores_records_entry and attention_core_values_records_entry, the same launches over a pool of
  *     DS41F_POOL_FP4_ENTRY_BYTES an entry, the values' blocks DS41F_ATTENTION_CORE_VALUES_RECORDS_BYTES more shared
@@ -76,6 +80,11 @@
  *                     DS41F_ATTENTION_CORE_VALUE_THREADS threads, DS41F_ATTENTION_CORE_VALUES_SHARED_BYTES(t),
  *                     heads_per_block 8 t: t = 2 from 4 rows where it divides head_count / 8 (not on 120 native), else
  *                     1.
+ *       softmax once  in place of the values' launch, two of blocks of DS41F_ATTENTION_CORE_VALUE_THREADS threads:
+ *                     grid (rows, head_count / 16, 1), DS41F_ATTENTION_CORE_SOFTMAX_SHARED_BYTES; then grid (rows,
+ *                     head_count / (8 t), 512 / DS41F_ATTENTION_CORE_TILE_DIMS),
+ *                     DS41F_ATTENTION_CORE_WEIGHTED_SHARED_BYTES(t), heads_per_block 8 t: t = 8 where it divides
+ *                     head_count / 8 (PP: a row's keys read once a tile of dims), else 2 (a rank of 16 heads).
  *     On a card of class 120 (a PRO that emulates class 80: cli_options.c --pro_emulation=1) the reference order
  *     computes class 80's sums without its tensor cores, its blocks of other shapes:
  *       scores        grid (rows, head_count / DS41F_ATTENTION_CORE_EXACT_SCORE_HEADS, 640 /
@@ -104,12 +113,20 @@
 #define DS41F_KERNEL_ATTENTION_CORE "attention_core_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_SCORES "attention_core_scores_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_VALUES "attention_core_values_entry"
+#define DS41F_KERNEL_ATTENTION_CORE_SOFTMAX "attention_core_softmax_entry"
+#define DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES \
+	"attention_core_weighted_values_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_BLOCK "attention_core_block_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_SCORES_RECORDS \
 	"attention_core_scores_records_entry"
 #define DS41F_KERNEL_ATTENTION_CORE_VALUES_RECORDS \
 	"attention_core_values_records_entry"
-#define DS41F_ATTENTION_CORE_MOST_LAUNCHES 2u /* the reference order's */
+#define DS41F_ATTENTION_CORE_REFERENCE_LAUNCHES \
+	2u /* its scores, its softmax and values */
+#define DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES \
+	2u /* behind the scores with the softmax once a row: it, the values */
+#define DS41F_ATTENTION_CORE_MOST_LAUNCHES \
+	(1u + DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES)
 #define DS41F_ATTENTION_CORE_ARGUMENT_BYTES 120u
 #define DS41F_ATTENTION_CORE_KEYS (DS41F_WINDOW + DS41F_SELECTED)
 #define DS41F_ATTENTION_CORE_SCORES_ROW_BYTES \
@@ -142,6 +159,18 @@
 	37888u /* the row's keys' rows, the warps' rings */
 #define DS41F_ATTENTION_CORE_VALUES_TILE_BYTES \
 	32064u /* a tile's scores, weights and sums */
+#define DS41F_ATTENTION_CORE_SOFTMAX_TILES \
+	2u /* tiles of 8 heads of the softmax's block, once a row */
+#define DS41F_ATTENTION_CORE_SOFTMAX_SHARED_BYTES \
+	(DS41F_ATTENTION_CORE_SOFTMAX_TILES *     \
+	 DS41F_ATTENTION_CORE_VALUES_TILE_BYTES)
+#define DS41F_ATTENTION_CORE_WEIGHTED_TILES_MOST \
+	8u /* tiles of 8 heads of a value block of its weights: 2 or 8 */
+#define DS41F_ATTENTION_CORE_WEIGHTED_SHARED_BYTES(tiles) \
+	(DS41F_ATTENTION_CORE_VALUES_FIXED_BYTES +        \
+	 (tiles) * DS41F_ATTENTION_CORE_WEIGHTED_TILE_BYTES)
+#define DS41F_ATTENTION_CORE_WEIGHTED_TILE_BYTES \
+	10272u /* a tile's weights and denominators */
 #define DS41F_ATTENTION_CORE_EXACT_TILE_KEYS \
 	32u /* class 120's score block in the exact profile: 4 lanes a key */
 #define DS41F_ATTENTION_CORE_EXACT_SCORE_HEADS 4u

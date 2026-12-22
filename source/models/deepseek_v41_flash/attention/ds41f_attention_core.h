@@ -6,14 +6,14 @@
  * Contract:
  *   - linear.h's rules for a prepare function hold: nothing here runs per token, touches a card, allocates or reads
  *     an arena; the launch is run as it is, as often as the model likes; any thread may call either function.
- *   - ds41f_attention_core_kernels_prepare asks a card for the three kernels once: the fixed order's, then the
+ *   - ds41f_attention_core_kernels_prepare asks a card for its kernels once: the fixed order's, then the
  *     reference order's two (of DS41F_MODULE_ATTENTION_CORE_NATIVE on a card of class
- *     ARITHMETIC_CLASS_SM_120_NATIVE). A NULL argument or a table without kernel_prepare is INVALID_ARGUMENT; a
- *     kernel_prepare that fails ends it with its status behind one error line that names the kernel. On failure
- *     kernels_out is untouched.
+ *     ARITHMETIC_CLASS_SM_120_NATIVE), then on class 80 the two of the softmax once a row. A NULL argument or a table
+ *     without kernel_prepare is INVALID_ARGUMENT; a kernel_prepare that fails ends it with its status behind one error
+ *     line that names the kernel. On failure kernels_out is untouched.
  *   - ds41f_attention_core_prepare fills the order's launches (one for the fixed order, two for the reference
- *     order: ds41f_attention_core_records.h; window_mode BLOCK: the block core's one) and their count. It refuses, with
- *     STATUS_INVALID_ARGUMENT, one error line and the launches left untouched:
+ *     order, three with softmax_once: ds41f_attention_core_records.h; window_mode BLOCK: the block core's one) and
+ *     their count. It refuses, with STATUS_INVALID_ARGUMENT, one error line and the launches left untouched:
  *       arguments  a NULL argument; the handle of one of the order's kernels BACKEND_NO_KERNEL;
  *       records    a pool_records other than 0 or 1 (INVALID_ARGUMENT); 1 without a pool, in the fixed order or on
  *                  class 120's emulation of class 80 (STATUS_UNSUPPORTED);
@@ -54,11 +54,13 @@ struct ds41f_attention_core_kernels {
 	uint32_t attention_core_block; /* the draft's: ds41f_draft_kernels_prepare (ds41f_dspark.h) */
 	uint32_t attention_core_scores_records; /* the pool's FP4 records': ds41f_attention_core_records_prepare */
 	uint32_t attention_core_values_records;
+	uint32_t attention_core_softmax; /* once a row, then the next: class 80 alone, else BACKEND_NO_KERNEL */
+	uint32_t attention_core_weighted_values;
 };
 
-/* First user: the model's load, once for each open card that runs an attention core. It prepares the first three and
- * leaves attention_core_block and the records' BACKEND_NO_KERNEL (a card without the draft keeps its handles:
- * ds41f_dspark.h; a plan without the pool's FP4 records needs no records' kernels). */
+/* First user: the model's load, once for each open card that runs an attention core. It prepares the first three, on
+ * class 80 the last two as well, and leaves attention_core_block and the records' BACKEND_NO_KERNEL (a card without
+ * the draft keeps its handles: ds41f_dspark.h; a plan without the pool's FP4 records needs no records' kernels). */
 MUST_CHECK result_status ds41f_attention_core_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	uint32_t arithmetic_class,
@@ -111,6 +113,10 @@ struct ds41f_attention_core_description {
                                                    records' kernels */
 	uint32_t step_row_first; /* the step's row that the launch's row 0 is (a span of a chunk, --span_core): step
 				    then holds its block and step_row_first + row_count rows; 0 with the block core */
+	uint32_t softmax_once; /* 0, or 1 (--core_softmax_once): the reference order's softmax once a row, then the
+				  values, the same bits, where it applies (class 80, an FP16 pool, whole blocks of
+				  16 heads, most_heads_per_block 0); elsewhere the launches without it. The scores
+				  are overwritten. */
 };
 MUST_CHECK result_status ds41f_attention_core_prepare(
 	const struct ds41f_attention_core_description *description,

@@ -76,6 +76,7 @@ struct flight {
 	 * whether a step before it refused a draft, so that its rows are nobody's */
 	uint32_t drafted, round_depth;
 	bool goes_on, is_void;
+	bool saves_checkpoints; /* the prompts that end in it: their checkpoints ride on the step (step.h) */
 	struct step_row_record *rows; /* the engine's row_capacity */
 };
 
@@ -139,6 +140,14 @@ struct inference_engine {
 	uint32_t row_capacity; /* the most rows a step carries: most_rows, wide_rows or full_rows */
 	uint32_t cone_rows; /* the driver's (step_cone_rows) with front steps, else 0 */
 	uint32_t draft_positions; /* the device draft's fixed block size; 0 selects the host lookup drafter */
+	/* the one session whose file is on its way (scheduler_sessions.c), the stepping thread's; NULL: none */
+	struct file_move {
+		struct command_cursor *cursor;
+		struct step_move *move;
+		struct session_transfer *transfer;
+		uint64_t began_ns;
+		bool is_behind; /* the turn is the others': until a step lands or an image's quantum ends */
+	} file_move;
 	int event_descriptor;
 	bool is_batch; /* explicit BATCH driver: one eager flight, up to64 causal rows */
 	pthread_mutex_t lock; /* guards everything below */
@@ -175,6 +184,8 @@ struct inference_engine {
 	uint32_t decode_next_slot;
 	/* Sliced prefill without a prompt head: the prompts' chunk round, which a decode round leaves alone. */
 	uint32_t chunk_next_slot;
+	uint32_t lead_chunks_in_turn; /* prefill_lead_chunks: the lead prompt's chunks in its current turn */
+	uint32_t shared_chunk_share; /* prefill_shared_chunks: the last chunk's bound, kept while steps are in flight */
 	uint32_t decode_rounds_left; /* remaining ordinary rounds in a sliced-prefill burst */
 	uint32_t head_bypass_steps; /* prefill_order_wait: the steps of a head other than the oldest prompt in a row */
 	uint64_t head_chunk_turns; /* the head chunks taken under a shortest order (command_cursor.head_chunk_turn) */
@@ -183,7 +194,8 @@ struct inference_engine {
 	struct queued_event events[EVENT_CAPACITY];
 	bool metrics_enabled; /* protected by lock; only iteration accounting opts in */
 	bool is_ending;
-	bool checkpoint_barrier; /* no flight follows a prompt's last row until its checkpoint is copied */
+	/* no flight follows a prompt's last row until its checkpoint is copied: where it does not ride on the step */
+	bool checkpoint_barrier;
 	/* engine_submit_forced's continuation, NULL for every other command: written under the lock by a forced submit
 	 * and by its command's end, read by the stepping thread. The two gaps, never written, keep every other byte 64
 	 * or more from it: every member before it and the arrays engine_open lays after the struct (the queued commands
@@ -269,10 +281,12 @@ static inline bool engine_has_flights(const struct inference_engine *engine)
 void engine_next_landed(struct inference_engine *engine);
 /* With a step of steps in flight: one step towards none, a landing or a take-off of the decode lane, which goes on. */
 void engine_steps_draining(struct inference_engine *engine);
-/* scheduler_flights.c's: the elastic pool gives back what the slots engine_session_drop took back held, while no step
- * of theirs is in flight (a command's first step, a session command); OK without a pool. */
-MUST_CHECK result_status
-engine_pool_drops_given_back(struct inference_engine *engine);
+/* scheduler_flights.c's: the elastic pool gives back what the slots engine_session_drop took back held, and those of
+ * the commands that wait past what they keep, while no step of theirs is in flight (a command's first step, a session
+ * command); OK without a pool. filled_slot's load or fork begins now: it trims its slot itself, to what it puts there,
+ * and takes nothing back that it needs (STEP_NO_SESSION: none). */
+MUST_CHECK result_status engine_pool_drops_given_back(
+	struct inference_engine *engine, uint32_t filled_slot);
 /* scheduler_requests.c's, the lock held: whether session_slot reaching token_count tokens fits each card beside every
  * other slot's reserve (ENGINE_ROOM_FITS), the busy ones' (ENGINE_ROOM_RECLAIM) or none (ENGINE_ROOM_WAIT). */
 bool engine_pool_room(const struct inference_engine *engine,
@@ -287,17 +301,30 @@ bool engine_pool_advanced(struct inference_engine *engine);
 /* A paused command's pages in the host's memory freed. */
 void engine_pool_pages_freed(struct command_cursor *cursor);
 /* scheduler_sessions.c's: a session's bytes to or from a file, from its offset on (step.h's step_bytes_function with
- * the transfer as its context: pieces in any order, several at once; an interrupted call goes on). */
+ * the transfer as its context: pieces in any order, several at once; an interrupted call goes on). It lies in memory
+ * of its own and has its own descriptor of the file, since a call into a disk that does not answer may outlive the
+ * command (step.h's step_move_request). NULL: no memory or no descriptor. */
 struct session_transfer {
 	int descriptor;
 	bool is_write;
+	bool has_digest; /* the bytes' digest stands behind them */
 	off_t from; /* below 0: the file takes nothing */
 	_Atomic uint64_t bytes, digest; /* of the pieces moved */
+	atomic_bool is_damaged; /* a load's bytes have another digest */
+	atomic_bool has_failed; /* the system refused a call: without it a move that fails had no answer */
 };
-void engine_transfer_begin(struct session_transfer *transfer, int descriptor,
-			   bool is_write);
+struct session_transfer *engine_transfer_made(int descriptor, bool is_write,
+					      bool has_digest);
+void engine_transfer_freed(void *transfer);
 bool engine_transfer_piece(void *context, uint64_t byte_offset,
 			   unsigned char *bytes, uint64_t byte_count);
+/* A move's time limit without progress (description session_file_limit_ms). */
+uint64_t engine_file_limit_ns(const struct inference_engine *engine);
+/* The session whose file moves goes on (file_move), the lock not held: false when the turn is the steps' (is_beside:
+ * another command has work) or its disk's. */
+bool engine_session_moved(struct inference_engine *engine, bool is_beside);
+/* The engine's end: that move ends without an event. */
+void engine_session_move_stopped(struct inference_engine *engine);
 /* scheduler_constraint.c's. Whether the command's constraint, if any, takes the token drawn (an end token before the
  * answer begins becomes the reasoning's end); then the token another is drawn instead from its row's logits, with no
  * step begun since on its queue; or the command set back to that row, to run it again as the last in flight there. */

@@ -58,10 +58,16 @@
 
 /* a widened slice count above the most is halved until it fits */
 #define SLICE_HALVING 2u
-const uint32_t ds41f_copied_bytes[DS41F_COPIED_ARRAYS] = {
-	DS41F_SELECTION_ROW_BYTES, DS41F_STATE_ROW_BYTES, DS41F_KEY_BYTES,
-	DS41F_CANDIDATES_ROW_BYTES
-};
+uint32_t ds41f_copied_row_bytes(const struct ds41f_plan *plan, uint32_t array)
+{
+	const uint32_t bytes[DS41F_COPIED_ARRAYS] = {
+		DS41F_SELECTION_ROW_BYTES,
+		DS41F_POOL_ENTRY_BYTES(plan->pool_records),
+		DS41F_KEY_ENTRY_BYTES(plan->key_records),
+		DS41F_CANDIDATES_ROW_BYTES
+	};
+	return bytes[array];
+}
 const struct linear_range ds41f_no_range = { 0, 0 };
 #define EXL3_ATTENTION_SLICES 4u
 
@@ -142,10 +148,7 @@ void ds41f_copies_hand_off(struct ds41f_builder *b, uint32_t layer,
 			    copies[array] != PROGRAM_NOWHERE) {
 				ds41f_hand_off(
 					b, to, sources[array], copies[array],
-					array == DS41F_COPIED_POOL ?
-						DS41F_POOL_ENTRY_BYTES(
-							plan->pool_records) :
-						ds41f_copied_bytes[array],
+					ds41f_copied_row_bytes(plan, array),
 					strides[array] == 0 ? 0 : ratio,
 					strides[array]);
 			}

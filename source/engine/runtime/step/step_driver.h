@@ -18,11 +18,14 @@ struct engram_step;
 	2u /* per slot: the expert it holds plus 1 (0: none), its pause */
 #define STEP_SYNC_FIELDS \
 	3u /* per mirror sync: its session slot, its first position, the position behind its last */
-/* the session block: a snapshot's pieces (step_snapshot.c), and a mirror sync's */
+/* the session block: a mirror sync's pieces and an arena read's */
 #define STEP_SESSION_PIECE_BYTES (4ull << 20u)
 #define STEP_SESSION_PIECES 16u
 #define STEP_SESSION_STAGING_BYTES \
 	(STEP_SESSION_PIECES * STEP_SESSION_PIECE_BYTES)
+/* a move's block (step_snapshot.c), 256 MiB: more than its disk moves (at 7 GB/s) while a step beside it runs */
+#define STEP_MOVE_PIECES 64u
+#define STEP_MOVE_BLOCK_BYTES (STEP_MOVE_PIECES * STEP_SESSION_PIECE_BYTES)
 #define STEP_NANOSECONDS_PER_SECOND 1000000000ull
 #define STEP_WAIT_SEQUENCE_STRIDE 2u
 #define STEP_BUSY_SNAPSHOT_ATTEMPTS 8u
@@ -35,6 +38,11 @@ struct step_pipeline; /* step_pipeline.c */
 struct step_launchers; /* step_companions.c */
 struct step_images;
 struct step_pool; /* step_pool.c */
+
+/* a prompt-end window to save: step.h's checkpoints */
+struct step_checkpoint {
+	uint32_t session_slot, boundary;
+};
 
 struct step_driver {
 	const struct backend_operations *backend;
@@ -86,7 +94,11 @@ struct step_driver {
 	uint64_t *session_sequences; /* [session]: the last step that carried a row of it */
 	unsigned char *expert_copies; /* page-locked; NULL until attached */
 	unsigned char *
-		session_block; /* page-locked: snapshots' pieces; NULL until the first */
+		session_block; /* page-locked: mirror syncs' pieces; NULL until the first */
+	unsigned char *
+		move_block; /* page-locked: the next move's; NULL: a move has it, or none was yet */
+	struct step_move *
+		hung_moves; /* those whose threads wait for a disk (step_snapshot.c) */
 	uint64_t *slots; /* [slot of a card][STEP_SLOT_FIELDS] */
 	uint64_t pause_mark; /* the pauses so far: the mark of the one that runs */
 	uint32_t first_slot[BACKEND_MAXIMUM_CARDS],
@@ -116,6 +128,9 @@ struct step_driver {
 	bool round_domain_attached;
 	bool batch_eager_started; /* cold depth-one declaration; never starts queued workers */
 	bool sessions_changed, graphs_attempted, has_finished;
+	/* those that ride on the next step submitted (step_checkpoint_ride) */
+	struct step_checkpoint riding[STEP_CHECKPOINTS_RIDING];
+	uint32_t riding_count;
 	bool engram_shared; /* TP only: identical table masks upload the first card's gathered bytes */
 	bool borrows_sessions; /* a lane's: its histories are its driver's */
 	/* A card's worker alone writes these; pipeline publication happens under its existing lock. */
@@ -244,13 +259,26 @@ MUST_CHECK static inline result_status card_wait(struct step_driver *driver,
 void step_live_cards(struct step_driver *driver,
 		     struct engine_card_stats *cards, uint32_t card_count);
 
-/* A slot's bytes for token_count tokens through move (step_snapshot.c), into the slot when is_load; of the ranges the
- * elastic pool grows alone when is_growing_only. No step is in flight, and the caller has checked the arguments. */
-MUST_CHECK result_status step_snapshot_move(struct step_driver *driver,
-					    uint32_t slot, uint32_t token_count,
-					    step_bytes_function move,
-					    void *context, bool is_load,
-					    bool is_growing_only);
+/* step_snapshot.c, under step.h's session moves, whose arguments the caller has checked: of the ranges the elastic pool
+ * grows alone when is_growing_only. No step is in flight at a begin, nor at an advance; stop is the driver's end. */
+MUST_CHECK result_status
+step_snapshot_begin(struct step_driver *driver,
+		    const struct step_move_request *request,
+		    bool is_growing_only, struct step_move **move_out);
+MUST_CHECK result_status step_snapshot_advance(struct step_driver *driver,
+					       struct step_move *move,
+					       uint64_t stay_ns);
+/* The next move's block, if no move has it: a STATUS_OK leaves one. */
+MUST_CHECK result_status step_snapshot_block(struct step_driver *driver);
+const struct step_move_request *
+step_snapshot_request(const struct step_move *move);
+void step_snapshot_end(struct step_driver *driver, struct step_move *move);
+void step_snapshots_stop(struct step_driver *driver);
+/* Begun, advanced to its end and ended; the context is context_free's from this call on. *moved_bytes_out: the bytes
+ * of a move that ended well. */
+MUST_CHECK result_status step_snapshot_move(
+	struct step_driver *driver, const struct step_move_request *request,
+	bool is_growing_only, uint64_t *moved_bytes_out);
 
 /* step.c's parts of a step, which step_pipeline.c shares (block: a staging block of the driver's layout). */
 /* Side copies for the driver's row hand-offs (step.c), once, before any step: a hand-off whose staging holds at least
@@ -383,6 +411,13 @@ MUST_CHECK result_status step_pipeline_slot_record(
 #endif
 /* No step in flight: true without a pipeline. */
 bool step_pipeline_is_idle(const struct step_driver *driver);
+/* Whether each card has a worker that alone launches on it (no companion groups, no overlap). */
+bool step_pipeline_has_card_workers(const struct step_driver *driver);
+/* The card's copies of one checkpoint, launched on its stream by the thread that owns the card; no wait. */
+MUST_CHECK result_status step_checkpoint_launch(struct step_driver *driver,
+						uint32_t card,
+						struct step_checkpoint saved,
+						bool is_restore);
 /* Step sequence still in flight: false without a pipeline. */
 bool step_pipeline_holds(const struct step_driver *driver, uint64_t sequence);
 /* step.h's mirror ranges: a front step's rows extend their sessions' ranges; a step of other rows takes the range of

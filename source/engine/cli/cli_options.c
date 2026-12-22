@@ -44,6 +44,7 @@
 #include "engine/runtime/step/step.h"
 #include "engine/runtime/step/step_images.h"
 #include "engine/input/tokenizer/tokenizer.h"
+#include "engine/input/image/image.h"
 #include "engine/runtime/speculation/draft_lookup.h"
 #include "engine/formats/pack/tokenizer_tables_pack.h"
 #include "common/json.h"
@@ -197,6 +198,8 @@ struct storage_reader *engram_source_reader;
  * the copy split: 29.7 s against 31.0), else 1 (one copy: rh08t 62.5 s with 3 against 45.9 with 1) */
 uint32_t map_reads = MAP_READS_AUTO;
 uint32_t card_memory_kept_free_mib;
+uint32_t kernel_stack_release =
+	1; /* --kernel_stack_release: the driver's stack memory back (backend_seam.h) */
 /* pipeline_steps took its TP default, the model's split table's (pipeline_steps_several) */
 bool pipeline_steps_defaulted;
 /* --pipeline_steps, --draft_policy, --prefill_prompt_chunks, --tp_parallel_launch, --prefill_decode_rows and
@@ -252,6 +255,10 @@ uint32_t cache_scope = SERVER_CACHE_SESSION;
 uint32_t image_allow_private;
 uint32_t image_download =
 	1u; /* serve: fetch HTTP(S) image URLs unless explicitly disabled */
+uint32_t image_tokens =
+	IMAGE_MOST_TOKENS; /* serve: one image's most prompt tokens */
+uint32_t image_prefix =
+	IMAGE_PREFIX_AUTO; /* serve: a prompt keeps what stands before its first new image */
 uint32_t anthropic_messages;
 uint32_t session_fork; /* experimental independent same-owner clones; qualification required */
 #define DEFAULT_SESSION_GRACE_SECONDS 30u
@@ -260,6 +267,12 @@ uint32_t session_save_tokens = SERVER_DEFAULT_SAVE_TOKENS;
 uint32_t session_load_tokens = SERVER_DEFAULT_LOAD_TOKENS;
 uint32_t shared_prefix_tokens; /* 0: no beginning is computed for several prompts */
 uint32_t session_idle_save_seconds = SERVER_DEFAULT_IDLE_SAVE_SECONDS;
+#define DEFAULT_SESSION_FILE_SECONDS 10u
+#define MOST_SESSION_FILE_SECONDS 3600u
+_Static_assert(DEFAULT_SESSION_FILE_SECONDS * CLI_MILLISECONDS_PER_SECOND ==
+		       SESSION_FILE_LIMIT_MS,
+	       "the engine's default");
+uint32_t session_file_limit_seconds = DEFAULT_SESSION_FILE_SECONDS;
 uint32_t session_directory_mib = SERVER_SESSION_DIRECTORY_MIB;
 uint32_t full_steps =
 	1; /* with wide rows: the rows behind the front in full chunks (model_program.h's FULL) */
@@ -276,6 +289,10 @@ uint32_t prefill_order =
 	16u /* --prefill_order_wait: with --prefill_order=2, the steps before the oldest's */
 #define PREFILL_ORDER_MOST_WAIT 1024u
 uint32_t prefill_order_wait = PREFILL_ORDER_DEFAULT_WAIT;
+uint32_t prefill_lead_chunks =
+	1u; /* --prefill_lead_chunks: the lead prompt's chunks a turn (front_end_seam.h) */
+uint32_t prefill_shared_chunks =
+	PREFILL_SHARED_CHUNKS_AUTO; /* a chunk holds several prompts' rows, sized by the rows left (the same) */
 #define PREFILL_DECODE_MOST_EVERY \
 	64u /* --prefill_decode_every: the most chunk steps between decoding steps */
 uint32_t prefill_decode_every; /* with prefill_order: a decoding step after so many head chunks (scheduler.c) */
@@ -1285,6 +1302,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TP_LOAD_MAXIMUM_WORKERS, 1, TAKEN_BY_ALL },
 		{ "--card_memory_kept_free_mib=", &card_memory_kept_free_mib, 0,
 		  MOST_CARD_MEMORY_KEPT_FREE_MIB, 1, TAKEN_BY_ALL },
+		{ "--kernel_stack_release=", &kernel_stack_release, 0, 1, 1,
+		  TAKEN_BY_ALL },
 		{ "--pro_emulation=", &pro_emulation, 0, 1, 1, TAKEN_BY_ALL },
 		{ "--exl3_unrated_map=", &exl3_unrated_map, 0, 1, 1,
 		  TAKEN_BY_ALL },
@@ -1339,6 +1358,10 @@ bool parse_arguments(int argument_count, char **arguments)
 		  PREFILL_ORDER_SERIAL_TIES, 1, TAKEN_BY_SERVE },
 		{ "--prefill_order_wait=", &prefill_order_wait, 0,
 		  PREFILL_ORDER_MOST_WAIT, 1, TAKEN_BY_SERVE },
+		{ "--prefill_lead_chunks=", &prefill_lead_chunks, 1,
+		  PREFILL_LEAD_MOST_CHUNKS, 1, TAKEN_BY_SERVE },
+		{ "--prefill_shared_chunks=", &prefill_shared_chunks, 0, 1, 1,
+		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--prefill_decode_every=", &prefill_decode_every, 0,
 		  PREFILL_DECODE_MOST_EVERY, 1, TAKEN_BY_SERVE },
 		{ "--prefill_decode_waiters=", &prefill_decode_waiters, 0, 1, 1,
@@ -1378,6 +1401,9 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_SERVE },
 		{ "--image_download=", &image_download, 0, 1, 1,
 		  TAKEN_BY_SERVE },
+		{ "--image_tokens=", &image_tokens, IMAGE_LEAST_TOKENS,
+		  IMAGE_MOST_TOKENS, 1, TAKEN_BY_SERVE },
+		{ "--image_prefix=", &image_prefix, 0, 1, 1, TAKEN_BY_SERVE },
 		{ "--anthropic_messages=", &anthropic_messages, 0, 1, 1,
 		  TAKEN_BY_SERVE },
 		{ "--session_fork=", &session_fork, 0, 1, 1, TAKEN_BY_SERVE },
@@ -1391,6 +1417,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  descriptor->context_most, 1, TAKEN_BY_SERVE },
 		{ "--session_idle_save_seconds=", &session_idle_save_seconds, 1,
 		  SERVER_MOST_IDLE_SAVE_SECONDS, 1, TAKEN_BY_SERVE },
+		{ "--session_file_limit_seconds=", &session_file_limit_seconds,
+		  1, MOST_SESSION_FILE_SECONDS, 1, TAKEN_BY_SERVE },
 		{ "--session_directory_mib=", &session_directory_mib, 1,
 		  UINT32_MAX, 1, TAKEN_BY_SERVE },
 		{ "--session_slots=", &session_slots, 1, SERVING_SLOTS_MOST, 1,
@@ -2018,6 +2046,11 @@ bool parse_arguments(int argument_count, char **arguments)
 		  "--live_stats_format", "takes text, json or table" },
 		{ session_slots != 1 && !is_serving, "--session_slots",
 		  "serve's alone" },
+		/* the digests read every session's whole ranges, most of which an elastic pool leaves unbacked */
+		{ is_generating && session_pool != 0 &&
+			  getenv(STATE_DIGESTS_ENVIRONMENT) != NULL,
+		  STATE_DIGESTS_ENVIRONMENT,
+		  "not with --session_pool=elastic, whose sessions hold memory for the tokens they have alone" },
 		{ wide_rows != 0 && (wide_rows < STEP_WIDE_LEAST_ROWS ||
 				     prefill_cone == 0),
 		  "--wide_rows",
@@ -2093,6 +2126,12 @@ bool parse_arguments(int argument_count, char **arguments)
 		return false;
 	numerics = policy.numerics;
 	cmp_order = policy.cmp_order;
+	if (prefill_shared_chunks == 1u && !shared_chunks_are_possible())
+		return parse_refused(
+			"--prefill_shared_chunks",
+			"PP5's alone, with the reference CMP order (--cmp_order=relaxed sums by a step's rows: another "
+			"prompt would change an answer), in turns (--prefill_order=0, --prefill_prompt_chunks=1), with "
+			"the exact plan and no cap on its chunks");
 	/* the head offload's recipe, then the exact reference's */
 	if (!model_written_none(MODEL_WRITTEN_REFERENCE))
 		return false;

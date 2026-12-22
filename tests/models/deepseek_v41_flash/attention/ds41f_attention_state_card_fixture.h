@@ -60,6 +60,7 @@ struct ds41f_test_attention_kind {
     uint32_t pool_ratio;
     uint32_t first_head;                        /* the layer runs heads first_head to the last */
     uint32_t pool_records; /* 1: the pool as FP4 records (--attention_pool_fp4), by compressor_records */
+    uint32_t key_records; /* 1: the keys as FP4 records (--index_keys_fp4), by key_records and queries_rounded */
 };
 
 struct ds41f_test_attention_layer {

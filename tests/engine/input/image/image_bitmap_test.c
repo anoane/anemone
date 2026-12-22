@@ -11,6 +11,8 @@
 #define RGB_BYTES 3u
 #define BYTE_BITS 8u
 #define GIF_FRAME_HEIGHT 34u
+#define GIF_CONTROL_FLAGS 22u
+#define GIF_CONTROL_INDEX 25u
 #define GIF_MINIMUM 43u
 #define GIF_FIRST_DATA 45u
 #define GIF_SECOND_DATA 47u
@@ -107,6 +109,27 @@ static void check_gif(void)
 					pixel[RGB_BYTES - 1u] == 0,
 				"GIF local colors");
 		}
+	}
+	image_rgb_destroy(&image);
+	/* With green the frame's transparent index, green pixels and the screen around the frame are transparent */
+	uint8_t clear[sizeof(gif)];
+	memcpy(clear, gif, sizeof(gif));
+	clear[GIF_CONTROL_FLAGS] = 1;
+	clear[GIF_CONTROL_INDEX] = 1;
+	status = image_decode(clear, sizeof(clear), &image);
+	require(status == STATUS_OK, "GIF transparent index");
+	for (size_t index = 0;
+	     status == STATUS_OK && index < (size_t)GIF_WIDTH * GIF_HEIGHT;
+	     ++index) {
+		const bool red = index % GIF_WIDTH != 0 &&
+				 green[index / GIF_WIDTH] == 0;
+		const uint8_t shown[RGB_BYTES] = { red ? UINT8_MAX :
+							 IMAGE_BACKGROUND,
+						   red ? 0 : IMAGE_BACKGROUND,
+						   red ? 0 : IMAGE_BACKGROUND };
+		require(memcmp(image.pixels + index * RGB_BYTES, shown,
+			       RGB_BYTES) == 0,
+			"GIF transparent pixels show the background");
 	}
 	image_rgb_destroy(&image);
 	static const uint8_t corruptions[][CORRUPTION_FIELDS] = {

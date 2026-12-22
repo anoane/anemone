@@ -364,7 +364,9 @@ ds41f_original_head_initialise(struct ds41f_plan *plan,
 			rank * DS41F_HEAD_SHARD_ROWS,
 			DS41F_HEAD_SHARD_ROWS,
 			0,
-			DS41F_HIDDEN
+			DS41F_HIDDEN,
+			EXL3_INPUT_SCALES_IN_PLACE,
+			NULL
 		};
 		status = tensor_shard_prepare(&cut, &jobs[rank].shard);
 	}

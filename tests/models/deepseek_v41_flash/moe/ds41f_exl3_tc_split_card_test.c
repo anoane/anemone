@@ -13,8 +13,8 @@
  * Cases: rows 8 (6 live: a thin K5 verify, the short forms) and 64 (the long forms), intermediates 640 and 512 (TP
  * ranks' slices) and the full 2304 (PP5_A4NX's pipeline stages: the 3.0 bpw map's split layers on PP5_A4NX); A4NX
  * K2.5 gate/up with K3 down (the delta pack's) in FP16 and the INT8 form I8X2, A4NX K3 with K2.5 down, mul1 K2 with K3
- * down, the paired forms; FITQ t2p5 gate/up with t3 down (TP4_FITQ's map of B's layout), FP16 and I8X2, its row
- * scales after svh. Then the prefill form's split call (exl3_tcp, the _dk<width> down rows, the down GEMM and
+ * down, the paired forms; FITQ t2p5 gate/up with t3 down (TP4_FITQ's map of B's layout), FP16 and I8X2, its matrices
+ * in a card's order. Then the prefill form's split call (exl3_tcp, the _dk<width> down rows, the down GEMM and
  * combine at the down width) over S's experts and rows (64 live rows, as router picks) against S's rows, within the tc
  * card test's bounds (another order of arithmetic). It needs the cards free (gpu_run).
  */
@@ -137,13 +137,23 @@ static uint64_t matrix_bytes(uint64_t input, uint64_t output, uint32_t width,
 	       exl3_row_scale_bytes(codebook, output);
 }
 
+/* where a matrix's svh lies behind its trellis: after suh; FITQ's in a card's order (row scales, svh, suh:
+ * EXL3_INPUT_SCALES_LAST) after its row scales */
+static uint64_t svh_place(uint64_t input, uint64_t output, uint32_t codebook)
+{
+	return codebook == FITQ ? exl3_row_scale_bytes(codebook, output) :
+				  input * HALF_BYTES;
+}
+
 /* random trellis words of the stream; suh and svh FP16 of magnitude 1 to 2 and either sign, FITQ's row scales FP32
- * positive after them, of the stream alone (a matrix of the same stream at another width has the same scales) */
+ * positive, of the stream alone (a matrix of the same stream at another width has the same scales) */
 static void matrix_fill(unsigned char *stored, uint64_t input, uint64_t output,
 			uint32_t width, uint32_t codebook, uint64_t stream)
 {
 	const uint64_t trellis =
 		exl3_code_bytes(input, output, exl3_bits_x2(width));
+	const uint64_t svh = svh_place(input, output, codebook),
+		       suh = codebook == FITQ ? svh + output * HALF_BYTES : 0u;
 	for (uint64_t word = 0; word < trellis / WORD_BYTES; word++) {
 		const uint16_t bits = (uint16_t)test_linear_hash(stream, word);
 		memcpy(stored + WORD_BYTES * word, &bits, WORD_BYTES);
@@ -155,8 +165,11 @@ static void matrix_fill(unsigned char *stored, uint64_t input, uint64_t output,
 			(uint16_t)(HALF_ONE | (hash & HALF_MANTISSA_MASK) |
 				   ((hash >> SIGN_SHIFT) & 1u ? HALF_SIGN :
 								0u));
-		memcpy(stored + trellis + HALF_BYTES * value, &half,
-		       HALF_BYTES);
+		memcpy(stored + trellis +
+			       (value < input ?
+					suh + HALF_BYTES * value :
+					svh + HALF_BYTES * (value - input)),
+		       &half, HALF_BYTES);
 	}
 	for (uint64_t row = 0;
 	     row < exl3_row_scale_bytes(codebook, output) / FLOAT_BYTES;
@@ -167,9 +180,8 @@ static void matrix_fill(unsigned char *stored, uint64_t input, uint64_t output,
 				       UINT16_MAX) /
 					ROW_SCALE_FRACTION,
 			ROW_SCALE_EXPONENT);
-		memcpy(stored + trellis + HALF_BYTES * (input + output) +
-			       FLOAT_BYTES * row,
-		       &scale, FLOAT_BYTES);
+		memcpy(stored + trellis + FLOAT_BYTES * row, &scale,
+		       FLOAT_BYTES);
 	}
 }
 
@@ -574,7 +586,8 @@ static bool case_run(struct test_linear_card *card,
 						test->inner, HIDDEN,
 						exl3_bits_x2(
 							test->down_width)) +
-					(uint64_t)test->inner * HALF_BYTES;
+					svh_place(test->inner, HIDDEN,
+						  test->codebook);
 	passed =
 		passed &&
 		test_linear_expect(

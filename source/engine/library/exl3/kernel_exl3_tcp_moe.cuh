@@ -10,15 +10,19 @@
  * two (128 registers, the k16 steps not unrolled): no spill, each output's MMA and add order the same. Kernels:
  *   route: one block, the pairs grouped by local expert into 64-row tiles, the experts by decreasing rows;
  *   retile (half_rows, split_overlap mode 7): one block, the route's tiles a half each for the down GEMMs;
- *   operands: a block a (sorted position, projection) task;
+ *   operands: a block a (sorted position, projection) task, or (FITQ, exl3_tcp_record.shared_gate_up_rows) a row;
  *   gemm_{gate_up,gate,up}_i{640,512}_k{3,2}, gemm_down_i{640,512}_k{3,2}: a block an item (tile, projection, column
  *     block);
  *   down_i{640,512}: a warp a sorted position;
  *   FITQ (--fitq_prefill_row_sums=1, exl3_tcp_record.operand_residuals): operands_rs and down_*_rs also write each
  *     operand row's centre residual once, which the GEMMs' _rs forms read instead of summing the rows in every column
  *     block (kernel_exl3_tcp.cuh's tcp_row_residual: the same bits);
- *   a unit also defining EXL3_TC_MOE_WIDE_ROTATION_MODULE builds operands, operands_rs and stats alone, under their
- *     names, at FITQ's 1,024-wide input rotation (kernel_exl3_tc.cuh TC_MOE_INPUT_ROTATION);
+ *   FITQ's INT8 operands (exl3_tc_entries.form I8X2, --fitq_prefill_form=1; the lane stream, a gate/up operand a row):
+ *     operands_i8x2 and down_i{640,512}[_d<width>]_i8x2 write each row's bytes, step and residual, and
+ *     gemm_{gate_up,down}_i{640,512}_fitq_<width>_i8x2 (kernel_exl3_tcp_lanes.cuh) take them, gate and up in one launch
+ *     at every row count;
+ *   a unit also defining EXL3_TC_MOE_WIDE_ROTATION_MODULE builds operands, operands_rs, operands_i8x2 and stats alone,
+ *     under their names, at FITQ's 1,024-wide input rotation (kernel_exl3_tc.cuh TC_MOE_INPUT_ROTATION);
  *   combine: a warp a (row, 512 outputs), FP32 out.
  * --exl3_expert_rotation (record.rotation, intermediate 640): each expert 640 or 512 wide (EXL3_TC_MOE_WIDTH_OF), the
  * 640 layout throughout; gemm_*_m640_k{3,2} and down_m640 run each tile or position at its expert's width, bitwise the
@@ -39,6 +43,7 @@
 #include "engine/library/moe/moe_dispatch_records.h"
 #include "engine/program/step_records.h"
 #include "kernel_exl3_tcp.cuh"
+#include "kernel_exl3_tcp_lanes.cuh"
 
 #define PAIRS_PER_ROW EXL3_TC_MOE_ROUTES_PER_ROW
 #define TCP_BITS_X2_A_BYTE 16u /* a byte's 8 bits, twice (bits_x2) */
@@ -105,14 +110,24 @@ __device__ __forceinline__ uint64_t tcp_suh(const struct exl3_tcp_record &record
 {
 	const uint64_t input = projection < TCP_DOWN_PROJECTION ? TC_MOE_HIDDEN : width;
 	const uint64_t output = projection < TCP_DOWN_PROJECTION ? width : TC_MOE_HIDDEN;
-	return matrix + input * output * record.bits_x2 / TCP_BITS_X2_A_BYTE;
+	/* the layer's one gate and up suh */
+	if (projection < TCP_DOWN_PROJECTION && record.gate_up_suh_offset != 0u)
+		return record.gate_up_suh_offset;
+	return matrix + input * output * record.bits_x2 / TCP_BITS_X2_A_BYTE +
+	       tc_moe_suh_place(record.suh_last, output);
 }
 __device__ __forceinline__ uint64_t tcp_svh(const struct exl3_tcp_record &record,
 					    int projection, uint64_t matrix,
 					    uint32_t width)
 {
-	return tcp_suh(record, projection, matrix, width) +
-	       (projection < TCP_DOWN_PROJECTION ? TC_MOE_HIDDEN : width) * sizeof(__half);
+	return matrix +
+	       (uint64_t)TC_MOE_HIDDEN * width * record.bits_x2 /
+		       TCP_BITS_X2_A_BYTE +
+	       tc_moe_svh_place(
+		       record.suh_last,
+		       projection < TCP_DOWN_PROJECTION ? TC_MOE_HIDDEN : width,
+		       projection < TCP_DOWN_PROJECTION ? width :
+							  TC_MOE_HIDDEN);
 }
 
 /* A pair's local expert, or -1: a full step's row whose output at the record's decoder layer nothing reads takes no
@@ -168,26 +183,74 @@ extern "C" __global__ void __launch_bounds__(TCP_ROUTE_THREADS)
 
 #endif
 
-template <bool fitq_residuals>
-__device__ __forceinline__ void tcp_operands(const struct exl3_tcp_record &record, unsigned char *arena)
+/* form I8X2 (shared_gate_up_rows): a row's K bytes q, then K bytes q2, in the first half of its FP16 place's bytes; its
+ * step and residual at every projection the workspace holds */
+template <bool fitq_residuals, int form = EXL3_TC_FORM_F16>
+__device__ __forceinline__ void
+tcp_operands(const struct exl3_tcp_record &record, unsigned char *arena)
 {
 	const struct tcp_parts parts = tcp_parts_of(record, arena);
+	constexpr bool int8 = form == EXL3_TC_FORM_I8X2;
 	const int first = record.pass == EXL3_TCP_UP ? 1 : 0;
-	const int64_t projections = record.pass == EXL3_TCP_GATE_AND_UP ? TC_MOE_OPERAND_PROJECTIONS : 1;
+	const int64_t projections = int8 ? parts.projections :
+				    record.pass == EXL3_TCP_GATE_AND_UP ?
+					   TC_MOE_OPERAND_PROJECTIONS :
+					   1;
 	const int32_t *sorted = parts.table + TCP_TABLE_COUNTS;
-	const int64_t tasks = (int64_t)parts.table[TCP_TABLE_ROUTED] * projections;
+	const int64_t routed = parts.table[TCP_TABLE_ROUTED];
+	/* shared_gate_up_rows: a task a row of the call, by its last routed pair's gate suh (every expert's gate and
+	 * up suh the same); a row without a routed pair none. Its scale and residual go to each of the row's
+	 * (position, projection)s, where the products read a pair's own */
+	const bool shared = record.shared_gate_up_rows != 0;
+	const int32_t *positions =
+		parts.table +
+		tcp_position_offset(parts.pairs, EXL3_TC_MOE_ROUTE_EXPERTS);
+	const int64_t tasks = !shared	  ? routed * projections :
+			      routed != 0 ? record.row_count :
+					    0;
 	for (int64_t task = blockIdx.x; task < tasks; task += gridDim.x) {
-		const int64_t position = task / projections;
-		const int projection = first + (int)(task % projections);
-		const int64_t pair = sorted[position];
+		int projection = 0;
+		int64_t pair, place = task;
+		const int64_t first_route = task * PAIRS_PER_ROW;
+		if (shared) {
+			pair = -1;
+			for (int64_t route = first_route;
+			     route < first_route + PAIRS_PER_ROW; route++)
+				if (positions[route] >= 0)
+					pair = route;
+			if (pair < 0)
+				continue;
+			place = positions[pair] * projections;
+		} else {
+			projection = first + (int)(task % projections);
+			pair = sorted[task / projections];
+		}
 		const int expert = (int)tcp_pick(record, arena, pair).expert;
-		tcp_operand_row<TC_MOE_HIDDEN, fitq_residuals>(
-			(const __nv_bfloat16 *)(arena + record.hidden_offset) + (pair / PAIRS_PER_ROW) * TC_MOE_HIDDEN,
-			(const __half *)(arena + tcp_suh(record, projection,
-							 tcp_matrix(record, arena, expert, projection),
-							 tcp_width(record, expert))),
-			parts.operand + task * TC_MOE_HI_LO_ROWS * TC_MOE_HIDDEN, parts.unscale + task,
-			parts.residual + task);
+		tcp_operand_row<TC_MOE_HIDDEN, fitq_residuals, form>(
+			(const __nv_bfloat16 *)(arena + record.hidden_offset) +
+				(pair / PAIRS_PER_ROW) * TC_MOE_HIDDEN,
+			(const __half *)(arena +
+					 tcp_suh(record, projection,
+						 tcp_matrix(record, arena,
+							    expert, projection),
+						 tcp_width(record, expert))),
+			parts.operand + task * (int8 ? 1 : TC_MOE_HI_LO_ROWS) *
+						TC_MOE_HIDDEN,
+			parts.unscale + place, parts.residual + place);
+		if (!shared || threadIdx.x != 0)
+			continue;
+		for (int64_t route = first_route;
+		     route < first_route + PAIRS_PER_ROW; route++)
+			for (int64_t other = 0;
+			     other < projections && positions[route] >= 0;
+			     other++) {
+				const int64_t copy =
+					positions[route] * projections + other;
+				parts.unscale[copy] = parts.unscale[place];
+				if constexpr (fitq_residuals || int8)
+					parts.residual[copy] =
+						parts.residual[place];
+			}
 	}
 }
 extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
@@ -199,6 +262,12 @@ extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
 	exl3_tcp_operands_rs(struct exl3_tcp_record record, unsigned char *arena)
 {
 	tcp_operands<true>(record, arena);
+}
+extern "C" __global__ void __launch_bounds__(EXL3_TCP_OPERAND_THREADS)
+	exl3_tcp_operands_i8x2(struct exl3_tcp_record record,
+			       unsigned char *arena)
+{
+	tcp_operands<false, EXL3_TC_FORM_I8X2>(record, arena);
 }
 
 #ifndef EXL3_TC_MOE_WIDE_ROTATION_MODULE
@@ -221,6 +290,7 @@ tcp_gemm_of(const struct exl3_tcp_record &record, unsigned char *arena)
 					     parts.gate_result;
 	p.out_projection = down ? 0 : parts.up_result - parts.gate_result;
 	p.lane_stream = (int)record.lane_stream;
+	p.shared_rows = !down && record.shared_gate_up_rows != 0;
 	/* a part's tiles: the first half's come first (tcp_route's halves) */
 	p.first_tile = record.part == EXL3_TCP_SECOND_HALF ? parts.table[TCP_TABLE_FIRST_TILES] : 0;
 	p.end_tile = record.part == EXL3_TCP_FIRST_HALF ? parts.table[TCP_TABLE_FIRST_TILES] :
@@ -367,6 +437,71 @@ EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_BASE_WIDTH, EXL3_CODEBOOK_FITQ, fitq_, 
 EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TCP_GEMM_BASE_WIDTH, EXL3_CODEBOOK_FITQ, fitq_, _rs_b2, true,
 		 TCP_GEMM_TWO_BLOCKS, true)
 #undef TCP_GEMM_BASE_WIDTH
+/* FITQ's INT8 products (kernel_exl3_tcp_lanes.cuh): gate and up in one launch from the call's operand rows, or the down
+ * from its rows in the gate results' place, a tile's part of `rows` rows and `warps` groups of 128 outputs a block */
+template <int bits_x2, int rows, int warps, int intermediate, bool down>
+__device__ __forceinline__ void
+tcp_lane_launch(const struct exl3_tcp_record &record, unsigned char *arena)
+{
+	const struct tcp_parts parts = tcp_parts_of(record, arena);
+	const struct tcp_gemm tiles = tcp_gemm_of(record, arena);
+	const struct tcp_lane_call call = {
+		parts.table,
+		parts.pairs,
+		tiles.first_tile,
+		tiles.end_tile,
+		(const int8_t *)tiles.operand,
+		down ? (int64_t)intermediate * (int64_t)sizeof(float) :
+		       (int64_t)TC_MOE_HIDDEN * TCP_LANE_PLANES,
+		!down,
+		parts.unscale,
+		parts.residual,
+		down ? 1 : parts.projections,
+		tiles.out,
+		tiles.out_projection
+	};
+	tcp_lane_product<bits_x2, rows / TCP_ROW_GROUP, warps,
+			 down ? intermediate : TC_MOE_HIDDEN,
+			 down ? TC_MOE_HIDDEN : intermediate,
+			 down ? 1 : TC_MOE_OPERAND_PROJECTIONS,
+			 down ? TCP_DOWN_PROJECTION : 0>(
+		call, [&](int expert, int projection) {
+			return (const unsigned char *)(arena +
+						       tcp_matrix(
+							       record, arena,
+							       tcp_route_expert(
+								       expert),
+							       projection));
+		});
+}
+#define TCP_LANE_PRODUCT(name, bits, rows, warps, inner, down)             \
+	extern "C" __global__ void __launch_bounds__(TC_MOE_WARP *(warps), \
+						     TCP_LANE_BLOCKS)      \
+		name(struct exl3_tcp_record record, unsigned char *arena)  \
+	{                                                                  \
+		tcp_lane_launch<bits, rows, warps, inner, down>(record,    \
+								arena);    \
+	}
+#define TCP_LANE_GATE_UP_WARPS(inner) ((inner) / EXL3_TCP_LANE_WARP_COLUMNS)
+#define TCP_LANE_WIDTH(width, bits, ...)                                       \
+	TCP_LANE_PRODUCT(exl3_tcp_gemm_gate_up_i640_fitq_##width##_i8x2, bits, \
+			 EXL3_TCP_LANE_GATE_UP_ROWS,                           \
+			 TCP_LANE_GATE_UP_WARPS(TCP_WIDE_INTERMEDIATE),        \
+			 TCP_WIDE_INTERMEDIATE, false)                         \
+	TCP_LANE_PRODUCT(exl3_tcp_gemm_gate_up_i512_fitq_##width##_i8x2, bits, \
+			 EXL3_TCP_LANE_GATE_UP_ROWS,                           \
+			 TCP_LANE_GATE_UP_WARPS(TCP_NARROW_INTERMEDIATE),      \
+			 TCP_NARROW_INTERMEDIATE, false)                       \
+	TCP_LANE_PRODUCT(exl3_tcp_gemm_down_i640_fitq_##width##_i8x2, bits,    \
+			 EXL3_TCP_LANE_DOWN_ROWS, EXL3_TCP_LANE_DOWN_WARPS,    \
+			 TCP_WIDE_INTERMEDIATE, true)                          \
+	TCP_LANE_PRODUCT(exl3_tcp_gemm_down_i512_fitq_##width##_i8x2, bits,    \
+			 EXL3_TCP_LANE_DOWN_ROWS, EXL3_TCP_LANE_DOWN_WARPS,    \
+			 TCP_NARROW_INTERMEDIATE, true)
+EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TCP_LANE_WIDTH, )
+#undef TCP_LANE_WIDTH
+#undef TCP_LANE_GATE_UP_WARPS
+#undef TCP_LANE_PRODUCT
 /* the full intermediate (EXL3_TC_MOE_FULL_SLICE, a literal: a pipeline stage's whole experts, no TP slice), A4NX at
  * one block a multiprocessor: exl3_tcp_gemm_<projection>_i<full>_a4nx_<width>, and exl3_tcp_down_i<full> below */
 #ifdef EXL3_TC_MOE_FULL_SLICE
@@ -409,12 +544,15 @@ __device__ __forceinline__ uint64_t tcp_down_suh(
 {
 	return down_bits_x2 == 0 ?
 		       tcp_suh(record, TCP_DOWN_PROJECTION, matrix, width) :
-		       matrix + (uint64_t)width * TC_MOE_HIDDEN *
-					(uint32_t)down_bits_x2 /
-					TCP_BITS_X2_A_BYTE;
+		       matrix +
+			       (uint64_t)width * TC_MOE_HIDDEN *
+				       (uint32_t)down_bits_x2 /
+				       TCP_BITS_X2_A_BYTE +
+			       tc_moe_suh_place(record.suh_last, TC_MOE_HIDDEN);
 }
 
-template <int intermediate, bool mixed, int down_bits_x2 = 0, bool fitq_residuals = false>
+template <int intermediate, bool mixed, int down_bits_x2 = 0,
+	  bool fitq_residuals = false, int form = EXL3_TC_FORM_F16>
 __device__ __forceinline__ void
 tcp_down_launch(const struct exl3_tcp_record &record, unsigned char *arena)
 {
@@ -433,7 +571,7 @@ tcp_down_launch(const struct exl3_tcp_record &record, unsigned char *arena)
 		const uint64_t gate = tcp_matrix(record, arena, expert, 0), up = tcp_matrix(record, arena, expert, 1);
 		const uint64_t down = tcp_matrix(record, arena, expert, TCP_DOWN_PROJECTION);
 		const uint32_t width = mixed ? tcp_width(record, expert) : (uint32_t)intermediate;
-		tcp_down_row<intermediate, mixed, fitq_residuals>(
+		tcp_down_row<intermediate, mixed, fitq_residuals, form>(
 			parts.gate_result + position * intermediate,
 			parts.up_result + position * intermediate,
 			(const __half *)(arena +
@@ -504,6 +642,24 @@ extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)
 	}
 EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TCP_SPLIT_DOWN_RESIDUALS, )
 #undef TCP_SPLIT_DOWN_RESIDUALS
+/* its INT8 rows (exl3_tc_entries.form I8X2): exl3_tcp_down_i{640,512}_i8x2, a split call's _d<width>_i8x2 */
+#define TCP_DOWN_BYTES(name, inner, bits_x2)                                \
+	extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS) \
+		name(struct exl3_tcp_record record, unsigned char *arena)   \
+	{                                                                   \
+		tcp_down_launch<inner, false, bits_x2, false,               \
+				EXL3_TC_FORM_I8X2>(record, arena);          \
+	}
+#define TCP_SPLIT_DOWN_BYTES(width, bits_x2, ...)          \
+	TCP_DOWN_BYTES(exl3_tcp_down_i640_d##width##_i8x2, \
+		       TCP_WIDE_INTERMEDIATE, bits_x2)     \
+	TCP_DOWN_BYTES(exl3_tcp_down_i512_d##width##_i8x2, \
+		       TCP_NARROW_INTERMEDIATE, bits_x2)
+TCP_DOWN_BYTES(exl3_tcp_down_i640_i8x2, TCP_WIDE_INTERMEDIATE, 0)
+TCP_DOWN_BYTES(exl3_tcp_down_i512_i8x2, TCP_NARROW_INTERMEDIATE, 0)
+EXL3_FITQ_WIDTHS(EXL3_TC_WIDTH, TCP_SPLIT_DOWN_BYTES, )
+#undef TCP_SPLIT_DOWN_BYTES
+#undef TCP_DOWN_BYTES
 #ifdef EXL3_TC_MOE_FULL_SLICE
 extern "C" __global__ void __launch_bounds__(EXL3_TCP_DOWN_THREADS)
 	TCP_FULL_NAME(exl3_tcp_down_i,

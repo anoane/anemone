@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.16-beta
+# Server profiles for Anemone v0.0.17-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,7 +9,7 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `e982ee3a49444838e4bc42684dbe67f5397012fb` (v0.0.16-beta):
+real axis resolver and argument parser at source `e9852cb319f06db08334c790e894b9f02dab4b25` (v0.0.17-beta):
 7 of 7 passed (the five arrays without data paths, and the two 1214 arrays of their section with the folder missing;
 the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
 8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
@@ -39,7 +39,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.16-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.17-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -87,7 +87,7 @@ service installation or privileged `/opt` copy is required by this example.
 | Original balanced | Original PP5, native PRO, THIN rows 8, DSpark and wide prefill. | Uses `--numerics=exact` but does **not** select strict `--exactness=exact`. Native PRO output depends on its assigned layers. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
 | EXL3 balanced | Four-CMP TP4, BF16 wire, TC-MoE/head/trunk, DSpark and BATCH menu. | A separate weight family. Its shipped-default concurrent mixed identity gate failed; mixed rates are withheld. The separate guard below has narrower positive evidence. |
 | TP4_A4NX balanced | GPU split TP4_A4NX's own defaults: TP4_EXL3's engine on an A4NX map, I8X2 decode operands, relaxed numerics; at 8 sessions it reruns once to BATCH. | Opt-in and lossy against the 2.9 bpw map (golden 435 with FP16 operands: top-1 93.89 %, PPL 1.0996x of exact); no exact recipe. Eight allocated slots and 65,536-token contexts do not establish every workload at those capacities. |
-| 1214 balanced (PP5, TP4_FITQ) | Checkpoint 1214 on each split's all-balanced row from `--model_dir` (new in v0.0.14-beta). | PP5: 6 sessions of 1M, its speeds in the README; TP4_FITQ: 1 session of 1M by default, 2 with `--session_slots=2` since v0.0.15-beta, its speeds and both splits' quality in the README; TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214. |
+| 1214 balanced (PP5, TP4_FITQ) | Checkpoint 1214 on each split's all-balanced row from `--model_dir` (new in v0.0.14-beta). | PP5: 6 sessions of 1M, its speeds in the README; TP4_FITQ: 2 sessions of 1M by default on both maps since v0.0.17-beta (prompts in chunks of 1,024 rows), 1 with `--session_slots=1` or `--concurrency=single` (2,048 rows), its speeds and both splits' quality in the README; TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214. |
 
 These names describe the recorded explicit launch recipes. The two balanced
 commands do not select a four-axis tuple. There is no `--profile=NAME` switch; an
@@ -848,7 +848,7 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `e982ee3a49444838e4bc42684dbe67f5397012fb` (v0.0.16-beta), the release executable runs the same
+At source `e9852cb319f06db08334c790e894b9f02dab4b25` (v0.0.17-beta), the release executable runs the same
 check over the five arrays without data paths and the two 1214 arrays with the folder missing: 7 of 7 passed (the
 runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
 the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard

@@ -208,6 +208,14 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "kernel_stack_release",
+    "variable": "&kernel_stack_release",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "pro_emulation",
     "variable": "&pro_emulation",
     "least": "0",
@@ -416,6 +424,22 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "prefill_lead_chunks",
+    "variable": "&prefill_lead_chunks",
+    "least": "1",
+    "most": "PREFILL_LEAD_MOST_CHUNKS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "prefill_shared_chunks",
+    "variable": "&prefill_shared_chunks",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
     "name": "prefill_decode_every",
     "variable": "&prefill_decode_every",
     "least": "0",
@@ -568,6 +592,22 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "image_tokens",
+    "variable": "&image_tokens",
+    "least": "IMAGE_LEAST_TOKENS",
+    "most": "IMAGE_MOST_TOKENS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "image_prefix",
+    "variable": "&image_prefix",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "anthropic_messages",
     "variable": "&anthropic_messages",
     "least": "0",
@@ -620,6 +660,14 @@
     "variable": "&session_idle_save_seconds",
     "least": "1",
     "most": "ANEMONE_SERVER_MOST_IDLE_SAVE_SECONDS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "session_file_limit_seconds",
+    "variable": "&session_file_limit_seconds",
+    "least": "1",
+    "most": "MOST_SESSION_FILE_SECONDS",
     "count": "1",
     "commands": "TAKEN_BY_SERVE"
   },

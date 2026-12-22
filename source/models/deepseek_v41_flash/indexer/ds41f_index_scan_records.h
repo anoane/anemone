@@ -19,6 +19,9 @@
  *     tile that holds an entry below e, one at or beyond e scores -inf; no tile from ceil(e / 8) on is written. This
  *     is the one order: the reference's (an einsum, then a sum over heads) is the library's and cannot be repeated,
  *     so there is no reference-order knob; the selection is held to picks shared (first_token_plan.md 3.2).
+ *   - index_scan_records_entry (--index_keys_fp4): the same scores of keys kept as FP4 records
+ *     (ds41f_attention_state_records.h), DS41F_KEY_FP4_BYTES a key, one behind the other: their values in FP16 are the
+ *     operands B, so the scores are index_scan_entry's of those values, bit for bit.
  *   - The selection of a row (REF:577-580): of its e scores the top min(512, e) by score descending, then position
  *     ascending (ours: among equal scores the lowest position wins), written as positions ascending, then -1 up to
  *     512. Scores are ordered by their FP16 bits with the sign flipped, or every bit flipped where it is set: a
@@ -36,7 +39,8 @@
  *   - Launches (grid[2], block[1] and block[2] are 1; rows: those a launch serves):
  *       kernel                    grid[0]  grid[1]                                     block[0]  dynamic shared
  *       index_scan_entry        rows     ceil(entry_capacity / 8 / SEGMENT_TILES)    128       8,192
- *         (without candidates: grid[0] ceil(rows / DS41F_INDEX_GROUP_ROWS), a block's warps a row each)
+ *         (without candidates: grid[0] ceil(rows / DS41F_INDEX_GROUP_ROWS), a block's warps a row each;
+ *          index_scan_records_entry alike)
  *       index_select_entry      rows     1                                           1,024     0
  *       index_candidates  rows     1                                           1,024     0
  *     where a layer that reads candidates has an entry_capacity of 16,384.
@@ -52,6 +56,7 @@
 #define DS41F_MODULE_INDEX_SCAN_NATIVE \
 	"ds41f_index_scan_native" /* class 120 native (backend_seam.h) */
 #define DS41F_KERNEL_INDEX_SCAN "index_scan_entry"
+#define DS41F_KERNEL_INDEX_SCAN_RECORDS "index_scan_records_entry"
 #define DS41F_KERNEL_INDEX_SELECT "index_select_entry"
 #define DS41F_KERNEL_INDEX_CANDIDATES "index_candidates"
 #define DS41F_KERNEL_INDEX_SPLIT_HISTOGRAM_HIGH "index_split_histogram_high"
@@ -88,7 +93,7 @@
 struct ds41f_index_scan_arguments_record {
 	uint64_t step_offset; /* read: the step block and its rows */
 	uint64_t keys_offset; /* read: key tiles of session 0 */
-	uint64_t keys_session_stride; /* entry_capacity * DS41F_KEY_BYTES */
+	uint64_t keys_session_stride; /* entry_capacity * DS41F_KEY_ENTRY_BYTES */
 	uint64_t queries_offset; /* read: index queries [row][8,192 B] */
 	uint64_t weights_offset; /* read: index weights bfloat16 [row][32] */
 	uint64_t scores_offset; /* written: FP16 [row][entry_capacity], the tiles below e */

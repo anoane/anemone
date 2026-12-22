@@ -27,6 +27,10 @@
  *     by all its 8 warps (each block of the heads forms the same), then warp w's 16 dims of every group through a
  *     ring of its own,
  *     CORE_VALUE_STAGES groups on their way: O^T += V^T P^T, one instruction a group, no block barrier.
+ *   - The softmax once a row (--core_softmax_once): a block of 16 heads runs the softmax above alone and writes its
+ *     weights and denominators over the scores it read; a block of the values takes them from there, 16 or all 64
+ *     heads and 128 dims: the row's softmax runs once, not once a tile of dims, and 64 heads read the row's keys once.
+ *     Each value is the same chain of instructions with the same weights: the same bits.
  *   - The pool's FP4 records (the records' kernels, the reference order alone): a pool key is its record
  *     (ds41f_attention_state_records.h), turned into the FP16 rows above exactly (fp4_halves): the scores take its
  *     group's records by plain loads into the warp's stage; the values copy each group's codes and scale words of
@@ -134,6 +138,20 @@
 		    CORE_HEADS * CORE_VALUE_HEAD_FLOATS * sizeof(float)) + \
 	 CORE_VALUE_ROWS_BYTES +                                           \
 	 CORE_VALUE_WARPS * CORE_VALUE_STAGES * CORE_VALUE_STAGE_BYTES)
+/* the softmax once a row: what its block writes over its scores ([head][key] of 16 heads): the weights
+ * [group][head][key], behind them the denominators; a value block of those weights: them (then the epilogue's staging),
+ * the row's keys' rows, the denominators, the warps' rings */
+#define CORE_SOFTMAX_TILES DS41F_ATTENTION_CORE_SOFTMAX_TILES
+#define CORE_SOFTMAX_HEADS (CORE_SOFTMAX_TILES * CORE_HEADS)
+#define CORE_WEIGHTS_HEAD_BYTES (CORE_KEYS * sizeof(uint16_t))
+#define CORE_KEPT_DENOMINATORS (CORE_SOFTMAX_HEADS * CORE_WEIGHTS_HEAD_BYTES)
+#define CORE_KEPT_GROUP_HALVES \
+	(CORE_SOFTMAX_HEADS * CORE_GROUP_KEYS) /* a group's weights */
+#define CORE_KEPT_GROUP_CHUNKS (CORE_KEPT_GROUP_HALVES / CORE_CHUNK_HALVES)
+#define CORE_WEIGHTED_SHARED_END(tiles)                                     \
+	((tiles) * CORE_HEADS * (CORE_WEIGHTS_HEAD_BYTES + sizeof(float)) + \
+	 CORE_VALUE_ROWS_BYTES +                                            \
+	 CORE_VALUE_WARPS * CORE_VALUE_STAGES * CORE_VALUE_STAGE_BYTES)
 /* the pool's FP4 records: a key's record in the scores, thread f of its 8 its scale groups 8 j + f (chunks 16 j + 2 f,
  * + 1); the values' ring of records behind the stages, a stage the group's 16 keys' codes of the warp's dims, then
  * their scale words */
@@ -184,6 +202,26 @@ static_assert(CORE_SHARED_END == DS41F_ATTENTION_CORE_SHARED_BYTES_VALUE &&
 			      DS41F_ATTENTION_CORE_VALUES_SHARED_BYTES(
 				      DS41F_ATTENTION_CORE_VALUE_TILES_MOST),
 	      "the layouts are the record header's sizes");
+static_assert(
+	CORE_SOFTMAX_TILES *(CORE_VALUE_ROWS_OFFSET +
+			     CORE_HEADS * CORE_VALUE_HEAD_FLOATS *
+				     sizeof(float)) ==
+			DS41F_ATTENTION_CORE_SOFTMAX_SHARED_BYTES &&
+		CORE_WEIGHTED_SHARED_END(CORE_SOFTMAX_TILES) ==
+			DS41F_ATTENTION_CORE_WEIGHTED_SHARED_BYTES(
+				CORE_SOFTMAX_TILES) &&
+		CORE_WEIGHTED_SHARED_END(
+			DS41F_ATTENTION_CORE_WEIGHTED_TILES_MOST) ==
+			DS41F_ATTENTION_CORE_WEIGHTED_SHARED_BYTES(
+				DS41F_ATTENTION_CORE_WEIGHTED_TILES_MOST) &&
+		CORE_KEPT_DENOMINATORS + CORE_SOFTMAX_HEADS * sizeof(float) <=
+			CORE_SOFTMAX_HEADS * CORE_KEYS * sizeof(float) &&
+		CORE_KEPT_DENOMINATORS % CORE_CHUNK_BYTES == 0 &&
+		CORE_HEADS * sizeof(float) % CORE_CHUNK_BYTES == 0 &&
+		CORE_VALUE_WARPS * CORE_WARP_DIMS * sizeof(uint16_t) <=
+			CORE_WEIGHTS_HEAD_BYTES,
+	"the softmax once a row: the record header's sizes; the weights and denominators lie within the scores they "
+	"replace; the values' epilogue stages over the weights");
 static_assert(CORE_PROBS_OFFSET % CORE_CHUNK_BYTES == 0 &&
 		      CORE_FACTORS_OFFSET % CORE_CHUNK_BYTES == 0 &&
 		      CORE_INDICES_OFFSET % CORE_CHUNK_BYTES == 0 &&
@@ -1402,12 +1440,130 @@ core_dim_operands(const unsigned char *stage, const uint16_t *probs,
 	}
 }
 
+/* The scores of the block's row from head first_head on. */
+__device__ static __forceinline__ float *
+core_row_scores(const struct ds41f_attention_core_arguments_record arguments,
+		unsigned char *arena, uint32_t first_head)
+{
+	return (float *)(arena + arguments.scores_offset) +
+	       ((size_t)blockIdx.x * DS41F_HEADS_VALUE + first_head) *
+		       CORE_KEYS;
+}
+
+/* The copies of the heads' scores of the row's groups into scores ([head][key]), by every thread of the block. */
+__device__ static __forceinline__ void
+core_scores_copy(const float *row_scores, float *scores, uint32_t heads,
+		 uint32_t first_group, uint32_t end_group)
+{
+	const uint32_t first_key = first_group * CORE_GROUP_KEYS;
+	const uint32_t head_chunks =
+		(end_group - first_group) * CORE_GROUP_KEYS / CORE_CHUNK_FLOATS;
+	for (uint32_t chunk = threadIdx.x; chunk < heads * head_chunks;
+	     chunk += CORE_VALUE_THREADS) {
+		const uint32_t place = chunk / head_chunks * CORE_KEYS +
+				       first_key +
+				       chunk % head_chunks * CORE_CHUNK_FLOATS;
+		core_copy_chunk(scores + place, row_scores + place,
+				CORE_CHUNK_BYTES);
+	}
+}
+
+/* The softmax once a row: a block of its row and CORE_SOFTMAX_HEADS heads. core_tile_values's softmax, whose weights
+ * and denominators go over the scores it read, which nothing reads after it but core_tile_values's weighted form. */
+__device__ static __forceinline__ void
+core_row_softmax(const struct ds41f_attention_core_arguments_record arguments,
+		 unsigned char *arena, unsigned char *shared)
+{
+	struct core_row row;
+	uint32_t first_group, end_group;
+	if (!core_row_open(arguments, arena, &row, &first_group, &end_group)) {
+		return;
+	}
+	LINEAR_DEVICE_CHECK(blockDim.x == CORE_VALUE_THREADS &&
+			    arguments.first_head +
+					    gridDim.y * CORE_SOFTMAX_HEADS <=
+				    DS41F_HEADS_VALUE);
+	const uint32_t first_head =
+		arguments.first_head + blockIdx.y * CORE_SOFTMAX_HEADS;
+	float *const scores = (float *)shared;
+	uint16_t *const all_probs =
+		(uint16_t *)(shared +
+			     CORE_SOFTMAX_TILES * CORE_VALUE_PROBS_OFFSET);
+	float *const denominators =
+		(float *)(shared + CORE_SOFTMAX_TILES * CORE_VALUE_ROWS_OFFSET);
+	float *const maxima = denominators + CORE_SOFTMAX_HEADS;
+	float *const group_sums = maxima + CORE_SOFTMAX_HEADS;
+	float *const row_scores = core_row_scores(arguments, arena, first_head);
+	core_scores_copy(row_scores, scores, CORE_SOFTMAX_HEADS, first_group,
+			 end_group);
+	core_wait_copies();
+	__syncthreads(); /* every score is here: theirs may be written */
+	core_block_softmax<CORE_SOFTMAX_TILES>(
+		scores, all_probs, maxima, group_sums, first_group, end_group);
+	__syncthreads();
+	core_denominators(maxima, group_sums, denominators,
+			  (const float *)(arena + arguments.sinks_offset) +
+				  first_head,
+			  CORE_SOFTMAX_HEADS, first_group, end_group);
+	for (uint32_t chunk =
+		     first_group * CORE_KEPT_GROUP_CHUNKS + threadIdx.x;
+	     chunk < end_group * CORE_KEPT_GROUP_CHUNKS;
+	     chunk += CORE_VALUE_THREADS) {
+		((uint4 *)row_scores)[chunk] =
+			((const uint4 *)all_probs)[chunk];
+	}
+	if (threadIdx.x < CORE_SOFTMAX_HEADS) { /* its own, formed above */
+		((float *)((unsigned char *)row_scores +
+			   CORE_KEPT_DENOMINATORS))[threadIdx.x] =
+			denominators[threadIdx.x];
+	}
+}
+
+/* What core_row_softmax left of `heads` heads: the copies of the row's groups' weights into all_probs
+ * ([group][head][key]), and the denominators. */
+__device__ static __forceinline__ void
+core_weights_copy(const float *row_scores, uint16_t *all_probs,
+		  float *denominators, uint32_t heads, uint32_t first_group,
+		  uint32_t end_group)
+{
+	const uint32_t parts = heads / CORE_SOFTMAX_HEADS;
+	const uint32_t chunk_count =
+		(end_group - first_group) * parts * CORE_KEPT_GROUP_CHUNKS;
+	for (uint32_t item = threadIdx.x; item < chunk_count;
+	     item += CORE_VALUE_THREADS) {
+		const uint32_t chunk = item % CORE_KEPT_GROUP_CHUNKS,
+			       piece = item / CORE_KEPT_GROUP_CHUNKS;
+		const uint32_t part = piece % parts,
+			       group = first_group + piece / parts;
+		const float *const kept =
+			row_scores + part * CORE_SOFTMAX_HEADS * CORE_KEYS;
+		core_copy_chunk(all_probs +
+					(group * parts + part) *
+						CORE_KEPT_GROUP_HALVES +
+					chunk * CORE_CHUNK_HALVES,
+				(const uint16_t *)kept +
+					group * CORE_KEPT_GROUP_HALVES +
+					chunk * CORE_CHUNK_HALVES,
+				CORE_CHUNK_BYTES);
+	}
+	if (threadIdx.x < heads) {
+		const float *const kept =
+			row_scores + threadIdx.x / CORE_SOFTMAX_HEADS *
+					     CORE_SOFTMAX_HEADS * CORE_KEYS;
+		denominators[threadIdx.x] =
+			((const float *)((const unsigned char *)kept +
+					 CORE_KEPT_DENOMINATORS))
+				[threadIdx.x % CORE_SOFTMAX_HEADS];
+	}
+}
+
 /* The reference order's softmax and values of a block (ds41f_attention_core_records.h): its row, `tiles` tiles of 8
  * heads and the tile of dims z. The heads' scores of the row's groups from scores; the softmax (core_block_softmax);
  * warp w's 16 dims of each group's keys through its ring, the groups in order, one instruction a group and tile; the
  * epilogue (core_output_bits; a pair's partner is lane 4 (g ^ 1) + t) through the warp's staging rows, 16-byte
- * stores. With records, a pool group's records come through the warp's ring of records into its stage. */
-template <uint32_t tiles, bool records = false>
+ * stores. With records, a pool group's records come through the warp's ring of records into its stage. weighted: the
+ * weights and denominators are core_row_softmax's, and no softmax runs here. */
+template <uint32_t tiles, bool records = false, bool weighted = false>
 __device__ static __forceinline__ void
 core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 		 unsigned char *arena, unsigned char *shared)
@@ -1433,39 +1589,37 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 	float *const scores = (float *)
 		shared; /* [head][key]: the scores, then p; then the epilogue's staging */
 	uint16_t *const all_probs =
-		(uint16_t *)(shared + tiles * CORE_VALUE_PROBS_OFFSET);
+		(uint16_t *)(shared +
+			     (weighted ? 0u : tiles * CORE_VALUE_PROBS_OFFSET));
 	const unsigned char **const key_rows =
-		(const unsigned char **)(shared +
-					 tiles * CORE_VALUE_ROWS_OFFSET);
+		(const unsigned char *
+			 *)(shared + (weighted ?
+					      heads * CORE_WEIGHTS_HEAD_BYTES :
+					      tiles * CORE_VALUE_ROWS_OFFSET));
 	float *const denominators =
-		(float *)(shared + tiles * CORE_VALUE_ROWS_OFFSET +
-			  CORE_VALUE_ROWS_BYTES);
+		(float *)((unsigned char *)key_rows + CORE_VALUE_ROWS_BYTES);
 	float *const maxima = denominators + heads;
-	float *const group_sums = maxima + heads;
+	float *const group_sums = maxima + heads; /* not weighted */
 	unsigned char *const ring =
-		(unsigned char *)(group_sums + heads * CORE_GROUPS) +
+		(unsigned char *)(weighted ? maxima :
+					     group_sums + heads * CORE_GROUPS) +
 		warp * CORE_VALUE_STAGES * CORE_VALUE_STAGE_BYTES;
 	unsigned char *const record_ring =
 		shared + CORE_VALUES_SHARED_END(tiles) +
 		warp * CORE_VALUE_STAGES * CORE_RECORD_STAGE_BYTES;
-	const uint32_t first_key = first_group * CORE_GROUP_KEYS;
-	const uint32_t head_chunks =
-		(end_group - first_group) * CORE_GROUP_KEYS / CORE_CHUNK_FLOATS;
 	const float *const row_scores =
-		(const float *)(arena + arguments.scores_offset) +
-		((size_t)row_index * DS41F_HEADS_VALUE + first_head) *
-			CORE_KEYS;
-	for (uint32_t chunk = threadIdx.x; chunk < heads * head_chunks;
-	     chunk += CORE_VALUE_THREADS) {
-		const uint32_t place = chunk / head_chunks * CORE_KEYS +
-				       first_key +
-				       chunk % head_chunks * CORE_CHUNK_FLOATS;
-		core_copy_chunk(scores + place, row_scores + place,
-				CORE_CHUNK_BYTES);
+		core_row_scores(arguments, arena, first_head);
+	if (weighted) {
+		core_weights_copy(row_scores, all_probs, denominators, heads,
+				  first_group, end_group);
+	} else {
+		core_scores_copy(row_scores, scores, heads, first_group,
+				 end_group);
 	}
 	core_commit_copies();
 	core_key_rows<CORE_VALUE_THREADS, records>(
-		&row, first_key, end_group * CORE_GROUP_KEYS, key_rows);
+		&row, first_group * CORE_GROUP_KEYS,
+		end_group * CORE_GROUP_KEYS, key_rows);
 	__syncthreads(); /* the row's keys */
 #pragma unroll
 	for (uint32_t ahead = 0; ahead < CORE_VALUE_STAGES;
@@ -1480,16 +1634,19 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 		core_commit_copies();
 	}
 	core_wait_batches<
-		CORE_VALUE_STAGES>(); /* the scores; the groups' batches behind them may still fly */
+		CORE_VALUE_STAGES>(); /* the scores (the weights); the groups' batches behind them may still fly */
 	__syncthreads();
-	core_block_softmax<tiles>(scores, all_probs, maxima, group_sums,
-				  first_group, end_group);
-	__syncthreads(); /* the weights and the groups' sums; p is read no more */
-	core_denominators(maxima, group_sums, denominators,
-			  (const float *)(arena + arguments.sinks_offset) +
-				  first_head,
-			  heads, first_group,
-			  end_group); /* read behind the barrier after P V */
+	if (!weighted) {
+		core_block_softmax<tiles>(scores, all_probs, maxima, group_sums,
+					  first_group, end_group);
+		__syncthreads(); /* the weights and the groups' sums; p is read no more */
+		core_denominators(
+			maxima, group_sums, denominators,
+			(const float *)(arena + arguments.sinks_offset) +
+				first_head,
+			heads, first_group,
+			end_group); /* read behind the barrier after P V */
+	}
 	float values[tiles][ELEMENTS_PER_LANE] = {};
 	constexpr uint32_t operand_words =
 		REGISTERS_PER_OPERAND_A + tiles * CORE_OPERAND_B_REGISTERS;
@@ -1550,7 +1707,7 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 			operands[word] = next[word];
 		}
 	}
-	__syncthreads(); /* the denominators */
+	__syncthreads(); /* the denominators; the weights are read no more */
 	const float *const rotation =
 		(const float *)(arena + arguments.rotation_offset) +
 		(size_t)row_index * CORE_ROTATION_ROW_FLOATS;
@@ -1692,7 +1849,37 @@ attention_core_values_entry(struct ds41f_attention_core_arguments_record argumen
 #endif
 }
 
-#if !LINEAR_THREAD_SUMS /* class 120's emulation of class 80 reads no records (ds41f_attention_core.c refuses it) */
+#if !LINEAR_THREAD_SUMS /* class 120's emulation of class 80 has none of these (ds41f_attention_core.c) */
+/* The softmax once a row, then the values of its weights, a block's tiles of 8 heads from heads_per_block
+ * (ds41f_attention_core_records.h: the launches). */
+extern "C" __global__ void attention_core_softmax_entry(
+	struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+	core_row_softmax(arguments, arena, core_shared);
+}
+
+extern "C" __global__ void attention_core_weighted_values_entry(
+	struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+	LINEAR_DEVICE_CHECK(arguments.heads_per_block == CORE_SOFTMAX_HEADS ||
+			    arguments.heads_per_block ==
+				    DS41F_ATTENTION_CORE_WEIGHTED_TILES_MOST *
+					    CORE_HEADS);
+	if (arguments.heads_per_block == CORE_SOFTMAX_HEADS) {
+		core_tile_values<CORE_SOFTMAX_TILES, false, true>(
+			arguments, arena, core_shared);
+	} else {
+		core_tile_values<DS41F_ATTENTION_CORE_WEIGHTED_TILES_MOST,
+				 false, true>(arguments, arena, core_shared);
+	}
+}
+
 /* The same over a pool of FP4 records (ds41f_attention_core_records.h). */
 extern "C" __global__ void attention_core_scores_records_entry(
 	struct ds41f_attention_core_arguments_record arguments,

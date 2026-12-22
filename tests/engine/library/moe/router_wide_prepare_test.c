@@ -316,10 +316,40 @@ static void test_refused(void)
 	expect_refused(&wide, true, "an arena that ends inside the jobs");
 }
 
+/* gate_up_bytes_elsewhere: a gate or up matrix ends that many bytes sooner, so the last may begin as much later */
+static void test_bytes_elsewhere(void)
+{
+	static struct wide_case wide;
+	struct kernel_launch launches[ROUTER_WIDE_LAUNCH_COUNT];
+	const uint64_t bytes =
+		(uint64_t)TEST_FUNCTION_MODEL_HIDDEN * sizeof(uint16_t);
+	case_make(&wide, ROUTER_SORT_ROWS, LINEAR_ORDER_FIXED);
+	wide.offsets[ROUTER_UP] = record_of(&wide).gate_up_last_offset + bytes;
+	expect_refused(&wide, true,
+		       "a whole up matrix that ends behind the experts' range");
+	wide.description.gate_up_bytes_elsewhere = bytes;
+	wide.gate_up_byte_count -= bytes; /* what record_of reckons with */
+	const struct router_wide_arguments record = record_of(&wide);
+	memset(launches, POISON_BYTE, sizeof(launches));
+	expect(router_wide_prepare(&wide.description, wide.arena_byte_count,
+				   &wide.kernels, launches) == STATUS_OK,
+	       "the same up matrix with those bytes elsewhere is accepted");
+	expect_launch(&launches[ROUTER_WIDE_JOBS_LAUNCH], WIDE_JOBS_HANDLE, 1,
+		      ROUTER_SORT_ROWS, &record,
+		      "the jobs launch of matrices with bytes elsewhere");
+	wide.offsets[ROUTER_UP] += LINEAR_OFFSET_ALIGNMENT_BYTES;
+	expect_refused(&wide, true,
+		       "an up matrix that still ends behind the range");
+	case_make(&wide, ROUTER_SORT_ROWS, LINEAR_ORDER_FIXED);
+	wide.description.gate_up_bytes_elsewhere = wide.gate_up_byte_count;
+	expect_refused(&wide, true, "a gate matrix wholly elsewhere");
+}
+
 int main(void)
 {
 	test_accepted();
 	test_refused();
+	test_bytes_elsewhere();
 	(void)puts(failures == 0 ? "router_wide_prepare_test PASS" :
 				   "router_wide_prepare_test FAILED");
 	return failures == 0 ? 0 : 1;

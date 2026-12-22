@@ -48,6 +48,8 @@
 #define TCP_VECTOR_WORDS 4
 #define TCP_WORD_VALUES 2         /* 16-bit values a 32-bit word */
 #define TCP_HIGH_HALF_MASK 0xffff0000u
+#define TCP_BYTE_BITS 8
+#define TCP_BYTE_MASK 0xffu
 /* the route table's int32 words: its counts, sorted[pairs] (16-byte aligned), int4 tiles, positions */
 #define TCP_ALIGNED_WORDS 4
 #define TCP_TILE_WORDS 4
@@ -545,6 +547,43 @@ __device__ __forceinline__ void tcp_store8_split(const float *value, float scale
 	*(uint4 *)low = make_uint4(low_words[TCP_X], low_words[TCP_Y], low_words[TCP_Z], low_words[TCP_W]);
 }
 
+/* The I8X2 form's (exl3_tc_records.h enum exl3_tc_form) in their place: v's eight bytes q at high, q2 at low, inverse
+ * 127 over the row's peak; returns their part of the row's sum 254 S(q) + S(q2). */
+__device__ __forceinline__ int
+tcp_store8_bytes(const float *value, float inverse, int8_t *high, int8_t *low)
+{
+	uint32_t high_words[TCP_VECTOR_VALUES /
+			    TC_MOE_WORD_BYTES] = {},
+			    low_words[TCP_VECTOR_VALUES /
+				      TC_MOE_WORD_BYTES] = {};
+	int total = 0;
+#pragma unroll
+	for (int index = 0; index < TCP_VECTOR_VALUES; index++) {
+		const float scaled = __fmul_rn(value[index], inverse);
+		const int first = tc_moe_int8(scaled);
+		const int second =
+			tc_moe_int8(__fmul_rn(__fsub_rn(scaled, (float)first),
+					      TC_MOE_I8X2_SECOND_FLOAT));
+		const int word = index / TC_MOE_WORD_BYTES,
+			  shift = index % TC_MOE_WORD_BYTES * TCP_BYTE_BITS;
+		high_words[word] |= ((uint32_t)first & TCP_BYTE_MASK) << shift;
+		low_words[word] |= ((uint32_t)second & TCP_BYTE_MASK) << shift;
+		total += TC_MOE_I8X2_SECOND * first + second;
+	}
+	*(uint2 *)high = make_uint2(high_words[TCP_X], high_words[TCP_Y]);
+	*(uint2 *)low = make_uint2(low_words[TCP_X], low_words[TCP_Y]);
+	return total;
+}
+/* An I8X2 row's step (its 2^-e slot) and residual, the centre's part of its outputs: less the centre times its sum. */
+__device__ __forceinline__ void
+tcp_store_int8_scales(float peak, int total, float *step, float *residual)
+{
+	*step = tc_moe_int8_step<EXL3_TC_FORM_I8X2>(peak);
+	*residual = __fmul_rn(-(float)EXL3_FITQ_CENTRE_NUMERATOR /
+				      EXL3_FITQ_CENTRE_DENOMINATOR,
+			      (float)total);
+}
+
 /* ---- FITQ's operand row residuals (the _rs forms): each row's centre residual, TC_MOE_FITQ_CENTRE_RESIDUAL times
  * its operand sum, in tcp_run_tile's FP32 order: its lane 4 r + t adds, per k16 step in increasing k,
  * tc_moe_half_sum of the step's four high values k 2t, 2t + 1, 2t + 8 and 2t + 9 plus that of the four low ones; the
@@ -650,13 +689,16 @@ tcp_input_span(const __nv_bfloat16 *row, const __half *suh, bool vector,
 }
 
 /* The row's split operand (K halves high, then K halves low) at operand and its 2^-e; fitq_residual: its centre
- * residual too (tcp_row_residual). Every thread of the block calls it. */
-template <int hidden, bool fitq_residual = false>
-__device__ __forceinline__ void tcp_operand_row(const __nv_bfloat16 *row, const __half *suh, __half *operand,
-						float *unscale, float *residual = nullptr)
+ * residual too (tcp_row_residual). form I8X2: K bytes q, then K bytes q2, its step and residual. Every thread of the
+ * block calls it. */
+template <int hidden, bool fitq_residual = false, int form = EXL3_TC_FORM_F16>
+__device__ __forceinline__ void
+tcp_operand_row(const __nv_bfloat16 *row, const __half *suh, __half *operand,
+		float *unscale, float *residual = nullptr)
 {
 	constexpr int spans_per_warp = TCP_SPANS_PER_WARP, warps = hidden / TCP_SPAN_VALUES / spans_per_warp;
 	__shared__ float warp_peak[warps];
+	constexpr bool int8 = form == EXL3_TC_FORM_I8X2;
 	__shared__ float step_sums[fitq_residual ? hidden / TC_MOE_TILE : 1][TC_MOE_QUAD_LANES];
 	(void)step_sums;
 	const int lane = threadIdx.x & TC_MOE_LANE_MASK, warp = threadIdx.x >> TC_MOE_WARP_SHIFT;
@@ -680,6 +722,37 @@ __device__ __forceinline__ void tcp_operand_row(const __nv_bfloat16 *row, const 
 	for (int other = 0; other < warps; other++)
 		peak = fmaxf(peak, warp_peak[other]);
 	__syncthreads(); /* warp_peak is rewritten by the next task */
+	if constexpr (int8) {
+		const float inverse = tc_moe_int8_inverse(peak);
+		int8_t *const bytes = (int8_t *)operand;
+		int total = 0;
+#pragma unroll
+		for (int span = 0; span < spans_per_warp; span++)
+#pragma unroll
+			for (int half = 0; half < TCP_BLOCK_HALVES; half++) {
+				const int column =
+					TCP_SPAN_VALUES *
+						(spans_per_warp * warp + span) +
+					TCP_HALF_BLOCK * half + lane_column;
+				total += tcp_store8_bytes(
+					&value[span][TCP_VECTOR_VALUES * half],
+					inverse, bytes + column,
+					bytes + hidden + column);
+			}
+		total = __reduce_add_sync(TC_MOE_FULL_MASK, total);
+		if (lane == 0)
+			warp_peak[warp] = __int_as_float(total);
+		__syncthreads();
+		if (threadIdx.x == 0) {
+			total = 0;
+#pragma unroll
+			for (int other = 0; other < warps; other++)
+				total += __float_as_int(warp_peak[other]);
+			tcp_store_int8_scales(peak, total, unscale, residual);
+		}
+		__syncthreads(); /* warp_peak is rewritten by the next task */
+		return;
+	}
 	const int exponent = tc_moe_exponent(peak);
 	const float scale = tcp_power_of_two(exponent);
 #pragma unroll
@@ -723,11 +796,14 @@ __device__ __forceinline__ float tcp_down_input(float gate, float up, float gate
  * row) and its 2^-e. Spans of 512 in the lane-group layout, the tail blocks in the warp layout. mixed
  * (--exl3_expert_rotation): a narrow expert (128 narrower) lacks the last tail block, neither loaded (its scales end
  * before it) nor stored, zeros in the peak (a zero never raises a peak of magnitudes): a call's at its width.
- * fitq_residual: the row's centre residual too (tcp_row_residual), in the warp's part of the block's step sums. */
-template <int intermediate, bool mixed = false, bool fitq_residual = false>
-__device__ __forceinline__ void tcp_down_row(float *gate_row, const float *up_row, const __half *gate_svh,
-					     const __half *up_svh, const __half *down_suh, float limit, float *unscale,
-					     bool narrow = false, float *residual = nullptr)
+ * fitq_residual: the row's centre residual too (tcp_row_residual), in the warp's part of the block's step sums.
+ * form I8X2: the split row's place holds I bytes q, then I bytes q2; its step and residual. */
+template <int intermediate, bool mixed = false, bool fitq_residual = false,
+	  int form = EXL3_TC_FORM_F16>
+__device__ __forceinline__ void
+tcp_down_row(float *gate_row, const float *up_row, const __half *gate_svh,
+	     const __half *up_svh, const __half *down_suh, float limit,
+	     float *unscale, bool narrow = false, float *residual = nullptr)
 {
 	constexpr int full = intermediate / TCP_SPAN_VALUES, tail = (intermediate % TCP_SPAN_VALUES) / TC_MOE_TRANSFORM,
 		      tail_base = TCP_SPAN_VALUES * full;
@@ -812,6 +888,41 @@ __device__ __forceinline__ void tcp_down_row(float *gate_row, const float *up_ro
 #pragma unroll
 	for (int distance = TC_MOE_HALF_WARP; distance >= 1; distance >>= 1)
 		peak = fmaxf(peak, __shfl_xor_sync(TC_MOE_FULL_MASK, peak, distance));
+	if constexpr (form == EXL3_TC_FORM_I8X2) {
+		static_assert(!mixed && !fitq_residual,
+			      "FITQ's I8X2 rows: their own residual");
+		const float inverse = tc_moe_int8_inverse(peak);
+		int8_t *const bytes = (int8_t *)gate_row;
+		int total = 0;
+#pragma unroll
+		for (int span = 0; span < full; span++)
+#pragma unroll
+			for (int half = 0; half < TCP_BLOCK_HALVES; half++) {
+				const int column = TCP_SPAN_VALUES * span +
+						   lane_column +
+						   TCP_HALF_BLOCK * half;
+				total += tcp_store8_bytes(
+					&value[span][TCP_VECTOR_VALUES * half],
+					inverse, bytes + column,
+					bytes + intermediate + column);
+			}
+#pragma unroll
+		for (int block = 0; block < tail; block++) {
+			int parts[TC_MOE_LANE_VALUES];
+			tc_moe_store_bytes<form, EXL3_TC_LANE_TILES>(
+				tail_value[block], lane,
+				tail_base + TC_MOE_TRANSFORM * block, inverse,
+				(__half *)bytes,
+				(__half *)(bytes + intermediate), parts);
+#pragma unroll
+			for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
+				total += parts[index];
+		}
+		total = __reduce_add_sync(TC_MOE_FULL_MASK, total);
+		if (lane == 0)
+			tcp_store_int8_scales(peak, total, unscale, residual);
+		return;
+	}
 	const int exponent = tc_moe_exponent(peak);
 	const float scale = tcp_power_of_two(exponent);
 	__half *out = (__half *)gate_row;
@@ -941,7 +1052,17 @@ struct tcp_gemm {
 	float *out;               /* [projection][position][n] */
 	int64_t out_projection;   /* FP32 elements between the projections' outputs */
 	int lane_stream; /* FITQ: the trellis as exl3_tc_lane_stream_word places it (exl3_tcp_record.lane_stream) */
+	/* FITQ: the gate/up operands one a row of the call, not one a (position, projection): operand [row][hi, lo][k]
+	 * (exl3_tcp_record.shared_gate_up_rows); unscale and residual as ever */
+	bool shared_rows;
 };
+/* A sorted position's row of the call. */
+__device__ __forceinline__ int tcp_row_of(const struct tcp_gemm &p,
+					  int64_t position)
+{
+	return p.table[TCP_TABLE_COUNTS + position] /
+	       EXL3_TC_MOE_ROUTES_PER_ROW;
+}
 
 template <typename shape>
 __device__ __forceinline__ uint32_t tcp_next_stage(uint32_t offset)
@@ -1323,11 +1444,21 @@ __device__ __forceinline__ void tcp_gemm_body(const struct tcp_gemm &p, int64_t 
 	const int padded_rows = (rows + TCP_ROW_GROUP_MASK) & ~TCP_ROW_GROUP_MASK;
 	const bool live0 = r0 < padded_rows, live1 = r0 + TCP_COPY_ROWS < padded_rows;
 	const int size0 = r0 < rows ? TCP_VECTOR_BYTES : 0, size1 = r0 + TCP_COPY_ROWS < rows ? TCP_VECTOR_BYTES : 0;
-	const __half *source0 =
-		operand + (int64_t)(r0 < rows ? r0 : 0) * shape::row_halves + chunk_index * TCP_VECTOR_VALUES;
-	const __half *source1 = operand +
-				 (int64_t)(r0 + TCP_COPY_ROWS < rows ? r0 + TCP_COPY_ROWS : 0) * shape::row_halves +
-				 chunk_index * TCP_VECTOR_VALUES;
+	/* the operand of the tile's row, its projection's or (shared_rows) its call row's */
+	const auto operand_of = [&](int row) {
+		if constexpr (shape::codebook == EXL3_CODEBOOK_FITQ &&
+			      shape::first < TCP_DOWN_PROJECTION)
+			if (p.shared_rows)
+				return p.operand +
+				       (int64_t)tcp_row_of(p, tile.y + row) *
+					       TC_MOE_HI_LO_ROWS * shape::k;
+		return operand + (int64_t)row * shape::row_halves;
+	};
+	const __half *source0 = operand_of(r0 < rows ? r0 : 0) +
+				chunk_index * TCP_VECTOR_VALUES;
+	const __half *source1 =
+		operand_of(r0 + TCP_COPY_ROWS < rows ? r0 + TCP_COPY_ROWS : 0) +
+		chunk_index * TCP_VECTOR_VALUES;
 	const uint32_t b_destination = shared + r0 * (TCP_K_CHUNK * TC_MOE_HALFWORD_BYTES) +
 				       (chunk_index ^ (r0 & TCP_ROW_GROUP_MASK)) * TCP_VECTOR_BYTES;
 	const bool weight_last_live = tid + (weight_copies - 1) * TCP_GEMM_THREADS < weight_vectors;

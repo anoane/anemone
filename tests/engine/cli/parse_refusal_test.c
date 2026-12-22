@@ -4,7 +4,8 @@
  * refusal and option value; generate takes no capture option), each through the real parser in a fresh child, so
  * every case starts from the cli's defaults. Then an explicit BATCH on the
  * TP4_EXL3 base (the documented EXL3 serve without its --pipeline_steps=1): the axes' inserted --pipeline_steps=2
- * yields to it, the parse runs one pipeline step and says so, and an explicit --pipeline_steps=2 is still refused. */
+ * yields to it, the parse runs one pipeline step and says so, and an explicit --pipeline_steps=2 is still refused.
+ * And the usage a refused line prints, which is written in pieces, whole. */
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -16,6 +17,7 @@
 
 #define TEST_WORDS 64u
 #define TEST_LOG_BYTES 16384u
+#define TEST_USAGE_BYTES 131072u /* more than the usage's */
 
 struct refusal_case {
 	const char *words[TEST_WORDS];
@@ -105,6 +107,61 @@ static bool child_case(const struct refusal_case *test)
 	axis_arguments_free(&expanded);
 	for (size_t index = 0; index < TEST_WORDS; index++)
 		free(copies[index]);
+	return passed;
+}
+
+/* The usage's first and last words, options on both sides of where a long piece was cut in two, and every bracket and
+ * parenthesis it opens closed */
+static bool usage_whole(void)
+{
+	static const char first[] = "usage: anemone load|generate|serve",
+			  last[] = "       anemone --version\n";
+	static const char *const named[] = { " --pipeline_steps=1..",
+					     " [--prefill_fast_plan=0|1",
+					     " [--prefill_order=0|1|2|3|4",
+					     " --chunks_in_flight=1..",
+					     " [--layout=",
+					     " [serve: --session_slots=1.." };
+	static char text[TEST_USAGE_BYTES];
+	FILE *const written = tmpfile();
+	const int saved = dup(STDERR_FILENO);
+	const bool turned = written != NULL && saved >= 0 &&
+			    dup2(fileno(written), STDERR_FILENO) ==
+				    STDERR_FILENO;
+	if (turned)
+		wrong_usage();
+	(void)fflush(stderr);
+	bool passed = saved >= 0 &&
+		      dup2(saved, STDERR_FILENO) == STDERR_FILENO &&
+		      close(saved) == 0 && turned;
+	size_t length = 0;
+	if (written != NULL) {
+		passed = fseek(written, 0L, SEEK_SET) == 0 && passed;
+		length = fread(text, 1u, sizeof(text) - 1u, written);
+		text[length] = '\0';
+		(void)fclose(written);
+	}
+	int brackets = 0, parentheses = 0;
+	for (size_t index = 0; index < length; index++) {
+		brackets += text[index] == '[' ? 1 :
+			    text[index] == ']' ? -1 :
+						 0;
+		parentheses += text[index] == '(' ? 1 :
+			       text[index] == ')' ? -1 :
+						    0;
+	}
+	passed = passed && length > sizeof(last) && brackets == 0 &&
+		 parentheses == 0 &&
+		 strncmp(text, first, sizeof(first) - 1u) == 0 &&
+		 strcmp(text + length + 1u - sizeof(last), last) == 0;
+	for (size_t index = 0; index < sizeof(named) / sizeof(named[0]);
+	     index++)
+		passed = passed && strstr(text, named[index]) != NULL;
+	if (!passed)
+		(void)fprintf(
+			stderr,
+			"FAILED: the usage: %zu bytes, %d brackets and %d parentheses open\n",
+			length, brackets, parentheses);
 	return passed;
 }
 
@@ -473,6 +530,7 @@ int main(void)
 				      index, tests[index].message);
 		passed = held && passed;
 	}
+	passed = usage_whole() && passed;
 	(void)printf("parse refusals: %s (%u cases)\n",
 		     passed ? "PASS" : "FAIL", cases_run);
 	return passed ? EXIT_SUCCESS : EXIT_FAILURE;

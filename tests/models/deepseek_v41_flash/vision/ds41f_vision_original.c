@@ -22,6 +22,7 @@
 #define ORIGINAL_REPEATS 3u
 #define ORIGINAL_TRACE_PATH_BYTES 4096u
 #define ORIGINAL_TRACE_RANGE_CAPACITY 9u
+#define ORIGINAL_PASS_KINDS 32u
 #define ORIGINAL_DECIMAL_RADIX 10
 #define ORIGINAL_PATCH_BYTES                                              \
 	((uint64_t)DS41F_VISION_MAXIMUM_PATCHES * DS41F_VISION_CHANNELS * \
@@ -89,7 +90,9 @@ static bool tower_prepare(const struct ds41f_vision_description *description,
 	}
 	for (uint32_t index = 0; index < *count_out; index++) {
 		if (launches[index].kernel !=
-		    kernels->operations[DS41F_VISION_LINEAR]) {
+			    kernels->operations[DS41F_VISION_LINEAR] &&
+		    launches[index].kernel !=
+			    kernels->operations[DS41F_VISION_LINEAR_WIDE]) {
 			continue;
 		}
 		struct ds41f_vision_arguments record;
@@ -410,6 +413,55 @@ static bool tower_trace(struct device_card *card, void *staging,
 	return true;
 }
 
+/* Every pass alone, waited for: the time of each kind and shape. A wait's own time is in each (tens of us). */
+static bool tower_pass_times(struct device_card *card,
+			     const struct ds41f_vision_kernels *kernels,
+			     const struct kernel_launch *launches,
+			     uint32_t count)
+{
+	struct pass_time {
+		uint32_t operation, input_width, output_width, passes;
+		uint64_t taken_ns;
+	} times[ORIGINAL_PASS_KINDS] = { { 0 } };
+	uint32_t kinds = 0;
+	for (uint32_t pass = 0; pass < count; pass++) {
+		struct ds41f_vision_arguments record;
+		memcpy(&record, launches[pass].argument, sizeof(record));
+		uint32_t operation = 0;
+		while (operation < DS41F_VISION_OPERATIONS &&
+		       kernels->operations[operation] != launches[pass].kernel)
+			operation++;
+		const uint64_t began = now_ns();
+		if (backend->launch_run(card, launches + pass, 1) !=
+			    STATUS_OK ||
+		    backend->launch_wait(card, ORIGINAL_WAIT_NS) != STATUS_OK)
+			return false;
+		const uint64_t taken_ns = now_ns() - began;
+		uint32_t kind = 0;
+		while (kind < kinds &&
+		       (times[kind].operation != operation ||
+			times[kind].input_width != record.input_width ||
+			times[kind].output_width != record.output_width))
+			kind++;
+		if (kind == ORIGINAL_PASS_KINDS)
+			return false;
+		if (kind == kinds)
+			times[kinds++] = (struct pass_time){
+				operation, record.input_width,
+				record.output_width, 0, 0
+			};
+		times[kind].passes++;
+		times[kind].taken_ns += taken_ns;
+	}
+	for (uint32_t kind = 0; kind < kinds; kind++)
+		(void)printf(
+			"original vision passes operation=%u input=%u output=%u passes=%u taken_ns=%llu\n",
+			times[kind].operation, times[kind].input_width,
+			times[kind].output_width, times[kind].passes,
+			(unsigned long long)times[kind].taken_ns);
+	return true;
+}
+
 static bool tower_run(struct device_card *card,
 		      const struct ds41f_vision_description *description,
 		      uint64_t arena_bytes,
@@ -459,7 +511,8 @@ static bool tower_run(struct device_card *card,
 			repeat == 0 ? 1u : 0u,
 			(unsigned long long)(ended - began));
 	}
-	return true;
+	return getenv("VISION_TEST_PASS_TIMES") == NULL ||
+	       tower_pass_times(card, kernels, launches, count);
 }
 
 bool ds41f_test_vision_original_card(const char *pack_path,
@@ -558,6 +611,7 @@ bool ds41f_test_vision_original_card(const char *pack_path,
 		 ds41f_vision_kernels_prepare(backend, card, arithmetic_class,
 					      &kernels) == STATUS_OK &&
 		 tower_upload(reader, extent, card, staging);
+	kernels.is_narrow = getenv("VISION_TEST_NARROW") != NULL;
 	uint64_t ticket = 0;
 	if (passed) {
 		memcpy(staging, patches, (size_t)patch_bytes);

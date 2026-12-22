@@ -24,7 +24,7 @@
 #define NO_WAITING_SNAPSHOT (WAITING_SNAPSHOT_READY + SERVING_SLOTS_MOST)
 /* active_command.operation beside the engine's session commands: a shared beginning's generation command */
 #define SERVER_SHARED_PREFIX 0x100u
-#define POLLS_BEFORE_CONNECTIONS 3u /* stop, events, listener */
+#define POLLS_BEFORE_CONNECTIONS 4u /* stop, events, listener, session folder */
 #define SERVER_IMAGE_IDENTITY_BYTES 32u
 #define SERVER_CACHE_NAMESPACE_BYTES 8192u
 #define SERVER_CACHE_FIELD_BYTES 512u
@@ -122,6 +122,8 @@ struct active_command {
 	double metrics_first_seconds, metrics_last_seconds;
 	struct chat_images *images;
 	struct server_constraint *constraint;
+	struct folder_work *
+		file; /* a session command's (server_folder.h), its tokens token_ids */
 	uint64_t fork_source_generation, fork_destination_generation;
 	struct live_request_record
 		disconnected_live; /* preserved until final TAKEN after its connection closes */
@@ -130,14 +132,15 @@ struct active_command {
 	uint32_t prompt_token_count; /* the prompt's tokens, the kept ones among them */
 	uint32_t generated_token_count; /* its token events so far */
 	uint32_t operation; /* 0, or its session command's (front_end_seam.h) */
-	int descriptor; /* a session command's file */
 	uint32_t reach_count; /* a load's: its snapshot's reach */
-	bool from_spill; /* a load's: its snapshot holds a session the elastic pool took back */
-	bool is_shared_prefix; /* a shared beginning's command, or the save that follows it */
-	uint32_t whole_prompt_count; /* its: the tokens of the prompt it begins */
+	uint32_t reserve_before; /* a load's, while is_reserved: its slot's own reserve (engine_session_reserved) */
+	uint32_t whole_prompt_count; /* a shared beginning's: the tokens of the prompt it begins */
 	struct cache_namespace cache_namespace;
 	uint32_t fork_source_slot;
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
+	bool is_reserved; /* a load the engine does not have yet: its room is reserved */
+	bool from_spill; /* a load's: its snapshot holds a session the elastic pool took back */
+	bool is_shared_prefix; /* a shared beginning's command, or the save that follows it */
 };
 
 /* What a session slot holds between commands, for the next to keep (prefix reuse): its tokens in order, those of
@@ -164,6 +167,8 @@ struct http_server {
 	uint64_t image_jobs_admitted; /* the next job's place in the order the waiting ones start */
 	bool image_allow_private;
 	bool image_download_off;
+	uint32_t image_tokens;
+	bool image_whole;
 	bool anthropic_messages;
 	uint32_t reasoning_end_token;
 	const char *storage_replica_info;
@@ -318,6 +323,11 @@ uint32_t server_prefix_kept_mode(
 	const uint32_t *token_ids, uint32_t token_count,
 	const uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES],
 	uint32_t mode);
+/* The same for a request that waits, with its images: a slot that holds its first images, or none of them, keeps the
+ * tokens before the next one (chat_images_lineage), and no kept prefix ends inside an image. */
+uint32_t server_prompt_kept(const struct http_server *server,
+			    uint32_t session_slot,
+			    const struct connection *connection, uint32_t mode);
 uint32_t server_fork_destination(const struct http_server *server,
 				 const struct connection *connection,
 				 uint32_t proposed, double now);
@@ -348,6 +358,9 @@ uint32_t server_next_waiting(const struct http_server *server,
  * each such snapshot (every prefix of the session) marked so the next load of one counts once in the live
  * statistics' pool_spill_loads. */
 MUST_CHECK result_status server_sessions_open(struct http_server *server);
+/* What server_open checks of a session directory before the weights are read: it and the version's folder in it,
+ * made where they are missing, are this user's alone to write; a line says so where they are not */
+bool server_session_directory_ready(const char *session_directory);
 void server_sessions_close(struct http_server *server);
 bool server_session_before(struct http_server *server, uint32_t session_slot,
 			   const uint32_t *token_ids, uint32_t token_count,
@@ -360,10 +373,24 @@ bool server_session_before_namespace(struct http_server *server,
 				     uint32_t session_slot,
 				     const struct connection *connection,
 				     uint32_t kept);
+/* Whether the request has to wait for another session's save, one at a time, before its slot's own can begin */
+bool server_session_save_waits(const struct http_server *server,
+			       uint32_t session_slot,
+			       const struct connection *connection,
+			       uint32_t kept);
+/* The tokens the elastic pool needs room for before the request takes its slot: room_tokens, its prompt and its limit,
+ * or those of the snapshot it loads first (snapshot_out; no snapshot: a number past every one), where they are more:
+ * its session went on up to the kept lag past what the prompt shares with it. */
+uint32_t server_session_load_room(const struct http_server *server,
+				  const struct connection *connection,
+				  uint32_t kept, uint32_t room_tokens,
+				  uint32_t *snapshot_out);
+/* A snapshot the pool has no room for, even alone: no prompt loads it before the next start. */
+void server_session_set_aside(struct http_server *server, uint32_t snapshot);
 bool server_session_saving_before_drop(struct http_server *server,
 				       uint32_t session_slot);
 bool server_session_spilled(struct http_server *server, uint32_t session_slot);
-/* The save of a slot's shared beginning begins (the store free, the file open). */
+/* The save of a slot's shared beginning begins (the store free). */
 bool server_session_prefix_saving(struct http_server *server,
 				  uint32_t session_slot,
 				  uint32_t whole_prompt_count);
@@ -395,8 +422,21 @@ extern struct server_pool_calls server_pool_calls;
 #else
 #define POOL_CALL(member, function) (function)
 #endif
+/* A session command's final event from the engine: true, it has ended; false, its file's end is the folder's. */
 bool server_session_final(struct http_server *server, uint32_t session_slot,
 			  const struct generation_event *event);
+/* Whether there is a store and its folder answers: else nothing is saved or loaded. */
+bool server_sessions_answer(const struct http_server *server);
+/* The descriptor to poll for the folder's answers (-1: none), what its thread is done with, and the time it has: past
+ * description session_file_limit_ms without progress its commands end without it, and it is asked now and then. */
+int server_sessions_descriptor(const struct http_server *server);
+void server_sessions_polled(struct http_server *server, double now);
+void server_sessions_watched(struct http_server *server, double now,
+			     double *nearest);
+/* server.c's: a session command is over, its slot free; the request that waits for it goes on, with is_prepared from
+ * what it made. */
+void server_command_ended(struct http_server *server, uint32_t session_slot,
+			  bool is_prepared, double now);
 void server_sessions_idle(struct http_server *server, double now,
 			  double *nearest);
 void server_sessions_kept_at_end(struct http_server *server,

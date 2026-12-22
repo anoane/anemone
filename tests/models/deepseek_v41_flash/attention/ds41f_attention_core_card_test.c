@@ -26,6 +26,9 @@
  *     every pool.
  *   - heads 24 .. 39 alone: the bits of the launch of every head; the other heads untouched.
  *   - ROW EXACTNESS: each row of corners alone in a launch of one row has its bits of the 8-row launch.
+ *   - SOFTMAX ONCE: the reference order with its softmax once a row (softmax_once: three launches on class 80): in
+ *     every case, and in corners in the step of 3 rows, over heads 24 .. 39 and a row alone, the bits of its two
+ *     launches.
  *   - ORDERS APART: in every case but turn (a key a row, p = 1 in both) the two orders' outputs differ: the order
  *     picks the kernel.
  *   - BLOCK (dspark_v1/DESIGN.md K4): the draft's block core (attention_core_block_entry) of one session's rows at
@@ -456,10 +459,32 @@ static void digest_add(struct test_card *card, const uint16_t *output, uint64_t 
     }
 }
 
-/* Every launch of one case on one card in one order. output and alone: [ROWS][64][512] each. False where the launch
- * of every row did not run. */
-static bool case_run(struct test_card *card, const struct ds41f_test_attention_case *data, uint32_t order,
-                     uint16_t *output, uint16_t *alone)
+/* SOFTMAX ONCE: the plan with its softmax once a row, the bits of its two launches. */
+static void expect_softmax_once(struct test_card *card,
+				const struct ds41f_test_attention_case *data,
+				const struct ds41f_test_attention_plan *plan,
+				uint32_t order, const uint16_t *expected,
+				uint16_t *once)
+{
+	struct ds41f_test_attention_plan again = *plan;
+	again.softmax_once = true;
+	if (prepared_order(order) == LINEAR_ORDER_REFERENCE &&
+	    ds41f_test_attention_plan_run(&card->card, &card->kernels, data,
+					  &again, LINEAR_ORDER_REFERENCE,
+					  once)) {
+		expect_same_bits(
+			once, expected,
+			(uint64_t)plan->program_rows * ROW_VALUES,
+			"SOFTMAX ONCE: the bits of the softmax in every tile's block");
+	}
+}
+
+/* Every launch of one case on one card in one order. output, alone and once: [ROWS][64][512] each. False where the
+ * launch of every row did not run. */
+static bool case_run(struct test_card *card,
+		     const struct ds41f_test_attention_case *data,
+		     uint32_t order, uint16_t *output, uint16_t *alone,
+		     uint16_t *once)
 {
     struct ds41f_test_attention_plan plan;
     plan_rows(&plan, "every row", 0, ROWS);
@@ -468,6 +493,7 @@ static bool case_run(struct test_card *card, const struct ds41f_test_attention_c
     }
     expect_rows(card->card.card_index, data, &plan, order, output);
     digest_add(card, output, (uint64_t)ROWS * ROW_VALUES);
+    expect_softmax_once(card, data, &plan, order, output, once);
     if (data->pool_ratio != DS41F_POOLED_RATIO || data->session_count != ROWS) {
 	    return true; /* what follows is of corners */
     }
@@ -477,6 +503,7 @@ static bool case_run(struct test_card *card, const struct ds41f_test_attention_c
     if (ds41f_test_attention_plan_run(&card->card, &card->kernels, data, &plan, prepared_order(order), alone)) {
         expect_rows(card->card.card_index, data, &plan, order, alone);
         expect_same_bits(alone, output, (uint64_t)PARTIAL_ROWS * ROW_VALUES, "the rows of the step keep their bits");
+	expect_softmax_once(card, data, &plan, order, alone, once);
     }
     plan_rows(&plan, "a span behind 11 rows of its chunk", 0, ROWS);
     plan.step_row_first = ROWS_AHEAD;
@@ -493,13 +520,15 @@ static bool case_run(struct test_card *card, const struct ds41f_test_attention_c
             expect_same_bits(alone + first, output + first, (uint64_t)SOME_HEAD_COUNT * DIMS,
                              "heads launched alone keep their bits");
         }
+	expect_softmax_once(card, data, &plan, order, alone, once);
     }
     for (uint32_t row = 0; row < ROWS; row++) {
         plan_rows(&plan, "a row alone", row, 1u);
         if (ds41f_test_attention_plan_run(&card->card, &card->kernels, data, &plan, prepared_order(order), alone)) {
             expect_same_bits(alone, output + (size_t)row * ROW_VALUES, ROW_VALUES,
                              "ROW EXACTNESS: a row alone has its bits of the launch of 8");
-        }
+	    expect_softmax_once(card, data, &plan, order, alone, once);
+	}
     }
     return true;
 }
@@ -1147,16 +1176,19 @@ int main(int argument_count, char **arguments)
     uint16_t *const outputs[ORDERS] = {malloc((size_t)ROWS * ROW_VALUES * sizeof(uint16_t)),
                                        malloc((size_t)ROWS * ROW_VALUES * sizeof(uint16_t))};
     uint16_t *const alone = malloc((size_t)ROWS * ROW_VALUES * sizeof(uint16_t));
-    const bool are_held = outputs[0] != NULL && outputs[1u] != NULL && alone != NULL;
+    uint16_t *const once = malloc((size_t)ROWS * ROW_VALUES * sizeof(uint16_t));
+    const bool are_held = outputs[0] != NULL && outputs[1u] != NULL &&
+			  alone != NULL && once != NULL;
     for (uint32_t kind = 0; are_held && kind < CASE_COUNT; kind++) {
         struct ds41f_test_attention_case data;
         if (case_make(&case_specs[kind], &data)) {
             for (uint32_t card_index = 0; card_index < card_count; card_index++) {
                 bool ran = cards[card_index].is_open;
                 for (uint32_t order = 0; ran && order < ORDERS; order++) {
-                    ran = case_run(&cards[card_index], &data, order, outputs[order], alone);
-                }
-                if (ran && !data.exact) {
+			ran = case_run(&cards[card_index], &data, order,
+				       outputs[order], alone, once);
+		}
+		if (ran && !data.exact) {
                     expect_orders_apart(card_index, &data, outputs);
                 }
             }
@@ -1168,6 +1200,7 @@ int main(int argument_count, char **arguments)
         free(outputs[order]);
     }
     free(alone);
+    free(once);
     block_cases(cards, card_count);
     for (uint32_t card_index = 0; card_index < card_count; card_index++) {
         uint32_t first = 0;     /* the first open card (of its class where CLASSES_DIFFER) */

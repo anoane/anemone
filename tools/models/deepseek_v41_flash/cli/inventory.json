@@ -288,10 +288,26 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "fitq_prefill_form",
+    "variable": "&ds41f_fitq_prefill_form",
+    "least": "0",
+    "most": "EXL3_TC_FORM_I8X2",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
+  },
+  {
     "name": "fitq_shared_operand_rows",
     "variable": "&ds41f_fitq_shared_operand_rows",
     "least": "0",
     "most": "EXL3_TC_SHARED_ROWS_SPREAD",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "fitq_layer_input_scales",
+    "variable": "&ds41f_fitq_layer_input_scales",
+    "least": "0",
+    "most": "1",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },
@@ -490,6 +506,14 @@
   {
     "name": "tp_images",
     "variable": "&ds41f_tp_images",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "image_wide_blocks",
+    "variable": "&ds41f_image_wide_blocks",
     "least": "0",
     "most": "1",
     "count": "1",
@@ -696,6 +720,14 @@
     "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
+    "name": "index_keys_fp4",
+    "variable": "&ds41f_index_keys_fp4",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
+  },
+  {
     "name": "decode_lane",
     "variable": "&ds41f_decode_lane",
     "least": "0",
@@ -732,6 +764,22 @@
     "variable": "&ds41f_span_core",
     "least": "0",
     "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "core_softmax_once",
+    "variable": "&ds41f_core_softmax_once",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "index_scan_segments",
+    "variable": "&ds41f_index_scan_segments",
+    "least": "0",
+    "most": "DS41F_INDEX_SCAN_SEGMENTS_MOST",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },

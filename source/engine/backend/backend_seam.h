@@ -217,6 +217,12 @@ struct backend_operations {
 	MUST_CHECK result_status (*card_describe)(
 		uint32_t card_index,
 		struct card_description_record *description_out);
+	/* Optional: the memory the driver holds on a card for its kernels' local memory goes back, so
+	 * card_describe's free bytes grow (148 MiB on a CMP 170HX, 282 on a PRO 6000). No kernel of this build has
+	 * local memory (the Makefile's NVCC_FLAGS refuse one); the driver would take the memory again at the launch
+	 * of one that has. Before the card is opened. NULL in a backend without it. First user: a serve's cards
+	 * before their fit (cli_run.c). */
+	MUST_CHECK result_status (*kernel_stack_release)(uint32_t card_index);
 	MUST_CHECK
 	result_status (*card_open)(uint32_t card_index,
 				   uint64_t arena_byte_count,

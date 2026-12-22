@@ -47,6 +47,38 @@ result_status exl3_matrix_slice_prepare(const struct exl3_matrix_slice *slice,
 	return STATUS_OK;
 }
 
+/* Two spans that end inside the address space and share no byte */
+static bool spans_apart(const void *source, size_t source_bytes,
+			const void *destination, size_t destination_bytes)
+{
+	const uintptr_t source_address = (uintptr_t)source;
+	const uintptr_t destination_address = (uintptr_t)destination;
+	return source_bytes <= UINTPTR_MAX - source_address &&
+	       destination_bytes <= UINTPTR_MAX - destination_address &&
+	       (source_address >= destination_address + destination_bytes ||
+		destination_address >= source_address + source_bytes);
+}
+
+/* The slice's tiles of the source's trellis, a row of tiles at a time */
+static void trellis_copy(const struct exl3_matrix_slice *slice,
+			 uint32_t bits_x2, const unsigned char *source,
+			 unsigned char *destination)
+{
+	const uint64_t source_row_bytes =
+		exl3_code_bytes(EXL3_TILE, slice->output_size, bits_x2);
+	const uint64_t copied_row_bytes =
+		exl3_code_bytes(EXL3_TILE, slice->output_count, bits_x2);
+	const uint64_t first_code_byte =
+		(uint64_t)(slice->input_begin / EXL3_TILE) * source_row_bytes +
+		exl3_code_bytes(EXL3_TILE, slice->output_begin, bits_x2);
+	const uint32_t code_rows = slice->input_count / EXL3_TILE;
+	for (uint32_t row = 0; row < code_rows; row++)
+		memcpy(destination + (uint64_t)row * copied_row_bytes,
+		       source + first_code_byte +
+			       (uint64_t)row * source_row_bytes,
+		       (size_t)copied_row_bytes);
+}
+
 result_status exl3_matrix_slice_copy(const struct exl3_matrix_slice *slice,
 				     const void *source, size_t source_bytes,
 				     void *destination,
@@ -65,31 +97,12 @@ result_status exl3_matrix_slice_copy(const struct exl3_matrix_slice *slice,
 	    sizes.packed_bytes > destination_bytes) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	const uintptr_t source_address = (uintptr_t)source;
-	const uintptr_t destination_address = (uintptr_t)destination;
-	if (source_bytes > UINTPTR_MAX - source_address ||
-	    destination_bytes > UINTPTR_MAX - destination_address ||
-	    (source_address < destination_address + destination_bytes &&
-	     destination_address < source_address + source_bytes)) {
+	if (!spans_apart(source, source_bytes, destination, destination_bytes))
 		return STATUS_INVALID_ARGUMENT;
-	}
 	const unsigned char *const source_values = source;
 	unsigned char *const destination_values = destination;
 	const uint32_t bits_x2 = exl3_bits_x2(slice->bits_per_weight);
-	const uint64_t source_row_bytes =
-		exl3_code_bytes(EXL3_TILE, slice->output_size, bits_x2);
-	const uint64_t copied_row_bytes =
-		exl3_code_bytes(EXL3_TILE, slice->output_count, bits_x2);
-	const uint64_t first_code_byte =
-		(uint64_t)(slice->input_begin / EXL3_TILE) * source_row_bytes +
-		exl3_code_bytes(EXL3_TILE, slice->output_begin, bits_x2);
-	const uint32_t code_rows = slice->input_count / EXL3_TILE;
-	for (uint32_t row = 0; row < code_rows; row++) {
-		memcpy(destination_values + (uint64_t)row * copied_row_bytes,
-		       source_values + first_code_byte +
-			       (uint64_t)row * source_row_bytes,
-		       (size_t)copied_row_bytes);
-	}
+	trellis_copy(slice, bits_x2, source_values, destination_values);
 	const uint64_t source_codes =
 		exl3_code_bytes(slice->input_size, slice->output_size, bits_x2);
 	const uint64_t destination_codes = exl3_code_bytes(
@@ -158,6 +171,84 @@ result_status exl3_codebook_slice_copy(const struct exl3_matrix_slice *slice,
 					 description.output_size, bits_x2) +
 		       exl3_row_scale_bytes(codebook, description.output_begin),
 	       (size_t)row_scales);
+	return STATUS_OK;
+}
+
+result_status exl3_placed_slice_prepare(const struct exl3_matrix_slice *slice,
+					uint32_t codebook,
+					enum exl3_input_scales place,
+					struct exl3_slice_sizes *sizes_out)
+{
+	struct exl3_slice_sizes sizes;
+	const result_status status =
+		sizes_out == NULL || place >= EXL3_INPUT_SCALES_PLACES ?
+			STATUS_INVALID_ARGUMENT :
+			exl3_codebook_slice_prepare(slice, codebook, &sizes);
+	if (status != STATUS_OK)
+		return status;
+	if (place == EXL3_INPUT_SCALES_LEFT_OUT)
+		sizes.packed_bytes -=
+			(uint64_t)slice->input_count * EXL3_HALF_BYTES;
+	*sizes_out = sizes;
+	return STATUS_OK;
+}
+
+result_status
+exl3_placed_slice_copy(const struct exl3_matrix_slice *slice, uint32_t codebook,
+		       enum exl3_input_scales place, const void *input_scales,
+		       const void *source, size_t source_bytes,
+		       void *destination, size_t destination_bytes)
+{
+	if (slice == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	const struct exl3_matrix_slice description = *slice;
+	if (place == EXL3_INPUT_SCALES_IN_PLACE)
+		return exl3_codebook_slice_copy(&description, codebook, source,
+						source_bytes, destination,
+						destination_bytes);
+	struct exl3_slice_sizes sizes;
+	if ((input_scales == NULL && place != EXL3_INPUT_SCALES_LAST) ||
+	    source == NULL || destination == NULL ||
+	    exl3_placed_slice_prepare(&description, codebook, place, &sizes) !=
+		    STATUS_OK ||
+	    sizes.source_bytes > source_bytes ||
+	    sizes.packed_bytes > destination_bytes ||
+	    !spans_apart(source, source_bytes, destination, destination_bytes))
+		return STATUS_INVALID_ARGUMENT;
+	const uint32_t bits_x2 = exl3_bits_x2(description.bits_per_weight);
+	const unsigned char *const vectors =
+		(const unsigned char *)source +
+		exl3_code_bytes(description.input_size, description.output_size,
+				bits_x2);
+	const unsigned char *const suh =
+		vectors + (uint64_t)description.input_begin * EXL3_HALF_BYTES;
+	const size_t suh_bytes =
+		(size_t)description.input_count * EXL3_HALF_BYTES;
+	if (input_scales != NULL && memcmp(suh, input_scales, suh_bytes) != 0)
+		return STATUS_UNSUPPORTED;
+	trellis_copy(&description, bits_x2, source, destination);
+	unsigned char *next = (unsigned char *)destination +
+			      exl3_code_bytes(description.input_count,
+					      description.output_count,
+					      bits_x2);
+	const size_t row_scales = (size_t)exl3_row_scale_bytes(
+		codebook, description.output_count);
+	memcpy(next,
+	       (const unsigned char *)source +
+		       exl3_matrix_bytes(description.input_size,
+					 description.output_size, bits_x2) +
+		       exl3_row_scale_bytes(codebook, description.output_begin),
+	       row_scales);
+	next += row_scales;
+	const size_t svh_bytes =
+		(size_t)description.output_count * EXL3_HALF_BYTES;
+	memcpy(next,
+	       vectors + ((uint64_t)description.input_size +
+			  description.output_begin) *
+				 EXL3_HALF_BYTES,
+	       svh_bytes);
+	if (place == EXL3_INPUT_SCALES_LAST)
+		memcpy(next + svh_bytes, suh, suh_bytes);
 	return STATUS_OK;
 }
 

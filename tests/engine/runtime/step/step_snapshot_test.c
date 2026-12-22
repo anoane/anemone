@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* step_snapshot.c: a session's bytes in pieces between three cards and a caller: their places in the stream, mirrors,
- * more pieces than the session block holds, a caller and a card that fail, and the move without threads. */
+ * more pieces than a move's block holds, a caller and a card that fail, the move without threads, and callers that
+ * do not return: the steps between a move's parts, its time limit, the moves kept, and a pool's pages beside them. */
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "common/hooks.h"
 #include "engine/backend/fill_records.h"
@@ -14,9 +17,10 @@
 #include "engine/runtime/step/step.h"
 #include "support/host_memory_backend.h"
 #include "support/step_model_numbers.h"
+#include "support/step_session_moves.h"
 
 #define CARDS 3u
-#define SMALL_IDENTITIES 40u /* a piece each: more than the block's pieces */
+#define SMALL_IDENTITIES 80u /* a piece each: more than a move's block holds */
 #define MIRROR_STRIDE 4u /* every fourth identity is on a second card too */
 #define COPIES_MOST 2u
 #define RANGES_MOST (COPIES_MOST * SMALL_IDENTITIES + 1u)
@@ -26,6 +30,7 @@
 #define LARGE_UNITS 144u /* a token each: 9 MiB, three pieces */
 #define LARGE_UNIT_BYTES 65536ull
 #define LARGE_CARD 1u
+#define LARGE_STRIDE PROGRAM_POOL_LEAST_GROWING_BYTES /* so a pool pages it */
 #define SLOTS 2u
 #define CONTEXT_TOKENS 160u
 #define TOKENS 139u
@@ -34,7 +39,7 @@
 #define RANGES_OFFSET 4096u
 #define ARENA_BYTES                                                     \
 	(RANGES_OFFSET + (uint64_t)SLOTS * (RANGES_MOST * SMALL_BYTES + \
-					    LARGE_UNITS * LARGE_UNIT_BYTES))
+					    LARGE_STRIDE))
 #define STREAM_BYTES                                \
 	((uint64_t)SMALL_IDENTITIES * SMALL_BYTES + \
 	 (uint64_t)TOKENS * LARGE_UNIT_BYTES)
@@ -43,6 +48,16 @@
 #define VALUE_SHIFT 9u
 #define FAILING_OFFSET (SMALL_BYTES * 20u) /* a piece in the middle */
 #define NO_OFFSET UINT64_MAX
+#define HUNG_LIMIT_NS 100000000ull
+#define HUNG_STAY_NS 10000000ull
+#define HUNG_LEAST_VISITS 2u
+#define HUNG_SECONDS_MOST 5.0
+#define BACK_ATTEMPTS 1000u
+#define BACK_NANOSECONDS 1000000l
+#define NANOSECONDS_A_SECOND 1e9
+#define GRANULE_BYTES 2097152ull
+#define POOL_BUDGET_BYTES (64ull * GRANULE_BYTES)
+#define PAGE_STREAM_BYTES ((uint64_t)TOKENS * LARGE_UNIT_BYTES)
 
 static int failures;
 
@@ -161,8 +176,7 @@ static uint32_t ranges_made(struct session_range *ranges)
 		}
 	}
 	ranges[count++] = (struct session_range){ next[LARGE_CARD],
-						  (uint64_t)LARGE_UNITS *
-							  LARGE_UNIT_BYTES,
+						  LARGE_STRIDE,
 						  LARGE_UNITS,
 						  LARGE_UNIT_BYTES,
 						  1,
@@ -209,6 +223,210 @@ static void test_moves(struct step_driver *driver,
 		   "after a failed load");
 }
 
+/* A caller whose disk does not answer: its calls wait until it does, and move nothing then (a save's late bytes go to
+ * a file of its own that nobody reads: server_folder.c). */
+struct held_stream {
+	struct stream stream;
+	pthread_mutex_t lock;
+	pthread_cond_t changed;
+	uint32_t waiting, freed;
+	bool answers;
+	bool holds_free; /* its calls answer and its free waits, as a close that sends a whole file */
+};
+static struct held_stream held_streams[STEP_MOVES_HUNG_MOST + 1u];
+
+static bool held_moved(void *context, uint64_t byte_offset,
+		       unsigned char *bytes, uint64_t byte_count)
+{
+	struct held_stream *const held = context;
+	(void)pthread_mutex_lock(&held->lock);
+	held->waiting++;
+	const bool is_late = !held->answers && !held->holds_free;
+	while (!held->answers && !held->holds_free)
+		(void)pthread_cond_wait(&held->changed, &held->lock);
+	held->waiting--;
+	(void)pthread_mutex_unlock(&held->lock);
+	return byte_count == 0 || is_late ||
+	       stream_moved(&held->stream, byte_offset, bytes, byte_count);
+}
+
+static void held_freed(void *context)
+{
+	struct held_stream *const held = context;
+	(void)pthread_mutex_lock(&held->lock);
+	held->waiting++;
+	while (!held->answers && held->holds_free)
+		(void)pthread_cond_wait(&held->changed, &held->lock);
+	held->waiting--;
+	held->freed++;
+	(void)pthread_mutex_unlock(&held->lock);
+}
+
+static void held_begun(struct held_stream *held, unsigned char *bytes,
+		       bool is_write)
+{
+	*held = (struct held_stream){ .stream = stream_of(bytes, is_write),
+				      .lock = PTHREAD_MUTEX_INITIALIZER,
+				      .changed = PTHREAD_COND_INITIALIZER };
+}
+
+static void held_answers(struct held_stream *held)
+{
+	(void)pthread_mutex_lock(&held->lock);
+	held->answers = true;
+	(void)pthread_cond_broadcast(&held->changed);
+	bool is_waiting = held->waiting != 0;
+	(void)pthread_mutex_unlock(&held->lock);
+	const struct timespec look = { .tv_nsec = BACK_NANOSECONDS };
+	for (uint32_t attempt = 0; attempt < BACK_ATTEMPTS && is_waiting;
+	     attempt++) {
+		(void)nanosleep(&look, NULL);
+		(void)pthread_mutex_lock(&held->lock);
+		is_waiting = held->waiting != 0;
+		(void)pthread_mutex_unlock(&held->lock);
+	}
+	(void)nanosleep(&look, NULL);
+}
+
+static uint32_t held_count_freed(struct held_stream *held)
+{
+	(void)pthread_mutex_lock(&held->lock);
+	const uint32_t freed = held->freed;
+	(void)pthread_mutex_unlock(&held->lock);
+	return freed;
+}
+
+static double seconds_now(void)
+{
+	struct timespec now = { 0 };
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	return (double)now.tv_sec + (double)now.tv_nsec / NANOSECONDS_A_SECOND;
+}
+
+static struct step_move_request held_request(struct held_stream *held,
+					     const uint32_t *tokens,
+					     uint32_t slot, bool is_load)
+{
+	return (struct step_move_request){ .move = held_moved,
+					   .context = held,
+					   .context_free = held_freed,
+					   .token_ids = tokens,
+					   .limit_ns = HUNG_LIMIT_NS,
+					   .session_slot = slot,
+					   .token_count = TOKENS,
+					   .is_load = is_load };
+}
+
+/* Moves whose caller does not return: each advance gives the driver back, the move fails after its limit, its context
+ * and threads stay until they are back, and no more than STEP_MOVES_HUNG_MOST are kept, among them the last one, which
+ * went well and whose context's free does not return. Pages go beside them; a page out that fails leaves its slot
+ * whole. */
+static void test_hung(struct step_driver *driver,
+		      struct device_card *const *cards,
+		      const struct execution_program *program,
+		      unsigned char *given, unsigned char *saved)
+{
+	const uint32_t tokens[TOKENS] = { 0 };
+	const uint64_t granules[CARDS] = { GRANULE_BYTES, GRANULE_BYTES,
+					   GRANULE_BYTES },
+		       budgets[CARDS] = { POOL_BUDGET_BYTES, POOL_BUDGET_BYTES,
+					  POOL_BUDGET_BYTES };
+	expect(step_pool_attach(driver, granules, budgets, 0) == STATUS_OK,
+	       "a pool attaches");
+	round_trip(driver, cards, program, tokens, given, saved, "in a pool");
+	for (uint32_t index = 0; index < STEP_MOVES_HUNG_MOST; index++) {
+		struct held_stream *const held = &held_streams[index];
+		const bool holds_free = index == STEP_MOVES_HUNG_MOST - 1u;
+		held_begun(held, saved, true);
+		held->holds_free = holds_free;
+		const struct step_move_request request =
+			held_request(held, tokens, 0, false);
+		struct step_move *move = NULL;
+		uint32_t visits = 0;
+		const double began = seconds_now();
+		result_status status =
+			step_session_move_begin(driver, &request, &move);
+		expect(status == STATUS_OK, "a save begins");
+		if (status != STATUS_OK)
+			return;
+		do {
+			status = step_session_move_advance(driver, move,
+							   HUNG_STAY_NS);
+			visits++;
+		} while (status == STATUS_BUSY_VALUE);
+		expect(holds_free ? status == STATUS_OK :
+				    status == STATUS_INPUT_OUTPUT_ERROR &&
+					    visits > HUNG_LEAST_VISITS,
+		       "each advance gives the driver back until the limit fails the move");
+		step_session_move_end(driver, move);
+		const double took = seconds_now() - began;
+		expect((holds_free ||
+			took * NANOSECONDS_A_SECOND >= (double)HUNG_LIMIT_NS) &&
+			       took < HUNG_SECONDS_MOST,
+		       "in the limit's time");
+		expect(held_count_freed(held) == 0,
+		       "its context stays with the call that hangs");
+	}
+	struct held_stream *const third = &held_streams[STEP_MOVES_HUNG_MOST];
+	held_begun(third, saved, true);
+	struct step_move_request request =
+		held_request(third, tokens, 0, false);
+	struct step_move *refused = NULL;
+	expect(step_session_move_begin(driver, &request, &refused) ==
+			       STATUS_BUSY_VALUE &&
+		       refused == NULL && held_count_freed(third) == 0,
+	       "one more is refused at once, its context the caller's");
+	/* a page out that hangs beside them */
+	uint32_t held_tokens = 0;
+	uint64_t moved = 0;
+	expect(step_session_page(driver, &request, &held_tokens, &moved) ==
+			       STATUS_INPUT_OUTPUT_ERROR &&
+		       moved == 0 && step_pool_held(driver, 0) >= TOKENS &&
+		       slot_holds(cards, program, 0, given),
+	       "a page out without an answer leaves the slot whole");
+	/* and one that does not */
+	static struct held_stream pages;
+	held_begun(&pages, saved, true);
+	pages.answers = true;
+	request = held_request(&pages, tokens, 0, false);
+	expect(step_session_page(driver, &request, &held_tokens, &moved) ==
+			       STATUS_OK &&
+		       moved == PAGE_STREAM_BYTES &&
+		       step_pool_held(driver, 0) == 0 &&
+		       held_count_freed(&pages) == 1u,
+	       "pages go out beside the hung moves");
+	const struct session_range *const large =
+		&program->session_ranges[program->session_range_count - 1u];
+	void *nothing = NULL;
+	uint64_t ticket = 0;
+	expect(test_host_memory_backend.staging_allocate(large->session_stride,
+							 &nothing) ==
+			       STATUS_OK &&
+		       memset(nothing, 0, large->session_stride) != NULL &&
+		       test_host_memory_backend.upload_begin(
+			       cards[LARGE_CARD], large->offset, nothing,
+			       large->session_stride, &ticket) == STATUS_OK &&
+		       test_host_memory_backend.upload_wait(
+			       cards[LARGE_CARD], ticket, WAIT_LIMIT) ==
+			       STATUS_OK,
+	       "their memory holds nothing of them");
+	expect(!slot_holds(cards, program, 0, given), "nor do the cards");
+	test_host_memory_backend.staging_free(nothing);
+	pages.stream.is_write = false;
+	request.is_load = true;
+	expect(step_session_page(driver, &request, &held_tokens, &moved) ==
+			       STATUS_OK &&
+		       slot_holds(cards, program, 0, given),
+	       "and come back");
+	for (uint32_t index = 0; index <= STEP_MOVES_HUNG_MOST; index++)
+		held_answers(&held_streams[index]);
+	round_trip(driver, cards, program, tokens, given, saved,
+		   "once the callers are back");
+	for (uint32_t index = 0; index <= STEP_MOVES_HUNG_MOST; index++)
+		expect(held_count_freed(&held_streams[index]) == 1u,
+		       "each context is given back once");
+}
+
 /* A card that fails while a session of it is saved: the last thing its driver does. */
 static void test_lost_card(struct step_driver *driver,
 			   struct device_card *const *cards,
@@ -240,8 +458,21 @@ static void test_lost_card(struct step_driver *driver,
 	       "a card that fails ends the save, and the driver with it");
 }
 
+/* The pool's memory is the test's arena all along. */
+MUST_CHECK static result_status granule_held(struct device_card *card,
+					     uint64_t first, uint64_t count)
+{
+	(void)card;
+	(void)first;
+	(void)count;
+	return STATUS_OK;
+}
+
 int main(void)
 {
+	struct backend_operations pooled = test_host_memory_backend;
+	pooled.arena_hold = granule_held;
+	pooled.arena_drop = granule_held;
 	static struct session_range ranges[RANGES_MOST];
 	struct device_card *cards[CARDS] = { NULL };
 	struct step_driver *driver = NULL;
@@ -308,12 +539,14 @@ int main(void)
 		.session_range_count = ranges_made(ranges)
 	};
 	const struct execution_program *const pointer = &program;
-	expect(step_driver_create(&test_host_memory_backend, cards, &pointer, 1,
+	expect(step_driver_create(&pooled, cards, &pointer, 1,
 				  NULL, &test_step_model_numbers, WAIT_LIMIT,
 				  &driver) == STATUS_OK,
 	       "driver prepares");
-	if (driver != NULL)
+	if (driver != NULL) {
 		test_moves(driver, cards, &program, given, saved);
+		test_hung(driver, cards, &program, given, saved);
+	}
 	step_driver_destroy(driver);
 	expect(test_host_memory_backend_staging_block_count() == 0,
 	       "the session block goes with the driver");

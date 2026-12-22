@@ -1043,6 +1043,12 @@ result_status server_metrics_render(const struct http_server *server,
 	scalar(server, output, "anemone_prefill_tokens_total", "counter",
 	       "New prompt tokens processed, excluding reuse.", labels,
 	       (double)engine->prefill_tokens);
+	scalar(server, output, "anemone_prefix_lost_requests_total", "counter",
+	       "Prompts begun cold though an idle slot had run their first tokens, too far behind its end to keep.",
+	       labels, (double)server->live.prefix_lost_requests);
+	scalar(server, output, "anemone_prefix_lost_tokens_total", "counter",
+	       "Those prompts' tokens that the slot had run.", labels,
+	       (double)server->live.prefix_lost_tokens);
 	/* the growing reserve's (--session_pool_growth): 0 without it */
 	scalar(server, output, "anemone_pool_reserve_steps_total", "counter",
 	       "Times a session's growing reserve moved on.", labels,

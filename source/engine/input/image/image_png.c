@@ -85,6 +85,7 @@
 #define PNG_CHUNK_PLTE UINT32_C(0x504c5445)
 #define PNG_CHUNK_IDAT UINT32_C(0x49444154)
 #define PNG_CHUNK_IEND UINT32_C(0x49454e44)
+#define PNG_CHUNK_TRNS UINT32_C(0x74524e53)
 #define PNG_CRITICAL_MASK UINT32_C(0x20000000)
 #define PNG_RESERVED_MASK UINT32_C(0x00002000)
 #define PNG_CHUNK_TYPE_BYTES 4u
@@ -403,6 +404,51 @@ static unsigned image_png_sample(const uint8_t *row, uint32_t index,
 		(BYTE_BITS - depth - bit % BYTE_BITS)) &
 	       ((1u << depth) - 1u);
 }
+/* A tRNS chunk: each palette entry's opacity, or the one color that is transparent */
+struct png_opacity {
+	uint8_t entries[PNG_PALETTE_ENTRIES];
+	unsigned key[TRIPLE];
+	bool keyed, read;
+};
+/* As libpng: one chunk, of a length its color type allows, else ignored; a color's bits past the depth are too */
+static void png_opacity_read(struct png_opacity *opacity, const uint8_t *chunk,
+			     uint32_t length, unsigned color, unsigned depth,
+			     unsigned palette_entries)
+{
+	const unsigned channels = color == PNG_GREY ? 1u : TRIPLE;
+	if (opacity->read)
+		return;
+	if (color == PNG_INDEXED && length != 0 && length <= palette_entries) {
+		memcpy(opacity->entries, chunk, length);
+		opacity->read = true;
+	} else if ((color == PNG_GREY || color == PNG_RGB) &&
+		   length == channels * PAIR) {
+		for (unsigned channel = 0; channel < channels; ++channel)
+			opacity->key[channel] =
+				image_u16(chunk + (size_t)channel * PAIR) &
+				((1u << depth) - 1u);
+		opacity->keyed = opacity->read = true;
+	}
+}
+/* The opacity of the pixel whose first sample is index */
+static unsigned png_alpha(const struct png_opacity *opacity, const uint8_t *row,
+			  uint32_t index, unsigned color, unsigned depth)
+{
+	if (color == PNG_INDEXED)
+		return opacity->entries[image_png_sample(row, index, depth)];
+	if (color == PNG_GREY_ALPHA || color == PNG_RGBA) {
+		const unsigned value = image_png_sample(
+			row, index + (color == PNG_RGBA ? TRIPLE : 1u), depth);
+		return depth == PNG_16_DEPTH ? value >> BYTE_BITS : value;
+	}
+	bool transparent = opacity->keyed;
+	for (unsigned channel = 0;
+	     transparent && channel < (color == PNG_GREY ? 1u : TRIPLE);
+	     ++channel)
+		transparent = image_png_sample(row, index + channel, depth) ==
+			      opacity->key[channel];
+	return transparent ? 0u : IMAGE_OPAQUE;
+}
 static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 					  struct image_rgb *image_out)
 {
@@ -435,6 +481,8 @@ static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 		return CORRUPT;
 	uint8_t palette[PNG_PALETTE_ENTRIES * TRIPLE] = { 0 };
 	unsigned palette_entries = 0;
+	struct png_opacity opacity = { 0 };
+	memset(opacity.entries, IMAGE_OPAQUE, sizeof(opacity.entries));
 	uint8_t *compressed = malloc(count);
 	if (compressed == NULL)
 		return STATUS_OUT_OF_MEMORY;
@@ -488,6 +536,9 @@ static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 				goto cleanup;
 			if (compressed_count != 0)
 				ended_data = true;
+			else if (type == PNG_CHUNK_TRNS && intact)
+				png_opacity_read(&opacity, chunk, length, color,
+						 depth, palette_entries);
 		}
 		position += (size_t)length + PNG_CHUNK_OVERHEAD;
 	}
@@ -601,11 +652,18 @@ static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 						TRIPLE;
 				unsigned first = image_png_sample(
 					current, column * channels, depth);
+				const unsigned alpha = png_alpha(
+					&opacity, current, column * channels,
+					color, depth);
 				if (color == PNG_INDEXED) {
 					/* an index past the palette is black (palette is zeroed beyond its entries) */
-					memcpy(pixel,
-					       palette + (size_t)first * TRIPLE,
-					       TRIPLE);
+					for (unsigned channel = 0;
+					     channel < TRIPLE; ++channel)
+						pixel[channel] = image_blend(
+							palette[(size_t)first *
+									TRIPLE +
+								channel],
+							alpha);
 				} else if (color == PNG_GREY ||
 					   color == PNG_GREY_ALPHA) {
 					/* Pillow opens 16-bit grayscale as integer mode; convert RGB clamps. */
@@ -621,7 +679,7 @@ static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 						gray = first * BYTE_MAXIMUM /
 						       ((1u << depth) - 1u);
 					pixel[0] = pixel[1] = pixel[PAIR] =
-						(uint8_t)gray;
+						image_blend(gray, alpha);
 				} else {
 					for (unsigned channel = 0;
 					     channel < TRIPLE; ++channel) {
@@ -630,11 +688,12 @@ static MUST_CHECK result_status image_png(const uint8_t *data, size_t count,
 							column * channels +
 								channel,
 							depth);
-						pixel[channel] =
-							(uint8_t)(depth == PNG_16_DEPTH ?
-									  value >>
-										  BYTE_BITS :
-									  value);
+						pixel[channel] = image_blend(
+							depth == PNG_16_DEPTH ?
+								value >>
+									BYTE_BITS :
+								value,
+							alpha);
 					}
 				}
 			}

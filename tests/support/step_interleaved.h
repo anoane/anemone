@@ -5,6 +5,7 @@
 #include <stddef.h>
 #ifdef TEST_STEP_FIXTURE_IMPLEMENTATION
 #include "support/step_model_numbers.h"
+#include "support/step_session_moves.h"
 /*
  * step_interleaved.h: step_test's model with card 0 visited twice a step (model_program.h's visits), for the step
  * tests:
