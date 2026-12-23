@@ -19,6 +19,7 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,6 +33,7 @@
 #define KEPT_WITH_OWNER             \
 	(PLACEMENT_IN_HOST_MEMORY - \
 	 2u) /* in the output: an expert a statement keeps */
+#define STATEMENT_END "; " /* between two statements of a layout text */
 
 /* The names of the units outside the layers, in the order they lie in a pack (placement.h). */
 enum outside_name { OUTSIDE_VISION, OUTSIDE_EMBEDDING, OUTSIDE_HEAD, OUTSIDE_DRAFT_HEAD, OUTSIDE_NAMES };
@@ -234,7 +236,9 @@ static bool statement_read(const char **cursor, struct statement *stated)
     }
     is_read = is_read && (is_kept ? literal_take(cursor, ": ") && number_take(cursor, &stated->kept)
                                   : literal_take(cursor, ": card ") && number_take(cursor, &stated->card));
-    return is_read && (**cursor == '\0' || (literal_take(cursor, "; ") && **cursor != '\0'));
+    return is_read &&
+	   (**cursor == '\0' ||
+	    (literal_take(cursor, STATEMENT_END) && **cursor != '\0'));
 }
 
 MUST_CHECK static result_status statement_refuse(uint32_t statement_number,
@@ -445,4 +449,37 @@ placement_from_layout_text(const struct pack_record *pack, const char *text,
 		"status != ANEMONE_STATUS_OK || anemone_pack_placement_is_valid(pack, card_of_unit_out, unit_count,"
 		" card_count)");
 	return status;
+}
+
+/* Where the text's statement of "vision" gives its card; NULL: it has none */
+static const char *vision_card_at(const char *text)
+{
+	const char *cursor = text;
+	while (cursor != NULL) {
+		if (literal_take(&cursor, outside_names[OUTSIDE_VISION]) &&
+		    literal_take(&cursor, ": card "))
+			return cursor;
+		cursor = strstr(cursor, STATEMENT_END);
+		cursor += cursor != NULL ? strlen(STATEMENT_END) : 0u;
+	}
+	return NULL;
+}
+
+bool placement_vision_card(const char *text, uint32_t *card_out)
+{
+	const char *cursor = vision_card_at(text);
+	return cursor != NULL && number_take(&cursor, card_out);
+}
+
+bool placement_vision_moved(const char *text, uint32_t card, char *text_out,
+			    size_t capacity)
+{
+	const char *const place = vision_card_at(text);
+	const char *behind = place;
+	uint32_t stated = 0;
+	if (place == NULL || !number_take(&behind, &stated))
+		return false;
+	const int length = snprintf(text_out, capacity, "%.*s%" PRIu32 "%s",
+				    (int)(place - text), text, card, behind);
+	return length > 0 && (size_t)length < capacity;
 }

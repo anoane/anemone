@@ -113,6 +113,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.thin_graphs = request->step_graphs &&
 			       (request->elastic_sessions ||
 				gpu_splits[values->split].fitq_map),
+		.second_thin = request->second_thin,
 		.wire_format = ds41f_tp_wire_bf16,
 		.exact_output_shards = exl3 ? ds41f_tp_wire_bf16 == 0 :
 					      values->numerics ==
@@ -200,7 +201,8 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.tail_rows = values->prefill_tail_rows,
 		.tail_overlay = ds41f_prefill_tail_overlay != 0,
 		.compact_scratch = ds41f_tp_compact_scratch != 0,
-		.index_share = ds41f_tp_index_share != 0,
+		.exchange_priority = ds41f_tp_exchange_priority,
+		.index_share = ds41f_tp_index_share,
 		.tail_sets = ds41f_prefill_tail_sets != 0,
 		.thin_tail = values->prefill_thin_tail != 0,
 		.full_cone_behind =

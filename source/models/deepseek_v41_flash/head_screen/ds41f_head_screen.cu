@@ -29,12 +29,37 @@
 #define PART_LOADS \
 	(DS41F_HIDDEN / DS41F_DRAFT_CODE_LOAD_INPUTS / DS41F_SCREEN_PARTS)
 #define PARTS_PER_LANE (DS41F_SCREEN_PARTS / LANES_PER_LANE_GROUP)
-/* the bounds' margins: of a norm's own rounding; of the products by codes, 2 x 336 additions of 2^-24 over
- * (1 + c / 32 < 2 and the offset) sqrt(320) |x_p| in units of the step; of the dense product, 37 of them over
- * |w_p| |x_p|, doubled */
+/* The bounds' margins. NORM_MARGIN: a norm's own rounding. DENSE_ROUNDING: the dense product's 37 additions over
+ * |w_p| |x_p|, each a rounding to nearest of 2^-24, doubled.
+ * CODES_ROUNDING: the tensor cores' sums by codes. NVIDIA's PTX ISA leaves the order and the rounding of mma's sums
+ * unspecified ("at least single precision"), so this rests on the arithmetic measured on both classes
+ * (engine/library/kernel_class_80.cuh; tools/measure/cross_class), and ds41f_head_screen_card_test holds a card and its
+ * driver to it.
+ *   - An instruction adds an output's 16 products to its running sum in SUM_GROUPS groups: 2 of 8 on class 80, 1 of 16
+ *     on class 120. A group cuts each of its terms toward zero at 2^-24 (class 80) or 2^-25 (class 120) of 2^A, A the
+ *     largest exponent among its products and the running sum, adds them exactly and cuts the sum to a float32.
+ *   - V, the sum of the products' magnitudes so far, is at least 2^A and at least every running sum. The term of
+ *     exponent A keeps all its bits, so a group loses at most 8 x 2^-24 V or 16 x 2^-25 V in its terms, and 2^-23 V in
+ *     its sum: 10 x 2^-24 V on either class.
+ *   - Part p's products are in V for the 20 instructions of each part from p on: 20 (16 - p) at most. 21 in place of 20
+ *     covers the four operations on the sums behind the walk.
+ *   - Their magnitudes, the codes' sum's and the offset's, are at most (63 / 32 + 1.484375) sqrt(320) |x_p| in units of
+ *     the stored step. So 21 x 10 x 2^-24 x 3.453125 x 17.8885 = 7.732e-4 a group of an instruction and a part left.
+ * The card test's worst row takes 0.31 of it on either class (measured, 23 Dec 2026). v0.0.17's 0.0025 for every part
+ * counted one rounding an instruction and none of the terms' cuts: with that kernel the row is 1.56 times it on class
+ * 120, 3.06 times on class 80, and a pair of tokens comes out in the wrong order on both. */
 #define NORM_MARGIN 1.001953125f
-#define CODES_ROUNDING 0.0025f
 #define DENSE_ROUNDING 4.5e-6f
+#define CODES_ROUNDING 7.74e-4f
+#define CLASS_80_ARCHITECTURE 800
+#define CLASS_120_ARCHITECTURE 1200
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ == CLASS_80_ARCHITECTURE
+#define SUM_GROUPS 2.0f
+#elif __CUDA_ARCH__ == CLASS_120_ARCHITECTURE
+#define SUM_GROUPS 1.0f
+#else
+#error "the rounding of this architecture's tensor cores is not bounded"
+#endif
 #define RACE_MARGIN \
 	0.0009765625f /* the sampler's expf, logf and divisions, in logarithms */
 #define RACE_ROUNDING 3.8146973e-6f /* of the scaled logit */
@@ -77,13 +102,14 @@ screen_row_of(const unsigned char *arena, uint64_t step_offset,
 	const struct step_session session =
 		((const struct step_session
 			  *)(arena + session_offset))[record.session_slot];
-	own.plan = ROW_SCREENED;
+	own.plan = (record.flags & STEP_ROW_WHOLE) != 0 ? ROW_WHOLE :
+							  ROW_SCREENED;
 	if (session.temperature > 0.0f) {
 		own.plan = session.top_p < 1.0f ||
 					   (session.top_k != 0 &&
 					    session.top_k < vocabulary) ?
 				   ROW_WHOLE :
-				   ROW_SCREENED;
+				   own.plan;
 		own.inverse = 1.0f / fmaxf(session.temperature,
 					   SAMPLER_TEMPERATURE_FLOOR);
 		own.seed_key = sampler_mix(step_session_seed(&session));
@@ -162,8 +188,7 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
 	uint16_t *const bounds =
 		(uint16_t *)((uint4 *)(arena + arguments.bounds_offset) +
 			     (size_t)tile * THREADS_PER_WARP + lane);
-	float inverse[OUTPUT_HALVES], step[OUTPUT_HALVES],
-		rounding[OUTPUT_HALVES];
+	float inverse[OUTPUT_HALVES], step[OUTPUT_HALVES];
 #pragma unroll
 	for (uint32_t half = 0; half < OUTPUT_HALVES; half++) {
 		const uint4 *const own = weights +
@@ -213,8 +238,6 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
 			}
 		}
 		step[half] = group_sum(products) / group_sum(levels);
-		rounding[half] =
-			CODES_ROUNDING * SCREEN_CODE_LEVELS * step[half];
 		if (place == 0)
 			((float *)(arena +
 				   arguments.steps_offset))[rows[half]] =
@@ -287,8 +310,12 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
 		}
 #pragma unroll
 		for (uint32_t half = 0; half < OUTPUT_HALVES; half++) {
+			const float rounding =
+				CODES_ROUNDING * SUM_GROUPS *
+				(float)(DS41F_SCREEN_PARTS - part) *
+				SCREEN_CODE_LEVELS * step[half];
 			const float bound =
-				(sqrtf(group_sum(left[half])) + rounding[half] +
+				(sqrtf(group_sum(left[half])) + rounding +
 				 DENSE_ROUNDING *
 					 sqrtf(group_sum(squares[half]))) *
 				NORM_MARGIN;

@@ -509,7 +509,7 @@ result_status ds41f_test_program_view_create(
 			     status :
 			     ds41f_expert_join_kernels_prepare(
 				     backend, cards[card], arithmetic_class,
-				     &reading.joins[card]);
+				     false, &reading.joins[card]);
 	    if (status == STATUS_OK && cards[card] != NULL &&
 		DS41F_OFFICIAL_REFERENCE(program->limits) != 0) {
 		    struct ds41f_official_reference_kernels official;

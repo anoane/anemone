@@ -5,6 +5,11 @@
  * from position, the session's next row: at most one encoder-layer quantum a call, then it returns so other sessions
  * may decode; finished once the window is complete and its record written. One image owns shared scratch until it
  * ends. Call only with no pipeline flights; BUSY means another slot owns scratch (no image of this slot started).
+ * Attach_queued puts images on queues of their own (backend_seam.h's queue_open, BACKEND_QUEUE_IMAGES) on the
+ * encoder's card and on those its rows go to. There begin and advance wait for no image, and only the slot's own steps
+ * have to have landed: advance queues the next image whole, all layers of it, and answers BUSY until it has landed,
+ * whichever slot's it is, as begin does while an image of the slot's last request is queued; finished as above. Idle:
+ * no image is queued (always so without image queues); whoever wants the cards to himself asks it first.
  * Short: whether the session's rows next .. next + rows - 1 reach an image not yet encoded (a refill is due); a row
  * of an image outside the window is STEP_IMAGE_ABSENT, which the step refuses. End: where the first of them begins,
  * past the position of the advance that finished (a window always takes the image the position is in or before);
@@ -28,7 +33,13 @@ MUST_CHECK result_status
 step_images_attach(struct step_driver *driver,
 		   const struct model_encoder_operations *encoder,
 		   const struct model_plan *plan, uint32_t arithmetic_class);
+MUST_CHECK result_status step_images_attach_queued(
+	struct step_driver *driver,
+	const struct model_encoder_operations *encoder,
+	const struct model_plan *plan, uint32_t arithmetic_class);
 bool step_images_supported(const struct step_driver *driver);
+bool step_images_queued(const struct step_driver *driver);
+bool step_images_idle(struct step_driver *driver);
 /* A request without images: true when the slot's record on the card already holds none, and from here on the slot has
  * none: nothing to write, so the request needs no turn of its own (begin) and no flight has to land before it. False
  * when begin has a record to write: the first request of all (its begin writes every slot's), or one behind images. */

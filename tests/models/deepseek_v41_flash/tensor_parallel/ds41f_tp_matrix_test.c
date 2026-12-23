@@ -13,6 +13,7 @@
 #define MATRIX_CARDS 5u
 #define MATRIX_PRO 4u
 #define MATRIX_ROWS 8u
+#define MATRIX_WIDE_ROWS 128u /* above a draft's site's */
 #define MATRIX_OMITTED_TAIL_SEGMENTS 2u
 #define MATRIX_DRAFT 7u
 #define MATRIX_CARD_BYTES 4096u
@@ -673,6 +674,79 @@ static void test_exl3_tc_widths(void)
 	       "the pinned K2/K3 pack plans the tensor-core MoE");
 }
 
+/* The cold EXL3 passes' scratch: every rank, view and canonical card holds it under the exact recipe and without the
+ * tensor-core MoE, none on the BF16 recipe with it (no layer takes the cold passes there). There the pair arrays hold
+ * a draft's site's rows too, a chunk's where a layer is in the original format or takes the cold passes. */
+static void check_exl3_scratch(const struct pack_record *pack, bool exact,
+			       bool tensor_cores, bool scratch_held,
+			       bool pairs_wide)
+{
+	struct ds41f_tp2_model_description description =
+		exl3_cold_description();
+	description.limits.row_capacity = MATRIX_WIDE_ROWS;
+	description.exact_output_shards = exact;
+	description.wire_format = exact ? 0u : ORDERED_PUSH_BF16;
+	description.exl3_tc_moe = tensor_cores;
+	const uint64_t pair_bytes =
+		(uint64_t)(pairs_wide ? MATRIX_WIDE_ROWS : DS41F_SITE_ROWS) *
+		(uint64_t)DS41F_PAIR_WIDTH * DS41F_BF16;
+	struct ds41f_tp2_model *model = NULL;
+	expect(ds41f_tp2_model_create(pack, &description, &model) == STATUS_OK,
+	       "each recipe plans for the cold scratch");
+	for (uint32_t card = 0; model != NULL && card < MATRIX_PRO; card++) {
+		const struct ds41f_card *const cards[] = {
+			&model->stages[card]->model->cards[card],
+			&model->views[card]->cards[card],
+			&model->canonical->cards[card]
+		};
+		for (uint32_t view = 0; view < sizeof(cards) / sizeof(cards[0]);
+		     view++) {
+			const uint64_t *const offsets =
+				cards[view]->array_offset;
+			expect((cards[view]->exl3_scratch_offset !=
+				PROGRAM_NOWHERE) == scratch_held,
+			       "the cold scratch is held exactly where a layer can take it");
+			expect(offsets[DS41F_ARRAY_PAIR_CODES] -
+					       offsets[DS41F_ARRAY_PAIR_HIDDEN] ==
+				       pair_bytes,
+			       "the pair arrays hold a chunk's rows exactly where a layer can take them");
+		}
+		expect(model->views[card]->pairs_narrow == !pairs_wide,
+		       "a view places the pair arrays' rows as its stage sized them");
+	}
+	ds41f_tp2_model_destroy(model);
+}
+
+static void test_exl3_cold_scratch(void)
+{
+	static const struct {
+		enum ds41f_test_model_v41_change_kind kind;
+		bool exact, tensor_cores, scratch_held, pairs_wide;
+	} cases[] = {
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, true, false, true, true },
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, true, true, true, true },
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, false, false, true, true },
+		{ DS41F_TEST_MODEL_V41_CHANGE_EXL3, false, true, false, false },
+		{ DS41F_TEST_MODEL_V41_CHANGE_HYBRID, false, true, false, true }
+	};
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		struct pack_record *pack = NULL;
+		const struct ds41f_test_model_v41_change change = {
+			.kind = cases[index].kind
+		};
+		expect(ds41f_test_model_v41_draft_pack_open(change, &pack) ==
+			       STATUS_OK,
+		       "the fixture opens for the cold scratch");
+		if (pack != NULL)
+			check_exl3_scratch(pack, cases[index].exact,
+					   cases[index].tensor_cores,
+					   cases[index].scratch_held,
+					   cases[index].pairs_wide);
+		pack_close(pack);
+	}
+}
+
 int main(void)
 {
 	struct pack_record *pack = NULL;
@@ -730,5 +804,6 @@ int main(void)
 	pack_close(pack);
 	test_exl3_cold();
 	test_exl3_tc_widths();
+	test_exl3_cold_scratch();
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

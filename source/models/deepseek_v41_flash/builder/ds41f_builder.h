@@ -259,7 +259,8 @@ struct ds41f_builder {
 	struct ds41f_site_front_kernels fronts;
 	struct ds41f_vision_kernels vision;
 	struct ds41f_image_routing_kernels image_routing;
-	uint32_t fill;
+	uint32_t fill, hold; /* hold: lane_hold's, a chunk's */
+	uint32_t visit_segment; /* lane_hold: the first segment of the walk's visit of the card */
 	struct ds41f_attention_output_kernels output, draft_output;
 	struct ds41f_expert_join_kernels fused, draft_fused;
 

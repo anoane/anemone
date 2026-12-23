@@ -53,8 +53,8 @@
 #include "ds41f_builder.h"
 #include "ds41f_program_internal.h"
 
-/* index_share: the scan of a rank's two rows of a thin step, its scores and split annex from the arrays' start; a rank
- * past the program's rows has none (row_count 0) */
+/* index_share: the scan of a rank's two rows of a thin step or of a BATCH step's slab, its scores and split annex from
+ * the arrays' start; a rank past the step's or the slab's rows has none (row_count 0) */
 static struct ds41f_index_scan_description
 index_share_rows(struct ds41f_index_scan_description scan, uint32_t rank,
 		 uint64_t row_scores)
@@ -274,10 +274,9 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 			0u,
 		has_index ? plan->key_records : 0u
 	};
-	/* index_share: a thin step's rows of a layer that scores every entry, two a rank */
+	/* index_share: a layer that scores every entry in a program that shares (the bank), two rows a rank */
 	const bool index_shared = has_index && b->tensor_layer != NULL &&
 				  b->tensor_layer->index_share_bank != 0 &&
-				  b->made->program.kind == PROGRAM_THIN &&
 				  candidate_role !=
 					  DS41F_INDEX_CANDIDATES_READER &&
 				  entries >= DS41F_INDEX_SHARE_LEAST_ENTRIES;
@@ -312,7 +311,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		ratio != 0 ? plan->pool_records : 0u,
 		b->core_row_first,
 		/* a chunk's core; a slab's and a thin step's keep the fewer launches */
-		plan->core_softmax_once && b->rows >= DS41F_SPAN_ROWS ? 1u : 0u
+		plan->core_softmax_once && b->rows >= DS41F_SPAN_ROWS ? 1u : 0u,
+		ds41f_row_blocks_apply(b, b->rows) ? 1u : 0u
 	};
 	struct linear_trunk_bfloat16_description groups = {
 		.values = DS41F_ARRAY(ATTENTION_OUTPUT),

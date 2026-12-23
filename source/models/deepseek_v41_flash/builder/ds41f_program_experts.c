@@ -329,9 +329,44 @@ routed_of(const struct ds41f_builder *b, uint32_t layer, uint32_t job_count,
 					  &experts_out->down_slice_count));
 }
 
+#define SHARED_HIDDEN_VALUE_PLACES \
+	3u /* shared_hidden_place's BF16 values: the gate's product, the hidden vectors, their operands */
+
+/* Where the pair arrays hold no chunk (ds41f_plan.pairs_narrow), the hidden vectors of a rank's part of layer's shared
+ * expert go behind its gate's product in SHARED_GATE, whose rows have the whole expert's width. */
+static void shared_hidden_place(const struct ds41f_builder *b, uint32_t layer,
+				struct linear_shared_expert_description *shared)
+{
+	const uint64_t width =
+		b->plan->layer_tensors[layer][DS41F_TENSOR_SHARED_GATE]
+			.shape.output_size;
+	if (!b->plan->pairs_narrow || width > DS41F_TP4_LARGE_INNER)
+		return;
+	struct linear_range *const places[] = {
+		&shared->gate_output, &shared->hidden, &shared->hidden_operands,
+		&shared->hidden_codes, &shared->hidden_exponents
+	};
+	const uint64_t values = linear_values_byte_count(b->rows, width),
+		       bytes[] = { values, values, values,
+				   linear_codes_byte_count(b->rows, width),
+				   linear_exponents_byte_count(b->rows,
+							       width) };
+	uint64_t next = DS41F_ARRAY(SHARED_GATE).byte_offset;
+	for (size_t place = 0; place < sizeof(bytes) / sizeof(bytes[0]);
+	     place++) {
+		*places[place] = (struct linear_range){ next, bytes[place] };
+		next += bytes[place];
+	}
+}
+RECORD_HOLDS(DS41F_TP4_LARGE_INNER *(SHARED_HIDDEN_VALUE_PLACES *DS41F_BF16 +
+				     1u) +
+		     DS41F_TP4_LARGE_INNER / LINEAR_VALUES_PER_BLOCK <=
+	     DS41F_EXPERT_INNER * DS41F_BF16);
+
 /* The shared expert of layer for the rows the next launches take, its hidden vectors where the routed experts' were
- * (they are summed by then); its rows' codes where a quantization of those rows left them, or with is_chunk_quantized
- * where one quantization over the whole chunk did (linear_records.h: rows packed at their width from the first). */
+ * (they are summed by then) or where shared_hidden_place puts them; its rows' codes where a quantization of those rows
+ * left them, or with is_chunk_quantized where one quantization over the whole chunk did (linear_records.h: rows packed
+ * at their width from the first). */
 MUST_CHECK static result_status shared_launches(struct ds41f_builder *b,
 						uint32_t layer,
 						bool is_chunk_quantized)
@@ -353,6 +388,7 @@ MUST_CHECK static result_status shared_launches(struct ds41f_builder *b,
 		.row_count = b->rows,
 		.activation_limit = SWIGLU_LIMIT
 	};
+	shared_hidden_place(b, layer, &shared);
 	if (is_chunk_quantized) { /* one quantization took the chunk: its rows lie packed at its width from its first
                                    row (split_overlap: the half's, which begins chunk_first rows into the arrays) */
 		const uint32_t into = b->first_row - b->chunk_first;
@@ -909,8 +945,9 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 	const uint64_t scratch = b->plan->cards[b->card].exl3_scratch_offset;
 	const uint64_t scratch_bytes =
 		exl3_scratch_byte_count(pairs, DS41F_HIDDEN);
-	if (scratch > b->arena || scratch_bytes > b->arena - scratch)
-		return STATUS_INVALID_ARGUMENT;
+	/* the cold passes' alone: a plan whose layers all take the tensor cores has none (exl3_tc_only) */
+	const bool has_scratch = scratch <= b->arena &&
+				 scratch_bytes <= b->arena - scratch;
 	const uint64_t products = scratch + (uint64_t)pairs * DS41F_HIDDEN *
 						    EXL3_PROJECTIONS *
 						    EXL3_HALF_BYTES;
@@ -1528,6 +1565,8 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 				layer, EXL3_TCP_CHUNK_ROWS);
 			return STATUS_UNSUPPORTED;
 		}
+		if (!has_scratch)
+			return STATUS_INVALID_ARGUMENT;
 		struct kernel_launch launches[EXL3_EXPERT_LAUNCHES];
 		/* exl3_fast_products: kernel_exl3_wide's transforms and products, the same words (exl3.h) */
 		const bool fast = b->tensor_layer != NULL &&
@@ -1565,6 +1604,8 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 			&launch));
 		return DS41F_THEN(ds41f_put(b, &launch));
 	}
+	if (!has_scratch)
+		return STATUS_INVALID_ARGUMENT;
 	const struct ds41f_tp2_layer_plan *const tensor = b->tensor_layer;
 	const struct exl3_output_shard_plan *const shard = tensor->exl3_shard;
 	/* exl3_wide_entry: a chunk of more than 8 rows in one call; its gathers a slab of 8 rows at a time */
@@ -1897,7 +1938,8 @@ routed_launches(struct ds41f_builder *b, uint32_t layer,
 	result_status status = expert_select_prepare(
 		&description, b->arena, &b->linear, &b->expert,
 		b->arithmetic_class, b->plan->limits.cmp_order,
-		b->plan->expert_folds_admitted[layer], launches, &count);
+		b->plan->expert_folds_admitted[layer],
+		b->plan->expert_tile_rows, launches, &count);
 	uint32_t first = 0;
 	if (!is_wide && b->arithmetic_class == ARITHMETIC_CLASS_SM_120) {
 		const struct linear_range arrivals = {
@@ -2545,16 +2587,21 @@ static bool shared_wide_mma(struct ds41f_builder *b, uint32_t layer)
 	    ds41f_matrix_of(b, DS41F_WEIGHTS(SHARED_DOWN), DS41F_TRUNK,
 			    &down) != DS41F_OK)
 		return false;
+	struct linear_shared_expert_description shared = {
+		.gate_output = DS41F_ARRAY(SHARED_GATE),
+		.hidden = DS41F_ARRAY(PAIR_HIDDEN)
+	};
+	shared_hidden_place(b, layer, &shared);
 	const struct linear_trunk_bfloat16_description gate_product = {
 		.matrix = gate,
 		.values = DS41F_ARRAY(HIDDEN),
-		.output = DS41F_ARRAY(SHARED_GATE),
+		.output = shared.gate_output,
 		.row_count = b->rows,
 		.segment_count = 1
 	};
 	const struct linear_trunk_bfloat16_description down_product = {
 		.matrix = down,
-		.values = DS41F_ARRAY(PAIR_HIDDEN),
+		.values = shared.hidden,
 		.output = DS41F_ARRAY(SHARED_OUTPUT),
 		.row_count = b->rows,
 		.segment_count = 1
@@ -2744,7 +2791,7 @@ MUST_CHECK result_status ds41f_exl3_wide_ffn_phases(struct ds41f_builder *b,
 		b->chunk_rows <= b->tensor_layer->ring_rows;
 	b->shared_sum_fused = false;
 	/* a hybrid map's original layer: the original routed experts over the wide router's table (its tiles from
-	 * EXPERT_ORDERED_MINIMUM_ROWS rows), the sharded shapes of routed_of */
+	 * --expert_tile_rows rows), the sharded shapes of routed_of */
 	status = (phases & DS41F_FFN_EXPERTS) == 0 ? status :
 		 exl3 ? DS41F_THEN(exl3_routed_launches(b, layer, &experts,
 							true)) :

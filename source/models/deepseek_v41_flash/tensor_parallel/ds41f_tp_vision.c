@@ -2,18 +2,6 @@
 /* ds41f_tp_vision.c: the tower's tensors and the image areas of a TP split's stages (ds41f_tp_vision.h). */
 #include "ds41f_tp_vision.h"
 
-#define IMAGES_BESIDE_A_STEP \
-	3u /* the step's first row's image, the last that begins in it, and the window's unused end */
-
-uint32_t ds41f_tp_vision_session_rows(uint32_t row_capacity)
-{
-	const uint32_t beside =
-		IMAGES_BESIDE_A_STEP * DS41F_VISION_MAXIMUM_TOKENS;
-	return row_capacity < DS41F_VISION_SESSION_ROWS - beside ?
-		       row_capacity + beside :
-		       DS41F_VISION_SESSION_ROWS;
-}
-
 uint32_t
 ds41f_tp_vision_jobs(const struct ds41f_tp2_stage_description *description)
 {
@@ -58,7 +46,10 @@ result_status ds41f_tp_vision_areas(struct ds41f_tp2_stage_plan *stage)
 	vision->text_arena_bytes = next;
 	result_status status = ds41f_vision_session_arena(
 		vision, description->limits.session_capacity,
-		ds41f_tp_vision_session_rows(description->limits.row_capacity),
+		description->limits.image_rows != 0 ?
+			description->limits.image_rows :
+			ds41f_vision_session_rows_least(
+				description->limits.row_capacity),
 		next, &next);
 	if (status == STATUS_OK && description->image_encoder) {
 		status = ds41f_vision_encoder_arena(vision, next, &next);

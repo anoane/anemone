@@ -62,19 +62,33 @@ enum stamped_column {
 #define KERNEL_COUNT (FAMILY_COUNT - STAMPED_COLUMNS + STAMPED_COLUMNS * INSTANCES)
 #define RANGES_OF_A_MATRIX 2u                   /* of a trunk launch: the matrix and its output */
 
+/* The builds of a family's module: class 120 native's is in the PRO's own forms, a packed one's experts have scale
+ * codes in 4 bits. */
+enum kernel_build {
+	BUILD_PLAIN = 0,
+	BUILD_NATIVE = 1, /* added to either */
+	BUILD_PACKED = 2,
+	KERNEL_BUILDS = 4
+};
 struct kernel_family {
-    const char *kernel_file_name;
-    const char *native_file_name;               /* class 120 native: the build in the PRO's own forms */
-    const char *function_name;                  /* of a family of one kernel */
-    uint32_t argument_byte_count;
-    uint32_t stamped_column;                    /* or NOT_STAMPED */
+	const char *file_names[KERNEL_BUILDS];
+	const char *function_name; /* of a family of one kernel */
+	uint32_t argument_byte_count;
+	uint32_t stamped_column; /* or NOT_STAMPED */
 };
 
-#define EXPERT_FILES KERNEL_FILE_EXPERT_LINEAR, KERNEL_FILE_EXPERT_LINEAR_NATIVE
-#define TRUNK_FILES KERNEL_FILE_TRUNK_LINEAR, KERNEL_FILE_TRUNK_LINEAR_NATIVE
+#define EXPERT_FILES                                                   \
+	{ KERNEL_FILE_EXPERT_LINEAR, KERNEL_FILE_EXPERT_LINEAR_NATIVE, \
+	  KERNEL_FILE_EXPERT_LINEAR_PACKED,                            \
+	  KERNEL_FILE_EXPERT_LINEAR_PACKED_NATIVE }
+#define TRUNK_FILES                                                  \
+	{ KERNEL_FILE_TRUNK_LINEAR, KERNEL_FILE_TRUNK_LINEAR_NATIVE, \
+	  KERNEL_FILE_TRUNK_LINEAR, KERNEL_FILE_TRUNK_LINEAR_NATIVE }
 static const struct kernel_family kernel_families[FAMILY_COUNT] = {
-	[FAMILY_ACTIVATION_QUANTIZE] = { KERNEL_FILE_ACTIVATION_QUANTIZE,
-					 KERNEL_FILE_ACTIVATION_QUANTIZE,
+	[FAMILY_ACTIVATION_QUANTIZE] = { { KERNEL_FILE_ACTIVATION_QUANTIZE,
+					   KERNEL_FILE_ACTIVATION_QUANTIZE,
+					   KERNEL_FILE_ACTIVATION_QUANTIZE,
+					   KERNEL_FILE_ACTIVATION_QUANTIZE },
 					 KERNEL_ACTIVATION_QUANTIZE,
 					 ACTIVATION_QUANTIZE_ARGUMENT_BYTES,
 					 NOT_STAMPED },
@@ -589,11 +603,15 @@ static uint64_t wide_kernels_of(enum linear_profile_code profile,
 MUST_CHECK static result_status
 kernels_ask(const char *what, const struct backend_operations *backend,
 	    struct device_card *card, uint32_t arithmetic_class,
-	    uint64_t kernels_asked, const struct linear_kernels_record *from,
+	    enum kernel_build build, uint64_t kernels_asked,
+	    const struct linear_kernels_record *from,
 	    struct linear_kernels_record *kernels_out)
 {
-	const bool is_native = arithmetic_class ==
-			       ARITHMETIC_CLASS_SM_120_NATIVE;
+	const uint32_t file =
+		(uint32_t)build +
+		(arithmetic_class == ARITHMETIC_CLASS_SM_120_NATIVE ?
+			 BUILD_NATIVE :
+			 BUILD_PLAIN);
 	uint32_t handles[KERNEL_COUNT];
 	if (backend == NULL || backend->kernel_prepare == NULL ||
 	    card == NULL || kernels_out == NULL) {
@@ -608,23 +626,27 @@ kernels_ask(const char *what, const struct backend_operations *backend,
     }
     for (uint32_t family_index = 0; family_index < FAMILY_COUNT; family_index++) {
         const struct kernel_family *const family = &kernel_families[family_index];
-        const char *const file_name = is_native ? family->native_file_name : family->kernel_file_name;
-        for (uint32_t instance = 0; instance < instance_count_of(family_index); instance++) {
-            const uint32_t kernel_index = first_kernel_of(family_index) + instance;
-            if ((kernels_asked >> kernel_index & 1u) == 0) {
-                continue;
-            }
-            const char *const function_name = function_name_of(family_index, instance);
-            /* a backend that answers OK and gives no handle leaves this one, which every prepare function refuses */
-	    handles[kernel_index] = BACKEND_NO_KERNEL;
-	    const result_status status = backend->kernel_prepare(
-		    card, file_name, function_name, family->argument_byte_count,
-		    &handles[kernel_index]);
-	    if (status != STATUS_OK) {
-		    LOG_ERROR("%s: %s of %s is not prepared: %s", what,
-			      function_name, file_name, status_text(status));
-		    return status;
-	    }
+	const char *const file_name = family->file_names[file];
+	for (uint32_t instance = 0; instance < instance_count_of(family_index);
+	     instance++) {
+		const uint32_t kernel_index =
+			first_kernel_of(family_index) + instance;
+		if ((kernels_asked >> kernel_index & 1u) == 0) {
+			continue;
+		}
+		const char *const function_name =
+			function_name_of(family_index, instance);
+		/* a backend that answers OK and gives no handle leaves this one, which every prepare refuses */
+		handles[kernel_index] = BACKEND_NO_KERNEL;
+		const result_status status = backend->kernel_prepare(
+			card, file_name, function_name,
+			family->argument_byte_count, &handles[kernel_index]);
+		if (status != STATUS_OK) {
+			LOG_ERROR("%s: %s of %s is not prepared: %s", what,
+				  function_name, file_name,
+				  status_text(status));
+			return status;
+		}
 	}
     }
     ASSERT(first_kernel_of(FAMILY_COUNT) == KERNEL_COUNT);
@@ -637,8 +659,23 @@ result_status linear_kernels_prepare(const struct backend_operations *backend,
 				     uint32_t arithmetic_class,
 				     struct linear_kernels_record *kernels_out)
 {
-    return kernels_ask("the kernels of the linear", backend, card, arithmetic_class,
-                       (1ull << first_kernel_of(FAMILY_WIDE_FIRST)) - 1u, NULL, kernels_out);
+	return kernels_ask("the kernels of the linear", backend, card,
+			   arithmetic_class, BUILD_PLAIN,
+			   (1ull << first_kernel_of(FAMILY_WIDE_FIRST)) - 1u,
+			   NULL, kernels_out);
+}
+
+result_status linear_packed_experts_kernels_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	uint32_t arithmetic_class, struct linear_kernels_record *kernels)
+{
+	const uint64_t below =
+		(1ull << first_kernel_of(FAMILY_EXPERT_GATE_UP)) - 1u;
+	const uint64_t through =
+		(1ull << first_kernel_of(FAMILY_EXPERT_ROW_SUM + 1u)) - 1u;
+	return kernels_ask("the kernels of experts with packed scale codes",
+			   backend, card, arithmetic_class, BUILD_PACKED,
+			   through & ~below, kernels, kernels);
 }
 
 result_status linear_wide_kernels_prepare(
@@ -652,8 +689,10 @@ result_status linear_wide_kernels_prepare(
 			"the wide kernels of the linear: a profile or order not known");
 		return STATUS_INVALID_ARGUMENT;
 	}
-    return kernels_ask("the wide kernels of the linear", backend, card, arithmetic_class,
-                       wide_kernels_of(profile, order, arithmetic_class), kernels, kernels);
+	return kernels_ask("the wide kernels of the linear", backend, card,
+			   arithmetic_class, BUILD_PLAIN,
+			   wide_kernels_of(profile, order, arithmetic_class),
+			   kernels, kernels);
 }
 
 result_status linear_wide_reference_kernels_prepare(
@@ -662,8 +701,9 @@ result_status linear_wide_reference_kernels_prepare(
 {
     const uint64_t below = (1ull << first_kernel_of(FAMILY_WIDE_FIRST)) - 1u;
     const uint64_t through = (1ull << first_kernel_of(FAMILY_TRUNK_LINEAR_QUANTIZED_INTERLEAVED)) - 1u;
-    return kernels_ask("the explicit reference-wide linear kernels", backend, card, arithmetic_class,
-        through & ~below, kernels, kernels);
+    return kernels_ask("the explicit reference-wide linear kernels", backend,
+		       card, arithmetic_class, BUILD_PLAIN, through & ~below,
+		       kernels, kernels);
 }
 
 /* ---- the checks of the linear alone: each is true, or false behind the one error line of the refusal ---- */

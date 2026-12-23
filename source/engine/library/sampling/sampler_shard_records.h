@@ -49,6 +49,17 @@
  *     read this one. Top-k area of every card: [source rank 4][row 8] lists of SAMPLER_SHARD_TOP_K_LIST_BYTES (the
  *     word, 8 bytes of zeros, the keys), appended after the entry phase; its peer table, the four ranks' areas (its
  *     own too).
+ *   - The nucleus from the same lists (SAMPLER_SHARD_LISTS_NUCLEUS), top_p below 1: tau, the largest weight e_t whose
+ *     mass, its own and every larger one's, reaches the target (sampler_records.h), from one exchange instead of 33
+ *     passes with an exchange each. With top_k's lists taken they hold every candidate already: no exchange. Else a
+ *     card's list is its weights at or above a floor, (1 - top_p) SAMPLER_SHARD_NUCLEUS_FLOOR of the largest (which is
+ *     1), in any order: the list's word, its shard's whole mass (8 bytes, in the zeros' place), their count (4), the
+ *     weights (4 each). Every weight in no list is below the floor, so the listed mass at or above a listed weight is
+ *     the row's, and a listed weight whose mass reaches the target is tau: the same bits, whatever expf's order. The
+ *     33 passes where a card has more than SAMPLER_SHARD_NUCLEUS_MOST such weights, where the lists together do not
+ *     reach the target, and where top_k's keys did not fit (a call writes the lists once): on every card alike.
+ *   - SAMPLER_SHARD_LISTS_COUNTED: each card counts its rows with a nucleus by who found it (enum
+ *     sampler_shard_count) behind its own top-k area.
  */
 #ifndef SAMPLER_SHARD_RECORDS_H
 #define SAMPLER_SHARD_RECORDS_H
@@ -101,6 +112,28 @@
 	1u /* a list word's bit: its keys did not fit */
 #define SAMPLER_SHARD_TOP_K_WORD_STRIDE \
 	2u /* a list word: (u + 1) times this, plus SPILLED */
+/* sampler_shard_arguments.top_k_single's bits */
+#define SAMPLER_SHARD_LISTS_TOP_K 1u /* top_k's bound from the lists */
+#define SAMPLER_SHARD_LISTS_NUCLEUS 2u /* with the first: the nucleus' too */
+#define SAMPLER_SHARD_LISTS_COUNTED 4u /* the counts, behind the lists */
+#define SAMPLER_SHARD_NUCLEUS_MOST \
+	256u /* a list's weights at most: the four lists', one a thread */
+#define SAMPLER_SHARD_NUCLEUS_FLOOR 0.00390625f /* 2^-8 */
+#define SAMPLER_SHARD_NUCLEUS_MASS_OFFSET \
+	8u /* of a list: its shard's whole mass, behind the word */
+#define SAMPLER_SHARD_NUCLEUS_COUNT_OFFSET SAMPLER_SHARD_TOP_K_HEADER_BYTES
+#define SAMPLER_SHARD_NUCLEUS_WEIGHTS_OFFSET \
+	(SAMPLER_SHARD_NUCLEUS_COUNT_OFFSET + 4u)
+/* who found a row's nucleus: the lists, or the 33 passes because a list was full, because the lists did not reach the
+ * target, or with no lists to look in */
+enum sampler_shard_count {
+	SAMPLER_SHARD_COUNT_LISTED,
+	SAMPLER_SHARD_COUNT_FULL,
+	SAMPLER_SHARD_COUNT_SHORT,
+	SAMPLER_SHARD_COUNT_UNLISTED,
+	SAMPLER_SHARD_COUNTS
+};
+#define SAMPLER_SHARD_COUNTS_BYTES 16u /* uint32 [SAMPLER_SHARD_COUNTS] */
 #define SAMPLER_SHARD_CALLS \
 	64u /* a step's launches at most: a BATCH step's slabs, then each verifier's
                                            draft positions (a thin step: the target's, then one a position) */
@@ -163,10 +196,10 @@ struct sampler_shard_arguments {
 	uint32_t session_capacity;
 	uint32_t rank; /* below TP_GROUP_MOST_RANKS */
 	uint32_t call; /* below SAMPLER_SHARD_CALLS */
-	uint64_t top_k_offset; /* top_k_single: this card's top-k area */
+	uint64_t top_k_offset; /* top_k_single: this card's top-k area, with LISTS_COUNTED its counts behind it */
 	uint64_t top_k_peers_offset; /* top_k_single: uint64 addresses of the ranks' top-k areas */
-	uint32_t top_k_single; /* nonzero: top_k's bound in one pass (--sampler_top_k_single) */
-	uint32_t reserved_zero;
+	uint32_t top_k_single; /* SAMPLER_SHARD_LISTS_ bits: --sampler_top_k_single's one pass over the lists */
+	uint32_t top_p_off; /* nonzero: the rows take top_p as 1, every rank alike (a draft only proposes) */
 };
 RECORD_HAS(sampler_shard_arguments, SAMPLER_SHARD_ARGUMENT_BYTES);
 

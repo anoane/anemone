@@ -48,7 +48,8 @@ struct expert_fused_kernels {
 /* First user: the model's load, once for each open card (and the card test). On failure kernels_out is untouched. */
 MUST_CHECK result_status expert_fused_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t arithmetic_class, struct expert_fused_kernels *kernels_out);
+	uint32_t arithmetic_class, bool has_packed_scales,
+	struct expert_fused_kernels *kernels_out);
 
 /* One launch of expert_gate_up_quantize_<gate_up_slice_count>. */
 MUST_CHECK result_status expert_producer_prepare(

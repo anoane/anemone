@@ -294,7 +294,7 @@ MUST_CHECK result_status step_finish(struct step_driver *driver,
 				     struct step_row_result *results_out);
 
 /* The decode lane: lane, a pipelined driver of thin programs over the cards' second queues (backend_seam.h's
- * lane_open), whose areas of a step lie apart from driver's, joins driver, which then owns it: the sessions' committed
+ * queue_open), whose areas of a step lie apart from driver's, joins driver, which then owns it: the sessions' committed
  * tokens are one, step_session_set sets both and the lane ends first. From then on either takes steps of any session no
  * row of which is in flight on the other, so a thin step runs while a chunk of other sessions is on the cards; whatever
  * asks for no step in flight asks it of its own driver, and of the session on both. most_beside (1 or more): the lane's
@@ -341,13 +341,13 @@ uint32_t step_draft_positions(const struct step_driver *driver);
  *     a part of the move's block, and copies them between the threads and the cards: STATUS_BUSY_VALUE when more
  *     are to come, and steps of other sessions may go meanwhile; is_ready says whether the next advance has something
  *     to do.
- *     STATUS_OK: every byte is through. end gives the move's memory back, whatever became of it.
+ *     STATUS_OK: every byte is through. end gives the move back, whatever became of it, and waits for no thread.
  *   - A move without a byte moved in limit_ns fails as one whose function answered false. The function may then still
  *     be in a call that does not return: the move keeps its threads, its block and the context until they are back.
  *     The last of them calls context_free with the context after the end, so that may wait for a disk too, which
  *     counts as a call that does not return (without a thread the end calls it). At most STEP_MOVES_HUNG_MOST moves
  *     are kept so: a begin beyond that is STATUS_BUSY_VALUE at once, and the context the caller's still, as at every
- *     begin that fails.
+ *     begin that fails. The driver's end waits for them a fraction of a second, then leaves them their memory.
  * A NULL argument, a slot beyond the capacity, a count beyond the context or above what a saved slot holds, and a
  * step in flight at a begin or an advance are STATUS_INVALID_ARGUMENT; a card's error fails the driver as a step's
  * does. All for the submitter's thread. */
@@ -502,7 +502,8 @@ MUST_CHECK result_status step_pool_grow(struct step_driver *driver,
 					uint32_t session_slot,
 					uint32_t token_count);
 /* Drops what session_slot holds past token_count tokens and the reach ahead (0: everything). No step of the slot
- * may be in flight; the cards finish their queued work before memory goes back. OK without a pool. */
+ * may be in flight; the cards finish their queued work before memory goes back. OK without a pool; a failed driver's
+ * failure, its cards left alone. */
 MUST_CHECK result_status step_pool_trim(struct step_driver *driver,
 					uint32_t session_slot,
 					uint32_t token_count);

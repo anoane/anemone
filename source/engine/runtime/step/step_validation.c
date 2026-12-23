@@ -9,7 +9,7 @@
 #include "step_runs.h"
 
 #define NOWHERE PROGRAM_NOWHERE
-#define TAG_BYTES LINEAR_OFFSET_ALIGNMENT_BYTES
+#define TAG_BYTES EXPERT_TAG_BYTES
 /* a program's views tile its rows twice at most: by slabs, then again by halves */
 #define VIEW_TILINGS 2u
 #define CARD_AREA_BYTES                                       \
@@ -478,7 +478,8 @@ const char *step_program_problem(const struct execution_program *program,
 				STEP_RESULT_BYTES +
 					(uint64_t)LINEAR_MAXIMUM_ROWS *
 						STEP_ROW_RESULT_BYTES;
-		if (round % TAG_BYTES != 0 || round < result->result_offset ||
+		if (round % LINEAR_OFFSET_ALIGNMENT_BYTES != 0 ||
+		    round < result->result_offset ||
 		    round - result->result_offset < thin_results ||
 		    round - result->result_offset > span_most - round_bytes ||
 		    !step_range_fits(round, 1, round_bytes,

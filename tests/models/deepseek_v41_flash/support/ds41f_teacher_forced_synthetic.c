@@ -843,10 +843,9 @@ bool ds41f_test_synthetic_cards_set(struct device_card **cards,
 		   ds41f_attention_output_kernels_prepare(
 			   backend, cards[card], ARITHMETIC_CLASS_SM_80,
 			   &kernels[card].outputs) == STATUS_OK &&
-		   ds41f_expert_join_kernels_prepare(backend, cards[card],
-						     ARITHMETIC_CLASS_SM_80,
-						     &kernels[card].joins) ==
-			   STATUS_OK &&
+		   ds41f_expert_join_kernels_prepare(
+			   backend, cards[card], ARITHMETIC_CLASS_SM_80, false,
+			   &kernels[card].joins) == STATUS_OK &&
 		   backend->kernel_prepare(cards[card], KERNEL_FILE_FILL,
 					   KERNEL_FILL_WORDS, FILL_RECORD_BYTES,
 					   &kernels[card].fill) == STATUS_OK &&

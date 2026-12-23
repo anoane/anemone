@@ -47,9 +47,9 @@ struct placement_record {
  * plan, on a placement that can run them (else UNSUPPORTED); with 0 the plan is that of a model without one. */
 enum state_width_code { STATE_WIDTH_8 = 8, STATE_WIDTH_16 = 16 };
 #define PROGRAM_LIMIT_WORDS \
-	3u /* a model's own limit words: what only its programs read */
+	4u /* a model's own limit words: what only its plan and programs read */
 #define PROGRAM_LIMIT_NAMED_WORDS \
-	2u /* the first of them, which generic users still spell by name (program_limits' official fields) */
+	3u /* the first of them, which generic users still spell by name (program_limits' official fields) */
 /* The most session slots a server takes: a bound on slot index arithmetic and allocation sizes, not a serving cap
  * (the fit or --session_slots gives the count). */
 #define SERVING_SLOTS_MOST 1024u
@@ -70,6 +70,8 @@ struct program_limits {
 						    * experimental original-weight thin PP only */
 			uint32_t official_reference; /* 0: retained programs; 1: original serial M1
 						      * reference arithmetic. */
+			uint32_t image_rows; /* the rows of its images a session's window holds; 0: the model's own
+					      * (all of them on a layer split, model_encoder.h's least on a TP split) */
 			/* the rest, through the model's accessors only: the named words span model_words whole, so
 			 * the union holds no padding and the limits compare as bytes */
 			uint32_t other_model_words[PROGRAM_LIMIT_WORDS -
@@ -154,7 +156,8 @@ struct hand_off_record {
  * step runs the segments before front_segment_count and the hand-offs behind them, and no head: the units every row of
  * a prompt needs (WIDE's), whose state every later row reads. A prompt's last cone_rows rows need every unit; a row
  * before them may be a front row, since nothing the other units compute for it is read again (the first model: the
- * decoder's layers, its cone). The front ends on a run of the step driver: no run crosses it. */
+ * decoder's layers, its cone). A full step may hold such rows too behind its first, which is none: every unit runs,
+ * what the others compute for them is not read. The front ends on a run of the step driver: no run crosses it. */
 /*   BATCH (tp4_v3_b, staged with tp4_v3's host half; TP plans that ask for it): steps of 9 to row_count rows
  *         (at most 64) of several sessions: every unit over every row through slab views, then on the cards that
  *         sample, slab by slab, the head and the sampler over the slab's flagged rows; the result area is one per
@@ -196,10 +199,12 @@ struct segment_record {
 	uint32_t pause; /* 0, or SEGMENT_PAUSE_* */
 };
 
+#define EXPERT_TAG_BYTES \
+	64u /* below them an expert table's entry names a form (expert_scale_form.h) */
 /* Behind segment after_segment of card, which ends with SEGMENT_PAUSE_EXPERT_UPLOADS, the router of a layer
  * that keeps host_expert_count of its routed experts in host memory has written its job table (linear_records.h) at
  * jobs_offset, jobs_per_row jobs a row. A job names the layer's host expert i by three offsets equal to slots_offset
- * + i LINEAR_OFFSET_ALIGNMENT_BYTES (a tag); its bytes are expert_byte_count from host_expert_offsets[
+ * + i EXPERT_TAG_BYTES (a tag); its bytes are expert_byte_count from host_expert_offsets[
  * first_host_expert + i] of the host arena (loader.h), its gate, up and down matrices at matrix_offsets in them.
  * Before the next segment the step driver puts each expert a job names so into one of the card's slot_count slots
  * (slot k at slots_offset + k slot_byte_count: the same slots in every pause of the card), uploading it unless the

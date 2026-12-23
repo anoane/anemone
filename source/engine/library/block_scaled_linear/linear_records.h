@@ -169,6 +169,10 @@
 #define KERNEL_FILE_EXPERT_LINEAR_NATIVE \
 	"kernel_expert_linear_native" /* class 120 native */
 #define KERNEL_FILE_TRUNK_LINEAR_NATIVE "kernel_trunk_linear_native"
+/* the experts' kernels again, for scale codes in 4 bits (expert_scale_form.h) */
+#define KERNEL_FILE_EXPERT_LINEAR_PACKED "kernel_expert_linear_packed"
+#define KERNEL_FILE_EXPERT_LINEAR_PACKED_NATIVE \
+	"kernel_expert_linear_packed_native"
 #define KERNEL_ACTIVATION_QUANTIZE "activation_quantize_entry"
 /* draft_bf16_operands (track L): the same record; the codes and exponents as activation_quantize_entry writes them,
  * the operands the values' own bfloat16 times 2^100 (the carried form's reads unrounded, class 80) */

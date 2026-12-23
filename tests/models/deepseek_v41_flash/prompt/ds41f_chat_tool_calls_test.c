@@ -413,7 +413,7 @@ static bool answered(const struct calls_case *calls_case, uint32_t api,
 	observed->is_failed =
 		answer.messages.failed ||
 		(observed->output.count != 0 &&
-		 strstr(observed->output.bytes, CHAT_ENGINE_FAILED) != NULL);
+		 strstr(observed->output.bytes, CHAT_REQUEST_FAILED) != NULL);
 	observed->is_short = answer.output.is_short;
 	chat_answer_repairs(&answer, calls_case->is_limited, observed->repairs);
 	chat_answer_free(&answer);

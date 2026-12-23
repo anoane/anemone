@@ -108,13 +108,26 @@
 	5000000ull /* between two looks at the stream beside a request */
 #define DISK_LOOKS_MOST 2000u
 #define DISK_QUIET_LOOKS \
-	60u /* 300 ms and more without a piece: held for DISK_LIMIT_MS; the end of a hung move holds the steps 200 ms */
+	60u /* 300 ms and more without a piece: the steps were held for DISK_LIMIT_MS */
 #define DISK_PROBED_NANOSECONDS 1500000000ull /* past the first probe of a folder that did not answer */
 #define DISK_COPY_PERIOD 32u
 #define DISK_SECONDS_MOST 10.0
 #define DISK_LOAD_OPENING 2u /* a load's calls before the engine's: its head and its tokens */
 #define END_LIMIT_MS 5000u
 #define END_STEP_NANOSECONDS 500000ull
+#define END_SESSIONS TEST_SERVING_MOST_SLOTS /* unsaved at the end */
+#define END_PAYLOAD_CALLS 2u /* of one session's: its bytes and their digest */
+#define END_KEPT_MOVES \
+	2u /* that hang at once; the engine refuses the third (step.h's STEP_MOVES_HUNG_MOST) */
+#define END_STOPPED_SECONDS \
+	8.0 /* three limits and two probes take 4.8 at most, a fourth try 4 more */
+#define END_LATE_SESSIONS 2u /* whose files come after the limit */
+#define END_LATE_MOST \
+	4u /* then the disk is quick, so that a test that fails ends */
+#define END_IDLE_SECONDS 1u /* --session_idle_save_seconds */
+#define END_IDLE_LOOKS 2000u /* DISK_LOOK_NANOSECONDS each, for the last save */
+#define END_AGAIN_NANOSECONDS \
+	2500000000ull /* the limit, the first probe and the idle second pass in 1.6 s: another save would be there */
 #define STREAM_WAITS 100u /* for a stream's next tokens */
 #define STREAM_PIECES 4u /* more than the one before its prompt is read */
 #define END_RELEASED_NANOSECONDS 500000000ull /* the server's end under way */
@@ -204,6 +217,7 @@
 #define SHARING_LEAST_TOKENS 512u
 #define SHARING_ANSWER_TOKENS 24u
 #define SHARING_STEP_NANOSECONDS 200000ull
+#define LOG_CAPACITY 4096u /* of what a server writes during one exchange */
 #define SHARING_LETTERS 23u /* of the beginning, over and over */
 #define SHARING_SECOND_FROM \
 	1u /* a second beginning's first letter, after the first's: no token in common at its start */
@@ -1412,6 +1426,30 @@ static void test_reasoning_usage(void)
 	}
 }
 
+/* exchange, with what the server writes to stderr meanwhile looked through for line: the server is a thread of this
+ * process, and writes a failed request's cause before it answers. */
+static bool exchange_logs(const char *request, char *response, const char *line)
+{
+	char log[LOG_CAPACITY] = "";
+	FILE *const file = tmpfile();
+	const int saved_stderr = dup(STDERR_FILENO);
+	const bool redirected = file != NULL && saved_stderr >= 0 &&
+				dup2(fileno(file), STDERR_FILENO) >= 0;
+	(void)exchange(request, response);
+	expect(redirected && dup2(saved_stderr, STDERR_FILENO) >= 0 &&
+		       close(saved_stderr) == 0,
+	       "stderr restored");
+	if (file != NULL) {
+		const bool is_rewound = fseek(file, 0, SEEK_SET) == 0;
+		log[is_rewound ? fread(log, 1, sizeof(log) - 1u, file) : 0] =
+			'\0';
+		const int closed = fclose(file);
+		expect(is_rewound && closed == 0,
+		       "the log is read and closes");
+	}
+	return strstr(log, line) != NULL;
+}
+
 /* Answers held to a response_format, whole and streamed, over Chat and Responses: what a script says before its object
  * comes as white space, reasoning is not held to it, a script that is no JSON ends with an error of its own, and the
  * server goes on. */
@@ -1456,10 +1494,13 @@ static void test_json_answers(void)
 		"{\"messages\":[{\"role\":\"user\",\"content\":\"give\"}],\"seed\":%u,\"stream\":true,"
 		"\"response_format\":{\"type\":\"json_object\"}}",
 		(uint32_t)SCRIPT_LONG);
-	(void)exchange(chat(request, body), response);
+	const bool is_logged = exchange_logs(chat(request, body), response,
+					     ": a request failed: ");
 	expect(strstr(response, "\"code\":\"" CHAT_FORMAT_UNMET_CODE "\"") !=
 		       NULL,
 	       "a stream that is no JSON ends with the error's event");
+	expect(is_logged,
+	       "the server's log has a failed request in every build");
 	static const char *const formats[] = {
 		"{\"type\":\"json_object\"}",
 		"{\"type\":\"json_schema\",\"name\":\"n\",\"schema\":{\"type\":\"object\"}}"
@@ -3036,6 +3077,101 @@ static void test_end_beside_file(const struct text_tokenizer *tokenizer)
 	test_serving_set_function_model(false, 0);
 	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
 	session_directory_removed(directory);
+}
+
+/* Every idle save of count sessions, and time for one more */
+static void idle_saves_passed(uint32_t count)
+{
+	for (uint32_t look = 0; look < END_IDLE_LOOKS && held_calls(0) < count;
+	     look++)
+		pause_for(DISK_LOOK_NANOSECONDS);
+	pause_for(END_AGAIN_NANOSECONDS);
+}
+
+/* The server's end beside a folder that answers its probe but not every save: a file that hangs keeps no session from
+ * its save, its own included, and the third save in a row without an answer is the last. A file that is whole only
+ * after the limit saves its session: each is written once, at the end and by an idle server, also where the folder's
+ * bound has room for one alone. */
+static void test_end_unanswered(const struct text_tokenizer *tokenizer)
+{
+	static const struct {
+		uint32_t sessions;
+		enum disk_state disk;
+		uint32_t through, most; /* held_set_payload's */
+		uint64_t budget; /* of 1: the newest file alone */
+		uint32_t idle_seconds; /* 0: the end saves them */
+		uint32_t held, saved;
+	} ends[] = {
+		{ END_SESSIONS, DISK_HANGS, 0, 1u, SESSION_BUDGET, 0, 1u,
+		  END_SESSIONS },
+		{ END_SESSIONS, DISK_HANGS, END_PAYLOAD_CALLS, 0,
+		  SESSION_BUDGET, 0, END_KEPT_MOVES, 1u },
+		{ END_LATE_SESSIONS, DISK_RENAMES_LATE, 0, END_LATE_MOST, 1u, 0,
+		  END_LATE_SESSIONS, 1u },
+		{ END_LATE_SESSIONS, DISK_RENAMES_LATE, 0, END_LATE_MOST, 1u,
+		  END_IDLE_SECONDS, END_LATE_SESSIONS, 1u },
+	};
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY],
+		body[REQUEST_CAPACITY];
+	test_serving_set_engine(END_SESSIONS, 1, TEST_SERVING_ROWS, 0);
+	test_serving_set_function_model(true, DISK_COPY_PERIOD);
+	test_serving_set_file_limit(DISK_LIMIT_MS);
+	for (uint32_t at = 0; at < sizeof(ends) / sizeof(*ends); at++) {
+		char directory[] = SESSION_DIRECTORY_PATTERN;
+		struct inference_engine *engine = NULL;
+		struct server_options options = {
+			.bind_address = SERVER_DEFAULT_ADDRESS,
+			.defaults = { .format = &test_synthetic_prompt_format,
+				      .max_tokens = 1,
+				      .top_p = 1.0f,
+				      .is_seeded = true },
+			.session_directory = directory,
+			.session_directory_bytes = ends[at].budget,
+			.session_idle_save_seconds = ends[at].idle_seconds
+		};
+		context_text = "saves without an answer at the server's end";
+		expect(mkdtemp(directory) != NULL &&
+			       test_serving_open(CONTEXT, scripts, SCRIPTS,
+						 &engine) == STATUS_OK,
+		       "a directory and an engine");
+		struct running_server running = { .engine = engine,
+						  .tokenizer = tokenizer };
+		if (engine == NULL || !server_started(&running, &options))
+			return;
+		/* each of a name of its own, so that it takes a slot of its own */
+		for (uint32_t session = 0; session < ends[at].sessions;
+		     session++) {
+			const char letter = (char)('a' + session);
+			const size_t length =
+				strlen(session_body(body, letter));
+			(void)snprintf(body + length - 1u,
+				       sizeof(body) - length,
+				       ",\"prompt_cache_key\":\"%c\"}", letter);
+			(void)exchange(chat(request, body), response);
+		}
+		held_set_payload(0, ends[at].disk, ends[at].through,
+				 ends[at].most);
+		if (ends[at].idle_seconds != 0)
+			idle_saves_passed(ends[at].sessions);
+		const double began = test_seconds();
+		server_stopped(&running);
+		const double took = test_seconds() - began;
+		const uint32_t held = held_calls(0);
+		held_set(0, DISK_ANSWERS);
+		pause_for(SETTLE_NANOSECONDS);
+		test_serving_close();
+		session_directory_removed(directory);
+		(void)printf(
+			"the server's end, %u saves without an answer in time: %u files of %u sessions in %.2f s\n",
+			held, snapshots_removed, ends[at].sessions, took);
+		expect(held == ends[at].held && took < END_STOPPED_SECONDS,
+		       "a session without an answer is saved again, one written late is not");
+		expect(snapshots_removed == ends[at].saved,
+		       "every session that can be saved is");
+	}
+	test_serving_set_file_limit(0);
+	test_serving_set_function_model(false, 0);
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
 }
 
 /* A request of length letters and one token to draw, in request (LAG_REQUEST_CAPACITY + LAG_HEAD_BYTES). */
@@ -5335,6 +5471,7 @@ int main(void)
 	test_session_directory(tokenizer);
 	test_session_disk(tokenizer);
 	test_end_beside_file(tokenizer);
+	test_end_unanswered(tokenizer);
 	test_prompt_checkpoint(tokenizer);
 	test_lost_prefix(tokenizer);
 	test_exact_prefix_server(tokenizer);

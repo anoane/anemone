@@ -37,6 +37,7 @@
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/library/exl3/exl3_tc_records.h"
 #include "cli_model_folder.h"
+#include "models/model_encoder.h"
 #include "models/model_registry.h"
 #include "models/model_head_offload.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
@@ -259,6 +260,11 @@ uint32_t image_tokens =
 	IMAGE_MOST_TOKENS; /* serve: one image's most prompt tokens */
 uint32_t image_prefix =
 	IMAGE_PREFIX_AUTO; /* serve: a prompt keeps what stands before its first new image */
+uint32_t image_encoder_by_fit =
+	1; /* serve: a layer split's image encoder on the card with which the most sessions fit */
+uint32_t image_session_rows; /* serve: a session's window of its images' rows; 0: by the fit */
+uint32_t image_queue =
+	1; /* serve: a layer split's images on queues of their own, beside the steps */
 uint32_t anthropic_messages;
 uint32_t session_fork; /* experimental independent same-owner clones; qualification required */
 #define DEFAULT_SESSION_GRACE_SECONDS 30u
@@ -293,6 +299,8 @@ uint32_t prefill_lead_chunks =
 	1u; /* --prefill_lead_chunks: the lead prompt's chunks a turn (front_end_seam.h) */
 uint32_t prefill_shared_chunks =
 	PREFILL_SHARED_CHUNKS_AUTO; /* a chunk holds several prompts' rows, sized by the rows left (the same) */
+uint32_t prefill_mixed_chunks =
+	PREFILL_MIXED_CHUNKS_AUTO; /* and a full chunk front rows of the others (the same) */
 #define PREFILL_DECODE_MOST_EVERY \
 	64u /* --prefill_decode_every: the most chunk steps between decoding steps */
 uint32_t prefill_decode_every; /* with prefill_order: a decoding step after so many head chunks (scheduler.c) */
@@ -345,7 +353,9 @@ uint32_t draft_lone_fixed = 1;
 uint32_t draft_round_steps = 1;
 uint32_t batch_plan_ties; /* the BATCH step plan cuts only between drafts of unequal reach (drafts only) */
 uint32_t wide_rows; /* 0: no wide steps; else a wide program of so many rows (model_program.h) */
-uint32_t step_rows = 1;
+/* --rows: the most rows of an ordinary step, and (0: none) those of a narrower program beside it, which a step takes
+ * where it holds the step's rows: a round of --draft_positions drafts is that and 1 */
+uint32_t step_rows[STEP_ROW_PROGRAMS] = { 1 };
 uint32_t generated_token_limit; /* 0 until given: the command's default */
 /* speculative decoding (front_end_seam.h): off by default; a round verifies at most draft_positions proposals, and at
  * most --rows less 1, of the lookup drafter's n-grams of lookup_ngram_max down to lookup_ngram_min tokens */
@@ -511,8 +521,8 @@ void parse_given_words(int count, char *const *values)
 	given_words = values;
 }
 
-/* A --layout word among the user's own (parse_given_words) */
-static bool layout_given(void)
+/* cli_state.h */
+bool layout_given(void)
 {
 	bool is_given = false;
 	for (int index = 0; index < given_word_count; index++)
@@ -579,6 +589,17 @@ result_status map_layout_as_needed(const struct pack_record *map_pack,
 	return STATUS_OK;
 }
 
+/* --image_session_rows outside the windows the model's encoder plans at the widest step */
+static bool image_rows_out_of_range(void)
+{
+	if (model_encoder() == NULL)
+		return true;
+	const struct model_image_rows range =
+		model_encoder()->session_rows(effective_row_capacity());
+	return image_session_rows < range.least ||
+	       image_session_rows > range.most;
+}
+
 /* True when no refusal holds; else false, the first that holds named (each condition is evaluated: none has a side
  * effect). */
 static bool none_refused(const struct parse_refusal *refusals, size_t count)
@@ -631,7 +652,7 @@ struct engine_option_values engine_values(void)
 		.numerics_was_given = numerics_was_given,
 		.is_generating = is_generating,
 		.context_tokens = context_tokens,
-		.step_rows = step_rows,
+		.step_rows = step_rows[0],
 		.full_steps = full_steps,
 		.is_serving = is_serving,
 		.is_capturing = is_capturing,
@@ -1362,6 +1383,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  PREFILL_LEAD_MOST_CHUNKS, 1, TAKEN_BY_SERVE },
 		{ "--prefill_shared_chunks=", &prefill_shared_chunks, 0, 1, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--prefill_mixed_chunks=", &prefill_mixed_chunks, 0, 1, 1,
+		  TAKEN_BY_SERVE },
 		{ "--prefill_decode_every=", &prefill_decode_every, 0,
 		  PREFILL_DECODE_MOST_EVERY, 1, TAKEN_BY_SERVE },
 		{ "--prefill_decode_waiters=", &prefill_decode_waiters, 0, 1, 1,
@@ -1404,6 +1427,11 @@ bool parse_arguments(int argument_count, char **arguments)
 		{ "--image_tokens=", &image_tokens, IMAGE_LEAST_TOKENS,
 		  IMAGE_MOST_TOKENS, 1, TAKEN_BY_SERVE },
 		{ "--image_prefix=", &image_prefix, 0, 1, 1, TAKEN_BY_SERVE },
+		{ "--image_encoder_by_fit=", &image_encoder_by_fit, 0, 1, 1,
+		  TAKEN_BY_SERVE },
+		{ "--image_session_rows=", &image_session_rows, 0,
+		  MODEL_IMAGE_SESSION_MOST_ROWS, 1, TAKEN_BY_SERVE },
+		{ "--image_queue=", &image_queue, 0, 1, 1, TAKEN_BY_SERVE },
 		{ "--anthropic_messages=", &anthropic_messages, 0, 1, 1,
 		  TAKEN_BY_SERVE },
 		{ "--session_fork=", &session_fork, 0, 1, 1, TAKEN_BY_SERVE },
@@ -1441,8 +1469,8 @@ bool parse_arguments(int argument_count, char **arguments)
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--wide_rows=", &wide_rows, 0, STEP_WIDE_MOST_ROWS, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
-		{ "--rows=", &step_rows, 1, LINEAR_MAXIMUM_ROWS, 1,
-		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+		{ "--rows=", step_rows, 1, LINEAR_MAXIMUM_ROWS,
+		  STEP_ROW_PROGRAMS, TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 		{ "--context_tokens=", &context_tokens, 1,
 		  descriptor->context_most, 1,
 		  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
@@ -2088,7 +2116,9 @@ bool parse_arguments(int argument_count, char **arguments)
 	const struct parse_refusal step_refusals[] = {
 		{ lookup_ngram_min > lookup_ngram_max, "--lookup_ngram_min",
 		  "above --lookup_ngram_max" },
-		{ speculative != SPECULATIVE_OFF && step_rows == 1, "--rows",
+		{ step_rows[1] >= step_rows[0], "--rows",
+		  "the second count is the narrower program's: below the first" },
+		{ speculative != SPECULATIVE_OFF && step_rows[0] == 1, "--rows",
 		  "speculation needs more than one row" },
 		{ speculative >= SPECULATIVE_DEVICE && session_slots > 1u &&
 			  pipeline_steps == 1u && batch_rows[0] == 0,
@@ -2132,6 +2162,10 @@ bool parse_arguments(int argument_count, char **arguments)
 			"PP5's alone, with the reference CMP order (--cmp_order=relaxed sums by a step's rows: another "
 			"prompt would change an answer), in turns (--prefill_order=0, --prefill_prompt_chunks=1), with "
 			"the exact plan and no cap on its chunks");
+	if (prefill_mixed_chunks == 1u && prefill_shared_chunks_applied() == 0)
+		return parse_refused(
+			"--prefill_mixed_chunks",
+			"with chunks that hold several prompts' rows alone (--prefill_shared_chunks=1)");
 	/* the head offload's recipe, then the exact reference's */
 	if (!model_written_none(MODEL_WRITTEN_REFERENCE))
 		return false;
@@ -2197,7 +2231,10 @@ bool parse_arguments(int argument_count, char **arguments)
 		  "0, or from the model's trained block to --draft_block" },
 		{ speculative == SPECULATIVE_HYBRID &&
 			  hybrid_lookup_min > lookup_ngram_max,
-		  "--hybrid_lookup_min", "above --lookup_ngram_max" }
+		  "--hybrid_lookup_min", "above --lookup_ngram_max" },
+		{ image_session_rows != 0 && image_rows_out_of_range(),
+		  "--image_session_rows",
+		  "0, or from the rows a step's images can reach (3,072 beside --wide_rows) to the model's most" }
 	};
 	if (!none_refused(file_refusals,
 			  sizeof(file_refusals) / sizeof(file_refusals[0])))

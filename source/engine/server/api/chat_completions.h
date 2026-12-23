@@ -103,6 +103,8 @@
 #define CHAT_RETRY_AFTER "5" /* seconds, as the header writes them */
 #define CHAT_ENGINE_FAILED \
 	"the engine failed: this server answers no more requests"
+#define CHAT_REQUEST_FAILED \
+	"this request failed: the server's log has the cause, and the server answers further requests"
 #define CHAT_FORMAT_UNMET                                                 \
 	"the answer left its response_format or its tools too often and " \
 	"was ended: say in the prompt what it is to be"
@@ -242,6 +244,7 @@ struct chat_answer {
 				     calls_block_read; never a stop decision */
 	bool defers_stop_finish, stop_matched, has_draft_statistics;
 	bool is_format_unmet; /* it fails for its response_format, not for the engine */
+	bool is_engine_failed; /* it fails with the engine, not alone */
 	struct draft_statistics draft_command,
 		draft_total; /* usage.anemone_draft, set before finish */
 };
@@ -268,7 +271,7 @@ void chat_listing_write(struct byte_buffer *output, uint32_t route,
 			const char *model_name, const char *model_alias,
 			int64_t created_seconds, uint32_t context_token_limit);
 /* An answer: begin (a stream's head and first chunk), the bytes of each generated token (none for the end token; true
- * when a stop string ended the answer), finish with "stop" or "length", or fail (the engine failed). */
+ * when a stop string ended the answer), finish with "stop" or "length", or fail (alone, or with the engine). */
 void chat_answer_begin(struct chat_answer *answer,
 		       const struct chat_request *request,
 		       const char *model_name, const char *identifier,
@@ -279,6 +282,8 @@ bool chat_answer_token(struct chat_answer *answer, const char *bytes,
 		       uint32_t byte_count);
 void chat_answer_finish(struct chat_answer *answer, const char *finish_reason);
 void chat_answer_fail(struct chat_answer *answer);
+/* What a failed answer's error says: its format was not met, the engine failed, or this request failed alone. */
+const char *chat_answer_failure(const struct chat_answer *answer);
 /* A finished answer's repairs by its format's kinds (struct model_tool_calls' repair_names): the stray heads it gave
  * out as text and its block's; is_limited when it finished "length" at a request limit. */
 void chat_answer_repairs(const struct chat_answer *answer, bool is_limited,

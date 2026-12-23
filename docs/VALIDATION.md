@@ -1,6 +1,104 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.18-beta
+
+The v0.0.18-beta release executable, built from source `3654aee2ce9abbfb9fe93a2c725dbe441163d0df`, has SHA256:
+
+```text
+bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c
+```
+
+The whole `make check` ran on 23 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU) at the release source
+and passed (every target): 215 native host programs in each of the four builds (v0.0.17-beta's 211), 18 python test
+programs, the lints, 1,035 header compilations (1,017), cppcheck and clang-tidy (0 findings), the second model's build
+and the audit of 143 CUDA modules (135). A clean `make release` of an export of the release source gave the SHA256
+above; the published tree's code is the release source's. The server-profile parser check with the release executable: 7
+of 7.
+
+GPU evidence, checkpoint 1214, original weights on PP5 and the two published maps on TP4_FITQ. The gates of the release
+executable itself (23 December 2026):
+- **PP5's logits** (equal): golden 54 equal to v0.0.17-beta's in every bit (54 cases, 7,969 positions), and 16 long
+  prompts of 1,025 to 53,865 tokens equal in every bit, at the defaults and with `--focus=prefill`.
+- **PP5's session counts**, original weights, `--session_slots=max`, each start answered (v0.0.17-beta's release
+  executable in brackets): 12 sessions of 512K (11), 23 of 256K (17), 40 of 128K (25); with `--concurrency=multiple` 8
+  sessions of 1M (6), 16 of 512K, 30 of 256K, 50 of 128K, 68 of 64K.
+- **TP4_FITQ's logits:** on both FITQ maps every case's logits have the SHA-256 of v0.0.17-beta's executable: golden 54
+  (54 of 54 on K3, 54 of 54 on the hybrid, 7,969 positions a map); long54even (54 of 54 on K3, 54 of 54 on the hybrid,
+  6,853 positions a map); long54 (54 of 54 on K3, 54 of 54 on the hybrid, 6,751 positions a map); long54even with
+  --fitq_prefill_form=0 (54 of 54 on K3, 54 of 54 on the hybrid, 6,853 positions a map); all at 32K of context with
+  2,048-row chunks and `--rows=8,6`.
+- **TP4_FITQ's starts:** each of 6 starts held exactly the sessions and rows of the start's fit and answered one user:
+  K3 at 1M on the static pool: 2 sessions at 1,024 rows by default, 1 session at 2,048 rows with `--concurrency=single`;
+  K3 at 1M on the elastic pool: 8 sessions at 2,048 rows by default; hybrid at 1M on the static pool: 2 sessions at
+  1,024 rows by default, 1 session at 2,048 rows with `--concurrency=single`; hybrid at 1M on the elastic pool: 8
+  sessions at 2,048 rows by default (2 on thin steps (`--rows=8,6`) and 4 on BATCH from eight rows). The longer list of
+  starts, on a development executable, is below. Every other TP4_FITQ count in the release notes, but for the README's
+  rows, is the start's own fit, computed without a card.
+- **TP4_FITQ's programs in the README's rows:** one user with `--concurrency=single` ran thin steps on a program of six
+  rows beside the one of eight (`--rows=8,6`) on both maps, each T=0 text of MIA's three prompts equal to
+  v0.0.17-beta's; the default starts at 1M and 64K ran BATCH from eight rows, as in v0.0.17-beta.
+- **PP5's 1M gates**, original weights, 6 sessions of 1M with layout L4 (`--focus=decode`'s), v0.0.17-beta's release
+  executable in brackets in the same lease: ready in 54 s; a prompt of 1,046,528 tokens, first token after 221.7 (232.4)
+  s, then 108.9 (105.5) tok/s; Fraser T=0 at 512K, 10 nonces, 204.2 (202.1) tok/s in the median; one decoder beside a
+  cold 54K prompt at the default start, 61.8; 5,003 (65.0; 4,695) tok/s (the decoder; the prompt). T=0 and seeded T=1
+  texts equal v0.0.17-beta's, 8 of 8 each (4 of 4 at four streams), and so do the 1M prompt's T=0 text and Fraser's
+  fixed-nonce T=0 text.
+- **Four 1M prompts at once on PP5**, original weights, the release executable alone, without an error: prefill
+  together; then one stream's decode, the mean of the four, 4,728; 75.7 (4,505; 75.2 in v0.0.17-beta's release check, 22
+  December) tok/s.
+- **Speed:** the README's tables ran on the release executable.
+
+The evidence of the development executables, whose changes are all in the release's source:
+- **TP4_FITQ's longer list of starts**, with those that hold other counts or rows than v0.0.17-beta's, ran on a
+  development executable (SHA256 `8ff156b315466b212ec9c230d3233d378edbf40b2c7472340f10887277013324`, source `f62c4132`),
+  not on the release executable: each of 12 starts held exactly the sessions and rows of the start's fit and answered
+  its requests: K3 at 1M on the static pool: 1 session at 2,048 rows with `--session_slots=1`; K3 at 1M on the elastic
+  pool: 17 sessions at 1,024 rows with `--concurrency=single`; K3 at 512K on the elastic pool: 24 sessions at 1,024 rows
+  with `--concurrency=single`, 17 sessions at 2,048 rows by default; K3 at 512K on the static pool: 4 sessions at 1,024
+  rows with `--concurrency=multiple`, 4 sessions at 1,024 rows by default; hybrid at 1M on the elastic pool: 10 sessions
+  at 512 rows with `--focus=decode`, 16 sessions at 1,024 rows with `--concurrency=single`, 8 sessions at 2,048 rows by
+  default; hybrid at 1M on the static pool: 1 session at 2,048 rows with `--session_slots=1`; hybrid at 512K on the
+  elastic pool: 15 sessions at 2,048 rows by default; hybrid at 512K on the static pool: 4 sessions at 1,024 rows with
+  `--concurrency=multiple` (8 on thin steps (`--rows=8,6`) and 4 on BATCH from eight rows). It stands for the release:
+  between the two sources only these files differ: 3 documents, 4 tests, the version's line in 5 files,
+  `generated/engine/cli/cli_knobs.inc` (help text: the figures of `--prefill_mixed_chunks` and the version),
+  `generated/models/deepseek_v41_flash/options/ds41f_knobs.inc` (help text of `--dense_staged` and
+  `--expert_tile_rows`), `source/engine/cli/cli_run.c` (when a start that runs again prints a remark) and
+  `source/engine/runtime/scheduler/scheduler_flights.c` (a cancelled answer ends before the next prompt chunk is taken);
+  none of them decides a TP split's sessions, rows, programs or kernels, and in 12 of 12 of its starts both executables
+  set the same options.
+- **PP5's faster chunks keep the bits:** `--core_row_blocks`, `--expert_tile_rows=256` and `--dense_staged=64` against
+  v0.0.17-beta's launches on golden 54 and the 16 long prompts; the card tests on all five cards (the new launches run
+  on the CMP cards alone; the RTX PRO 6000 keeps its own).
+- **Chunks of a short and a long prompt on PP5:** the last rows of 43 prompts and 791 further rows equal in every bit,
+  43 of 43 answers equal; timed runs of 24 prompts of 2,091 tokens, of 869 tokens beside 53,864, of a lone prompt of
+  9,673 tokens and of six conversations with and without a prompt of 32,398 tokens (two runs each way, v0.0.17-beta
+  beside them), answers equal.
+- **The screened head on PP5:** the bound derived twice, independently, and held by tests on both classes of card; the
+  same tokens with and without it on 14,400 rows, for one and six streams at T=0 and T=1 and for answers held to a
+  schema (39.81 and 40.40 ms a round).
+- **The drafts' sharper draw:** 96 prompts, six streams at T=1: 2.036 accepted drafts a round (2.016); 192 of 192
+  answers equal.
+- **The image queue on PP5:** a picture of 1,006 tokens 3 s behind a prompt of 53,862 tokens, its first token after 4.0
+  s (14.0 s) before chunks were mixed and 2.1 s with them; the prompt's after 10.5 s (17.4 s).
+- **TP4_FITQ's program of six rows:** logits equal in every bit on golden 54 and the long prompts, both maps; one user
+  at 1M (`--session_slots=1`), three runs a kind.
+- **TP4_FITQ's exchanges first and one exchange for the nucleus:** the same bits and the same tokens; a cold prompt of
+  50,026 tokens on the K3 map 10.28 s (10.72 s).
+- **`--decode_lane_hold`:** one and three streams beside a prompt of 53,863 tokens with `--focus=decode`, one run each
+  way, answers equal.
+- **PP5's 4-bit scale codes:** logits equal in every bit; eight sessions of 1M filled.
+- **Session folders:** host tests with folders that send at the close, that are full and that never answer; the folder
+  of v0.0.17-beta read by the release executable.
+- **The reviews' fixes:** each with a host test that fails without it.
+- **TP4_FITQ's session counts:** the fit of 3,744 starts with `--session_slots=max` compared with v0.0.17-beta's on the
+  host; three come up with fewer sessions, or with as many and narrower prompt chunks (the notes' limits name them).
+
+Not run on a card: a card that stops answering (host tests with a stand-in), a session folder on a network share (host
+tests), `--tp_index_share=2` (host tests), the new defaults of TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX (unqualified on
+1214), and the reviews' code fixes beyond their host tests and the release executable's own runs above.
+
 ## v0.0.17-beta
 
 The v0.0.17-beta release executable, built from source `e9852cb319f06db08334c790e894b9f02dab4b25`, has SHA256:

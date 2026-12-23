@@ -93,15 +93,15 @@ enum ds41f_router_place {
 				       up = offsets[ROUTER_UP];                \
 			const uint64_t down = offsets[ROUTER_DOWN];            \
 			LINEAR_DEVICE_CHECK(                                   \
-				(gate | up |                                   \
-				 down) % LINEAR_OFFSET_ALIGNMENT_BYTES ==      \
-					0 &&                                   \
-				gate >= arguments.weights_offset &&            \
-				gate <= arguments.gate_up_last_offset &&       \
-				up >= arguments.weights_offset &&              \
-				up <= arguments.gate_up_last_offset &&         \
-				down >= arguments.weights_offset &&            \
-				down <= arguments.down_last_offset);           \
+				linear_entry_is_held(                          \
+					gate, arguments.weights_offset,        \
+					arguments.gate_up_last_offset) &&      \
+				linear_entry_is_held(                          \
+					up, arguments.weights_offset,          \
+					arguments.gate_up_last_offset) &&      \
+				linear_entry_is_held(                          \
+					down, arguments.weights_offset,        \
+					arguments.down_last_offset));          \
 			jobs[job].gate_offset = gate;                          \
 			jobs[job].up_offset = up;                              \
 			jobs[job].down_offset = down;                          \

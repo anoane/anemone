@@ -50,6 +50,7 @@
 
 #include "cli_state.h"
 #include "models/model_tensor.h"
+#include "models/model_encoder.h"
 #include "models/model_head_offload.h"
 
 /* Explicit token input is a complete JSON uint32 array, with one context slot
@@ -98,7 +99,7 @@ MUST_CHECK result_status prompt_token_ids_parse(const char *text,
  * this capacity; ordinary plans retain their original capacity. */
 uint32_t effective_row_capacity(void)
 {
-	uint32_t rows = wide_rows > step_rows ? wide_rows : step_rows;
+	uint32_t rows = wide_rows > step_rows[0] ? wide_rows : step_rows[0];
 	for (uint32_t index = 0; index < PROGRAM_BATCH_COSTS; index++)
 		rows = batch_rows[index] > rows ? batch_rows[index] : rows;
 	return speculative >= SPECULATIVE_DEVICE && draft_block > rows ?
@@ -118,7 +119,8 @@ struct program_limits options_limits(void)
 		.linear_order = (enum linear_order_code)linear_order,
 		.cmp_order = cmp_order,
 		.draft_positions =
-			speculative >= SPECULATIVE_DEVICE ? draft_block : 0
+			speculative >= SPECULATIVE_DEVICE ? draft_block : 0,
+		.image_rows = image_session_rows
 	};
 	model_options()->limits_words(&limits); /* its words */
 	return limits;
@@ -185,6 +187,7 @@ tensor_plan_tried(const struct program_limits *limits, uint64_t kept_free_bytes,
 		.elastic_sessions = elastic,
 		.without_images = without_images,
 		.step_graphs = step_graphs != 0,
+		.second_thin = step_rows[1] != 0,
 		.elastic_floor_tokens =
 			elastic ? step_pool_first_reach(
 					  session_pool_ahead,
@@ -287,6 +290,27 @@ int64_t batch_oracle_best(const int64_t held[ORACLES], uint32_t thin_most,
 	return best;
 }
 
+/* kind, an oracle of sessions sessions, or the fallback knobs' at the wide rows where that is the set's at its own rows
+ * and the fallback's holds as many: a prompt's steps are then as wide as thin steps' */
+static uint32_t oracle_widened(const int64_t held[ORACLES], uint32_t kind,
+			       int64_t sessions)
+{
+	return kind == ORACLE_SET && held[ORACLE_FALLBACK_WIDE] >= sessions ?
+		       ORACLE_FALLBACK_WIDE :
+		       kind;
+}
+
+/* cli_state.h */
+uint32_t batch_oracle_most(const int64_t held[ORACLES], uint32_t floor,
+			   uint32_t batch_most)
+{
+	uint32_t kind = ORACLES;
+	const int64_t most = batch_oracle_best(held, floor, &kind);
+	const uint32_t taken = batch_oracle_taken(held, (uint32_t)most);
+	return most < (int64_t)batch_most ? oracle_widened(held, taken, most) :
+					    taken;
+}
+
 /* The model's own BATCH, which runs exactly STEP_BATCH_MAXIMUM_SESSIONS sessions (its programs'). */
 static bool batch_count_fixed(void)
 {
@@ -299,6 +323,65 @@ static uint32_t slots_asked_most(void)
 {
 	return batch_serving() ? STEP_BATCH_MAXIMUM_SESSIONS :
 				 SERVING_SLOTS_MOST;
+}
+
+/* What a layer split's serve may choose for its images, by the options and limits' step rows (images_placed). False
+ * where it chooses nothing: another command, a model without an encoder, a TP split, whose own plan chooses. */
+static bool image_choices_made(const struct session_fit_cards *fit_cards,
+			       const struct program_limits *limits,
+			       struct image_choices *choices_out)
+{
+	const struct model_encoder_operations *const encoder = model_encoder();
+	uint32_t stated = 0;
+	if (!is_serving || encoder == NULL || tensor_placement_selected())
+		return false;
+	const struct model_image_rows range =
+		encoder->session_rows(limits->row_capacity);
+	const bool is_fixed = image_session_rows != 0;
+	*choices_out = (struct image_choices){
+		.rows_least = is_fixed ? image_session_rows : range.least,
+		.rows_most = is_fixed ? image_session_rows : range.most,
+		.rows_granule = range.granule
+	};
+	if (image_encoder_by_fit != 0 && !layout_given() &&
+	    fit_cards->layout_text != NULL &&
+	    placement_vision_card(fit_cards->layout_text, &stated) &&
+	    stated < fit_cards->card_count)
+		for (uint32_t card = 0; card < fit_cards->card_count; card++)
+			choices_out->card_mask |=
+				descriptions[card].arithmetic_class ==
+						descriptions[stated]
+							.arithmetic_class ?
+					1u << card :
+					0u;
+	return true;
+}
+
+/* slots_fit, and where the cards hold too few with a layer split's images as they are placed, with the images at
+ * their least: the smallest windows, the encoder on each card it may go to */
+MUST_CHECK static result_status
+slots_fit_with_images(const struct slot_fit *fit,
+		      const struct program_limits *limits)
+{
+	static char text[PLACEMENT_MOST_TEXT_BYTES + 1u];
+	struct image_choices choices;
+	const result_status status = slots_fit(fit, limits);
+	if (status != STATUS_OUT_OF_MEMORY ||
+	    !image_choices_made(fit->cards, limits, &choices))
+		return status;
+	struct program_limits trial = *limits;
+	struct session_fit_cards moved = *fit->cards;
+	trial.image_rows = choices.rows_least;
+	if (session_fit(&moved, &trial) == STATUS_OK)
+		return STATUS_OK;
+	moved.layout_text = text;
+	for (uint32_t card = 0; card < moved.card_count; card++)
+		if ((choices.card_mask >> card & 1u) != 0 &&
+		    placement_vision_moved(fit->cards->layout_text, card, text,
+					   sizeof(text)) &&
+		    session_fit(&moved, &trial) == STATUS_OK)
+			return STATUS_OK;
+	return status;
 }
 
 /* The most sessions of limits' context that fit, 1 to SERVING_SLOTS_MOST by bisection (the arena grows with the count;
@@ -318,6 +401,20 @@ uint32_t slots_most(const struct slot_fit *fit,
 		*refusal_out = status == STATUS_OUT_OF_MEMORY ? STATUS_OK :
 								status;
 		return status == STATUS_OK ? STEP_BATCH_MAXIMUM_SESSIONS : 0u;
+	}
+	/* a layer split's images go where --session_slots=max puts them; where not one session fits so, below */
+	static char text[PLACEMENT_MOST_TEXT_BYTES + 1u];
+	struct image_choices choices;
+	const uint32_t with_images =
+		image_choices_made(fit->cards, limits, &choices) ?
+			session_fit_images(fit->cards, limits,
+					   slots_asked_most(), &choices, text,
+					   sizeof(text))
+				.sessions :
+			0u;
+	if (with_images != 0) {
+		*refusal_out = STATUS_OK;
+		return with_images;
 	}
 	/* one session first: a refusal other than memory there is the placement's own, which no count changes */
 	uint32_t fits = 0, refused = slots_asked_most() + 1u;
@@ -340,12 +437,10 @@ uint32_t slots_most(const struct slot_fit *fit,
 	return fits;
 }
 
-/* The longest context, in the run's model's context granules up to limits' (TP: from its candidate context), at which
- * limits' sessions fit, by bisection (a trial context's refusal is taken as not fitting): 0 when none does, with
- * *refusal_out as slots_most's. */
-static uint32_t context_most(const struct slot_fit *fit,
-			     const struct program_limits *limits,
-			     result_status *refusal_out)
+/* cli_state.h */
+uint32_t slots_context_most(const struct slot_fit *fit,
+			    const struct program_limits *limits,
+			    result_status *refusal_out)
 {
 	struct program_limits trial = *limits;
 	const struct model_descriptor *const descriptor = model_descriptor();
@@ -361,7 +456,7 @@ static uint32_t context_most(const struct slot_fit *fit,
 		const uint32_t middle =
 			fits + (refused - fits) / FIT_BISECTION_PARTS;
 		trial.context_token_limit = middle * granule;
-		status = slots_fit(fit, &trial);
+		status = slots_fit_with_images(fit, &trial);
 		if (status == STATUS_OK)
 			fits = middle;
 		else
@@ -434,6 +529,34 @@ void batch_menu_trim(uint32_t sessions)
 	(void)memcpy(batch_verifiers, walks, sizeof(walks));
 	if (batch_step_us[0] != 0 && batch_step_us[1] != 0)
 		(void)memcpy(batch_step_us, prices, sizeof(prices));
+}
+
+/* cli_state.h */
+void images_placed(const struct session_fit_cards *fit_cards,
+		   struct program_limits *limits)
+{
+	static char text[PLACEMENT_MOST_TEXT_BYTES + 1u];
+	struct image_choices choices;
+	if (!image_choices_made(fit_cards, limits, &choices))
+		return;
+	const struct image_fit fit =
+		session_fit_images(fit_cards, limits,
+				   session_slots_max ? SERVING_SLOTS_MOST :
+						       limits->session_capacity,
+				   &choices, text, sizeof(text));
+	if (fit.sessions == fit.stated_sessions)
+		return;
+	layout_text = fit.card != fit.stated_card ? text : layout_text;
+	limits->image_rows = fit.rows;
+	(void)printf("images: %" PRIu32 " session(s) of %" PRIu32
+		     " tokens fit with the encoder on card %" PRIu32
+		     " and %" PRIu32 " image rows a session; %" PRIu32
+		     " with it on card %" PRIu32 " and %" PRIu32
+		     " rows (--image_encoder_by_fit=0 "
+		     "--image_session_rows=%" PRIu32 ")\n",
+		     fit.sessions, limits->context_token_limit, fit.card,
+		     fit.rows, fit.stated_sessions, fit.stated_card,
+		     choices.rows_most, choices.rows_most);
 }
 
 /* cli_state.h */
@@ -718,9 +841,9 @@ static bool given_words_stand(int count, char *const *values)
 
 /* One trial of the ladder (fit_rung_held): candidate's words (one per line) set where the command (count words of
  * values) does not give their keys and its words stand beside them, a trial plan of limits at sessions made, the values
- * restored; true where it holds them (most_out non-NULL: its most, at least sessions, in *most_out). kept: the words
- * set, the exact recipe's --wide_rows left out (the width its outputs were recorded at stays); a candidate of no other
- * word holds none. */
+ * restored; true where it holds them, a layer split's images where they then go and as small as they may be (most_out
+ * non-NULL: its most, at least sessions, in *most_out). kept: the words set, the exact recipe's --wide_rows left out
+ * (the width its outputs were recorded at stays); a candidate of no other word holds none. */
 static bool fit_rung_trial(const char *candidate, const struct slot_fit *fit,
 			   const struct program_limits *limits, int count,
 			   char *const *values, uint32_t sessions,
@@ -775,10 +898,11 @@ static bool fit_rung_trial(const char *candidate, const struct slot_fit *fit,
 	const uint32_t most = usable && words != 0u && most_out != NULL ?
 				      slots_most(fit, &trial, &refusal) :
 				      0u;
-	const bool held = usable && words != 0u &&
-			  (most_out != NULL ?
-				   most >= sessions :
-				   slots_fit(fit, &trial) == STATUS_OK);
+	const bool held =
+		usable && words != 0u &&
+		(most_out != NULL ?
+			 most >= sessions :
+			 slots_fit_with_images(fit, &trial) == STATUS_OK);
 	prefill_tail_rows = run_tail_rows;
 	while (words != 0u) {
 		words--;
@@ -917,6 +1041,20 @@ const char *fit_rung_held(const struct program_limits *limits,
 	return best != 0u ? held_words : NULL;
 }
 
+/* Whether the run's settings have the split's rung_over_word (model_options.h), whoever set it, and are not the first
+ * rung's, which mends what the word costs */
+static bool rung_over_running(void)
+{
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	return split->rung_over_word != NULL &&
+	       fit_rung_running(split->rung_over_word) &&
+	       !fit_rung_running(split->fit_rungs[0]);
+}
+
+#define FOCUSED_RUNG_ENOUGH \
+	4u /* fit_rungs_enough: with a focus the first rung keeps its wider chunks from these sessions on */
+
 /* cli_state.h */
 uint32_t fit_rungs_enough(const struct axis_arguments_record *arguments,
 			  const struct program_limits *limits,
@@ -929,11 +1067,19 @@ uint32_t fit_rungs_enough(const struct axis_arguments_record *arguments,
 	const char *const focus = arguments->selected[AXIS_FOCUS_VALUE];
 	const struct axis_choice *const batch = arguments->batch_auto;
 	uint32_t kind = ORACLES;
+	const int64_t together =
+		batch == NULL ?
+			FOCUSED_RUNG_ENOUGH - 1u :
+			batch_oracle_best(batch_held, FOCUSED_RUNG_ENOUGH - 1u,
+					  &kind);
 	const bool focused = focus != NULL && strcmp(focus, "balanced") != 0,
 		   batch_full = batch != NULL &&
-				batch_oracle_best(batch_held, 0u, &kind) >=
-					(int64_t)batch->serve_slots_most;
-	return focused || batch_full ? 1u : served < asked ? served : asked;
+				together >= (int64_t)batch->serve_slots_most;
+	if (batch_full && !rung_over_running())
+		return 1u;
+	return focused || batch_full ? (uint32_t)together + 1u :
+	       served < asked	     ? served :
+				       asked;
 }
 
 /* cli_state.h */
@@ -988,9 +1134,9 @@ const char *fit_rung_for(result_status planned, uint32_t fitted,
 					     limits->session_capacity,
 		batch && session_slots_max && short_of_count ? 1u : 0u
 	};
-	/* thin steps at max: the most the rung holds (its rerun's max, at most the split's served sessions), which
-	 * concurrency=balanced weighs against BATCH's (batch_oracle_over_rung); BATCH's where its rungs are weighed */
-	const bool takes_most = session_slots_max && (!batch || enough > 1u);
+	/* at max the most the rung holds (its rerun's max, at most the split's served sessions), which
+	 * concurrency=balanced weighs against BATCH's (batch_oracle_over_rung) */
+	const bool takes_most = session_slots_max;
 	uint32_t most = 0;
 	for (size_t index = 0;
 	     index < sizeof(wanted) / sizeof(wanted[0]) && wanted[index] != 0u;
@@ -1011,15 +1157,131 @@ const char *fit_rung_for(result_status planned, uint32_t fitted,
 	return NULL;
 }
 
+#define RUNG_OVER_BATCH_PARTS \
+	3u /* least_over_batch: 3 sessions that step one at a time to 2 of a full BATCH's */
+#define FULL_BATCH_PARTS 2u
+
+/* The least sessions, stepped one at a time, that weigh more than a full BATCH's, which step together */
+static uint32_t least_over_batch(uint32_t batch_most)
+{
+	return (batch_most * RUNG_OVER_BATCH_PARTS + FULL_BATCH_PARTS - 1u) /
+	       FULL_BATCH_PARTS;
+}
+
 /* cli_state.h */
-uint32_t rung_to_beat(uint32_t thin, bool batch_next, int64_t batch_sessions,
-		      bool is_weighed)
+const char *fit_spare_for(const struct slot_fit *fit, uint32_t fitted,
+			  const struct program_limits *limits,
+			  const struct axis_arguments_record *axis_arguments,
+			  uint32_t *sessions_out)
+{
+	static char spared_words[FIT_RUNG_BYTES];
+	const char *const spare =
+		axis_arguments == NULL ?
+			NULL :
+			fit_spare_open(
+				&model_options()->splits[execution_placement],
+				axis_arguments->explicit_count,
+				axis_arguments->explicit_values);
+	const uint32_t wanted = session_slots_max ? fitted + 1u :
+						    limits->session_capacity;
+	uint32_t most = 0;
+	const bool held =
+		spare != NULL &&
+		fit_rung_trial(spare, fit, limits,
+			       axis_arguments->explicit_count,
+			       axis_arguments->explicit_values, wanted,
+			       session_slots_max ? &most : NULL, spared_words);
+	*sessions_out = !held ? 0u : session_slots_max ? most : wanted;
+	return held ? spared_words : NULL;
+}
+
+/* cli_state.h */
+void fit_spare_dropped(const struct axis_arguments_record *axis_arguments)
+{
+	const char *const spare =
+		axis_arguments == NULL ?
+			NULL :
+			fit_spare_open(
+				&model_options()->splits[execution_placement],
+				axis_arguments->explicit_count,
+				axis_arguments->explicit_values);
+	if (spare == NULL)
+		return;
+	const char *const value = strchr(spare, '=') + 1;
+	*fit_rung_numbers(spare, (size_t)(value - spare)) =
+		(uint32_t)strtoul(value, NULL, DECIMAL_BASE);
+}
+
+/* cli_state.h */
+uint32_t rung_least_over_batch(uint32_t batch_most)
+{
+	return session_pool != 0 && session_slots_max && !rung_over_running() ?
+		       least_over_batch(batch_most) :
+		       0u;
+}
+
+/* Whether the command itself gives --wide_rows or one of the split's fit_memory_keys, or keeps no step graphs: its
+ * plan's memory is then its own */
+static bool fit_word_given(const struct axis_arguments_record *arguments)
+{
+	static const char *const none[] = { NULL };
+	const char *const *const keys =
+		model_options()->splits[execution_placement].fit_memory_keys;
+	bool given = step_graphs == 0u;
+	for (int index = ARGUMENTS_BEFORE_THE_OPTIONS;
+	     !given && index < arguments->explicit_count; index++) {
+		const char *const word = arguments->explicit_values[index];
+		given = strncmp(word, "--wide_rows=", strlen("--wide_rows=")) ==
+			0;
+		for (const char *const *key = keys != NULL ? keys : none;
+		     !given && *key != NULL; key++)
+			given = strncmp(word, *key, strlen(*key)) == 0;
+	}
+	return given;
+}
+
+/* cli_state.h */
+uint32_t thin_most_for_batch(const struct axis_arguments_record *arguments,
+			     uint32_t context_most)
+{
+	const uint32_t batch_most = arguments->batch_auto->serve_slots_most,
+		       kept_from = model_options()
+					   ->splits[execution_placement]
+					   .batch_kept_context;
+	if (!session_slots_max)
+		return batch_most;
+	if (session_pool != 0)
+		return UINT32_MAX;
+	return kept_from != 0u && context_most >= kept_from &&
+			       !fit_word_given(arguments) ?
+		       least_over_batch(batch_most) - 1u :
+		       batch_most;
+}
+
+/* cli_state.h */
+uint32_t rung_to_beat(uint32_t thin, uint32_t batch_kind,
+		      int64_t batch_sessions, uint32_t batch_most,
+		      uint32_t rung_least, bool is_weighed)
 {
 	if (!is_weighed)
 		return UINT32_MAX;
-	return batch_next && batch_sessions > (int64_t)thin ?
-		       (uint32_t)batch_sessions :
-		       thin;
+	const int64_t batch = batch_kind == ORACLES ? 0 :
+			      rung_least != 0u && batch_sessions >=
+							  (int64_t)batch_most ?
+						      (int64_t)rung_least - 1 :
+			      batch_kind == ORACLE_WIDE ? batch_sessions :
+							  batch_sessions - 1;
+	return batch > (int64_t)thin ? (uint32_t)batch : thin;
+}
+
+/* cli_state.h */
+bool rung_weighed(uint32_t context_most)
+{
+	const struct model_split_support *const split =
+		&model_options()->splits[execution_placement];
+	return rung_over_running() ||
+	       (split->rung_over_context != 0u &&
+		context_most >= split->rung_over_context);
 }
 
 /* cli_state.h */
@@ -1039,9 +1301,8 @@ const char *fit_rung_over(uint32_t route_sessions,
 	if (axis_arguments == NULL || route_sessions == UINT32_MAX ||
 	    rungs == NULL || rungs[0] == NULL ||
 	    axis_arguments->batch_floor != 0u ||
-	    /* the first rung that holds one is the ladder's: a BATCH serve holds one, and the first rung's settings are
-	     * its choice */
-	    (enough == 1u && (batch_serving() || fit_rung_running(rungs[0]))))
+	    /* the first rung that holds enough is the ladder's: the run's settings are it already */
+	    (route_sessions >= enough && fit_rung_running(rungs[0])))
 		return NULL;
 	uint32_t most = 0;
 	const char *const rung = fit_rung_held(limits, kept_free_bytes,
@@ -1060,18 +1321,29 @@ const char *fit_rung_over(uint32_t route_sessions,
 /* cli_state.h */
 uint32_t batch_oracle_over_rung(const int64_t held[ORACLES],
 				uint32_t rung_sessions, uint32_t batch_most,
-				bool most_sessions)
+				uint32_t rung_least, bool most_sessions)
 {
+	/* a rung short of rung_least weighs as less than a full BATCH */
+	const uint32_t weighed = rung_sessions >= batch_most &&
+						 rung_sessions < rung_least ?
+					 batch_most - 1u :
+					 rung_sessions;
 	/* more sessions than the rung's: at as many, its thin steps' wider prompt steps stay (hybrid 1214, 512K, 2
-	 * sessions each: BATCH's 2 streams +24.6 %, a 50K prompt's first token 13.2 -> 15.1 s; 21 Dec 2026) */
-	const uint32_t floor = rung_sessions >= AXIS_BATCH_AUTO_LEAST_SESSIONS ?
-				       rung_sessions + 1u :
-				       AXIS_BATCH_AUTO_LEAST_SESSIONS;
+	 * sessions each: BATCH's 2 streams +24.6 %, a 50K prompt's first token 13.2 -> 15.1 s; 21 Dec 2026), but not
+	 * over a BATCH that holds as many at the wide rows */
+	const bool wide_tie = most_sessions && weighed == rung_sessions &&
+			      held[ORACLE_WIDE] == (int64_t)weighed;
+	const uint32_t floor = weighed < AXIS_BATCH_AUTO_LEAST_SESSIONS ?
+				       AXIS_BATCH_AUTO_LEAST_SESSIONS :
+			       wide_tie ? weighed :
+					  weighed + 1u;
 	uint32_t best_kind = ORACLES;
 	(void)batch_oracle_best(held, floor - 1u, &best_kind);
 	if (floor > batch_most || best_kind == ORACLES)
 		return ORACLES;
-	return most_sessions ? best_kind : batch_oracle_taken(held, floor);
+	if (!most_sessions)
+		return batch_oracle_taken(held, floor);
+	return oracle_widened(held, best_kind, held[best_kind]);
 }
 
 #define WIDE_ROWS_NARROWER \
@@ -1130,7 +1402,8 @@ bool sessions_refused(const struct slot_fit *fit,
 		batch_count_fixed(); /* original BATCH runs its count only */
 	const uint32_t most = batch ? 0u :
 				      slots_most(fit, limits, &most_refusal);
-	const uint32_t context = context_most(fit, limits, &context_refusal);
+	const uint32_t context =
+		slots_context_most(fit, limits, &context_refusal);
 	(void)fprintf(stderr,
 		      "session slots: %" PRIu32 " sessions of %" PRIu32
 		      " tokens do not fit the cards",

@@ -407,8 +407,9 @@ extern "C" __global__ void __launch_bounds__(DS41F_DRAFT_HEAD_THREADS, 1)
 		(unsigned long long)(uint32_t)row.position
 			<< SAMPLER_POSITION_SHIFT,
 		session.temperature > 0.0f ?
-			1.0f / fmaxf(session.temperature,
-				     SAMPLER_TEMPERATURE_FLOOR) :
+			arguments.race_weight /
+				fmaxf(session.temperature,
+				      SAMPLER_TEMPERATURE_FLOOR) :
 			0.0f
 	};
 	const uint32_t first_tile =

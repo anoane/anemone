@@ -4,7 +4,8 @@
  * serves. Hand-computed placements, every refusal with its status, and a property loop that compares the engine
  * with the rule of placement.h written the long way, over random plans and budgets drawn from a fixed seed. Then
  * placement_from_layout_text on a pack laid out as a model's: hand-computed placements, to the byte of a
- * budget and a byte short, and every refusal of placement.h with its status and its one error line.
+ * budget and a byte short, and every refusal of placement.h with its status and its one error line; then the card a
+ * layout text gives "vision", and the text with another.
  *
  * While the error line of a refused placement is read back, descriptor 2 is a temporary file whose name the test
  * prints first. The test removes it at its end, so the file is still there, with any sanitizer report, only when
@@ -1012,6 +1013,48 @@ static void test_layout_text(void)
     close_pack(&opened);
 }
 
+/* "vision" in a layout text: its card, and the text with another */
+struct vision_text {
+	const char *text, *moved; /* with vision on card 12; NULL: none */
+	uint32_t card;
+};
+#define MOVED_VISION_CARD 12u /* of the texts below */
+static const struct vision_text vision_texts[] = {
+	{ "vision: card 0", "vision: card 12", 0 },
+	{ "vision: card 3; head: card 1", "vision: card 12; head: card 1", 3 },
+	{ "head: card 1; vision: card 10; layers 0..2: card 0",
+	  "head: card 1; vision: card 12; layers 0..2: card 0", 10 },
+	{ "head: card 1; layers 0..2: card 0", NULL, 0 },
+	{ "", NULL, 0 },
+};
+static void test_vision_card(void)
+{
+	for (size_t index = 0;
+	     index < sizeof(vision_texts) / sizeof(vision_texts[0]); index++) {
+		const char *const own = vision_texts[index].text;
+		const char *const wanted = vision_texts[index].moved;
+		char moved[TEXT_CAPACITY];
+		uint32_t stated = UNTOUCHED_OUTPUT_VALUE;
+		expect(placement_vision_card(own, &stated) ==
+				       (wanted != NULL) &&
+			       (wanted == NULL ||
+				stated == vision_texts[index].card),
+		       own, "the card the text gives vision");
+		expect(placement_vision_moved(own, MOVED_VISION_CARD, moved,
+					      sizeof(moved)) ==
+				       (wanted != NULL) &&
+			       (wanted == NULL || strcmp(moved, wanted) == 0),
+		       own, "the text with vision on card 12");
+		expect(wanted == NULL ||
+			       (placement_vision_moved(own, MOVED_VISION_CARD,
+						       moved,
+						       strlen(wanted) + 1u) &&
+				!placement_vision_moved(own, MOVED_VISION_CARD,
+							moved, strlen(wanted))),
+		       own, "a text that does not fit its bytes is refused");
+	}
+}
+
 int main(void)
 {
     (void)alarm(TEST_TIME_LIMIT_SECONDS);
@@ -1026,6 +1069,7 @@ int main(void)
     test_refusals();
     test_random_plans();
     test_layout_text();
+    test_vision_card();
 
     expect(close(capture_descriptor) == 0 && unlink(capture_path) == 0 && close(error_stream_descriptor) == 0,
            "the end of the test", "the temporary file is removed");

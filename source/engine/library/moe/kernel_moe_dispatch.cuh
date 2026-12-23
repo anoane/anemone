@@ -290,13 +290,12 @@ router_wide_place(struct router_wide_arguments arguments, unsigned char *arena)
 		(struct wide_expert_tile *)(arena + arguments.tiles_offset);
 	LINEAR_DEVICE_CHECK(
 		tiles == 0 ||
-		((gate | up | down) % LINEAR_OFFSET_ALIGNMENT_BYTES == 0 &&
-		 gate >= arguments.weights_offset &&
-		 gate <= arguments.gate_up_last_offset &&
-		 up >= arguments.weights_offset &&
-		 up <= arguments.gate_up_last_offset &&
-		 down >= arguments.weights_offset &&
-		 down <= arguments.down_last_offset &&
+		(linear_entry_is_held(gate, arguments.weights_offset,
+				      arguments.gate_up_last_offset) &&
+		 linear_entry_is_held(up, arguments.weights_offset,
+				      arguments.gate_up_last_offset) &&
+		 linear_entry_is_held(down, arguments.weights_offset,
+				      arguments.down_last_offset) &&
 		 first_tile + tiles <= tile_count));
 	((struct wide_run *)(arena + arguments.runs_offset))[expert] = run;
 	for (uint32_t tile = 0, taken = 0; tile < tiles;
@@ -434,13 +433,12 @@ router_wide_small(struct router_wide_arguments arguments, unsigned char *arena)
 		(struct wide_expert_tile *)(arena + arguments.tiles_offset);
 	LINEAR_DEVICE_CHECK(
 		tiles == 0 ||
-		((gate | up | down) % LINEAR_OFFSET_ALIGNMENT_BYTES == 0 &&
-		 gate >= arguments.weights_offset &&
-		 gate <= arguments.gate_up_last_offset &&
-		 up >= arguments.weights_offset &&
-		 up <= arguments.gate_up_last_offset &&
-		 down >= arguments.weights_offset &&
-		 down <= arguments.down_last_offset &&
+		(linear_entry_is_held(gate, arguments.weights_offset,
+				      arguments.gate_up_last_offset) &&
+		 linear_entry_is_held(up, arguments.weights_offset,
+				      arguments.gate_up_last_offset) &&
+		 linear_entry_is_held(down, arguments.weights_offset,
+				      arguments.down_last_offset) &&
 		 first_tile + tiles <= tile_count));
 	((struct wide_run *)(arena + arguments.runs_offset))[expert] = run;
 	for (uint32_t tile = 0, taken = 0; tile < tiles;

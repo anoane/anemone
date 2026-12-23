@@ -72,22 +72,49 @@ static const char *const tp4_fitq_batch_fit_rungs[] = {
 	"--tp_draft_layers=0\n--tp_replicated_embedding=0", NULL
 };
 
+/* their rerun line's price: every program's step takes a few per cent longer than with the draft on every card */
+#define TP4_FITQ_BATCH_NOTE \
+	"; the draft layers then run on one card, so a step takes a little longer"
+
 /* an axis set's decode lane (its queue and areas, 72 to 100 MiB a card; the same outputs) costs no session, no count
  * and no context: the hybrid map of 1214 holds two sessions of 1M on the rotation rung, and with the lane none (21 Dec
  * 2026); one session has nothing to run beside it */
 #define TP4_FITQ_SPARE_WORD "--decode_lane=0"
+/* the screened head's 84 MiB on the PRO (knob_defaults sets it): no default costs a session */
+#define PP5_SPARE_WORD "--head_screen=0"
 
 /* --session_slots=max from 512K on: the most sessions, the settings', the ladder's or BATCH's. On the elastic pool the
  * ladder's is the rung of the most (cli_fit.c fit_rungs_enough), so that a card with more free memory serves no
- * fewer: at 1M with concurrency=single 15 (K3 map of 1214) and 14 (hybrid) at 1,024 rows, where the first rung alone
- * held 7 and 6 at 2,048 rows, and 1 with about 1.4 GiB less a card, below which the second held 9.
- * concurrency=balanced keeps BATCH's eight together there, and at 512K the first rung's 13 and 12. The static pool
- * keeps the first rung that holds one (its 2,048 rows over one session more) and may so serve one fewer on a card
- * with more memory: 512K with concurrency=single, 2 sessions at 1,024 rows below the first rung's 1 (host fit over
- * free memory, both maps, 22 Dec 2026). At 256K and below the settings hold sessions and their route stays: BATCH's
- * eight together over the rung's 13 to 18, and with concurrency=single one session at full speed over the rung's 4 or
- * 5 (one stream on the hybrid map: code 371.6 tok/s, 329.1 on the rung) */
+ * fewer: at 1M with concurrency=single 17 (K3 map of 1214) and 16 (hybrid) at 1,024 rows. concurrency=balanced takes
+ * the first rung (2,048 rows) where it holds half as many again as BATCH's 8, which step together (cli_fit.c
+ * rung_least_over_batch): its 17 and 15 at 512K, not its 11 and 9 at 1M (host fit, 23 Dec 2026).
+ * On the static pool thin steps keep the first rung that holds one (its 2,048 rows over one session more) and may so
+ * serve one fewer on a card with more memory: 512K with concurrency=single, 2 sessions at 1,024 rows below the first
+ * rung's 1 (host fit over free memory, both maps, 22 Dec 2026); a BATCH serve takes its rung where it holds more. At
+ * 256K and below the settings hold sessions and their route stays: BATCH's eight together over the rung's 13 to 18,
+ * and with concurrency=single the settings' few at full speed over the rung's more (one stream on the hybrid map: code
+ * 371.6 tok/s, 329.1 on the rung). */
 #define TP4_FITQ_RUNG_OVER_CONTEXT 524288u
+
+/* The draft's layers tensor-parallel (--focus=decode's word, or the command's own) fill ranks 1 and 3: such settings
+ * hold 1 to 4 sessions of 64K where the rotation rung, which levels the ranks, holds 9 and more, so there the rung is
+ * weighed at every context. */
+#define TP4_FITQ_RUNG_OVER_WORD "--tp_draft_layers=1"
+
+/* from 32K on a default start keeps BATCH's 8 until thin steps hold 12: from two users on BATCH gives more tok/s, and
+ * thin steps never held more than its 8 there before their plan lost its cold experts' scratch (9 to 12 at 32K to 48K
+ * since: host fit, both maps, 23 Dec 2026). Below it they held 9 and more already, and the most sessions win. */
+#define TP4_FITQ_BATCH_KEPT_CONTEXT 32768u
+/* but where the command sets the plan's memory itself */
+static const char *const tp4_fitq_memory_keys[] = {
+	"--exl3_expert_rotation=",
+	"--tp_router_gather_rows=",
+	"--tp_draft_layers=",
+	"--tp_replicated_embedding=",
+	"--kernel_stack_release=",
+	"--fitq_layer_input_scales=",
+	NULL
+};
 
 /* the rotation rungs' rerun line (golden 435 of 1214, K3 map, 20 Dec 2026, paired over its 31 prompt families: KL to
  * the golden 0.020474 with the rotation by layer, 0.020575 without it, difference -0.000289 to +0.000042 at 95 %;
@@ -109,7 +136,8 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 			    .pipeline_steps_several =
 				    DS41F_ORIGINAL_PP5_MULTI_PIPELINE_STEPS,
 			    .engram_step_io_default = true,
-			    .shares_chunks = true },
+			    .shares_chunks = true,
+			    .fit_spare_word = PP5_SPARE_WORD },
 	[GPU_SPLIT_TP5] = { .cmp_order_default = CMP_ORDER_RELAXED },
 	[GPU_SPLIT_TP4_PRO] = { .admitted_at_reference = true,
 				.admits_exact = true,
@@ -158,9 +186,14 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				 .fit_rungs = tp4_fitq_fit_rungs,
 				 .rung_over_context =
 					 TP4_FITQ_RUNG_OVER_CONTEXT,
+				 .rung_over_word = TP4_FITQ_RUNG_OVER_WORD,
+				 .batch_kept_context =
+					 TP4_FITQ_BATCH_KEPT_CONTEXT,
+				 .fit_memory_keys = tp4_fitq_memory_keys,
 				 .prefill_fit_rungs =
 					 tp4_fitq_prefill_fit_rungs,
 				 .batch_fit_rungs = tp4_fitq_batch_fit_rungs,
+				 .batch_fit_rung_note = TP4_FITQ_BATCH_NOTE,
 				 .fit_rung_order_key =
 					 "--exl3_expert_rotation=",
 				 .fit_rung_order_note = TP4_FITQ_ORDER_NOTE,

@@ -55,6 +55,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "engine/formats/weights/expert_scale_form.h"
 #include "engine/program/step_records.h"
 #include "product_records.h"
 
@@ -141,25 +142,75 @@ enum linear_form { LINEAR_FORM_CODES, LINEAR_FORM_CARRIED, LINEAR_FORM_BLOCK_SCA
 #define LINEAR_EXPERT_FORM LINEAR_FORM_CARRIED
 #endif
 
+/* How the E2M1 matrices of a module keep their scale codes (expert_scale_form.h): a byte each, or in 4 bits in the
+ * *_packed modules. The form is the module's, not read from the matrix: read so, it cost a product 1 to 14 % on a CMP.
+ * LINEAR_MATRIX_START is an E2M1 matrix's first byte, its address less the base its table entry holds beside the form;
+ * LINEAR_SCALE_BASE what each byte of its scale codes is counted from; LINEAR_SCALE_CODES the four codes of a lane
+ * group, a byte each, from the stored word that holds them. With bytes they are no calls: one, inlined, changes the
+ * instructions of the whole kernel. */
+#ifndef LINEAR_SCALE_FORM
+#define LINEAR_SCALE_FORM 0 /* EXPERT_SCALE_BYTES */
+#endif
+#define LINEAR_SCALE_LOAD_WORDS \
+	(LANE_GROUPS_PER_WARP >> LINEAR_SCALE_FORM) /* a tile's of one load */
+#if LINEAR_SCALE_FORM == 0
+#define LINEAR_MATRIX_START(matrix) (matrix)
+#define LINEAR_SCALE_BASE(matrix) 0u
+#define LINEAR_SCALE_CODES(stored, lane_group, base) ((void)(base), (stored))
+#else
+#define LINEAR_SCALE_CODE_BITS (BITS_PER_BYTE >> LINEAR_SCALE_FORM)
+#define LINEAR_SCALE_CODES_MASK \
+	(((1u << LINEAR_SCALE_CODE_BITS) - 1u) * EXPERT_SCALE_EVERY_BYTE)
+#define LINEAR_MATRIX_START(matrix)                    \
+	((const unsigned char *)((uintptr_t)(matrix) & \
+				 ~(uintptr_t)EXPERT_SCALE_FORM_MASK))
+#define LINEAR_SCALE_BASE(matrix) linear_scale_base(matrix)
+#define LINEAR_SCALE_CODES(stored, lane_group, base)               \
+	((((stored) >> ((lane_group) % (1u << LINEAR_SCALE_FORM) * \
+			LINEAR_SCALE_CODE_BITS)) &                 \
+	  LINEAR_SCALE_CODES_MASK) +                               \
+	 (base))
+
+__device__ static __forceinline__
+	uint32_t linear_scale_base(const unsigned char *matrix)
+{
+	LINEAR_DEVICE_CHECK(EXPERT_SCALE_FORM_OF((uintptr_t)matrix) ==
+			    LINEAR_SCALE_FORM);
+	return EXPERT_SCALE_ENTRY_BASE((uintptr_t)matrix) *
+	       EXPERT_SCALE_EVERY_BYTE;
+}
+#endif
+
+/* An expert table's entry whose matrix begins in [first, last] (the checked modules). */
+__device__ static __forceinline__ bool
+linear_entry_is_held(uint64_t entry, uint64_t first, uint64_t last)
+{
+	const uint64_t offset = EXPERT_SCALE_MATRIX_OFFSET(entry);
+	return EXPERT_SCALE_ENTRY_IS_NAMED(entry) && offset >= first &&
+	       offset <= last;
+}
+
 /* The four registers of operand A in a lane, and the four results it holds. */
 enum linear_weight_register {
-    LOW_OUTPUT_LOW_INPUTS = 0,
-    HIGH_OUTPUT_LOW_INPUTS = 1,
-    LOW_OUTPUT_HIGH_INPUTS = 2,
-    HIGH_OUTPUT_HIGH_INPUTS = 3
+	LOW_OUTPUT_LOW_INPUTS = 0,
+	HIGH_OUTPUT_LOW_INPUTS = 1,
+	LOW_OUTPUT_HIGH_INPUTS = 2,
+	HIGH_OUTPUT_HIGH_INPUTS = 3
 };
 enum linear_element {
-    LOW_OUTPUT_EVEN_COLUMN = 0,
-    LOW_OUTPUT_ODD_COLUMN = 1,
-    HIGH_OUTPUT_EVEN_COLUMN = 2,
-    HIGH_OUTPUT_ODD_COLUMN = 3
+	LOW_OUTPUT_EVEN_COLUMN = 0,
+	LOW_OUTPUT_ODD_COLUMN = 1,
+	HIGH_OUTPUT_EVEN_COLUMN = 2,
+	HIGH_OUTPUT_ODD_COLUMN = 3
 };
 
 /* What one lane of a product reads. The kernel sets it from a record whose ranges the host has checked. */
 struct linear_lane {
     const uint4 *weights;                       /* its 16 bytes of the first load of weights of its tile */
-    const unsigned char *weight_scales;         /* E2M1: the word of its lane group at that load; E4M3: the byte
+    const unsigned char *
+	    weight_scales; /* E2M1: the word of its lane group's codes at that load; E4M3: the byte
                                                    of the first block of 32 inputs of its tile's block of outputs */
+    uint32_t scale_base; /* E2M1: LINEAR_SCALE_BASE */
     const unsigned char *fed;                   /* the vector its column feeds, at the first load: its lane place's
                                                    16 bytes of codes or 32 of operands; bfloat16 rows: the first
                                                    value */
@@ -374,14 +425,21 @@ __device__ __forceinline__ void linear_fetch_weights(const struct linear_lane *l
     }
 }
 
-/* The scale codes of the weights of load `load` (struct linear_fed's weight_codes); weight_scales is a lane's. */
+/* The scale codes of the weights of load `load` (struct linear_fed's weight_codes); weight_scales is a lane's of lane
+ * group `lane_group`, base its scale_base. */
 template <int weight_format>
-__device__ __forceinline__ uint32_t linear_weight_codes(const unsigned char *weight_scales, uint32_t load)
+__device__ __forceinline__ uint32_t
+linear_weight_codes(const unsigned char *weight_scales, uint32_t lane_group,
+		    uint32_t base, uint32_t load)
 {
     if (weight_format == LINEAR_WEIGHTS_E2M1) {
-        return ((const uint32_t *)weight_scales)[(size_t)load * LANE_GROUPS_PER_WARP];
+	    return LINEAR_SCALE_CODES(
+		    ((const uint32_t *)weight_scales)[(size_t)load *
+						      LINEAR_SCALE_LOAD_WORDS],
+		    lane_group, base);
     }
-    const unsigned char *block_codes = weight_scales + (size_t)load * BLOCKS_PER_LOAD;
+    const unsigned char *block_codes =
+	    weight_scales + (size_t)load * BLOCKS_PER_LOAD;
     return ((uint32_t)block_codes[0] | ((uint32_t)block_codes[1] << BITS_PER_HALF)) * E4M3_CODE_IN_BOTH_HALVES;
 }
 
@@ -410,7 +468,10 @@ __device__ __forceinline__ struct linear_fed linear_fetch_fed(const struct linea
                                                               uint32_t load)
 {
     struct linear_fed fed = {};
-    fed.weight_codes = linear_weight_codes<weight_format>(lane->weight_scales, load);
+    fed.weight_codes = linear_weight_codes<weight_format>(
+	    lane->weight_scales,
+	    threadIdx.x % THREADS_PER_WARP / LANES_PER_LANE_GROUP,
+	    lane->scale_base, load);
     if (form == LINEAR_FORM_BFLOAT16_ROWS) {
         const uint32_t *pairs = (const uint32_t *)lane->fed + (size_t)load * PAIRS_PER_LOAD + lane_place;
         for (uint32_t step = 0; step < STEPS_PER_LOAD; step++) {
@@ -659,21 +720,40 @@ __device__ __forceinline__ void linear_ordered_chains(const struct linear_lane *
             /* E2M1: the scale word of the chain's lane group, and its output half */
             const struct linear_chain_slot of =
                 is_e2m1 ? linear_chain_slot_of(chain_sums[taken], places) : (struct linear_chain_slot){};
-            const unsigned char *const group_scales =
-                lane->weight_scales +
-                ((int32_t)(of.lane_index / LANES_PER_LANE_GROUP) - (int32_t)lane_group) * (int32_t)E2M1_WORD_BYTES;
-            const float2 *load_sums = (const float2 *)slot_sums + chain_sums[taken], *load_powers = slot_powers;
-            for (uint32_t load = slot_first; load < slot_end; load++, load_sums += block_floats, load_powers++) {
-                const uint32_t codes = is_e2m1 ? linear_weight_codes<weight_format>(group_scales, load) : 0u;
-                const uint32_t half = of.element / COLUMNS_PER_LANE;
-                const float2 sum = *load_sums;
-                const float2 power = is_e2m1 ? make_float2(linear_block_power<weight_format, form>(codes, 0, half, 0),
-                                                           linear_block_power<weight_format, form>(codes, 1, half, 0))
-                                             : *load_powers;
-                chains[taken] = fmaf(sum.x, power.x, chains[taken]);   /* block 0, then block 1 */
-                chains[taken] = fmaf(sum.y, power.y, chains[taken]);
-            }
-        }
+	    const uint32_t chain_group = of.lane_index / LANES_PER_LANE_GROUP;
+	    const unsigned char *const group_scales =
+		    lane->weight_scales +
+		    ((int32_t)(chain_group >> LINEAR_SCALE_FORM) -
+		     (int32_t)(lane_group >> LINEAR_SCALE_FORM)) *
+			    (int32_t)E2M1_WORD_BYTES;
+	    const float2 *load_sums =
+				 (const float2 *)slot_sums + chain_sums[taken],
+			 *load_powers = slot_powers;
+	    for (uint32_t load = slot_first; load < slot_end;
+		 load++, load_sums += block_floats, load_powers++) {
+		    const uint32_t codes =
+			    is_e2m1 ? linear_weight_codes<weight_format>(
+					      group_scales, chain_group,
+					      lane->scale_base, load) :
+				      0u;
+		    const uint32_t half = of.element / COLUMNS_PER_LANE;
+		    const float2 sum = *load_sums;
+		    const float2 power =
+			    is_e2m1 ?
+				    make_float2(
+					    linear_block_power<weight_format,
+							       form>(codes, 0,
+								     half, 0),
+					    linear_block_power<weight_format,
+							       form>(codes, 1,
+								     half, 0)) :
+				    *load_powers;
+		    chains[taken] =
+			    fmaf(sum.x, power.x,
+				 chains[taken]); /* block 0, then block 1 */
+		    chains[taken] = fmaf(sum.y, power.y, chains[taken]);
+	    }
+	}
     }
     __syncthreads();
     float *const first_slice_out = chains_out - (size_t)group_thread * ELEMENTS_PER_LANE;   /* its lane 0 */
@@ -700,9 +780,15 @@ __device__ __forceinline__ void linear_lane_weights(struct linear_lane *lane, co
     const size_t weight_count = (size_t)output_size * input_size;
     if (weight_format == LINEAR_WEIGHTS_E2M1) {
         const size_t tile_load = (size_t)tile * (input_size / VALUES_PER_LOAD);
-        lane->weights = (const uint4 *)matrix + tile_load * THREADS_PER_WARP + lane_index;
-        lane->weight_scales = matrix + weight_count / E2M1_WEIGHTS_PER_BYTE +
-                              (tile_load * LANE_GROUPS_PER_WARP + lane_index / LANES_PER_LANE_GROUP) * E2M1_WORD_BYTES;
+	const unsigned char *const start = LINEAR_MATRIX_START(matrix);
+	lane->weights = (const uint4 *)start + tile_load * THREADS_PER_WARP +
+			lane_index;
+	lane->weight_scales =
+		start + weight_count / E2M1_WEIGHTS_PER_BYTE +
+		(tile_load * LINEAR_SCALE_LOAD_WORDS +
+		 (lane_index / LANES_PER_LANE_GROUP >> LINEAR_SCALE_FORM)) *
+			E2M1_WORD_BYTES;
+	lane->scale_base = LINEAR_SCALE_BASE(matrix);
     } else {
         const size_t block_count = input_size / VALUES_PER_BLOCK;
         lane->weights = (const uint4 *)matrix + (size_t)tile * block_count * THREADS_PER_WARP + lane_index;
@@ -941,11 +1027,20 @@ __device__ __forceinline__ void linear_thread_chains(const unsigned char *matrix
     float *const own_sums = sums + (size_t)group_thread * LINEAR_THREAD_SUMS_STRIDE;
     const size_t weight_count = (size_t)output_size * input_size;
     const size_t tile_load = (size_t)tile * load_count;
+    const unsigned char *const start = is_e2m1 ? LINEAR_MATRIX_START(matrix) :
+						 matrix;
+    const uint32_t scale_base = is_e2m1 ? LINEAR_SCALE_BASE(matrix) : 0u;
     const uint4 *const tile_weights =
-        (const uint4 *)matrix + (is_e2m1 ? tile_load : tile_load * BLOCKS_PER_LOAD) * THREADS_PER_WARP;
+	    (const uint4 *)start +
+	    (is_e2m1 ? tile_load : tile_load * BLOCKS_PER_LOAD) *
+		    THREADS_PER_WARP;
     const unsigned char *const scales =
-        is_e2m1 ? matrix + weight_count / E2M1_WEIGHTS_PER_BYTE + tile_load * LANE_GROUPS_PER_WARP * E2M1_WORD_BYTES
-                : matrix + weight_count + (size_t)(tile / TILES_PER_SCALE_BLOCK) * block_count;
+	    is_e2m1 ? start + weight_count / E2M1_WEIGHTS_PER_BYTE +
+			      tile_load * LINEAR_SCALE_LOAD_WORDS *
+				      E2M1_WORD_BYTES :
+		      matrix + weight_count +
+			      (size_t)(tile / TILES_PER_SCALE_BLOCK) *
+				      block_count;
     float chains[LINEAR_THREAD_CHAINS_MOST] = {0.0f, 0.0f, 0.0f, 0.0f};
     for (uint32_t round_first = 0; round_first < block_count; round_first += round_blocks) {
         /* the round's fed values decoded once, two of a pair at a time: block b of the round, column c, group g,
@@ -1023,27 +1118,42 @@ __device__ __forceinline__ void linear_thread_chains(const unsigned char *matrix
                     words[lane_place][word] = chunk_words[word];
                 }
             }
-            const uint32_t scale_code =
-                is_e2m1 ? (((const uint32_t *)scales)[(size_t)load * LANE_GROUPS_PER_WARP + lane_group] >>
-                           ((load_block * OUTPUT_HALVES + half) * BITS_PER_BYTE)) & BYTE_MASK
-                        : scales[block];
-            const int32_t exponent_field = (int32_t)scale_code + weight_field;
-            powers[group_thread] =
-                is_carried ? __uint_as_float((uint32_t)min(exponent_field, FLOAT32_LARGEST_EXPONENT_FIELD)
-                                             << FLOAT32_EXPONENT_SHIFT)
-                           : linear_power_of_two(exponent_field);
-            for (uint32_t column = 0; column < column_count; column++) {
-                own_sums[column] = 0.0f;
-            }
-            for (uint32_t column = 0; is_whole && column < column_count; column++) {
-                const uint32_t exponent =
-                    fed_exponents[linear_thread_column_vector(fed_vectors_low, fed_vectors_high, column) *
-                                      exponents_stride +
-                                  block];
-		const bool is_finite = exponent <=
-				       ACTIVATION_CARRIED_EXPONENT_LARGEST;
-		int32_t running = 0;
-                bool has_zero = false, has_positive = false, has_negative = false;   /* of infinite operands */
+	    const uint32_t scale_code =
+		    is_e2m1 ?
+			    (LINEAR_SCALE_CODES(
+				     ((const uint32_t *)scales)
+					     [(size_t)load *
+						      LINEAR_SCALE_LOAD_WORDS +
+					      (lane_group >> LINEAR_SCALE_FORM)],
+				     lane_group, scale_base) >>
+			     ((load_block * OUTPUT_HALVES + half) *
+			      BITS_PER_BYTE)) &
+				    BYTE_MASK :
+			    scales[block];
+	    const int32_t exponent_field = (int32_t)scale_code + weight_field;
+	    powers[group_thread] =
+		    is_carried ? __uint_as_float(
+					 (uint32_t)min(
+						 exponent_field,
+						 FLOAT32_LARGEST_EXPONENT_FIELD)
+					 << FLOAT32_EXPONENT_SHIFT) :
+				 linear_power_of_two(exponent_field);
+	    for (uint32_t column = 0; column < column_count; column++) {
+		    own_sums[column] = 0.0f;
+	    }
+	    for (uint32_t column = 0; is_whole && column < column_count;
+		 column++) {
+		    const uint32_t exponent =
+			    fed_exponents[linear_thread_column_vector(
+						  fed_vectors_low,
+						  fed_vectors_high, column) *
+						  exponents_stride +
+					  block];
+		    const bool is_finite = exponent <=
+					   ACTIVATION_CARRIED_EXPONENT_LARGEST;
+		    int32_t running = 0;
+		    bool has_zero = false, has_positive = false,
+			 has_negative = false; /* of infinite operands */
 #pragma unroll
                 for (uint32_t group = 0; group < LINEAR_THREAD_GROUPS_PER_BLOCK; group++) {
                     const int4 *const whole =
@@ -1076,7 +1186,7 @@ __device__ __forceinline__ void linear_thread_chains(const unsigned char *matrix
                     : has_zero || (has_positive && has_negative) ? __uint_as_float(CLASS_80_NOT_A_NUMBER_BITS)
                     : has_negative                                ? -INFINITY
                                                                   : INFINITY;
-            }
+	    }
 #pragma unroll
             for (uint32_t group = 0; !is_whole && group < LINEAR_THREAD_GROUPS_PER_BLOCK; group++) {
                 uint32_t row_magnitudes[CLASS_80_GROUP_PRODUCTS];

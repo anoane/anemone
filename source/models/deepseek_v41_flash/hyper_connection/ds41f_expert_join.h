@@ -30,7 +30,7 @@ struct ds41f_expert_join_kernels {
  * sites'. On failure kernels_out is untouched. */
 MUST_CHECK result_status ds41f_expert_join_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t arithmetic_class,
+	uint32_t arithmetic_class, bool has_packed_scales,
 	struct ds41f_expert_join_kernels *kernels_out);
 
 /* A layer's FFN join for the rows of a thin step, or of a slab of a wide one (its rows' pairs from its first). */

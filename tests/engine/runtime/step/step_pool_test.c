@@ -59,6 +59,7 @@
 #define REWIND_POSITION 130u /* back to tile 1's start, 128: nothing yet */
 #define REWOUND_FLUSH 400u /* tokens 128 to 400, tiles 1 and 2 */
 #define DOWNLOADS_MOST 8u
+#define WAIT_LIMIT 1000000000ull
 /* a page through the host copy: out at 350 tokens (tile 2 not whole, copied as it is), in, then out at 200 (an edit
  * below the copy's 350: from tile 1's start) */
 #define PAGE_TOKENS 350u
@@ -85,6 +86,9 @@ static uint64_t block_bytes;
 static unsigned char *block; /* the last made */
 static result_status hold_answer = STATUS_OK;
 static uint32_t holds_answered; /* that go well before hold_answer */
+static result_status drop_answer = STATUS_OK;
+static uint64_t drop_limit; /* the last drop's */
+static uint32_t drops_asked;
 /* the counting backend's cards, each holding its index */
 struct device_card {
 	uint32_t index;
@@ -119,8 +123,13 @@ MUST_CHECK static result_status counted_hold(struct device_card *card,
 }
 
 MUST_CHECK static result_status counted_drop(struct device_card *card,
-					     uint64_t first, uint64_t count)
+					     uint64_t first, uint64_t count,
+					     uint64_t wait_limit_nanoseconds)
 {
+	drops_asked++;
+	drop_limit = wait_limit_nanoseconds;
+	if (drop_answer != STATUS_OK)
+		return drop_answer;
 	if (first + count > GRANULES_MOST)
 		return STATUS_INVALID_ARGUMENT;
 	for (uint64_t granule = first; granule < first + count; granule++)
@@ -424,7 +433,8 @@ int main(void)
 		.upload_wait = counted_wait
 	};
 	struct step_driver driver = { .backend = &backend,
-				      .programs = programs };
+				      .programs = programs,
+				      .wait_limit_nanoseconds = WAIT_LIMIT };
 	for (uint32_t card = 0; card < CARDS; card++)
 		driver.cards[card] = &counted_cards[card];
 	const uint64_t granules[CARDS] = { GRANULE, GRANULE };
@@ -518,6 +528,23 @@ int main(void)
 	expect(step_pool_rows(&driver, rows, ROW_COUNT) == STATUS_OK &&
 		       holds[1][(LAST_SLOT * TILE_STRIDE) / GRANULE] == 1u,
 	       "a row grows its slot");
+
+	/* a card that hangs: the driver fails with the first drop, what the slot holds stays and nothing asks again */
+	const uint32_t whole = step_pool_held(&driver, 0);
+	drop_answer = STATUS_TIMED_OUT;
+	drops_asked = 0;
+	expect(step_pool_trim(&driver, 0, 0) == STATUS_TIMED_OUT &&
+		       driver.failure == STATUS_TIMED_OUT &&
+		       drop_limit == WAIT_LIMIT &&
+		       step_pool_trim(&driver, 1, 0) == STATUS_TIMED_OUT &&
+		       drops_asked == 1u,
+	       "one drop waits, within the driver's limit");
+	expect(whole != 0 && step_pool_held(&driver, 0) == whole &&
+		       step_pool_held(&driver, 1) != 0 &&
+		       bytes_are_holds(&driver),
+	       "and every slot keeps what it held");
+	drop_answer = STATUS_OK;
+	driver.failure = STATUS_OK;
 
 	/* trims: slot 0 to its first reach, then everything */
 	expect(step_pool_trim(&driver, 0, 1) == STATUS_OK &&

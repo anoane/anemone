@@ -8,6 +8,8 @@
  *   - Each path gives that answer and as many tokens drawn again as the expected one; the state on the card is the
  *     prompt's bytes and then the answer's, whichever rows ran first; beside other sessions some rows run again, and
  *     those sessions' tokens are the ones they draw alone.
+ *   - On an engine that keeps a row's logits only on request (row_logits_on_flag) likewise: the first row whose token
+ *     does not fit runs again, but not the prompt's last, nor one on the path without a pipeline or drafts.
  *   - A model that hardly draws a fitting token: the engine ends the answer with STATUS_UNSUPPORTED after the tokens
  *     drawn again it allows.
  *   - An answer a limit cuts, a cancel, and the commands refused: forced, past its end token, an end token not the
@@ -49,6 +51,9 @@
 #define THIRTY_LETTERS TEN_LETTERS TEN_LETTERS TEN_LETTERS
 #define ONE_TEXT THIRTY_LETTERS THIRTY_LETTERS THIRTY_LETTERS THIRTY_LETTERS
 #define EVEN_CHANCE 2u
+#define FLAG_TURN 2u /* a path's first turn with row_logits_on_flag */
+#define PATH_TURNS \
+	4u /* a path's: with and without a reasoning part, with and without row_logits_on_flag */
 #define WALKS 2u /* an answer_constraint's: where it stands, and the next */
 
 /* 'x' is no beginning of an object; "2x", "trie" and ",," stand where they cannot. What follows the object is the
@@ -332,12 +337,14 @@ static struct inference_engine *engine_opened(const struct path_shape *shape,
 }
 
 static void path_run(const struct path_shape *shape, bool is_reasoning,
-		     const struct answer *others)
+		     bool on_flag, const struct answer *others)
 {
 	static struct answer expected, answers[SLOTS];
 	const uint32_t redraws = answer_expected(is_reasoning, &expected);
-	(void)snprintf(context_text, sizeof(context_text), "%s%s", shape->name,
-		       is_reasoning ? ", reasoning" : "");
+	(void)snprintf(context_text, sizeof(context_text), "%s%s%s",
+		       shape->name, is_reasoning ? ", reasoning" : "",
+		       on_flag ? ", logits on request" : "");
+	test_serving_set_row_logits_on_flag(on_flag);
 	struct inference_engine *const engine = engine_opened(shape, PROMPT);
 	if (engine == NULL)
 		return;
@@ -358,11 +365,14 @@ static void path_run(const struct path_shape *shape, bool is_reasoning,
 		       stats.constraint_redraws == redraws &&
 		       stats.constraint_reruns == constraint.reruns,
 	       "every token that did not fit was drawn again once");
+	/* the prompt's own first byte fits no answer, but ends a reasoning */
+	const bool runs_once = shape == &shapes[ALONE];
+	const uint32_t first = on_flag && is_reasoning && !runs_once ? 1u : 0u;
 	expect(shape->slots == 1u && shape->round_steps == 0 ?
-		       constraint.reruns == 0 :
+		       constraint.reruns == first :
 	       shape->depth > 1u ? constraint.reruns != 0 :
-				   true,
-	       "a row runs again only where a later step had begun");
+				   constraint.reruns >= first,
+	       "a row runs again only where a later step had begun, or it kept no logits");
 	const unsigned char *const state = test_serving_state();
 	bool state_holds = true;
 	for (uint32_t index = 0; index < PROMPT + expected.count - 1u; index++)
@@ -562,8 +572,10 @@ int main(void)
 		return 1;
 	others_expected(others);
 	for (uint32_t path = 0; path < PATHS; path++)
-		for (uint32_t reasoning = 0; reasoning <= 1u; reasoning++)
-			path_run(&shapes[path], reasoning != 0, others);
+		for (uint32_t turn = 0; turn < PATH_TURNS; turn++)
+			path_run(&shapes[path], (turn & 1u) != 0,
+				 turn >= FLAG_TURN, others);
+	test_serving_set_row_logits_on_flag(false);
 	ends_run(&shapes[ALONE_DRAFTS]);
 	ends_run(&shapes[BESIDE_PIPELINE_DRAFTS]);
 	ends_run(&shapes[BESIDE_LANE_ROUND_STEPS]);

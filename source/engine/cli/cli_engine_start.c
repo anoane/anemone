@@ -80,23 +80,19 @@ bool model_images_are_enabled(const struct model_program_operations *model,
 }
 
 /* The programs a serve prepares, in engine_failed_to_start's order (the step driver's), of the parsed options alone: on
- * a TP split with --batch_rows its BATCH programs, else THIN ones of 1, 2 and the most rows; then the chunk ladder's
+ * a TP split with --batch_rows its BATCH programs, else THIN ones (serve_program_rule); then the chunk ladder's
  * WIDE ones and with --full_steps its FULL ones; on a TP split the tails and thin tails. */
 void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 {
 	*chosen = (struct serve_programs){ 0 };
-	uint32_t most_rows = step_rows < LINEAR_MAXIMUM_ROWS ?
-				     step_rows :
+	uint32_t most_rows = step_rows[0] < LINEAR_MAXIMUM_ROWS ?
+				     step_rows[0] :
 				     LINEAR_MAXIMUM_ROWS;
-	const bool prepares_pair = session_slots > 1 &&
-				   most_rows > SERVING_PAIR_ROWS;
-	const uint32_t program_rows[MOST_THIN_PROGRAMS] = {
-		1, prepares_pair ? SERVING_PAIR_ROWS : most_rows, most_rows
+	/* the THIN programs' rows, each above the one before it and at most most_rows; 0: no such program */
+	const uint32_t thin_rows[MOST_THIN_PROGRAMS] = {
+		1, session_slots > 1 ? SERVING_PAIR_ROWS : 0, step_rows[1],
+		most_rows
 	};
-	const uint32_t programs_to_prepare = prepares_pair ?
-						     MOST_THIN_PROGRAMS :
-					     most_rows > 1 ? SERVING_PAIR_ROWS :
-							     1;
 	/* --batch_rows: BATCH programs of those rows in place of the thin ones (the engine's decode steps, any
 	 * sessions) */
 	chosen->batch = batch_rows[0] != 0 && tensor;
@@ -119,11 +115,16 @@ void serve_programs_choose(bool tensor, struct serve_programs *chosen)
 		most_rows = batch_rows[index] > most_rows ? batch_rows[index] :
 							    most_rows;
 	}
-	for (uint32_t thin = 0; !chosen->batch && thin < programs_to_prepare;
-	     thin++)
-		chosen->programs[chosen->count++] = (struct serve_program){
-			PROGRAM_THIN, program_rows[thin], 0, SERVE_THIN_ROWS
-		};
+	uint32_t before = 0;
+	for (uint32_t thin = 0; !chosen->batch && thin < MOST_THIN_PROGRAMS;
+	     thin++) {
+		if (thin_rows[thin] <= before || thin_rows[thin] > most_rows)
+			continue;
+		before = thin_rows[thin];
+		chosen->programs[chosen->count++] =
+			(struct serve_program){ PROGRAM_THIN, before, 0,
+						SERVE_THIN_ROWS };
+	}
 	chosen->first_count = chosen->count;
 	chosen->most_rows = most_rows;
 	/* behind the thin programs, chunks of wide_rows, a quarter of it, ..., at least the least wide rows, which ends
@@ -506,11 +507,20 @@ MUST_CHECK static result_status graphs_prepared(void)
 
 static struct row_logits_places row_logits_places = { .driver = &driver };
 
+/* No decode lane starts: the model names its knobs that are without effect. False: nothing failed. */
+static bool decode_lane_idle(void)
+{
+	const struct model_options_operations *const options = model_options();
+	if (options->lane_idle != NULL)
+		options->lane_idle(stdout);
+	return false; /* nothing failed */
+}
+
 /* The decode lane (step.h's step_lane_attach), where the plan or the TP split's tensor model was made with one: its
  * plan, a second queue a card, the thin programs of the serve on them (a TP split's with their groups and launchers, as
  * the driver's) and their driver with a pipeline of the same depth and schedule, joined to the driver before any step;
  * and its logits' places where the driver's steps have theirs. True when a step of it failed; a plan without a lane
- * starts none. */
+ * and a pipeline without depth start none (decode_lane_idle). */
 MUST_CHECK static bool
 decode_lane_failed(const struct serve_program_target *target,
 		   const struct serve_programs *chosen,
@@ -520,7 +530,7 @@ decode_lane_failed(const struct serve_program_target *target,
 	struct model_tensor_programs tensor_programs = { 0 };
 	const bool tensor = target->tensor_programs != NULL;
 	if (pipeline_steps < LANE_LEAST_PIPELINE || batch_rows[0] != 0)
-		return false;
+		return decode_lane_idle();
 	uint32_t most_beside = 0;
 	const result_status status =
 		tensor ? model_tensor()->describe_lane(
@@ -530,15 +540,16 @@ decode_lane_failed(const struct serve_program_target *target,
 			 target->model->plan_lane_create(
 				 target->plan, &lane_plan, &most_beside);
 	if (status == STATUS_UNSUPPORTED)
-		return false;
+		return decode_lane_idle();
 	bool failed = step_failed("plan the decode lane", status);
 	for (uint32_t card = 0; card < card_count && !failed; card++)
 		failed = step_failed(
 			"open a card's second queue",
-			target->backend->lane_open == NULL ?
+			target->backend->queue_open == NULL ?
 				STATUS_UNSUPPORTED :
-				target->backend->lane_open(target->cards[card],
-							   &lane_cards[card]));
+				target->backend->queue_open(target->cards[card],
+							    BACKEND_QUEUE_LANE,
+							    &lane_cards[card]));
 	struct serve_program_target lane = *target;
 	lane.plan = tensor ? target->plan : lane_plan;
 	lane.cards = lane_cards;
@@ -620,6 +631,22 @@ decode_lane_failed(const struct serve_program_target *target,
 		lane_driver = NULL; /* the driver's */
 	}
 	return failed;
+}
+
+/* The plan's image encoder, if it has one, on the cards' own queues, or with --image_queue on queues of its own: a
+ * layer split's, whose encoder shares a card with one stage of the pipeline. A TP split's steps take every card at
+ * once, so there its images keep their turns between them. */
+MUST_CHECK static result_status images_attached(void)
+{
+	const struct model_encoder_operations *const encoder = model_encoder();
+	const uint32_t card =
+		encoder == NULL ? 0u : encoder->describe(plan).encoder_card;
+	const uint32_t arithmetic_class = descriptions[card].arithmetic_class;
+	return image_queue != 0 && tensor_model == NULL ?
+		       step_images_attach_queued(driver, encoder, plan,
+						 arithmetic_class) :
+		       step_images_attach(driver, encoder, plan,
+					  arithmetic_class);
 }
 
 /* An ordinary pipeline's side copies (--side_copies, step.h) as they opened: the cards whose large hand-off copies
@@ -840,16 +867,17 @@ engine_failed_to_start(struct engine_description_record *description)
 		head_program_banks != NULL ?
 			model_head_offload()->bank_tables(head_program_banks) :
 			NULL;
-	/* a flight bank's head writes its own logits, and some heads no whole row's: no constrained answers there */
+	/* a flight bank's head writes its own logits: no constrained answers there */
 	if (!failed && head_banks == NULL &&
-	    (model_options()->logits_stay == NULL ||
-	     model_options()->logits_stay()) &&
 	    row_logits_parts_choose(
 		    (const struct execution_program *const *)programs,
 		    program_count, description->vocabulary_size,
 		    &row_logits_places.steps) == STATUS_OK) {
 		description->row_logits = row_logits_read;
 		description->row_logits_context = &row_logits_places;
+		description->row_logits_on_flag =
+			model_options()->logits_on_flag != NULL &&
+			model_options()->logits_on_flag();
 	}
 	return failed ||
 	       step_failed(
@@ -881,15 +909,7 @@ engine_failed_to_start(struct engine_description_record *description)
 				    tp_parallel_launch ==
 					    TP_PARALLEL_LAUNCH_FRONT_STEPS))) ||
 	       (instance.operations->limits_of(plan)->official_reference == 0 &&
-		step_failed("attach image encoder",
-			    step_images_attach(
-				    driver, model_encoder(), plan,
-				    descriptions[model_encoder() == NULL ?
-							 0u :
-							 model_encoder()
-								 ->describe(plan)
-								 .encoder_card]
-					    .arithmetic_class))) ||
+		step_failed("attach image encoder", images_attached())) ||
 	       (image_programs_enabled &&
 		step_failed(
 			"attach image programs",

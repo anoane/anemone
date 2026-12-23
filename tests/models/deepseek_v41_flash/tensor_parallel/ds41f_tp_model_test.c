@@ -417,7 +417,7 @@ static void images_check(const struct pack_record *pack)
 		       model->canonical->vision.enabled,
 	       "images: the split with them prepares");
 	const uint32_t rows =
-		ds41f_tp_vision_session_rows(LINEAR_WIDE_MOST_ROWS);
+		ds41f_vision_session_rows_least(LINEAR_WIDE_MOST_ROWS);
 	const uint64_t row_bytes =
 		DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH * sizeof(uint16_t);
 	for (uint32_t card = 0;

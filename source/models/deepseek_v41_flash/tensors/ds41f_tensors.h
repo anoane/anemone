@@ -28,6 +28,8 @@
 	65536u /* = DS41F_ATTENTION_SLOTS_SESSION_BYTES: ds41f_program_views.c */
 #define DS41F_SPAN_ROWS \
 	64u /* ours: 8 slabs, the rows of a chunk's queries launch */
+#define DS41F_CORE_SPAN_ROWS \
+	512u /* ours: --core_row_blocks: the most rows of a span, whose scratch lies in the pair arrays */
 #define DS41F_INDEX_SPAN_BYTES \
 	(32ull                 \
 	 << 20u) /* ours: index_span's scores a card at most (ds41f_tp_stage.h) */
@@ -134,12 +136,14 @@ enum ds41f_holder {
 
 /* Which rows an array has: a chunk's, the plan's row capacity (what a wide step carries whole: the streams and what a
  * launch over the whole chunk reads or writes); a span's, DS41F_SPAN_ROWS at most (what a launch over a span of
- * a chunk's slabs writes for those slabs to read at their rows before the next span's launch); or a slab's, the rows a
- * thin launch takes (at most LINEAR_MAXIMUM_ROWS: scratch the slabs of a wide step reuse one after another). */
+ * a chunk's slabs writes for those slabs to read at their rows before the next span's launch); a slab's, the rows a
+ * thin launch takes (at most LINEAR_MAXIMUM_ROWS: scratch the slabs of a wide step reuse one after another); or those
+ * of a draft's site, DS41F_SITE_ROWS at most (its slabs at their rows). */
 enum ds41f_rows {
 	DS41F_ROWS_CHUNK,
 	DS41F_ROWS_SPAN,
 	DS41F_ROWS_SLAB,
+	DS41F_ROWS_SITE,
 	DS41F_ROWS_DRAFT
 }; /* configured draft block, never a chunk */
 
@@ -154,6 +158,13 @@ static inline uint32_t ds41f_slab_rows(uint32_t row_capacity)
 static inline uint32_t ds41f_span_rows(uint32_t row_capacity)
 {
 	return row_capacity < DS41F_SPAN_ROWS ? row_capacity : DS41F_SPAN_ROWS;
+}
+
+/* A draft's site's rows under a row capacity: a BATCH step's sessions times their block, at most 48. */
+#define DS41F_SITE_ROWS 64u
+static inline uint32_t ds41f_site_rows(uint32_t row_capacity)
+{
+	return row_capacity < DS41F_SITE_ROWS ? row_capacity : DS41F_SITE_ROWS;
 }
 
 /* X(array, bytes a row, bytes besides, holder, rows). Apart: SESSIONS has STEP_SESSION_BYTES a session slot,
@@ -331,20 +342,26 @@ enum ds41f_array { DS41F_ARRAYS(DS41F_ENUMERATOR) DS41F_ARRAY_COUNT };
 /* The rows an array has in a plan (enum ds41f_rows): kind, its DS41F_ARRAYS entry's, but in a PP plan (no
  * chunk_attention_arrays: neither TP's chunk_core nor its queries_piece runs) the attention core's scratch is a span's
  * with span_core, else a slab's, as each span's or slab's core takes it in turn, and the queries and the index queries
- * are a span's, as the chunk walk writes each span's ahead of its first slab. The plan sizes an array by it and the
- * programs lay a view's rows into the array by it. */
-static inline enum ds41f_rows ds41f_array_rows(bool chunk_attention_arrays,
-					       bool span_core,
-					       enum ds41f_array array,
-					       enum ds41f_rows kind)
+ * are a span's, as the chunk walk writes each span's ahead of its first slab. With core_overlay (--core_row_blocks) all
+ * three are a slab's, a thin step's: a chunk's lie in the pair arrays (ds41f_plan.h). pairs_narrow (ds41f_plan.h, a TP
+ * stage's alone): the pair arrays are a draft's site's. The plan sizes an array by it and the programs lay a view's
+ * rows into the array by it. */
+static inline enum ds41f_rows
+ds41f_array_rows(bool chunk_attention_arrays, bool span_core, bool core_overlay,
+		 bool pairs_narrow, enum ds41f_array array,
+		 enum ds41f_rows kind)
 {
+	if (pairs_narrow && array >= DS41F_ARRAY_PAIR_HIDDEN &&
+	    array <= DS41F_ARRAY_PAIR_OUTPUT)
+		return DS41F_ROWS_SITE;
 	if (chunk_attention_arrays)
 		return kind;
-	if (array == DS41F_ARRAY_ATTENTION_SCORES)
-		return span_core ? DS41F_ROWS_SPAN : DS41F_ROWS_SLAB;
-	const bool queries = array == DS41F_ARRAY_QUERIES ||
-			     array == DS41F_ARRAY_INDEX_QUERIES;
-	return queries ? DS41F_ROWS_SPAN : kind;
+	const bool scores = array == DS41F_ARRAY_ATTENTION_SCORES;
+	if (!scores && array != DS41F_ARRAY_QUERIES &&
+	    array != DS41F_ARRAY_INDEX_QUERIES)
+		return kind;
+	return core_overlay || (scores && !span_core) ? DS41F_ROWS_SLAB :
+							DS41F_ROWS_SPAN;
 }
 
 /* Where a tensor lies: the arena of card, from stored.byte_offset; a vector has input_size 1. All zero for a tensor
@@ -355,6 +372,7 @@ struct ds41f_tensor {
 	enum weight_format_code weight_format;
 	uint32_t card;
 	int32_t fold_reference; /* 0: reference order; set at relaxed load after scale checks */
+	uint32_t scale_form; /* of a routed expert's E2M1 matrix: enum expert_scale_form */
 };
 #define DS41F_MATRIX_DIMENSIONS 2u
 

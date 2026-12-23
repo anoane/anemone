@@ -58,12 +58,16 @@
 #define STEP_ROW_LOGITS \
 	0x1u /* flag: the head computes this row's logits, the sampler draws */
 #define STEP_ROW_FRONT \
-	0x2u /* flag: only the program's front runs for the row (model_program.h) */
+	0x2u /* flag: only the program's front runs for the row (model_program.h); behind other rows of a full step \
+	      * nothing of the row's decoder layers is read */
 #define STEP_ROW_PADDED \
 	0x20u /* headless prefill: fixed-capacity chunk, unused rows stay inactive   \
          */
+/* with LOGITS: the step leaves the row's whole logits where its program puts them; a program whose head works out only
+ * what the sampler needs (model_options.h's logits_on_flag) else keeps none */
+#define STEP_ROW_WHOLE 0x10000u
 #define STEP_ROW_FLAGS \
-	0xFFFFu /* every flag the driver takes (the cone's layers and the draft's positions included) */
+	0x1FFFFu /* every flag the driver takes (the cone's layers and the draft's positions included) */
 /* A full step's prompt row (scheduler.c's prefill_cone_skip): CONE set, CONE_LAYERS(flags) of the decoder's layers
  * (from the model's first decoder layer on) have an output of the row that a later row or the head reads;
  * a later decoder layer's core and routed experts may leave the row alone (its output there is never read: the

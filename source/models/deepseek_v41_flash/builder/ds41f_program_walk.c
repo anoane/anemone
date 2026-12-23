@@ -21,6 +21,7 @@
 #include "models/deepseek_v41_flash/attention/ds41f_attention_output.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state.h"
 #include "engine/backend/fill_records.h"
+#include "engine/backend/hold_records.h"
 #include "engine/library/bf16_linear/dense_linear.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
@@ -62,6 +63,147 @@
  * gather) */
 #define ORIGINAL_HEAD_FIXED_LAUNCHES 2u
 
+#define HOLD_LAYER_LAUNCHES \
+	32u /* --decode_lane_hold: a layer's in a chunk, at most (kernel_is_long's); a lane's visit has fewer */
+#define HOLD_MOST_NANOSECONDS \
+	10000000u /* a decode step is on a card for 2 to 5 ms beside a chunk */
+
+/* --decode_lane_hold, a launch of the walk's card: in a decode lane's program the word of the card's area set (value 1)
+ * or cleared (0), in a chunk's the hold that looks at it (hold_records.h). */
+static void hold_launch(const struct ds41f_builder *b, uint32_t value,
+			struct kernel_launch *launch_out)
+{
+	const uint64_t area = b->plan->cards[b->card].hold_offset;
+	const struct fill_record word = { area + HOLD_ENTERED_BYTES, 1u, value,
+					  0 };
+	const struct hold_record hold = { area, HOLD_MOST_NANOSECONDS,
+					  b->plan->lane_hold };
+	if (b->plan->borrows_images)
+		prepare_launch_fill(launch_out, b->fill, 1u, 1u,
+				    FILL_THREADS_PER_BLOCK_VALUE, 0, &word,
+				    sizeof(word));
+	else
+		prepare_launch_fill(launch_out, b->hold, 1u, 1u, 1u, 0, &hold,
+				    sizeof(hold));
+}
+
+/* Whether kernel is one of ids */
+static bool kernel_among(uint32_t kernel, const uint32_t *ids, uint32_t count)
+{
+	uint32_t index = 0;
+	while (index < count && ids[index] != kernel)
+		index++;
+	return index < count;
+}
+
+/* The launches a chunk's holds stand before: the routed experts' products and the wide ones of the trunk and of the
+ * dense weights, in either order on a CMP card and in the PRO's own forms: at 1,024 rows 0.3 to 3.6 ms each on a
+ * CMP card and up to 4.3 on the PRO. The others take about 0.1 ms or less, but for the experts' of EXL3 (exl3_tcp, on
+ * PP5_A4NX's CMP cards), which have no hold. */
+static bool kernel_is_long(const struct ds41f_builder *b, uint32_t kernel)
+{
+	const struct expert_relaxed_kernels *const expert = &b->expert;
+	const uint32_t experts[] = { expert->wide_gate_up,
+				     expert->wide_down,
+				     expert->wide_small_gate_up,
+				     expert->wide_small_down,
+				     expert->ordered_wide_gate_up,
+				     expert->ordered_wide_down,
+				     expert->ordered_wide_small_gate_up,
+				     expert->ordered_wide_small_down };
+	/* 0 is a family this card has not prepared, and as a kernel the load's own */
+	return kernel != 0 &&
+	       (kernel_among(kernel, experts,
+			     sizeof(experts) / sizeof(experts[0])) ||
+		kernel_among(kernel, b->linear.expert_gate_up,
+			     LINEAR_SLICE_INSTANCES) ||
+		kernel_among(kernel, b->linear.expert_down,
+			     LINEAR_SLICE_INSTANCES) ||
+		kernel_among(kernel, b->linear.trunk_linear_quantized_wide,
+			     LINEAR_SLICE_INSTANCES) ||
+		kernel_among(kernel, b->linear.trunk_linear_bfloat16_wide,
+			     LINEAR_SLICE_INSTANCES) ||
+		kernel_among(kernel, b->relaxed.wide_quantized,
+			     RELAXED_TILES) ||
+		kernel_among(kernel, b->relaxed.wide_bfloat16, RELAXED_TILES) ||
+		kernel_among(kernel, b->relaxed.ordered_wide_quantized,
+			     RELAXED_TILES) ||
+		kernel_among(kernel, b->relaxed.ordered_wide_bfloat16,
+			     RELAXED_TILES) ||
+		kernel_among(kernel, b->dense.staged_products,
+			     DENSE_STAGED_WIDTHS) ||
+		kernel_among(kernel, b->dense.wide_products, DENSE_TYPE_COUNT));
+}
+
+/* --decode_lane_hold, as the walk leaves a card: the visit's launches again with those of the hold among them. A decode
+ * lane's visit begins with the word set and ends with it cleared, also where a step may end or begin inside it (behind
+ * the front, ahead of the draft); a chunk's has a hold ahead of each long launch; a thin step on the card's queue, a
+ * prompt's last, has none. A step of the lane waits for steps of the lane alone, and a hold for the clock at the
+ * latest, so no two wait for each other. */
+MUST_CHECK static result_status visit_hold(struct ds41f_builder *b,
+					   bool is_chunk)
+{
+	const struct execution_program *const program = &b->made->program;
+	struct segment_record *const segments = b->made->segments;
+	struct kernel_launch *const launches = b->launches[b->card];
+	const bool is_lane = b->plan->borrows_images;
+	const uint32_t first = b->visit_segment, end = program->segment_count;
+	b->visit_segment = end;
+	if (b->plan->lane_hold == 0 || !(is_lane || is_chunk) || first == end ||
+	    b->plan->cards[b->card].layers == 0)
+		return DS41F_OK;
+	const uint32_t cuts[] = { program->front_segment_count,
+				  program->draft_segment_first };
+	const uint32_t cut_count = sizeof(cuts) / sizeof(cuts[0]);
+	uint32_t added = 0;
+	for (uint32_t index = first; index < end; index++) {
+		const struct segment_record *const segment = &segments[index];
+		if (segment->card != b->card)
+			return STATUS_INVALID_ARGUMENT;
+		for (uint32_t at = 0; at < segment->launch_count && !is_lane;
+		     at++)
+			added += kernel_is_long(
+					 b, launches[segment->first_launch + at]
+						    .kernel) ?
+					 1u :
+					 0u;
+		if (is_lane)
+			added += (index == first || kernel_among(index, cuts,
+								 cut_count) ?
+					  1u :
+					  0u) +
+				 (index + 1u == end ||
+						  kernel_among(index + 1u, cuts,
+							       cut_count) ?
+					  1u :
+					  0u);
+	}
+	const uint32_t begin = segments[first].first_launch;
+	if (added != 0 && ds41f_slots(b, added) == NULL)
+		return STATUS_INVALID_ARGUMENT;
+	uint32_t to = b->made->cards[b->card].launch_count;
+	for (uint32_t index = end; index-- > first && added != 0;) {
+		struct segment_record *const segment = &segments[index];
+		const uint32_t last = to;
+		if (is_lane && (index + 1u == end ||
+				kernel_among(index + 1u, cuts, cut_count)))
+			hold_launch(b, 0u, &launches[--to]);
+		for (uint32_t at =
+			     segment->first_launch + segment->launch_count;
+		     at-- > segment->first_launch;) {
+			launches[--to] = launches[at];
+			if (!is_lane && kernel_is_long(b, launches[to].kernel))
+				hold_launch(b, 0u, &launches[--to]);
+		}
+		if (is_lane &&
+		    (index == first || kernel_among(index, cuts, cut_count)))
+			hold_launch(b, 1u, &launches[--to]);
+		segment->first_launch = to;
+		segment->launch_count = last - to;
+	}
+	return added == 0 || to == begin ? DS41F_OK : STATUS_INVALID_ARGUMENT;
+}
+
 /* Where the walk moves on to another card: the streams and the carried pre go with it (2.8), and the stage changes. */
 static void stage_hand_off(struct ds41f_builder *b, uint32_t card)
 {
@@ -100,11 +242,12 @@ MUST_CHECK static result_status program_walk(struct ds41f_builder *b)
 						  plan->result_card;
 		const bool begins_layers = visit_begins_layers(b, unit, card);
 		if (unit != 0 && card != b->card) {
+			status = visit_hold(b, false);
 			stage_hand_off(b, card);
 		}
 		status = unit != 0 && card == b->card ?
-				 DS41F_OK :
-				 ds41f_card_select(b, card);
+				 status :
+				 DS41F_THEN(ds41f_card_select(b, card));
 		uint32_t first_launch =
 			status == DS41F_OK ?
 				b->made->cards[b->card].launch_count :
@@ -170,9 +313,10 @@ MUST_CHECK static result_status program_walk(struct ds41f_builder *b)
 			}
 		}
 	}
-	return plan->limits.draft_positions != 0 ?
-		       DS41F_THEN(ds41f_draft_walk(b)) :
-		       status;
+	status = plan->limits.draft_positions != 0 ?
+			 DS41F_THEN(ds41f_draft_walk(b)) :
+			 status;
+	return DS41F_THEN(visit_hold(b, false));
 }
 
 /* The steps of layer (enum layer_step) over each slab of the chunk in turn, through its view, the queries
@@ -184,7 +328,7 @@ MUST_CHECK result_status ds41f_steps_over(struct ds41f_builder *b,
 					  uint32_t group, uint32_t steps,
 					  bool is_pieces)
 {
-	const uint32_t span_slabs = DS41F_SPAN_ROWS / LINEAR_MAXIMUM_ROWS;
+	const uint32_t span_slabs = ds41f_span_rows_of(b) / LINEAR_MAXIMUM_ROWS;
 	/* the pool writes read the step area, which is the chunk's and no later piece's: the TP callers' chunk_core and
 	 * batch_core take one piece */
 	result_status status =
@@ -212,15 +356,6 @@ MUST_CHECK result_status ds41f_steps_over(struct ds41f_builder *b,
 			is_pieces ? steps : steps & ~(uint32_t)DS41F_QUERIES));
 	}
 	return status;
-}
-
-/* span_core (--span_core): the scans and the core of the walk's chunk take a span's rows a launch, not a slab's. The
- * state writes then run over the chunk ahead of them, so the chunk and the window before it must lie in the ring at
- * once. */
-static bool span_core_applies(const struct ds41f_builder *b)
-{
-	return b->plan->span_core &&
-	       b->chunk_rows + DS41F_WINDOW - 1u <= DS41F_RING_SLOTS;
 }
 
 /* span_core's state writes of layer over the chunk: its window writes, and a source's pool entries and index keys. The
@@ -251,7 +386,8 @@ static void span_rows_select(struct ds41f_builder *b, uint32_t first_row,
 	};
 }
 
-/* The rows a scan launch of index layer layer takes: whole slabs whose scores and split annex fit the card's array */
+/* The rows a scan launch of index layer layer takes: whole slabs, at most DS41F_SPAN_ROWS rows, whose scores and split
+ * annex fit the card's array */
 static uint32_t span_scan_rows(const struct ds41f_builder *b, uint32_t layer,
 			       uint32_t source)
 {
@@ -266,22 +402,22 @@ static uint32_t span_scan_rows(const struct ds41f_builder *b, uint32_t layer,
 	return fit < DS41F_SPAN_ROWS ? (uint32_t)fit : DS41F_SPAN_ROWS;
 }
 
-/* span_core's attention of a chunk behind its state writes, the slab walk's bits: of each span of DS41F_SPAN_ROWS rows
- * its queries, an index layer's scans and selections (span_scan_rows a launch), its core in one launch. */
+/* span_core's attention of a chunk behind its state writes, the slab walk's bits: of each span (span_rows_of) its
+ * queries, an index layer's scans and selections (span_scan_rows a launch), its core in one launch. */
 MUST_CHECK static result_status attention_spans(struct ds41f_builder *b,
 						uint32_t layer, uint32_t source,
 						uint32_t group)
 {
 	const bool has_index = group == layer && layer != 0;
+	const uint32_t span_rows = ds41f_span_rows_of(b);
 	result_status status = DS41F_OK;
 	for (uint32_t first = 0; first < b->chunk_rows && status == DS41F_OK;
-	     first += DS41F_SPAN_ROWS) {
+	     first += span_rows) {
 		const uint32_t left = b->chunk_rows - first;
-		const uint32_t rows = left < DS41F_SPAN_ROWS ? left :
-							       DS41F_SPAN_ROWS;
+		const uint32_t rows = left < span_rows ? left : span_rows;
 		const uint32_t scan_rows =
 			has_index ? span_scan_rows(b, layer, source) : rows;
-		ds41f_span_select(b, first / DS41F_SPAN_ROWS);
+		ds41f_span_select(b, first / span_rows);
 		status = ds41f_layer_steps(b, layer, source, group,
 					   DS41F_QUERIES);
 		for (uint32_t scan = 0;
@@ -314,7 +450,7 @@ MUST_CHECK static result_status attention_spans(struct ds41f_builder *b,
  * it reads: the n-gram rows, engram.wkv and the gate; the mix and finish; the quantization, wq_a with wkv, a source's
  * compressor products, qr alone (ds41f_attention_state.h), wq_b, the indexer's and its weights; then each slab's state
  * writes, scan and core in slab order, so that a slab's attention finishes before the next slab's state writes, as
- * consecutive thin steps would, the queries of each span of 8 slabs (a span's arrays, ds41f_tensors.h) ahead of its
+ * consecutive thin steps would, the queries of each span (its arrays: ds41f_tensors.h) ahead of its
  * first slab (span_core: the chunk's state writes, then each span's scans and core, attention_spans); wo_a, wo_b and
  * the post; the FFN (wide_ffn_launches). Layer 20's front (its state writes) is a segment of its own behind which its
  * copies go, as in a thin program; a wide walk ends there, every segment a front step's; a full walk takes the rest of
@@ -326,7 +462,7 @@ MUST_CHECK static result_status chunk_walk(struct ds41f_builder *b,
 	const struct ds41f_plan *const plan = b->plan;
 	const uint32_t last_unit = is_full ? DS41F_LAYERS :
 					     DS41F_DECODER_FIRST_LAYER + 1u;
-	const bool spans = span_core_applies(b);
+	const bool spans = ds41f_span_core_applies(b);
 	uint32_t source = 0, group = 0;
 	result_status status = DS41F_OK;
 	for (uint32_t unit = 0; unit <= last_unit && status == DS41F_OK;
@@ -336,11 +472,12 @@ MUST_CHECK static result_status chunk_walk(struct ds41f_builder *b,
 						  plan->layer_card[layer];
 		const bool begins_layers = visit_begins_layers(b, unit, card);
 		if (unit != 0 && card != b->card) {
+			status = visit_hold(b, true);
 			stage_hand_off(b, card);
 		}
 		status = unit != 0 && card == b->card ?
-				 DS41F_OK :
-				 ds41f_card_select(b, card);
+				 status :
+				 DS41F_THEN(ds41f_card_select(b, card));
 		uint32_t first_launch =
 			status == DS41F_OK ?
 				b->made->cards[b->card].launch_count :
@@ -431,7 +568,7 @@ MUST_CHECK static result_status chunk_walk(struct ds41f_builder *b,
 			}
 		}
 	}
-	return status;
+	return DS41F_THEN(visit_hold(b, true));
 }
 
 /* The program's leases (model_program.h): on each card, of each index layer's selection and of the candidates, from the
@@ -641,6 +778,8 @@ program_prepare_mode(const struct ds41f_plan *plan,
 		if (!is_wide && plan->original_head.enabled)
 			launch_capacity[card] +=
 				DS41F_HEAD_RANKS + ORIGINAL_HEAD_FIXED_LAUNCHES;
+		if (plan->lane_hold != 0)
+			launch_capacity[card] += layers * HOLD_LAYER_LAUNCHES;
 		launch_total += launch_capacity[card];
 	}
 	struct ds41f_builder *const b = FAULT_POINT(model_v41_program_memory) ?
@@ -698,8 +837,7 @@ program_prepare_mode(const struct ds41f_plan *plan,
 			arrays[DS41F_ARRAY_STEP],
 			arrays[DS41F_ARRAY_SESSIONS],
 			arrays[DS41F_ARRAY_RESULT],
-			plan->head_screen != 0 ? nowhere :
-						 arrays[DS41F_ARRAY_LOGITS],
+			arrays[DS41F_ARRAY_LOGITS],
 			planned->layers != 0 ? arrays[DS41F_ARRAY_STREAMS] :
 					       nowhere,
 			planned->layers != 0 ? arrays[DS41F_ARRAY_CARRIED_PRE] :

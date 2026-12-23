@@ -9,6 +9,7 @@
 #include "common/hooks.h"
 #include "engine/library/prepare_checks.h"
 
+#define WHOLE_PERCENT 100.0f
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 #define HEAD_BYTES ((uint64_t)DS41F_VOCABULARY_VALUE * DS41F_HIDDEN_ROW_BYTES)
 #define MARKOV_BYTES \
@@ -109,11 +110,17 @@ ds41f_draft_head_prepare(const struct ds41f_draft_head_description *description,
 		return STATUS_INVALID_ARGUMENT;
 	const uint64_t positions = description->draft_positions;
 	if (positions == 0 || positions > STEP_DRAFT_MOST ||
-	    description->session_capacity == 0) {
-		LOG_ERROR("%s: %" PRIu64 " positions, %" PRIu32
-			  " sessions: 1 to %u positions, a session or more",
-			  what, positions, description->session_capacity,
-			  STEP_DRAFT_MOST);
+	    description->session_capacity == 0 ||
+	    description->race_percent < DS41F_DRAFT_RACE_LEAST_PERCENT ||
+	    description->race_percent > DS41F_DRAFT_RACE_MOST_PERCENT) {
+		LOG_ERROR(
+			"%s: %" PRIu64 " positions, %" PRIu32
+			" sessions, a race of %" PRIu32
+			" percent: 1 to %u positions, a session or more, %u to %u percent",
+			what, positions, description->session_capacity,
+			description->race_percent, STEP_DRAFT_MOST,
+			DS41F_DRAFT_RACE_LEAST_PERCENT,
+			DS41F_DRAFT_RACE_MOST_PERCENT);
 		return STATUS_INVALID_ARGUMENT;
 	}
 	const struct checked_range ranges[] = {
@@ -191,7 +198,9 @@ ds41f_draft_head_prepare(const struct ds41f_draft_head_description *description,
 			.scratch_offset = description->scratch.byte_offset,
 			.position = position,
 			.vocabulary_size = DS41F_VOCABULARY_VALUE,
-			.session_capacity = description->session_capacity
+			.session_capacity = description->session_capacity,
+			.race_weight =
+				(float)description->race_percent / WHOLE_PERCENT
 		};
 		prepare_launch_fill(&launches_out[1u + position],
 				    kernels->position,

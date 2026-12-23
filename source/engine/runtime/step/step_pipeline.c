@@ -629,13 +629,16 @@ static void *card_worker(void *argument)
 		const bool retires = !is_borrowed &&
 				     is_retiring(pipeline, card);
 		/* with nothing else to run and none in flight, it waits for the card */
+		const bool waits = retires && slot == NULL && !has_work;
 		if (retires) {
-			const result_status status = retired(
-				driver, card, slot == NULL && !has_work);
+			const result_status status =
+				retired(driver, card, waits);
 			pipeline->failure = pipeline->failure == OK ?
 						    status :
 						    pipeline->failure;
 		}
+		if (waits)
+			continue; /* the lock was away: a step that came meanwhile is seen before it sleeps */
 		if (slot == NULL) {
 			/* a borrowed worker has no deadline: its borrower's wait has */
 			progress_wait(driver, &seen, &since,
@@ -1404,6 +1407,23 @@ bool step_pipeline_is_idle(const struct step_driver *driver)
 {
 	return driver->pipeline == NULL ||
 	       driver->pipeline->submitted == driver->pipeline->finished;
+}
+
+bool step_pipeline_has_session(const struct step_driver *driver, uint32_t slot)
+{
+	struct step_pipeline *const pipeline = driver->pipeline;
+	if (pipeline == NULL)
+		return false;
+	bool is_held = false;
+	/* the submitter's own: no other thread queues or finishes a step */
+	for (uint64_t sequence = pipeline->finished + 1u;
+	     sequence <= pipeline->submitted && !is_held; sequence++) {
+		const struct pipeline_slot *const step =
+			&pipeline->slots[sequence % pipeline->depth];
+		for (uint32_t row = 0; row < step->row_count && !is_held; row++)
+			is_held = step->rows[row].session_slot == slot;
+	}
+	return is_held;
 }
 
 bool step_pipeline_holds(const struct step_driver *driver, uint64_t sequence)

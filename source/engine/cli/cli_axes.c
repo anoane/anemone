@@ -660,7 +660,7 @@ enum batch_rerun_kind { BATCH_RERUN_NONE, BATCH_RERUN_THIN, BATCH_RERUN_BATCH };
 struct batch_rerun {
 	enum batch_rerun_kind kind;
 	unsigned floor; /* BATCH_RERUN_BATCH: the sessions it must hold */
-	bool over_rung; /* AXIS_BATCH_AUTO_OVER_RUNG: floor is one more than the first run's fit ladder rung's */
+	bool over_rung; /* AXIS_BATCH_AUTO_OVER_RUNG: floor is the least taken over the first run's fit ladder rung */
 	bool wide; /* AXIS_BATCH_AUTO_BATCH_WIDE: AXIS_BATCH_WIDE_SETTING in place of the set's wide rows */
 	bool fallback; /* AXIS_BATCH_AUTO_BATCH_FALLBACK: the row's fallback knobs as the user's own */
 };
@@ -1201,7 +1201,7 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 			arguments->batch_count_asked ?
 				" --session_slots asks for" :
 			arguments->batch_over_rung ?
-				", one more than the first run's fit ladder rung's" :
+				", the least taken over the first run's fit ladder rung" :
 				"",
 			arguments->batch_fallback ?
 				", with its fallback knobs as given ones (the set alone holds fewer)" :

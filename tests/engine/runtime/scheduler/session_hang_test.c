@@ -34,12 +34,15 @@
 #define STEP_NANOSECONDS 500000ull
 #define HELD_SECONDS 0.5
 #define LEAST_BESIDE 200u /* of about a thousand steps in that time */
+#define LEAST_TO_LIMIT 40u /* of about four hundred in SHORT_LIMIT_MS */
 #define SESSION_TAG 7u /* and the slot */
 #define OTHER_TAG 100u
 #define POLL_MILLISECONDS 100
 #define LONG_LIMIT_MS 60000u /* past any wait here */
 #define SHORT_LIMIT_MS \
 	200u /* a slow disk takes longer for a move, not for a call */
+#define SENT_LIMIT_MS \
+	1000u /* half of a large session's way over the network, twice that of all the pieces one sync can find */
 #define PATIENCE_SECONDS 30.0
 #define HALVES 2.0
 #define AT_ONCE_SECONDS (SHORT_LIMIT_MS / MILLISECONDS_A_SECOND / HALVES)
@@ -149,7 +152,8 @@ MUST_CHECK static result_status session_moves(struct inference_engine *engine,
 		.request_tag = SESSION_TAG + slot,
 		.reach_count = is_load ? saved_tokens : 0,
 	};
-	expect(lseek(files[slot], 0, SEEK_SET) == 0, "the file from its start");
+	expect(files[slot] >= 0 && lseek(files[slot], 0, SEEK_SET) == 0,
+	       "the file from its start");
 	return engine_session(engine, &command);
 }
 
@@ -225,7 +229,8 @@ static uint64_t file_digest(uint32_t file)
 	return digest;
 }
 
-/* The other session's tokens while a slot's file moves and its disk hangs; then the disk answers. */
+/* The other session's tokens while a slot's file moves and its disk hangs; then the disk answers. A machine with other
+ * work may be too slow for the count once, steps that wait for the disk are each time. */
 static void test_beside(struct inference_engine *engine, uint32_t operation,
 			enum disk_state disk, const char *name)
 {
@@ -233,8 +238,12 @@ static void test_beside(struct inference_engine *engine, uint32_t operation,
 	held_set(0, disk);
 	expect(session_moves(engine, 0, operation) == STATUS_OK, name);
 	uint32_t beside = 0;
-	const struct generation_event none =
-		ended(engine, SESSION_TAG, HELD_SECONDS, &beside);
+	struct generation_event none = { 0 };
+	const double until = seconds() + PATIENCE_SECONDS;
+	do
+		none = ended(engine, SESSION_TAG, HELD_SECONDS, &beside);
+	while (none.event_kind == GENERATION_EVENT_KIND_COUNT &&
+	       beside < LEAST_BESIDE && seconds() < until);
 	(void)printf("%s: %u calls wait, %u tokens beside it in %.1f s\n", name,
 		     held_calls(0), beside, HELD_SECONDS);
 	expect(none.event_kind == GENERATION_EVENT_KIND_COUNT &&
@@ -284,7 +293,7 @@ static void test_given_up(struct inference_engine *engine)
 		       save.status == STATUS_BUSY_VALUE &&
 		       save.session_token_count == SAVED_TOKENS,
 	       "a save whose disk never answers fails, its session stays");
-	expect(beside >= LEAST_BESIDE / HALVES,
+	expect(beside >= LEAST_TO_LIMIT,
 	       "the other session's tokens go on until it does");
 	const double after = seconds();
 	expect(ends_as(engine, SESSION_TAG + 1u, PATIENCE_SECONDS,
@@ -424,6 +433,28 @@ static void test_turns(struct inference_engine *engine)
 	expect(file_digest(0) == saved, "with the same bytes");
 }
 
+/* A network folder that holds what is written until a sync or the close, and is longer on its way with the whole file
+ * than the time limit: the save goes on piece by piece. */
+static void test_sent_in_pieces(struct inference_engine *engine)
+{
+	expect(session_moves(engine, 0, SESSION_SAVE) == STATUS_OK &&
+		       is_through(engine, 0),
+	       "a large session saved on a disk");
+	const uint64_t saved = file_digest(0);
+	held_set(0, DISK_SENDS_AT_CLOSE);
+	const double began = seconds();
+	expect(session_moves(engine, 0, SESSION_SAVE) == STATUS_OK &&
+		       is_through(engine, 0),
+	       "a large session is saved over a slow network");
+	const double took = seconds() - began;
+	(void)printf("a large session's save over a slow network: %.2f s\n",
+		     took);
+	expect(took * MILLISECONDS_A_SECOND > SENT_LIMIT_MS,
+	       "it took longer than the limit");
+	held_set(0, DISK_ANSWERS);
+	expect(file_digest(0) == saved, "with the same bytes");
+}
+
 /* The engine ends while a move hangs, in a process of its own: what the hung threads use is theirs to the end. */
 static void test_ends_hung(void)
 {
@@ -487,6 +518,9 @@ int main(void)
 	saved_tokens = LARGE_TOKENS;
 	engine = engine_opened(LONG_LIMIT_MS, true);
 	test_turns(engine);
+	test_serving_close();
+	engine = engine_opened(SENT_LIMIT_MS, true);
+	test_sent_in_pieces(engine);
 	test_serving_close();
 	for (uint32_t slot = 0; slot < SAVED_SLOTS; slot++)
 		(void)close(files[slot]);

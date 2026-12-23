@@ -8,11 +8,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "engine/input/image/request_images.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision_processor.h"
 #include "engine/runtime/step/step_images.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision_step.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_tower.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision.h"
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
@@ -46,6 +48,12 @@
 	35u /* the image a new request's kept history reaches */
 #define TEST_WINDOW_ROWS 10u /* the small ring: two images of 4 rows */
 #define TEST_WINDOW_ADVANCES (TEST_LAUNCHES_PER_IMAGE * TEST_WINDOW_IMAGES + 1u)
+#define TEST_LONG_IMAGES \
+	20u /* a prompt of images of 1,000 tokens, a text token after each, in steps of 1,024 rows */
+#define TEST_LONG_TOKENS 1000u
+#define TEST_LONG_STEP_ROWS 1024u
+#define TEST_LONG_CONTEXT 32768u
+#define TEST_REFILL_CASES 3u
 
 static unsigned failures;
 static void image_runtime_require(bool condition, const char *name)
@@ -447,16 +455,97 @@ static bool window_record(const struct step_driver *driver,
 			record.spans[index].embedding_row == rows[index];
 	return equal;
 }
+static uint32_t window_rows =
+	TEST_WINDOW_ROWS; /* of the small ring, then of a refill case's */
 static struct model_encoder_description
 window_small_describe(const struct model_plan *plan)
 {
 	struct model_encoder_description description =
 		ds41f_encoder_operations.describe(plan);
-	description.embedding_rows = TEST_WINDOW_ROWS;
+	description.embedding_rows = window_rows;
 	return description;
 }
+/* The refill cases' images: a patch's launches each, for spans of as many tokens as the case says */
+static bool refill_admitted(const struct image_plan *image)
+{
+	return image->token_count == TEST_LONG_TOKENS;
+}
+MUST_CHECK static result_status
+refill_prepare(struct model_encoder *encoder, const struct model_plan *plan,
+	       const struct image_plan *image, uint32_t slot,
+	       uint32_t embedding_row, uint32_t *launch_count_out)
+{
+	struct image_plan patch = *image;
+	patch.token_count = TEST_SPAN_TOKENS;
+	return ds41f_encoder_operations.image_prepare(
+		encoder, plan, &patch, slot, embedding_row, launch_count_out);
+}
+/* What a smaller window costs: the refills of one long prompt, each with every flight landed, its first one too. The
+ * least window a plan may have (--image_session_rows) refills more often, yet no step of its waits for an image that
+ * no window could hold: right after a refill every row of the next step is there. */
+struct refill_case {
+	const char *name;
+	uint32_t rows, refills;
+};
+static const struct refill_case refill_cases[TEST_REFILL_CASES] = {
+	{ "8,192 rows hold 8 images", DS41F_VISION_SESSION_ROWS, 3 },
+	{ "5,120 rows hold 5", 5120, 5 },
+	{ "4,096 rows hold 4", 4096, 7 },
+};
+static void image_refill_cases(struct step_driver *driver,
+			       struct ds41f_plan *plan,
+			       struct chat_images *inputs)
+{
+	static struct model_encoder_operations long_images;
+	long_images = ds41f_encoder_operations;
+	long_images.describe = window_small_describe;
+	long_images.image_admitted = refill_admitted;
+	long_images.image_prepare = refill_prepare;
+	const uint32_t context = plan->limits.context_token_limit;
+	plan->limits.context_token_limit = TEST_LONG_CONTEXT;
+	image_runtime_require(
+		ds41f_vision_session_rows_least(TEST_LONG_STEP_ROWS) ==
+			refill_cases[TEST_REFILL_CASES - 1u].rows,
+		"the least window of the steps");
+	inputs->count = TEST_LONG_IMAGES;
+	for (uint32_t index = 0; index < TEST_LONG_IMAGES; ++index) {
+		inputs->images[index].token_begin =
+			TEST_FIRST_BEGIN +
+			index * (TEST_LONG_TOKENS + TEST_WINDOW_GAP);
+		inputs->images[index].plan.token_count = TEST_LONG_TOKENS;
+	}
+	const uint32_t prompt_end =
+		TEST_FIRST_BEGIN +
+		TEST_LONG_IMAGES * (TEST_LONG_TOKENS + TEST_WINDOW_GAP);
+	for (uint32_t index = 0; index < TEST_REFILL_CASES; ++index) {
+		uint32_t refills = 0, encoded = 0;
+		window_rows = refill_cases[index].rows;
+		step_images_free(driver, false);
+		bool covered = step_images_attach(driver, &long_images,
+						  (const void *)plan,
+						  ARITHMETIC_CLASS_SM_80) ==
+				       STATUS_OK &&
+			       step_images_begin(driver, 0, inputs) ==
+				       STATUS_OK;
+		for (uint32_t position = 0; position < prompt_end && covered;
+		     position += TEST_LONG_STEP_ROWS) {
+			if (step_images_short(driver, 0, position,
+					      TEST_LONG_STEP_ROWS)) {
+				encoded += window_encoded(driver, position);
+				refills++;
+			}
+			covered = !step_images_short(driver, 0, position,
+						     TEST_LONG_STEP_ROWS);
+		}
+		image_runtime_require(
+			covered && encoded == TEST_LONG_IMAGES &&
+				refills == refill_cases[index].refills,
+			refill_cases[index].name);
+	}
+	plan->limits.context_token_limit = context;
+}
 static void image_runtime_window(struct step_driver *driver,
-				 const struct ds41f_plan *plan, uint8_t *bytes,
+				 struct ds41f_plan *plan, uint8_t *bytes,
 				 uint16_t *patches)
 {
 	static struct chat_images inputs;
@@ -532,6 +621,7 @@ static void image_runtime_window(struct step_driver *driver,
 			window_record(driver, plan, TEST_TWO, later_images,
 				      later_rows),
 		"the ring wraps and keeps prompt order");
+	image_refill_cases(driver, plan, &inputs);
 	step_images_free(driver, false);
 	image_runtime_require(
 		step_images_attach(driver, &ds41f_encoder_operations,
@@ -580,35 +670,44 @@ static void session_record_cases(void)
 	}
 }
 
-/* A split whose ranks each embed their rows: the encoder on the second card, an image's rows carried from there to each
- * rank's window at the rank's own offsets, the record to each as well, and nothing of the image launched elsewhere */
+/* The encoder on the second card of two, an image's rows carried from there to the window of each of the first ranks
+ * cards at its own offsets, the record to each as well, and nothing of the image launched elsewhere: a split whose
+ * ranks each embed their rows, and a layer split (one rank), whose first card alone holds windows */
 #define TEST_RANKS 2u
 #define TEST_RANK_APART    \
 	((uint64_t)1024u * \
 	 1024u) /* the second rank's areas lie so much further */
-static void image_runtime_ranks(const struct chat_images *inputs)
+/* Two cards. ranks 0: the encoder on the first, which holds the windows; else on the second, and the first `ranks`
+ * cards each hold a copy of the windows. The images go on the cards' own queues or on queues of their own. */
+struct image_cards {
+	struct ds41f_plan *plan;
+	struct execution_program program;
+	const struct execution_program *programs[1];
+	struct step_driver driver;
+	bool are_open;
+};
+static void image_cards_open(struct image_cards *cards,
+			     const struct backend_operations *backend,
+			     uint32_t ranks, bool is_queued)
 {
-	struct ds41f_plan *const plan = calloc(1, sizeof(*plan));
-	struct execution_program program = {
-		.limits = { .session_capacity = TEST_SESSIONS,
-			    .context_token_limit = TEST_CONTEXT,
-			    .row_capacity = 1 },
-		.card_count = TEST_RANKS,
-		.row_count = 1
+	*cards = (struct image_cards){
+		.plan = calloc(1, sizeof(*cards->plan)),
+		.program = { .limits = { .session_capacity = TEST_SESSIONS,
+					 .context_token_limit = TEST_CONTEXT,
+					 .row_capacity = 1 },
+			     .card_count = TEST_RANKS,
+			     .row_count = 1 },
+		.programs = { &cards->program },
+		.driver = { .backend = backend,
+			    .model = test_step_model_numbers,
+			    .programs = cards->programs,
+			    .wait_limit_nanoseconds = TEST_WAIT_NS }
 	};
-	const struct execution_program *programs[] = { &program };
-	struct step_driver driver = { .backend = &test_host_memory_backend,
-				      .model = test_step_model_numbers,
-				      .programs = programs,
-				      .wait_limit_nanoseconds = TEST_WAIT_NS };
+	struct ds41f_plan *const plan = cards->plan;
 	const uint64_t row_bytes =
 		(uint64_t)DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH *
 		DS41F_VISION_BFLOAT16_BYTES;
-	if (plan == NULL) {
-		image_runtime_require(false, "two ranks' plan");
-		return;
-	}
-	bool ready = image_runtime_plan(plan);
+	bool ready = plan != NULL && image_runtime_plan(plan);
 	test_host_memory_backend_reset(TEST_RANKS, TEST_ARENA_BYTES);
 	for (uint32_t card = 0; ready && card < TEST_RANKS; card++) {
 		test_host_memory_backend_set_arithmetic_class(
@@ -620,17 +719,16 @@ static void image_runtime_ranks(const struct chat_images *inputs)
 		plan->vision.rank_metadata[card] =
 			plan->vision.session_embeddings.byte_offset +
 			(card + TEST_RANKS) * TEST_RANK_APART;
-		ready = test_host_memory_backend.card_open(
-				card, TEST_ARENA_BYTES, &driver.cards[card]) ==
+		ready = backend->card_open(card, TEST_ARENA_BYTES,
+					   &cards->driver.cards[card]) ==
 			STATUS_OK;
 	}
-	image_runtime_require(ready, "two ranks open");
-	if (ready) {
+	if (ready && ranks != 0) {
 		plan->vision.session_rows = TEST_WINDOW_ROWS;
 		plan->vision.session_embedding_stride =
 			TEST_WINDOW_ROWS * row_bytes;
 		plan->vision.encoder_card = 1u;
-		plan->vision.rank_count = TEST_RANKS;
+		plan->vision.rank_count = ranks;
 		plan->vision.merged = (struct linear_range){
 			.byte_offset =
 				plan->vision.session_embeddings.byte_offset +
@@ -638,13 +736,42 @@ static void image_runtime_ranks(const struct chat_images *inputs)
 					TEST_RANK_APART,
 			.byte_count = TEST_SPAN_TOKENS * row_bytes
 		};
-		ready = step_images_attach(&driver, &ds41f_encoder_operations,
-					   (const void *)plan,
-					   ARITHMETIC_CLASS_SM_80) ==
-				STATUS_OK &&
-			step_images_begin(&driver, 1, inputs) == STATUS_OK;
-		image_runtime_require(ready, "two ranks begin an image");
 	}
+	const struct model_plan *const model_plan = (const void *)plan;
+	cards->are_open =
+		ready &&
+		(is_queued ? step_images_attach_queued(
+				     &cards->driver, &ds41f_encoder_operations,
+				     model_plan, ARITHMETIC_CLASS_SM_80) :
+			     step_images_attach(
+				     &cards->driver, &ds41f_encoder_operations,
+				     model_plan, ARITHMETIC_CLASS_SM_80)) ==
+			STATUS_OK;
+	image_runtime_require(cards->are_open, "two cards open");
+}
+static void image_cards_close(struct image_cards *cards)
+{
+	step_images_free(&cards->driver, false);
+	for (uint32_t card = 0; card < TEST_RANKS; card++)
+		if (cards->driver.cards[card] != NULL)
+			cards->driver.backend->card_close(
+				cards->driver.cards[card], TEST_WAIT_NS);
+	image_runtime_require(test_host_memory_backend_open_card_count() == 0,
+			      "every card and queue closed");
+	free(cards->plan);
+}
+static void image_runtime_ranks(const struct chat_images *inputs,
+				uint32_t ranks)
+{
+	struct image_cards cards;
+	image_cards_open(&cards, &test_host_memory_backend, ranks, false);
+	const struct ds41f_plan *const plan = cards.plan;
+	const uint64_t row_bytes =
+		(uint64_t)DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH *
+		DS41F_VISION_BFLOAT16_BYTES;
+	bool ready = cards.are_open &&
+		     step_images_begin(&cards.driver, 1, inputs) == STATUS_OK;
+	image_runtime_require(ready, "two ranks begin an image");
 	/* the launches write nothing here: the encoder's rows are the test's, another pattern an image */
 	void *pattern = NULL;
 	bool finished = false;
@@ -657,22 +784,24 @@ static void image_runtime_ranks(const struct chat_images *inputs)
 	     ready && !finished && advances < TEST_ADVANCE_LIMIT; advances++) {
 		memset(pattern, (int)(images + 1u),
 		       (size_t)plan->vision.merged.byte_count);
-		ready = step_copy_begin(&driver, 1u,
+		ready = step_copy_begin(&cards.driver, 1u,
 					plan->vision.merged.byte_offset,
 					pattern, plan->vision.merged.byte_count,
 					false) == STATUS_OK &&
-			card_wait(&driver, 1u) == STATUS_OK &&
-			step_images_advance(&driver, 1, 0, &finished) ==
+			card_wait(&cards.driver, 1u) == STATUS_OK &&
+			step_images_advance(&cards.driver, 1, 0, &finished) ==
 				STATUS_OK;
 		image_runtime_require(ready, "two ranks advance");
-		images = step_images_short(&driver, 1, TEST_FIRST_BEGIN, 1u) ?
+		images = step_images_short(&cards.driver, 1, TEST_FIRST_BEGIN,
+					   1u) ?
 				 0u :
 				 1u;
 	}
 	image_runtime_require(finished, "two ranks finish the request");
-	for (uint32_t card = 0; finished && card < TEST_RANKS; card++) {
+	for (uint32_t card = 0; finished && card < ranks; card++) {
 		const unsigned char *const arena =
-			test_host_memory_backend_arena_of(driver.cards[card]);
+			test_host_memory_backend_arena_of(
+				cards.driver.cards[card]);
 		const unsigned char *const rows =
 			arena + plan->vision.rank_embeddings[card] +
 			plan->vision.session_embedding_stride;
@@ -701,23 +830,318 @@ static void image_runtime_ranks(const struct chat_images *inputs)
 	for (uint64_t index = 0; index < test_host_memory_backend_work_count();
 	     index++) {
 		struct test_host_memory_backend_work work;
-		elsewhere +=
-			test_host_memory_backend_work_at(index, &work) &&
-					work.kind ==
-						TEST_HOST_MEMORY_BACKEND_LAUNCH &&
-					work.card_index != 1u ?
-				1u :
-				0u;
+		if (!test_host_memory_backend_work_at(index, &work))
+			continue;
+		/* a launch beside the encoder's card, or a copy into the windows of its card where that is no rank */
+		const bool is_apart =
+			work.kind == TEST_HOST_MEMORY_BACKEND_LAUNCH ?
+				work.card_index != 1u :
+				work.card_index >= ranks &&
+					work.arena_byte_offset >=
+						plan->vision
+							.rank_embeddings[1] &&
+					work.arena_byte_offset <
+						plan->vision.merged.byte_offset;
+		elsewhere += is_apart ? 1u : 0u;
 	}
-	image_runtime_require(elsewhere == 0,
-			      "the encoder launches on its card alone");
+	image_runtime_require(
+		elsewhere == 0,
+		"the encoder launches on its card alone, and only a rank gets rows");
 	test_host_memory_backend.staging_free(pattern);
-	step_images_free(&driver, false);
-	for (uint32_t card = 0; card < TEST_RANKS; card++)
-		if (driver.cards[card] != NULL)
-			test_host_memory_backend.card_close(driver.cards[card],
-							    TEST_WAIT_NS);
-	free(plan);
+	image_cards_close(&cards);
+}
+
+/* The queue of images on a card, as the work log and the setters count it */
+#define TEST_IMAGE_QUEUE(card) \
+	TEST_HOST_MEMORY_BACKEND_QUEUE(BACKEND_QUEUE_IMAGES, card)
+#define TEST_LOOKS 5u /* a mark's answers "not yet" */
+#define TEST_QUEUED_IMAGES \
+	(TEST_SESSIONS * TEST_IMAGE_COUNT + 1u) /* and a cancelled one's */
+#define TEST_LATE_NS 1000000l /* image_queue_failures: past its wait limit */
+#define TEST_FAULT_LAUNCH 7u /* one amid an image's layers */
+static uint32_t retired_blocks;
+static void staging_retired(void *block)
+{
+	retired_blocks++;
+	test_host_memory_backend.staging_free(block);
+}
+/* The launches since work first, each on the images' queue of that card; UINT32_MAX when one was not */
+static uint32_t queue_launches(uint64_t first, uint32_t card)
+{
+	uint32_t launches = 0;
+	for (uint64_t index = first;
+	     index < test_host_memory_backend_work_count(); index++) {
+		struct test_host_memory_backend_work work;
+		if (!test_host_memory_backend_work_at(index, &work))
+			return UINT32_MAX;
+		if (work.kind == TEST_HOST_MEMORY_BACKEND_LAUNCH &&
+		    work.card_index != TEST_IMAGE_QUEUE(card))
+			return UINT32_MAX;
+		launches += work.kind == TEST_HOST_MEMORY_BACKEND_LAUNCH ? 1u :
+									   0u;
+	}
+	return launches;
+}
+/* What the encoder leaves on its card for others: the test's, since the launches write nothing here */
+static void rows_marked(const struct image_cards *cards, uint32_t value)
+{
+	const struct linear_range *const merged = &cards->plan->vision.merged;
+	struct device_card *const card = cards->driver.cards[1];
+	void *pattern = NULL;
+	uint64_t ticket = 0;
+	bool ready = cards->driver.backend->staging_allocate(
+			     merged->byte_count, &pattern) == STATUS_OK;
+	if (ready) {
+		memset(pattern, (int)value, (size_t)merged->byte_count);
+		ready = cards->driver.backend->upload_begin(
+				card, merged->byte_offset, pattern,
+				merged->byte_count, &ticket) == STATUS_OK &&
+			cards->driver.backend->upload_wait(
+				card, ticket, TEST_WAIT_NS) == STATUS_OK;
+	}
+	image_runtime_require(ready, "the encoder's rows are marked");
+	cards->driver.backend->staging_free(pattern);
+}
+/* The value of the rows of an image of a slot */
+static uint32_t rows_value(uint32_t slot, uint32_t image)
+{
+	return 1u + slot * TEST_IMAGE_COUNT + image;
+}
+/* The slot's window and its record on the first card */
+static bool window_holds(const struct image_cards *cards, uint32_t ranks,
+			 uint32_t slot)
+{
+	const struct ds41f_model_vision *const vision = &cards->plan->vision;
+	const unsigned char *const arena =
+		test_host_memory_backend_arena_of(cards->driver.cards[0]);
+	struct ds41f_vision_session record;
+	memcpy(&record,
+	       arena +
+		       (ranks == 0 ? vision->session_metadata.byte_offset :
+				     vision->rank_metadata[0]) +
+		       (size_t)slot * DS41F_VISION_SESSION_METADATA_BYTES,
+	       sizeof(record));
+	bool holds = record.image_count == TEST_IMAGE_COUNT &&
+		     record.spans[0].token_begin == TEST_FIRST_BEGIN &&
+		     record.spans[1].token_begin == TEST_SECOND_BEGIN &&
+		     record.spans[0].embedding_row == 0 &&
+		     record.spans[1].embedding_row == TEST_SPAN_TOKENS;
+	const unsigned char *const rows =
+		arena + vision->rank_embeddings[0] +
+		slot * vision->session_embedding_stride;
+	for (uint64_t byte = 0;
+	     byte < TEST_IMAGE_COUNT * vision->merged.byte_count && ranks != 0;
+	     byte++)
+		holds = holds &&
+			rows[byte] ==
+				rows_value(
+					slot,
+					(uint32_t)(byte /
+						   vision->merged.byte_count));
+	return holds;
+}
+/* Images on queues of their own, the encoder on the card of the windows (ranks 0) or beside it (1): an image is queued
+ * whole with one call and never waited for; until its mark has passed nothing takes its scratch, its staging or its
+ * slot, also behind a cancel; then two slots' images go in turn, each window and record whole. */
+static void image_queue_turns(const struct chat_images *inputs, uint32_t ranks)
+{
+	struct image_cards cards;
+	image_cards_open(&cards, &test_host_memory_backend, ranks, true);
+	struct step_driver *const driver = &cards.driver;
+	const uint32_t encoder = ranks == 0 ? 0u : 1u;
+	bool finished[TEST_SESSIONS] = { false };
+	image_runtime_require(cards.are_open && step_images_queued(driver) &&
+				      step_images_idle(driver) &&
+				      step_images_none(driver, 0) &&
+				      step_images_none(driver, 1),
+			      "queues: every slot's record of none written");
+	if (!cards.are_open) {
+		image_cards_close(&cards);
+		return;
+	}
+	test_host_memory_backend_log_restart();
+	image_runtime_require(
+		step_images_begin(driver, 0, inputs) == STATUS_OK &&
+			test_host_memory_backend_work_count() == 0,
+		"queues: a begin queues nothing");
+	test_host_memory_backend_set_polls_before_a_mark_passes(
+		TEST_IMAGE_QUEUE(encoder), TEST_LOOKS);
+	test_host_memory_backend_set_polls_before_a_mark_passes(
+		TEST_IMAGE_QUEUE(0), TEST_LOOKS);
+	image_runtime_require(
+		step_images_advance(driver, 0, 0, &finished[0]) == STATUS_OK &&
+			!finished[0] &&
+			queue_launches(0, encoder) == TEST_LAUNCHES_PER_IMAGE,
+		"queues: one call queues the whole image on the encoder's");
+	const uint64_t queued = test_host_memory_backend_work_count();
+	image_runtime_require(
+		step_images_advance(driver, 0, 0, &finished[0]) ==
+				STATUS_BUSY_VALUE &&
+			step_images_begin(driver, 1, inputs) == STATUS_OK &&
+			step_images_advance(driver, 1, 0, &finished[1]) ==
+				STATUS_BUSY_VALUE &&
+			!step_images_idle(driver),
+		"queues: an image in the air is waited for by nobody");
+	step_images_cancel(driver, 0);
+	image_runtime_require(
+		step_images_begin(driver, 0, inputs) == STATUS_BUSY_VALUE &&
+			!step_images_none(driver, 0) &&
+			test_host_memory_backend_mark_polls(
+				TEST_IMAGE_QUEUE(encoder)) == TEST_LOOKS &&
+			test_host_memory_backend_work_count() == queued,
+		"queues: a cancelled slot, its record and the scratch wait for the mark");
+	image_runtime_require(
+		step_images_begin(driver, 0, inputs) == STATUS_OK &&
+			step_images_idle(driver) &&
+			step_images_end(driver, 0) == TEST_FIRST_BEGIN &&
+			test_host_memory_backend_work_count() == queued,
+		"queues: behind it the slot begins again, the image dropped");
+	uint32_t images = 1u, looks = 0;
+	while ((!finished[0] || !finished[1]) && looks < TEST_ADVANCE_LIMIT) {
+		const uint32_t slot = looks++ % TEST_SESSIONS;
+		if (finished[slot])
+			continue;
+		if (ranks != 0 && !step_images_idle(driver))
+			continue; /* its rows are not marked yet */
+		if (ranks != 0)
+			rows_marked(
+				&cards,
+				rows_value(slot,
+					   step_images_end(driver, slot) ==
+							   TEST_FIRST_BEGIN ?
+						   0u :
+						   1u));
+		const uint64_t before = test_host_memory_backend_work_count();
+		const result_status status =
+			step_images_advance(driver, slot, 0, &finished[slot]);
+		image_runtime_require(status == STATUS_OK ||
+					      status == STATUS_BUSY_VALUE,
+				      "queues: the slots' images in turn");
+		images += queue_launches(before, encoder) != 0 ? 1u : 0u;
+		image_runtime_require(
+			!finished[slot] || window_holds(&cards, ranks, slot),
+			"queues: a finished slot's window and record");
+	}
+	image_runtime_require(
+		finished[0] && finished[1] && images == TEST_QUEUED_IMAGES &&
+			queue_launches(0, encoder) ==
+				TEST_QUEUED_IMAGES * TEST_LAUNCHES_PER_IMAGE &&
+			window_holds(&cards, ranks, 0),
+		"queues: every image once, none on a card's own queue");
+	test_host_memory_backend_log_restart();
+	step_images_cancel(driver, 0);
+	image_runtime_require(
+		step_images_begin(driver, 0, NULL) == STATUS_OK &&
+			step_images_advance(driver, 0, 0, &finished[0]) ==
+				STATUS_OK &&
+			finished[0] && step_images_none(driver, 0) &&
+			test_host_memory_backend_work_count() == 1u,
+		"queues: a text request behind images writes its record alone");
+	image_cards_close(&cards);
+	image_runtime_require(test_host_memory_backend_staging_block_count() ==
+				      0,
+			      "queues: free releases the staging");
+}
+/* An image that fails amid its layers, or that passes no mark in time: the driver fails, nothing is queued behind it,
+ * and its staging goes back to the backend as one a copy may still read. */
+static void image_queue_failures(const struct chat_images *inputs,
+				 uint32_t ranks, bool is_late)
+{
+	struct image_cards cards;
+	struct backend_operations backend = test_host_memory_backend;
+	backend.staging_retire = staging_retired;
+	retired_blocks = 0;
+	image_cards_open(&cards, &backend, ranks, true);
+	struct step_driver *const driver = &cards.driver;
+	const uint32_t encoder = TEST_IMAGE_QUEUE(ranks == 0 ? 0u : 1u);
+	const result_status expected = is_late ? STATUS_TIMED_OUT :
+						 STATUS_DEVICE_ERROR;
+	bool finished = false;
+	if (!cards.are_open) {
+		image_cards_close(&cards);
+		return;
+	}
+	test_host_memory_backend_set_polls_before_a_mark_passes(
+		encoder, is_late ? UINT32_MAX : 0u);
+	if (is_late)
+		driver->wait_limit_nanoseconds = 1u;
+	else
+		test_host_memory_backend_fail_launch(encoder,
+						     TEST_FAULT_LAUNCH);
+	image_runtime_require(
+		step_images_begin(driver, 0, inputs) == STATUS_OK &&
+			step_images_begin(driver, 1, inputs) == STATUS_OK,
+		"queues: two slots before a failure");
+	const result_status queued =
+		step_images_advance(driver, 0, 0, &finished);
+	const uint64_t work = test_host_memory_backend_work_count();
+	const struct timespec pause = { .tv_nsec = TEST_LATE_NS };
+	image_runtime_require(nanosleep(&pause, NULL) == 0,
+			      "queues: time passes behind the image");
+	result_status looked = queued;
+	for (uint32_t look = 0; look < TEST_LOOKS && looked == STATUS_OK;
+	     look++)
+		looked = step_images_begin(driver, 1, inputs);
+	image_runtime_require(looked == expected && driver->failure == expected,
+			      "queues: a look finds the failure");
+	step_images_cancel(driver, 0);
+	image_runtime_require(
+		step_images_begin(driver, 0, inputs) == expected &&
+			step_images_advance(driver, 1, 0, &finished) ==
+				expected &&
+			!finished && !step_images_none(driver, 0) &&
+			step_images_idle(driver) &&
+			test_host_memory_backend_work_count() == work,
+		"queues: nothing is queued behind a failure");
+	image_cards_close(&cards);
+	image_runtime_require(
+		retired_blocks == (is_late ? 0u : 1u) &&
+			test_host_memory_backend_staging_block_count() == 0,
+		"queues: a failed queue's staging is retired");
+}
+/* What attach refuses or gives back whole, and a free with an image queued */
+static void image_queue_ends(const struct chat_images *inputs)
+{
+	struct image_cards cards;
+	struct backend_operations backend = test_host_memory_backend;
+	backend.queue_open = NULL;
+	image_cards_open(&cards, &test_host_memory_backend, 1u, false);
+	step_images_free(&cards.driver, false);
+	cards.driver.backend = &backend;
+	image_runtime_require(step_images_attach_queued(
+				      &cards.driver, &ds41f_encoder_operations,
+				      (const void *)cards.plan,
+				      ARITHMETIC_CLASS_SM_80) ==
+					      STATUS_UNSUPPORTED &&
+				      !step_images_queued(&cards.driver),
+			      "queues: a backend without them is refused");
+	cards.driver.backend = &test_host_memory_backend;
+	test_host_memory_backend_fail_staging_allocation(1);
+	image_runtime_require(
+		step_images_attach_queued(
+			&cards.driver, &ds41f_encoder_operations,
+			(const void *)cards.plan,
+			ARITHMETIC_CLASS_SM_80) == STATUS_OUT_OF_MEMORY &&
+			!step_images_supported(&cards.driver) &&
+			test_host_memory_backend_open_card_count() ==
+				TEST_RANKS,
+		"queues: a failed attach closes them");
+	bool finished = false;
+	image_runtime_require(
+		step_images_attach_queued(
+			&cards.driver, &ds41f_encoder_operations,
+			(const void *)cards.plan,
+			ARITHMETIC_CLASS_SM_80) == STATUS_OK &&
+			step_images_begin(&cards.driver, 0, inputs) ==
+				STATUS_OK &&
+			step_images_advance(&cards.driver, 0, 0, &finished) ==
+				STATUS_OK &&
+			!finished,
+		"queues: an image queued before a free");
+	image_cards_close(&cards);
+	image_runtime_require(test_host_memory_backend_staging_block_count() ==
+				      0,
+			      "queues: a free waits for it");
 }
 
 int main(void)
@@ -897,7 +1321,14 @@ cleanup:
 	image_runtime_require(test_host_memory_backend_open_card_count() == 0,
 			      "host arena closed");
 	free(plan);
-	image_runtime_ranks(&inputs);
+	image_runtime_ranks(&inputs, TEST_RANKS);
+	image_runtime_ranks(&inputs, 1u);
+	for (uint32_t ranks = 0; ranks <= 1u; ranks++) {
+		image_queue_turns(&inputs, ranks);
+		image_queue_failures(&inputs, ranks, false);
+		image_queue_failures(&inputs, ranks, true);
+	}
+	image_queue_ends(&inputs);
 	(void)printf("step_images_test: %u failures\n", failures);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

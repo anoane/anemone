@@ -165,8 +165,12 @@ ds41f_router_select_prepare(const struct ds41f_router_description *description,
 	    .affinities_offset = description->affinities.byte_offset,
 	    .jobs_offset = experts->jobs.byte_offset,
 	    .weights_offset = experts->expert_weights.byte_offset,
-	    .gate_up_last_offset = weights_end - gate_up_byte_count,
-	    .down_last_offset = weights_end - down_byte_count,
+	    .gate_up_last_offset = router_last_offset(
+		    description->expert_offsets, expert_count, false,
+		    weights_end, &experts->gate_up_shape, gate_up_byte_count),
+	    .down_last_offset = router_last_offset(
+		    description->expert_offsets, expert_count, true,
+		    weights_end, &experts->down_shape, down_byte_count),
 	    .row_count = experts->row_count,
 	    .reference_order =
 		    description->order == LINEAR_ORDER_REFERENCE ? 1u : 0u,

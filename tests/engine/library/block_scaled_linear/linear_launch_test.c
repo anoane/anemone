@@ -6,6 +6,8 @@
  *   - linear_kernels_prepare against a table that records what it is asked: every function once, in the
  *     order of the members, with its file and the size of its record; the first failure ends it with that status,
  *     names the function and leaves the handles untouched.
+ *   - linear_packed_experts_kernels_prepare on each class: the experts' functions alone, of the module that reads scale
+ *     codes in 4 bits, every other handle as it was.
  *   - Slice counts. For every count from 0 to 17 and every product of every kind of description: a count of
  *     LINEAR_EVERY_SLICE_COUNT is accepted and launches the instance stamped for it, with its block; any
  *     other is refused with one error line.
@@ -287,6 +289,64 @@ recording_kernel_prepare(struct device_card *card, const char *kernel_file_name,
     return STATUS_OK;
 }
 
+/* The routed experts' kernels alone, out of the module that reads scale codes in 4 bits, into a prepared table. */
+static void
+test_packed_experts_prepare(const struct backend_operations *backend,
+			    struct device_card *card,
+			    struct linear_kernels_record *kernels)
+{
+	static const uint32_t classes[] = { ARITHMETIC_CLASS_SM_80,
+					    ARITHMETIC_CLASS_SM_120,
+					    ARITHMETIC_CLASS_SM_120_NATIVE };
+	uint32_t handles[KERNEL_COUNT], handles_before[KERNEL_COUNT];
+	const struct linear_kernels_record before = *kernels;
+	context_text = "the kernels of packed scale codes";
+	memcpy(handles_before, kernels, sizeof(handles_before));
+	for (uint32_t class_index = 0; class_index < COUNT_OF(classes);
+	     class_index++) {
+		const char *const file_name =
+			classes[class_index] == ARITHMETIC_CLASS_SM_120_NATIVE ?
+				KERNEL_FILE_EXPERT_LINEAR_PACKED_NATIVE :
+				KERNEL_FILE_EXPERT_LINEAR_PACKED;
+		asked_count = 0;
+		expect(linear_packed_experts_kernels_prepare(
+			       backend, card, classes[class_index], kernels) ==
+			       STATUS_OK,
+		       "the experts' kernels are prepared");
+		memcpy(handles, kernels, sizeof(handles));
+		uint32_t next = 0;
+		for (uint32_t kernel_index = 0; kernel_index < KERNEL_COUNT;
+		     kernel_index++) {
+			const struct kernel_asked *const expected =
+				&kernels_expected[kernel_index];
+			const struct kernel_asked *const asked =
+				&kernels_asked[next];
+			if (strcmp(expected->kernel_file_name,
+				   KERNEL_FILE_EXPERT_LINEAR) != 0) {
+				expect(handles[kernel_index] ==
+					       handles_before[kernel_index],
+				       "every other handle stays");
+				continue;
+			}
+			expect(next < asked_count &&
+				       strcmp(asked->kernel_file_name,
+					      file_name) == 0 &&
+				       strcmp(asked->function_name,
+					      expected->function_name) == 0 &&
+				       asked->argument_byte_count ==
+					       expected->argument_byte_count &&
+				       handles[kernel_index] ==
+					       FIRST_RECORDED_HANDLE + next,
+			       "an expert's function is asked of the packed module");
+			next++;
+		}
+		expect(next != 0 && next == asked_count,
+		       "nothing else is asked");
+		*kernels = before;
+	}
+	asked_count = 0;
+}
+
 static void test_kernels_prepare(void)
 {
 	static const struct backend_operations recording_backend = {
@@ -385,6 +445,8 @@ static void test_kernels_prepare(void)
                "class 120 native asks the product kernels of their files' native builds, the quantizer of its own "
                "file");
     }
+    test_packed_experts_prepare(&recording_backend, card, &kernels);
+    context_text = "the kernels of a card";
     /* the wide instances of each class's forms alone, in the order of their members, into the table above */
     context_text = "the wide kernels of a card";
     asked_count = 0;

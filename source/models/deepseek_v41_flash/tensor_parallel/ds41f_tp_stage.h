@@ -114,7 +114,7 @@
 /* A thin fit's step graphs on a card (--step_graphs=1; ds41f_tp_model.c), elastic (--session_pool=elastic: the pool's
  * budget is what the graphs leave) or static (else the last graphs find no room and run eager), so the fit keeps them.
  * They grow with the rows, a little with the sessions, and with the context (a scan's scores fill
- * DS41F_INDEX_SPAN_BYTES in fewer rows, so a chunk takes more scan launches), not with the experts' rotation (the
+ * DS41F_INDEX_SPAN_BYTES in fewer rows, so a chunk takes more scan launches), not with the experts' rotation 3 (the
  * same launches). The most a TP4_FITQ thin serve's "step graphs: card free MiB" line took on a card (13-20 Dec 2026),
  * and the bytes kept for it:
  *   512 rows: 130 MiB at 256K of context, 152 at 1M                               320 KiB a row, 160 MiB
@@ -124,6 +124,9 @@
  *   2,048 rows: 804 at 256K (5 sessions)                                          404 KiB a row, 808 MiB
  *   2,048 rows above 256K: 940 at 1M (4 sessions); 824 to 828 at 512K (3
  *     sessions, K3, card 0 full at 560)                                           472 KiB a row, 944 MiB
+ *     (--exl3_expert_rotation=2 up to 992, 22 Dec 2026: a static fit's floor holds the rest)
+ *   --rows' second count, a THIN program more: 6 to 12 (32K to 1M, 1,024 and
+ *     2,048 rows, both maps, 22 Dec 2026)                                         16 MiB
  * TP4_EXL3 thin takes the same until measured */
 #define DS41F_TP_THIN_GRAPH_FEW_ROWS 512u
 #define DS41F_TP_THIN_GRAPH_SOME_ROWS 1024u
@@ -132,17 +135,21 @@
 #define DS41F_TP_THIN_GRAPH_SOME_LONG_ROW_BYTES (360ull << 10u)
 #define DS41F_TP_THIN_GRAPH_WIDE_ROW_BYTES (404ull << 10u)
 #define DS41F_TP_THIN_GRAPH_WIDE_LONG_ROW_BYTES (472ull << 10u)
+#define DS41F_TP_SECOND_THIN_GRAPH_BYTES (16ull << 20u)
 static inline uint64_t ds41f_tp_thin_graph_bytes(uint64_t row_capacity,
-						 uint64_t context_tokens)
+						 uint64_t context_tokens,
+						 bool second_thin)
 {
 	const bool is_long = context_tokens > DS41F_TP_THIN_GRAPH_SHORT_CONTEXT;
 	return row_capacity *
-	       (row_capacity > DS41F_TP_THIN_GRAPH_SOME_ROWS ?
-			(is_long ? DS41F_TP_THIN_GRAPH_WIDE_LONG_ROW_BYTES :
-				   DS41F_TP_THIN_GRAPH_WIDE_ROW_BYTES) :
-		is_long && row_capacity > DS41F_TP_THIN_GRAPH_FEW_ROWS ?
-			DS41F_TP_THIN_GRAPH_SOME_LONG_ROW_BYTES :
-			DS41F_TP_THIN_GRAPH_ROW_BYTES);
+		       (row_capacity > DS41F_TP_THIN_GRAPH_SOME_ROWS ?
+				(is_long ?
+					 DS41F_TP_THIN_GRAPH_WIDE_LONG_ROW_BYTES :
+					 DS41F_TP_THIN_GRAPH_WIDE_ROW_BYTES) :
+			is_long && row_capacity > DS41F_TP_THIN_GRAPH_FEW_ROWS ?
+				DS41F_TP_THIN_GRAPH_SOME_LONG_ROW_BYTES :
+				DS41F_TP_THIN_GRAPH_ROW_BYTES) +
+	       (second_thin ? DS41F_TP_SECOND_THIN_GRAPH_BYTES : 0u);
 }
 
 /* A static thin fit's free memory beside its step graphs' room, within the backend's reserve (whose modules took 13
@@ -237,9 +244,9 @@ struct ds41f_tp2_stage_description {
 				      routers, a pooled source's compressor) above 48 rows at this many outputs a
 				      block */
 	uint32_t dense_staged; /* 0, or (--dense_staged) 8/16/32/64: the wide dense products of at most
-				  5,120 inputs (no row scale) by the staged form, the group's rows read once for
-				  that many outputs (dense_linear_records.h: each (output, row)'s chain the same: the
-				  same bits) */
+				  5,120 inputs (no row scale) by the staged form, the group's rows read once
+				  for up to that many outputs (dense_linear_records.h: each (output, row)'s
+				  chain the same: the same bits) */
 	uint32_t graph_parts; /* a card's step graph behind the cone in this many parts (1: one;
 				 ds41f_tp_program_walk.c) */
 	uint32_t graph_branches; /* exl3_tc_moe: 1 (ds41f_options.c's default) a thin layer's shared expert a branch of
@@ -480,10 +487,15 @@ struct ds41f_tp2_stage_description {
 	 * neither), and a shared channel's region has one slot for both parities and, for the BF16 wire, BF16 inboxes
 	 * (ordered_push.h). Off: each its own, the regions two slots of FP32 inboxes */
 	bool compact_scratch;
+	/* --tp_exchange_priority: the copy-engine sums' and gathers' kernels (READY, SUM, DONE) ahead of the card's
+	 * other ready launches (kernel_launch's priority): the sum on a side run else waits until the main run's
+	 * kernel has handed out its last block, and the second copies with it. The same launches and bits */
+	uint32_t exchange_priority;
 	/* --tp_index_share, four ranks (default on TP4_FITQ): a thin step's scans of the layers that score every
 	 * entry (2, 8, 14, 20) and their selections two rows a rank, the selections (and layer 20's candidates)
-	 * gathered by the lossless ring: the same bits. Off: every rank scans every row */
-	bool index_share;
+	 * gathered by the lossless ring: the same bits. DS41F_INDEX_SHARE_BATCH: each 8-row slab of a BATCH step
+	 * the same way, one slab after the other through the same banks. 0: every rank scans every row */
+	uint32_t index_share;
 	/* with tail_rows (--prefill_tail_sets): a tail program's trunk products take one _64-form launch over all its
 	 * 64-row groups (row sets: kernel_trunk_mma.cu; each group a one-group launch's bits) and one reduce over all
 	 * its rows, their partials in trunk_mma_set_partials; off: a launch (and a reduce) a group */
@@ -663,8 +675,8 @@ struct ds41f_tp2_stage_plan {
 	bool vision_excluded;
 	struct linear_range
 		sampler_entry; /* 512-byte optional barrier, appended after every inherited stage area */
-	/* head_shards with --sampler_top_k_single: the top-k lists' area and its peer table (the four ranks' areas),
-	 * appended after the entry phase (sampler_shard_records.h); else empty */
+	/* head_shards with --sampler_top_k_single: the lists' area, DIAG_SAMPLER_NUCLEUS's counts behind it, and its
+	 * peer table (the four ranks' areas), appended after the entry phase (sampler_shard_records.h); else empty */
 	struct linear_range sampler_top_k, sampler_top_k_peers;
 };
 

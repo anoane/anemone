@@ -66,6 +66,10 @@ void local_device_print(FILE *output,
 			uint32_t lookup_weight);
 bool local_device_network_filesystem(const char *name);
 bool local_device_external_bus(const char *bus);
+/* Whether the open file's folder is a network's whose kernel keeps what is written until a sync or the close (NFS, SMB,
+ * 9P, Ceph). Not FUSE: such a file system may send the whole file again at each sync. Asks the folder, so this may wait
+ * as any call on the file does. */
+bool local_device_sends_at_close(int descriptor);
 /* Resolve a bounded sysfs block topology; filesystem/media admission remains a separate policy check. */
 MUST_CHECK result_status local_device_resolve(
 	const char *sysfs_path, struct local_device_description *output);

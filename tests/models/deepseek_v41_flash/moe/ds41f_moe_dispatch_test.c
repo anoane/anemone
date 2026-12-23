@@ -660,16 +660,17 @@ static void test_refusals(void)
 		&test_case, RULE_TABLE,
 		"a matrix of the table not on a multiple of the alignment");
 	ds41f_test_router_case_make(&test_case, MOST_ROWS, LINEAR_ORDER_FIXED);
-	test_case.offsets[0] -= LINEAR_OFFSET_ALIGNMENT_BYTES;
+	test_case.offsets[0] -= WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES;
 	expect_refusal(&test_case, RULE_TABLE,
 		       "a matrix before the experts' range");
 	ds41f_test_router_case_make(&test_case, MOST_ROWS, LINEAR_ORDER_FIXED);
-	test_case.offsets[TABLE_ENTRIES - 1u] += LINEAR_OFFSET_ALIGNMENT_BYTES;
+	test_case.offsets[TABLE_ENTRIES - 1u] +=
+		WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES;
 	expect_refusal(&test_case, RULE_TABLE,
 		       "a down matrix that leaves the experts' range");
 	ds41f_test_router_case_make(&test_case, MOST_ROWS, LINEAR_ORDER_FIXED);
 	test_case.offsets[TABLE_ENTRIES - 1u] =
-		UINT64_MAX - LINEAR_OFFSET_ALIGNMENT_BYTES + 1u;
+		UINT64_MAX - WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES + 1u;
 	expect_refusal(&test_case, RULE_TABLE, "a matrix whose end wraps");
 	ds41f_test_router_case_make(&test_case, MOST_ROWS, LINEAR_ORDER_FIXED);
 	test_case.description.down_shape.input_size = SMALL_DOWN_INPUT_SIZE;

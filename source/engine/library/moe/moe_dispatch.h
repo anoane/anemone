@@ -90,6 +90,11 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 			     uint64_t gate_up_bytes_elsewhere,
 			     uint64_t *gate_up_byte_count,
 			     uint64_t *down_byte_count);
+uint64_t router_last_offset(const uint64_t *expert_offsets,
+			    uint32_t expert_count, bool is_down,
+			    uint64_t weights_end,
+			    const struct matrix_shape_record *shape,
+			    uint64_t byte_count);
 bool router_offsets_are_valid(const char *what, const uint64_t *expert_offsets,
 			      uint32_t expert_count, uint64_t weights_offset,
 			      uint64_t gate_up_last_offset,

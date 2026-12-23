@@ -25,7 +25,8 @@ _Static_assert(
 			MODEL_IMAGE_SESSION_MOST_BYTES &&
 		sizeof(struct ds41f_vision_session) <=
 			DS41F_VISION_SESSION_METADATA_BYTES &&
-		DS41F_IMAGE_MAX_TOKENS == DS41F_VISION_MAXIMUM_TOKENS,
+		DS41F_IMAGE_MAX_TOKENS == DS41F_VISION_MAXIMUM_TOKENS &&
+		DS41F_VISION_SESSION_ROWS == MODEL_IMAGE_SESSION_MOST_ROWS,
 	"the engine's spans and record buffer hold the vision session record");
 
 struct model_encoder {
@@ -187,7 +188,17 @@ static void encoder_session_write(const struct model_image_session *session,
 	memcpy(bytes, &record, sizeof(record));
 }
 
+static struct model_image_rows encoder_session_rows(uint32_t row_capacity)
+{
+	return (struct model_image_rows){
+		.least = ds41f_vision_session_rows_least(row_capacity),
+		.most = DS41F_VISION_SESSION_ROWS,
+		.granule = DS41F_VISION_MAXIMUM_TOKENS
+	};
+}
+
 const struct model_encoder_operations ds41f_encoder_operations = {
+	.session_rows = encoder_session_rows,
 	.describe = encoder_describe,
 	.create = encoder_create,
 	.destroy = encoder_destroy,

@@ -18,9 +18,9 @@ struct axis_domain {
 /* A concurrency=balanced serve's rerun (cli_run.c batch_auto_after_fit): the command's own words again, the same
  * process (exec), with this environment word, internal and bound to the process: "batch:N:PID" takes its split's
  * multiple row's BATCH set for the thin fit's N sessions ("batch:N+:PID", any BATCH word with AXIS_BATCH_AUTO_OVER_RUNG
- * after N: one more than the sessions of the first run's fit ladder rung, cli_run.c batch_over_rung), "thin:PID" its
- * thin row with no further rerun. axis_expand
- * reads it once and clears it; a word that is not this process's own, or that does not apply, is refused. */
+ * after N: the least sessions taken over the first run's fit ladder rung, cli_run.c batch_over_rung), "thin:PID" its
+ * thin row with no further rerun. axis_expand reads it once and clears it; a word that is not this process's own, or
+ * that does not apply, is refused. */
 #define AXIS_BATCH_AUTO_ENVIRONMENT "ANEMONE_CONCURRENCY_AUTO"
 #define AXIS_BATCH_AUTO_BATCH "batch:"
 /* "batchwide:N:PID": the same at AXIS_BATCH_WIDE_SETTING's rows, where BATCH's fit holds them (cli_run.c) */
@@ -45,12 +45,12 @@ struct axis_arguments_record {
 	/* choice: the row whose settings were inserted. slots_unmet: the selected row when it did not apply at the
 	 * serve's slot count (choice is then its concurrency=balanced row), else NULL. batch_auto: on a
 	 * concurrency=balanced serve's first run, its split's multiple row whose BATCH set the run may take once its
-	 * thin fit resolves at most that row's most sessions (cli_run.c batch_auto_after_fit), else NULL. */
+	 * thin fit resolves few enough sessions (cli_fit.c thin_most_for_batch), else NULL. */
 	const struct axis_choice *choice, *slots_unmet, *batch_auto;
 	/* The rerun with that BATCH set (AXIS_BATCH_AUTO_ENVIRONMENT "batch:N"): N, the sessions it must hold (else the
-	 * command runs again with thin steps): the thin fit's, one more than the fit ladder rung's (batch_over_rung:
-	 * cli_run.c batch_over_rung), or the count the user's --session_slots asks for (batch_count_asked: cli_run.c
-	 * batch_auto_explicit); 0: not that rerun. */
+	 * command runs again with thin steps): the thin fit's, the least taken over the fit ladder's rung
+	 * (batch_over_rung: cli_run.c batch_over_rung), or the count the user's --session_slots asks for
+	 * (batch_count_asked: cli_run.c batch_auto_explicit); 0: not that rerun. */
 	unsigned batch_floor;
 	bool batch_count_asked, batch_over_rung;
 	bool batch_wide; /* that rerun (or the oracle's child) at AXIS_BATCH_WIDE_SETTING's rows */

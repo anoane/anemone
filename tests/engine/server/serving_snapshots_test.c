@@ -15,11 +15,13 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/input/image/request_images.h"
+#include "support/test_images.h"
 #include "support/test_geometry.h"
 #include "engine/server/server_folder.h"
 #include "engine/server/server_internal.h"
@@ -69,11 +71,15 @@
 	2u /* a namespace that no saved prompt of a test has */
 #define SESSION_FILES \
 	2u /* the places a long session finds in an index full of others' */
+#define NEEDED_FILES 2u /* a waiting request's snapshot, and the new one */
+#define PAST_FILES 2u /* found by a start whose budget holds one */
 #define SESSION_TURNS 4u
 #define RESTART_SESSIONS 6u
 #define RESTART_ROUNDS 5u /* the last one's files all of one time */
 #define RESTART_SECONDS 1000000000 /* a file's time, and one second before it */
 #define TURN_TOKENS 1100u /* more than session_save_tokens */
+#define BEHIND_TOKENS \
+	4400u /* more than the kept lag; the file is less than two of FIRST_COUNT's */
 #define MAP_SEGMENTS \
 	3u /* the header and the tables, the stage extent, the experts */
 #define SHARING_SLOTS 2u
@@ -163,7 +169,7 @@ static void prefilling(struct inference_engine *engine, uint32_t kept,
 /* The snapshots' folder of the last store opened, <directory>/v5/<identity> (server_sessions.c) */
 static char store_folder[PATH_CAPACITY];
 
-/* The bytes of the store's snapshot files. */
+/* The bytes of the store's files, one being written among them. */
 static uint64_t snapshot_bytes(void)
 {
 	char path[ENTRY_PATH_BYTES];
@@ -175,14 +181,31 @@ static uint64_t snapshot_bytes(void)
 		struct stat status;
 		(void)snprintf(path, sizeof(path), "%s/%s", store_folder,
 			       entry->d_name);
-		bytes += strstr(entry->d_name, ".snapshot") != NULL &&
-					 stat(path, &status) == 0 ?
+		bytes += stat(path, &status) == 0 && S_ISREG(status.st_mode) ?
 				 (uint64_t)status.st_size :
 				 0u;
 	}
 	if (listing != NULL)
 		(void)closedir(listing);
 	return bytes;
+}
+
+/* The size of the store's disk; 0: it has room for all */
+static uint64_t disk_bytes;
+
+/* The program's own stands in for the C library's: a full disk writes nothing more. */
+ssize_t pwrite(int descriptor, const void *bytes, size_t byte_count,
+	       off_t place)
+{
+	struct stat status;
+	const off_t end = place + (off_t)byte_count;
+	if (disk_bytes != 0 && fstat(descriptor, &status) == 0 &&
+	    end > status.st_size &&
+	    snapshot_bytes() + (uint64_t)(end - status.st_size) > disk_bytes) {
+		errno = ENOSPC;
+		return -1;
+	}
+	return syscall(SYS_pwrite64, descriptor, bytes, byte_count, place);
 }
 
 static void store_opened(struct http_server *server,
@@ -502,9 +525,9 @@ static void test_snapshot_coverage(void)
 	images.images[0].byte_count = sizeof(image_bytes);
 	uint8_t cmp_identity[CHAT_IMAGE_IDENTITY_BYTES] = { 0 },
 		pro_identity[CHAT_IMAGE_IDENTITY_BYTES] = { 0 };
-	expect(chat_images_identity(&images, ARITHMETIC_CLASS_SM_80,
+	expect(test_images_identity(&images, ARITHMETIC_CLASS_SM_80,
 				    cmp_identity) == STATUS_OK &&
-		       chat_images_identity(&images,
+		       test_images_identity(&images,
 					    ARITHMETIC_CLASS_SM_120_NATIVE,
 					    pro_identity) == STATUS_OK,
 	       "same image bytes have identities for each encoder arithmetic class");
@@ -1113,6 +1136,190 @@ static void restart_session_saved(struct http_server *server, uint32_t first,
 		       store->snapshots[newest].name);
 }
 
+struct needed_case {
+	const char *name;
+	uint32_t others; /* snapshots besides the needed one's */
+	bool is_budget; /* room for the needed and the new one alone */
+	bool goes_on; /* the slot's session, longer, from the needed one's */
+	uint32_t held; /* of the others, behind the save */
+};
+
+/* A request for the session of these tokens waits. */
+static struct connection *request_waits(struct http_server *server)
+{
+	struct connection *const waiting = &server->connections[0];
+	waiting->token_ids = tokens;
+	waiting->token_count = FIRST_COUNT + 1u;
+	waiting->cache_namespace.byte_count = 1;
+	server->waiting[server->waiting_count++] = 0;
+	return waiting;
+}
+
+/* The bytes of the store's files, and whether the one of a name is among them */
+static uint64_t files_bytes(const struct session_store *store, const char *name,
+			    bool *is_held)
+{
+	uint64_t total = 0;
+	*is_held = false;
+	for (uint32_t index = 0; index < store->snapshot_count; index++) {
+		total += store->snapshots[index].file_bytes;
+		*is_held = *is_held ||
+			   strcmp(store->snapshots[index].name, name) == 0;
+	}
+	return total;
+}
+
+/* A request that comes back to a saved session waits for the save of its slot's own one, and its snapshot is the one to
+ * go for it, past the most files or past the budget: another goes, and the request loads what it waited for. With no
+ * other to go, only the budget can wait, and only until the next save: that one finds its room on a disk that holds
+ * the budget and one file more. A request that leaves the queue while the save runs, its client gone or it refused,
+ * spares nothing. */
+static void needed_snapshot_kept(const struct needed_case *one, bool leaves)
+{
+	const uint32_t first_token = tokens[0];
+	char directory[] = "/tmp/anemone_snapshot_needed_XXXXXX";
+	char needed[NAME_CAPACITY], last[NAME_CAPACITY];
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	expect(mkdtemp(directory) != NULL, one->name);
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "the needed snapshot's engine opens");
+	store_opened(&server, engine, directory);
+	struct session_store *const store = server.store;
+	restart_session_saved(&server, first_token, needed);
+	const uint64_t file_bytes = store->snapshots[0].file_bytes;
+	stand_ins_added(store, one->others, MOST_SNAPSHOTS);
+	if (one->is_budget)
+		store->byte_budget = NEEDED_FILES * file_bytes -
+				     (one->others != 0 ? 0u : 1u);
+	/* the slot holds another session, or more of the needed one's, in no snapshot */
+	const uint32_t slot_count =
+		FIRST_COUNT + (one->goes_on ? BEHIND_TOKENS : 0u);
+	tokens[0] = first_token + (one->goes_on ? 0u : 1u);
+	prefilling(engine, 0, slot_count);
+	memcpy(histories, tokens, slot_count * sizeof(uint32_t));
+	server.slot_histories[0] =
+		(struct slot_history){ .token_count = slot_count,
+				       .processed_count = slot_count,
+				       .cache_namespace = { .byte_count = 1 },
+				       .reach_count = slot_count };
+	tokens[0] = first_token;
+	struct connection *const waiting = request_waits(&server);
+	expect(server_session_before_namespace(&server, 0, waiting, 0) &&
+		       server.active[0].operation == SESSION_SAVE,
+	       "the slot's own session is saved first");
+	if (leaves)
+		server.waiting_count = 0;
+	store_command_finished(&server);
+	const uint32_t own = snapshots_held(store, 1, 0),
+		       others = snapshots_held(store, STAND_IN_NAMESPACE_BYTES,
+					       0);
+	bool is_held = false;
+	(void)files_bytes(store, needed, &is_held);
+	if (leaves) {
+		expect(own == 1u && others == one->others && !is_held,
+		       "a request that left spares no snapshot");
+	} else {
+		expect(own == NEEDED_FILES && others == one->held,
+		       "the needed one and the new one stay");
+		const bool is_loading =
+			server_session_before_namespace(&server, 0, waiting, 0);
+		expect(is_loading &&
+			       server.active[0].operation == SESSION_LOAD &&
+			       strcmp(server.active[0].file->name, needed) == 0,
+		       "the request loads the snapshot it waited for");
+		if (is_loading)
+			store_command_finished(&server);
+		expect(server.slot_histories[0].token_count == FIRST_COUNT,
+		       "and has its session");
+	}
+	server.waiting_count = 0;
+	disk_bytes = one->is_budget ? store->byte_budget + file_bytes : 0;
+	restart_session_saved(&server, first_token + NEEDED_FILES, last);
+	disk_bytes = 0;
+	expect(files_bytes(store, last, &is_held) <= store->byte_budget &&
+		       is_held,
+	       "the next save finds its room and keeps the budget");
+	tokens[0] = first_token;
+	waiting->token_ids = NULL;
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
+}
+
+static void test_needed_snapshot(void)
+{
+	static const struct needed_case cases[] = {
+		{ "the most files", MOST_SNAPSHOTS - 1u, false, false,
+		  MOST_SNAPSHOTS - NEEDED_FILES },
+		{ "the budget", 1u, true, false, 0 },
+		{ "the budget, the needed one alone", 0, true, false, 0 },
+		{ "the budget, a turn begun again behind a longer one", 0, true,
+		  true, 0 },
+	};
+	for (uint32_t at = 0; at < sizeof(cases) / sizeof(*cases); at++) {
+		needed_snapshot_kept(&cases[at], false);
+		needed_snapshot_kept(&cases[at], true);
+	}
+}
+
+/* A server that starts with a folder past its budget, on a disk with room for the budget and one file more, saves its
+ * first session: what is past the budget goes before the file is written, first a file that did not load. */
+static void start_past_budget(bool is_refused)
+{
+	const uint32_t first_token = tokens[0];
+	char directory[] = "/tmp/anemone_snapshot_past_XXXXXX";
+	char name[NAME_CAPACITY];
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	bool is_held = false;
+	expect(mkdtemp(directory) != NULL, "past the budget: a directory");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "past the budget: an engine");
+	store_opened(&server, engine, directory);
+	for (uint32_t index = 0; index < PAST_FILES; index++)
+		restart_session_saved(&server, index, name);
+	store_closed(&server);
+	store_opened(&server, engine, directory);
+	struct session_store *const store = server.store;
+	expect(store->snapshot_count == PAST_FILES, "both sessions are found");
+	store->byte_budget = store->snapshots[0].file_bytes;
+	if (is_refused) {
+		tokens[0] = 0; /* the first session, asked for */
+		struct connection *const waiting = request_waits(&server);
+		expect(server_session_before_namespace(&server, 0, waiting,
+						       0) &&
+			       server.active[0].operation == SESSION_LOAD,
+		       "the first session is loaded");
+		(void)store_command_driven(&server, true);
+		server.waiting_count = 0;
+		waiting->token_ids = NULL;
+		expect(store->snapshot_count == PAST_FILES &&
+			       server.slot_histories[0].token_count == 0,
+		       "and refused: its file stays, set aside");
+	}
+	disk_bytes = PAST_FILES * store->byte_budget;
+	restart_session_saved(&server, PAST_FILES, name);
+	disk_bytes = 0;
+	expect(files_bytes(store, name, &is_held) == store->byte_budget &&
+		       is_held && snapshot_bytes() == store->byte_budget,
+	       "the first save behind the start finds its room");
+	tokens[0] = first_token;
+	store_closed(&server);
+	test_serving_close();
+	directory_removed(directory);
+}
+
+static void test_start_past_budget(void)
+{
+	start_past_budget(false);
+	start_past_budget(true);
+}
+
 /* A server's start knows no use of the snapshots it finds: the oldest file goes first past the budget, of files of one
  * time the first by name, whatever the order the directory lists them in. */
 static void test_restart_order(void)
@@ -1405,6 +1612,7 @@ static void test_unfinished_saves(void)
 		.rlim_max = limit.rlim_max
 	};
 	expect(setrlimit(RLIMIT_FSIZE, &full) == 0, "a disk soon full");
+	server.store->unanswered_saves = 1u;
 	store_save_begun(&server, FIRST_COUNT);
 	if (server.active[0].token_ids != NULL) {
 		const struct generation_event event =
@@ -1416,8 +1624,9 @@ static void test_unfinished_saves(void)
 	expect(setrlimit(RLIMIT_FSIZE, &limit) == 0, "room again");
 	expect(snapshots_counted(NULL, NULL) == 0 &&
 		       server.store->snapshot_count == 0 &&
+		       server.store->unanswered_saves == 0 &&
 		       !server.engine_failed,
-	       "no snapshot of the failed save, the server serving");
+	       "no snapshot of the failed save, an answer all the same, the server serving");
 	expect(rmdir(store_folder) == 0 && mkdir(store_folder, S_IRWXU) == 0,
 	       "the failed save left no file");
 	prefilling(engine, FIRST_COUNT - TEST_KEPT_GRANULE, LONGER_COUNT);
@@ -1437,6 +1646,105 @@ static void test_unfinished_saves(void)
 	directory_removed(directory);
 }
 
+enum late_slot {
+	LATE_SAME,
+	LATE_GOES_ON, /* the slot ran more of the session since */
+	LATE_OTHER_TOKENS,
+	LATE_OTHER_NAMESPACE,
+	LATE_OTHER_PICTURES,
+	LATE_HAS_A_COMMAND,
+	LATE_SLOTS
+};
+
+static void paused(void)
+{
+	const struct timespec pause = { 0, WAIT_PAUSE };
+	(void)nanosleep(&pause, NULL);
+}
+
+/* The save's last step given to the folder, and given up as if that had not answered: it is out from here on */
+static void store_save_given_up(struct http_server *server)
+{
+	struct session_store *const store = server->store;
+	const double until = folder_seconds() + DRIVEN_SECONDS;
+	double nearest = until;
+	while (server->active[0].file->step != FOLDER_SAVE_ENDED) {
+		struct generation_event event = { 0 };
+		bool available = false;
+		paused();
+		if (engine_next_event(server->engine, &event, &available) !=
+			    STATUS_OK ||
+		    folder_seconds() > until) {
+			expect(false, "a save comes to its last step");
+			return;
+		}
+		if (available)
+			expect(!server_session_final(server, 0, &event),
+			       "the last step is the folder's");
+		else
+			server_sessions_polled(server, 0.0);
+	}
+	store->is_out = true;
+	store->probe_at = until;
+	server_sessions_watched(server, 0.0, &nearest);
+	expect(server->active[0].token_ids == NULL &&
+		       server->slot_histories[0].saved_count == 0 &&
+		       server->slot_histories[0].unanswered_saves == 1u &&
+		       store->unanswered_saves == 1u,
+	       "a save given up leaves its session unsaved");
+}
+
+/* A file that is whole only after its save was given up is a snapshot like any other, and saves the session that its
+ * slot still holds; one that went on, another one or a slot with a command stays as it is. */
+static void test_late_save(void)
+{
+	char directory[] = "/tmp/anemone_snapshot_late_XXXXXX";
+	const uint32_t first_token = tokens[0];
+	struct inference_engine *engine = NULL;
+	struct http_server server;
+	expect(mkdtemp(directory) != NULL, "late directory created");
+	test_serving_set_cone(0);
+	test_serving_set_function_model(false, 0);
+	expect(test_serving_open(CONTEXT, scripts, 1, &engine) == STATUS_OK,
+	       "late engine opens");
+	for (uint32_t slot = LATE_SAME; slot < LATE_SLOTS; slot++) {
+		store_opened(&server, engine, directory);
+		struct session_store *const store = server.store;
+		struct slot_history *const history = &server.slot_histories[0];
+		tokens[0] = slot; /* a session of its own */
+		prefilling(engine, 0, FIRST_COUNT);
+		store_save_begun(&server, FIRST_COUNT);
+		store_save_given_up(&server);
+		history->processed_count +=
+			slot == LATE_GOES_ON ? TEST_KEPT_GRANULE : 0u;
+		histories[SAVE_MINIMUM] += slot == LATE_OTHER_TOKENS ? 1u : 0u;
+		history->cache_namespace.bytes[0] ^=
+			slot == LATE_OTHER_NAMESPACE ? 1u : 0u;
+		history->image_identity[0] ^= slot == LATE_OTHER_PICTURES ? 1u :
+									    0u;
+		if (slot == LATE_HAS_A_COMMAND)
+			server.active[0].token_ids = tokens;
+		const uint32_t before = store->snapshot_count;
+		while (folder_waits_since(store->folder) != 0.0)
+			paused();
+		server_sessions_polled(&server, 0.0);
+		server.active[0].token_ids = NULL;
+		expect(store->snapshot_count == before + 1u,
+		       "a late whole file is a snapshot");
+		expect(history->saved_count ==
+				       (slot == LATE_SAME ? FIRST_COUNT : 0u) &&
+			       history->unanswered_saves ==
+				       (slot == LATE_SAME ? 0u : 1u) &&
+			       store->unanswered_saves ==
+				       history->unanswered_saves,
+		       "it saves the session its slot still holds, no other");
+		store_closed(&server);
+	}
+	tokens[0] = first_token;
+	test_serving_close();
+	directory_removed(directory);
+}
+
 #if CHECKING_HOOKS_ENABLED
 /* A network folder says at the close that it has no room for what was written: the save failed, no file stays. */
 static void test_failed_close(void)
@@ -1452,8 +1760,11 @@ static void test_failed_close(void)
 	store_opened(&server, engine, directory);
 	prefilling(engine, 0, FIRST_COUNT);
 	expect(fault_arm("session_close", 1), "the next close fails");
+	server.store->unanswered_saves = 1u;
 	store_saved(&server, FIRST_COUNT);
 	expect(fault_disarm() != 0, "a file was closed");
+	expect(server.store->unanswered_saves == 0,
+	       "a close that fails in time is an answer");
 	expect(server.store->snapshot_count == 0 && !server.engine_failed &&
 		       rmdir(store_folder) == 0 &&
 		       mkdir(store_folder, S_IRWXU) == 0,
@@ -1915,7 +2226,7 @@ static void pictures_made(struct connection *connection,
 				     .token_count = PICTURE_PROMPT,
 				     .images = images,
 				     .cache_namespace = { .byte_count = 1 } };
-	expect(chat_images_identity(images, 0, connection->image_identity) ==
+	expect(test_images_identity(images, 0, connection->image_identity) ==
 		       STATUS_OK,
 	       "the pictures' identity");
 }
@@ -2019,7 +2330,7 @@ static void test_picture_slots(void)
 		else
 			images.images[0].plan.limits.most_side =
 				IMAGE_LOW_DETAIL_SIDE;
-		expect(chat_images_identity(&images, 0, asked.image_identity) ==
+		expect(test_images_identity(&images, 0, asked.image_identity) ==
 			       STATUS_OK,
 		       "the changed picture's identity");
 		picture_slot(&server, prompt, PICTURE_SECOND_PLACE, held);
@@ -2095,13 +2406,13 @@ static void test_picture_snapshots(void)
 			.cache_namespace = { .byte_count = 1 }
 		};
 		picture_bytes[0][0] ^= 1u;
-		expect(chat_images_identity(&images, 0, asked.image_identity) ==
+		expect(test_images_identity(&images, 0, asked.image_identity) ==
 				       STATUS_OK &&
 			       !server_session_before_namespace(&server, 0,
 								&asked, 0),
 		       "a changed first picture loads nothing");
 		picture_bytes[0][0] ^= 1u;
-		expect(chat_images_identity(&images, 0, asked.image_identity) ==
+		expect(test_images_identity(&images, 0, asked.image_identity) ==
 				       STATUS_OK &&
 			       server.store != NULL &&
 			       server.store->snapshot_count == 1,
@@ -2235,6 +2546,8 @@ int main(void)
 	test_snapshot_replacement();
 	test_full_index();
 	test_long_session();
+	test_needed_snapshot();
+	test_start_past_budget();
 	test_restart_order();
 	test_unread_counted();
 	test_version_isolation();
@@ -2247,6 +2560,7 @@ int main(void)
 	test_longer_snapshots();
 	test_refused_load();
 	test_unfinished_saves();
+	test_late_save();
 #if CHECKING_HOOKS_ENABLED
 	test_failed_close();
 #endif

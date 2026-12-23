@@ -38,6 +38,8 @@
  *     by piece behind the states, and answers a changed byte, a failed download, upload or digest, and a plan whose
  *     copy is not inside its cards or a backend without downloads; by codes (--draft_quantized_embedding) it holds the
  *     rows' codes and scales as the contract makes them (a row of zeros among them) and answers a changed code.
+ *   - --core_row_blocks: the rows of a chunk's span in the pair arrays by the plan's rows, inside them on every card;
+ *     each card's state smaller by exactly the 56 rows of the three arrays; no span on the lane's cards.
  *   - --decode_lane: a plan with a lane is the one without it and the lane's areas behind each card's; the lane's own
  *     plan of thin steps has its per-step arrays there and the sessions' states and images of the plan.
  *   - The frequency words bit for bit against the 64 written below, and within four places of the reference's
@@ -243,6 +245,8 @@ static const struct program_limits limits_of_m1 = { CONTEXT,
 						    0,
 						    { { 0, 0 } } };
 /* Chunks of wide steps: two slabs, the last of one row; the first qualification's; the most. */
+#define COUNT_OF(table) (sizeof(table) / sizeof((table)[0]))
+
 static const uint32_t chunk_capacities[] = { ROWS + 1u, WIDE_ROWS,
 					     STEP_WIDE_MOST_ROWS };
 
@@ -383,11 +387,20 @@ static void expect_card_regions(const struct ds41f_plan *plan,
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
 		/* a PP plan's core scratch is a span's (--span_core=0: a slab's), its queries a span's
 		   (ds41f_tensors.h; a TP plan's a chunk's) */
+		const bool in_overlay =
+			card->core_span_rows != 0 &&
+			(array == DS41F_ARRAY_ATTENTION_SCORES ||
+			 array == DS41F_ARRAY_QUERIES ||
+			 array == DS41F_ARRAY_INDEX_QUERIES);
 		const uint32_t kind =
-			array == DS41F_ARRAY_ATTENTION_SCORES ?
-				(plan->span_core ? DS41F_ROWS_SPAN : DS41F_ROWS_SLAB) :
-			array == DS41F_ARRAY_QUERIES ||
-					array == DS41F_ARRAY_INDEX_QUERIES ?
+			in_overlay ? /* a chunk's lie in the pair arrays (--core_row_blocks) */
+				DS41F_ROWS_SLAB :
+				array == DS41F_ARRAY_ATTENTION_SCORES ?
+				(plan->span_core ? DS41F_ROWS_SPAN :
+						   DS41F_ROWS_SLAB) :
+				array == DS41F_ARRAY_QUERIES ||
+						array ==
+							DS41F_ARRAY_INDEX_QUERIES ?
 				DS41F_ROWS_SPAN :
 				array_sizes[array].rows;
 		const uint64_t array_rows =
@@ -1223,6 +1236,82 @@ static void expect_lane_card(const struct ds41f_card *card,
  * own plan runs thin steps over them alone: each per-step array of a card there, what outlives a step the plan's. A
  * plan made without the option has no lane. With --head_screen: the codes of the head outlive a step, its state does
  * not. */
+#define SPAN_ROW_BYTES 237568u
+#define ROWS_A_SPAN_ROW \
+	2u /* a chunk's of the pair arrays, 130,992 bytes each, for one of a span: 1.8, in whole spans of 64 rows 2 */
+#define CAPACITY_STEP 2u /* from plan to plan */
+
+/* --core_row_blocks: a chunk's span in the pair arrays, whole 64 rows and at most 512, as many as they hold of a
+ * scores' row of 163,840 bytes, a queries' of 65,536 and an index queries' of 8,192; the three arrays then hold a thin
+ * step's 8 rows, so that no card's state is larger; the decode lane's cards have no such span. */
+static void test_row_blocks_plans(const struct pack_record *pack)
+{
+	static const uint64_t span_row_bytes = SPAN_ROW_BYTES;
+	static uint32_t card_of_unit[UNIT_COUNT];
+	context_text = "a chunk's spans in the pair arrays";
+	ds41f_test_model_v41_five_cards(card_of_unit, UNIT_COUNT, 0);
+	for (uint32_t rows = ROWS; rows <= STEP_WIDE_MOST_ROWS;
+	     rows *= CAPACITY_STEP) {
+		const uint32_t fit = rows / ROWS_A_SPAN_ROW / DS41F_SPAN_ROWS *
+				     DS41F_SPAN_ROWS;
+		const uint32_t span_rows =
+			fit < DS41F_CORE_SPAN_ROWS ? fit : DS41F_CORE_SPAN_ROWS;
+		struct program_limits limits = limits_of_m1;
+		/* without it and with it beside the lane, and with it and no lane */
+		enum { WITHOUT, WITH, WITH_NO_LANE, FORMS };
+		struct load_layout *layouts[FORMS] = { NULL };
+		struct ds41f_plan *plans[FORMS] = { NULL }, *lane = NULL;
+		result_status status = STATUS_OK;
+		limits.row_capacity = rows;
+		for (uint32_t with = 0; with < FORMS; with++) {
+			ds41f_core_row_blocks = with != WITHOUT ? 1u : 0u;
+			ds41f_decode_lane = with != WITH_NO_LANE ? 1u : 0u;
+			plans[with] = plan_of(pack, card_of_unit, CARDS,
+					      &limits, &status, &layouts[with]);
+			expect_status(status, STATUS_OK, "the plan is made");
+		}
+		ds41f_core_row_blocks = ds41f_decode_lane = 0;
+		if (plans[WITHOUT] != NULL && plans[WITH] != NULL) {
+			expect_status(ds41f_plan_lane_create(plans[WITH],
+							     &lane),
+				      STATUS_OK, "its lane's plan is made");
+		}
+		if (plans[WITH_NO_LANE] != NULL) {
+			expect_plan_of_five_cards(pack, layouts[WITH_NO_LANE],
+						  plans[WITH_NO_LANE]);
+		}
+		for (uint32_t card = 0; card < CARDS && lane != NULL; card++) {
+			const struct ds41f_card *const without =
+				&plans[WITHOUT]->cards[card];
+			const struct ds41f_card *const with =
+				&plans[WITH]->cards[card];
+			const uint64_t freed = span_rows != 0 ?
+						       (DS41F_SPAN_ROWS -
+							ROWS) * span_row_bytes :
+						       0;
+			expect(with->core_span_rows == span_rows &&
+				       without->core_span_rows == 0 &&
+				       lane->cards[card].core_span_rows == 0,
+			       "the span's rows");
+			expect(with->core_span_rows == 0 ||
+				       with->core_span_offset +
+						       with->core_span_rows *
+							       span_row_bytes <=
+					       with->array_offset
+						       [DS41F_ARRAY_ROW_SUMS],
+			       "the span lies in the pair arrays");
+			expect(with->lane_offset + freed ==
+				       without->lane_offset,
+			       "the card's own areas have the three arrays' bytes less");
+		}
+		ds41f_plan_destroy(lane);
+		for (uint32_t with = 0; with < FORMS; with++) {
+			ds41f_plan_destroy(plans[with]);
+			load_layout_destroy(layouts[with]);
+		}
+	}
+}
+
 static void test_decode_lane(const struct pack_record *pack)
 {
 	static uint32_t card_of_unit[UNIT_COUNT];
@@ -3125,6 +3214,7 @@ int main(int argument_count, char **arguments)
         test_chunk_plans(pack);
 	test_pool_records(pack);
 	test_key_records(pack);
+	test_row_blocks_plans(pack);
 	test_decode_lane(pack);
 	test_refusals(pack);
 	test_official_hc_limits(pack);

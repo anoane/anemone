@@ -25,6 +25,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -442,13 +443,13 @@ _Static_assert(SERVER_MOST_HEAD_BYTES <=
 		       BYTE_BUFFER_MOST_BYTES - CHAT_MOST_BODY_BYTES,
 	       "a request's head and body share one byte buffer");
 
-/* A worker owns a copy of the message spans: it downloads, decodes and preprocesses a request's images (the
- * model's processor is pure); no image is decoded on the polling thread. Only the polling thread touches
- * connection_index, started and tokens. IMAGE_WORKERS jobs run at once and the rest of IMAGE_JOBS wait, started in
- * admission order as workers free. A disconnect drops a waiting job at once and a running one's index, so reuse of a
- * connection never reuses a result. The tokenizer and queue remain on the poller. A job holds its messages copy, at
- * most IMAGE_MAX_REQUEST_BYTES of originals and patches, and while it decodes one image, at most
- * IMAGE_MAX_DECOMPRESSED_BYTES of planes and its RGB result. */
+/* A worker owns a copy of the message spans: it downloads, decodes and preprocesses a request's images (the model's
+ * processor is pure); no image is decoded on the polling thread. Only the polling thread touches connection_index,
+ * started and tokens. IMAGE_WORKERS jobs run at once and the rest of IMAGE_JOBS wait, started in admission order as
+ * workers free. A disconnect drops a waiting job at once and a running one's index, so reuse of a connection never
+ * reuses a result; the running one ends behind the image it is at, as at shutdown. The tokenizer and queue remain
+ * on the poller. A job holds its messages copy, at most IMAGE_MAX_REQUEST_BYTES of originals and patches, and while
+ * it decodes one image, at most IMAGE_MAX_DECOMPRESSED_BYTES of planes and its RGB result. */
 #define IMAGE_POLL_SECONDS 0.005
 #define IMAGE_DOWNLOADS_OFF \
 	"image downloads are off on this server (--image_download=0); send the image as a data URL"
@@ -462,6 +463,8 @@ struct image_job {
 	uint32_t *tokens;
 	bool started;
 	bool allow_private;
+	atomic_bool
+		is_cancelled; /* the polling thread's word: nobody waits for the images any more */
 	uint32_t most_tokens;
 	const struct image_processor *processor;
 	struct chat_image_source sources[IMAGE_MAX_IMAGES];
@@ -486,11 +489,12 @@ static void *load_images(void *opaque)
 	struct image_job *job = opaque;
 	job->status = chat_images_load(job->messages, job->message_bytes,
 				       job->sources, job->source_count,
-				       job->allow_private, job->images,
-				       &job->refusal);
+				       job->allow_private, &job->is_cancelled,
+				       job->images, &job->refusal);
 	if (job->status == 0)
 		job->status = chat_images_process(job->images, job->processor,
 						  job->most_tokens,
+						  &job->is_cancelled,
 						  &job->refusal);
 	return NULL;
 }
@@ -569,6 +573,8 @@ static void connection_close(struct http_server *server, uint32_t index)
 		    struct image_job *job = server->image_jobs[slot];
 		    if (job && job->connection_index == index && job->started) {
 			    job->connection_index = NO_CONNECTION;
+			    atomic_store_explicit(&job->is_cancelled, true,
+						  memory_order_relaxed);
 		    } else if (job && job->connection_index == index) {
 			    server->image_jobs[slot] = NULL;
 			    image_job_destroy(job);
@@ -1420,10 +1426,15 @@ static void image_job_answer(struct http_server *server, struct image_job *job,
 }
 
 /* Never wait for a remote host or decode on the poller. The waiting jobs take the freed workers, oldest first.
- * Shutdown (no nearest) drops the waiting jobs and joins the bounded running ones before freeing the tables. */
+ * Shutdown (no nearest) drops the waiting jobs, cancels the running ones and joins them before freeing the tables. */
 static void image_jobs_finish(struct http_server *server, double now,
 			      double *nearest)
 {
+	for (uint32_t slot = 0; slot < IMAGE_JOBS && !nearest; slot++)
+		if (server->image_jobs[slot])
+			atomic_store_explicit(
+				&server->image_jobs[slot]->is_cancelled, true,
+				memory_order_relaxed);
 	for (uint32_t slot = 0; slot < IMAGE_JOBS; slot++) {
 		struct image_job *job = server->image_jobs[slot];
 		if (!job || (!job->started && nearest))
@@ -2027,14 +2038,18 @@ MUST_CHECK static result_status events_taken(struct http_server *server,
 			 (event.status == STATUS_DEVICE_ERROR ||
 			  event.status == STATUS_TIMED_OUT)) ||
 			(is_final && engine_failure(server->engine) != OK);
-		if (connection != NULL)
+		if (connection != NULL) {
 			connection->answer.is_format_unmet = is_format_unmet;
+			connection->answer.is_engine_failed =
+				server->engine_failed;
+		}
 		if (connection != NULL && !is_final &&
 		    (!is_end &&
 		     tokenizer_token_bytes(server->tokenizer, event.token_id,
 					   &bytes, &byte_count) != OK)) {
-			LOG_ERROR(
-				"server: session %u produced token %u, which has no bytes",
+			(void)fprintf(
+				stderr,
+				"server: session %u: a request failed: its token %u has no bytes\n",
 				session_slot, event.token_id);
 			chat_answer_fail(&connection->answer);
 		} else if (connection != NULL && !is_final &&
@@ -2048,8 +2063,12 @@ MUST_CHECK static result_status events_taken(struct http_server *server,
 				"server: the engine refused to cancel a command that a stop string ended");
 		} else if (connection != NULL &&
 			   event.event_kind == GENERATION_EVENT_FAILED) {
-			LOG_ERROR("server: a command failed: %s",
-				  status_text((result_status)event.status));
+			/* in every build, as engine_failure_note: the answer names the log (CHAT_REQUEST_FAILED) */
+			(void)fprintf(
+				stderr,
+				"server: session %u: a request failed: %s\n",
+				session_slot,
+				status_text((result_status)event.status));
 			chat_answer_fail(&connection->answer);
 		} else if (connection != NULL && is_final) {
 			chat_answer_finish(

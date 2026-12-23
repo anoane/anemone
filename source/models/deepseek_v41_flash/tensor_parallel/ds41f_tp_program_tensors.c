@@ -121,8 +121,13 @@ void ds41f_tp2_program_tensor_fill(
 	tensor->graph_branches = stage->description.graph_branches;
 	tensor->bf16_slab_rings = stage->description.bf16_slab_rings;
 	tensor->wide_exchange = stage->description.wide_exchange;
+	tensor->exchange_priority = stage->description.exchange_priority;
+	const bool index_shared =
+		build->made->program.kind == PROGRAM_THIN ||
+		(build->made->program.kind == PROGRAM_BATCH &&
+		 stage->description.index_share == DS41F_INDEX_SHARE_BATCH);
 	tensor->index_share_bank =
-		stage->index_share_banks.byte_count != 0 ?
+		index_shared && stage->index_share_banks.byte_count != 0 ?
 			stage->index_share_banks.byte_offset :
 			0u;
 	tensor->index_share_region_offset =

@@ -53,7 +53,8 @@ _Static_assert(sizeof(struct expert_relaxed_kernels) ==
 
 result_status expert_relaxed_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t arithmetic_class, struct expert_relaxed_kernels *kernels_out)
+	uint32_t arithmetic_class, bool has_packed_scales,
+	struct expert_relaxed_kernels *kernels_out)
 {
 	uint32_t handles[COUNT_OF(relaxed_kernels)] = { 0 };
 	if (backend == NULL || backend->kernel_prepare == NULL ||
@@ -72,7 +73,9 @@ result_status expert_relaxed_kernels_prepare(
 	     kernel++) {
 		handles[kernel] = BACKEND_NO_KERNEL;
 		const result_status status = backend->kernel_prepare(
-			card, KERNEL_FILE_EXPERT_RELAXED,
+			card,
+			has_packed_scales ? KERNEL_FILE_EXPERT_RELAXED_PACKED :
+					    KERNEL_FILE_EXPERT_RELAXED,
 			relaxed_kernels[kernel].function_name,
 			relaxed_kernels[kernel].argument_byte_count,
 			&handles[kernel]);
@@ -358,7 +361,8 @@ expert_select_prepare(const struct expert_relaxed_description *description,
 		      const struct linear_kernels_record *linear_kernels,
 		      const struct expert_relaxed_kernels *kernels,
 		      uint32_t arithmetic_class, enum cmp_order_code cmp_order,
-		      bool folds_admitted, struct kernel_launch *launches_out,
+		      bool folds_admitted, uint32_t ordered_rows,
+		      struct kernel_launch *launches_out,
 		      uint32_t *launch_count_out)
 {
 	static const char what[] = "the routed experts' CMP selection";
@@ -386,8 +390,8 @@ expert_select_prepare(const struct expert_relaxed_description *description,
 			     LINEAR_MAXIMUM_ROWS;
 	const bool is_relaxed = is_cmp && cmp_order == CMP_ORDER_RELAXED &&
 				folds_admitted;
-	const bool is_ordered = is_cmp && description->experts.row_count >=
-						  EXPERT_ORDERED_MINIMUM_ROWS;
+	const bool is_ordered = is_cmp && is_wide &&
+				description->experts.row_count >= ordered_rows;
 	const bool selected_wide = is_ordered || (is_relaxed && is_wide);
 	uint32_t launch_count = LINEAR_ROUTED_EXPERTS_LAUNCH_COUNT;
 	if (selected_wide && description->tile_count == 0) {

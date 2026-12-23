@@ -98,7 +98,7 @@ struct step_driver {
 	unsigned char *
 		move_block; /* page-locked: the next move's; NULL: a move has it, or none was yet */
 	struct step_move *
-		hung_moves; /* those whose threads wait for a disk (step_snapshot.c) */
+		ended_moves; /* those whose threads are not joined yet (step_snapshot.c) */
 	uint64_t *slots; /* [slot of a card][STEP_SLOT_FIELDS] */
 	uint64_t pause_mark; /* the pauses so far: the mark of the one that runs */
 	uint32_t first_slot[BACKEND_MAXIMUM_CARDS],
@@ -418,6 +418,8 @@ MUST_CHECK result_status step_checkpoint_launch(struct step_driver *driver,
 						uint32_t card,
 						struct step_checkpoint saved,
 						bool is_restore);
+/* Whether a step in flight holds a row of the session; the submitting thread's question. */
+bool step_pipeline_has_session(const struct step_driver *driver, uint32_t slot);
 /* Step sequence still in flight: false without a pipeline. */
 bool step_pipeline_holds(const struct step_driver *driver, uint64_t sequence);
 /* step.h's mirror ranges: a front step's rows extend their sessions' ranges; a step of other rows takes the range of

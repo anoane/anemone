@@ -18,8 +18,6 @@
 #include <string.h>
 #include <time.h>
 
-#include "models/model_entry.h"
-#include "models/model_program.h"
 #include "engine/backend/backend_seam.h"
 #include "engine/input/image/request_images.h"
 #include "engine/runtime/scheduler/front_end_seam.h"
@@ -32,7 +30,6 @@
 #include "engine/runtime/scheduler/serving_cursor.h"
 #include "support/serving_fixture.h"
 #include "support/test_pretokenizer.h"
-#include "support/test_function_model.h"
 #include "support/engine_model_numbers.h"
 
 #define CONTEXT 256u
@@ -68,6 +65,8 @@
 #define WRONG_ROWS 2u /* rows above 1 without speculation */
 #define BEYOND_CONTEXT 2u /* new tokens past the room the context leaves */
 #define DEVICE_RIGHT 5u /* test_serving_set_device_draft: no proposal wrong */
+#define IMAGE_TURNS \
+	1u /* test_serving_set_images: of an image that no command here brings */
 
 enum path { SERIAL, PIPELINE, SPECULATIVE, PATHS };
 /* engine_submit_forced's refusals, a command each */
@@ -534,10 +533,10 @@ static void test_refusals(void)
 }
 
 /* engine_submit_forced's own refusals, each of a command engine_submit takes and runs to its end: on a serial engine
- * whose slot holds a prior command's tokens, whose driver takes images (the tests' function model's encoder, of no
- * tower: an input of no image runs as text) and with the byte tables' tokenizer, a kept count (even, within the slot's
- * reach), a reasoning budget, images and forced tokens beyond the context (new tokens that fit) are refused, queuing
- * nothing. */
+ * whose slot holds a prior command's tokens, whose driver takes images (serving_fixture.h's encoder, attached before
+ * the engine's thread reads the driver: an input of no image runs as text) and with the byte tables' tokenizer, a kept
+ * count (even, within the slot's reach), a reasoning budget, images and forced tokens beyond the context (new tokens
+ * that fit) are refused, queuing nothing. */
 static void test_forced_only_refusals(void)
 {
 	static const struct chat_images no_image; /* an input of no image */
@@ -549,30 +548,20 @@ static void test_forced_only_refusals(void)
 		"forced tokens beyond the context"
 	};
 	context_text = "forced-only refusals";
+	test_serving_set_images(IMAGE_TURNS);
 	struct inference_engine *const engine = opened(SERIAL);
-	/* the tests' function model's image plan of one session: its encoder enabled, of no tower */
-	const struct program_limits limits = { .context_token_limit = CONTEXT,
-					       .row_capacity =
-						       TEST_SERVING_ROWS,
-					       .session_capacity = 1u };
-	struct model_plan *plan = NULL;
-	const result_status planned =
-		test_function_model_image_plan_create(&limits, &plan);
+	test_serving_set_images(0);
 	uint64_t table_bytes = 0;
 	void *const tables = test_serving_tables(&table_bytes);
 	struct text_tokenizer *tokenizer = NULL;
 	uint32_t unused = 0;
 	const struct generation_command_record prior = command_of(FORCED);
-	const bool is_ready =
-		engine != NULL && planned == STATUS_OK && tables != NULL &&
-		test_tokenizer_open(tables, table_bytes, &tokenizer) ==
-			STATUS_OK &&
-		step_images_attach(engine->driver,
-				   test_function_model_entry.encoder, plan,
-				   ARITHMETIC_CLASS_SM_80) == STATUS_OK &&
-		step_images_supported(engine->driver) &&
-		engine_submit(engine, &prior) == STATUS_OK &&
-		events_until_final(engine, events, &unused) != 0;
+	const bool is_ready = engine != NULL && tables != NULL &&
+			      test_tokenizer_open(tables, table_bytes,
+						  &tokenizer) == STATUS_OK &&
+			      step_images_supported(engine->driver) &&
+			      engine_submit(engine, &prior) == STATUS_OK &&
+			      events_until_final(engine, events, &unused) != 0;
 	expect(is_ready,
 	       "a driver that takes images, the tokenizer, a prior command");
 	struct generation_command_record commands[FORCED_ONLY];
@@ -626,7 +615,6 @@ static void test_forced_only_refusals(void)
 	test_serving_close();
 	tokenizer_close(tokenizer);
 	free(tables);
-	test_function_model_entry.program->plan_destroy(plan);
 }
 
 /* An ordinary command after a forced one gives what it gives on a fresh engine. */

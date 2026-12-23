@@ -25,12 +25,14 @@
 
 #include "engine/backend/fill_records.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
+#include "engine/library/block_scaled_linear/expert_scales.h"
 #include "common/hooks.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
 #include "engine/formats/digest/pack_digest.h"
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
 #include "engine/library/prepare_checks.h"
 
+#include "ds41f_packing.h"
 #include "ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "engine/storage/load/loader.h"
@@ -39,6 +41,8 @@
 #define BFLOAT16_SHIFT \
 	16u /* a bfloat16's bits: the upper half of a float32's */
 #define BFLOAT16_BYTES 2u /* a value's; its int8 code takes one */
+#define PACKED_AND_WHOLE \
+	2u /* a matrix's scale codes twice in staging: read, then unpacked */
 
 result_status ds41f_state_byte_count(const struct pack_record *pack,
 				     const struct placement_record *placement,
@@ -83,7 +87,8 @@ result_status ds41f_state_byte_count(const struct pack_record *pack,
 		}
 		*byte_count_out =
 			card_index < placement->card_count ?
-				card->arena_byte_count - card->state_offset :
+				card->arena_byte_count -
+					layout->card_byte_count[card_index] :
 				host_bytes;
 	}
 	ds41f_plan_destroy(plan);
@@ -299,13 +304,17 @@ expert_folds_prepare(struct ds41f_plan *plan,
 			for (uint32_t matrix = 0;
 			     matrix < DS41F_EXPERT_MATRICES && admitted;
 			     matrix++) {
-				const uint64_t offset =
+				const uint64_t entry =
 					plan->expert_tables[layer][expert]
 							   [matrix];
+				const uint32_t form =
+					EXPERT_SCALE_FORM_OF(entry);
 				uint64_t ticket = 0;
 				status = backend->download_begin(
-					cards[card], offset + weight_bytes,
-					staging, scale_bytes, &ticket);
+					cards[card],
+					EXPERT_SCALE_MATRIX_OFFSET(entry) +
+						weight_bytes,
+					staging, scale_bytes >> form, &ticket);
 				*staging_is_read = status == STATUS_OK;
 				status =
 					status == STATUS_OK ?
@@ -317,7 +326,19 @@ expert_folds_prepare(struct ds41f_plan *plan,
 					return status;
 				}
 				*staging_is_read = false;
-				status = expert_relaxed_fold_check(staging,
+				const void *codes = staging;
+				if (form != EXPERT_SCALE_BYTES) {
+					unsigned char *const unpacked =
+						(unsigned char *)staging +
+						scale_bytes;
+					expert_scales_unpack(
+						staging,
+						(uint32_t)(scale_bytes /
+							   sizeof(uint32_t)),
+						entry, unpacked);
+					codes = unpacked;
+				}
+				status = expert_relaxed_fold_check(codes,
 								   scale_bytes);
 				if (status == STATUS_INVALID_ARGUMENT) {
 					LOG_WARNING_ENTRY(
@@ -767,25 +788,46 @@ result_status ds41f_arena_initialise_holes(
 			     expert++) {
 				for (uint32_t matrix = 0;
 				     matrix < DS41F_EXPERT_MATRICES; matrix++) {
-					const uint64_t offset =
+					const uint64_t entry =
 						plan->expert_tables[layer]
 								   [expert]
 								   [matrix];
+					const uint64_t offset =
+						EXPERT_SCALE_MATRIX_OFFSET(
+							entry);
+					const uint64_t stored_bytes =
+						matrix_bytes -
+						EXPERT_SCALE_SAVED_BYTES(
+							values,
+							EXPERT_SCALE_FORM_OF(
+								entry));
 					cards_are_given =
 						cards_are_given &&
 						offset >= range->byte_offset &&
 						offset - range->byte_offset <=
 							range->byte_count &&
-						matrix_bytes <=
+						stored_bytes <=
 							range->byte_count -
 								(offset -
 								 range->byte_offset);
 				}
 			}
-			largest_image = scale_bytes > largest_image ?
-						scale_bytes :
+			/* packed codes, then what they unpack to */
+			const uint64_t read_bytes =
+				plan->packing != NULL ?
+					scale_bytes * PACKED_AND_WHOLE :
+					scale_bytes;
+			largest_image = read_bytes > largest_image ?
+						read_bytes :
 						largest_image;
 		}
+	}
+	if (cards_are_given && plan->packing != NULL) {
+		const uint64_t results =
+			ds41f_packing_staging_bytes(plan->packing);
+		cards_are_given = holes == NULL && results != 0;
+		largest_image = results > largest_image ? results :
+							  largest_image;
 	}
 	if (!cards_are_given || backend == NULL ||
 	    backend->staging_allocate == NULL ||
@@ -807,6 +849,11 @@ result_status ds41f_arena_initialise_holes(
 		staging_bytes == 0 ?
 			STATUS_OK :
 			backend->staging_allocate(staging_bytes, &staging);
+	status = status == STATUS_OK && plan->packing != NULL ?
+			 ds41f_packing_run(plan, backend, cards, staging,
+					   wait_limit_nanoseconds,
+					   &staging_is_read) :
+			 status;
 	for (uint32_t card = 0; card < plan->card_count && status == STATUS_OK;
 	     card++) {
 		status = plan->cards[card].arena_byte_count ==

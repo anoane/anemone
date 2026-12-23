@@ -49,7 +49,7 @@
 #define REQUEST_MOST_BYTES \
 	1152u /* v0.0.14-beta's 1136 and the answer's schema: every connection and live record holds a request */
 #define ANSWER_MOST_BYTES \
-	10312u /* v0.0.5-alpha's 10304 and is_format_unmet: every connection holds an answer */
+	10312u /* v0.0.5-alpha's 10304 and is_format_unmet, is_engine_failed: every connection holds an answer */
 _Static_assert(
 	sizeof(struct chat_request) <= REQUEST_MOST_BYTES &&
 		sizeof(struct chat_answer) <= ANSWER_MOST_BYTES,
@@ -1839,6 +1839,13 @@ void chat_answer_finish(struct chat_answer *answer, const char *finish_reason)
     head_put(output, HTTP_OK, "");
 }
 
+const char *chat_answer_failure(const struct chat_answer *answer)
+{
+	return answer->is_format_unmet	? CHAT_FORMAT_UNMET :
+	       answer->is_engine_failed ? CHAT_ENGINE_FAILED :
+					  CHAT_REQUEST_FAILED;
+}
+
 void chat_answer_fail(struct chat_answer *answer)
 {
 	if (answer->request->is_messages) {
@@ -1851,22 +1858,20 @@ void chat_answer_fail(struct chat_answer *answer)
 		return;
 	}
 	const struct chat_refusal refusal = {
-		HTTP_SERVER_ERROR,
-		answer->is_format_unmet ? CHAT_FORMAT_UNMET :
-					  CHAT_ENGINE_FAILED,
+		HTTP_SERVER_ERROR, chat_answer_failure(answer),
 		answer->is_format_unmet ? CHAT_FORMAT_UNMET_CODE : NULL, 0, 0
 	};
 	if (!answer->is_finished && answer->request->is_streamed) {
+		byte_buffer_text(&answer->output,
+				 "data: {\"error\":{\"message\":\"");
+		byte_buffer_text(&answer->output, chat_answer_failure(answer));
 		byte_buffer_text(
 			&answer->output,
 			answer->is_format_unmet ?
-				"data: {\"error\":{\"message\":\"" CHAT_FORMAT_UNMET
 				"\",\"type\":\"server_error\",\"param\":null,"
 				"\"code\":\"" CHAT_FORMAT_UNMET_CODE
 				"\"}}\n\n" :
-				"data: {\"error\":{\"message\":\"" CHAT_ENGINE_FAILED
-				"\","
-				"\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
+				"\",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
 	} else if (!answer->is_finished) {
 		chat_refusal_write(&answer->output, &refusal, NULL,
 				   CHAT_ROUTE_COMPLETIONS);

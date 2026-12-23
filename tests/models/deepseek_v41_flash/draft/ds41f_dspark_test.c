@@ -98,6 +98,8 @@
 #define RULE_SHARED "share a byte"
 #define RULE_HEAD_COUNTS "positions, a session or more"
 #define RULE_SCREEN_COUNTS "rows, a session or more"
+#define OTHER_CLASS \
+	90u /* of cards: its tensor cores' rounding is not measured */
 #define SCREEN_RANGES 9u
 #define SCREEN_HEAD \
 	2u /* of screen_parts' ranges: the bfloat16 matrix, whose size is exact */
@@ -105,6 +107,8 @@
 #define LAST_WEIGHTS \
 	3u /* of head_parts' ranges 1 to 3: the bfloat16 matrices, whose sizes are exact */
 #define HEAD_SESSIONS 4u
+#define HEAD_RACE_PERCENT 150u
+#define HEAD_RACE_WEIGHT 1.5f
 #define MOST_RANGES 6u
 /* the reference's whole numbers: Markov weights and embeddings of -2 .. 2, sums of at most 256 * 4 */
 #define WHOLE_SPAN 5u
@@ -1044,7 +1048,8 @@ static void test_quantized_head(void)
 					     DS41F_DRAFT_MARKOV_ROW_BYTES),
 		.scratch = next_range(&cursor, DS41F_DRAFT_SCRATCH_BYTES),
 		.draft_positions = POSITIONS,
-		.session_capacity = HEAD_SESSIONS
+		.session_capacity = HEAD_SESSIONS,
+		.race_percent = HEAD_RACE_PERCENT
 	};
 	const uint64_t codes = head.codes.byte_offset,
 		       markov_codes = codes + DS41F_DRAFT_MARKOV_CODES_OFFSET,
@@ -1105,7 +1110,7 @@ static void test_quantized_head(void)
 			(uint32_t)position,
 			VOCABULARY,
 			HEAD_SESSIONS,
-			0,
+			HEAD_RACE_WEIGHT,
 			0
 		};
 		expect_launch(&launches[1u + position], kernels.position,
@@ -1142,6 +1147,11 @@ static void test_quantized_head(void)
 	head.session_capacity = 0;
 	expect_head_refused(head, &kernels, RULE_HEAD_COUNTS);
 	head.session_capacity = HEAD_SESSIONS;
+	head.race_percent = DS41F_DRAFT_RACE_LEAST_PERCENT - 1u;
+	expect_head_refused(head, &kernels, RULE_HEAD_COUNTS);
+	head.race_percent = DS41F_DRAFT_RACE_MOST_PERCENT + 1u;
+	expect_head_refused(head, &kernels, RULE_HEAD_COUNTS);
+	head.race_percent = HEAD_RACE_PERCENT;
 	kernels.position = BACKEND_NO_KERNEL;
 	expect_head_refused(head, &kernels, RULE_NOT_PREPARED);
 }
@@ -1186,6 +1196,16 @@ static void test_screened_head(void)
 		       kernels.select != kernels.exact,
 	       "the screen's module holds its kernels");
 	test_host_memory_backend.card_close(card, 0);
+	expect(ds41f_head_screen_class_check(ARITHMETIC_CLASS_SM_80) ==
+			       STATUS_OK &&
+		       ds41f_head_screen_class_check(ARITHMETIC_CLASS_SM_120) ==
+			       STATUS_OK &&
+		       ds41f_head_screen_class_check(
+			       ARITHMETIC_CLASS_SM_120_NATIVE) == STATUS_OK &&
+		       ds41f_head_screen_class_check(OTHER_CLASS) ==
+			       STATUS_UNSUPPORTED &&
+		       ds41f_head_screen_class_check(0) == STATUS_UNSUPPORTED,
+	       "a class whose tensor cores' rounding is bounded, no other");
 	const uint64_t rows = DS41F_SCREEN_ROWS;
 	struct ds41f_head_screen_description screen = {
 		.codes = next_range(&cursor, DS41F_DRAFT_CODES_BYTES),

@@ -59,6 +59,15 @@
 #define WIDE_REFUSALS 2u /* steps no program runs */
 #define WIDE_CREATE_REFUSALS \
 	2u /* a card without its view, a view of fewer rows */
+/* mixed_steps_run: the step that runs, and the refused ones */
+enum mixed_case {
+	MIXED_RUNS,
+	MIXED_FRONT,
+	MIXED_FRONT_FIRST,
+	MIXED_LOGITS,
+	MIXED_CASES
+};
+#define MIXED_PARTS 2u /* of its rows the first are none of a front */
 #define FULL_REFUSALS \
 	2u /* a full step with a row of logits, front rows no program runs */
 #define ROUND_STEPS 3u
@@ -80,6 +89,12 @@
 #define SHORT_PIPELINE_WAIT \
 	20000000ull /* the wait limit of a pipeline whose card 1 a short gate holds */
 #define GATE_POLL_NANOSECONDS 100000l
+#define LONG_PIPELINE_WAIT \
+	20000000000ull /* the wait limit of a pipeline whose worker must look again long before it */
+#define LOOKED_AGAIN_NANOSECONDS 5000000000ull
+#define STEPS_BESIDE_A_WAIT 2u /* the one waited for, then the one that comes */
+#define OTHERS_QUIET_NANOSECONDS \
+	100000000l /* the other cards end their part of a step within it */
 #define INTERLEAVED_FAULTING_LAUNCH \
 	3u /* of card 0: its second step's embedding */
 #define INTERLEAVED_SYNC_STEP \
@@ -1216,6 +1231,57 @@ static void full_program_build(const struct fixture *fixture,
 	full->hand_off_count = FULL_HAND_OFFS;
 }
 
+/* A full step with front rows behind its first row, which is none (prefill_mixed_chunks): it runs every launch of the
+ * full program, and a front step of its count still finds no program; refused with nothing queued: that front step, the
+ * rows with a front row first, and with one of logits. */
+static void mixed_steps_run(struct fixture *fixture,
+			    struct execution_program *full,
+			    const struct execution_program *const *programs,
+			    const struct step_row_record *rows)
+{
+	struct step_row_record mixed[MIXED_CASES][WIDE_ROWS];
+	struct step_row_result results[WIDE_ROWS];
+	struct step_driver *driver = NULL;
+	for (uint32_t program = 0; program < PROGRAMS; program++)
+		fixture->programs[program].front_segment_count = FRONT_SEGMENTS;
+	full->front_segment_count = FRONT_SEGMENTS;
+	for (uint32_t index = 0; index < MIXED_CASES * WIDE_ROWS; index++) {
+		const uint32_t row = index % WIDE_ROWS;
+		mixed[index / WIDE_ROWS][row] = rows[row];
+		mixed[index / WIDE_ROWS][row].flags =
+			row >= WIDE_ROWS / MIXED_PARTS ? STEP_ROW_FRONT : 0u;
+	}
+	for (uint32_t row = 0; row < WIDE_ROWS; row++)
+		mixed[MIXED_FRONT][row].flags = STEP_ROW_FRONT;
+	mixed[MIXED_FRONT_FIRST][0].flags = STEP_ROW_FRONT;
+	mixed[MIXED_LOGITS][WIDE_ROWS - 1u].flags |= STEP_ROW_LOGITS;
+	expect_status(step_driver_create(&checked_backend, cards, programs,
+					 PROGRAMS + 1u, engram,
+					 &test_step_model_numbers, WAIT_LIMIT,
+					 &driver),
+		      STATUS_OK, "a driver takes a full program with a front");
+	const uint64_t work_before = test_host_memory_backend_work_count();
+	capture_begin();
+	for (uint32_t index = MIXED_RUNS + 1u; index < MIXED_CASES; index++)
+		expect_status(step_run_entry(driver, mixed[index], WIDE_ROWS,
+					     results),
+			      STATUS_INVALID_ARGUMENT,
+			      "a mixed step's order and rows");
+	expect(capture_end() == TEST_LOG_EXPECTED_LINES(MIXED_CASES - 1u) &&
+		       test_host_memory_backend_work_count() == work_before,
+	       "a line for each refusal, nothing queued");
+	expect_status(step_run_entry(driver, mixed[MIXED_RUNS], WIDE_ROWS,
+				     results),
+		      STATUS_OK, "a full step with front rows runs");
+	expect(results_are_front(results, WIDE_ROWS),
+	       "a mixed step's rows have no token");
+	expect(launches_logged(work_before, 0) == full->cards[0].launch_count &&
+		       launches_logged(work_before, 1) ==
+			       full->cards[1].launch_count,
+	       "every launch of the full program");
+	step_driver_destroy(driver);
+}
+
 /* Full steps beside the thin programs: create takes the full program; a step of its rows, none a front row or of
  * logits, runs it: every launch but the sampling card's, no token and no result back; refused with nothing queued: the
  * same rows with the last one of logits, front rows of its count; the same step in a pipeline. */
@@ -1296,6 +1362,7 @@ static void test_full_steps(void)
 	expect_status(step_finish(driver, results), STATUS_OK, "it lands");
 	expect(results_are_front(results, WIDE_ROWS), "its rows have no token");
 	step_driver_destroy(driver);
+	mixed_steps_run(&fixture, &full, programs, rows);
 	cards_close();
 }
 
@@ -1877,6 +1944,83 @@ static void test_pipeline_deadline(void)
 	cards_close();
 }
 
+static _Atomic bool wait_is_held; /* card 0's waits do not return */
+static _Atomic uint64_t waits_held; /* those that came meanwhile */
+
+MUST_CHECK static result_status held_upload_wait(struct device_card *card,
+						 uint64_t upload_ticket,
+						 uint64_t limit)
+{
+	const struct timespec pause = { 0, GATE_POLL_NANOSECONDS };
+	if (card == cards[0] && atomic_load(&wait_is_held)) {
+		(void)atomic_fetch_add(&waits_held, 1);
+		while (atomic_load(&wait_is_held))
+			(void)nanosleep(&pause, NULL);
+	}
+	return test_host_memory_backend.upload_wait(card, upload_ticket, limit);
+}
+
+/* Whether the count reaches least within LOOKED_AGAIN_NANOSECONDS. */
+static bool reaches(const _Atomic uint64_t *count, uint64_t least)
+{
+	const struct timespec pause = { 0, GATE_POLL_NANOSECONDS };
+	for (uint64_t waited = 0;
+	     atomic_load(count) < least && waited < LOOKED_AGAIN_NANOSECONDS;
+	     waited += GATE_POLL_NANOSECONDS)
+		(void)nanosleep(&pause, NULL);
+	return atomic_load(count) >= least;
+}
+
+/* A step that comes while card 0's worker waits for its card to retire the step before (the pipeline's lock is away
+ * meanwhile), every other card quiet, so that nothing else wakes the worker: it takes the step as the wait ends, not
+ * at the driver's wait limit. */
+static void test_pipeline_step_beside_a_wait(void)
+{
+	struct fixture fixture;
+	struct step_row_record rows[STEPS_BESIDE_A_WAIT][PIPELINE_ROWS];
+	struct step_row_result results[ROW_CAPACITY];
+	struct step_driver *driver = NULL;
+	struct backend_operations held = test_host_memory_backend;
+	held.upload_wait = held_upload_wait;
+	const struct step_pipeline_schedule by_mark = {
+		.retire = STEP_PIPELINE_RETIRE_MARK
+	};
+	context_text = "a step beside a wait for the card";
+	fixture_build(&fixture, cards_open());
+	expect_status(step_driver_create(&held, cards, fixture.pointers,
+					 PROGRAMS, engram,
+					 &test_step_model_numbers,
+					 LONG_PIPELINE_WAIT, &driver),
+		      STATUS_OK, "a driver of long waits");
+	expect_status(step_pipeline_schedule_choose(driver, &by_mark),
+		      STATUS_OK, "steps retire by marks");
+	expect_status(step_pipeline_start(driver, PIPELINE_DEPTH), STATUS_OK,
+		      "a pipeline starts");
+	pipeline_rows(0, rows[0]);
+	pipeline_rows(1, rows[1]);
+	atomic_store(&waits_held, 0);
+	atomic_store(&wait_is_held, true);
+	expect_status(step_submit(driver, rows[0], PIPELINE_ROWS), STATUS_OK,
+		      "a step goes in flight");
+	expect(reaches(&waits_held, 1), "card 0 waits for its part of it");
+	const struct timespec quiet = { 0, OTHERS_QUIET_NANOSECONDS };
+	(void)nanosleep(&quiet, NULL);
+	expect_status(step_submit(driver, rows[1], PIPELINE_ROWS), STATUS_OK,
+		      "a step comes meanwhile");
+	atomic_store(&wait_is_held, false);
+	expect(reaches(&embedded_sequence, STEPS_BESIDE_A_WAIT),
+	       "card 0 takes it as the wait ends");
+	for (uint32_t step = 0; step < STEPS_BESIDE_A_WAIT; step++) {
+		expect_status(step_finish(driver, results), STATUS_OK,
+			      "the oldest step lands");
+		expect(results_are_the_models(rows[step], PIPELINE_ROWS,
+					      results),
+		       "each step has the results of a step at a time");
+	}
+	step_driver_destroy(driver);
+	cards_close();
+}
+
 /* The interleaved plan one step at a time; then a mirror sync that fails: card 0's upload of it never seen finished
  * within a short wait. The step fails with STATUS_TIMED_OUT, and so does the driver from then on. */
 static void test_interleaved_steps(void)
@@ -1998,8 +2142,9 @@ static struct step_driver *interleaved_lane_opened(struct interleaved_lane *lane
 						LANE_AREAS;
 		if (lane->cards[card] == NULL) {
 			uint32_t lane_kernel = 0;
-			expect_status(test_host_memory_backend.lane_open(
-					      cards[card], &lane->cards[card]),
+			expect_status(test_host_memory_backend.queue_open(
+					      cards[card], BACKEND_QUEUE_LANE,
+					      &lane->cards[card]),
 				      STATUS_OK, "a card's second queue opens");
 			expect_status(test_host_memory_backend.kernel_prepare(
 					      lane->cards[card],
@@ -3008,6 +3153,7 @@ int main(void)
 	test_interleaved_lease();
 	test_interleaved_lane();
 	test_pipeline_deadline();
+	test_pipeline_step_beside_a_wait();
 	test_device_rounds();
 	engram_close(engram);
 	free(engram_pack);

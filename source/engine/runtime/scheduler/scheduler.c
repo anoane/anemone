@@ -50,7 +50,7 @@ void engine_destroy(struct inference_engine *engine)
 	}
 	(void)pthread_mutex_lock(&engine->lock);
 	engine->is_ending = true;
-	(void)pthread_cond_signal(&engine->wake);
+	engine_woken(engine);
 	(void)pthread_mutex_unlock(&engine->lock);
 	(void)pthread_join(engine->thread, NULL);
 	for (uint32_t slot = 0; slot < engine->description.session_slot_count;
@@ -110,7 +110,7 @@ result_status engine_idle_call(struct inference_engine *engine,
 	engine->idle_context = context;
 	engine->idle_began = false;
 	engine->idle_ended = false;
-	(void)pthread_cond_signal(&engine->wake);
+	engine_woken(engine);
 	struct timespec deadline = deadline_after(wait_limit_nanoseconds);
 	while (!engine->idle_ended) {
 		if (pthread_cond_timedwait(&engine->idle_wake, &engine->lock,
@@ -125,8 +125,7 @@ result_status engine_idle_call(struct inference_engine *engine,
 							  STATUS_TIMED_OUT;
 	engine->idle_function = NULL;
 	engine->idle_context = NULL;
-	(void)pthread_cond_signal(
-		&engine->wake); /* the commands it held back are taken */
+	engine_woken(engine); /* the commands it held back are taken */
 	(void)pthread_mutex_unlock(&engine->lock);
 	return status;
 }

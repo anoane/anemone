@@ -29,6 +29,7 @@
  *   - SOFTMAX ONCE: the reference order with its softmax once a row (softmax_once: three launches on class 80): in
  *     every case, and in corners in the step of 3 rows, over heads 24 .. 39 and a row alone, the bits of its two
  *     launches.
+ *   - ROW FORM: the same with a row's scores and values by one block each (row_blocks): the same bits.
  *   - ORDERS APART: in every case but turn (a key a row, p = 1 in both) the two orders' outputs differ: the order
  *     picks the kernel.
  *   - BLOCK (dspark_v1/DESIGN.md K4): the draft's block core (attention_core_block_entry) of one session's rows at
@@ -459,7 +460,7 @@ static void digest_add(struct test_card *card, const uint16_t *output, uint64_t 
     }
 }
 
-/* SOFTMAX ONCE: the plan with its softmax once a row, the bits of its two launches. */
+/* SOFTMAX ONCE: the plan with its softmax once a row, the bits of its two launches; ROW FORM: with a block a row. */
 static void expect_softmax_once(struct test_card *card,
 				const struct ds41f_test_attention_case *data,
 				const struct ds41f_test_attention_plan *plan,
@@ -476,6 +477,15 @@ static void expect_softmax_once(struct test_card *card,
 			once, expected,
 			(uint64_t)plan->program_rows * ROW_VALUES,
 			"SOFTMAX ONCE: the bits of the softmax in every tile's block");
+	}
+	again.row_blocks = true;
+	if (prepared_order(order) == LINEAR_ORDER_REFERENCE &&
+	    ds41f_test_attention_plan_run(&card->card, &card->kernels, data,
+					  &again, LINEAR_ORDER_REFERENCE,
+					  once)) {
+		expect_same_bits(once, expected,
+				 (uint64_t)plan->program_rows * ROW_VALUES,
+				 "ROW FORM: the bits of a tile a block");
 	}
 }
 

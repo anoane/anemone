@@ -93,6 +93,35 @@ uint64_t model_knobs_salt(uint64_t salt)
 	return salt;
 }
 
+/* cli_state.h */
+uint64_t placed_layers_salt(const struct pack_record *of_pack,
+			    const uint32_t *card_of_unit, uint64_t salt)
+{
+	const struct pack_unit_record_2 *const units = pack_units_of(of_pack);
+	const uint32_t unit_count = pack_header_of(of_pack)->unit_count;
+	const bool is_relaxed = cmp_order == CMP_ORDER_RELAXED;
+	for (uint32_t unit = 0; unit < unit_count; unit++)
+		if (units[unit].unit_kind == PLACEMENT_UNIT_STAGE &&
+		    units[unit].layer_index != PACK_NO_LAYER &&
+		    descriptions[card_of_unit[unit]].arithmetic_class ==
+			    ARITHMETIC_CLASS_SM_120_NATIVE)
+			salt = (salt ^ units[unit].layer_index) * SALT_PRIME;
+	if (is_relaxed)
+		salt = (salt ^ CMP_SALT_TAG) * SALT_PRIME;
+	for (uint32_t unit = 0; is_relaxed && unit < unit_count; unit++) {
+		if (units[unit].unit_kind == PLACEMENT_UNIT_STAGE &&
+		    units[unit].layer_index != PACK_NO_LAYER &&
+		    descriptions[card_of_unit[unit]].arithmetic_class ==
+			    ARITHMETIC_CLASS_SM_80)
+			salt = (salt ^ units[unit].layer_index) * SALT_PRIME;
+		if (units[unit].unit_kind == PLACEMENT_UNIT_ON_DEMAND &&
+		    card_of_unit[unit] == PLACEMENT_IN_HOST_MEMORY)
+			salt = (salt ^ HOST_EXPERT_SALT_TAG ^ unit) *
+			       SALT_PRIME;
+	}
+	return salt;
+}
+
 /* cli_state.h. The knobs that choose a prompt's chunks and the rows of a step's program. A decode-round cap of the wide
  * rows is no cap (no chunk is wider), so it counts as none: a TP split's THIN serve of several sessions takes it by
  * default and then keeps the folder of one session (session_defaults). */
@@ -633,7 +662,7 @@ static void oracle_stop(void)
 
 /* A concurrency=balanced serve's rerun (cli_axes.h AXIS_BATCH_AUTO_ENVIRONMENT): the command's own words again, in
  * this process (its listener, files and cards are closed on exec), with the word of kind (AXIS_BATCH_AUTO_BATCH or
- * AXIS_BATCH_AUTO_BATCH_WIDE with sessions, over_rung: one more than the first run's fit ladder rung's, or
+ * AXIS_BATCH_AUTO_BATCH_WIDE with sessions, over_rung: the least taken over the first run's fit ladder rung, or
  * AXIS_BATCH_AUTO_THIN) bound to this process's PID in the environment. Returns only when the exec failed: the run
  * then goes on as it is. */
 static void batch_auto_rerun(const struct axis_arguments_record *axis_arguments,
@@ -725,7 +754,7 @@ static void fit_rung_rerun(const struct axis_arguments_record *axis_arguments,
 			     " with",
 			     session_slots_max ? "max: " : "", spared_from,
 			     limits->context_token_limit,
-			     spare && spared_from == 1u ?
+			     spare && spared_from == 1u && sessions == 1u ?
 				     " (one: nothing runs beside it)" :
 				     "",
 			     sessions);
@@ -752,9 +781,12 @@ static void fit_rung_rerun(const struct axis_arguments_record *axis_arguments,
 				     "another TP sum order");
 	else
 		(void)printf(
-			" (the same outputs%s): the command runs again with it\n",
+			" (the same outputs%s%s): the command runs again with it\n",
 			strstr(rung, "--wide_rows=") != NULL ?
 				" of prompts within one chunk; a longer prompt rounds at these rows" :
+				"",
+			batch_serving() && split->batch_fit_rung_note != NULL ?
+				split->batch_fit_rung_note :
 				"");
 	/* a rung word in place of an axis set's own (focus=decode's draft layers, say), said plainly */
 	const char *const focus = axis_arguments->selected[AXIS_FOCUS_VALUE];
@@ -808,18 +840,18 @@ static void fallback_held_text(const int64_t held[ORACLES],
 }
 
 /* The BATCH route a concurrency=balanced serve's first run takes once its thin fit resolved sessions: its oracle
- * (batch_oracle_taken's, or, with the split's batch_most_sessions, the one of the most sessions), *floor_out the
+ * (batch_oracle_taken's, or, with the split's batch_most_sessions, batch_oracle_most's), *floor_out the
  * least its rerun serves; ORACLES (floor 0 where BATCH is not asked) for thin steps, no rerun. */
-static uint32_t batch_route_after_fit(const struct axis_choice *batch,
-				      uint32_t sessions, int64_t held[ORACLES],
-				      uint32_t *floor_out)
+static uint32_t
+batch_route_after_fit(const struct axis_arguments_record *axis_arguments,
+		      uint32_t sessions, uint32_t context_most,
+		      int64_t held[ORACLES], uint32_t *floor_out)
 {
-	/* the elastic pool's slots hold their sessions' tokens, not a context each: more of them than BATCH steps
-	 * together are no reason to step them one at a time */
-	const bool elastic = session_pool != 0 && session_slots_max;
+	const struct axis_choice *const batch =
+		axis_arguments != NULL ? axis_arguments->batch_auto : NULL;
 	*floor_out = 0;
 	if (batch == NULL || batch_serving() || sessions == 0u ||
-	    (sessions > batch->serve_slots_most && !elastic))
+	    sessions > thin_most_for_batch(axis_arguments, context_most))
 		return ORACLES;
 	const uint32_t wanted = sessions < batch->serve_slots_most ?
 					sessions :
@@ -832,29 +864,23 @@ static uint32_t batch_route_after_fit(const struct axis_choice *batch,
 	 * holds), the wide rows before the set's and the set alone before its fallback knobs; the set's rows where its
 	 * oracle gave no answer; none: thin steps here and no rerun */
 	oracle_answers_read(true, held);
-	uint32_t best_kind = ORACLES;
-	return batch_oracle_taken(
-		held,
-		model_options()->splits[execution_placement].batch_most_sessions ?
-			(uint32_t)batch_oracle_best(held, floor, &best_kind) :
-			floor);
+	return model_options()->splits[execution_placement].batch_most_sessions ?
+		       batch_oracle_most(held, floor, batch->serve_slots_most) :
+		       batch_oracle_taken(held, floor);
 }
 
 /* A concurrency=balanced serve's first run, once its thin fit resolved sessions (cli_axes.c batch_auto): up to its
  * split's multiple row's most (TP4_EXL3 BATCH's 8), the command runs again with that row's BATCH set, which then serves
- * as many sessions as it fits (the owner's rule), at least the thin fit's and 2 (batch_auto_floor); more than BATCH
- * serves (but for --session_slots=max on the elastic pool: then BATCH's most is the floor), or BATCH already chosen,
- * keep thin steps. */
+ * as many sessions as it fits (the owner's rule), at least the thin fit's (at most BATCH's most) and 2
+ * (batch_auto_floor); more than cli_fit.c thin_most_for_batch gives, or BATCH already chosen, keep thin steps. */
 static void
 batch_auto_after_fit(const struct axis_arguments_record *axis_arguments,
-		     uint32_t sessions)
+		     uint32_t sessions, uint32_t context_most)
 {
-	const struct axis_choice *const batch =
-		axis_arguments != NULL ? axis_arguments->batch_auto : NULL;
 	int64_t held[ORACLES] = { 0 };
 	uint32_t floor = 0;
-	const uint32_t taken =
-		batch_route_after_fit(batch, sessions, held, &floor);
+	const uint32_t taken = batch_route_after_fit(
+		axis_arguments, sessions, context_most, held, &floor);
 	if (floor == 0u)
 		return;
 	char fallback_held[ORACLE_LINE_BYTES];
@@ -888,36 +914,50 @@ batch_auto_after_fit(const struct axis_arguments_record *axis_arguments,
 			", with its fallback knobs (the set alone holds fewer)" :
 			"",
 		floor, held[ORACLE_SET], held[ORACLE_WIDE], fallback_held);
+	if (session_pool == 0 &&
+	    sessions > axis_arguments->batch_auto->serve_slots_most)
+		(void)printf(
+			"concurrency=balanced: at this context thin steps are taken over BATCH's %u sessions from "
+			"%" PRIu32
+			" on; --concurrency=single serves the %" PRIu32 "\n",
+			axis_arguments->batch_auto->serve_slots_most,
+			thin_most_for_batch(axis_arguments, context_most) + 1u,
+			sessions);
 	batch_auto_rerun(axis_arguments, rerun_words[taken], floor, false);
 }
 
-/* A serve at --session_slots=max whose thin steps hold sessions (thin), from the split's rung_over_context on: the rung
- * of its fit ladder that holds more than they do and than the BATCH rerun concurrency=balanced takes next (cli_fit.c
- * rung_to_beat, fit_rung_over), and its sessions; NULL: the run's route stays. */
+/* A serve at --session_slots=max whose thin steps hold sessions (thin), where the rung is weighed (cli_fit.c
+ * rung_weighed): the rung of its fit ladder that holds more than they do and than the BATCH rerun concurrency=balanced
+ * takes next (rung_to_beat, fit_rung_over), and its sessions; NULL: the run's route stays. */
 static const char *
 rung_over_fit(const struct axis_arguments_record *axis_arguments, uint32_t thin,
 	      const struct program_limits *limits, uint64_t kept_free_bytes,
 	      uint32_t *unit_homes, uint32_t enough, uint32_t *sessions_out)
 {
-	const uint32_t weighed_from =
-		model_options()->splits[execution_placement].rung_over_context;
-	const bool is_weighed = weighed_from != 0u &&
-				limits->context_token_limit >= weighed_from;
+	const bool is_weighed = rung_weighed(limits->context_token_limit);
 	int64_t held[ORACLES] = { 0 };
 	uint32_t floor = 0;
 	const uint32_t taken =
-		is_weighed ? batch_route_after_fit(
-				     axis_arguments != NULL ?
-					     axis_arguments->batch_auto :
-					     NULL,
-				     thin, held, &floor) :
+		is_weighed ? batch_route_after_fit(axis_arguments, thin,
+						   limits->context_token_limit,
+						   held, &floor) :
 			     ORACLES;
 	const bool batch_next = taken != ORACLES;
+	const uint32_t batch_most =
+		batch_next ? axis_arguments->batch_auto->serve_slots_most : 0u;
 	const char *const rung = fit_rung_over(
-		rung_to_beat(thin, batch_next, batch_next ? held[taken] : 0,
+		rung_to_beat(thin, taken, batch_next ? held[taken] : 0,
+			     batch_most, rung_least_over_batch(batch_most),
 			     is_weighed),
 		limits, kept_free_bytes, unit_homes, axis_arguments, enough,
 		sessions_out);
+	/* a tie is the rung's for its prompt steps, as wide as the run's; at narrower rows it stays with BATCH */
+	if (rung != NULL && batch_next &&
+	    (int64_t)*sessions_out <= held[taken] &&
+	    strstr(rung, "--wide_rows=") != NULL) {
+		*sessions_out = 0;
+		return NULL;
+	}
 	if (rung != NULL && batch_next)
 		(void)printf(
 			"concurrency=balanced: %" PRIu32
@@ -930,9 +970,10 @@ rung_over_fit(const struct axis_arguments_record *axis_arguments, uint32_t thin,
 
 /* A concurrency=balanced serve's first run at --session_slots=max whose thin steps hold no session, where the split's
  * fit ladder's rung holds rung_sessions (cli_fit.c fit_rung_for): the route of the most sessions (the owner's rule; a
- * tie the rung's), so the command runs again with BATCH where one of its fit oracles holds more and at least 2
- * (batch_oracle_over_rung), its floor one more than the rung's sessions (the rerun word's AXIS_BATCH_AUTO_OVER_RUNG);
- * else a line says the rung's route stays. Returns only when no rerun took place. */
+ * tie the rung's, or BATCH's at the wide rows; on the elastic pool a full BATCH up to rung_least_over_batch), so the
+ * command runs again with BATCH where one of its fit oracles wins (batch_oracle_over_rung), its floor one more than the
+ * rung's sessions, at most BATCH's most and what that oracle holds (the rerun word's AXIS_BATCH_AUTO_OVER_RUNG); else a
+ * line says the rung's route stays. Returns only when no rerun took place. */
 static void batch_over_rung(const struct axis_arguments_record *axis_arguments,
 			    uint32_t rung_sessions)
 {
@@ -942,21 +983,32 @@ static void batch_over_rung(const struct axis_arguments_record *axis_arguments,
 		return;
 	int64_t held[ORACLES];
 	oracle_answers_read(true, held);
-	const uint32_t taken = batch_oracle_over_rung(
-		held, rung_sessions, batch->serve_slots_most,
-		model_options()
-			->splits[execution_placement]
-			.batch_most_sessions);
-	const uint32_t floor = rung_sessions >= AXIS_BATCH_AUTO_LEAST_SESSIONS ?
-				       rung_sessions + 1u :
-				       AXIS_BATCH_AUTO_LEAST_SESSIONS;
+	const uint32_t most = batch->serve_slots_most,
+		       rung_least = rung_least_over_batch(most);
+	const uint32_t taken =
+		batch_oracle_over_rung(held, rung_sessions, most, rung_least,
+				       model_options()
+					       ->splits[execution_placement]
+					       .batch_most_sessions);
+	uint32_t floor = rung_sessions < AXIS_BATCH_AUTO_LEAST_SESSIONS ?
+				 AXIS_BATCH_AUTO_LEAST_SESSIONS :
+			 rung_sessions < most ? rung_sessions + 1u :
+						most;
+	if (taken < ORACLES && held[taken] < (int64_t)floor)
+		floor = (uint32_t)held[taken]; /* a tie at the wide rows */
 	char fallback_held[ORACLE_LINE_BYTES];
 	fallback_held_text(held, fallback_held);
+	if (taken < ORACLES && rung_sessions >= most)
+		(void)printf(
+			"concurrency=balanced: on the elastic pool the fit ladder is taken over BATCH's %" PRIu32
+			" sessions, which step together, from %" PRIu32 " on\n",
+			most, rung_least);
 	(void)printf(
 		"concurrency=balanced: thin steps hold no session at this command's settings, the split's fit ladder "
 		"%" PRIu32 " (one at a time); BATCH's fit oracle: %" PRId64
 		", %" PRId64
-		" at --wide_rows=2048%s; the route of the most sessions (a tie the rung's; BATCH at least 2): %s%s\n",
+		" at --wide_rows=2048%s; the route of the most sessions (a tie the rung's, or BATCH's at "
+		"--wide_rows=2048; BATCH at least 2): %s%s\n",
 		rung_sessions, held[ORACLE_SET], held[ORACLE_WIDE],
 		fallback_held,
 		taken == ORACLES ? "the fit ladder's" : oracle_routes[taken],
@@ -1017,11 +1069,10 @@ batch_auto_explicit(const struct axis_arguments_record *axis_arguments,
 	return true;
 }
 
-/* The BATCH rerun (batch_floor: the thin fit's sessions, at least 2, one more than the fit ladder rung's, or the count
- * --session_slots asks for), once its
- * own fit planned (planned) sessions: fewer, or a refused plan, run the command again with thin steps (the first
- * run's), so the default never serves fewer sessions, one session on BATCH, or a refusal; else a line says so. Returns
- * only when that exec failed (the plan's outcome then stands). */
+/* The BATCH rerun (batch_floor: the thin fit's sessions, at least 2, the least taken over the fit ladder's rung, or the
+ * count --session_slots asks for), once its own fit planned (planned) sessions: fewer, or a refused plan, run the
+ * command again with thin steps (the first run's), so the default never serves fewer sessions, one session on BATCH, or
+ * a refusal; else a line says so. Returns only when that exec failed (the plan's outcome then stands). */
 static void batch_auto_floor(const struct axis_arguments_record *axis_arguments,
 			     result_status planned, uint32_t sessions)
 {
@@ -1037,7 +1088,7 @@ static void batch_auto_floor(const struct axis_arguments_record *axis_arguments,
 			axis_arguments->batch_count_asked ?
 				"the count --session_slots asks for" :
 			axis_arguments->batch_over_rung ?
-				"one more than the first run's fit ladder rung's" :
+				"the least taken over the first run's fit ladder rung" :
 				"the first run's sessions, at least 2");
 		return;
 	}
@@ -1482,7 +1533,7 @@ int run_program(int argument_count, char **arguments,
 		/* --session_slots=max: the most sessions the cards hold, by the same passes, plan and budgets as the
 		 * placement below; on the TP splits the TP plan refuses a count it does not hold */
 		uint32_t fitting = session_slots_max ? 0u : session_slots;
-		const struct session_fit_cards fit_cards = {
+		struct session_fit_cards fit_cards = {
 			.model = instance.operations,
 			.pack = pack,
 			.layout_text = layout_text,
@@ -1492,6 +1543,9 @@ int run_program(int argument_count, char **arguments,
 			.card_of_unit = card_of_unit,
 			.plan_grown = plan_grown
 		};
+		if (!failed)
+			images_placed(&fit_cards, &limits);
+		fit_cards.layout_text = layout_text;
 		const struct slot_fit fit = { &fit_cards, bytes_kept_free,
 					      card_of_unit, false };
 		/* An explicit count's fitted most, for the report: searched before its TP plan is made (each trial plan
@@ -1510,12 +1564,30 @@ int run_program(int argument_count, char **arguments,
 			fitting = session_fit_most(&fit_cards, &limits,
 						   SERVING_SLOTS_MOST,
 						   &fit_refusal);
-		/* an explicit count the cards do not hold: refused with the fit's numbers, before any load */
-		if (!failed && is_serving && !session_slots_max &&
-		    !tensor_placement_selected() &&
-		    session_fit(&fit_cards, &limits) == STATUS_OUT_OF_MEMORY)
+		/* an explicit count the cards do not hold: the split's spare word where they hold it without that
+		 * setting, else refused with the fit's numbers, before any load; at max that word where they then hold
+		 * more */
+		const bool is_unheld = !failed && is_serving &&
+				       !session_slots_max &&
+				       !tensor_placement_selected() &&
+				       session_fit(&fit_cards, &limits) ==
+					       STATUS_OUT_OF_MEMORY;
+		if (is_unheld || (!failed && session_slots_max &&
+				  !tensor_placement_selected() &&
+				  fit_refusal == STATUS_OK)) {
+			uint32_t spared_sessions = 0;
+			const char *const spared =
+				fit_spare_for(&fit, fitting, &limits,
+					      axis_arguments, &spared_sessions);
+			fit_rung_rerun(axis_arguments, spared, spared_sessions,
+				       session_slots_max ? fitting : 0u,
+				       &limits);
+		}
+		if (is_unheld) {
+			fit_spare_dropped(axis_arguments);
 			failed = sessions_refused(&fit, &limits,
 						  budget_bytes_of_card, false);
+		}
 		if (tensor_placement_selected()) {
 			result_status planned =
 				failed ? STATUS_OK :
@@ -1547,7 +1619,7 @@ int run_program(int argument_count, char **arguments,
 						    session_slots, fitted_most);
 			/* sessions the command's settings do not hold (a BATCH serve the user chose: fewer than 2):
 			 * the split's fit ladder's rerun, where a rung holds them; concurrency=balanced at max takes
-			 * BATCH's where it holds as many. At max, from the split's rung_over_context on, also where
+			 * BATCH's where it holds as many. At max, where the rung is weighed (rung_weighed), also where
 			 * thin steps hold sessions and the rung more of them. */
 			const bool rung_taken = fit_rung_rerun_taken();
 			int64_t batch_held[ORACLES] = { 0 };
@@ -1637,7 +1709,8 @@ int run_program(int argument_count, char **arguments,
 							      fitted_most);
 		if (!failed && is_serving && fit_refusal == STATUS_OK)
 			batch_auto_after_fit(axis_arguments,
-					     limits.session_capacity);
+					     limits.session_capacity,
+					     limits.context_token_limit);
 		oracle_stop(); /* an oracle no thin fit consulted: killed and reaped */
 		if (!tensor_placement_selected()) {
 			/* Generate: subtract the previous placement's state, then place again. These budgets
@@ -1866,48 +1939,8 @@ int run_program(int argument_count, char **arguments,
 		/* a snapshot's bits follow the recipe and the layers native cards compute: they salt its identity */
 		uint64_t arithmetic_salt = model_knobs_salt(
 			SALT_OFFSET ^ tensor_facts().recipe_identity);
-		for (uint32_t unit = 0; unit < pack_header_of(pack)->unit_count;
-		     unit++) {
-			const struct pack_unit_record_2 *const pack_unit =
-				&pack_units_of(pack)[unit];
-			if (pack_unit->unit_kind == PLACEMENT_UNIT_STAGE &&
-			    pack_unit->layer_index != PACK_NO_LAYER &&
-			    descriptions[card_of_unit[unit]].arithmetic_class ==
-				    ARITHMETIC_CLASS_SM_120_NATIVE) {
-				arithmetic_salt = (arithmetic_salt ^
-						   pack_unit->layer_index) *
-						  SALT_PRIME;
-			}
-		}
-		if (cmp_order == CMP_ORDER_RELAXED) {
-			arithmetic_salt =
-				(arithmetic_salt ^ CMP_SALT_TAG) * SALT_PRIME;
-			for (uint32_t unit = 0;
-			     unit < pack_header_of(pack)->unit_count; unit++) {
-				const struct pack_unit_record_2 *const
-					pack_unit = &pack_units_of(pack)[unit];
-				if (pack_unit->unit_kind ==
-					    PLACEMENT_UNIT_STAGE &&
-				    pack_unit->layer_index != PACK_NO_LAYER &&
-				    descriptions[card_of_unit[unit]]
-						    .arithmetic_class ==
-					    ARITHMETIC_CLASS_SM_80) {
-					arithmetic_salt =
-						(arithmetic_salt ^
-						 pack_unit->layer_index) *
-						SALT_PRIME;
-				}
-				if (pack_unit->unit_kind ==
-					    PLACEMENT_UNIT_ON_DEMAND &&
-				    card_of_unit[unit] ==
-					    PLACEMENT_IN_HOST_MEMORY) {
-					arithmetic_salt =
-						(arithmetic_salt ^
-						 HOST_EXPERT_SALT_TAG ^ unit) *
-						SALT_PRIME;
-				}
-			}
-		}
+		arithmetic_salt =
+			placed_layers_salt(pack, card_of_unit, arithmetic_salt);
 		/* the relaxed forms' sums follow the step's rows, and so do a TP split's */
 		if (cmp_order == CMP_ORDER_RELAXED || tensor_model != NULL)
 			arithmetic_salt = step_forms_salt(arithmetic_salt);
@@ -1920,9 +1953,8 @@ int run_program(int argument_count, char **arguments,
 			.context_token_limit = context_tokens,
 			.pool_growth_tokens =
 				session_pool != 0 ? session_pool_growth : 0,
-			.session_file_limit_ms =
-				session_file_limit_seconds *
-				CLI_MILLISECONDS_PER_SECOND,
+			.session_file_limit_ms = session_file_limit_seconds *
+						 CLI_MILLISECONDS_PER_SECOND,
 			.vocabulary_size = model_description.vocabulary_size,
 			.end_token_id = model_description.end_token_id,
 			.ignore_eos = ignore_eos,
@@ -1940,6 +1972,7 @@ int run_program(int argument_count, char **arguments,
 			.prefill_lead_chunks = prefill_lead_chunks,
 			.prefill_shared_chunks =
 				prefill_shared_chunks_applied(),
+			.prefill_mixed_chunks = prefill_mixed_chunks_applied(),
 			.prefill_decode_every = prefill_decode_every,
 			.prefill_chunk_rows = prefill_chunk_rows,
 			.prefill_decode_rows = prefill_decode_rows,
@@ -1948,10 +1981,11 @@ int run_program(int argument_count, char **arguments,
 			.prefill_decode_share = prefill_decode_share,
 			.prefill_cone_skip = prefill_cone_skip,
 			.prefill_tail_rows = prefill_tail_rows,
-			.speculative_depth =
-				speculative == SPECULATIVE_OFF ? 0 :
-				draft_positions < step_rows ? draft_positions :
-							      step_rows - 1u,
+			.speculative_depth = speculative == SPECULATIVE_OFF ?
+						     0 :
+					     draft_positions < step_rows[0] ?
+						     draft_positions :
+						     step_rows[0] - 1u,
 			.lookup_ngram_most = lookup_ngram_max,
 			.lookup_ngram_least = lookup_ngram_min,
 			.snapshot_identity = arithmetic_salt,
@@ -1963,7 +1997,10 @@ int run_program(int argument_count, char **arguments,
 			.image_math_identity =
 				model_images_are_enabled(instance.operations,
 							 plan) ?
-					descriptions[0].arithmetic_class :
+					descriptions[model_encoder()
+							     ->describe(plan)
+							     .encoder_card]
+						.arithmetic_class :
 					0,
 			.hybrid_lookup_min = speculative == SPECULATIVE_HYBRID ?
 						     hybrid_lookup_min :
@@ -2006,6 +2043,12 @@ int run_program(int argument_count, char **arguments,
 				      state_dump(MODEL_DUMP_DRAFT_RING,
 						 dump_draft_ring)));
 		failed = failed || (is_generating && moe_stats_failed(true));
+		failed = failed ||
+			 (is_generating &&
+			  getenv("DIAG_SAMPLER_NUCLEUS") != NULL &&
+			  step_failed("count the samplers' nuclei",
+				      state_dump(MODEL_DUMP_SAMPLER_COUNTS,
+						 NULL)));
 		failed = failed ||
 			 (is_generating &&
 			  getenv(STATE_DIGESTS_ENVIRONMENT) != NULL &&

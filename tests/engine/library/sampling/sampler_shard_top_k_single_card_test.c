@@ -1,12 +1,16 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * sampler_shard_top_k_single_card_test: the vocabulary-sharded sampler's top_k bound in one pass
- * (sampler_shard_records.h's top_k_single: one list a card) against its bisection, on the four CMP cards attached
- * as TP4 serving attaches them (the backend's peer_connect), on the model's vocabulary: every byte of every card's
- * answers the same in both forms and the same as the ordinary sampler's on card 0, over the 8 rows of
- * sampler_logit_kinds.h (bands: card 0's list spills from k 33 on while the other cards' fit, so every card must
- * take the bisection), top_k 0 to the vocabulary (past SAMPLER_SHARD_TOP_K_MOST: the bisection either way), two
- * temperatures and two nuclei. Then the time a call of each form, top_k 20, 1 and 8 rows (printed, no gate).
+ * sampler_shard_top_k_single_card_test: the vocabulary-sharded sampler's top_k bound and nucleus from the cards' lists
+ * (sampler_shard_records.h's top_k_single: one list a card) against its bisection and search, on the four CMP cards
+ * attached as TP4 serving attaches them (the backend's peer_connect), on the model's vocabulary: every byte of every
+ * card's answers the same in both forms and the same as the ordinary sampler's on card 0, over two sets of the 8 rows
+ * of sampler_logit_kinds.h (bands: card 0's list spills from k 33 on while the other cards' fit, so every card must
+ * take the bisection; flat, tied, stepped, peaked and long tails; a nucleus list of exactly as many weights as it
+ * holds, and of one more), top_k 0 to the vocabulary (past SAMPLER_SHARD_TOP_K_MOST: the bisection either way), two
+ * temperatures and five nuclei. The cards count alike who found each nucleus, and every way was taken. Then a draft's
+ * launches (top_p_off) between two of the target's in one step at top_p 0.95: the target's answer as before, the
+ * draft's as the ordinary sampler's at top_p 1. Last the time a call of each form, top_k 20 and top_p 0.95, 1 and 8
+ * rows (printed, no gate).
  */
 #include "engine/library/sampling/sampler.h"
 #include "engine/library/sampling/sampler_shard_records.h"
@@ -27,13 +31,23 @@
 #define DEADLINE_SECONDS 600u
 #define SEED 0x0123456789ABCDEFull
 #define POSITION_STRIDE 7
-#define FORMS 2u /* the bisection, the one pass: calls 0 and 1 of a step */
+#define FORMS \
+	2u /* the bisection and the search, the lists: calls 0 and 1 of a step */
+#define LISTS                                                      \
+	(SAMPLER_SHARD_LISTS_TOP_K | SAMPLER_SHARD_LISTS_NUCLEUS | \
+	 SAMPLER_SHARD_LISTS_COUNTED)
 #define TIMED_TOP_K 20u
+#define NUCLEUS 0.95f
+#define DRAFT_STEP_CALLS \
+	4u /* target, draft, draft, target: the slots' both parities change hands */
+#define DRAFT_STEP_STEPS \
+	2u /* a second step for the ordinary sampler's answers at top_p 1 */
 /* a step's calls of each form */
 #define TIMED_CALLS ((uint32_t)(SAMPLER_SHARD_CALLS / FORMS))
 #define NANOSECONDS_PER_MICROSECOND 1000.0
 #define NANOSECONDS_PER_SECOND 1000000000.0
-#define RESULT_BYTES (STEP_RESULT_BYTES + ROWS * STEP_ROW_RESULT_BYTES)
+#define ROWS_RESULT_BYTES ((uint64_t)ROWS * STEP_ROW_RESULT_BYTES)
+#define RESULT_BYTES (STEP_RESULT_BYTES + ROWS_RESULT_BYTES)
 #define SETTINGS_COPY_BYTES \
 	(SAMPLER_SETTINGS_SLOTS_OFFSET + ROWS * STEP_SESSION_BYTES)
 
@@ -42,6 +56,20 @@ _Static_assert(VOCABULARY % (TP_GROUP_MOST_RANKS *
 		       0,
 	       "four shards of whole loads");
 
+/* the rows' kinds: the bounds' set, the nuclei's, and one whose nuclei the lists find, to time */
+enum row_set { ROWS_BOUNDS, ROWS_NUCLEI, ROWS_TIMED, ROW_SETS };
+static const enum test_sampler_logit_kind row_kinds[ROW_SETS][ROWS] = {
+	{ TEST_LOGITS_RANDOM, TEST_LOGITS_TIED, TEST_LOGITS_EQUAL,
+	  TEST_LOGITS_HOLES, TEST_LOGITS_ZEROS, TEST_LOGITS_BANDS,
+	  TEST_LOGITS_RAMP, TEST_LOGITS_OUTLIERS },
+	{ TEST_LOGITS_PEAKED, TEST_LOGITS_TAIL, TEST_LOGITS_LONG_TAIL,
+	  TEST_LOGITS_STEPS, TEST_LOGITS_HALVES, TEST_LOGITS_BELL,
+	  TEST_LOGITS_LIST_FULL, TEST_LOGITS_LIST_OVER },
+	{ TEST_LOGITS_PEAKED, TEST_LOGITS_TAIL, TEST_LOGITS_STEPS,
+	  TEST_LOGITS_PEAKED, TEST_LOGITS_TAIL, TEST_LOGITS_STEPS,
+	  TEST_LOGITS_PEAKED, TEST_LOGITS_TAIL }
+};
+
 struct shard_case {
 	struct test_linear_card card;
 	struct linear_range step, sessions, copy, exchange, entry, peers,
@@ -49,6 +77,48 @@ struct shard_case {
 		weights, ordinary_result, result[FORMS];
 	struct kernel_launch shard[FORMS], push, ordinary;
 };
+
+/* A set's logits into the image: the card's shard of each row, and the whole row. */
+static bool logits_put(struct shard_case *self, uint32_t rank, enum row_set set)
+{
+	struct test_linear_card *const card = &self->card;
+	float *const row_logits = malloc(VOCABULARY * sizeof(float));
+	bool ready = true;
+	(void)test_linear_expect(row_logits != NULL, "logits on the host");
+	if (row_logits == NULL)
+		return false;
+	for (uint32_t row = 0; ready && row < ROWS; row++) {
+		for (uint32_t token = 0; token < VOCABULARY; token++)
+			row_logits[token] = test_sampler_logit(
+				row_kinds[set][row], token, VOCABULARY);
+		ready = test_linear_card_put(
+				card, self->logits,
+				(uint64_t)row * SHARD_SIZE * sizeof(float),
+				row_logits + (size_t)rank * SHARD_SIZE,
+				SHARD_SIZE * sizeof(float)) &&
+			test_linear_card_put(
+				card, self->full_logits,
+				(uint64_t)row * VOCABULARY * sizeof(float),
+				row_logits, VOCABULARY * sizeof(float));
+	}
+	free(row_logits);
+	return ready;
+}
+
+/* A set's logits onto the four cards. */
+static bool logits_load(struct shard_case *group, enum row_set set)
+{
+	for (uint32_t rank = 0; rank < TP_GROUP_MOST_RANKS; rank++) {
+		struct shard_case *const self = &group[rank];
+		if (!logits_put(self, rank, set) ||
+		    !test_linear_card_upload(&self->card, self->logits, 0,
+					     self->logits.byte_count) ||
+		    !test_linear_card_upload(&self->card, self->full_logits, 0,
+					     self->full_logits.byte_count))
+			return false;
+	}
+	return true;
+}
 
 static bool prepare(struct shard_case *self, uint32_t rank)
 {
@@ -67,7 +137,8 @@ static bool prepare(struct shard_case *self, uint32_t rank)
 	self->settings_peers = test_linear_card_work(
 		card, TP_GROUP_MOST_RANKS * sizeof(uint64_t));
 	self->top_k = test_linear_card_work(
-		card, (uint64_t)SAMPLER_SHARD_TOP_K_BYTES);
+		card, (uint64_t)SAMPLER_SHARD_TOP_K_BYTES +
+			      SAMPLER_SHARD_COUNTS_BYTES);
 	self->top_k_peers = test_linear_card_work(
 		card, SAMPLER_SHARD_TOP_K_PEER_TABLE_BYTES);
 	self->logits = test_linear_card_work(card, (uint64_t)ROWS * SHARD_SIZE *
@@ -109,7 +180,7 @@ static bool prepare(struct shard_case *self, uint32_t rank)
 			.call = form,
 			.top_k_offset = self->top_k.byte_offset,
 			.top_k_peers_offset = self->top_k_peers.byte_offset,
-			.top_k_single = form
+			.top_k_single = form != 0 ? LISTS : 0u
 		};
 		self->shard[form] = shard;
 		memcpy(self->shard[form].argument, &arguments,
@@ -138,28 +209,7 @@ static bool prepare(struct shard_case *self, uint32_t rank)
 		.session_capacity = ROWS,
 		.row_count = ROWS
 	};
-	bool ready = true;
-	float *const row_logits = malloc(VOCABULARY * sizeof(float));
-	(void)test_linear_expect(row_logits != NULL, "logits on the host");
-	if (row_logits == NULL)
-		return false;
-	for (uint32_t row = 0; ready && row < ROWS; row++) {
-		for (uint32_t token = 0; token < VOCABULARY; token++)
-			row_logits[token] = test_sampler_logit(
-				(enum test_sampler_logit_kind)row, token,
-				VOCABULARY);
-		ready = test_linear_card_put(
-				card, self->logits,
-				(uint64_t)row * SHARD_SIZE * sizeof(float),
-				row_logits + (size_t)rank * SHARD_SIZE,
-				SHARD_SIZE * sizeof(float)) &&
-			test_linear_card_put(
-				card, self->full_logits,
-				(uint64_t)row * VOCABULARY * sizeof(float),
-				row_logits, VOCABULARY * sizeof(float));
-	}
-	free(row_logits);
-	return ready &&
+	return logits_put(self, rank, ROWS_BOUNDS) &&
 	       test_linear_expect_status(
 		       backend_cuda_value.kernel_prepare(
 			       card->card, KERNEL_FILE_SAMPLER_SHARD,
@@ -316,14 +366,14 @@ static bool identity_case(struct shard_case *group, uint64_t sequence,
 		test_linear_card_expect_same(
 			&group[rank].card, group[rank].result[0], 0,
 			group[rank].result[1], 0, RESULT_BYTES,
-			"the one pass answers every row as the bisection");
+			"the lists answer every row as the bisection and the search");
 		if (!test_linear_card_get(&group[rank].card,
 					  group[rank].result[0], 0, actual,
 					  sizeof(actual)))
 			return false;
 		test_linear_expect(
 			bytes_identical(actual, expected, sizeof(actual)),
-			"the sharded bisection answers as the ordinary sampler");
+			"the sharded search answers as the ordinary sampler");
 	}
 	return true;
 }
@@ -336,14 +386,125 @@ static double seconds_now(void)
 	       (double)now.tv_nsec / NANOSECONDS_PER_SECOND;
 }
 
+/* The rows' answers of a result area on card 0 (its block, which holds the step's sequence, left out). */
+static bool rows_get(struct shard_case *group, struct linear_range result,
+		     unsigned char *rows)
+{
+	return test_linear_card_get(&group[0].card, result, STEP_RESULT_BYTES,
+				    rows, ROWS_RESULT_BYTES);
+}
+
+/* One step at top_p NUCLEUS: the target's sampler, two of a draft's with top_p_off, the target's again. */
+static bool draft_case(struct shard_case *group, uint64_t sequence,
+		       uint32_t top_k, float temperature)
+{
+	unsigned char target[ROWS_RESULT_BYTES], draft[ROWS_RESULT_BYTES],
+		nucleus[ROWS_RESULT_BYTES], whole[ROWS_RESULT_BYTES];
+	if (!begin_step(group, sequence, ROWS, top_k, temperature, NUCLEUS))
+		return false;
+	for (uint32_t rank = 0; rank < TP_GROUP_MOST_RANKS; rank++) {
+		struct kernel_launch launches[DRAFT_STEP_CALLS];
+		for (uint32_t call = 0; call < DRAFT_STEP_CALLS; call++) {
+			const uint32_t off =
+				call != 0 && call != DRAFT_STEP_CALLS - 1u ?
+					1u :
+					0u;
+			struct sampler_shard_arguments arguments;
+			launches[call] = group[rank].shard[off];
+			memcpy(&arguments, launches[call].argument,
+			       sizeof(arguments));
+			arguments.top_k_single = LISTS;
+			arguments.top_p_off = off;
+			arguments.call = call;
+			memcpy(launches[call].argument, &arguments,
+			       sizeof(arguments));
+		}
+		if (!test_linear_expect_status(
+			    backend_cuda_value.launch_run(group[rank].card.card,
+							  launches,
+							  DRAFT_STEP_CALLS),
+			    STATUS_OK, "queue a step's target and drafts"))
+			return false;
+	}
+	if (!test_linear_expect_status(
+		    backend_cuda_value.launch_run(group[0].card.card,
+						  &group[0].ordinary, 1),
+		    STATUS_OK, "queue ordinary at the nucleus"))
+		return false;
+	for (uint32_t rank = 0; rank < TP_GROUP_MOST_RANKS; rank++)
+		if (!test_linear_card_fetch(&group[rank].card))
+			return false;
+	for (uint32_t rank = 1; rank < TP_GROUP_MOST_RANKS; rank++)
+		test_linear_expect(
+			test_linear_card_get(
+				&group[rank].card, group[rank].result[1],
+				STEP_RESULT_BYTES, draft, sizeof(draft)) &&
+				rows_get(group, group[0].result[1], whole) &&
+				bytes_identical(draft, whole, sizeof(draft)),
+			"every rank holds the same draft");
+	if (!rows_get(group, group[0].result[0], target) ||
+	    !rows_get(group, group[0].result[1], draft) ||
+	    !rows_get(group, group[0].ordinary_result, nucleus) ||
+	    !begin_step(group, sequence + 1u, ROWS, top_k, temperature, 1.0f) ||
+	    !test_linear_expect_status(
+		    backend_cuda_value.launch_run(group[0].card.card,
+						  &group[0].ordinary, 1),
+		    STATUS_OK, "queue ordinary at top_p 1") ||
+	    !test_linear_card_fetch(&group[0].card) ||
+	    !rows_get(group, group[0].ordinary_result, whole))
+		return false;
+	test_linear_expect(bytes_identical(target, nucleus, sizeof(target)),
+			   "the target answers in its nucleus");
+	test_linear_expect(bytes_identical(draft, whole, sizeof(draft)),
+			   "top_p_off answers as top_p 1");
+	return true;
+}
+
+/* Who found the nuclei so far: the same counts on every card; with every way of them where asked. */
+static void counts_expect(struct shard_case *group, uint64_t nuclei)
+{
+	uint32_t first[SAMPLER_SHARD_COUNTS] = { 0 };
+	for (uint32_t rank = 0; rank < TP_GROUP_MOST_RANKS; rank++) {
+		uint32_t rows[SAMPLER_SHARD_COUNTS] = { 0 };
+		if (!test_linear_card_get(&group[rank].card, group[rank].top_k,
+					  (uint64_t)SAMPLER_SHARD_TOP_K_BYTES,
+					  rows, sizeof(rows)))
+			return;
+		if (rank == 0)
+			memcpy(first, rows, sizeof(first));
+		test_linear_expect(bytes_identical(rows, first, sizeof(rows)),
+				   "every card counts alike");
+	}
+	(void)printf(
+		"nuclei: %u rows by the lists; by the search %u (a list full),"
+		" %u (the lists under top_p), %u (no lists)\n",
+		first[SAMPLER_SHARD_COUNT_LISTED],
+		first[SAMPLER_SHARD_COUNT_FULL],
+		first[SAMPLER_SHARD_COUNT_SHORT],
+		first[SAMPLER_SHARD_COUNT_UNLISTED]);
+	uint64_t sum = 0;
+	for (uint32_t way = 0; way < SAMPLER_SHARD_COUNTS; way++) {
+		test_linear_expect(first[way] != 0, "every way was taken");
+		sum += first[way];
+	}
+	test_linear_expect(sum == nuclei, "every nucleus was counted once");
+}
+
+/* A timed form: its lists' bits and top_p_off. */
+struct timed_form {
+	const char *name;
+	uint32_t lists, top_p_off;
+};
+
 /* TIMED_CALLS calls of each form on every rank, the second form queued behind the first: the time of each. */
 static void timing(struct shard_case *group, uint64_t sequence,
-		   uint32_t row_count)
+		   uint32_t row_count, uint32_t top_k, float top_p,
+		   const struct timed_form *forms)
 {
 	double microseconds[FORMS] = { 0 };
 	for (uint32_t form = 0; form < FORMS; form++) {
-		if (!begin_step(group, sequence + form, row_count, TIMED_TOP_K,
-				1.0f, 1.0f))
+		if (!begin_step(group, sequence + form, row_count, top_k, 1.0f,
+				top_p))
 			return;
 		for (uint32_t rank = 0; rank < TP_GROUP_MOST_RANKS; rank++)
 			if (!test_linear_expect_status(
@@ -360,6 +521,8 @@ static void timing(struct shard_case *group, uint64_t sequence,
 				launches[call] = group[rank].shard[form];
 				memcpy(&arguments, launches[call].argument,
 				       sizeof(arguments));
+				arguments.top_k_single = forms[form].lists;
+				arguments.top_p_off = forms[form].top_p_off;
 				arguments.call = call;
 				memcpy(launches[call].argument, &arguments,
 				       sizeof(arguments));
@@ -383,8 +546,9 @@ static void timing(struct shard_case *group, uint64_t sequence,
 				     NANOSECONDS_PER_MICROSECOND / TIMED_CALLS;
 	}
 	(void)printf(
-		"%u rows, top_k %u: bisection %.1f us a call, one pass %.1f us (four cards, queue included)\n",
-		row_count, TIMED_TOP_K, microseconds[0], microseconds[1]);
+		"%u rows, top_k %u, top_p %.2f: %s %.1f us a call, %s %.1f us (four cards, queue included)\n",
+		row_count, top_k, (double)top_p, forms[0].name, microseconds[0],
+		forms[1].name, microseconds[1]);
 }
 
 int main(void)
@@ -397,13 +561,15 @@ int main(void)
 					   TIMED_TOP_K,
 					   32,
 					   33,
+					   34,
 					   100,
 					   SAMPLER_SHARD_TOP_K_MOST,
 					   SAMPLER_SHARD_TOP_K_MOST + 1u,
 					   VOCABULARY - 1u,
 					   VOCABULARY };
 	static const float temperatures[] = { 1.0f, 0.6f };
-	static const float nuclei[] = { 1.0f, 0.95f };
+	static const float nuclei[] = { 1.0f, 0.5f, 0.9f, NUCLEUS, 0.99f };
+	static const uint32_t draft_top_ks[] = { 0, TIMED_TOP_K };
 	struct shard_case group[TP_GROUP_MOST_RANKS] = { 0 };
 	bool ready = true;
 	for (uint32_t rank = 0; rank < TP_GROUP_MOST_RANKS && ready; rank++)
@@ -412,29 +578,76 @@ int main(void)
 			prepare(&group[rank], rank);
 	if (ready)
 		ready = connect(group);
-	uint64_t sequence = 0;
-	for (size_t t = 0;
-	     ready && t < sizeof(temperatures) / sizeof(*temperatures); t++)
-		for (size_t n = 0;
-		     ready && n < sizeof(nuclei) / sizeof(*nuclei); n++)
-			for (size_t k = 0;
-			     ready && k < sizeof(top_ks) / sizeof(*top_ks);
-			     k++) {
-				test_linear_context(
-					"temperature %.2f, top_p %.2f, top_k %u",
-					(double)temperatures[t],
-					(double)nuclei[n], top_ks[k]);
-				ready = identity_case(group, ++sequence,
-						      top_ks[k],
-						      temperatures[t],
-						      nuclei[n]);
-			}
+	uint64_t sequence = 0, nucleus_rows = 0;
+	for (uint32_t set = ROWS_BOUNDS; ready && set <= ROWS_NUCLEI; set++) {
+		ready = logits_load(group, (enum row_set)set);
+		for (size_t t = 0;
+		     ready && t < sizeof(temperatures) / sizeof(*temperatures);
+		     t++)
+			for (size_t n = 0;
+			     ready && n < sizeof(nuclei) / sizeof(*nuclei); n++)
+				for (size_t k = 0;
+				     ready &&
+				     k < sizeof(top_ks) / sizeof(*top_ks);
+				     k++) {
+					test_linear_context(
+						"rows %u, temperature %.2f, top_p %.2f, top_k %u",
+						set, (double)temperatures[t],
+						(double)nuclei[n], top_ks[k]);
+					ready = identity_case(group, ++sequence,
+							      top_ks[k],
+							      temperatures[t],
+							      nuclei[n]);
+					nucleus_rows +=
+						nuclei[n] < 1.0f ? ROWS : 0u;
+				}
+	}
 	(void)printf("%llu cases of %u rows on four cards\n",
 		     (unsigned long long)sequence, ROWS);
-	if (ready) {
-		timing(group, sequence + 1u, 1);
-		timing(group, sequence + 1u + FORMS, ROWS);
-	}
+	if (ready)
+		counts_expect(group, nucleus_rows);
+	for (size_t t = 0;
+	     ready && t < sizeof(temperatures) / sizeof(*temperatures); t++)
+		for (size_t k = 0;
+		     ready && k < sizeof(draft_top_ks) / sizeof(*draft_top_ks);
+		     k++) {
+			test_linear_context(
+				"a draft's launches, temperature %.2f, top_k %u",
+				(double)temperatures[t], draft_top_ks[k]);
+			ready = draft_case(group, sequence + 1u,
+					   draft_top_ks[k], temperatures[t]);
+			sequence += DRAFT_STEP_STEPS;
+		}
+	static const uint32_t timed_rows[] = { 1, ROWS };
+	static const struct {
+		uint32_t top_k;
+		float top_p;
+		struct timed_form forms[FORMS];
+	} timed[] = { { TIMED_TOP_K,
+			1.0f,
+			{ { "bisection", 0, 0 },
+			  { "one pass", SAMPLER_SHARD_LISTS_TOP_K, 0 } } },
+		      { 0,
+			NUCLEUS,
+			{ { "search", SAMPLER_SHARD_LISTS_TOP_K, 0 },
+			  { "lists", LISTS, 0 } } },
+		      { 0,
+			NUCLEUS,
+			{ { "lists", LISTS, 0 }, { "top_p_off", LISTS, 1 } } },
+		      { TIMED_TOP_K,
+			NUCLEUS,
+			{ { "search", SAMPLER_SHARD_LISTS_TOP_K, 0 },
+			  { "lists", LISTS, 0 } } } };
+	ready = ready && logits_load(group, ROWS_TIMED);
+	for (size_t r = 0;
+	     ready && r < sizeof(timed_rows) / sizeof(*timed_rows); r++)
+		for (size_t form = 0; form < sizeof(timed) / sizeof(*timed);
+		     form++) {
+			timing(group, sequence + 1u, timed_rows[r],
+			       timed[form].top_k, timed[form].top_p,
+			       timed[form].forms);
+			sequence += FORMS;
+		}
 	/* Drain the complete group before any peer allocation disappears. */
 	for (uint32_t rank = 0; rank < TP_GROUP_MOST_RANKS; rank++)
 		if (group[rank].card.card != NULL)
@@ -445,7 +658,7 @@ int main(void)
 				STATUS_OK, "group drained");
 	for (uint32_t rank = 0; rank < TP_GROUP_MOST_RANKS; rank++)
 		test_linear_card_close(&group[rank].card);
-	(void)printf("sharded top_k one-pass CUDA gate: %d failures\n",
+	(void)printf("sharded top_k and nucleus lists CUDA gate: %d failures\n",
 		     test_linear_failures());
 	return ready && test_linear_failures() == 0 ? EXIT_SUCCESS :
 						      EXIT_FAILURE;

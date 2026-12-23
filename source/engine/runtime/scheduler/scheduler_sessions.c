@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "engine/formats/digest/stream_digest.h"
+#include "engine/storage/io/local_device.h"
 #include "scheduler_internal.h"
 
 #define OK STATUS_OK
@@ -80,6 +81,19 @@ uint64_t engine_file_limit_ns(const struct inference_engine *engine)
 	       NANOSECONDS_PER_MILLISECOND;
 }
 
+/* A network folder takes the bytes only at a sync or the close. Synced piece by piece, each a call that gets through,
+ * its file is as long on its way as its network needs, and the close, one call, has nothing left to send. */
+static bool piece_sent(int descriptor)
+{
+	int answer = 0;
+	if (!local_device_sends_at_close(descriptor))
+		return true;
+	do
+		answer = fdatasync(descriptor);
+	while (answer != 0 && errno == EINTR);
+	return answer == 0;
+}
+
 /* The payload's digest behind it in the file, where the file's offset then ends: a save's written, a load's compared
  * with the bytes it read. */
 static bool payload_sealed(struct session_transfer *transfer)
@@ -128,9 +142,25 @@ bool engine_transfer_piece(void *context, uint64_t byte_offset,
 	atomic_fetch_add_explicit(&transfer->digest, digest,
 				  memory_order_relaxed);
 	atomic_fetch_add_explicit(&transfer->bytes, done, memory_order_relaxed);
-	if (done != byte_count)
+	const bool is_through =
+		done == byte_count &&
+		(!transfer->is_write || piece_sent(transfer->descriptor));
+	if (!is_through)
 		atomic_store(&transfer->has_failed, true);
-	return done == byte_count;
+	return is_through;
+}
+
+/* The slot of a load or a fork that did not go well holds nothing. Once the engine failed its cards are left alone, one
+ * that hangs would hold this thread: the driver knows its own failure, not the decode lane's. */
+MUST_CHECK static result_status slot_discarded(struct inference_engine *engine,
+					       uint32_t session_slot)
+{
+	(void)pthread_mutex_lock(&engine->lock);
+	const result_status failure = engine->failure;
+	(void)pthread_mutex_unlock(&engine->lock);
+	return failure != OK ?
+		       failure :
+		       step_session_discard(engine->driver, session_slot);
 }
 
 /* Both generations are reserved by admission. The worker alone touches driver state; all flights have landed. */
@@ -170,7 +200,7 @@ static void clone_advanced(struct inference_engine *engine,
 	if (status != OK || cancelled) {
 		(void)pthread_mutex_unlock(&engine->lock);
 		const result_status discarded =
-			step_session_discard(engine->driver, destination);
+			slot_discarded(engine, destination);
 		if (status == OK || discarded == STATUS_DEVICE_ERROR ||
 		    discarded == STATUS_TIMED_OUT) {
 			status = discarded;
@@ -226,8 +256,8 @@ static void file_ended(struct inference_engine *engine,
 	const bool is_save = command->operation == SESSION_SAVE;
 	if (status != OK && !is_save) {
 		/* other bytes than the save wrote are on the cards: the slot holds nothing */
-		const result_status discarded = step_session_discard(
-			engine->driver, command->session_slot);
+		const result_status discarded =
+			slot_discarded(engine, command->session_slot);
 		status = discarded != OK ? discarded : status;
 	}
 	const uint64_t ended = engine_now_ns();
@@ -489,7 +519,7 @@ void engine_session_unreserved(struct inference_engine *engine,
 	engine->pool_reserves[session_slot] = reserve;
 	/* a running command that waits for room may go on, or its room be reclaimed from this slot */
 	if (engine->pool_is_short)
-		(void)pthread_cond_signal(&engine->wake);
+		engine_woken(engine);
 	(void)pthread_mutex_unlock(&engine->lock);
 }
 
@@ -587,7 +617,7 @@ result_status engine_session(struct inference_engine *engine,
 				       .checkpoint_count =
 					       slot->checkpoint_count,
 				       .statistics = slot->statistics };
-		(void)pthread_cond_signal(&engine->wake);
+		engine_woken(engine);
 	}
 	(void)pthread_mutex_unlock(&engine->lock);
 	return status;
@@ -673,7 +703,7 @@ result_status engine_session_clone(struct inference_engine *engine,
 		target->is_cancelled = false;
 		engine->live.sessions[destination].operation = SESSION_CLONE;
 		engine->live.sessions[destination].idle_since_ns = 0;
-		(void)pthread_cond_signal(&engine->wake);
+		engine_woken(engine);
 	}
 	(void)pthread_mutex_unlock(&engine->lock);
 	return status;

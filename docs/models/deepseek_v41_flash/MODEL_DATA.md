@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.17-beta
+# Model data for Anemone v0.0.18-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -431,7 +431,7 @@ layer of two widths is described a (layer, kind) and counted `mixed`. TP4_A4NX (
 a hybrid FITQ map (`make_virtual_pack.py --original-layers` over a FITQ sidecar's hybrid index); every other split
 refuses it. On TP4_A4NX an original layer keeps the BF16 recipe's attention, shared expert and sums, and its
 routed experts are the original weights sharded 512/640 as the shared expert's (the reference expert chain, the
-ordered wide form from 512 rows); a layer of two widths takes the tensor-core MoE's split entries (`exl3_tc.h`:
+ordered wide form from `--expert_tile_rows` rows, 512 on a TP split); a layer of two widths takes the tensor-core MoE's split entries (`exl3_tc.h`:
 `down_bits_x2`), its w2 at its own width.
 
 To make and serve that map, set `A4NX30` to a new directory for the delta pack, and `OFFICIAL`, `DATA` and `PYTHON` as

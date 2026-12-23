@@ -27,8 +27,10 @@
 #define DS41F_TP4_LARGE_INNER \
 	(DS41F_EXPERT_INNER / DS41F_TP2_RANKS - DS41F_TP4_SMALL_INNER)
 #define DS41F_TP2_SITES 2u
-/* index_share (ds41f_tp_stage.h): a rank's rows of a thin step's 8, and the fewest entries a shared layer may hold:
- * below it a scan costs no more than the gather */
+/* index_share (ds41f_tp_stage.h): the steps that share (the thin ones; the BATCH steps' slabs too), a rank's rows of 8,
+ * and the fewest entries a shared layer may hold: below it a scan costs no more than the gather */
+#define DS41F_INDEX_SHARE_THIN 1u
+#define DS41F_INDEX_SHARE_BATCH 2u
 #define DS41F_INDEX_SHARE_ROWS 2u
 #define DS41F_INDEX_SHARE_LEAST_ENTRIES 131072u
 #define DS41F_TP2_LAYER_JOBS \
@@ -78,7 +80,8 @@ struct ds41f_tp2_layer_plan {
 	bool bf16_slab_rings; /* ds41f_tp_stage.h: a piece's attention completed a slab at a time by the BF16
 				 ring */
 	uint32_t wide_exchange; /* ds41f_tp_stage.h: a piece's ordered push by tp_exchange.h's wide form */
-	uint64_t index_share_bank; /* ds41f_tp_stage.h: index_share's two ring banks, or 0 */
+	uint64_t index_share_bank; /* ds41f_tp_stage.h: index_share's two ring banks, or 0 (no
+				    share in this program) */
 	/* index_share: the stage's channel 0's region and peer table, the banks' addresses on the peers (the
 	 * banks follow that channel's ring; a thin stage's later layers own channels behind the banks) */
 	uint64_t index_share_region_offset, index_share_peer_table_offset;
@@ -87,6 +90,7 @@ struct ds41f_tp2_layer_plan {
 	uint32_t split_least_rows; /* ds41f_tp_stage.h: split_overlap's least chunk rows */
 	bool launches_untrimmed; /* ds41f_tp_stage.h: --tp_launch_trims=0, the launches as before 3 November */
 	bool chunk_core; /* ds41f_tp_stage.h: a chunked step's attention core over the chunk */
+	uint32_t exchange_priority; /* ds41f_tp_stage.h: the wide form's kernels ahead of other ready launches */
 	struct linear_range dense_input;
 	struct linear_range
 		index_scores; /* index_span: a span's scores and annex (ds41f_tp_stage.h) */

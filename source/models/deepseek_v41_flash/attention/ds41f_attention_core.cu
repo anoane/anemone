@@ -31,6 +31,10 @@
  *     weights and denominators over the scores it read; a block of the values takes them from there, 16 or all 64
  *     heads and 128 dims: the row's softmax runs once, not once a tile of dims, and 64 heads read the row's keys once.
  *     Each value is the same chain of instructions with the same weights: the same bits.
+ *   - The row form (--core_row_blocks): the scores' block is a row: warp w takes slice w of every group and adds its
+ *     chains to the sums that warp w - 1 left a turn before, so the row's queries and keys are read once and the
+ *     slices are added in their order; its values' block is a row too, a warp 64 dims. The softmax once a row runs
+ *     between them. Each score and value is the same chain: the same bits.
  *   - The pool's FP4 records (the records' kernels, the reference order alone): a pool key is its record
  *     (ds41f_attention_state_records.h), turned into the FP16 rows above exactly (fp4_halves): the scores take its
  *     group's records by plain loads into the warp's stage; the values copy each group's codes and scale words of
@@ -152,6 +156,30 @@
 	((tiles) * CORE_HEADS * (CORE_WEIGHTS_HEAD_BYTES + sizeof(float)) + \
 	 CORE_VALUE_ROWS_BYTES +                                            \
 	 CORE_VALUE_WARPS * CORE_VALUE_STAGES * CORE_VALUE_STAGE_BYTES)
+/* the row form, a block a row, whose warps' rings hold CORE_ROW_STAGES groups. Its scores: a stage a group's 16 keys by
+ * the 128 dims of the warp's slice; the hops, where slice w's warp leaves its sums for slice w + 1's, of the last two
+ * turns; the row's keys' rows; first the queries pass over the rings and the hops. Its values: the weights (then the
+ * epilogue's staging), the row's keys' rows, the denominators, the rings, a stage a group's keys by the warp's 64
+ * dims */
+#define CORE_ROW_STAGES 3u
+#define CORE_ROW_TILES (DS41F_HEADS_VALUE / CORE_HEADS)
+#define CORE_SLICE_KEY_BYTES (CORE_SLICE_DIMS * sizeof(uint16_t))
+#define CORE_SLICE_STAGE_BYTES (CORE_GROUP_KEYS * CORE_SLICE_KEY_BYTES)
+#define CORE_SLICE_QUERY_BYTES  \
+	(CORE_SLICE_KEY_BYTES + \
+	 CORE_CHUNK_BYTES) /* a head's slice: the 8 rows of a matrix apart in the banks */
+#define CORE_HOP_PLACES \
+	2u /* the turn before is read while this one is written */
+#define CORE_HOP_BYTES (CORE_ROW_TILES * THREADS_PER_WARP * CORE_CHUNK_BYTES)
+#define CORE_ROW_HOPS_OFFSET \
+	(CORE_WARPS * CORE_ROW_STAGES * CORE_SLICE_STAGE_BYTES)
+#define CORE_ROW_KEYS_OFFSET    \
+	(CORE_ROW_HOPS_OFFSET + \
+	 (CORE_SLICES - 1u) * CORE_HOP_PLACES * CORE_HOP_BYTES)
+#define CORE_ROW_WARP_DIMS (DS41F_HEAD_DIMS / CORE_VALUE_WARPS)
+#define CORE_ROW_DIM_STEPS (CORE_ROW_WARP_DIMS / CORE_STEP_DIMS)
+#define CORE_ROW_VALUE_KEY_BYTES (CORE_ROW_WARP_DIMS * sizeof(uint16_t))
+#define CORE_ROW_VALUE_STAGE_BYTES (CORE_GROUP_KEYS * CORE_ROW_VALUE_KEY_BYTES)
 /* the pool's FP4 records: a key's record in the scores, thread f of its 8 its scale groups 8 j + f (chunks 16 j + 2 f,
  * + 1); the values' ring of records behind the stages, a stage the group's 16 keys' codes of the warp's dims, then
  * their scale words */
@@ -222,6 +250,24 @@ static_assert(
 			CORE_WEIGHTS_HEAD_BYTES,
 	"the softmax once a row: the record header's sizes; the weights and denominators lie within the scores they "
 	"replace; the values' epilogue stages over the weights");
+static_assert(
+	CORE_ROW_KEYS_OFFSET + CORE_VALUE_ROWS_BYTES ==
+			DS41F_ATTENTION_CORE_ROW_SCORES_SHARED_BYTES &&
+		CORE_WARPS * DS41F_HEADS_VALUE * CORE_SLICE_QUERY_BYTES <=
+			CORE_ROW_KEYS_OFFSET &&
+		CORE_WARPS == CORE_SLICES &&
+		DS41F_HEADS_VALUE * (CORE_WEIGHTS_HEAD_BYTES + sizeof(float)) +
+				CORE_VALUE_ROWS_BYTES +
+				CORE_VALUE_WARPS * CORE_ROW_STAGES *
+					CORE_ROW_VALUE_STAGE_BYTES ==
+			DS41F_ATTENTION_CORE_ROW_VALUES_SHARED_BYTES &&
+		CORE_VALUE_WARPS * CORE_ROW_VALUE_KEY_BYTES <=
+			CORE_WEIGHTS_HEAD_BYTES &&
+		CORE_ROW_STAGES >= CORE_VALUE_AHEAD &&
+		CORE_ROW_VALUE_KEY_BYTES % CORE_LINE_BYTES == 0 &&
+		CORE_SLICE_KEY_BYTES % CORE_LINE_BYTES == 0,
+	"the row form: the record header's sizes; its queries pass below the row's keys' rows; its epilogue stages "
+	"over the weights; its keys' chunks whole lines");
 static_assert(CORE_PROBS_OFFSET % CORE_CHUNK_BYTES == 0 &&
 		      CORE_FACTORS_OFFSET % CORE_CHUNK_BYTES == 0 &&
 		      CORE_INDICES_OFFSET % CORE_CHUNK_BYTES == 0 &&
@@ -1450,6 +1496,246 @@ core_row_scores(const struct ds41f_attention_core_arguments_record arguments,
 		       CORE_KEYS;
 }
 
+/* The place of chunk `chunk` of key `key` in a stage of the row form, key_bytes a key: core_place's swizzle. */
+template <uint32_t key_bytes>
+__device__ static __forceinline__ uint32_t core_stage_place(uint32_t key,
+							    uint32_t chunk)
+{
+	return key * key_bytes +
+	       (chunk ^ (key & CORE_SWIZZLE_MASK)) * CORE_CHUNK_BYTES;
+}
+
+/* A batch of a warp's copies: of each key of group `group` (none from end_group on) the key_bytes from first_byte on
+ * into the stage, a key of no row zeros. */
+template <uint32_t key_bytes>
+__device__ static __forceinline__ void
+core_stage_copy(const unsigned char *const *key_rows,
+		const unsigned char *nothing, unsigned char *stage,
+		uint32_t group, uint32_t end_group, uint32_t first_byte,
+		uint32_t lane)
+{
+	constexpr uint32_t key_chunks = key_bytes / CORE_CHUNK_BYTES;
+	constexpr uint32_t copy_keys = THREADS_PER_WARP / key_chunks;
+	if (group < end_group) {
+		const uint32_t chunk = lane % key_chunks;
+#pragma unroll
+		for (uint32_t first = 0; first < CORE_GROUP_KEYS;
+		     first += copy_keys) {
+			const uint32_t key = first + lane / key_chunks;
+			const unsigned char *const key_row =
+				key_rows[group * CORE_GROUP_KEYS + key];
+			core_copy_chunk(
+				stage + core_stage_place<key_bytes>(key, chunk),
+				key_row != NULL ?
+					key_row + first_byte +
+						chunk * CORE_CHUNK_BYTES :
+					nothing,
+				key_row != NULL ? CORE_CHUNK_BYTES : 0u);
+		}
+	}
+	core_commit_copies();
+}
+
+/* The copies of the row's queries of slice `slice`, the warp's, into its part of shared memory. */
+__device__ static __forceinline__ void
+core_row_queries_copy(const unsigned char *row_queries, unsigned char *staged,
+		      uint32_t slice, uint32_t lane)
+{
+	for (uint32_t chunk = lane;
+	     chunk < DS41F_HEADS_VALUE * CORE_SLICE_CHUNKS;
+	     chunk += THREADS_PER_WARP) {
+		const uint32_t head = chunk / CORE_SLICE_CHUNKS,
+			       piece = chunk % CORE_SLICE_CHUNKS;
+		core_copy_chunk(staged + head * CORE_SLICE_QUERY_BYTES +
+					piece * CORE_CHUNK_BYTES,
+				row_queries + head * CORE_ROW_BYTES +
+					slice * CORE_SLICE_KEY_BYTES +
+					piece * CORE_CHUNK_BYTES,
+				CORE_CHUNK_BYTES);
+	}
+}
+
+/* Those queries into registers: operand B (dims by heads) of each tile and step, as core_slice_scores loads them. */
+__device__ static __forceinline__ void core_row_queries_load(
+	const unsigned char *staged, uint32_t lane,
+	uint32_t held[CORE_ROW_TILES][CORE_STEPS][CORE_OPERAND_B_REGISTERS])
+{
+	const uint32_t matrix = lane / CORE_MATRIX_ROWS,
+		       matrix_row = lane % CORE_MATRIX_ROWS;
+#pragma unroll
+	for (uint32_t tile = 0; tile < CORE_ROW_TILES; tile++) {
+#pragma unroll
+		for (uint32_t step = 0; step < CORE_STEPS;
+		     step += CORE_KEY_HALVES) {
+			uint32_t registers[REGISTERS_PER_OPERAND_A];
+			core_load_matrices(
+				registers,
+				staged +
+					(tile * CORE_HEADS + matrix_row) *
+						CORE_SLICE_QUERY_BYTES +
+					(step * CORE_STEP_DIMS +
+					 matrix * CORE_CHUNK_HALVES) *
+						sizeof(uint16_t));
+			held[tile][step][0] = registers[0];
+			held[tile][step][1] = registers[1];
+			held[tile][step + 1u][0] =
+				registers[CORE_OPERAND_B_REGISTERS];
+			held[tile][step + 1u][1] =
+				registers[CORE_OPERAND_B_REGISTERS + 1u];
+		}
+	}
+}
+
+/* The scores of the last slice's lanes for one tile of 8 heads of the row's group `group`: the sums of its 4 slices,
+ * scaled, into row_scores ([head][key]), as core_tile_scores stores them. */
+__device__ static __forceinline__ void
+core_row_scores_store(float4 sum, const unsigned char *const *key_rows,
+		      float *row_scores, uint32_t tile, uint32_t group,
+		      uint32_t lane)
+{
+	const float parts[ELEMENTS_PER_LANE] = { sum.x, sum.y, sum.z, sum.w };
+#pragma unroll
+	for (uint32_t element = 0; element < ELEMENTS_PER_LANE; element++) {
+		const uint32_t head =
+			tile * CORE_HEADS +
+			lane % LANES_PER_LANE_GROUP * COLUMNS_PER_LANE +
+			element % COLUMNS_PER_LANE;
+		const uint32_t key =
+			group * CORE_GROUP_KEYS + lane / LANES_PER_LANE_GROUP +
+			element / COLUMNS_PER_LANE * CORE_HALF_GROUP;
+		row_scores[head * CORE_KEYS + key] =
+			key_rows[key] == NULL ?
+				-INFINITY :
+				parts[element] * DS41F_ATTENTION_CORE_SCALE;
+	}
+}
+
+/* The reference order's scores of a row in one block (ds41f_attention_core_records.h: the row form). Warp w takes the
+ * 128 dims of slice w for all 64 heads, whose queries stay in its registers. At turn t it works on group t - w: its
+ * chains from +0 are added to the sum that warp w - 1 left at turn t - 1 (+0 at the first), so the slices are added in
+ * their order, and the sum goes on to warp w + 1; the last warp scales and stores. A barrier a turn. */
+__device__ static __forceinline__ void core_row_form_scores(
+	const struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena, unsigned char *shared)
+{
+	struct core_row row;
+	uint32_t first_group, end_group;
+	if (!core_row_open(arguments, arena, &row, &first_group, &end_group)) {
+		return;
+	}
+	LINEAR_DEVICE_CHECK(blockDim.x == CORE_THREADS && gridDim.y == 1u &&
+			    arguments.first_head == 0 &&
+			    arguments.heads_per_block == DS41F_HEADS_VALUE);
+	const uint32_t warp = threadIdx.x / THREADS_PER_WARP,
+		       lane = threadIdx.x % THREADS_PER_WARP;
+	const uint32_t matrix = lane / CORE_MATRIX_ROWS,
+		       matrix_row = lane % CORE_MATRIX_ROWS;
+	unsigned char *const ring =
+		shared + warp * CORE_ROW_STAGES * CORE_SLICE_STAGE_BYTES;
+	unsigned char *const hops = shared + CORE_ROW_HOPS_OFFSET;
+	const unsigned char **const key_rows =
+		(const unsigned char **)(shared + CORE_ROW_KEYS_OFFSET);
+	unsigned char *const staged =
+		shared + warp * DS41F_HEADS_VALUE * CORE_SLICE_QUERY_BYTES;
+	uint32_t held[CORE_ROW_TILES][CORE_STEPS][CORE_OPERAND_B_REGISTERS];
+	core_row_queries_copy(arena + arguments.queries_offset +
+				      (size_t)blockIdx.x *
+					      DS41F_HEADS_ROW_BYTES,
+			      staged, warp, lane);
+	core_key_rows<CORE_THREADS>(&row, first_group * CORE_GROUP_KEYS,
+				    end_group * CORE_GROUP_KEYS, key_rows);
+	core_wait_copies();
+	__syncwarp(); /* every lane's copies of the slice */
+	core_row_queries_load(staged, lane, held);
+	__syncthreads(); /* every warp's queries are in registers, the row's keys known */
+#pragma unroll
+	for (uint32_t ahead = 0; ahead + 1u < CORE_ROW_STAGES; ahead++) {
+		core_stage_copy<CORE_SLICE_KEY_BYTES>(
+			key_rows, row.ring,
+			ring + ahead * CORE_SLICE_STAGE_BYTES,
+			first_group + ahead, end_group,
+			warp * CORE_SLICE_KEY_BYTES, lane);
+	}
+	float *const row_scores = core_row_scores(arguments, arena, 0);
+	const uint32_t turns = end_group - first_group + CORE_WARPS - 1u;
+#pragma unroll 1
+	for (uint32_t turn = 0; turn < turns; turn++) {
+		const uint32_t group = first_group + turn - warp;
+		if (turn >= warp && group < end_group) {
+			unsigned char *const stage =
+				ring + (group - first_group) % CORE_ROW_STAGES *
+					       CORE_SLICE_STAGE_BYTES;
+			core_wait_batches<CORE_ROW_STAGES - CORE_VALUE_AHEAD>();
+			__syncwarp(); /* every lane's copies of the group; every lane past the one before */
+			core_stage_copy<CORE_SLICE_KEY_BYTES>(
+				key_rows, row.ring,
+				ring + (group - first_group + CORE_ROW_STAGES -
+					1u) % CORE_ROW_STAGES *
+						CORE_SLICE_STAGE_BYTES,
+				group + CORE_ROW_STAGES - 1u, end_group,
+				warp * CORE_SLICE_KEY_BYTES, lane);
+			float chains[CORE_ROW_TILES][ELEMENTS_PER_LANE] = {};
+#pragma unroll
+			for (uint32_t step = 0; step < CORE_STEPS; step++) {
+				uint32_t keys[REGISTERS_PER_OPERAND_A];
+				core_load_matrices(
+					keys,
+					stage + core_stage_place<
+							CORE_SLICE_KEY_BYTES>(
+							matrix_row +
+								matrix %
+									CORE_KEY_HALVES *
+									CORE_HALF_GROUP,
+							step * CORE_KEY_HALVES +
+								matrix /
+									CORE_KEY_HALVES));
+#pragma unroll
+				for (uint32_t tile = 0; tile < CORE_ROW_TILES;
+				     tile++) {
+					linear_tensor_core<LINEAR_FORM_CODES>(
+						chains[tile], keys,
+						held[tile][step][0],
+						held[tile][step][1]);
+				}
+			}
+			const float4 *const before =
+				(const float4 *)(hops +
+						 ((warp - 1u) *
+							  CORE_HOP_PLACES +
+						  (turn - 1u) %
+							  CORE_HOP_PLACES) *
+							 CORE_HOP_BYTES);
+			float4 *const after =
+				(float4 *)(hops + (warp * CORE_HOP_PLACES +
+						   turn % CORE_HOP_PLACES) *
+							  CORE_HOP_BYTES);
+#pragma unroll
+			for (uint32_t tile = 0; tile < CORE_ROW_TILES; tile++) {
+				const uint32_t place =
+					tile * THREADS_PER_WARP + lane;
+				float4 sum = warp == 0 ?
+						     make_float4(0.0f, 0.0f,
+								 0.0f, 0.0f) :
+						     before[place];
+#pragma unroll
+				for (uint32_t element = 0;
+				     element < ELEMENTS_PER_LANE; element++) {
+					((float *)&sum)[element] +=
+						chains[tile][element];
+				}
+				if (warp + 1u < CORE_WARPS) {
+					after[place] = sum;
+				} else {
+					core_row_scores_store(sum, key_rows,
+							      row_scores, tile,
+							      group, lane);
+				}
+			}
+		}
+		__syncthreads(); /* the turn's sums are in their places */
+	}
+}
+
 /* The copies of the heads' scores of the row's groups into scores ([head][key]), by every thread of the block. */
 __device__ static __forceinline__ void
 core_scores_copy(const float *row_scores, float *scores, uint32_t heads,
@@ -1745,6 +2031,155 @@ core_tile_values(const struct ds41f_attention_core_arguments_record arguments,
 					 half * CORE_CHUNK_HALVES);
 	}
 }
+
+/* The values of core_row_softmax's weights in one block a row (ds41f_attention_core_records.h: the row form):
+ * core_tile_values's weighted form of all 64 heads, warp w for the 64 dims from 64 w on: a row's keys and its weights
+ * are read once, each group's weights once a warp for its CORE_ROW_DIM_STEPS steps of 16 dims. */
+__device__ static __forceinline__ void core_row_form_values(
+	const struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena, unsigned char *shared)
+{
+	struct core_row row;
+	uint32_t first_group, end_group;
+	if (!core_row_open(arguments, arena, &row, &first_group, &end_group)) {
+		return;
+	}
+	LINEAR_DEVICE_CHECK(blockDim.x == CORE_VALUE_THREADS &&
+			    gridDim.y == 1u && arguments.first_head == 0 &&
+			    arguments.heads_per_block == DS41F_HEADS_VALUE);
+	const uint32_t heads = DS41F_HEADS_VALUE;
+	const uint32_t warp = threadIdx.x / THREADS_PER_WARP,
+		       lane = threadIdx.x % THREADS_PER_WARP;
+	const uint32_t lane_group = lane / LANES_PER_LANE_GROUP,
+		       lane_place = lane % LANES_PER_LANE_GROUP;
+	const uint32_t matrix = lane / CORE_MATRIX_ROWS,
+		       matrix_row = lane % CORE_MATRIX_ROWS;
+	const uint32_t warp_dim = warp * CORE_ROW_WARP_DIMS;
+	uint16_t *const all_probs = (uint16_t *)shared;
+	const unsigned char **const key_rows =
+		(const unsigned char **)(shared +
+					 heads * CORE_WEIGHTS_HEAD_BYTES);
+	float *const denominators =
+		(float *)((unsigned char *)key_rows + CORE_VALUE_ROWS_BYTES);
+	unsigned char *const ring =
+		(unsigned char *)(denominators + heads) +
+		warp * CORE_ROW_STAGES * CORE_ROW_VALUE_STAGE_BYTES;
+	core_weights_copy(core_row_scores(arguments, arena, 0), all_probs,
+			  denominators, heads, first_group, end_group);
+	core_commit_copies();
+	core_key_rows<CORE_VALUE_THREADS>(&row, first_group * CORE_GROUP_KEYS,
+					  end_group * CORE_GROUP_KEYS,
+					  key_rows);
+	__syncthreads(); /* the row's keys */
+#pragma unroll
+	for (uint32_t ahead = 0; ahead + 1u < CORE_ROW_STAGES; ahead++) {
+		core_stage_copy<CORE_ROW_VALUE_KEY_BYTES>(
+			key_rows, row.ring,
+			ring + ahead * CORE_ROW_VALUE_STAGE_BYTES,
+			first_group + ahead, end_group,
+			warp_dim * sizeof(uint16_t), lane);
+	}
+	core_wait_batches<CORE_ROW_STAGES - 1u>(); /* the weights */
+	__syncthreads();
+	float values[CORE_ROW_DIM_STEPS][CORE_ROW_TILES][ELEMENTS_PER_LANE] = {};
+#pragma unroll 1
+	for (uint32_t group = first_group; group < end_group; group++) {
+		unsigned char *const stage =
+			ring + (group - first_group) % CORE_ROW_STAGES *
+				       CORE_ROW_VALUE_STAGE_BYTES;
+		core_wait_batches<CORE_ROW_STAGES - CORE_VALUE_AHEAD>();
+		__syncwarp(); /* every lane's copies of the group; every lane past the one before */
+		core_stage_copy<CORE_ROW_VALUE_KEY_BYTES>(
+			key_rows, row.ring,
+			ring + (group - first_group + CORE_ROW_STAGES - 1u) %
+					CORE_ROW_STAGES *
+					CORE_ROW_VALUE_STAGE_BYTES,
+			group + CORE_ROW_STAGES - 1u, end_group,
+			warp_dim * sizeof(uint16_t), lane);
+		uint32_t dims[CORE_ROW_DIM_STEPS][REGISTERS_PER_OPERAND_A];
+		uint32_t weights[CORE_ROW_TILES][CORE_OPERAND_B_REGISTERS];
+#pragma unroll
+		for (uint32_t step = 0; step < CORE_ROW_DIM_STEPS; step++) {
+			core_load_matrices_transposed(
+				dims[step],
+				stage + core_stage_place<
+						CORE_ROW_VALUE_KEY_BYTES>(
+						matrix_row +
+							matrix /
+								CORE_KEY_HALVES *
+								CORE_HALF_GROUP,
+						step * CORE_KEY_HALVES +
+							matrix %
+								CORE_KEY_HALVES));
+		}
+		const uint16_t *const probs =
+			all_probs + group * heads * CORE_GROUP_KEYS;
+#pragma unroll
+		for (uint32_t tile = 0; tile < CORE_ROW_TILES; tile++) {
+			core_load_two_matrices(
+				weights[tile],
+				probs +
+					(tile * CORE_HEADS + matrix_row) *
+						CORE_GROUP_KEYS +
+					(matrix % CORE_KEY_HALVES ^
+					 ((matrix_row >>
+					   CORE_PROBS_SWIZZLE_SHIFT) &
+					  1u)) * CORE_CHUNK_HALVES);
+		}
+#pragma unroll
+		for (uint32_t tile = 0; tile < CORE_ROW_TILES; tile++) {
+#pragma unroll
+			for (uint32_t step = 0; step < CORE_ROW_DIM_STEPS;
+			     step++) {
+				linear_tensor_core<LINEAR_FORM_CODES>(
+					values[step][tile], dims[step],
+					weights[tile][0], weights[tile][1]);
+			}
+		}
+	}
+	__syncthreads(); /* the weights are read no more */
+	const float *const rotation =
+		(const float *)(arena + arguments.rotation_offset) +
+		(size_t)blockIdx.x * CORE_ROTATION_ROW_FLOATS;
+	uint16_t *const staged =
+		(uint16_t *)shared + warp * heads * CORE_ROW_WARP_DIMS;
+#pragma unroll
+	for (uint32_t step = 0; step < CORE_ROW_DIM_STEPS; step++) {
+#pragma unroll
+		for (uint32_t tile = 0; tile < CORE_ROW_TILES; tile++) {
+#pragma unroll
+			for (uint32_t element = 0; element < ELEMENTS_PER_LANE;
+			     element++) {
+				const uint32_t head =
+					tile * CORE_HEADS +
+					lane_place * COLUMNS_PER_LANE +
+					element % COLUMNS_PER_LANE;
+				const uint32_t dim =
+					step * CORE_STEP_DIMS + lane_group +
+					element / COLUMNS_PER_LANE *
+						CORE_HALF_GROUP;
+				staged[head * CORE_ROW_WARP_DIMS + dim] =
+					(uint16_t)core_output_bits<true>(
+						values[step][tile][element],
+						denominators[head], rotation,
+						warp_dim + dim,
+						LANES_PER_LANE_GROUP);
+			}
+		}
+	}
+	__syncwarp();
+	for (uint32_t piece = lane; piece < heads * CORE_LINE_CHUNKS;
+	     piece += THREADS_PER_WARP) {
+		const uint32_t head = piece / CORE_LINE_CHUNKS,
+			       chunk = piece % CORE_LINE_CHUNKS;
+		*(uint4 *)((uint16_t *)(arena + arguments.output_offset) +
+			   core_output_head(arguments, blockIdx.x, head) *
+				   DS41F_HEAD_DIMS +
+			   warp_dim + chunk * CORE_CHUNK_HALVES) =
+			*(const uint4 *)(staged + head * CORE_ROW_WARP_DIMS +
+					 chunk * CORE_CHUNK_HALVES);
+	}
+}
 #endif
 
 #define KERNEL_ATTENTION_CORE_HELPERS /* the helpers above, which the exact profile on class 120 shares */
@@ -1878,6 +2313,25 @@ extern "C" __global__ void attention_core_weighted_values_entry(
 		core_tile_values<DS41F_ATTENTION_CORE_WEIGHTED_TILES_MOST,
 				 false, true>(arguments, arena, core_shared);
 	}
+}
+
+/* The row form: a row's scores by one block, its values by one block. */
+extern "C" __global__ void attention_core_row_scores_entry(
+	struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+	core_row_form_scores(arguments, arena, core_shared);
+}
+
+extern "C" __global__ void attention_core_row_values_entry(
+	struct ds41f_attention_core_arguments_record arguments,
+	unsigned char *arena)
+{
+	extern __shared__ __align__(
+		CORE_CHUNK_BYTES) unsigned char core_shared[];
+	core_row_form_values(arguments, arena, core_shared);
 }
 
 /* The same over a pool of FP4 records (ds41f_attention_core_records.h). */

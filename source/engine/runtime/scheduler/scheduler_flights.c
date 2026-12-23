@@ -51,6 +51,8 @@ static bool token_ends_generation(const struct inference_engine *engine,
 	512u /* a cell's outcomes are halved once it holds as many reached drafts */
 /* what a full cell's reached and matched counts are divided by */
 #define ACCEPTANCE_HALVING 2u
+#define IMAGE_LOOK_NANOSECONDS \
+	100000l /* between two looks at a queued image while nothing else runs */
 /* added before a truncation, it rounds to the nearest */
 #define ROUNDING_HALF 0.5
 /* (n + d / ROUNDING_HALVES) / d: n / d rounded to the nearest */
@@ -1257,12 +1259,13 @@ result_status engine_pool_drops_given_back(struct inference_engine *engine,
 		return OK;
 	const uint32_t slot_count = engine->description.session_slot_count;
 	(void)pthread_mutex_lock(&engine->lock);
+	/* also the decode lane's, which engine->driver does not know: a card that hangs would hold this thread */
+	result_status status = engine->failure;
 	memcpy(engine->pool_trimmed, engine->pool_dropped,
 	       slot_count * sizeof(*engine->pool_dropped));
 	memset(engine->pool_dropped, 0,
 	       slot_count * sizeof(*engine->pool_dropped));
 	(void)pthread_mutex_unlock(&engine->lock);
-	result_status status = OK;
 	for (uint32_t dropped_slot = 0;
 	     dropped_slot < slot_count && status == OK; dropped_slot++)
 		if (engine->pool_trimmed[dropped_slot] &&
@@ -1270,7 +1273,8 @@ result_status engine_pool_drops_given_back(struct inference_engine *engine,
 			status =
 				step_pool_trim(engine->driver, dropped_slot, 0);
 	/* and what the slots of the commands installed but not started hold past the prefixes they keep: one admitted
-	 * on a slot that held a longer session gives it back before a later one grows into its room. A load or a fork
+	 * on a slot that held a longer session gives it back before a later one grows into its room, also while its
+	 * images are encoded: their rows lie outside the pool, and its first step comes behind them. A load or a fork
 	 * that waits keeps nothing of its slot's, however it ends, and may wait for another file for long. */
 	for (uint32_t waiting_slot = 0;
 	     waiting_slot < slot_count && status == OK; waiting_slot++) {
@@ -1281,8 +1285,7 @@ result_status engine_pool_drops_given_back(struct inference_engine *engine,
 					       SESSION_SAVE;
 		if ((is_filled && waiting_slot != filled_slot) ||
 		    (cursor->is_ready && cursor->session.operation == 0 &&
-		     !cursor->sampler_was_set && !cursor->restores_checkpoint &&
-		     !cursor->images_started))
+		     !cursor->sampler_was_set && !cursor->restores_checkpoint))
 			status = step_pool_trim(
 				engine->driver, waiting_slot,
 				is_filled ? 0 :
@@ -1338,14 +1341,8 @@ static void command_finished(struct inference_engine *engine,
 	/* A command that ends before its first step (cancelled or failed; its sampler never set, so nothing of its slot
 	 * took off) gives back here what its slot holds past the prefix it keeps, the one reserve published below. */
 	if (!cursor->sampler_was_set && pool_attached(engine)) {
-		(void)pthread_mutex_lock(&engine->lock);
-		const bool has_failed = engine->failure != OK;
-		(void)pthread_mutex_unlock(&engine->lock);
-		const result_status given_back =
-			has_failed ? OK :
-				     pool_given_back(
-					     engine, session_slot,
-					     cursor->command.kept_token_count);
+		const result_status given_back = pool_given_back(
+			engine, session_slot, cursor->command.kept_token_count);
 		if (given_back != OK)
 			engine_driver_failed(engine, given_back);
 	}
@@ -1461,7 +1458,9 @@ static void command_advanced(struct inference_engine *engine,
 				command_token(engine, cursor, position);
 			rows[row] = (struct step_row_record){
 				(int32_t)position, (int32_t)token, session_slot,
-				command_flags(cursor, position)
+				command_flags(cursor, position) |
+					engine_constraint_flag(engine, cursor,
+							       position, true)
 			};
 			cursor->status =
 				token >= engine->description.vocabulary_size ?
@@ -1807,18 +1806,24 @@ static uint32_t cone_flags_of(const struct inference_engine *engine,
 	return STEP_ROW_CONE | trunk_flag | layers << STEP_ROW_CONE_SHIFT;
 }
 
-/* The next count rows of the prompt at session_slot from position on, into rows as a chunk's: its front's or its full
- * region's (command_flags), the latter with their cone (cone_flags_of). */
+/* The next count rows of the prompt at session_slot from position on, into rows as those of a chunk of kind: its
+ * front's or its full region's (command_flags), in a full chunk with their cone (cone_flags_of): a front row's holds no
+ * decoder layer. */
 static void chunk_rows_fill(const struct inference_engine *engine,
-			    uint32_t session_slot, uint32_t position,
-			    uint32_t count, struct step_row_record *rows)
+			    enum program_kind kind, uint32_t session_slot,
+			    uint32_t position, uint32_t count,
+			    struct step_row_record *rows)
 {
 	const struct command_cursor *const cursor =
 		engine->cursors + session_slot;
-	const uint32_t cone_end =
-		position < cursor->front_end ?
+	const uint32_t prompt_cone_end =
+		kind == PROGRAM_WIDE ?
 			0u :
 			cone_end_of(engine, command_end(&cursor->command));
+	const uint32_t cone_end = prompt_cone_end != 0 &&
+						  position < cursor->front_end ?
+					  UINT32_MAX :
+					  prompt_cone_end;
 	const bool trunks = engine->description.prefill_cone_skip !=
 			    PREFILL_CONE_UNTRIMMED;
 	const uint32_t padded = engine->description.prefill_prefix_stable != 0 ?
@@ -1861,7 +1866,8 @@ static bool wide_flight_taken(struct inference_engine *engine,
 	flight->owner_count = 1;
 	flight->owners[0] = first_slot;
 	flight->taken[0] = wide;
-	chunk_rows_fill(engine, first_slot, position, wide, flight->rows);
+	chunk_rows_fill(engine, PROGRAM_WIDE, first_slot, position, wide,
+			flight->rows);
 	engine->next_slot = chunk_turn_after(engine, first_slot, wide);
 	return true;
 }
@@ -1912,7 +1918,8 @@ static bool full_flight_taken(struct inference_engine *engine,
 		"least_behind == 0 || full % ANEMONE_MODEL_FULL_CONE_LEAST_ROWS != 0 || cone_end == 0 || "
 		"cone_end - 1u >= position + full - 1u + least_behind"); /* whole granules: no tail chunk */
 #endif
-	chunk_rows_fill(engine, first_slot, position, full, flight->rows);
+	chunk_rows_fill(engine, PROGRAM_FULL, first_slot, position, full,
+			flight->rows);
 	engine->next_slot = chunk_turn_after(engine, first_slot, full);
 	return true;
 }
@@ -1959,24 +1966,64 @@ static enum program_kind next_chunk_kind(const struct command_cursor *cursor)
 		       PROGRAM_FULL;
 }
 
-/* prefill_shared_chunks: the rows the prompt at session_slot gives a chunk of kind at most: those left of its region,
- * whole kept granules from a granule's start on (a run then ends where a kept prefix may: it leaves no state for a
- * later row of its own chunk); 0: none, or it reads no prompt now. */
+/* prefill_mixed_chunks: whether the rows the prompt at session_slot still reads, one at least, go in thin steps alone:
+ * at most two steps' of them, for a chunk with their whole granules and a thin step behind it would be no fewer. */
+#define ENDING_THIN_STEPS 2u
+static bool ends_in_thin_steps(const struct inference_engine *engine,
+			       uint32_t session_slot)
+{
+	const struct command_cursor *const cursor =
+		engine->cursors + session_slot;
+	const uint32_t position = cursor->position + cursor->in_flight,
+		       end = command_end(&cursor->command);
+	return engine->description.prefill_mixed_chunks != 0 &&
+	       position < end &&
+	       end - position <= ENDING_THIN_STEPS * engine->most_rows;
+}
+
+/* prefill_shared_chunks: the rows of region (wide: its front) that the prompt at session_slot gives a chunk at most:
+ * those left of it, whole kept granules from a granule's start on (a run then ends where a kept prefix may: it leaves
+ * no state for a later row of its own chunk); 0: none, thin steps take them all, or it reads no prompt now. */
 static uint32_t shared_run_rows(const struct inference_engine *engine,
-				uint32_t session_slot, enum program_kind kind)
+				uint32_t session_slot, enum program_kind region)
 {
 	const struct command_cursor *const cursor =
 		engine->cursors + session_slot;
 	const uint32_t position = cursor->position + cursor->in_flight,
 		       mask = engine_kept_mask(engine);
-	const uint32_t end = chunk_region_end(cursor, kind);
+	const uint32_t end = chunk_region_end(cursor, region);
 	return !cursor->is_ready || cursor->images_pending ||
 			       cursor->awaits_token || cursor->status != OK ||
 			       cursor->session.operation != 0 ||
-			       next_chunk_kind(cursor) != kind ||
-			       position >= end || (position & mask) != 0 ?
+			       next_chunk_kind(cursor) != region ||
+			       position >= end || (position & mask) != 0 ||
+			       ends_in_thin_steps(engine, session_slot) ?
 		       0u :
 		       (end - position) & ~mask;
+}
+
+/* The turns of a shared chunk of kind: every prompt's once with its rows of that region; with prefill_mixed_chunks a
+ * full chunk's then go round again with the rows of the fronts, so that a short prompt's chunk is no smaller than the
+ * long one's beside it, and the long one goes on in it. */
+static uint32_t shared_turn_count(const struct inference_engine *engine,
+				  enum program_kind kind)
+{
+	const uint32_t slot_count = engine->description.session_slot_count;
+	return kind == PROGRAM_FULL &&
+			       engine->description.prefill_mixed_chunks != 0 ?
+		       slot_count + slot_count :
+		       slot_count;
+}
+
+/* The rows of the turn's prompt, session_slot, in a shared chunk of kind at most (shared_turn_count). */
+static uint32_t shared_turn_rows(const struct inference_engine *engine,
+				 uint32_t turn, uint32_t session_slot,
+				 enum program_kind kind)
+{
+	return shared_run_rows(engine, session_slot,
+			       turn < engine->description.session_slot_count ?
+				       kind :
+				       PROGRAM_WIDE);
 }
 
 /* prefill_shared_chunks: the rows of the chunk of kind the prompts take together now, in turn from first_slot on, the
@@ -1987,22 +2034,25 @@ static uint32_t shared_chunk_rows(const struct inference_engine *engine,
 				  uint32_t first_slot, enum program_kind kind,
 				  uint32_t *share_out)
 {
-	const uint32_t slot_count = engine->description.session_slot_count;
+	const uint32_t slot_count = engine->description.session_slot_count,
+		       turns = shared_turn_count(engine, kind);
 	uint32_t runs = 0, left = 0, owners = 0;
-	for (uint32_t distance = 0; distance < slot_count; distance++) {
-		const uint32_t slot = (first_slot + distance) % slot_count;
+	for (uint32_t turn = 0; turn < turns; turn++) {
+		const uint32_t slot = (first_slot + turn) % slot_count;
 		const struct command_cursor *const cursor =
 			engine->cursors + slot;
 		const uint32_t position = cursor->position + cursor->in_flight,
 			       end = command_end(&cursor->command);
 		const uint32_t run =
 			owners < FLIGHT_MOST_OWNERS ?
-				shared_run_rows(engine, slot, kind) :
+				shared_turn_rows(engine, turn, slot, kind) :
 				0u;
 		owners += run != 0 ? 1u : 0u;
 		runs += run;
-		left += cursor->is_ready && position < end ? end - position :
-							     0u;
+		left += turn < slot_count && cursor->is_ready &&
+					position < end ?
+				end - position :
+				0u;
 	}
 	const uint32_t part = left / engine->depth;
 	uint32_t share = part > STEP_WIDE_LEAST_ROWS ? part :
@@ -2014,15 +2064,71 @@ static uint32_t shared_chunk_rows(const struct inference_engine *engine,
 			       runs < share ? runs : share);
 }
 
+/* prefill_mixed_chunks: a full chunk took rows of the front of the prompt at session_slot, up to position: what its
+ * front holds beyond whole least chunks is full rows from here on, as cone_planned leaves it (no thin step ends a
+ * front). */
+static void front_cut(struct inference_engine *engine, uint32_t session_slot,
+		      uint32_t position)
+{
+	struct command_cursor *const cursor = engine->cursors + session_slot;
+	cursor->front_end -=
+		(cursor->front_end - position) % STEP_WIDE_LEAST_ROWS;
+	cursor->front_tail_end = cursor->front_end;
+}
+
+/* Whether a prompt other than session_slot's has rows for a shared chunk now, of either region. */
+static bool others_give_rows(const struct inference_engine *engine,
+			     uint32_t session_slot)
+{
+	const uint32_t slot_count = engine->description.session_slot_count;
+	uint32_t slot = 0;
+	while (slot < slot_count &&
+	       (slot == session_slot ||
+		(shared_run_rows(engine, slot, PROGRAM_WIDE) == 0 &&
+		 shared_run_rows(engine, slot, PROGRAM_FULL) == 0)))
+		slot++;
+	return slot < slot_count;
+}
+
+/* prefill_mixed_chunks: the kind of the shared chunk of the prompt at first_slot, whose turn it is. Beside another
+ * prompt the end of a front that the fronts together do not fill a largest chunk with becomes full rows where a full
+ * chunk then holds more rows: the prompt's last rows go in fewer steps, wherever earlier full chunks took rows of its
+ * front. A prompt that is read alone keeps its own plan. */
+static enum program_kind shared_chunk_kind(struct inference_engine *engine,
+					   uint32_t first_slot)
+{
+	struct command_cursor *const cursor = engine->cursors + first_slot;
+	const uint32_t position = cursor->position + cursor->in_flight,
+		       front_end = cursor->front_end,
+		       front_tail_end = cursor->front_tail_end;
+	const enum program_kind kind = next_chunk_kind(cursor);
+	if (kind == PROGRAM_FULL ||
+	    engine->description.prefill_mixed_chunks == 0 ||
+	    front_end - position >= engine->wide_rows ||
+	    !others_give_rows(engine, first_slot))
+		return kind;
+	uint32_t share = 0;
+	const uint32_t wide =
+		shared_chunk_rows(engine, first_slot, kind, &share);
+	cursor->front_end = position;
+	cursor->front_tail_end = position;
+	if (shared_chunk_rows(engine, first_slot, PROGRAM_FULL, &share) > wide)
+		return PROGRAM_FULL;
+	cursor->front_end = front_end;
+	cursor->front_tail_end = front_tail_end;
+	return kind;
+}
+
 /* prefill_shared_chunks: a chunk for the owner at first_slot, the one whose turn it is, and behind its rows the
- * other prompts' in turn, into flight. false, and nothing changed but the owners' sampler settings, when the owner has
- * no run, the runs fill no program or a row is not valid (the owner's own chunk or thin step then says so). */
+ * other prompts' in turn (shared_turn_count), into flight. false, and nothing changed but the owners' sampler
+ * settings and where the first one's front ends (shared_chunk_kind), when the owner has no run, the runs fill no
+ * program or a row is not valid (the owner's own chunk or thin step then says so). */
 static bool shared_flight_taken(struct inference_engine *engine,
 				uint32_t first_slot, struct flight *flight)
 {
 	const uint32_t slot_count = engine->description.session_slot_count;
-	const enum program_kind kind =
-		next_chunk_kind(engine->cursors + first_slot);
+	const enum program_kind kind = shared_chunk_kind(engine, first_slot);
+	const uint32_t turns = shared_turn_count(engine, kind);
 	uint32_t share = 0, count = 0, owners = 0;
 	const uint32_t rows =
 		engine->description.prefill_shared_chunks != 0 &&
@@ -2032,13 +2138,13 @@ static bool shared_flight_taken(struct inference_engine *engine,
 			shared_chunk_rows(engine, first_slot, kind, &share) :
 			0u;
 	bool is_taken = rows != 0;
-	for (uint32_t distance = 0; distance < slot_count && count < rows &&
-				    owners < FLIGHT_MOST_OWNERS && is_taken;
-	     distance++) {
-		const uint32_t slot = (first_slot + distance) % slot_count;
+	for (uint32_t turn = 0; turn < turns && count < rows &&
+				owners < FLIGHT_MOST_OWNERS && is_taken;
+	     turn++) {
+		const uint32_t slot = (first_slot + turn) % slot_count;
 		const struct command_cursor *const cursor =
 			engine->cursors + slot;
-		const uint32_t run = shared_run_rows(engine, slot, kind),
+		const uint32_t run = shared_turn_rows(engine, turn, slot, kind),
 			       position = cursor->position + cursor->in_flight;
 		const uint32_t own = run < rows - count ? run : rows - count;
 		if (own == 0 || is_cancelled(engine, slot))
@@ -2047,7 +2153,7 @@ static bool shared_flight_taken(struct inference_engine *engine,
 			is_taken = row_is_valid(engine, cursor, position + row);
 		is_taken = is_taken && sampler_ready(engine, slot);
 		if (is_taken)
-			chunk_rows_fill(engine, slot, position, own,
+			chunk_rows_fill(engine, kind, slot, position, own,
 					flight->rows + count);
 		flight->owners[owners] = slot;
 		flight->taken[owners++] = own;
@@ -2056,6 +2162,15 @@ static bool shared_flight_taken(struct inference_engine *engine,
 	if (!is_taken || count != rows)
 		return false;
 	flight->owner_count = owners;
+	for (uint32_t owner = 0; owner < owners && kind == PROGRAM_FULL;
+	     owner++) {
+		const struct command_cursor *const cursor =
+			engine->cursors + flight->owners[owner];
+		if (next_chunk_kind(cursor) == PROGRAM_WIDE)
+			front_cut(engine, flight->owners[owner],
+				  cursor->position + cursor->in_flight +
+					  flight->taken[owner]);
+	}
 	engine->shared_chunk_share = share;
 	engine->next_slot =
 		chunk_turn_after(engine, first_slot, flight->taken[0]);
@@ -2673,6 +2788,27 @@ static uint32_t chunk_turn_after(struct inference_engine *engine,
 	return owner + 1u < slot_count ? owner + 1u : 0u;
 }
 
+/* prefill_mixed_chunks: the first prompt in turn from first_slot on whose last rows a thin step takes now
+ * (ends_in_thin_steps), or the session count. Those rows go right behind the prompt's chunk, before another prompt's:
+ * at most ENDING_THIN_STEPS steps a prompt, so no prompt with chunks waits long for its turn. */
+static uint32_t ending_prompt(struct inference_engine *engine,
+			      uint32_t first_slot)
+{
+	const uint32_t slot_count = engine->description.session_slot_count;
+	for (uint32_t distance = 0; distance < slot_count; distance++) {
+		const uint32_t slot = (first_slot + distance) % slot_count;
+		const struct command_cursor *const cursor =
+			engine->cursors + slot;
+		if (cursor->is_ready && !cursor->images_pending &&
+		    !cursor->awaits_token && cursor->status == OK &&
+		    cursor->session.operation == 0 &&
+		    ends_in_thin_steps(engine, slot) &&
+		    !is_cancelled(engine, slot))
+			return slot;
+	}
+	return slot_count;
+}
+
 /* A ready prompt whose next rows belong in one FULL/WIDE chunk. Keep invalid rows on the ordinary failure
  * path: a refused chunk must not strand the command behind a reservation that can never run. */
 static bool prompt_chunk_ready(const struct inference_engine *engine,
@@ -3026,6 +3162,9 @@ static void flight_submitted(struct inference_engine *engine,
 				flight->owners[turn],
 				own < first_proposal ?
 					command_flags(cursor, position) |
+						engine_constraint_flag(
+							engine, cursor,
+							position, false) |
 						(own_drafts && own + 1u ==
 									 first_proposal ?
 							 drafts_flags(engine,
@@ -3190,6 +3329,29 @@ uint32_t engine_shared_front(const struct inference_engine *engine,
 	return shared & ~engine_kept_mask(engine);
 }
 
+/* Ends each owner, in its prompt or past it, that failed or was cancelled and has nothing in flight: a turn that takes
+ * a prompt's chunk asks no other owner, and with prefill_first every turn is one while chunks are left. A session
+ * command is never ready; void steps in flight hold the end back (command_ended). */
+static void void_owners_ended(struct inference_engine *engine)
+{
+	for (uint32_t session_slot = 0;
+	     session_slot < engine->description.session_slot_count;
+	     session_slot++) {
+		struct command_cursor *const cursor =
+			engine->cursors + session_slot;
+		if (!cursor->is_ready || cursor->images_pending ||
+		    cursor->in_flight != 0 ||
+		    cursor->final_kind != GENERATION_EVENT_TOKEN ||
+		    (cursor->status == OK &&
+		     !is_cancelled(engine, session_slot)))
+			continue;
+		command_ended(engine, cursor,
+			      cursor->status != OK ?
+				      GENERATION_EVENT_FAILED :
+				      GENERATION_EVENT_CANCELLED);
+	}
+}
+
 /* The next step of several sessions or of a pipeline (the flights; the serial command_advanced is the single-session
  * path): a wide step where the owner whose turn it is has one (wide_flight_taken), else a full one
  * (full_flight_taken); else each ready owner that may take
@@ -3203,9 +3365,9 @@ uint32_t engine_shared_front(const struct inference_engine *engine,
  * takes none and ends once nothing of it is in flight. Without a pipeline the step flies when it lands. false when no
  * owner takes a row. The round's cursor (next_slot) moves past the owners that take a row and stops at the first
  * owner the step's make-up passed over (a drawing owner past the pipeline's DRAWING_ROWS, an owner whose row is not
- * the step's front or image kind, or a prefill_prompt_chunks prompt whose chunk waits only for its turn), so the next
- * flight starts at it: a later owner's row never takes its turn, and a prompt beside decoding owners gets its wide or
- * full step on that turn. */
+ * the step's front or image kind, or a prefill_prompt_chunks prompt whose chunk waits only for its turn), and stays put
+ * for a prompt's last rows out of turn (ending_prompt), so the next flight starts at it: a later owner's row never
+ * takes its turn, and a prompt beside decoding owners gets its wide or full step on that turn. */
 static bool flight_taken_off(struct inference_engine *engine,
 			     uint32_t first_slot)
 {
@@ -3214,6 +3376,7 @@ static bool flight_taken_off(struct inference_engine *engine,
 	struct flight *const flight =
 		&queue->flights[(queue->first + queue->count) % queue->depth];
 	uint32_t *const taken = engine->slot_taken; /* by session slot */
+	void_owners_ended(engine);
 	/* with a decode lane the turns are the prompts' alone */
 	const bool has_lane = engine->lane.driver != NULL;
 	for (uint32_t distance = 0; has_lane && distance < slot_count;
@@ -3225,6 +3388,13 @@ static bool flight_taken_off(struct inference_engine *engine,
 			break;
 		}
 	}
+	/* a prompt's last rows out of turn: the turn stays where it was */
+	const uint32_t turn_slot = engine->next_slot;
+	const uint32_t ending = ending_prompt(engine, first_slot);
+	const bool ends_out_of_turn = ending < slot_count &&
+				      ending != first_slot;
+	if (ends_out_of_turn)
+		first_slot = ending;
 	memset(flight->proposed, 0, sizeof(flight->proposed));
 	if (engine->is_batch) {
 		memset(flight->drafts, 0, sizeof(flight->drafts));
@@ -3315,10 +3485,13 @@ static bool flight_taken_off(struct inference_engine *engine,
 		(head < slot_count ?
 			 head_turn && chunk_flight_taken(engine, head, flight) :
 			 chunk_flight_taken(engine, first_slot, flight));
+	/* prefill_first: any owner's chunk, in turn order from first_slot. A prompt's last rows (ending_prompt) go
+	 * first, in its own turn too: from its slot on, every turn's chunk would be the same long prompt's */
 	for (uint32_t distance = 1;
 	     engine->description.prefill_first != 0 && head == slot_count &&
-	     !is_wide && !decode_due && !decode_wait && distance < slot_count;
-	     distance++) { /* prefill_first: any owner's chunk, in turn order from first_slot */
+	     ending == slot_count && !is_wide && !decode_due && !decode_wait &&
+	     distance < slot_count;
+	     distance++) {
 		const uint32_t session_slot =
 			(first_slot + distance) % slot_count;
 		is_wide = chunk_flight_taken(engine, session_slot, flight);
@@ -3470,6 +3643,8 @@ static bool flight_taken_off(struct inference_engine *engine,
 			row_count++;
 		}
 	}
+	if (ends_out_of_turn)
+		engine->next_slot = turn_slot;
 	if (row_count == 0) {
 		return false;
 	}
@@ -4025,7 +4200,10 @@ void engine_flight_landed(struct inference_engine *engine,
 				    cursor, engine->description.end_token_id,
 				    &cursor->token_id)) {
 				is_replaced = true;
-				if (queue->count != 0) {
+				if (queue->count != 0 ||
+				    (engine->description.row_logits_on_flag &&
+				     (flight->rows[anchor_row].flags &
+				      STEP_ROW_WHOLE) == 0)) {
 					engine_constraint_set_back(
 						cursor,
 						&flight->rows[anchor_row +
@@ -4224,6 +4402,75 @@ static bool idle_wake_made(struct inference_engine *engine)
 	return is_made;
 }
 
+/* A prompt's images ready, as far as its window holds them: its steps go on. */
+static void images_ready(struct inference_engine *engine,
+			 struct command_cursor *cursor)
+{
+	cursor->images_end = window_rows_end(engine, cursor);
+	cursor->images_pending = false;
+}
+
+/* A command that ends while its images are pending, none of its steps in flight */
+static void images_ended(struct inference_engine *engine,
+			 struct command_cursor *cursor)
+{
+	step_images_cancel(engine->driver, cursor->command.session_slot);
+	command_finished(engine, cursor,
+			 cursor->status != OK ? GENERATION_EVENT_FAILED :
+						GENERATION_EVENT_CANCELLED);
+}
+
+/* On image queues (step_images_attach_queued) images take no turn of the steps and wait for none but their own
+ * prompt's: every prompt that waits for images has them looked after here, one image queued at a time, the prompts in
+ * turn. True: one still waits. */
+static bool queued_images_advanced(struct inference_engine *engine)
+{
+	const uint32_t slot_count = engine->description.session_slot_count,
+		       first = engine->next_image_slot;
+	bool waits = false;
+	for (uint32_t distance = 0; distance < slot_count; distance++) {
+		const uint32_t slot = (first + distance) % slot_count;
+		struct command_cursor *const cursor = engine->cursors + slot;
+		if (!cursor->is_ready || !cursor->images_pending)
+			continue;
+		waits = true;
+		if (cursor->in_flight != 0 || cursor->void_steps != 0)
+			continue; /* they read the window */
+		(void)pthread_mutex_lock(&engine->lock);
+		cursor->status = engine->failure != OK ? engine->failure :
+							 cursor->status;
+		(void)pthread_mutex_unlock(&engine->lock);
+		if (cursor->status != OK || is_cancelled(engine, slot)) {
+			images_ended(engine, cursor);
+			continue;
+		}
+		bool finished = false;
+		result_status status =
+			cursor->images_started ?
+				OK :
+				step_images_begin(engine->driver, slot,
+						  cursor->command.images);
+		cursor->images_started = cursor->images_started || status == OK;
+		if (status == OK)
+			status = step_images_advance(engine->driver, slot,
+						     cursor->position,
+						     &finished);
+		if (status == OK && finished)
+			images_ready(engine, cursor);
+		else if (status == OK)
+			engine->next_image_slot = (slot + 1u) % slot_count;
+		else if (status != STATUS_BUSY_VALUE) {
+			cursor->status = status;
+			engine_driver_failed(engine, status);
+		}
+	}
+	return waits;
+}
+
+#if CHECKING_HOOKS_ENABLED
+void (*engine_sleep_seam)(struct inference_engine *engine);
+#endif
+
 static void *stepping_thread(void *argument)
 {
 	struct inference_engine *const engine = argument;
@@ -4231,8 +4478,12 @@ static void *stepping_thread(void *argument)
 	if (slot_count == 0 || slot_count > SERVING_SLOTS_MOST) {
 		return NULL;
 	}
+	const bool has_image_queues = step_images_queued(engine->driver);
+	const struct timespec image_look = { .tv_nsec =
+						     IMAGE_LOOK_NANOSECONDS };
 	(void)pthread_mutex_lock(&engine->lock);
 	while (!engine->is_ending) {
+		const uint64_t wakes = engine->wakes;
 		while (engine->command_count != 0 &&
 		       engine->idle_function == NULL) {
 			const struct queued_command queued =
@@ -4408,6 +4659,7 @@ static void *stepping_thread(void *argument)
 		/* A prompt whose next step's rows could reach an image its window does not hold yet refills it first
 		 * (step_images.h), so no flight takes such a row; behind a window that holds fewer rows than a step,
 		 * once its steps are at that window's end */
+		bool images_wait = false;
 		for (uint32_t session_slot = 0; session_slot < slot_count;
 		     session_slot++) {
 			struct command_cursor *const cursor =
@@ -4420,6 +4672,14 @@ static void *stepping_thread(void *argument)
 				 next >= cursor->images_end &&
 				 step_images_short(engine->driver, session_slot,
 						   next, engine->row_capacity));
+			images_wait = images_wait ||
+				      (has_image_queues && cursor->is_ready &&
+				       cursor->images_pending);
+		}
+		if (images_wait) {
+			(void)pthread_mutex_unlock(&engine->lock);
+			images_wait = queued_images_advanced(engine);
+			(void)pthread_mutex_lock(&engine->lock);
 		}
 		/* The owner whose turn it is: the first ready one from next_slot; with a decode lane the first of them
 		 * with images or prompt rows left, if any. There the turns move with the prompts' steps alone, so a
@@ -4430,6 +4690,8 @@ static void *stepping_thread(void *argument)
 				(engine->next_slot + distance) % slot_count;
 			const struct command_cursor *const cursor =
 				engine->cursors + session_slot;
+			if (has_image_queues && cursor->images_pending)
+				continue;
 			const bool is_first =
 				engine->lane.driver == NULL ||
 				cursor->images_pending ||
@@ -4439,6 +4701,22 @@ static void *stepping_thread(void *argument)
 				selected = session_slot;
 			if (cursor->is_ready && is_first)
 				break;
+		}
+		/* no owner takes a step, yet a prompt waits for its images, or whoever asked for the idle cards for one
+		 * that nobody waits for: what is in flight lands, else another look at the queued image soon */
+		if (selected == slot_count &&
+		    (images_wait ||
+		     (engine->idle_function != NULL && !engine->idle_began &&
+		      !step_images_idle(engine->driver)))) {
+			(void)pthread_mutex_unlock(&engine->lock);
+			if (engine_has_flights(engine))
+				engine_steps_draining(engine);
+			else
+				(void)clock_nanosleep(CLOCK_MONOTONIC, 0,
+						      &image_look, NULL);
+			engine->file_move.is_behind = false;
+			(void)pthread_mutex_lock(&engine->lock);
+			continue;
 		}
 		if (selected == slot_count && engine->idle_function != NULL &&
 		    !engine->idle_began && !engine_has_flights(engine) &&
@@ -4457,7 +4735,17 @@ static void *stepping_thread(void *argument)
 			continue;
 		}
 		if (selected == slot_count) {
-			(void)pthread_cond_wait(&engine->wake, &engine->lock);
+#if CHECKING_HOOKS_ENABLED
+			if (engine_sleep_seam != NULL) {
+				(void)pthread_mutex_unlock(&engine->lock);
+				engine_sleep_seam(engine);
+				(void)pthread_mutex_lock(&engine->lock);
+			}
+#endif
+			/* whatever came while this turn had given up the lock gets a turn first */
+			while (engine->wakes == wakes)
+				(void)pthread_cond_wait(&engine->wake,
+							&engine->lock);
 			continue;
 		}
 		/* Landing a flight consumes no owner's turn, nor does a take-off that finds no row: on the flights
@@ -4507,12 +4795,7 @@ static void *stepping_thread(void *argument)
 			(void)pthread_mutex_unlock(&engine->lock);
 			if (selected_cursor->status != OK ||
 			    is_cancelled(engine, selected)) {
-				step_images_cancel(engine->driver, selected);
-				command_finished(
-					engine, selected_cursor,
-					selected_cursor->status != OK ?
-						GENERATION_EVENT_FAILED :
-						GENERATION_EVENT_CANCELLED);
+				images_ended(engine, selected_cursor);
 			} else {
 				bool finished = false;
 				result_status image_status = OK;
@@ -4535,14 +4818,8 @@ static void *stepping_thread(void *argument)
 					engine_driver_failed(engine,
 							     image_status);
 				}
-				if (finished)
-					selected_cursor->images_end =
-						window_rows_end(
-							engine,
-							selected_cursor);
-				selected_cursor->images_pending =
-					!finished ||
-					selected_cursor->status != OK;
+				if (finished && selected_cursor->status == OK)
+					images_ready(engine, selected_cursor);
 				engine->file_move.is_behind = false;
 			}
 			/* a decode lane's turn behind an image's quantum: the turns are the prompts' (selected).
@@ -4695,6 +4972,8 @@ result_status engine_create(struct step_driver *driver,
 	      description->prefill_decode_rows != 0 ||
 	      (description->session_slot_count > 1u &&
 	       description->prefill_prompt_chunks == 0))) ||
+	    description->prefill_mixed_chunks >
+		    description->prefill_shared_chunks ||
 	    description->prefill_cone_skip > PREFILL_CONE_UNTRIMMED ||
 	    (description->prefill_tail_rows != 0 &&
 	     (description->prefill_tail_rows % STEP_WIDE_LEAST_ROWS != 0 ||

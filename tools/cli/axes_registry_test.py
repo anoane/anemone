@@ -73,7 +73,9 @@ def startup_value(row, serving, key, bounds):
 
     def bounding_final(name):
         text = composed.get(name)
-        return text if text is None or not text[:1].isdigit() else str(first_change(name, int(text), composed.get))
+        # of two numbers (--rows=8,6) the first bounds
+        return text if text is None or not text[:1].isdigit() else \
+            str(first_change(name, int(text.partition(",")[0]), composed.get))
     return first_change(key, int(clamps.get(key, f"{key}={composed[key]}").split("=", 1)[1]), bounding_final)
 
 
@@ -189,21 +191,49 @@ class AxisNumericalContractTest(unittest.TestCase):
 
     @staticmethod
     def focus_serve(split, focus):
-        """What an Original split's focus value adds on serve alone: PP5's ttft the lead prompt's chunks (v0.0.17)."""
-        return ['--prefill_lead_chunks=3'] if (split, focus) == ('pp5', 'ttft') else []
+        """What an Original split's focus value adds on serve alone: PP5's ttft the lead prompt's chunks (v0.0.17), its
+        decode the holds of a prompt's chunk for the decode lane, its prefill chunks of one kind of rows (v0.0.18)."""
+        return {('pp5', 'ttft'): ['--prefill_lead_chunks=3'],
+                ('pp5', 'decode'): ['--decode_lane_hold=100'],
+                ('pp5', 'prefill'): ['--prefill_mixed_chunks=0']}.get((split, focus), [])
 
-    def test_only_pp5_ttft_gives_the_lead_prompt_chunks(self):
-        """focus=ttft leaves every other split's rows alone: the lead prompt's chunks are measured on PP5 only, and
-        cost total rate there, so no other value of PP5 gives them."""
+    def test_only_one_focus_of_pp5_gives_each_serve_knob(self):
+        """The lead prompt's chunks (focus=ttft) and the chunk's holds (focus=decode) are measured on PP5 only and cost
+        a prompt or the total rate there, and chunks of one kind of rows (focus=prefill) cost the short prompts, so no
+        other value of PP5 and no other split gives them."""
+        for knob, focus in (('--prefill_lead_chunks=', 'ttft'), ('--decode_lane_hold=', 'decode'),
+                            ('--prefill_mixed_chunks=', 'prefill')):
+            given = 0
+            for row in GENERATOR.make_choices(GENERATOR.validate_registry(registry())):
+                words = '\n'.join(row[field]
+                                  for field in ('settings', 'generate_settings', 'serve_settings')).splitlines()
+                has = any(word.startswith(knob) for word in words)
+                wanted = (row['split'] == 'pp5' and row['values'][3] == focus and row['values'][1] != 'exact' and
+                          not row['hold'])
+                self.assertEqual(has, wanted, (knob, row['split'], row['values']))
+                self.assertFalse(any(word.startswith(knob) for word in row['generate_settings'].splitlines()))
+                given += has
+            self.assertEqual(given, 24)
+
+    def test_only_pp5_multiple_packs_the_experts_scales(self):
+        """concurrency=multiple of PP5 gives a serve --expert_scale_bits=4 (v0.0.18): two sessions more at 1M, a stream
+        alone a little slower. No other value, split or generate, which runs one session, takes it. A recipe set adds
+        no placement, no session count and no knob its recipe holds."""
         given = 0
         for row in GENERATOR.make_choices(GENERATOR.validate_registry(registry())):
-            words = '\n'.join(row[field] for field in ('settings', 'generate_settings', 'serve_settings')).splitlines()
-            has = any(word.startswith('--prefill_lead_chunks=') for word in words)
-            is_ttft = row['values'][3] == 'ttft' and row['values'][1] != 'exact'
-            wanted = row['split'] == 'pp5' and is_ttft and not row['hold']
-            self.assertEqual(has, wanted, (row['split'], row['values']))
-            given += has
-        self.assertEqual(given, 24)
+            has = [any(word.startswith('--expert_scale_bits=') for word in row[field].splitlines())
+                   for field in ('serve_settings', 'settings', 'generate_settings')]
+            wanted = row['split'] == 'pp5' and row['values'][2] == 'multiple' and not row['hold']
+            self.assertEqual(has, [wanted, False, False], (row['split'], row['values']))
+            given += wanted
+        self.assertEqual(given, 32)
+        for argument, reason in (('--placement=pp5', 'adds no placement'), ('--rows=8', 'no knob its recipe holds'),
+                                 ('--prefix_reuse=0', 'no knob its recipe holds'),
+                                 ('--context_tokens=65536', 'pins no context or session count')):
+            data = registry()
+            data['splits']['pp5']['sets']['concurrency']['multiple']['serve_adds'] = [argument]
+            with self.assertRaisesRegex(ValueError, reason):
+                GENERATOR.validate_registry(data)
 
     def test_original_rows_compose_the_base_and_the_sets(self):
         """Stage 3: each Original row is its sets in axis order (category, concurrency, focus), then the split's base
@@ -231,10 +261,11 @@ class AxisNumericalContractTest(unittest.TestCase):
                                  {*self.PP5_DRAFT, '--pipeline_order', '--pipeline_arrival'} - given -
                                  {'--draft_session_acceptance'})
                 self.assertEqual(settings, code + fast + recipe + decode + rest)
-                # the recipe's serve additions, then the base's serve setting it does not give (prompt chunks)
+                # the recipe's serve additions and the set's own (the packed scales, v0.0.18), then the base's serve
+                # settings it does not give (prompt chunks)
                 self.assertEqual(row['serve_settings'].splitlines(),
                                  self.recipe('original_pp_depth8', 'serve_settings', yielded) +
-                                 self.focus_serve('pp5', focus) + self.base('pp5')['serve_settings'])
+                                 ['--expert_scale_bits=4'] + self.focus_serve('pp5', focus) + self.base('pp5')['serve_settings'])
                 continue
             middle = ['--rows=8'] if (row['split'], concurrency) == ('pp5', 'single') else []
             given = {GENERATOR.option_key(word) for word in code + middle + decode}
@@ -279,7 +310,8 @@ class AxisNumericalContractTest(unittest.TestCase):
                 self.assertFalse(any(word.startswith('--draft_session_acceptance=') for word in pp5))
                 self.assertFalse(any(word.startswith('--pipeline_steps=') for word in pp5))
                 self.assertEqual(rows['pp5', values]['serve_settings'],
-                                 '--prefill_prompt_chunks=1\n--decode_lane=2\n--prefix_reuse_tokens=0')
+                                 '--decode_lane_hold=100\n--prefill_prompt_chunks=1\n--decode_lane=2\n'
+                                 '--prefix_reuse_tokens=0')
                 tp = rows['tp4_pro', values]['settings'].splitlines()
                 self.assertTrue({'--rows=6', '--draft_policy=1', '--pipeline_steps=2', '--draft_positions=5'} <= set(tp))
                 self.assertEqual(rows['tp4_pro', values]['serve_settings'], '')
@@ -623,7 +655,7 @@ class AxisNumericalContractTest(unittest.TestCase):
         # PP5's focus=decode gives the L4 layout too (v0.0.9), so only category=code's line is draft knobs alone
         self.assertEqual(row['sources'].splitlines()[:2],
                          ['category=code: --draft_block --draft_positions ' + GENERATOR.INACTIVE_DRAFT_NOTE,
-                          'focus=decode: --layout'])
+                          'focus=decode: --layout --decode_lane_hold'])
         self.assertNotIn(('pp5', ('code', 'balanced', 'multiple', 'decode')), inactive)
         self.assertNotIn(('tp4_pro', ('code', 'balanced', 'balanced', 'decode')), inactive)
 
@@ -978,6 +1010,59 @@ class AxisNumericalContractTest(unittest.TestCase):
         arm = baseline['route_arms']['lead_chunks3_r5']
         self.assertTrue(arm['outputs_identical'])
         self.assertEqual(arm['knobs'], ['--prefill_lead_chunks=3'])
+        for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+            self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
+
+    def test_every_packed_scales_row_names_its_basis(self):
+        """v0.0.18's concurrency=multiple on PP5 (--expert_scale_bits=4 on serve) re-recorded the envelope: each row it
+        changed is a non-held PP5 multiple row, keeps its former values under v018_scales_previous and names
+        scale_bits4_multiple (the all-balanced multiple row's start, measured with identical outputs) or unmeasured."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        changed = [row for row in baseline['rows'] if 'v018_scales_previous' in row]
+        self.assertEqual(sum('v018_scales_basis' in row for row in baseline['rows']), len(changed))
+        self.assertEqual(len(changed), 32)
+        for row in changed:
+            self.assertEqual((row['split'], row['values'][2], row['held']), ('pp5', 'multiple', False))
+            self.assertNotEqual(row['v018_scales_previous']['route_sha256'], row['route_sha256'])
+            self.assertEqual(row['v018_scales_basis'], 'scale_bits4_multiple' if row['values'][0] != 'code' and
+                             row['values'][1:] == ['balanced', 'multiple', 'balanced'] else 'unmeasured', row['values'])
+        arm = baseline['route_arms']['scale_bits4_multiple']
+        self.assertTrue(arm['outputs_identical'])
+        self.assertEqual(arm['knobs'], ['--expert_scale_bits=4'])
+
+    def test_every_decode_hold_row_names_its_basis(self):
+        """v0.0.18's focus=decode on PP5 (--decode_lane_hold=100 on serve) re-recorded the envelope: each row it changed
+        is a non-held PP5 decode row below the exact reference and keeps its former values under v018_hold_previous. All
+        are unmeasured: decode_hold100_r5 ran on the base's R5 layout, focus=decode's is L4."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        changed = [row for row in baseline['rows'] if 'v018_hold_previous' in row]
+        self.assertEqual(len(changed), 24)
+        for row in changed:
+            self.assertEqual((row['split'], row['values'][3], row['held'], row['v018_hold_basis']),
+                             ('pp5', 'decode', False, 'unmeasured'))
+            self.assertNotEqual(row['values'][1], 'exact')
+            self.assertNotEqual(row['v018_hold_previous']['route_sha256'], row['route_sha256'])
+        arm = baseline['route_arms']['decode_hold100_r5']
+        self.assertTrue(arm['outputs_identical'])
+        self.assertEqual(arm['knobs'], ['--decode_lane_hold=100'])
+        for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
+            self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
+
+    def test_every_mixed_chunks_row_names_its_basis(self):
+        """v0.0.18's focus=prefill on PP5 (--prefill_mixed_chunks=0 on serve: the base's default is 1) re-recorded the
+        envelope: each row it changed is a non-held PP5 prefill row below the exact reference and keeps its former
+        values under v018_mixed_previous. All are unmeasured: mixed_chunks_r5 ran on the base's R5 layout."""
+        baseline = json.loads(ROUTE_BASELINE.read_text())
+        changed = [row for row in baseline['rows'] if 'v018_mixed_previous' in row]
+        self.assertEqual(len(changed), 24)
+        for row in changed:
+            self.assertEqual((row['split'], row['values'][3], row['held'], row['v018_mixed_basis']),
+                             ('pp5', 'prefill', False, 'unmeasured'))
+            self.assertNotEqual(row['values'][1], 'exact')
+            self.assertNotEqual(row['v018_mixed_previous']['route_sha256'], row['route_sha256'])
+        arm = baseline['route_arms']['mixed_chunks_r5']
+        self.assertTrue(arm['outputs_identical'])
+        self.assertEqual(arm['knobs'], ['--prefill_mixed_chunks=1'])
         for field in ('evidence_sha256', 'control_binary_sha256', 'candidate_binary_sha256'):
             self.assertRegex(arm[field], r'^[0-9a-f]{64}$')
 

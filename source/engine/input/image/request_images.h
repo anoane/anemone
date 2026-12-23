@@ -16,6 +16,7 @@
 #ifndef REQUEST_IMAGES_H
 #define REQUEST_IMAGES_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -62,6 +63,8 @@ struct chat_image_input {
 	struct image_plan plan;
 	uint32_t token_begin;
 	bool low_detail;
+	uint8_t digest
+		[CHAT_IMAGE_IDENTITY_BYTES]; /* of bytes (chat_images_process) */
 	/* of the images up to this one (chat_images_identity) */
 	uint8_t identity[CHAT_IMAGE_IDENTITY_BYTES];
 };
@@ -81,26 +84,31 @@ MUST_CHECK uint32_t chat_image_source_decode(const char *url, size_t url_bytes,
 					     size_t decoded_capacity,
 					     size_t *byte_count_out,
 					     struct image_refusal *refusal_out);
-/* Load owns the original bytes. Process adds patches, refusing a request whose originals and patches together pass
- * IMAGE_MAX_REQUEST_BYTES before allocating the patches that would. most_tokens is the server's most of one image
- * (0: the model's). Both run on an image worker, never on the server's polling thread. Always destroy after a
+/* Load owns the original bytes. Process adds patches and the originals' digests, refusing a request whose originals
+ * and patches together pass IMAGE_MAX_REQUEST_BYTES before allocating the patches that would, and one whose headers
+ * together declare more than IMAGE_MAX_REQUEST_PIXELS before decoding any. most_tokens is the server's most of one
+ * image (0: the model's). Both run on an image worker, never on the server's polling thread. Always destroy after a
  * successful load. A load takes images one after another and stops at the first whose original brings the request's
  * past IMAGE_MAX_REQUEST_BYTES, so it never holds more than that and one image. load_through: through a fetch that
- * is not image_fetch (a test's). */
+ * is not image_fetch (a test's). Both look at is_cancelled (NULL: never) before each image and end with an internal
+ * refusal once it is set: another thread sets it when nobody waits for the images any more. */
 MUST_CHECK uint32_t chat_images_load(const char *messages_json,
 				     size_t messages_byte_count,
 				     const struct chat_image_source *sources,
 				     uint32_t source_count, bool allow_private,
+				     const atomic_bool *is_cancelled,
 				     struct chat_images *images_out,
 				     struct image_refusal *refusal_out);
 MUST_CHECK uint32_t chat_images_load_through(
 	image_fetch_function fetch, const char *messages_json,
 	size_t messages_byte_count, const struct chat_image_source *sources,
 	uint32_t source_count, bool allow_private,
-	struct chat_images *images_out, struct image_refusal *refusal_out);
+	const atomic_bool *is_cancelled, struct chat_images *images_out,
+	struct image_refusal *refusal_out);
 MUST_CHECK uint32_t chat_images_process(struct chat_images *images,
 					const struct image_processor *processor,
 					uint32_t most_tokens,
+					const atomic_bool *is_cancelled,
 					struct image_refusal *refusal_out);
 MUST_CHECK uint32_t chat_images_prepare(
 	const char *messages_json, size_t messages_byte_count,
@@ -113,12 +121,12 @@ MUST_CHECK result_status chat_images_expand(struct chat_images *images,
 					    uint32_t *tokens,
 					    uint32_t token_capacity,
 					    uint32_t *token_count);
-/* The identity of a prompt's images, and in each image's own field that of the images up to it: SHA-256 over the
- * encoder revision domain, the math identity, and each image's token offset, planned width and height, limits and
- * length-delimited original bytes, in order. So an image's digest holds everything before it, and a changed early image
- * changes every later one. Scalars are uint64 little-endian. math_identity binds the encoder's selected arithmetic
- * class/mode. With no images the identity is all zero for every math identity, as a text-only prompt's or session's
- * always was. */
+/* The identity of prepared images in a prompt, and in each image's own field that of the images up to it: SHA-256
+ * over the encoder revision domain, the math identity, and each image's token offset, planned width and height,
+ * limits and digest, in order. So an image's identity holds everything before it, and a changed early image changes
+ * every later one. The originals are not read: this runs on the polling thread. Scalars are uint64 little-endian.
+ * math_identity binds the encoder's selected arithmetic class/mode. With no images the identity is all zero for
+ * every math identity, as a text-only prompt's or session's always was. */
 MUST_CHECK result_status
 chat_images_identity(struct chat_images *images, uint64_t math_identity,
 		     uint8_t identity_out[CHAT_IMAGE_IDENTITY_BYTES]);

@@ -54,6 +54,7 @@ struct ds41f_tp2_model_description {
 	bool elastic_sessions; /* model_tensor.h's: arenas checked without their growing session ranges */
 	/* --step_graphs=1, an elastic fit or TP4_FITQ's static one: thin step graphs kept (ds41f_tp_reserved_bytes) */
 	bool thin_graphs;
+	bool second_thin; /* the kept thin step graphs hold --rows' second THIN program too */
 	enum exl3_product_order_code
 		exl3_product_order; /* cold QUAD_ALL only; zero preserves four-part order */
 	bool head_shards; /* default off, QUAD_ALL only: the target head and sampler cut by outputs over the ranks */
@@ -139,6 +140,7 @@ struct ds41f_tp2_model_description {
 	bool bf16_slab_rings; /* default off, BF16 recipe chunked steps: the attention summed a slab at a time (ring) */
 	uint32_t wide_exchange; /* BF16 recipe chunked steps: a piece's ordered push by many CTAs,
 				   V41_DATA_TP_EXCHANGE_* (ds41f_tp_stage.h; the same bits) */
+	uint32_t exchange_priority; /* --tp_exchange_priority (ds41f_tp_stage.h) */
 	uint32_t split_overlap; /* default 0, BF16 recipe chunked steps: layers in two halves, sums beside work
 				   (ds41f_tp_stage.h) */
 	uint32_t split_least_rows; /* split_overlap: chunks of fewer rows whole (ds41f_tp_stage.h) */
@@ -163,7 +165,7 @@ struct ds41f_tp2_model_description {
 			(ds41f_tp_vision.h) */
 	bool image_graphs; /* with images and --step_graphs=1: a static fit keeps the thin step graphs too */
 	bool decode_lane; /* --decode_lane: every stage with a decode lane's areas (ds41f_tp_stage.h) */
-	bool index_share; /* --tp_index_share (ds41f_tp_stage.h) */
+	uint32_t index_share; /* --tp_index_share (ds41f_tp_stage.h) */
 	uint32_t image_card;
 	uint32_t tensor_layout; /* ds41f_tp_program.h; zero retains the initial two pairs */
 };

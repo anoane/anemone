@@ -804,11 +804,21 @@ static void check_sampler_peer_words(const struct ds41f_tp2_model *model,
 }
 
 /* head_shards (ds41f_tp_stage.h): ranks 1-3 load the norm and a head copy; a thin program ends with each
- * rank's final, head cut (dense_stream's kernel with head_stream) and sampler shard; wide/full programs take none. */
+ * rank's final, head cut (dense_stream's kernel with head_stream) and sampler shard; wide/full programs take none.
+ * --sampler_top_k_single 1 with drafts, else 2 (its default): the lists the samplers take, with head_stream alone
+ * DIAG_SAMPLER_NUCLEUS's counts behind them. */
 static void check_head_shards(const struct pack_record *pack, uint32_t capacity,
 			      bool stream, bool exact, bool drafts)
 {
 	const uint32_t shard = DS41F_VOCABULARY_VALUE / TP_GROUP_MOST_RANKS;
+	const bool counted = stream && !drafts;
+	const uint32_t lists = SAMPLER_SHARD_LISTS_TOP_K |
+			       (drafts ? 0u : SAMPLER_SHARD_LISTS_NUCLEUS) |
+			       (counted ? SAMPLER_SHARD_LISTS_COUNTED : 0u);
+	ds41f_sampler_top_k_single = drafts ? 1u : DS41F_SAMPLER_NUCLEUS_LISTS;
+	expect((counted ? setenv("DIAG_SAMPLER_NUCLEUS", "1", 1) :
+			  unsetenv("DIAG_SAMPLER_NUCLEUS")) == 0,
+	       "head shards: the counts' name in the environment");
 	struct ds41f_tp2_model_description description = {
 		.limits = { DS41F_CONTEXT_WITHOUT_CANDIDATES,
 			    capacity,
@@ -900,6 +910,16 @@ static void check_head_shards(const struct pack_record *pack, uint32_t capacity,
 						       .byte_count ==
 					       (uint64_t)SAMPLER_SHARD_ENTRY_BYTES,
 			       "ranks 1-3 hold their own norm, head copy and sampler areas");
+		for (uint32_t card = 0; card < EXL3_CARDS; card++) {
+			const struct linear_range area =
+				model->stages[card]->sampler_top_k;
+			expect(area.byte_count ==
+				       (uint64_t)SAMPLER_SHARD_TOP_K_BYTES +
+					       (counted ?
+							SAMPLER_SHARD_COUNTS_BYTES :
+							0u),
+			       "every rank holds the samplers' lists, their counts where asked");
+		}
 		expect(head_jobs == EXL3_CARDS, "one head job a rank");
 		uint32_t embed_jobs = 0;
 		const uint32_t embed_tensor = pack_find_tensor(
@@ -1087,6 +1107,16 @@ static void check_head_shards(const struct pack_record *pack, uint32_t capacity,
 								       .byte_offset,
 					       "a rank's sampler shard names its tokens, its exchange areas and its "
 					       "settings copy");
+					expect(arguments.top_k_single ==
+							       lists &&
+						       arguments.top_k_offset ==
+							       model->stages[card]
+								       ->sampler_top_k
+								       .byte_offset &&
+						       arguments.top_p_off ==
+							       (arguments.call !=
+								0),
+					       "a sampler shard takes the option's lists, a draft's no nucleus");
 				}
 				const bool thin = kinds[kind] == PROGRAM_THIN;
 				if (thin && card + 1u == EXL3_CARDS) {
@@ -1190,6 +1220,8 @@ static void check_head_shards(const struct pack_record *pack, uint32_t capacity,
 		if (cards[card] != NULL)
 			test_host_memory_backend.card_close(cards[card], EXL3_WAIT_NS);
 	}
+	ds41f_sampler_top_k_single = DS41F_SAMPLER_NUCLEUS_LISTS;
+	(void)unsetenv("DIAG_SAMPLER_NUCLEUS");
 }
 
 /* batch: BATCH programs of 12 to 64 rows (model_program.h): FULL's layers and draft context, then each sampling card's
@@ -1801,6 +1833,26 @@ static void check_exact_dense(const struct pack_record *pack, uint32_t capacity)
 	}
 }
 
+/* The launches of a program that take a class-80 card's ordered tiles (--expert_tile_rows), over its cards */
+static uint32_t ordered_tile_launches(const struct execution_program *program)
+{
+	static const char prefix[] = "expert_ordered_wide_";
+	uint32_t count = 0;
+	for (uint32_t card = 0; card < program->card_count; card++)
+		for (uint32_t index = 0;
+		     index < program->cards[card].launch_count; index++) {
+			struct test_host_memory_backend_kernel kernel;
+			if (test_host_memory_backend_kernel_of(
+				    card,
+				    program->cards[card].launches[index].kernel,
+				    &kernel) &&
+			    strncmp(kernel.function_name, prefix,
+				    sizeof(prefix) - 1u) == 0)
+				count++;
+		}
+	return count;
+}
+
 /* draft_layers (ds41f_tp_stage.h): the BF16 recipe's draft tensor-parallel. Every rank loads its cut of the draft
  * stages and its draft globals; a thin program's draft tail holds a segment on every card (the result card's first);
  * a BATCH program's (batch_draft_rows, batch_wide_head) every card's batched draft. */
@@ -1854,6 +1906,10 @@ static void check_draft_layers(const struct pack_record *pack,
 			       STATUS_OK &&
 		       model != NULL,
 	       "draft layers: four-card metadata prepares");
+	for (uint32_t card = 0; model != NULL && card < EXL3_CARDS; card++)
+		expect(model->views[card]->expert_tile_rows ==
+			       ds41f_expert_tile_rows,
+		       "each rank's plan has the option's row limit of the ordered tiles");
 	for (uint32_t card = 1; model != NULL && card < EXL3_CARDS; card++)
 		expect(model->views[card]->draft_globals[DS41F_TENSOR_DRAFT_NORM]
 					       .card == card &&
@@ -1907,6 +1963,9 @@ static void check_draft_layers(const struct pack_record *pack,
 		       "draft layers: every kind prepares");
 		if (program == NULL)
 			continue;
+		expect(rows < ds41f_expert_tile_rows &&
+			       ordered_tile_launches(program) == 0,
+		       "a program below --expert_tile_rows rows, a BATCH decode step's too, takes no ordered tiles");
 		uint32_t tail_cards = 0, branches_seen = 0;
 		for (uint32_t segment = program->draft_segment_first; segment < program->segment_count; segment++)
 			tail_cards |= 1u << program->segments[segment].card;

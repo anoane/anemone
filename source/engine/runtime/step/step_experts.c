@@ -23,7 +23,7 @@
 		 status : \
 		 (call)) /* the next call while every one before passed */
 #define SLOT_PASSES 2u /* the slots that hold their expert; then the others' */
-#define TAG_BYTES LINEAR_OFFSET_ALIGNMENT_BYTES
+#define TAG_BYTES EXPERT_TAG_BYTES
 
 /* The slot of the card's slot_count slots that holds this host expert, or slot_count. */
 static uint32_t slot_holding(const uint64_t *slots, uint32_t slot_count,

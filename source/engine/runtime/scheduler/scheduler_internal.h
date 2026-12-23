@@ -146,13 +146,14 @@ struct inference_engine {
 		struct step_move *move;
 		struct session_transfer *transfer;
 		uint64_t began_ns;
-		bool is_behind; /* the turn is the others': until a step lands or an image's quantum ends */
+		bool is_behind; /* the turn is the others': until a step lands or an image's turn ends */
 	} file_move;
 	int event_descriptor;
 	bool is_batch; /* explicit BATCH driver: one eager flight, up to64 causal rows */
 	pthread_mutex_t lock; /* guards everything below */
 	uint64_t metrics_steps, metrics_prefill, metrics_generated;
 	pthread_cond_t wake; /* the stepping thread waits on it */
+	uint64_t wakes; /* the calls of engine_woken: it sleeps only while none came since its turn began */
 	struct queued_command *commands;
 	struct slot *slots;
 	/* [session slot], sized at create like slots */
@@ -178,6 +179,7 @@ struct inference_engine {
 		command_count; /* a ring of session_slot_count commands */
 	uint32_t event_first, event_count;
 	uint32_t next_slot;
+	uint32_t next_image_slot; /* image queues: behind the slot whose image was queued last */
 	uint32_t head_chunks_in_row; /* prefill_decode_every: the prompt head's chunk steps since a decoding step */
 	uint32_t prefill_chunk_limit; /* current flight's exact whole-granule cap; zero: the original plan */
 	/* Sliced prefill: extra turns and chunk visits leave the next due decode turn alone. */
@@ -273,6 +275,17 @@ void engine_driver_failed(struct inference_engine *engine,
 void engine_failure_note(struct inference_engine *engine, result_status status);
 void engine_flight_landed(struct inference_engine *engine,
 			  struct flight_queue *queue);
+/* Something that the stepping thread looks at has changed, the lock held: it wakes, or, amid a turn that gave up the
+ * lock after its look, takes another turn before it sleeps. Whoever signals wake does it here. */
+static inline void engine_woken(struct inference_engine *engine)
+{
+	engine->wakes++;
+	(void)pthread_cond_signal(&engine->wake);
+}
+#if CHECKING_HOOKS_ENABLED
+/* A test's: the stepping thread calls it with the lock open between its looks and its sleep; NULL: nobody's */
+extern void (*engine_sleep_seam)(struct inference_engine *engine);
+#endif
 /* Whether a step is in flight on either queue, and with one: the oldest of the two queues that ends first lands. */
 static inline bool engine_has_flights(const struct inference_engine *engine)
 {
@@ -283,8 +296,9 @@ void engine_next_landed(struct inference_engine *engine);
 void engine_steps_draining(struct inference_engine *engine);
 /* scheduler_flights.c's: the elastic pool gives back what the slots engine_session_drop took back held, and those of
  * the commands that wait past what they keep, while no step of theirs is in flight (a command's first step, a session
- * command); OK without a pool. filled_slot's load or fork begins now: it trims its slot itself, to what it puts there,
- * and takes nothing back that it needs (STEP_NO_SESSION: none). */
+ * command); OK without a pool; the engine's failure once it failed, the cards left alone. filled_slot's load or fork
+ * begins now: it trims its slot itself, to what it puts there, and takes nothing back that it needs (STEP_NO_SESSION:
+ * none). */
 MUST_CHECK result_status engine_pool_drops_given_back(
 	struct inference_engine *engine, uint32_t filled_slot);
 /* scheduler_requests.c's, the lock held: whether session_slot reaching token_count tokens fits each card beside every
@@ -340,6 +354,12 @@ void engine_constraint_set_back(struct command_cursor *cursor,
  * there when it lands: a row run again, or one that draws the answer's first token. */
 bool engine_constraint_waits(const struct command_cursor *cursor,
 			     uint32_t position);
+/* row_logits_on_flag: the STEP_ROW_WHOLE of the command's row at position: where it waits (above), on every row behind
+ * the first token drawn again (an answer that strays once may again) and, with runs_once (no row runs again there), on
+ * every row of the answer */
+uint32_t engine_constraint_flag(const struct inference_engine *engine,
+				const struct command_cursor *cursor,
+				uint32_t position, bool runs_once);
 /* scheduler_sessions.c's: a session command once no step is in flight, the oldest flight landing first. */
 void engine_session_advanced(struct inference_engine *engine,
 			     struct command_cursor *cursor);

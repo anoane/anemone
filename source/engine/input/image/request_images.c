@@ -9,6 +9,7 @@
 
 #include "common/hooks.h"
 #include "common/json.h"
+#include "common/sha256.h"
 
 #define JSON_QUOTES 2u
 #define BASE64_GROUP_BYTES 4u
@@ -23,6 +24,15 @@
 #define IMAGE_FAILED 2u
 #define IMAGE_MEMORY_REFUSAL \
 	"a request's images exceed 2 GiB of host memory, originals and patches (IMAGE_MAX_REQUEST_BYTES)"
+
+#define IMAGE_PIXELS_REFUSAL \
+	"a request's images exceed 1,073,741,824 pixels together (IMAGE_MAX_REQUEST_PIXELS)"
+
+static bool cancelled(const atomic_bool *is_cancelled)
+{
+	return is_cancelled != NULL &&
+	       atomic_load_explicit(is_cancelled, memory_order_relaxed);
+}
 
 static uint32_t image_internal_failure(struct image_refusal *refusal)
 {
@@ -242,13 +252,14 @@ size_t chat_images_bytes(const struct chat_images *images)
 uint32_t chat_images_load(const char *messages_json, size_t messages_byte_count,
 			  const struct chat_image_source *sources,
 			  uint32_t source_count, bool allow_private,
+			  const atomic_bool *is_cancelled,
 			  struct chat_images *images_out,
 			  struct image_refusal *refusal_out)
 {
 	return chat_images_load_through(image_fetch, messages_json,
 					messages_byte_count, sources,
-					source_count, allow_private, images_out,
-					refusal_out);
+					source_count, allow_private,
+					is_cancelled, images_out, refusal_out);
 }
 
 uint32_t chat_images_load_through(image_fetch_function fetch,
@@ -256,6 +267,7 @@ uint32_t chat_images_load_through(image_fetch_function fetch,
 				  size_t messages_byte_count,
 				  const struct chat_image_source *sources,
 				  uint32_t source_count, bool allow_private,
+				  const atomic_bool *is_cancelled,
 				  struct chat_images *images_out,
 				  struct image_refusal *refusal_out)
 {
@@ -300,6 +312,10 @@ uint32_t chat_images_load_through(image_fetch_function fetch,
 	}
 	size_t held = 0;
 	for (uint32_t index = 0; index < source_count && result == 0; index++) {
+		if (cancelled(is_cancelled)) {
+			result = IMAGE_FAILED;
+			break;
+		}
 		struct chat_image_input *const input = &images.images[index];
 		images.count++;
 		input->low_detail = sources[index].low_detail;
@@ -359,6 +375,7 @@ uint32_t chat_images_load_through(image_fetch_function fetch,
 uint32_t chat_images_process(struct chat_images *images,
 			     const struct image_processor *processor,
 			     uint32_t most_tokens,
+			     const atomic_bool *is_cancelled,
 			     struct image_refusal *refusal_out)
 {
 	if (!images || !refusal_out || images->count > IMAGE_MAX_IMAGES)
@@ -366,13 +383,38 @@ uint32_t chat_images_process(struct chat_images *images,
 	uint32_t result = 0;
 	/* The request's host memory: its originals, then each image's patches as its plan names them */
 	size_t held = 0;
-	for (uint32_t index = 0; index < images->count; index++)
-		held += images->images[index].byte_count;
+	uint64_t pixels = 0;
+	for (uint32_t index = 0; index < images->count; index++) {
+		const struct chat_image_input *const input =
+			&images->images[index];
+		held += input->byte_count;
+		/* An image past its own limits ends the sum, which so stays far below its type's range */
+		if (image_oversized(input->bytes, input->byte_count))
+			return image_refuse(
+				refusal_out, CHAT_IMAGE_PIXELS_LIMIT,
+				image_decode_error(input->bytes,
+						   input->byte_count,
+						   STATUS_INVALID_ARGUMENT));
+		pixels +=
+			image_declared_pixels(input->bytes, input->byte_count);
+		if (pixels > IMAGE_MAX_REQUEST_PIXELS)
+			return image_refuse(refusal_out,
+					    CHAT_IMAGE_PIXELS_LIMIT,
+					    IMAGE_PIXELS_REFUSAL);
+	}
 	if (held > IMAGE_MAX_REQUEST_BYTES)
 		return image_refuse(refusal_out, CHAT_IMAGE_MEMORY_LIMIT,
 				    IMAGE_MEMORY_REFUSAL);
+	/* From here on the pixels that were decoded, whatever the headers declared. No file reaches the refusal behind
+	 * the decode today: every format states its size in a header the sum above reads, and the decoders hold to it.
+	 * It stays for one that would not. */
+	pixels = 0;
 	for (uint32_t index = 0; index < images->count && result == 0;
 	     index++) {
+		if (cancelled(is_cancelled)) {
+			result = IMAGE_FAILED;
+			break;
+		}
 		struct chat_image_input *const input = &images->images[index];
 		if (input->patches)
 			return image_internal_failure(refusal_out);
@@ -380,6 +422,14 @@ uint32_t chat_images_process(struct chat_images *images,
 		result_status status =
 			image_decode(input->bytes, input->byte_count, &rgb);
 		const bool decoded = status == STATUS_OK;
+		pixels += (uint64_t)rgb.width * rgb.height;
+		if (pixels > IMAGE_MAX_REQUEST_PIXELS) {
+			image_rgb_destroy(&rgb);
+			result = image_refuse(refusal_out,
+					      CHAT_IMAGE_PIXELS_LIMIT,
+					      IMAGE_PIXELS_REFUSAL);
+			break;
+		}
 		if (decoded) {
 			const struct image_limits limits = {
 				input->low_detail ? IMAGE_LOW_DETAIL_SIDE : 0u,
@@ -400,6 +450,10 @@ uint32_t chat_images_process(struct chat_images *images,
 					      IMAGE_MEMORY_REFUSAL);
 			break;
 		}
+		status = status == STATUS_OK ?
+				 sha256_of(input->bytes, input->byte_count,
+					   input->digest) :
+				 status;
 		held += status == STATUS_OK ? input->plan.patch_elements *
 						      sizeof(*input->patches) :
 					      0u;
@@ -458,10 +512,10 @@ uint32_t chat_images_prepare(const char *messages_json,
 	struct chat_images images = { 0 };
 	uint32_t result = chat_images_load(messages_json, messages_byte_count,
 					   sources, source_count, allow_private,
-					   &images, refusal_out);
+					   NULL, &images, refusal_out);
 	if (!result)
 		result = chat_images_process(&images, processor, most_tokens,
-					     refusal_out);
+					     NULL, refusal_out);
 	if (result)
 		chat_images_destroy(&images);
 	else
@@ -519,184 +573,20 @@ result_status chat_images_expand(struct chat_images *images,
 	return STATUS_OK;
 }
 
-#define SHA_WORD_BYTES 4u
-#define SHA_BLOCK_BYTES 64u
-#define SHA_STATE_WORDS 8u
-#define SHA_BLOCK_WORDS 16u
-#define SHA_ROUNDS 64u
-#define SHA_WORD_BITS 32u
-#define SHA_BYTE_BITS 8u
-#define SHA_LENGTH_BYTES 8u
-#define SHA_LENGTH_OFFSET 56u
-#define SHA_PAD_BYTE 0x80u
-#define SHA_BYTE_MASK 0xffu
-#define SHA_SMALL_FIRST_ROTATE 7u
-#define SHA_SMALL_SECOND_ROTATE 18u
-#define SHA_SMALL_SHIFT 3u
-#define SHA_SMALL_THIRD_ROTATE 17u
-#define SHA_SMALL_FOURTH_ROTATE 19u
-#define SHA_SMALL_SECOND_SHIFT 10u
-#define SHA_LARGE_FIRST_ROTATE 6u
-#define SHA_LARGE_SECOND_ROTATE 11u
-#define SHA_LARGE_THIRD_ROTATE 25u
-#define SHA_LARGE_FOURTH_ROTATE 2u
-#define SHA_LARGE_FIFTH_ROTATE 13u
-#define SHA_LARGE_SIXTH_ROTATE 22u
-#define SHA_SCHEDULE_FIRST_OFFSET 2u
-#define SHA_SCHEDULE_SECOND_OFFSET 7u
-#define SHA_SCHEDULE_THIRD_OFFSET 15u
-#define SHA_STATE_LAST 7u
-#define SHA_STATE_CHOOSE 4u
-#define SHA_STATE_CHOOSE_SECOND 5u
-#define SHA_STATE_CHOOSE_THIRD 6u
-#define SHA_STATE_MAJORITY_SECOND 2u
 /* Increment the encoder revision whenever image preprocessing or vision math can change cached LLM state.
  * Text-only identities return the unchanged all-zero key before hashing this revisioned domain. */
-#define IMAGE_IDENTITY_DOMAIN "anemone-image-prefix-v3"
+#define IMAGE_IDENTITY_DOMAIN "anemone-image-prefix-v4"
 
-static const uint32_t sha_round_constants[SHA_ROUNDS] = {
-	0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu,
-	0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u, 0xd807aa98u, 0x12835b01u,
-	0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u,
-	0xc19bf174u, 0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
-	0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau, 0x983e5152u,
-	0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u,
-	0x06ca6351u, 0x14292967u, 0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu,
-	0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-	0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u,
-	0xd6990624u, 0xf40e3585u, 0x106aa070u, 0x19a4c116u, 0x1e376c08u,
-	0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu,
-	0x682e6ff3u, 0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
-	0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
-};
-static const uint32_t sha_initial_state[SHA_STATE_WORDS] = {
-	0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-	0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
-};
-
-struct image_sha {
-	uint32_t state[SHA_STATE_WORDS];
-	uint8_t block[SHA_BLOCK_BYTES];
-	size_t used;
-	uint64_t byte_count;
-};
-
-static uint32_t sha_rotate(uint32_t word, uint32_t shift)
+/* The next value of an identity's chain, little-endian */
+MUST_CHECK static result_status integer_feed(struct sha256_stream *chain,
+					     uint64_t value)
 {
-	return (word >> shift) | (word << (SHA_WORD_BITS - shift));
-}
-
-static void sha_block(struct image_sha *hash)
-{
-	uint32_t schedule[SHA_ROUNDS] = { 0 }, state[SHA_STATE_WORDS] = { 0 };
-	for (uint32_t index = 0; index < SHA_BLOCK_WORDS; index++) {
-		for (uint32_t byte = 0; byte < SHA_WORD_BYTES; byte++) {
-			schedule[index] =
-				(schedule[index] << SHA_BYTE_BITS) |
-				hash->block[index * SHA_WORD_BYTES + byte];
-		}
+	uint8_t bytes[sizeof(value)] = { 0 };
+	for (uint32_t index = 0; index < sizeof(value); index++) {
+		bytes[index] = (uint8_t)(value & UINT8_MAX);
+		value >>= BYTE_BITS;
 	}
-	for (uint32_t index = SHA_BLOCK_WORDS; index < SHA_ROUNDS; index++) {
-		const uint32_t first =
-			schedule[index - SHA_SCHEDULE_THIRD_OFFSET];
-		const uint32_t second =
-			schedule[index - SHA_SCHEDULE_FIRST_OFFSET];
-		const uint32_t first_sigma =
-			sha_rotate(first, SHA_SMALL_FIRST_ROTATE) ^
-			sha_rotate(first, SHA_SMALL_SECOND_ROTATE) ^
-			(first >> SHA_SMALL_SHIFT);
-		const uint32_t second_sigma =
-			sha_rotate(second, SHA_SMALL_THIRD_ROTATE) ^
-			sha_rotate(second, SHA_SMALL_FOURTH_ROTATE) ^
-			(second >> SHA_SMALL_SECOND_SHIFT);
-		schedule[index] = schedule[index - SHA_BLOCK_WORDS] +
-				  first_sigma +
-				  schedule[index - SHA_SCHEDULE_SECOND_OFFSET] +
-				  second_sigma;
-	}
-	memcpy(state, hash->state, sizeof(state));
-	for (uint32_t round = 0; round < SHA_ROUNDS; round++) {
-		const uint32_t choose_word = state[SHA_STATE_CHOOSE];
-		const uint32_t choose =
-			(choose_word & state[SHA_STATE_CHOOSE_SECOND]) ^
-			(~choose_word & state[SHA_STATE_CHOOSE_THIRD]);
-		const uint32_t large_first =
-			sha_rotate(choose_word, SHA_LARGE_FIRST_ROTATE) ^
-			sha_rotate(choose_word, SHA_LARGE_SECOND_ROTATE) ^
-			sha_rotate(choose_word, SHA_LARGE_THIRD_ROTATE);
-		const uint32_t first = state[SHA_STATE_LAST] + large_first +
-				       choose + sha_round_constants[round] +
-				       schedule[round];
-		const uint32_t large_second =
-			sha_rotate(state[0], SHA_LARGE_FOURTH_ROTATE) ^
-			sha_rotate(state[0], SHA_LARGE_FIFTH_ROTATE) ^
-			sha_rotate(state[0], SHA_LARGE_SIXTH_ROTATE);
-		const uint32_t majority =
-			(state[0] & state[1]) ^
-			(state[0] & state[SHA_STATE_MAJORITY_SECOND]) ^
-			(state[1] & state[SHA_STATE_MAJORITY_SECOND]);
-		for (uint32_t index = SHA_STATE_LAST; index > 0; index--) {
-			state[index] = state[index - 1u];
-		}
-		state[SHA_STATE_CHOOSE] += first;
-		state[0] = first + large_second + majority;
-	}
-	for (uint32_t index = 0; index < SHA_STATE_WORDS; index++) {
-		hash->state[index] += state[index];
-	}
-	hash->used = 0;
-}
-
-static void sha_update(struct image_sha *hash, const uint8_t *bytes,
-		       size_t byte_count)
-{
-	hash->byte_count += byte_count;
-	while (byte_count > 0) {
-		const size_t available = SHA_BLOCK_BYTES - hash->used;
-		const size_t count = byte_count < available ? byte_count :
-							      available;
-		memcpy(hash->block + hash->used, bytes, count);
-		hash->used += count;
-		bytes += count;
-		byte_count -= count;
-		if (hash->used == SHA_BLOCK_BYTES) {
-			sha_block(hash);
-		}
-	}
-}
-
-static void sha_integer(struct image_sha *hash, uint64_t value)
-{
-	uint8_t bytes[SHA_LENGTH_BYTES] = { 0 };
-	for (uint32_t index = 0; index < SHA_LENGTH_BYTES; index++) {
-		bytes[index] = (uint8_t)(value & SHA_BYTE_MASK);
-		value >>= SHA_BYTE_BITS;
-	}
-	sha_update(hash, bytes, sizeof(bytes));
-}
-
-static void sha_digest(struct image_sha hash,
-		       uint8_t digest_out[CHAT_IMAGE_IDENTITY_BYTES])
-{
-	const uint64_t bit_count = hash.byte_count * SHA_BYTE_BITS;
-	hash.block[hash.used++] = SHA_PAD_BYTE;
-	if (hash.used > SHA_LENGTH_OFFSET) {
-		memset(hash.block + hash.used, 0, SHA_BLOCK_BYTES - hash.used);
-		sha_block(&hash);
-	}
-	memset(hash.block + hash.used, 0, SHA_LENGTH_OFFSET - hash.used);
-	for (uint32_t index = 0; index < SHA_LENGTH_BYTES; index++) {
-		hash.block[SHA_BLOCK_BYTES - 1u - index] =
-			(uint8_t)(bit_count >> (index * SHA_BYTE_BITS));
-	}
-	sha_block(&hash);
-	for (uint32_t index = 0; index < CHAT_IMAGE_IDENTITY_BYTES; index++) {
-		digest_out[index] =
-			(uint8_t)(hash.state[index / SHA_WORD_BYTES] >>
-				  ((SHA_WORD_BYTES - 1u -
-				    index % SHA_WORD_BYTES) *
-				   SHA_BYTE_BITS));
-	}
+	return sha256_feed(chain, bytes, sizeof(bytes));
 }
 
 result_status
@@ -707,33 +597,45 @@ chat_images_identity(struct chat_images *images, uint64_t math_identity,
 	    images->count > IMAGE_MAX_IMAGES) {
 		return STATUS_INVALID_ARGUMENT;
 	}
+	static const uint8_t none[CHAT_IMAGE_IDENTITY_BYTES] = { 0 };
 	for (uint32_t index = 0; index < images->count; index++) {
-		if (images->images[index].bytes == NULL ||
-		    images->images[index].byte_count == 0 ||
-		    images->images[index].byte_count >
-			    (size_t)IMAGE_MAX_BYTES) {
-			return STATUS_INVALID_ARGUMENT;
+		if (memcmp(images->images[index].digest, none, sizeof(none)) ==
+		    0) {
+			return STATUS_INVALID_ARGUMENT; /* not prepared */
 		}
 	}
 	memset(identity_out, 0, CHAT_IMAGE_IDENTITY_BYTES);
-	struct image_sha hash = { 0 };
-	memcpy(hash.state, sha_initial_state, sizeof(hash.state));
-	sha_update(&hash, (const uint8_t *)IMAGE_IDENTITY_DOMAIN,
-		   strlen(IMAGE_IDENTITY_DOMAIN));
-	sha_integer(&hash, math_identity);
-	for (uint32_t index = 0; index < images->count; index++) {
+	struct sha256_stream chain;
+	sha256_begin(&chain);
+	result_status status = sha256_feed(&chain, IMAGE_IDENTITY_DOMAIN,
+					   strlen(IMAGE_IDENTITY_DOMAIN));
+	status = status == STATUS_OK ? integer_feed(&chain, math_identity) :
+				       status;
+	for (uint32_t index = 0; index < images->count && status == STATUS_OK;
+	     index++) {
 		struct chat_image_input *const image = &images->images[index];
-		sha_integer(&hash, image->token_begin);
-		sha_integer(&hash, image->plan.width);
-		sha_integer(&hash, image->plan.height);
-		sha_integer(&hash, image->plan.limits.most_side);
-		sha_integer(&hash, image->plan.limits.most_tokens);
-		sha_integer(&hash, image->byte_count);
-		sha_update(&hash, image->bytes, image->byte_count);
-		sha_digest(hash, image->identity);
+		const uint64_t values[] = { image->token_begin,
+					    image->plan.width,
+					    image->plan.height,
+					    image->plan.limits.most_side,
+					    image->plan.limits.most_tokens };
+		for (uint32_t value = 0;
+		     value < sizeof(values) / sizeof(values[0]) &&
+		     status == STATUS_OK;
+		     value++) {
+			status = integer_feed(&chain, values[value]);
+		}
+		status = status == STATUS_OK ?
+				 sha256_feed(&chain, image->digest,
+					     sizeof(image->digest)) :
+				 status;
+		struct sha256_stream ended = chain;
+		status = status == STATUS_OK ?
+				 sha256_finish(&ended, image->identity) :
+				 status;
 		memcpy(identity_out, image->identity, sizeof(image->identity));
 	}
-	return STATUS_OK;
+	return status;
 }
 
 const uint8_t *chat_images_lineage(const struct chat_images *images,

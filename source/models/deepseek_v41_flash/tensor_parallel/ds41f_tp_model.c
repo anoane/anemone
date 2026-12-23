@@ -352,6 +352,8 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 			.tail_rows = model->description.tail_rows,
 			.tail_overlay = model->description.tail_overlay,
 			.compact_scratch = model->description.compact_scratch,
+			.exchange_priority =
+				model->description.exchange_priority,
 			.index_share = model->description.index_share,
 			.tail_sets = model->description.tail_sets,
 			.thin_tail = model->description.thin_tail,
@@ -387,7 +389,8 @@ MUST_CHECK static result_status stages_create(const struct pack_record *pack,
 				ds41f_tp_thin_graph_bytes(
 					model->description.limits.row_capacity,
 					model->description.limits
-						.context_token_limit) :
+						.context_token_limit,
+					model->description.second_thin) :
 				0u,
 			model->description.thin_graphs ?
 				DS41F_TP_STATIC_GRAPH_FLOOR_BYTES :

@@ -80,6 +80,8 @@
 #include "expert_tile_records.h"
 
 #define KERNEL_FILE_EXPERT_RELAXED "kernel_expert_relaxed"
+#define KERNEL_FILE_EXPERT_RELAXED_PACKED \
+	"kernel_expert_relaxed_packed" /* for scale codes in 4 bits */
 #define EXPERT_WIDE_MOST_TILES \
 	65535u /* CUDA grid Y; empty router entries are allowed */
 #define KERNEL_EXPERT_RELAXED_GATE_UP "expert_relaxed_gate_up"

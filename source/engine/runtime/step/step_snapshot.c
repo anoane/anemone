@@ -32,7 +32,8 @@
 #define LOAD_CALL_BYTES (1ull << 20u)
 _Static_assert(STEP_SESSION_PIECE_BYTES % LOAD_CALL_BYTES == 0,
 	       "a piece is whole calls");
-/* How long the threads of a move that ends early may take over the call they are in before it counts as hung */
+/* How long after a move's end a thread may still be on its way out before the move counts as hung, and how long the
+ * driver's end waits for them all. No end of a move waits: every step waits for the driver's thread. */
 #define END_NANOSECONDS 200000000ull
 
 /* Bytes of one identity, which its ranges first to last - 1 hold; the last piece has none (the move's end) */
@@ -45,8 +46,8 @@ struct piece {
 
 struct step_move {
 	struct step_move_request request;
-	struct step_move *next; /* of the driver's hung moves */
-	unsigned char *block;
+	struct step_move *next; /* of the driver's ended moves */
+	unsigned char *block; /* NULL: the driver has it back */
 	struct piece *pieces;
 	uint32_t count; /* pieces with bytes */
 	uint32_t copied; /* those between the block and the cards so far, whole parts */
@@ -57,7 +58,7 @@ struct step_move {
 	uint32_t offered, taken; /* the pieces below them */
 	uint32_t left[PARTS]; /* of those offered of each part of the block, how many are not through */
 	uint32_t running; /* threads that have not ended */
-	uint64_t moved_ns; /* the last progress: a call through, or pieces offered */
+	uint64_t moved_ns; /* the last progress: a call through, or pieces offered; then the move's end */
 	bool has_failed, is_ending;
 };
 
@@ -342,38 +343,51 @@ static uint32_t pieces_made(const struct step_driver *driver,
 	return count;
 }
 
-/* What a move no thread uses any more held. */
+/* The block no thread uses any more is the next move's, or freed if there is one. */
+static void block_given_back(struct step_driver *driver, struct step_move *move)
+{
+	if (driver->move_block == NULL)
+		driver->move_block = move->block;
+	else if (driver->failure == OK) /* else a card may still use it */
+		driver->backend->staging_free(move->block);
+	move->block = NULL;
+}
+
+/* An ended move whose threads are back. */
 static void move_freed(struct step_driver *driver, struct step_move *move)
 {
 	while (move->thread_count > 0)
 		(void)pthread_join(move->threads[--move->thread_count], NULL);
 	(void)pthread_cond_destroy(&move->changed);
 	(void)pthread_mutex_destroy(&move->lock);
-	if (driver->move_block == NULL)
-		driver->move_block = move->block;
-	else if (driver->failure == OK) /* else a card may still use it */
-		driver->backend->staging_free(move->block);
+	if (move->block != NULL)
+		block_given_back(driver, move);
 	context_given_back(move); /* a move that had no threads */
 	free(move->pieces);
 	free(move);
 }
 
-/* The hung moves whose threads are back are freed; how many are left. */
+/* The ended moves whose threads are back are freed. How many of the others hang: a thread is still in a call with the
+ * block, or has had its time to leave. */
 static uint32_t hung_moves(struct step_driver *driver)
 {
 	uint32_t count = 0;
-	struct step_move **place = &driver->hung_moves;
+	struct step_move **place = &driver->ended_moves;
 	while (*place != NULL) {
 		struct step_move *const move = *place;
 		(void)pthread_mutex_lock(&move->lock);
 		const bool is_back = move->running == 0;
+		const bool is_hung =
+			move->block != NULL ||
+			step_clock_ns() >=
+				time_after(move->moved_ns, END_NANOSECONDS);
 		(void)pthread_mutex_unlock(&move->lock);
 		if (is_back) {
 			*place = move->next;
 			move_freed(driver, move);
 		} else {
 			place = &move->next;
-			count++;
+			count += is_hung ? 1u : 0u;
 		}
 	}
 	return count;
@@ -381,36 +395,45 @@ static uint32_t hung_moves(struct step_driver *driver)
 
 void step_snapshot_end(struct step_driver *driver, struct step_move *move)
 {
-	const struct timespec deadline =
-		timespec_of(time_after(step_clock_ns(), END_NANOSECONDS));
+	uint32_t left = 0;
 	(void)pthread_mutex_lock(&move->lock);
 	move->has_failed = true; /* no call more */
-	move->is_ending = true;
+	move->is_ending = true; /* and no piece taken */
+	for (uint32_t part = 0; part < PARTS; part++)
+		left += move->left[part];
+	const bool is_in_call = left != move->offered - move->taken;
+	move->moved_ns = step_clock_ns();
 	(void)pthread_cond_broadcast(&move->changed);
-	while (move->running != 0 &&
-	       pthread_cond_timedwait(&move->changed, &move->lock, &deadline) !=
-		       ETIMEDOUT) {
-	}
-	const bool is_hung = move->running != 0;
 	(void)pthread_mutex_unlock(&move->lock);
-	if (is_hung) {
-		move->next = driver->hung_moves;
-		driver->hung_moves = move;
-	} else {
-		move_freed(driver, move);
-	}
+	if (!is_in_call)
+		block_given_back(driver, move);
+	move->next = driver->ended_moves;
+	driver->ended_moves = move;
+	(void)hung_moves(driver);
 }
 
 void step_snapshots_stop(struct step_driver *driver)
 {
-	if (hung_moves(driver) != 0)
+	const struct timespec deadline =
+		timespec_of(time_after(step_clock_ns(), END_NANOSECONDS));
+	for (struct step_move *move = driver->ended_moves; move != NULL;
+	     move = move->next) {
+		(void)pthread_mutex_lock(&move->lock);
+		while (move->running != 0 &&
+		       pthread_cond_timedwait(&move->changed, &move->lock,
+					      &deadline) != ETIMEDOUT) {
+		}
+		(void)pthread_mutex_unlock(&move->lock);
+	}
+	(void)hung_moves(driver);
+	if (driver->ended_moves != NULL)
 		LOG_WARNING_ENTRY(
 			"step: a session's file still does not answer: its threads and their memory stay");
-	for (struct step_move *move = driver->hung_moves; move != NULL;
+	for (struct step_move *move = driver->ended_moves; move != NULL;
 	     move = move->next)
 		for (uint32_t thread = 0; thread < move->thread_count; thread++)
 			(void)pthread_detach(move->threads[thread]);
-	driver->hung_moves = NULL;
+	driver->ended_moves = NULL;
 }
 
 /* The move's lock and condition; false: neither is made. */

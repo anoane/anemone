@@ -12,6 +12,20 @@
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 #define HEAD_BYTES ((uint64_t)DS41F_VOCABULARY_VALUE * DS41F_HIDDEN_ROW_BYTES)
 
+result_status ds41f_head_screen_class_check(uint32_t arithmetic_class)
+{
+	if (arithmetic_class == ARITHMETIC_CLASS_SM_80 ||
+	    arithmetic_class == ARITHMETIC_CLASS_SM_120 ||
+	    arithmetic_class == ARITHMETIC_CLASS_SM_120_NATIVE)
+		return STATUS_OK;
+	LOG_ERROR("the screened head (--head_screen=1): the rounding of class "
+		  "%" PRIu32
+		  "'s tensor cores is not bounded; classes 80 and 120 have a "
+		  "bound",
+		  arithmetic_class);
+	return STATUS_UNSUPPORTED;
+}
+
 result_status
 ds41f_head_screen_kernels_prepare(const struct backend_operations *backend,
 				  struct device_card *card,

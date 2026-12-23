@@ -111,3 +111,17 @@ bool engine_constraint_waits(const struct command_cursor *cursor,
 	       (constraint != NULL && !constraint->is_reasoning &&
 		position + 1u == command_end(&cursor->command));
 }
+
+uint32_t engine_constraint_flag(const struct inference_engine *engine,
+				const struct command_cursor *cursor,
+				uint32_t position, bool runs_once)
+{
+	const struct answer_constraint *const constraint =
+		cursor->command.constraint;
+	const bool is_kept = engine_constraint_waits(cursor, position) ||
+			     (constraint != NULL && !constraint->is_reasoning &&
+			      (runs_once || constraint->redraws != 0));
+	return engine->description.row_logits_on_flag && is_kept ?
+		       STEP_ROW_WHOLE :
+		       0u;
+}

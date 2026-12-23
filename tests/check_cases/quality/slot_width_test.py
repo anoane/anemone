@@ -74,14 +74,20 @@ KINDS = {
                                           # a marker_read state's phase field above its bytes read (ds41f_tool_calls.c)
                                           'MARKER_PHASE_SHIFT'),
 }
-# The decoders' field widths and table indices have local meanings. Keep generic names such as width and
-# type scoped to their translation units. The lexical matcher includes the closing ] of the cache array.
-IMAGE_SHIFTS = {
+# The image decoders' field widths and table indices and the experts' packed scale codes have local meanings. Keep generic
+# names such as width, type and form scoped to their files. The lexical matcher includes the closing ] of the cache array.
+FILE_SHIFTS = {
     'source/engine/input/image/image_bitmap.c': {'GIF_MAX_BITS', 'width', 'frame->initial_bits'},
     # Huffman code lengths, magnitude categories, end-of-band runs, successive-approximation bits, table bits
     'source/engine/input/image/image_jpeg.c': {'JPEG_FAST_BITS', 'size', 'run', 'shift', 'decoder->successive_low'},
     'source/engine/input/image/image_vp8.c': {'vp8_bits'},
     'source/engine/input/image/image_vp8l.c': {'CACHE_MAX_SHIFT', 'CACHE_MAX_SHIFT]', 'cache_bits', 'BYTE_BITS', 'type'},
+    # a form of packed scale codes (EXPERT_SCALE_*, 0 or 1: 1 << form lane groups share a word) and a code's bits
+    'source/engine/library/block_scaled_linear/expert_scales.c': {'form', 'code_bits'},
+    'source/engine/library/block_scaled_linear/kernel_expert_scales.cu': {'record->form', 'matrix.code_bits'},
+    'source/engine/library/kernel_mma_common.cuh': {'LINEAR_SCALE_FORM', 'LINEAR_SCALE_CODE_BITS'},
+    # an expert's matrix, a bit each (gate, up, down: below DS41F_EXPERT_MATRICES, 3), and a code's bits
+    'source/models/deepseek_v41_flash/plan/ds41f_packing.c': {'DS41F_EXPERT_MATRICES', 'place', 'EXPERT_SCALE_CODE_BITS'},
 }
 SESSION_SLOT = ('slot', 'session_slot', 'row->session_slot', 'owner')
 # The session-slot shifts allowed: BATCH round tables only (slot < STEP_BATCH_MAXIMUM_SESSIONS <= 32), by file.
@@ -104,7 +110,7 @@ for directory in ('source', ):
                 continue  # a constant, or the bit of a bitset word (index % its word's bits): any width
             if amount in SESSION_SLOT:
                 session_sites[(str(path), amount)] += 1
-            elif amount not in classified and amount not in IMAGE_SHIFTS.get(str(path), ()):
+            elif amount not in classified and amount not in FILE_SHIFTS.get(str(path), ()):
                 problems.append(f'{path}:{line}: shift by {amount} is not classified')
         for match in BIT_READ.finditer(clean):
             if match[1] in SESSION_SLOT:

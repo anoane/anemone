@@ -451,56 +451,50 @@ description_of(const struct product_case *product, uint32_t row_count)
 	return description;
 }
 
-/* New block widths retain old handles on partial preparation failure; each selected grid must cover every output.
- * A width that does not divide the matrix leaves it in its existing wide form. Device bytes are the card test's. */
+/* --dense_staged=S prepares the staged forms of 8 to S outputs a block, or leaves the handles as they were; a product
+ * takes the widest whose blocks its outputs fill: each grid covers every output. Device bytes are the card test's. */
 static void test_staged_widths(void)
 {
 	static const uint32_t widths[] = { 8, 16, 32, 64 };
-	static const char *const names[][DENSE_TYPE_COUNT] = {
-		{ "dense_linear_bfloat16_staged_8",
-		  "dense_linear_float32_staged_8" },
-		{ "dense_linear_bfloat16_staged_16",
-		  "dense_linear_float32_staged_16" },
-		{ "dense_linear_bfloat16_staged_32",
-		  "dense_linear_float32_staged_32" },
-		{ "dense_linear_bfloat16_staged_64",
-		  "dense_linear_float32_staged_64" }
-	};
+	static const char *const names[] = { "dense_linear_bfloat16_staged_8",
+					     "dense_linear_bfloat16_staged_16",
+					     "dense_linear_bfloat16_staged_32",
+					     "dense_linear_bfloat16_staged_64" };
+	static const uint32_t no_widths[] = { 4, 24, 128 };
 	static const struct backend_operations backend = {
 		.kernel_prepare = recording_kernel_prepare
 	};
 	struct device_card *card = NULL;
-	struct dense_linear_kernels kernels = made_up_kernels;
 	context_text = "staged block widths";
 	test_host_memory_backend_reset(1, CARD_MEMORY_BYTES);
 	expect(test_host_memory_backend.card_open(0, CARD_MEMORY_BYTES,
 						  &card) == STATUS_OK,
 	       "a card opens");
 	for (uint32_t index = 0; index < COUNT_OF(widths); index++) {
-		names_expected = names[index];
-		names_expected_count = DENSE_TYPE_COUNT;
-		for (uint32_t fail = 1; fail <= DENSE_TYPE_COUNT; fail++) {
-			const struct dense_linear_kernels before = kernels;
+		struct dense_linear_kernels kernels = made_up_kernels;
+		const struct dense_linear_kernels before = kernels;
+		names_expected = names;
+		names_expected_count = COUNT_OF(names);
+		for (uint32_t fail = 1; fail <= index + 1u; fail++) {
 			asked_count = 0;
 			failing_call_number = fail;
 			expect(dense_linear_staged_kernels_prepare(
-				       &backend, card, DS41F_MODULE_DENSE_LINEAR, widths[index],
+				       &backend, card,
+				       DS41F_MODULE_DENSE_LINEAR, widths[index],
 				       &kernels) == STATUS_DEVICE_ERROR &&
 				       asked_count == fail &&
 				       memcmp(&before, &kernels,
 					      sizeof(kernels)) == 0,
-			       "partial preparation leaves the previous width and handles intact");
+			       "a partial preparation leaves the handles as they were");
 		}
 		asked_count = failing_call_number = 0;
 		asked_as_expected = true;
 		expect(dense_linear_staged_kernels_prepare(
-			       &backend, card, DS41F_MODULE_DENSE_LINEAR, widths[index], &kernels) ==
-				       STATUS_OK &&
-			       asked_as_expected &&
-			       asked_count == DENSE_TYPE_COUNT &&
-			       kernels.staged_block_outputs == widths[index],
-		       "the named width prepares atomically");
-		static const uint32_t outputs[] = { 32, 64 };
+			       &backend, card, DS41F_MODULE_DENSE_LINEAR,
+			       widths[index], &kernels) == STATUS_OK &&
+			       asked_as_expected && asked_count == index + 1u,
+		       "the widths up to the named one are asked once, the narrowest first");
+		static const uint32_t outputs[] = { 8, 24, 32, 48, 64, 384 };
 		for (uint32_t output = 0; output < COUNT_OF(outputs);
 		     output++) {
 			const struct product_case product = {
@@ -512,33 +506,39 @@ static void test_staged_widths(void)
 			const struct dense_linear_description description =
 				description_of(&product,
 					       DENSE_STAGED_LEAST_ROWS);
-			const bool staged = outputs[output] % widths[index] ==
-					    0;
-			const uint32_t block =
-				staged ? widths[index] :
-					 kernels.wide_block_outputs[BFLOAT16];
+			uint32_t taken = 0;
+			for (uint32_t width = 1; width <= index; width++)
+				taken = outputs[output] % widths[width] == 0 ?
+						width :
+						taken;
 			struct kernel_launch launch;
 			expect(dense_linear_prepare(&description, ARENA_BYTES,
 						    &kernels,
 						    &launch) == STATUS_OK &&
-				       launch.grid[DIMENSION_X] ==
-					       outputs[output] / block &&
+				       launch.grid[DIMENSION_X] *
+						       widths[taken] ==
+					       outputs[output] &&
 				       launch.grid[DIMENSION_Y] ==
 					       DENSE_STAGED_LEAST_ROWS /
 						       LINEAR_MAXIMUM_ROWS &&
+				       launch.block[DIMENSION_X] ==
+					       DENSE_STAGED_THREADS_VALUE &&
 				       launch.kernel ==
-					       (staged ? kernels.staged_products
-								 [BFLOAT16] :
-							 kernels.wide_products
-								 [BFLOAT16]) &&
+					       kernels.staged_products[taken] &&
 				       launch.dynamic_shared_byte_count ==
-					       (staged ?
-							(size_t)(HIDDEN *
-								LINEAR_MAXIMUM_ROWS) *
-								sizeof(uint16_t) :
-							0u),
-			       "whole output coverage and shared rows match the selected width or wide fallback");
+					       (size_t)(HIDDEN *
+							LINEAR_MAXIMUM_ROWS) *
+						       sizeof(uint16_t),
+			       "the widest form whose blocks the outputs fill, its rows in shared memory");
 		}
+	}
+	for (uint32_t index = 0; index < COUNT_OF(no_widths); index++) {
+		struct dense_linear_kernels kernels = made_up_kernels;
+		expect(dense_linear_staged_kernels_prepare(
+			       &backend, card, DS41F_MODULE_DENSE_LINEAR,
+			       no_widths[index],
+			       &kernels) == STATUS_INVALID_ARGUMENT,
+		       "another count of outputs is refused");
 	}
 	test_host_memory_backend.card_close(card, 1);
 }

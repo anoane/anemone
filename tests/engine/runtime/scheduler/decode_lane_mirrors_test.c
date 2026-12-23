@@ -361,8 +361,9 @@ static void open_fixture(struct fixture *fixture, uint32_t most_beside)
 	if (most_beside != 0) {
 		struct step_driver *lane = NULL;
 		for (uint32_t card = 0; card < CARDS; card++) {
-			REQUIRE(test_host_memory_backend.lane_open(
+			REQUIRE(test_host_memory_backend.queue_open(
 					fixture->steps.cards[card],
+					BACKEND_QUEUE_LANE,
 					&fixture->lane.cards[card]) ==
 				STATUS_OK);
 			kernel = kernel_of(fixture->lane.cards[card]);

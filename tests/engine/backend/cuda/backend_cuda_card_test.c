@@ -1023,8 +1023,31 @@ static void test_driver_faults(uint32_t card_index)
 
 #endif
 
-/* A second queue of the card (lane_open): the card's own arena behind tickets of its own, so each side digests what the
- * other uploaded; on an elastic arena also what the card backs after its lane opened. A card has one, a lane none. */
+/* The elastic extent of one piece given back: not while an upload into it is on its way and the limit passes, which
+ * leaves it held and backed, then once the upload is over. */
+static void expect_drop(struct device_card *card, uint32_t piece_index,
+			uint64_t granule)
+{
+	const uint64_t offset = piece_index * PIECE_BYTE_COUNT,
+		       first = offset / granule,
+		       count = PIECE_BYTE_COUNT / granule;
+	upload_piece(card, piece_index, FIRST_TICKET + 1u);
+	expect_status(backend->arena_drop(card, first, count, 0),
+		      STATUS_TIMED_OUT, "a drop beside an unfinished upload");
+	expect(card_digest(card, offset, PIECE_BYTE_COUNT) ==
+		       piece_digests[piece_index],
+	       "the pages of a drop that timed out are the card's still");
+	expect_status(backend->arena_drop(card, first, count,
+					  WAIT_LIMIT_NANOSECONDS),
+		      STATUS_OK, "a drop once the card's work is over");
+	expect_status(backend->arena_drop(card, first, count,
+					  WAIT_LIMIT_NANOSECONDS),
+		      STATUS_INVALID_ARGUMENT, "a drop of what nothing holds");
+}
+
+/* A second queue of the card (queue_open): the card's own arena behind tickets of its own, so each side digests what
+ * the other uploaded; on an elastic arena also what the card backs after its lane opened. A card has one lane, and a
+ * lane opens no queue. */
 static void test_card_lane(uint32_t card_index, bool is_elastic)
 {
 	const uint64_t growing[1][BACKEND_EXTENT_WORDS] = {
@@ -1041,12 +1064,13 @@ static void test_card_lane(uint32_t card_index, bool is_elastic)
 		      STATUS_OK, "a card opens for its lane");
 	if (card == NULL)
 		return;
-	expect_status(backend->lane_open(card, &lane), STATUS_OK,
-		      "the card's lane opens");
-	expect_status(backend->lane_open(card, &none), STATUS_INVALID_ARGUMENT,
-		      "a second lane of the card");
+	expect_status(backend->queue_open(card, BACKEND_QUEUE_LANE, &lane),
+		      STATUS_OK, "the card's lane opens");
+	expect_status(backend->queue_open(card, BACKEND_QUEUE_LANE, &none),
+		      STATUS_INVALID_ARGUMENT, "a second lane of the card");
 	if (lane != NULL) {
-		expect_status(backend->lane_open(lane, &none),
+		expect_status(backend->queue_open(lane, BACKEND_QUEUE_IMAGES,
+						  &none),
 			      STATUS_INVALID_ARGUMENT, "a lane of a lane");
 		if (is_elastic)
 			expect_status(backend->arena_hold(
@@ -1068,6 +1092,8 @@ static void test_card_lane(uint32_t card_index, bool is_elastic)
 		expect(card_digest(card, growing[0][0], PIECE_BYTE_COUNT) ==
 			       piece_digests[last],
 		       "the card reads what its lane uploaded");
+		if (is_elastic)
+			expect_drop(card, last, granule);
 		backend->card_close(lane, WAIT_LIMIT_NANOSECONDS);
 	}
 	backend->card_close(card, WAIT_LIMIT_NANOSECONDS);

@@ -183,9 +183,10 @@ def base_classes(registry, split):
 
 def split_set(registry, split, axis, value):
     """The knob set of one axis value on one GPU split, or None: its argv for both commands, its serve-only argv and
-    its generate argv (None: the same as settings). A strategy-backed set is that recipe without its dropped knobs; the
-    knobs it yields stay until composition leaves out each one another set of the row gives. A same_as set repeats
-    another value's set of its axis, with its own evidence first."""
+    its generate argv (None: the same as settings). A strategy-backed set is that recipe without its dropped knobs, then
+    its serve_adds: serve's knobs measured after the recipe, which it does not hold; the knobs it yields stay until
+    composition leaves out each one another set of the row gives. A same_as set repeats another value's set of its axis,
+    with its own evidence first."""
     entry = registry["splits"][split]["sets"].get(axis, {}).get(value)
     if entry is None:
         return None
@@ -197,7 +198,8 @@ def split_set(registry, split, axis, value):
         strategy = registry["strategies"][entry["strategy"]]
         keep = lambda field: [argument for argument in argument_tokens(strategy[field])
                               if option_key(argument) not in entry["drop"]]
-        return dict(entry, settings=keep("settings"), serve_settings=keep("serve_settings"),
+        return dict(entry, settings=keep("settings"),
+                    serve_settings=keep("serve_settings") + argument_tokens(entry.get("serve_adds", [])),
                     generate_settings=keep("generate_settings") or None, yields=entry.get("yields", []),
                     numerical_class=strategy["numerical_class"], error_class=strategy["error_class"],
                     raw_only=strategy.get("raw_only", False), lossy=strategy)
@@ -598,8 +600,8 @@ def validate_splits(registry, domains):
                 if not isinstance(entry.get("evidence"), str) or not entry["evidence"].strip():
                     raise ValueError(f"a knob set needs its evidence pointer: {label}")
                 if "strategy" in entry:
-                    if (set(entry) - {"strategy", "drop", "yields", "evidence", "requires", "applies_with",
-                                      "applies_up_to_session_slots", "fallback_settings"} or
+                    if (set(entry) - {"strategy", "drop", "yields", "serve_adds", "evidence", "requires",
+                                      "applies_with", "applies_up_to_session_slots", "fallback_settings"} or
                             entry["strategy"] not in strategies or not isinstance(entry.get("drop"), list) or
                             not isinstance(entry.get("yields", []), list)):
                         raise ValueError(f"a recipe set names a strategy and the knobs it drops: {label}")
@@ -610,6 +612,9 @@ def validate_splits(registry, domains):
                         raise ValueError(f"a recipe set must belong to its GPU split and drop only its own knobs: {label}")
                     if not set(entry.get("yields", [])) <= keys - set(entry["drop"]):
                         raise ValueError(f"a recipe set yields only knobs it keeps: {label}")
+                    added = [option_key(argument) for argument in argument_tokens(entry.get("serve_adds", []))]
+                    if set(added) & (keys | {"--placement"}):
+                        raise ValueError(f"a recipe set adds no placement and no knob its recipe holds: {label}")
                     yielded += [(key, axis, label) for key in entry.get("yields", [])]
                 elif "same_as" not in entry and (  # a repeated set is checked as its own value
                         set(entry) - {"settings", "serve_settings", "generate_settings", "numerical_class",
@@ -766,10 +771,12 @@ def ladder_note(split):
             "of the context, it runs again with the first rung whose keys it does not give and whose trial plan "
             "holds them, the rung's words as the user's (cli_fit.c fit_rung_held); at --session_slots=max a "
             "concurrency=balanced serve whose thin steps hold no session takes BATCH instead where its fit oracles "
-            "hold more sessions than the rung, at least 2 (cli_fit.c batch_oracle_over_rung). From the split's "
-            "rung_over_context on, thin steps that hold sessions at --session_slots=max run again too where that rung "
-            "holds more of them than they do and than the BATCH concurrency=balanced takes next (cli_fit.c "
-            "rung_to_beat, fit_rung_over). " + text[:1].upper() +
+            "hold more sessions than the rung, or as many at its prompt step rows, at least 2 (cli_fit.c "
+            "batch_oracle_over_rung). From the split's rung_over_context on, and with its rung_over_word at every "
+            "context, thin steps that hold sessions at --session_slots=max run again too where that rung holds more "
+            "of them than they do and than the BATCH concurrency=balanced takes next, a full BATCH on the elastic "
+            "pool counted as half as many again (cli_fit.c rung_weighed, rung_to_beat, fit_rung_over). " +
+            text[:1].upper() +
             text[1:] + "."]
 
 
@@ -794,7 +801,8 @@ def clamp_bounds(registry, used):
     caps = {}
     for serving in (True, False):
         values = composed_values(used, serving)
-        caps[serving] = {key: (int(values[bound["bound"]][0].split("=", 1)[1]) - bound["offset"],
+        # a bounding knob of two numbers (--rows=8,6) bounds by its first, the larger one, as cli_axes.c reads it
+        caps[serving] = {key: (int(values[bound["bound"]][0].split("=", 1)[1].partition(",")[0]) - bound["offset"],
                                *values[bound["bound"]])
                          for bound in bounds if bound["kind"] == "cap" and bound["bound"] in values
                          for key in bound["bounded"]}
@@ -1326,7 +1334,9 @@ def split_tables(registry):
                     knobs = (f"`{entry['strategy']}`" + (" without " + ", ".join(f"`{key}`" for key in entry["drop"])
                                                          if entry["drop"] else "") +
                              ("; yields " + ", ".join(f"`{key}`" for key in entry["yields"]) +
-                              " where another set gives them" if entry["yields"] else "")
+                              " where another set gives them" if entry["yields"] else "") +
+                             ("; with " + ", ".join(f"`{argument}`" for argument in entry["serve_adds"]) +
+                              " on serve" if entry.get("serve_adds") else "")
                              if "strategy" in entry else
                              " ".join(f"`{argument}`" for argument in entry["settings"] + entry["serve_settings"]))
                     if entry.get("requires"):
@@ -1339,8 +1349,9 @@ def split_tables(registry):
                         knobs += (f"; on serve up to `--session_slots={entry['applies_up_to_session_slots']}`"
                                   " (max: the fit's count up to it; above it the concurrency=balanced row, which"
                                   " takes this set where its thin fit resolves at most"
-                                  f" {entry['applies_up_to_session_slots']} sessions and the set fits at least as"
-                                  " many and 2)")
+                                  f" {entry['applies_up_to_session_slots']} sessions (at a split's"
+                                  " batch_kept_context and on the elastic pool more: cli_fit.c"
+                                  " thin_most_for_batch) and the set fits as many, or its most, and 2)")
                     if entry.get("fallback_settings"):
                         knobs += ("; where the set holds fewer, its fit with " +
                                   " ".join(f"`{argument}`" for argument in entry["fallback_settings"]) +

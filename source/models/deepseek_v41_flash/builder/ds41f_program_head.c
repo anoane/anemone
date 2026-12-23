@@ -163,11 +163,12 @@ MUST_CHECK result_status ds41f_settings_push_launch(struct ds41f_builder *b)
 }
 
 /* head_shards: the card's sampler shard of a step's use `call` (sampler_shard_records.h) over the rows of step, the
- * logits [rows][V/4] at logits and the result area at result. */
+ * logits [rows][V/4] at logits and the result area at result; top_p_off: a draft's, which proposes alone. */
 MUST_CHECK static result_status
 sampler_shard_launch(struct ds41f_builder *b, struct linear_range step,
 		     uint32_t rows, struct linear_range logits,
-		     struct linear_range result, uint32_t call)
+		     struct linear_range result, uint32_t call,
+		     uint32_t top_p_off)
 {
 	const struct ds41f_tp2_stage_plan *const stage = b->head_stage;
 	const uint32_t rank = stage->description.rank,
@@ -189,7 +190,7 @@ sampler_shard_launch(struct ds41f_builder *b, struct linear_range step,
 		stage->sampler_top_k.byte_offset,
 		stage->sampler_top_k_peers.byte_offset,
 		b->plan->sampler_top_k_single,
-		0
+		top_p_off
 	};
 	if (rows == 0 || rows > LINEAR_MAXIMUM_ROWS ||
 	    rank >= TP_GROUP_MOST_RANKS || call >= SAMPLER_SHARD_CALLS ||
@@ -206,7 +207,11 @@ sampler_shard_launch(struct ds41f_builder *b, struct linear_range step,
 	    stage->sampler_peers.byte_count < SAMPLER_SHARD_PEER_TABLE_BYTES ||
 	    (b->plan->sampler_top_k_single != 0 &&
 	     (stage->sampler_top_k.byte_count <
-		      (uint64_t)SAMPLER_SHARD_TOP_K_BYTES ||
+		      (uint64_t)SAMPLER_SHARD_TOP_K_BYTES +
+			      ((b->plan->sampler_top_k_single &
+				SAMPLER_SHARD_LISTS_COUNTED) != 0 ?
+				       SAMPLER_SHARD_COUNTS_BYTES :
+				       0u) ||
 	      stage->sampler_top_k_peers.byte_count <
 		      SAMPLER_SHARD_TOP_K_PEER_TABLE_BYTES)))
 		return STATUS_INVALID_ARGUMENT;
@@ -283,7 +288,7 @@ draft_cut_launches(struct ds41f_builder *b, struct linear_range rows,
 					(uint64_t)position *
 						STEP_DRAFT_RESULT_BYTES,
 				STEP_DRAFT_RESULT_BYTES },
-			first_call + position));
+			first_call + position, b->plan->draft_top_p == 0));
 	}
 	return status;
 }
@@ -311,7 +316,8 @@ draft_codes_launches(struct ds41f_builder *b,
 		{ DS41F_ARRAY(SAMPLER_WEIGHTS).byte_offset,
 		  DS41F_LOGITS_ROW_BYTES },
 		limits->draft_positions,
-		limits->session_capacity
+		limits->session_capacity,
+		b->plan->draft_race_percent
 	};
 	return ds41f_draft_head_prepare(
 		&description, b->arena, &b->draft_head,
@@ -438,7 +444,7 @@ MUST_CHECK result_status ds41f_batch_wide_head_launches(
 		if (shards) {
 			status = sampler_shard_launch(b, DS41F_ARRAY(STEP),
 						      b->rows, logits, result,
-						      slab);
+						      slab, 0);
 		} else {
 			const struct sampler_description sampler = {
 				DS41F_ARRAY(STEP),
@@ -547,7 +553,7 @@ MUST_CHECK result_status ds41f_head_launches(struct ds41f_builder *b)
 					 DS41F_ARRAY(LOGITS)));
 	status = DS41F_THEN(sampler_shard_launch(
 		b, DS41F_ARRAY(STEP), b->rows, DS41F_ARRAY(LOGITS),
-		DS41F_ARRAY(RESULT), b->sampler_call));
+		DS41F_ARRAY(RESULT), b->sampler_call, 0));
 	return b->card == b->plan->result_card ||
 			       !b->head_stage->description.draft_shards ||
 			       b->draft_layers ||
@@ -1607,7 +1613,7 @@ MUST_CHECK result_status ds41f_batch_draft_rows_walk(struct ds41f_builder *b,
 					(uint64_t)position *
 						DS41F_DRAFT_SLAB_RESULT_BYTES,
 				DS41F_DRAFT_SLAB_RESULT_BYTES },
-			b->batch_slabs + position));
+			b->batch_slabs + position, b->plan->draft_top_p == 0));
 	}
 	for (uint32_t position = 0;
 	     position < positions && status == DS41F_OK && !vocabulary_cut;

@@ -141,6 +141,9 @@
 	512 /* per card: TP4 thin variants plus wide/full runs; PP retains its existing capture boundaries */
 #define BACKEND_MAXIMUM_MARKS \
 	256 /* per card: a pipeline slot's hand-off runs each take one (step_pipeline.c) */
+/* An open card's further queues (queue_open), each ahead of the card's own where the two compete: the decode lane's
+ * the furthest, the image encoder's between the two, so that an image holds up a chunk rather than a decoder. */
+enum backend_queue { BACKEND_QUEUE_LANE, BACKEND_QUEUE_IMAGES, BACKEND_QUEUES };
 #define BACKEND_SIDE_REGIONS \
 	64 /* per card: the mailbox regions of side copies (step.c's row hand-offs) */
 #define LAUNCH_DIMENSIONS 3
@@ -190,7 +193,9 @@ struct device_card;
  * one before it; SIDE_MORE behind the fork alone (another side run, of one launch: copies to several peers at once);
  * RESUME behind the fork, not the side runs; JOIN behind the launch before it and every side run's last. A run's
  * first launch may open a side run: its fork is then the graph's root (behind none, as RESUME then is).
- * The list's order stays a serial order (launch_run runs it so); a branch lies inside one run of a card. */
+ * The list's order stays a serial order (launch_run runs it so); a branch lies inside one run of a card.
+ * priority 1: a graph hands the launch's blocks out before those of the other launches ready beside it (a short
+ * launch peers wait for, beside a long one); 0: in their turn. It changes no order the branches set. */
 #define LAUNCH_CHAIN 0u
 #define LAUNCH_SIDE 1u
 #define LAUNCH_RESUME 2u
@@ -204,6 +209,8 @@ struct kernel_launch {
 	uint32_t dynamic_shared_byte_count;
 	uint32_t argument_byte_count;
 	uint32_t branch;
+	uint32_t priority;
+	uint32_t reserved; /* 0: the record stays whole 8-byte words */
 	unsigned char argument[LAUNCH_ARGUMENT_BYTES];
 };
 
@@ -229,14 +236,15 @@ struct backend_operations {
 				   struct device_card **card_out);
 	void (*card_close)(struct device_card *card,
 			   uint64_t wait_limit_nanoseconds);
-	/* Optional: a second queue of an open card, taken for every function here as a card of its own: the same
-	 * arena and loaded kernel files, but its own order of copies and launches, tickets, marks, prepared kernels
-	 * and graphs, ahead of the card's where the two compete (the greatest stream priority). What the two queues
-	 * touch at once is the caller's to keep apart, and an elastic arena's granules are held and dropped through the
-	 * card alone. One a card; card_close closes it, before the card itself is closed. NULL in a backend without it.
-	 * First user: the step driver's decode lane (step.h). */
-	MUST_CHECK result_status (*lane_open)(struct device_card *card,
-					      struct device_card **lane_out);
+	/* Optional: a further queue of an open card, taken for every function here as a card of its own: the same
+	 * arena, but its own order of copies and launches, tickets, marks, prepared kernels and graphs, ahead of the
+	 * card's where the two compete (enum backend_queue: how far). What two queues touch at once is the caller's to
+	 * keep apart, and an elastic arena's granules are held and dropped through the card alone. One of a kind a
+	 * card; card_close closes it, before the card itself is closed. NULL in a backend without it. First users: the
+	 * step driver's decode lane (step.h) and its image encoder (step_images.h). */
+	MUST_CHECK result_status (*queue_open)(struct device_card *card,
+					       enum backend_queue queue,
+					       struct device_card **queue_out);
 	/* First user: the loader's staging slots per card. */
 	MUST_CHECK result_status (*staging_allocate)(
 		uint64_t byte_count, void **page_locked_memory_out);
@@ -356,8 +364,9 @@ struct backend_operations {
 	 * yet (each run of them one allocation) and counts one more hold on each; OUT_OF_MEMORY when the card has no
 	 * room, and then the call holds and backs nothing. arena_drop counts one hold fewer on each (INVALID_ARGUMENT,
 	 * nothing changed, when one has none) and gives back every run no hold keeps, once the card has finished its
-	 * queued work:
-	 * the caller queues none that touches those granules. A kernel or copy that touches an unbacked granule faults.
+	 * queued work: the caller queues none that touches those granules. TIMED_OUT when it has not within
+	 * wait_limit_nanoseconds: the holds and what they back stay as they were, for a kernel may still use it. A
+	 * kernel or copy that touches an unbacked granule faults.
 	 * Every card peer_connect connects to an elastic arena reaches all of its backing, now and later. NULL in a
 	 * backend without them. */
 	MUST_CHECK result_status (*card_open_elastic)(
@@ -370,7 +379,8 @@ struct backend_operations {
 					       uint64_t granule_count);
 	MUST_CHECK result_status (*arena_drop)(struct device_card *card,
 					       uint64_t first_granule,
-					       uint64_t granule_count);
+					       uint64_t granule_count,
+					       uint64_t wait_limit_nanoseconds);
 	/* Optional diagnostic device timing, allocated only when timing hooks are compiled in; release has NULL
 	 * callbacks and no events/code. One interval per card: begin queues a timestamp on its stream, end queues its
 	 * timestamp after the measured launches. Neither allocates nor waits. Elapsed polls the end within the limit,

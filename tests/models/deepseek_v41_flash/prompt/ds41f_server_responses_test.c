@@ -290,8 +290,16 @@ static void test_answers(void)
 				  CREATED, PROMPT_TOKENS);
 		(void)chat_answer_token(&answer, "partial",
 					(uint32_t)strlen("partial"));
+		answer.is_engine_failed = streaming != 0;
 		chat_answer_fail(&answer);
 		expect(answer.is_finished &&
+			       memmem(answer.output.bytes, answer.output.count,
+				      streaming != 0 ? CHAT_ENGINE_FAILED :
+						       CHAT_REQUEST_FAILED,
+				      strlen(streaming != 0 ?
+						     CHAT_ENGINE_FAILED :
+						     CHAT_REQUEST_FAILED)) !=
+				       NULL &&
 			       memmem(answer.output.bytes, answer.output.count,
 				      streaming != 0 ? "response.failed" :
 						       "500 Internal",

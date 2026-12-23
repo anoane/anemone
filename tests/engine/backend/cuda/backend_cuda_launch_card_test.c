@@ -14,6 +14,9 @@
  * No case makes a kernel fault: every record that reaches a card names words inside the arena (fill_launch sees to
  * it), and what the backend has to refuse never reaches the driver. The driver's failures are made by fault points.
  *
+ * A chunk's hold (kernel_hold.cu) is run beside a second queue of the card: with its word 0, cleared while it waits,
+ * and set for good, where the card's own clock shows how long it waited.
+ *
  * A process initialises the driver once, so a card that does not state the limits of a launch is asked for in a
  * child process, before the test's own first call of the backend.
  */
@@ -26,9 +29,11 @@
 #include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "engine/backend/fill_records.h"
+#include "engine/backend/hold_records.h"
 #include "engine/backend/backend_seam.h"
 #include "common/hooks.h"
 #include "common/status.h"
@@ -92,6 +97,24 @@
 #define THIRD_CALL 3                            /* of cuDeviceGetAttribute for a card: its first limit of a launch */
 #define NEVER_FIRING_CALL UINT64_MAX            /* a fault armed so far ahead only counts how often it is reached */
 #define HELD_MODULE_COUNT 2                     /* of a card that prepared the fill kernel: the digest's and its own */
+#define HOLD_FIRST_WORD 14000000ull /* the hold's area (hold_records.h) */
+#define HOLD_AREA_WORDS (HOLD_AREA_BYTES / WORD_BYTES)
+#define HOLD_WHOLE 100u /* percent: as long as the time since the last hold */
+#define HOLD_TENTH 10u
+#define HOLD_TEST_MOST 10000000u /* ns, as a prompt's chunk gives it */
+#define HOLD_TEST_LONG \
+	4000000000u /* ns: the word ends such a hold, or the test sees that it did not */
+#define HOLD_PAUSE_NANOSECONDS \
+	40000000ull /* from a hold to the next: a tenth is below the most, all of it above */
+#define HOLD_CLEAR_NANOSECONDS \
+	5000000ull /* from the start of a hold to the clearing of its word */
+#define HOLD_LATE_NANOSECONDS \
+	3000000ull /* the way to the card and back, in the best of the rounds */
+#define HOLD_ROUNDS 8u
+#define HOLD_SOON_NANOSECONDS \
+	(HOLD_TEST_LONG / 2u) /* well before the clock would end it */
+#define NANOSECONDS_A_MICROSECOND 1000u
+#define NANOSECONDS_A_SECOND 1000000000ull
 #define CONTEXT_CAPACITY 160
 
 enum dimension { DIMENSION_X, DIMENSION_Y, DIMENSION_Z, DIMENSION_COUNT };
@@ -1019,6 +1042,154 @@ static void test_driver_faults(uint32_t card_index)
 
 #endif
 
+/* ---- a hold (hold_records.h): a launch that waits for a word another queue clears, and for its clock at most ---- */
+
+static uint64_t host_nanoseconds(void)
+{
+	struct timespec now = { 0 };
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * NANOSECONDS_A_SECOND +
+	       (uint64_t)now.tv_nsec;
+}
+
+static void host_pause(uint64_t nanoseconds)
+{
+	const struct timespec pause = { .tv_sec = 0,
+					.tv_nsec = (long)nanoseconds };
+	(void)nanosleep(&pause, NULL);
+}
+
+static struct kernel_launch hold_launch(uint32_t kernel, uint32_t percent,
+					uint32_t most_nanoseconds)
+{
+	const struct hold_record record = {
+		.arena_byte_offset = HOLD_FIRST_WORD * WORD_BYTES,
+		.most_nanoseconds = most_nanoseconds,
+		.percent = percent
+	};
+	struct kernel_launch launch = { .kernel = kernel,
+					.grid = { 1, 1, 1 },
+					.block = { 1, 1, 1 },
+					.argument_byte_count =
+						HOLD_RECORD_BYTES };
+	memcpy(launch.argument, &record, sizeof(record));
+	return launch;
+}
+
+/* The card's time at which the last hold ended, 0 when none has waited since the area was zero. */
+static uint64_t hold_released(struct device_card *card)
+{
+	uint64_t ticket = UNTOUCHED_TICKET, released = UINT64_MAX;
+	expect_status(backend->download_begin(card,
+					      HOLD_FIRST_WORD * WORD_BYTES +
+						      HOLD_RELEASED_BYTES,
+					      received, sizeof(released),
+					      &ticket),
+		      STATUS_OK, "the time of the last hold is downloaded");
+	expect_status(backend->upload_wait(card, ticket,
+					   WAIT_LIMIT_NANOSECONDS),
+		      STATUS_OK, "the download finishes within the limit");
+	memcpy(&released, received, sizeof(released));
+	return released;
+}
+
+/* A word nobody clears: a hold ends after percent hundredths of the time since the last one, at most after
+ * HOLD_TEST_MOST. What passes on the card's clock from one hold's end to the next one's is the host's pause between
+ * them, the way to the card and back, and the hold: never less than the pause and the hold, and in the best of the
+ * rounds little more. */
+static void test_hold_clock(struct device_card *card, uint32_t hold,
+			    uint32_t percent, bool is_timed)
+{
+	const struct kernel_launch launch =
+		hold_launch(hold, percent, HOLD_TEST_MOST);
+	uint64_t least_late = UINT64_MAX;
+	run_launches(card, &launch, 1);
+	uint64_t last = hold_released(card);
+	expect(last != 0, "a hold with its word set leaves its time");
+	for (uint32_t round = 0; round < HOLD_ROUNDS; round++) {
+		run_launches(card, &launch, 1);
+		const uint64_t ended = host_nanoseconds();
+		last = hold_released(card);
+		host_pause(HOLD_PAUSE_NANOSECONDS);
+		const uint64_t pause = host_nanoseconds() - ended;
+		run_launches(card, &launch, 1);
+		const uint64_t passed = hold_released(card) - last;
+		const uint64_t share = pause / HOLD_WHOLE * percent;
+		const uint64_t held = share < HOLD_TEST_MOST ? share :
+							       HOLD_TEST_MOST;
+		expect(passed >= pause + held,
+		       "a hold whose word stays set lasts its share of the time, or the most");
+		if (passed >= pause + held &&
+		    passed - pause - held < least_late)
+			least_late = passed - pause - held;
+	}
+	(void)printf("backend_cuda_launch_card_test: %s: a hold of %" PRIu32
+		     " percent ends at most %" PRIu64
+		     " us behind its time in the best round\n",
+		     context_text, percent,
+		     least_late / NANOSECONDS_A_MICROSECOND);
+	expect(!is_timed || least_late < HOLD_LATE_NANOSECONDS,
+	       "a hold whose word stays set lasts no longer than its share of the time and the most");
+}
+
+static void test_hold(uint32_t card_index)
+{
+	const bool is_timed = getenv(UNDER_COMPUTE_SANITIZER) == NULL;
+	struct device_card *const card = open_card(card_index);
+	struct device_card *lane = NULL;
+	uint32_t hold = BACKEND_NO_KERNEL;
+	if (card == NULL)
+		return;
+	expect_status(backend->queue_open(card, BACKEND_QUEUE_LANE, &lane),
+		      STATUS_OK, "the card's lane opens");
+	const uint32_t card_fill = prepare_fill(card);
+	const uint32_t lane_fill = lane == NULL ? BACKEND_NO_KERNEL :
+						  prepare_fill(lane);
+	expect_status(backend->kernel_prepare(card, KERNEL_FILE_HOLD,
+					      KERNEL_HOLD, HOLD_RECORD_BYTES,
+					      &hold),
+		      STATUS_OK, "the hold is prepared");
+	if (card_fill != BACKEND_NO_KERNEL && lane_fill != BACKEND_NO_KERNEL &&
+	    hold != BACKEND_NO_KERNEL) {
+		const struct kernel_launch nothing = fill_launch(
+			card_fill, HOLD_FIRST_WORD, HOLD_AREA_WORDS, 0);
+		const struct kernel_launch enter =
+			fill_launch(lane_fill, HOLD_FIRST_WORD, 1, 1);
+		const struct kernel_launch leave =
+			fill_launch(lane_fill, HOLD_FIRST_WORD, 1, 0);
+		const struct kernel_launch held =
+			hold_launch(hold, HOLD_WHOLE, HOLD_TEST_LONG);
+		run_launches(card, &nothing, 1);
+		uint64_t begun = host_nanoseconds();
+		run_launches(card, &held, 1);
+		expect((!is_timed ||
+			host_nanoseconds() - begun < HOLD_SOON_NANOSECONDS) &&
+			       hold_released(card) == 0,
+		       "a hold whose word is 0 returns at once");
+		run_launches(lane, &enter, 1);
+		begun = host_nanoseconds();
+		expect_status(backend->launch_run(card, &held, 1), STATUS_OK,
+			      "a hold is queued");
+		host_pause(HOLD_CLEAR_NANOSECONDS);
+		expect_status(backend->launch_wait(card, 0), STATUS_TIMED_OUT,
+			      "a hold whose word is set waits");
+		run_launches(lane, &leave, 1);
+		expect_status(backend->launch_wait(card,
+						   WAIT_LIMIT_NANOSECONDS),
+			      STATUS_OK, "the hold ends");
+		expect((!is_timed ||
+			host_nanoseconds() - begun < HOLD_SOON_NANOSECONDS) &&
+			       hold_released(card) != 0,
+		       "a hold ends when the other queue clears its word");
+		run_launches(lane, &enter, 1);
+		test_hold_clock(card, hold, HOLD_TENTH, is_timed);
+		test_hold_clock(card, hold, HOLD_WHOLE, is_timed);
+	}
+	if (lane != NULL)
+		backend->card_close(lane, WAIT_LIMIT_NANOSECONDS);
+	backend->card_close(card, WAIT_LIMIT_NANOSECONDS);
+}
+
 /* Everything the test does with one card. */
 static void test_card(uint32_t card_index)
 {
@@ -1102,6 +1273,7 @@ static void test_card(uint32_t card_index)
 	    }
 	backend->card_close(card, WAIT_LIMIT_NANOSECONDS);
     }
+    test_hold(card_index);
 #if CHECKING_HOOKS_ENABLED
     test_driver_faults(card_index);
 #endif

@@ -4,9 +4,10 @@
  * description, the arena is a number, the kernel handles are made up.
  *
  *   - expert_relaxed_kernels_prepare against a table that records what it is asked: the ten functions once, in
- *     the order of the members, of kernel_expert_relaxed, each with the size of its record; a card of class 120 (or
- *     its native class) is STATUS_UNSUPPORTED and asks nothing; the first kernel_prepare that fails ends it
- *     with its status and leaves the handles untouched; a missing argument is STATUS_INVALID_ARGUMENT.
+ *     the order of the members, of kernel_expert_relaxed or its build for scale codes in 4 bits, each with the size of
+ *     its record; a card of class 120 (or its native class) is STATUS_UNSUPPORTED and asks nothing; the first
+ *     kernel_prepare that fails ends it with its status and leaves the handles untouched; a missing argument is
+ *     STATUS_INVALID_ARGUMENT.
  *   - expert_relaxed_prepare, narrow (no tiles: four launches) and wide (tiles: six): the quantization and the
  *     row sum are linear_routed_experts_prepare's launches byte for byte; gate-up and down launch the relaxed
  *     kernels (wide: the plain and the small kernel of each, one record) with the grids, blocks and shared memory of
@@ -39,6 +40,7 @@
 
 #define COUNT_OF(table) (sizeof(table) / sizeof((table)[0]))
 #define RELAXED_KERNEL_COUNT 10u
+#define SCALE_BUILDS 2u /* a byte a scale code, then 4 bits */
 #define FIRST_RECORDED_HANDLE 40u
 #define FIRST_MADE_UP_HANDLE 11u
 #define FIRST_RELAXED_HANDLE 60u
@@ -67,6 +69,7 @@
 #define FOLD_CODES 300u /* the exact range, and the first ones again */
 #define FOLD_PLACE_STEP 37u /* where a code beyond the range is put */
 #define WIDE_ROWS EXPERT_ORDERED_MINIMUM_ROWS
+#define MOST_WIDE_ROWS 4096u
 #define UNCHANGED_COUNT UINT32_MAX
 #define INVALID_CLASS 79u
 #define INVALID_CMP_ORDER 2u
@@ -155,27 +158,27 @@ static void test_kernels_prepare(void)
 	memset(&kernels, UNTOUCHED_BYTE, sizeof(kernels));
 	memset(&untouched, UNTOUCHED_BYTE, sizeof(untouched));
 	expect(expert_relaxed_kernels_prepare(
-		       NULL, card, ARITHMETIC_CLASS_SM_80, &kernels) ==
+		       NULL, card, ARITHMETIC_CLASS_SM_80, false, &kernels) ==
 		       STATUS_INVALID_ARGUMENT,
 	       "no table");
 	expect(expert_relaxed_kernels_prepare(
 		       &backend_without_kernels, card, ARITHMETIC_CLASS_SM_80,
-		       &kernels) == STATUS_INVALID_ARGUMENT,
+		       false, &kernels) == STATUS_INVALID_ARGUMENT,
 	       "a table without kernel_prepare");
 	expect(expert_relaxed_kernels_prepare(
-		       &recording_backend, NULL, ARITHMETIC_CLASS_SM_80,
+		       &recording_backend, NULL, ARITHMETIC_CLASS_SM_80, false,
 		       &kernels) == STATUS_INVALID_ARGUMENT,
 	       "no card");
 	expect(expert_relaxed_kernels_prepare(&recording_backend, card,
-					      ARITHMETIC_CLASS_SM_80,
+					      ARITHMETIC_CLASS_SM_80, false,
 					      NULL) == STATUS_INVALID_ARGUMENT,
 	       "nowhere to put the handles");
 	expect(expert_relaxed_kernels_prepare(&recording_backend, card,
-					      ARITHMETIC_CLASS_SM_120,
+					      ARITHMETIC_CLASS_SM_120, false,
 					      &kernels) == STATUS_UNSUPPORTED &&
 		       expert_relaxed_kernels_prepare(
 			       &recording_backend, card,
-			       ARITHMETIC_CLASS_SM_120_NATIVE,
+			       ARITHMETIC_CLASS_SM_120_NATIVE, false,
 			       &kernels) == STATUS_UNSUPPORTED &&
 		       asked_count == 0,
 	       "a card of class 120 has no relaxed kernels and is asked nothing");
@@ -185,35 +188,42 @@ static void test_kernels_prepare(void)
 		asked_count = 0;
 		expect(expert_relaxed_kernels_prepare(
 			       &recording_backend, card, ARITHMETIC_CLASS_SM_80,
-			       &kernels) == STATUS_DEVICE_ERROR &&
+			       false, &kernels) == STATUS_DEVICE_ERROR &&
 			       asked_count == call_number &&
 			       memcmp(&kernels, &untouched, sizeof(kernels)) ==
 				       0,
 		       "the first failure ends the preparation with its status, the handles untouched");
 	}
 	failing_call_number = 0;
-	asked_count = 0;
-	expect(expert_relaxed_kernels_prepare(&recording_backend, card,
-					      ARITHMETIC_CLASS_SM_80,
-					      &kernels) == STATUS_OK &&
-		       asked_count == RELAXED_KERNEL_COUNT,
-	       "the ten kernels are prepared");
-	memcpy(handles, &kernels, sizeof(handles));
-	for (uint32_t kernel_index = 0; kernel_index < RELAXED_KERNEL_COUNT;
-	     kernel_index++) {
+	for (uint32_t call = 0; call < SCALE_BUILDS * RELAXED_KERNEL_COUNT;
+	     call++) {
+		const uint32_t kernel_index = call % RELAXED_KERNEL_COUNT;
+		const bool is_packed = call >= RELAXED_KERNEL_COUNT;
+		if (kernel_index == 0) {
+			asked_count = 0;
+			expect(expert_relaxed_kernels_prepare(
+				       &recording_backend, card,
+				       ARITHMETIC_CLASS_SM_80, is_packed,
+				       &kernels) == STATUS_OK &&
+				       asked_count == RELAXED_KERNEL_COUNT,
+			       "the ten kernels are prepared");
+			memcpy(handles, &kernels, sizeof(handles));
+		}
 		const struct kernel_asked *const asked =
 			&kernels_asked[kernel_index];
 		const struct kernel_asked *const expected =
 			&kernels_expected[kernel_index];
 		expect(strcmp(asked->kernel_file_name,
-			      expected->kernel_file_name) == 0 &&
+			      is_packed ? KERNEL_FILE_EXPERT_RELAXED_PACKED :
+					  expected->kernel_file_name) == 0 &&
 			       strcmp(asked->function_name,
 				      expected->function_name) == 0 &&
 			       asked->argument_byte_count ==
 				       expected->argument_byte_count &&
 			       handles[kernel_index] ==
 				       FIRST_RECORDED_HANDLE + kernel_index,
-		       "each is asked once, in the order of the members, by its file, its name and its record's size");
+		       "each is asked once, in the order of the members, by its scale codes' file, its name and its "
+		       "record's size");
 	}
 	test_host_memory_backend.card_close(card, 0);
 }
@@ -728,6 +738,9 @@ enum selection_form {
 	SELECTION_RELAXED_WIDE
 };
 
+/* the limit the selection is given */
+static uint32_t ordered_rows = EXPERT_ORDERED_MINIMUM_ROWS;
+
 static void
 expect_selection(const struct expert_relaxed_description *description,
 		 const struct linear_kernels_record *linear,
@@ -763,7 +776,7 @@ expect_selection(const struct expert_relaxed_description *description,
 	expect(status == STATUS_OK, "the independent expected form prepares");
 	expect(expert_select_prepare(description, ARENA_BYTES, linear, kernels,
 				     arithmetic_class, cmp_order,
-				     folds_admitted, selected,
+				     folds_admitted, ordered_rows, selected,
 				     &selected_count) == STATUS_OK &&
 		       selected_count == expected_count &&
 		       memcmp(selected, expected, sizeof(selected)) == 0,
@@ -783,7 +796,7 @@ static void expect_selection_refused(
 	memset(untouched, UNTOUCHED_BYTE, sizeof(untouched));
 	expect(expert_select_prepare(description, ARENA_BYTES, linear, kernels,
 				     arithmetic_class, cmp_order,
-				     folds_admitted, launches,
+				     folds_admitted, ordered_rows, launches,
 				     &count) == STATUS_INVALID_ARGUMENT &&
 		       count == UNCHANGED_COUNT &&
 		       memcmp(launches, untouched, sizeof(launches)) == 0,
@@ -795,13 +808,9 @@ static void test_selection(void)
 	static const uint32_t classes[] = { ARITHMETIC_CLASS_SM_80,
 					    ARITHMETIC_CLASS_SM_120,
 					    ARITHMETIC_CLASS_SM_120_NATIVE };
-	static const uint32_t wide_rows[] = { 64,
-					      256,
-					      EXPERT_ORDERED_MINIMUM_ROWS - 1u,
-					      EXPERT_ORDERED_MINIMUM_ROWS,
-					      EXPERT_ORDERED_MINIMUM_ROWS + 1u,
-					      1024,
-					      4096 };
+	static const uint32_t limits[] = { EXPERT_ORDERED_LEAST_ROWS,
+					   EXPERT_ORDERED_MINIMUM_ROWS, 512,
+					   EXPERT_ORDERED_MOST_ROWS };
 	const struct linear_kernels_record linear = made_up_linear();
 	context_text = "thin selection";
 	for (uint32_t class_index = 0; class_index < COUNT_OF(classes);
@@ -828,17 +837,22 @@ static void test_selection(void)
 		}
 	}
 	context_text = "wide selection";
-	for (uint32_t class_index = 0; class_index < COUNT_OF(classes);
-	     class_index++) {
+	for (uint32_t place = 0; place < COUNT_OF(classes) * COUNT_OF(limits);
+	     place++) {
+		const uint32_t class_index = place % COUNT_OF(classes);
+		ordered_rows = limits[place / COUNT_OF(classes)];
+		const uint32_t wide_rows[] = { EXPERT_ORDERED_LEAST_ROWS,
+					       ordered_rows - 1u, ordered_rows,
+					       ordered_rows + 1u,
+					       MOST_WIDE_ROWS };
 		for (uint32_t size = 0; size < COUNT_OF(wide_rows); size++) {
 			const struct expert_relaxed_description wide =
 				description_for_rows(INNER, HIDDEN, TILES,
 						     wide_rows[size]);
 			const bool is_cmp = classes[class_index] ==
 					    ARITHMETIC_CLASS_SM_80;
-			const bool is_ordered =
-				is_cmp &&
-				wide_rows[size] >= EXPERT_ORDERED_MINIMUM_ROWS;
+			const bool is_ordered = is_cmp &&
+						wide_rows[size] >= ordered_rows;
 			const struct expert_relaxed_kernels *const kernels =
 				is_cmp ? &made_up_relaxed : NULL;
 			expect_selection(&wide, &linear, kernels,
@@ -858,6 +872,7 @@ static void test_selection(void)
 						  SELECTION_REFERENCE);
 		}
 	}
+	ordered_rows = EXPERT_ORDERED_MINIMUM_ROWS;
 	context_text = "selection refusals";
 	const struct expert_relaxed_description wide =
 		description_for_rows(INNER, HIDDEN, TILES, WIDE_ROWS);
@@ -949,13 +964,13 @@ static void test_selection(void)
 	memset(untouched, UNTOUCHED_BYTE, sizeof(untouched));
 	expect(expert_select_prepare(&wide, ARENA_BYTES, &linear,
 				     &made_up_relaxed, cmp, CMP_ORDER_REFERENCE,
-				     false, NULL,
+				     false, ordered_rows, NULL,
 				     &count) == STATUS_INVALID_ARGUMENT &&
 		       count == UNCHANGED_COUNT,
 	       "missing launch output preserves count");
 	expect(expert_select_prepare(&wide, ARENA_BYTES, &linear,
 				     &made_up_relaxed, cmp, CMP_ORDER_REFERENCE,
-				     false, launches,
+				     false, ordered_rows, launches,
 				     NULL) == STATUS_INVALID_ARGUMENT &&
 		       memcmp(launches, untouched, sizeof(launches)) == 0,
 	       "missing count output preserves launches");

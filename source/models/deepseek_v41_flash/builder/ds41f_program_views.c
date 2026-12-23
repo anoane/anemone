@@ -21,6 +21,7 @@
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state.h"
 #include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "engine/backend/fill_records.h"
+#include "engine/backend/hold_records.h"
 #include "engine/library/bf16_linear/dense_linear.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
@@ -77,9 +78,11 @@ _Static_assert(
 _Static_assert(DS41F_ARRAY_DRAFT_WINDOW_2 + 1u - DS41F_ARRAY_DRAFT_WINDOW_0 ==
 		       DS41F_DRAFT_STAGES,
 	       "the context windows follow the draft stages in order");
-_Static_assert(DS41F_SPAN_ROWS % LINEAR_MAXIMUM_ROWS == 0 &&
-		       LINEAR_WIDE_MOST_ROWS % DS41F_SPAN_ROWS == 0,
-	       "a span is whole slabs, a piece whole spans");
+_Static_assert(
+	DS41F_SPAN_ROWS % LINEAR_MAXIMUM_ROWS == 0 &&
+		DS41F_CORE_SPAN_ROWS % DS41F_SPAN_ROWS == 0 &&
+		LINEAR_WIDE_MOST_ROWS % DS41F_CORE_SPAN_ROWS == 0,
+	"a span is whole slabs, a span of the row form whole spans, a piece whole such spans");
 
 bool ds41f_card_has_exl3(const struct ds41f_plan *plan, uint32_t card)
 {
@@ -216,10 +219,62 @@ bool ds41f_plan_is_valid(const struct ds41f_plan *plan)
 	return is_valid;
 }
 
+/* span_core (--span_core): the scans and the core of the walk's chunk take a span's rows a launch, not a slab's. The
+ * state writes then run over the chunk ahead of them, so the chunk and the window before it must lie in the ring at
+ * once. */
+bool ds41f_span_core_applies(const struct ds41f_builder *b)
+{
+	return b->plan->span_core &&
+	       b->chunk_rows + DS41F_WINDOW - 1u <= DS41F_RING_SLOTS;
+}
+
+/* --core_row_blocks: whether a core of so many rows of the walk's chunk takes the row form
+ * (ds41f_attention_core_records.h), in place of the launches of fewer rows. */
+bool ds41f_row_blocks_apply(const struct ds41f_builder *b, uint32_t rows)
+{
+	return b->plan->cards[b->card].core_span_rows != 0 &&
+	       b->slab_count > 1u && rows >= DS41F_SPAN_ROWS &&
+	       b->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+	       b->plan->limits.linear_order == LINEAR_ORDER_REFERENCE &&
+	       b->plan->pool_records == 0;
+}
+
+/* The rows of a span of the walk's chunk on the card: DS41F_SPAN_ROWS, more where its core takes the row form. */
+uint32_t ds41f_span_rows_of(const struct ds41f_builder *b)
+{
+	return ds41f_span_core_applies(b) &&
+			       ds41f_row_blocks_apply(b, b->chunk_rows) ?
+		       (uint32_t)b->plan->cards[b->card].core_span_rows :
+		       DS41F_SPAN_ROWS;
+}
+
+/* Where a chunk's rows of array begin on a card with core_span_rows (struct ds41f_card); PROGRAM_NOWHERE: in the
+ * array's own bytes. */
+static uint64_t core_span_array(const struct ds41f_card *card, uint32_t array)
+{
+	static const enum ds41f_array overlaid[] = {
+		DS41F_ARRAY_ATTENTION_SCORES, DS41F_ARRAY_QUERIES,
+		DS41F_ARRAY_INDEX_QUERIES
+	};
+	uint64_t offset = card->core_span_offset;
+	if (card->core_span_rows == 0 ||
+	    card->array_offset[array] == PROGRAM_NOWHERE)
+		return PROGRAM_NOWHERE;
+	for (size_t index = 0; index < sizeof(overlaid) / sizeof(overlaid[0]);
+	     index++) {
+		if (array == (uint32_t)overlaid[index])
+			return offset;
+		offset += card->core_span_rows *
+			  ds41f_array_bytes[overlaid[index]].row_bytes;
+	}
+	return PROGRAM_NOWHERE;
+}
+
 /* The rows the next launches take: rows from first_row on, read through view (0: the step area; 1 + s: slab s's,
  * model_program.h). A chunk's array lies first_row rows in, a span's as many rows into the span (which begins on a
- * multiple of DS41F_SPAN_ROWS), a slab's from its start (ds41f_tensors.h); a view's launches read its block and
- * rows in place of the step area's, which the plan lays out a slab of 8 rows apart. */
+ * multiple of span_rows_of), a slab's from its start (ds41f_tensors.h), a chunk's core scratch where core_span_array
+ * puts it; a view's launches read its block and rows in place of the step area's, which the plan lays out a slab of 8
+ * rows apart. */
 void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 		       uint32_t first_row, uint32_t rows)
 {
@@ -228,26 +283,44 @@ void ds41f_rows_select(struct ds41f_builder *b, uint32_t view,
 	b->first_row = first_row;
 	b->rows = rows;
 	const uint32_t capacity = b->plan->limits.row_capacity;
+	const uint32_t span_rows = ds41f_span_rows_of(b);
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
-		const uint64_t offset = planned->array_offset[array];
-		const enum ds41f_rows kind = ds41f_array_rows(
-			b->plan->chunk_attention_arrays, b->plan->span_core,
-			(enum ds41f_array)array,
-			(enum ds41f_rows)ds41f_array_bytes[array].rows);
+		const uint64_t overlay =
+			b->slab_count > 1u ? core_span_array(planned, array) :
+					     PROGRAM_NOWHERE;
+		const bool overlaid = overlay != PROGRAM_NOWHERE;
+		const uint64_t offset = overlaid ? overlay :
+						   planned->array_offset[array];
+		const enum ds41f_rows kind =
+			overlaid ?
+				DS41F_ROWS_SPAN :
+				ds41f_array_rows(
+					b->plan->chunk_attention_arrays,
+					b->plan->span_core,
+					planned->core_span_rows != 0,
+					b->plan->pairs_narrow,
+					(enum ds41f_array)array,
+					(enum ds41f_rows)ds41f_array_bytes[array]
+						.rows);
 		const uint64_t into =
-			kind == DS41F_ROWS_CHUNK ? first_row :
-			kind == DS41F_ROWS_SPAN	 ? first_row % DS41F_SPAN_ROWS :
-						   0;
+			kind == DS41F_ROWS_CHUNK || kind == DS41F_ROWS_SITE ?
+				first_row :
+			kind == DS41F_ROWS_SPAN ? first_row % span_rows :
+						  0;
 		const uint64_t array_rows =
 			kind == DS41F_ROWS_DRAFT ?
 				b->plan->limits.draft_positions :
 				rows;
-		/* an array ds41f_array_rows narrows holds no row past its span's or slab's: a view beyond them is no
-		 * range, so that a launch which would take one is refused at its prepare */
+		/* an array ds41f_array_rows narrows holds no row past its span's, slab's or site's: a view beyond them
+		 * is no range, so that a launch which would take one is refused at its prepare */
 		const bool beyond = kind != ds41f_array_bytes[array].rows &&
 				    into + array_rows >
-					    (kind == DS41F_ROWS_SPAN ?
+					    (overlaid ?
+						     planned->core_span_rows :
+					     kind == DS41F_ROWS_SPAN ?
 						     ds41f_span_rows(capacity) :
+					     kind == DS41F_ROWS_SITE ?
+						     ds41f_site_rows(capacity) :
 						     ds41f_slab_rows(capacity));
 		b->arrays[array] = (struct linear_range){
 			offset == PROGRAM_NOWHERE || beyond ?
@@ -314,14 +387,15 @@ void ds41f_slab_select(struct ds41f_builder *b, uint32_t slab)
 		left < LINEAR_MAXIMUM_ROWS ? left : LINEAR_MAXIMUM_ROWS);
 }
 
-/* A wide program's span s: its rows (DS41F_SPAN_ROWS, the last fewer) through the step area, which no launch of
+/* A wide program's span s: its rows (span_rows_of, the last fewer) through the step area, which no launch of
  * a span reads. With split_overlap's half selected, span s of the half. */
 void ds41f_span_select(struct ds41f_builder *b, uint32_t span)
 {
-	const uint32_t first_row = span * DS41F_SPAN_ROWS,
+	const uint32_t span_rows = ds41f_span_rows_of(b);
+	const uint32_t first_row = span * span_rows,
 		       left = b->chunk_rows - first_row;
 	ds41f_rows_select(b, 0, b->chunk_first + first_row,
-			  left < DS41F_SPAN_ROWS ? left : DS41F_SPAN_ROWS);
+			  left < span_rows ? left : span_rows);
 }
 
 void ds41f_chunk_select(struct ds41f_builder *b)
@@ -386,6 +460,20 @@ void ds41f_piece_select(struct ds41f_builder *b, uint32_t piece)
 							 LINEAR_WIDE_MOST_ROWS);
 }
 
+/* The table of the linear, its experts' kernels those of the plan's scale codes. */
+MUST_CHECK static result_status
+experts_kernels_prepare(const struct ds41f_builder *b, struct device_card *card,
+			uint32_t arithmetic_class,
+			struct linear_kernels_record *kernels)
+{
+	result_status status = linear_kernels_prepare(
+		b->backend, card, arithmetic_class, kernels);
+	return b->plan->packing != NULL ?
+		       DS41F_THEN(linear_packed_experts_kernels_prepare(
+			       b->backend, card, arithmetic_class, kernels)) :
+		       status;
+}
+
 /* The card whose launches follow: its arrays for the program's rows, and its kernels (a card gives a kernel prepared
  * again its handle). */
 MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
@@ -406,8 +494,8 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		b->descriptions[card].arithmetic_class;
 	b->arithmetic_class = arithmetic_class;
 	b->unequal_ring_kernel = BACKEND_NO_KERNEL;
-	result_status status = linear_kernels_prepare(
-		b->backend, opened, arithmetic_class, &b->linear);
+	result_status status = experts_kernels_prepare(
+		b, opened, arithmetic_class, &b->linear);
 	status = DS41F_THEN(
 		ds41f_hyper_kernels_prepare(b->backend, opened, &b->hyper));
 	status = DS41F_THEN(dense_linear_kernels_prepare(
@@ -514,7 +602,12 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 			&b->linear.trunk_linear_bfloat16_wide
 				 [DS41F_EXL3_ATTENTION_SLICE_INSTANCE_4]));
 	}
-	/* Retain the ordered/relaxed CMP handles after the ordinary and wide tables. */
+	/* Retain the ordered/relaxed CMP handles after the ordinary and wide tables; a card of another class has none,
+	 * also behind a CMP card (0: not prepared, kernel_is_long). */
+	if (arithmetic_class != ARITHMETIC_CLASS_SM_80) {
+		b->relaxed = (struct relaxed_linear_kernels){ 0 };
+		b->expert = (struct expert_relaxed_kernels){ 0 };
+	}
 	status = arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
 				 b->plan->cards[card].layers != 0 &&
 				 (b->slab_count > 1u || b->draft_wide_kernels ||
@@ -524,20 +617,22 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 				 b->backend, opened, DS41F_MODULE_TRUNK_RELAXED,
 				 arithmetic_class, &b->relaxed)) :
 			 status;
-	status =
-		arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
-				b->plan->cards[card].layers != 0 &&
-				(b->chunk_rows >= EXPERT_ORDERED_MINIMUM_ROWS ||
-				 b->plan->limits.cmp_order ==
-					 CMP_ORDER_RELAXED) ?
-			DS41F_THEN(expert_relaxed_kernels_prepare(
-				b->backend, opened, arithmetic_class,
-				&b->expert)) :
-			status;
+	status = arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
+				 b->plan->cards[card].layers != 0 &&
+				 (b->chunk_rows >= b->plan->expert_tile_rows ||
+				  b->plan->limits.cmp_order ==
+					  CMP_ORDER_RELAXED) ?
+			 DS41F_THEN(expert_relaxed_kernels_prepare(
+				 b->backend, opened, arithmetic_class,
+				 b->plan->packing != NULL, &b->expert)) :
+			 status;
 	/* head_screen: the target's head, with a draft or without */
-	if (card == b->plan->result_card && b->plan->head_screen != 0)
+	if (card == b->plan->result_card && b->plan->head_screen != 0) {
+		status = DS41F_THEN(
+			ds41f_head_screen_class_check(arithmetic_class));
 		status = DS41F_THEN(ds41f_head_screen_kernels_prepare(
 			b->backend, opened, &b->head_screen));
+	}
 	if (status == DS41F_OK &&
 	    (card == b->plan->result_card || b->draft_layers) &&
 	    b->plan->limits.draft_positions != 0) {
@@ -548,9 +643,8 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		b->draft_linear = b->linear;
 		b->draft_core = b->core;
 		if (native_class != arithmetic_class) {
-			status = linear_kernels_prepare(b->backend, opened,
-							native_class,
-							&b->draft_linear);
+			status = experts_kernels_prepare(
+				b, opened, native_class, &b->draft_linear);
 			status =
 				DS41F_THEN(ds41f_attention_core_kernels_prepare(
 					b->backend, opened, native_class,
@@ -588,6 +682,15 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 	    b->plan->cards[card].layers != 0)
 		status = DS41F_THEN(ds41f_official_hc_kernels_prepare(
 			b->backend, opened, &b->official_hc));
+	if (b->plan->lane_hold != 0 && b->plan->cards[card].layers != 0)
+		status = b->plan->borrows_images ?
+				 DS41F_THEN(b->backend->kernel_prepare(
+					 opened, KERNEL_FILE_FILL,
+					 KERNEL_FILL_WORDS, FILL_RECORD_BYTES,
+					 &b->fill)) :
+				 DS41F_THEN(b->backend->kernel_prepare(
+					 opened, KERNEL_FILE_HOLD, KERNEL_HOLD,
+					 HOLD_RECORD_BYTES, &b->hold));
 	/* Append fusions after every existing table. Chunk programs keep their piece-wide products. */
 	/* tp4_v3's stage1 epoch02 fix (its engine 16:03): EXL3 tensor slabs take the site fronts too */
 	const bool tensor_slab_front =
@@ -606,7 +709,8 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 		status = DS41F_THEN(ds41f_attention_output_kernels_prepare(
 			b->backend, opened, arithmetic_class, &b->output));
 		status = DS41F_THEN(ds41f_expert_join_kernels_prepare(
-			b->backend, opened, arithmetic_class, &b->fused));
+			b->backend, opened, arithmetic_class,
+			b->plan->packing != NULL, &b->fused));
 		b->draft_output = b->output;
 		b->draft_fused = b->fused;
 		if (card == b->plan->result_card &&
@@ -620,7 +724,7 @@ MUST_CHECK result_status ds41f_card_select(struct ds41f_builder *b,
 			status = DS41F_THEN(ds41f_expert_join_kernels_prepare(
 				b->backend, opened,
 				ARITHMETIC_CLASS_SM_120_NATIVE,
-				&b->draft_fused));
+				b->plan->packing != NULL, &b->draft_fused));
 		}
 	}
 	if (DS41F_OFFICIAL_REFERENCE(b->plan->limits) != 0) {

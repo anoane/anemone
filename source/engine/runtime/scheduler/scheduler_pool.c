@@ -357,8 +357,9 @@ bool engine_pool_advanced(struct inference_engine *engine)
 		if (is_paused ||
 		    next_reach(cursor) <= engine->pool_reserves[slot])
 			continue;
-		/* its next step would pass its reserve */
-		if (cursor->in_flight != 0) {
+		/* its next step would pass its reserve; a held command lands none, not its void ones either, and a
+		 * session file's turn beside it would wait for them (engine_session_moved) */
+		if (cursor->in_flight != 0 || cursor->void_steps != 0) {
 			one_landed(engine);
 			return true;
 		}

@@ -21,8 +21,9 @@
  *   - draft_position, launch j for position j of the block, behind the product: the previous token t is the draft
  *     step's row 0's for j = 0, else result area j - 1's; E = W1[t], which block 0 copies to the Markov row j (C6).
  *     For each token v: l_v = logits[v] + (the Markov head's codes' row v) E, and its key: l_v at temperature 0, else
- *     l_v / T - log(-log(u_v)) with the sampler's keyed u_v (sampler_records.h): the order of the sampler's race e_v /
- *     -log(u_v) in logarithms. Each block leaves its largest key; the block that arrives last takes the
+ *     w l_v / T - log(-log(u_v)) with the sampler's keyed u_v (sampler_records.h): at w = 1 the order of the sampler's
+ *     race e_v / -log(u_v) in logarithms; above 1 (--draft_race_percent) a token's logit counts for more against its
+ *     u_v. Each block leaves its largest key; the block that arrives last takes the
  *     DS41F_DRAFT_CANDIDATES largest of them, works out their l_v anew from the bfloat16 rows of both heads, and
  *     answers with the largest key of those as the sampler answers its one row (the result area j, its logit l_v). A
  *     session's top_p and top_k do not bound a draft's race: the target's own sampler applies them. A view without a
@@ -116,7 +117,7 @@ struct ds41f_draft_position_arguments {
 	uint32_t position; /* j */
 	uint32_t vocabulary_size;
 	uint32_t session_capacity;
-	uint32_t reserved_zero;
+	float race_weight; /* w */
 	uint64_t reserved_zero_too;
 };
 

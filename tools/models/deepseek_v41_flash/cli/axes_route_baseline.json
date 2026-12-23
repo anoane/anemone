@@ -342,7 +342,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "0b8182262a01e65621c0cd1a96030728f4482db7fe42a99be6c18489d105b8d5",
+      "route_sha256": "8e42c26d408605a888103c4603d22992273bd02db96ccba275131c12b1beadd3",
       "session_values": [
         null,
         null
@@ -401,7 +401,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "0b8182262a01e65621c0cd1a96030728f4482db7fe42a99be6c18489d105b8d5",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -412,7 +421,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "2e012c946c6136873990e08de9bc5d0e46e60b914e7f9f9e35d897e4349c4372",
+      "route_sha256": "325198aec71ce9634e0ef3fd23977a1463116a3b57366d0bffac1c7e75879761",
       "session_values": [
         null,
         null
@@ -471,7 +480,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "2e012c946c6136873990e08de9bc5d0e46e60b914e7f9f9e35d897e4349c4372",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -482,7 +500,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "e6497589e4afb9f94e779404ad706dc6233c7ab56b9442aea13b527dbce15ec4",
+      "route_sha256": "2caf348967d46f36a04f5ad27725a26ddfd2560ffb8b2346d8f827f3dda11fcd",
       "session_values": [
         null,
         null
@@ -532,7 +550,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "e6497589e4afb9f94e779404ad706dc6233c7ab56b9442aea13b527dbce15ec4",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -543,7 +570,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "030d9ae0628aba6ee36377d6b7fa15509c102a5476c14db5d2c3a434b8b3fb22",
+      "route_sha256": "7cdf9f6842df3957b3322d0d8899a849a19ebce5df7899e89ce037c5620dc29d",
       "session_values": [
         null,
         null
@@ -602,7 +629,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "030d9ae0628aba6ee36377d6b7fa15509c102a5476c14db5d2c3a434b8b3fb22",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -613,7 +649,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "1ff8a7c4d387e04d1a4ba0dd99fef24403da5381bb667b216c326acd7c061a7e",
+      "route_sha256": "323c12ce6d9f5377bd0b414c5d8d345baf064ffcf42232bd32c26f6bcee0cb23",
       "session_values": [
         null,
         null
@@ -663,7 +699,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "1ff8a7c4d387e04d1a4ba0dd99fef24403da5381bb667b216c326acd7c061a7e",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "81144e143c83ca816524614923eb5017b4650aff334b2818572ec987d4fbe606",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -674,7 +728,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "10dd3a3ea9cbc724e35d94d7b9d5788cfab93584b4814d99f24f913b1f025b34",
+      "route_sha256": "5184555dfee2e9ef6471c59669a2275407c4dfbdb97242d024665a44e176bcd5",
       "session_values": [
         null,
         null
@@ -724,7 +778,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "10dd3a3ea9cbc724e35d94d7b9d5788cfab93584b4814d99f24f913b1f025b34",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "7610d1fba367970aa6c47771ac700ff82ae8f859d2a732d6e6f9553ee85273b4",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -884,7 +956,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "c02ea49643ffb666f14febb111b9d9992610eadd24d8fb7c657cf4f9ea926a4e",
+      "route_sha256": "0b87ad99891a4c83209f29cf8a7b323ea0c125d6a73ce6690964d8f3979f640e",
       "session_values": [
         null,
         null
@@ -943,7 +1015,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "c02ea49643ffb666f14febb111b9d9992610eadd24d8fb7c657cf4f9ea926a4e",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -954,7 +1035,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "39e1335d36dc3885c0fe58ba3cb37cc5edc0ef24477d19ec3421f165cd6af604",
+      "route_sha256": "14301722be39e9275adc2bdf6b673cac6f32ad08bf4a2dcdbf7827e8f88d557b",
       "session_values": [
         null,
         null
@@ -1013,7 +1094,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "39e1335d36dc3885c0fe58ba3cb37cc5edc0ef24477d19ec3421f165cd6af604",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1191,7 +1281,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "b725cc1d095a211aea80a931dc8cfcf0f12007568df4af85f3f92fcae5103478",
+      "route_sha256": "fa9c90a1e3af2e1b3ea162cb0024dc7024700557567f0e8da016ecfba2390843",
       "session_values": [
         null,
         null
@@ -1259,7 +1349,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "b725cc1d095a211aea80a931dc8cfcf0f12007568df4af85f3f92fcae5103478",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1270,7 +1369,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "8c5b3efde12cd479f580ab8d8caa183e829cfd18b5794fc53f53f961e98e59dc",
+      "route_sha256": "7f4692e0d652c2ca4d72af895b8d3e7f24cbed191cbfb0eb28553e718d7b39ef",
       "session_values": [
         null,
         null
@@ -1338,7 +1437,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "8c5b3efde12cd479f580ab8d8caa183e829cfd18b5794fc53f53f961e98e59dc",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1349,7 +1457,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "7268879c96aec64f51b709c01493be3164773f5c14149eae35efb1f278cee5af",
+      "route_sha256": "144955f445770eb8309012e3cf8a081bfa9c80bf3cd999202c959b4e46e3972e",
       "session_values": [
         null,
         null
@@ -1408,7 +1516,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "7268879c96aec64f51b709c01493be3164773f5c14149eae35efb1f278cee5af",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1419,7 +1536,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "8b68b57e15536ebeda38abd06692361b5b8becfdff3894518c0101822872ef25",
+      "route_sha256": "a097acdf5a371435e2572eb3bb2a31604a24a72a67b4d40e22090e71d0c36f85",
       "session_values": [
         null,
         null
@@ -1487,7 +1604,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "8b68b57e15536ebeda38abd06692361b5b8becfdff3894518c0101822872ef25",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1498,7 +1624,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "a8d12b4dbc8b3f97700c0fb3c024a08c62fec8efc0dabebea135097be1e4f92d",
+      "route_sha256": "7ac1169f34d025984415e4c4ccec7f3e471dbc995022d0f54dd575211fb15c5b",
       "session_values": [
         null,
         null
@@ -1557,7 +1683,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "a8d12b4dbc8b3f97700c0fb3c024a08c62fec8efc0dabebea135097be1e4f92d",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "fe5e7affab7eb4cfbffbf32cbae273585fb7c67c1084f220bbedde74f4fad278",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1568,7 +1712,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "02dec6ec9c82231318916dd85b3b02425cdccb7ab775d90c65c8ab5608c3ceb9",
+      "route_sha256": "e2a2b865760f81db62c1bd0bca5b158cb2a36886f13d723e56f754a5d7dcebe2",
       "session_values": [
         null,
         null
@@ -1627,7 +1771,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "02dec6ec9c82231318916dd85b3b02425cdccb7ab775d90c65c8ab5608c3ceb9",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "0e78b2324c5feddb6b5bfdf0d26b0f186fc04b38f7417a81ea6400019e321121",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1805,7 +1967,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "1a2ad295615c5081082364be1854107f7f5dad6a7f7ecf303c1201c14ba2180e",
+      "route_sha256": "78407cb8bc3f6c881f9473df10e9b12eec18c944d923d96516724002f3eeba4a",
       "session_values": [
         null,
         null
@@ -1873,7 +2035,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "1a2ad295615c5081082364be1854107f7f5dad6a7f7ecf303c1201c14ba2180e",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -1884,7 +2055,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "5161b122372c1eca2aabae6e9b2a38efeb1a34005bea7b4d2b5c370ecd6f27ef",
+      "route_sha256": "07754940beaeeb8574ce3e8853e89125ce26dbe2c05df19856e32629027939b6",
       "session_values": [
         null,
         null
@@ -1952,7 +2123,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "5161b122372c1eca2aabae6e9b2a38efeb1a34005bea7b4d2b5c370ecd6f27ef",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2292,7 +2472,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "fc45f000089966c563515f9b6c76abff6bc1f2fe6b5d3dbcee6d23973f778c30",
+      "route_sha256": "8d8af8fa4573b671c26745604ab4efe1d29140914e006167f4297d14a069db72",
       "session_values": [
         null,
         null
@@ -2360,7 +2540,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "fc45f000089966c563515f9b6c76abff6bc1f2fe6b5d3dbcee6d23973f778c30",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2371,7 +2560,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "0d69af329797c6f8d1af4091f84e25871a2d93ef7abbd87bb797f1230d01a610",
+      "route_sha256": "b71306d932b6d3f6f9babb3bb3368edea50ffd577c7b5e21b9feb79839c14a93",
       "session_values": [
         null,
         null
@@ -2430,7 +2619,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "0d69af329797c6f8d1af4091f84e25871a2d93ef7abbd87bb797f1230d01a610",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2441,7 +2639,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "fb27558e585bcd839d70a977808952de21f129f56119ebac3b0553391bb20603",
+      "route_sha256": "057871d298527b16ae05bad3a81442b6dd16e57ff083a694989005a9428e9b27",
       "session_values": [
         null,
         null
@@ -2482,7 +2680,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "fb27558e585bcd839d70a977808952de21f129f56119ebac3b0553391bb20603",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "scale_bits4_multiple"
     },
     {
       "split": "pp5",
@@ -2493,7 +2700,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "ba5db333bd1d3ca3073304f11463b2d8327c2dd0020357f70b4aaa62ce84f2b2",
+      "route_sha256": "c5c7c4a86f7bfde0a89024b7bb52aed54cf231db5fa34dc58fc2081dd47b113d",
       "session_values": [
         null,
         null
@@ -2543,7 +2750,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "ba5db333bd1d3ca3073304f11463b2d8327c2dd0020357f70b4aaa62ce84f2b2",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2554,7 +2770,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "71a6b19739d88c82fed7be3a050db84585d4af9bc7092446bede76f3168ee132",
+      "route_sha256": "a590c07a3b4fddaa56d98a2acdee027f322ed8f7442e722b9bd1b1d35b92e8a4",
       "session_values": [
         null,
         null
@@ -2604,7 +2820,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "71a6b19739d88c82fed7be3a050db84585d4af9bc7092446bede76f3168ee132",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "2b5037b71feaa468ef1a91870593a3cb6628ff10b85018e046a34c04fb6f688a",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2615,7 +2849,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "cc0e2ff7930384c094ae6147619197f9642e18869e4c1b755cf6e27c3988b002",
+      "route_sha256": "97e4878f5b1fdeb74dd62a29458fa80058557ef6c495f90852a20bffd381b0a1",
       "session_values": [
         null,
         null
@@ -2656,7 +2890,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "cc0e2ff7930384c094ae6147619197f9642e18869e4c1b755cf6e27c3988b002",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "25ce052cd891668ed3c92b4e5992336bbc9966c6386bba1a8a70561a2003648f",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2816,7 +3068,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "7a7c9c1084a95ad1ab205f144f1f8787a1398c37a68df7835f85569357b591ed",
+      "route_sha256": "c9b53fd2e34a5bea5b7be027a1b797a9378fbefff4a54fd2bbc00692a151427c",
       "session_values": [
         null,
         null
@@ -2884,7 +3136,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "7a7c9c1084a95ad1ab205f144f1f8787a1398c37a68df7835f85569357b591ed",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -2895,7 +3156,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "f213f35b49d025ee8737ba2f7a9ff0daf2f91443e631ab69f275bfba5ffb75b8",
+      "route_sha256": "6a76a52930ee0acffbff8917701e3d6650a2e2dee0b796c011786f42562d9fc4",
       "session_values": [
         null,
         null
@@ -2954,7 +3215,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "f213f35b49d025ee8737ba2f7a9ff0daf2f91443e631ab69f275bfba5ffb75b8",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3132,7 +3402,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "b12a9db7d2ec68ec93d3b7e853211592cc7472198251d0b4ce45734abd50930a",
+      "route_sha256": "9557f3c78a9e43d317387e73453aeec50fd94fd2fe6e3a9de4801d032bffcd4d",
       "session_values": [
         null,
         null
@@ -3209,7 +3479,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "b12a9db7d2ec68ec93d3b7e853211592cc7472198251d0b4ce45734abd50930a",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3220,7 +3499,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "463d02d62c32f9dd9cba72ed0bec6d6ee1ed9b517c22763f3c98826a85bc52e0",
+      "route_sha256": "feab13fcb92669c1a1969f7fb50eda3b1b29f414ef814bc3ae54547de67d8435",
       "session_values": [
         null,
         null
@@ -3288,7 +3567,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "463d02d62c32f9dd9cba72ed0bec6d6ee1ed9b517c22763f3c98826a85bc52e0",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3299,7 +3587,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "fc7c1d78fc2e0c2daa50a6143328a0497d8abe435d46131fcebaa5ce6ee7e951",
+      "route_sha256": "502f0ceb7c99a00e9bd1d8025794c9fd46ebb7c99baceb584c10b4adf547f54b",
       "session_values": [
         null,
         null
@@ -3349,7 +3637,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "fc7c1d78fc2e0c2daa50a6143328a0497d8abe435d46131fcebaa5ce6ee7e951",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3360,7 +3657,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cd97fad39f91f61310a2d2e1cafadde68199f0e4e80d2144f2365523a30a4d78",
+      "route_sha256": "cf4917de4557880ace491a44947ff6d2b9bdca9a1187776d8055f78a9c4e8d1e",
       "session_values": [
         null,
         null
@@ -3419,7 +3716,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "cd97fad39f91f61310a2d2e1cafadde68199f0e4e80d2144f2365523a30a4d78",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3430,7 +3736,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "f443479fd7c2de85cc4114e810fd7772c638573258a823e8c133995a93225aef",
+      "route_sha256": "8c671b71e230fe53839982d6eb64ea3bb3e1642ace3da6a0d203c0fbcf8c8a09",
       "session_values": [
         null,
         null
@@ -3489,7 +3795,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "f443479fd7c2de85cc4114e810fd7772c638573258a823e8c133995a93225aef",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "b6644e8e8ff741e576a41e2eb74205ba51a8121f61b2e6befea3ecbe1b8b1242",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3500,7 +3824,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "909f62441a28e136295b37ec136fdcffc437a721adc238320cd02a5210034f19",
+      "route_sha256": "1ba1e6422f86b4376fb6d3a7d1d703dbf6affa81e7bd8f26a8b54ff65ab04f95",
       "session_values": [
         null,
         null
@@ -3550,7 +3874,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "909f62441a28e136295b37ec136fdcffc437a721adc238320cd02a5210034f19",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "c325ba567ad56055c6b9039c10e2808b51aa9c9738a634c9ac369f41fc25759c",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3728,7 +4070,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "2269ee90193d200aedd3dc93950d4f52cd3fc79f44cf25a8adb8f11cd3108ca3",
+      "route_sha256": "6774311998cc9c7948c61b4f506843e4b8bc34e818d73899901ab566d8a554cf",
       "session_values": [
         null,
         null
@@ -3805,7 +4147,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "2269ee90193d200aedd3dc93950d4f52cd3fc79f44cf25a8adb8f11cd3108ca3",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -3816,7 +4167,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "0439f7a5bf48602b9a7be8ae5e2e9dc4c30247769a27475acd9bd068be972480",
+      "route_sha256": "ca9a1daaa1b6527ea9bf8dc2b8ea5d939aac96e968120a2003d3cc39476d53d0",
       "session_values": [
         null,
         null
@@ -3884,7 +4235,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "0439f7a5bf48602b9a7be8ae5e2e9dc4c30247769a27475acd9bd068be972480",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4224,7 +4584,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "fc45f000089966c563515f9b6c76abff6bc1f2fe6b5d3dbcee6d23973f778c30",
+      "route_sha256": "8d8af8fa4573b671c26745604ab4efe1d29140914e006167f4297d14a069db72",
       "session_values": [
         null,
         null
@@ -4292,7 +4652,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "fc45f000089966c563515f9b6c76abff6bc1f2fe6b5d3dbcee6d23973f778c30",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4303,7 +4672,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "0d69af329797c6f8d1af4091f84e25871a2d93ef7abbd87bb797f1230d01a610",
+      "route_sha256": "b71306d932b6d3f6f9babb3bb3368edea50ffd577c7b5e21b9feb79839c14a93",
       "session_values": [
         null,
         null
@@ -4362,7 +4731,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "0d69af329797c6f8d1af4091f84e25871a2d93ef7abbd87bb797f1230d01a610",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4373,7 +4751,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "fb27558e585bcd839d70a977808952de21f129f56119ebac3b0553391bb20603",
+      "route_sha256": "057871d298527b16ae05bad3a81442b6dd16e57ff083a694989005a9428e9b27",
       "session_values": [
         null,
         null
@@ -4414,7 +4792,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "fb27558e585bcd839d70a977808952de21f129f56119ebac3b0553391bb20603",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "scale_bits4_multiple"
     },
     {
       "split": "pp5",
@@ -4425,7 +4812,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "ba5db333bd1d3ca3073304f11463b2d8327c2dd0020357f70b4aaa62ce84f2b2",
+      "route_sha256": "c5c7c4a86f7bfde0a89024b7bb52aed54cf231db5fa34dc58fc2081dd47b113d",
       "session_values": [
         null,
         null
@@ -4475,7 +4862,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "ba5db333bd1d3ca3073304f11463b2d8327c2dd0020357f70b4aaa62ce84f2b2",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4486,7 +4882,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "71a6b19739d88c82fed7be3a050db84585d4af9bc7092446bede76f3168ee132",
+      "route_sha256": "a590c07a3b4fddaa56d98a2acdee027f322ed8f7442e722b9bd1b1d35b92e8a4",
       "session_values": [
         null,
         null
@@ -4536,7 +4932,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "71a6b19739d88c82fed7be3a050db84585d4af9bc7092446bede76f3168ee132",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "2b5037b71feaa468ef1a91870593a3cb6628ff10b85018e046a34c04fb6f688a",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4547,7 +4961,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "cc0e2ff7930384c094ae6147619197f9642e18869e4c1b755cf6e27c3988b002",
+      "route_sha256": "97e4878f5b1fdeb74dd62a29458fa80058557ef6c495f90852a20bffd381b0a1",
       "session_values": [
         null,
         null
@@ -4588,7 +5002,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "cc0e2ff7930384c094ae6147619197f9642e18869e4c1b755cf6e27c3988b002",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "25ce052cd891668ed3c92b4e5992336bbc9966c6386bba1a8a70561a2003648f",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4748,7 +5180,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "7a7c9c1084a95ad1ab205f144f1f8787a1398c37a68df7835f85569357b591ed",
+      "route_sha256": "c9b53fd2e34a5bea5b7be027a1b797a9378fbefff4a54fd2bbc00692a151427c",
       "session_values": [
         null,
         null
@@ -4816,7 +5248,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "7a7c9c1084a95ad1ab205f144f1f8787a1398c37a68df7835f85569357b591ed",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -4827,7 +5268,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "f213f35b49d025ee8737ba2f7a9ff0daf2f91443e631ab69f275bfba5ffb75b8",
+      "route_sha256": "6a76a52930ee0acffbff8917701e3d6650a2e2dee0b796c011786f42562d9fc4",
       "session_values": [
         null,
         null
@@ -4886,7 +5327,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "f213f35b49d025ee8737ba2f7a9ff0daf2f91443e631ab69f275bfba5ffb75b8",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5064,7 +5514,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "b12a9db7d2ec68ec93d3b7e853211592cc7472198251d0b4ce45734abd50930a",
+      "route_sha256": "9557f3c78a9e43d317387e73453aeec50fd94fd2fe6e3a9de4801d032bffcd4d",
       "session_values": [
         null,
         null
@@ -5141,7 +5591,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "b12a9db7d2ec68ec93d3b7e853211592cc7472198251d0b4ce45734abd50930a",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5152,7 +5611,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "463d02d62c32f9dd9cba72ed0bec6d6ee1ed9b517c22763f3c98826a85bc52e0",
+      "route_sha256": "feab13fcb92669c1a1969f7fb50eda3b1b29f414ef814bc3ae54547de67d8435",
       "session_values": [
         null,
         null
@@ -5220,7 +5679,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "463d02d62c32f9dd9cba72ed0bec6d6ee1ed9b517c22763f3c98826a85bc52e0",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5231,7 +5699,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "fc7c1d78fc2e0c2daa50a6143328a0497d8abe435d46131fcebaa5ce6ee7e951",
+      "route_sha256": "502f0ceb7c99a00e9bd1d8025794c9fd46ebb7c99baceb584c10b4adf547f54b",
       "session_values": [
         null,
         null
@@ -5281,7 +5749,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "fc7c1d78fc2e0c2daa50a6143328a0497d8abe435d46131fcebaa5ce6ee7e951",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5292,7 +5769,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cd97fad39f91f61310a2d2e1cafadde68199f0e4e80d2144f2365523a30a4d78",
+      "route_sha256": "cf4917de4557880ace491a44947ff6d2b9bdca9a1187776d8055f78a9c4e8d1e",
       "session_values": [
         null,
         null
@@ -5351,7 +5828,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "cd97fad39f91f61310a2d2e1cafadde68199f0e4e80d2144f2365523a30a4d78",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5362,7 +5848,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "f443479fd7c2de85cc4114e810fd7772c638573258a823e8c133995a93225aef",
+      "route_sha256": "8c671b71e230fe53839982d6eb64ea3bb3e1642ace3da6a0d203c0fbcf8c8a09",
       "session_values": [
         null,
         null
@@ -5421,7 +5907,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "f443479fd7c2de85cc4114e810fd7772c638573258a823e8c133995a93225aef",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "b6644e8e8ff741e576a41e2eb74205ba51a8121f61b2e6befea3ecbe1b8b1242",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5432,7 +5936,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "909f62441a28e136295b37ec136fdcffc437a721adc238320cd02a5210034f19",
+      "route_sha256": "1ba1e6422f86b4376fb6d3a7d1d703dbf6affa81e7bd8f26a8b54ff65ab04f95",
       "session_values": [
         null,
         null
@@ -5482,7 +5986,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "909f62441a28e136295b37ec136fdcffc437a721adc238320cd02a5210034f19",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "c325ba567ad56055c6b9039c10e2808b51aa9c9738a634c9ac369f41fc25759c",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5660,7 +6182,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "2269ee90193d200aedd3dc93950d4f52cd3fc79f44cf25a8adb8f11cd3108ca3",
+      "route_sha256": "6774311998cc9c7948c61b4f506843e4b8bc34e818d73899901ab566d8a554cf",
       "session_values": [
         null,
         null
@@ -5737,7 +6259,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "2269ee90193d200aedd3dc93950d4f52cd3fc79f44cf25a8adb8f11cd3108ca3",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -5748,7 +6279,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "0439f7a5bf48602b9a7be8ae5e2e9dc4c30247769a27475acd9bd068be972480",
+      "route_sha256": "ca9a1daaa1b6527ea9bf8dc2b8ea5d939aac96e968120a2003d3cc39476d53d0",
       "session_values": [
         null,
         null
@@ -5816,7 +6347,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "0439f7a5bf48602b9a7be8ae5e2e9dc4c30247769a27475acd9bd068be972480",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -6696,7 +7236,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "fc45f000089966c563515f9b6c76abff6bc1f2fe6b5d3dbcee6d23973f778c30",
+      "route_sha256": "8d8af8fa4573b671c26745604ab4efe1d29140914e006167f4297d14a069db72",
       "session_values": [
         null,
         null
@@ -6764,7 +7304,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "fc45f000089966c563515f9b6c76abff6bc1f2fe6b5d3dbcee6d23973f778c30",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -6775,7 +7324,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "0d69af329797c6f8d1af4091f84e25871a2d93ef7abbd87bb797f1230d01a610",
+      "route_sha256": "b71306d932b6d3f6f9babb3bb3368edea50ffd577c7b5e21b9feb79839c14a93",
       "session_values": [
         null,
         null
@@ -6834,7 +7383,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "0d69af329797c6f8d1af4091f84e25871a2d93ef7abbd87bb797f1230d01a610",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -6845,7 +7403,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "fb27558e585bcd839d70a977808952de21f129f56119ebac3b0553391bb20603",
+      "route_sha256": "057871d298527b16ae05bad3a81442b6dd16e57ff083a694989005a9428e9b27",
       "session_values": [
         null,
         null
@@ -6886,7 +7444,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "fb27558e585bcd839d70a977808952de21f129f56119ebac3b0553391bb20603",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "scale_bits4_multiple"
     },
     {
       "split": "pp5",
@@ -6897,7 +7464,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "ba5db333bd1d3ca3073304f11463b2d8327c2dd0020357f70b4aaa62ce84f2b2",
+      "route_sha256": "c5c7c4a86f7bfde0a89024b7bb52aed54cf231db5fa34dc58fc2081dd47b113d",
       "session_values": [
         null,
         null
@@ -6947,7 +7514,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "ba5db333bd1d3ca3073304f11463b2d8327c2dd0020357f70b4aaa62ce84f2b2",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -6958,7 +7534,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "71a6b19739d88c82fed7be3a050db84585d4af9bc7092446bede76f3168ee132",
+      "route_sha256": "a590c07a3b4fddaa56d98a2acdee027f322ed8f7442e722b9bd1b1d35b92e8a4",
       "session_values": [
         null,
         null
@@ -7008,7 +7584,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "71a6b19739d88c82fed7be3a050db84585d4af9bc7092446bede76f3168ee132",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "2b5037b71feaa468ef1a91870593a3cb6628ff10b85018e046a34c04fb6f688a",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7019,7 +7613,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "cc0e2ff7930384c094ae6147619197f9642e18869e4c1b755cf6e27c3988b002",
+      "route_sha256": "97e4878f5b1fdeb74dd62a29458fa80058557ef6c495f90852a20bffd381b0a1",
       "session_values": [
         null,
         null
@@ -7060,7 +7654,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "cc0e2ff7930384c094ae6147619197f9642e18869e4c1b755cf6e27c3988b002",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "25ce052cd891668ed3c92b4e5992336bbc9966c6386bba1a8a70561a2003648f",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7220,7 +7832,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "7a7c9c1084a95ad1ab205f144f1f8787a1398c37a68df7835f85569357b591ed",
+      "route_sha256": "c9b53fd2e34a5bea5b7be027a1b797a9378fbefff4a54fd2bbc00692a151427c",
       "session_values": [
         null,
         null
@@ -7288,7 +7900,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "7a7c9c1084a95ad1ab205f144f1f8787a1398c37a68df7835f85569357b591ed",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7299,7 +7920,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "f213f35b49d025ee8737ba2f7a9ff0daf2f91443e631ab69f275bfba5ffb75b8",
+      "route_sha256": "6a76a52930ee0acffbff8917701e3d6650a2e2dee0b796c011786f42562d9fc4",
       "session_values": [
         null,
         null
@@ -7358,7 +7979,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "f213f35b49d025ee8737ba2f7a9ff0daf2f91443e631ab69f275bfba5ffb75b8",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7536,7 +8166,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "b12a9db7d2ec68ec93d3b7e853211592cc7472198251d0b4ce45734abd50930a",
+      "route_sha256": "9557f3c78a9e43d317387e73453aeec50fd94fd2fe6e3a9de4801d032bffcd4d",
       "session_values": [
         null,
         null
@@ -7613,7 +8243,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "b12a9db7d2ec68ec93d3b7e853211592cc7472198251d0b4ce45734abd50930a",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7624,7 +8263,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "463d02d62c32f9dd9cba72ed0bec6d6ee1ed9b517c22763f3c98826a85bc52e0",
+      "route_sha256": "feab13fcb92669c1a1969f7fb50eda3b1b29f414ef814bc3ae54547de67d8435",
       "session_values": [
         null,
         null
@@ -7692,7 +8331,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "463d02d62c32f9dd9cba72ed0bec6d6ee1ed9b517c22763f3c98826a85bc52e0",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7703,7 +8351,7 @@
         "balanced"
       ],
       "held": false,
-      "route_sha256": "fc7c1d78fc2e0c2daa50a6143328a0497d8abe435d46131fcebaa5ce6ee7e951",
+      "route_sha256": "502f0ceb7c99a00e9bd1d8025794c9fd46ebb7c99baceb584c10b4adf547f54b",
       "session_values": [
         null,
         null
@@ -7753,7 +8401,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "fc7c1d78fc2e0c2daa50a6143328a0497d8abe435d46131fcebaa5ce6ee7e951",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7764,7 +8421,7 @@
         "ttft"
       ],
       "held": false,
-      "route_sha256": "cd97fad39f91f61310a2d2e1cafadde68199f0e4e80d2144f2365523a30a4d78",
+      "route_sha256": "cf4917de4557880ace491a44947ff6d2b9bdca9a1187776d8055f78a9c4e8d1e",
       "session_values": [
         null,
         null
@@ -7823,7 +8480,16 @@
           null
         ]
       },
-      "v017_lead_basis": "unmeasured"
+      "v017_lead_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "cd97fad39f91f61310a2d2e1cafadde68199f0e4e80d2144f2365523a30a4d78",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7834,7 +8500,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "f443479fd7c2de85cc4114e810fd7772c638573258a823e8c133995a93225aef",
+      "route_sha256": "8c671b71e230fe53839982d6eb64ea3bb3e1642ace3da6a0d203c0fbcf8c8a09",
       "session_values": [
         null,
         null
@@ -7893,7 +8559,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "f443479fd7c2de85cc4114e810fd7772c638573258a823e8c133995a93225aef",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "b6644e8e8ff741e576a41e2eb74205ba51a8121f61b2e6befea3ecbe1b8b1242",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -7904,7 +8588,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "909f62441a28e136295b37ec136fdcffc437a721adc238320cd02a5210034f19",
+      "route_sha256": "1ba1e6422f86b4376fb6d3a7d1d703dbf6affa81e7bd8f26a8b54ff65ab04f95",
       "session_values": [
         null,
         null
@@ -7954,7 +8638,25 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_scales_previous": {
+        "held": false,
+        "route_sha256": "909f62441a28e136295b37ec136fdcffc437a721adc238320cd02a5210034f19",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_scales_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "c325ba567ad56055c6b9039c10e2808b51aa9c9738a634c9ac369f41fc25759c",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -8132,7 +8834,7 @@
         "decode"
       ],
       "held": false,
-      "route_sha256": "2269ee90193d200aedd3dc93950d4f52cd3fc79f44cf25a8adb8f11cd3108ca3",
+      "route_sha256": "6774311998cc9c7948c61b4f506843e4b8bc34e818d73899901ab566d8a554cf",
       "session_values": [
         null,
         null
@@ -8209,7 +8911,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_hold_previous": {
+        "held": false,
+        "route_sha256": "2269ee90193d200aedd3dc93950d4f52cd3fc79f44cf25a8adb8f11cd3108ca3",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_hold_basis": "unmeasured"
     },
     {
       "split": "pp5",
@@ -8220,7 +8931,7 @@
         "prefill"
       ],
       "held": false,
-      "route_sha256": "0439f7a5bf48602b9a7be8ae5e2e9dc4c30247769a27475acd9bd068be972480",
+      "route_sha256": "ca9a1daaa1b6527ea9bf8dc2b8ea5d939aac96e968120a2003d3cc39476d53d0",
       "session_values": [
         null,
         null
@@ -8288,7 +8999,16 @@
           null
         ]
       },
-      "v016_reuse_basis": "unmeasured"
+      "v016_reuse_basis": "unmeasured",
+      "v018_mixed_previous": {
+        "held": false,
+        "route_sha256": "0439f7a5bf48602b9a7be8ae5e2e9dc4c30247769a27475acd9bd068be972480",
+        "session_values": [
+          null,
+          null
+        ]
+      },
+      "v018_mixed_basis": "unmeasured"
     },
     {
       "split": "tp4_pro",
@@ -26600,6 +27320,48 @@
       "knobs": [
         "--prefill_lead_chunks=3"
       ]
+    },
+    "scale_bits4_multiple": {
+      "id": "PP5's concurrency=multiple keeps the experts' scale codes in 4 bits on serve (--expert_scale_bits=4, v0.0.18, 22 Dec 2026)",
+      "phase": "v0.0.18: one executable, 8 / 4 bits, lease r18",
+      "route": "GPU split PP5, --concurrency=multiple (L4, pipeline depth 8), --session_slots=max at 1M, checkpoint 1214",
+      "scope": "One start an arm, temperature 0, 8 -> 4 bits: 6 -> 8 sessions of 1M; a cold prompt of 99,162 tokens 15.96 -> 16.07 s; stories of 400 tokens, means of two: one stream behind 99,175 tokens 105.8 -> 105.1 tok/s, behind a short prompt 112.2 -> 111.5, six at once 322.1 -> 324.5. Every text equal; logits were compared elsewhere (long54even, lease s18: 54 of 54 prompts equal).",
+      "evidence_sha256": "6329620c85149f183aca88c9cf682eb993c550ae470a65158f45fc54e85825bb",
+      "control_binary_sha256": "9910c0c87e80243abcc5c8d670c599b18e93767212e3fffdf5a5dcb9b30896e8",
+      "candidate_binary_sha256": "9910c0c87e80243abcc5c8d670c599b18e93767212e3fffdf5a5dcb9b30896e8",
+      "source_commit": "d3bd4bc9ace84f4f678458c8a1ed308c6d379b04",
+      "outputs_identical": true,
+      "knobs": [
+        "--expert_scale_bits=4"
+      ]
+    },
+    "decode_hold100_r5": {
+      "id": "PP5's focus=decode lets a decode step go ahead of a chunk's long launches on serve (--decode_lane_hold=100, v0.0.18, 22 Dec 2026)",
+      "phase": "v0.0.18: one executable, 0 / 100 / 50 / 100 / 0 percent, lease v55h",
+      "route": "GPU split PP5, the base's row (R5, not focus=decode's L4), 6 sessions of 1M, checkpoint 1214",
+      "scope": "T=0, two runs an arm at 0 and 100, means, 0 -> 100. Beside one cold prompt of 53,863 tokens one, three, five and six decoders: 77.7 -> 85.1, 67.9 -> 81.3, 46.6 -> 56.0 and 37.8 -> 44.5 tok/s each (six at 512K, twelve sessions); the prompt's first token 11.45 -> 12.38, 13.40 -> 14.53, 13.54 -> 14.50 and 13.45 -> 14.47 s; all done after 16.77 -> 15.32, 17.12 -> 16.55, 16.73 -> 16.52 and 16.74 -> 16.52 s. Six conversations of several turns: 57.3 -> 68.9 tok/s, a follow-up's first token 1.54 -> 1.72 s, all done after 20.05 -> 20.10 s; with a prompt of 32,398 tokens among them 61.4 -> 72.0, 1.65 -> 1.83 s, 22.14 -> 22.27 s. Alone: one decoder 108.9 -> 108.8 tok/s, one prompt 10.02 -> 10.07 s. Every text equal in all arms.",
+      "evidence_sha256": "8292358b67c707be5ed4362f5230fa8167ecf196f96425919b11bde70d86cf1b",
+      "control_binary_sha256": "f408036edc1bbd43c6bb24cd3f22d4e87df69f5ccd73f1d3e8bb49a06966a1fd",
+      "candidate_binary_sha256": "f408036edc1bbd43c6bb24cd3f22d4e87df69f5ccd73f1d3e8bb49a06966a1fd",
+      "source_commit": "1a1a86c24b96b87261bda610f4c604c1fef8c90d",
+      "outputs_identical": true,
+      "knobs": [
+        "--decode_lane_hold=100"
+      ]
+    },
+    "mixed_chunks_r5": {
+      "id": "PP5's serve fills a short prompt's chunk with a long prompt's next rows (--prefill_mixed_chunks, 1 with shared chunks, v0.0.18, 22 Dec 2026); focus=prefill gives 0",
+      "phase": "v0.0.18: one executable, 0 / 1 / 1 / 0, lease v62m; since then a prompt read alone keeps the chunks of 0",
+      "route": "GPU split PP5, the base's row (R5, not focus=prefill's layout), 6 sessions of 1M, checkpoint 1214",
+      "scope": "T=0, cold prompts, means, 0 -> 1. First token 3 s behind a prompt of 53,864 tokens: 869 tokens 2.50 -> 1.33 s, with a decoder beside both 2.78 -> 1.44 s, 114 tokens 2.16 -> 1.41 s, a picture of 1,006 tokens 3.98 -> 2.06 s; that long prompt's own 10.26 -> 10.30, 11.63 -> 11.83, 10.14 -> 10.24 and 10.60 -> 10.55 s. A conversation of six turns beside it: turns 2 and 3 1.71 -> 1.38 and 3.24 -> 1.38 s, the long prompt 10.89 -> 11.35 s, all done after 15.33 -> 14.49 s. 24 prompts of 2,093 tokens by six users: all done after 13.42 -> 13.71 s. Every text equal in all arms.",
+      "evidence_sha256": "261504cf9d7e86f2b0d526d4c85315ea2af9a77103d82dfef78a1e2573518d1e",
+      "control_binary_sha256": "b9d6c9f61c8b45d9ac052d8c04a885b6da5fb7a4fd6a9f4c73693d74c35aeca2",
+      "candidate_binary_sha256": "b9d6c9f61c8b45d9ac052d8c04a885b6da5fb7a4fd6a9f4c73693d74c35aeca2",
+      "source_commit": "92a4468194cc7a950b765f4c4378929329483cae",
+      "outputs_identical": true,
+      "knobs": [
+        "--prefill_mixed_chunks=1"
+      ]
     }
   },
   "route_measurements": [
@@ -33778,6 +34540,1478 @@
       "candidate_binary_sha256": "7c6f254427bc7c4796d05291d3be733b8efb8dc239ff8891a9b85e159e2dbd96",
       "source_commit": "9112aeb04aa23d45cfa28b41e1ac94ba14bb13b9",
       "scope": "PP5's base cuts a lone session's round in up to two steps (--draft_round_steps=2). Each changed route was started on the candidate (bin/s16a, the release of this commit before its rebase onto bf197e4f, whose load-lane range is bit-identical to the release on every split) with the row's four axis values and no other knob, checkpoint 1214, 150 W CMPs, and v0.0.15-beta's executable once for each class of arithmetic among the routes (exactness, and focus=prefill or not: four starts): five requests alone (four at T=0, one at T=1 with a seed, 200 tokens each), then the five together beside a prompt of about 9,000 tokens; all eleven texts equal those of the row's class. Speed is in the base's evidence, measured on the balanced row's layout (R5)."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "833a494dc779f206870df1a83b932f37c05e16569189d46d160f8f215e21a3ed"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "833a494dc779f206870df1a83b932f37c05e16569189d46d160f8f215e21a3ed"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9f841ab317cd190098a909459a62d3a0efc26dfa228d8415e56571bbcf156a17"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "833a494dc779f206870df1a83b932f37c05e16569189d46d160f8f215e21a3ed"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "833a494dc779f206870df1a83b932f37c05e16569189d46d160f8f215e21a3ed"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "833a494dc779f206870df1a83b932f37c05e16569189d46d160f8f215e21a3ed"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "e55effa8771d479886d81e445ff87f170fb77a6d835f847c9bd4e6f7773830e8"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9f841ab317cd190098a909459a62d3a0efc26dfa228d8415e56571bbcf156a17"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "bcd96227f7c38ea6c07db984e39314ebfd9f157df2e22684369ff47a0fb072e2"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "833a494dc779f206870df1a83b932f37c05e16569189d46d160f8f215e21a3ed"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "06466bb680cd827b3c23c44fcc5e775a4e326187760c8522d4d96394fb89c0a5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "06466bb680cd827b3c23c44fcc5e775a4e326187760c8522d4d96394fb89c0a5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "55d4b5c8865708a01cbc24e326daa7a6ae7012ed0d36955c86be8977afcb11b0"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "7c7b3704042f5bb5315d16bd9d5175c7b9bcdaf55490f6487294a65958992a0c"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "06466bb680cd827b3c23c44fcc5e775a4e326187760c8522d4d96394fb89c0a5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "06466bb680cd827b3c23c44fcc5e775a4e326187760c8522d4d96394fb89c0a5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "06466bb680cd827b3c23c44fcc5e775a4e326187760c8522d4d96394fb89c0a5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "55d4b5c8865708a01cbc24e326daa7a6ae7012ed0d36955c86be8977afcb11b0"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "7c7b3704042f5bb5315d16bd9d5175c7b9bcdaf55490f6487294a65958992a0c"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "c3ede01d6995fe342535d6e3889cb095e0ac843967163be7a297d317680aeec0"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "06466bb680cd827b3c23c44fcc5e775a4e326187760c8522d4d96394fb89c0a5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "30f4b99534f70ae9eb3f57b9066597b9cc39a0e61c792724b54e2c683c546e6b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ba8823d1aa807582e4ecdab476e8b9c2feda0442f69a6aeaf699ffc16112d5b7"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_fitq",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d132ed7845ae1cdb34f2626f0a44270f51ee3b88d431ff00aaafb34a93e99ea4"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "b617bf112397fbe444d10b7ab6173aaa8785ef3901c06ba685d33d54ce0cf99a"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "6179fc0b6dcc63f1e77c5cb058d7936b4991961f1083e3a4cfc709a903231366",
+      "control_binary_sha256": "bfe7999e39b91f48e73a845badeb6f60bf465f486c66c13e2f0addbf7b85bef3",
+      "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
+      "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
+      "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
     }
   ],
   "modifier_measurements": [],

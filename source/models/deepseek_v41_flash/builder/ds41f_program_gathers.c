@@ -222,6 +222,23 @@ enum wide_exchange_launch {
 	WIDE_EXCHANGE_DONE
 };
 
+/* tp_exchange_wide_prepare, its launches at the stage's --tp_exchange_priority */
+MUST_CHECK static result_status
+wide_prepare(const struct ds41f_builder *b,
+	     const struct ordered_push_description *description, uint32_t phase,
+	     const uint32_t kernels[TP_EXCHANGE_WIDE_LAUNCHES], uint32_t form,
+	     struct kernel_launch launches_out[TP_EXCHANGE_WIDE_LAUNCHES])
+{
+	const result_status status = tp_exchange_wide_prepare(
+		description, phase, DS41F_TP_EXCHANGE_PHASES, DS41F_HIDDEN,
+		kernels, form, launches_out);
+	for (uint32_t index = 0;
+	     status == DS41F_OK && index < TP_EXCHANGE_WIDE_LAUNCHES; index++)
+		launches_out[index].priority =
+			b->tensor_layer->exchange_priority;
+	return status;
+}
+
 /* A gather of the selected half's rows: each range's copies to every peer (on the main run: no fork beside a split
  * part's), then READY and DONE on the site's channel at exchange phase `phase` (tp_exchange_records.h: 8 l + p): every
  * rank holds every rank's rows. */
@@ -235,9 +252,9 @@ ds41f_rows_gather(struct ds41f_builder *b, uint32_t site, uint32_t phase,
 	arguments->element_count = b->rows * DS41F_HIDDEN;
 	arguments->step_offset = DS41F_ARRAY(STEP).byte_offset;
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
-	result_status status = tp_exchange_wide_prepare(
-		&collective, phase, DS41F_TP_EXCHANGE_PHASES, DS41F_HIDDEN,
-		b->tensor_ce_kernels, TP_EXCHANGE_FORM_CE_OWNER_SUMS, wide);
+	result_status status =
+		wide_prepare(b, &collective, phase, b->tensor_ce_kernels,
+			     TP_EXCHANGE_FORM_CE_OWNER_SUMS, wide);
 	const uint64_t word_of_rank =
 		arguments->peer_table_offset +
 		offsetof(struct ordered_collective_peer, arena_address);
@@ -394,10 +411,10 @@ MUST_CHECK static result_status tensor_complete_ce(struct ds41f_builder *b,
 		arguments->peer_table_offset +
 		offsetof(struct ordered_collective_peer, arena_address);
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
-	result_status status = tp_exchange_wide_prepare(
-		&collective, exchange_phase(b), DS41F_TP_EXCHANGE_PHASES,
-		DS41F_HIDDEN, b->tensor_ce_kernels,
-		TP_EXCHANGE_FORM_CE_OWNER_SUMS, wide);
+	result_status status = wide_prepare(b, &collective, exchange_phase(b),
+					    b->tensor_ce_kernels,
+					    TP_EXCHANGE_FORM_CE_OWNER_SUMS,
+					    wide);
 	/* dead_rows_trimmed: each quarter's rows from the half's first live one (live_first_row: a quarter of none
      * copies nothing; the side runs over the copies that remain) */
 	const uint32_t live = live_first_row(b),
@@ -503,10 +520,10 @@ MUST_CHECK result_status ds41f_tensor_complete_ce_rings(
 		arguments->peer_table_offset +
 		offsetof(struct ordered_collective_peer, arena_address);
 	struct kernel_launch wide[TP_EXCHANGE_WIDE_LAUNCHES];
-	result_status status = tp_exchange_wide_prepare(
-		&collective, exchange_phase(b), DS41F_TP_EXCHANGE_PHASES,
-		DS41F_HIDDEN, b->tensor_ce_ring_kernels,
-		TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS, wide);
+	result_status status = wide_prepare(b, &collective, exchange_phase(b),
+					    b->tensor_ce_ring_kernels,
+					    TP_EXCHANGE_FORM_CE_OWNER_RING_SUMS,
+					    wide);
 	const struct tp2_join_description pack = {
 		.source = values,
 		.routed_sums = routed,
@@ -730,9 +747,8 @@ MUST_CHECK result_status ds41f_tensor_complete(struct ds41f_builder *b,
 		arguments->step_offset = b->view != 0 || round_once ?
 						 DS41F_ARRAY(STEP).byte_offset :
 						 arguments->step_offset;
-		status = DS41F_THEN(tp_exchange_wide_prepare(
-			&collective, exchange_phase(b),
-			DS41F_TP_EXCHANGE_PHASES, DS41F_HIDDEN,
+		status = DS41F_THEN(wide_prepare(
+			b, &collective, exchange_phase(b),
 			owner_sums ? b->tensor_owner_kernels :
 				     b->tensor_exchange_kernels,
 			owner_sums ? TP_EXCHANGE_FORM_OWNER_SUMS :
@@ -804,9 +820,8 @@ MUST_CHECK result_status ds41f_tensor_complete_owner_rings(
 	result_status status = tp2_join_prepare(&description, b->arena,
 						b->tensor_join_kernel,
 						ds41f_slots(b, 1));
-	status = DS41F_THEN(tp_exchange_wide_prepare(
-		&collective, exchange_phase(b), DS41F_TP_EXCHANGE_PHASES,
-		DS41F_HIDDEN, b->tensor_ring_kernels,
+	status = DS41F_THEN(wide_prepare(
+		b, &collective, exchange_phase(b), b->tensor_ring_kernels,
 		TP_EXCHANGE_FORM_OWNER_RING_SUMS,
 		ds41f_slots(b, TP_EXCHANGE_WIDE_LAUNCHES)));
 	description = (struct tp2_join_description){
@@ -1033,7 +1048,9 @@ MUST_CHECK result_status ds41f_index_share_gather(struct ds41f_builder *b,
 		{ "the shared index rows", &rows, rows.byte_count, false },
 		{ "the index ring's bank", &slots, slots.byte_count, false }
 	};
+	/* the ring writes whole ranks' rows: the slab's 8 lie in the arrays, whose rows are the plan's */
 	if (bank < tensor->index_share_region_offset ||
+	    b->first_row + LINEAR_MAXIMUM_ROWS > b->plan->limits.row_capacity ||
 	    !prepare_ranges_are_valid("the index ring", ranges, DS41F_TP2_SITES,
 				      b->arena))
 		return STATUS_INVALID_ARGUMENT;

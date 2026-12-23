@@ -11,10 +11,13 @@
 #include <time.h>
 
 #include "engine/backend/fill_records.h"
+#include "engine/input/image/request_images.h"
 #include "engine/runtime/scheduler/scheduler_stats.h"
 #include "support/test_geometry.h"
 #include "support/test_pretokenizer.h"
 #include "engine/runtime/step/step.h"
+#include "engine/runtime/step/step_images.h"
+#include "models/model_encoder.h"
 #include "support/step_model_numbers.h"
 #include "support/engine_model_numbers.h"
 #include "engine/input/tokenizer/tokenizer.h"
@@ -27,8 +30,9 @@
 #define PROGRAMS 2u
 #define CARDS 2u /* in the interleaved programs: card 0 visited twice */
 #define TARGET_SEGMENTS 3u /* of the interleaved programs */
+#define QUEUES 2u /* a card's steps, and a decode lane's */
 #define SEGMENTS (TARGET_SEGMENTS + 1u) /* optional device draft on card 0 */
-#define SESSION_RANGES 2u
+#define SESSION_RANGES 3u
 #define DRAFT_RANGE_IDENTITY 160u /* first draft ring: 4 * layer 40 */
 #define HAND_OFFS 2u
 #define CHECKPOINT_OFFSET \
@@ -79,6 +83,8 @@ _Static_assert(SESSION_OFFSET + TEST_SERVING_SLOT_ROOM * STEP_SESSION_BYTES <=
 #define LANE_AREAS \
 	((ARENA_BYTES + LANE_ALIGNMENT - 1u) / LANE_ALIGNMENT * LANE_ALIGNMENT)
 #define WAIT_LIMIT 1000000000ull
+#define LOOK_NANOSECONDS 1000000ll
+#define EVENT_LIMIT 10000000000ull
 #define NANOSECONDS_PER_SECOND 1000000000ull
 #define ADDED_TOKENS 3u
 #define EXTRA_TOKEN_BYTES "\x98\x80r\xf0"
@@ -91,6 +97,16 @@ _Static_assert(SESSION_OFFSET + TEST_SERVING_SLOT_ROOM * STEP_SESSION_BYTES <=
 	2u /* card 0's first visit: each row's token plus position to ECHO */
 #define PASS_VALUE 3u /* card 1: holds ECHO to its own rows, adds one */
 #define DRAFT_VALUE 4u /* the device draft's segment */
+#define ENCODE_VALUE 5u /* a turn of an image */
+/* test_serving_set_images', which runs one card's programs: a slot's record and an image's patches where the
+ * interleaved ones have ECHO */
+#define IMAGES_OFFSET ECHO_OFFSET
+#define IMAGE_RECORD_BYTES 16u
+#define IMAGE_ROWS_MOST 64u /* a slot's window */
+#define IMAGE_TURNS_MOST 64u
+_Static_assert(IMAGES_OFFSET + TEST_SERVING_SLOT_ROOM * IMAGE_RECORD_BYTES <=
+		       BACK_OFFSET,
+	       "the slots' records fit before the next area");
 #define REASONING_END "</think>"
 #define REASONING_BEGIN "<think>"
 #define END_TEXT "<END>"
@@ -110,6 +126,16 @@ static uint32_t
 static bool interleaved; /* test_serving_set_interleaved's, for the next open */
 static _Atomic uint32_t fault_position =
 	UINT32_MAX; /* the model faults on a row there */
+static atomic_bool holds_failing_step; /* test_serving_hold_failing_step's */
+static atomic_bool steps_held; /* since the step before the one that faults */
+static atomic_bool failing_step_queued;
+static atomic_bool fault_hangs; /* its card answers nothing from then on */
+static atomic_bool queue_hangs[QUEUES]; /* the card's, and the lane's */
+static _Atomic uint32_t drops_beside_hang;
+static uint32_t image_turns; /* test_serving_set_images's, for the next open */
+static struct kernel_launch image_launches[IMAGE_TURNS_MOST];
+static uint32_t image_launch_count; /* the open encoder's */
+static atomic_bool image_began;
 static _Atomic uint64_t rows_seen;
 static _Atomic uint64_t front_rows_seen;
 static struct program_card_record program_cards[PROGRAMS][CARDS];
@@ -126,7 +152,7 @@ static struct execution_program lane_programs[PROGRAMS];
 static const struct execution_program *lane_pointers[PROGRAMS];
 static uint32_t lane_beside; /* test_serving_set_lane's, for the next open */
 static struct session_range session_ranges
-	[SESSION_RANGES]; /* target state and the optional draft ring */
+	[SESSION_RANGES]; /* target state, the optional pool range, the optional draft ring: by identity */
 static struct window_checkpoint checkpoint_range;
 static struct step_driver *driver;
 static struct inference_engine *engine;
@@ -146,7 +172,7 @@ static uint32_t slot_count = 1, pipeline_depth = 1,
 		engine_rows = TEST_SERVING_ROWS,
 		draft_positions; /* of the next open */
 static bool is_reasoning_model, is_sampling_model;
-static bool row_logits_given = true;
+static bool row_logits_given = true, row_logits_on_flag;
 static const uint32_t *reasoning_script;
 static uint32_t reasoning_script_count,
 	reasoning_offsets[TEST_SERVING_SLOT_ROOM];
@@ -359,6 +385,14 @@ static bool pool_units_hold(unsigned char *arena, const unsigned char *state,
 	return holds;
 }
 
+/* A step neither begins its time on the card nor ends it while the steps are held. */
+static void held_steps_awaited(void)
+{
+	const struct timespec look = { .tv_nsec = LOOK_NANOSECONDS };
+	while (atomic_load(&steps_held))
+		(void)nanosleep(&look, NULL);
+}
+
 static bool model_stand_in(const struct kernel_launch *launch,
 			   uint32_t card_index, unsigned char *memory,
 			   uint64_t arena_byte_count, void *context)
@@ -370,20 +404,31 @@ static bool model_stand_in(const struct kernel_launch *launch,
 				  0u);
 	/* the script's cursor is one thread's: with a lane two run the model, which is then the function model */
 	const bool is_scripted = lane_beside == 0;
+	bool precedes_fault = false;
 	struct step_block block;
 	struct step_session settings;
 	struct step_row_record first;
 	struct fill_record record;
 	memcpy(&record, launch->argument, sizeof(record));
+	if (record.value == ENCODE_VALUE) {
+		if (!atomic_load(&image_began)) {
+			atomic_store(&steps_held, true);
+			atomic_store(&image_began, true);
+		}
+		held_steps_awaited();
+		return true;
+	}
 	const uint64_t delay = atomic_load(&step_delay_nanoseconds);
 	const struct timespec pause = {
 		(time_t)(delay / NANOSECONDS_PER_SECOND),
 		(long)(delay % NANOSECONDS_PER_SECOND)
 	};
 	(void)context;
+	held_steps_awaited();
 	if (delay != 0 && nanosleep(&pause, NULL) != 0) {
 		return false;
 	}
+	held_steps_awaited();
 	atomic_store(&pool_arena, memory);
 	memcpy(&block, arena + STEP_OFFSET, sizeof(block));
 	memcpy(&settings, arena + SESSION_OFFSET, sizeof(settings));
@@ -464,6 +509,16 @@ static bool model_stand_in(const struct kernel_launch *launch,
 		}
 	}
 	memcpy(arena + RESULT_OFFSET, &answer, sizeof(answer));
+	bool keeps_logits = !row_logits_on_flag;
+	for (uint32_t row = 0; row < block.row_count; row++) {
+		struct step_row_record step_row;
+		memcpy(&step_row,
+		       arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE +
+			       (size_t)row * STEP_ROW_BYTES_VALUE,
+		       sizeof(step_row));
+		keeps_logits = keeps_logits ||
+			       (step_row.flags & STEP_ROW_WHOLE) != 0;
+	}
 	for (uint32_t row = 0; row < block.row_count; row++) {
 		struct step_row_record step_row;
 		struct step_session own;
@@ -479,8 +534,15 @@ static bool model_stand_in(const struct kernel_launch *launch,
 		const bool draws = (step_row.flags & STEP_ROW_LOGITS) != 0;
 		if ((uint32_t)step_row.position ==
 		    atomic_load(&fault_position)) {
-			return false; /* the model faults: the card fails */
+			if (!atomic_load(&fault_hangs))
+				return false; /* the model faults: the card fails */
+			const bool on_lane = card_index >=
+					     TEST_HOST_MEMORY_BACKEND_LANE(0u);
+			atomic_store(&queue_hangs[on_lane ? 1u : 0u], true);
 		}
+		precedes_fault = precedes_fault ||
+				 (uint32_t)step_row.position + 1u ==
+					 atomic_load(&fault_position);
 		unsigned char *const state =
 			memory + STATE_OFFSET +
 			(size_t)step_row.session_slot *
@@ -530,12 +592,15 @@ static bool model_stand_in(const struct kernel_launch *launch,
 			.token_id = draws ? (int32_t)token : STEP_NO_TOKEN,
 			.logit = draws ? (float)step_row.position : 0.0f
 		};
+		/* the head: the draw's logit the row's position, every other below; not kept: in another order */
 		for (uint32_t column = 0;
-		     draws && column < TEST_SERVING_VOCABULARY;
-		     column++) { /* the head: the draw's logit the row's position, every other below */
-			const float logit = column == token ?
-						    result.logit :
-						    -(float)(column + 1u);
+		     draws && column < TEST_SERVING_VOCABULARY; column++) {
+			const float logit =
+				column == token ?
+					result.logit :
+				keeps_logits ?
+					-(float)(column + 1u) :
+					(float)column - TEST_SERVING_VOCABULARY;
 			memcpy(arena + LOGITS_OFFSET +
 				       ((size_t)row * TEST_SERVING_VOCABULARY +
 					column) *
@@ -548,7 +613,65 @@ static bool model_stand_in(const struct kernel_launch *launch,
 		       &result, sizeof(result));
 	}
 	atomic_fetch_add(&steps, 1u);
+	if (precedes_fault && atomic_load(&holds_failing_step))
+		atomic_store(&steps_held, true);
 	return true;
+}
+
+/* Whether a wait is over within the limit: at once, unless what it waits for hangs. */
+static bool is_answered(const atomic_bool *hangs, uint64_t limit)
+{
+	const struct timespec look = { .tv_nsec = LOOK_NANOSECONDS };
+	for (uint64_t waited = 0; atomic_load(hangs) && waited < limit;
+	     waited += LOOK_NANOSECONDS)
+		(void)nanosleep(&look, NULL);
+	return !atomic_load(hangs);
+}
+
+static const atomic_bool *hangs_of(const struct device_card *queue)
+{
+	return &queue_hangs[queue == lane_cards[0] ? 1u : 0u];
+}
+
+/* test_serving_set_pool's backend: its waits for a queue */
+MUST_CHECK static result_status pool_launch_wait(struct device_card *queue,
+						 uint64_t limit)
+{
+	return is_answered(hangs_of(queue), limit) ?
+		       test_host_memory_backend.launch_wait(queue, limit) :
+		       STATUS_TIMED_OUT;
+}
+
+MUST_CHECK static result_status
+pool_upload_wait(struct device_card *queue, uint64_t ticket, uint64_t limit)
+{
+	return is_answered(hangs_of(queue), limit) ?
+		       test_host_memory_backend.upload_wait(queue, ticket,
+							    limit) :
+		       STATUS_TIMED_OUT;
+}
+
+MUST_CHECK static result_status
+pool_mark_passed(struct device_card *queue, uint32_t mark, bool *passed_out)
+{
+	const result_status status =
+		test_host_memory_backend.mark_passed(queue, mark, passed_out);
+	*passed_out = *passed_out && !atomic_load(hangs_of(queue));
+	return status;
+}
+
+/* Whether some slot's unit for a row at position is in these granules of the pool. */
+static bool pool_covers(uint64_t first, uint64_t count, uint32_t position)
+{
+	bool covers = false;
+	for (uint32_t slot = 0; slot < slot_count && !covers; slot++) {
+		const uint64_t granule =
+			(POOL_OFFSET + slot * pool_stride +
+			 (uint64_t)position * POOL_UNIT_BYTES) /
+			pool_granule_bytes;
+		covers = granule >= first && granule < first + count;
+	}
+	return covers;
 }
 
 /* test_serving_set_pool's backend: card 0's holds counted a granule over the host memory, which backs every byte; past
@@ -561,6 +684,10 @@ MUST_CHECK static result_status pool_hold(struct device_card *card,
 		return STATUS_INVALID_ARGUMENT;
 	if ((pool_holds_now + count) * pool_granule_bytes > pool_budget_bytes)
 		return STATUS_OUT_OF_MEMORY;
+	/* the engine's thread, about to queue the step */
+	if (atomic_load(&holds_failing_step) &&
+	    pool_covers(first, count, atomic_load(&fault_position)))
+		atomic_store(&failing_step_queued, true);
 	for (uint64_t granule = first; granule < first + count; granule++)
 		pool_hold_counts[granule]++;
 	pool_holds_now += count;
@@ -570,8 +697,10 @@ MUST_CHECK static result_status pool_hold(struct device_card *card,
 	return STATUS_OK;
 }
 
+/* It waits for everything queued on the card: with the step that hangs among it, its whole limit. */
 MUST_CHECK static result_status pool_drop(struct device_card *card,
-					  uint64_t first, uint64_t count)
+					  uint64_t first, uint64_t count,
+					  uint64_t limit)
 {
 	(void)card;
 	if (first + count > POOL_GRANULES_MOST)
@@ -579,6 +708,11 @@ MUST_CHECK static result_status pool_drop(struct device_card *card,
 	for (uint64_t granule = first; granule < first + count; granule++)
 		if (pool_hold_counts[granule] == 0)
 			return STATUS_INVALID_ARGUMENT;
+	if (atomic_load(&fault_hangs) && atomic_load(&failing_step_queued)) {
+		atomic_fetch_add(&drops_beside_hang, 1u);
+		return is_answered(&fault_hangs, limit) ? STATUS_OK :
+							  STATUS_TIMED_OUT;
+	}
 	unsigned char *const arena = atomic_load(&pool_arena);
 	for (uint64_t granule = first; granule < first + count; granule++) {
 		pool_hold_counts[granule]--;
@@ -644,8 +778,8 @@ MUST_CHECK static result_status lane_opened(uint32_t card_count)
 	uint32_t kernel = 0;
 	for (uint32_t card = 0; card < card_count && status == STATUS_OK;
 	     card++) {
-		status = test_host_memory_backend.lane_open(cards[card],
-							    &lane_cards[card]);
+		status = test_host_memory_backend.queue_open(
+			cards[card], BACKEND_QUEUE_LANE, &lane_cards[card]);
 		status = status != STATUS_OK ?
 				 status :
 				 test_host_memory_backend.kernel_prepare(
@@ -684,7 +818,9 @@ MUST_CHECK static result_status lane_opened(uint32_t card_count)
 	}
 	status = status != STATUS_OK ?
 			 status :
-			 step_driver_create(&test_host_memory_backend,
+			 step_driver_create(pool_granule_bytes != 0 ?
+						    &pool_backend :
+						    &test_host_memory_backend,
 					    lane_cards, lane_pointers,
 					    engine_rows == 1 ? 1u : PROGRAMS,
 					    NULL, &test_step_model_numbers,
@@ -698,6 +834,107 @@ MUST_CHECK static result_status lane_opened(uint32_t card_count)
 	if (status != STATUS_OK)
 		step_driver_destroy(lane);
 	return status;
+}
+
+/* test_serving_set_images's encoder: of any image, a launch a turn, the records zeros */
+static struct model_encoder_description
+encoder_describe(const struct model_plan *plan)
+{
+	(void)plan;
+	return (struct model_encoder_description){
+		.enabled = true,
+		.session_offset = IMAGES_OFFSET,
+		.session_bytes = IMAGE_RECORD_BYTES,
+		.patches_offset = IMAGES_OFFSET,
+		.patch_bytes_most = IMAGE_RECORD_BYTES,
+		.quantum = 1u,
+		.context_token_limit = programs[0].limits.context_token_limit,
+		.session_capacity = slot_count,
+		.embedding_rows = IMAGE_ROWS_MOST,
+		.resident_most = 1u
+	};
+}
+
+MUST_CHECK static result_status
+encoder_create(const struct backend_operations *backend,
+	       struct device_card *card, uint32_t arithmetic_class,
+	       struct model_encoder **encoder_out)
+{
+	const struct fill_record turn = { .value = ENCODE_VALUE };
+	uint32_t kernel = 0;
+	(void)arithmetic_class;
+	*encoder_out = NULL;
+	const result_status status = backend->kernel_prepare(
+		card, KERNEL_FILE_FILL, KERNEL_FILL_WORDS, FILL_RECORD_BYTES,
+		&kernel);
+	image_launch_count = image_turns;
+	for (uint32_t launch = 0; launch < image_launch_count; launch++)
+		prepare_launch_fill(&image_launches[launch], kernel, 1, 1, 1, 0,
+				    &turn, sizeof(turn));
+	return status;
+}
+
+static void encoder_destroy(struct model_encoder *encoder)
+{
+	(void)encoder;
+}
+
+static const struct kernel_launch *
+encoder_launches(const struct model_encoder *encoder)
+{
+	(void)encoder;
+	return image_launches;
+}
+
+static bool encoder_image_admitted(const struct image_plan *image)
+{
+	return image->token_count <= IMAGE_ROWS_MOST;
+}
+
+MUST_CHECK static result_status
+encoder_image_prepare(struct model_encoder *encoder,
+		      const struct model_plan *plan,
+		      const struct image_plan *image, uint32_t slot,
+		      uint32_t embedding_row, uint32_t *launch_count_out)
+{
+	(void)encoder;
+	(void)plan;
+	(void)slot;
+	*launch_count_out = image_launch_count;
+	return embedding_row + image->token_count <= IMAGE_ROWS_MOST ?
+		       STATUS_OK :
+		       STATUS_INVALID_ARGUMENT;
+}
+
+static void encoder_session_write(const struct model_image_session *session,
+				  unsigned char *bytes)
+{
+	(void)session;
+	(void)bytes;
+}
+
+/* The encoder attached, the programs their own image variants. */
+MUST_CHECK static result_status images_opened(void)
+{
+	static const struct model_encoder_operations encoder = {
+		.describe = encoder_describe,
+		.create = encoder_create,
+		.destroy = encoder_destroy,
+		.launches = encoder_launches,
+		.image_admitted = encoder_image_admitted,
+		.image_prepare = encoder_image_prepare,
+		.session_write = encoder_session_write
+	};
+	/* a plan that only the encoder would read */
+	const struct model_plan *const plan =
+		(const struct model_plan *)&programs[0];
+	const result_status status = step_images_attach(driver, &encoder, plan,
+							ARITHMETIC_CLASS_SM_80);
+	return status != STATUS_OK ?
+		       status :
+		       step_image_programs_attach(driver, pointers,
+						  engine_rows == 1 ? 1u :
+								     PROGRAMS);
 }
 
 /* engine_row_logits over the stand-in model's head */
@@ -715,6 +952,11 @@ MUST_CHECK static result_status row_logits_read(void *context, bool on_lane,
 void test_serving_set_row_logits(bool given)
 {
 	row_logits_given = given;
+}
+
+void test_serving_set_row_logits_on_flag(bool flagged)
+{
+	row_logits_on_flag = flagged;
 }
 
 result_status test_serving_open(uint32_t context_tokens,
@@ -758,7 +1000,8 @@ result_status test_serving_open(uint32_t context_tokens,
 		.image_math_identity = configured_encoder,
 		.pool_growth_tokens = pool_growth,
 		.session_file_limit_ms = file_limit_ms,
-		.row_logits = row_logits_given ? row_logits_read : NULL
+		.row_logits = row_logits_given ? row_logits_read : NULL,
+		.row_logits_on_flag = row_logits_on_flag
 	};
 	const struct fill_record records[TARGET_LAUNCHES] = {
 		{ .value = FRONT_VALUE }, { 0 }
@@ -774,6 +1017,10 @@ result_status test_serving_open(uint32_t context_tokens,
 	static const uint32_t segment_cards[SEGMENTS] = { 0, 1, 0, 0 },
 			      segment_launches[SEGMENTS] = { 0, 0, 1,
 							     TARGET_LAUNCHES };
+	/* an image's rows read a token of the vocabulary here */
+	struct step_model_numbers numbers = test_step_model_numbers;
+	numbers.image_token_id = image_turns != 0 ? TEST_SERVING_IMAGE_TOKEN :
+						    numbers.image_token_id;
 	uint32_t kernel = 0;
 	model_scripts = scripts;
 	model_script_count = script_count;
@@ -785,6 +1032,13 @@ result_status test_serving_open(uint32_t context_tokens,
 	atomic_store(&rows_seen, 0);
 	atomic_store(&front_rows_seen, 0);
 	atomic_store(&fault_position, UINT32_MAX);
+	atomic_store(&holds_failing_step, false);
+	atomic_store(&failing_step_queued, false);
+	atomic_store(&fault_hangs, false);
+	for (uint32_t queue = 0; queue < QUEUES; queue++)
+		atomic_store(&queue_hangs[queue], false);
+	atomic_store(&drops_beside_hang, 0);
+	atomic_store(&image_began, false);
 	atomic_store(&device_rounds, 0);
 	atomic_store(&device_short_rounds, 0);
 	atomic_store(&device_rejections, 0);
@@ -796,14 +1050,8 @@ result_status test_serving_open(uint32_t context_tokens,
 					1,
 					0,
 					0 };
-	session_ranges[1] =
-		(struct session_range){ DRAFT_STATE_OFFSET,
-					TEST_SERVING_STATE_POSITIONS,
-					context_tokens,
-					1,
-					1,
-					0,
-					DRAFT_RANGE_IDENTITY };
+	uint32_t range_count =
+		1u; /* what follows in the order of the identities */
 	checkpoint_range =
 		(struct window_checkpoint){ STATE_OFFSET,
 					    CHECKPOINT_OFFSET,
@@ -818,8 +1066,7 @@ result_status test_serving_open(uint32_t context_tokens,
 			      pool_slot_bytes :
 			      PROGRAM_POOL_LEAST_GROWING_BYTES;
 	if (pool_granule_bytes != 0 &&
-	    (is_interleaved || device_draft ||
-	     context_tokens > TEST_SERVING_STATE_POSITIONS ||
+	    (is_interleaved || context_tokens > TEST_SERVING_STATE_POSITIONS ||
 	     (POOL_OFFSET + (uint64_t)slot_count * pool_stride) /
 			     pool_granule_bytes >
 		     POOL_GRANULES_MOST))
@@ -831,7 +1078,7 @@ result_status test_serving_open(uint32_t context_tokens,
 		      lane_beside != 0 ? LANE_AREAS + STATE_OFFSET :
 					 ARENA_BYTES;
 	if (pool_granule_bytes != 0) {
-		session_ranges[1] =
+		session_ranges[range_count++] =
 			(struct session_range){ .offset = POOL_OFFSET,
 						.session_stride = pool_stride,
 						.unit_count = context_tokens,
@@ -848,7 +1095,19 @@ result_status test_serving_open(uint32_t context_tokens,
 		pool_backend = test_host_memory_backend;
 		pool_backend.arena_hold = pool_hold;
 		pool_backend.arena_drop = pool_drop;
+		pool_backend.launch_wait = pool_launch_wait;
+		pool_backend.upload_wait = pool_upload_wait;
+		pool_backend.mark_passed = pool_mark_passed;
 	}
+	if (device_draft)
+		session_ranges[range_count++] =
+			(struct session_range){ DRAFT_STATE_OFFSET,
+						TEST_SERVING_STATE_POSITIONS,
+						context_tokens,
+						1,
+						1,
+						0,
+						DRAFT_RANGE_IDENTITY };
 	test_host_memory_backend_reset(card_count, arena_bytes);
 	result_status status = STATUS_OK;
 	for (uint32_t card = 0; card < card_count; card++) {
@@ -948,9 +1207,7 @@ result_status test_serving_open(uint32_t context_tokens,
 			.session_range_count =
 				context_tokens > TEST_SERVING_STATE_POSITIONS ?
 					0u :
-				device_draft || pool_granule_bytes != 0 ?
-					SESSION_RANGES :
-					1u,
+					range_count,
 			.front_segment_count =
 				is_interleaved ? 0 : launch_count - 1u,
 			.cone_rows = cone_rows,
@@ -972,11 +1229,13 @@ result_status test_serving_open(uint32_t context_tokens,
 						    &test_host_memory_backend,
 					    cards, pointers,
 					    engine_rows == 1 ? 1u : PROGRAMS,
-					    NULL, &test_step_model_numbers,
-					    WAIT_LIMIT, &driver);
+					    NULL, &numbers, WAIT_LIMIT,
+					    &driver);
 	const uint64_t
 		pool_granules[BACKEND_MAXIMUM_CARDS] = { pool_granule_bytes },
 		pool_budgets[BACKEND_MAXIMUM_CARDS] = { pool_budget_bytes };
+	status = status != STATUS_OK || image_turns == 0 ? status :
+							   images_opened();
 	status = status != STATUS_OK || pipeline_depth == 1 ?
 			 status :
 			 step_pipeline_start(driver, pipeline_depth);
@@ -1044,6 +1303,7 @@ bool test_serving_metrics_valid(void)
 
 void test_serving_close(void)
 {
+	test_serving_steps_released();
 	engine_destroy(engine);
 	step_driver_destroy(driver);
 	for (uint32_t card = 0; card < CARDS; card++) {
@@ -1072,6 +1332,51 @@ void test_serving_set_lane(uint32_t most_beside)
 void test_serving_set_fault_position(uint32_t position)
 {
 	atomic_store(&fault_position, position);
+}
+
+void test_serving_hold_failing_step(void)
+{
+	atomic_store(&holds_failing_step, true);
+}
+
+void test_serving_hang_at_fault(void)
+{
+	atomic_store(&fault_hangs, true);
+}
+
+uint32_t test_serving_drops_beside_hang(void)
+{
+	return atomic_load(&drops_beside_hang);
+}
+
+static bool awaited(atomic_bool *event)
+{
+	const struct timespec look = { .tv_nsec = LOOK_NANOSECONDS };
+	for (uint64_t waited = 0; !atomic_load(event) && waited < EVENT_LIMIT;
+	     waited += LOOK_NANOSECONDS)
+		(void)nanosleep(&look, NULL);
+	return atomic_load(event);
+}
+
+bool test_serving_failing_step_awaited(void)
+{
+	return awaited(&failing_step_queued);
+}
+
+void test_serving_set_images(uint32_t turns)
+{
+	image_turns = turns < IMAGE_TURNS_MOST ? turns : IMAGE_TURNS_MOST;
+}
+
+bool test_serving_image_awaited(void)
+{
+	return awaited(&image_began);
+}
+
+void test_serving_steps_released(void)
+{
+	atomic_store(&holds_failing_step, false);
+	atomic_store(&steps_held, false);
 }
 
 void test_serving_set_cone(uint32_t rows)

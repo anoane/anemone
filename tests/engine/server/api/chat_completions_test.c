@@ -638,6 +638,9 @@ static void test_draft_request_values(void)
 	       "invalid default mode is refused untouched");
 }
 
+/* answer_of's reason for an answer that fails with the engine; without a reason it fails alone. */
+static const char engine_failed_reason[] = "the engine failed";
+
 /* An answer to tokens (NULL: the end token), finished with reason or failed without; the output, NUL-terminated, in
  * text; the index of the token a stop string ended it at, or token_count. */
 static void answer_of(const struct chat_request *request,
@@ -662,7 +665,8 @@ static void answer_of(const struct chat_request *request,
 				      index :
 				      *stopped_at;
 	}
-	if (reason != NULL) {
+	answer.is_engine_failed = reason == engine_failed_reason;
+	if (reason != NULL && !answer.is_engine_failed) {
 		chat_answer_finish(&answer, reason);
 	} else {
 		chat_answer_fail(&answer);
@@ -865,21 +869,35 @@ static void test_answers(void)
 	answer_of(&request, controls, 1, "stop", text, &stopped_at);
 	expect(strstr(text, "\"content\":\"\\n\\t\\u0001\\\"\\\\\"") != NULL,
 	       "escaped as json.dumps does");
-	context_text = "a whole answer that fails";
-	answer_of(&request, hi, 1, NULL, text, &stopped_at);
-	expect(strncmp(text, "HTTP/1.1 500 Internal Server Error\r\n",
-		       strlen("HTTP/1.1 500")) == 0 &&
-		       strstr(text, CHAT_ENGINE_FAILED) != NULL &&
-		       strstr(text, "\"server_error\"") != NULL,
-	       "a 500 that says why");
-	context_text = "a stream that fails";
-	request.is_streamed = true;
-	answer_of(&request, hi, 1, NULL, text, &stopped_at);
-	expect(strstr(text,
-		      "data: {\"error\":{\"message\":\"" CHAT_ENGINE_FAILED) !=
-			       NULL &&
-		       strstr(text, "[DONE]") == NULL,
-	       "an error event and no [DONE]");
+	static const struct {
+		const char *reason, *whole, *streamed;
+	} failed[] = {
+		{ NULL, CHAT_REQUEST_FAILED,
+		  "data: {\"error\":{\"message\":\"" CHAT_REQUEST_FAILED
+		  "\",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n" },
+		{ engine_failed_reason, CHAT_ENGINE_FAILED,
+		  "data: {\"error\":{\"message\":\"" CHAT_ENGINE_FAILED
+		  "\",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n" }
+	};
+	for (size_t index = 0; index < sizeof(failed) / sizeof(failed[0]);
+	     index++) {
+		context_text = "a whole answer that fails";
+		request.is_streamed = false;
+		answer_of(&request, hi, 1, failed[index].reason, text,
+			  &stopped_at);
+		expect(strncmp(text, "HTTP/1.1 500 Internal Server Error\r\n",
+			       strlen("HTTP/1.1 500")) == 0 &&
+			       strstr(text, failed[index].whole) != NULL &&
+			       strstr(text, "\"server_error\"") != NULL,
+		       "a 500 that says whether the engine or the request failed");
+		context_text = "a stream that fails";
+		request.is_streamed = true;
+		answer_of(&request, hi, 1, failed[index].reason, text,
+			  &stopped_at);
+		expect(strstr(text, failed[index].streamed) != NULL &&
+			       strstr(text, "[DONE]") == NULL,
+		       "an error event and no [DONE]");
+	}
 	test_synthetic_calls();
 }
 

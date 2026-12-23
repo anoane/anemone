@@ -64,7 +64,7 @@ struct engine_option_values {
  * state and values, in their order, their count returned (MODEL_GROUP_NO_ROOM for a missing argument, or too little
  * room, which the cli refuses, so that no group's rows are ever dropped); the cli evaluates each group where its rows
  * stood among the engine's, so every refusal is printed as before */
-#define MODEL_GROUP_MOST_REFUSALS 14u /* the most rows of one group */
+#define MODEL_GROUP_MOST_REFUSALS 16u /* the most rows of one group */
 #define MODEL_GROUP_NO_ROOM \
 	UINT32_MAX /* a group's count: none written, the command line refused */
 typedef uint32_t (*model_refusals)(const struct engine_option_values *values,
@@ -225,8 +225,8 @@ struct model_split_support {
 	/* a serve's depth with several sessions and the device draft, without BATCH, --pipeline_steps unset; 0: one */
 	uint32_t pipeline_steps_several;
 	bool draft_rate_when_several; /* the rate objective for BATCH or several sessions, --draft_policy unset */
-	/* a concurrency=balanced serve at --session_slots=max takes the BATCH route that holds the most sessions, the
-	 * earlier among equals; false: the first that holds the thin fit's (cli_run.c batch_auto_after_fit) */
+	/* a concurrency=balanced serve at --session_slots=max takes the BATCH route that holds the most sessions, among
+	 * equals the wide rows' (cli_fit.c batch_oracle_most); false: the first that holds the thin fit's */
 	bool batch_most_sessions;
 	bool engram_step_io_default; /* Engram step I/O by default (measured there), --engram_step_io unset */
 	/* --tp_parallel_launch unset: TP_PARALLEL_LAUNCH_FRONT_STEPS (a front step's groups from a launcher a card);
@@ -237,9 +237,19 @@ struct model_split_support {
 	bool shares_chunks;
 	/* the least context (tokens) at which --session_slots=max weighs the rung its ladder gives (fit_rungs, below)
 	 * also where the run's settings hold sessions, and takes it where it holds more than they do and than the
-	 * BATCH concurrency=balanced takes next (cli_fit.c rung_to_beat, fit_rung_over); below it, and with 0 at every
-	 * context, their route stays */
+	 * BATCH concurrency=balanced takes next (cli_fit.c rung_weighed, rung_to_beat, fit_rung_over); below it, and
+	 * with 0 at every context, their route stays, but for settings with rung_over_word (an option and its value, by
+	 * an axis or by the command) and without the first rung's words: it takes so much memory that they hold few
+	 * sessions where the ladder's rung holds many (NULL: no such word) */
 	uint32_t rung_over_context;
+	const char *rung_over_word;
+	/* the least context (tokens) at which a concurrency=balanced serve at --session_slots=max on the static pool
+	 * keeps a full BATCH until thin steps hold half as many sessions again (cli_fit.c thin_most_for_batch); below
+	 * it, and with 0 at every context, more thin sessions than BATCH's most win */
+	uint32_t batch_kept_context;
+	/* the options (name and =, NULL-ended) with which a command sets the plan's memory itself: beside one of them,
+	 * or --wide_rows, the most sessions win at every context (cli_fit.c fit_word_given); NULL: --wide_rows alone */
+	const char *const *fit_memory_keys;
 	/* the most session tokens (sessions x context) this split was measured to serve on its cards; 0: no bound. A
 	 * fit at --session_slots=max holds no more, and a count given above it is refused at startup. */
 	uint64_t served_tokens_most;
@@ -267,11 +277,15 @@ struct model_split_support {
 	 * fewer than 2 sessions with no count given (BATCH steps sessions together), or not the count given, as
 	 * fit_rungs (cli_fit.c fit_rung_for); NULL: none */
 	const char *const *batch_fit_rungs;
+	/* what those rungs cost, for their rerun line; NULL: not measured */
+	const char *batch_fit_rung_note;
 	/* a word whose setting costs the fit memory and no bits (TP4_FITQ: "--decode_lane=0", the decode lane's queue
-	 * and areas) where the command's words do not give its key and the run's value is another (an axis set's): the
-	 * ladder takes it alone first (the command's own settings without that one), then beside each rung, the rung
-	 * alone where it holds as many sessions; at --session_slots=max a fit it would raise, and a serve of one
-	 * session (nothing runs beside it), run again with it (cli_fit.c fit_rung_for); NULL: none */
+	 * and areas; PP5: "--head_screen=0") where the command's words do not give its key and the run's value is
+	 * another (an axis set's, a default's). A pipeline split runs again with it where the cards then hold the count
+	 * given, or more at --session_slots=max (cli_fit.c fit_spare_for). On a tensor split the ladder takes it alone
+	 * first (the command's own settings without that one), then beside each rung, the rung alone where it holds as
+	 * many sessions; at --session_slots=max a fit it would raise, and a serve of one session (nothing runs beside
+	 * it), run again with it (cli_fit.c fit_rung_for); NULL: none */
 	const char *fit_spare_word;
 };
 
@@ -319,6 +333,8 @@ struct model_options_operations {
 	/* its startup lines on an admitted split (out) and its refusals there (errors): false when one refuses */
 	bool (*startup_status)(const struct engine_option_values *values,
 			       FILE *out, FILE *errors);
+	/* its line for a serve that starts no decode lane: which of its knobs are without effect there (NULL: none) */
+	void (*lane_idle)(FILE *out);
 	/* its measured recipes, which parse_arguments' defaults take where it writes them: the tail programs, the
 	 * bounded BATCH scheduling, the wide expert pass, and the BATCH recipe its default costs were measured on */
 	bool (*tail_program_applies)(const struct engine_option_values *values);
@@ -359,9 +375,9 @@ struct model_options_operations {
 	const char *(*one_session_unreserved)(void);
 	void (*limits_words)(struct program_limits *limits);
 	uint32_t (*expert_rotation)(void);
-	/* optional (NULL: they do): whether a thin step leaves the whole logits of each row that draws, for the front
-	 * end to draw another token from (a constrained answer's), with the knobs chosen */
-	bool (*logits_stay)(void);
+	/* optional (NULL: not so): whether, with the knobs chosen, a thin step leaves the whole logits of its rows that
+	 * draw only where one of them has STEP_ROW_WHOLE (front_end_seam.h's row_logits_on_flag) */
+	bool (*logits_on_flag)(void);
 	/* optional (NULL: none): the PP5 layout its chosen knobs plan on alone, with the knob (*knob_out), or NULL; the
 	 * cli runs it in place of an axis layout or none, and refuses another layout the user gave */
 	const char *(*layout_needed)(const char **knob_out);

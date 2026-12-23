@@ -465,8 +465,10 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 						      channel->ring_row_bytes,
 						      stage->ring_rows + 1u));
 		}
-		if (index == 0 && description->index_share &&
-		    ranks == DS41F_TP4_RANKS) {
+		/* a shared layer's gather writes 8 rows of the step's arrays: a stage of fewer rows shares none */
+		if (index == 0 && description->index_share != 0 &&
+		    ranks == DS41F_TP4_RANKS &&
+		    description->limits.row_capacity >= LINEAR_MAXIMUM_ROWS) {
 			const uint64_t share_bytes =
 				ds41f_index_share_bank_bytes(
 					DS41F_SELECTION_ROW_BYTES) +
@@ -715,6 +717,21 @@ tp2_stage_sampler_areas(struct ds41f_tp2_stage_plan *stage)
 	return STATUS_OK;
 }
 
+/* --sampler_top_k_single's lists as the sampler shards take them, with DIAG_SAMPLER_NUCLEUS counted. */
+static uint32_t sampler_lists(void)
+{
+	return ds41f_sampler_top_k_single == 0 ?
+		       0u :
+		       SAMPLER_SHARD_LISTS_TOP_K |
+			       (ds41f_sampler_top_k_single ==
+						DS41F_SAMPLER_NUCLEUS_LISTS ?
+					SAMPLER_SHARD_LISTS_NUCLEUS :
+					0u) |
+			       (getenv("DIAG_SAMPLER_NUCLEUS") != NULL ?
+					SAMPLER_SHARD_LISTS_COUNTED :
+					0u);
+}
+
 /* Optional barrier storage is last, so all inherited offsets stay fixed; --sampler_top_k_single's lists behind it. */
 MUST_CHECK static result_status
 tp2_stage_sampler_entry(struct ds41f_tp2_stage_plan *stage)
@@ -726,11 +743,19 @@ tp2_stage_sampler_entry(struct ds41f_tp2_stage_plan *stage)
 		ds41f_take(&next, (uint64_t)SAMPLER_SHARD_ENTRY_BYTES),
 		(uint64_t)SAMPLER_SHARD_ENTRY_BYTES
 	};
-	if (stage->model->sampler_top_k_single != 0) {
-		stage->sampler_top_k = (struct linear_range){
-			ds41f_take(&next, (uint64_t)SAMPLER_SHARD_TOP_K_BYTES),
-			(uint64_t)SAMPLER_SHARD_TOP_K_BYTES
-		};
+	const uint32_t lists = stage->model->sampler_top_k_single;
+	if (lists != 0) {
+		const bool counted = (lists & SAMPLER_SHARD_LISTS_COUNTED) != 0;
+		const uint64_t bytes =
+			(uint64_t)SAMPLER_SHARD_TOP_K_BYTES +
+			(counted ? SAMPLER_SHARD_COUNTS_BYTES : 0u);
+		stage->sampler_top_k =
+			(struct linear_range){ ds41f_take(&next, bytes),
+					       bytes };
+		card->sampler_counts_offset =
+			counted ? stage->sampler_top_k.byte_offset +
+					  (uint64_t)SAMPLER_SHARD_TOP_K_BYTES :
+				  0;
 		stage->sampler_top_k_peers = (struct linear_range){
 			ds41f_take(&next, SAMPLER_SHARD_TOP_K_PEER_TABLE_BYTES),
 			SAMPLER_SHARD_TOP_K_PEER_TABLE_BYTES
@@ -1312,9 +1337,17 @@ result_status ds41f_tp2_stage_plan_create(
 		model->pool_records = ds41f_attention_pool_fp4 != 0 ? 1u : 0u;
 		model->key_records = ds41f_index_keys_fp4 != 0 ? 1u : 0u;
 		model->core_softmax_once = ds41f_core_softmax_once != 0;
+		/* the conditions of tp2_stage_exl3_tc_workspace and of the builder's tensor-core calls: a thin step
+		 * takes the first workspace, every wider one the second */
+		model->exl3_tc_only = description->exl3_tc_moe &&
+				      description->exl3_all_targets &&
+				      !description->exact_output_shards &&
+				      description->limits.row_capacity <=
+					      EXL3_TCP_CHUNK_ROWS;
 		model->index_scan_segments = ds41f_index_scan_segments;
-		model->sampler_top_k_single =
-			ds41f_sampler_top_k_single != 0 ? 1u : 0u;
+		model->expert_tile_rows = ds41f_expert_tile_rows;
+		model->sampler_top_k_single = sampler_lists();
+		model->draft_top_p = ds41f_tp_draft_top_p != 0 ? 1u : 0u;
 		/* a TP stage's: chunk_core and queries_piece read a chunk */
 		model->chunk_attention_arrays = true;
 		model->card_count = description->card + 1u;
@@ -1696,6 +1729,10 @@ result_status ds41f_tp2_stage_plan_create(
 		struct ds41f_card *const card =
 			&model->cards[description->card];
 		stage->aligned_weight_byte_count = card->state_offset = next;
+		model->pairs_narrow = model->exl3_tc_only;
+		for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
+			model->pairs_narrow = model->pairs_narrow &&
+					      model->exl3_bits[layer] != 0;
 		status = ds41f_card_lay_out_attention(model, card,
 						      attention_layers) ?
 				 STATUS_OK :
@@ -1840,9 +1877,10 @@ result_status ds41f_tp2_stage_lane_room(struct ds41f_tp2_stage_plan *stage)
 	stage->model->lane_rows = LINEAR_MAXIMUM_ROWS;
 	const result_status status = ds41f_tp2_stage_lane_create(stage, &lane);
 	if (status == STATUS_OK) {
-		card->arena_byte_count =
-			lane->model->cards[stage->description.card]
-				.arena_byte_count;
+		const struct ds41f_card *const thin =
+			&lane->model->cards[stage->description.card];
+		card->arena_byte_count = thin->arena_byte_count;
+		card->lane_sampler_counts_offset = thin->sampler_counts_offset;
 		for (uint32_t index = 0; index < stage->channel_count; index++)
 			stage->channels[index].collective.arena_byte_count =
 				card->arena_byte_count;

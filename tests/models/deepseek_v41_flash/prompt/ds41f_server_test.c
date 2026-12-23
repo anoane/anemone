@@ -6,13 +6,14 @@
  * marker text that reaches generation as ordinary pieces, the developer role rendered as the system's, a tool it
  * refuses, calls streamed with mixed whitespace and the tools-only prompt's empty system message, answers held to
  * their tools, a DSML block's finish, usage and live counters at EOF, malformed and at a limit, more image requests
- * at once than image workers, and an image URL with downloads off.
+ * at once than image workers, an image URL with downloads off, and a client or a server that leaves its images.
  * The cases moved whole from tests/engine/server/server_test.c, which keeps the format-free ones on the
  * synthetic format.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,6 +21,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "common/json.h"
@@ -42,6 +44,15 @@
 #define LOOPBACK_IMAGE_BODY                                                                   \
 	"{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}," \
 	"{\"type\":\"image_url\",\"image_url\":{\"url\":\"http://127.0.0.1:9/a.png\"}}]}]}"
+/* a 1 by 1 BMP */
+#define ONE_PIXEL_URL                                                            \
+	"data:image/bmp;base64,Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQA" \
+	"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+#define SLOW_IMAGES 20u
+#define SLOW_PLAN_NANOSECONDS 100000000
+#define SLOW_IMAGES_SECONDS 3 /* more than all of them take */
+#define SLOW_POLL_NANOSECONDS 1000000
+#define SLOW_POLLS 5000u
 #define FIRST_PORT 20000u
 #define PORT_SPREAD 20000u
 #define PORT_ATTEMPTS 64u
@@ -839,6 +850,62 @@ static void test_image_downloads_off(void)
 	       "an image URL is refused by name when downloads are off");
 }
 
+static atomic_uint slow_plans;
+
+/* A plan that takes SLOW_PLAN_NANOSECONDS, counted */
+MUST_CHECK static result_status slow_plan(uint32_t width, uint32_t height,
+					  struct image_limits limits,
+					  struct image_plan *plan_out)
+{
+	static const struct timespec pause = { 0, SLOW_PLAN_NANOSECONDS };
+	(void)atomic_fetch_add(&slow_plans, 1u);
+	(void)nanosleep(&pause, NULL);
+	return ds41f_image_processor.plan(width, height, limits, plan_out);
+}
+
+/* A request of SLOW_IMAGES images on its way, its first image in a worker's hands; the connection. */
+static int slow_request(void)
+{
+	static char request[REQUEST_CAPACITY], body[REQUEST_CAPACITY];
+	int length =
+		snprintf(body, sizeof(body), "%s",
+			 "{\"messages\":[{\"role\":\"user\",\"content\":[");
+	for (uint32_t index = 0; index < SLOW_IMAGES; index++)
+		length += snprintf(
+			body + length, sizeof(body) - (size_t)length,
+			"%s{\"type\":\"image_url\",\"image_url\":\"" ONE_PIXEL_URL
+			"\"}",
+			index == 0 ? "" : ",");
+	(void)snprintf(body + length, sizeof(body) - (size_t)length, "]}]}");
+	atomic_store(&slow_plans, 0);
+	const int descriptor = connected();
+	sent(descriptor, chat(request, body));
+	const struct timespec pause = { 0, SLOW_POLL_NANOSECONDS };
+	for (uint32_t turn = 0;
+	     turn < SLOW_POLLS && atomic_load(&slow_plans) == 0; turn++)
+		(void)nanosleep(&pause, NULL);
+	expect(atomic_load(&slow_plans) != 0, "a worker prepares the images");
+	return descriptor;
+}
+
+/* A client that leaves while its images are prepared, and a server that stops then, end the worker behind the image it
+ * is at: neither waits for the rest of them. Stops the server. */
+static void test_images_left(struct running_server *running)
+{
+	const struct timespec all = { SLOW_IMAGES_SECONDS, 0 };
+	context_text = "a request's client leaves its images";
+	expect(close(slow_request()) == 0, "closed");
+	(void)nanosleep(&all, NULL);
+	expect(atomic_load(&slow_plans) < SLOW_IMAGES,
+	       "the worker leaves the rest of a closed connection's images");
+	context_text = "a server stops beside images";
+	const int descriptor = slow_request();
+	server_stopped(running);
+	expect(atomic_load(&slow_plans) < SLOW_IMAGES,
+	       "a stopping server waits for the image in hand alone");
+	expect(descriptor < 0 || close(descriptor) == 0, "closed");
+}
+
 int main(void)
 {
 	uint64_t table_bytes = 0;
@@ -913,6 +980,13 @@ int main(void)
 	if (server_started(&running, &options)) {
 		test_image_downloads_off();
 		server_stopped(&running);
+	}
+	const struct image_processor slow = {
+		slow_plan, ds41f_image_processor.preprocess
+	};
+	options.image_processor = &slow;
+	if (server_started(&running, &options)) {
+		test_images_left(&running);
 	}
 	test_serving_close();
 	tokenizer_close(tokenizer);

@@ -35,7 +35,9 @@
 	BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT /* the event of ticket t is at t modulo the ring */
 #define DIGEST_EVENT UPLOAD_RING                /* behind the ring: the event of the digest kernel */
 #define LAUNCH_EVENT (UPLOAD_RING + 1)          /* and the event launch_wait records behind everything queued */
-#define MARK_EVENT_FIRST (UPLOAD_RING + 2)      /* behind it: the marks of backend_seam.h, mark m at this + m */
+#define DROP_EVENT (UPLOAD_RING + 2) /* the one arena_drop's wait records */
+/* behind it: the marks of backend_seam.h, mark m at this + m */
+#define MARK_EVENT_FIRST (UPLOAD_RING + 3)
 #define CARD_EVENT_COUNT (MARK_EVENT_FIRST + BACKEND_MAXIMUM_MARKS)
 /* side copies: region r's filled event at 2 r and drained event at 2 r + 1, then the card stream's work so far for the
  * download stream (join) and the download and upload streams' work so far for the card stream (back, up back) */
@@ -130,7 +132,7 @@ struct open_card_state {
     char kernel_function_names[BACKEND_MAXIMUM_KERNELS]
 			      [KERNEL_FUNCTION_NAME_CAPACITY]; /* by handle */
     bool is_open;
-    bool is_lane; /* a card's second queue (lane_open): the arena is the card's */
+    bool is_queue; /* a card's further queue (queue_open): the arena is the card's */
     bool digest_kernel_is_in_flight;
     bool digest_has_a_waiter;                   /* a call owns the kernel in flight and will read its sum */
     /* side copies (backend_seam.h): NULL streams while the card is not side-open; downloads on the first,
@@ -220,6 +222,10 @@ MUST_CHECK result_status cuda_kernel_resident_blocks(struct device_card *card,
 MUST_CHECK result_status cuda_launch_run(struct device_card *card,
 					 const struct kernel_launch *launches,
 					 uint32_t launch_count);
+/* launch_wait on an event of the caller's: LAUNCH_EVENT its own */
+MUST_CHECK result_status cuda_work_wait(struct device_card *card,
+					uint32_t event_index,
+					uint64_t wait_limit_nanoseconds);
 MUST_CHECK result_status cuda_launch_wait(struct device_card *card,
 					  uint64_t wait_limit_nanoseconds);
 MUST_CHECK result_status cuda_graph_capture(

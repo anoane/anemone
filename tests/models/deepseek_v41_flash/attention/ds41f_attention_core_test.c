@@ -19,6 +19,8 @@
  *     neither read nor checked.
  *   - The softmax once a row (softmax_once): its three launches of 64 and of 16 heads by hand; the launches without it
  *     wherever it does not apply; 2 refused.
+ *   - The row form (row_blocks): its three launches by hand, the softmax's as without it; the launches without it
+ *     wherever it does not apply; 2 refused.
  *   - The ranges laid out tight are accepted; one byte less in any of them, or in the arena, is refused.
  *   - Every refusal of ds41f_attention_core.h, each alone in a description otherwise accepted: the status, one error
  *     line with the words of its rule, the launch untouched.
@@ -60,6 +62,8 @@
 #define MADE_UP_VALUES_RECORDS_KERNEL 10u
 #define MADE_UP_SOFTMAX_KERNEL 11u
 #define MADE_UP_WEIGHTED_VALUES_KERNEL 12u
+#define MADE_UP_ROW_SCORES_KERNEL 13u
+#define MADE_UP_ROW_VALUES_KERNEL 14u
 #define RECORDS_POOL_STRIDE \
 	2359296u /* 16,384 / 2 entries of 288 bytes (--attention_pool_fp4) */
 #define RECORDS_BEYOND 2u /* pool_records is 0 or 1 */
@@ -124,6 +128,10 @@
 #define HALF_BLOCK 2u /* at most half a block's heads */
 #define NOT_A_FLAG 2 /* output_compact and softmax_once are 0 or 1 */
 #define SOFTMAX_ONCE_HEADS 16u
+#define ROW_SCORES_BYTES \
+	78848u /* 4 rings of 3 x 4,096, 3 x 2 hops of 4,096, 640 pointers */
+#define ROW_VALUES_BYTES \
+	136448u /* 64 x 1,284, 640 pointers, 8 rings of 3 x 2,048 */
 #define SOFTMAX_ONCE_BYTES 64128u /* 2 tiles of 32,064 */
 #define WEIGHTED_BYTES_64_HEADS \
 	120064u /* 37,888 + 8 * 10,272: under class 80's 163 KiB a block */
@@ -495,7 +503,9 @@ static struct ds41f_attention_core_kernels made_up_kernels = {
 	MADE_UP_SCORES_RECORDS_KERNEL,
 	MADE_UP_VALUES_RECORDS_KERNEL,
 	MADE_UP_SOFTMAX_KERNEL,
-	MADE_UP_WEIGHTED_VALUES_KERNEL
+	MADE_UP_WEIGHTED_VALUES_KERNEL,
+	MADE_UP_ROW_SCORES_KERNEL,
+	MADE_UP_ROW_VALUES_KERNEL
 };
 
 static struct ds41f_attention_core_description model_description(void)
@@ -742,6 +752,66 @@ static void test_softmax_once(void)
 	description.softmax_once = NOT_A_FLAG;
 	expect_refused(&description, ARENA_BYTES, &made_up_kernels,
 		       "softmax_once 2: 0 or 1", "softmax_once 2 refused");
+}
+
+/* row_blocks (--core_row_blocks): a block a row for the scores, the softmax's launch as it is, a block a row for the
+ * values. Wherever it does not apply (no softmax once a row, fewer heads than the model's, FP4 records, a kernel of
+ * its not prepared) the launches are those without it. */
+static void test_row_blocks(void)
+{
+	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct kernel_launch plain[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
+	struct ds41f_attention_core_arguments_record record;
+	struct ds41f_attention_core_description base = model_description();
+	context_text = "a block a row";
+	base.order = LINEAR_ORDER_REFERENCE;
+	base.arithmetic_class = ARITHMETIC_CLASS_SM_80;
+	base.softmax_once = 1;
+	const uint32_t plain_count = launches_of(&base, plain);
+	base.row_blocks = 1;
+	const uint32_t count = launches_of(&base, launches);
+	expect(plain_count == DS41F_ATTENTION_CORE_MOST_LAUNCHES &&
+		       count == plain_count &&
+		       memcmp(&launches[1], &plain[1], sizeof(plain[1])) == 0,
+	       "three launches, the softmax's unchanged");
+	memcpy(&record, plain[0].argument, sizeof(record));
+	record.heads_per_block = HEADS;
+	expect_launch(&launches[0], MADE_UP_ROW_SCORES_KERNEL, base.row_count,
+		      1u, 1u, DS41F_ATTENTION_CORE_THREADS, ROW_SCORES_BYTES,
+		      &record, "the scores: a block a row");
+	expect_launch(&launches[DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES],
+		      MADE_UP_ROW_VALUES_KERNEL, base.row_count, 1u, 1u,
+		      DS41F_ATTENTION_CORE_VALUE_THREADS, ROW_VALUES_BYTES,
+		      &record, "the values: a block a row");
+	struct ds41f_attention_core_description elsewhere[] = { base, base,
+								base };
+	elsewhere[0].softmax_once = 0;
+	elsewhere[1].first_head = SOME_FIRST_HEAD;
+	elsewhere[1].head_count = SOME_HEAD_COUNT;
+	elsewhere[COUNT_OF(elsewhere) - 1u].arithmetic_class =
+		ARITHMETIC_CLASS_SM_120_NATIVE;
+	for (size_t index = 0; index < COUNT_OF(elsewhere); index++) {
+		struct ds41f_attention_core_description without =
+			elsewhere[index];
+		without.row_blocks = 0;
+		const uint32_t without_count = launches_of(&without, plain);
+		expect(without_count != 0 &&
+			       launches_of(&elsewhere[index], launches) ==
+				       without_count &&
+			       memcmp(launches, plain, sizeof(plain)) == 0,
+		       "where it does not apply: the launches without it");
+	}
+	struct ds41f_attention_core_kernels unprepared = made_up_kernels;
+	uint32_t unprepared_count = 0;
+	unprepared.attention_core_row_values = BACKEND_NO_KERNEL;
+	expect(ds41f_attention_core_prepare(&base, ARENA_BYTES, &unprepared,
+					    launches,
+					    &unprepared_count) == STATUS_OK &&
+		       launches[0].kernel == MADE_UP_SCORES_KERNEL,
+	       "a kernel of its not prepared: the launches without it");
+	base.row_blocks = NOT_A_FLAG;
+	expect_refused(&base, ARENA_BYTES, &made_up_kernels,
+		       "row_blocks 2: 0 or 1", "row_blocks 2 refused");
 }
 
 static void test_model_launches(void)
@@ -1051,7 +1121,9 @@ static void test_argument_refusals(void)
 		MADE_UP_SCORES_RECORDS_KERNEL,
 		MADE_UP_VALUES_RECORDS_KERNEL,
 		MADE_UP_SOFTMAX_KERNEL,
-		MADE_UP_WEIGHTED_VALUES_KERNEL
+		MADE_UP_WEIGHTED_VALUES_KERNEL,
+		MADE_UP_ROW_SCORES_KERNEL,
+		MADE_UP_ROW_VALUES_KERNEL
 	};
 	const struct ds41f_attention_core_kernels no_reference = {
 		MADE_UP_KERNEL,
@@ -1061,7 +1133,9 @@ static void test_argument_refusals(void)
 		MADE_UP_SCORES_RECORDS_KERNEL,
 		MADE_UP_VALUES_RECORDS_KERNEL,
 		MADE_UP_SOFTMAX_KERNEL,
-		MADE_UP_WEIGHTED_VALUES_KERNEL
+		MADE_UP_WEIGHTED_VALUES_KERNEL,
+		MADE_UP_ROW_SCORES_KERNEL,
+		MADE_UP_ROW_VALUES_KERNEL
 	};
 	struct kernel_launch launches[DS41F_ATTENTION_CORE_MOST_LAUNCHES];
 	uint32_t count = 0;
@@ -1185,24 +1259,29 @@ every_kernel_asked(const struct ds41f_attention_core_kernels *kernels,
 		   const char *file_name, bool softmax_once)
 {
 	static const char *const names[] = {
-		DS41F_KERNEL_ATTENTION_CORE, DS41F_KERNEL_ATTENTION_CORE_SCORES,
+		DS41F_KERNEL_ATTENTION_CORE,
+		DS41F_KERNEL_ATTENTION_CORE_SCORES,
 		DS41F_KERNEL_ATTENTION_CORE_VALUES,
 		DS41F_KERNEL_ATTENTION_CORE_SOFTMAX,
-		DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES
+		DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES,
+		DS41F_KERNEL_ATTENTION_CORE_ROW_SCORES,
+		DS41F_KERNEL_ATTENTION_CORE_ROW_VALUES
 	};
 	const uint32_t handles[] = { kernels->attention_core,
 				     kernels->attention_core_scores,
 				     kernels->attention_core_values,
 				     kernels->attention_core_softmax,
-				     kernels->attention_core_weighted_values };
-	const size_t count =
-		softmax_once ? COUNT_OF(handles) :
-			       COUNT_OF(handles) -
-				       DS41F_ATTENTION_CORE_SOFTMAX_LAUNCHES;
+				     kernels->attention_core_weighted_values,
+				     kernels->attention_core_row_scores,
+				     kernels->attention_core_row_values };
+	const size_t count = softmax_once ? COUNT_OF(handles) :
+					    DS41F_ATTENTION_CORE_MOST_LAUNCHES;
 	bool asked =
 		softmax_once ||
 		(kernels->attention_core_softmax == BACKEND_NO_KERNEL &&
-		 kernels->attention_core_weighted_values == BACKEND_NO_KERNEL);
+		 kernels->attention_core_weighted_values == BACKEND_NO_KERNEL &&
+		 kernels->attention_core_row_scores == BACKEND_NO_KERNEL &&
+		 kernels->attention_core_row_values == BACKEND_NO_KERNEL);
 	for (size_t first = 0; first < count; first++) {
 		for (size_t second = first + 1u; second < count; second++) {
 			asked = asked && handles[first] != handles[second];
@@ -1512,6 +1591,7 @@ int main(void)
     test_turn_contraction();
     test_model_launches();
     test_softmax_once();
+    test_row_blocks();
     test_most_heads();
     test_rows_ahead();
     test_member_refusals();

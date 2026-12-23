@@ -302,9 +302,15 @@ static uint32_t first_wrong_row(struct step_driver *driver,
 {
 	const struct program_limits *const limits =
 		&driver->programs[0]->limits;
-	/* a front step's rows: all front, none with logits, a program with a front */
+	/* a front step's rows: all front; a full program's may hold some behind its first row (prefill_mixed_chunks);
+	 * none with logits, a program with a front */
 	const uint32_t front = row_count != 0 ? rows[0].flags & STEP_ROW_FRONT :
 						0;
+	const uint32_t front_most =
+		row_count != 0 && step_chunk_rows(driver, PROGRAM_FULL,
+						  row_count) == row_count ?
+			STEP_ROW_FRONT :
+			front;
 	const bool has_front = driver->programs[0]->front_segment_count != 0;
 	const uint32_t padded =
 		row_count != 0 ? rows[0].flags & STEP_ROW_PADDED : 0;
@@ -316,7 +322,8 @@ static uint32_t first_wrong_row(struct step_driver *driver,
 	     row++) {
 		const struct step_row_record *const step_row = &rows[row];
 		const uint32_t slot = step_row->session_slot,
-			       position = (uint32_t)step_row->position;
+			       position = (uint32_t)step_row->position,
+			       own_front = step_row->flags & STEP_ROW_FRONT;
 		if (slot >= limits->session_capacity ||
 		    step_row->position < 0 ||
 		    position >= limits->context_token_limit ||
@@ -331,15 +338,16 @@ static uint32_t first_wrong_row(struct step_driver *driver,
 		    ((step_row->flags & STEP_ROW_IMAGE) != 0 &&
 		     (uint32_t)step_row->token_id !=
 			     driver->model.image_token_id) ||
-		    (step_row->flags & STEP_ROW_FRONT) != front ||
+		    own_front < front || own_front > front_most ||
 		    (step_row->flags & STEP_ROW_PADDED) != padded ||
 		    (padded != 0 &&
 		     (slot != rows[0].session_slot ||
 		      (step_row->flags & (STEP_ROW_LOGITS | STEP_ROW_PROPOSED |
 					  STEP_ROW_DRAFTS | STEP_ROW_IMAGE)) !=
 			      0)) ||
-		    (front != 0 && ((step_row->flags & STEP_ROW_LOGITS) != 0 ||
-				    !has_front)) ||
+		    (own_front != 0 &&
+		     ((step_row->flags & STEP_ROW_LOGITS) != 0 ||
+		      !has_front)) ||
 		    (driver->vocabulary_size != 0 &&
 		     (uint32_t)step_row->token_id >= driver->vocabulary_size) ||
 		    (driver->next_positions[slot] == NO_ROW_YET ?

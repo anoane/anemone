@@ -4,10 +4,10 @@
  * form the card's class takes without it, on one card: every output byte the same, and times (TIME lines: microseconds
  * a launch of each form as a graph, sampled in turn on the card's clock, card_timing.h). The model's wide dense
  * products at their shapes: the compressor's wkv and wgate (512 outputs, 5,120 inputs, float32 out), the indexer's
- * weights (32 outputs), the keys (128 outputs of 512 inputs, bfloat16 out) and the routers (384 outputs), at a tail's
- * 448 rows, a split half's 1,024 and a chunk's 2,048. Random bfloat16 rows and weights (linear_card_fixture.h's plain
- * values); dense_linear.c takes the staged form for bfloat16 weights alone (rk06_card: float32 weights' routers 2-4%
- * slower staged). It needs the cards free (gpu_run).
+ * weights (32 outputs), the keys (128 outputs of 512 inputs, fewer than the slices of a set's warps, bfloat16 out) and
+ * the routers (384 outputs), at the least 64 rows, 67 (a last group of 3), 256, a tail's 448, 1,024 and 2,048. Random
+ * bfloat16 rows and weights (linear_card_fixture.h's plain values). A form's width is the most outputs a block: a
+ * product takes the widest whose blocks its outputs fill. It needs the cards free (gpu_run).
  */
 #include <inttypes.h>
 #include <stdbool.h>
@@ -47,11 +47,15 @@ struct dense_case {
     uint32_t outputs, inputs, rows, weight_type, output_type;
 };
 static const struct dense_case cases[] = {
+	{ "compressor", 512, 5120, 64, DENSE_BFLOAT16, DENSE_FLOAT32 },
 	{ "compressor", 512, 5120, 448, DENSE_BFLOAT16, DENSE_FLOAT32 },
 	{ "compressor", 512, 5120, 1024, DENSE_BFLOAT16, DENSE_FLOAT32 },
 	{ "compressor", 512, 5120, 2048, DENSE_BFLOAT16, DENSE_FLOAT32 },
 	{ "index_weights", 32, 5120, 1024, DENSE_BFLOAT16, DENSE_BFLOAT16 },
+	{ "keys", 128, 512, 64, DENSE_BFLOAT16, DENSE_BFLOAT16 },
 	{ "keys", 128, 512, 1024, DENSE_BFLOAT16, DENSE_BFLOAT16 },
+	{ "router", 384, 5120, 67, DENSE_BFLOAT16, DENSE_FLOAT32 },
+	{ "router", 384, 5120, 256, DENSE_BFLOAT16, DENSE_FLOAT32 },
 	{ "router", 384, 5120, 448, DENSE_BFLOAT16, DENSE_FLOAT32 },
 	{ "router", 384, 5120, 1024, DENSE_BFLOAT16, DENSE_FLOAT32 },
 	{ "router", 384, 5120, 2048, DENSE_BFLOAT16, DENSE_FLOAT32 },
@@ -134,13 +138,16 @@ static bool case_run(struct test_linear_card *card,
 			     STATUS_OK, "the product prepares") &&
 		     test_linear_card_run(card, &launches[form], 1);
     }
-    const bool staged =
-        passed && launches[STAGED_FORM].kernel == kernels[STAGED_FORM].staged_products[dense->weight_type];
+    uint32_t taken = staged_outputs;
+    while (dense->outputs % taken != 0)
+	    taken >>= 1u;
     passed =
 	    passed &&
 	    test_linear_expect(
-		    staged == (dense->outputs % staged_outputs == 0),
-		    "whole staged blocks take the product; other outputs retain the wide form") &&
+		    launches[STAGED_FORM].grid[0] == dense->outputs / taken &&
+			    launches[STAGED_FORM].block[0] ==
+				    DENSE_STAGED_THREADS_VALUE,
+		    "the widest staged form whose blocks the outputs fill takes the product") &&
 	    test_linear_card_fetch(card) &&
 	    test_linear_card_expect_same(
 		    card, outputs[WIDE_FORM], 0, outputs[STAGED_FORM], 0,

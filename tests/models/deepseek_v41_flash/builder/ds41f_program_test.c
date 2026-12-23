@@ -31,8 +31,17 @@
  *     of two layers: wo_a ahead of the last slab's core, span 1's queries at span 0's heads, slab 8's core ahead of
  *     span 1's queries, a layer without its launches up to qr; the indexer's weights behind slab 0's scan, slab 1's
  *     compressor at slab 0's rows of wkv's product. The tensor-parallel programs have no such check.
+ *   - The core with a block a row (--core_row_blocks) on PP5's layout R5: chunks of 64 to 4,096 rows, the row form's
+ *     launches on class 80; from a span's queries to the end of its core no other launch has an
+ *     address in the pair arrays that hold its scratch; every other launch the same kernel over the same grid.
  *   - The core's softmax once a row (--core_softmax_once): programs of 8, 256 and 1,024 rows with it are those without
  *     it, but the values of each whole span's core on class 80 two launches of the same record.
+ *   - A chunk's holds for the decode lane (--decode_lane_hold): a lane's programs of 1 and 8 rows and the chunks of
+ *     256 and 1,024 rows are those without it and the holds' launches among them: in the lane's the card's word set
+ *     over every visit and cleared behind it, in a chunk's one hold ahead of every long launch and none elsewhere.
+ *   - The experts' scale codes in 4 bits (--expert_scale_bits): programs of 8, 256 and 1,024 rows in either order of
+ *     the CMP cards run the kernels of those without it, each launch of a routed expert's product out of the module
+ *     that reads such codes.
  *   - Interleaved layouts (cards visited twice a step: B1's W11, I12 and R11, B7's recommended layout, and one whose
  *     card 0 takes the candidates in at a visit that reads none): in thin, wide and full programs every visit of a
  *     card that holds a layer begins with its step segment and no other segment is one; the pool and key copies of
@@ -65,6 +74,7 @@
 #include "models/deepseek_v41_flash/attention/ds41f_attention_output_records.h"
 #include "models/deepseek_v41_flash/attention/ds41f_attention_state_records.h"
 #include "engine/backend/fill_records.h"
+#include "engine/backend/hold_records.h"
 #include "engine/library/bf16_linear/dense_linear.h"
 #include "models/deepseek_v41_flash/linear/ds41f_linear_records.h"
 #include "engine/library/bf16_linear/dense_linear_records.h"
@@ -121,6 +131,7 @@
 #define REVISITING_LAYER 14u                       /* moved to card 0: a card used twice, two tables on one card */
 #define LAST_CARD_LAYER 32u                        /* the first layer of card 4 in 1.3 */
 #define ORDERS (LINEAR_ORDER_REFERENCE + 1u)
+#define EARLIER_TILE_ROWS 512u /* --expert_tile_rows up to v0.0.17 */
 #define WIDE_CAPACITY 1024u                        /* the chunk of the wide programs' plan */
 #define NO_SEGMENT UINT32_MAX
 #define PIECE_ROWS \
@@ -148,6 +159,13 @@
 	((uint32_t)(sizeof(struct kernel_launch) / sizeof(uint32_t)))
 #define KERNEL_WORDS \
 	((uint32_t)(offsetof(struct kernel_launch, grid) / sizeof(uint32_t)))
+#define TEST_HOLD_PERCENT 100u /* --decode_lane_hold */
+#define TEST_HOLD_FORMS 2u /* without the holds, with them */
+#define TEST_HOLDS_LANE \
+	12u /* a lane's step: its word set and cleared a visit */
+#define TEST_HOLDS_WIDE \
+	240u /* the long launches of the wide case (each routed expert in two tiles) and of the full one */
+#define TEST_HOLDS_FULL 469u
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 #define TEST_INTERLEAVED_LEASES 2u                 /* the most an interleaved layout below names */
 #define TEST_LEASE_ENDS 2u                         /* a lease's layers: of its first visit, of its last */
@@ -588,7 +606,7 @@ static void expected_name_of(const struct program_case *made, uint32_t card, uin
 	const bool is_wide = is_product && made->rows > ROWS &&
 			     family >= LINEAR_FAMILY_TRUNK_QUANTIZED;
 	if (is_product && family < LINEAR_FAMILY_TRUNK_QUANTIZED &&
-	    made->rows >= EXPERT_ORDERED_MINIMUM_ROWS &&
+	    made->rows >= made->plan->expert_tile_rows &&
 	    made->descriptions[card].arithmetic_class ==
 		    ARITHMETIC_CLASS_SM_80) {
 		(void)snprintf(name_out, NAME_CAPACITY, "%s",
@@ -668,8 +686,10 @@ static void expected_name_of(const struct program_case *made, uint32_t card, uin
 			       dense_type == DENSE_FLOAT32 &&
 			       output_size <= DENSE_SKINNY_MOST_OUTPUTS_VALUE &&
 			       output_size % skinny == 0;
-	/* --dense_staged: bfloat16 weights of few enough inputs and whole staged blocks of outputs, on class 80 */
-	const uint32_t staged = made->plan->dense_staged;
+	/* --dense_staged: bfloat16 weights of few enough inputs, the widest blocks the outputs fill, on class 80 */
+	uint32_t staged = made->plan->dense_staged;
+	while (staged > DENSE_STAGED_LEAST_OUTPUTS && output_size % staged != 0)
+		staged >>= 1u;
 	const bool is_staged =
 		is_wide_dense && class_index == 0 && staged != 0 &&
 		dense_type == DENSE_BFLOAT16 &&
@@ -3366,13 +3386,14 @@ static void test_full_programs(const struct model_program_operations *model,
     model->plan_destroy((void *)plan);
 }
 
-/* Relaxed thin products unfold projection/shared joins; subthreshold chunks add each small expert tile. */
+/* Relaxed thin products unfold projection/shared joins; chunks of fewer than tile_rows rows add each small expert
+ * tile. */
 static uint32_t
 extra_expert_launches(const struct execution_program *program,
 		      const struct card_description_record *descriptions,
-		      uint32_t card, uint32_t end)
+		      uint32_t tile_rows, uint32_t card, uint32_t end)
 {
-	if (program->row_count >= EXPERT_ORDERED_MINIMUM_ROWS ||
+	if (program->row_count >= tile_rows ||
 	    descriptions[card].arithmetic_class != ARITHMETIC_CLASS_SM_80) {
 		return 0;
 	}
@@ -3496,7 +3517,8 @@ expect_unfused_tail(const struct kernel_launch *fused,
 static void
 expect_relaxed_program(const struct execution_program *reference,
 		       const struct execution_program *relaxed,
-		       const struct card_description_record *descriptions)
+		       const struct card_description_record *descriptions,
+		       uint32_t tile_rows)
 {
     expect(reference->segment_count == relaxed->segment_count &&
                reference->hand_off_count == relaxed->hand_off_count &&
@@ -3506,11 +3528,11 @@ expect_relaxed_program(const struct execution_program *reference,
     for (uint32_t index = 0; index < reference->segment_count && index < relaxed->segment_count; index++) {
 	    struct segment_record expected = reference->segments[index];
 	    const uint32_t first_extra =
-		    extra_expert_launches(reference, descriptions,
+		    extra_expert_launches(reference, descriptions, tile_rows,
 					  expected.card, expected.first_launch);
 	    expected.launch_count +=
 		    extra_expert_launches(
-			    reference, descriptions, expected.card,
+			    reference, descriptions, tile_rows, expected.card,
 			    expected.first_launch + expected.launch_count) -
 		    first_extra;
 	    expected.first_launch += first_extra;
@@ -3524,7 +3546,8 @@ expect_relaxed_program(const struct execution_program *reference,
 		    *const before = &reference->cards[card],
 			   *const after = &relaxed->cards[card];
 	    expect(before->launch_count + extra_expert_launches(
-						  reference, descriptions, card,
+						  reference, descriptions,
+						  tile_rows, card,
 						  before->launch_count) ==
 				   after->launch_count &&
 			   before->view_count == after->view_count &&
@@ -3587,9 +3610,7 @@ expect_relaxed_program(const struct execution_program *reference,
 					   strcmp(new_kernel.function_name,
 						  expected) == 0,
 				   "every CMP routed expert product selects its relaxed form");
-			    if (is_wide &&
-				reference->row_count <
-					EXPERT_ORDERED_MINIMUM_ROWS) {
+			    if (is_wide && reference->row_count < tile_rows) {
 				    expect_expert_tile_conversion(
 					    old_launch, new_launch,
 					    reference->row_count, gate_up);
@@ -3767,66 +3788,81 @@ expect_relaxed_program(const struct execution_program *reference,
     expect(changed != 0, "the prepared relaxed program contains CMP trunk products");
 }
 
+/* As a load in the relaxed order whose scales all pass its check: without it every product keeps the reference form. */
+static void folds_admit(struct ds41f_plan *plan)
+{
+	for (uint32_t layer = 0; layer < LAYERS; layer++) {
+		plan->expert_folds_admitted[layer] = true;
+		for (uint32_t tensor = 0; tensor < DS41F_TENSOR_LAYER_COUNT;
+		     tensor++)
+			plan->layer_tensors[layer][tensor].fold_reference =
+				RELAXED_FOLD_REFERENCE;
+	}
+}
+
+/* tile_rows: the plan's --expert_tile_rows */
 static void test_relaxed_programs(const struct model_program_operations *model,
 				  const struct pack_record *pack,
 				  struct device_card **cards,
-				  struct card_description_record *descriptions)
+				  struct card_description_record *descriptions,
+				  uint32_t tile_rows)
 {
-	static const uint32_t rows_tried[] = { 1,
-					       ROWS,
-					       64,
-					       256,
-					       EXPERT_ORDERED_MINIMUM_ROWS - 1u,
-					       EXPERT_ORDERED_MINIMUM_ROWS,
-					       WIDE_CAPACITY };
+	const uint32_t rows_tried[] = { 1,
+					ROWS,
+					EXPERT_ORDERED_LEAST_ROWS,
+					tile_rows - 1u,
+					tile_rows,
+					WIDE_CAPACITY };
 	context_text = "relaxed prepared program wiring";
 	struct ds41f_plan *const plan = plan_of(
 		pack, &placements[0], LINEAR_ORDER_REFERENCE, WIDE_CAPACITY);
 	if (plan == NULL) {
 		return;
 	}
-    for (uint32_t layer = 0; layer < LAYERS; layer++) {
-        plan->expert_folds_admitted[layer] = true;
-	for (uint32_t tensor = 0; tensor < DS41F_TENSOR_LAYER_COUNT;
-	     tensor++) {
-		plan->layer_tensors[layer][tensor].fold_reference =
-			RELAXED_FOLD_REFERENCE;
+	expect(plan->expert_tile_rows == ds41f_expert_tile_rows,
+	       "a plan has the option's row limit");
+	plan->expert_tile_rows = tile_rows;
+	folds_admit(plan);
+	cards_open(cards, descriptions);
+	for (uint32_t row_index = 0; row_index < COUNT_OF(rows_tried);
+	     row_index++) {
+		const uint32_t rows = rows_tried[row_index];
+		const uint32_t first_kind = rows <= ROWS ? PROGRAM_THIN :
+							   PROGRAM_WIDE;
+		const uint32_t last_kind = rows <= ROWS ? PROGRAM_THIN :
+							  PROGRAM_FULL;
+		for (uint32_t kind = first_kind; kind <= last_kind; kind++) {
+			if (kind == PROGRAM_CONE) {
+				continue;
+			}
+			struct execution_program *reference = NULL,
+						 *relaxed = NULL;
+			plan->limits.cmp_order = CMP_ORDER_REFERENCE;
+			expect_status(
+				model->program_prepare(
+					(const void *)plan,
+					&test_host_memory_backend, cards,
+					descriptions, (enum program_kind)kind,
+					rows, &reference),
+				STATUS_OK,
+				"the reference comparison program is prepared");
+			plan->limits.cmp_order = CMP_ORDER_RELAXED;
+			expect_status(
+				model->program_prepare(
+					(const void *)plan,
+					&test_host_memory_backend, cards,
+					descriptions, (enum program_kind)kind,
+					rows, &relaxed),
+				STATUS_OK,
+				"the relaxed comparison program is prepared");
+			if (reference != NULL && relaxed != NULL) {
+				expect_relaxed_program(reference, relaxed,
+						       descriptions, tile_rows);
+			}
+			model->program_destroy(reference);
+			model->program_destroy(relaxed);
+		}
 	}
-    }
-    cards_open(cards, descriptions);
-    for (uint32_t row_index = 0; row_index < COUNT_OF(rows_tried); row_index++) {
-        const uint32_t rows = rows_tried[row_index];
-	const uint32_t first_kind = rows <= ROWS ? PROGRAM_THIN : PROGRAM_WIDE;
-	const uint32_t last_kind = rows <= ROWS ? PROGRAM_THIN : PROGRAM_FULL;
-	for (uint32_t kind = first_kind; kind <= last_kind; kind++) {
-		if (kind == PROGRAM_CONE) {
-			continue;
-		}
-		struct execution_program *reference = NULL, *relaxed = NULL;
-		plan->limits.cmp_order = CMP_ORDER_REFERENCE;
-		expect_status(model->program_prepare((const void *)plan,
-						     &test_host_memory_backend,
-						     cards, descriptions,
-						     (enum program_kind)kind,
-						     rows, &reference),
-			      STATUS_OK,
-			      "the reference comparison program is prepared");
-		plan->limits.cmp_order = CMP_ORDER_RELAXED;
-		expect_status(model->program_prepare((const void *)plan,
-						     &test_host_memory_backend,
-						     cards, descriptions,
-						     (enum program_kind)kind,
-						     rows, &relaxed),
-			      STATUS_OK,
-			      "the relaxed comparison program is prepared");
-		if (reference != NULL && relaxed != NULL) {
-			expect_relaxed_program(reference, relaxed,
-					       descriptions);
-		}
-            model->program_destroy(reference);
-            model->program_destroy(relaxed);
-        }
-    }
     model->plan_destroy((void *)plan);
 }
 
@@ -3968,6 +4004,342 @@ static void test_softmax_once(const struct model_program_operations *model,
 		model->program_destroy(with);
 	}
 	model->plan_destroy((void *)plan);
+}
+
+/* ---- a chunk's holds for the decode lane ---- */
+
+/* The launches a chunk's holds stand before, by the stems of their kernels' names on a card of class (0: on any): the
+ * routed experts' products, the wide ones of the trunk and those of the dense weights. */
+static bool is_long(uint32_t arithmetic_class, const char *name)
+{
+	static const struct {
+		uint32_t arithmetic_class;
+		const char *stem;
+	} known[] = {
+		{ 0, "expert_gate_up_" },
+		{ 0, "expert_down_" },
+		{ ARITHMETIC_CLASS_SM_80, "expert_ordered_wide_" },
+		{ ARITHMETIC_CLASS_SM_80, "expert_relaxed_wide_" },
+		{ ARITHMETIC_CLASS_SM_80, "trunk_ordered_wide_" },
+		{ ARITHMETIC_CLASS_SM_80, "trunk_relaxed_wide_" },
+		{ ARITHMETIC_CLASS_SM_80, "dense_linear_bfloat16_staged_" },
+		{ ARITHMETIC_CLASS_SM_80, "dense_linear_bfloat16_wide_1" },
+		{ ARITHMETIC_CLASS_SM_120, "trunk_linear_quantized_wide_" },
+		{ ARITHMETIC_CLASS_SM_120, "trunk_linear_bfloat16_wide_" },
+		{ ARITHMETIC_CLASS_SM_120, "dense_linear_bfloat16_wide_" },
+		{ ARITHMETIC_CLASS_SM_120, "dense_linear_float32_wide_" },
+	};
+	uint32_t row = 0;
+	while (row < COUNT_OF(known) &&
+	       ((known[row].arithmetic_class != 0 &&
+		 known[row].arithmetic_class != arithmetic_class) ||
+		strncmp(name, known[row].stem, strlen(known[row].stem)) != 0))
+		row++;
+	return row < COUNT_OF(known);
+}
+
+/* Whether a launch of card is one of --decode_lane_hold's; *value_out the word a lane's writes, else as it was. */
+static bool is_hold(const struct ds41f_plan *plan, uint32_t card,
+		    const struct kernel_launch *launch, uint32_t *value_out)
+{
+	struct test_host_memory_backend_kernel kernel;
+	const char *const name = kernel_name(card, launch, &kernel);
+	const uint64_t area = plan->cards[card].hold_offset;
+	if (strcmp(name, KERNEL_HOLD) == 0) {
+		struct hold_record hold;
+		memcpy(&hold, launch->argument, sizeof(hold));
+		return hold.arena_byte_offset == area &&
+		       hold.percent == plan->lane_hold &&
+		       hold.most_nanoseconds != 0;
+	}
+	struct fill_record word;
+	memcpy(&word, launch->argument, sizeof(word));
+	if (strcmp(name, KERNEL_FILL_WORDS) != 0 ||
+	    word.arena_byte_offset != area + HOLD_ENTERED_BYTES)
+		return false;
+	*value_out = word.value;
+	return word.word_count == 1u;
+}
+
+/* The program with the holds is the one without them, segment by segment, and theirs among its launches: in a lane's
+ * the word stands from the first launch of every visit of a card to its last, and is cleared where a step may end; in
+ * a chunk's a hold stands ahead of every long launch (is_long) and of no other, one each; a thin step on the card's
+ * queue has none. How many there are. */
+static uint32_t
+hold_launches(const struct ds41f_plan *plan,
+	      const struct card_description_record *descriptions,
+	      const struct execution_program *without,
+	      const struct execution_program *with, bool is_chunk)
+{
+	const bool is_lane = plan->borrows_images;
+	uint32_t holds = 0,
+		 wrong = without->segment_count == with->segment_count ? 0u :
+									 1u;
+	for (uint32_t index = 0; wrong == 0 && index < with->segment_count;
+	     index++) {
+		const struct segment_record *const own =
+			&without->segments[index];
+		const struct segment_record *const made =
+			&with->segments[index];
+		const uint32_t card = made->card;
+		const bool begins = index == 0 ||
+				    with->segments[index - 1u].card != card ||
+				    index == with->front_segment_count ||
+				    index == with->draft_segment_first;
+		uint32_t word = begins ? 0u : 1u, taken = 0;
+		bool is_held = false;
+		for (uint32_t at = 0; at < made->launch_count; at++) {
+			const struct kernel_launch *const launch =
+				&with->cards[card]
+					 .launches[made->first_launch + at];
+			struct test_host_memory_backend_kernel kernel;
+			if (is_hold(plan, card, launch, &word)) {
+				wrong += is_held ? 1u : 0u;
+				is_held = true;
+				holds++;
+				continue;
+			}
+			const bool is_awaited =
+				is_chunk &&
+				is_long(descriptions[card].arithmetic_class,
+					kernel_name(card, launch, &kernel));
+			wrong +=
+				taken < own->launch_count &&
+						memcmp(launch,
+						       &without->cards[card].launches
+								[own->first_launch +
+								 taken],
+						       sizeof(*launch)) == 0 &&
+						(is_lane ? word == 1u :
+							   is_held ==
+								   is_awaited) ?
+					0u :
+					1u;
+			is_held = false;
+			taken++;
+		}
+		wrong += is_held && !is_lane ? 1u : 0u;
+		const bool ends = index + 1u == with->segment_count ||
+				  with->segments[index + 1u].card != card ||
+				  index + 1u == with->front_segment_count ||
+				  index + 1u == with->draft_segment_first;
+		wrong +=
+			taken == own->launch_count && own->card == card &&
+					(!is_lane || word == (ends ? 0u : 1u)) ?
+				0u :
+				1u;
+	}
+	expect(wrong == 0,
+	       "the launches without the holds, and theirs in their places");
+	return holds;
+}
+
+static void test_lane_hold(const struct model_program_operations *model,
+			   const struct pack_record *pack,
+			   struct device_card **cards,
+			   struct card_description_record *descriptions)
+{
+	static const struct {
+		enum program_kind kind;
+		uint32_t rows;
+		bool is_lane;
+		enum cmp_order_code cmp_order;
+		uint32_t holds;
+	} cases[] = {
+		{ PROGRAM_THIN, 1u, true, CMP_ORDER_REFERENCE,
+		  TEST_HOLDS_LANE },
+		{ PROGRAM_THIN, ROWS, true, CMP_ORDER_REFERENCE,
+		  TEST_HOLDS_LANE },
+		{ PROGRAM_THIN, ROWS, false, CMP_ORDER_REFERENCE, 0 },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS, false, CMP_ORDER_REFERENCE,
+		  TEST_HOLDS_WIDE },
+		{ PROGRAM_FULL, WIDE_CAPACITY, false, CMP_ORDER_REFERENCE,
+		  TEST_HOLDS_FULL },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS, false, CMP_ORDER_RELAXED,
+		  TEST_HOLDS_WIDE },
+		{ PROGRAM_FULL, WIDE_CAPACITY, false, CMP_ORDER_RELAXED,
+		  TEST_HOLDS_FULL },
+	};
+	context_text = "a chunk's holds for the decode lane";
+	struct ds41f_plan *lane = NULL;
+	ds41f_decode_lane = 1;
+	ds41f_decode_lane_hold = TEST_HOLD_PERCENT;
+	struct ds41f_plan *const plan = plan_of(
+		pack, &placements[0], LINEAR_ORDER_REFERENCE, WIDE_CAPACITY);
+	ds41f_decode_lane = ds41f_decode_lane_hold = 0;
+	expect(plan != NULL && plan->lane_hold == TEST_HOLD_PERCENT &&
+		       ds41f_plan_lane_create(plan, &lane) == STATUS_OK,
+	       "a plan with holds and its lane's");
+	if (plan != NULL)
+		folds_admit(plan);
+	cards_open(cards, descriptions);
+	for (size_t index = 0; lane != NULL && index < COUNT_OF(cases);
+	     index++) {
+		struct execution_program *programs[TEST_HOLD_FORMS] = { NULL };
+		struct ds41f_plan *const own = cases[index].is_lane ? lane :
+								      plan;
+		own->limits.cmp_order = cases[index].cmp_order;
+		for (uint32_t held = 0; held < TEST_HOLD_FORMS; held++) {
+			own->lane_hold = held != 0 ? TEST_HOLD_PERCENT : 0u;
+			expect_status(model->program_prepare(
+					      (const void *)own,
+					      &test_host_memory_backend, cards,
+					      descriptions, cases[index].kind,
+					      cases[index].rows,
+					      &programs[held]),
+				      STATUS_OK, "a program is made");
+		}
+		if (programs[0] != NULL && programs[1] != NULL) {
+			const uint32_t holds = hold_launches(
+				own, descriptions, programs[0], programs[1],
+				cases[index].kind != PROGRAM_THIN);
+			(void)printf("  holds: %" PRIu32
+				     " launches in a program of %" PRIu32
+				     " rows%s\n",
+				     holds, cases[index].rows,
+				     cases[index].is_lane ? " of the lane" :
+							    "");
+			expect(holds == cases[index].holds,
+			       "a lane's step and a chunk have theirs, a thin step on the card's queue none");
+		}
+		model->program_destroy(programs[0]);
+		model->program_destroy(programs[1]);
+	}
+	ds41f_plan_destroy(lane);
+	model->plan_destroy((void *)plan);
+}
+
+/* ---- the experts' scale codes in 4 bits ---- */
+
+enum scale_build { SCALES_WHOLE, SCALES_PACKED, SCALE_BUILDS };
+
+static const char *packed_file_of(const char *file_name)
+{
+	static const char *const files[][SCALE_BUILDS] = {
+		{ KERNEL_FILE_EXPERT_LINEAR, KERNEL_FILE_EXPERT_LINEAR_PACKED },
+		{ KERNEL_FILE_EXPERT_LINEAR_NATIVE,
+		  KERNEL_FILE_EXPERT_LINEAR_PACKED_NATIVE },
+		{ KERNEL_FILE_EXPERT_RELAXED,
+		  KERNEL_FILE_EXPERT_RELAXED_PACKED }
+	};
+	for (size_t index = 0; index < COUNT_OF(files); index++) {
+		if (strcmp(file_name, files[index][SCALES_WHOLE]) == 0) {
+			return files[index][SCALES_PACKED];
+		}
+	}
+	return NULL;
+}
+
+/* The launches of packed that run a routed expert's kernel; every launch runs the function of whole's. */
+static uint32_t packed_launches(const struct execution_program *whole,
+				const struct execution_program *packed)
+{
+	uint32_t experts = 0, wrong = 0;
+	for (uint32_t card = 0; card < whole->card_count; card++) {
+		const struct program_card_record *const before =
+			&whole->cards[card];
+		const struct program_card_record *const after =
+			&packed->cards[card];
+		wrong += before->launch_count == after->launch_count ? 0u : 1u;
+		for (uint32_t index = 0; index < before->launch_count &&
+					 index < after->launch_count;
+		     index++) {
+			struct test_host_memory_backend_kernel from, to;
+			if (!test_host_memory_backend_kernel_of(
+				    card, before->launches[index].kernel,
+				    &from) ||
+			    !test_host_memory_backend_kernel_of(
+				    card, after->launches[index].kernel, &to)) {
+				wrong++;
+				continue;
+			}
+			const char *const packed_file =
+				packed_file_of(from.kernel_file_name);
+			experts += packed_file == NULL ? 0u : 1u;
+			wrong +=
+				strcmp(from.function_name, to.function_name) ==
+							0 &&
+						strcmp(packed_file == NULL ?
+							       from.kernel_file_name :
+							       packed_file,
+						       to.kernel_file_name) ==
+							0 ?
+					0u :
+					1u;
+		}
+	}
+	expect(wrong == 0,
+	       "the same kernels, a routed expert's out of the module of 4-bit codes");
+	return experts;
+}
+
+static void test_packed_scales(const struct model_program_operations *model,
+			       const struct pack_record *pack,
+			       struct device_card **cards,
+			       struct card_description_record *descriptions)
+{
+	static const struct {
+		enum program_kind kind;
+		uint32_t rows;
+		enum cmp_order_code cmp_order;
+	} cases[] = {
+		{ PROGRAM_THIN, ROWS, CMP_ORDER_REFERENCE },
+		{ PROGRAM_THIN, ROWS, CMP_ORDER_RELAXED },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS, CMP_ORDER_REFERENCE },
+		{ PROGRAM_WIDE, CASE_WIDE_ROWS, CMP_ORDER_RELAXED },
+		{ PROGRAM_FULL, WIDE_CAPACITY, CMP_ORDER_REFERENCE },
+		{ PROGRAM_FULL, WIDE_CAPACITY, CMP_ORDER_RELAXED },
+	};
+	static const uint32_t scale_bits[SCALE_BUILDS] = {
+		DS41F_EXPERT_SCALE_BYTE_BITS, DS41F_EXPERT_SCALE_NIBBLE_BITS
+	};
+	context_text = "the experts' scale codes in 4 bits";
+	const uint32_t default_bits = ds41f_expert_scale_bits;
+	struct ds41f_plan *plans[SCALE_BUILDS] = { NULL };
+	for (size_t form = 0; form < SCALE_BUILDS; form++) {
+		ds41f_expert_scale_bits = scale_bits[form];
+		plans[form] = plan_of(pack, &placements[0],
+				      LINEAR_ORDER_REFERENCE, WIDE_CAPACITY);
+	}
+	ds41f_expert_scale_bits = default_bits;
+	cards_open(cards, descriptions);
+	expect(plans[SCALES_WHOLE] != NULL && plans[SCALES_PACKED] != NULL &&
+		       plans[SCALES_WHOLE]->packing == NULL &&
+		       plans[SCALES_PACKED]->packing != NULL,
+	       "a plan of each form");
+	for (size_t index = 0;
+	     plans[SCALES_WHOLE] != NULL && plans[SCALES_PACKED] != NULL &&
+	     index < COUNT_OF(cases);
+	     index++) {
+		struct execution_program *programs[SCALE_BUILDS] = { NULL };
+		for (size_t form = 0; form < SCALE_BUILDS; form++) {
+			plans[form]->limits.cmp_order = cases[index].cmp_order;
+			expect_status(model->program_prepare(
+					      (const void *)plans[form],
+					      &test_host_memory_backend, cards,
+					      descriptions, cases[index].kind,
+					      cases[index].rows,
+					      &programs[form]),
+				      STATUS_OK, "a program is made");
+		}
+		if (programs[SCALES_WHOLE] != NULL &&
+		    programs[SCALES_PACKED] != NULL) {
+			const uint32_t experts =
+				packed_launches(programs[SCALES_WHOLE],
+						programs[SCALES_PACKED]);
+			expect(experts != 0, "it has routed experts");
+			(void)printf(
+				"  4-bit scales: %" PRIu32
+				" launches of experts in a program of %" PRIu32
+				" rows, CMP order %d\n",
+				experts, cases[index].rows,
+				(int)cases[index].cmp_order);
+		}
+		model->program_destroy(programs[SCALES_WHOLE]);
+		model->program_destroy(programs[SCALES_PACKED]);
+	}
+	model->plan_destroy((void *)plans[SCALES_WHOLE]);
+	model->plan_destroy((void *)plans[SCALES_PACKED]);
 }
 
 /* ---- the most segments of an index scan ---- */
@@ -4162,6 +4534,285 @@ interleaved_plan_of(const struct pack_record *pack,
 		  STATUS_OK, "its plan is made");
     load_layout_destroy(layout);
     return plan;
+}
+
+/* ---- the core with a block a row ---- */
+
+#define SPAN_LEAST_CAPACITY \
+	128u /* the pair arrays of fewer rows hold no span of 64 */
+#define SPAN_ROW_BYTES \
+	237568u /* 163,840 of scores, 65,536 of queries, 8,192 of index queries */
+
+/* What the launches of one card did: --core_row_blocks's spans in the pair arrays. */
+struct overlay_walk {
+	uint32_t attention,
+		experts; /* launches with an address in the overlay */
+	uint32_t broken; /* of another part of the layer while a span's scratch was in use, or a core of no queries */
+	uint32_t row_cores, tile_cores; /* launches of scores */
+	uint64_t core_rows; /* theirs */
+	uint32_t most_rows; /* of one */
+};
+
+static bool is_named(const char *name, const char *const *names, size_t count)
+{
+	bool named = false;
+	for (size_t index = 0; index < count; index++) {
+		named = named || strcmp(name, names[index]) == 0;
+	}
+	return named;
+}
+
+/* The launch has an address in [first, end): a word of its argument, as every record keeps its offsets in 8 bytes. */
+static bool is_inside(const struct kernel_launch *launch, uint64_t first,
+		      uint64_t end)
+{
+	bool inside = false;
+	for (uint32_t at = 0;
+	     at + sizeof(uint64_t) <= launch->argument_byte_count;
+	     at += (uint32_t)sizeof(uint64_t)) {
+		uint64_t word;
+		memcpy(&word, launch->argument + at, sizeof(word));
+		inside = inside || (word >= first && word < end);
+	}
+	return inside;
+}
+
+/* The launches of the attention between a layer's queries and its core, and the core's own. */
+static const char *const span_kernels[] = {
+	DS41F_KERNEL_ATTENTION_QUERIES,
+	DS41F_KERNEL_INDEX_SCAN,
+	DS41F_KERNEL_INDEX_SELECT,
+	DS41F_KERNEL_INDEX_CANDIDATES,
+	DS41F_KERNEL_INDEX_SPLIT_HISTOGRAM_HIGH,
+	DS41F_KERNEL_INDEX_SPLIT_CUT_HIGH,
+	DS41F_KERNEL_INDEX_SPLIT_HISTOGRAM_LOW,
+	DS41F_KERNEL_INDEX_SPLIT_CUT_LOW,
+	DS41F_KERNEL_INDEX_SPLIT_OUTPUT,
+	DS41F_KERNEL_ATTENTION_CORE_SCORES,
+	DS41F_KERNEL_ATTENTION_CORE_ROW_SCORES,
+	DS41F_KERNEL_ATTENTION_CORE_SOFTMAX,
+	DS41F_KERNEL_ATTENTION_CORE_VALUES,
+	DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES,
+	DS41F_KERNEL_ATTENTION_CORE_ROW_VALUES
+};
+static const char *const values_kernels[] = {
+	DS41F_KERNEL_ATTENTION_CORE_VALUES,
+	DS41F_KERNEL_ATTENTION_CORE_WEIGHTED_VALUES,
+	DS41F_KERNEL_ATTENTION_CORE_ROW_VALUES
+};
+
+/* A card's launches in order: from a span's queries to the values of the last of its rows nothing but the attention has
+ * an address in the overlay, whose bytes the routed experts' launches use later in the layer. */
+static struct overlay_walk
+overlay_walk_of(uint32_t card_index, const struct program_card_record *card,
+		uint64_t first, uint64_t end)
+{
+	struct overlay_walk walk = { 0 };
+	uint32_t rows_left =
+		0; /* of the span: its queries are written, its values are not */
+	for (uint32_t index = 0; index < card->launch_count; index++) {
+		const struct kernel_launch *const launch =
+			&card->launches[index];
+		struct test_host_memory_backend_kernel kernel;
+		const char *const name =
+			kernel_name(card_index, launch, &kernel);
+		const bool row_form =
+			strcmp(name, DS41F_KERNEL_ATTENTION_CORE_ROW_SCORES) ==
+			0;
+		if (row_form ||
+		    strcmp(name, DS41F_KERNEL_ATTENTION_CORE_SCORES) == 0) {
+			walk.row_cores += row_form ? 1u : 0u;
+			walk.tile_cores += row_form ? 0u : 1u;
+			walk.core_rows += launch->grid[0];
+			walk.most_rows = launch->grid[0] > walk.most_rows ?
+						 launch->grid[0] :
+						 walk.most_rows;
+		}
+		if (launch->kernel == BACKEND_COPY ||
+		    !is_inside(launch, first, end)) {
+			continue;
+		}
+		const bool attention =
+			is_named(name, span_kernels, COUNT_OF(span_kernels));
+		const bool queries =
+			strcmp(name, DS41F_KERNEL_ATTENTION_QUERIES) == 0;
+		walk.attention += attention ? 1u : 0u;
+		walk.experts += attention ? 0u : 1u;
+		walk.broken +=
+			(rows_left != 0) != (attention && !queries) ? 1u : 0u;
+		/* the queries' grid: the heads, then the rows; the values': the rows first */
+		rows_left = queries ? launch->grid[1] :
+			    is_named(name, values_kernels,
+				     COUNT_OF(values_kernels)) &&
+					    launch->grid[0] <= rows_left ?
+				      rows_left - launch->grid[0] :
+				      rows_left;
+	}
+	walk.broken += rows_left != 0 ? 1u : 0u;
+	return walk;
+}
+
+/* The launches of the two programs but the attention's of span_kernels: the same kernels over the same grids. */
+static bool others_are_same(const struct execution_program *without,
+			    const struct execution_program *with, uint32_t card)
+{
+	const struct program_card_record *const sides[] = {
+		&without->cards[card], &with->cards[card]
+	};
+	uint32_t at[COUNT_OF(sides)] = { 0 };
+	bool same = true;
+	for (bool more = true; more && same;) {
+		const struct kernel_launch *launch[COUNT_OF(sides)] = { NULL };
+		for (size_t side = 0; side < COUNT_OF(sides); side++) {
+			struct test_host_memory_backend_kernel kernel;
+			while (at[side] < sides[side]->launch_count &&
+			       is_named(kernel_name(
+						card,
+						&sides[side]->launches[at[side]],
+						&kernel),
+					span_kernels, COUNT_OF(span_kernels))) {
+				at[side]++;
+			}
+			if (at[side] < sides[side]->launch_count) {
+				launch[side] =
+					&sides[side]->launches[at[side]++];
+			}
+		}
+		more = launch[0] != NULL && launch[1] != NULL;
+		same = more ? launch[0]->kernel == launch[1]->kernel &&
+				       memcmp(launch[0]->grid, launch[1]->grid,
+					      sizeof(launch[0]->grid)) == 0 :
+			      launch[0] == launch[1];
+	}
+	return same;
+}
+
+/* One program of a plan with --core_row_blocks against the same of one without it. */
+static void row_blocks_expect(
+	const struct execution_program *without,
+	const struct execution_program *with, const struct ds41f_plan *plan,
+	const struct card_description_record *descriptions, uint32_t rows)
+{
+	const uint32_t capacity = plan->limits.row_capacity;
+	const bool is_chunk = with->kind != PROGRAM_THIN;
+	for (uint32_t card = 0; card < with->card_count; card++) {
+		const struct ds41f_card *const planned = &plan->cards[card];
+		const bool overlaid = capacity >= SPAN_LEAST_CAPACITY;
+		const bool row_form = overlaid && is_chunk &&
+				      descriptions[card].arithmetic_class ==
+					      ARITHMETIC_CLASS_SM_80 &&
+				      rows + DS41F_WINDOW - 1u <=
+					      DS41F_RING_SLOTS;
+		const uint64_t first = planned->core_span_offset;
+		const uint64_t bytes = planned->core_span_rows * SPAN_ROW_BYTES;
+		const uint32_t layers = (uint32_t)__builtin_popcountll(
+			planned->layers &
+			(with->kind == PROGRAM_WIDE ?
+				 (1ull << DS41F_DECODER_FIRST_LAYER) - 1u :
+				 UINT64_MAX));
+		expect((planned->core_span_rows != 0) == overlaid &&
+			       (!overlaid ||
+				(first == planned->array_offset
+						  [DS41F_ARRAY_PAIR_HIDDEN] &&
+				 first + bytes <=
+					 planned->array_offset
+						 [DS41F_ARRAY_ROW_SUMS])),
+		       "a span's scratch lies in the pair arrays");
+		if (!is_chunk || !overlaid) {
+			continue; /* the thin step's attention has its own arrays: attention below stays 0 */
+		}
+		const struct overlay_walk walk = overlay_walk_of(
+			card, &with->cards[card], first, first + bytes);
+		const uint32_t span =
+			row_form && layers != 0 &&
+					rows > planned->core_span_rows ?
+				(uint32_t)planned->core_span_rows :
+			row_form && layers != 0 ? rows :
+						  walk.most_rows;
+		expect(walk.broken == 0,
+		       "nothing but a span's attention uses its scratch before its core has ended");
+		expect((walk.attention != 0) == (layers != 0) &&
+			       (walk.experts != 0) == (layers != 0),
+		       "the attention and the experts use the same bytes");
+		expect(walk.core_rows == (uint64_t)layers * rows &&
+			       walk.most_rows == span,
+		       "every row of every layer has its scores once");
+		expect(layers == 0 || (walk.row_cores != 0) == row_form,
+		       "a chunk of enough rows takes the row form on class 80 alone");
+		expect(others_are_same(without, with, card),
+		       "every launch outside the attention's spans stays as it was");
+	}
+}
+
+/* --core_row_blocks=1 on PP5's layout R5, which visits a card twice: chunks of whole and of broken spans, one behind
+ * the ring's reach, thin steps, and plans whose pair arrays hold no span. */
+static void test_row_blocks(const struct model_program_operations *model,
+			    const struct pack_record *pack,
+			    struct device_card **cards,
+			    struct card_description_record *descriptions)
+{
+	static const char layout_name[] = "R5";
+	static const struct {
+		enum program_kind kind;
+		uint32_t capacity, rows;
+	} cases[] = {
+		{ PROGRAM_THIN, WIDE_CAPACITY, ROWS },
+		{ PROGRAM_FULL, STEP_WIDE_LEAST_ROWS, STEP_WIDE_LEAST_ROWS },
+		{ PROGRAM_FULL, SPAN_LEAST_CAPACITY, SPAN_LEAST_CAPACITY },
+		{ PROGRAM_FULL, WIDE_CAPACITY, STEP_WIDE_LEAST_ROWS },
+		{ PROGRAM_FULL, WIDE_CAPACITY, STEP_WIDE_LEAST_ROWS + 1u },
+		{ PROGRAM_WIDE, WIDE_CAPACITY, CASE_WIDE_ROWS },
+		{ PROGRAM_FULL, WIDE_CAPACITY, DS41F_CORE_SPAN_ROWS },
+		{ PROGRAM_FULL, WIDE_CAPACITY, DS41F_CORE_SPAN_ROWS + 1u },
+		{ PROGRAM_FULL, WIDE_CAPACITY, WIDE_CAPACITY },
+		{ PROGRAM_FULL, FULL_CAPACITY, FULL_CAPACITY },
+		{ PROGRAM_FULL, STEP_WIDE_MOST_ROWS, STEP_WIDE_MOST_ROWS },
+	};
+	const uint32_t was = ds41f_core_softmax_once;
+	const struct interleaved_layout *placed = NULL;
+	context_text = "the core with a block a row";
+	for (size_t index = 0; index < COUNT_OF(interleaved_layouts); index++) {
+		placed = strncmp(interleaved_layouts[index].what, layout_name,
+				 sizeof(layout_name) - 1u) == 0 ?
+				 &interleaved_layouts[index] :
+				 placed;
+	}
+	expect(placed != NULL, "PP5's layout R5 is among the layouts");
+	ds41f_core_softmax_once = 1u;
+	cards_open(cards, descriptions);
+	for (size_t index = 0; placed != NULL && index < COUNT_OF(cases);
+	     index++) {
+		struct ds41f_plan *plans[] = { NULL, NULL };
+		struct execution_program *made[] = { NULL, NULL };
+		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {
+			ds41f_core_row_blocks = with;
+			plans[with] = interleaved_plan_of(
+				pack, placed, cases[index].capacity, CONTEXT);
+			if (plans[with] == NULL) {
+				continue;
+			}
+			plans[with]->limits.linear_order =
+				LINEAR_ORDER_REFERENCE;
+			expect_status(
+				model->program_prepare(
+					(const void *)plans[with],
+					&test_host_memory_backend, cards,
+					descriptions, cases[index].kind,
+					cases[index].rows, &made[with]),
+				STATUS_OK,
+				"the program with and without it is made");
+		}
+		if (made[0] != NULL && made[1] != NULL) {
+			row_blocks_expect(made[0], made[1], plans[1],
+					  descriptions, cases[index].rows);
+		}
+		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {
+			model->program_destroy(made[with]);
+			model->plan_destroy((void *)plans[with]);
+		}
+	}
+	ds41f_core_softmax_once = was;
+	ds41f_core_row_blocks = 1u; /* its default */
 }
 
 /* ---- the index keys as FP4 records ---- */
@@ -5162,8 +5813,14 @@ int main(void)
 			test_interleaved_flows(model, pack, cards, descriptions);
 		}
 		ds41f_span_core = 1u; /* its default */
-		test_relaxed_programs(model, pack, cards, descriptions);
+		test_relaxed_programs(model, pack, cards, descriptions,
+				      ds41f_expert_tile_rows);
+		test_relaxed_programs(model, pack, cards, descriptions,
+				      EARLIER_TILE_ROWS);
 		test_softmax_once(model, pack, cards, descriptions);
+		test_lane_hold(model, pack, cards, descriptions);
+		test_packed_scales(model, pack, cards, descriptions);
+		test_row_blocks(model, pack, cards, descriptions);
 		test_scan_segments(model, pack, cards, descriptions);
 		test_key_records(model, pack, cards, descriptions);
 		test_interleaved_programs(model, pack, cards, descriptions,

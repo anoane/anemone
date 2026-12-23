@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <inttypes.h>
 
+#include "engine/formats/weights/expert_scale_form.h"
 #include "engine/formats/weights/weight_format_seam.h"
 #include "engine/program/numerics.h"
 #include "common/status.h"
@@ -66,8 +67,34 @@ bool router_counts_are_valid(const char *what, bool rows_are_valid,
 	return true;
 }
 
-/* Every matrix of the table's first expert_count experts on a multiple of the alignment, from the experts' first byte
- * to the last it may begin at (the kernels' checked modules hold the arena's copy to the same). */
+/* The last byte a matrix of the kind may begin at: weights_end less the bytes of its smallest form in the table. */
+uint64_t router_last_offset(const uint64_t *expert_offsets,
+			    uint32_t expert_count, bool is_down,
+			    uint64_t weights_end,
+			    const struct matrix_shape_record *shape,
+			    uint64_t byte_count)
+{
+	uint32_t form = EXPERT_SCALE_BYTES;
+	for (uint32_t index = 0;
+	     index < expert_count * MOE_DISPATCH_EXPERT_MATRICES; index++) {
+		const uint32_t entry_form =
+			EXPERT_SCALE_FORM_OF(expert_offsets[index]);
+		form = is_down == (index % MOE_DISPATCH_EXPERT_MATRICES ==
+				   ROUTER_DOWN) &&
+				       entry_form > form ?
+			       entry_form :
+			       form;
+	}
+	return weights_end -
+	       (byte_count -
+		EXPERT_SCALE_SAVED_BYTES((uint64_t)shape->output_size *
+						 shape->input_size,
+					 form));
+}
+
+/* Every matrix of the table's first expert_count experts on a multiple of the alignment (with the form of its scales,
+ * expert_scale_form.h), from the experts' first byte to the last it may begin at (the kernels' checked modules hold the
+ * arena's copy to the same). */
 bool router_offsets_are_valid(const char *what, const uint64_t *expert_offsets,
 			      uint32_t expert_count, uint64_t weights_offset,
 			      uint64_t gate_up_last_offset,
@@ -75,20 +102,21 @@ bool router_offsets_are_valid(const char *what, const uint64_t *expert_offsets,
 {
 	for (uint32_t index = 0;
 	     index < expert_count * MOE_DISPATCH_EXPERT_MATRICES; index++) {
-		const uint64_t offset = expert_offsets[index];
+		const uint64_t entry = expert_offsets[index],
+			       offset = EXPERT_SCALE_MATRIX_OFFSET(entry);
 		const bool is_down = index % MOE_DISPATCH_EXPERT_MATRICES ==
 				     ROUTER_DOWN;
 		const uint64_t last = is_down ? down_last_offset :
 						gate_up_last_offset;
-		if (offset % LINEAR_OFFSET_ALIGNMENT_BYTES != 0 ||
+		if (!EXPERT_SCALE_ENTRY_IS_NAMED(entry) ||
 		    offset < weights_offset || offset > last) {
 			LOG_ERROR(
 				"%s: entry %" PRIu32
 				" of the table, byte %" PRIu64
-				", is no multiple of %u whose "
+				", is no multiple of %d whose "
 				"matrix lies wholly inside the range of the experts' matrices",
-				what, index, offset,
-				LINEAR_OFFSET_ALIGNMENT_BYTES);
+				what, index, entry,
+				WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES);
 			return false;
 		}
 	}
@@ -187,8 +215,14 @@ static bool wide_record_of(const struct router_wide_description *description,
 		.tiles_offset = description->tiles.byte_offset,
 		.jobs_offset = description->jobs.byte_offset,
 		.weights_offset = description->expert_weights.byte_offset,
-		.gate_up_last_offset = weights_end - gate_up_byte_count,
-		.down_last_offset = weights_end - down_byte_count,
+		.gate_up_last_offset = router_last_offset(
+			description->expert_offsets, MOE_DISPATCH_MOST_EXPERTS,
+			false, weights_end, &description->gate_up_shape,
+			gate_up_byte_count),
+		.down_last_offset = router_last_offset(
+			description->expert_offsets, MOE_DISPATCH_MOST_EXPERTS,
+			true, weights_end, &description->down_shape,
+			down_byte_count),
 		.row_count = row_count,
 		.reference_order =
 			description->order == LINEAR_ORDER_REFERENCE ? 1u : 0u,

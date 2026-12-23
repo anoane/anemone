@@ -133,8 +133,9 @@ static pthread_mutex_t backend_mutex =
 	PTHREAD_MUTEX_INITIALIZER; /* guards the turns; the holder of the turn being served owns everything below */
 static pthread_cond_t backend_turn = PTHREAD_COND_INITIALIZER;
 static uint64_t turns_taken = 0, turns_ended = 0;
-#define RECORD_COUNT \
-	(2u * BACKEND_MAXIMUM_CARDS) /* the cards, then each card's lane */
+#define RECORD_COUNT             \
+	((1u + BACKEND_QUEUES) * \
+	 BACKEND_MAXIMUM_CARDS) /* the cards, then each kind's queue of each */
 static struct device_card cards[RECORD_COUNT];
 static uint32_t configured_card_count = 0;
 static struct staging_block staging_blocks[BACKEND_MAXIMUM_STAGING_BLOCKS];
@@ -366,23 +367,27 @@ MUST_CHECK static result_status card_open(uint32_t card_index,
     return status;
 }
 
-/* backend_seam.h's lane_open: the card's arena under a record of its own. */
-MUST_CHECK static result_status lane_open(struct device_card *card,
-					  struct device_card **lane_out)
+/* backend_seam.h's queue_open: the card's arena under a record of its own. */
+MUST_CHECK static result_status queue_open(struct device_card *card,
+					   enum backend_queue queue,
+					   struct device_card **queue_out)
 {
 	result_status status = STATUS_INVALID_ARGUMENT;
 	backend_lock();
 	const uint32_t card_index =
 		card_is_open(card) ? (uint32_t)(card - cards) : RECORD_COUNT;
-	if (lane_out != NULL && card_index < BACKEND_MAXIMUM_CARDS &&
-	    cards[TEST_HOST_MEMORY_BACKEND_LANE(card_index)].arena == NULL) {
-		struct device_card *const lane =
-			&cards[TEST_HOST_MEMORY_BACKEND_LANE(card_index)];
-		memset(lane, 0, sizeof(*lane));
-		lane->arena = card->arena;
-		lane->arena_byte_count = card->arena_byte_count;
-		lane->arithmetic_class = card->arithmetic_class;
-		*lane_out = lane;
+	if (queue_out != NULL && card_index < BACKEND_MAXIMUM_CARDS &&
+	    (uint32_t)queue < BACKEND_QUEUES &&
+	    cards[TEST_HOST_MEMORY_BACKEND_QUEUE(queue, card_index)].arena ==
+		    NULL) {
+		struct device_card *const opened =
+			&cards[TEST_HOST_MEMORY_BACKEND_QUEUE(queue,
+							      card_index)];
+		memset(opened, 0, sizeof(*opened));
+		opened->arena = card->arena;
+		opened->arena_byte_count = card->arena_byte_count;
+		opened->arithmetic_class = card->arithmetic_class;
+		*queue_out = opened;
 		status = STATUS_OK;
 	}
 	backend_unlock();
@@ -400,7 +405,7 @@ static void card_close(struct device_card *card,
     was_open = card_is_open(card);
     if (was_open) {
 	    if (card <
-		&cards[BACKEND_MAXIMUM_CARDS]) /* a lane's arena is its card's */
+		&cards[BACKEND_MAXIMUM_CARDS]) /* a queue's arena is its card's */
 		    free(card->arena);
 	    card->arena = NULL;
 	    card->arena_byte_count = 0;
@@ -1061,7 +1066,7 @@ const struct backend_operations test_host_memory_backend = {
 	.card_count = card_count,
 	.card_describe = card_describe,
 	.card_open = card_open,
-	.lane_open = lane_open,
+	.queue_open = queue_open,
 	.card_close = card_close,
 	.staging_allocate = staging_allocate,
 	.staging_free = staging_free,

@@ -28,6 +28,7 @@
 #include "engine/backend/backend_seam.h"
 #include "engine/program/arena_range.h"
 #include "engine/library/exl3/exl3_tc_records.h"
+#include "engine/library/sampling/sampler_shard_records.h"
 
 #define DRAFT_RING_DUMP_ROWS \
 	512u /* the dump's window rows of session 0, positions 0 .. 511, a draft stage */
@@ -446,6 +447,62 @@ moe_stats(const struct ds41f_plan *plan,
 	return status;
 }
 
+/* DIAG_SAMPLER_NUCLEUS: a line a card, its sampler shard's rows (the decode lane's with them) by who found their
+ * nucleus (the same on every card) */
+MUST_CHECK static result_status
+sampler_counts(const struct ds41f_plan *plan,
+	       const struct backend_operations *backend,
+	       struct device_card *const *cards,
+	       uint64_t wait_limit_nanoseconds, FILE *errors)
+{
+	void *staging = NULL;
+	result_status status =
+		backend->staging_allocate(SAMPLER_SHARD_COUNTS_BYTES, &staging);
+	for (uint32_t card = 0; card < plan->card_count && status == STATUS_OK;
+	     card++) {
+		const uint64_t blocks[] = {
+			plan->cards[card].sampler_counts_offset,
+			plan->cards[card].lane_sampler_counts_offset
+		};
+		uint32_t rows[SAMPLER_SHARD_COUNTS] = { 0 };
+		for (size_t block = 0;
+		     block < sizeof(blocks) / sizeof(blocks[0]) &&
+		     blocks[block] != 0 && status == STATUS_OK;
+		     block++) {
+			uint64_t ticket = 0;
+			status = backend->download_begin(
+				cards[card], blocks[block], staging,
+				SAMPLER_SHARD_COUNTS_BYTES, &ticket);
+			status = status == STATUS_OK ?
+					 backend->upload_wait(
+						 cards[card], ticket,
+						 wait_limit_nanoseconds) :
+					 status;
+			uint32_t counted[SAMPLER_SHARD_COUNTS] = { 0 };
+			if (status == STATUS_OK)
+				memcpy(counted, staging, sizeof(counted));
+			for (uint32_t way = 0; way < SAMPLER_SHARD_COUNTS;
+			     way++)
+				rows[way] += counted[way];
+		}
+		if (blocks[0] == 0 || status != STATUS_OK)
+			continue;
+		(void)fprintf(errors,
+			      "sampler nucleus card %" PRIu32 ": %" PRIu32
+			      " rows by the lists; by the search %" PRIu32
+			      " (a list full), %" PRIu32
+			      " (the lists under top_p), %" PRIu32
+			      " (no lists)\n",
+			      card, rows[SAMPLER_SHARD_COUNT_LISTED],
+			      rows[SAMPLER_SHARD_COUNT_FULL],
+			      rows[SAMPLER_SHARD_COUNT_SHORT],
+			      rows[SAMPLER_SHARD_COUNT_UNLISTED]);
+	}
+	if (staging != NULL)
+		backend->staging_free(staging);
+	return status;
+}
+
 MUST_CHECK result_status ds41f_state_dump(
 	const struct ds41f_plan *plan, const struct backend_operations *backend,
 	struct device_card *const *cards, uint64_t wait_limit_nanoseconds,
@@ -457,6 +514,9 @@ MUST_CHECK result_status ds41f_state_dump(
 	       what == MODEL_DUMP_MOE_STATS ?
 		       moe_stats(plan, backend, cards, wait_limit_nanoseconds,
 				 path, errors) :
+	       what == MODEL_DUMP_SAMPLER_COUNTS ?
+		       sampler_counts(plan, backend, cards,
+				      wait_limit_nanoseconds, errors) :
 		       state_digests(plan, backend, cards,
 				     wait_limit_nanoseconds, errors);
 }

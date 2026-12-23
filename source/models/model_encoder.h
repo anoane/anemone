@@ -18,6 +18,8 @@
 struct model_plan;
 struct model_encoder; /* the model's encoder on a card: its kernels and an image's launches */
 
+#define MODEL_IMAGE_SESSION_MOST_ROWS \
+	8192u /* a session's window of image rows; a model's own range is its encoder's session_rows */
 #define MODEL_IMAGE_SESSION_MOST_BYTES \
 	512u /* a session's device record at most (the upload's buffer on the host) */
 #define MODEL_IMAGE_RESIDENT_MOST \
@@ -48,7 +50,8 @@ struct model_encoder_description {
 	uint32_t context_token_limit, session_capacity;
 	uint32_t embedding_rows, resident_most;
 	uint32_t encoder_card; /* the launches' and the patches' card */
-	/* rank_count cards (0: the launches write the sessions' rows, card 0's, themselves): an image's rows, of
+	/* rank_count cards (0: the launches write the sessions' rows, card 0's, themselves; 1: a layer split whose
+	 * encoder is on another card than its sessions' rows; or a TP split's ranks): an image's rows, of
 	 * row_bytes each and image_rows_most at most, lie at image_rows_offset on encoder_card, and the driver carries
 	 * them to every one of those cards, its slots' windows from rank_rows[c] on, its records from
 	 * rank_sessions[c] on */
@@ -58,7 +61,16 @@ struct model_encoder_description {
 	uint64_t rank_sessions[BACKEND_MAXIMUM_CARDS];
 };
 
+/* What a session's window of image rows may be: least of them hold every image a step of the plan's widest rows can
+ * reach, so that no step ends sooner for it, most all the window's images at their largest; granule: the largest
+ * image's, a step between two windows worth trying */
+struct model_image_rows {
+	uint32_t least, most, granule;
+};
+
 struct model_encoder_operations {
+	/* the windows a plan of steps of row_capacity rows may have (program_limits' image_rows) */
+	struct model_image_rows (*session_rows)(uint32_t row_capacity);
 	struct model_encoder_description (*describe)(
 		const struct model_plan *plan);
 	/* the encoder's kernels on card for arithmetic_class, and its launches' storage; destroy accepts NULL */

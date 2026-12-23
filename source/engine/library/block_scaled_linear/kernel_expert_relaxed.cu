@@ -82,7 +82,7 @@
 #define LANE_PLACE_BYTES (OPERAND_LOADS * PART_BYTES)
 #define WEIGHT_LOAD_BYTES \
 	(THREADS_PER_WARP * PART_BYTES) /* a tile's weights of one load */
-#define SCALE_LOAD_BYTES (LANE_GROUPS_PER_WARP * E2M1_WORD_BYTES)
+#define SCALE_LOAD_BYTES (LINEAR_SCALE_LOAD_WORDS * E2M1_WORD_BYTES)
 #define SCALE_PARTS         \
 	(SCALE_LOAD_BYTES / \
 	 PART_BYTES) /* 16-byte parts of a tile's scale words of a load */
@@ -108,8 +108,8 @@
 #define BITS_PER_WORD 32u
 #define FULL_WARP 0xFFFFFFFFu
 
-/* A tile's weights of one load: its lanes' 16 bytes, its lane groups' scale words. A warp holds its two tiles' a load
- * of its ring. */
+/* A tile's weights of one load: its lanes' 16 bytes, the words of its scale codes (packed ones fill the first half). A
+ * warp holds its two tiles' a load of its ring. */
 struct relaxed_tile_load {
 	uint4 weights[THREADS_PER_WARP];
 	uint32_t scales[LANE_GROUPS_PER_WARP];
@@ -335,7 +335,9 @@ relaxed_weight_sources(const unsigned char *const matrices[UNIT_TILES],
 	const bool is_second_copy_tile = lane_index >= TILE_COPY_LANES;
 	const bool is_second_scale_tile =
 		lane_index / SCALE_PARTS % UNIT_TILES != 0;
-	*weight_source = (is_second_copy_tile ? matrices[1] : matrices[0]) +
+	*weight_source = LINEAR_MATRIX_START(is_second_copy_tile ?
+						     matrices[1] :
+						     matrices[0]) +
 			 (((size_t)(is_second_copy_tile ? tiles[1] : tiles[0]) *
 				   load_count +
 			   first_load) *
@@ -344,7 +346,8 @@ relaxed_weight_sources(const unsigned char *const matrices[UNIT_TILES],
 				 PART_BYTES;
 	const size_t weight_bytes =
 		(size_t)output_size * input_size / E2M1_WEIGHTS_PER_BYTE;
-	return (is_second_scale_tile ? matrices[1] : matrices[0]) +
+	return LINEAR_MATRIX_START(is_second_scale_tile ? matrices[1] :
+							  matrices[0]) +
 	       weight_bytes +
 	       ((size_t)(is_second_scale_tile ? tiles[1] : tiles[0]) *
 			load_count +
@@ -352,6 +355,13 @@ relaxed_weight_sources(const unsigned char *const matrices[UNIT_TILES],
 		       SCALE_LOAD_BYTES +
 	       lane_index % SCALE_PARTS * PART_BYTES;
 }
+
+/* The scale codes of lane group `lane_group` of tile `tile` of a load, a byte each; bases: the LINEAR_SCALE_BASE of the
+ * warp's two tiles. */
+#define RELAXED_SCALE_CODES(entry, tile, lane_group, bases)              \
+	LINEAR_SCALE_CODES(                                              \
+		(entry)[tile].scales[(lane_group) >> LINEAR_SCALE_FORM], \
+		lane_group, (tile) == 0 ? (bases).x : (bases).y)
 
 /* The hidden value of one output of a column from its gate and up sums (each rounded to bfloat16 first, as the
  * reference's linear returns them), or one output of down rounded. */
@@ -451,6 +461,8 @@ relaxed_narrow_product(const unsigned char *const matrices[UNIT_TILES],
 	const unsigned char *const scale_source =
 		relaxed_weight_sources(matrices, tiles, output_size, input_size,
 				       first_load, lane_index, &weight_source);
+	const uint2 bases = { LINEAR_SCALE_BASE(matrices[0]),
+			      LINEAR_SCALE_BASE(matrices[1]) };
 	/* the 32 bytes of operands the lane's column feeds, at the slice's first load */
 	const unsigned char *const fed_source =
 		operands +
@@ -524,7 +536,8 @@ relaxed_narrow_product(const unsigned char *const matrices[UNIT_TILES],
 			};
 			float sums[BLOCKS_PER_LOAD][ELEMENTS_PER_LANE],
 				powers[BLOCKS_PER_LOAD][ELEMENTS_PER_LANE];
-			fed.weight_codes = stage->load[tile].scales[lane_group];
+			fed.weight_codes = RELAXED_SCALE_CODES(
+				stage->load, tile, lane_group, bases);
 			linear_load_sums<LINEAR_WEIGHTS_E2M1,
 					 LINEAR_FORM_CARRIED>(
 				&columns, weight_words, &fed, sums, powers);
@@ -651,7 +664,7 @@ ordered_block_chain(float chain[ELEMENTS_PER_LANE],
 template <uint32_t groups>
 __device__ __forceinline__ void
 ordered_load_products(const struct relaxed_tile_load *entry,
-		      uint32_t lane_index, uint32_t lane_group,
+		      uint32_t lane_index, uint32_t lane_group, uint2 bases,
 		      const unsigned char *fed, uint32_t fed_group_bytes,
 		      float accumulators[UNIT_TILES][groups][ELEMENTS_PER_LANE])
 {
@@ -670,8 +683,8 @@ ordered_load_products(const struct relaxed_tile_load *entry,
 						[block * STEPS_PER_BLOCK + step],
 					weights[step]);
 			}
-			const uint32_t scale_codes =
-				entry[tile].scales[lane_group];
+			const uint32_t scale_codes = RELAXED_SCALE_CODES(
+				entry, tile, lane_group, bases);
 			const float low_power =
 				linear_block_power<LINEAR_WEIGHTS_E2M1,
 						   LINEAR_FORM_CARRIED>(
@@ -704,7 +717,7 @@ ordered_load_products(const struct relaxed_tile_load *entry,
 template <uint32_t groups, bool are_codes_small>
 __device__ __forceinline__ void
 relaxed_load_steps(const struct relaxed_tile_load *entry, uint32_t lane_index,
-		   uint32_t lane_group, const unsigned char *fed,
+		   uint32_t lane_group, uint2 bases, const unsigned char *fed,
 		   uint32_t fed_group_bytes,
 		   float accumulators[UNIT_TILES][groups][ELEMENTS_PER_LANE])
 {
@@ -722,8 +735,9 @@ relaxed_load_steps(const struct relaxed_tile_load *entry, uint32_t lane_index,
 			relaxed_step_weights<are_codes_small>(
 				((const uint32_t *)&entry[tile]
 					 .weights[lane_index])[step],
-				entry[tile].scales[lane_group], block,
-				weights[tile]);
+				RELAXED_SCALE_CODES(entry, tile, lane_group,
+						    bases),
+				block, weights[tile]);
 		}
 #pragma unroll
 		for (uint32_t group = 0; group < groups; group++) {
@@ -760,19 +774,20 @@ relaxed_load_steps(const struct relaxed_tile_load *entry, uint32_t lane_index,
 template <uint32_t groups>
 __device__ __forceinline__ void
 relaxed_load_products(const struct relaxed_tile_load *entry,
-		      uint32_t lane_index, uint32_t lane_group,
+		      uint32_t lane_index, uint32_t lane_group, uint2 bases,
 		      const unsigned char *fed, uint32_t fed_group_bytes,
 		      float accumulators[UNIT_TILES][groups][ELEMENTS_PER_LANE])
 {
-	if (__all_sync(FULL_WARP, ((entry[0].scales[lane_group] |
-				    entry[1].scales[lane_group]) &
-				   LARGE_CODE_BITS) == 0)) {
+	if (__all_sync(FULL_WARP,
+		       ((RELAXED_SCALE_CODES(entry, 0, lane_group, bases) |
+			 RELAXED_SCALE_CODES(entry, 1, lane_group, bases)) &
+			LARGE_CODE_BITS) == 0)) {
 		relaxed_load_steps<groups, true>(entry, lane_index, lane_group,
-						 fed, fed_group_bytes,
+						 bases, fed, fed_group_bytes,
 						 accumulators);
 	} else {
 		relaxed_load_steps<groups, false>(entry, lane_index, lane_group,
-						  fed, fed_group_bytes,
+						  bases, fed, fed_group_bytes,
 						  accumulators);
 	}
 }
@@ -810,6 +825,8 @@ relaxed_product(const unsigned char *const matrices[UNIT_TILES],
 	const unsigned char *const scale_source =
 		relaxed_weight_sources(matrices, tiles, output_size, input_size,
 				       0, lane_index, &weight_source);
+	const uint2 bases = { LINEAR_SCALE_BASE(matrices[0]),
+			      LINEAR_SCALE_BASE(matrices[1]) };
 	/* the thread's adjacent parts of a row of every chunk: copied if its column is in use, zeros once if its column
      * is not but its group is */
 	const uint32_t copy_row = threadIdx.x / threads_per_row;
@@ -911,11 +928,11 @@ relaxed_product(const unsigned char *const matrices[UNIT_TILES],
 			lane_place * LANE_PLACE_BYTES;
 		if constexpr (is_ordered) {
 			ordered_load_products<groups>(
-				entry, lane_index, lane_group, fed,
+				entry, lane_index, lane_group, bases, fed,
 				GROUP_COLUMNS * fed_row_stride, accumulators);
 		} else {
 			relaxed_load_products<groups>(
-				entry, lane_index, lane_group, fed,
+				entry, lane_index, lane_group, bases, fed,
 				GROUP_COLUMNS * fed_row_stride, accumulators);
 		}
 	}

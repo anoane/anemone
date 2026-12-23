@@ -56,10 +56,12 @@ struct ds41f_attention_core_kernels {
 	uint32_t attention_core_values_records;
 	uint32_t attention_core_softmax; /* once a row, then the next: class 80 alone, else BACKEND_NO_KERNEL */
 	uint32_t attention_core_weighted_values;
+	uint32_t attention_core_row_scores; /* the row form's, then the next: class 80 alone */
+	uint32_t attention_core_row_values;
 };
 
 /* First user: the model's load, once for each open card that runs an attention core. It prepares the first three, on
- * class 80 the last two as well, and leaves attention_core_block and the records' BACKEND_NO_KERNEL (a card without
+ * class 80 the last four as well, and leaves attention_core_block and the records' BACKEND_NO_KERNEL (a card without
  * the draft keeps its handles: ds41f_dspark.h; a plan without the pool's FP4 records needs no records' kernels). */
 MUST_CHECK result_status ds41f_attention_core_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
@@ -117,6 +119,9 @@ struct ds41f_attention_core_description {
 				  values, the same bits, where it applies (class 80, an FP16 pool, whole blocks of
 				  16 heads, most_heads_per_block 0); elsewhere the launches without it. The scores
 				  are overwritten. */
+	uint32_t row_blocks; /* 0, or 1 (--core_row_blocks): with softmax_once where that applies and all 64 heads: the
+				scores and the values of a row by one block each, the same bits; elsewhere the launches
+				without it */
 };
 MUST_CHECK result_status ds41f_attention_core_prepare(
 	const struct ds41f_attention_core_description *description,

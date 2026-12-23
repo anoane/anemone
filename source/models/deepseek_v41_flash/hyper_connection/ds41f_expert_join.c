@@ -41,11 +41,10 @@ _Static_assert(
 			(INSTANCES + INSTANCES + 1u) * sizeof(uint32_t),
 	"the producer's handles first, then the shared join's and the join's: the record's offsets");
 
-result_status
-ds41f_expert_join_kernels_prepare(const struct backend_operations *backend,
-				  struct device_card *card,
-				  uint32_t arithmetic_class,
-				  struct ds41f_expert_join_kernels *kernels_out)
+result_status ds41f_expert_join_kernels_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	uint32_t arithmetic_class, bool has_packed_scales,
+	struct ds41f_expert_join_kernels *kernels_out)
 {
 	const bool is_native = arithmetic_class ==
 			       ARITHMETIC_CLASS_SM_120_NATIVE;
@@ -55,8 +54,10 @@ ds41f_expert_join_kernels_prepare(const struct backend_operations *backend,
 			"the kernels of the fused experts: a missing argument");
 		return STATUS_INVALID_ARGUMENT;
 	}
-	result_status status = expert_fused_kernels_prepare(
-		backend, card, arithmetic_class, &kernels.producer);
+	result_status status = expert_fused_kernels_prepare(backend, card,
+							    arithmetic_class,
+							    has_packed_scales,
+							    &kernels.producer);
 	for (uint32_t kernel = 0; kernel <= INSTANCES && status == OK;
 	     kernel++) {
 		const bool is_join = kernel == INSTANCES;

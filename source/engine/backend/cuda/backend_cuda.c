@@ -41,6 +41,7 @@
 #endif
 
 #define NANOSECONDS_PER_SECOND 1000000000ull
+#define NANOSECONDS_PER_MILLISECOND 1000000ull
 #define POLL_INTERVAL_NANOSECONDS \
 	20000ull /* between two looks at an event: a card's hand-off waits for it (step_pipeline.c) */
 #define COMPUTE_CAPABILITY_MAJOR_SM_120 12
@@ -52,9 +53,12 @@
 	8u /* about what a multiprocessor runs at once */
 #define NO_CARD_INDEX \
 	BACKEND_MAXIMUM_CARDS /* a record behind the cards, for an index past them */
-#define LANE_INDEX(card) \
-	(NO_CARD_INDEX + 1u + (card)) /* a card's second queue (lane_open) */
-#define RECORD_COUNT LANE_INDEX(BACKEND_MAXIMUM_CARDS)
+#define QUEUE_INDEX(queue, card)                                          \
+	(NO_CARD_INDEX + 1u + (uint32_t)(queue) * BACKEND_MAXIMUM_CARDS + \
+	 (card)) /* a card's further queue (queue_open) */
+#define RECORD_COUNT QUEUE_INDEX(BACKEND_QUEUES, 0u)
+#define PRIORITY_HALVES \
+	2 /* a queue of images goes halfway between the card's own and its decode lane */
 #define LINK_TEXT_CAPACITY \
 	128 /* the path of a file of the bus device, then what is read of it */
 #define DECIMAL 10
@@ -341,9 +345,12 @@ struct open_card_state *cuda_card_enter(struct device_card *card,
 		return NULL;
 	}
 	*status_out = STATUS_INVALID_ARGUMENT;
-	const bool is_record = record_index < backend_card_count ||
-			       (record_index >= LANE_INDEX(0u) &&
-				record_index < LANE_INDEX(backend_card_count));
+	const bool is_record =
+		record_index < backend_card_count ||
+		(record_index >= QUEUE_INDEX(0u, 0u) &&
+		 record_index < RECORD_COUNT &&
+		 (record_index - QUEUE_INDEX(0u, 0u)) % BACKEND_MAXIMUM_CARDS <
+			 backend_card_count);
 	if (card == NULL || !is_record || card != &cards[record_index]) {
 		return NULL;
 	}
@@ -433,7 +440,7 @@ static void run_free(struct open_card_state *state, uint32_t index)
 
 /* Backs granules [first, first + count) with one new run of hold call, zeroed ahead of any later work of the card (a
  * static arena's state starts as zeros, as the model's arena initialisation leaves it): on its stream, or with a decode
- * lane (lane_open) on the lane's, whose few steps end soon, and the card's stream waits for it; no step queued before
+ * lane (queue_open) on the lane's, whose few steps end soon, and the card's stream waits for it; no step queued before
  * reads the new granules. On a refusal nothing of it is left. */
 MUST_CHECK static result_status run_back(struct open_card_state *state,
 					 CUstream lane, uint64_t first,
@@ -574,10 +581,10 @@ static bool arena_obtain(struct open_card_state *state,
 }
 
 /* Gives back each thing an open card obtained and leaves it closed. Its context is current, nothing is in flight. A
- * lane's arena is its card's. */
+ * queue's arena is its card's. */
 static void card_release(struct open_card_state *state)
 {
-	state->arena_address = state->is_lane ? 0 : state->arena_address;
+	state->arena_address = state->is_queue ? 0 : state->arena_address;
 	for (uint32_t event_index = 0; event_index < CARD_EVENT_COUNT;
 	     event_index++) {
 		(void)(state->events[event_index] == NULL ||
@@ -825,9 +832,11 @@ MUST_CHECK static result_status arena_hold(struct device_card *card,
 		return status;
 	struct arena_backing *const backing = state->backing;
 	const uint64_t end = first + count, call = ++backing->calls;
-	/* the card's decode lane, if one is open (lane_open) */
+	/* the card's decode lane, if one is open (queue_open) */
 	const struct device_card *const lane_card =
-		state->is_lane ? NULL : &cards[LANE_INDEX(card - cards)];
+		state->is_queue ?
+			NULL :
+			&cards[QUEUE_INDEX(BACKEND_QUEUE_LANE, card - cards)];
 	const CUstream lane = lane_card != NULL && lane_card->state.is_open ?
 				      lane_card->state.stream :
 				      NULL;
@@ -860,59 +869,78 @@ MUST_CHECK static result_status arena_hold(struct device_card *card,
 	return status;
 }
 
-MUST_CHECK static result_status arena_drop(struct device_card *card,
-					   uint64_t first, uint64_t count)
+/* Whether the range touches a run that no hold keeps any more; with is_freed each such run goes back. A run one held
+ * granule keeps stays backed whole, so a card's used memory can lie a few granules above the holds' count (mem8, 21 Dec
+ * 2026, K3 with four paused and resumed sessions: one step of 8 MiB a card that comes and goes with the rounds while
+ * the pool's own count stays the same, as on v0.0.15: no leak). */
+static bool has_unheld_run(struct open_card_state *state, uint64_t first,
+			   uint64_t end, bool is_freed)
 {
+	struct arena_backing *const backing = state->backing;
+	bool has_one = false;
+	for (uint64_t granule = first; granule < end;) {
+		const uint32_t run_of = backing->run_of[granule];
+		const struct backing_run run =
+			run_of == 0 ?
+				(struct backing_run){ granule, 1u, 0, 0 } :
+				backing->runs[run_of - 1u];
+		bool is_kept = run_of == 0;
+		for (uint64_t member = run.first;
+		     !is_kept && member < run.first + run.count; member++)
+			is_kept = backing->holds[member] != 0;
+		if (!is_kept && is_freed)
+			run_free(state, run_of - 1u);
+		has_one = has_one || !is_kept;
+		granule = run.first + run.count;
+	}
+	return has_one;
+}
+
+/* What others queue while this waits touches none of the range (backend_seam.h), so the wait is for what is queued
+ * now. A card that does not end it keeps the range as it was: written in every build, as a failed driver call is. */
+MUST_CHECK static result_status arena_drop(struct device_card *card,
+					   uint64_t first, uint64_t count,
+					   uint64_t wait_limit_nanoseconds)
+{
+	const uint64_t end = first + count;
 	result_status status = STATUS_OK;
-	struct open_card_state *const state =
+	struct open_card_state *state =
 		elastic_enter(card, first, count, &status);
 	if (state == NULL)
 		return status;
-	struct arena_backing *const backing = state->backing;
-	const uint64_t end = first + count;
 	for (uint64_t granule = first; granule < end && status == STATUS_OK;
 	     granule++)
-		status = backing->holds[granule] == 0 ?
+		status = state->backing->holds[granule] == 0 ?
 				 STATUS_INVALID_ARGUMENT :
 				 STATUS_OK;
 	for (uint64_t granule = first; granule < end && status == STATUS_OK;
 	     granule++)
-		backing->holds[granule]--;
-	/* each run the range touches that no hold keeps any more, given back once the card's work is done; a run
-	 * one held granule keeps stays backed whole, so a card's used memory can lie a few granules above the holds'
-	 * count (mem8, 21 Dec 2026, K3 with four paused and resumed sessions: one step of 8 MiB a card that comes and
-	 * goes with the rounds while the pool's own count stays the same, as on v0.0.15: no leak) */
-	bool is_idle = false;
-	for (uint64_t granule = first; granule < end && status == STATUS_OK;) {
-		const uint32_t run_of = backing->run_of[granule];
-		const struct backing_run *const run =
-			run_of == 0 ? NULL : &backing->runs[run_of - 1u];
-		bool is_kept = run == NULL;
-		for (uint64_t member = run == NULL ? 0 : run->first;
-		     run != NULL && !is_kept &&
-		     member < run->first + run->count;
-		     member++)
-			is_kept = backing->holds[member] != 0;
-		const uint64_t past = run == NULL ? granule + 1u :
-						    run->first + run->count;
-		if (!is_kept && !is_idle) {
-			is_idle = DRIVER_CALL(cuStreamSynchronize,
-					      state->stream) &&
-				  (state->side_stream == NULL ||
-				   DRIVER_CALL(cuStreamSynchronize,
-					       state->side_stream)) &&
-				  (state->side_up_stream == NULL ||
-				   DRIVER_CALL(cuStreamSynchronize,
-					       state->side_up_stream));
-			status = is_idle ? STATUS_OK :
-					   mark_status(state, false);
-		}
-		if (!is_kept && status == STATUS_OK)
-			run_free(state, run_of - 1u);
-		granule = past;
-	}
+		state->backing->holds[granule]--;
+	const bool waits = status == STATUS_OK &&
+			   has_unheld_run(state, first, end, false);
 	cuda_card_leave(card);
-	return status;
+	if (!waits)
+		return status;
+	const result_status waited =
+		cuda_work_wait(card, DROP_EVENT, wait_limit_nanoseconds);
+	state = elastic_enter(card, first, count, &status);
+	if (state == NULL)
+		return status;
+	if (waited == STATUS_OK)
+		(void)has_unheld_run(state, first, end, true);
+	for (uint64_t granule = first; granule < end && waited != STATUS_OK;
+	     granule++)
+		state->backing->holds[granule]++;
+	cuda_card_leave(card);
+	if (waited == STATUS_TIMED_OUT)
+		(void)fprintf(
+			stderr,
+			"cuda: card %s has not ended its queued work in %" PRIu64
+			" ms: the arena keeps what a session gives back\n",
+			card->description.bus_address,
+			(uint64_t)(wait_limit_nanoseconds /
+				   NANOSECONDS_PER_MILLISECOND));
+	return waited;
 }
 
 /* The index of the block a range begins in and lies wholly inside, or staging_block_count. Staging mutex held. */
@@ -1431,9 +1459,10 @@ MUST_CHECK static result_status upload_wait(struct device_card *card,
 	return status;
 }
 
-/* backend_seam.h's lane_open. */
-MUST_CHECK static result_status lane_open(struct device_card *card,
-					  struct device_card **lane_out)
+/* backend_seam.h's queue_open. */
+MUST_CHECK static result_status queue_open(struct device_card *card,
+					   enum backend_queue queue,
+					   struct device_card **queue_out)
 {
 	result_status status = STATUS_OK;
 	struct open_card_state *const state =
@@ -1441,32 +1470,38 @@ MUST_CHECK static result_status lane_open(struct device_card *card,
 	if (state == NULL) {
 		return status;
 	}
-	struct device_card *const lane =
-		state->is_lane ? NULL : &cards[LANE_INDEX(card - cards)];
-	if (lane == NULL || lane_out == NULL || lane->state.is_open) {
+	struct device_card *const opened =
+		state->is_queue || (uint32_t)queue >= BACKEND_QUEUES ?
+			NULL :
+			&cards[QUEUE_INDEX(queue, card - cards)];
+	if (opened == NULL || queue_out == NULL || opened->state.is_open) {
 		cuda_card_leave(card);
 		return STATUS_INVALID_ARGUMENT;
 	}
-	lane->context = card->context;
-	lane->architecture = card->architecture;
-	lane->description = card->description;
-	lane->launch_limits = card->launch_limits;
-	lane->digest_most_blocks = card->digest_most_blocks;
+	opened->context = card->context;
+	opened->architecture = card->architecture;
+	opened->description = card->description;
+	opened->launch_limits = card->launch_limits;
+	opened->digest_most_blocks = card->digest_most_blocks;
 	/* modules of its own, loaded as its programs name their kernels: a module's globals (the FITQ operands' spread
-	 * barrier, the glue's tickets) serve one call at a time, so the two queues never share them */
-	struct open_card_state *const own = &lane->state;
+	 * barrier, the glue's tickets) serve one call at a time, so two queues never share them */
+	struct open_card_state *const own = &opened->state;
 	*own = (struct open_card_state){
 		.arena_address = state->arena_address,
 		.arena_byte_count = state->arena_byte_count,
 		.digest_function = state->digest_function,
-		.is_lane = true
+		.is_queue = true
 	};
 	int least = 0, greatest = 0;
 	bool is_obtained =
 		DRIVER_CALL(cuMemAlloc, &own->sum_address, sizeof(uint64_t)) &&
 		DRIVER_CALL(cuCtxGetStreamPriorityRange, &least, &greatest) &&
 		DRIVER_CALL(cuStreamCreateWithPriority, &own->stream,
-			    CU_STREAM_NON_BLOCKING, greatest);
+			    CU_STREAM_NON_BLOCKING,
+			    queue == BACKEND_QUEUE_LANE ?
+				    greatest :
+				    least + (greatest - least) /
+						    PRIORITY_HALVES);
 	for (uint32_t event_index = 0;
 	     is_obtained && event_index < CARD_EVENT_COUNT; event_index++) {
 		is_obtained = DRIVER_CALL(cuEventCreate,
@@ -1483,7 +1518,7 @@ MUST_CHECK static result_status lane_open(struct device_card *card,
 #endif
 	own->is_open = is_obtained;
 	if (is_obtained) {
-		*lane_out = lane;
+		*queue_out = opened;
 	} else {
 		card_release(own);
 	}
@@ -2065,7 +2100,7 @@ const struct backend_operations backend_cuda_value = {
 	.kernel_stack_release = kernel_stack_release,
 	.card_open = card_open,
 	.card_close = card_close,
-	.lane_open = lane_open,
+	.queue_open = queue_open,
 	.staging_allocate = staging_allocate,
 	.staging_free = staging_free,
 	.staging_retire = staging_free,

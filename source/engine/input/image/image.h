@@ -28,6 +28,8 @@
 	402653184u /* 384 MiB: 16-bit RGBA PNG rows at IMAGE_MAX_PIXELS */
 #define IMAGE_MAX_JPEG_SCANS \
 	256u /* a JPEG's scans, each walking its components' blocks; libjpeg's progressive scripts use 10 */
+#define IMAGE_MAX_REQUEST_PIXELS \
+	1073741824u /* 1 Gi pixels: a request's images together, which one worker decodes: 256 of 4 Mi each */
 #define IMAGE_MAX_REQUEST_BYTES \
 	2147483648u /* 2 GiB: a request's original bytes and prepared patches in host memory */
 
@@ -64,7 +66,9 @@ struct image_plan {
 /* The refusal for bytes decode failed on: the format, its coding or its oversized dimensions, by name */
 const char *image_decode_error(const uint8_t *bytes, size_t count,
 			       result_status status);
-/* Whether a recognized header declares dimensions past IMAGE_MAX_DIMENSION or IMAGE_MAX_PIXELS */
+/* The pixels a recognized header declares (a WebP's: its first chunk that gives dimensions), 0 where it declares
+ * none, and whether its dimensions are past IMAGE_MAX_DIMENSION or IMAGE_MAX_PIXELS */
+uint64_t image_declared_pixels(const uint8_t *bytes, size_t count);
 bool image_oversized(const uint8_t *bytes, size_t count);
 /* Whether bytes are a JPEG of more than IMAGE_MAX_JPEG_SCANS scans, refused before any decode work */
 bool image_over_scans(const uint8_t *bytes, size_t count);

@@ -33,6 +33,7 @@
 #include "engine/backend/copy_records.h"
 #include "engine/library/bf16_linear/dense_linear_records.h"
 #include "engine/library/bf16_linear/trunk_mma_records.h"
+#include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
 #include "engine/library/tensor_parallel/tp_join_records.h"
 #include "engine/runtime/scheduler/front_end_seam.h"
@@ -40,6 +41,7 @@
 #include "support/step_model_numbers.h"
 #include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
+#include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 
@@ -59,6 +61,7 @@
 #define SPLIT_GRAPH_MIB_1024_ROWS 340u
 #define SPLIT_GRAPH_MIB_2048_ROWS_256K 804u
 #define SPLIT_GRAPH_MIB_2048_ROWS 940u
+#define SPLIT_GRAPH_MIB_SECOND_THIN 12u
 #define SPLIT_GRAPH_SPARE_PART \
 	8u /* ds41f_tp_thin_graph_bytes: at most this part above the most measured */
 #define SPLIT_HALVES 2u /* a split slab's two halves, each a view */
@@ -85,6 +88,8 @@ static uint32_t tail_rows; /* --prefill_tail_rows of the next programs_prepare *
 static bool tail_overlay; /* --prefill_tail_overlay=1 for the next programs_prepare */
 static bool
 	compact_scratch; /* --tp_compact_scratch=1 for the next programs_prepare */
+static bool
+	exchange_ahead; /* --tp_exchange_priority=1 for the next programs_prepare */
 static bool index_share; /* --tp_index_share=1 for the next programs_prepare */
 static bool tail_sets; /* --prefill_tail_sets=1 for the next programs_prepare */
 static bool thin_tail; /* --prefill_thin_tail=1 for the next programs_prepare */
@@ -108,9 +113,9 @@ static bool
 static bool
 	thin_only; /* the next programs_prepare: its thin program alone (a thin-capacity model) */
 /* router_moved's entry: expert 0's up matrix in layer 2's table on card 0 (a layer of the wide walk's routed experts),
- * one byte off the alignment */
+ * eight bytes off the alignment: a place no form of an entry names (engine/formats/weights/expert_scale_form.h) */
 #define MOVED_ROUTER_LAYER 2u
-#define MOVED_ROUTER_BYTES 1u
+#define MOVED_ROUTER_BYTES 8u
 /* the hybrid map's original layers and split layers (ds41f_test_pack.c), and those a wide program's walk takes (layers
  * 0 to 19 and layer 20's front: 9 original; 0-8 and 10-19 split) */
 #define HYBRID_ORIGINAL_LAYERS 7u
@@ -136,8 +141,8 @@ static bool
 #define SHARED_INDEX_CONTEXT 262144u
 #define SHARED_INDEX_GATHERS 5u
 /* index_share on a thin-capacity stage (row capacity 8, a channel a layer): 128K shares layer 20 alone (its
- * selections and candidates), 1M every shared layer */
-#define THIN_SHARE_CONTEXTS 2u
+ * selections and candidates), 1M every shared layer; a stage of fewer rows than the gather writes shares none */
+#define THIN_SHARE_CASES 3u
 #define THIN_SHARE_128K 131072u
 #define THIN_SHARE_1M 1048576u
 #define THIN_SHARE_128K_GATHERS 2u
@@ -437,6 +442,7 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 		.tail_rows = tail_rows,
 		.tail_overlay = tail_overlay,
 		.compact_scratch = compact_scratch,
+		.exchange_priority = exchange_ahead ? 1u : 0u,
 		.index_share = index_share,
 		.tail_sets = tail_sets,
 		.thin_tail = thin_tail,
@@ -568,6 +574,26 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 	return true;
 }
 
+/* The launches at priority 1 are card's exchange kernels (tp_exchange_*), all of them and no other */
+static bool exchanges_ahead(const struct execution_program *program,
+			    uint32_t card)
+{
+	bool apart = true;
+	for (uint32_t index = 0; index < program->cards[card].launch_count;
+	     index++) {
+		const struct kernel_launch *const launch =
+			&program->cards[card].launches[index];
+		struct test_host_memory_backend_kernel kernel;
+		const bool exchange =
+			test_host_memory_backend_kernel_of(card, launch->kernel,
+							   &kernel) &&
+			strncmp(kernel.function_name, "tp_exchange_",
+				strlen("tp_exchange_")) == 0;
+		apart = apart && launch->priority == (exchange ? 1u : 0u);
+	}
+	return apart;
+}
+
 /* The card's launches of two programs: as many, each the same kernel, grid, block, record bytes and branch. */
 static bool same_launches(const struct execution_program *first,
 			  const struct execution_program *second, uint32_t card)
@@ -586,6 +612,56 @@ static bool same_launches(const struct execution_program *first,
 			       0;
 	}
 	return same;
+}
+
+/* --expert_tile_rows on the hybrid map: a chunk's original layers take the ordered tiles from so many rows and no
+ * chunk of fewer rows does, at PP5's limit and at the TP splits' own default, v0.0.17's */
+static void hybrid_tile_rows_check(uint32_t exchange)
+{
+	static const uint32_t limits[] = { EXPERT_ORDERED_MINIMUM_ROWS,
+					   DS41F_TP_EXPERT_TILE_ROWS };
+	static const uint32_t rows[] = { SPLIT_WIDE_ROWS,
+					 STEP_FULL_GRANULE_ROWS,
+					 SPLIT_TAIL_ROWS,
+					 STEP_WIDE_LEAST_ROWS };
+	const uint32_t given = ds41f_expert_tile_rows;
+	hybrid = true;
+	for (uint32_t limit = 0; limit < sizeof(limits) / sizeof(limits[0]);
+	     limit++)
+		for (uint32_t index = 0; index < sizeof(rows) / sizeof(rows[0]);
+		     index++) {
+			struct execution_program *programs[SPLIT_PROGRAMS] = {
+				0
+			};
+			ds41f_expert_tile_rows = limits[limit];
+			chunk_rows = rows[index];
+			const bool prepared = programs_prepare(
+				0, exchange, true, SPLIT_WIDE_ROWS, programs);
+			expect(prepared,
+			       "the hybrid map's full programs of 64 to 1,024 rows prepare");
+			for (uint32_t card = 0; prepared && card < SPLIT_CARDS;
+			     card++) {
+				const uint32_t tiles = named_launches(
+					programs[SPLIT_FULL], card,
+					"expert_ordered_wide_gate_up");
+				if (card == 0)
+					printf("hybrid, --expert_tile_rows=%" PRIu32
+					       ", %" PRIu32 " rows: %" PRIu32
+					       " launches of ordered tiles\n",
+					       limits[limit], rows[index],
+					       tiles);
+				expect(tiles ==
+					       (rows[index] >= limits[limit] ?
+							HYBRID_ORIGINAL_LAYERS :
+							0u),
+				       "the original layers take the ordered tiles from --expert_tile_rows rows alone");
+			}
+			for (uint32_t kind = 0; kind < SPLIT_PROGRAMS; kind++)
+				free(programs[kind]);
+		}
+	hybrid = false;
+	chunk_rows = 0;
+	ds41f_expert_tile_rows = given;
 }
 
 int main(void)
@@ -982,6 +1058,21 @@ int main(void)
 			free(compact[program]);
 		}
 	}
+	/* --tp_exchange_priority=1: the same launches, the exchange kernels alone ahead of the others */
+	struct execution_program *ahead[SPLIT_PROGRAMS] = { 0 };
+	exchange_ahead = true;
+	const bool ahead_ready = programs_prepare(
+		DS41F_SPLIT_JOINT, rings, true, SPLIT_WIDEST_ROWS, ahead);
+	exchange_ahead = false;
+	expect(ahead_ready, "exchange priority: the programs prepare");
+	for (uint32_t card = 0; card < SPLIT_CARDS && ahead_ready; card++)
+		for (uint32_t program = 0; program < SPLIT_PROGRAMS; program++)
+			expect(same_launches(ahead[program],
+					     joint_widest[program], card) &&
+				       exchanges_ahead(ahead[program], card),
+			       "exchange priority: the same launches, the exchanges alone ahead");
+	for (uint32_t program = 0; program < SPLIT_PROGRAMS; program++)
+		free(ahead[program]);
 	/* --tp_index_share=1 at 256K: in the thin program each of layers 2, 8, 14 and 20 gathers its selections
 	 * and layer 20 its candidates, five rings more; a rank past the program's rows scans those layers not;
 	 * the wide and full programs as without it */
@@ -1015,23 +1106,27 @@ int main(void)
 	/* --tp_index_share=1 on a thin-capacity stage (--wide_rows=0: row capacity 8, each layer its own channels
 	 * behind the banks, which follow channel 0's ring): the thin program prepares at 128K (layer 20's two
 	 * gathers) and at 1M (five), its gathers on channel 0's peer table (the review's tensor_parallel 0: refused
-	 * at layer 2 before) */
-	const uint32_t thin_contexts[THIN_SHARE_CONTEXTS] = { THIN_SHARE_128K,
-							      THIN_SHARE_1M },
-		       thin_gathers[THIN_SHARE_CONTEXTS] = {
-			       THIN_SHARE_128K_GATHERS, SHARED_INDEX_GATHERS
-		       };
+	 * at layer 2 before). A gather writes 8 rows: a stage of 6 has none, it would write past its arrays */
+	static const struct {
+		uint32_t context, capacity, gathers;
+	} thin_cases[THIN_SHARE_CASES] = {
+		{ THIN_SHARE_128K, LINEAR_MAXIMUM_ROWS,
+		  THIN_SHARE_128K_GATHERS },
+		{ THIN_SHARE_1M, LINEAR_MAXIMUM_ROWS, SHARED_INDEX_GATHERS },
+		{ THIN_SHARE_1M, SPLIT_THIN_ROWS, 0 }
+	};
 	thin_only = true;
-	for (uint32_t at = 0; at < THIN_SHARE_CONTEXTS; at++) {
+	for (uint32_t at = 0; at < THIN_SHARE_CASES; at++) {
 		struct execution_program *thin_plain[SPLIT_PROGRAMS] = { 0 },
 					 *thin_shared[SPLIT_PROGRAMS] = { 0 };
-		context_tokens = thin_contexts[at];
+		context_tokens = thin_cases[at].context;
 		bool thin_ready = programs_prepare(
-			0, rings, false, LINEAR_MAXIMUM_ROWS, thin_plain);
+			0, rings, false, thin_cases[at].capacity, thin_plain);
 		index_share = true;
 		thin_ready = thin_ready &&
 			     programs_prepare(0, rings, false,
-					      LINEAR_MAXIMUM_ROWS, thin_shared);
+					      thin_cases[at].capacity,
+					      thin_shared);
 		index_share = false;
 		expect(thin_ready,
 		       "index_share: a thin-capacity stage's thin program prepares at 128K and at 1M");
@@ -1041,8 +1136,8 @@ int main(void)
 					      "exact_ring") ==
 				       named_launches(thin_plain[0], card,
 						      "exact_ring") +
-					       thin_gathers[at],
-			       "index_share: a thin-capacity stage's gathers, two at 128K and five at 1M");
+					       thin_cases[at].gathers,
+			       "index_share: a thin-capacity stage's gathers: 2 at 128K, 5 at 1M, 0 below 8 rows");
 		free(thin_plain[0]);
 		free(thin_shared[0]);
 	}
@@ -1309,20 +1404,26 @@ int main(void)
 	/* what the fit keeps covers the most a serve's graphs took on a card, and is at most an eighth above it */
 	static const struct {
 		uint32_t rows, context, most_mib;
-	} graph_readings[] = { { SPLIT_WIDE_ROWS / SPLIT_HALVES,
-				 DS41F_CONTEXT_MOST, SPLIT_GRAPH_MIB_512_ROWS },
-			       { SPLIT_WIDE_ROWS, DS41F_CONTEXT_MOST,
-				 SPLIT_GRAPH_MIB_1024_ROWS },
-			       { SPLIT_WIDEST_ROWS,
-				 DS41F_TP_THIN_GRAPH_SHORT_CONTEXT,
-				 SPLIT_GRAPH_MIB_2048_ROWS_256K },
-			       { SPLIT_WIDEST_ROWS, DS41F_CONTEXT_MOST,
-				 SPLIT_GRAPH_MIB_2048_ROWS } };
+		bool second_thin;
+	} graph_readings[] = {
+		{ SPLIT_WIDE_ROWS / SPLIT_HALVES, DS41F_CONTEXT_MOST,
+		  SPLIT_GRAPH_MIB_512_ROWS, false },
+		{ SPLIT_WIDE_ROWS, DS41F_CONTEXT_MOST,
+		  SPLIT_GRAPH_MIB_1024_ROWS, false },
+		{ SPLIT_WIDEST_ROWS, DS41F_TP_THIN_GRAPH_SHORT_CONTEXT,
+		  SPLIT_GRAPH_MIB_2048_ROWS_256K, false },
+		{ SPLIT_WIDEST_ROWS, DS41F_CONTEXT_MOST,
+		  SPLIT_GRAPH_MIB_2048_ROWS, false },
+		{ SPLIT_WIDEST_ROWS, DS41F_CONTEXT_MOST,
+		  SPLIT_GRAPH_MIB_2048_ROWS + SPLIT_GRAPH_MIB_SECOND_THIN,
+		  true }
+	};
 	for (size_t at = 0;
 	     at < sizeof(graph_readings) / sizeof(graph_readings[0]); at++) {
 		const uint64_t kept = ds41f_tp_thin_graph_bytes(
 				       graph_readings[at].rows,
-				       graph_readings[at].context),
+				       graph_readings[at].context,
+				       graph_readings[at].second_thin),
 			       most = (uint64_t)graph_readings[at].most_mib
 				      << SPLIT_MIB_SHIFT;
 		expect(kept >= most &&
@@ -1513,6 +1614,7 @@ int main(void)
 			       named_launches(hybrid_map[1], card,
 					      "exl3_tcp_down_i512_dk3"));
 	}
+	hybrid_tile_rows_check(rings);
 	struct execution_program **const sets[] = {
 		hybrid_exl3,	hybrid_map,
 		whole,		split,

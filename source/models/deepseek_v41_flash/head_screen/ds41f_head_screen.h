@@ -43,6 +43,9 @@ struct ds41f_head_screen_description {
 	uint32_t session_capacity;
 };
 
+/* STATUS_UNSUPPORTED, named, for a class whose tensor cores' rounding the bounds do not cover. */
+MUST_CHECK result_status
+ds41f_head_screen_class_check(uint32_t arithmetic_class);
 MUST_CHECK result_status ds41f_head_screen_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	struct ds41f_head_screen_kernels *kernels_out);

@@ -1517,11 +1517,11 @@ static bool class_prepare(const struct test_linear_card *card, uint32_t arithmet
 		    ds41f_hyper_kernels_prepare(backend, card->card,
 						&tested->hyper),
 		    STATUS_OK, "the kernels of the sites are prepared") &&
-	    test_linear_expect_status(ds41f_expert_join_kernels_prepare(
-					      backend, card->card,
-					      arithmetic_class, &tested->fused),
-				      STATUS_OK,
-				      "the fused kernels are prepared");
+	    test_linear_expect_status(
+		    ds41f_expert_join_kernels_prepare(backend, card->card,
+						      arithmetic_class, false,
+						      &tested->fused),
+		    STATUS_OK, "the fused kernels are prepared");
     for (uint32_t index = 0; index < COUNT_OF(defaults) && is_prepared; index++) {
 	    is_prepared = test_linear_expect_status(
 		    linear_default_slice_count(

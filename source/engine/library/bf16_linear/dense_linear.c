@@ -27,10 +27,9 @@ static const char *const function_names[] = { DENSE_EVERY_INSTANCE };
 	KERNEL_DENSE_LINEAR_STEM #name "_wide_" #outputs,
 static const char *const wide_function_names[] = { DENSE_EVERY_WIDE_INSTANCE };
 #undef DENSE_WIDE_STAMP
-#define DENSE_STAGED_STAMP(name, type, outputs) \
-	[outputs][type] = KERNEL_DENSE_LINEAR_STEM #name "_staged_" #outputs,
-static const char *const staged_function_names[DENSE_STAGED_MOST_OUTPUTS +
-					       1u][DENSE_TYPE_COUNT] = {
+#define DENSE_STAGED_STAMP(outputs) \
+	KERNEL_DENSE_LINEAR_STEM "bfloat16_staged_" #outputs,
+static const char *const staged_function_names[] = {
 	DENSE_EVERY_STAGED_INSTANCE
 };
 #undef DENSE_STAGED_STAMP
@@ -67,6 +66,9 @@ _Static_assert(
 		DENSE_INSTANCES == DENSE_FORMS * DENSE_FORM_INSTANCES &&
 		COUNT_OF(wide_function_names) == DENSE_WIDE_INSTANCES &&
 		COUNT_OF(wide_forms) == DENSE_WIDE_INSTANCES &&
+		COUNT_OF(staged_function_names) == DENSE_STAGED_WIDTHS &&
+		DENSE_STAGED_LEAST_OUTPUTS << (DENSE_STAGED_WIDTHS - 1u) ==
+			DENSE_STAGED_MOST_OUTPUTS &&
 		DENSE_ARGUMENT_BYTES <= LAUNCH_ARGUMENT_BYTES,
 	"a function for each type and row count, and of each wide form; the record in a launch");
 
@@ -88,17 +90,19 @@ dense_linear_kernels_prepare(const struct backend_operations *backend,
 			"the kernels of the dense products: a missing argument");
 		return STATUS_INVALID_ARGUMENT;
 	}
-    kernels.staged_block_outputs = 0;
-    for (uint32_t type = 0; type < DENSE_TYPE_COUNT;
-	 type++) { /* wide_kernels_prepare's */
-	    kernels.wide_products[type] = BACKEND_NO_KERNEL;
-	    kernels.wide_block_outputs[type] = 0;
-	    kernels.staged_products[type] = BACKEND_NO_KERNEL;
-	    for (uint32_t regime = 0; regime < DENSE_SKINNY_REGIMES; regime++) {
-		    kernels.skinny_products[type][regime] = BACKEND_NO_KERNEL;
-		    kernels.skinny_block_outputs[type][regime] = 0;
-	    }
-    }
+	for (uint32_t width = 0; width < DENSE_STAGED_WIDTHS; width++)
+		kernels.staged_products[width] = BACKEND_NO_KERNEL;
+	for (uint32_t type = 0; type < DENSE_TYPE_COUNT;
+	     type++) { /* wide_kernels_prepare's */
+		kernels.wide_products[type] = BACKEND_NO_KERNEL;
+		kernels.wide_block_outputs[type] = 0;
+		for (uint32_t regime = 0; regime < DENSE_SKINNY_REGIMES;
+		     regime++) {
+			kernels.skinny_products[type][regime] =
+				BACKEND_NO_KERNEL;
+			kernels.skinny_block_outputs[type][regime] = 0;
+		}
+	}
     for (uint32_t instance = 0; instance < DENSE_INSTANCES; instance++) {
 	    kernels.products[instance] =
 		    BACKEND_NO_KERNEL; /* what a backend that gives no handle leaves */
@@ -182,29 +186,32 @@ dense_linear_staged_kernels_prepare(const struct backend_operations *backend,
 				    uint32_t staged,
 				    struct dense_linear_kernels *kernels)
 {
-    if (staged == 0)
-	    return STATUS_OK;
-    if (backend == NULL || backend->kernel_prepare == NULL || card == NULL ||
-	module == NULL || kernels == NULL || staged > DENSE_STAGED_MOST_OUTPUTS ||
-	staged_function_names[staged][0] == NULL) {
-	    LOG_ERROR("the staged dense forms: a missing argument, or %" PRIu32
-		      " outputs a block (8,16,32,64)",
-		      staged);
-	    return STATUS_INVALID_ARGUMENT;
-    }
-    uint32_t handles[DENSE_TYPE_COUNT];
-    for (uint32_t type = 0; type < DENSE_TYPE_COUNT; type++) {
-	    handles[type] = BACKEND_NO_KERNEL;
-	    const result_status status = backend->kernel_prepare(
-		    card, module,
-		    staged_function_names[staged][type], DENSE_ARGUMENT_BYTES,
-		    &handles[type]);
-	    if (status != STATUS_OK)
-		    return status;
-    }
-    memcpy(kernels->staged_products, handles, sizeof(handles));
-    kernels->staged_block_outputs = staged;
-    return STATUS_OK;
+	if (staged == 0)
+		return STATUS_OK;
+	if (backend == NULL || backend->kernel_prepare == NULL ||
+	    card == NULL || module == NULL || kernels == NULL ||
+	    staged < DENSE_STAGED_LEAST_OUTPUTS ||
+	    staged > DENSE_STAGED_MOST_OUTPUTS ||
+	    (staged & (staged - 1u)) != 0) {
+		LOG_ERROR(
+			"the staged dense forms: a missing argument, or %" PRIu32
+			" outputs a block (8,16,32,64)",
+			staged);
+		return STATUS_INVALID_ARGUMENT;
+	}
+	uint32_t handles[DENSE_STAGED_WIDTHS];
+	for (uint32_t width = 0; width < DENSE_STAGED_WIDTHS; width++) {
+		handles[width] = BACKEND_NO_KERNEL;
+		if (DENSE_STAGED_LEAST_OUTPUTS << width > staged)
+			continue;
+		const result_status status = backend->kernel_prepare(
+			card, module, staged_function_names[width],
+			DENSE_ARGUMENT_BYTES, &handles[width]);
+		if (status != STATUS_OK)
+			return status;
+	}
+	memcpy(kernels->staged_products, handles, sizeof(handles));
+	return STATUS_OK;
 }
 
 result_status
@@ -324,24 +331,32 @@ dense_linear_prepare(const struct dense_linear_description *description,
 	    description->output_size %
 			    kernels->skinny_block_outputs[type][regime] ==
 		    0;
-    /* --dense_staged: a wide product of bfloat16 weights (rk06_card: float32 ones 2-4% slower staged), a chunk's rows,
-     * few enough inputs, outputs in whole staged blocks and no row scale */
-    const bool is_staged =
+    /* --dense_staged: a wide product of bfloat16 weights, a chunk's rows, few enough inputs and no row scale, by the
+	 * widest staged form whose blocks its outputs fill */
+    uint32_t width =
 	    row_count >= DENSE_STAGED_LEAST_ROWS && type == DENSE_BFLOAT16 &&
-	    kernels->staged_products[type] != BACKEND_NO_KERNEL &&
-	    kernels->staged_block_outputs != 0 &&
-	    (description->flags & DENSE_ROW_SCALE) == 0 &&
-	    description->input_size <= DENSE_STAGED_MOST_INPUTS &&
-	    description->output_size % kernels->staged_block_outputs == 0;
+			    (description->flags & DENSE_ROW_SCALE) == 0 &&
+			    description->input_size <=
+				    DENSE_STAGED_MOST_INPUTS ?
+		    DENSE_STAGED_WIDTHS :
+		    0u;
+    while (width != 0 &&
+	   (kernels->staged_products[width - 1u] == BACKEND_NO_KERNEL ||
+	    description->output_size %
+			    (DENSE_STAGED_LEAST_OUTPUTS << (width - 1u)) !=
+		    0))
+	    width--;
+    const bool is_staged = width != 0;
     const uint32_t block_outputs =
-	    is_staged ? kernels->staged_block_outputs :
+	    is_staged ? DENSE_STAGED_LEAST_OUTPUTS << (width - 1u) :
 	    is_skinny ? kernels->skinny_block_outputs[type][regime] :
 	    is_wide   ? kernels->wide_block_outputs[type] :
 	    is_narrow ? 1u :
 			DENSE_OUTPUTS_PER_BLOCK;
-    const uint32_t kernel = is_staged ? kernels->staged_products[type] :
-                            is_skinny ? kernels->skinny_products[type][regime] :
-                            is_wide   ? kernels->wide_products[type] : kernels->products[instance];
+    const uint32_t kernel = is_staged ? kernels->staged_products[width - 1u] :
+			    is_skinny ? kernels->skinny_products[type][regime] :
+			    is_wide   ? kernels->wide_products[type] :
+					kernels->products[instance];
     const uint32_t staged_bytes =
 	    is_staged ?
 		    description->input_size *
@@ -396,9 +411,10 @@ dense_linear_prepare(const struct dense_linear_description *description,
 	    .epsilon = description->epsilon,
 	    .cone_layer = description->cone_layer
     };
-    prepare_launch_fill(launch_out, kernel,
-			description->output_size / block_outputs,
-			is_wide ? groups : 1u, DENSE_THREADS_VALUE,
-			staged_bytes, &record, DENSE_ARGUMENT_BYTES);
+    prepare_launch_fill(
+	    launch_out, kernel, description->output_size / block_outputs,
+	    is_wide ? groups : 1u,
+	    is_staged ? DENSE_STAGED_THREADS_VALUE : DENSE_THREADS_VALUE,
+	    staged_bytes, &record, DENSE_ARGUMENT_BYTES);
     return STATUS_OK;
 }

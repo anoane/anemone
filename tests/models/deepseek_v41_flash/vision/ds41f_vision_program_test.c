@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Complete image-program preparation over synthetic pack tables and 4 KiB host-memory cards. No weights or kernels
- * execute. Base programs are prepared before vision registration, then compared byte for byte after it. */
+ * execute. Base programs are prepared before vision registration, then compared byte for byte after it. Then the
+ * plans of a pack with the image encoder's tower, on card 0 beside the sessions' rows and on the last card apart from
+ * them. */
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -13,6 +15,7 @@
 #include "models/deepseek_v41_flash/vision/ds41f_image_routing.h"
 #include "engine/storage/load/loader.h"
 #include "engine/runtime/step/step.h"
+#include "engine/runtime/step/step_driver.h"
 #include "support/step_model_numbers.h"
 #include "engine/runtime/step/step_images.h"
 #include "support/engram_pack.h"
@@ -29,6 +32,7 @@
 #define TEST_CONTEXT 16384u
 #define TEST_CAPACITY 2048u
 #define TEST_SESSIONS 3u
+#define TEST_FEWER_ROWS 5120u /* a session's window of image rows */
 #define TEST_HOST_BYTES 4096u
 #define TEST_WAIT_NS 1000000000ull
 #define TEST_WIDE_ROWS 64u
@@ -193,14 +197,19 @@ static bool image_launches_present(const struct execution_program *program)
 static struct ds41f_plan *
 make_plan(const struct model_program_operations *model,
 	  const struct pack_record *pack, bool draft,
-	  enum linear_order_code order)
+	  enum linear_order_code order, uint32_t result_card,
+	  uint32_t image_rows)
 {
 	uint32_t placement[DS41F_TEST_MODEL_V41_DRAFT_UNIT_COUNT] = { 0 };
 	const uint32_t units = draft ? DS41F_TEST_MODEL_V41_DRAFT_UNIT_COUNT :
 				       DS41F_TEST_MODEL_V41_UNIT_COUNT;
 	ds41f_test_model_v41_five_cards(placement, 0, 0);
+	for (uint32_t unit = 0; unit < DS41F_TEST_MODEL_V41_UNIT_COUNT; unit++)
+		placement[unit] = placement[unit] == TEST_RESULT_CARD ?
+					  result_card :
+					  placement[unit];
 	if (draft) {
-		ds41f_test_model_v41_draft_place(placement, TEST_RESULT_CARD);
+		ds41f_test_model_v41_draft_place(placement, result_card);
 	}
 	const struct program_limits limits = { TEST_CONTEXT,
 					       TEST_CAPACITY,
@@ -210,7 +219,7 @@ make_plan(const struct model_program_operations *model,
 					       order,
 					       CMP_ORDER_REFERENCE,
 					       draft ? DS41F_DRAFT_BLOCK : 0,
-					       { { 0, 0 } } };
+					       { { 0, 0, image_rows } } };
 	struct load_layout *layout = NULL;
 	struct model_plan *plan = NULL;
 	result_status status =
@@ -233,7 +242,8 @@ static void run_case(const struct model_program_operations *model,
 	selected_class = arithmetic_class;
 	selected_draft = draft ? 1u : 0u;
 	selected_order = (uint32_t)order;
-	struct ds41f_plan *const plan = make_plan(model, pack, draft, order);
+	struct ds41f_plan *const plan =
+		make_plan(model, pack, draft, order, TEST_RESULT_CARD, 0);
 	if (plan == NULL) {
 		return;
 	}
@@ -278,7 +288,7 @@ static void run_case(const struct model_program_operations *model,
 	plan->vision.enabled = true;
 	uint64_t arena_end = 0;
 	const result_status reserved = ds41f_model_vision_arena(
-		&plan->vision, TEST_SESSIONS, old_arena, &arena_end);
+		&plan->vision, 0, &plan->limits, old_arena, &arena_end);
 	ready = require(reserved == STATUS_OK && arena_end > old_arena &&
 				plan->vision.text_arena_bytes == old_arena,
 			"append virtual vision ranges while preserving the text arena") &&
@@ -385,6 +395,190 @@ static void run_case(const struct model_program_operations *model,
 	model->plan_destroy((void *)plan);
 }
 
+/* The bytes of a card's arena from its state on, the encoder's and the sessions' image areas apart */
+static uint64_t text_state_bytes(const struct ds41f_plan *plan, uint32_t card,
+				 uint64_t text_end)
+{
+	return text_end - plan->cards[card].state_offset;
+}
+
+static uint64_t arena_state_bytes(const struct ds41f_plan *plan, uint32_t card)
+{
+	return text_state_bytes(plan, card, plan->cards[card].arena_byte_count);
+}
+
+/* What step_session_identity makes of a plan's first program: a part of the name of a saved session's folder */
+static uint64_t session_identity(const struct model_program_operations *model,
+				 const struct ds41f_plan *plan)
+{
+	struct device_card *cards[TEST_CARDS] = { NULL };
+	struct card_description_record descriptions[TEST_CARDS] = { 0 };
+	struct execution_program *program = NULL;
+	bool ready = true;
+	uint64_t identity = 0;
+	test_host_memory_backend_reset(TEST_CARDS, TEST_HOST_BYTES);
+	for (uint32_t card = 0; card < TEST_CARDS; card++) {
+		test_host_memory_backend_set_arithmetic_class(
+			card, ARITHMETIC_CLASS_SM_80);
+		ready = test_host_memory_backend.card_describe(
+				card, &descriptions[card]) == STATUS_OK &&
+			ready;
+		ready = test_host_memory_backend.card_open(
+				card, TEST_HOST_BYTES, &cards[card]) ==
+				STATUS_OK &&
+			ready;
+	}
+	if (require(ready && model->program_prepare((const void *)plan,
+						    &test_host_memory_backend,
+						    cards, descriptions,
+						    program_forms[0].kind,
+						    program_forms[0].rows,
+						    &program) == STATUS_OK,
+		    "prepare a program for its session identity")) {
+		const struct execution_program *programs[] = { program };
+		const struct step_driver driver = {
+			.programs = programs, .model = test_step_model_numbers
+		};
+		(void)require(program->session_range_count != 0,
+			      "the program has a session's arrays");
+		identity = step_session_identity(&driver);
+	}
+	model->program_destroy(program);
+	for (uint32_t card = 0; card < TEST_CARDS; card++)
+		test_host_memory_backend.card_close(cards[card], TEST_WAIT_NS);
+	return identity;
+}
+
+/* A pack with the tower (in the draft's unit, so on the head's card) against the same pack without it. The head on card
+ * 0: the encoder's areas, then the sessions' behind card 0's text arena, and the launches write the sessions' rows. The
+ * head on the last card: the encoder's areas and an image's rows there, the sessions' alone on card 0, which is the one
+ * card the driver carries rows to; every text array where it is without images; no other card holds anything more. */
+static void tower_plans(const struct model_program_operations *model,
+			const struct pack_record *plain_pack,
+			const struct pack_record *tower_pack)
+{
+	for (uint32_t result_card = 0; result_card < TEST_CARDS;
+	     result_card += TEST_RESULT_CARD) {
+		struct ds41f_plan *const plain =
+			make_plan(model, plain_pack, true,
+				  LINEAR_ORDER_REFERENCE, result_card, 0);
+		struct ds41f_plan *const plan =
+			make_plan(model, tower_pack, true,
+				  LINEAR_ORDER_REFERENCE, result_card, 0);
+		struct ds41f_plan *const fewer = make_plan(
+			model, tower_pack, true, LINEAR_ORDER_REFERENCE,
+			result_card, TEST_FEWER_ROWS);
+		if (plain == NULL || plan == NULL || fewer == NULL) {
+			model->plan_destroy((void *)plain);
+			model->plan_destroy((void *)plan);
+			model->plan_destroy((void *)fewer);
+			continue;
+		}
+		const struct ds41f_model_vision *const vision = &plan->vision;
+		const struct model_encoder_description encoder =
+			ds41f_encoder_operations.describe((const void *)plan);
+		const bool is_apart = result_card != 0;
+		(void)require(!plain->vision.enabled && vision->enabled &&
+				      encoder.enabled &&
+				      encoder.encoder_card == result_card,
+			      "the encoder on the card of the tower's unit");
+		(void)require(
+			encoder.rank_count == (is_apart ? 1u : 0u) &&
+				(!is_apart ||
+				 (encoder.rank_rows[0] ==
+					  vision->session_embeddings
+						  .byte_offset &&
+				  encoder.rank_sessions[0] ==
+					  encoder.session_offset &&
+				  encoder.image_rows_offset ==
+					  vision->encoded.byte_offset +
+						  vision->encoded.byte_count &&
+				  vision->merged.byte_count ==
+					  vision->encoded.byte_count)) &&
+				(is_apart || vision->merged.byte_count == 0),
+			"an image's rows are carried to card 0 where the encoder is on another");
+		(void)require(
+			vision->session_rows == DS41F_VISION_SESSION_ROWS &&
+				text_state_bytes(plan, 0,
+						 vision->text_arena_bytes) ==
+					arena_state_bytes(plain, 0) &&
+				(is_apart ? vision->session_embeddings
+							    .byte_offset ==
+						    vision->text_arena_bytes :
+					    vision->scratch.byte_offset ==
+						    vision->text_arena_bytes) &&
+				plan->cards[0].arena_byte_count ==
+					vision->session_metadata.byte_offset +
+						(uint64_t)TEST_SESSIONS *
+							DS41F_VISION_SESSION_METADATA_BYTES,
+			"card 0: its text arrays, then the sessions' image rows and records");
+		if (is_apart)
+			(void)require(
+				text_state_bytes(plan, result_card,
+						 vision->scratch.byte_offset) ==
+						arena_state_bytes(
+							plain, result_card) &&
+					plan->cards[result_card]
+							.arena_byte_count ==
+						vision->merged.byte_offset +
+							vision->merged
+								.byte_count,
+				"the encoder's card: its text arrays, then the encoder's areas and an image's rows");
+		for (uint32_t card = 0; card < TEST_CARDS; card++)
+			(void)require(
+				plan->cards[card].arena_byte_count -
+						fewer->cards[card]
+							.arena_byte_count ==
+					(card == 0 ?
+						 (uint64_t)TEST_SESSIONS *
+							 (DS41F_VISION_SESSION_ROWS -
+							  TEST_FEWER_ROWS) *
+							 DS41F_HIDDEN_ROW_BYTES :
+						 0u),
+				"smaller windows take their rows off card 0 alone");
+		(void)require(
+			fewer->vision.session_rows == TEST_FEWER_ROWS &&
+				fewer->vision.session_metadata.byte_count ==
+					vision->session_metadata.byte_count,
+			"windows of the limits' image rows");
+		const uint64_t plain_identity = session_identity(model, plain);
+		(void)require(
+			plain_identity != 0 &&
+				session_identity(model, plan) ==
+					plain_identity &&
+				session_identity(model, fewer) ==
+					plain_identity,
+			"a saved session's identity holds nothing of the encoder, its card or the windows");
+		for (uint32_t card = 1; card < TEST_CARDS; card++)
+			(void)require(
+				card == result_card ||
+					arena_state_bytes(plan, card) ==
+						arena_state_bytes(plain, card),
+				"no other card holds anything of the images");
+		model->plan_destroy((void *)fewer);
+		model->plan_destroy((void *)plan);
+		model->plan_destroy((void *)plain);
+	}
+}
+
+static void tower_cases(const struct model_program_operations *model)
+{
+	const struct ds41f_test_model_v41_change change = {
+		DS41F_TEST_MODEL_V41_CHANGE_NONE, NULL, 0
+	};
+	struct pack_record *plain = NULL, *tower = NULL;
+	test_memory_storage_reset();
+	if (require(ds41f_test_model_v41_draft_pack_open(change, &plain) ==
+				    STATUS_OK &&
+			    ds41f_test_model_v41_tower_pack_open(
+				    change, &tower) == STATUS_OK,
+		    "open the pack with the tower and the one without"))
+		tower_plans(model, plain, tower);
+	pack_close(tower);
+	pack_close(plain);
+	test_memory_storage_reset();
+}
+
 int main(void)
 {
 	const struct model_program_operations *const model =
@@ -428,6 +622,7 @@ int main(void)
 		pack_close(pack);
 		test_memory_storage_reset();
 	}
+	tower_cases(model);
 	(void)printf("model_vision_program_test: maximum kernels=%" PRIu32
 		     ", failures=%" PRIu32 "\n",
 		     maximum_kernels, failures);

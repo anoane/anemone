@@ -44,8 +44,11 @@
 #include "engine/program/arena_range.h"
 #include "common/status.h"
 
-/* The first measured chunk size that benefits from the ordered tile chain. */
-#define EXPERT_ORDERED_MINIMUM_ROWS 512u
+/* The rows from which a chunk takes the ordered tile chain where the caller has no other limit: a prompt chunk of 256
+ * rows gains by it, one of 64 neither gains nor loses (PP5, December 2026). What a caller may give. */
+#define EXPERT_ORDERED_MINIMUM_ROWS 256u
+#define EXPERT_ORDERED_LEAST_ROWS 64u
+#define EXPERT_ORDERED_MOST_ROWS 1024u
 
 struct expert_relaxed_kernels {
 	uint32_t gate_up; /* expert_relaxed_gate_up: narrow, the job table */
@@ -76,7 +79,8 @@ enum expert_relaxed_wide_launch {
 
 MUST_CHECK result_status expert_relaxed_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
-	uint32_t arithmetic_class, struct expert_relaxed_kernels *kernels_out);
+	uint32_t arithmetic_class, bool has_packed_scales,
+	struct expert_relaxed_kernels *kernels_out);
 
 struct expert_relaxed_description {
 	struct linear_routed_experts_description
@@ -110,18 +114,19 @@ expert_ordered_prepare(const struct expert_relaxed_description *description,
 		       const struct expert_relaxed_kernels *kernels,
 		       struct kernel_launch *launches_out);
 
-/* Validate the reference description first. On class 80 select ordered wide at EXPERT_ORDERED_MINIMUM_ROWS
- * and above. Below it, reference order or a refused fold keeps the original four launches. Admitted relaxed order
- * selects wide above eight rows and narrow below, only when cmp_order requests it. Both PRO classes keep the
+/* Validate the reference description first. On class 80 select ordered wide from ordered_rows rows on, of chunks of
+ * more than eight. Below it, reference order or a refused fold keeps the original four launches. Admitted relaxed
+ * order selects wide above eight rows and narrow below, only when cmp_order requests it. Both PRO classes keep the
  * original four launches. Missing tiles for a selected wide form are refused. Only selected handles are required.
- * Both outputs are untouched on refusal; launches_out has room for
- * EXPERT_RELAXED_WIDE_LAUNCH_COUNT entries. Fold admission covers every routed matrix of the layer. */
+ * Both outputs are untouched on refusal; launches_out has room for EXPERT_RELAXED_WIDE_LAUNCH_COUNT entries. Fold
+ * admission covers every routed matrix of the layer. */
 MUST_CHECK result_status expert_select_prepare(
 	const struct expert_relaxed_description *description,
 	uint64_t arena_byte_count,
 	const struct linear_kernels_record *linear_kernels,
 	const struct expert_relaxed_kernels *kernels, uint32_t arithmetic_class,
 	enum cmp_order_code cmp_order, bool folds_admitted,
-	struct kernel_launch *launches_out, uint32_t *launch_count_out);
+	uint32_t ordered_rows, struct kernel_launch *launches_out,
+	uint32_t *launch_count_out);
 
 #endif

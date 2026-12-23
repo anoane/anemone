@@ -85,13 +85,14 @@
 struct text_tokenizer;
 /* What a command's answer must stay within (json_constraint.h). Every token drawn is walked through it on the stepping
  * thread; the cards sample and draft as without it. A token that does not fit is never given out: the rows behind it
- * are forgotten and another is drawn on the host among those that fit (constrained_draw.h), from the logits of its row,
- * which the cards still hold while no later step has begun; where one has (another session's), the row runs again
- * first, the last in flight. So an answer whose tokens all fit is the one drawn without a constraint. The end token
- * comes only behind a whole value, but a limit may cut the answer before. An answer that does not keep to it (as many
- * tokens drawn again as ANSWER_CONSTRAINT_FREE_REDRAWS and one in ANSWER_CONSTRAINT_TOKENS_A_REDRAW of its tokens), or
- * for which no token is found (constrained_draw.h), ends as failed with STATUS_UNSUPPORTED, no fault of the engine. The
- * caller makes it for one command, walk at the answer's beginning, and takes it back with the final event. */
+ * are forgotten and another is drawn on the host among those that fit (constrained_draw.h), from the logits of its
+ * row, which the cards still hold while no later step has begun; where one has (another session's), or the step kept
+ * none (row_logits_on_flag), the row runs again first, the last in flight. So an answer whose tokens all fit is the
+ * one drawn without a constraint. The end token comes only behind a whole value, but a limit may cut the answer
+ * before. An answer that does not keep to it (as many tokens drawn again as ANSWER_CONSTRAINT_FREE_REDRAWS and one in
+ * ANSWER_CONSTRAINT_TOKENS_A_REDRAW of its tokens), or for which no token is found (constrained_draw.h), ends as
+ * failed with STATUS_UNSUPPORTED, no fault of the engine. The caller makes it for one command, walk at the answer's
+ * beginning, and takes it back with the final event. */
 #define ANSWER_CONSTRAINT_FREE_REDRAWS 64u
 #define ANSWER_CONSTRAINT_TOKENS_A_REDRAW 8u
 struct answer_constraint {
@@ -311,6 +312,12 @@ struct engine_description_record {
 	 * count and beside any rows (refused with the relaxed CMP order's); 0: each prompt its own chunks, the exact
 	 * plan's */
 	uint32_t prefill_shared_chunks;
+	/* with prefill_shared_chunks, 1: a full chunk that the prompts behind their fronts do not fill takes front rows
+	 * of the others too (scheduler_flights.c shared_turn_count), the short end of a front goes in full chunks
+	 * where those hold more rows (shared_chunk_kind), and a prompt's last rows, two thin steps' at most, go right
+	 * behind its chunk (ending_prompt): a short prompt beside a long one then waits for one chunk, not for one
+	 * behind each of its small steps. The same bits. 0: a chunk's rows are all front rows or none */
+	uint32_t prefill_mixed_chunks;
 	/* 0, or with prefill_order (M12's decode cadence): while the head prompt has chunks left, after so many of its
 	 * chunk steps in a row a step of the decoding owners' rows comes first (each step's programs and rows as
 	 * without it: the same bits); 0: the turns alone decide (with prefill_first, the decoding owners wait for the
@@ -433,6 +440,9 @@ struct engine_description_record {
 	 * STATUS_UNSUPPORTED */
 	engine_row_logits row_logits;
 	void *row_logits_context;
+	/* row_logits alone: they are there only for a step with a row of STEP_ROW_WHOLE: the prompt's last of a
+	 * constrained command and, behind its first token that does not fit, whose row runs again, every one of it */
+	bool row_logits_on_flag;
 };
 
 struct inference_engine;

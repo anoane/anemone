@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "engine/backend/fill_records.h"
+#include "engine/backend/hold_records.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "common/hooks.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
@@ -30,6 +31,7 @@
 #include "engine/library/block_scaled_linear/relaxed_linear.h"
 #include "engine/library/prepare_checks.h"
 
+#include "ds41f_packing.h"
 #include "ds41f_plan.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_site_front_records.h"
@@ -139,10 +141,11 @@ MUST_CHECK result_status ds41f_limits_check(const struct program_limits *limits)
 	return STATUS_OK;
 }
 
-/* The tensor of prefix and a rule's name, where the layout puts it. */
+/* The tensor of prefix and a rule's name, where the placed layout puts it. */
 MUST_CHECK static result_status
-tensor_place(const struct pack_record *pack, const struct load_layout *layout,
-	     const char *prefix, const struct ds41f_tensor_rule *rule,
+tensor_place(const struct pack_record *pack,
+	     const struct ds41f_placed_layout *placed, const char *prefix,
+	     const struct ds41f_tensor_rule *rule,
 	     struct ds41f_tensor *place_out)
 {
 	char name[DS41F_NAME_CAPACITY];
@@ -167,26 +170,28 @@ tensor_place(const struct pack_record *pack, const struct load_layout *layout,
 			  rule->dimensions[1], rule->weight_format);
 		return STATUS_CORRUPT_PACK;
 	}
+	const struct load_layout *const layout = &placed->layout;
 	const uint32_t card = layout->card_of_extent[tensor->extent_index];
-	const uint64_t offset =
-		ds41f_sum(layout->byte_offset_of_extent[tensor->extent_index],
-			  tensor->byte_offset_in_extent);
+	struct linear_range stored;
+	const uint32_t form = ds41f_placed_range(placed, tensor, &stored);
 	if (card != PLACEMENT_IN_HOST_MEMORY &&
 	    (card >= layout->card_count ||
-	     offset > layout->card_byte_count[card] ||
-	     tensor->byte_count > layout->card_byte_count[card] - offset)) {
+	     stored.byte_offset > layout->card_byte_count[card] ||
+	     stored.byte_count >
+		     layout->card_byte_count[card] - stored.byte_offset)) {
 		LOG_ERROR(
 			"the layout puts %s beyond the weights of card %" PRIu32,
 			name, card);
 		return STATUS_INVALID_ARGUMENT;
 	}
 	*place_out = (struct ds41f_tensor){
-		.stored = { offset, tensor->byte_count },
+		.stored = stored,
 		.weight_format = (enum weight_format_code)rule->weight_format,
 		.shape = { rule->dimensions[0],
 			   rule->dimensions[1] == 0 ? 1u : rule->dimensions[1],
 			   rule->bits_per_weight, 0 },
-		.card = card
+		.card = card,
+		.scale_form = form
 	};
 	return STATUS_OK;
 }
@@ -211,10 +216,33 @@ uint64_t ds41f_take(uint64_t *next, uint64_t byte_count)
 	return byte_count == 0 ? PROGRAM_NOWHERE : offset;
 }
 
+/* --core_row_blocks: the rows of a chunk's span whose scores, queries and index queries fit the routed experts' pair
+ * arrays (struct ds41f_card): whole DS41F_SPAN_ROWS, at most DS41F_CORE_SPAN_ROWS; 0: they hold none. */
+static uint32_t core_span_rows_of(const struct ds41f_plan *plan)
+{
+	const uint64_t span_row_bytes =
+		array_rules[DS41F_ARRAY_ATTENTION_SCORES].row_bytes +
+		array_rules[DS41F_ARRAY_QUERIES].row_bytes +
+		array_rules[DS41F_ARRAY_INDEX_QUERIES].row_bytes;
+	uint64_t pair_bytes = 0;
+	for (uint32_t array = DS41F_ARRAY_PAIR_HIDDEN;
+	     array <= DS41F_ARRAY_PAIR_OUTPUT; array++) {
+		pair_bytes += plan->limits.row_capacity *
+			      array_rules[array].row_bytes;
+	}
+	const uint64_t rows =
+		pair_bytes / span_row_bytes / DS41F_SPAN_ROWS * DS41F_SPAN_ROWS;
+	if (!plan->core_row_blocks)
+		return 0;
+	return rows < DS41F_CORE_SPAN_ROWS ? (uint32_t)rows :
+					     DS41F_CORE_SPAN_ROWS;
+}
+
 /* The bytes of an array (ds41f_tensors.h) on a card of those holders: its kind of rows, but those sized apart. A chunk
  * of one slab runs no wide select and needs no views: their arrays take none. */
 static uint64_t array_bytes_of(const struct program_limits *limits,
 			       bool chunk_attention_arrays, bool span_core,
+			       bool core_overlay, bool pairs_narrow,
 			       bool embedding_codes, uint32_t array,
 			       uint64_t index_entries, uint64_t span_entries,
 			       uint64_t engram_tables, uint32_t holders,
@@ -228,8 +256,8 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 	const uint64_t wide_jobs =
 		(uint64_t)ROUTER_WIDE_JOBS(limits->row_capacity);
 	const enum ds41f_rows kind = ds41f_array_rows(
-		chunk_attention_arrays, span_core, (enum ds41f_array)array,
-		(enum ds41f_rows)rule->rows);
+		chunk_attention_arrays, span_core, core_overlay, pairs_narrow,
+		(enum ds41f_array)array, (enum ds41f_rows)rule->rows);
 	const uint64_t kind_rows =
 		kind == DS41F_ROWS_DRAFT ?
 			limits->draft_positions :
@@ -237,6 +265,8 @@ static uint64_t array_bytes_of(const struct program_limits *limits,
 			slab_rows :
 		kind == DS41F_ROWS_SPAN ?
 			ds41f_span_rows(limits->row_capacity) :
+		kind == DS41F_ROWS_SITE ?
+			ds41f_site_rows(limits->row_capacity) :
 			rows;
 	const uint64_t rowed =
 		ds41f_sum(rule->fixed_bytes, kind_rows * rule->row_bytes);
@@ -315,6 +345,7 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 	const uint64_t rows = plan->limits.row_capacity;
 	const uint64_t sessions = plan->limits.session_capacity;
 	const uint64_t walked = ds41f_walk_layers(card);
+	card->core_span_rows = card->layers != 0 ? core_span_rows_of(plan) : 0;
 	card->slots_byte_count =
 		ds41f_product(card->slot_count, plan->slot_byte_count);
 	uint64_t next = ds41f_sum(card->state_offset, card->slots_byte_count);
@@ -357,7 +388,8 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 	for (uint32_t array = 0; array < DS41F_ARRAY_COUNT; array++) {
 		const uint64_t bytes = array_bytes_of(
 			&plan->limits, plan->chunk_attention_arrays,
-			plan->span_core, plan->embedding_codes != 0, array,
+			plan->span_core, card->core_span_rows != 0,
+			plan->pairs_narrow, plan->embedding_codes != 0, array,
 			index_entries, span_entries, engram_tables,
 			card->holders,
 			(card->layers & DS41F_CANDIDATE_READERS) != 0);
@@ -374,6 +406,10 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 				next - ds41f_image_offset_of(card) :
 				card->image_byte_count;
 	}
+	card->core_span_offset =
+		card->core_span_rows != 0 ?
+			card->array_offset[DS41F_ARRAY_PAIR_HIDDEN] :
+			PROGRAM_NOWHERE;
 	card->official_scratch_offset =
 		DS41F_OFFICIAL_REFERENCE(plan->limits) != 0 ?
 			ds41f_take(&next, DS41F_OFFICIAL_SCRATCH_BYTES) :
@@ -446,7 +482,7 @@ bool ds41f_card_lay_out_attention(struct ds41f_plan *plan,
 	const bool tensor_cores = has_exl3 &&
 				  DS41F_PP_EXL3_TC(plan->limits) != 0;
 	card->exl3_scratch_offset =
-		has_exl3 && !tensor_cores ?
+		has_exl3 && !tensor_cores && !plan->exl3_tc_only ?
 			ds41f_take(&next, exl3_scratch_byte_count(
 						  plan->limits.row_capacity *
 							  DS41F_EXPERTS_PER_ROW,
@@ -599,11 +635,12 @@ static bool expert_width_mixed(const struct pack_record *pack,
 /* The routed experts of a walk layer, before the cards are laid out: the entries of its expert table, those on its
  * card spanning plan->experts, those in host memory numbered by tag behind the slots at the end of the card's weights.
  * A draft stage's lie on its card: the draft runs no expert pause. */
-MUST_CHECK static result_status experts_place(const struct pack_record *pack,
-					      const struct load_layout *layout,
-					      struct ds41f_plan *plan,
-					      uint32_t layer)
+MUST_CHECK static result_status
+experts_place(const struct pack_record *pack,
+	      const struct ds41f_placed_layout *placed, struct ds41f_plan *plan,
+	      uint32_t layer)
 {
+	const struct load_layout *const layout = &placed->layout;
 	const uint32_t card = plan->layer_card[layer];
 	const bool is_draft = layer >= DS41F_DRAFT_FIRST_LAYER;
 	uint64_t first = UINT64_MAX, end = 0;
@@ -674,7 +711,7 @@ MUST_CHECK static result_status experts_place(const struct pack_record *pack,
 					       expert_zero[matrix]))
 				return STATUS_UNSUPPORTED;
 			const result_status status =
-				tensor_place(pack, layout, prefix,
+				tensor_place(pack, placed, prefix,
 					     &rules[matrix], &places[matrix]);
 			if (status != STATUS_OK) {
 				return status;
@@ -732,11 +769,13 @@ MUST_CHECK static result_status experts_place(const struct pack_record *pack,
 		     matrix++) {
 			entries[matrix] =
 				is_on_card ?
-					places[matrix].stored.byte_offset :
-					ds41f_sum(
-						layout->card_byte_count[card],
-						(uint64_t)tag *
-							LINEAR_OFFSET_ALIGNMENT_BYTES);
+					EXPERT_SCALE_ENTRY(
+						places[matrix]
+							.stored.byte_offset,
+						places[matrix].scale_form, 0) :
+					ds41f_sum(layout->card_byte_count[card],
+						  (uint64_t)tag *
+							  EXPERT_TAG_BYTES);
 		}
 		first = is_on_card && low < first ? low : first;
 		end = is_on_card && high > end ? high : end;
@@ -806,11 +845,13 @@ static void apart_note(struct apart_tensor *apart, const char *prefix,
 	}
 }
 
-/* The plan of a layout (ds41f_plan.h): plan->limits is set, every other member zero. */
-MUST_CHECK static result_status plan_build(const struct pack_record *pack,
-					   const struct load_layout *layout,
-					   struct ds41f_plan *plan)
+/* The plan of a placed layout (ds41f_plan.h): plan->limits and what the knobs say are set, plan->packing the layout's,
+ * every other member zero. */
+MUST_CHECK static result_status
+plan_place(const struct pack_record *pack,
+	   const struct ds41f_placed_layout *placed, struct ds41f_plan *plan)
 {
+	const struct load_layout *const layout = &placed->layout;
 	float words[DS41F_THETAS][DS41F_FREQUENCIES];
 	const uint32_t card_count = layout->card_count;
 	const bool has_draft = plan->limits.draft_positions != 0;
@@ -824,7 +865,7 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 	char prefix[DS41F_LAYER_PREFIX_CAPACITY];
 	for (uint32_t tensor = 0;
 	     tensor < DS41F_TENSOR_GLOBALS && status == STATUS_OK; tensor++) {
-		status = tensor_place(pack, layout, "",
+		status = tensor_place(pack, placed, "",
 				      &ds41f_global_rules[tensor],
 				      &plan->globals[tensor]);
 	}
@@ -833,7 +874,7 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 	     has_draft && tensor < DS41F_TENSOR_DRAFT_GLOBALS &&
 	     status == STATUS_OK;
 	     tensor++) {
-		status = tensor_place(pack, layout, "",
+		status = tensor_place(pack, placed, "",
 				      &ds41f_draft_rules[tensor],
 				      &plan->draft_globals[tensor]);
 		apart_note(&draft_apart, "", &ds41f_draft_rules[tensor],
@@ -859,7 +900,7 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 					&ds41f_layer_rules[tensor];
 			status = (rule->layers & DS41F_BIT(layer)) == 0 ?
 					 STATUS_OK :
-					 tensor_place(pack, layout, prefix,
+					 tensor_place(pack, placed, prefix,
 						      rule, &tensors[tensor]);
 			apart = !is_draft && layer < apart &&
 						tensors[tensor].stored
@@ -983,7 +1024,7 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 				    0));
 	for (uint32_t layer = 0; layer < walk_count && status == STATUS_OK;
 	     layer++) {
-		status = experts_place(pack, layout, plan, layer);
+		status = experts_place(pack, placed, plan, layer);
 	}
 	if (status == STATUS_OK) {
 		slots_place(layout, plan);
@@ -1001,6 +1042,11 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 			card->lane_offset = card->arena_byte_count;
 			fits = ds41f_lane_card_lay_out(plan, card, &lane);
 			card->arena_byte_count = lane.arena_byte_count;
+			card->hold_offset =
+				plan->lane_hold != 0 ?
+					ds41f_take(&card->arena_byte_count,
+						   HOLD_AREA_BYTES) :
+					0;
 		}
 		if (!fits) {
 			LOG_ERROR(
@@ -1013,12 +1059,19 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 				DS41F_ARRAY_ALIGNMENT_BYTES);
 			status = STATUS_INVALID_ARGUMENT;
 		}
-		if (status == STATUS_OK && card_index == 0 &&
-		    plan->vision.enabled) {
+		if (status == STATUS_OK && plan->vision.enabled) {
 			status = ds41f_model_vision_arena(
-				&plan->vision, plan->limits.session_capacity,
+				&plan->vision, card_index, &plan->limits,
 				card->arena_byte_count,
 				&card->arena_byte_count);
+		}
+		if (status == STATUS_OK && plan->packing != NULL) {
+			const uint64_t least = ds41f_packing_arena_bytes(
+				plan->packing, card_index);
+			card->arena_byte_count =
+				least > card->arena_byte_count ?
+					least :
+					card->arena_byte_count;
 		}
 		if (status == STATUS_OK && card->image_byte_count != 0) {
 			card->image = FAULT_POINT(model_v41_image_memory) ?
@@ -1046,6 +1099,27 @@ MUST_CHECK static result_status plan_build(const struct pack_record *pack,
 			}
 		}
 	}
+	return status;
+}
+
+/* The plan of the pack's layout, its experts' scale codes in the form --expert_scale_bits asks for. The references run
+ * the pack's own bytes. */
+MUST_CHECK static result_status plan_build(const struct pack_record *pack,
+					   const struct load_layout *layout,
+					   struct ds41f_plan *plan)
+{
+	const bool is_reference = DS41F_OFFICIAL_REFERENCE(plan->limits) != 0 ||
+				  DS41F_OFFICIAL_HC_ROWS(plan->limits) != 0;
+	struct ds41f_placed_layout placed;
+	result_status status = ds41f_packing_create(
+		pack, layout,
+		is_reference || ds41f_expert_scale_bits !=
+					DS41F_EXPERT_SCALE_NIBBLE_BITS ?
+			EXPERT_SCALE_BYTES :
+			EXPERT_SCALE_NIBBLES,
+		&placed, &plan->packing);
+	status = status == STATUS_OK ? plan_place(pack, &placed, plan) : status;
+	ds41f_placed_layout_release(&placed);
 	return status;
 }
 
@@ -1115,6 +1189,7 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 		plan->sampler_top_k_single =
 			ds41f_sampler_top_k_single != 0 ? 1u : 0u;
 		plan->draft_codes = ds41f_draft_quantized_head;
+		plan->draft_race_percent = ds41f_draft_race_percent;
 		plan->embedding_codes =
 			ds41f_official_reference == 0 ?
 				ds41f_draft_quantized_embedding :
@@ -1122,7 +1197,11 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 		plan->span_core = ds41f_span_core != 0 &&
 				  ds41f_official_reference == 0;
 		plan->core_softmax_once = ds41f_core_softmax_once != 0;
+		plan->core_row_blocks = ds41f_core_row_blocks != 0 &&
+					plan->span_core &&
+					plan->core_softmax_once;
 		plan->index_scan_segments = ds41f_index_scan_segments;
+		plan->expert_tile_rows = ds41f_expert_tile_rows;
 		plan->dense_staged =
 			ds41f_official_reference == 0 ? ds41f_dense_staged : 0u;
 		/* PP5's defaults, which these recipes go without: the reference is a serial route of its own head, and
@@ -1133,6 +1212,8 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 		plan->lane_rows = plain_head && ds41f_decode_lane != 0 ?
 					  LINEAR_MAXIMUM_ROWS :
 					  0;
+		plan->lane_hold =
+			plan->lane_rows != 0 ? ds41f_decode_lane_hold : 0u;
 		status = plan_build(pack, layout, plan);
 	}
 	if (status == STATUS_OK) {
@@ -1182,6 +1263,9 @@ void ds41f_plan_destroy(struct ds41f_plan *plan)
 				card < BACKEND_MAXIMUM_CARDS;
 	     card++) {
 		free(plan->cards[card].image);
+	}
+	if (plan != NULL && !plan->borrows_images) {
+		free(plan->packing);
 	}
 	free(plan);
 }

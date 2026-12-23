@@ -293,11 +293,11 @@ static void test_refused(void)
 	wide.description.row_count = 0;
 	expect_refused(&wide, true, "no rows");
 	case_make(&wide, ROUTER_SORT_ROWS, LINEAR_ORDER_FIXED);
-	wide.offsets[ROUTER_DOWN]++;
+	wide.offsets[ROUTER_DOWN] += LINEAR_OFFSET_ALIGNMENT_BYTES;
 	expect_refused(&wide, true, "a table entry off the alignment");
 	case_make(&wide, ROUTER_SORT_ROWS, LINEAR_ORDER_FIXED);
 	wide.offsets[TABLE_ENTRIES - 1u] = record_of(&wide).down_last_offset +
-					   LINEAR_OFFSET_ALIGNMENT_BYTES;
+					   WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES;
 	expect_refused(&wide, true, "a table entry behind the experts' range");
 	case_make(&wide, ROUTER_SORT_ROWS, LINEAR_ORDER_FIXED);
 	wide.description.jobs.byte_count--;

@@ -235,22 +235,18 @@ static void job_write(unsigned char *arena, uint64_t jobs_offset, uint32_t layer
 			expert < HOST ?
 				CARD_EXPERTS_OFFSET + expert * EXPERT_BYTES +
 					matrix_at[matrix] :
-				SLOTS_OFFSET +
-					(uint64_t)tag *
-						LINEAR_OFFSET_ALIGNMENT_BYTES;
+				SLOTS_OFFSET + (uint64_t)tag * EXPERT_TAG_BYTES;
 	}
     for (uint32_t matrix = 0; matrix < MATRICES && index == 0 && expert >= HOST; matrix++) {
 	    offsets[matrix] =
 		    tag_break == TAG_BEYOND ?
 			    SLOTS_OFFSET +
-				    FIRST_HOST_EXPERTS *
-					    LINEAR_OFFSET_ALIGNMENT_BYTES :
+				    FIRST_HOST_EXPERTS * EXPERT_TAG_BYTES :
 			    offsets[matrix] +
 				    (tag_break == TAG_OFF_STEP ? OFF_STEP : 0);
     }
     if (index == 0 && expert >= HOST) {
-	    offsets[1] +=
-		    tag_break == TAG_APART ? LINEAR_OFFSET_ALIGNMENT_BYTES : 0;
+	    offsets[1] += tag_break == TAG_APART ? EXPERT_TAG_BYTES : 0;
 	    offsets[0] = tag_break == TAG_PART ? CARD_EXPERTS_OFFSET :
 						 offsets[0];
     }

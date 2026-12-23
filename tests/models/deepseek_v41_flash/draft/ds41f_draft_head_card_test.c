@@ -10,10 +10,11 @@
  *   - PACK: the codes and the steps of every SAMPLED_TILES-th tile of both heads, bit for bit the reference's.
  *   - PRODUCT: the logits of every SAMPLED_TOKENS-th token within LOGIT_TOLERANCE of the codes' products in double; the
  *     rows past the step's untouched.
- *   - POSITIONS: a greedy block of STEP_DRAFT_MOST positions, then one at temperature 1 of SHORT_ROWS rows, a row that
- *     draws nothing and views without a row, on the same scratch: each token the reference's (the largest keys of the
- *     blocks from the 4-bit heads, the best of DS41F_DRAFT_CANDIDATES by the bfloat16 rows), its logit within the
- *     tolerance, the Markov rows W1's, the empty answers the sampler's.
+ *   - POSITIONS: a greedy block of STEP_DRAFT_MOST positions, then one at temperature 1 (the race's weight
+ *     DS41F_DRAFT_RACE_PERCENT) of SHORT_ROWS rows, a row that draws nothing and views without a row, on the same
+ *     scratch: each token the reference's (the largest keys of the blocks from the 4-bit heads, the best of
+ *     DS41F_DRAFT_CANDIDATES by the bfloat16 rows), its logit within the tolerance, the Markov rows W1's, the empty
+ *     answers the sampler's.
  * Shown failing (--break): one weight of the head changed on the cards alone, so that PACK must fail.
  */
 #include <inttypes.h>
@@ -52,6 +53,9 @@
 #define MIX_OUTER_SHIFT 32u
 #define MIX_INNER_SHIFT 29u
 #define RACE_STEP 0x9E3779B97F4A7C15ull
+#define RACE_PERCENT \
+	DS41F_DRAFT_RACE_PERCENT /* of a logit's weight, and that weight */
+#define RACE_WEIGHT ((double)RACE_PERCENT / 100.0)
 #define UNIFORM_SHIFT 41u
 #define UNIFORM_HALF 0.5
 #define UNIFORM_UNIT 0x1p-23
@@ -266,7 +270,8 @@ static uint64_t mixed(uint64_t value)
 	return value ^ (value >> MIX_OUTER_SHIFT);
 }
 
-/* The key of the race: the sampler's uniform of the seed, the position and the token. */
+/* The key of the race at temperature 1: the weighted logit and the sampler's uniform of the seed, the position and the
+ * token. */
 static double race_key(double logit, bool is_greedy, uint32_t position,
 		       uint32_t token)
 {
@@ -276,7 +281,7 @@ static double race_key(double logit, bool is_greedy, uint32_t position,
 		mixed(SESSION_SEED) ^
 		(((uint64_t)position << MIX_OUTER_SHIFT | token) * RACE_STEP));
 	const double uniform = ((double)(hash >> UNIFORM_SHIFT) + UNIFORM_HALF) * UNIFORM_UNIT;
-	return logit - log(-log(uniform));
+	return logit * RACE_WEIGHT - log(-log(uniform));
 }
 
 /* ---- a block of positions ---- */
@@ -355,7 +360,8 @@ static bool case_lay_out(struct test_linear_card *card,
 		.markov = block->markov,
 		.scratch = parts->scratch,
 		.draft_positions = POSITIONS,
-		.session_capacity = SESSIONS
+		.session_capacity = SESSIONS,
+		.race_percent = RACE_PERCENT
 	};
 	return is_put &&
 	       test_linear_expect_status(

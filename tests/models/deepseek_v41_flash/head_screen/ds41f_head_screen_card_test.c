@@ -12,9 +12,21 @@
  *     than its bound, and the bound is no more than BOUND_SLACK above that.
  *   - BOUND: the largest logit the product leaves is at least the dense product's, of every token of every screened
  *     row.
- *   - TOKENS: a step of the rows the screen takes, SHORT_ROWS of them, and all rows, two of them bounded by top_p and
- *     top_k: the result areas are the dense head's, byte for byte; a screened row's logits are the dense product's or
- *     minus infinity, and the flat row, the one with no number and every row of the last step have all of them.
+ *   - TOKENS: a step of the rows the screen takes, SHORT_ROWS of them, all rows, two of them bounded by top_p and
+ *     top_k, and the first step again with a row whose whole logits are asked for: the result areas are the dense
+ *     head's, byte for byte; a screened row's logits are the dense product's or minus infinity, and the flat row, the
+ *     one with no number and every row of the last two steps have all of them.
+ *   - ROUNDING, TIES, PAIR: a second head whose weights are its own codes times a step, so that a bound holds no more
+ *     than what it allows for the rounding of the sums, and rows that round the most: the first part of the inputs
+ *     makes a sum that stays, and the later products lie about the last place the class's tensor cores keep of it.
+ *     Of TIES tokens far apart that lead such a row, each differs from the others in one code of a small input, so the
+ *     rounding of the dense product alone puts one of them first. ROW_GREEDY is the PAIR's: the token that leads loses
+ *     nearly every later product by codes, the one just behind it next to nothing, so by codes they stand the other
+ *     way round by more than twice the allowance v0.0.17 had (0.0025 a part): that screen dropped the leading token.
+ *     The dense product and the product by codes stay within ROUNDING_SHARE of their allowances of the logit worked
+ *     out in double precision, on this card's class; the PAIR's row is outside v0.0.17's; the bounds hold on both
+ *     sides, and the results are the dense head's, byte for byte. A card or a driver whose tensor cores round
+ *     otherwise than ds41f_head_screen.cu derives fails here.
  * Shown failing (--break): the rows of the head that win are zeros while the codes are packed, so that their tokens are
  * not among the candidates and TOKENS must fail.
  */
@@ -39,7 +51,7 @@
 #define VOCABULARY DS41F_VOCABULARY_VALUE
 #define ROWS DS41F_SCREEN_ROWS
 #define SHORT_ROWS 3u
-#define STEPS 3u
+#define STEPS 4u
 #define HEAD_LAUNCHES 2u /* the dense product and the sampler */
 #define LANES 32u
 #define LANE_GROUPS 8u
@@ -82,6 +94,45 @@
 #define SMALL_TOP_K 5u
 #define STREAM_HEAD 0x48530001u
 #define STREAM_HIDDEN 0x48530002u
+#define GRID_FIRST \
+	7u /* the second head's codes: GRID_LEVELS from here, whose spread makes the pack find the step */
+#define GRID_LEVELS 18u
+#define GRID_STEPS 8u /* its rows' steps: GRID_STEP times 8 to 15 */
+#define GRID_STEP 0x1p-10
+#define TIES 64u
+#define TIE_STRIDE 997u
+#define TIE_FIRST 101u
+#define ROUNDING_SAMPLED_TOKENS 61u
+#define ROUNDING_SHARE 0.5
+#define BOUND_SIDES 2.0
+#define NEAR_LEAST \
+	2u /* tokens within two last places of a row's first, itself one */
+/* ds41f_head_screen.cu's margins, and v0.0.17's */
+#define CODES_ALLOWANCE 7.74e-4 /* a group of an instruction and a part left */
+#define CLASS_80_GROUPS 2.0
+#define CLASS_120_GROUPS 1.0
+#define DENSE_ALLOWANCE 4.5e-6
+#define EARLIER_ALLOWANCE 0.0025
+#define ALLOWANCE_SLACK \
+	1.05 /* of the norms' own margins and their bfloat16 above it */
+/* The PAIR: its codes and its row. The leading token's later products are just below 1 and 2 units of the last place
+ * kept beside a sum of 2^10, the other's just above 1. */
+#define PAIR_LEADS 70001u
+#define PAIR_FOLLOWS 100003u
+#define PAIR_STEPS 12u /* of GRID_STEP */
+#define PAIR_LARGEST_CODE 31u
+#define PAIR_LEADS_CODE 15u
+#define PAIR_FOLLOWS_CODE 16u
+#define PAIR_LARGE (208.0 / 128.0) /* the first part's inputs */
+#define PAIR_LARGER (209.0 / 128.0) /* so many of them: the sum passes 2^10 */
+#define PAIR_LARGER_INPUTS 240u
+#define PAIR_PLAIN (171.0 / 256.0) /* later inputs, in units */
+#define PAIR_LEAD 0.05 /* of the leading token, in steps */
+#define PLACES 16u /* of an instruction's products */
+#define PLACES_A_LANE 2u /* and as many again behind the first half */
+#define INPUTS_A_STEP 4u /* of a lane's 16, by an instruction */
+#define STREAM_GRID 0x48530003u
+#define STREAM_SMALL 0x48530004u
 #define BREAK_ARGUMENTS 2 /* the program's name and --break */
 
 enum test_status { TEST_PASSED = 0, TEST_FAILED = 1, TEST_WRONG_USAGE = 2 };
@@ -279,6 +330,7 @@ struct screen_kernels {
 };
 struct step_case {
 	uint32_t rows;
+	bool has_whole_row; /* ROW_COOL has STEP_ROW_WHOLE */
 	struct linear_range step, logits, keys, result; /* the dense head's */
 	struct linear_range screened, state, screen_result;
 	struct linear_range bounds,
@@ -358,7 +410,10 @@ static bool case_lay_out(struct test_linear_card *card,
 	for (uint32_t row = 0; is_put && row < own->rows; row++) {
 		const struct step_row_record record = {
 			FIRST_POSITION + (int32_t)row, 0, row,
-			row == ROW_SILENT ? 0u : STEP_ROW_LOGITS
+			row == ROW_SILENT ? 0u :
+			own->has_whole_row && row == ROW_COOL ?
+					    STEP_ROW_LOGITS | STEP_ROW_WHOLE :
+					    STEP_ROW_LOGITS
 		};
 		is_put = test_linear_card_put(
 			card, own->step,
@@ -402,7 +457,7 @@ static bool case_lay_out(struct test_linear_card *card,
 
 static bool step_is_screened(const struct step_case *own)
 {
-	return own->rows <= ROW_TOP_P;
+	return own->rows <= ROW_TOP_P && !own->has_whole_row;
 }
 
 static bool row_is_screened(const struct step_case *own, uint32_t row)
@@ -483,12 +538,352 @@ static bool peaks_write(struct test_linear_card *card, struct linear_range head,
 	return is_put;
 }
 
+/* ---- the rounding ---- */
+
+/* The exponents of a row's small inputs: their products lie at the last places kept of the sum and below; the PAIR's
+ * row and the one that draws nothing have none. */
+static const int small_exponents[ROW_TOP_P] = { 0, -16, 0, -17, -18, -19 };
+
+/* TIE k leads the rows but the PAIR's; TIES: another token */
+static uint32_t tie_of(uint32_t token)
+{
+	const uint32_t past = token - TIE_FIRST;
+	return token >= TIE_FIRST && past % TIE_STRIDE == 0 &&
+			       past / TIE_STRIDE < TIES ?
+		       past / TIE_STRIDE :
+		       TIES;
+}
+
+static bool is_pair(uint32_t token)
+{
+	return token == PAIR_LEADS || token == PAIR_FOLLOWS;
+}
+
+static double grid_step(uint32_t token)
+{
+	return GRID_STEP * (is_pair(token) ? PAIR_STEPS :
+			    tie_of(token) < TIES ?
+					     GRID_STEPS + GRID_STEPS - 1u :
+					     GRID_STEPS + token % GRID_STEPS);
+}
+
+/* What differs by class in the PAIR: the unit; the places of the steep products among 16, 3 of a group's 16 or 1 of its
+ * 8, so that its cut products add up to less than the sum's last place; their inputs in units and their codes. */
+struct pair_plan {
+	double unit, steep;
+	uint32_t places, leads_code, follows_code;
+};
+
+static const struct pair_plan pair_120 = { 0x1p-15, 146.0 / 128.0, 0x0421, 24,
+					   7 };
+static const struct pair_plan pair_80 = { 0x1p-14, 143.0 / 128.0, 0x0101, 25,
+					  6 };
+
+/* The place of an input among its instruction's 16: each of the group's four lanes holds 16 inputs of a load of 64 and
+ * gives an instruction four of them, at 2 t, 2 t + 1, 2 t + 8 and 2 t + 9 from lane t. */
+static uint32_t input_place(uint32_t input)
+{
+	const uint32_t lane = input / LANE_INPUTS % GROUP_LANES,
+		       given = input % INPUTS_A_STEP;
+	return PLACES_A_LANE * lane + given % PLACES_A_LANE +
+	       PLACES / HALVES * (given / PLACES_A_LANE);
+}
+
+static bool place_is_steep(const struct pair_plan *pair, uint32_t input)
+{
+	return (pair->places >> input_place(input) & 1u) != 0;
+}
+
+/* The last input of the first part tunes the lead: there the leading token is one code lower. */
+static uint32_t pair_code(const struct pair_plan *pair, uint32_t input,
+			  bool leads)
+{
+	if (input < PART_INPUTS)
+		return PAIR_LARGEST_CODE -
+		       (leads && input == PART_INPUTS - 1u ? 1u : 0u);
+	if (place_is_steep(pair, input))
+		return leads ? pair->leads_code : pair->follows_code;
+	return leads ? PAIR_LEADS_CODE : PAIR_FOLLOWS_CODE;
+}
+
+/* A code of the draw's: the ties are one row, but for a code each and the first part's, their least. */
+static uint32_t grid_code(uint32_t token, uint32_t input)
+{
+	const uint32_t tie = tie_of(token);
+	const uint64_t row = tie < TIES ? VOCABULARY : token;
+	const uint64_t hash = test_linear_hash(
+		STREAM_GRID, (row * DS41F_HIDDEN + input) / VALUES_PER_HASH);
+	const uint32_t drawn = (uint32_t)(hash >> (BFLOAT16_SHIFT *
+						   (input % VALUES_PER_HASH)) &
+					  BFLOAT16_BITS);
+	const uint32_t level = drawn * GRID_LEVELS >> BFLOAT16_SHIFT;
+	if (tie < TIES && input < PART_INPUTS)
+		return GRID_FIRST;
+	if (tie < TIES &&
+	    input == PART_INPUTS * (1u + tie / (DS41F_SCREEN_PARTS - 1u)) + tie)
+		return GRID_FIRST + (level == 0 ? 1u : level - 1u);
+	return GRID_FIRST + level;
+}
+
+static void pair_row_make(const struct pair_plan *pair, uint16_t *row)
+{
+	double lead = 0.0; /* of the later inputs, in steps */
+	for (uint32_t input = 0; input < DS41F_HIDDEN; input++) {
+		row[input] = truncated(
+			input < PAIR_LARGER_INPUTS  ? PAIR_LARGER :
+			input < PART_INPUTS	    ? PAIR_LARGE :
+			place_is_steep(pair, input) ? pair->steep * pair->unit :
+						      PAIR_PLAIN * pair->unit);
+		if (input >= PART_INPUTS)
+			lead += ((double)pair_code(pair, input, true) -
+				 (double)pair_code(pair, input, false)) *
+				(double)value_of(row[input]);
+	}
+	row[PART_INPUTS - 1u] = truncated(lead - PAIR_LEAD);
+}
+
+static void grid_make(uint16_t *head, uint16_t *hidden,
+		      const struct pair_plan *pair)
+{
+	for (uint32_t token = 0; token < VOCABULARY; token++)
+		for (uint32_t input = 0; input < DS41F_HIDDEN; input++) {
+			const uint32_t code =
+				is_pair(token) ?
+					pair_code(pair, input,
+						  token == PAIR_LEADS) :
+					grid_code(token, input);
+			head[(size_t)token * DS41F_HIDDEN + input] =
+				truncated(grid_step(token) *
+					  ((double)code - CODE_CENTRE));
+		}
+	pair_row_make(pair, hidden + (size_t)ROW_GREEDY * DS41F_HIDDEN);
+	for (uint32_t row = ROW_GREEDY + 1u; row < ROW_TOP_P; row++) {
+		uint16_t *const own = hidden + (size_t)row * DS41F_HIDDEN;
+		values_make(own, DS41F_HIDDEN, STREAM_SMALL + row,
+			    PLAIN_EXPONENT);
+		for (uint32_t input = 0; input < DS41F_HIDDEN; input++)
+			own[input] = truncated(
+				input < PART_INPUTS ?
+					-1.0 :
+					-ldexp(1.0 + fabs((double)value_of(
+							     own[input])),
+					       small_exponents[row]));
+	}
+}
+
+/* The largest distances so far, as shares of what the bounds allow for them, and of what v0.0.17's allowed. */
+struct rounding_shares {
+	double codes, dense, earlier;
+	uint32_t outside, loose;
+};
+
+/* A token's logit in a row: exact, by both products, and what the bounds allow. */
+struct rounded_logit {
+	double exact, by_codes, dense, allowed, allowed_dense, allowed_earlier;
+};
+
+static struct rounded_logit logit_rounding(const struct test_linear_card *card,
+					   const struct head_parts *parts,
+					   const struct step_case *own,
+					   const uint16_t *head,
+					   const uint16_t *hidden, uint32_t row,
+					   uint32_t token, uint32_t *loose)
+{
+	const unsigned char *const bounds = card->received +
+					    parts->screen.byte_offset +
+					    DS41F_SCREEN_BOUNDS_OFFSET;
+	const uint16_t *const weights = head + (size_t)token * DS41F_HIDDEN,
+			      *const inputs =
+				      hidden + (size_t)row * DS41F_HIDDEN;
+	const double step = CODE_LEVELS * grid_step(token),
+		     groups = card->arithmetic_class == ARITHMETIC_CLASS_SM_80 ?
+				      CLASS_80_GROUPS :
+				      CLASS_120_GROUPS;
+	struct rounded_logit logit = { 0 };
+	for (uint32_t part = 0; part < DS41F_SCREEN_PARTS; part++) {
+		double weight = 0.0, norm = 0.0;
+		for (uint32_t input = part * PART_INPUTS;
+		     input < (part + 1u) * PART_INPUTS; input++) {
+			const double left = (double)value_of(weights[input]),
+				     right = (double)value_of(inputs[input]);
+			logit.exact += left * right;
+			weight += left * left;
+			norm += right * right;
+		}
+		const double bound = bound_at(bounds, token, part),
+			     dense = DENSE_ALLOWANCE * sqrt(weight),
+			     codes = CODES_ALLOWANCE * groups *
+				     (double)(DS41F_SCREEN_PARTS - part) * step;
+		/* nothing but the two allowances: the codes are the weights */
+		*loose += bound >= codes + dense &&
+					  bound <= ALLOWANCE_SLACK *
+							   (codes + dense) ?
+				  0u :
+				  1u;
+		logit.allowed += bound * sqrt(norm);
+		logit.allowed_dense += dense * sqrt(norm);
+		logit.allowed_earlier +=
+			(EARLIER_ALLOWANCE * step + dense) * sqrt(norm);
+	}
+	const size_t at = (size_t)row * VOCABULARY + token;
+	logit.dense =
+		(double)floats_of(card->received + own->logits.byte_offset)[at];
+	/* the product by codes lies one bound below the largest logit it leaves */
+	logit.by_codes = (double)floats_of(card->received +
+					   own->bounds.byte_offset)[at] -
+			 logit.allowed;
+	return logit;
+}
+
+static void token_rounding(const struct test_linear_card *card,
+			   const struct head_parts *parts,
+			   const struct step_case *own, const uint16_t *head,
+			   const uint16_t *hidden, uint32_t token,
+			   struct rounding_shares *shares)
+{
+	for (uint32_t row = 0; row < own->rows; row++) {
+		if (row == ROW_SILENT)
+			continue;
+		const struct rounded_logit logit =
+			logit_rounding(card, parts, own, head, hidden, row,
+				       token, &shares->loose);
+		const double largest = logit.by_codes + logit.allowed,
+			     distance = fabs(logit.by_codes - logit.exact);
+		shares->outside +=
+			largest >= logit.dense &&
+					largest - BOUND_SIDES * logit.allowed *
+								ALLOWANCE_SLACK <=
+						logit.dense ?
+				0u :
+				1u;
+		shares->codes = fmax(shares->codes, distance / logit.allowed);
+		shares->earlier =
+			fmax(shares->earlier, distance / logit.allowed_earlier);
+		shares->dense =
+			fmax(shares->dense, fabs(logit.dense - logit.exact) /
+						    logit.allowed_dense);
+	}
+}
+
+/* The dense product puts the PAIR's leading token first; by codes it stands behind the other by more than twice
+ * v0.0.17's allowance, so a screen of that allowance has dropped it. */
+static void pair_expect(const struct test_linear_card *card,
+			const struct head_parts *parts,
+			const struct step_case *own, const uint16_t *head,
+			const uint16_t *hidden)
+{
+	const float *const logits =
+		floats_of(card->received + own->logits.byte_offset) +
+		(size_t)ROW_GREEDY * VOCABULARY;
+	uint32_t first = 0, loose = 0;
+	for (uint32_t token = 1; token < VOCABULARY; token++)
+		first = logits[token] > logits[first] ? token : first;
+	const struct rounded_logit leads = logit_rounding(card, parts, own,
+							  head, hidden,
+							  ROW_GREEDY,
+							  PAIR_LEADS, &loose),
+				   follows = logit_rounding(
+					   card, parts, own, head, hidden,
+					   ROW_GREEDY, PAIR_FOLLOWS, &loose);
+	const double step = grid_step(PAIR_LEADS),
+		     behind = (follows.by_codes - leads.by_codes) / step,
+		     earlier =
+			     (follows.allowed_earlier + leads.allowed_earlier) /
+			     step;
+	(void)printf(
+		"  the pair: the leading token is %.3f steps ahead, by codes "
+		"%.3f behind; v0.0.17 allowed the two %.3f, now %.3f\n",
+		(leads.exact - follows.exact) / step, behind, earlier,
+		(follows.allowed + leads.allowed) / step);
+	if (first != PAIR_LEADS || !(behind > earlier))
+		test_linear_fail("PAIR: token %" PRIu32 " leads, by codes "
+				 "%.3f steps behind, v0.0.17's allowance %.3f",
+				 first, behind, earlier);
+}
+
+/* own's step again with the second head and its rows in the ranges of the first. */
+static void rounding_run(struct test_linear_card *card,
+			 const struct head_parts *parts,
+			 const struct kernel_launch *pack,
+			 const struct step_case *own, uint16_t *head,
+			 uint16_t *hidden)
+{
+	grid_make(head, hidden,
+		  card->arithmetic_class == ARITHMETIC_CLASS_SM_80 ? &pair_80 :
+								     &pair_120);
+	const uint64_t hidden_bytes =
+		(uint64_t)own->rows * DS41F_HIDDEN_ROW_BYTES;
+	if (!test_linear_expect(
+		    test_linear_card_put(card, parts->hidden, 0, hidden,
+					 hidden_bytes) &&
+			    test_linear_card_upload(card, parts->hidden, 0,
+						    hidden_bytes) &&
+			    test_linear_card_upload(card, parts->head, 0,
+						    HEAD_BYTES) &&
+			    test_linear_card_run(card, pack, 1u) &&
+			    test_linear_card_run(card, own->dense,
+						 HEAD_LAUNCHES) &&
+			    test_linear_card_run(card, own->bound, 1u) &&
+			    test_linear_card_run(card, own->screen,
+						 DS41F_SCREEN_LAUNCHES +
+							 HEAD_LAUNCHES) &&
+			    test_linear_card_fetch(card),
+		    "the second head's launches ran"))
+		return;
+	test_linear_card_expect_same(card, own->result, 0, own->screen_result,
+				     0, own->result.byte_count,
+				     "TIES, PAIR: the screened head's results");
+	pair_expect(card, parts, own, head, hidden);
+	const float *const exact =
+		floats_of(card->received + own->logits.byte_offset);
+	for (uint32_t row = ROW_GREEDY + 1u; row < own->rows; row++) {
+		if (row == ROW_SILENT) /* it has no logits */
+			continue;
+		const float *const logits = exact + (size_t)row * VOCABULARY;
+		uint32_t first = 0;
+		for (uint32_t token = 1; token < VOCABULARY; token++)
+			first = logits[token] > logits[first] ? token : first;
+		uint32_t near = 0;
+		for (uint32_t token = 0; token < VOCABULARY; token++)
+			near += nextafterf(nextafterf(logits[token], INFINITY),
+					   INFINITY) >= logits[first] ?
+					1u :
+					0u;
+		if (tie_of(first) == TIES || near < NEAR_LEAST)
+			test_linear_fail("TIES: row %" PRIu32
+					 " is led by token %" PRIu32
+					 ", %" PRIu32 " within two last places",
+					 row, first, near);
+	}
+	struct rounding_shares shares = { 0 };
+	for (uint32_t token = 0; token < VOCABULARY; token++)
+		if (token % ROUNDING_SAMPLED_TOKENS == 0 ||
+		    tie_of(token) < TIES || is_pair(token))
+			token_rounding(card, parts, own, head, hidden, token,
+				       &shares);
+	(void)printf(
+		"  rounding: the product by codes takes at most %.3f of its "
+		"allowance, %.3f of v0.0.17's, the dense one %.3f\n",
+		shares.codes, shares.earlier, shares.dense);
+	if (shares.outside != 0 || shares.loose != 0 ||
+	    !(shares.codes <= ROUNDING_SHARE &&
+	      shares.dense <= ROUNDING_SHARE && shares.earlier > 1.0))
+		test_linear_fail("ROUNDING: %" PRIu32 " logits outside their "
+				 "bounds, %" PRIu32
+				 " bounds of more than the rounding, shares "
+				 "%.3f, %.3f of v0.0.17's, dense %.3f",
+				 shares.outside, shares.loose, shares.codes,
+				 shares.earlier, shares.dense);
+}
+
 static void card_run(uint32_t card_index, bool is_broken)
 {
 	static struct test_linear_card card;
 	static struct step_case steps[STEPS] = { { .rows = ROW_TOP_P },
 						 { .rows = SHORT_ROWS },
-						 { .rows = ROWS } };
+						 { .rows = ROWS },
+						 { .rows = ROW_TOP_P,
+						   .has_whole_row = true } };
 	static uint16_t hidden[ROWS * DS41F_HIDDEN],
 		peaks[(PEAKS + 1u) * DS41F_HIDDEN];
 	struct screen_kernels kernels;
@@ -593,6 +988,9 @@ static void card_run(uint32_t card_index, bool is_broken)
 				    screen + DS41F_SCREEN_BOUNDS_OFFSET);
 		for (uint32_t index = 0; index < STEPS; index++)
 			case_expect(&card, &steps[index]);
+		if (!is_broken)
+			rounding_run(&card, &parts, &pack, &steps[0], head,
+				     hidden);
 		(void)printf("card %" PRIu32 " (class %" PRIu32
 			     "): checked, %d failure lines so far\n",
 			     card_index, card.arithmetic_class,

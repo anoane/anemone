@@ -118,7 +118,7 @@
 	 8u * DS41F_VISION_MAXIMUM_LAYERS) /* struct ds41f_vision_weights' ranges */
 #define DUMP_PUSH_WORDS 9u /* struct ordered_push_arguments' 64-bit words */
 #define DUMP_PUSH_FIELDS 6u /* and its 32-bit ones */
-#define DUMP_LIMIT_FIELDS 11u /* struct program_limits' 32-bit fields */
+#define DUMP_LIMIT_FIELDS 12u /* struct program_limits' 32-bit fields */
 #define COUNT_OF(table) ((uint32_t)(sizeof(table) / sizeof((table)[0])))
 
 /* The records hashed whole have no padding (each of their fields 64 or 32 bits wide, as counted here). */
@@ -831,8 +831,8 @@ MUST_CHECK static result_status vision_register(void)
 	uint64_t arena_end = 0;
 	made_plan->vision.enabled = true;
 	const result_status status = ds41f_model_vision_arena(
-		&made_plan->vision, made_plan->limits.session_capacity,
-		text_arena, &arena_end);
+		&made_plan->vision, 0, &made_plan->limits, text_arena,
+		&arena_end);
 	made_plan->cards[0].arena_byte_count = arena_end;
 	for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++) {
 		const uint64_t offset =
@@ -1610,6 +1610,58 @@ static bool case_spawn(const struct dump_case *own_case,
 	return passed;
 }
 
+/* The rows of serve_programs_choose's THIN programs for --rows' counts: 1 row, 2 with several sessions, the second
+ * count and the first, each once; beside BATCH programs none */
+static void thin_rows_check(void)
+{
+	static const struct {
+		const char *option;
+		bool several, batch;
+		const char *thin;
+	} cases[] = {
+		{ "--rows=1", false, false, " 1" },
+		{ "--rows=1", true, false, " 1" },
+		{ "--rows=2", true, false, " 1 2" },
+		{ "--rows=8", false, false, " 1 8" },
+		{ "--rows=8", true, false, " 1 2 8" },
+		{ "--rows=8,6", false, false, " 1 6 8" },
+		{ "--rows=8,6", true, false, " 1 2 6 8" },
+		{ "--rows=8,2", true, false, " 1 2 8" },
+		{ "--rows=8,1", false, false, " 1 8" },
+		{ "--rows=8,6", true, true, "" },
+	};
+	for (uint32_t index = 0; index < COUNT_OF(cases); index++) {
+		uint32_t given = 0;
+		(void)memset(step_rows, 0, sizeof(step_rows));
+		(void)memset(batch_rows, 0, sizeof(batch_rows));
+		bool same = take_option(cases[index].option, "--rows=", 1,
+					LINEAR_MAXIMUM_ROWS, STEP_ROW_PROGRAMS,
+					false, step_rows, &given);
+		session_slots = cases[index].several ? SERVING_PAIR_ROWS : 1u;
+		batch_rows[0] = cases[index].batch ? LINEAR_MAXIMUM_ROWS : 0u;
+		struct serve_programs chosen;
+		serve_programs_choose(true, &chosen);
+		char thin[MOST_THIN_PROGRAMS * sizeof(" 8") + 1u] = "";
+		for (uint32_t entry = 0; entry < chosen.count; entry++) {
+			const size_t used = strlen(thin);
+			if (chosen.programs[entry].kind == PROGRAM_THIN)
+				(void)snprintf(thin + used, sizeof(thin) - used,
+					       " %" PRIu32,
+					       chosen.programs[entry].rows);
+		}
+		same = same && strcmp(thin, cases[index].thin) == 0;
+		if (!same) {
+			(void)fprintf(stderr,
+				      "FAILED: %s%s%s: thin programs of%s\n",
+				      cases[index].option,
+				      cases[index].several ? ", sessions" : "",
+				      cases[index].batch ? ", BATCH" : "",
+				      thin);
+			failures++;
+		}
+	}
+}
+
 int main(int argument_count, char **arguments)
 {
 	const char *selected = NULL;
@@ -1660,6 +1712,8 @@ int main(int argument_count, char **arguments)
 		distinct += repeated ? 0u : 1u;
 		run++;
 	}
+	if (selected == NULL)
+		thin_rows_check();
 	if (!arguments_valid || run == 0) {
 		(void)fprintf(
 			stderr,

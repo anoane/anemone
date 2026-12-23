@@ -440,6 +440,14 @@
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
+    "name": "prefill_mixed_chunks",
+    "variable": "&prefill_mixed_chunks",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "prefill_decode_every",
     "variable": "&prefill_decode_every",
     "least": "0",
@@ -608,6 +616,30 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "image_encoder_by_fit",
+    "variable": "&image_encoder_by_fit",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "image_session_rows",
+    "variable": "&image_session_rows",
+    "least": "0",
+    "most": "MODEL_IMAGE_SESSION_MOST_ROWS",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
+    "name": "image_queue",
+    "variable": "&image_queue",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "anthropic_messages",
     "variable": "&anthropic_messages",
     "least": "0",
@@ -761,10 +793,10 @@
   },
   {
     "name": "rows",
-    "variable": "&step_rows",
+    "variable": "step_rows",
     "least": "1",
     "most": "ANEMONE_LINEAR_MAXIMUM_ROWS",
-    "count": "1",
+    "count": "STEP_ROW_PROGRAMS",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {

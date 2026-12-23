@@ -151,6 +151,7 @@ struct slot_history {
 	uint32_t processed_count;
 	uint64_t last_used;
 	uint32_t saved_count; /* of processed_count, those its newest snapshot holds */
+	uint32_t unanswered_saves; /* in a row: its folder did not answer */
 	uint32_t reach_count; /* a kept prefix counts back from it (serving_cursor.h) */
 	uint32_t checkpoint_count; /* a matching prompt may keep this boundary beyond the ordinary lag */
 	uint32_t decoder_from; /* final engine metadata: reuse must not cause a cone rewind */

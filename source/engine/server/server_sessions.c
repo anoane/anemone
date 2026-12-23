@@ -19,7 +19,8 @@
  *   - before a request takes a slot whose session it would lose (it keeps less than the model's kept lag behind
  *     what the slot ran), that session is saved if at least session_save_tokens of it are in no snapshot;
  *   - a snapshot that keeps session_load_tokens more of the request than its slot does is loaded into the slot first;
- *   - after session_idle_save_seconds with no command, unsaved sessions are saved one by one; at the end, all of them.
+ *   - after session_idle_save_seconds with no command, unsaved sessions are saved one by one; at the end, all of them,
+ *     unless the folder leaves END_UNANSWERED_MOST saves in a row, or the probe behind one, without an answer.
  * A new snapshot supersedes those whose reusable prefixes it covers entirely; beyond the byte budget, or with
  * MOST_SNAPSHOTS in the index, others go in least_needed's order. A load whose bytes
  * are not those saved removes its snapshot; after any other failure the file stays for the next server: this one loads
@@ -30,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <math.h>
 #include <poll.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -54,8 +56,10 @@
 #define PROBE_SECONDS 1.0 /* before a folder that did not answer is asked again, twice as long each time in a row */
 #define MOST_PROBE_SECONDS 64.0
 #define PROBE_WAIT_GROWTH 2.0
+#define END_UNANSWERED_MOST 3u /* saves in a row that end the end's */
 
 enum spare_rank {
+	SPARE_NEEDED,
 	SPARE_NONE,
 	SPARE_CONTINUED,
 	SPARE_SET_ASIDE
@@ -555,6 +559,8 @@ static struct folder_work *load_made(const struct session_store *store,
 	return file;
 }
 
+static void budget_kept(struct http_server *server, bool has_new);
+
 /* A session command for the slot: a save of what it ran, or a load of snapshot `snapshot`. The slot is the command's
  * from here on: its file is opened by the folder's thread, moved by the engine (file_moves) and, a save's, made whole
  * by the thread again (server_session_final). False if none began: a save then counts as done, a snapshot is loaded no
@@ -602,6 +608,8 @@ SESSIONS_STATIC bool session_started(struct http_server *server, uint32_t sessio
 	       sizeof(active->image_identity));
 	if (is_save) {
 		store->saving = file;
+		/* ahead of the file: before, the disk may have no room for it */
+		budget_kept(server, false);
 	} else {
 		store->snapshots[snapshot].last_used = ++store->uses;
 		/* the next head is admitted before the folder answers */
@@ -657,18 +665,27 @@ static bool file_moves(struct http_server *server, uint32_t session_slot,
 	return true;
 }
 
+/* A save that is over, whether the folder took it or not: its session counts as saved, and the count of saves in a row
+ * without an answer begins again. One session fewer is unsaved each time, so the server's end comes. */
+static void save_answered(struct http_server *server, uint32_t session_slot)
+{
+	struct slot_history *const history =
+		&server->slot_histories[session_slot];
+	history->saved_count = history->processed_count;
+	history->unanswered_saves = 0;
+	server->store->unanswered_saves = 0;
+}
+
 /* A file whose session command never reached the engine: the slot is as it was. */
 static void opening_failed(struct http_server *server, uint32_t session_slot,
 			   const struct folder_work *file)
 {
 	struct session_store *const store = server->store;
-	struct slot_history *const history =
-		&server->slot_histories[session_slot];
 	const uint32_t index = snapshot_named(store, file->name);
 	LOG_ERROR("server: a session could not be %s",
 		  file->is_save ? "saved" : "loaded");
 	if (file->is_save) {
-		history->saved_count = history->processed_count;
+		save_answered(server, session_slot);
 	} else if (index < store->snapshot_count) {
 		if (file->is_done || file->was_refused)
 			store->snapshots[index].is_set_aside = true;
@@ -1005,12 +1022,33 @@ static void continuation_noted(struct session_store *store,
 	}
 }
 
+/* The snapshots that waiting requests load, marked: such a request, a head the elastic pool holds too, may wait for the
+ * very save that makes one go, and would read its whole prompt again. It waits until its load has ended. */
+static void needed_marked(struct http_server *server)
+{
+	struct session_store *const store = server->store;
+	for (uint32_t index = 0; index < store->snapshot_count; index++)
+		store->snapshots[index].is_needed = false;
+	for (uint32_t place = 0; place < server->waiting_count; place++) {
+		const struct connection *const waiting =
+			&server->connections[server->waiting[place]];
+		const uint32_t snapshot = snapshot_to_load(
+			server, waiting->token_ids, waiting->token_count, 0,
+			waiting->image_identity, waiting->images,
+			&waiting->cache_namespace);
+		if (snapshot < MOST_SNAPSHOTS)
+			store->snapshots[snapshot].is_needed = true;
+	}
+}
+
 /* The snapshot to do without: one set aside; else an earlier one of a session that has a longer one, which a turn
  * begun again from there alone needs, so that a long session never pushes the others' out; of equals the least recently
- * used. */
-static uint32_t least_needed(const struct session_store *store)
+ * used. One that a waiting request loads only if there is no other. */
+static uint32_t least_needed(struct http_server *server)
 {
-	uint32_t chosen = 0, most = SPARE_NONE;
+	const struct session_store *const store = server->store;
+	uint32_t chosen = 0, most = SPARE_NEEDED;
+	needed_marked(server);
 	for (uint32_t index = 0; index < store->snapshot_count; index++) {
 		const struct snapshot *const one = &store->snapshots[index];
 		const bool is_continued =
@@ -1018,6 +1056,7 @@ static uint32_t least_needed(const struct session_store *store)
 			snapshot_named(store, one->continued_by) !=
 				store->snapshot_count;
 		const uint32_t spare = one->is_set_aside ? SPARE_SET_ASIDE :
+				       one->is_needed	 ? SPARE_NEEDED :
 				       is_continued	 ? SPARE_CONTINUED :
 							   SPARE_NONE;
 		if (spare > most ||
@@ -1030,9 +1069,12 @@ static uint32_t least_needed(const struct session_store *store)
 	return chosen;
 }
 
-/* The files this server could not read go first, then the least needed, but for the last. */
-static void budget_kept(struct session_store *store)
+/* The files this server could not read go first, then the least needed, down to one, but never those that waiting
+ * requests load, nor a save's new one (has_new: the last used): past the budget until the next save begins, if there
+ * are only such. When a save begins, the last used may be one just loaded, and go first. */
+static void budget_kept(struct http_server *server, bool has_new)
 {
+	struct session_store *const store = server->store;
 	uint64_t total = 0;
 	for (uint32_t index = 0; index < store->snapshot_count; index++)
 		total += store->snapshots[index].file_bytes;
@@ -1044,15 +1086,20 @@ static void budget_kept(struct session_store *store)
 		total -= store->unread_bytes[store->unread_count];
 	}
 	while (total > store->byte_budget && store->snapshot_count > 1) {
-		const uint32_t spare = least_needed(store);
+		const uint32_t spare = least_needed(server);
+		if (store->snapshots[spare].is_needed ||
+		    (has_new &&
+		     store->snapshots[spare].last_used == store->uses))
+			break;
 		total -= store->snapshots[spare].file_bytes;
 		snapshot_removed(store, spare);
 	}
 }
 
 /* A save's whole file indexed, its tokens the snapshot's now; what it supersedes and what passes the budget goes. */
-static void save_kept(struct session_store *store, struct folder_work *file)
+static void save_kept(struct http_server *server, struct folder_work *file)
 {
+	struct session_store *const store = server->store;
 	for (uint32_t index = store->snapshot_count; index-- > 0;) {
 		const struct snapshot *const older = &store->snapshots[index];
 		if (strcmp(older->name, file->name) == 0)
@@ -1062,7 +1109,7 @@ static void save_kept(struct session_store *store, struct folder_work *file)
 	}
 	continuation_noted(store, file);
 	if (store->snapshot_count == MOST_SNAPSHOTS)
-		snapshot_removed(store, least_needed(store));
+		snapshot_removed(store, least_needed(server));
 	struct snapshot *const snapshot =
 		&store->snapshots[store->snapshot_count++];
 	*snapshot = (struct snapshot){
@@ -1079,7 +1126,7 @@ static void save_kept(struct session_store *store, struct folder_work *file)
 	memcpy(snapshot->name, file->name, sizeof(snapshot->name));
 	file->token_ids = NULL;
 	store->probe_wait = PROBE_SECONDS;
-	budget_kept(store);
+	budget_kept(server, true);
 }
 
 /* The slot after a load that reached the engine, and the snapshot it came from */
@@ -1138,6 +1185,13 @@ static void load_ended(struct http_server *server, uint32_t session_slot,
 	}
 }
 
+/* A save whose folder did not answer: the session is unsaved as before, but others go before it. */
+static void save_unanswered(struct http_server *server, uint32_t session_slot)
+{
+	server->slot_histories[session_slot].unanswered_saves++;
+	server->store->unanswered_saves++;
+}
+
 /* The folder did not answer: no more of it until a probe is back. The files the engine has not begun end at once; the
  * commands whose files the folder has end in server_sessions_watched, and the folder keeps those files. */
 static void folder_out(struct http_server *server)
@@ -1170,8 +1224,6 @@ bool server_session_final(struct http_server *server, uint32_t session_slot,
 {
 	ASSERT(server_tables_present(server));
 	struct active_command *const active = &server->active[session_slot];
-	struct slot_history *const history =
-		&server->slot_histories[session_slot];
 	struct session_store *const store = server->store;
 	struct folder_work *const file = active->file;
 	if (active->operation == 0 || store == NULL || file == NULL)
@@ -1190,9 +1242,10 @@ bool server_session_final(struct http_server *server, uint32_t session_slot,
 	}
 	if (!file->is_save)
 		load_ended(server, session_slot, event);
-	else if (!is_hung && event->event_kind != GENERATION_EVENT_CANCELLED)
-		history->saved_count =
-			history->processed_count; /* saved, or given up */
+	else if (is_hung)
+		save_unanswered(server, session_slot);
+	else if (event->event_kind != GENERATION_EVENT_CANCELLED)
+		save_answered(server, session_slot);
 	file_parted(server, session_slot);
 	file_left(store, file);
 	if (is_hung)
@@ -1212,15 +1265,12 @@ static void file_came_back(struct http_server *server, uint32_t session_slot,
 			   struct folder_work *file, double now)
 {
 	struct session_store *const store = server->store;
-	struct slot_history *const history =
-		&server->slot_histories[session_slot];
 	const bool is_whole = file->step == FOLDER_SAVE_ENDED;
 	const bool is_kept = is_whole && file->is_done;
 	if (is_whole) {
 		server->live.pool_spill_bytes +=
 			is_kept && store->saving_spill ? file->file_bytes : 0u;
-		history->saved_count =
-			history->processed_count; /* saved, or given up */
+		save_answered(server, session_slot);
 	} else if (!store->is_out) {
 		if (file_moves(server, session_slot, file))
 			return;
@@ -1228,9 +1278,35 @@ static void file_came_back(struct http_server *server, uint32_t session_slot,
 	}
 	file_parted(server, session_slot);
 	if (is_kept)
-		save_kept(store, file);
+		save_kept(server, file);
 	file_left(store, file);
 	server_command_ended(server, session_slot, is_whole, now);
+}
+
+/* A whole file that came after its save was given up, kept as any other. A slot that still holds just its session has
+ * it saved: written again, two such sessions could push each other's file out of the folder for ever. */
+static void late_file_kept(struct http_server *server, struct folder_work *file)
+{
+	const struct snapshot_head *const head = &file->head;
+	for (uint32_t slot = 0; slot < server->description.session_slot_count;
+	     slot++) {
+		const struct slot_history *const history =
+			&server->slot_histories[slot];
+		const uint32_t *const token_ids =
+			server->histories +
+			(size_t)slot * server->description.context_token_limit;
+		if (server->active[slot].token_ids == NULL &&
+		    (history->processed_count &
+		     ~(server->model.kept_granule - 1u)) == head->token_count &&
+		    server_cache_namespace_equal(&history->cache_namespace,
+						 &head->cache_namespace) &&
+		    memcmp(history->image_identity, head->image_identity,
+			   sizeof(head->image_identity)) == 0 &&
+		    memcmp(token_ids, file->token_ids,
+			   (size_t)head->token_count * sizeof(*token_ids)) == 0)
+			save_answered(server, slot);
+	}
+	save_kept(server, file);
 }
 
 void server_sessions_polled(struct http_server *server, double now)
@@ -1252,9 +1328,9 @@ void server_sessions_polled(struct http_server *server, double now)
 				now - store->out_since);
 			store->is_out = store->is_probed = false;
 			folder_work_freed(file);
-		} else { /* its command ended before the folder answered; a whole file is as good as any */
+		} else { /* its command ended before the folder answered */
 			if (file->step == FOLDER_SAVE_ENDED && file->is_done)
-				save_kept(store, file);
+				late_file_kept(server, file);
 			file_left(store, file);
 		}
 	}
@@ -1278,6 +1354,8 @@ void server_sessions_watched(struct http_server *server, double now,
 	     slot++) {
 		struct active_command *const active = &server->active[slot];
 		if (active->file != NULL && active->file->is_given) {
+			if (active->file->is_save)
+				save_unanswered(server, slot);
 			file_parted(server, slot);
 			server_command_ended(server, slot, false, now);
 		}
@@ -1297,24 +1375,36 @@ void server_sessions_watched(struct http_server *server, double now,
 	}
 }
 
-/* The slot whose session holds the most tokens in no snapshot, at least session_save_tokens; the slot count if none. */
-static uint32_t unsaved_slot(const struct http_server *server)
+/* The next session to save, of those with at least session_save_tokens in no snapshot; the slot count if none: the one
+ * whose folder left the fewest saves unanswered, so that one file that hangs keeps no other session from its save, and
+ * of these the one with the most such tokens. count_out, unless NULL: how many there are. */
+static uint32_t unsaved_slot(const struct http_server *server,
+			     uint32_t *count_out)
 {
-	uint32_t chosen = server->description.session_slot_count,
-		 most = server->session_save_tokens - 1u;
-	for (uint32_t session_slot = 0;
-	     session_slot < server->description.session_slot_count;
+	const uint32_t slot_count = server->description.session_slot_count;
+	uint32_t chosen = slot_count, most = 0, fewest = 0, count = 0;
+	for (uint32_t session_slot = 0; session_slot < slot_count;
 	     session_slot++) {
 		const struct slot_history *const history =
 			&server->slot_histories[session_slot];
-		if (server->active[session_slot].token_ids == NULL &&
-		    !server->slot_read_leased[session_slot] &&
-		    history->processed_count - history->saved_count > most) {
+		const uint32_t unsaved =
+			history->processed_count - history->saved_count;
+		if (server->active[session_slot].token_ids != NULL ||
+		    server->slot_read_leased[session_slot] ||
+		    unsaved < server->session_save_tokens)
+			continue;
+		count++;
+		if (chosen == slot_count ||
+		    history->unanswered_saves < fewest ||
+		    (history->unanswered_saves == fewest && unsaved > most)) {
 			chosen = session_slot;
-			most = history->processed_count - history->saved_count;
+			fewest = history->unanswered_saves;
+			most = unsaved;
 		}
 	}
-    return chosen;
+	if (count_out != NULL)
+		*count_out = count;
+	return chosen;
 }
 
 void server_sessions_idle(struct http_server *server, double now,
@@ -1323,37 +1413,67 @@ void server_sessions_idle(struct http_server *server, double now,
 	server_sessions_watched(server, now, nearest);
 	if (!server_sessions_answer(server) || server->engine_failed ||
 	    server->waiting_count != 0 || server_commands_are_active(server) ||
-	    unsaved_slot(server) == server->description.session_slot_count) {
+	    unsaved_slot(server, NULL) ==
+		    server->description.session_slot_count) {
 		return;
 	}
     if (now >= server->idle_since + server->session_idle_save_seconds) {
-	    (void)session_started(server, unsaved_slot(server), SESSION_SAVE,
-				  0);
+	    (void)session_started(server, unsaved_slot(server, NULL),
+				  SESSION_SAVE, 0);
     } else if (server->idle_since + server->session_idle_save_seconds <
 	       *nearest) {
 	    *nearest = server->idle_since + server->session_idle_save_seconds;
     }
 }
 
+/* Whether the end goes on with the folder: it answers, or a probe may still bring it back, after fewer than
+ * END_UNANSWERED_MOST saves in a row without an answer. */
+static bool end_goes_on(const struct http_server *server, double now)
+{
+	const struct session_store *const store = server->store;
+	return store != NULL &&
+	       (!store->is_out ||
+		(store->unanswered_saves < END_UNANSWERED_MOST &&
+		 now < store->probe_at + folder_limit(server)));
+}
+
 void server_sessions_kept_at_end(struct http_server *server,
 				 int event_descriptor)
 {
 	const uint32_t slot_count = server->description.session_slot_count;
+	struct session_store *const store = server->store;
 	double last = folder_seconds(); /* an event or an answer */
+	/* what the run counted is over: a folder that is out is asked again soon */
+	if (store != NULL) {
+		store->unanswered_saves = 0;
+		store->probe_wait = PROBE_SECONDS;
+		if (!store->is_probed)
+			store->probe_at =
+				fmin(store->probe_at, last + PROBE_SECONDS);
+	}
 	/* the files on their way end first (server_stopped), also those the engine still has once the folder is out */
-	while (!server->engine_failed && (server_sessions_answer(server) ||
-					  server_commands_are_active(server))) {
-		const uint32_t session_slot = unsaved_slot(server);
+	while (!server->engine_failed &&
+	       (end_goes_on(server, folder_seconds()) ||
+		server_commands_are_active(server))) {
+		const uint32_t session_slot = unsaved_slot(server, NULL);
 		if (!server_commands_are_active(server)) {
 			if (session_slot == slot_count)
 				break; /* nothing left to save */
-			if (!session_started(server, session_slot, SESSION_SAVE,
+			if (server_sessions_answer(server) &&
+			    !session_started(server, session_slot, SESSION_SAVE,
 					     0))
 				continue; /* that one is given up: the next */
 		}
 		const double now = folder_seconds();
 		double nearest = last + END_SAVE_SECONDS;
 		server_sessions_watched(server, now, &nearest);
+		const double probe_ends =
+			store != NULL && store->is_out &&
+					now >= store->probe_at ?
+				store->probe_at + folder_limit(server) :
+				nearest;
+		if (now < probe_ends || !server_commands_are_active(server))
+			nearest = fmin(nearest, probe_ends);
 		struct pollfd entries[] = {
 			{ event_descriptor, POLLIN, 0 },
 			{ server_sessions_descriptor(server), POLLIN, 0 }
@@ -1388,11 +1508,15 @@ void server_sessions_kept_at_end(struct http_server *server,
 		}
 		server_sessions_polled(server, last);
 	}
-	if (server->store != NULL && server->store->is_out &&
-	    unsaved_slot(server) != slot_count)
+	uint32_t lost = 0;
+	if (store != NULL && store->is_out &&
+	    unsaved_slot(server, &lost) != slot_count)
 		(void)fprintf(
 			stderr,
-			"server: the session folder does not answer: what is not saved yet is lost\n");
+			"server: the session folder does not answer: "
+			"sessions not saved, their last tokens lost: %" PRIu32
+			"\n",
+			lost);
 }
 
 #if CHECKING_HOOKS_ENABLED

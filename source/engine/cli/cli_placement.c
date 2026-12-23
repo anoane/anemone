@@ -118,6 +118,13 @@ uint32_t prefill_shared_chunks_applied(void)
 							    0u;
 }
 
+uint32_t prefill_mixed_chunks_applied(void)
+{
+	return prefill_mixed_chunks != PREFILL_MIXED_CHUNKS_AUTO ?
+		       prefill_mixed_chunks :
+		       prefill_shared_chunks_applied();
+}
+
 /* Every peer reader must retire before either arena of its pair can close. Unknown completion retains the
  * entire pair through process teardown; neither a failed wait nor closing its partner is a retirement proof. */
 uint32_t tensor_cards_drain(void)

@@ -12,15 +12,18 @@
  *     the plane: a 16-byte load a lane for 4 loads of codes, word l for load l, its bit 4 w + h + 16 i the code at bits
  *     4 h + 16 i of the load's word w.
  *   - The bounds: the inputs fall into DS41F_SCREEN_PARTS equal parts in order. b_vp, a bfloat16 rounded up, is at
- *     least the norm of what row v's codes leave of W over part p, and the rounding of both products (below) over it.
+ *     least the norm of what row v's codes leave of W over part p, and the most the rounding of both products can add
+ *     over it. The tensor cores' part of that is derived for class 80 and for class 120, each from its own measured
+ *     arithmetic (ds41f_head_screen.cu); ds41f_head_screen_class_check refuses every other class.
  *     So the product by codes and the bfloat16 product of row v and a vector x differ by at most the sum over p of
  *     b_vp |x_p|.
  *     Tile t holds rows 16 t .. 16 t + 15, a 16-byte load a lane, as the product's instruction takes its weights.
- *   - A row that draws is screened if its session draws greedily or bounds its race neither by top_p nor by top_k. A
- *     step with another row that draws is not screened: its rows are all whole, for one row's dense product costs
- *     what eight do. The product leaves, for each screened row and token, the largest value the logit can have
- *     (logits) and, at a temperature T above 0, the largest value log(e^(l / T) / -log(u)) can have, u the sampler's
- *     keyed uniform (keys), and a block's largest least values of both (maxima).
+ *   - A row that draws is screened if its session draws greedily or bounds its race neither by top_p nor by top_k,
+ *     and nobody asked for its whole logits (STEP_ROW_WHOLE). A step with another row that draws is not screened: its
+ *     rows are all whole, for one row's dense product costs what eight do. The product leaves, for each screened row
+ *     and token, the largest value the logit can have (logits) and, at a temperature T above 0, the largest value
+ *     log(e^(l / T) / -log(u)) can have, u the sampler's keyed uniform (keys), and a block's largest least values of
+ *     both (maxima).
  *   - A token is a candidate if its largest logit reaches the row's largest least logit, or its largest key the row's
  *     largest least key: the token of the largest logit, the race's winner and all their equals are among them. The
  *     selection lists a screened row's candidates and sets the row's logits to minus infinity; the exact launch works

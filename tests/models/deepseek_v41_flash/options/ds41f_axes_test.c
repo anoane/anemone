@@ -10,6 +10,7 @@
 #include <sys/statfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "engine/library/tensor_parallel/peer_row_copy_records.h"
 #include "engine/runtime/step/step_driver.h"
 #include "engine/backend/cuda/backend_cuda_kernel_images.h"
@@ -558,14 +559,38 @@ static bool pool_matches(const struct axis_choice *choice)
 			0u);
 }
 
+/* A row's experts' scale codes: in 4 bits on a serve of PP5's concurrency=multiple (v0.0.18), the pack's bytes on every
+ * other row, and on generate, which runs one session. */
+static bool scale_bits_match(const struct axis_choice *choice, bool serving)
+{
+	const bool packed = serving && strcmp(choice->gpu_split, "pp5") == 0 &&
+			    row_value(choice, TEST_CONCURRENCY, "multiple");
+	return ds41f_expert_scale_bits ==
+	       (packed ? DS41F_EXPERT_SCALE_NIBBLE_BITS :
+			 DS41F_EXPERT_SCALE_BYTE_BITS);
+}
+
 /* A row's draft defaults (knob_defaults): on PP5's own split the embedding's copy in int8 a row, and for serve and
- * generate the heads in 4 bits; on the others bfloat16 */
-static bool draft_defaults_match(const char *command)
+ * generate the heads in 4 bits and, where the cards draft, the target's head screened; on the others bfloat16 and one
+ * dense product */
+static bool head_defaults_match(const char *command)
 {
 	const bool pp5 = execution_placement == GPU_SPLIT_PP5;
+	const uint32_t heads = pp5 && strcmp(command, "load") != 0 ? 1u : 0u;
 	return ds41f_draft_quantized_embedding == (pp5 ? 1u : 0u) &&
-	       ds41f_draft_quantized_head ==
-		       (pp5 && strcmp(command, "load") != 0 ? 1u : 0u);
+	       ds41f_draft_quantized_head == heads &&
+	       ds41f_head_screen ==
+		       (speculative >= SPECULATIVE_DEVICE ? heads : 0u);
+}
+
+/* --expert_tile_rows where no row gives it (knob_defaults): v0.0.17's limit on a TP split, the lower one, measured on
+ * PP5, on the pipeline splits */
+static bool tile_rows_match(void)
+{
+	return ds41f_expert_tile_rows ==
+	       (gpu_splits[execution_placement].shape == GPU_SPLIT_TENSOR ?
+			DS41F_TP_EXPERT_TILE_ROWS :
+			EXPERT_ORDERED_MINIMUM_ROWS);
 }
 
 /* The pipeline schedule (step.h) a row parses to: PP5's base the diagonal order and the arrival gate on front steps,
@@ -659,7 +684,7 @@ static bool original_draft_geometry(const struct axis_choice *choice,
 				    uint32_t route_rows)
 {
 	if (strcmp(choice->gpu_split, "pp5") == 0)
-		return step_rows == LINEAR_MAXIMUM_ROWS &&
+		return step_rows[0] == LINEAR_MAXIMUM_ROWS &&
 		       draft_block == TEST_PP5_DRAFT_BLOCK &&
 		       draft_positions == TEST_PP5_DRAFT_BLOCK &&
 		       draft_policy.depth_policy == DRAFT_DEPTH_RATE &&
@@ -679,7 +704,8 @@ static bool original_draft_geometry(const struct axis_choice *choice,
 	const uint32_t block = clamped ? rows - 1u :
 			       code    ? TEST_CODE_DRAFT_DEPTH :
 					 DS41F_DRAFT_BLOCK;
-	return step_rows == (rows != 0u ? rows : 1u) && draft_block == block &&
+	return step_rows[0] == (rows != 0u ? rows : 1u) &&
+	       draft_block == block &&
 	       draft_positions == (code || speculative >= SPECULATIVE_DEVICE ?
 					   block :
 					   SERVING_DRAFT_MOST) &&
@@ -703,7 +729,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       ds41f_original_head_offload == DS41F_HEAD_MODE_BANKED &&
 		       pro_emulation == 0u && ds41f_official_reference == 0u &&
 		       ds41f_official_hc_rows == 0u &&
-		       step_rows == LINEAR_MAXIMUM_ROWS &&
+		       step_rows[0] == LINEAR_MAXIMUM_ROWS &&
 		       wide_rows == TEST_BATCH_WIDE_ROWS &&
 		       draft_policy.depth_policy == DRAFT_DEPTH_COST &&
 		       draft_policy.base_us == DRAFT_DEFAULT_BASE_US &&
@@ -736,7 +762,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       linear_order == LINEAR_ORDER_REFERENCE &&
 		       linear_profile == LINEAR_PROFILE_PRECISION &&
 		       pro_emulation == 0u && ds41f_official_reference == 1u &&
-		       ds41f_official_hc_rows == 1u && step_rows == 1u &&
+		       ds41f_official_hc_rows == 1u && step_rows[0] == 1u &&
 		       context_tokens == TEST_REFERENCE_CONTEXT_TOKENS &&
 		       session_slots == 1u && wide_rows == 0u &&
 		       full_steps == 0u && speculative == SPECULATIVE_OFF &&
@@ -750,7 +776,8 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       strcmp(layout_text, TEST_ORIGINAL_LAYOUT) == 0 &&
 		       pipeline_schedule_matches(choice) &&
 		       original_card_classes_match() && pool_matches(choice) &&
-		       draft_defaults_match(command) &&
+		       scale_bits_match(choice, serving) &&
+		       head_defaults_match(command) &&
 		       (!serving ||
 			(prefix_reuse == 0u && prefill_order == 0u));
 	const bool multiple =
@@ -793,7 +820,8 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		       strcmp(layout_text, pp5_layout(choice)) == 0 &&
 		       pipeline_schedule_matches(choice) &&
 		       original_card_classes_match() && pool_matches(choice) &&
-		       draft_defaults_match(command);
+		       scale_bits_match(choice, serving) &&
+		       head_defaults_match(command);
 	const uint32_t depth = !serving || !multiple ?
 				       TEST_THIN_PIPELINE_STEPS :
 				       TEST_ORIGINAL_DECODE_PIPELINE;
@@ -822,7 +850,8 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 		ds41f_tp_code_wire == 0u && ds41f_tp_attention_owner == 0u &&
 		prefill_decode_rows == 0u && prefill_order == 0u &&
 		original_card_classes_match() && pool_matches(choice) &&
-		draft_defaults_match(command);
+		scale_bits_match(choice, serving) &&
+		head_defaults_match(command);
 	/* The recipes' --prefix_reuse=0 pinned their measurement protocol and is
 	 * not inserted, so serving keeps the prefix cache. */
 	if (serving)
@@ -838,7 +867,7 @@ static bool original_tuple_geometry(const struct axis_choice *choice,
 static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 				    const char *command)
 {
-	if (metrics != 0u)
+	if (metrics != 0u || !tile_rows_match())
 		return false;
 	if (strcmp(choice->weight_family, "original") == 0 || pp5_table(choice))
 		return original_tuple_geometry(choice, command);
@@ -850,7 +879,7 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 		       cmp_order == CMP_ORDER_REFERENCE &&
 		       ds41f_tp_wire_bf16 == 0u &&
 		       speculative == SPECULATIVE_DEVICE &&
-		       step_rows == LINEAR_MAXIMUM_ROWS &&
+		       step_rows[0] == LINEAR_MAXIMUM_ROWS &&
 		       pipeline_steps == 1u && session_slots == 1u &&
 		       batch_rows[0] == 0u;
 	/* Concurrency single and balanced run the THIN base, multiple BATCH (a serve with more than 8 slots runs the
@@ -898,11 +927,14 @@ static bool ordinary_tuple_geometry(const struct axis_choice *choice,
 	passed = passed &&
 		 ds41f_tp_compact_scratch ==
 			 (execution_placement == GPU_SPLIT_TP4_FITQ ? 1u : 0u);
-	/* the thin steps' shared index scans: the same */
+	/* the exchanges ahead of a chunk's other launches, and the thin steps' shared index scans: the same */
+	passed = passed &&
+		 ds41f_tp_exchange_priority ==
+			 (execution_placement == GPU_SPLIT_TP4_FITQ ? 1u : 0u);
 	passed = passed &&
 		 ds41f_tp_index_share ==
 			 (execution_placement == GPU_SPLIT_TP4_FITQ ? 1u : 0u);
-	passed = passed && draft_defaults_match(command);
+	passed = passed && head_defaults_match(command);
 	passed = passed && numerics == NUMERICS_RELAXED &&
 		 cmp_order == CMP_ORDER_REFERENCE && ds41f_tp_wire_bf16 == 1u &&
 		 speculative == SPECULATIVE_DEVICE &&
@@ -1800,6 +1832,7 @@ struct clamp_test {
 	uint32_t layers; /* --tp_draft_layers once parsed */
 	/* TP4_EXL3 BATCH: serve gives --session_slots=8, without which the row runs its concurrency=balanced row */
 	bool batch_serve;
+	const char *serve_last; /* serve's last of lines (NULL: the same) */
 };
 
 static bool clamp_case(const struct clamp_test *test, bool serving)
@@ -1838,16 +1871,21 @@ static bool clamp_case(const struct clamp_test *test, bool serving)
 	} else {
 		passed = false;
 	}
-	for (size_t line = 0; passed && line < TEST_CLAMP_LINES; line++)
-		passed = test->lines[line] == NULL ||
-			 strstr(log_text, test->lines[line]) != NULL;
+	for (size_t line = 0; passed && line < TEST_CLAMP_LINES; line++) {
+		const char *const expected =
+			serving && test->serve_last != NULL &&
+					line + 1u == TEST_CLAMP_LINES ?
+				test->serve_last :
+				test->lines[line];
+		passed = expected == NULL || strstr(log_text, expected) != NULL;
+	}
 	passed = passed && (test->absent == NULL ||
 			    strstr(log_text, test->absent) == NULL);
 	if (passed && test->parse != TEST_UNPARSED) {
 		const bool parsed =
 			parse_arguments(expanded.count, expanded.values);
 		passed = parsed == (test->parse == TEST_PARSES) &&
-			 (!parsed || (step_rows == test->rows &&
+			 (!parsed || (step_rows[0] == test->rows &&
 				      draft_block == test->block &&
 				      draft_positions == test->positions &&
 				      ds41f_tp_draft_layers == test->layers));
@@ -1875,7 +1913,8 @@ static bool clamp_cases(void)
 		    "--draft_session_acceptance --rows\n" },
 		  "axes set --draft_block=7",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* An explicit depth wins and is validated as usual. */
 		{ { "--placement=tp4_pro", TEST_CODE_DECODE_TUPLE,
 		    "--draft_positions=4" },
@@ -1888,7 +1927,8 @@ static bool clamp_cases(void)
 		    NULL, NULL },
 		  "axes set --draft_positions",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		{ { "--placement=tp4_pro", TEST_CODE_DECODE_TUPLE,
 		    "--draft_positions=7" },
 		  TEST_REFUSES,
@@ -1898,7 +1938,8 @@ static bool clamp_cases(void)
 		  { NULL, NULL, NULL },
 		  "axes set --draft_positions",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* Bounds act on the final rows: an explicit --rows=8
 		 * lifts the clamp... */
 		{ { "--placement=tp4_pro", TEST_CODE_DECODE_TUPLE, "--rows=8" },
@@ -1912,7 +1953,8 @@ static bool clamp_cases(void)
 		    "--draft_session_acceptance\n" },
 		  "bounded by",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* ...and an explicit --rows=6 keeps it (no r5c stack), naming
 		 * the user. */
 		{ { "--placement=tp4_pro", TEST_CODE_DECODE_TUPLE, "--rows=6" },
@@ -1928,7 +1970,8 @@ static bool clamp_cases(void)
 		    "--draft_session_acceptance\n" },
 		  "from focus=decode)",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* On PP5 an explicit --rows bounds the inserted depth too. */
 		{ { TEST_CODE_DECODE_TUPLE, "--speculative=2", "--rows=6" },
 		  TEST_UNPARSED,
@@ -1942,9 +1985,11 @@ static bool clamp_cases(void)
 		    NULL },
 		  "inactive",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* PP5's base drafts block 7 on 8 rows (v0.0.15), so code's depth 7
-		 * meets no clamp; focus=decode gives its L4 layout alone. */
+		 * meets no clamp; focus=decode gives its L4 layout alone, a serve
+		 * the decode lane's hold too. */
 		{ { TEST_CODE_DECODE_TUPLE },
 		  TEST_PARSES,
 		  LINEAR_MAXIMUM_ROWS,
@@ -1955,7 +2000,8 @@ static bool clamp_cases(void)
 		    "axes from focus=decode: --layout\n" },
 		  "bounded by",
 		  0u,
-		  false },
+		  false,
+		  "axes from focus=decode: --layout --decode_lane_hold\n" },
 		/* Stage 3: PP5_A4NX's concurrency=single keeps 6 rows (PP5's r7c
 		 * g3), which clamp code's depth 7 to 5. */
 		{ { "--placement=pp5_a4nx", TEST_CODE_DECODE_TUPLE },
@@ -1970,7 +2016,8 @@ static bool clamp_cases(void)
 		    NULL },
 		  "inactive",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* An explicit --rows=8 repeats PP5's own... */
 		{ { TEST_CODE_DECODE_TUPLE, "--speculative=2", "--rows=8" },
 		  TEST_UNPARSED,
@@ -1981,7 +2028,8 @@ static bool clamp_cases(void)
 		    NULL, NULL },
 		  "inactive",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* ...and an explicit --speculative=0 keeps the sets, which then
 		 * have no DSpark to act on: each line of draft knobs alone is noted
 		 * inactive (focus=decode's line holds a layout, so it is not). */
@@ -1996,7 +2044,8 @@ static bool clamp_cases(void)
 		    "axes from focus=decode: --layout\n" },
 		  "from the user",
 		  0u,
-		  false },
+		  false,
+		  "axes from focus=decode: --layout --decode_lane_hold\n" },
 		/* An explicit --draft_block below category=code's 7 takes its
 		 * inserted --draft_positions=7 down to it: an inserted word is
 		 * never the user's, and the dependent depth yields to the user's
@@ -2010,7 +2059,8 @@ static bool clamp_cases(void)
 		  { NULL, NULL, NULL },
 		  NULL,
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		{ { "--category=code", "--draft_block=6" },
 		  TEST_PARSES,
 		  LINEAR_MAXIMUM_ROWS,
@@ -2019,7 +2069,8 @@ static bool clamp_cases(void)
 		  { NULL, NULL, NULL },
 		  NULL,
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		{ { "--category=code", "--focus=decode", "--draft_block=5" },
 		  TEST_PARSES,
 		  LINEAR_MAXIMUM_ROWS,
@@ -2028,7 +2079,8 @@ static bool clamp_cases(void)
 		  { NULL, NULL, NULL },
 		  NULL,
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* ...while a depth the user gives above it is refused. */
 		{ { "--draft_block=5", "--draft_positions=6" },
 		  TEST_REFUSES,
@@ -2038,7 +2090,8 @@ static bool clamp_cases(void)
 		  { NULL, NULL, NULL },
 		  NULL,
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* TP4_EXL3 BATCH: sharded draft rows keep their draft layers, so
 		 * a focus without layer drafting is raised to 1. */
 		{ { "--placement=tp4_exl3", TEST_EXL3_TTFT_TUPLE },
@@ -2049,7 +2102,8 @@ static bool clamp_cases(void)
 		  { TEST_FLOOR_NOTE, "axes set --tp_draft_layers=1\n", NULL },
 		  "axes from focus=",
 		  1u,
-		  true },
+		  true,
+		  NULL },
 		/* An explicit --tp_draft_layers wins (the engine then refuses
 		 * the sharded BATCH plan at startup, as usual). */
 		{ { "--placement=tp4_exl3", TEST_EXL3_TTFT_TUPLE,
@@ -2061,7 +2115,8 @@ static bool clamp_cases(void)
 		  { NULL, NULL, NULL },
 		  "required by",
 		  0u,
-		  true },
+		  true,
+		  NULL },
 		/* Bounds act on the final values: an explicit
 		 * --tp_draft_shards=0 removes the raise... */
 		{ { "--placement=tp4_exl3", TEST_EXL3_TTFT_TUPLE,
@@ -2073,7 +2128,8 @@ static bool clamp_cases(void)
 		  { "axes set --tp_draft_layers=0\n", NULL, NULL },
 		  "required by",
 		  0u,
-		  true },
+		  true,
+		  NULL },
 		/* ...and an explicit --tp_draft_shards=1 keeps it, naming the
 		 * user (on a development build of 8 Nov 2026 the same command started with layers 1). */
 		{ { "--placement=tp4_exl3", TEST_EXL3_TTFT_TUPLE,
@@ -2086,7 +2142,8 @@ static bool clamp_cases(void)
 		    NULL },
 		  "from concurrency=multiple)",
 		  1u,
-		  true },
+		  true,
+		  NULL },
 		/* An explicit --batch_draft_rows=0 leaves no sharded draft
 		 * rows, so no raise. */
 		{ { "--placement=tp4_exl3", TEST_EXL3_TTFT_TUPLE,
@@ -2098,7 +2155,8 @@ static bool clamp_cases(void)
 		  { "axes set --tp_draft_layers=0\n", NULL, NULL },
 		  "required by",
 		  0u,
-		  true },
+		  true,
+		  NULL },
 		/* TP4_EXL3's base inserts head and draft shards 1: an explicit
 		 * --tp_head_shards=0 lowers the inserted draft shards to 0, so it
 		 * parses without a second word... */
@@ -2111,7 +2169,8 @@ static bool clamp_cases(void)
 		    NULL },
 		  "required by",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* ...and the draft layers focus=decode inserts follow the draft
 		 * shards the cap lowered (a bound reads its bounding knob after
 		 * that knob's own bounds)... */
@@ -2125,7 +2184,8 @@ static bool clamp_cases(void)
 		    "axes set --tp_draft_layers=0\n" },
 		  "required by",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* ...on BATCH too, whose floor no longer raises the layers once
 		 * the draft shards are 0... */
 		{ { "--placement=tp4_exl3", TEST_EXL3_TTFT_TUPLE,
@@ -2138,7 +2198,8 @@ static bool clamp_cases(void)
 		    NULL },
 		  "required by",
 		  0u,
-		  true },
+		  true,
+		  NULL },
 		{ { "--placement=tp4_exl3", TEST_EXL3_MULTIPLE_DECODE_TUPLE,
 		    "--tp_head_shards=0" },
 		  TEST_PARSES,
@@ -2149,7 +2210,8 @@ static bool clamp_cases(void)
 		    "axes set --tp_draft_layers=0\n" },
 		  "required by",
 		  0u,
-		  true },
+		  true,
+		  NULL },
 		/* ...and an explicit --tp_draft_shards=0 lowers focus=decode's
 		 * layers, naming the user. */
 		{ { "--placement=tp4_exl3", TEST_CODE_DECODE_TUPLE,
@@ -2162,7 +2224,8 @@ static bool clamp_cases(void)
 		    "axes set --tp_draft_layers=0\n", NULL },
 		  "--tp_draft_shards 1 -> 0",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		/* The form that needed both words parses as before, nothing
 		 * bounded; an explicit --tp_draft_shards=1 is never altered and
 		 * is refused without the head shards. */
@@ -2175,7 +2238,8 @@ static bool clamp_cases(void)
 		  { "axes from base=tp4_exl3:", NULL, NULL },
 		  "bounded by",
 		  0u,
-		  false },
+		  false,
+		  NULL },
 		{ { "--placement=tp4_exl3", "--tp_head_shards=0",
 		    "--tp_draft_shards=1" },
 		  TEST_REFUSES,
@@ -2185,7 +2249,8 @@ static bool clamp_cases(void)
 		  { NULL, NULL, NULL },
 		  "bounded by",
 		  0u,
-		  false }
+		  false,
+		  NULL }
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(tests) / sizeof(tests[0]);
@@ -4352,7 +4417,7 @@ static bool session_values_parse(const char *split, bool axes_off,
 			speculative,
 			draft_positions,
 			draft_block,
-			step_rows,
+			step_rows[0],
 			wide_rows,
 			batch_rows[0],
 			batch_step_us[0],
@@ -4504,36 +4569,163 @@ static bool folder_identity_cases(void)
 }
 
 /* TP4_FITQ's session folder under a knob: one that changes the prefill's bits takes another (a start with it finds no
- * session saved without it and reads the prompt again), today's value given by hand keeps the default's. */
+ * session saved without it and reads the prompt again), today's value given by hand keeps the default's. The words that
+ * take the lane stream or the shared operand rows away read prompts in FP16, so theirs is --fitq_prefill_form=0's. */
 static bool folder_knob_cases(void)
 {
 	static const struct {
 		const char *word;
-		bool same;
+		bool fp16; /* --fitq_prefill_form=0's folder, else the default's */
 	} knobs[] = {
-		{ "--fitq_prefill_form=0", false }, /* v0.0.16's folder */
-		{ "--fitq_prefill_form=1", true },
+		{ "--fitq_prefill_form=0", true }, /* v0.0.16's folder */
+		{ "--fitq_prefill_form=1", false },
+		{ "--fitq_decode_k_order=0", true },
+		{ "--fitq_decode_k_order=1", true },
+		{ "--fitq_decode_k_order=2", true },
+		{ "--fitq_decode_k_order=3", false },
+		{ "--fitq_shared_operand_rows=0", true },
+		{ "--fitq_shared_operand_rows=1", false },
+		{ "--fitq_shared_operand_rows=2", false },
 		/* where a card keeps the scales is no part of its bits */
-		{ "--fitq_layer_input_scales=0", true },
-		{ "--fitq_layer_input_scales=1", true },
+		{ "--fitq_layer_input_scales=0", false },
+		{ "--fitq_layer_input_scales=1", false },
 	};
-	uint64_t plain = 0;
+	uint64_t plain = 0, fp16 = 0;
 	bool passed =
-		folder_identity_parse("tp4_fitq", false, NULL, 1u, &plain);
+		folder_identity_parse("tp4_fitq", false, NULL, 1u, &plain) &&
+		folder_identity_parse("tp4_fitq", false, knobs[0].word, 1u,
+				      &fp16) &&
+		plain != fp16;
 	for (size_t index = 0; index < sizeof(knobs) / sizeof(knobs[0]);
 	     index++) {
 		uint64_t given = 0;
 		const bool good = folder_identity_parse("tp4_fitq", false,
 							knobs[index].word, 1u,
 							&given) &&
-				  (given == plain) == knobs[index].same;
+				  given == (knobs[index].fp16 ? fp16 : plain);
 		axis_cases_run++;
 		if (!good)
 			(void)fprintf(
 				stderr,
 				"failed folder identity: tp4_fitq serve %s: %016" PRIx64
-				", without it %016" PRIx64 "\n",
-				knobs[index].word, given, plain);
+				", without it %016" PRIx64
+				", with FP16 prompts %016" PRIx64 "\n",
+				knobs[index].word, given, plain, fp16);
+		passed = good && passed;
+	}
+	return passed;
+}
+
+/* TP4_FITQ's prefill operands as a command resolves them: INT8 where the decode takes the lane stream and shared
+ * operand rows, FP16 under a word that takes either away; an explicit --fitq_prefill_form=1 beside such a word is
+ * refused at the start with the word it needs. */
+#define TEST_FORM_WORDS 2u
+struct prefill_form_case {
+	const char *word[TEST_FORM_WORDS]; /* NULL: none */
+	uint32_t form;
+	const char *needs; /* in the refusal; NULL: the command starts */
+};
+
+/* one parse and its start's admission, in a child of its own: 0 as the case says */
+static int prefill_form_child(const struct prefill_form_case *test)
+{
+	char program[] = "anemone", serve[] = "serve",
+	     placement[] = "--placement=tp4_fitq", tables[] = "tables",
+	     weights[] = "weights",
+	     words[TEST_FORM_WORDS][TEST_PLACEMENT_BYTES];
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve, placement };
+	int count = TEST_OPTION_START + 1;
+	for (size_t word = 0; word < TEST_FORM_WORDS; word++)
+		if (test->word[word] != NULL) {
+			(void)snprintf(words[word], sizeof(words[word]), "%s",
+				       test->word[word]);
+			arguments[count++] = words[word];
+		}
+	arguments[count++] = tables;
+	arguments[count++] = weights;
+	struct axis_arguments_record expanded = { 0 };
+	FILE *const diagnostic = tmpfile();
+	if (diagnostic == NULL || !axis_expand(count, arguments, &expanded) ||
+	    !parse_arguments(expanded.count, expanded.values) ||
+	    ds41f_fitq_prefill_form != test->form ||
+	    dup2(fileno(diagnostic), STDERR_FILENO) != STDERR_FILENO)
+		return 1;
+	const bool started = startup_placement_status() == PROGRAM_SUCCEEDED;
+	(void)fflush(stderr);
+	char text[TEST_LOG_CAPACITY] = "";
+	const bool read = fseek(diagnostic, 0L, SEEK_SET) == 0 &&
+			  fread(text, 1u, sizeof(text) - 1u, diagnostic) != 0;
+	if (test->needs == NULL)
+		return started ? 0 : 1;
+	return !started && read &&
+			       strstr(text, "--fitq_prefill_form=1") != NULL &&
+			       strstr(text, test->needs) != NULL ?
+		       0 :
+		       1;
+}
+
+static bool prefill_form_cases(void)
+{
+	static const char given[] = "--fitq_prefill_form=1";
+	static const struct prefill_form_case cases[] = {
+		{ { NULL, NULL }, EXL3_TC_FORM_I8X2, NULL },
+		{ { "--fitq_shared_operand_rows=1", NULL },
+		  EXL3_TC_FORM_I8X2,
+		  NULL },
+		{ { "--fitq_shared_operand_rows=0", NULL },
+		  EXL3_TC_FORM_F16,
+		  NULL },
+		{ { "--fitq_decode_k_order=2", NULL }, EXL3_TC_FORM_F16, NULL },
+		/* these take lane tiles by themselves */
+		{ { "--exl3_tc_form=0", NULL }, EXL3_TC_FORM_F16, NULL },
+		{ { "--exl3_tc_form=2", NULL }, EXL3_TC_FORM_F16, NULL },
+		{ { "--tp_wire_bf16=0", NULL }, EXL3_TC_FORM_F16, NULL },
+		{ { "--exl3_tc_moe=0", NULL }, EXL3_TC_FORM_F16, NULL },
+		{ { given, "--fitq_shared_operand_rows=1" },
+		  EXL3_TC_FORM_I8X2,
+		  NULL },
+		{ { given, "--fitq_shared_operand_rows=0" },
+		  EXL3_TC_FORM_I8X2,
+		  "--fitq_shared_operand_rows=1 or 2" },
+		{ { given, "--fitq_decode_k_order=0" },
+		  EXL3_TC_FORM_I8X2,
+		  "--fitq_decode_k_order=3" },
+		{ { given, "--fitq_decode_k_order=1" },
+		  EXL3_TC_FORM_I8X2,
+		  "--fitq_decode_k_order=3" },
+		{ { given, "--fitq_decode_k_order=2" },
+		  EXL3_TC_FORM_I8X2,
+		  "--fitq_decode_k_order=3" },
+		{ { given, "--exl3_tc_form=0" },
+		  EXL3_TC_FORM_I8X2,
+		  "--exl3_tc_form=1" },
+		{ { given, "--tp_wire_bf16=0" },
+		  EXL3_TC_FORM_I8X2,
+		  "--tp_wire_bf16=1" },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(prefill_form_child(&cases[index]));
+		int status = 0;
+		const bool good = child > 0 &&
+				  waitpid(child, &status, 0) == child &&
+				  WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		axis_cases_run++;
+		if (!good)
+			(void)fprintf(
+				stderr,
+				"failed prefill form: tp4_fitq serve%s%s%s%s\n",
+				cases[index].word[0] != NULL ? " " : "",
+				cases[index].word[0] != NULL ?
+					cases[index].word[0] :
+					"",
+				cases[index].word[1] != NULL ? " " : "",
+				cases[index].word[1] != NULL ?
+					cases[index].word[1] :
+					"");
 		passed = good && passed;
 	}
 	return passed;
@@ -4614,159 +4806,306 @@ static bool prefix_reuse_cases(void)
 	return passed;
 }
 
-/* --prefill_lead_chunks by split and focus: PP5's focus=ttft gives a serve 3, every other focus and split the raw 1 (a
- * chunk a turn each); a given value wins. Each parse in a child. */
-#define TEST_TTFT_LEAD_CHUNKS 3u
-#define TEST_RAW_LEAD_CHUNKS 1u
-#define TEST_GIVEN_LEAD_CHUNKS 2u
-#define TEST_GIVEN_LEAD_WORD "--prefill_lead_chunks=2"
-#define TEST_LEAD_FOCUSES 5u
-static const char *const lead_focuses[TEST_LEAD_FOCUSES] = {
+/* The knobs that one focus of PP5 gives a serve: --prefill_lead_chunks (ttft) and --decode_lane_hold (decode). Every
+ * other focus and split keeps the raw value, a given one wins, and a split that does not take the knob refuses it. */
+struct focus_knob {
+	const char *focus, *given_word;
+	const uint32_t *value;
+	uint32_t raw, by_focus, given;
+	bool is_every_split; /* else the pipeline splits' */
+};
+#define TEST_FOCUS_KNOBS 2u
+static const struct focus_knob focus_knobs[TEST_FOCUS_KNOBS] = {
+	{ "--focus=ttft", "--prefill_lead_chunks=2", &prefill_lead_chunks, 1u,
+	  3u, 2u, true },
+	{ "--focus=decode", "--decode_lane_hold=50", &ds41f_decode_lane_hold, 0,
+	  100u, 50u, false },
+};
+#define TEST_FOCUSES 5u
+#define TEST_FOCUS_WORDS 3u /* the split, the focus and one more */
+static const char *const test_focuses[TEST_FOCUSES] = {
 	NULL, "--focus=balanced", "--focus=ttft", "--focus=decode",
 	"--focus=prefill"
 };
 
-static bool lead_chunks_parse(const char *split, const char *focus, bool given)
-{
-	char program[] = "anemone", serve[] = "serve",
-	     lead[] = TEST_GIVEN_LEAD_WORD, tables[] = "tables",
-	     weights[] = "weights", placement[TEST_PLACEMENT_BYTES],
-	     focus_word[TEST_PLACEMENT_BYTES];
-	(void)snprintf(placement, sizeof(placement), "--placement=%s", split);
-	(void)snprintf(focus_word, sizeof(focus_word), "%s",
-		       focus == NULL ? "" : focus);
-	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve, placement };
-	int count = TEST_OPTION_START + 1;
-	if (focus != NULL)
-		arguments[count++] = focus_word;
-	if (given)
-		arguments[count++] = lead;
-	arguments[count++] = tables;
-	arguments[count++] = weights;
-	const bool is_ttft = focus != NULL &&
-			     strcmp(focus, "--focus=ttft") == 0;
-	const uint32_t expected = given ? TEST_GIVEN_LEAD_CHUNKS :
-				  is_ttft && strcmp(split, "pp5") == 0 ?
-					  TEST_TTFT_LEAD_CHUNKS :
-					  TEST_RAW_LEAD_CHUNKS;
-	struct axis_arguments_record expanded = { 0 };
-	return axis_expand(count, arguments, &expanded) &&
-	       parse_arguments(expanded.count, expanded.values) &&
-	       prefill_lead_chunks == expected;
-}
-
-static bool lead_chunks_case(const char *split, const char *focus, bool given)
+/* A serve of split with focus and word (NULL: none), in a child: whether it is taken and *value is expected, or, with
+ * is_refused, whether it is refused */
+static bool focus_knob_case(const char *split, const char *focus,
+			    const char *word, const uint32_t *value,
+			    uint32_t expected, bool is_refused)
 {
 	axis_cases_run++;
 	const pid_t child = fork();
-	if (child == 0)
-		_exit(lead_chunks_parse(split, focus, given) ? 0 : 1);
+	if (child == 0) {
+		char program[] = "anemone", serve[] = "serve",
+		     tables[] = "tables", weights[] = "weights",
+		     words[TEST_FOCUS_WORDS][TEST_PLACEMENT_BYTES];
+		(void)snprintf(words[0], sizeof(words[0]), "--placement=%s",
+			       split);
+		char *arguments[TEST_ARGUMENT_CAPACITY] = { program, serve,
+							    words[0] };
+		int count = TEST_OPTION_START + 1;
+		const char *const more[] = { focus, word };
+		for (size_t index = 0; index < sizeof(more) / sizeof(more[0]);
+		     index++)
+			if (more[index] != NULL) {
+				(void)snprintf(words[index + 1],
+					       sizeof(words[0]), "%s",
+					       more[index]);
+				arguments[count++] = words[index + 1];
+			}
+		arguments[count++] = tables;
+		arguments[count++] = weights;
+		struct axis_arguments_record expanded = { 0 };
+		const bool is_taken =
+			axis_expand(count, arguments, &expanded) &&
+			parse_arguments(expanded.count, expanded.values);
+		_exit((is_refused ? !is_taken :
+				    is_taken && *value == expected) ?
+			      0 :
+			      1);
+	}
 	int status = 0;
 	const bool passed = child > 0 && waitpid(child, &status, 0) == child &&
 			    WIFEXITED(status) && WEXITSTATUS(status) == 0;
 	if (!passed)
-		(void)fprintf(stderr,
-			      "failed lead prompt chunks: %s serve %s%s\n",
+		(void)fprintf(stderr, "failed focus knob: %s serve %s %s\n",
 			      split, focus == NULL ? "" : focus,
-			      given ? " " TEST_GIVEN_LEAD_WORD : "");
+			      word == NULL ? "" : word);
 	return passed;
 }
 
-static bool lead_chunks_cases(void)
+/* A start without a decode lane names a given hold, which is then without effect, and is silent without one. */
+#define TEST_IDLE_LINE "decode lane hold: 100 without effect: no lane starts\n"
+static bool lane_idle_case(void)
 {
+	static const uint32_t holds[] = { 0, 100u };
+	static const char *const lines[] = { "", TEST_IDLE_LINE };
+	const uint32_t kept = ds41f_decode_lane_hold;
 	bool passed = true;
-	for (size_t split = 0; split < TEST_SPLITS; split++)
-		for (size_t focus = 0; focus < TEST_LEAD_FOCUSES; focus++) {
-			passed = lead_chunks_case(split_names[split],
-						  lead_focuses[focus], false) &&
-				 passed;
-			passed = lead_chunks_case(split_names[split],
-						  lead_focuses[focus], true) &&
-				 passed;
-		}
+	for (size_t at = 0; at < sizeof(holds) / sizeof(holds[0]); at++) {
+		char text[TEST_PLACEMENT_BYTES] = "";
+		FILE *const out = fmemopen(text, sizeof(text), "w");
+		if (out == NULL)
+			return false;
+		ds41f_decode_lane_hold = holds[at];
+		model_options()->lane_idle(out);
+		passed = fclose(out) == 0 && strcmp(text, lines[at]) == 0 &&
+			 passed;
+	}
+	ds41f_decode_lane_hold = kept;
+	return passed;
+}
+
+static bool focus_knob_cases(void)
+{
+	bool passed = lane_idle_case();
+	for (size_t at = 0;
+	     at < (size_t)TEST_FOCUS_KNOBS * TEST_SPLITS * TEST_FOCUSES; at++) {
+		const struct focus_knob *const knob =
+			&focus_knobs[at / TEST_FOCUSES / TEST_SPLITS];
+		const char *const split =
+			split_names[at / TEST_FOCUSES % TEST_SPLITS];
+		const char *const focus = test_focuses[at % TEST_FOCUSES];
+		const bool is_given_by_focus =
+			focus != NULL && strcmp(focus, knob->focus) == 0 &&
+			strcmp(split, "pp5") == 0;
+		const bool is_taken = knob->is_every_split ||
+				      strncmp(split, "pp5", strlen("pp5")) == 0;
+		passed = focus_knob_case(split, focus, NULL, knob->value,
+					 is_given_by_focus ? knob->by_focus :
+							     knob->raw,
+					 false) &&
+			 passed;
+		passed = focus_knob_case(split, focus, knob->given_word,
+					 knob->value, knob->given, !is_taken) &&
+			 passed;
+	}
+	/* a start without a lane keeps focus=decode, whose hold then has no effect */
+	passed = focus_knob_case("pp5", "--focus=decode", "--decode_lane=0",
+				 &ds41f_decode_lane, 0, false) &&
+		 passed;
+	return passed;
+}
+
+/* Whether the command's line with the split and up to TEST_KNOB_WORDS words behind it is taken. */
+#define TEST_KNOB_WORDS 4u
+static bool words_parse(const char *command, const char *split,
+			const char *const words[TEST_KNOB_WORDS])
+{
+	char program[] = "anemone", tables[] = "tables", weights[] = "weights",
+	     name[TEST_PLACEMENT_BYTES], placement[TEST_PLACEMENT_BYTES],
+	     given[TEST_KNOB_WORDS][TEST_PLACEMENT_BYTES];
+	(void)snprintf(name, sizeof(name), "%s", command);
+	(void)snprintf(placement, sizeof(placement), "--placement=%s", split);
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, name, placement };
+	int count = TEST_OPTION_START + 1;
+	for (size_t word = 0; word < TEST_KNOB_WORDS && words[word] != NULL;
+	     word++) {
+		(void)snprintf(given[word], sizeof(given[word]), "%s",
+			       words[word]);
+		arguments[count++] = given[word];
+	}
+	arguments[count++] = tables;
+	arguments[count++] = weights;
+	struct axis_arguments_record expanded = { 0 };
+	return axis_expand(count, arguments, &expanded) &&
+	       parse_arguments(expanded.count, expanded.values);
+}
+
+/* --head_screen: 1 for PP5's serve beside the draft's heads and embedding by codes, 0 where one of them is not there or
+ * there is no draft on the cards, and on every other split; a given value wins. A capture reads whole logits: 0 there,
+ * 1 refused. Each parse in a child. */
+#define CAPTURE_WORDS                                          \
+	"--capture_golden=golden", "--capture_cases=keys.txt", \
+		"--capture_out=out"
+static bool head_screen_cases(void)
+{
+	static const struct {
+		const char *split, *words[TEST_KNOB_WORDS];
+		uint32_t is_screened;
+		bool is_capture, is_refused;
+	} cases[] = {
+		{ "pp5", { NULL }, 1u, false, false },
+		{ "pp5", { "--head_screen=0" }, 0u, false, false },
+		{ "pp5", { "--draft_quantized_head=0" }, 0u, false, false },
+		{ "pp5", { "--draft_quantized_embedding=0" }, 0u, false, false },
+		{ "pp5", { "--speculative=0" }, 0u, false, false },
+		{ "pp5",
+		  { "--draft_quantized_embedding=0", "--head_screen=1" },
+		  1u,
+		  false,
+		  false },
+		{ "pp5_a4nx", { NULL }, 0u, false, false },
+		{ "tp4_pro", { NULL }, 0u, false, false },
+		{ "pp5", { CAPTURE_WORDS }, 0u, true, false },
+		{ "pp5", { CAPTURE_WORDS, "--head_screen=1" }, 1u, true, true }
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(words_parse(cases[index].is_capture ? "capture" :
+								    "serve",
+					  cases[index].split,
+					  cases[index].words) !=
+						      cases[index].is_refused &&
+					      ds41f_head_screen ==
+						      cases[index].is_screened ?
+				      0 :
+				      1);
+		int status = 0;
+		const bool case_passed =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!case_passed)
+			(void)fprintf(stderr, "failed head screen: %s %s\n",
+				      cases[index].split,
+				      cases[index].words[0] != NULL ?
+					      cases[index].words[0] :
+					      "");
+		passed = case_passed && passed;
+	}
 	return passed;
 }
 
 /* --prefill_shared_chunks: 1 for PP5's serve with the reference CMP order, 0 on every other split, for generate and
  * with a word that needs one prompt a chunk; a given value wins, a given 1 with such a word or the relaxed order is
- * refused. Each parse in a child. */
-#define TEST_SHARED_WORDS 2u
+ * refused. --prefill_mixed_chunks follows it, but --focus=prefill gives 0; a given value wins, a given 1 without shared
+ * chunks is refused. Each parse in a child. */
 struct shared_chunks_case {
-	const char *command, *split, *words[TEST_SHARED_WORDS];
+	const char *command, *split, *words[TEST_KNOB_WORDS];
 	bool is_taken;
-	uint32_t chunks;
+	uint32_t chunks, mixed;
 };
 
 static bool shared_chunks_parse(const struct shared_chunks_case *own)
 {
-	char program[] = "anemone", tables[] = "tables", weights[] = "weights",
-	     command[TEST_PLACEMENT_BYTES], placement[TEST_PLACEMENT_BYTES],
-	     words[TEST_SHARED_WORDS][TEST_PLACEMENT_BYTES];
-	(void)snprintf(command, sizeof(command), "%s", own->command);
-	(void)snprintf(placement, sizeof(placement), "--placement=%s",
-		       own->split);
-	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, command,
-						    placement };
-	int count = TEST_OPTION_START + 1;
-	for (size_t word = 0;
-	     word < TEST_SHARED_WORDS && own->words[word] != NULL; word++) {
-		(void)snprintf(words[word], sizeof(words[word]), "%s",
-			       own->words[word]);
-		arguments[count++] = words[word];
-	}
-	arguments[count++] = tables;
-	arguments[count++] = weights;
-	struct axis_arguments_record expanded = { 0 };
-	const bool is_taken = axis_expand(count, arguments, &expanded) &&
-			      parse_arguments(expanded.count, expanded.values);
+	const bool is_taken = words_parse(own->command, own->split, own->words);
 	return is_taken == own->is_taken &&
-	       (!is_taken || prefill_shared_chunks_applied() == own->chunks);
+	       (!is_taken || (prefill_shared_chunks_applied() == own->chunks &&
+			      prefill_mixed_chunks_applied() == own->mixed));
 }
 
 static bool shared_chunks_cases(void)
 {
 	static const struct shared_chunks_case cases[] = {
-		{ "serve", "pp5", { NULL }, true, 1u },
-		{ "serve", "pp5", { "--session_slots=1" }, true, 1u },
-		{ "serve", "pp5", { "--focus=ttft" }, true, 1u },
-		{ "serve", "pp5", { "--prefill_shared_chunks=0" }, true, 0u },
-		{ "serve", "pp5", { "--numerics=relaxed" }, true, 0u },
-		{ "serve", "pp5", { "--prefill_order=1" }, true, 0u },
-		{ "serve", "pp5", { "--prefill_decode_rows=256" }, true, 0u },
+		{ "serve", "pp5", { NULL }, true, 1u, 1u },
+		{ "serve", "pp5", { "--session_slots=1" }, true, 1u, 1u },
+		{ "serve", "pp5", { "--focus=ttft" }, true, 1u, 1u },
+		{ "serve", "pp5", { "--prefill_shared_chunks=0" }, true, 0u, 0u },
+		{ "serve", "pp5", { "--numerics=relaxed" }, true, 0u, 0u },
+		{ "serve", "pp5", { "--prefill_order=1" }, true, 0u, 0u },
+		{ "serve", "pp5", { "--prefill_decode_rows=256" }, true, 0u, 0u },
 		{ "serve",
 		  "pp5",
 		  { "--prefill_shared_chunks=1", "--prefill_order=1" },
 		  false,
+		  0u,
 		  0u },
 		{ "serve",
 		  "pp5",
 		  { "--prefill_shared_chunks=1", "--prefill_chunk_rows=256" },
 		  false,
+		  0u,
 		  0u },
 		/* the order given itself, or the numerics' own */
 		{ "serve",
 		  "pp5",
 		  { "--prefill_shared_chunks=1", "--cmp_order=relaxed" },
 		  false,
+		  0u,
 		  0u },
 		{ "serve",
 		  "pp5",
 		  { "--prefill_shared_chunks=1", "--numerics=relaxed" },
 		  false,
+		  0u,
 		  0u },
 		{ "serve",
 		  "pp5",
 		  { "--prefill_shared_chunks=1", "--cmp_order=reference" },
 		  true,
+		  1u,
 		  1u },
-		{ "serve", "pp5_a4nx", { NULL }, true, 0u },
-		{ "serve", "tp4_pro", { NULL }, true, 0u },
-		{ "serve", "tp4_exl3", { NULL }, true, 0u },
-		{ "serve", "tp4_fitq", { NULL }, true, 0u },
+		{ "serve", "pp5", { "--prefill_mixed_chunks=0" }, true, 1u, 0u },
+		{ "serve", "pp5", { "--focus=decode" }, true, 1u, 1u },
+		{ "serve", "pp5", { "--focus=prefill" }, true, 1u, 0u },
+		{ "serve",
+		  "pp5",
+		  { "--focus=prefill", "--prefill_mixed_chunks=1" },
+		  true,
+		  1u,
+		  1u },
+		{ "serve",
+		  "pp5",
+		  { "--focus=prefill", "--prefill_shared_chunks=0" },
+		  true,
+		  0u,
+		  0u },
+		{ "serve",
+		  "pp5",
+		  { "--prefill_mixed_chunks=1", "--prefill_shared_chunks=0" },
+		  false,
+		  0u,
+		  0u },
+		{ "serve", "pp5_a4nx", { NULL }, true, 0u, 0u },
+		{ "serve", "tp4_pro", { NULL }, true, 0u, 0u },
+		{ "serve", "tp4_exl3", { NULL }, true, 0u, 0u },
+		{ "serve", "tp4_fitq", { NULL }, true, 0u, 0u },
 		{ "serve",
 		  "tp4_fitq",
 		  { "--prefill_shared_chunks=1" },
 		  false,
+		  0u,
+		  0u },
+		{ "serve",
+		  "tp4_fitq",
+		  { "--prefill_mixed_chunks=1" },
+		  false,
+		  0u,
 		  0u }
 	};
 	bool passed = true;
@@ -4891,6 +5230,87 @@ static bool image_prefix_cases(void)
 			passed = case_passed && passed;
 		}
 	return passed;
+}
+
+/* --expert_scale_bits by split, concurrency and command: 4 from concurrency=multiple on a serve of PP5, else 8; a given
+ * value wins. Each parse in a child. */
+static const struct scale_bits_case {
+	const char *command, *split, *concurrency, *given;
+	uint32_t expected;
+} scale_bits_table[] = {
+	{ "serve", "pp5", "--concurrency=multiple", NULL,
+	  DS41F_EXPERT_SCALE_NIBBLE_BITS },
+	{ "serve", "pp5", "--concurrency=multiple", "--expert_scale_bits=8",
+	  DS41F_EXPERT_SCALE_BYTE_BITS },
+	{ "generate", "pp5", "--concurrency=multiple", NULL,
+	  DS41F_EXPERT_SCALE_BYTE_BITS },
+	{ "generate", "pp5", "--concurrency=multiple", "--expert_scale_bits=4",
+	  DS41F_EXPERT_SCALE_NIBBLE_BITS },
+	{ "serve", "pp5", "--concurrency=balanced", NULL,
+	  DS41F_EXPERT_SCALE_BYTE_BITS },
+	{ "serve", "pp5", "--concurrency=single", NULL,
+	  DS41F_EXPERT_SCALE_BYTE_BITS },
+	{ "serve", "pp5", "--concurrency=single", "--expert_scale_bits=4",
+	  DS41F_EXPERT_SCALE_NIBBLE_BITS },
+	{ "serve", "pp5_a4nx", "--concurrency=multiple", NULL,
+	  DS41F_EXPERT_SCALE_BYTE_BITS },
+	{ "serve", "tp4_fitq", "--concurrency=multiple", NULL,
+	  DS41F_EXPERT_SCALE_BYTE_BITS },
+};
+
+static bool scale_bits_parse(const struct scale_bits_case *item)
+{
+	char program[] = "anemone", messages[] = "messages",
+	     tables[] = "tables", weights[] = "weights",
+	     command[TEST_PLACEMENT_BYTES], placement[TEST_PLACEMENT_BYTES],
+	     concurrency[TEST_PLACEMENT_BYTES], given[TEST_PLACEMENT_BYTES];
+	(void)snprintf(command, sizeof(command), "%s", item->command);
+	(void)snprintf(placement, sizeof(placement), "--placement=%s",
+		       item->split);
+	(void)snprintf(concurrency, sizeof(concurrency), "%s",
+		       item->concurrency);
+	(void)snprintf(given, sizeof(given), "%s",
+		       item->given == NULL ? "" : item->given);
+	char *arguments[TEST_ARGUMENT_CAPACITY] = { program, command, placement,
+						    concurrency };
+	int count = TEST_OPTION_START + 1 + 1;
+	if (item->given != NULL)
+		arguments[count++] = given;
+	if (strcmp(item->command, "generate") == 0)
+		arguments[count++] = messages;
+	arguments[count++] = tables;
+	arguments[count++] = weights;
+	struct axis_arguments_record expanded = { 0 };
+	return axis_expand(count, arguments, &expanded) &&
+	       parse_arguments(expanded.count, expanded.values) &&
+	       ds41f_expert_scale_bits == item->expected;
+}
+
+static bool scale_bits_cases(void)
+{
+	bool all_passed = true;
+	for (size_t index = 0;
+	     index < sizeof(scale_bits_table) / sizeof(scale_bits_table[0]);
+	     index++) {
+		const struct scale_bits_case *const item =
+			&scale_bits_table[index];
+		axis_cases_run++;
+		const pid_t child = fork();
+		if (child == 0)
+			_exit(scale_bits_parse(item) ? 0 : 1);
+		int status = 0;
+		const bool passed =
+			child > 0 && waitpid(child, &status, 0) == child &&
+			WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (!passed)
+			(void)fprintf(stderr,
+				      "failed scale bits: %s %s %s %s\n",
+				      item->command, item->split,
+				      item->concurrency,
+				      item->given == NULL ? "" : item->given);
+		all_passed = passed && all_passed;
+	}
+	return all_passed;
 }
 
 /* A default never turns a working serve into a refusal. PP5's depth default takes any device
@@ -5562,9 +5982,9 @@ static bool batch_oracle_cases(void)
 }
 
 /* The BATCH rerun's axes line names the sessions it holds (cli_axes.c axis_log): after a first run at max, the thin
- * fit's, or with AXIS_BATCH_AUTO_OVER_RUNG one more than its fit ladder rung's (cli_run.c batch_over_rung); after an
- * explicit --session_slots thin steps do not hold (cli_run.c batch_auto_explicit), the count it asks for. Each
- * expected line whole, with its end. */
+ * fit's, or with AXIS_BATCH_AUTO_OVER_RUNG the least taken over its fit ladder's rung (cli_run.c batch_over_rung);
+ * after an explicit --session_slots thin steps do not hold (cli_run.c batch_auto_explicit), the count it asks for.
+ * Each expected line whole, with its end. */
 struct rerun_line_case {
 	const char *placement, *word, *extra, *expected;
 };
@@ -5585,8 +6005,8 @@ static bool rerun_line_cases(void)
 		{ "--placement=tp4_exl3", "batch:4:PID", NULL,
 		  "axes concurrency=balanced: the multiple row's BATCH set, rerun for the thin fit's 4 sessions\n" },
 		{ "--placement=tp4_fitq", "batchfallback:3+:PID", NULL,
-		  "axes concurrency=balanced: the multiple row's BATCH set, rerun for 3 sessions, one more than the "
-		  "first run's fit ladder rung's, with its fallback knobs as given ones (the set alone holds "
+		  "axes concurrency=balanced: the multiple row's BATCH set, rerun for 3 sessions, the least taken "
+		  "over the first run's fit ladder rung, with its fallback knobs as given ones (the set alone holds "
 		  "fewer)\n" },
 	};
 	bool passed = true;
@@ -6637,8 +7057,10 @@ int main(void)
 	passed = reported(folder_identity_cases(), "folder identity cases") &&
 		 passed;
 	passed = reported(folder_knob_cases(), "folder knob cases") && passed;
+	passed = reported(prefill_form_cases(), "prefill form cases") && passed;
 	passed = reported(prefix_reuse_cases(), "prefix reuse cases") && passed;
-	passed = reported(lead_chunks_cases(), "lead prompt chunk cases") &&
+	passed = reported(focus_knob_cases(), "focus knob cases") && passed;
+	passed = reported(scale_bits_cases(), "expert scale bit cases") &&
 		 passed;
 	passed = reported(image_prefix_cases(), "image prefix cases") && passed;
 	for (uint32_t digests = 0; digests < TEST_DIGESTS_CASES; digests++)
@@ -6646,6 +7068,7 @@ int main(void)
 						     (digests >> 1u) != 0),
 				  "state digests case") &&
 			 passed;
+	passed = reported(head_screen_cases(), "head screen cases") && passed;
 	passed = reported(shared_chunks_cases(), "shared chunks cases") &&
 		 passed;
 	passed = one_session_cases(find_choice(choices, count, "code", "exact",

@@ -32,13 +32,12 @@
  *     output byte is that of the launch of 8 rows of its group, so that of a chunk's thin launches, a launch of one row
  *     being the same operations. Grid output_size / O by the groups; block DENSE_THREADS_VALUE; no dynamic shared
  *     memory. Every group reads the weights, so a wide instance reads them with the caches' default hint.
- *   - A staged wide launch (--dense_staged): function KERNEL_DENSE_LINEAR_STEM <type>_staged_<S>, a block
- *     owning S outputs of the rows of group blockIdx.y, never of DENSE_ROW_SCALE or _STEP_ROWS: the group's 8
- *     rows staged once in dynamic shared memory (8 x 16 bytes a chunk: input_size at most
- *     DENSE_STAGED_MOST_INPUTS), then each of the S outputs in turn by all the block's threads, every chain,
- *     exchange and warp sum that of the wide instance's block of that output: the same bytes, the rows read once for
- *     S outputs. Grid output_size / S by the groups; block DENSE_THREADS_VALUE; dynamic shared memory 16
- *     input_size bytes.
+ *   - A staged wide launch of bfloat16 weights (--dense_staged): function KERNEL_DENSE_LINEAR_STEM
+ *     bfloat16_staged_<S>, a block owning S outputs of the rows of group blockIdx.y, never of DENSE_ROW_SCALE or
+ *     _STEP_ROWS: the group's 8 rows staged once in dynamic shared memory (8 x 16 bytes a chunk: input_size at most
+ *     DENSE_STAGED_MOST_INPUTS), every chain, exchange and warp sum that of the wide instance's block of that output:
+ *     the same bytes, the rows read once for S outputs. Grid output_size / S by the groups; block
+ *     DENSE_STAGED_THREADS_VALUE; dynamic shared memory 16 input_size bytes.
  */
 #ifndef DENSE_LINEAR_RECORDS_H
 #define DENSE_LINEAR_RECORDS_H
@@ -94,25 +93,23 @@ enum dense_type_code {
 	DENSE_WIDE_STAMP(float32, DENSE_FLOAT32, 4, 2)   \
 	DENSE_WIDE_STAMP(float32, DENSE_FLOAT32, 1, 2)
 #define DENSE_WIDE_INSTANCES 6u
+#define DENSE_STAGED_THREADS_VALUE \
+	512u /* of a staged block: two sets of DENSE_THREADS_VALUE */
 #define DENSE_STAGED_LEAST_OUTPUTS 8u
 #define DENSE_STAGED_MOST_OUTPUTS 64u
-#define DENSE_STAGED_OUTPUTS \
-	16u /* --dense_staged: the outputs of a staged block */
+#define DENSE_STAGED_WIDTHS 4u /* 8, 16, 32 and 64 outputs a block */
+#define DENSE_STAGED_OUTPUTS 16u /* --original_dense_staged's one width */
 #define DENSE_STAGED_MOST_INPUTS \
 	5120u /* its staged rows: 8 x 5,120 bfloat16 = 80 KiB of shared memory */
 #define DENSE_STAGED_LEAST_ROWS \
 	64u /* dense_linear.c takes it from so many rows (a BATCH step's: not) */
-/* DENSE_STAGED_STAMP(name, type, outputs) for every function of a staged wide launch, by enum
- * dense_type_code: whoever expands it defines DENSE_STAGED_STAMP first and undefines it after. */
-#define DENSE_EVERY_STAGED_INSTANCE                      \
-	DENSE_STAGED_STAMP(bfloat16, DENSE_BFLOAT16, 8)  \
-	DENSE_STAGED_STAMP(float32, DENSE_FLOAT32, 8)    \
-	DENSE_STAGED_STAMP(bfloat16, DENSE_BFLOAT16, 16) \
-	DENSE_STAGED_STAMP(float32, DENSE_FLOAT32, 16)   \
-	DENSE_STAGED_STAMP(bfloat16, DENSE_BFLOAT16, 32) \
-	DENSE_STAGED_STAMP(float32, DENSE_FLOAT32, 32)   \
-	DENSE_STAGED_STAMP(bfloat16, DENSE_BFLOAT16, 64) \
-	DENSE_STAGED_STAMP(float32, DENSE_FLOAT32, 64)
+/* DENSE_STAGED_STAMP(outputs) for every function of a staged wide launch, the narrowest first: whoever expands it
+ * defines DENSE_STAGED_STAMP first and undefines it after. */
+#define DENSE_EVERY_STAGED_INSTANCE \
+	DENSE_STAGED_STAMP(8)       \
+	DENSE_STAGED_STAMP(16)      \
+	DENSE_STAGED_STAMP(32)      \
+	DENSE_STAGED_STAMP(64)
 
 struct dense_linear_arguments {
 	uint64_t weights_offset;

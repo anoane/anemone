@@ -48,13 +48,11 @@ struct dense_linear_kernels {
      * same bits (dense_linear_records.h: an output's bytes are its row group's whatever the block holds) */
 	uint32_t skinny_products[DENSE_TYPE_COUNT][DENSE_SKINNY_REGIMES];
 	uint32_t skinny_block_outputs[DENSE_TYPE_COUNT][DENSE_SKINNY_REGIMES];
-	/* --dense_staged: each type's staged wide form (dense_linear_records.h), or BACKEND_NO_KERNEL: a wide
-     * product of bfloat16 weights (the float32 form is stamped for the card test), of DENSE_STAGED_LEAST_ROWS
-     * rows or more without DENSE_ROW_SCALE, of at most
-     * DENSE_STAGED_MOST_INPUTS inputs and outputs in whole blocks of staged_block_outputs takes it
-     * before the skinny and wide forms (the same bits) */
-	uint32_t staged_products[DENSE_TYPE_COUNT];
-	uint32_t staged_block_outputs;
+	/* --dense_staged: the staged wide forms of bfloat16 weights (dense_linear_records.h), 8 << index outputs
+	 * a block, or BACKEND_NO_KERNEL. A wide product of such weights of DENSE_STAGED_LEAST_ROWS rows or more without
+	 * DENSE_ROW_SCALE and of at most DENSE_STAGED_MOST_INPUTS inputs takes, before the skinny and wide forms, the
+	 * widest whose blocks its outputs fill (the same bits). */
+	uint32_t staged_products[DENSE_STAGED_WIDTHS];
 };
 /* Each prepare takes its kernels from module, the name of a model's instance of kernel_dense_linear.cuh. */
 MUST_CHECK result_status dense_linear_kernels_prepare(
@@ -67,8 +65,8 @@ MUST_CHECK result_status dense_linear_wide_kernels_prepare(
 /* Behind dense_linear_wide_kernels_prepare on class 80: a weight type's skinny form above
  * DENSE_SKINNY_MANY_ROWS rows at another stamped wide form's outputs a block (the same bits); 0 changes
  * nothing. Fails as kernels_prepare does, and refuses outputs no wide form of the type has. */
-/* Behind dense_linear_wide_kernels_prepare: with staged 8, 16, 32 or 64 each type's staged
- * wide form; 0 changes nothing. Fails as kernels_prepare does. */
+/* Behind dense_linear_wide_kernels_prepare: the staged wide forms of 8 to `staged` (8, 16, 32 or 64) outputs a block;
+ * 0 changes nothing. Fails as kernels_prepare does. */
 MUST_CHECK result_status dense_linear_staged_kernels_prepare(
 	const struct backend_operations *backend, struct device_card *card,
 	const char *module, uint32_t staged,

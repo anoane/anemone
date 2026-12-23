@@ -1,6 +1,221 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.18-beta
+
+Anemone v0.0.18-beta reads prompts faster, lets a short prompt or a picture pass a long one on PP5, answers a single
+user faster on TP4_FITQ with `--concurrency=single`, and holds more sessions: at contexts of 512K and less on PP5's
+default start, and at 1M on PP5 with `--concurrency=multiple` and on TP4_FITQ's elastic pool with
+`--concurrency=single`. It also fixes faults of v0.0.17-beta that could stop a TP server, keep a session busy long after
+its answer had ended, or make a saved conversation be read again from its start. Checkpoint 1214 is served on PP5 and
+TP4_FITQ as before; maps and packs are unchanged and need no new download.
+### Fixed in v0.0.18-beta
+- **A saved session could be removed while a request waited for it.** Saving the old session of a slot could remove the
+  very file that a waiting request was about to load; its prompt was then read again from the start. No answer was
+  wrong. It needs 64 saved sessions, or a folder at `--session_directory_mib`. v0.0.17-beta has this fault.
+- **TP splits with `--tp_images=1 --session_pool=elastic` could stop answering.** While a request's images were encoded
+  on a slot that had held a long session (from about 80,000 tokens), another request could find the pool out of memory,
+  and the server then answered no more requests. v0.0.17-beta has this fault.
+- **TP splits with `--session_pool=elastic`, a card that stops answering.** A session that gave its room back could wait
+  for that card without a limit, and every request with it. That wait now ends after 10 seconds and the requests fail.
+  v0.0.17-beta has this fault.
+- **Session folders.** On NFS, SMB, 9P and Ceph a large session's save is sent as it is written, so it is no longer
+  given up at `--session_file_limit_seconds` only because the folder sends everything at the close (a FUSE folder still
+  can: see the limits). The folder is brought back to its bound before a save's file is written too, not only after it.
+  A folder that stops answering no longer holds every stream for up to 0.2 s, and one hung save at the server's end no
+  longer loses the others: the end gives up after about 33 s without progress (at the default
+  `--session_file_limit_seconds=10`) and says how many sessions were not saved; a slow folder that still moves takes as
+  long as its files need.
+- **`--prefill_first=1` on PP5.** With `--prefill_mixed_chunks=1` (the default but with `--focus=prefill`) a prompt with
+  16 tokens or fewer left to read no longer waits until every chunk of a long prompt is read; with 0 it still can.
+- **`--head_screen=1`, off by default and PP5's alone in v0.0.17-beta.** With made-up weights it could give a wrong
+  token. No case with real weights is known: 0 of 14,400 rows differed. Its bound is now derived for each class of card,
+  and a card of another class is refused by name.
+- **Images.** Closing the connection of a request with many images frees the image worker. Large images no longer stop
+  every stream while they are identified. One request may hold at most 1,073,741,824 pixels in all (status 400,
+  `image_pixels_limit`).
+- **Smaller faults.** TP4_FITQ with `--wide_rows=0` and `--rows=2` to `7` no longer writes past the shared index scans'
+  buffer. With `--pipeline_retire=mark` a card's worker no longer sleeps on a step that is ready. A request that fails
+  alone no longer tells its client that the server answers no more requests.
+- **A cancelled answer could keep its session beside a long prompt.** On TP4_FITQ's default start, and wherever
+  `--prefill_first=1` runs without a decode lane (`--decode_lane=0`), an answer whose client had gone or that had met a
+  stop string kept its session until the other sessions' prompts were read. A prompt that was cancelled waited in the
+  same way. Both now end once their step in flight is done. v0.0.17-beta has this fault.
+### Faster in v0.0.18-beta
+Figures of v0.0.17-beta's release executable in brackets; "instead of" compares the same build without the one change.
+- **Cold prompts on PP5**: a cold 50,000-token prompt is read at 5,638 tok/s (5,310), one of 1,046,528 tokens has its
+  first token after 221.7 (232.4) s.
+- **Cold prompts on TP4_FITQ**: a cold 50,000-token prompt is read at 4,943 tok/s (4,674) with the K3 map and at 4,926
+  tok/s (4,667) with the hybrid map, one session of 1M (`--concurrency=single`).
+- **What makes cold prompts faster, with the same bits.** PP5's CMP cards: the attention computes a row's scores in one
+  block (`--core_row_blocks=1`), ordered expert tiles from 256 rows (`--expert_tile_rows=256`, 512 before and on the TP
+  splits), and the products of the routers and of the index compressor take 64 outputs a block (`--dense_staged=64`, 16
+  before). A prompt of 2,093 tokens alone has its first token after 0.67 s (0.75 s). TP4_FITQ: the kernels of a chunk's
+  exchanges go ahead of the launches beside them (`--tp_exchange_priority=1`).
+- **Short prompts and pictures beside a long prompt on PP5** (`--prefill_mixed_chunks=1`, the default of `serve` but
+  with `--focus=prefill`; `--image_queue=1`): a short prompt's chunk is filled with the long prompt's next rows, and
+  images have a queue of their own on the encoder's card. Three seconds behind a prompt of 53,864 tokens, a prompt of
+  869 tokens has its first token after 1.33 s instead of 2.50 s (1.46 s instead of 2.80 s with a stream decoding beside
+  both), and a picture of 1,006 tokens after 2.1 s instead of 14.0 s; the long prompt's own comes after 10.30 s instead
+  of 10.26 s. In six conversations a request takes 2.63 s on average, first token to last, instead of 2.77 s
+  (v0.0.17-beta 2.81 s), and each stream decodes at 61.4 tok/s (60.8). The answers are the same.
+- **One user on TP4_FITQ** (`--rows=8,6`): a round of five drafts runs a program of six rows, not of eight, with the
+  same bits. One stream at 1M with `--session_slots=1`, structured / code / prose: 422.6 / 360.0 / 220.2 tok/s on the K3
+  map instead of 406.5 / 346.8 / 212.2, and 405.2 / 345.4 / 196.6 on the hybrid map instead of 389.1 / 331.9 / 189.1. It
+  applies to starts that step one session at a time (`--concurrency=single`, `--session_slots=1`); the default start at
+  1M, two sessions, gains nothing from it.
+- **Answers on PP5** (`--head_screen=1`): the target's token comes from a small copy of the output head and the exact
+  rows of the few tokens that can win; the tokens are the same. One stream at 1M: 150.6 tok/s at T=0 instead of 147.6
+  and 144.7 at T=1 instead of 142.0; six at once 389.8 instead of 381.8 and 378.2 instead of 369.4. A step that holds a
+  request with top_p below 1 or with top_k takes the whole head as before and gains nothing; answers held to
+  `json_object` alone gain nothing either. The copy takes 84 MiB on the RTX PRO 6000; a start whose sessions fit only
+  without it runs without it and says so. At a temperature the drafts are drawn a little sharper
+  (`--draft_race_percent=120`), which accepts 1 % more of them.
+- **`top_p` below 1 on the TP splits**: the cards agree on the nucleus in one exchange (`--sampler_top_k_single=2`), and
+  the draft no longer searches one (`--tp_draft_top_p=0`). One stream on the K3 map, T=1, top_p 0.95: 268.8 / 262.6 /
+  127.8 tok/s (214.6 / 209.2 / 99.5); the tokens are the same.
+- **Streams beside a cold prompt on PP5 with `--focus=decode`** (`--decode_lane_hold=100` there, 0 elsewhere): a
+  prompt's chunk lets a decode step on its card go first. While a prompt of 53,863 tokens is read, one stream gets 80.3
+  tok/s instead of 56.9 and three get 76.4 each instead of 54.3; over their whole answers 87.5 instead of 78.1 and 82.8
+  each instead of 67.9. The limits below give its price.
+### More sessions in v0.0.18-beta
+- **PP5 at `--session_slots=max`** puts the image encoder on the card with which the most sessions fit
+  (`--image_encoder_by_fit=1`), and the room a session keeps for the rows of its images shrinks where that lets more
+  sessions fit (`--image_session_rows`; a prompt with more images than fit there then waits for new ones more often): 12
+  sessions of 512K (11), 23 of 256K (17), 40 of 128K (25) and 54 of 64K (32); 1M stays at 6.
+- **PP5 with `--concurrency=multiple`** keeps the experts' scale codes in 4 bits (`--expert_scale_bits=4`, same bits in
+  the answers): 8 sessions of 1M (6), 16 of 512K, 30 of 256K, 50 of 128K and 68 of 64K at `--session_slots=max`.
+- **TP4_FITQ** keeps no scratch any more for experts that no layer runs, so more sessions fit; counts by the start's
+  fit, v0.0.17-beta's in brackets. Default start: 1M keeps 2 sessions, 8 with `--session_pool=elastic`; elastic 512K
+  holds 17 (13) on the K3 map and 15 (12) on the hybrid map; static 512K on the hybrid map 4 (3); static 32K on the K3
+  map 12 (8). With `--concurrency=single`: elastic 1M 17 (15) and 16 (14), static 256K on the K3 map 3 (2), static 512K
+  on the hybrid map 3 (2). With `--concurrency=multiple`: static 512K 4 (2) on both maps. Of 3,744 starts with
+  `--session_slots=max` compared, three come up with fewer sessions than before, or with as many and narrower prompt
+  chunks (see `--exl3_expert_rotation=0` in the limits).
+### Saved sessions of v0.0.17-beta
+- **PP5** goes on from v0.0.17-beta's folder; sessions with text alone load.
+- **Sessions that hold images** are read once more on every split: images are now identified by another digest.
+- **TP4_FITQ**: most starts go on from v0.0.17-beta's folder. Some save in another one and read a saved prompt again
+  once: by default 32K on the K3 map, 768K on the hybrid map's static pool and 1M on its elastic one, and contexts of
+  24K to 33K; also starts with `--focus=decode`, with `--concurrency=multiple` on the static pool at 512K on both maps
+  and at 256K on the hybrid map, and several with a given `--session_slots`. USAGE.md (`--session_directory`) lists them
+  with the options that keep the old folder.
+- **TP4_FITQ with `--fitq_decode_k_order` below 3, `--fitq_shared_operand_rows=0` or `--exl3_tc_form` other than 1**
+  takes another folder than v0.0.17-beta, which kept such sessions beside the default's although they were computed with
+  other arithmetic. An explicit `--fitq_prefill_form=1` beside such an option is now refused by name.
+- A folder that no start uses any more is not removed. Delete it by hand.
+### New in v0.0.18-beta
+- `--rows=R,R` (generate and serve): a second, narrower program beside the widest one.
+- `--tp_index_share=2` (off by default): BATCH steps share their index scans too, the same bits by host tests; not
+  measured on a card.
+- `DIAG_SAMPLER_NUCLEUS=1` counts which exchange found each nucleus.
+### Measured on checkpoint 1214
+On the reference machine on 23 December 2026, on the release executable, original weights on PP5 and the published maps
+on TP4_FITQ, through the same client and prompts as v0.0.17-beta's measurements, T=0, thinking off; v0.0.17-beta's
+release executable in brackets. The README has every column and the exact settings.
+
+| Original PP5 on 1214 | v0.0.18-beta (v0.0.17-beta) |
+| --- | ---: |
+| One stream at 1M, structured / code / prose (tok/s) | 252.3 / 175.9 / 144.8 (248.3 / 173.3 / 140.9) |
+| Six streams at 1M, all: structured / code / prose (tok/s) | 945.0 / 563.7 / 486.3 (890.8 / 549.1 / 457.5) |
+| Fraser at 1M, one stream; six streams, all (tok/s) | 201.0 (195.5); 548.0 (540.9) |
+| Cold 50K prompt: first token (s) | 8.87 (9.42) |
+| Most 64K sessions (54, v0.0.17-beta 32), all: structured / code / prose (tok/s) | 955.2 / 605.1 / 480.9 (897.4 / 585.8 / 452.5) |
+| 1M prompt (1,046,528 tokens): first token (s); then decode (tok/s) | 221.7 (232.4); 108.9 (105.5) |
+| Four 1M prompts at once: prefill together; then one stream's decode, mean of the four (tok/s) | 4,728; 75.7 (4,505; 75.2 in v0.0.17-beta's release check, 22 December) |
+| Fraser at 512K, 10 nonces: decode, median (tok/s) | 204.2 (202.1) |
+| One decoder beside a cold 54K prompt; the prompt (tok/s) | 61.8; 5,003 (65.0; 4,695) |
+
+| TP4_FITQ on 1214 | Hybrid map | K3 map |
+| --- | ---: | ---: |
+| One user at 1M (`--concurrency=single`: `--rows=8,6`), structured / code / prose (tok/s) | 398.9 / 345.3 / 196.5 (384.5 / 332.8 / 189.4) | 415.7 / 359.3 / 219.6 (405.6 / 345.4 / 211.5) |
+| One user at 1M (`--concurrency=single`: `--rows=8,6`), Fraser (tok/s) | 293.1 (278.8) | 302.2 (283.3) |
+| Cold 50K prompt (`--concurrency=single`): first token (s) | 10.16 (10.72) | 10.12 (10.70) |
+| Default start, BATCH from eight rows: most 1M sessions (hybrid 2; K3 2), all: structured / code / prose (tok/s) | 508.8 / 395.0 / 280.9 (515.6 / 400.6 / 282.4) | 530.7 / 415.2 / 290.2 (532.3 / 414.1 / 290.9) |
+| Default start: most 64K sessions (hybrid 8; K3 8), all: structured / code / prose (tok/s) | 1,047.2 / 836.4 / 568.2 (1,055.5 / 842.3 / 572.9) | 1,086.4 / 869.4 / 676.6 (1,086.0 / 869.3 / 679.1) |
+| The same 64K sessions, all: Fraser (tok/s) | 466.8 (470.2) | 485.2 (484.8) |
+### Limits of v0.0.18-beta
+- **`--focus=decode` on PP5 reads a cold prompt more slowly beside streams.** With `--decode_lane_hold=100` a prompt of
+  53,863 tokens beside one stream has its first token after 11.45 s instead of 10.57 s, and beside three after 13.75 s
+  instead of 12.30 s; prompt and answers together are done sooner (14.90 s instead of 16.68 s, 15.77 s instead of 16.86
+  s; one run each). `--decode_lane_hold=0` turns it off.
+- **A long prompt read beside short ones on PP5 can end 1 to 4 % later** with `--prefill_mixed_chunks=1` (11.35 s
+  instead of 10.89 s beside a conversation). `--prefill_mixed_chunks=0` or `--focus=prefill` avoids it.
+- **Streams beside other prompts on PP5.** With a prompt of 32,398 tokens among six conversations each stream decoded at
+  58.8 tok/s where v0.0.17-beta gave 64.5, with `--prefill_mixed_chunks=0` too (60.2; two runs each, and part of the gap
+  is how the answers happened to overlap); the requests themselves take 3.34 s on average (v0.0.17-beta 3.61 s; 3.52 s
+  with `--prefill_mixed_chunks=0`). `--focus=decode` keeps the streams faster.
+- **PP5 with `--concurrency=multiple`**: 4-bit scale codes cost one stream a little, 105.1 tok/s instead of 105.8 behind
+  a prompt of 99,175 tokens, and a cold prompt of that length 16.07 s instead of 15.96 s. `--expert_scale_bits=8` gives
+  six sessions of 1M and the old speed.
+- **TP4_FITQ starts that now step one session at a time, where v0.0.17-beta's stepped together.** By default on the
+  static pool: 32K and 33K on the K3 map, 30K and 31K on both maps, 24K and 28K on the hybrid map (10 to 12 sessions, 8
+  before), and 768K on the hybrid map (2 sessions, as before). With `--focus=decode` on the elastic pool: 512K on both
+  maps (9 sessions on the K3 map, 13 on the hybrid map, 8 before) and 768K on the K3 map (12, 8 before). Several users
+  at once then decode more slowly. `--concurrency=multiple`, on the static pool with `--wide_rows=2048`, gives the old
+  start back.
+- **TP4_FITQ starts that read a cold prompt more slowly than v0.0.17-beta's:** `--focus=decode` at 1M on the hybrid
+  map's elastic pool (10 sessions with prompt chunks of 512 rows, 6 with 1,024 before; `--concurrency=single` holds 7
+  with 1,024), `--focus=decode` at 768K on the static pool of both maps (2 sessions with chunks of 1,024 rows, 1 with
+  2,048 before; `--concurrency=single` keeps that one), and eight starts with a given session count whose chunks are now
+  1,024 rows, not 2,048 (`--wide_rows=2048` keeps them; USAGE.md names them).
+- **TP4_FITQ with `--exl3_expert_rotation=0`.** On the elastic pool a start may print the larger session count of its
+  fit ladder and then serve BATCH's 8, at some contexts fewer than v0.0.17-beta: 8 of 512K on the hybrid map, 16 before.
+  `--concurrency=single` holds more there (17). On cards with other free memory than the reference machine's,
+  `--focus=decode` alone can meet this at 1M. On the static pool, 768K with `--focus=decode` on the hybrid map reads
+  prompts in chunks of 512 rows, 1,024 before (`--wide_rows=1024 --tp_draft_layers=0` keeps them).
+- **A card that has stopped answering can still hold the server's end**, on every split and in v0.0.17-beta too:
+  requests fail within the step's limit, but closing that card waits without one. A second signal ends the process.
+- **Exact details in very long prompts.** Asked for single figures and records hidden in 109K to 887K tokens, neither
+  the original weights nor a TP4_FITQ map finds all of them, and their order changes with the text. See
+  `docs/models/deepseek_v41_flash/SERVING.md`.
+- Large images are still misread at times; no fault of the engine's image path was found (`docs/USAGE.md`).
+- A session folder on FUSE (sshfs, a mounted object store) may still send a whole file at the close: set
+  `--session_file_limit_seconds` above the largest session file's size divided by the link's speed (2.65 GB at 1 Gbit/s
+  take about 21 s; 60 is safe).
+- With `--shared_prefix_tokens` and two sessions, the second computes a shared beginning that nobody loads (up to 0.68 s
+  on its first token), as in v0.0.17-beta.
+- TP4_FITQ and TP4_A4NX at T=0: a prompt that goes on from 64 or more kept tokens may give another text than the same
+  prompt read cold, as in v0.0.17-beta; `--prefix_reuse=0` reads every prompt cold (not with `--session_directory`).
+- TP4_PRO, TP4_EXL3 and TP4_A4NX read a short prompt sent again whole where fewer than 64 of its tokens are kept
+  (`--prefix_reuse_tokens`; not measured on checkpoint 1214).
+- TP4_PRO, TP4_EXL3, TP4_A4NX and PP5_A4NX stay unqualified on 1214.
+- `--safetensors_dir` is read without digests of its own; startup prints the digests of the pack the folder converts to.
+### Release check of v0.0.18-beta
+The release executable (SHA-256 `bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c`, source
+`3654aee2ce9abbfb9fe93a2c725dbe441163d0df`, which prints `Anemone v0.0.18-beta`) was built on the reference machine
+(`make -j32 release` in a clean export of that source, `env -i`, no visible GPU). The commits after that source change
+only documentation.
+- **CPU** (`env -i`, `HOME` an empty folder, no visible GPU): the whole `make check` passed at the release source: 215
+  host programs in each of the release, debug, thread and profile builds, 18 python test programs, the lints, 1,035
+  header compilations, cppcheck and clang-tidy (0 findings), the second model's build and the audit of 143 CUDA modules.
+  The server-profile parser check passed 7 of 7 on the release executable.
+- **GPU, on the release executable:** PP5's logits on golden 54 and, at the defaults and with `--focus=prefill`, on 16
+  long prompts of 1,025 to 53,865 tokens equal to v0.0.17-beta's in every bit; TP4_FITQ: on both FITQ maps every case's
+  logits have the SHA-256 of v0.0.17-beta's executable: golden 54 (54 of 54 on K3, 54 of 54 on the hybrid, 7,969
+  positions a map); long54even (54 of 54 on K3, 54 of 54 on the hybrid, 6,853 positions a map); long54 (54 of 54 on K3,
+  54 of 54 on the hybrid, 6,751 positions a map); long54even with --fitq_prefill_form=0 (54 of 54 on K3, 54 of 54 on the
+  hybrid, 6,853 positions a map); all at 32K of context with 2,048-row chunks and `--rows=8,6`; each of 6 starts held
+  exactly the sessions and rows of the start's fit and answered one user: K3 at 1M on the static pool: 2 sessions at
+  1,024 rows by default, 1 session at 2,048 rows with `--concurrency=single`; K3 at 1M on the elastic pool: 8 sessions
+  at 2,048 rows by default; hybrid at 1M on the static pool: 2 sessions at 1,024 rows by default, 1 session at 2,048
+  rows with `--concurrency=single`; hybrid at 1M on the elastic pool: 8 sessions at 2,048 rows by default (2 on thin
+  steps (`--rows=8,6`) and 4 on BATCH from eight rows); one user with `--concurrency=single` ran thin steps on a program
+  of six rows beside the one of eight (`--rows=8,6`) on both maps, each T=0 text of MIA's three prompts equal to
+  v0.0.17-beta's; the default starts at 1M and 64K ran BATCH from eight rows, as in v0.0.17-beta; PP5's session counts
+  at 1M to 64K; the README's speed tables; PP5's 1M gates on the original weights, against v0.0.17-beta in the same
+  lease (four 1M prompts at once on the release executable alone, without an error). T=0 and seeded T=1 texts equal
+  v0.0.17-beta's, 8 of 8 each (4 of 4 at four streams), and so do the 1M prompt's T=0 text and Fraser's fixed-nonce T=0
+  text.
+- **GPU, on development executables whose changes are all in the release:** prompt chunks that hold a short prompt's and
+  a long prompt's rows (43 of 43 prompts' last rows equal in every bit), the attention core's row form and the ordered
+  expert tiles on the CMP cards, the screened head (its tokens equal on 14,400 rows, six streams and answers held to a
+  schema), the image queue, the exchanges' priority, one exchange for the nucleus, the program of six rows on both
+  TP4_FITQ maps, the session folders and TP4_FITQ's starts with the new session counts. VALIDATION.md names each.
+  TP4_FITQ's longer list of starts ran on a development executable (SHA256
+  `8ff156b315466b212ec9c230d3233d378edbf40b2c7472340f10887277013324`, source `f62c4132`), not on the release executable;
+  VALIDATION.md has each start and why the list stands for the release.
+
 ## v0.0.17-beta
 
 Anemone v0.0.17-beta reads prompts faster, above all several at once, reads large images several times faster, holds

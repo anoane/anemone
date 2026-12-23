@@ -53,6 +53,7 @@ struct snapshot {
 	uint8_t image_identity[SERVER_IMAGE_IDENTITY_BYTES];
 	struct cache_namespace cache_namespace;
 	bool is_set_aside; /* its load failed, its file may be good: this server loads it no more */
+	bool is_needed; /* a waiting request's to load (least_needed) */
 	/* the snapshot of a longer session that goes on from this one's tokens ("" for none), and whether sessions
 	 * that differ behind them do (least_needed) */
 	char continued_by[NAME_CAPACITY];
@@ -79,6 +80,7 @@ struct session_store {
 	/* The folder does not answer: nothing is saved or loaded until a probe comes back (server_sessions_watched) */
 	bool is_out, is_probed;
 	double out_since, probe_at, probe_wait;
+	uint32_t unanswered_saves; /* in a row, for the end's (server_sessions_kept_at_end) */
 };
 
 uint64_t snapshot_head_digest(const struct snapshot_head *head,

@@ -32,9 +32,10 @@
  *     ladder's rung is taken on cards that just hold its rerun, whose most is then its two (rung_case), beside it an
  *     axis set's decode lane dropped where those cards hold the rung without the lane's areas and kept where they
  *     hold them; concurrency=balanced's route at --session_slots=max where only the ladder holds a session, the
- *     rung's or BATCH's (route_cases); and TP4_FITQ's sessions on the elastic pool over the cards' free memory, which
- *     never fall as it grows but once, to BATCH's eight by concurrency=balanced (sweep_cases); and a count tried
- *     after the run's plan is made, which releases that plan (plan_released_case).
+ *     rung's or BATCH's (route_cases); and TP4_FITQ's sessions over the cards' free memory, on the elastic and the
+ *     static pool, which never fall as it grows (sweep_cases); and a count tried after the run's plan is made, which
+ *     releases that plan (plan_released_case). PP5 drops its screened head's default, and only the default, where
+ *     the cards then hold the sessions (spare_case).
  */
 #include <inttypes.h>
 #include <stdlib.h>
@@ -45,6 +46,7 @@
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "engine/storage/io/storage_exl3.h"
 #include "engine/runtime/scheduler/serving_cursor.h"
+#include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
 #include "engine/cli/cli_state.h"
@@ -68,6 +70,9 @@
 #define FIT_CMP_FREE_MIB \
 	64512u /* production's free memory (ds41f_placement_test.c) */
 #define FIT_PRO_FREE_MIB 96608u
+#define FIT_PP5_CARDS 5u
+#define FIT_SPARE_SESSIONS 6u /* PP5's default start */
+#define FIT_TRIAL_PARTS 2u
 #define FIT_OPTION_BYTES 128u
 #define FIT_MOST_KNOBS 8u /* knobs a real-pack run takes beside the serve */
 #define FIT_BATCH_ROUNDED_AREAS \
@@ -111,7 +116,8 @@ static uint64_t fit_reserved_bytes(void)
 				 gpu_splits[execution_placement].fitq_map) ?
 			ds41f_tp_thin_graph_bytes(
 				effective_row_capacity(),
-				options_limits().context_token_limit) :
+				options_limits().context_token_limit,
+				step_rows[1] != 0) :
 			0u,
 		DS41F_TP_STATIC_GRAPH_FLOOR_BYTES, session_pool != 0);
 }
@@ -267,7 +273,8 @@ static bool parts_at(uint32_t sessions, uint32_t *card_of_unit,
 	return made;
 }
 
-/* The split's no-axis serve, parsed and opened as the cli does; its pack is the cli's pack. */
+/* The split's no-axis serve, parsed and opened as the cli does; its pack and its reader are the cli's: a plan reads
+ * a FITQ map's scales to know which layers keep one row of them a card (--fitq_layer_input_scales). */
 static bool serve_open(const char *placement, const char *tables,
 		       const char *pack_path, uint32_t knob_count,
 		       char *const *knobs)
@@ -294,16 +301,15 @@ static bool serve_open(const char *placement, const char *tables,
 	arguments[count++] = words[FIT_TABLES];
 	arguments[count++] = pack_word;
 	static struct axis_arguments_record expanded;
-	struct storage_reader *opened = NULL;
 	served_arguments = &expanded;
 	if (!axis_expand((int)count, arguments, &expanded) ||
 	    !parse_arguments(expanded.count, expanded.values))
 		return false;
 	storage_exl3_read_mode(EXL3_READS_DROPPED);
-	const struct storage_operations_record *const storage = pack_storage();
-	return storage->reader_open(copy_paths, copy_count, &opened) ==
-		       STATUS_OK &&
-	       pack_open_entry(storage, opened, &pack) == STATUS_OK;
+	storage_operations = pack_storage();
+	return storage_operations->reader_open(copy_paths, copy_count,
+					       &reader) == STATUS_OK &&
+	       pack_open_entry(storage_operations, reader, &pack) == STATUS_OK;
 }
 
 static bool fit_report(const char *label, uint32_t split_cards)
@@ -680,65 +686,266 @@ static bool rung_case(const char *placement, const char *const *arena_knobs,
 	return passed;
 }
 
+/* The least budget of the last card with which cards hold limits' sessions, the others roomy, to a MiB. */
+static uint64_t pro_budget_least(const struct session_fit_cards *trial,
+				 const struct program_limits *limits,
+				 uint64_t *budget)
+{
+	uint64_t refused = 0, fits = FIT_ROOMY_BYTES;
+	while (fits - refused > BYTES_PER_MIB) {
+		*budget = refused + (fits - refused) / FIT_TRIAL_PARTS;
+		if (session_fit(trial, limits) == STATUS_OK)
+			fits = *budget;
+		else
+			refused = *budget;
+	}
+	return fits;
+}
+
+/* PP5's serve has the screened head by default, and no count of sessions falls for it: on cards that hold the count
+ * only without its copy, an explicit count, and --session_slots=max for one session more, take the spare word
+ * (cli_fit.c fit_spare_for); where they hold it with the copy, and where the command gives the option, the settings
+ * stay. */
+static bool spare_case(const char *given)
+{
+	const pid_t child = fork();
+	if (child != 0)
+		return child_passed(child);
+	const char *const knobs[] = { given, NULL };
+	bool held = tables_open("--placement=pp5", knobs, FIT_PP5_CARDS, true,
+				DS41F_TEST_MODEL_V41_CHANGE_NONE) &&
+		    ds41f_head_screen == 1u;
+	uint32_t *const homes = held ? calloc(pack_header_of(pack)->unit_count,
+					      sizeof(*homes)) :
+				       NULL;
+	/* the axis layout behind its encoder's card: this pack has no encoder */
+	const char *const card_layout =
+		homes != NULL ? strstr(layout_text, "embedding:") : NULL;
+	if (card_layout == NULL) {
+		(void)printf("SPARE: no PP5 serve with the screened head\n");
+		_exit(1);
+	}
+	uint64_t budgets[BACKEND_MAXIMUM_CARDS] = { 0 };
+	for (uint32_t card = 0; card < card_count; card++)
+		budgets[card] = FIT_ROOMY_BYTES;
+	cards_describe(budgets);
+	uint64_t *const pro_budget = &budgets[card_count - 1u];
+	const struct session_fit_cards trial = {
+		.model = model_registry_program(
+			pack_header_of(pack)->model_name),
+		.pack = pack,
+		.layout_text = card_layout,
+		.budget_bytes_of_card = budgets,
+		.card_count = card_count,
+		.unit_count = pack_header_of(pack)->unit_count,
+		.card_of_unit = homes,
+		.plan_grown = plan_grown
+	};
+	const struct slot_fit fit = { &trial, 0, homes, false };
+	struct program_limits limits = options_limits();
+	limits.session_capacity = FIT_SPARE_SESSIONS;
+	const uint64_t screened = pro_budget_least(&trial, &limits, pro_budget);
+	ds41f_head_screen = 0;
+	const uint64_t spared = pro_budget_least(&trial, &limits, pro_budget);
+	ds41f_head_screen = 1u;
+	(void)printf(
+		"SPARE: %u sessions need %.1f MiB of the PRO with the screened head, %.1f without\n",
+		FIT_SPARE_SESSIONS, FIT_MIB(screened), FIT_MIB(spared));
+	static const char *const word = "--head_screen=0";
+	const char *const expected = given == NULL ? word : NULL;
+	const uint32_t expected_sessions = given == NULL ? FIT_SPARE_SESSIONS :
+							   0u;
+	uint32_t sessions = 0;
+	result_status refusal = STATUS_OK;
+	held = spared + BYTES_PER_MIB < screened;
+	const bool asks_max[] = { false, true };
+	for (size_t ask = 0; ask < sizeof(asks_max) / sizeof(asks_max[0]);
+	     ask++) {
+		session_slots_max = asks_max[ask];
+		*pro_budget = spared;
+		const uint32_t fitted = slots_most(&fit, &limits, &refusal);
+		const char *const taken = fit_spare_for(
+			&fit, fitted, &limits, served_arguments, &sessions);
+		held = held && fitted == FIT_SPARE_SESSIONS - 1u &&
+		       (taken == NULL) == (expected == NULL) &&
+		       (taken == NULL || strcmp(taken, word) == 0) &&
+		       sessions == expected_sessions && ds41f_head_screen == 1u;
+	}
+	/* max with the copy's room: as many sessions either way */
+	*pro_budget = screened;
+	held = held &&
+	       slots_most(&fit, &limits, &refusal) == FIT_SPARE_SESSIONS &&
+	       fit_spare_for(&fit, FIT_SPARE_SESSIONS, &limits,
+			     served_arguments, &sessions) == NULL &&
+	       sessions == 0u;
+	free(homes);
+	(void)fflush(stdout);
+	_exit(held ? 0 : 1);
+}
+
 /* concurrency=balanced at --session_slots=max where thin steps hold no session (cli_fit.c batch_oracle_over_rung):
  * the fit ladder's rung against the BATCH fit oracles (answers in enum oracle_kind's order: wide rows, the set's,
  * the fallback knobs at wide rows, at the set's; -1: none), BATCH's most 8; the route of the most sessions, a tie the
  * rung's (its wider prompt steps: hybrid 512K at --session_slots=2 each, a 50K first token 13.2 s against BATCH's
- * 15.1), BATCH at least 2. First the cells of 1214's maps whose thin steps hold no session, with the rungs and oracles
- * v0.0.16's route printed (fit matrix of rnd/v016 b0d49231, 21 Dec 2026), then the rule's own cases. */
+ * 15.1) but for BATCH at the wide rows, BATCH at least 2. First the cells of 1214's maps whose thin steps hold no
+ * session, with the rungs and oracles v0.0.16's route printed (fit matrix of rnd/v016 b0d49231, 21 Dec 2026), then the
+ * rule's own cases. */
 struct route_case {
 	const char *name;
 	int64_t held[ORACLES];
 	uint32_t rung_sessions;
 	bool most_sessions;
 	uint32_t taken;
+	uint32_t rung_least; /* the elastic pool's, else 0 */
 };
+/* the least sessions of a rung taken over BATCH's 8 on the elastic pool (cli_fit.c rung_least_over_batch) */
+#define ELASTIC_RUNG_LEAST 12u
 
 static bool route_cases(void)
 {
 	static const struct route_case cases[] = {
 		/* static pool, 512K, both maps: the rotation rung 2; BATCH 1 at 2,048 rows, 2 at its own, with its
 		 * fallback knobs 2 and 3: the fallback's 3 */
-		{ "static 512K", { 1, 2, 2, 3 }, 2u, true, ORACLE_FALLBACK },
+		{ "static 512K", { 1, 2, 2, 3 }, 2u, true, ORACLE_FALLBACK, 0u },
 		/* K3, elastic pool, 1M: the rung 5; BATCH 0 and 5, with its fallback knobs 6 and 8: the fallback's 8 */
-		{ "K3 elastic 1M", { 0, 5, 6, 8 }, 5u, true, ORACLE_FALLBACK },
+		{ "K3 elastic 1M",
+		  { 0, 5, 6, 8 },
+		  5u,
+		  true,
+		  ORACLE_FALLBACK,
+		  ELASTIC_RUNG_LEAST },
 		/* hybrid, elastic pool, 1M: the rung 4; BATCH 0 and 4, with its fallback knobs 5 and 8 */
 		{ "hybrid elastic 1M",
 		  { 0, 4, 5, 8 },
 		  4u,
 		  true,
-		  ORACLE_FALLBACK },
+		  ORACLE_FALLBACK,
+		  ELASTIC_RUNG_LEAST },
 		/* K3, elastic pool, 512K (the hybrid's set at 2,048 rows: 3): the rung 11, above BATCH's 8 */
-		{ "elastic 512K", { 4, 8, 8, 8 }, 11u, true, ORACLES },
+		{ "elastic 512K",
+		  { 4, 8, 8, 8 },
+		  ELASTIC_RUNG_LEAST,
+		  true,
+		  ORACLES,
+		  ELASTIC_RUNG_LEAST },
+		/* v0.0.18's fit of the elastic pool at 1M (23 Dec 2026): the rung 11 (K3) and 9 (hybrid) one at a time;
+		 * BATCH's 8 step together and stay, at the wide rows, the rung's too */
+		{ "K3 elastic 1M, the rung 11",
+		  { 3, 8, 8, 8 },
+		  11u,
+		  true,
+		  ORACLE_FALLBACK_WIDE,
+		  ELASTIC_RUNG_LEAST },
+		{ "hybrid elastic 1M, the rung 9",
+		  { 1, 7, 8, 8 },
+		  9u,
+		  true,
+		  ORACLE_FALLBACK_WIDE,
+		  ELASTIC_RUNG_LEAST },
+		{ "a tie with a full BATCH, elastic",
+		  { 1, 7, 7, 8 },
+		  8u,
+		  true,
+		  ORACLE_FALLBACK,
+		  ELASTIC_RUNG_LEAST },
+		{ "BATCH short of its most, elastic",
+		  { 1, 7, 7, 7 },
+		  9u,
+		  true,
+		  ORACLES,
+		  ELASTIC_RUNG_LEAST },
+		/* the static pool: a slot holds a context, the most sessions decide */
+		{ "static, the rung 9", { 1, 7, 8, 8 }, 9u, true, ORACLES, 0u },
 		/* static pool, 1M, both maps: the rung 1, BATCH 1 at most */
-		{ "static 1M", { 0, 1, 1, 1 }, 1u, true, ORACLES },
-		/* the rule: a tie, the rung's; fewer, the rung's; the earlier of equals; BATCH 2 over a rung of 1 */
-		{ "a tie", { 2, 2, 2, 2 }, 2u, true, ORACLES },
-		{ "fewer", { 3, 3, 3, 3 }, 4u, true, ORACLES },
+		{ "static 1M", { 0, 1, 1, 1 }, 1u, true, ORACLES, 0u },
+		/* the rule: a tie, the rung's, or BATCH's at the wide rows with the draft as it is (v0.0.18's hybrid
+		 * map at 512K with --focus=decode); fewer, the rung's; the earlier of equals; BATCH 2 over a rung
+		 * of 1 */
+		{ "a tie", { 1, 2, 2, 2 }, 2u, true, ORACLES, 0u },
+		{ "a tie at the wide rows",
+		  { 2, 2, -1, -1 },
+		  2u,
+		  true,
+		  ORACLE_WIDE,
+		  0u },
+		{ "a tie at the wide rows, BATCH short of its most",
+		  { 7, 7, 7, 7 },
+		  9u,
+		  true,
+		  ORACLES,
+		  ELASTIC_RUNG_LEAST },
+		{ "a tie, a split without batch_most_sessions",
+		  { 2, 2, 2, 2 },
+		  2u,
+		  false,
+		  ORACLES,
+		  0u },
+		{ "fewer", { 3, 3, 3, 3 }, 4u, true, ORACLES, 0u },
 		{ "the earlier of equals",
 		  { 4, 5, 6, 6 },
 		  5u,
 		  true,
-		  ORACLE_FALLBACK_WIDE },
+		  ORACLE_FALLBACK_WIDE,
+		  0u },
 		{ "BATCH 2 over 1",
 		  { 0, 0, 2, 2 },
 		  1u,
 		  true,
-		  ORACLE_FALLBACK_WIDE },
+		  ORACLE_FALLBACK_WIDE,
+		  0u },
 		/* no oracle answered: the rung's */
-		{ "no answers", { -1, -1, -1, -1 }, 2u, true, ORACLES },
+		{ "no answers", { -1, -1, -1, -1 }, 2u, true, ORACLES, 0u },
 		/* a split without batch_most_sessions: the first that holds more than the rung */
-		{ "first holds", { 3, 3, 4, 4 }, 2u, false, ORACLE_WIDE },
+		{ "first holds", { 3, 3, 4, 4 }, 2u, false, ORACLE_WIDE, 0u },
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
 	     index++) {
 		const uint32_t taken = batch_oracle_over_rung(
 			cases[index].held, cases[index].rung_sessions,
-			FIT_MOST_SESSIONS, cases[index].most_sessions);
+			FIT_MOST_SESSIONS, cases[index].rung_least,
+			cases[index].most_sessions);
 		if (taken != cases[index].taken) {
 			(void)printf("ROUTE %s: oracle %" PRIu32
 				     ", not %" PRIu32 "\n",
+				     cases[index].name, taken,
+				     cases[index].taken);
+			passed = false;
+		}
+	}
+	return passed;
+}
+
+/* The oracle of a BATCH rerun over thin steps that hold sessions (cli_fit.c batch_oracle_most): the most sessions,
+ * among equals the wide rows', but the set of a full BATCH before its fallback knobs. The cells are 1214's by the host
+ * fit (23 Dec 2026). */
+struct most_case {
+	const char *name;
+	int64_t held[ORACLES];
+	uint32_t floor, taken;
+};
+
+static bool most_cases(void)
+{
+	static const struct most_case cases[] = {
+		/* both maps, 768K: BATCH 2 at 2,048 rows with the fallback knobs, as v0.0.17 had it */
+		{ "768K, a tie", { 1, 2, 2, 2 }, 2u, ORACLE_FALLBACK_WIDE },
+		/* both maps, 128K: BATCH's 8 with the draft on every card, as v0.0.17 had it */
+		{ "128K, a full tie", { 5, 8, 8, 8 }, 4u, ORACLE_SET },
+		{ "256K, the most", { 3, 5, 5, 7 }, 2u, ORACLE_FALLBACK },
+		{ "the wide rows", { 2, 2, 2, 2 }, 2u, ORACLE_WIDE },
+		{ "none", { 0, 1, 1, 1 }, 2u, ORACLES },
+		{ "no answers", { -1, -1, -1, -1 }, 2u, ORACLE_SET },
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		const uint32_t taken = batch_oracle_most(cases[index].held,
+							 cases[index].floor,
+							 FIT_MOST_SESSIONS);
+		if (taken != cases[index].taken) {
+			(void)printf("MOST %s: oracle %" PRIu32 ", not %" PRIu32
+				     "\n",
 				     cases[index].name, taken,
 				     cases[index].taken);
 			passed = false;
@@ -753,40 +960,59 @@ static bool route_cases(void)
  * with less memory held none and served the rung's. */
 struct thin_case {
 	const char *name;
-	uint32_t thin;
-	bool batch_next;
-	int64_t batch_sessions;
+	uint32_t thin, batch_kind; /* ORACLES: no BATCH next */
 	bool is_weighed;
+	int64_t batch_sessions;
 	uint32_t to_beat;
+	uint32_t rung_least; /* the elastic pool's, else 0 */
 };
 
 static bool thin_cases(void)
 {
 	static const struct thin_case cases[] = {
 		/* K3, 512K, concurrency=single, 100 MiB more: thin steps 1, the rung 2 */
-		{ "single 512K", 1u, false, 0, true, 1u },
+		{ "single 512K", 1u, ORACLES, true, 0, 1u, 0u },
 		/* no BATCH next, whatever thin steps hold: more than theirs */
-		{ "no BATCH", 5u, false, 0, true, 5u },
+		{ "no BATCH", 5u, ORACLES, true, 0, 5u, 0u },
 		/* K3, 256K, concurrency=single: thin steps 1, the rung 5: below the split's context one session at
 		 * full speed stays */
-		{ "single 256K", 1u, false, 0, false, UINT32_MAX },
+		{ "single 256K", 1u, ORACLES, false, 0, UINT32_MAX, 0u },
 		/* K3, elastic pool, 512K, 550 MiB more: thin steps 1, BATCH 8, the rung 14 */
-		{ "elastic 512K", 1u, true, 8, true, 8u },
-		{ "elastic 512K, two", 2u, true, 8, true, 8u },
+		{ "elastic 512K", 1u, ORACLE_SET, true, 8,
+		  ELASTIC_RUNG_LEAST - 1u, ELASTIC_RUNG_LEAST },
+		/* v0.0.18's fit there (23 Dec 2026): thin steps 4 (K3) and 2 (hybrid), BATCH 8, the rung 17 and 15 */
+		{ "K3 elastic 512K, four", 4u, ORACLE_SET, true, 8,
+		  ELASTIC_RUNG_LEAST - 1u, ELASTIC_RUNG_LEAST },
+		{ "hybrid elastic 512K, two", 2u, ORACLE_SET, true, 8,
+		  ELASTIC_RUNG_LEAST - 1u, ELASTIC_RUNG_LEAST },
+		/* BATCH short of its most: a rung of one more is taken, on either pool; so it is over a full BATCH on
+		 * the static one */
+		{ "elastic, BATCH 7", 2u, ORACLE_WIDE, true, 7, 7u,
+		  ELASTIC_RUNG_LEAST },
+		{ "static, BATCH 8", 2u, ORACLE_WIDE, true, 8, 8u, 0u },
 		/* static pool, 512K: thin steps 1, BATCH 3, the rung 2 (BATCH's three stay) */
-		{ "static 512K", 1u, true, 3, true, 3u },
+		{ "static 512K", 1u, ORACLE_FALLBACK, true, 3, 2u, 0u },
+		/* K3, static pool, 768K: thin steps 1, BATCH 2, the rung 2 at the wide rows, which a tie keeps; not
+		 * over the set at them */
+		{ "static 768K, a tie", 1u, ORACLE_FALLBACK_WIDE, true, 2, 1u,
+		  0u },
+		{ "a tie with the wide set", 1u, ORACLE_WIDE, true, 2, 2u, 0u },
 		/* hybrid, elastic pool, 256K: thin steps 1, BATCH 8 steps them together, the rung's 15 run one at a
 		 * time: BATCH stays */
-		{ "elastic 256K", 1u, true, 8, false, UINT32_MAX },
+		{ "elastic 256K", 1u, ORACLE_WIDE, false, 8, UINT32_MAX, 0u },
+		/* K3, elastic pool, 64K, --focus=decode: thin steps 1, BATCH 8, the rung's 14 taken (v0.0.17: 10);
+		 * hybrid, 768K: the rung's 9 taken, as v0.0.17 did */
+		{ "elastic 64K, decode", 1u, ORACLE_WIDE, true, 8, 8u, 0u },
 		/* BATCH's oracle gave no answer: more than thin steps' */
-		{ "no answer", 1u, true, -1, true, 1u },
+		{ "no answer", 1u, ORACLE_SET, true, -1, 1u, 0u },
 	};
 	bool passed = true;
 	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
 	     index++) {
 		const uint32_t to_beat = rung_to_beat(
-			cases[index].thin, cases[index].batch_next,
-			cases[index].batch_sessions, cases[index].is_weighed);
+			cases[index].thin, cases[index].batch_kind,
+			cases[index].batch_sessions, FIT_MOST_SESSIONS,
+			cases[index].rung_least, cases[index].is_weighed);
 		if (to_beat != cases[index].to_beat) {
 			(void)printf("THIN %s: %" PRIu32 ", not %" PRIu32 "\n",
 				     cases[index].name, to_beat,
@@ -794,6 +1020,108 @@ static bool thin_cases(void)
 			passed = false;
 		}
 	}
+	/* the elastic pool's at --session_slots=max alone, where BATCH takes any number of thin steps' sessions */
+	static const struct axis_choice batch = { .serve_slots_most =
+							  FIT_MOST_SESSIONS };
+	const struct axis_arguments_record balanced = { .batch_auto = &batch };
+	const uint32_t pool = session_pool;
+	const bool most = session_slots_max;
+	session_pool = 1u;
+	session_slots_max = true;
+	passed = passed &&
+		 rung_least_over_batch(FIT_MOST_SESSIONS) ==
+			 ELASTIC_RUNG_LEAST &&
+		 thin_most_for_batch(&balanced,
+				     DS41F_CONTEXT_WITHOUT_CANDIDATES) ==
+			 UINT32_MAX;
+	/* the draft's layers on every card: the most sessions decide */
+	const uint32_t placement = execution_placement,
+		       draft_layers = ds41f_tp_draft_layers;
+	execution_placement = GPU_SPLIT_TP4_FITQ;
+	ds41f_tp_draft_layers = 1u;
+	passed = passed && rung_least_over_batch(FIT_MOST_SESSIONS) == 0u;
+	ds41f_tp_draft_layers = draft_layers;
+	execution_placement = placement;
+	session_slots_max = false;
+	passed = passed && rung_least_over_batch(FIT_MOST_SESSIONS) == 0u &&
+		 thin_most_for_batch(&balanced, DS41F_CONTEXT_MOST) ==
+			 FIT_MOST_SESSIONS;
+	session_pool = 0u;
+	session_slots_max = true;
+	passed = passed && rung_least_over_batch(FIT_MOST_SESSIONS) == 0u;
+	session_pool = pool;
+	session_slots_max = most;
+	return passed;
+}
+
+#define FOCUSED_ENOUGH \
+	4u /* cli_fit.c FOCUSED_RUNG_ENOUGH: a focus's first rung, elastic pool */
+
+/* Where the ladder's rung is weighed against thin steps' sessions (cli_fit.c rung_weighed): from 512K on, and at every
+ * context where they run the draft's layers tensor-parallel, whose settings hold 1 session of 64K, whether
+ * --focus=decode or the command gives the word. */
+struct weighed_case {
+	uint32_t placement, draft_layers, rotation, context;
+	bool is_weighed;
+};
+
+static bool weighed_cases(void)
+{
+	static const struct weighed_case cases[] = {
+		{ GPU_SPLIT_TP4_FITQ, 0u, 0u, DS41F_TP_THIN_GRAPH_SHORT_CONTEXT,
+		  false },
+		{ GPU_SPLIT_TP4_FITQ, 0u, 0u, DS41F_CONTEXT_MOST, true },
+		{ GPU_SPLIT_TP4_FITQ, 1u, 0u, DS41F_CONTEXT_WITHOUT_CANDIDATES,
+		  true },
+		{ GPU_SPLIT_TP4_FITQ, 1u, 0u, DS41F_CONTEXT_MOST, true },
+		/* the rung's rotation given: its settings already */
+		{ GPU_SPLIT_TP4_FITQ, 1u, DS41F_EXL3_TC_ROTATION_LAYERS,
+		  DS41F_CONTEXT_WITHOUT_CANDIDATES, false },
+		{ GPU_SPLIT_TP4_EXL3, 1u, 0u, DS41F_CONTEXT_WITHOUT_CANDIDATES,
+		  false },
+	};
+	const uint32_t pool = session_pool, placement = execution_placement,
+		       draft_layers = ds41f_tp_draft_layers,
+		       rotation = ds41f_exl3_expert_rotation;
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		execution_placement = cases[index].placement;
+		ds41f_tp_draft_layers = cases[index].draft_layers;
+		ds41f_exl3_expert_rotation = cases[index].rotation;
+		if (rung_weighed(cases[index].context) !=
+		    cases[index].is_weighed) {
+			(void)printf("WEIGHED case %zu\n", index);
+			passed = false;
+		}
+	}
+	/* the elastic pool: a focus keeps its first rung from 4 sessions on (--focus=decode's first held 1 of 1M on the
+	 * K3 map where the next holds 8), a full BATCH its first rung of one, and beside the draft layers' word the
+	 * first rung that holds more than BATCH is taken */
+	static const struct axis_choice batch = { .serve_slots_most =
+							  FIT_MOST_SESSIONS };
+	ds41f_exl3_expert_rotation = rotation;
+	execution_placement = GPU_SPLIT_TP4_FITQ;
+	ds41f_tp_draft_layers = 0u;
+	const bool most = session_slots_max;
+	const struct program_limits limits = { .session_capacity = 1u };
+	const int64_t unheld[ORACLES] = { 0 },
+		      full[ORACLES] = { [ORACLE_SET] = FIT_MOST_SESSIONS };
+	struct axis_arguments_record focused = { 0 };
+	session_pool = 1u;
+	session_slots_max = true;
+	focused.selected[AXIS_FOCUS_VALUE] = "prefill";
+	passed = passed &&
+		 fit_rungs_enough(&focused, &limits, unheld) == FOCUSED_ENOUGH;
+	focused.batch_auto = &batch;
+	passed = passed && fit_rungs_enough(&focused, &limits, full) == 1u;
+	ds41f_tp_draft_layers = 1u;
+	passed = passed && fit_rungs_enough(&focused, &limits, full) ==
+				   FIT_MOST_SESSIONS + 1u;
+	ds41f_tp_draft_layers = draft_layers;
+	session_slots_max = most;
+	session_pool = pool;
+	execution_placement = placement;
 	return passed;
 }
 
@@ -829,7 +1157,7 @@ static bool plan_released_case(void)
 	return child_passed(child);
 }
 
-/* The sessions of a TP4_FITQ serve at --session_slots=max on the elastic pool over the cards' free memory, every card's
+/* The sessions of a TP4_FITQ serve at --session_slots=max on a pool over the cards' free memory, every card's
  * the same: in steps of 64 MiB around the two edges where another route opens, and in wider ones between them. Thin
  * steps': the least that holds one session on the ladder's first rung, and the least at the command's own settings. A
  * BATCH serve's, whose ladder is its own: the least that holds one at its settings, and the least for two. */
@@ -847,10 +1175,11 @@ enum sweep_part {
 #define SWEEP_SERVE (SWEEP_ORACLES + (uint32_t)ORACLES)
 #define SWEEP_PARTS (SWEEP_SERVE + 1u)
 struct sweep_case {
+	const char *pool;
 	const char *context;
 	const char *concurrency;
 	enum ds41f_test_model_v41_change_kind map;
-	uint32_t falls; /* balanced's one: nine sessions one at a time become BATCH's eight together */
+	const char *focus; /* NULL: none */
 };
 struct sweep_record {
 	uint32_t edges[SWEEP_ORACLES]; /* steps */
@@ -895,6 +1224,124 @@ static uint32_t sweep_edge(uint32_t *homes, uint64_t kept, uint32_t sessions)
 	return holds;
 }
 
+/* A TP4_FITQ serve's start at --session_slots=max and concurrency=balanced, on cards whose free memory just holds one
+ * thin session more than BATCH's 8: the route its sessions take, by run_program's steps (cli_run.c), BATCH taken to
+ * hold its 8. On the static pool thin steps go to BATCH from 32K on, but not where the command sets the plan's memory
+ * itself; below it they stay. Where thin steps run the draft's layers tensor-parallel, the rung holds more, on either
+ * pool, but not over settings that are the rung already. */
+enum start_route { START_THIN, START_BATCH, START_RUNG };
+struct start_case {
+	const char *name, *pool, *context, *focus, *word; /* NULL: none */
+	enum start_route route;
+};
+
+static bool start_case_passed(const struct start_case *start)
+{
+	const char *knobs[FIT_MOST_KNOBS + 1u] = {
+		start->pool, start->context, "--concurrency=balanced",
+		start->focus != NULL ? start->focus : "--focus=balanced",
+		start->word
+	};
+	uint32_t *const homes = tables_open("--placement=tp4_fitq", knobs,
+					    DS41F_TP4_RANKS, false,
+					    DS41F_TEST_MODEL_V41_CHANGE_EXL3) ?
+					calloc(pack_header_of(pack)->unit_count,
+					       sizeof(*homes)) :
+					NULL;
+	if (homes == NULL)
+		return false;
+	const uint64_t kept =
+		(uint64_t)card_memory_kept_free_mib * BYTES_PER_MIB;
+	const uint32_t step =
+		sweep_edge(homes, kept, STEP_BATCH_MAXIMUM_SESSIONS + 1u);
+	sweep_cards(step);
+	struct program_limits limits = options_limits();
+	if (tensor_plan_fit(&limits, kept, homes,
+			    tensor_served_sessions(&limits)) != STATUS_OK) {
+		free(homes);
+		return false;
+	}
+	const uint32_t thin = limits.session_capacity;
+	const bool batch_next =
+		served_arguments->batch_auto != NULL &&
+		thin <= thin_most_for_batch(served_arguments,
+					    limits.context_token_limit);
+	const int64_t batch_held[ORACLES] = {
+		[ORACLE_WIDE] = batch_next ? STEP_BATCH_MAXIMUM_SESSIONS : 0
+	};
+	uint32_t rung_sessions = 0;
+	const char *const rung = fit_rung_over(
+		rung_to_beat(thin, batch_next ? ORACLE_WIDE : ORACLES,
+			     STEP_BATCH_MAXIMUM_SESSIONS,
+			     STEP_BATCH_MAXIMUM_SESSIONS,
+			     rung_least_over_batch(STEP_BATCH_MAXIMUM_SESSIONS),
+			     rung_weighed(limits.context_token_limit)),
+		&limits, kept, homes, served_arguments,
+		fit_rungs_enough(served_arguments, &limits, batch_held),
+		&rung_sessions);
+	const enum start_route route = rung != NULL ? START_RUNG :
+				       batch_next   ? START_BATCH :
+						      START_THIN;
+	(void)printf("START %s: %" PRIu32 " MiB, thin steps %" PRIu32
+		     ", the rung %" PRIu32 ", route %d\n",
+		     start->name, SWEEP_LEAST_MIB + step * SWEEP_STEP_MIB, thin,
+		     rung_sessions, (int)route);
+	plan_release();
+	free(homes);
+	/* thin steps that hold no more than BATCH's most would go to BATCH by either rule */
+	return route == start->route && thin > STEP_BATCH_MAXIMUM_SESSIONS;
+}
+
+static bool start_cases(void)
+{
+	static const char fixed[] = "--session_pool=static",
+			  elastic[] = "--session_pool=elastic";
+	static const struct start_case cases[] = {
+		{ "default 32K", fixed, "--context_tokens=32768", NULL, NULL,
+		  START_BATCH },
+		{ "default 28K", fixed, "--context_tokens=28672", NULL, NULL,
+		  START_THIN },
+		{ "1,024 rows given, 32K", fixed, "--context_tokens=32768",
+		  NULL, "--wide_rows=1024", START_THIN },
+		{ "a kernel form given, 32K", fixed, "--context_tokens=32768",
+		  NULL, "--fitq_prefill_form=0", START_BATCH },
+		{ "decode 32K", fixed, "--context_tokens=32768",
+		  "--focus=decode", NULL, START_RUNG },
+		{ "decode 64K", fixed, "--context_tokens=65536",
+		  "--focus=decode", NULL, START_RUNG },
+		{ "draft layers given, 32K", fixed, "--context_tokens=32768",
+		  NULL, "--tp_draft_layers=1", START_RUNG },
+		{ "draft layers given, 64K", fixed, "--context_tokens=65536",
+		  NULL, "--tp_draft_layers=1", START_RUNG },
+		{ "draft layers given, 64K, elastic", elastic,
+		  "--context_tokens=65536", NULL, "--tp_draft_layers=1",
+		  START_RUNG },
+		{ "decode 16K, elastic", elastic, "--context_tokens=16384",
+		  "--focus=decode", NULL, START_RUNG },
+		{ "decode 128K, elastic", elastic, "--context_tokens=131072",
+		  "--focus=decode", NULL, START_RUNG },
+		{ "decode, the rotation given, 64K, elastic", elastic,
+		  "--context_tokens=65536", "--focus=decode",
+		  "--exl3_expert_rotation=3", START_THIN }
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		(void)fflush(stdout);
+		const pid_t child = fork();
+		if (child == 0) {
+			const bool taken = start_case_passed(&cases[index]);
+			(void)fflush(stdout);
+			_exit(taken ? 0 : 1);
+		}
+		if (!child_passed(child)) {
+			(void)printf("START %s FAILED\n", cases[index].name);
+			passed = false;
+		}
+	}
+	return passed;
+}
+
 /* The sessions a serve resolves to on the cards described, by run_program's steps (cli_run.c): its plan's fit, the
  * ladder where it holds none, the ladder over it where it holds some, balanced's BATCH rerun (batch: its oracles') */
 static uint32_t sweep_sessions(uint32_t *homes, uint64_t kept,
@@ -912,23 +1359,30 @@ static uint32_t sweep_sessions(uint32_t *homes, uint64_t kept,
 					given, enough, &rung_sessions,
 					&spared_from);
 	if (rung != NULL && balanced) {
-		kind = batch_oracle_over_rung(batch, rung_sessions,
-					      STEP_BATCH_MAXIMUM_SESSIONS,
-					      true);
+		kind = batch_oracle_over_rung(
+			batch, rung_sessions, STEP_BATCH_MAXIMUM_SESSIONS,
+			rung_least_over_batch(STEP_BATCH_MAXIMUM_SESSIONS),
+			true);
 	} else if (rung == NULL && planned == STATUS_OK) {
 		const uint32_t together = fitted < STEP_BATCH_MAXIMUM_SESSIONS ?
 						  fitted :
 						  STEP_BATCH_MAXIMUM_SESSIONS;
-		if (balanced)
-			(void)batch_oracle_best(
+		if (balanced &&
+		    fitted <= thin_most_for_batch(given,
+						  limits.context_token_limit))
+			kind = batch_oracle_most(
 				batch,
 				together > AXIS_BATCH_AUTO_LEAST_SESSIONS ?
-					together - 1u :
-					AXIS_BATCH_AUTO_LEAST_SESSIONS - 1u,
-				&kind);
+					together :
+					AXIS_BATCH_AUTO_LEAST_SESSIONS,
+				STEP_BATCH_MAXIMUM_SESSIONS);
 		rung = fit_rung_over(
-			rung_to_beat(fitted, kind != ORACLES,
-				     kind != ORACLES ? batch[kind] : 0, true),
+			rung_to_beat(fitted, kind,
+				     kind != ORACLES ? batch[kind] : 0,
+				     STEP_BATCH_MAXIMUM_SESSIONS,
+				     rung_least_over_batch(
+					     STEP_BATCH_MAXIMUM_SESSIONS),
+				     rung_weighed(limits.context_token_limit)),
 			&limits, kept, homes, given, enough, &rung_sessions);
 		kind = rung != NULL ? ORACLES : kind;
 	}
@@ -939,24 +1393,22 @@ static uint32_t sweep_sessions(uint32_t *homes, uint64_t kept,
 				      0u;
 }
 
-/* The serve's sessions over the memory: none fewer than at a step below but the case's fall */
+/* The serve's sessions over the memory: none fewer than at a step below. A --focus case begins at the step whose cards
+ * hold the ladder's first rung: the static pool takes the first rung that holds one session, so a card just below it
+ * serves the narrower rung's several (USAGE.md --session_slots). */
 static bool sweep_serve(const struct sweep_case *swept, uint32_t *homes,
 			uint64_t kept, const struct sweep_record *record)
 {
-	uint32_t before = 0, falls = 0;
+	uint32_t before = 0;
 	bool passed = true;
-	for (uint32_t step = record->edges[SWEEP_EDGE_FIRST] - SWEEP_MARGIN;
+	const uint32_t below = swept->focus != NULL ? 0u : SWEEP_MARGIN;
+	for (uint32_t step = record->edges[SWEEP_EDGE_FIRST] - below;
 	     step <= record->edges[SWEEP_EDGE_LAST] + SWEEP_MARGIN;
 	     step = sweep_next(step, record->edges)) {
 		sweep_cards(step);
 		const uint32_t sessions =
 			sweep_sessions(homes, kept, record->batch[step]);
-		if (sessions < before) {
-			falls++;
-			passed = passed &&
-				 before == STEP_BATCH_MAXIMUM_SESSIONS + 1u &&
-				 sessions == STEP_BATCH_MAXIMUM_SESSIONS;
-		}
+		passed = passed && sessions >= before;
 		if (sessions != before)
 			(void)printf("SWEEP %s %s: %" PRIu32 " MiB, %" PRIu32
 				     " sessions%s\n",
@@ -966,7 +1418,7 @@ static bool sweep_serve(const struct sweep_case *swept, uint32_t *homes,
 				     sessions < before ? ", fewer" : "");
 		before = sessions;
 	}
-	return passed && before != 0u && falls == swept->falls;
+	return passed && before != 0u;
 }
 
 /* One part of a case, in a process of its own (pristine cli state) */
@@ -976,8 +1428,11 @@ static bool sweep_part(const struct sweep_case *swept, uint32_t part,
 	const bool batch =
 		strcmp(swept->concurrency, "--concurrency=multiple") == 0;
 	const uint32_t oracle = part - SWEEP_ORACLES; /* an oracle's part */
-	const char *const knobs[] = { "--session_pool=elastic", swept->context,
+	const char *const knobs[] = { swept->pool,
+				      swept->context,
 				      swept->concurrency,
+				      swept->focus != NULL ? swept->focus :
+							     "--focus=balanced",
 				      part == SWEEP_EDGE_FIRST && !batch ?
 					      "--exl3_expert_rotation=3" :
 					      NULL,
@@ -1031,7 +1486,7 @@ static bool sweep_case_passed(const struct sweep_case *swept)
 	bool passed = true;
 	for (uint32_t part = 0; passed && part < SWEEP_PARTS; part++) {
 		if (part >= SWEEP_ORACLES && part < SWEEP_SERVE &&
-		    swept->falls == 0u)
+		    strcmp(swept->concurrency, "--concurrency=balanced") != 0)
 			continue; /* balanced's alone ask BATCH */
 		(void)fflush(stdout);
 		const pid_t child = fork();
@@ -1051,17 +1506,26 @@ static bool sweep_case_passed(const struct sweep_case *swept)
  * TP4_FITQ_RUNG_OVER_CONTEXT); the cases run side by side */
 static bool sweep_cases(void)
 {
+	static const char elastic[] = "--session_pool=elastic";
 	static const struct sweep_case cases[] = {
-		{ "--context_tokens=1048576", "--concurrency=single",
-		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, 0u },
-		{ "--context_tokens=1048576", "--concurrency=multiple",
-		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, 0u },
-		{ "--context_tokens=1048576", "--concurrency=balanced",
-		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, 1u },
-		{ "--context_tokens=524288", "--concurrency=single",
-		  DS41F_TEST_MODEL_V41_CHANGE_HYBRID, 0u },
-		{ "--context_tokens=524288", "--concurrency=balanced",
-		  DS41F_TEST_MODEL_V41_CHANGE_HYBRID, 1u }
+		{ elastic, "--context_tokens=1048576", "--concurrency=single",
+		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, NULL },
+		{ elastic, "--context_tokens=1048576", "--concurrency=multiple",
+		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, NULL },
+		{ elastic, "--context_tokens=1048576", "--concurrency=balanced",
+		  DS41F_TEST_MODEL_V41_CHANGE_EXL3, NULL },
+		{ elastic, "--context_tokens=524288", "--concurrency=single",
+		  DS41F_TEST_MODEL_V41_CHANGE_HYBRID, NULL },
+		{ elastic, "--context_tokens=524288", "--concurrency=balanced",
+		  DS41F_TEST_MODEL_V41_CHANGE_HYBRID, NULL },
+		/* a session costs a context: BATCH's rung holds more than its settings, below and above their two */
+		{ "--session_pool=static", "--context_tokens=524288",
+		  "--concurrency=multiple", DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+		  NULL },
+		/* --focus=decode's own settings hold few sessions where its rung holds 9: below 512K too */
+		{ "--session_pool=static", "--context_tokens=65536",
+		  "--concurrency=single", DS41F_TEST_MODEL_V41_CHANGE_EXL3,
+		  "--focus=decode" }
 	};
 	pid_t children[sizeof(cases) / sizeof(cases[0])];
 	(void)fflush(stdout);
@@ -1241,6 +1705,9 @@ int main(int argument_count, char **arguments)
 			tables_case("--placement=tp4_fitq", "--tp_images=1",
 				    DS41F_TP4_RANKS, false,
 				    DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
+			tables_case("--placement=tp4_fitq", "--rows=8,6",
+				    DS41F_TP4_RANKS, false,
+				    DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
 			rung_case("--placement=tp4_fitq", narrower_rung,
 				  narrower_rung, 0u, DS41F_TP4_RANKS,
 				  DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
@@ -1252,8 +1719,10 @@ int main(int argument_count, char **arguments)
 				  narrower_rung, TEST_DECODE_LANE,
 				  DS41F_TP4_RANKS,
 				  DS41F_TEST_MODEL_V41_CHANGE_EXL3) &&
-			plan_released_case() && route_cases() && thin_cases() &&
-			given_cases() && sweep_cases();
+			plan_released_case() && spare_case(NULL) &&
+			spare_case("--head_screen=1") && route_cases() &&
+			most_cases() && thin_cases() && weighed_cases() &&
+			start_cases() && given_cases() && sweep_cases();
 		(void)printf("ds41f_tp_session_fit_test %s\n",
 			     passed ? "passed" : "FAILED");
 		return passed ? EXIT_SUCCESS : EXIT_FAILURE;

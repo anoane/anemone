@@ -84,8 +84,11 @@
 
 #include "engine/backend/backend_seam.h"
 
-/* The card a lane (lane_open) of card is to a stand-in, the work log and the setters below. */
-#define TEST_HOST_MEMORY_BACKEND_LANE(card) (BACKEND_MAXIMUM_CARDS + (card))
+/* The card a further queue (queue_open) of card is to a stand-in, the work log and the setters below. */
+#define TEST_HOST_MEMORY_BACKEND_QUEUE(queue, card) \
+	(BACKEND_MAXIMUM_CARDS * (1u + (uint32_t)(queue)) + (card))
+#define TEST_HOST_MEMORY_BACKEND_LANE(card) \
+	TEST_HOST_MEMORY_BACKEND_QUEUE(BACKEND_QUEUE_LANE, card)
 #include "common/status.h"
 
 #define TEST_HOST_MEMORY_BACKEND_WAIT_SLICE_NANOSECONDS 50000

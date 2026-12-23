@@ -194,6 +194,20 @@ result_status ds41f_vision_tower_present(const struct pack_record *pack,
 	return STATUS_OK;
 }
 
+/* The card layout gave the pack's tensor: the tower's first one names the whole tower's */
+MUST_CHECK static result_status card_of(const struct pack_record *pack,
+					const struct load_layout *layout,
+					const struct ds41f_vision_tensor *found,
+					uint32_t *card_out)
+{
+	const uint32_t extent =
+		pack_tensors_of(pack)[found->pack_index].extent_index;
+	if (extent >= layout->extent_count)
+		return STATUS_CORRUPT_PACK;
+	*card_out = layout->card_of_extent[extent];
+	return STATUS_OK;
+}
+
 /* The range of the pack's tensor where layout placed its extent, which must be on card */
 MUST_CHECK static result_status place(const struct pack_record *pack,
 				      const struct load_layout *layout,
@@ -250,11 +264,14 @@ result_status ds41f_model_vision_weights(const struct pack_record *pack,
 		struct ds41f_vision_tensor tensor;
 		status =
 			ds41f_vision_tensor_find(pack, index, &vision, &tensor);
+		if (status == STATUS_OK && index == 0)
+			status = card_of(pack, layout, &tensor,
+					 &vision.encoder_card);
 		if (status == STATUS_OK)
 			status = place(pack, layout, &tensor,
 				       tensor.layer < DS41F_LAYERS ?
 					       layer_cards[tensor.layer] :
-					       0u);
+					       vision.encoder_card);
 	}
 	if (status == STATUS_OK) {
 		vision.enabled = present;
@@ -278,6 +295,7 @@ static bool take(struct linear_range *range, uint64_t *next, uint64_t bytes)
 	return true;
 }
 
+#define EMBEDDING_CARD 0u /* a layer split's, which takes the image rows in */
 #define VISION_OUTPUT_BYTES                      \
 	((uint64_t)DS41F_VISION_MAXIMUM_TOKENS * \
 	 DS41F_VISION_MAXIMUM_LANGUAGE_WIDTH *   \
@@ -344,27 +362,54 @@ result_status ds41f_vision_session_arena(struct ds41f_model_vision *vision,
 	return STATUS_OK;
 }
 
+#define IMAGES_BESIDE_A_STEP \
+	3u /* the step's first row's image, the last that begins in it, and the window's unused end */
+
+uint32_t ds41f_vision_session_rows_least(uint32_t row_capacity)
+{
+	const uint32_t beside =
+		IMAGES_BESIDE_A_STEP * DS41F_VISION_MAXIMUM_TOKENS;
+	return row_capacity < DS41F_VISION_SESSION_ROWS - beside ?
+		       row_capacity + beside :
+		       DS41F_VISION_SESSION_ROWS;
+}
+
 result_status ds41f_model_vision_arena(struct ds41f_model_vision *vision,
-				       uint32_t sessions, uint64_t arena_offset,
+				       uint32_t card,
+				       const struct program_limits *limits,
+				       uint64_t arena_offset,
 				       uint64_t *arena_end_out)
 {
-	if (vision == NULL || arena_end_out == NULL || sessions == 0 ||
-	    arena_offset % DS41F_VISION_ALIGNMENT != 0) {
+	if (vision == NULL || limits == NULL || arena_end_out == NULL) {
 		return STATUS_INVALID_ARGUMENT;
 	}
-	if (!vision->enabled) {
+	if (!vision->enabled ||
+	    (card != EMBEDDING_CARD && card != vision->encoder_card)) {
 		*arena_end_out = arena_offset;
 		return STATUS_OK;
 	}
 	struct ds41f_model_vision prepared = *vision;
-	prepared.text_arena_bytes = arena_offset;
+	const bool is_apart = prepared.encoder_card != EMBEDDING_CARD;
 	uint64_t next = arena_offset;
-	result_status status =
-		ds41f_vision_encoder_arena(&prepared, next, &next);
-	if (status == STATUS_OK)
-		status = ds41f_vision_session_arena(&prepared, sessions,
-						    DS41F_VISION_SESSION_ROWS,
-						    next, &next);
+	result_status status = STATUS_OK;
+	if (card == prepared.encoder_card)
+		status = ds41f_vision_encoder_arena(&prepared, next, &next);
+	if (status == STATUS_OK && card == prepared.encoder_card && is_apart &&
+	    !take(&prepared.merged, &next, prepared.encoded.byte_count))
+		status = STATUS_INVALID_ARGUMENT;
+	if (status == STATUS_OK && card == EMBEDDING_CARD) {
+		prepared.text_arena_bytes = arena_offset;
+		status = ds41f_vision_session_arena(
+			&prepared, limits->session_capacity,
+			limits->image_rows != 0 ? limits->image_rows :
+						  DS41F_VISION_SESSION_ROWS,
+			next, &next);
+		prepared.rank_count = is_apart ? 1u : 0u;
+		prepared.rank_embeddings[0] =
+			is_apart ? prepared.session_embeddings.byte_offset : 0u;
+		prepared.rank_metadata[0] =
+			is_apart ? prepared.session_metadata.byte_offset : 0u;
+	}
 	if (status != STATUS_OK)
 		return status;
 	*vision = prepared;

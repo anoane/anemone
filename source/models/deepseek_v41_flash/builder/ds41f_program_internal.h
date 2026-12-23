@@ -87,6 +87,9 @@ bool ds41f_plan_is_valid(const struct ds41f_plan *plan);
 struct linear_range ds41f_packed_rows(const struct ds41f_builder *b,
 				      enum ds41f_array array,
 				      uint64_t row_bytes);
+bool ds41f_span_core_applies(const struct ds41f_builder *b);
+bool ds41f_row_blocks_apply(const struct ds41f_builder *b, uint32_t rows);
+uint32_t ds41f_span_rows_of(const struct ds41f_builder *b);
 void ds41f_span_select(struct ds41f_builder *b, uint32_t span);
 void ds41f_draft_slab_select(struct ds41f_builder *b, uint32_t slab);
 void ds41f_piece_select(struct ds41f_builder *b, uint32_t piece);

@@ -64,6 +64,7 @@
 #define TEST_SERVING_MODEL "test-model"
 #define TEST_SERVING_WEIGHTS \
 	0x77656967687473ull /* the model's weights_digest */
+#define TEST_SERVING_IMAGE_TOKEN 255u /* with test_serving_set_images */
 #define TEST_SERVING_REASONING_END_TOKEN 256u
 #define TEST_SERVING_END_TOKEN 257u
 #define TEST_SERVING_REASONING_BEGIN_TOKEN 258u
@@ -99,7 +100,7 @@ void test_serving_set_engine(uint32_t slot_count, uint32_t depth, uint32_t rows,
  * counts the elastic pool's holds a granule of card 0 (the host memory backs every byte) and refuses those past
  * budget_bytes (OUT_OF_MEMORY), and the open attaches the pool (step_pool_attach: that granule, budget_bytes,
  * ahead_tokens) before the engine; 0, the default: no pool.
- * Refused (INVALID_ARGUMENT) with the device draft, interleaved, or a context past the state's positions. */
+ * Refused (INVALID_ARGUMENT) interleaved or with a context past the state's positions. */
 void test_serving_set_pool(uint64_t granule_bytes, uint64_t budget_bytes,
 			   uint32_t ahead_tokens);
 /* Before an open, kept until set again: the description's pool_growth_tokens (0, the default: no growing reserve). */
@@ -125,6 +126,9 @@ void test_serving_set_arithmetic(uint64_t salt);
 void test_serving_set_encoder(uint64_t identity);
 /* Before an open, kept until set again: whether the description has row_logits (the default). */
 void test_serving_set_row_logits(bool given);
+/* Likewise the description's row_logits_on_flag, off by default: the model then leaves no row's logits but in a step
+ * with a row of STEP_ROW_WHOLE. */
+void test_serving_set_row_logits_on_flag(bool flagged);
 /* Before open: description.ignore_eos, including invalid values for admission controls. */
 void test_serving_set_ignore_eos(uint32_t ignore_eos);
 /* Before open: a device draft on the result card. On the function model it returns exact next proposals, except
@@ -168,6 +172,21 @@ void test_serving_set_ring(uint32_t positions, uint32_t window);
 void test_serving_set_interleaved(uint32_t depth);
 void test_serving_set_lane(uint32_t most_beside);
 void test_serving_set_fault_position(uint32_t position);
+/* After an open over the pool, for a fault's position where a row takes new room of the pool: from the end of the step
+ * before that row's on, no step begins or ends on a card until test_serving_steps_released, while the engine goes on.
+ * test_serving_failing_step_awaited waits for the engine to queue that row's step; false when it does not. */
+void test_serving_hold_failing_step(void);
+bool test_serving_failing_step_awaited(void);
+void test_serving_steps_released(void);
+/* With those, over the pool: the row at the fault's position fails nothing, but no wait for its step's queue, nor a
+ * drop of the pool once the step is queued, ends before its limit. The count is of those drops. */
+void test_serving_hang_at_fault(void);
+uint32_t test_serving_drops_beside_hang(void);
+/* Before an open of one card's programs, kept until set again: an image encoder, each image of at most 64 tokens as
+ * many turns between the steps (at most 64; 0, the default: no encoder), its rows' tokens TEST_SERVING_IMAGE_TOKEN. The
+ * first turn after an open, once test_serving_image_awaited saw it begin, lasts until test_serving_steps_released. */
+void test_serving_set_images(uint32_t turns);
+bool test_serving_image_awaited(void);
 uint64_t test_serving_rows_seen(void);
 uint64_t test_serving_front_rows_seen(void);
 void test_serving_set_step_delay(uint64_t nanoseconds);

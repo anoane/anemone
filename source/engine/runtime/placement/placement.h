@@ -36,6 +36,8 @@
 #ifndef PLACEMENT_H
 #define PLACEMENT_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "engine/backend/backend_seam.h"
@@ -66,5 +68,12 @@ MUST_CHECK result_status placement_from_layout_text(
 	const struct pack_record *pack, const char *text,
 	const uint64_t *weight_budget_bytes_of_card, uint32_t card_count,
 	uint32_t unit_count, uint32_t *card_of_unit_out);
+
+/* The card a layout text gives "vision"; false: it names none. */
+bool placement_vision_card(const char *text, uint32_t *card_out);
+/* The text with "vision" on card, into capacity bytes at text_out (not text's own); false: it names none, or the new
+ * text does not fit. */
+bool placement_vision_moved(const char *text, uint32_t card, char *text_out,
+			    size_t capacity);
 
 #endif

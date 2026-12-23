@@ -23,7 +23,7 @@
  *     128 experts, each an on-demand unit. ds41f_test_model_v41_draft_place puts every draft unit on one card.
  *   - ds41f_test_model_v41_tower_pack_open writes the draft pack with the image encoder's tensors
  *     (DS41F_TEST_MODEL_V41_TOWER_TENSORS: the config's 32 blocks of 1,024 and the projector to 5,120) in the second
- *     draft stage's unit.
+ *     draft stage's unit, every tensor on a multiple of the encoder's alignment, as the model's packs have them.
  */
 #ifndef DS41F_TEST_PACK_H
 #define DS41F_TEST_PACK_H

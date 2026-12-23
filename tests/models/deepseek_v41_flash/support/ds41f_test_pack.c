@@ -20,6 +20,7 @@
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
+#include "models/deepseek_v41_flash/vision/ds41f_vision_records.h"
 
 #define BLOCK PACK_BLOCK_BYTES
 #define NAME_CAPACITY 64
@@ -951,15 +952,17 @@ static uint32_t tensors_list(struct ds41f_test_model_v41_change change,
     return count;
 }
 
-/* Block 0 and the tables of the pack of these tensors in unit_count units, into tables_bytes: false for no memory. */
-static bool tables_write(struct built_tensor *tensors, uint32_t count, bool names_another_model, uint32_t unit_count)
+/* Block 0 and the tables of the pack of these tensors in unit_count units, each tensor on a multiple of alignment in
+ * its extent, into tables_bytes: false for no memory. */
+static bool tables_write(struct built_tensor *tensors, uint32_t count,
+			 bool names_another_model, uint32_t unit_count,
+			 uint64_t alignment)
 {
     uint64_t *const extent_bytes = calloc(unit_count, sizeof(uint64_t));
     uint64_t name_bytes = 0;
     for (uint32_t index = 0; extent_bytes != NULL && index < count; index++) {
 	    tensors[index].byte_offset_in_extent =
-		    round_up(extent_bytes[tensors[index].unit],
-			     WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES);
+		    round_up(extent_bytes[tensors[index].unit], alignment);
 	    extent_bytes[tensors[index].unit] =
 		    tensors[index].byte_offset_in_extent +
 		    tensor_bytes(&tensors[index].spec);
@@ -1092,9 +1095,14 @@ pack_open(struct ds41f_test_model_v41_change change, bool has_draft,
     result_status status =
 	    count != 0 && tables_write(
 				  tensors, count,
-				  change.kind == DS41F_TEST_MODEL_V41_CHANGE_MODEL,
-				  has_draft ? DS41F_TEST_MODEL_V41_DRAFT_UNIT_COUNT :
-					      DS41F_TEST_MODEL_V41_UNIT_COUNT) ?
+				  change.kind ==
+					  DS41F_TEST_MODEL_V41_CHANGE_MODEL,
+				  has_draft ?
+					  DS41F_TEST_MODEL_V41_DRAFT_UNIT_COUNT :
+					  DS41F_TEST_MODEL_V41_UNIT_COUNT,
+				  has_tower ?
+					  DS41F_VISION_ALIGNMENT :
+					  WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES) ?
 		    STATUS_OK :
 		    STATUS_OUT_OF_MEMORY;
     test_memory_storage_reset();

@@ -34,6 +34,12 @@ MUST_CHECK result_status ds41f_draft_codes_pack_prepare(
 	const struct ds41f_draft_head_kernels *kernels,
 	struct kernel_launch launches_out[DS41F_DRAFT_PACK_LAUNCHES]);
 
+/* --draft_race_percent: what it may be, and its default: of 70, 85, 100, 120 and 150 the one with the most accepted
+ * drafts a round at temperature 1 and top_p 1 (23 December 2026; 100 up to v0.0.17) */
+#define DS41F_DRAFT_RACE_LEAST_PERCENT 50u
+#define DS41F_DRAFT_RACE_MOST_PERCENT 200u
+#define DS41F_DRAFT_RACE_PERCENT 120u
+
 struct ds41f_draft_head_description {
 	struct linear_range codes; /* read: DRAFT_CODES */
 	struct linear_range
@@ -58,6 +64,7 @@ struct ds41f_draft_head_description {
 		scratch; /* DS41F_DRAFT_SCRATCH_BYTES, nothing kept in them between steps */
 	uint32_t draft_positions;
 	uint32_t session_capacity;
+	uint32_t race_percent; /* the race's w in percent: DS41F_DRAFT_RACE_LEAST_PERCENT to _MOST_ */
 };
 /* The product, then the draft_positions launches of the positions: 1 + draft_positions of launches_out. */
 MUST_CHECK result_status

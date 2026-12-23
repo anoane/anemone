@@ -17,6 +17,8 @@
 #include "models/model_program.h"
 #include "models/deepseek_v41_flash/vision/ds41f_vision_tower.h"
 
+struct ds41f_packing;
+
 /*
  * DeepSeek-V4.1-Flash behind the model seam: the tensors its programs read, the plan of every card's
  * arena and the frequency words. Private to source/: ds41f_plan.c makes a plan, ds41f_program_walk.c the programs and
@@ -125,17 +127,27 @@ struct ds41f_card {
 	uint64_t arena_byte_count; /* weights and state */
 	uint64_t official_scratch_offset; /* exact recipe only; shared by serial layer passes */
 	uint64_t front_scratch_offset; /* serial thin fronts; zero counters at each thin visit */
-	uint64_t exl3_scratch_offset; /* cold EXL3 routed passes; NOWHERE for native weights */
+	uint64_t exl3_scratch_offset; /* cold EXL3 routed passes; NOWHERE for native weights and where no layer takes
+				       * them (the PP_EXL3_TC word, ds41f_plan.exl3_tc_only) */
 	/* PP5_A4NX (DS41F_PP_EXL3_TC): the tensor-core MoE's workspaces at the full intermediate, a thin step's
 	 * (exl3_tc.h) and a chunk's prefill form's; zero ranges elsewhere */
 	struct linear_range exl3_tc_workspace, exl3_tcp_workspace;
 	uint64_t producer_arrivals_offset; /* behind front scratch; zero after every producer */
+	uint64_t sampler_counts_offset; /* DIAG_SAMPLER_NUCLEUS: uint32 [SAMPLER_SHARD_COUNTS]; 0: none */
+	uint64_t lane_sampler_counts_offset; /* the same of a TP stage's decode lane */
+	/* --core_row_blocks: a chunk's span of core_span_rows rows has its scores, behind them its queries, then its
+	 * index queries here, over the routed experts' pair arrays (PAIR_HIDDEN to PAIR_OUTPUT): no launch between a
+	 * layer's queries and its core reads or writes those, and every FFN writes them before it reads them. 0 rows:
+	 * a chunk's lie in their own arrays (a decode lane's plan, a chunk too small for a span) */
+	uint64_t core_span_offset;
+	uint64_t core_span_rows; /* as wide as its neighbours: the struct is compared by its bytes */
 	uint64_t moe_stats_offset; /* DIAG_MOE_STATS: per layer exl3_tcp_stats_words (exl3_tc_records.h); 0: none */
 	uint64_t moe_rows_offset; /* DIAG_MOE_ROWS: its layers' rows in layer order, moe_rows_stride apart; 0: none */
 	uint64_t moe_rows_layers; /* bit l: it records layer l's rows */
 	uint64_t moe_rows_stride; /* a layer's region: the count header and moe_rows_slots rows */
 	uint64_t slots_byte_count; /* 0 for none; the image lies behind them */
 	uint64_t lane_offset; /* the decode lane's areas, behind the state (ds41f_plan_lane_create); 0: none */
+	uint64_t hold_offset; /* behind them, with lane_hold: what a chunk's holds look at (hold_records.h) */
 	uint64_t image_byte_count;
 	uint64_t index_scores_byte_count; /* of INDEX_SCORES: the rows a scan launch may take (span_scan_rows) */
 	unsigned char *image; /* the plan's; NULL for none */
@@ -226,12 +238,18 @@ struct ds41f_plan {
                                                    DS41F_POOL_ENTRY_BYTES; 0: its FP16 row */
 	uint32_t key_records; /* 1: each index key its FP4 record (--index_keys_fp4), of DS41F_KEY_ENTRY_BYTES, the
 			       * index queries rounded alike; 0: FP16 values */
-	uint32_t sampler_top_k_single; /* 1: the samplers' top_k bound in one pass (--sampler_top_k_single) */
+	uint32_t sampler_top_k_single; /* nonzero: the samplers' top_k bound in one pass (--sampler_top_k_single); a TP
+					* stage's: SAMPLER_SHARD_LISTS_ bits (sampler_shard_records.h) */
+	uint32_t draft_top_p; /* 1: a vocabulary shard's draft samplers find top_p's nucleus too (--tp_draft_top_p) */
 	uint32_t draft_codes; /* 1: the draft's heads in 4 bits, packed behind the load (--draft_quantized_head) */
+	uint32_t draft_race_percent; /* with draft_codes: a logit's weight in the draft's race (--draft_race_percent) */
 	uint32_t embedding_codes; /* 1: DRAFT_EMBEDDING in int8 a row and a scale a row (--draft_quantized_embedding) */
 	uint32_t head_screen; /* 1: a thin step's tokens by the screened head, packed likewise (--head_screen) */
 	uint32_t lane_rows; /* the decode lane's most rows a step (--decode_lane); 0: no lane */
-	bool borrows_images; /* a lane's plan: its cards' images are the plan's it was made from */
+	uint32_t lane_hold; /* a chunk's holds for the lane, in percent of its own time (--decode_lane_hold) */
+	bool borrows_images; /* a lane's plan: its cards' images and packing are the plan's it was made from */
+	struct ds41f_packing *
+		packing; /* the experts' scale codes packed behind the load (ds41f_packing.h), or NULL */
 	struct ds41f_model_vision vision;
 	struct ds41f_original_head original_head;
 	/* every TP plan's (its stages', so its canonical's and views'): the arrays ds41f_array_rows narrows hold a
@@ -243,8 +261,18 @@ struct ds41f_plan {
 	bool span_core; /* a PP plan's chunks run the attention core and the index scans a span at a time
 			 * (--span_core), not a slab */
 	bool core_softmax_once; /* a chunk's attention core runs a row's softmax once (--core_softmax_once) */
+	bool core_row_blocks; /* with both: a chunk's spans of up to DS41F_CORE_SPAN_ROWS rows in the pair arrays, a CMP
+			       * card's core in the row form (--core_row_blocks) */
+	bool exl3_tc_only; /* a TP stage whose EXL3 layers take the tensor-core MoE in every program (exl3_tc_moe on
+			    * the BF16 recipe, chunks of at most EXL3_TCP_CHUNK_ROWS): no cold passes' scratch */
+	bool pairs_narrow; /* exl3_tc_only with every layer EXL3: no routed expert of a chunk takes the pair arrays,
+			    * which hold the rows of a draft's site (DS41F_ROWS_SITE); a rank's part of the shared
+			    * expert has its hidden vectors behind its gate's product (shared_launches). Never on a PP
+			    * plan, whose chunks' shared expert takes the pair arrays whole */
 	uint32_t index_scan_segments; /* a CMP card's index scans of 16 rows and more: the most segments a launch
 				       * cuts its rows into, or 0 (--index_scan_segments) */
+	uint32_t expert_tile_rows; /* the rows from which a chunk's original routed experts on a CMP card take the
+				    * ordered tiles (--expert_tile_rows) */
 	uint32_t dense_staged; /* a PP plan's CMP cards: 0, or the staged wide dense form's outputs a block
 				  (--dense_staged; a TP stage's: ds41f_tp_stage.h) */
 };
@@ -389,14 +417,14 @@ void ds41f_layer_prefix_of(uint32_t layer,
  * are EXL3 */
 uint32_t ds41f_original_tail(const struct pack_record *pack);
 
-/* The model's three limit words (program_limits.model_words): the pinned reference HC rows (0: the existing
+/* The model's limit words (program_limits.model_words), image_rows aside: the pinned reference HC rows (0: the existing
  * HC; 1, 3, 4 or 8), the original serial M1 reference arithmetic (0 or 1), and a pipeline plan's EXL3 routed
  * experts on the tensor cores at the full intermediate (0: off; else 1 + the decode form's B operand, enum
  * exl3_tc_form, with DS41F_PP_EXL3_TC_WARP_COMBINE under --exl3_tc_group_combine=0: GPU split PP5_A4NX); read and
  * written through these. */
 #define DS41F_LIMIT_WORD_HC_ROWS 0u
 #define DS41F_LIMIT_WORD_REFERENCE 1u
-#define DS41F_LIMIT_WORD_PP_EXL3_TC 2u
+#define DS41F_LIMIT_WORD_PP_EXL3_TC 3u /* 2: image_rows */
 #define DS41F_PP_EXL3_TC(limits) \
 	((limits).model_words[DS41F_LIMIT_WORD_PP_EXL3_TC])
 /* the PP_EXL3_TC word's flag above the forms: the decode combine a warp a route (exl3_tc_entries.warp_combine) */

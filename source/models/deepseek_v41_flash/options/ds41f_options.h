@@ -14,6 +14,7 @@
 #define DS41F_DEFAULT_BATCH_GROUPED_ROWS 16u /* --batch_grouped_rows */
 #define DS41F_DEFAULT_OTHER_BATCH_CORE_ONCE \
 	2u /* --batch_core_once off TP4_EXL3 */
+#define DS41F_TP_EXPERT_TILE_ROWS 512u /* --expert_tile_rows on a TP split */
 #define DS41F_DEFAULT_BATCH_CORE_ONCE \
 	3u /* step-wide pools, then deferred compressor slot retention */
 #define DS41F_DEFAULT_BATCH_DRAFT_WIDE \
@@ -37,17 +38,27 @@ extern uint32_t ds41f_tp_wire_bf16;
 extern uint32_t ds41f_attention_pool_fp4;
 extern uint32_t ds41f_index_keys_fp4;
 extern uint32_t ds41f_decode_lane;
+extern uint32_t ds41f_decode_lane_hold;
 extern uint32_t ds41f_draft_quantized_head;
+extern uint32_t ds41f_draft_race_percent;
 extern uint32_t ds41f_draft_quantized_embedding;
 extern uint32_t ds41f_head_screen;
 extern uint32_t ds41f_span_core;
+#define DS41F_EXPERT_SCALE_NIBBLE_BITS 4u /* ds41f_expert_scale_bits */
+#define DS41F_EXPERT_SCALE_BYTE_BITS 8u
+extern uint32_t ds41f_expert_scale_bits;
 extern uint32_t ds41f_core_softmax_once;
+extern uint32_t ds41f_core_row_blocks;
+extern uint32_t ds41f_expert_tile_rows;
 extern uint32_t ds41f_index_scan_segments;
 #define DS41F_INDEX_SCAN_SEGMENTS_CHUNK \
 	256u /* the default: within 7 % of the fastest count at 16 to 64 rows and 54K to 1M tokens (bench) */
 #define DS41F_INDEX_SCAN_SEGMENTS_MOST \
 	8192u /* one per 16 key tiles of 1,048,576 entries: no limit any more */
+#define DS41F_SAMPLER_NUCLEUS_LISTS \
+	2u /* --sampler_top_k_single: a shard's nucleus from the lists too */
 extern uint32_t ds41f_sampler_top_k_single;
+extern uint32_t ds41f_tp_draft_top_p;
 #define DS41F_DEAD_ROWS_TRIMMED \
 	2u /* --prefill_dead_halves: the sums' copies of the rows the cone reads alone too */
 extern uint32_t ds41f_tp_exact_dense;
@@ -122,6 +133,7 @@ extern uint32_t ds41f_tp_ring_column_owners;
 extern uint32_t ds41f_exl3_expert_parts;
 extern uint32_t ds41f_prefill_dead_halves;
 extern uint32_t ds41f_prefill_tail_overlay;
+extern uint32_t ds41f_tp_exchange_priority;
 extern uint32_t ds41f_tp_compact_scratch;
 extern uint32_t ds41f_tp_index_share;
 extern uint32_t ds41f_prefill_tail_sets;
@@ -145,7 +157,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 99u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 106u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

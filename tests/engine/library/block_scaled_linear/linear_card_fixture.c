@@ -192,6 +192,9 @@ bool test_linear_card_open(struct test_linear_card *self, uint32_t card_index, u
     (void)printf("card %" PRIu32 ": %s at %s, class %" PRIu32 "\n", card_index, description.name,
                  description.bus_address, description.arithmetic_class);
     self->arithmetic_class = description.arithmetic_class;
+    if (self->arithmetic_class == ARITHMETIC_CLASS_SM_120 &&
+	getenv("TEST_PRO_NATIVE") != NULL)
+	    self->arithmetic_class = ARITHMETIC_CLASS_SM_120_NATIVE;
     if (description.memory_free_bytes < description.memory_reserved_bytes ||
         description.memory_free_bytes - description.memory_reserved_bytes < self->arena_byte_count) {
         test_linear_fail("the cards are not free: this card has no room for the arena of the test");

@@ -808,6 +808,7 @@ static enum image_kind detect_format(const uint8_t *data, size_t count,
 #define BMP_WIDTH_OFFSET 18u
 #define PNG_WIDTH_OFFSET 16u
 #define WEBP_CHUNK_OFFSET 12u
+#define WEBP_CHUNK_HEADER_BYTES 8u
 #define WEBP_PAYLOAD_OFFSET 20u
 #define WEBP_CANVAS_OFFSET 24u
 #define WEBP_FIELD_BYTES 3u
@@ -824,8 +825,27 @@ static uint32_t little_endian_value(const uint8_t *bytes, unsigned count)
 	return value;
 }
 
-/* The dimensions a recognized header declares, past the engine's limits (a header too short declares none) */
-bool image_oversized(const uint8_t *data, size_t count)
+/* Where a WebP's first chunk stands that gives its dimensions: decode skips every chunk of another kind before it */
+static size_t webp_dimensions_chunk(const uint8_t *data, size_t count)
+{
+	size_t offset = WEBP_CHUNK_OFFSET;
+	while (count >= offset + WEBP_CHUNK_HEADER_BYTES &&
+	       memcmp(data + offset, "VP8X", WORD_BYTES) != 0 &&
+	       memcmp(data + offset, "VP8 ", WORD_BYTES) != 0 &&
+	       memcmp(data + offset, "VP8L", WORD_BYTES) != 0) {
+		const size_t size = little_endian_value(
+			data + offset + WORD_BYTES, WORD_BYTES);
+		const size_t padded = size + (size & 1u);
+		if (padded > count - offset - WEBP_CHUNK_HEADER_BYTES)
+			break;
+		offset += WEBP_CHUNK_HEADER_BYTES + padded;
+	}
+	return offset;
+}
+
+/* The dimensions a recognized header declares (a header too short declares none: 0 by 0) */
+static void declared_dimensions(const uint8_t *data, size_t count,
+				uint64_t *width_out, uint64_t *height_out)
 {
 	const char *refusal = NULL;
 	uint64_t width = 0, height = 0;
@@ -869,7 +889,12 @@ bool image_oversized(const uint8_t *data, size_t count)
 					 rows;
 		}
 		break;
-	case KIND_WEBP:
+	case KIND_WEBP: {
+		/* from here on as if that chunk were the first */
+		const size_t skipped =
+			webp_dimensions_chunk(data, count) - WEBP_CHUNK_OFFSET;
+		data += skipped;
+		count -= skipped;
 		if (count >= WEBP_CANVAS_OFFSET + PAIR * WEBP_FIELD_BYTES &&
 		    memcmp(data + WEBP_CHUNK_OFFSET, "VP8X", WORD_BYTES) == 0) {
 			width = 1u +
@@ -900,10 +925,26 @@ bool image_oversized(const uint8_t *data, size_t count)
 				      WEBP_DIMENSION_MASK);
 		}
 		break;
+	}
 	case KIND_NAMED:
 	case KIND_UNKNOWN:
 		break;
 	}
+	*width_out = width;
+	*height_out = height;
+}
+
+uint64_t image_declared_pixels(const uint8_t *data, size_t count)
+{
+	uint64_t width = 0, height = 0;
+	declared_dimensions(data, count, &width, &height);
+	return width * height;
+}
+
+bool image_oversized(const uint8_t *data, size_t count)
+{
+	uint64_t width = 0, height = 0;
+	declared_dimensions(data, count, &width, &height);
 	return width > IMAGE_MAX_DIMENSION || height > IMAGE_MAX_DIMENSION ||
 	       width * height > IMAGE_MAX_PIXELS;
 }

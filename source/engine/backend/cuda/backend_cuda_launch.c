@@ -23,7 +23,8 @@
  *     driver does reject a launch, those before it in the call stay queued and the card has failed.
  *   - launch_wait records the card's launch event behind everything queued when it is called, and polls it as
  *     upload_wait polls the event of a ticket. Waits at the same time share the event: the earlier one then waits
- *     for what the later one saw as well. It reports no ticket finished: that is upload_wait's alone.
+ *     for what the later one saw as well (arena_drop's wait, beside a launcher's one after the other, has an event of
+ *     its own). It reports no ticket finished: that is upload_wait's alone.
  *   - A driver error in any of the three fails the card, as backend_cuda.c says of an upload. On a failed card
  *     they answer DEVICE_ERROR behind the refusals of their arguments.
  *   - Beside the driver calls there is one fault point, backend_cuda_kernel_table_full: no build has as many
@@ -546,6 +547,19 @@ MUST_CHECK result_status cuda_launch_run(struct device_card *card,
     return status;
 }
 
+/* kernel_launch's priority 1: the card's greatest launch priority (cuCtxGetStreamPriorityRange: the smaller number).
+ * It counts only in a graph instantiated with CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY (cuda.h), whose other
+ * nodes keep 0, the priority of the launch stream */
+static bool node_hasten(CUgraphNode node)
+{
+	int least = 0;
+	CUkernelNodeAttrValue value = { .priority = 0 };
+	return DRIVER_CALL(cuCtxGetStreamPriorityRange, &least,
+			   &value.priority) &&
+	       DRIVER_CALL(cuGraphKernelNodeSetAttribute, node,
+			   CU_KERNEL_NODE_ATTRIBUTE_PRIORITY, &value);
+}
+
 /* Build a dependency chain without executing or capturing the card's existing stream work. The driver copies
  * arguments at node creation. Definitions and uploaded executables live until card_close, including a partial
  * graph after a driver failure; close destroys them before their modules and arena. */
@@ -575,6 +589,7 @@ MUST_CHECK result_status cuda_graph_capture(
 			NULL
 		}; /* each side run's end */
 		uint32_t side_count = 0;
+		bool has_priority = false; /* a launch at priority 1 */
 		bool is_built = DRIVER_CALL(cuGraphCreate,
 					    &state->graphs[graph_index], 0);
 		for (uint32_t launch_index = 0;
@@ -674,7 +689,9 @@ MUST_CHECK result_status cuda_graph_capture(
 				DRIVER_CALL(cuGraphAddKernelNode, &next,
 					    state->graphs[graph_index],
 					    depend_count == 0 ? NULL : depends,
-					    depend_count, &parameters);
+					    depend_count, &parameters) &&
+				(launch->priority == 0 || node_hasten(next));
+			has_priority = has_priority || launch->priority != 0;
 			side_count = side_mark(branch, before, next, side_lasts,
 					       side_count);
 			previous = next;
@@ -689,7 +706,10 @@ MUST_CHECK result_status cuda_graph_capture(
 				CUDA_ERROR_UNKNOWN :
 				cuGraphInstantiateWithFlags(
 					&state->graph_executables[graph_index],
-					state->graphs[graph_index], 0);
+					state->graphs[graph_index],
+					has_priority ?
+						CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY :
+						0);
 		const CUresult uploaded =
 			instantiated != CUDA_SUCCESS ?
 				instantiated :
@@ -745,8 +765,9 @@ MUST_CHECK result_status cuda_graph_run(struct device_card *card,
     return status;
 }
 
-MUST_CHECK result_status cuda_launch_wait(struct device_card *card,
-					  uint64_t wait_limit_nanoseconds)
+MUST_CHECK result_status cuda_work_wait(struct device_card *card,
+					uint32_t event_index,
+					uint64_t wait_limit_nanoseconds)
 {
 	const uint64_t started_nanoseconds = cuda_monotonic_nanoseconds();
 	bool event_is_recorded = false;
@@ -777,7 +798,7 @@ MUST_CHECK result_status cuda_launch_wait(struct device_card *card,
 				       state->side_events[SIDE_UP_BACK_EVENT],
 				       0))) ||
 			    !DRIVER_CALL(cuEventRecord,
-					 state->events[LAUNCH_EVENT],
+					 state->events[event_index],
 					 state->stream))) {
 			state->first_failed_ticket =
 				state->last_ticket_finished + 1;
@@ -785,11 +806,17 @@ MUST_CHECK result_status cuda_launch_wait(struct device_card *card,
 		} else {
 			event_is_recorded = true;
 			status = cuda_event_poll(state,
-						 state->events[LAUNCH_EVENT]);
+						 state->events[event_index]);
 		}
 		cuda_card_leave(card);
 	} while (status == STATUS_TIMED_OUT &&
 		 cuda_sleep_before_next_poll(started_nanoseconds,
 					     wait_limit_nanoseconds));
     return status;
+}
+
+MUST_CHECK result_status cuda_launch_wait(struct device_card *card,
+					  uint64_t wait_limit_nanoseconds)
+{
+	return cuda_work_wait(card, LAUNCH_EVENT, wait_limit_nanoseconds);
 }

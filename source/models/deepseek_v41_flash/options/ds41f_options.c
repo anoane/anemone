@@ -10,12 +10,14 @@
 #include <string.h>
 
 #include "engine/library/bf16_linear/dense_linear_records.h"
+#include "engine/library/block_scaled_linear/expert_relaxed.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
 #include "ds41f_option_texts.h"
 #include "ds41f_options.h"
 #include "ds41f_profiles.h"
 #include "ds41f_splits.h"
 #include "engine/topology/gpu_splits.h"
+#include "models/deepseek_v41_flash/draft/ds41f_draft_head.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_reference.h"
 #include "engine/library/collectives/ordered_push_records.h"
@@ -65,8 +67,9 @@ uint32_t ds41f_exl3_tcp_two_blocks =
 uint32_t ds41f_exl3_tc_form;
 /* FITQ's I8X2 decode products' k order (exl3_tc_records.h enum exl3_tc_k_order): 3 the lane stream (the default),
  * lane tiles over the trellis repacked at load (ds41f_tp_model.c); 2 lane tiles, a lane's whole tile into m16n8k32
- * MMAs; 1 the natural order, no step decoded twice; 0 the fragment order; the same bits. _given: the user's count of
- * it (knob_defaults; an explicit 3 that a load cannot meet refuses to start, the default takes lane tiles there) */
+ * MMAs; 1 the natural order, no step decoded twice; 0 the fragment order; the same decode bits, but prompts are read
+ * in INT8 with 3 alone (ds41f_fitq_prefill_form). _given: the user's count of it (knob_defaults; an explicit 3 that a
+ * load cannot meet refuses to start, the default takes lane tiles there) */
 uint32_t ds41f_fitq_decode_k_order = EXL3_TC_LANE_STREAM;
 uint32_t ds41f_fitq_decode_k_order_given;
 /* the lane stream's decode products (k order 3): 1 (the default) two blocks a multiprocessor
@@ -111,7 +114,7 @@ uint32_t ds41f_a4nx_decode_pointer_steps = 1;
  * routed gate and up matrices all hold the same suh (the TP load's check, ds41f_plan.exl3_shared_suh), one a (pair,
  * projection) on every other layer; EXL3_TC_SHARED_ROWS_SPREAD (2, the default) as 1 with each row over
  * EXL3_TC_SPREAD_PARTS blocks in calls of at most EXL3_TC_SPREAD_MOST_ROWS rows; 0 one a (pair, projection)
- * everywhere; the same bits */
+ * everywhere; the same bits, but with 0 prompts are read in FP16 (ds41f_fitq_prefill_form) */
 uint32_t ds41f_fitq_shared_operand_rows = EXL3_TC_SHARED_ROWS_SPREAD;
 /* TP4_FITQ: 1 (the default) a FITQ layer whose routed gate and up matrices all hold the same suh keeps it once on each
  * card (ds41f_tp_layer_scales.h), 0 in every matrix; the same bits */
@@ -120,8 +123,9 @@ uint32_t ds41f_fitq_layer_input_scales = 1;
  * in every GEMM column block; the same bits */
 uint32_t ds41f_fitq_prefill_row_sums = 1;
 /* FITQ's prefill TC MoE operands (enum exl3_tc_form): EXL3_TC_FORM_F16 (0), or EXL3_TC_FORM_I8X2 (1, TP4_FITQ's
- * default: knob_defaults) on the layers of the lane stream with a gate/up operand a row, two INT8 planes a value as
- * the decode's; other bits */
+ * default where the command takes the lane stream and shared operand rows: knob_defaults; an explicit 1 without them
+ * refuses to start) on the layers whose gate/up operand is one a row, two INT8 planes a value as the decode's; other
+ * bits */
 uint32_t ds41f_fitq_prefill_form = EXL3_TC_FORM_F16;
 /* the plans' DS41F_LIMIT_WORD_PP_EXL3_TC, set with the knobs' defaults (knob_defaults): PP5_A4NX's 1 + its form, with
  * DS41F_PP_EXL3_TC_WARP_COMBINE under --exl3_tc_group_combine=0 */
@@ -138,9 +142,9 @@ uint32_t ds41f_tp_core_compact_halves =
 					       ri06: -9 / -11 ms); 0: the full rows and a copy */
 uint32_t ds41f_dense_skinny_bf16; /* tp4_exl3 class 80: BF16 skinny dense products' outputs a block above 48 rows */
 uint32_t ds41f_dense_skinny_f32; /* tp4_exl3 class 80: float32-weight skinny products' outputs a block above 48 rows */
-/* class 80, tp4_exl3 and PP5: the wide dense products of 64 rows or more staged, 16 outputs a block (the same bits;
- * rk05: IDENTICAL, the 2K cell prompt 1.175 -> 1.150 s, Fraser 1.393 -> 1.385, 30K equal) */
-uint32_t ds41f_dense_staged = DENSE_STAGED_OUTPUTS;
+/* class 80, tp4_exl3 and PP5: the wide dense products of 64 rows or more staged, up to 64 outputs a block (the same
+ * bits; one CMP, 1,024 rows: a router's 921 -> 543 us, a compressor's 1,231 -> 708) */
+uint32_t ds41f_dense_staged = DENSE_STAGED_MOST_OUTPUTS;
 /* Original TP4 CMP prefill: opt in to the existing guarded BF16 staged dense form. */
 uint32_t ds41f_original_dense_staged;
 uint32_t ds41f_original_head_offload; /* experimental target-only four-CMP head; default keeps native PRO */
@@ -208,10 +212,11 @@ uint32_t ds41f_prefill_dead_halves =
 uint32_t ds41f_prefill_tail_overlay =
 	1; /* the tail programs' TC MoE workspace over the prefill form's (the same
 					     launches and bits; 320-row tail: 244 MiB a card less) */
+uint32_t ds41f_tp_exchange_priority; /* the sums' kernels ahead of a graph's other ready launches */
 uint32_t ds41f_tp_compact_scratch; /* the chunks' expert workspaces over the attention core's arrays, the exchange
 				    * regions one slot (the same launches and bits): 1 on TP4_FITQ (knob_defaults), the
 				    * split it was run on cards with */
-uint32_t ds41f_tp_index_share; /* a thin step's full index scans two rows a rank, gathered */
+uint32_t ds41f_tp_index_share; /* a thin step's full index scans two rows a rank, gathered; 2: a BATCH step's too */
 /* a tail program's trunk products one launch over its 64-row groups (the same bits; rk03c: the 2K prompt -12 ms with
  * the 320-row tail, -15 ms with the 448-row one, identical) */
 uint32_t ds41f_prefill_tail_sets = 1;
@@ -229,25 +234,47 @@ uint32_t ds41f_index_keys_fp4;
  * faster and read slower. 0: every step on the cards' one queue, in order */
 #define DECODE_LANE_MOST 8u /* the deepest pipeline (step.h) */
 uint32_t ds41f_decode_lane;
+/* how long a prompt's chunk lets a decode step on its card go ahead before each of its long launches, at most, in
+ * hundredths of the chunk's own time there since it last did (hold_records.h); the same bits. 0: it does not;
+ * 100 on PP5 with --focus=decode */
+#define DECODE_LANE_HOLD_MOST 100u
+uint32_t ds41f_decode_lane_hold;
 /* PP5: the draft's own head and Markov head in 4 bits beside the target's bfloat16 ones (340 MB on the PRO, packed at
  * load), each draft position one launch (ds41f_draft_head_records.h): other proposals now and then, the same tokens.
  * 1 on PP5's serve and generate unless given (knob_defaults); capture, which reads whole logits, keeps 0 */
 uint32_t ds41f_draft_quantized_head;
+/* PP5's draft head by codes, at a temperature: the weight in percent of a proposed token's logit against the draw's own
+ * noise, whose draws the target's sampler shares; other proposals now and then, the same tokens (100 up to v0.0.17) */
+uint32_t ds41f_draft_race_percent = DS41F_DRAFT_RACE_PERCENT;
 /* PP5 and PP5_A4NX: the draft's copy of embed.weight on the PRO in int8 a row with a float32 scale a row (631.7 MiB in
  * place of 1,262.5, quantized by the host at load): other proposals now and then, the same tokens. 1 on PP5 unless
  * given (knob_defaults; 21 Dec 2026: the drafts' acceptance unchanged, and six sessions of 1M fit with both heads) */
 uint32_t ds41f_draft_quantized_embedding;
 /* PP5: a thin step's token from a 5-bit copy of the head, its error bounded a row, and the bfloat16 rows of the tokens
- * that can still win (ds41f_head_screen_records.h; 420 MB on the PRO, packed at load): the same tokens and logits */
+ * that can still win (ds41f_head_screen_records.h; 420 MB on the PRO, 84 MB beside the draft's copy, packed at load):
+ * the same tokens and logits. 1 on PP5's serve and generate beside the draft's two copies unless given
+ * (knob_defaults) */
 uint32_t ds41f_head_screen;
 /* PP5: a chunk's attention cores and index scans over 64 rows a launch, its state writes over the chunk, in place of 8
  * rows a launch (scratch at 1M: 9 MiB a card more, 69 where an index is scanned): the same bits, fewer processors idle
  * at each launch's end */
 uint32_t ds41f_span_core = 1;
+/* PP5 and PP5_A4NX: the bits of a routed E2M1 expert's scale code on a card. 4: the codes of a matrix as differences
+ * from its least one, packed by the cards behind the load (ds41f_packing.h), 202.5 MiB less a layer; a matrix whose
+ * codes span more than 15 is refused by name. 8: as the pack has them. The same bits */
+uint32_t ds41f_expert_scale_bits = DS41F_EXPERT_SCALE_BYTE_BITS;
 /* a chunk's attention core on a CMP card: the softmax of a row and head once, in a launch of its own, then the values
  * from its weights, on PP5 the 64 heads a block, in place of the softmax again in each of the row's four blocks of
  * dims; the same bits (default since 22 Dec 2026) */
 uint32_t ds41f_core_softmax_once = 1;
+/* PP5: a prompt chunk's attention core on a CMP card, its scores and its values, with a block a row in place of ten and
+ * four, over spans of up to 512 rows whose scratch lies in the routed experts' pair arrays; the same bits (default
+ * since 23 Dec 2026) */
+uint32_t ds41f_core_row_blocks = 1;
+/* the rows from which a prompt chunk's routed experts of the original format, on a CMP card in the reference order,
+ * take the tiles of up to 64 rows an expert, not 8 rows at a time; the same bits (512 up to v0.0.17, and on a TP split
+ * unless given) */
+uint32_t ds41f_expert_tile_rows = EXPERT_ORDERED_MINIMUM_ROWS;
 /* the most segments an index scan's launch of 16 rows and more, a prompt chunk's, cuts its rows' key tiles into on a
  * CMP card; 0: one per 16 tiles of the context limit, 4,096 or 8,192 at 1M, of which a prompt of 50K tokens fills a
  * block each with a tile or two and whose rest return at once. Fewer rows, a decode step's, keep that count: 8 rows at
@@ -255,9 +282,14 @@ uint32_t ds41f_core_softmax_once = 1;
 uint32_t ds41f_index_scan_segments = DS41F_INDEX_SCAN_SEGMENTS_CHUNK;
 /* the samplers' top_k bound, the k-th largest key, in one pass (sampler_records.h top_k_single): the keys at or above
  * the k-th largest of the threads' own largest keys, sorted, the four shards' lists once exchanged; the same key, so
- * the same bits; default 1 on every split (7 Dec 2026: top_k=20 decodes at the top_k=0 rate); 0: the 64-pass
- * bisection (a 4-rank exchange each on shards) */
-uint32_t ds41f_sampler_top_k_single = 1;
+ * the same bits on every split (7 Dec 2026: top_k=20 decodes at the top_k=0 rate); 2 (the default): on shards the
+ * nucleus of a top_p below 1 from one exchange of lists too, not 33; 0: the 64-pass bisection (a 4-rank exchange each
+ * on shards) */
+uint32_t ds41f_sampler_top_k_single = DS41F_SAMPLER_NUCLEUS_LISTS;
+/* a TP split's draft samplers find the nucleus of top_p below 1 too (an exchange a position more, 33 without
+ * --sampler_top_k_single=2); 0: they take top_p as 1.
+ * The target's sampler answers either way: the same bits */
+uint32_t ds41f_tp_draft_top_p;
 
 /* Its knobs' rows of the cli's option scan, scanned after the engine's: each its name with the "=", its variable
  * above, its range, how many values it takes and the commands that take it (common/option_table.h) */
@@ -416,9 +448,12 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  ORDERED_PUSH_BF16, 1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--prefill_tail_overlay=", &ds41f_prefill_tail_overlay, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--tp_exchange_priority=", &ds41f_tp_exchange_priority, 0, 1, 1,
+	  TAKEN_BY_ALL },
 	{ "--tp_compact_scratch=", &ds41f_tp_compact_scratch, 0, 1, 1,
 	  TAKEN_BY_ALL },
-	{ "--tp_index_share=", &ds41f_tp_index_share, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--tp_index_share=", &ds41f_tp_index_share, 0,
+	  DS41F_INDEX_SHARE_BATCH, 1, TAKEN_BY_ALL },
 	{ "--prefill_tail_sets=", &ds41f_prefill_tail_sets, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--prefill_dead_halves=", &ds41f_prefill_dead_halves, 0,
@@ -434,19 +469,32 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--decode_lane=", &ds41f_decode_lane, 0, DECODE_LANE_MOST, 1,
 	  TAKEN_BY_SERVE },
+	{ "--decode_lane_hold=", &ds41f_decode_lane_hold, 0,
+	  DECODE_LANE_HOLD_MOST, 1, TAKEN_BY_SERVE },
 	{ "--draft_quantized_head=", &ds41f_draft_quantized_head, 0, 1, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
+	{ "--draft_race_percent=", &ds41f_draft_race_percent,
+	  DS41F_DRAFT_RACE_LEAST_PERCENT, DS41F_DRAFT_RACE_MOST_PERCENT, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--draft_quantized_embedding=", &ds41f_draft_quantized_embedding, 0,
 	  1, 1, TAKEN_BY_ALL },
 	{ "--head_screen=", &ds41f_head_screen, 0, 1, 1,
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--span_core=", &ds41f_span_core, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--expert_scale_bits=", &ds41f_expert_scale_bits,
+	  DS41F_EXPERT_SCALE_NIBBLE_BITS, DS41F_EXPERT_SCALE_BYTE_BITS, 1,
+	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--core_softmax_once=", &ds41f_core_softmax_once, 0, 1, 1,
+	  TAKEN_BY_ALL },
+	{ "--core_row_blocks=", &ds41f_core_row_blocks, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--expert_tile_rows=", &ds41f_expert_tile_rows,
+	  EXPERT_ORDERED_LEAST_ROWS, EXPERT_ORDERED_MOST_ROWS, 1,
 	  TAKEN_BY_ALL },
 	{ "--index_scan_segments=", &ds41f_index_scan_segments, 0,
 	  DS41F_INDEX_SCAN_SEGMENTS_MOST, 1, TAKEN_BY_ALL },
-	{ "--sampler_top_k_single=", &ds41f_sampler_top_k_single, 0, 1, 1,
-	  TAKEN_BY_ALL }
+	{ "--sampler_top_k_single=", &ds41f_sampler_top_k_single, 0,
+	  DS41F_SAMPLER_NUCLEUS_LISTS, 1, TAKEN_BY_ALL },
+	{ "--tp_draft_top_p=", &ds41f_tp_draft_top_p, 0, 1, 1, TAKEN_BY_ALL }
 };
 
 /* A group's rows fit the cli's room, held at compile time (each group, before it is written out) */
@@ -703,6 +751,12 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		{ ds41f_decode_lane != 0 && values->batch_rows[0] != 0,
 		  "--decode_lane",
 		  "not with --batch_rows, whose steps take a prompt's rows beside the decoders'" },
+		/* without a lane (--decode_lane=0) it has no effect: --focus=decode gives it whatever the lane is */
+		{ ds41f_decode_lane_hold != 0 &&
+			  gpu_splits[values->split].shape != GPU_SPLIT_PIPELINE,
+		  "--decode_lane_hold",
+		  "PP5's and PP5_A4NX's: a TP split's prompt steps leave the lane its share of the cards by "
+		  "--prefill_decode_share" },
 		/* a TP split's lane zeroes the pool's new granules on its own queue, which the card's waits for,
 		 * loads modules of its own (the FITQ operands' barrier, the glue's tickets) and shares one channel a
 		 * site; run on cards on TP4_FITQ alone */
@@ -741,6 +795,10 @@ uint32_t ds41f_staging_refusals(const struct engine_option_values *values,
 		  "--index_keys_fp4",
 		  "PP5 and the TP4 splits of a map (tp4_exl3, tp4_a4nx, tp4_fitq): the others keep FP16 index "
 		  "keys" },
+		{ ds41f_expert_scale_bits != DS41F_EXPERT_SCALE_NIBBLE_BITS &&
+			  ds41f_expert_scale_bits !=
+				  DS41F_EXPERT_SCALE_BYTE_BITS,
+		  "--expert_scale_bits", "4 or 8" },
 		{ ds41f_index_keys_fp4 != 0 && ds41f_official_reference != 0,
 		  "--index_keys_fp4",
 		  "not with --official_reference=1: the official reference keeps FP16 index keys" },
@@ -1000,7 +1058,9 @@ uint32_t ds41f_capture_refusals(const struct engine_option_values *values,
 		return 0;
 	const struct parse_refusal refusals[] = {
 		{ ds41f_original_head_offload != 0, "--original_head_offload",
-		  "the offloaded head is out of capture's scope" }
+		  "the offloaded head is out of capture's scope" },
+		{ ds41f_head_screen != 0, "--head_screen",
+		  "capture reads whole logits, which a screened step does not keep" }
 	};
 	GROUP_FITS(refusals);
 	return refusals_written(refusals,
@@ -1024,6 +1084,19 @@ static const char *lane_stream_unmet(const struct engine_option_values *values)
 	       ds41f_exl3_tc_form != EXL3_TC_FORM_I8X2 ?
 						   "--exl3_tc_form=1 (I8X2)" :
 						   NULL;
+}
+
+/* the first condition of the prefill's INT8 operands (--fitq_prefill_form=1) this command misses, or NULL: their
+ * products read the lane stream's words and one gate/up operand a row (ds41f_program_experts.c); without them prompts
+ * are read in FP16 */
+static const char *
+prefill_planes_unmet(const struct engine_option_values *values)
+{
+	return ds41f_fitq_shared_operand_rows == 0 ?
+		       "--fitq_shared_operand_rows=1 or 2" :
+	       ds41f_fitq_decode_k_order != EXL3_TC_LANE_STREAM ?
+		       "--fitq_decode_k_order=3 (the lane stream)" :
+		       lane_stream_unmet(values);
 }
 
 uint32_t ds41f_fitq_k_order(const struct engine_option_values *values)
@@ -1065,6 +1138,16 @@ static const char *one_session_knob(const struct engine_option_values *values)
 {
 	(void)values;
 	return ds41f_official_reference != 0 ? "--official_reference" : NULL;
+}
+
+/* a serve without a decode lane: one session's pipeline, --batch_rows or --decode_lane=0 */
+static void lane_idle(FILE *out)
+{
+	if (ds41f_decode_lane_hold != 0)
+		(void)fprintf(out,
+			      "decode lane hold: %" PRIu32
+			      " without effect: no lane starts\n",
+			      ds41f_decode_lane_hold);
 }
 
 /* startup_placement_status's lines past the split's admission: its TP4_EXL3 line, its numerics lines to out, and
@@ -1172,6 +1255,20 @@ static bool startup_status(const struct engine_option_values *values, FILE *out,
 			out,
 			"FITQ decode products: lane tiles (2), the lane stream (the default, 3) needs %s\n",
 			stream_unmet);
+	/* a form of 1 that misses a condition was given: the default is 0 there (knob_defaults) */
+	const char *const planes_unmet =
+		split->fitq_map &&
+				ds41f_fitq_prefill_form == EXL3_TC_FORM_I8X2 ?
+			prefill_planes_unmet(values) :
+			NULL;
+	if (planes_unmet != NULL) {
+		(void)fprintf(
+			errors,
+			"--fitq_prefill_form=1 (INT8 prompts) needs %s: without it prompts are read in FP16"
+			" (--fitq_prefill_form=0)\n",
+			planes_unmet);
+		return false;
+	}
 	return true;
 }
 
@@ -1295,6 +1392,12 @@ static void scheduling_defaults(const struct engine_option_values *values,
 static void knob_defaults(const struct engine_option_values *values,
 			  const uint32_t *given_counts)
 {
+	bool prefill_form_given = false;
+	/* PP5's serve and generate, not capture */
+	const bool is_pp5_drawing = values->split == GPU_SPLIT_PP5 &&
+				    values->is_generating &&
+				    !values->is_capturing;
+	bool is_screen_given = false;
 	for (uint32_t row = 0; row < DS41F_NUMBER_OPTIONS; row++) {
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_original_wide_experts &&
@@ -1307,40 +1410,57 @@ static void knob_defaults(const struct engine_option_values *values,
 		    (gpu_splits[values->split].a4nx_map ||
 		     gpu_splits[values->split].fitq_map))
 			ds41f_exl3_tc_form = EXL3_TC_FORM_I8X2;
-		/* TP4_FITQ's prefill operand: the same I8X2, but FP16 for DIAG_MOE_STATS, whose sums read FP16 rows.
-		 * This split's alone, as the variable's own default would move every split's saved sessions
-		 * (model_knobs_salt) */
 		if (ds41f_number_options[row].numbers ==
-			    &ds41f_fitq_prefill_form &&
-		    given_counts[row] == 0 &&
-		    gpu_splits[values->split].fitq_map &&
-		    getenv("DIAG_MOE_STATS") == NULL)
-			ds41f_fitq_prefill_form = EXL3_TC_FORM_I8X2;
-		if (ds41f_number_options[row].numbers ==
-			    &ds41f_tp_compact_scratch &&
+		    &ds41f_fitq_prefill_form)
+			prefill_form_given = given_counts[row] != 0;
+		if ((ds41f_number_options[row].numbers ==
+			     &ds41f_tp_compact_scratch ||
+		     ds41f_number_options[row].numbers ==
+			     &ds41f_tp_exchange_priority) &&
 		    given_counts[row] == 0 &&
 		    gpu_splits[values->split].fitq_map)
-			ds41f_tp_compact_scratch = 1;
+			*ds41f_number_options[row].numbers = 1;
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_tp_index_share &&
 		    given_counts[row] == 0 &&
 		    gpu_splits[values->split].fitq_map)
-			ds41f_tp_index_share = 1;
+			ds41f_tp_index_share = DS41F_INDEX_SHARE_THIN;
 		if (ds41f_number_options[row].numbers ==
 		    &ds41f_fitq_decode_k_order)
 			ds41f_fitq_decode_k_order_given = given_counts[row];
+		/* the layers a hybrid map keeps in the original format: PP5's lower limit is not measured there */
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_expert_tile_rows &&
+		    given_counts[row] == 0 &&
+		    gpu_splits[values->split].shape == GPU_SPLIT_TENSOR)
+			ds41f_expert_tile_rows = DS41F_TP_EXPERT_TILE_ROWS;
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_draft_quantized_embedding &&
 		    given_counts[row] == 0 && values->split == GPU_SPLIT_PP5)
 			ds41f_draft_quantized_embedding = 1;
-		/* PP5's serve and generate, not capture: the draft's heads in 4 bits unless given (T=0: +2.8 % one
-		 * stream, +5.8 % six) */
+		/* the draft's heads in 4 bits unless given (T=0: +2.8 % one stream, +5.8 % six) */
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_draft_quantized_head &&
-		    given_counts[row] == 0 && values->split == GPU_SPLIT_PP5 &&
-		    values->is_generating && !values->is_capturing)
+		    given_counts[row] == 0 && is_pp5_drawing)
 			ds41f_draft_quantized_head = 1;
+		if (ds41f_number_options[row].numbers == &ds41f_head_screen)
+			is_screen_given = given_counts[row] != 0;
 	}
+	/* TP4_FITQ's prefill operand: the same I8X2 where its products can run (every other knob's default is set by
+	 * now), but FP16 for DIAG_MOE_STATS, whose sums read FP16 rows: a prompt's bits follow the value, and it names
+	 * the saved sessions' folder (model_knobs_salt). This split's alone, as the variable's own default would move
+	 * every split's folder */
+	if (!prefill_form_given && gpu_splits[values->split].fitq_map &&
+	    prefill_planes_unmet(values) == NULL &&
+	    getenv("DIAG_MOE_STATS") == NULL)
+		ds41f_fitq_prefill_form = EXL3_TC_FORM_I8X2;
+	/* the screened head unless given, beside both copies of the draft: it shares the heads', and without the
+	 * embedding's it takes a session of 1M */
+	if (!is_screen_given && is_pp5_drawing &&
+	    values->speculative >= SPECULATIVE_DEVICE &&
+	    ds41f_draft_quantized_head != 0 &&
+	    ds41f_draft_quantized_embedding != 0)
+		ds41f_head_screen = 1;
 	/* PP5_A4NX: its A4NX layers' routed experts on the tensor cores at the full intermediate, with that operand */
 	ds41f_pp_exl3_tc =
 		values->split == GPU_SPLIT_PP5_A4NX ?
@@ -1383,10 +1503,10 @@ static uint32_t expert_rotation(void)
 	return ds41f_exl3_expert_rotation;
 }
 
-/* the screened head works out the candidates' logits alone */
-static bool logits_stay(void)
+/* the screened head works out the candidates' logits alone, but in a step with a whole row */
+static bool logits_on_flag(void)
 {
-	return ds41f_head_screen == 0;
+	return ds41f_head_screen != 0;
 }
 
 /* The head offload plans its four CMP shards over the L4 layout alone (head_offload/ds41f_head.c's
@@ -1485,6 +1605,7 @@ const struct model_options_operations ds41f_options_operations = {
 	.tensor_images_selected = tensor_images_selected,
 	.one_session_knob = one_session_knob,
 	.startup_status = startup_status,
+	.lane_idle = lane_idle,
 	.tail_program_applies = tail_program_applies,
 	.bounded_batch_recipe = bounded_batch_recipe,
 	.wide_experts_recipe = wide_experts_recipe,
@@ -1519,7 +1640,7 @@ const struct model_options_operations ds41f_options_operations = {
 	.one_session_unreserved = one_session_unreserved,
 	.limits_words = limits_words,
 	.expert_rotation = expert_rotation,
-	.logits_stay = logits_stay,
+	.logits_on_flag = logits_on_flag,
 	.layout_needed = layout_needed,
 	.map_layout = map_layout,
 };

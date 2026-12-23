@@ -462,7 +462,8 @@ holds_dropped(struct step_driver *driver, uint32_t session_slot, uint32_t reach)
 						    1u) / granule;
 		if (*held > kept) {
 			status = driver->backend->arena_drop(
-				driver->cards[card], kept, *held - kept);
+				driver->cards[card], kept, *held - kept,
+				driver->wait_limit_nanoseconds);
 			(void)atomic_fetch_sub_explicit(
 				&pool->held_granules[card],
 				status == OK ? *held - kept : 0,
@@ -470,8 +471,11 @@ holds_dropped(struct step_driver *driver, uint32_t session_slot, uint32_t reach)
 			*held = status != OK ? *held : kept == first ? 0 : kept;
 		}
 	}
-	driver->failure = status == STATUS_DEVICE_ERROR ? status :
-							  driver->failure;
+	/* a card that did not end its queued work in time has hung (step_pipeline.c's waits say the same) */
+	driver->failure = status == STATUS_DEVICE_ERROR ||
+					  status == STATUS_TIMED_OUT ?
+				  status :
+				  driver->failure;
 	return status;
 }
 
@@ -533,6 +537,9 @@ result_status step_pool_trim(struct step_driver *driver, uint32_t session_slot,
 	struct step_pool *const pool = driver->pool;
 	if (session_slot >= driver->programs[0]->limits.session_capacity)
 		return STATUS_INVALID_ARGUMENT;
+	/* a drop would wait its whole limit for the queued work of a card that hangs */
+	if (driver->failure != OK)
+		return driver->failure;
 	const uint32_t reach =
 		token_count == 0 ? 0 : pool_reach(driver, token_count);
 	if (reach >= pool->held_tokens[session_slot])

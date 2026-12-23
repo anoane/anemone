@@ -5,11 +5,13 @@
  * class 80's one slice) and against the host reference in double precision (linear_reference.h), at the model's shapes:
  * 5,120 to 2,304 and back, six experts a row of 384.
  *
- *     expert_relaxed_card_test [--time]
+ *     expert_relaxed_card_test [--time] [--scale_form=0 or 1]
  *     expert_relaxed_card_test --profiled --rows=4096
  * --profiled is timing-only with compact buffers; an external profiler must flush caches for cold timings.
  * --compact keeps all correctness cases with six physical weight sets and one device output set: the reference
  * bytes are saved on the host before distinct output sentinels and the selected chain overwrite that set.
+ * --scale_form: the joined cases and the timings run with the scale codes as the pack holds them (0), then with those
+ * codes in 4 bits and the kernels of packed scales (1, expert_scale_form.h); the option keeps one of the two.
  *
  * The forms: exact and ordered (the reference K32 order), and the relaxed kernels' two: narrow (the job table: the
  * class forms' order
@@ -44,7 +46,9 @@
  * distance in bfloat16 last places, relative RMS, largest relative error of an output, largest error over m.
  * Joined cases at 64, 256, 1,024 and 4,096 rows use the real GPU router's jobs, tiles and pairs. All six stored
  * intermediates of the ordered expert chain must equal exact, including the hidden quantization's codes,
- * exponents and carried operands. --chunk-only skips the edge/reference cases; --rows=N selects one joined size.
+ * exponents and carried operands. With the scales in 4 bits the exact and the ordered chain must both give the bytes
+ * the exact chain gave with the plain ones, and each timed form (every card, 1 and 8 rows too) the plain one's digests.
+ * --chunk-only skips the edge/reference cases; --rows=N selects one joined size.
  * --time (after the cases) or --time-only: for 1, 8, 64, 256, 1,024 and 4,096 rows of uniform routing (or the one
  * count --rows=N; TIMED_PHYSICAL weight sets: rows of up to 8 read distinct ones), each form's gate with up, down, and
  * whole chain (the two, the hidden quantization, the row sum), each run behind the card's read of FLUSH_BYTES (its
@@ -76,6 +80,7 @@
 #include "engine/library/moe/moe_dispatch.h"
 #include "common/status.h"
 #include "engine/library/block_scaled_linear/expert_tile_records.h"
+#include "engine/formats/weights/expert_scale_form.h"
 #include "engine/library/block_scaled_linear/linear_card_fixture.h"
 #include "engine/library/block_scaled_linear/linear_reference.h"
 
@@ -172,6 +177,8 @@
 	 2u) /* which blocks of a row cancel, beside its values' stream */
 #define MEDIAN_RUN (TIMED_RUNS / 2u)
 #define ROWS_OPTION "--rows="
+#define SCALE_FORM_OPTION "--scale_form=" /* timings and joined chunks alone */
+#define SCALE_FORMS (EXPERT_SCALE_NIBBLES + 1u)
 #define DECIMAL 10
 #define INPUT_PAIR 2u /* inputs 2 k and 2 k + 1: opposite values */
 #define TIMED_ROW_COUNTS 7u
@@ -230,6 +237,7 @@ enum case_kind {
 };
 enum form { FORM_EXACT, FORM_NARROW, FORM_WIDE, FORM_ORDERED, FORM_COUNT };
 enum matrix_kind { MATRIX_GATE, MATRIX_UP, MATRIX_DOWN };
+enum timed_output { TIMED_HIDDEN, TIMED_PAIRS, TIMED_ROW_SUMS, TIMED_OUTPUTS };
 static const char *const form_names[FORM_COUNT] = { "exact", "narrow", "wide",
 						    "ordered" };
 static const uint32_t form_slices[FORM_COUNT] = { 1,
@@ -260,8 +268,9 @@ struct chain_layout {
 	uint32_t launch_count, gate_up_first, down_first, product_launches;
 };
 
-/* What a card runs beside the linear's kernels. */
+/* What a card runs for one form of the scales. */
 struct card_kernels {
+	struct linear_kernels_record linear;
 	struct expert_relaxed_kernels relaxed;
 	struct ds41f_router_kernels_record router;
 };
@@ -415,6 +424,47 @@ static void word_put(unsigned char *bytes, uint64_t index, uint32_t word)
 	memcpy(bytes + index * sizeof(word), &word, sizeof(word));
 }
 
+/* The form the timed and joined matrices' scales take now, and what an entry adds for it. */
+static uint32_t scale_form;
+static uint64_t entry_offset(struct linear_range matrix, uint32_t matrix_kind)
+{
+	const uint32_t base = matrix_kind == MATRIX_DOWN ? DOWN_SCALE_BASE :
+							   GATE_UP_SCALE_BASE;
+	return matrix.byte_offset +
+	       (scale_form == EXPERT_SCALE_BYTES ?
+			0u :
+			scale_form | (base - EXPERT_SCALE_BASE_SMALLEST)
+					     << EXPERT_SCALE_BASE_SHIFT);
+}
+
+/* A matrix's scale words of tile_loads loads of a tile, in place, in scale_form; the bytes behind them are rubbish. */
+static void scales_pack(unsigned char *scale_bytes, uint64_t tile_loads,
+			uint32_t base)
+{
+	const uint32_t groups = 1u << scale_form,
+		       code_bits = BYTE_BITS >> scale_form;
+	for (uint64_t word = 0; word < tile_loads * LANE_GROUPS / groups;
+	     word++) {
+		uint32_t packed = 0;
+		for (uint32_t group = 0; group < groups; group++) {
+			const uint32_t codes =
+				word_at(scale_bytes, word * groups + group) -
+				base * EXPERT_SCALE_EVERY_BYTE;
+			packed |= codes << (group * code_bits);
+			test_linear_expect((codes &
+					    ~(((1u << code_bits) - 1u) *
+					      EXPERT_SCALE_EVERY_BYTE)) == 0,
+					   "every scale code fits its form");
+		}
+		word_put(scale_bytes, word, packed);
+	}
+	memset(scale_bytes +
+		       tile_loads * LANE_GROUPS / groups * sizeof(uint32_t),
+	       RUBBISH_BYTE,
+	       (size_t)(tile_loads * LANE_GROUPS * sizeof(uint32_t) -
+			tile_loads * LANE_GROUPS / groups * sizeof(uint32_t)));
+}
+
 /* The matrices of physical_count weight sets, a case's kind shaping them (see the top). */
 static void weights_fill(struct test_linear_card *card,
 			 const struct case_inputs *inputs, enum case_kind kind,
@@ -522,6 +572,11 @@ static void weights_fill(struct test_linear_card *card,
 							scale_word - 1u) :
 						bits);
 			}
+			if (scale_form != EXPERT_SCALE_BYTES) {
+				scales_pack(scale_bytes, tile_loads,
+					    is_down ? DOWN_SCALE_BASE :
+						      GATE_UP_SCALE_BASE);
+			}
 		}
 	}
 }
@@ -568,9 +623,12 @@ static void tables_put(struct test_linear_card *card,
 	for (uint32_t expert = 0; expert < LOGICAL_EXPERTS; expert++) {
 		const uint32_t physical = expert % inputs->physical_count;
 		const uint64_t offsets[MATRICES] = {
-			inputs->matrices[physical][MATRIX_GATE].byte_offset,
-			inputs->matrices[physical][MATRIX_UP].byte_offset,
-			inputs->matrices[physical][MATRIX_DOWN].byte_offset
+			entry_offset(inputs->matrices[physical][MATRIX_GATE],
+				     MATRIX_GATE),
+			entry_offset(inputs->matrices[physical][MATRIX_UP],
+				     MATRIX_UP),
+			entry_offset(inputs->matrices[physical][MATRIX_DOWN],
+				     MATRIX_DOWN)
 		};
 		for (uint32_t first = 0; first < routing->run_count[expert];
 		     first += JOB_COLUMNS) {
@@ -733,13 +791,28 @@ static bool form_prepare(const struct test_linear_card *card,
 			 const struct chain_arrays *arrays, uint32_t row_count,
 			 uint32_t tile_count, struct kernel_launch *launches)
 {
-	const struct linear_routed_experts_description experts =
+	struct linear_routed_experts_description experts =
 		experts_of(inputs, arrays, row_count, 1u);
+	if (card->arithmetic_class != ARITHMETIC_CLASS_SM_80 &&
+	    (!test_linear_expect_status(
+		     linear_default_slice_count(
+			     LINEAR_PROFILE_PRECISION, LINEAR_ORDER_REFERENCE,
+			     LINEAR_FAMILY_EXPERT_GATE_UP,
+			     &experts.gate_up_shape, card->arithmetic_class,
+			     &experts.gate_up_slice_count),
+		     STATUS_OK, "the PRO's slices of gate and up") ||
+	     !test_linear_expect_status(
+		     linear_default_slice_count(
+			     LINEAR_PROFILE_PRECISION, LINEAR_ORDER_REFERENCE,
+			     LINEAR_FAMILY_EXPERT_DOWN, &experts.down_shape,
+			     card->arithmetic_class, &experts.down_slice_count),
+		     STATUS_OK, "the PRO's slices of down")))
+		return false;
 	if (form == FORM_EXACT) {
 		return test_linear_expect_status(
-			linear_routed_experts_prepare(&experts,
-						      card->arena_byte_count,
-						      &card->kernels, launches),
+			linear_routed_experts_prepare(
+				&experts, card->arena_byte_count,
+				&kernels->linear, launches),
 			STATUS_OK, "the reference order's chain is prepared");
 	}
 	const struct expert_relaxed_description description = {
@@ -750,11 +823,11 @@ static bool form_prepare(const struct test_linear_card *card,
 		form == FORM_ORDERED ?
 			expert_ordered_prepare(&description,
 					       card->arena_byte_count,
-					       &card->kernels,
+					       &kernels->linear,
 					       &kernels->relaxed, launches) :
 			expert_relaxed_prepare(&description,
 					       card->arena_byte_count,
-					       &card->kernels,
+					       &kernels->linear,
 					       &kernels->relaxed, launches);
 	return test_linear_expect_status(
 		status, STATUS_OK, "the selected expert chain is prepared");
@@ -1522,10 +1595,10 @@ static bool router_tables_run(struct test_linear_card *card,
 	bool is_run = test_linear_card_has_room(card) && scores != NULL;
 	for (uint32_t expert = 0; expert < LOGICAL_EXPERTS; expert++) {
 		for (uint32_t matrix = 0; matrix < MATRICES; matrix++) {
-			offsets[expert * MATRICES + matrix] =
-				inputs->matrices[expert %
-						 inputs->physical_count][matrix]
-					.byte_offset;
+			offsets[expert * MATRICES + matrix] = entry_offset(
+				inputs->matrices[expert % inputs->physical_count]
+						[matrix],
+				matrix);
 		}
 	}
 	for (uint32_t row = 0; is_run && row < row_count; row++) {
@@ -1677,10 +1750,10 @@ static bool joined_prepare(const struct test_linear_card *card,
 		order == CMP_ORDER_REFERENCE ?
 			expert_ordered_prepare(
 				&description, card->arena_byte_count,
-				&card->kernels, &kernels->relaxed, launches) :
+				&kernels->linear, &kernels->relaxed, launches) :
 			expert_relaxed_prepare(
 				&description, card->arena_byte_count,
-				&card->kernels, &kernels->relaxed, launches),
+				&kernels->linear, &kernels->relaxed, launches),
 		STATUS_OK,
 		"the production wide expert prepare builds the joined chain");
 }
@@ -1880,10 +1953,13 @@ static void special_ordered_run(struct test_linear_card *card,
 }
 
 /* Full routed chunk: production router -> gate/up and hidden -> quantization -> down -> ordered six-slot sum.
- * Compact mode saves the first output set on the host before overwriting it; both modes compare every byte. */
+ * The first call for a chunk saves the exact chain's outputs in *exact_outputs (the caller frees them), a later one,
+ * with another form of the scales, compares its exact chain with them; the ordered chain is compared in every call.
+ * Compact mode overwrites the one output set. */
 static void joined_run(struct test_linear_card *card,
 		       const struct card_kernels *kernels, uint32_t row_count,
-		       uint32_t physical_count, bool compact)
+		       uint32_t physical_count, bool compact,
+		       unsigned char **exact_outputs)
 {
 	struct routing routing;
 	struct case_inputs inputs;
@@ -1891,9 +1967,9 @@ static void joined_run(struct test_linear_card *card,
 	struct kernel_launch base[MOST_LAUNCHES], ordered[MOST_LAUNCHES],
 		relaxed[MOST_LAUNCHES], quantize;
 	uint16_t values[HIDDEN_SIZE];
-	unsigned char *saved_reference = NULL;
-	test_linear_context("joined router/expert chunk, %" PRIu32 " rows",
-			    row_count);
+	test_linear_context("joined router/expert chunk, %" PRIu32
+			    " rows, scale form %" PRIu32,
+			    row_count, scale_form);
 	if (!routing_make(&routing, row_count, LOGICAL_EXPERTS, false,
 			  RELAXED_STREAM + row_count)) {
 		return;
@@ -1930,7 +2006,7 @@ static void joined_run(struct test_linear_card *card,
 	is_run = is_run &&
 		 test_linear_expect_status(
 			 linear_quantize_prepare(&rows, card->arena_byte_count,
-						 &card->kernels, &quantize),
+						 &kernels->linear, &quantize),
 			 STATUS_OK,
 			 "the joined source quantization is prepared") &&
 		 test_linear_card_run(card, &quantize, 1) &&
@@ -1941,37 +2017,36 @@ static void joined_run(struct test_linear_card *card,
 		 joined_prepare(card, kernels, &inputs, &selected, row_count,
 				CMP_ORDER_RELAXED, relaxed) &&
 		 test_linear_card_run(card, base,
-				      layout_of(FORM_EXACT).launch_count);
-	if (is_run && compact) {
-		is_run = test_linear_card_fetch(card);
-		saved_reference =
-			is_run ? malloc((size_t)card->work_byte_count) : NULL;
-		is_run = is_run &&
-			 test_linear_expect(
-				 saved_reference != NULL,
-				 "the reference bytes are saved on the host");
+				      layout_of(FORM_EXACT).launch_count) &&
+		 test_linear_card_fetch(card);
+	if (is_run && *exact_outputs != NULL) {
+		is_run = joined_compare(card, &reference, &reference,
+					*exact_outputs);
+	} else if (is_run) {
+		*exact_outputs = malloc((size_t)card->work_byte_count);
+		is_run = test_linear_expect(
+			*exact_outputs != NULL,
+			"the reference bytes are saved on the host");
 		if (is_run) {
-			memcpy(saved_reference, card->received,
+			memcpy(*exact_outputs, card->received,
 			       (size_t)card->work_byte_count);
-			chain_sentinel(card, &selected, SELECTED_SENTINEL);
-			const struct linear_range ranges[] = {
-				selected.hidden,
-				selected.hidden_codes,
-				selected.hidden_exponents,
-				selected.hidden_operands,
-				selected.pair_output,
-				selected.row_output
-			};
-			for (uint32_t index = 0;
-			     is_run && index < COUNT_OF(ranges); index++) {
-				is_run = test_linear_card_upload(
-					card, ranges[index], 0,
-					ranges[index].byte_count);
-			}
 		}
 	}
-	const unsigned char *const reference_bytes = compact ? saved_reference :
-							       card->received;
+	const unsigned char *const reference_bytes = *exact_outputs;
+	if (is_run && compact) {
+		chain_sentinel(card, &selected, SELECTED_SENTINEL);
+		const struct linear_range ranges[] = {
+			selected.hidden,	   selected.hidden_codes,
+			selected.hidden_exponents, selected.hidden_operands,
+			selected.pair_output,	   selected.row_output
+		};
+		for (uint32_t index = 0; is_run && index < COUNT_OF(ranges);
+		     index++) {
+			is_run = test_linear_card_upload(
+				card, ranges[index], 0,
+				ranges[index].byte_count);
+		}
+	}
 	is_run = is_run &&
 		 test_linear_card_run(card, ordered,
 				      layout_of(FORM_ORDERED).launch_count) &&
@@ -1979,10 +2054,10 @@ static void joined_run(struct test_linear_card *card,
 		 joined_compare(card, &reference, &selected, reference_bytes);
 	if (is_run) {
 		(void)printf(
-			"joined rows=%" PRIu32
-			" ordered=byte-equal hidden,codes,exponents,operands,"
+			"joined rows=%" PRIu32 " scales=%" PRIu32
+			" exact,ordered=byte-equal hidden,codes,exponents,operands,"
 			"pairs,row_sum\n",
-			row_count);
+			row_count, scale_form);
 		/* Compare the relaxed joined chain's accumulated BF16-rounding error to the reference. */
 		is_run = test_linear_card_run(
 				 card, relaxed,
@@ -2071,7 +2146,6 @@ static void joined_run(struct test_linear_card *card,
 		test_linear_card_expect_weights_untouched(card);
 	}
 	test_linear_expect(is_run, "the complete routed chunk runs");
-	free(saved_reference);
 	routing_free(&routing);
 }
 
@@ -2114,10 +2188,17 @@ static double run_microseconds(struct test_linear_card *card,
 	return runs[MEDIAN_RUN];
 }
 
+/* What the timed chains wrote with the plain scales: those of the packed scales must write the same. */
+struct timed_digests {
+	uint64_t values[TIMED_ROW_COUNTS][FORM_COUNT][TIMED_OUTPUTS];
+	bool are_known;
+};
+
 /* only_rows: the one row count to time, or 0 for every count of timed_row_counts. */
 static void timing_run(struct test_linear_card *card,
 		       const struct card_kernels *kernels, uint64_t stream,
-		       uint32_t only_rows, bool profiler_flush)
+		       uint32_t only_rows, bool profiler_flush,
+		       struct timed_digests *plain)
 {
 	uint16_t values[HIDDEN_SIZE];
 	for (uint32_t timed = 0;
@@ -2181,7 +2262,7 @@ static void timing_run(struct test_linear_card *card,
 				test_linear_expect_status(
 					linear_quantize_prepare(
 						&rows, card->arena_byte_count,
-						&card->kernels, &quantize),
+						&kernels->linear, &quantize),
 					STATUS_OK,
 					"the rows' quantization is prepared") &&
 				test_linear_card_run(card, &quantize, 1);
@@ -2208,7 +2289,11 @@ static void timing_run(struct test_linear_card *card,
 			gate_up_bytes / READ_RATE_BYTES_PER_MICROSECOND,
 			down_bytes / READ_RATE_BYTES_PER_MICROSECOND,
 			READ_RATE_GIGABYTES);
-		for (uint32_t form = 0; is_run && form < FORM_COUNT; form++) {
+		const uint32_t form_count =
+			card->arithmetic_class == ARITHMETIC_CLASS_SM_80 ?
+				FORM_COUNT :
+				FORM_NARROW; /* the PRO: the job table's alone */
+		for (uint32_t form = 0; is_run && form < form_count; form++) {
 			struct kernel_launch *const chain = launches[form];
 			const struct chain_layout layout =
 				layout_of((enum form)form);
@@ -2220,6 +2305,45 @@ static void timing_run(struct test_linear_card *card,
 			if (!is_run) {
 				break;
 			}
+			const struct linear_range written[TIMED_OUTPUTS] = {
+				[TIMED_HIDDEN] = arrays.hidden,
+				[TIMED_PAIRS] = arrays.pair_output,
+				[TIMED_ROW_SUMS] = arrays.row_output
+			};
+			uint64_t digests[TIMED_OUTPUTS] = { 0 };
+			for (uint32_t index = 0; index < COUNT_OF(written);
+			     index++) {
+				is_run =
+					is_run &&
+					test_linear_expect_status(
+						backend->digest(
+							card->card,
+							written[index]
+								.byte_offset,
+							written[index]
+								.byte_count,
+							TEST_LINEAR_WAIT_LIMIT_NANOSECONDS,
+							&digests[index]),
+						STATUS_OK,
+						"the card reads what a chain wrote");
+			}
+			(void)printf("bits class=%" PRIu32 " rows=%" PRIu32
+				     " form=%s hidden=%016" PRIx64
+				     " pairs=%016" PRIx64
+				     " rows_sum=%016" PRIx64 "\n",
+				     card->arithmetic_class, row_count,
+				     form_names[form], digests[TIMED_HIDDEN],
+				     digests[TIMED_PAIRS],
+				     digests[TIMED_ROW_SUMS]);
+			if (scale_form == EXPERT_SCALE_BYTES) {
+				memcpy(plain->values[timed][form], digests,
+				       sizeof(digests));
+			} else if (plain->are_known) {
+				test_linear_expect(
+					memcmp(plain->values[timed][form],
+					       digests, sizeof(digests)) == 0,
+					"a chain writes with packed scales what it writes with plain ones");
+			}
 			const double gate_up = run_microseconds(
 				card, flush_range, &chain[layout.gate_up_first],
 				layout.product_launches);
@@ -2229,11 +2353,12 @@ static void timing_run(struct test_linear_card *card,
 			const double whole = run_microseconds(
 				card, flush_range, chain, layout.launch_count);
 			(void)printf(
-				"time rows=%" PRIu32
+				"time class=%" PRIu32 " scales=%" PRIu32
+				" rows=%" PRIu32
 				" form=%s gate_up_us=%.1f down_us=%.1f chain_us=%.1f "
 				"gate_up_tflops=%.2f down_tflops=%.2f gate_up_gbs=%.0f down_gbs=%.0f\n",
-				row_count, form_names[form], gate_up, down,
-				whole,
+				card->arithmetic_class, scale_form, row_count,
+				form_names[form], gate_up, down, whole,
 				gate_up_flop / gate_up /
 					TERAFLOP_PER_SECOND_IN_FLOP_PER_MICROSECOND,
 				down_flop / down /
@@ -2250,17 +2375,34 @@ static void timing_run(struct test_linear_card *card,
 			return;
 		}
 	}
+	plain->are_known = plain->are_known || scale_form == EXPERT_SCALE_BYTES;
 }
 
 /* ---- the cards ---- */
 
-static bool card_kernels_prepare(struct test_linear_card *card,
-				 struct card_kernels *kernels)
+/* The kernels for one form of the scales; the card's own table keeps the plain ones. */
+static bool card_kernels_prepare(const struct test_linear_card *card,
+				 uint32_t form, struct card_kernels *kernels)
 {
+	kernels->linear = card->kernels;
+	if (form != EXPERT_SCALE_BYTES &&
+	    !test_linear_expect_status(
+		    linear_packed_experts_kernels_prepare(
+			    backend, card->card, card->arithmetic_class,
+			    &kernels->linear),
+		    STATUS_OK, "the kernels of packed scales are prepared")) {
+		return false;
+	}
+	if (card->arithmetic_class != ARITHMETIC_CLASS_SM_80) {
+		return test_linear_expect_status(
+			ds41f_router_kernels_prepare(backend, card->card,
+						     &kernels->router),
+			STATUS_OK, "the PRO's router kernels are prepared");
+	}
 	return test_linear_expect_status(
-		       expert_relaxed_kernels_prepare(backend, card->card,
-						      card->arithmetic_class,
-						      &kernels->relaxed),
+		       expert_relaxed_kernels_prepare(
+			       backend, card->card, card->arithmetic_class,
+			       form != EXPERT_SCALE_BYTES, &kernels->relaxed),
 		       STATUS_OK, "the relaxed kernels are prepared") &&
 	       test_linear_expect_status(
 		       ds41f_router_kernels_prepare(backend, card->card,
@@ -2280,13 +2422,16 @@ static void other_card_refusals(uint32_t card_index)
 		    "the other card opens for CMP-kernel refusal checks")) {
 		return;
 	}
-	for (uint32_t index = 0; index < COUNT_OF(classes); index++) {
+	for (uint32_t index = 0; index < COUNT_OF(classes) * SCALE_FORMS;
+	     index++) {
 		struct expert_relaxed_kernels kernels, untouched;
 		memset(&kernels, OUTPUT_SENTINEL, sizeof(kernels));
 		untouched = kernels;
 		test_linear_expect_status(
 			expert_relaxed_kernels_prepare(
-				backend, card, classes[index], &kernels),
+				backend, card, classes[index / SCALE_FORMS],
+				index % SCALE_FORMS != EXPERT_SCALE_BYTES,
+				&kernels),
 			STATUS_UNSUPPORTED,
 			"the PRO class refuses CMP-only kernels");
 		test_linear_expect(
@@ -2299,6 +2444,8 @@ static void other_card_refusals(uint32_t card_index)
 int main(int argument_count, char **arguments)
 {
 	uint32_t card_count = 0, only_rows = 0;
+	uint32_t first_form = EXPERT_SCALE_BYTES,
+		 last_form = EXPERT_SCALE_NIBBLES;
 	bool is_timed = false, profiler_flush = false, is_checked = true,
 	     is_joined = true, is_special = true, is_understood = true,
 	     compact = false;
@@ -2327,6 +2474,16 @@ int main(int argument_count, char **arguments)
 			is_checked = false;
 			is_joined = false;
 			is_special = true;
+		} else if (strncmp(arguments[argument], SCALE_FORM_OPTION,
+				   sizeof(SCALE_FORM_OPTION) - 1u) == 0) {
+			const char *const value = arguments[argument] +
+						  sizeof(SCALE_FORM_OPTION) -
+						  1u;
+			first_form = (uint32_t)strtoul(value, &end, DECIMAL);
+			last_form = first_form;
+			is_understood = is_understood && end != value &&
+					*end == '\0' &&
+					first_form <= EXPERT_SCALE_NIBBLES;
 		} else if (strncmp(arguments[argument], ROWS_OPTION,
 				   sizeof(ROWS_OPTION) - 1u) == 0) {
 			rows = strtoul(arguments[argument] +
@@ -2346,7 +2503,7 @@ int main(int argument_count, char **arguments)
 			stderr,
 			"usage: expert_relaxed_card_test [--time | --time-only | --profiled | "
 			"--chunk-only | --special-only] "
-			"[--rows=1..4096] [--compact]\n");
+			"[--rows=1..4096] [--compact] [--scale_form=0|1]\n");
 		return EXIT_FAILURE;
 	}
 	if (!test_linear_expect_status(backend->card_count(&card_count),
@@ -2357,13 +2514,14 @@ int main(int argument_count, char **arguments)
 	for (uint32_t card_index = 0; card_index < card_count; card_index++) {
 		struct card_description_record description;
 		struct test_linear_card card;
-		struct card_kernels kernels;
+		struct card_kernels kernels[SCALE_FORMS];
 		if (!test_linear_expect_status(
 			    backend->card_describe(card_index, &description),
 			    STATUS_OK, "the card is described")) {
 			continue;
 		}
-		if (description.arithmetic_class != ARITHMETIC_CLASS_SM_80) {
+		if (description.arithmetic_class != ARITHMETIC_CLASS_SM_80 &&
+		    !(is_timed && !is_checked)) {
 			(void)printf("card %" PRIu32 ": %s, class %" PRIu32
 				     ": checking CMP-only kernel refusals\n",
 				     card_index, description.name,
@@ -2413,9 +2571,18 @@ int main(int argument_count, char **arguments)
 					   weights_capacity)) {
 			continue;
 		}
-		if (card_kernels_prepare(&card, &kernels)) {
+		bool is_prepared = true;
+		for (uint32_t form = EXPERT_SCALE_BYTES;
+		     is_prepared && form <= last_form; form++) {
+			is_prepared = card_kernels_prepare(&card, form,
+							   &kernels[form]);
+		}
+		if (is_prepared) {
+			struct timed_digests plain;
+			memset(&plain, 0, sizeof(plain));
+			scale_form = EXPERT_SCALE_BYTES;
 			if (is_special) {
-				special_ordered_run(&card, &kernels,
+				special_ordered_run(&card, &kernels[scale_form],
 						    compact ?
 							    PROFILED_PHYSICAL :
 							    CORRECT_PHYSICAL);
@@ -2424,7 +2591,7 @@ int main(int argument_count, char **arguments)
 			for (uint32_t case_index = 0;
 			     is_checked && case_index < COUNT_OF(relaxed_cases);
 			     case_index++) {
-				case_run(&card, &kernels,
+				case_run(&card, &kernels[scale_form],
 					 &relaxed_cases[case_index],
 					 RELAXED_STREAM +
 						 (uint64_t)case_index *
@@ -2437,19 +2604,28 @@ int main(int argument_count, char **arguments)
 			}
 			for (uint32_t index = JOINED_FIRST_TIMED;
 			     is_joined && index < TIMED_ROW_COUNTS; index++) {
-				if (only_rows == 0 ||
-				    only_rows == timed_row_counts[index]) {
-					joined_run(&card, &kernels,
+				unsigned char *exact_outputs = NULL;
+				if (only_rows != 0 &&
+				    only_rows != timed_row_counts[index]) {
+					continue;
+				}
+				for (scale_form = first_form;
+				     scale_form <= last_form; scale_form++) {
+					joined_run(&card, &kernels[scale_form],
 						   timed_row_counts[index],
 						   compact ? PROFILED_PHYSICAL :
 							     TIMED_PHYSICAL,
-						   compact);
+						   compact, &exact_outputs);
 					(void)fflush(stdout);
 				}
+				free(exact_outputs);
 			}
-			if (is_timed) {
-				timing_run(&card, &kernels, RELAXED_STREAM,
-					   only_rows, profiler_flush);
+			for (scale_form = first_form;
+			     is_timed && scale_form <= last_form;
+			     scale_form++) {
+				timing_run(&card, &kernels[scale_form],
+					   RELAXED_STREAM, only_rows,
+					   profiler_flush, &plain);
 			}
 		}
 		test_linear_card_close(&card);

@@ -161,6 +161,12 @@ enum linear_wide_form {
 	LINEAR_WIDE_FORM_COUNT = 4 /* number of forms; not a form */
 };
 
+/* The routed experts' kernels of a table that is prepared, replaced by those that read scale codes in 4 bits
+ * (expert_scale_form.h): every matrix of a routed expert that its launches read must then be packed. */
+MUST_CHECK result_status linear_packed_experts_kernels_prepare(
+	const struct backend_operations *backend, struct device_card *card,
+	uint32_t arithmetic_class, struct linear_kernels_record *kernels);
+
 /* Cold explicit reference-wide lane for legal new matrix shapes, including TP shards. Prepares every ordinary
  * wide slice instance, preserving all other handles. It assigns no measured default policy or speed credit;
  * the caller supplies the admitted slice count and GROUP/TILE form in each matrix and qualifies the new shapes. */

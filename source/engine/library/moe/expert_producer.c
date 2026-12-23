@@ -38,9 +38,11 @@ _Static_assert(COUNT_OF(fused_instances) == INSTANCES &&
 			       INSTANCES * sizeof(uint32_t),
 	       "a handle for each instance of the producer");
 
-result_status expert_fused_kernels_prepare(
-	const struct backend_operations *backend, struct device_card *card,
-	uint32_t arithmetic_class, struct expert_fused_kernels *kernels_out)
+result_status
+expert_fused_kernels_prepare(const struct backend_operations *backend,
+			     struct device_card *card,
+			     uint32_t arithmetic_class, bool has_packed_scales,
+			     struct expert_fused_kernels *kernels_out)
 {
 	const bool is_native = arithmetic_class ==
 			       ARITHMETIC_CLASS_SM_120_NATIVE;
@@ -53,8 +55,12 @@ result_status expert_fused_kernels_prepare(
 	}
 	for (uint32_t kernel = 0; kernel < INSTANCES; kernel++) {
 		const char *const file_name =
-			is_native ? KERNEL_FILE_EXPERT_LINEAR_NATIVE :
-				    KERNEL_FILE_EXPERT_LINEAR;
+			has_packed_scales ?
+				(is_native ?
+					 KERNEL_FILE_EXPERT_LINEAR_PACKED_NATIVE :
+					 KERNEL_FILE_EXPERT_LINEAR_PACKED) :
+				(is_native ? KERNEL_FILE_EXPERT_LINEAR_NATIVE :
+					     KERNEL_FILE_EXPERT_LINEAR);
 		const char *const function_name =
 			fused_instances[kernel].producer_name;
 		const uint32_t argument_byte_count =

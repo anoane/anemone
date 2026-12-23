@@ -664,6 +664,14 @@
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
   {
+    "name": "tp_exchange_priority",
+    "variable": "&ds41f_tp_exchange_priority",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
     "name": "tp_compact_scratch",
     "variable": "&ds41f_tp_compact_scratch",
     "least": "0",
@@ -675,7 +683,7 @@
     "name": "tp_index_share",
     "variable": "&ds41f_tp_index_share",
     "least": "0",
-    "most": "1",
+    "most": "DS41F_INDEX_SHARE_BATCH",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },
@@ -736,10 +744,26 @@
     "commands": "TAKEN_BY_SERVE"
   },
   {
+    "name": "decode_lane_hold",
+    "variable": "&ds41f_decode_lane_hold",
+    "least": "0",
+    "most": "DECODE_LANE_HOLD_MOST",
+    "count": "1",
+    "commands": "TAKEN_BY_SERVE"
+  },
+  {
     "name": "draft_quantized_head",
     "variable": "&ds41f_draft_quantized_head",
     "least": "0",
     "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
+    "name": "draft_race_percent",
+    "variable": "&ds41f_draft_race_percent",
+    "least": "DS41F_DRAFT_RACE_LEAST_PERCENT",
+    "most": "DS41F_DRAFT_RACE_MOST_PERCENT",
     "count": "1",
     "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
   },
@@ -768,10 +792,34 @@
     "commands": "TAKEN_BY_ALL"
   },
   {
+    "name": "expert_scale_bits",
+    "variable": "&ds41f_expert_scale_bits",
+    "least": "DS41F_EXPERT_SCALE_NIBBLE_BITS",
+    "most": "DS41F_EXPERT_SCALE_BYTE_BITS",
+    "count": "1",
+    "commands": "TAKEN_BY_GENERATE | TAKEN_BY_SERVE"
+  },
+  {
     "name": "core_softmax_once",
     "variable": "&ds41f_core_softmax_once",
     "least": "0",
     "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "core_row_blocks",
+    "variable": "&ds41f_core_row_blocks",
+    "least": "0",
+    "most": "1",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "expert_tile_rows",
+    "variable": "&ds41f_expert_tile_rows",
+    "least": "EXPERT_ORDERED_LEAST_ROWS",
+    "most": "EXPERT_ORDERED_MOST_ROWS",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },
@@ -786,6 +834,14 @@
   {
     "name": "sampler_top_k_single",
     "variable": "&ds41f_sampler_top_k_single",
+    "least": "0",
+    "most": "DS41F_SAMPLER_NUCLEUS_LISTS",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL"
+  },
+  {
+    "name": "tp_draft_top_p",
+    "variable": "&ds41f_tp_draft_top_p",
     "least": "0",
     "most": "1",
     "count": "1",

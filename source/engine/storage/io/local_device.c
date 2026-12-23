@@ -496,6 +496,20 @@ result_status local_device_resolve(const char *sysfs_path,
 	return STATUS_OK;
 }
 
+static bool is_kernel_network(unsigned long type)
+{
+	return type == NFS_SUPER_MAGIC || type == NETWORK_9P_MAGIC ||
+	       type == NETWORK_CEPH_MAGIC || type == NETWORK_SMB_MAGIC ||
+	       type == NETWORK_SMB2_MAGIC || type == NETWORK_CIFS_MAGIC;
+}
+
+bool local_device_sends_at_close(int descriptor)
+{
+	struct statfs filesystem;
+	return fstatfs(descriptor, &filesystem) == 0 &&
+	       is_kernel_network((unsigned long)filesystem.f_type);
+}
+
 bool local_device_network_filesystem(const char *name)
 {
 	return name != NULL &&
@@ -552,11 +566,7 @@ local_device_describe_mounts(const char *mount_table, const char *path,
 	result.available_bytes = (uint64_t)space.f_bavail * space.f_frsize;
 	result.readonly = (space.f_flag & ST_RDONLY) != 0;
 	const unsigned long type = (unsigned long)filesystem.f_type;
-	result.network =
-		type == NFS_SUPER_MAGIC || type == NETWORK_9P_MAGIC ||
-		type == NETWORK_CEPH_MAGIC || type == NETWORK_SMB_MAGIC ||
-		type == NETWORK_SMB2_MAGIC || type == NETWORK_CIFS_MAGIC ||
-		type == NETWORK_FUSE_MAGIC;
+	result.network = is_kernel_network(type) || type == NETWORK_FUSE_MAGIC;
 	result.virtual_media = type == TMPFS_MAGIC || type == RAMFS_MAGIC ||
 			       type == OVERLAYFS_SUPER_MAGIC ||
 			       type == PROC_SUPER_MAGIC || type == SYSFS_MAGIC;

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.17-beta
+# Server profiles for Anemone v0.0.18-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,7 +9,7 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `e9852cb319f06db08334c790e894b9f02dab4b25` (v0.0.17-beta):
+real axis resolver and argument parser at source `3654aee2ce9abbfb9fe93a2c725dbe441163d0df` (v0.0.18-beta):
 7 of 7 passed (the five arrays without data paths, and the two 1214 arrays of their section with the folder missing;
 the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
 8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
@@ -39,7 +39,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.17-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.18-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -398,7 +398,7 @@ follows in parentheses:
 | --- | --- | --- | --- | --- |
 | concurrency=single on `--placement=tp4_pro` (the base) | `original_tp_serial2` without `--session_slots` | TP4_PRO | 2 | max |
 | concurrency=balanced or unset, serve, every split (the owner's rule, the raw defaults) | the split's base (1M context, `--session_slots=max`, both raw defaults) | PP5 / TP4_PRO / TP4_EXL3 | default (TP4_PRO, TP4_EXL3: 2) | max: the most that fit (TP4_PRO: at most 6 sessions and 1.5M session tokens) |
-| concurrency=multiple on PP5 | `original_pp_depth8` without `--session_slots` | PP5 | 8 (generate 2) | max |
+| concurrency=multiple on PP5 | `original_pp_depth8` without `--session_slots`; with `--expert_scale_bits=4` on serve | PP5 | 8 (generate 2) | max |
 | exactness=exact on PP5 (concurrency single or unset) | `original_reference_serial_m1` | PP5 | 1 | 1 |
 | raw alternative, with `--axes=off` | `original_pp_banked_single` | PP5 | 5 (generate 1) | 8 |
 
@@ -423,7 +423,9 @@ at its session count, a 1M fill a slot, C1 to CN against the interim and against
 recipe leaves the draft block, depth, policy, session acceptance and rows to category=code (depth 7) and focus=decode
 (arm 1 with 6 rows). On PP5 every row but the exact reference takes the base's draft (block 7 by the rate policy, since
 v0.0.15, block 5 for a request with a temperature, a lone session's round in up to two steps) on 8 rows, and
-focus=decode adds its layout.
+focus=decode adds its layout and, on serve, `--decode_lane_hold=100` (a prompt's chunk lets a decode step on its card go
+first); focus=prefill adds its own and, on serve, `--prefill_mixed_chunks=0` (a short prompt's chunk takes no rows of a
+long one beside it).
 
 On TP4_PRO and TP4_EXL3, selectable non-lossy balanced tuples also accept
 `--exactness=fast` with exactly the same low-level settings and evidence
@@ -654,7 +656,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--tp_trunk_mma_thin_splits](SERVING.md#knob-tp_trunk_mma_thin_splits): 0..1. Give 64-row trunk MMA products the THIN split geometry. | 0 | 0 (I) | 0 (I) | 0 |
 | [--dense_skinny_bf16](SERVING.md#knob-dense_skinny_bf16): 0 retain default;1/4/8 outputs per block (other CLI-range values fail preparation). Tile BF16 skinny dense outputs per block above 48 rows; zero retains wide form. | 0 | 0 (I) | 0 (I) | 0 |
 | [--dense_skinny_f32](SERVING.md#knob-dense_skinny_f32): 0 retain default;1/4/8 outputs per block (other CLI-range values fail preparation). Tile FP32-weight skinny dense outputs per block above 48 rows. | 0 | 0 (I) | 0 (I) | 0 |
-| [--dense_staged](SERVING.md#knob-dense_staged): 0,8,16,32,64. Stage wide dense-product inputs with a selectable output-block width. | 16 | 16 (I) | 16 (I) | 16 |
+| [--dense_staged](SERVING.md#knob-dense_staged): 0,8,16,32,64. Stage wide dense-product inputs once for a block of up to this many outputs. | 64 | 64 (I) | 64 (I) | 64 |
 | [--tp_front_branch](SERVING.md#knob-tp_front_branch): 0..2. Branch THIN attention mix coefficients; mode two also branches FFN coefficients. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_decode_round_once](SERVING.md#knob-tp_decode_round_once): 0..1. Sum published BF16 target partials in ascending-rank FP32 and round the result once. | 0 | 0 (I, R) | 0 (I, R) | 0 |
 | [--tp_wire_bf16](SERVING.md#knob-tp_wire_bf16): 0..1. Round TP transport partials/sums to BF16; zero retains FP32 wire. | 0 | 0 (I) | 0 (I) | 1 |
@@ -717,7 +719,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--tp_full_split_overlap](SERVING.md#knob-tp_full_split_overlap): 0 inherit;1..7 as tp_split_overlap. Override full-program split overlap; zero inherits tp_split_overlap. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_replicated_embedding](SERVING.md#knob-tp_replicated_embedding): 0..1. Embed input rows on every rank instead of handing off rank zero. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_compact_scratch](SERVING.md#knob-tp_compact_scratch): 0..1. Share a TP card's chunk scratch between launches that never need it at once: the prefill and tail expert workspaces over the attention core's arrays, the chunk's exchange regions one slot of BF16 inboxes. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
-| [--tp_index_share](SERVING.md#knob-tp_index_share): 0..1. Share a thin step's full index scans over the four ranks, two rows a rank, and gather the selections. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_index_share](SERVING.md#knob-tp_index_share): 0..2. Share a thin step's full index scans over the four ranks, two rows a rank, and gather the selections; 2 a BATCH step's too. TP4_FITQ's default is 1. | 0 | 0 (I) | 0 (I) | 0 |
 | [--tp_ring_column_owners](SERVING.md#knob-tp_ring_column_owners): 0..1. Assign BF16 ring ownership by column quarter for batch-independent addition order. | 1 | 1 (I) | 1 (I) | 1 |
 | [--step_graphs](../../USAGE.md#knob-step_graphs): 0..1. Capture/replay prepared CUDA step graphs instead of eager launches. | 0 | 1 (R) | 1 | 1 |
 | [--pipeline_steps](../../USAGE.md#knob-pipeline_steps): 1..8. Bound ordinary step pipeline depth. | 1 | 1 | 5 | 1 |
@@ -754,7 +756,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--prefill_fast_plan](../../USAGE.md#knob-prefill_fast_plan): 0..1. Choose the largest fitting prefill program instead of the exact plan. | 0 | 0 (I) | 0 | 0 |
 | [--prefill_prefix_stable](../../USAGE.md#knob-prefill_prefix_stable): 0 or1. Use fixed-capacity prefill forms with closed eight-row prefixes. | 0 | 0 (I, R) | 0 (I, R) | 0 (R) |
 | [--prefill_chunk_rows](../../USAGE.md#knob-prefill_chunk_rows): parser0..4096; nonzero multiple256 and &lt;=wide_rows; measured scope&lt;=2048. Cap all exact-plan prefill chunks. | 0 | 0 (I) | 0 | 0 |
-| [--prefill_cone_skip](../../USAGE.md#knob-prefill_cone_skip): 0 none;1 dead decoder core/MoE/wide trunk;2 last-row cone;3 mode1 with every trunk. Skip dead cone work; modes two/three extend the retained optimization. | 1 | 1 (I) | 1 | 1 |
+| [--prefill_cone_skip](../../USAGE.md#knob-prefill_cone_skip): 0 none;1 dead rows of the decoder's attention cores, of a CMP card's wide trunks and of a map's tensor-core MoE;2 last-row cone;3 mode1 with every trunk. Skip dead cone work; modes two/three extend the retained optimization. | 1 | 1 (I) | 1 | 1 |
 | [--prefill_tail_rows](../../USAGE.md#knob-prefill_tail_rows): 0,128,320,448. Prepare 128/320/448-row full tail programs; zero disables them. | 0 | 0 (I) | 0 (I) | 128 |
 | [--prefill_ladder_1024](../../USAGE.md#knob-prefill_ladder_1024): 0..1. Add 1024-row programs below larger wide programs. | 1 | 1 (I) | 1 | 1 |
 | [--prefill_ladder_1536](../../USAGE.md#knob-prefill_ladder_1536): 0..1. Add 1536-row programs below larger wide programs. | 1 | 1 (I) | 1 | 1 |
@@ -848,7 +850,7 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `e9852cb319f06db08334c790e894b9f02dab4b25` (v0.0.17-beta), the release executable runs the same
+At source `3654aee2ce9abbfb9fe93a2c725dbe441163d0df` (v0.0.18-beta), the release executable runs the same
 check over the five arrays without data paths and the two 1214 arrays with the folder missing: 7 of 7 passed (the
 runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
 the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard

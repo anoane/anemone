@@ -5,8 +5,17 @@
  * with every flight landed) lets go of the images that end at or before the session's position, skips those that
  * lie wholly before it, and encodes the next ones while they fit. Up to a window's worth of images, the window is
  * the request's whole set from row 0.
- * The encoder runs on one card. Where every rank of a split embeds its own rows (the description's rank_count), an
- * image's rows go from there through the staging to each rank's copy of the window once its launches ended. */
+ * The encoder runs on one card. Where other cards embed its rows (the description's rank_count: every rank of a TP
+ * split, or a layer split's card 0 beside an encoder on another card), an image's rows go from there through the
+ * staging to each one's copy of the window once its launches ended.
+ *
+ * On queues of its own (step_images_attach_queued) an image is one chain of work: its patches up, all of the
+ * encoder's launches, for other cards its rows down, then a mark. Nothing between two layers is the host's to decide,
+ * so it queues the chain whole and later looks whether the mark passed (image_landed); then the rows go up to each
+ * other card, behind a mark there. The scratch, the staging and the slot whose rows they become are the image's from
+ * its first call until its last mark has passed, whatever happens to its request: a cancelled one's image only drops
+ * its rows, and a new request of its slot waits for it too. The slot's record is written behind that, with nothing
+ * else queued, and waited for, so it is on the card before the caller can queue a step that reads it. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,6 +38,13 @@ struct image_slot {
 		[IMAGE_MAX_IMAGES]; /* every image's; embedding_row once placed */
 };
 
+/* What of an image is on the image queues */
+enum image_work {
+	IMAGE_WORK_NONE,
+	IMAGE_WORK_ENCODER, /* its patches, its launches and its rows' way down */
+	IMAGE_WORK_ROWS /* its rows' way up to the cards that embed them */
+};
+
 struct step_images {
 	const struct model_plan *plan;
 	const struct model_encoder_operations *encoder_ops;
@@ -40,6 +56,14 @@ struct step_images {
 	unsigned char *staging;
 	uint64_t staging_bytes; /* an image's patches or rows, or a session's record: the largest */
 	uint32_t owner, launch_count, next_launch;
+	uint32_t owner_position; /* where the owner's prompt stood when its queued image began */
+	bool is_queued; /* images go on queues of their own */
+	bool is_dropped; /* the owner's request was cancelled: its image's rows are nobody's */
+	enum image_work work; /* queued, not yet seen to end */
+	uint64_t work_since_ns; /* when it was queued */
+	/* the cards an image's copies, launches and waits go through, as a driver counts them: the image queues, or
+	 * the driver itself */
+	struct step_driver *through;
 	uint32_t slot_count; /* the plan's sessions */
 	struct image_slot slots[]; /* [session slot], sized at attach */
 };
@@ -49,10 +73,75 @@ bool step_images_supported(const struct step_driver *driver)
 	return driver != NULL && driver->images != NULL;
 }
 
-result_status step_images_attach(struct step_driver *driver,
-				 const struct model_encoder_operations *encoder,
-				 const struct model_plan *plan,
-				 uint32_t arithmetic_class)
+/* The image queues of the cards an image's work is on, counted by a driver record of their own, which has no program
+ * and takes no step */
+MUST_CHECK static result_status queues_opened(struct step_driver *driver,
+					      struct step_images *images)
+{
+	const struct model_encoder_description *const description =
+		&images->description;
+	struct step_driver *const queues = FAULT_POINT(step_driver_memory) ?
+						   NULL :
+						   calloc(1, sizeof(*queues));
+	if (queues == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	queues->backend = driver->backend;
+	queues->wait_limit_nanoseconds = driver->wait_limit_nanoseconds;
+	images->through = queues;
+	images->is_queued = true;
+	result_status status = STATUS_OK;
+	for (uint32_t card = 0;
+	     card < BACKEND_MAXIMUM_CARDS && status == STATUS_OK; card++)
+		if (card == description->encoder_card || card == 0 ||
+		    card < description->rank_count)
+			status = driver->backend->queue_open(
+				driver->cards[card], BACKEND_QUEUE_IMAGES,
+				&queues->cards[card]);
+	return status;
+}
+
+/* The image queues closed, their work ended or its failure logged by the backend. */
+static void queues_closed(struct step_images *images)
+{
+	if (!images->is_queued)
+		return;
+	struct step_driver *const queues = images->through;
+	for (uint32_t card = 0; card < BACKEND_MAXIMUM_CARDS; card++)
+		if (queues->cards[card] != NULL)
+			queues->backend->card_close(
+				queues->cards[card],
+				queues->wait_limit_nanoseconds);
+	free(queues);
+}
+
+/* What attach made, given back; staging_is_read: a copy may still use the staging. */
+static void images_released(struct step_images *images, bool staging_is_read)
+{
+	const struct backend_operations *const backend =
+		images->through->backend;
+	images->encoder_ops->destroy(images->encoder);
+	queues_closed(images); /* before the staging: its copies are theirs */
+	if (images->staging == NULL) {
+		; /* none was taken */
+	} else if (!staging_is_read) {
+		backend->staging_free(images->staging);
+	} else if (backend->staging_retire != NULL) {
+		backend->staging_retire(images->staging);
+	}
+	free(images);
+}
+
+MUST_CHECK static result_status record_written(struct step_driver *driver,
+					       uint32_t slot);
+
+static bool refill_planned(struct step_images *images, uint32_t slot,
+			   uint32_t position);
+
+MUST_CHECK static result_status
+images_attached(struct step_driver *driver,
+		const struct model_encoder_operations *encoder,
+		const struct model_plan *plan, uint32_t arithmetic_class,
+		bool is_queued)
 {
 	if (driver == NULL || plan == NULL || driver->images != NULL ||
 	    driver->sequence != 0 || driver->pipeline != NULL) {
@@ -77,6 +166,8 @@ result_status step_images_attach(struct step_driver *driver,
 	if (!description.enabled) {
 		return STATUS_OK;
 	}
+	if (is_queued && driver->backend->queue_open == NULL)
+		return STATUS_UNSUPPORTED;
 	const uint32_t slot_count = description.session_capacity;
 	struct step_images *const images =
 		FAULT_POINT(step_driver_memory) ?
@@ -92,6 +183,7 @@ result_status step_images_attach(struct step_driver *driver,
 	images->encoder_ops = encoder;
 	images->description = description;
 	images->owner = IMAGE_NO_OWNER;
+	images->through = driver;
 	const uint64_t rows_bytes = description.rank_count == 0 ?
 					    0u :
 					    (uint64_t)description.row_bytes *
@@ -103,21 +195,51 @@ result_status step_images_attach(struct step_driver *driver,
 	images->staging_bytes = rows_bytes > images->staging_bytes ?
 					rows_bytes :
 					images->staging_bytes;
-	result_status status = encoder->create(
-		driver->backend, driver->cards[description.encoder_card],
-		arithmetic_class, &images->encoder);
+	result_status status = is_queued ? queues_opened(driver, images) :
+					   STATUS_OK;
+	if (status == STATUS_OK)
+		status = encoder->create(
+			driver->backend,
+			images->through->cards[description.encoder_card],
+			arithmetic_class, &images->encoder);
 	if (status == STATUS_OK) {
 		images->launches = encoder->launches(images->encoder);
 		status = driver->backend->staging_allocate(
 			images->staging_bytes, (void **)&images->staging);
 	}
 	if (status != STATUS_OK) {
-		encoder->destroy(images->encoder);
-		free(images);
+		images_released(images, false);
 		return status;
 	}
 	driver->images = images;
-	return STATUS_OK;
+	/* every record holds none before the first request, so none of these waits for a queue */
+	for (uint32_t slot = 0;
+	     slot < slot_count && is_queued && status == STATUS_OK; slot++)
+		status = record_written(driver, slot);
+	return status;
+}
+
+result_status step_images_attach(struct step_driver *driver,
+				 const struct model_encoder_operations *encoder,
+				 const struct model_plan *plan,
+				 uint32_t arithmetic_class)
+{
+	return images_attached(driver, encoder, plan, arithmetic_class, false);
+}
+
+result_status
+step_images_attach_queued(struct step_driver *driver,
+			  const struct model_encoder_operations *encoder,
+			  const struct model_plan *plan,
+			  uint32_t arithmetic_class)
+{
+	return images_attached(driver, encoder, plan, arithmetic_class, true);
+}
+
+bool step_images_queued(const struct step_driver *driver)
+{
+	return driver != NULL && driver->images != NULL &&
+	       driver->images->is_queued;
 }
 
 MUST_CHECK static result_status image_upload(struct step_driver *driver,
@@ -130,10 +252,11 @@ MUST_CHECK static result_status image_upload(struct step_driver *driver,
 		return STATUS_INVALID_ARGUMENT;
 	}
 	memcpy(images->staging, bytes, (size_t)byte_count);
-	result_status status = step_copy_begin(
-		driver, card, offset, images->staging, byte_count, false);
+	result_status status = step_copy_begin(images->through, card, offset,
+					       images->staging, byte_count,
+					       false);
 	if (status == STATUS_OK) {
-		status = card_wait(driver, card);
+		status = card_wait(images->through, card);
 	}
 	if (status != STATUS_OK) {
 		driver->failure = status;
@@ -141,27 +264,54 @@ MUST_CHECK static result_status image_upload(struct step_driver *driver,
 	return status;
 }
 
-/* The staging's first byte_count bytes to every rank, offset into its part bases[rank]; every copy waited for, also
- * behind a failed one, since the staging is written again next */
+/* The staging's first byte_count bytes on their way to every rank, offset into its part bases[rank] */
+MUST_CHECK static result_status
+ranks_begun(const struct step_images *images, const uint64_t *bases,
+	    uint64_t offset, uint64_t byte_count, uint32_t *begun_out)
+{
+	result_status status = STATUS_OK;
+	uint32_t begun = 0;
+	for (; begun < images->description.rank_count && status == STATUS_OK;
+	     begun++)
+		status = step_copy_begin(images->through, begun,
+					 bases[begun] + offset, images->staging,
+					 byte_count, false);
+	*begun_out = begun;
+	return status;
+}
+
+/* The same, every copy waited for, also behind a failed one, since the staging is written again next */
 MUST_CHECK static result_status staging_to_ranks(struct step_driver *driver,
 						 const uint64_t *bases,
 						 uint64_t offset,
 						 uint64_t byte_count)
 {
 	struct step_images *const images = driver->images;
-	const uint32_t ranks = images->description.rank_count;
-	result_status status = STATUS_OK;
 	uint32_t begun = 0;
-	for (; begun < ranks && status == STATUS_OK; begun++)
-		status = step_copy_begin(driver, begun, bases[begun] + offset,
-					 images->staging, byte_count, false);
+	result_status status =
+		ranks_begun(images, bases, offset, byte_count, &begun);
 	for (uint32_t rank = 0; rank < begun; rank++) {
-		const result_status waited = card_wait(driver, rank);
+		const result_status waited = card_wait(images->through, rank);
 		status = status == STATUS_OK ? waited : status;
 	}
 	if (status != STATUS_OK)
 		driver->failure = status;
 	return status;
+}
+
+/* Where the slot's image that is being encoded has its rows in a rank's windows, and their bytes */
+static uint64_t image_rows_place(const struct step_images *images,
+				 uint32_t slot, uint64_t *bytes_out)
+{
+	const struct model_encoder_description *const description =
+		&images->description;
+	const struct image_slot *const session = &images->slots[slot];
+	const struct model_image_span *const span =
+		&session->spans[session->next_image];
+	*bytes_out = (uint64_t)span->token_count * description->row_bytes;
+	return ((uint64_t)slot * description->embedding_rows +
+		span->embedding_row) *
+	       description->row_bytes;
 }
 
 /* The slot's just encoded image, its rows on the encoder's card, to every rank's window */
@@ -171,11 +321,8 @@ MUST_CHECK static result_status image_rows_sent(struct step_driver *driver,
 	struct step_images *const images = driver->images;
 	const struct model_encoder_description *const description =
 		&images->description;
-	const struct image_slot *const session = &images->slots[slot];
-	const struct model_image_span *const span =
-		&session->spans[session->next_image];
-	const uint64_t bytes =
-		(uint64_t)span->token_count * description->row_bytes;
+	uint64_t bytes = 0;
+	const uint64_t place = image_rows_place(images, slot, &bytes);
 	if (description->rank_count == 0)
 		return STATUS_OK;
 	if (bytes > images->staging_bytes)
@@ -190,12 +337,8 @@ MUST_CHECK static result_status image_rows_sent(struct step_driver *driver,
 	if (status != STATUS_OK)
 		driver->failure = status;
 	else
-		status = staging_to_ranks(
-			driver, description->rank_rows,
-			((uint64_t)slot * description->embedding_rows +
-			 span->embedding_row) *
-				description->row_bytes,
-			bytes);
+		status = staging_to_ranks(driver, description->rank_rows, place,
+					  bytes);
 	TIMER_END(image_rows_copy);
 	return status;
 }
@@ -233,12 +376,150 @@ MUST_CHECK static result_status record_written(struct step_driver *driver,
 	return status;
 }
 
+/* The mark behind what an image has on a card's image queue */
+#define IMAGE_MARK 0u
+
+/* Work of the image queued just now, on cards' image queues first .. first + count - 1: its mark on each behind it.
+ * A failure, of the work or of a mark, fails the driver: what was queued keeps the scratch and the staging. */
+MUST_CHECK static result_status image_queued(struct step_driver *driver,
+					     enum image_work work,
+					     result_status status,
+					     uint32_t first, uint32_t count)
+{
+	struct step_images *const images = driver->images;
+	for (uint32_t card = first; card < first + count && status == STATUS_OK;
+	     card++)
+		status = driver->backend->mark_record(
+			images->through->cards[card], IMAGE_MARK);
+	images->work = work;
+	images->work_since_ns = step_clock_ns();
+	if (status != STATUS_OK)
+		driver->failure = status;
+	return status;
+}
+
+/* The slot's next image, placed in its window behind position, whole onto the encoder's queue */
+MUST_CHECK static result_status
+image_queued_whole(struct step_driver *driver, uint32_t slot, uint32_t position)
+{
+	struct step_images *const images = driver->images;
+	const struct model_encoder_description *const description =
+		&images->description;
+	const struct image_slot *const session = &images->slots[slot];
+	const struct chat_image_input *const image =
+		&session->inputs->images[session->next_image];
+	const uint32_t card = description->encoder_card;
+	const uint64_t patch_bytes =
+		(uint64_t)image->plan.patch_elements * sizeof(uint16_t);
+	uint64_t row_bytes = 0;
+	(void)image_rows_place(images, slot, &row_bytes);
+	result_status status = images->encoder_ops->image_prepare(
+		images->encoder, images->plan, &image->plan, slot,
+		session->spans[session->next_image].embedding_row,
+		&images->launch_count);
+	if (status == STATUS_OK && (patch_bytes > images->staging_bytes ||
+				    (description->rank_count != 0 &&
+				     row_bytes > images->staging_bytes)))
+		status = STATUS_INVALID_ARGUMENT;
+	if (status != STATUS_OK)
+		return status; /* nothing was queued */
+	images->owner = slot;
+	images->owner_position = position;
+	images->is_dropped = false;
+	memcpy(images->staging, image->patches, (size_t)patch_bytes);
+	status = step_copy_begin(images->through, card,
+				 description->patches_offset, images->staging,
+				 patch_bytes, false);
+	if (status == STATUS_OK) {
+		images->through->uncovered_work[card] = true;
+		status = driver->backend->launch_run(
+			images->through->cards[card], images->launches,
+			images->launch_count);
+	}
+	if (status == STATUS_OK && description->rank_count != 0)
+		status = step_copy_begin(images->through, card,
+					 description->image_rows_offset,
+					 images->staging, row_bytes, true);
+	return image_queued(driver, IMAGE_WORK_ENCODER, status, card, 1u);
+}
+
+/* Looks at the queued image, without a wait: *landed_out once none is queued. Its rows go on to the ranks behind the
+ * encoder's mark; the last of its owner's window writes the owner's record, before another slot's image can take the
+ * queues. An image that passes no mark within the driver's wait limit fails it. */
+MUST_CHECK static result_status image_landed(struct step_driver *driver,
+					     bool *landed_out)
+{
+	struct step_images *const images = driver->images;
+	const struct model_encoder_description *const description =
+		&images->description;
+	*landed_out = images->work == IMAGE_WORK_NONE;
+	if (*landed_out)
+		return STATUS_OK;
+	const bool is_rows = images->work == IMAGE_WORK_ROWS;
+	const uint32_t first = is_rows ? 0u : description->encoder_card,
+		       count = is_rows ? description->rank_count : 1u;
+	bool has_passed = true;
+	result_status status = STATUS_OK;
+	for (uint32_t card = first;
+	     card < first + count && has_passed && status == STATUS_OK; card++)
+		status = driver->backend->mark_passed(
+			images->through->cards[card], IMAGE_MARK, &has_passed);
+	if (status == STATUS_OK && !has_passed &&
+	    step_clock_ns() - images->work_since_ns >
+		    driver->wait_limit_nanoseconds)
+		status = STATUS_TIMED_OUT;
+	/* all of it has ended: this waits for nothing, it confirms the copies' tickets */
+	for (uint32_t card = first;
+	     card < first + count && has_passed && status == STATUS_OK; card++)
+		status = card_wait(images->through, card);
+	if (status != STATUS_OK) {
+		driver->failure = status;
+		return status;
+	}
+	if (!has_passed)
+		return STATUS_OK;
+	const uint32_t owner = images->owner;
+	const bool is_dropped = images->is_dropped;
+	if (!is_rows && description->rank_count != 0 && !is_dropped) {
+		uint64_t bytes = 0;
+		const uint64_t place = image_rows_place(images, owner, &bytes);
+		uint32_t begun = 0;
+		status = ranks_begun(images, description->rank_rows, place,
+				     bytes, &begun);
+		return image_queued(driver, IMAGE_WORK_ROWS, status, 0u,
+				    description->rank_count);
+	}
+	COUNTER_ADD(image_encoder_completed, 1u);
+	images->owner = IMAGE_NO_OWNER;
+	images->is_dropped = false;
+	images->work = IMAGE_WORK_NONE;
+	*landed_out = true;
+	if (is_dropped)
+		return STATUS_OK;
+	images->slots[owner].next_image++;
+	return refill_planned(images, owner, images->owner_position) ?
+		       STATUS_OK :
+		       record_written(driver, owner);
+}
+
+/* The steps a refill waits for: with image queues those of the slot alone, which read its window and its record, else
+ * every one, as the encoder borrows their card's own queue */
+static bool flights_landed(const struct step_driver *driver, uint32_t slot)
+{
+	return step_images_queued(driver) ?
+		       !step_pipeline_has_session(driver, slot) &&
+			       (driver->lane == NULL ||
+				!step_pipeline_has_session(driver->lane,
+							   slot)) :
+		       step_pipeline_is_idle(driver);
+}
+
 result_status step_images_begin(struct step_driver *driver, uint32_t slot,
 				const struct chat_images *inputs)
 {
 	if (driver == NULL ||
 	    slot >= driver->programs[0]->limits.session_capacity ||
-	    !step_pipeline_is_idle(driver) ||
+	    !flights_landed(driver, slot) ||
 	    (inputs != NULL &&
 	     (inputs->count > IMAGE_MAX_IMAGES || driver->images == NULL))) {
 		return STATUS_INVALID_ARGUMENT;
@@ -250,8 +531,13 @@ result_status step_images_begin(struct step_driver *driver, uint32_t slot,
 		return driver->failure;
 	}
 	struct step_images *const images = driver->images;
-	if (images->owner == slot) {
-		return STATUS_BUSY_VALUE;
+	bool has_landed =
+		true; /* an image of the slot's last request may be queued still */
+	const result_status looked = images->is_queued ?
+					     image_landed(driver, &has_landed) :
+					     STATUS_OK;
+	if (looked != STATUS_OK || images->owner == slot) {
+		return looked != STATUS_OK ? looked : STATUS_BUSY_VALUE;
 	}
 	struct image_slot *const session = &images->slots[slot];
 	const uint32_t count = inputs == NULL ? 0 : inputs->count;
@@ -285,6 +571,8 @@ result_status step_images_begin(struct step_driver *driver, uint32_t slot,
 			.token_begin = inputs->images[index].token_begin,
 			.token_count = inputs->images[index].plan.token_count
 		};
+	if (images->is_queued)
+		return STATUS_OK; /* the refill behind this writes the record */
 	result_status status = record_written(driver, slot);
 	/* and none into every record not written yet: no slot's first request without images has one to write */
 	for (uint32_t other = 0;
@@ -412,12 +700,50 @@ static bool refill_planned(struct step_images *images, uint32_t slot,
 	       image_placed(images, session);
 }
 
+/* step_images_advance on the image queues: never a wait for an image */
+MUST_CHECK static result_status images_advanced(struct step_driver *driver,
+						uint32_t slot,
+						uint32_t position,
+						bool *finished_out)
+{
+	struct step_images *const images = driver->images;
+	struct image_slot *const session = &images->slots[slot];
+	bool has_landed = false;
+	*finished_out = false;
+	result_status status = image_landed(driver, &has_landed);
+	if (status != STATUS_OK)
+		return status;
+	if (images->owner == slot)
+		return STATUS_BUSY_VALUE;
+	const bool has_next = refill_planned(images, slot, position);
+	if (!has_next && session->record_current) {
+		*finished_out = true;
+		return STATUS_OK;
+	}
+	if (!has_landed)
+		return STATUS_BUSY_VALUE; /* another slot's image has the queues */
+	if (!has_next) {
+		status = record_written(driver, slot);
+		*finished_out = status == STATUS_OK;
+		return status;
+	}
+	session->record_current = false;
+	return image_queued_whole(driver, slot, position);
+}
+
+bool step_images_idle(struct step_driver *driver)
+{
+	bool has_landed = true;
+	return !step_images_queued(driver) || driver->failure != STATUS_OK ||
+	       image_landed(driver, &has_landed) != STATUS_OK || has_landed;
+}
+
 result_status step_images_advance(struct step_driver *driver, uint32_t slot,
 				  uint32_t position, bool *finished_out)
 {
 	if (driver == NULL || finished_out == NULL ||
 	    slot >= driver->programs[0]->limits.session_capacity ||
-	    !step_pipeline_is_idle(driver)) {
+	    !flights_landed(driver, slot)) {
 		return STATUS_INVALID_ARGUMENT;
 	}
 	if (driver->failure != STATUS_OK) {
@@ -428,6 +754,8 @@ result_status step_images_advance(struct step_driver *driver, uint32_t slot,
 		*finished_out = true;
 		return STATUS_OK;
 	}
+	if (images->is_queued)
+		return images_advanced(driver, slot, position, finished_out);
 	struct image_slot *const session = &images->slots[slot];
 	result_status status = STATUS_OK;
 	if (images->owner != slot) {
@@ -512,8 +840,11 @@ void step_images_cancel(struct step_driver *driver, uint32_t slot)
 	    slot < driver->images->slot_count) {
 		struct step_images *const images = driver->images;
 		struct image_slot *const session = &images->slots[slot];
-		images->owner = images->owner == slot ? IMAGE_NO_OWNER :
-							images->owner;
+		/* queued work keeps the scratch, the staging and the slot until it has landed */
+		if (images->owner == slot && images->work != IMAGE_WORK_NONE)
+			images->is_dropped = true;
+		else if (images->owner == slot)
+			images->owner = IMAGE_NO_OWNER;
 		session->inputs = NULL;
 		session->first_resident = session->next_image;
 		session->record_current = false;
@@ -547,15 +878,14 @@ bool step_image_position(const struct step_driver *driver, uint32_t slot,
 
 void step_images_free(struct step_driver *driver, bool staging_is_read)
 {
-	if (driver != NULL && driver->images != NULL) {
-		struct step_images *const images = driver->images;
-		if (!staging_is_read) {
-			driver->backend->staging_free(images->staging);
-		} else if (driver->backend->staging_retire != NULL) {
-			driver->backend->staging_retire(images->staging);
-		}
-		images->encoder_ops->destroy(images->encoder);
-		free(images);
-		driver->images = NULL;
-	}
+	if (driver == NULL || driver->images == NULL)
+		return;
+	struct step_images *const images = driver->images;
+	bool is_read = staging_is_read;
+	for (uint32_t card = 0;
+	     card < BACKEND_MAXIMUM_CARDS && images->is_queued; card++)
+		is_read = card_wait(images->through, card) != STATUS_OK ||
+			  is_read;
+	images_released(images, is_read);
+	driver->images = NULL;
 }

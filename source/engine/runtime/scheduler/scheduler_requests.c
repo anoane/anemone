@@ -162,7 +162,7 @@ result_status engine_session_drop(struct inference_engine *engine,
 		engine->pool_reserves[session_slot] = 0;
 		engine->pool_dropped[session_slot] = true;
 		if (engine->pool_is_short)
-			(void)pthread_cond_signal(&engine->wake);
+			engine_woken(engine);
 	}
 	(void)pthread_mutex_unlock(&engine->lock);
 	return status;
@@ -344,7 +344,7 @@ command_submitted(struct inference_engine *engine,
 				       slot->statistics };
 		if (forced != NULL)
 			engine->forced = forced;
-		(void)pthread_cond_signal(&engine->wake);
+		engine_woken(engine);
 	}
 	(void)pthread_mutex_unlock(&engine->lock);
 	return status;
@@ -397,7 +397,7 @@ result_status engine_cancel(struct inference_engine *engine,
 	slot->is_cancelled = slot->is_cancelled ||
 			     slot->phase == SLOT_COMMANDED;
 	if (engine->pool_is_short)
-		(void)pthread_cond_signal(&engine->wake);
+		engine_woken(engine);
 	(void)pthread_mutex_unlock(&engine->lock);
 	return OK;
 }
@@ -436,8 +436,7 @@ static bool event_taken(struct inference_engine *engine,
 			};
 		}
 		if (engine->event_count == EVENT_CAPACITY - 1) {
-			(void)pthread_cond_signal(
-				&engine->wake); /* room again for an event */
+			engine_woken(engine); /* room again for an event */
 		}
 		*event_out = taken.event;
 	}

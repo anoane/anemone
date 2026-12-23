@@ -303,7 +303,7 @@ static void expect_plan(const struct pack_record *pack,
 						     card->state_offset +
 							     (uint64_t)(expert -
 									first) *
-								     LINEAR_OFFSET_ALIGNMENT_BYTES);
+								     EXPERT_TAG_BYTES);
 		    }
 		    uint64_t expert_end = 0;
 		    is_listed =
