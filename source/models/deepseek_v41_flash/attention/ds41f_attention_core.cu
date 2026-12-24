@@ -830,8 +830,8 @@ core_row_open(const struct ds41f_attention_core_arguments_record arguments,
 		((const struct step_block *)(arena + arguments.step_offset))
 			->row_count;
 	const uint32_t step_row_index = arguments.step_row_first + row_index;
-	/* (a span's launch, step_row_first, is one of several over the step's rows: its grid does not bound them) */
-	LINEAR_DEVICE_CHECK(row_count != 0);
+	/* (a span's launch, step_row_first, is one of several over the step's rows: its grid does not bound them;
+	 * a slab's view may hold none) */
 	if (step_row_index >= row_count) {
 		return false;
 	}

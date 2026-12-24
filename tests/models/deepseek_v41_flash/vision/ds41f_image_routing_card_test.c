@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Deferred card test: mixed text/image rows select independent VL bias and suppress image Engram gates.
+/* Deferred card test: mixed text/image rows select independent VL bias and suppress image Engram gates; a slab's view
+ * without a row gives no job.
  * Select exactly one approved physical card using CUDA_VISIBLE_DEVICES before running this executable.
  */
 #include <stdbool.h>
@@ -164,9 +165,27 @@ static bool router_run(struct test_linear_card *card,
 					expected_weights[row][slot];
 		}
 	}
-	return test_linear_expect(
-		valid,
-		"wide image select keeps the thin select's experts and weights");
+	if (!test_linear_expect(
+		    valid,
+		    "wide image select keeps the thin select's experts and weights")) {
+		return false;
+	}
+	/* a slab's view may hold no row (step_records.h) */
+	block.row_count = 0;
+	launch_fill(&launch, kernels->select, 1, 1, ROUTER_THREADS, &record,
+		    sizeof(record));
+	ds41f_test_router_jobs(
+		(const uint32_t (*)[DS41F_EXPERTS_PER_ROW])expected_experts,
+		(const float (*)[DS41F_EXPERTS_PER_ROW])expected_weights, 0,
+		TEST_ROWS, offsets, expected);
+	return test_linear_card_put(card, step, 0, &block, sizeof(block)) &&
+	       test_linear_card_load(card) &&
+	       test_linear_card_run(card, &launch, 1) &&
+	       test_linear_card_fetch(card) &&
+	       test_linear_card_get(card, jobs, 0, actual, sizeof(actual)) &&
+	       test_linear_expect(ds41f_test_router_jobs_differ(
+					  actual, expected, TEST_JOBS) == 0,
+				  "a view without a row gives no job");
 }
 
 static bool engram_run(struct test_linear_card *card,

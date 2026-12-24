@@ -57,6 +57,8 @@
 #define DUMP_PATH_BYTES 4096u
 #define DUMP_IDLE_WAIT_NANOSECONDS \
 	600000000000ull /* ten minutes: the engine's idle point for a dump, at most */
+#define FAILED_END_SECONDS \
+	120u /* a failed engine's end: the cards' and the host's memory given back */
 static int stop_pipe[PIPE_ENDS] = {
 	-1, -1
 }; /* serve's: a signal writes, the server polls, serve closes */
@@ -197,6 +199,15 @@ MUST_CHECK bool requests_failed(const struct text_tokenizer *tokenizer)
 		info_status == STATUS_OK ?
 			server_run(server, engine, tokenizer, stop_pipe[0]) :
 			info_status;
+	/* a card that hangs may hold what follows for ever (where a call of the driver does not return), and what
+	 * restarts a server waits for its process: SIGALRM, which ends it, is a failure too */
+	if (status == STATUS_DEVICE_ERROR || status == STATUS_TIMED_OUT) {
+		(void)fprintf(
+			stderr,
+			"serve: the engine failed: the cards are given back; past %u s the process ends without it\n",
+			FAILED_END_SECONDS);
+		(void)alarm(FAILED_END_SECONDS);
+	}
 	bool is_restored = !has_dumps || !is_ready ||
 			   dumps_ended(&dump_thread, &dump_before);
 	for (uint32_t index = 0; index < taken; index++) {

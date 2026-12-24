@@ -4,28 +4,29 @@
  * reference (ds41f_attention_state_reference.h), and a row's bits whatever its companions (class R).
  *
  *     ds41f_attention_state_synthetic_card_test [--break weight|frequency|rounding]
- *     ds41f_attention_state_synthetic_card_test --trap <card> slot|negative|beyond|empty|more|overflow
+ *     ds41f_attention_state_synthetic_card_test --trap <card> slot|negative|beyond|more|overflow
  *
- * It needs the cards free (`make card_tests`): a card without room FAILS the test, it is never skipped. On every
- * card, three layers (theta 0 without a pool; pools of ratio 1 and of ratio 2, both with an indexer; the ratio-1
- * layer runs heads 32 to 63 only, as a rank of two, and must leave the others untouched) through the planned steps
- * of two sessions: steps of 1 to 8 rows, both sessions interleaved, a 2-to-1 group cut by a step, a stale row behind
- * a step's rows, a session begun again. Every output against the host reference: the rotation within two float32
- * places (cosf and sinf are within two of the true value), every other value the nearest of its format to the
- * reference give or take 2^-20 of the magnitude of its terms (ds41f_test_attention_within), the main queries in
- * bfloat16; the compressor's slots bit for bit. Then every row again alone, in a launch of one row with state of its
- * own: its outputs, and at the end the ring, the slots, the pool and the keys, bit for bit those of the steps. Last,
- * the rotation step at positions up to 2^20 - 1. A pooled value is kept off the ties of bfloat16 by its inputs (a value
- * a tie away would round either way on the card and in double precision alike).
+ * It needs the cards free (`make card_tests`): a card without room FAILS the test, it is never skipped. On every card,
+ * three layers (theta 0 without a pool; pools of ratio 1 and of ratio 2, both with an indexer; the ratio-1 layer runs
+ * heads 32 to 63 only, as a rank of two, and must leave the others untouched) through the planned steps of two
+ * sessions: steps of 1 to 8 rows, both sessions interleaved, a 2-to-1 group cut by a step, a stale row behind a step's
+ * rows, a step without a row (a slab's view may hold none: step_records.h), which writes no state, a session begun
+ * again. Every output against the host reference: the rotation within two float32 places (cosf and sinf are within two
+ * of the true value), every other value the nearest of its format to the reference give or take 2^-20 of the magnitude
+ * of its terms (ds41f_test_attention_within), the main queries in bfloat16; the compressor's slots bit for bit. Then
+ * every row again alone, in a launch of one row with state of its own: its outputs, and at the end the ring, the slots,
+ * the pool and the keys, bit for bit those of the steps. Last, the rotation step at positions up to 2^20 - 1. A pooled
+ * value is kept off the ties of bfloat16 by its inputs (a value a tie away would round either way on the card and in
+ * double precision alike).
  *   - --break weight: the card gets one kv_norm weight changed, the reference keeps it; --break frequency: one
  *     frequency word one place off; --break rounding: every rounded value is held to the reference moved one place
  *     of its format toward zero, as a kernel that cut its values would be held to the true one. Each must make the
  *     test FAIL: shown failing.
  *   - --trap <card> <case>: in the builds that link the checked kernel modules, a step the checked modules refuse
  *     must end the launch with STATUS_DEVICE_ERROR, and the card then begins no new work: a session slot
- *     past the capacity, a position below 0, one at the context, a step of no row, one of more rows than the
- *     launch, a main query no FP16 value holds. A trap ends what a process can do with a card: a batch runs each
- *     case as a step of its own; with the release modules no case is run.
+ *     past the capacity, a position below 0, one at the context, a step of more rows than the launch, a main query
+ *     no FP16 value holds. A trap ends what a process can do with a card: a batch runs each case as a step of its
+ *     own; with the release modules no case is run.
  */
 #include <inttypes.h>
 #include <stdbool.h>
@@ -105,14 +106,87 @@ struct planned_step {
     struct ds41f_test_attention_row rows[ROWS];
 };
 static const struct planned_step planned_steps[] = {
-    {8, {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {0, 1}, {1, 1}, {2, 1}, {3, 1}}},
-    {8, {{4, 1}, {4, 0}, {5, 1}, {5, 0}, {6, 1}, {6, 0}, {7, 1}, {7, 0}}},
-    {8, {{8, 0}, {9, 0}, {10, 0}, {11, 0}, {12, 0}, {13, 0}, {14, 0}, {15, 0}}},
-    {7, {{16, 0}, {17, 0}, {18, 0}, {19, 0}, {20, 0}, {21, 0}, {22, 0}, {61, 1}}},
-    {3, {{23, 0}, {24, 0}, {25, 0}, {63, 1}, {62, 1}, {61, 1}, {60, 1}, {59, 1}}},
-    {1, {{8, 1}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}}},
-    {2, {{9, 1}, {10, 1}, {33, 0}, {34, 0}, {35, 0}, {36, 0}, {37, 0}, {38, 0}}},
-    {2, {{0, 0}, {1, 0}, {57, 1}, {56, 1}, {55, 1}, {54, 1}, {53, 1}, {52, 1}}},
+	{ 8,
+	  { { 0, 0 },
+	    { 1, 0 },
+	    { 2, 0 },
+	    { 3, 0 },
+	    { 0, 1 },
+	    { 1, 1 },
+	    { 2, 1 },
+	    { 3, 1 } } },
+	{ 8,
+	  { { 4, 1 },
+	    { 4, 0 },
+	    { 5, 1 },
+	    { 5, 0 },
+	    { 6, 1 },
+	    { 6, 0 },
+	    { 7, 1 },
+	    { 7, 0 } } },
+	{ 8,
+	  { { 8, 0 },
+	    { 9, 0 },
+	    { 10, 0 },
+	    { 11, 0 },
+	    { 12, 0 },
+	    { 13, 0 },
+	    { 14, 0 },
+	    { 15, 0 } } },
+	{ 7,
+	  { { 16, 0 },
+	    { 17, 0 },
+	    { 18, 0 },
+	    { 19, 0 },
+	    { 20, 0 },
+	    { 21, 0 },
+	    { 22, 0 },
+	    { 61, 1 } } },
+	{ 3,
+	  { { 23, 0 },
+	    { 24, 0 },
+	    { 25, 0 },
+	    { 63, 1 },
+	    { 62, 1 },
+	    { 61, 1 },
+	    { 60, 1 },
+	    { 59, 1 } } },
+	{ 1,
+	  { { 8, 1 },
+	    { 1, 0 },
+	    { 2, 0 },
+	    { 3, 0 },
+	    { 4, 0 },
+	    { 5, 0 },
+	    { 6, 0 },
+	    { 7, 0 } } },
+	{ 0,
+	  { { 26, 0 },
+	    { 27, 0 },
+	    { 28, 0 },
+	    { 29, 0 },
+	    { 11, 1 },
+	    { 12, 1 },
+	    { 13, 1 },
+	    { 14, 1 } } },
+	{ 2,
+	  { { 9, 1 },
+	    { 10, 1 },
+	    { 33, 0 },
+	    { 34, 0 },
+	    { 35, 0 },
+	    { 36, 0 },
+	    { 37, 0 },
+	    { 38, 0 } } },
+	{ 2,
+	  { { 0, 0 },
+	    { 1, 0 },
+	    { 57, 1 },
+	    { 56, 1 },
+	    { 55, 1 },
+	    { 54, 1 },
+	    { 53, 1 },
+	    { 52, 1 } } },
 };
 static const struct ds41f_test_attention_row large_positions[ROWS] = {
     {1000, 0}, {4095, 0}, {8191, 0}, {12345, 0}, {16383, 0}, {65535, 0}, {524287, 0}, {1048575, 0}};
@@ -131,8 +205,12 @@ struct trap_case {
     uint16_t first_main_query;                  /* bfloat16 bits of the first value of wq_b's output */
 };
 static const struct trap_case trap_cases[] = {
-    {"slot", {1, SESSIONS}, 1, 0}, {"negative", {-1, 0}, 1, 0},    {"beyond", {CONTEXT, 0}, 1, 0},
-    {"empty", {1, 0}, 0, 0},       {"more", {1, 0}, MORE_ROWS, 0}, {"overflow", {1, 0}, 1, TRAP_LARGE_BFLOAT16}};
+	{ "slot", { 1, SESSIONS }, 1, 0 },
+	{ "negative", { -1, 0 }, 1, 0 },
+	{ "beyond", { CONTEXT, 0 }, 1, 0 },
+	{ "more", { 1, 0 }, MORE_ROWS, 0 },
+	{ "overflow", { 1, 0 }, 1, TRAP_LARGE_BFLOAT16 }
+};
 
 /* What a row of a step feeds the kernels: a function of its session and position alone. */
 struct row_inputs {
@@ -756,9 +834,12 @@ int main(int argument_count, char **arguments)
         (shows_a_trap && (card_end == arguments[FLAG_ARGUMENTS - 1] || *card_end != '\0' ||
                           trap == sizeof(trap_cases) / sizeof(trap_cases[0]))) ||
         (broken != NULL && !breaks("weight") && !breaks("frequency") && !breaks("rounding"))) {
-        (void)fprintf(stderr, "usage: attention_state_synthetic_card_test [%s weight|frequency|rounding | %s <card> "
-                              "slot|negative|beyond|empty|more|overflow]\n", BREAK_FLAG, TRAP_FLAG);
-        return EXIT_FAILURE;
+	    (void)fprintf(
+		    stderr,
+		    "usage: attention_state_synthetic_card_test [%s weight|frequency|rounding | %s <card> "
+		    "slot|negative|beyond|more|overflow]\n",
+		    BREAK_FLAG, TRAP_FLAG);
+	    return EXIT_FAILURE;
     }
     (void)alarm(TEST_TIME_LIMIT_SECONDS);
     frequencies_make();

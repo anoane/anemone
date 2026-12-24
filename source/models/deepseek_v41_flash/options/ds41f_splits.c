@@ -72,9 +72,10 @@ static const char *const tp4_fitq_batch_fit_rungs[] = {
 	"--tp_draft_layers=0\n--tp_replicated_embedding=0", NULL
 };
 
-/* their rerun line's price: every program's step takes a few per cent longer than with the draft on every card */
+/* their rerun line's price: every program's step takes longer than with the draft on every card (K3 at 1M, elastic, 8
+ * streams: 392 to 396 tok/s in all against 423 to 426, 23 Dec 2026) */
 #define TP4_FITQ_BATCH_NOTE \
-	"; the draft layers then run on one card, so a step takes a little longer"
+	"; the draft layers then run on one card, which costs 8 users about 7 % of their tok/s"
 
 /* an axis set's decode lane (its queue and areas, 72 to 100 MiB a card; the same outputs) costs no session, no count
  * and no context: the hybrid map of 1214 holds two sessions of 1M on the rotation rung, and with the lane none (21 Dec
@@ -84,16 +85,17 @@ static const char *const tp4_fitq_batch_fit_rungs[] = {
 #define PP5_SPARE_WORD "--head_screen=0"
 
 /* --session_slots=max from 512K on: the most sessions, the settings', the ladder's or BATCH's. On the elastic pool the
- * ladder's is the rung of the most (cli_fit.c fit_rungs_enough), so that a card with more free memory serves no
- * fewer: at 1M with concurrency=single 17 (K3 map of 1214) and 16 (hybrid) at 1,024 rows. concurrency=balanced takes
- * the first rung (2,048 rows) where it holds half as many again as BATCH's 8, which step together (cli_fit.c
- * rung_least_over_batch): its 17 and 15 at 512K, not its 11 and 9 at 1M (host fit, 23 Dec 2026).
- * On the static pool thin steps keep the first rung that holds one (its 2,048 rows over one session more) and may so
- * serve one fewer on a card with more memory: 512K with concurrency=single, 2 sessions at 1,024 rows below the first
- * rung's 1 (host fit over free memory, both maps, 22 Dec 2026); a BATCH serve takes its rung where it holds more. At
- * 256K and below the settings hold sessions and their route stays: BATCH's eight together over the rung's 13 to 18,
- * and with concurrency=single the settings' few at full speed over the rung's more (one stream on the hybrid map: code
- * 371.6 tok/s, 329.1 on the rung). */
+ * ladder's is the rung of the most (cli_fit.c fit_rungs_enough), so that a card with more free memory serves no fewer:
+ * at 1M with concurrency=single 17 (K3 map of 1214) and 16 (hybrid) at 1,024 rows. concurrency=balanced takes the
+ * first rung (2,048 rows) only where BATCH fills no step, or where it holds 12 sessions or more and more than BATCH
+ * (cli_fit.c batch_oracle_over_rung), so never on these maps by default: 17 against BATCH's 19 at 512K and 11 against
+ * 12 at 1M on K3, 15 against 17 and 9 against 10 on the hybrid, BATCH's at 2,048 rows with its fallback knob (host
+ * fit, 23 Dec 2026). On the static pool thin steps keep the first rung that holds one (its 2,048 rows over one session
+ * more) and may so serve one fewer on a card with more memory: 512K with concurrency=single, 2 sessions at 1,024 rows
+ * below the first rung's 1 (host fit over free memory, both maps, 22 Dec 2026); a BATCH serve takes its rung where it
+ * holds more. At 256K and below the settings hold sessions and their route stays: BATCH's, which step eight together,
+ * over the rung's 13 to 18, and with concurrency=single the settings' few at full speed over the rung's more (one
+ * stream on the hybrid map: code 371.6 tok/s, 329.1 on the rung). */
 #define TP4_FITQ_RUNG_OVER_CONTEXT 524288u
 
 /* The draft's layers tensor-parallel (--focus=decode's word, or the command's own) fill ranks 1 and 3: such settings
@@ -101,10 +103,13 @@ static const char *const tp4_fitq_batch_fit_rungs[] = {
  * weighed at every context. */
 #define TP4_FITQ_RUNG_OVER_WORD "--tp_draft_layers=1"
 
-/* from 32K on a default start keeps BATCH's 8 until thin steps hold 12: from two users on BATCH gives more tok/s, and
- * thin steps never held more than its 8 there before their plan lost its cold experts' scratch (9 to 12 at 32K to 48K
- * since: host fit, both maps, 23 Dec 2026). Below it they held 9 and more already, and the most sessions win. */
-#define TP4_FITQ_BATCH_KEPT_CONTEXT 32768u
+/* from 32K on a default start on the static pool takes a BATCH that fills its step of 8 whatever thin steps hold: from
+ * two users on it gives more tok/s, at 8 about twice (TP4_EXL3, 1M, elastic, 2.9 bpw map of 1214: code / prose /
+ * structured 326.0 / 482.5 / 798.7 against 167.8 / 158.8 / 301.5; 23 Dec 2026). TP4_FITQ's holds no fewer sessions
+ * than its thin steps there; TP4_EXL3's, whose experts rotate by layer, no fewer than v0.0.18's thin steps did without
+ * that: so a host fit of two and three maps of 1214 says at the reference machine's free memory and below it (23 Dec
+ * 2026), the rule asks for the full step alone. Below it the most sessions win. */
+#define TP4_BATCH_KEPT_CONTEXT 32768u
 /* but where the command sets the plan's memory itself */
 static const char *const tp4_fitq_memory_keys[] = {
 	"--exl3_expert_rotation=",
@@ -123,12 +128,25 @@ static const char *const tp4_fitq_memory_keys[] = {
 	"the TP sum order changes: outputs differ from the no-rotation route at the same rows;" \
 	" golden 435 level"
 
+/* TP4_EXL3's: steps of 1,024 rows where the default's 2,048 hold not the sessions (a 3.0 bpw map: one of 1M, or eight
+ * of 512K on the elastic pool, that were refused: host fit, 23 Dec 2026). No rung_over_context: a start whose settings
+ * hold sessions, on the elastic pool 4 (cli_fit.c rung_weighed_over), keeps them and its rows. */
+static const char *const tp4_exl3_fit_rungs[] = { "--wide_rows=1024", NULL };
+
+/* but where the command sets the rotation itself, or what may rule it out (ds41f_options.c
+ * rotation_by_layer_applies) */
+static const char *const tp4_exl3_memory_keys[] = {
+	"--exl3_expert_rotation=", "--exl3_expert_parts=", "--exl3_tc_moe=",
+	"--tp_wire_bf16=", NULL
+};
+
 /* startup_policy_prepare and startup_policy_admit: PP5 is admitted at either CMP order, the TP splits at the
  * reference order (TP5 is not admitted); exact numerics are served on PP5, PP5_A4NX, TP4_PRO and TP4_EXL3; without
  * --cmp_order the TP splits take the reference order, PP5 and TP5 the relaxed one; TP4_A4NX takes relaxed numerics
  * without --numerics; a serve of several sessions
  * with the device draft runs PP5's flights or the TP depth, TP4_EXL3 takes the rate objective there, and PP5,
- * TP4_PRO and TP4_FITQ take Engram step I/O (measured, 9 Nov and 21 Dec 2026). */
+ * PP5_A4NX, TP4_PRO, TP4_FITQ and TP4_EXL3 take Engram step I/O (measured on PP5 and the TP4 splits, 9 Nov, 21 and
+ * 23 Dec 2026). */
 const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 	[GPU_SPLIT_PP5] = { .admitted = true,
 			    .admits_exact = true,
@@ -165,8 +183,16 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 				 .cmp_order_default = CMP_ORDER_REFERENCE,
 				 .pipeline_steps_several =
 					 DS41F_TP_MULTI_PIPELINE_STEPS,
-				 .draft_rate_when_several = true },
-	/* TP4_EXL3's engine on an A4NX map: a fast, lossy split with no exact reference, relaxed without --numerics */
+				 .draft_rate_when_several = true,
+				 .batch_most_sessions = true,
+				 .batch_sessions_most = STEP_BATCH_MOST_SLOTS,
+				 .engram_step_io_default = true,
+				 .batch_kept_context = TP4_BATCH_KEPT_CONTEXT,
+				 .fit_memory_keys = tp4_exl3_memory_keys,
+				 .parallel_launch_front = true,
+				 .fit_rungs = tp4_exl3_fit_rungs },
+	/* TP4_EXL3's engine on an A4NX map: a fast, lossy split with no exact reference, relaxed without --numerics;
+	 * its BATCH is measured with one step's sessions open, no more */
 	[GPU_SPLIT_TP4_A4NX] = { .admitted_at_reference = true,
 				 .relaxed_default = true,
 				 .cmp_order_default = CMP_ORDER_REFERENCE,
@@ -181,14 +207,14 @@ const struct model_split_support ds41f_splits[GPU_SPLITS] = {
 					 DS41F_TP_MULTI_PIPELINE_STEPS,
 				 .draft_rate_when_several = true,
 				 .batch_most_sessions = true,
+				 .batch_sessions_most = STEP_BATCH_MOST_SLOTS,
 				 .engram_step_io_default = true,
 				 .parallel_launch_front = true,
 				 .fit_rungs = tp4_fitq_fit_rungs,
 				 .rung_over_context =
 					 TP4_FITQ_RUNG_OVER_CONTEXT,
 				 .rung_over_word = TP4_FITQ_RUNG_OVER_WORD,
-				 .batch_kept_context =
-					 TP4_FITQ_BATCH_KEPT_CONTEXT,
+				 .batch_kept_context = TP4_BATCH_KEPT_CONTEXT,
 				 .fit_memory_keys = tp4_fitq_memory_keys,
 				 .prefill_fit_rungs =
 					 tp4_fitq_prefill_fit_rungs,

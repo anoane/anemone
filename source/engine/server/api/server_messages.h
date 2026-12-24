@@ -25,7 +25,12 @@ void server_messages_refuse(struct byte_buffer *output,
 void server_messages_begin(struct chat_answer *answer);
 void server_messages_text(struct chat_answer *answer, const char *bytes,
 			  size_t count);
-void server_messages_call(struct chat_answer *answer, struct json_bytes name,
+/* A call given out as a tool_use block; false, with nothing given out: it is none for a client of this API, and its
+ * caller gives it out as text. The API takes names of [A-Za-z0-9_-] and arguments that are one JSON object without NaN,
+ * Infinity or a key twice: in a name each other byte becomes _ and what is past MESSAGES_NAME_BYTES goes; other
+ * arguments, no name, and a call past MESSAGES_MOST_TOOLS are none. With the reference reading (is_calls_reference) all
+ * of these fail the answer, as v0.0.5-alpha did. */
+bool server_messages_call(struct chat_answer *answer, struct json_bytes name,
 			  const struct byte_buffer *arguments);
 void server_messages_finish(struct chat_answer *answer, const char *reason);
 void server_messages_fail(struct chat_answer *answer);

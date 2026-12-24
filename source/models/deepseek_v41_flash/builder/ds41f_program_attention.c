@@ -244,8 +244,8 @@ attention_launches(struct ds41f_builder *b, uint32_t layer, uint32_t source,
 		candidate_role == DS41F_INDEX_CANDIDATES_READER ?
 			DS41F_CONTEXT_WITHOUT_CANDIDATES :
 			entries;
-	/* index_span, span_core: a span's rows of the view from index_row_first on, their scores in a TP stage's own
-	 * array (index_scans) or a PP card's (attention_spans) */
+	/* index_span, span_core: a span's rows of the view from index_row_first on, their scores in a TP stage's
+	 * attention core scratch (index_scans) or a PP card's own array (attention_spans) */
 	const bool grouped = b->index_grouped;
 	const struct ds41f_index_scan_description scan = {
 		DS41F_ARRAY(STEP),

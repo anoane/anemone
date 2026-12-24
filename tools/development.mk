@@ -48,6 +48,7 @@ python_tests: $(MESSAGES_FIXTURES)
 	$(PYTHON) tools/models/deepseek_v41_flash/convert/fitq_calibration_test.py
 	$(PYTHON) tools/models/deepseek_v41_flash/convert/fitq_allocate_test.py
 	$(PYTHON) tools/models/deepseek_v41_flash/convert/fitq_ldlq_test.py
+	$(PYTHON) tools/models/deepseek_v41_flash/convert/exl3_ldlq_test.py
 	$(PYTHON) -m unittest discover -s tools/models/deepseek_v41_flash/oracle -p 'test_*.py'
 	$(PYTHON) $(CASES)/quality/structural_test.py
 	$(PYTHON) $(CASES)/quality/slot_width_test.py
@@ -260,9 +261,12 @@ self_test: $(BUILD_TYPES) $(CANARY_debug) $(CANARY_thread)
 # the model words' ratchet (debt D-l5): a comment its baseline holds passes; a word added to a generic comment, an
 # identifier (never held) and the rows that match no token fail
 	$(call reports_exactly,$(CASES)/layering/ratchet/expected_words,$(MODEL_WORDS_LINT) $(CASES)/layering/ratchet)
-# the layering's symbols (--built): a model's object that uses engine/cli's symbol refused, its model's test not (L3)
+# the layering's symbols (--built, L3): a model's object that uses engine/cli's symbol refused, its model's test not; a
+# generic object that uses calloc, which that test defines for its own program, not refused, but with a function only
+# that test has, or a name of the C library that the model's test support defines, it is
 	@mkdir -p $(addprefix $(SELF_TEST_DIRECTORY)/built_rule/,source/engine/cli source/models/omega tests/models/omega)
-	$(foreach case,source/engine/cli/cli_case source/models/omega/omega_case tests/models/omega/omega_case_test,\
+	$(foreach case,source/engine/cli/cli_case source/models/omega/omega_case tests/models/omega/omega_case_test \
+	    tests/models/omega/omega_case_support,\
 	    $(CC) -std=c11 -c $(CASES)/layering/built_rule/$(case).c -o $(SELF_TEST_DIRECTORY)/built_rule/$(case).o &&) :
 	$(call reports_exactly,$(CASES)/layering/built_rule/expected_built,$(LAYERING_LINT) --built \
 	    $(CASES)/layering/built_rule $(SELF_TEST_DIRECTORY)/built_rule)

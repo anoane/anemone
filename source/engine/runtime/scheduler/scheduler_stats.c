@@ -11,9 +11,17 @@
 #define OK STATUS_OK
 #define NANOSECONDS_PER_SECOND 1000000000ull
 
+#if CHECKING_HOOKS_ENABLED
+uint64_t (*engine_clock_seam)(void);
+#endif
+
 uint64_t engine_now_ns(void)
 {
 	struct timespec now;
+#if CHECKING_HOOKS_ENABLED
+	if (engine_clock_seam != NULL)
+		return engine_clock_seam();
+#endif
 	return clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec >= 0 ?
 		       (uint64_t)now.tv_sec * NANOSECONDS_PER_SECOND +
 			       (uint64_t)now.tv_nsec :

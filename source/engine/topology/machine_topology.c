@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * machine_topology.c: the cold drain of a split's cards (machine_topology.h).
+ * machine_topology.c: the cold drain and the close of a split's cards (machine_topology.h).
  */
 #include "machine_topology.h"
 
@@ -43,4 +43,16 @@ result_status card_group_drain(const struct backend_operations *backend,
 				opened :
 				retained;
 	return first_failure;
+}
+
+uint32_t card_group_close(const struct backend_operations *backend,
+			  struct device_card *const *cards, uint32_t card_count,
+			  uint32_t kept, uint64_t wait_limit_nanoseconds)
+{
+	uint32_t open = kept;
+	for (uint32_t card = 0; card < card_count; card++)
+		if (cards[card] != NULL && (kept >> card & 1u) == 0 &&
+		    !backend->card_close(cards[card], wait_limit_nanoseconds))
+			open |= 1u << card;
+	return open;
 }

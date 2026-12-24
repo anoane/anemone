@@ -44,15 +44,15 @@ state_step_row(const unsigned char *arena, uint64_t step_offset, uint32_t row)
 	       row;
 }
 
-/* The step row of a block that writes state, or NULL beyond the step's rows; the checked modules trap on a step or
- * a row step_records.h forbids. */
+/* The step row of a block that writes state, or NULL beyond the step's rows (a slab's view may hold none:
+ * step_records.h); the checked modules trap on a step or a row step_records.h forbids. */
 __device__ static __forceinline__ const struct step_row_record *
 state_writer(const unsigned char *arena, uint64_t step_offset,
 	     uint32_t session_capacity, uint32_t context_token_limit)
 {
 	const uint32_t row_count =
 		((const struct step_block *)(arena + step_offset))->row_count;
-	LINEAR_DEVICE_CHECK(blockDim.x == STATE_THREADS && row_count != 0 &&
+	LINEAR_DEVICE_CHECK(blockDim.x == STATE_THREADS &&
 			    row_count <= gridDim.x);
 	if (blockIdx.x >= row_count) {
 		return NULL;

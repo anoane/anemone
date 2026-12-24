@@ -109,12 +109,11 @@ static void half_select(struct ds41f_builder *b, uint32_t half,
 }
 
 /* split_overlap's pipeline (ds41f_tp_stage.h) applies to the card's layer: split_layer takes its attention too
- * (spans of whole half views). */
+ * (spans of whole half views), layer 20's behind its front. */
 static bool pipelined(const struct ds41f_builder *b, uint32_t layer)
 {
 	return split_applies(b, layer) &&
 	       b->tensor_layer->split_overlap >= DS41F_SPLIT_PIPELINE &&
-	       layer != DS41F_DECODER_FIRST_LAYER &&
 	       b->half_rows % DS41F_SPAN_ROWS == 0;
 }
 
@@ -229,11 +228,12 @@ MUST_CHECK static result_status index_scans(struct ds41f_builder *b,
 }
 
 /* index_gather applies to the selected half of an index layer: the attention site's sums by copy engines (direct
- * routes, four ranks, BF16) and whole quarters of slabs. */
+ * routes, four ranks, BF16) and whole quarters of slabs. Layer 20's candidates have no gather: every rank scans. */
 static bool index_gather_applies(const struct ds41f_builder *b, uint32_t layer,
 				 uint32_t group)
 {
-	return group == layer && layer != 0 && ds41f_gathers_apply(b);
+	return group == layer && layer != 0 &&
+	       layer != DS41F_CANDIDATE_SOURCE && ds41f_gathers_apply(b);
 }
 
 /* split_overlap's pipeline, an index layer's half behind every slab's pool writes: the rank's quarter of its slabs
@@ -276,18 +276,20 @@ MUST_CHECK static result_status index_gather(struct ds41f_builder *b,
 
 /* The selected chunk's (split_overlap's pipeline: half's) attention to its wo_a and wo_b: its pieces' products, its
  * slabs' state writes and scans or cores in slab order; chunk_core: the window writes over its rows ahead of the slabs'
- * pool writes and scans (an index layer on copy-engine sums: index_gather's quarter and gather), then the core. */
+ * pool writes and scans (an index layer on copy-engine sums: index_gather's quarter and gather), then the core.
+ * Layer 20's front has run over the whole chunk (its first products, qr and every state write): its queries on. */
 MUST_CHECK static result_status attention_half(struct ds41f_builder *b,
 					       uint32_t layer, uint32_t source,
 					       uint32_t group)
 {
+	const bool fronted = layer == DS41F_DECODER_FIRST_LAYER;
 	/* prefill_dead_halves: a dead half's index scan and gather left out (its core reads no selection: the cone) */
 	const bool dead = ds41f_half_dead(b, layer, ds41f_selected_half(b));
 	const bool chunk_core = chunk_core_applies(b);
 	const bool gather = chunk_core && !dead &&
 			    index_gather_applies(b, layer, group);
 	const bool pool_chunk =
-		chunk_core &&
+		chunk_core && !fronted &&
 		b->tp_description->stages[b->card]->description.pool_chunk;
 	const uint32_t piece_queries =
 			       queries_piece_applies(b) ? DS41F_QUERIES : 0u,
@@ -297,10 +299,11 @@ MUST_CHECK static result_status attention_half(struct ds41f_builder *b,
 		   spans = scans && index_span_applies(b);
 	result_status status = ds41f_steps_over(
 		b, layer, source, group,
-		AHEAD_STEPS | DS41F_QUERY_NORM | QUERY_STEPS | piece_queries,
+		(fronted ? 0u : AHEAD_STEPS | DS41F_QUERY_NORM) | QUERY_STEPS |
+			piece_queries,
 		true);
 	ds41f_chunk_select(b);
-	status = chunk_core ?
+	status = chunk_core && !fronted ?
 			 DS41F_THEN(ds41f_layer_steps(b, layer, source, group,
 						      DS41F_WINDOW_WRITES)) :
 			 status;
@@ -310,10 +313,11 @@ MUST_CHECK static result_status attention_half(struct ds41f_builder *b,
 			 status;
 	status = DS41F_THEN(ds41f_steps_over(
 		b, layer, source, group,
-		!chunk_core ?
-			DS41F_STATE_WRITES | span_queries | DS41F_CORE :
-			(pool_chunk ? 0u : DS41F_STATE_POOL) | span_queries |
-				(scans && !spans ? DS41F_SCAN : 0u),
+		!chunk_core ? (fronted ? 0u : DS41F_STATE_WRITES) |
+				      span_queries | DS41F_CORE :
+			      (fronted || pool_chunk ? 0u : DS41F_STATE_POOL) |
+				      span_queries |
+				      (scans && !spans ? DS41F_SCAN : 0u),
 		false));
 	status = spans ? DS41F_THEN(index_scans(b, layer, source, group, 0,
 						b->slab_count)) :
@@ -437,12 +441,10 @@ MUST_CHECK static result_status split_layer(struct ds41f_builder *b,
 			      sizeof(halves_parts) / sizeof(halves_parts[0])) -
 		1u;
 	const uint32_t chunk_rows = b->chunk_rows, next = layer + 1u;
-	const bool pipeline = pipelined(
-		b,
-		layer); /* else, as layer 20 (its attention divided), mode 1 */
-	const bool ahead =
+	const bool pipeline = pipelined(b, layer); /* else mode 1 */
+	const bool ahead = /* layer 20's front stands between */
 		pipeline && next < DS41F_DRAFT_FIRST_TAP_LAYER &&
-		pipelined(b, next) &&
+		next != DS41F_DECODER_FIRST_LAYER && pipelined(b, next) &&
 		ds41f_tp2_program_layer_card(b->tp_description, next) ==
 			ds41f_tp2_program_layer_card(b->tp_description, layer);
 	/* prefill_dead_halves: a dead half's sums left out (half_dead), their side runs' resume and join then the

@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* engram_step_test: step I/O (engram_step.h, storage_flight.h) over three real copies of the test pack, one of them
  * corrupt: every row equals the pack's pattern after deduplication, the cache, a one-slot refill chain and the copy
- * fallback; two cards waiting on one step at once; the refusals; and (checking hooks) a refused ring, a thread that
- * does not start, a digest that fails, a refused buffer registration (plain reads), a refused submit (retried), a read
- * the kernel never answers (its own deadline retires the ring and quarantines the slot, also while the thread is
- * busy, the waiter reads its block from another copy, a later step skips the copy, a block bad on the last live copy
- * goes to the waiter, every copy retired leaves the blocks to the waiters), recovery (a verified read or the
- * backoff, then the probe, one a copy; damping), a late completion that gives its slot back, the ring cap and its
- * refused ask, a ring retired with reads in its inbox, and a destroy that keeps a step before the close. */
+ * fallback; two cards waiting on one step at once; the refusals; a drive that is gone, or comes back only while it is
+ * asked again, for every block of a step (its reads and pauses are bounded); and (checking hooks) a refused ring, a
+ * thread that does not start, a digest that fails, a refused buffer registration (plain reads), a refused submit
+ * (retried), a read the kernel never answers (its own deadline retires the ring and quarantines the slot, also while
+ * the thread is busy, the waiter reads its block from another copy, a later step skips the copy, a block bad on the
+ * last live copy goes to the waiter, every copy retired leaves the blocks to the waiters), recovery (a verified read
+ * or the backoff, then the probe, one a copy; damping), a late completion that gives its slot back, the ring cap and
+ * its refused ask, a ring retired with reads in its inbox, and a destroy that keeps a step before the close. */
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -38,6 +39,15 @@
 #define RANDOM_INCREMENT 1442695040888963407ull
 #define RANDOM_SHIFT 33u
 #define CORRUPT_BYTE 100u
+#define SPOILED_BYTE 200u /* flipped in every block of the drive that is away */
+#define AWAY_BLOCKS 3u /* the test pack's blocks, all in one step */
+#define READS_A_TURN 2u /* a block's reads on one copy before a pause */
+/* the first turn, and one behind each pause */
+#define GONE_READS (5ull * READS_A_TURN)
+/* a block that comes behind its third pause, after 350 ms */
+#define LATE_READS (3ull * READS_A_TURN)
+/* two such blocks, and a third that 50 ms are left for */
+#define LATE_STEP_READS (2ull * (LATE_READS + 1u) + 2ull * READS_A_TURN)
 #define FAULT_CALLS 3u
 #define SOME_THREADS_PER_COPY 2u
 #define SOME_SLOTS 4u
@@ -460,6 +470,155 @@ static void refusals(struct fixture *fixture)
 	expect(engram_step_destroy(more) && engram_step_destroy(step),
 	       "unissued steps are destroyed");
 	engram_steps_close(steps);
+}
+
+/* A drive that is away: every block of its file is spoiled, so the flight's own reads fail their digest and go to the
+ * waiter, whose reads fail failing_reads times a block and then deliver it whole. */
+static struct {
+	uint64_t failing_reads, reads, block_offset, block_reads;
+	bool is_away;
+} drive;
+
+MUST_CHECK static result_status drive_read(const struct storage_reader *reader,
+					   uint32_t copy, uint64_t byte_offset,
+					   void *destination,
+					   uint64_t byte_count)
+{
+	if (drive.is_away) {
+		drive.reads++;
+		drive.block_reads = drive.block_offset == byte_offset ?
+					    drive.block_reads + 1u :
+					    1u;
+		drive.block_offset = byte_offset;
+		if (drive.block_reads <= drive.failing_reads)
+			return STATUS_INPUT_OUTPUT_ERROR;
+	}
+	const result_status status = storage_direct.reader_read(
+		reader, copy, byte_offset, destination, byte_count);
+	if (drive.is_away && status == STATUS_OK) {
+		unsigned char *const bytes = destination;
+		bytes[SPOILED_BYTE] = (unsigned char)(bytes[SPOILED_BYTE] ^ 1u);
+	}
+	return status;
+}
+
+/* One bit of every block of the fixture's first file turned over; a second call puts them back. */
+static bool blocks_turned(const struct fixture *fixture,
+			  const struct engram_disk *disk, uint32_t tables)
+{
+	const int descriptor = open(fixture->paths[0], O_RDWR | O_CLOEXEC);
+	bool turned = descriptor >= 0;
+	for (uint32_t table = 0; table < tables; table++)
+		for (uint64_t block = 0;
+		     block < engram_disk_block_count(disk, table); block++) {
+			const off_t offset =
+				(off_t)(engram_disk_block_offset(disk, table,
+								 block) +
+					SPOILED_BYTE);
+			unsigned char byte = 0;
+			turned = turned &&
+				 pread(descriptor, &byte, 1, offset) == 1;
+			byte = (unsigned char)(byte ^ 1u);
+			turned = turned &&
+				 pwrite(descriptor, &byte, 1, offset) == 1;
+		}
+	turned = turned && fsync(descriptor) == 0;
+	if (descriptor >= 0)
+		(void)close(descriptor);
+	return turned;
+}
+
+/* One step that needs every block of a one-copy store whose drive is away: as many reads as expected, and the failure
+ * from at least failing_tables tables' waits. A table whose blocks all came before one failed says STATUS_OK and has
+ * its rows; which table that is depends on the order in which the flight gave the blocks to the waiter. */
+static void away_step(struct engram_step *step, struct engram_disk *disk,
+		      uint32_t tables, uint64_t failing_reads,
+		      uint64_t expected_reads, uint32_t failing_tables,
+		      const char *what)
+{
+	uint64_t row_ids[ROWS_MOST * ENGRAM_MAXIMUM_TABLES] = { 0 };
+	static unsigned char staging[ENGRAM_MAXIMUM_TABLES]
+				    [ROWS_MOST * ENGRAM_ROW_BYTES];
+	unsigned char *destinations[ENGRAM_MAXIMUM_TABLES] = { NULL };
+	uint64_t blocks = 0;
+	for (uint32_t table = 0; table < tables; table++) {
+		const uint64_t count = engram_disk_block_count(disk, table);
+		destinations[table] = staging[table];
+		blocks += count;
+		for (uint64_t row = 0; row < ROWS_MOST; row++)
+			row_ids[row * tables + table] =
+				row % count * ENGRAM_ROWS_PER_BLOCK;
+	}
+	expect(blocks == AWAY_BLOCKS, "the step needs three blocks");
+	memset(staging, 0, sizeof(staging));
+	drive.failing_reads = failing_reads;
+	drive.reads = drive.block_offset = drive.block_reads = 0;
+	bool right = engram_step_issue(step, row_ids, ROWS_MOST,
+				       destinations) == STATUS_OK;
+	uint32_t failed = 0;
+	for (uint32_t table = 0; table < tables; table++) {
+		const result_status status = engram_step_wait(step, table);
+		if (status == STATUS_INPUT_OUTPUT_ERROR) {
+			failed++;
+			continue;
+		}
+		right = right && status == STATUS_OK;
+		for (uint64_t row = 0; right && row < ROWS_MOST; row++)
+			right = row_is_right(
+				table, row_ids[row * tables + table],
+				staging[table] + row * ENGRAM_ROW_BYTES);
+	}
+	expect(right && failed >= failing_tables &&
+		       drive.reads == expected_reads,
+	       what);
+	if (drive.reads != expected_reads)
+		(void)fprintf(stderr, "  %llu reads, not %llu\n",
+			      (unsigned long long)drive.reads,
+			      (unsigned long long)expected_reads);
+}
+
+/* A drive that is away holds a step for one sum of pauses, however many of its blocks are missing. */
+static void away_cases(struct fixture *fixture)
+{
+	struct storage_operations_record storage = storage_direct;
+	storage.reader_read = drive_read;
+	struct storage_reader *reader = NULL;
+	struct pack_record *pack = NULL;
+	struct engram_disk *disk = NULL;
+	struct engram_steps *steps = NULL;
+	struct engram_step *step = NULL;
+	const struct engram_steps_options options = options_of(1, SOME_SLOTS);
+	const struct engram_description *const description =
+		engram_description_of(fixture->engram);
+	const bool opened =
+		description != NULL && description->rows_per_token == 1u &&
+		storage.reader_open(fixture->names, 1, &reader) == STATUS_OK &&
+		pack_open_entry(&storage, reader, &pack) == STATUS_OK &&
+		engram_disk_open(description, pack, &storage, reader, 0, 0, 1,
+				 0, &disk) == STATUS_OK &&
+		engram_steps_open(disk, &options, &steps) == STATUS_OK &&
+		engram_step_create(steps, &step) == STATUS_OK &&
+		blocks_turned(fixture, disk, description->table_count);
+	expect(opened, "a one-copy store whose drive can be away opens");
+	if (opened) {
+		drive.is_away = true;
+		away_step(
+			step, disk, description->table_count, UINT64_MAX,
+			GONE_READS, description->table_count,
+			"a gone drive: one block is asked for again, the others are left unread");
+		away_step(
+			step, disk, description->table_count, LATE_READS,
+			LATE_STEP_READS, 1u,
+			"a drive that comes back for each block: the blocks share one sum of pauses");
+		drive.is_away = false;
+		expect(blocks_turned(fixture, disk, description->table_count),
+		       "the drive's file is as it was");
+	}
+	expect(engram_step_destroy(step), "the step is destroyed");
+	engram_steps_close(steps);
+	engram_disk_close(disk);
+	pack_close(pack);
+	storage.reader_close(reader);
 }
 
 #if CHECKING_HOOKS_ENABLED
@@ -1149,6 +1308,7 @@ int main(void)
 				ROWS_MOST, "the most threads a copy");
 		concurrent_waits(&fixture);
 		refusals(&fixture);
+		away_cases(&fixture);
 		faults(&fixture);
 	}
 	fixture_close(&fixture);

@@ -1094,9 +1094,11 @@ static void test_card_lane(uint32_t card_index, bool is_elastic)
 		       "the card reads what its lane uploaded");
 		if (is_elastic)
 			expect_drop(card, last, granule);
-		backend->card_close(lane, WAIT_LIMIT_NANOSECONDS);
+		expect(backend->card_close(lane, WAIT_LIMIT_NANOSECONDS),
+		       "the lane closes before its card");
 	}
-	backend->card_close(card, WAIT_LIMIT_NANOSECONDS);
+	expect(backend->card_close(card, WAIT_LIMIT_NANOSECONDS),
+	       "then the card");
 }
 
 /* Everything a test does with one card. */
@@ -1136,13 +1138,29 @@ static void test_card(uint32_t card_index)
                "a card opened a second time holds what is uploaded to it");
         backend->card_close(card, WAIT_LIMIT_NANOSECONDS);
     }
-    /* and a third time, closed with no time to wait while every upload may still be in flight: the close returns
-     * whatever their state (with an error line if one was unfinished), and the card's memory is free again */
+    /* and a third time, closed with no time to wait while every upload may still be in flight: the close says whether
+     * their copies had ended; where they had not, the card stays open and failed until a close with time to wait. Then
+     * the card's memory is free again */
     card = open_card(card_index);
     for (uint32_t piece_index = 0; card != NULL && piece_index < PIECE_COUNT; piece_index++) {
         upload_piece(card, piece_index, FIRST_TICKET + piece_index);
     }
-    backend->card_close(card, 0);
+    if (card != NULL) {
+	    const bool is_closed = backend->card_close(card, 0);
+	    (void)printf("backend_cuda_card_test: card %" PRIu32
+			 ": a close with no time to wait: %s\n",
+			 card_index, is_closed ? "closed" : "not yet");
+	    if (!is_closed) {
+		    uint64_t ticket = 0;
+		    expect_status(
+			    backend->upload_begin(card, 0, mirror_bytes(0),
+						  PIECE_BYTE_COUNT, &ticket),
+			    STATUS_DEVICE_ERROR,
+			    "a card that did not close begins nothing");
+		    expect(backend->card_close(card, WAIT_LIMIT_NANOSECONDS),
+			   "its close once the uploads end");
+	    }
+    }
     if (getenv(UNDER_COMPUTE_SANITIZER) != NULL) {
 	    (void)printf("backend_cuda_card_test: card %" PRIu32
 			 ": under compute-sanitizer, its free memory after the "

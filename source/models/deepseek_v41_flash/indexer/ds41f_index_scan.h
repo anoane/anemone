@@ -55,6 +55,16 @@ static inline uint64_t ds41f_index_score_row_bytes(uint64_t entries)
 			DS41F_INDEX_SPLIT_ROW_BYTES :
 			0u);
 }
+
+/* The rows a scan launch over a span takes, at most `most`: whole slabs whose scores and annex fit scratch_bytes. */
+static inline uint32_t ds41f_index_span_rows(uint64_t scratch_bytes,
+					     uint64_t entries, uint32_t most)
+{
+	const uint64_t fit = scratch_bytes /
+			     ds41f_index_score_row_bytes(entries) /
+			     LINEAR_MAXIMUM_ROWS * LINEAR_MAXIMUM_ROWS;
+	return fit < most ? (uint32_t)fit : most;
+}
 #define DS41F_INDEX_SCAN_KERNEL_COUNT (3u + DS41F_INDEX_SPLIT_LAUNCH_COUNT)
 
 enum ds41f_index_split_launch {

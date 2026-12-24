@@ -23,6 +23,7 @@
 #define FAIL_ALL_CORRUPT 4u
 #define WEIGHTED_COPIES 2u
 #define FAST_DEVICE_WEIGHT 3u
+#define AWAY_READS 4u /* two turns at the only copy, two reads each */
 #define TUNE_MODES 2u /* the tune's cached mode, then its uncached one */
 static unsigned failures;
 static void expect(bool passed, const char *message)
@@ -354,10 +355,17 @@ static void one_copy_recovers(void)
 	}
 	const uint64_t rows[] = { 0, description->row_count[1] - 1u };
 	unsigned char output[ENGRAM_ROW_BYTES];
-	test_memory_storage_fail_one_read(0, test_memory_storage_read_count(0) +
-						     1u);
+	test_memory_storage_fail_some_reads(
+		0, test_memory_storage_read_count(0) + 1u, 1u);
 	expect(engram_gather_entry(engram, 1, &rows[0], 1, output) == STATUS_OK,
 	       "a transient read error on the only copy is retried");
+	const uint64_t reads_before = test_memory_storage_read_count(0);
+	test_memory_storage_fail_some_reads(0, reads_before + 1u, AWAY_READS);
+	expect(engram_gather_entry(engram, 1, &rows[0], 1, output) ==
+			       STATUS_OK &&
+		       test_memory_storage_read_count(0) ==
+			       reads_before + AWAY_READS + 1u,
+	       "a drive that is away for a moment is asked again behind pauses");
 	expect(engram_gather_entry(engram, 1, &rows[1], 1, output) == STATUS_OK,
 	       "the copy stays in service for later lookups");
 	test_memory_storage_fail_reads(0,

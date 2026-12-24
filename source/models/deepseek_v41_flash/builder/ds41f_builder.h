@@ -177,6 +177,7 @@ struct ds41f_builder {
 	struct device_card *const *cards;
 	const struct card_description_record *descriptions;
 	struct ds41f_made_program *made;
+	bool has_lost_record; /* a segment or hand-off found its table full */
 	struct kernel_launch *launches
 		[BACKEND_MAXIMUM_CARDS]; /* each card's part of made->launches */
 	struct linear_range arrays[DS41F_ARRAY_COUNT];
@@ -206,6 +207,7 @@ struct ds41f_builder {
 	uint32_t batch_core_once; /* a BATCH step's core (2: and window writes) once */
 	uint32_t front_branch; /* coefficient fronts as side branches: 1 attention, 2 both */
 	uint32_t core_heads; /* the reference order's core: at most so many heads a block */
+	bool core_tiles; /* core_by_load's second form: no core of the chunk takes the row form */
 	uint32_t batch_draft_wide; /* a batched draft's sites summed and posted once (1) */
 	/* batch_draft_rows' walk (draft_slab_select): its slab count and rows */
 	uint32_t draft_slab_count, draft_rows;
@@ -402,6 +404,8 @@ void ds41f_hand_off(struct ds41f_builder *b, uint32_t to,
 		    uint64_t source_offset, uint64_t destination_offset,
 		    uint32_t byte_count, uint32_t entry_ratio,
 		    uint64_t session_stride);
+/* STATUS_INVALID_ARGUMENT where a table had no room for one of them; every prepare asks once, behind its walk */
+MUST_CHECK result_status ds41f_records_kept(const struct ds41f_builder *b);
 MUST_CHECK result_status ds41f_dense(struct ds41f_builder *b,
 				     const struct ds41f_tensor *weights,
 				     struct linear_range rows,

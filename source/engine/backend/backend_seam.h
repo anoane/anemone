@@ -48,12 +48,15 @@
  *   - A digest is pack_digest (pack_digest.h) computed ON the card over arena bytes, so it proves what
  *     arrived, not what was sent. Offset and count are multiples of PACK_DIGEST_WORD_BYTES. It sees
  *     every upload of the card begun before it, and its limit covers the wait for them.
- *   - card_close waits at most its limit for the card's unfinished uploads (one error line if they are not done
- *     by then), then lets the vendor's interface drain what is queued, which no limit of ours covers, and
- *     releases the card only after a successful drain. A failed drain retains the failed card and its staging.
+ *   - card_close waits at most its limit for everything queued on the card (0 only asks), its side copies included,
+ *     and releases the card once all of it has ended: true, for NULL too. False: the card stays open, failed and
+ *     whole, its arena and the staging it reads included, until the process ends or a later card_close finds its work
+ *     ended, and a line in every build says why: its work has not ended, or the vendor's interface does not say that
+ *     it has. A queue that stays open (queue_open) fails its card too, and a card with an open queue does not close:
+ *     false at once.
  *     Staging memory is freed only
  *     after every upload that reads it has finished or its card was closed; that is the caller's duty.
- *     card_close and staging_free accept NULL; an address that is not the start of a block is logged as an error
+ *     staging_free accepts NULL; an address that is not the start of a block is logged as an error
  *     and left alone.
  *   - A download is an upload in the other direction (arena to staging memory) with the same tickets, limits and
  *     failure rules; its destination range lies wholly inside one staging block and holds the bytes once
@@ -234,7 +237,7 @@ struct backend_operations {
 	result_status (*card_open)(uint32_t card_index,
 				   uint64_t arena_byte_count,
 				   struct device_card **card_out);
-	void (*card_close)(struct device_card *card,
+	bool (*card_close)(struct device_card *card,
 			   uint64_t wait_limit_nanoseconds);
 	/* Optional: a further queue of an open card, taken for every function here as a card of its own: the same
 	 * arena, but its own order of copies and launches, tickets, marks, prepared kernels and graphs, ahead of the
@@ -322,15 +325,16 @@ struct backend_operations {
 	/* Optional side copies, offered with the marks. side_open gives the card two copy streams beside its stream,
 	 * one for downloads and one for uploads, and a device mailbox of mailbox_bytes cut by the caller into at most
 	 * BACKEND_SIDE_REGIONS regions. Then side_download_begin copies arena bytes into region's mailbox range on the
-	 * card's stream (behind everything queued there and behind the download stream's last read of that region) and,
-	 * on the download stream behind that, the range into page-locked memory, with no ticket (a later mark_record or
-	 * launch_wait covers it); side_upload_begin copies page-locked memory into the range on the upload stream
-	 * (behind the card stream's last read of that region) and the range into the arena on the card's stream behind
-	 * that, with a ticket as upload_begin's (its event on the card's stream, so tickets stay in queue order). While
-	 * a card is side-open, mark_record marks everything queued on the card's and the download stream (an upload's
-	 * copy into the arena on the card's stream covers its upload), mark_follow makes the card's and the upload
-	 * stream wait and launch_wait waits for all three. First user: the step driver's row hand-offs, whose copies
-	 * then leave the card's stream to the kernels. */
+	 * card's stream (behind everything queued there and behind the download stream's last read of that region)
+	 * and, on the download stream behind that, the range into page-locked memory, with no ticket (a later
+	 * mark_record or launch_wait covers it; staging_free keeps its block until the card closes); side_upload_begin
+	 * copies page-locked memory into the range on the upload stream (behind the card stream's last read of that
+	 * region) and the range into the arena on the card's stream behind that, with a ticket as upload_begin's (its
+	 * event on the card's stream, so tickets stay in queue order). While a card is side-open, mark_record marks
+	 * everything queued on the card's and the download stream (an upload's copy into the arena on the card's
+	 * stream covers its upload), mark_follow makes the card's and the upload stream wait and launch_wait waits for
+	 * all three. First user: the step driver's row hand-offs, whose copies then leave the card's stream to the
+	 * kernels. */
 	MUST_CHECK result_status (*side_open)(struct device_card *card,
 					      uint64_t mailbox_bytes);
 	MUST_CHECK result_status (*side_download_begin)(
@@ -366,7 +370,8 @@ struct backend_operations {
 	 * nothing changed, when one has none) and gives back every run no hold keeps, once the card has finished its
 	 * queued work: the caller queues none that touches those granules. TIMED_OUT when it has not within
 	 * wait_limit_nanoseconds: the holds and what they back stay as they were, for a kernel may still use it. A
-	 * kernel or copy that touches an unbacked granule faults.
+	 * kernel or copy that touches an unbacked granule faults. A refused open writes *card_out only when the card
+	 * stays open (card_close's false): the caller then holds it as any card whose close did not come.
 	 * Every card peer_connect connects to an elastic arena reaches all of its backing, now and later. NULL in a
 	 * backend without them. */
 	MUST_CHECK result_status (*card_open_elastic)(

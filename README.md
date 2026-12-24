@@ -1,4 +1,4 @@
-# Anemone v0.0.18-beta
+# Anemone v0.0.19-beta
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -6,7 +6,8 @@ Anemone is a native C11/CUDA inference engine for DeepSeek-V4.1-Flash: checkpoin
 TP4_FITQ) and checkpoint 1017. The measurements on this page are checkpoint 1017's unless they name 1214: 1214's
 [quality](#quality-on-checkpoint-1214) and [speeds](#checkpoint-1214-on-the-reference-machine) are below. TP4_PRO,
 TP4_EXL3, TP4_A4NX and PP5_A4NX are unqualified on 1214: TP4_PRO would load the 1214 pack (PP5's two files) but has no
-1214 gate or measurement, and no EXL3 or A4NX map of 1214 exists.
+1214 gate or measurement, no A4NX map of 1214 exists, and TP4_EXL3 runs a public EXL3 map of 1214 with
+`--exl3_unrated_map=1` ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)).
 Copyright (C) 2026 Fabiano Anemone <fabiano.anemone@gmail.com>.
 
 **Beta software:** This project is experimental and may still contain bugs.
@@ -39,8 +40,8 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   v0.0.10-beta the lossy fast tier with `--focus=prefill` prefilled a 1M prompt at **6,558 tok/s**
   ([RELEASE_NOTES.md](RELEASE_NOTES.md#measured-1)).
 - **Five 1M sessions on the four CMPs.** GPU split TP4_A4NX (`--placement=tp4_a4nx`, opt-in) serves the 2.2 bpw A4NX map
-  of DeepSeek-V4.1-Flash-1017 with TP4_EXL3's engine: 5 sessions of 1M (v0.0.12-beta 4) where the 2.9 bpw map fits one,
-  on BATCH with its fallback knobs (on v0.0.10-beta's pre-fix executable four 1M prompts prefilled together at
+  of DeepSeek-V4.1-Flash-1017 with TP4_EXL3's engine: 5 sessions of 1M (v0.0.12-beta 4) where the 2.9 bpw map fits two (one
+  up to v0.0.18), on BATCH (on v0.0.10-beta's pre-fix executable four 1M prompts prefilled together at
   **3,808 tok/s** and decoded at **243.7 tok/s** in all). On
   the comparison's commands (65,536 tokens x 8 sessions) its donor decode on v0.0.11-beta was **383.3 tok/s**
   at one structured stream and **1,030.5 tok/s** at eight, the fastest in the comparison (v0.0.10-beta 375.6 and
@@ -79,19 +80,19 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   encoder's card searches (trellis, cooperative beam, block LDLQ with exact card Hessians), the EXL3 tile quantizer and
   the A4NX tile search, each held bit for bit to a CPU reference by host and card tests, with no dependency
   ([MODEL_DATA.md](docs/models/deepseek_v41_flash/MODEL_DATA.md)).
-- **Batching chosen at startup.** A TP4_EXL3 or TP4_A4NX serve asks, before it loads anything, how many sessions its
-  batched recipe fits, and runs it when that holds the sessions configured, up to 8. Prompts with about as many tokens
-  left share the prefill instead of waiting for each other, so four 1M prompts get their first tokens together, and a
-  prompt with under half as many tokens left still goes first.
+- **Batching chosen at startup.** A TP4_EXL3 or TP4_FITQ serve asks, before it loads anything, how many sessions its
+  batched recipe fits, and runs it when that holds the sessions configured, up to 32, of which 8 share a step and more
+  take turns. Prompts with about as many tokens left share the prefill instead of waiting for each other, so four 1M
+  prompts get their first tokens together, and a prompt with under half as many tokens left still goes first.
 - **1M tokens for every session.** Each session gets the full 1,048,576-token context by default, and the startup
   fit serves as many sessions as the cards hold ([below](#sessions-and-context)). PP5's lossy fast tier
-  (`--exactness=fast`) keeps the attention pools as the reference's FP4 records and fits 12 sessions of 1M where the
+  (`--exactness=fast`) keeps the attention pools as the reference's FP4 records and fits 14 sessions of 1M where the
   default fits 6.
 - **Exactness by choice.** The exact profile reproduces the pinned original serial reference: over 263 positions all
   34,000,640 full-vocabulary F32 logits match (XR57, the exact recipe's qualification,
   [original_reference_serial_m1](tools/models/deepseek_v41_flash/cli/AXES.md#original_reference_serial_m1)). It is the reference the golden
   scores compare against: over all 435 golden cases (66,409 positions) the default routes reach 98.01 % (PP5),
-  98.01 % (TP4_PRO), 96.20 % (TP4_EXL3) and 93.89 % (the A4NX map) top-1 agreement with it ([GOLDEN_METRICS.md](docs/models/deepseek_v41_flash/results/GOLDEN_METRICS.md)). Four profile axes
+  98.01 % (TP4_PRO), 96.20 % (TP4_EXL3 with `--exl3_expert_rotation=0`, its default up to v0.0.18; with the new default, on checkpoint 1214 against its own reference, 96.31 %) and 93.89 % (the A4NX map) top-1 agreement with it ([GOLDEN_METRICS.md](docs/models/deepseek_v41_flash/results/GOLDEN_METRICS.md)). Four profile axes
   (category, exactness, concurrency, focus) pick the rest.
 - **Lossless, compact state.** FP16 state carriers at about 3,200 bytes per token per card: the smallest lossless
   footprint in the comparison ([H7](docs/models/deepseek_v41_flash/results/COMPARISON_MATRIX.md#h-kv-cache-and-state-memory)).
@@ -105,7 +106,7 @@ recipe is text-only. See the [user manual](docs/USAGE.md) for input and profile 
   - object or dry-run identity outside its intended changes.
   GPU output identity is checked at each release check: v0.0.13-beta's [release check](RELEASE_NOTES.md#release-check)
   on PP5, TP4_PRO, TP4_EXL3, TP4_A4NX, PP5_A4NX and TP4_FITQ (checkpoint 1017); v0.0.14-beta's to
-  v0.0.18-beta's on checkpoint 1214 ([VALIDATION.md](docs/VALIDATION.md)).
+  v0.0.19-beta's on checkpoint 1214 ([VALIDATION.md](docs/VALIDATION.md)).
 - **Small and self-contained.** C11 host code and CUDA kernels, linking only libc, libm and the CUDA driver. Formats,
   hashing, asynchronous I/O and the HTTP server are all implemented in the tree.
 
@@ -119,10 +120,10 @@ fits, the start is refused.
 | Profile and placement | Sessions at 1M (default) |
 | --- | ---: |
 | Original weights, PP5 (4 × CMP 170HX + RTX PRO 6000), the default | 6 |
-| Original weights, PP5, `--exactness=fast` (FP4 attention pool records, lossy) | 12 (8 with `--focus=prefill`) |
+| Original weights, PP5, `--exactness=fast` (FP4 attention pool records, lossy) | 14 (8 with `--focus=prefill`) |
 | Original weights, `--placement=tp4_pro` | 1 (the memory holds 2, which do not serve: see the Limits) |
-| EXL3 balanced, TP4, 2.9 bpw map (default) | 1 |
-| A4NX, `--placement=tp4_a4nx` (2.2 bpw map, opt-in, lossy) | 5 (on BATCH with its fallback knobs, chosen at startup) |
+| EXL3 balanced, TP4, 2.9 bpw map (default) | 2 (on BATCH, chosen at startup; planned by the start's fit; 1 up to v0.0.18) |
+| A4NX, `--placement=tp4_a4nx` (2.2 bpw map, opt-in, lossy) | 5 (on BATCH, chosen at startup) |
 | A4NX, `--placement=tp4_a4nx`, 3.0 bpw hybrid map (opt-in, lossy) | 1 (only with `--wide_rows=1024`) |
 | A4NX hybrid map, `--placement=pp5_a4nx` (opt-in, lossy) | 11 (22 with the `32-39` map, 6 with `29-39`) |
 | FITQ, `--placement=tp4_fitq`, the published 1214 maps, hybrid and K3 (R&D, opt-in, lossy) | 2 (1,024-row prompt chunks); 1 with `--concurrency=single` (2,048-row chunks) |
@@ -132,8 +133,8 @@ fits, the start is refused.
 
 Measured with the startup fit of a plain default serve of each placement on the reference machine, with no other engine
 on the cards: the placement, the tables, the pack or map and its verified copies, and no other option. PP5 was measured
-on 17 Nov 2026 (v0.0.4-alpha) and again on 2 Dec 2026 (v0.0.10-beta, 6; 12 with `--exactness=fast`), TP4_PRO and EXL3 on
-30 Nov 2026 (v0.0.9-beta), TP4_A4NX on 14 Dec 2026 (v0.0.13-beta; 4 from v0.0.10-beta to v0.0.12-beta), the 2.68 bpw map
+on 17 Nov 2026 (v0.0.4-alpha) and again on 24 Dec 2026 (v0.0.19-beta, 6; 14 with `--exactness=fast`), TP4_PRO on
+30 Nov 2026 (v0.0.9-beta), EXL3 on 24 Dec 2026 (v0.0.19-beta, checkpoint 1214's map), TP4_A4NX on 14 Dec 2026 (v0.0.13-beta; 4 from v0.0.10-beta to v0.0.12-beta), the 2.68 bpw map
 on 16 Nov 2026 (v0.0.3-alpha), and on R&D builds of v0.0.11-beta's development line on 5-6 Dec 2026 the 3.0 bpw map and
 PP5_A4NX (the 2.2 bpw checkpoint's maps, [USAGE.md](docs/USAGE.md)); TP4_FITQ on the v3 map and the published model on
 14 Dec 2026 (v0.0.13-beta): at 1M the default 2,048 wide rows leave ranks 1 and 3 short by 2,178 MiB (their expert
@@ -263,7 +264,7 @@ Choose a complete launch command from [SERVER_PROFILES.md](docs/models/deepseek_
 | Profile | Scope |
 | --- | --- |
 | EXL3 balanced | Four-CMP TP4; separate quantized weight family. The default mixed-output identity gate has a recorded failure. |
-| TP4_A4NX balanced | Four-CMP TP4 over the 2.2 bpw A4NX map, opt-in and lossy (93.89 % top-1 agreement on the golden corpus); 5 sessions of 1M on BATCH with its fallback knobs. |
+| TP4_A4NX balanced | Four-CMP TP4 over the 2.2 bpw A4NX map, opt-in and lossy (93.89 % top-1 agreement on the golden corpus); 5 sessions of 1M on BATCH. |
 | Original balanced | Original weights over PP5 with native PRO arithmetic. |
 | Original exact | Bounded original PP THIN serial M1: one session, 512 total tokens. |
 | 1214 balanced, PP5 and TP4_FITQ | Checkpoint 1214 (since v0.0.14-beta) from its own data folder (`--model_dir`) on each split's all-balanced row; the 1214 quality and both splits' speeds [below](#quality-on-checkpoint-1214). |
@@ -302,7 +303,8 @@ Hardware: the PP5 row ran on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edit
 ### Checkpoint 1214 on the reference machine
 
 Every setup ran on the reference machine: PP5 on 1 × NVIDIA RTX PRO 6000 Blackwell Workstation Edition 96 GB at 400 W + 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W; TP4_FITQ and the vLLM sm80 fork on 4 × NVIDIA CMP 170HX 64 GB (x16 cap mod only) at 150 W
-(the RTX PRO 6000 not used). Anemone v0.0.18-beta's release executable
+(the RTX PRO 6000 not used). **The speed tables are v0.0.18-beta's: v0.0.19-beta was not benchmarked** (what changed since, from
+single comparisons: [RELEASE_NOTES.md](RELEASE_NOTES.md#changed-defaults)). Anemone v0.0.18-beta's release executable
 served the three 1214 recipes ([DeepSeek-V4.1-Flash-1214-anemone-pp5](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-anemone-pp5), [DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-hybrid-3.0bpw), [DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw](https://huggingface.co/anoane/DeepSeek-V4.1-Flash-1214-fitq-k3-3.0bpw)). [domrockt/dsv41-sm80-hostkv](https://github.com/domrockt/dsv41-sm80-hostkv) `81c22b9`, a vLLM sm80 fork serving the original 1214 weights, was
 built from source and run with its defaults except: the four CMP cards only, `PRIVILEGED=0`, `--max-logprobs=128` for
 scoring and `--cpu-offload-gb=16`. That repository targets 4 × 80 GB: its weights need 286 GiB without the Engram
@@ -342,10 +344,11 @@ time from the first request to the last token, prefill included.
 - **MIA**: the pinned MiaAI-Lab `bench_decode.py` (6278ecb): structured, code and prose prompts, 400-token cap, warmed;
   1 stream: median of 5 runs; N streams: median of 3 runs of N at once. Decode tok/s counts after the first token; the
   code prompt's answer ends after about 50 tokens. DSpark accepted tokens a step: the engine's draft counters over the
-  1-stream runs. On TP4_FITQ a short prompt (up to 64 tokens) sent again goes on from its kept tokens where they hold
-  its cold read's bits, as MIA's repeats do here. An answer's tokens may be drawn in the target head's other form, about
-  2 millionths apart; 400 of 400 T=0 texts were those of cold reads. TP4_PRO, TP4_EXL3 and TP4_A4NX
-  read a short prompt again (`--prefix_reuse_tokens`; not measured on checkpoint 1214).
+  1-stream runs. On TP4_FITQ and, since v0.0.19, TP4_EXL3 a short prompt (up to 64 tokens) sent again goes on from its
+  kept tokens where they hold its cold read's bits, as MIA's repeats do here. An answer's tokens may be drawn in the
+  target head's other form (a thin step of one row), about 2 millionths apart: on TP4_EXL3 81 of 2,060 logits, none under
+  BATCH. All T=0 texts were those of cold reads (TP4_FITQ 400 of 400, TP4_EXL3 109 of 109). TP4_PRO and TP4_A4NX read a
+  short prompt again (`--prefix_reuse_tokens`; not measured on checkpoint 1214).
 - **Fraser**: one fixed code prompt of 2,677 tokens after a fresh `[LocalMaxxing cache-bust nonce: N]` line, top_p
   1, 2,048 tokens, every stream checked to return all 2,048 (none truncated). Cold: fresh nonces, so no prefix can
   hit (5 rounds at 1 stream, 3 rounds of N at once); per-stream prefill tok/s = prompt tokens / first-token time,

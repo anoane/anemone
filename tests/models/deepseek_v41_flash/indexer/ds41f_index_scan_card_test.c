@@ -3,7 +3,7 @@
  * ds41f_index_scan_card_test: the index scan and its selection (ds41f_index_scan.cu) on every card, held to the host
  * reference (index_scan_reference.h) and, given a capture folder, replayed on the reference model's own inputs.
  *
- *     ds41f_index_scan_card_test [--break ties|extent|word|tree] [<stepwise folder of the 2,048-token text>]
+ *     ds41f_index_scan_card_test [--break ties|extent|word|tree|kept] [<stepwise folder of the 2,048-token text>]
  *
  * Synthetic, on every card: a step of 7 rows in a launch of 8 (the eighth lies beyond the step and must stay as it
  * was) over two sessions, context 16,384. EXACT values at ratios 2 and 1: keys k / 16, queries q / 8, weights w / 64
@@ -21,6 +21,10 @@
  * All of it with the context's own segments a launch and with at most 3 and 1 (--index_scan_segments); then EXACT and
  * TREE with the same keys as FP4 records (--index_keys_fp4), which hold k / 16 exactly at a scale of 2^-3, 2^-4 or
  * 2^-5, another a group of 32 dims: the same scores, bit for bit.
+ * A candidate reader's rows over pools of the longest context (DS41F_CONTEXT_MOST), with EXACT and TREE values and both
+ * kinds of keys: a row far into its session reads 2,048 kept tiles spread over the whole pool, its last one the
+ * pool's last. Every tile that no row of its session keeps holds keys that are no numbers. The scores are the host's of
+ * the kept entries, bit for bit, the selection the host's sort of them, as positions of the pool.
  * Replay (a folder of stepwise_capture.py): at every index layer and capture position the folder holds
  * up to its last snapshot, one row at that position with the captured index queries and weights, and the keys of the
  * layer's owner from the first snapshot at or after it (the owner writes each entry once: model.py:546-547): the
@@ -33,7 +37,7 @@
  * arm alone.
  * Breaks, each of which must make the test fail: ties (the host takes the highest position among equal scores),
  * extent (the host's e of one row one more), word (one key value changed on the host only), tree (the host sums the
- * heads one after another).
+ * heads one after another), kept (the host reads one kept tile of a deep row for another).
  * Prints a digest per card of every byte it fetched: every CMP 170HX prints the same one.
  */
 #include <inttypes.h>
@@ -59,7 +63,9 @@
 #define TEST_FAILED 1
 #define TEST_WRONG_USAGE 2
 #define TIME_LIMIT_SECONDS 3600
-#define WORK_CAPACITY (16ull << 20u)            /* the widest case: two sessions of 16,384 keys and its rows */
+#define WORK_CAPACITY \
+	(528ull       \
+	 << 20u) /* the deep case: two sessions of 1M keys and its rows */
 #define ROWS LINEAR_MAXIMUM_ROWS
 #define STEP_ROWS (ROWS - 1u)                   /* the rows of the step; the last row of the launch lies beyond */
 #define SESSIONS 2u
@@ -70,6 +76,12 @@
 #define SELECTED DS41F_SELECTED
 #define KEYS_PER_TILE DS41F_KEYS_PER_TILE
 #define SCORE_BYTES DS41F_INDEX_SCORE_BYTES
+#define DEEP_TILES (DS41F_CONTEXT_MOST / KEYS_PER_TILE)
+#define DEEP_CASES 2u /* of EXACT and of TREE values */
+#define DEEP_BREAK_TILE \
+	100u /* the kept tile the host reads for the next with --break kept */
+#define NO_NUMBER \
+	0x7E /* every byte of a key that no row reads: FP16 of the top exponent */
 #define SENTINEL 0x5A                           /* every byte of the scores and the selection before a launch */
 #define NO_ROW UINT32_MAX
 #define TOLERANCE_OF_RMS 2e-3
@@ -118,7 +130,14 @@
 #define BREAK_ARGUMENTS 2                       /* --break and its name */
 
 enum case_kind { CASE_EXACT_POOLED, CASE_EXACT_DIRECT, CASE_WIDE_DIRECT, CASE_TREE_DIRECT, CASE_COUNT };
-enum break_kind { BREAK_NONE, BREAK_TIES, BREAK_EXTENT, BREAK_WORD, BREAK_TREE };
+enum break_kind {
+	BREAK_NONE,
+	BREAK_TIES,
+	BREAK_EXTENT,
+	BREAK_WORD,
+	BREAK_TREE,
+	BREAK_KEPT
+};
 
 /* Each case's positions, row by row; the last row lies beyond the step. */
 static const uint32_t case_positions[CASE_COUNT][ROWS] = {
@@ -126,6 +145,9 @@ static const uint32_t case_positions[CASE_COUNT][ROWS] = {
     {0, 6, 511, 512, 4095, 16383, 1000, 3000},
     {2047, 6, 600, 512, 4095, 16383, 1000, 3000},
     {2, 7, 8, 1000, 4100, 16383, 600, 3000},
+};
+static const uint32_t deep_positions[ROWS] = {
+	DS41F_CONTEXT_MOST - 1u, 6, 524293, 131072, 16384, 900001, 1000, 3
 };
 static const uint32_t case_ratios[CASE_COUNT] = {2, 1, 1, 1};
 static const uint32_t case_zero_query_rows[CASE_COUNT] = {NO_ROW, 4, NO_ROW, NO_ROW};
@@ -147,6 +169,17 @@ struct scan_case {
     uint16_t weights[ROWS][HEADS];
     double *reference;                          /* [ROWS][entries]: the host's scores, before their rounding */
     bool is_exact;                              /* the reference is the float32 tree's, held bit for bit */
+};
+
+/* The rows of a candidate reader over pools of the longest context: tile t of a session's pool holds the keys of tile
+ * t % 2,048 of the case's session. */
+struct deep_case {
+	uint32_t kept[ROWS]
+		     [DS41F_CANDIDATE_BLOCKS]; /* ascending; UINT32_MAX behind a short row's */
+	uint32_t extents
+		[ROWS]; /* the entries of a row's kept tiles below its position's end */
+	bool is_kept[SESSIONS][DEEP_TILES];
+	double *reference; /* [ROWS][CONTEXT]: the host's scores of the kept entries, before their rounding */
 };
 
 static enum break_kind broken = BREAK_NONE;
@@ -257,6 +290,59 @@ static bool case_make(enum case_kind kind, struct scan_case *made)
     return true;
 }
 
+static const uint16_t *deep_key(const struct scan_case *made, uint32_t session,
+				uint32_t tile)
+{
+	return made->keys +
+	       ((size_t)session * made->entries +
+		(size_t)(tile % DS41F_CANDIDATE_BLOCKS) * KEYS_PER_TILE) *
+		       DIMS;
+}
+
+/* The kept tiles of each row of deep_positions, evenly apart up to the row's last, and the host's scores of them. */
+static bool deep_make(const struct scan_case *made, struct deep_case *deep)
+{
+	uint16_t *const keys = malloc((size_t)CONTEXT * DIMS * sizeof(*keys));
+	deep->reference = calloc((size_t)ROWS * CONTEXT, sizeof(double));
+	if (keys == NULL || deep->reference == NULL) {
+		test_linear_fail("the host does not hold a deep case");
+		free(keys);
+		return false;
+	}
+	memset(deep->kept, UINT8_MAX, sizeof(deep->kept));
+	for (uint32_t row = 0; row < STEP_ROWS; row++) {
+		const uint32_t session = row % SESSIONS;
+		const uint32_t last = deep_positions[row] / KEYS_PER_TILE;
+		const uint32_t count = last < DS41F_CANDIDATE_BLOCKS ?
+					       last + 1u :
+					       DS41F_CANDIDATE_BLOCKS;
+		const uint32_t apart = (last + 1u) / count;
+		for (uint32_t place = 0; place < count; place++) {
+			const uint32_t tile =
+				last - (count - 1u - place) * apart;
+			const bool is_other = broken == BREAK_KEPT &&
+					      place == DEEP_BREAK_TILE;
+			deep->kept[row][place] = tile;
+			deep->is_kept[session][tile] = true;
+			memcpy(keys + (size_t)place * KEYS_PER_TILE * DIMS,
+			       deep_key(made, session,
+					tile + (is_other ? 1u : 0u)),
+			       (size_t)KEYS_PER_TILE * DIMS * sizeof(*keys));
+		}
+		deep->extents[row] = (count - 1u) * KEYS_PER_TILE +
+				     deep_positions[row] % KEYS_PER_TILE + 1u;
+		ds41f_test_index_scores(
+			made->queries[row], made->weights[row], keys,
+			deep->extents[row],
+			broken == BREAK_TREE ?
+				DS41F_TEST_INDEX_SUM_HEADS_IN_ORDER :
+				DS41F_TEST_INDEX_SUM_TREE,
+			deep->reference + (size_t)row * CONTEXT);
+	}
+	free(keys);
+	return true;
+}
+
 /* The step area of `rows` rows from row `first` of a case's positions. */
 static void step_put(struct test_linear_card *card, struct linear_range range,
 		     const uint32_t *positions, uint32_t first, uint32_t rows,
@@ -330,6 +416,8 @@ struct scan_ranges {
 	struct linear_range step, keys, queries, weights, scores, selection;
 	uint32_t most_segments; /* the grid's, 0: the context limit's own */
 	uint32_t key_records; /* 1: the keys are FP4 records */
+	struct linear_range
+		candidates; /* of a candidate reader: its rows' kept tiles; else none */
 };
 
 /* One guarded allocation contains the payload and, for split shapes, its writable annex. The description names
@@ -367,7 +455,11 @@ static bool launches_of(const struct scan_ranges *ranges, uint32_t ratio,
 		.ratio = ratio,
 		.row_count = rows,
 		.most_segments = ranges->most_segments,
-		.key_records = ranges->key_records
+		.key_records = ranges->key_records,
+		.candidates = ranges->candidates,
+		.candidate_role = ranges->candidates.byte_count != 0 ?
+					  DS41F_INDEX_CANDIDATES_READER :
+					  DS41F_INDEX_CANDIDATES_NONE
 	};
 	return test_linear_expect_status(
 		ds41f_index_scan_prepare(&description, card->arena_byte_count,
@@ -430,13 +522,14 @@ static double row_scores_held(const struct test_linear_card *card,
     return largest;
 }
 
-/* A row's selection is the host's sort of the card's own scores; *shared_out: of the picks of `reference` (NULL:
+/* A row's selection is the host's sort of the card's own scores, as positions of the pool (kept: the tile of each
+ * eight scores; NULL: the scores are the pool's from its start on); *shared_out: of the picks of `reference` (NULL:
  * none), how many the card's holds. */
 static void row_selection_held(const struct test_linear_card *card,
 			       struct linear_range scores,
 			       struct linear_range selection, uint32_t row,
 			       uint32_t capacity, uint32_t extent,
-			       const int32_t *reference,
+			       const uint32_t *kept, const int32_t *reference,
 			       uint32_t reference_count, uint32_t *shared_out)
 {
     uint16_t *const bits = malloc((size_t)capacity * SCORE_BYTES);
@@ -452,6 +545,13 @@ static void row_selection_held(const struct test_linear_card *card,
         return;
     }
     ds41f_test_index_select(bits, extent, broken == BREAK_TIES, expected);
+    for (uint32_t output = 0;
+	 kept != NULL && output < SELECTED && expected[output] >= 0; output++) {
+	    const uint32_t entry = (uint32_t)expected[output];
+	    expected[output] =
+		    (int32_t)(kept[entry / KEYS_PER_TILE] * KEYS_PER_TILE +
+			      entry % KEYS_PER_TILE);
+    }
     if (memcmp(chosen, expected, sizeof(chosen)) != 0) {
         test_linear_fail("row %" PRIu32 ": the selection is not the host's sort of the card's scores (e %" PRIu32 ")",
                          row, extent);
@@ -464,6 +564,131 @@ static void row_selection_held(const struct test_linear_card *card,
         *shared_out += is_shared ? 1u : 0u;
     }
     free(bits);
+}
+
+/* The index queries and weights of every row of a case into the image. */
+static bool operands_put(struct test_linear_card *card,
+			 const struct scan_ranges *ranges,
+			 const struct scan_case *made)
+{
+	bool is_laid_out = true;
+	for (uint32_t row = 0; row < ROWS; row++) {
+		unsigned char placed[DS41F_INDEX_QUERIES_ROW_BYTES];
+		ds41f_test_index_place_queries(made->queries[row], placed);
+		is_laid_out =
+			is_laid_out &&
+			test_linear_card_put(card, ranges->queries,
+					     (uint64_t)row * sizeof(placed),
+					     placed, sizeof(placed)) &&
+			test_linear_card_put(
+				card, ranges->weights,
+				(uint64_t)row * DS41F_INDEX_WEIGHTS_ROW_BYTES,
+				made->weights[row], sizeof(made->weights[row]));
+	}
+	return is_laid_out;
+}
+
+/* A candidate reader's launch of 8 rows over two pools of the longest context, of which only the kept tiles hold
+ * numbers. */
+static void deep_run(struct test_linear_card *card,
+		     const struct ds41f_index_scan_kernels *kernels,
+		     const struct scan_case *made, const struct deep_case *deep,
+		     uint32_t key_records)
+{
+	const uint64_t tile_bytes =
+		(uint64_t)KEYS_PER_TILE * DS41F_KEY_ENTRY_BYTES(key_records);
+	struct kernel_launch launches[DS41F_INDEX_SCAN_LAUNCH_COUNT];
+	uint32_t launch_count = 0;
+	unsigned char *const unread = malloc(DEEP_TILES * tile_bytes);
+	struct scan_ranges ranges = { .key_records = key_records };
+	test_linear_context(
+		"card %" PRIu32
+		", kept tiles of the longest context, key records %" PRIu32,
+		card->card_index, key_records);
+	test_linear_card_clear(card);
+	ranges.step = test_linear_card_work(
+		card, STEP_BLOCK_BYTES_VALUE + ROWS * STEP_ROW_BYTES_VALUE);
+	ranges.keys = test_linear_card_work(
+		card, (uint64_t)SESSIONS * DEEP_TILES * tile_bytes);
+	ranges.queries = test_linear_card_work(
+		card, (uint64_t)ROWS * DS41F_INDEX_QUERIES_ROW_BYTES);
+	ranges.weights = test_linear_card_work(
+		card, (uint64_t)ROWS * DS41F_INDEX_WEIGHTS_ROW_BYTES);
+	ranges.scores = scores_work(card, ROWS, CONTEXT);
+	ranges.selection = test_linear_card_work(
+		card, (uint64_t)ROWS * DS41F_SELECTION_ROW_BYTES);
+	ranges.candidates = test_linear_card_work(card, sizeof(deep->kept));
+	if (unread == NULL || !test_linear_card_has_room(card)) {
+		(void)test_linear_expect(unread != NULL,
+					 "the host holds a pool");
+		free(unread);
+		return;
+	}
+	memset(unread, SENTINEL, ranges.scores.byte_count);
+	bool is_laid_out =
+		test_linear_card_put(card, ranges.scores, 0, unread,
+				     ranges.scores.byte_count) &&
+		test_linear_card_put(card, ranges.selection, 0, unread,
+				     ranges.selection.byte_count) &&
+		test_linear_card_put(card, ranges.candidates, 0, deep->kept,
+				     sizeof(deep->kept)) &&
+		operands_put(card, &ranges, made);
+	step_put(card, ranges.step, deep_positions, 0, ROWS, STEP_ROWS);
+	memset(unread, NO_NUMBER, DEEP_TILES * tile_bytes);
+	for (uint32_t session = 0; session < SESSIONS; session++) {
+		const uint64_t pool =
+			(uint64_t)session * DEEP_TILES * tile_bytes;
+		is_laid_out = is_laid_out &&
+			      test_linear_card_put(card, ranges.keys, pool,
+						   unread,
+						   DEEP_TILES * tile_bytes);
+		for (uint32_t tile = 0; tile < DEEP_TILES; tile++) {
+			unsigned char placed[DS41F_TILE_BYTES];
+			for (uint32_t key = 0; deep->is_kept[session][tile] &&
+					       key < KEYS_PER_TILE;
+			     key++) {
+				const uint16_t *const natural =
+					deep_key(made, session, tile) +
+					(size_t)key * DIMS;
+				if (key_records != 0)
+					record_place(
+						natural, key,
+						placed +
+							(size_t)key *
+								DS41F_KEY_FP4_BYTES);
+				else
+					ds41f_test_index_place_key(natural,
+								   placed, key);
+			}
+			if (deep->is_kept[session][tile])
+				is_laid_out = is_laid_out &&
+					      test_linear_card_put(
+						      card, ranges.keys,
+						      pool + tile * tile_bytes,
+						      placed, tile_bytes);
+		}
+	}
+	free(unread);
+	if (!is_laid_out ||
+	    !launches_of(&ranges, DS41F_DIRECT_RATIO, DS41F_CONTEXT_MOST,
+			 SESSIONS, ROWS, card, kernels, launches,
+			 &launch_count) ||
+	    !test_linear_card_load(card) ||
+	    !test_linear_card_run(card, launches, launch_count) ||
+	    !test_linear_card_fetch(card))
+		return;
+	(void)test_linear_card_expect_untouched(card, ranges.keys, "the keys");
+	(void)test_linear_card_expect_untouched(card, ranges.candidates,
+						"the kept tiles");
+	for (uint32_t row = 0; row < STEP_ROWS; row++) {
+		(void)row_scores_held(card, ranges.scores, row, CONTEXT,
+				      deep->extents[row],
+				      deep->reference + (size_t)row * CONTEXT,
+				      NULL, true);
+		row_selection_held(card, ranges.scores, ranges.selection, row,
+				   CONTEXT, deep->extents[row], deep->kept[row],
+				   NULL, 0, NULL);
+	}
 }
 
 /* A synthetic case on one card at a cut of the scan's segments: the launch of 8 rows, then each row of the step
@@ -523,19 +748,8 @@ static void case_run(struct test_linear_card *card,
 			    (uint32_t)(key % KEYS_PER_TILE));
     }
     is_laid_out = is_laid_out && test_linear_card_put(card, ranges.keys, 0, staging, ranges.keys.byte_count);
-    for (uint32_t row = 0; row < ROWS; row++) {
-        ds41f_test_index_place_queries(made->queries[row], staging);
-	is_laid_out = is_laid_out &&
-		      test_linear_card_put(
-			      card, ranges.queries,
-			      (uint64_t)row * DS41F_INDEX_QUERIES_ROW_BYTES,
-			      staging, DS41F_INDEX_QUERIES_ROW_BYTES) &&
-		      test_linear_card_put(
-			      card, ranges.weights,
-			      (uint64_t)row * DS41F_INDEX_WEIGHTS_ROW_BYTES,
-			      made->weights[row], sizeof(made->weights[row]));
-    }
     free(staging);
+    is_laid_out = is_laid_out && operands_put(card, &ranges, made);
     if (!is_laid_out ||
         !launches_of(&ranges, made->ratio, CONTEXT, SESSIONS, ROWS, card, kernels, launches, &launch_count) ||
         !test_linear_card_load(card) || !test_linear_card_run(card, launches, launch_count) ||
@@ -568,7 +782,8 @@ static void case_run(struct test_linear_card *card,
         const uint32_t host_extent = extent + (broken == BREAK_EXTENT && row == break_extent_row ? 1u : 0u);
         (void)row_scores_held(card, ranges.scores, row, entries, host_extent,
                               made->reference + (size_t)row * entries, NULL, made->is_exact);
-        row_selection_held(card, ranges.scores, ranges.selection, row, entries, host_extent, NULL, 0, NULL);
+	row_selection_held(card, ranges.scores, ranges.selection, row, entries,
+			   host_extent, NULL, NULL, 0, NULL);
     }
     for (uint32_t row = 0; row < STEP_ROWS; row++) {     /* R: each row alone */
         const uint32_t written = (extent_of(case_positions[kind][row], made->ratio) + KEYS_PER_TILE - 1u) /
@@ -746,10 +961,11 @@ static bool replay_case(struct test_linear_card *card,
                 const double magnitude = fabs((double)scores[entry]);
                 largest_score = magnitude > largest_score ? magnitude : largest_score;
             }
-            row_selection_held(card, ranges.scores, ranges.selection, 0, entries, extent, reference_picks, picks,
-                               &shared);
-            shares->rows++;
-            shares->counted_rows += extent > SELECTED ? 1u : 0u;
+	    row_selection_held(card, ranges.scores, ranges.selection, 0,
+			       entries, extent, NULL, reference_picks, picks,
+			       &shared);
+	    shares->rows++;
+	    shares->counted_rows += extent > SELECTED ? 1u : 0u;
             shares->counted_share_sum += extent > SELECTED ? (double)shared / picks : 0.0;
             (void)printf("REPLAY card=%" PRIu32 " layer=%" PRIu32 " position=%" PRIu32 " keys_of=%" PRIu32
                          " entries=%" PRIu32 " shared=%" PRIu32 "/%" PRIu32 "%s largest_error_over_rms_squared=%.3g"
@@ -766,7 +982,9 @@ static bool replay_case(struct test_linear_card *card,
 /* --index_scan_segments: the context's own segments, then few of many tiles each, a last one short of the others */
 static const uint32_t segment_cuts[] = { 0, 3, 1 };
 
-static void card_run(uint32_t card_index, const struct scan_case *cases, const struct test_capture *capture)
+static void card_run(uint32_t card_index, const struct scan_case *cases,
+		     const struct deep_case *deep,
+		     const struct test_capture *capture)
 {
     static struct test_linear_card card;
     struct ds41f_index_scan_kernels kernels;
@@ -795,6 +1013,12 @@ static void card_run(uint32_t card_index, const struct scan_case *cases, const s
 			    case_run(&card, &kernels, (enum case_kind)kind,
 				     &cases[kind],
 				     segment_cuts[run / CASE_COUNT], 1);
+	    }
+	    for (uint32_t key_records = 0; key_records <= 1u; key_records++) {
+		    deep_run(&card, &kernels, &cases[CASE_EXACT_DIRECT],
+			     &deep[0], key_records);
+		    deep_run(&card, &kernels, &cases[CASE_TREE_DIRECT],
+			     &deep[1], key_records);
 	    }
 	    for (size_t layer = 0;
 		 capture != NULL &&
@@ -827,20 +1051,27 @@ static void card_run(uint32_t card_index, const struct scan_case *cases, const s
 int main(int argument_count, char **arguments)
 {
     static struct scan_case cases[CASE_COUNT];
-    static const char *const break_names[] = {"", "ties", "extent", "word", "tree"};
+    static struct deep_case deep[DEEP_CASES];
+    static const char *const break_names[] = { "",     "ties", "extent",
+					       "word", "tree", "kept" };
     struct test_capture *capture = NULL;
     uint32_t card_count = 0;
     int argument = 1;
     if (argument + 1 < argument_count && strcmp(arguments[argument], "--break") == 0) {
-        for (uint32_t kind = BREAK_TIES; kind <= BREAK_TREE; kind++) {
-            broken = strcmp(arguments[argument + 1], break_names[kind]) == 0 ? (enum break_kind)kind : broken;
-        }
-        argument += broken != BREAK_NONE ? BREAK_ARGUMENTS : 0;
+	    for (uint32_t kind = BREAK_TIES; kind <= BREAK_KEPT; kind++) {
+		    broken = strcmp(arguments[argument + 1],
+				    break_names[kind]) == 0 ?
+				     (enum break_kind)kind :
+				     broken;
+	    }
+	    argument += broken != BREAK_NONE ? BREAK_ARGUMENTS : 0;
     }
     if (argument_count - argument > 1 || (argument < argument_count && arguments[argument][0] == '-')) {
-        (void)fprintf(stderr, "usage: index_scan_card_test [--break ties|extent|word|tree] "
-                              "[<stepwise folder of the 2,048-token text>]\n");
-        return TEST_WRONG_USAGE;
+	    (void)fprintf(
+		    stderr,
+		    "usage: index_scan_card_test [--break ties|extent|word|tree|kept] "
+		    "[<stepwise folder of the 2,048-token text>]\n");
+	    return TEST_WRONG_USAGE;
     }
     (void)alarm(TIME_LIMIT_SECONDS);
     if (argument < argument_count &&
@@ -852,6 +1083,10 @@ int main(int argument_count, char **arguments)
     for (uint32_t kind = 0; kind < CASE_COUNT; kind++) {
         (void)case_make((enum case_kind)kind, &cases[kind]);
     }
+    if (test_linear_failures() == 0) {
+	    (void)deep_make(&cases[CASE_EXACT_DIRECT], &deep[0]);
+	    (void)deep_make(&cases[CASE_TREE_DIRECT], &deep[1]);
+    }
     if (test_linear_failures() == 0 &&
 	test_linear_expect_status(backend_cuda_value.card_count(&card_count),
 				  STATUS_OK, "the cards are counted") &&
@@ -860,13 +1095,15 @@ int main(int argument_count, char **arguments)
 			   "the machine has cards")) {
 	    for (uint32_t card_index = 0; card_index < card_count;
 		 card_index++) {
-		    card_run(card_index, cases, capture);
+		    card_run(card_index, cases, deep, capture);
 	    }
     }
     for (uint32_t kind = 0; kind < CASE_COUNT; kind++) {
         free(cases[kind].keys);
         free(cases[kind].reference);
     }
+    free(deep[0].reference);
+    free(deep[1].reference);
     test_capture_close(capture);
     if (test_linear_failures() != 0) {
         (void)fprintf(stderr, "index_scan_card_test FAILED%s%s: %d failure lines\n",

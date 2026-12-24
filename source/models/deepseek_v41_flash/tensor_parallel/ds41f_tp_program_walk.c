@@ -449,11 +449,12 @@ tp2_program_checkpoints(const struct ds41f_tp2_program_description *description,
 
 /* The four CMPs compute their own persistent source/index state. Their only outgoing hand-offs target the PRO,
  * whose work follows the complete prefix. Merge rank-local launch ranges up to the prefill-cone boundary,
- * then merge the remaining prefix. Embedding distribution and the native PRO/draft boundaries stay explicit. */
-MUST_CHECK static result_status
-tp4_graph_ranges_merge(struct ds41f_made_program *made,
-		       struct step_companion_pair *pairs, uint32_t *pair_count,
-		       uint32_t graph_parts)
+ * then merge the remaining prefix. Embedding distribution and the native PRO/draft boundaries stay explicit. A part
+ * that holds a segment of another card is refused: no range would take it. */
+result_status ds41f_tp4_graph_ranges_merge(struct ds41f_made_program *made,
+					   struct step_companion_pair *pairs,
+					   uint32_t *pair_count,
+					   uint32_t graph_parts)
 {
 	struct execution_program *const program = &made->program;
 	if (*pair_count == 0 || program->segment_count >= DS41F_MOST_SEGMENTS)
@@ -495,6 +496,7 @@ tp4_graph_ranges_merge(struct ds41f_made_program *made,
 		if (boundaries[part] == boundaries[part + 1u])
 			continue;
 		const uint32_t group_first = count;
+		uint32_t taken = 0;
 		for (uint32_t card = 0; card < DS41F_TP4_RANKS; card++) {
 			struct segment_record combined = { 0 };
 			bool found = false;
@@ -520,11 +522,14 @@ tp4_graph_ranges_merge(struct ds41f_made_program *made,
 						original->launch_count;
 				}
 				mapping[segment] = count;
+				taken++;
 			}
 			if (!found)
 				return STATUS_INVALID_ARGUMENT;
 			merged[count++] = combined;
 		}
+		if (taken != boundaries[part + 1u] - boundaries[part])
+			return STATUS_INVALID_ARGUMENT;
 		pairs[groups++] =
 			(struct step_companion_pair){ group_first, count - 1u };
 		if (boundaries[part + 1u] == front)
@@ -821,10 +826,7 @@ result_status ds41f_tp_program_prepare(
 	uint32_t pair_count = 0;
 	result_status status = tp2_program_walk(build, description, tensor,
 						pairs, &pair_count);
-	if (status == DS41F_OK &&
-	    made->program.segment_count >= DS41F_MOST_SEGMENTS)
-		status =
-			STATUS_INVALID_ARGUMENT; /* segment_add may have dropped one: no program */
+	status = DS41F_THEN(ds41f_records_kept(build));
 	if (status != DS41F_OK)
 		LOG_ERROR(
 			"tensor program: walk failed at card %u stage %u after %u segments: %u",
@@ -936,7 +938,7 @@ result_status ds41f_tp_program_prepare(
 						 ->description.wire_format ==
 					 ORDERED_PUSH_BF16);
 			if (whole_graph)
-				status = tp4_graph_ranges_merge(
+				status = ds41f_tp4_graph_ranges_merge(
 					made, pairs, &pair_count,
 					description->stages[0]
 						->description.graph_parts);

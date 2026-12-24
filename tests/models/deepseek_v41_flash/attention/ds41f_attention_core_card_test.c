@@ -515,6 +515,15 @@ static bool case_run(struct test_card *card,
         expect_same_bits(alone, output, (uint64_t)PARTIAL_ROWS * ROW_VALUES, "the rows of the step keep their bits");
 	expect_softmax_once(card, data, &plan, order, alone, once);
     }
+    /* a slab's view may hold no row (step_records.h) */
+    plan_rows(&plan, "a step without a row", 0, ROWS);
+    plan.step_rows = 0;
+    plan.far_selections_behind = true;
+    if (ds41f_test_attention_plan_run(&card->card, &card->kernels, data, &plan,
+				      prepared_order(order), alone)) {
+	    expect_rows(card->card.card_index, data, &plan, order, alone);
+	    expect_softmax_once(card, data, &plan, order, alone, once);
+    }
     plan_rows(&plan, "a span behind 11 rows of its chunk", 0, ROWS);
     plan.step_row_first = ROWS_AHEAD;
     if (ds41f_test_attention_plan_run(&card->card, &card->kernels, data, &plan, prepared_order(order), alone)) {

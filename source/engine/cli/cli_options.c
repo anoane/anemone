@@ -163,11 +163,13 @@ uint32_t replica_external,
 uint32_t engram_cache_mib;
 uint32_t engram_io;
 uint32_t turbo_nvme_engrams;
-/* step I/O (engram_step.h), the default serving PP5, TP4_PRO or TP4_FITQ from disk tables: one deduplicated read of a
- * step's blocks at submit, on I/O threads per copy that verify and scatter rows; threads per copy, their busy-poll
- * window, and pinning to the drive's completion CPU (its first I/O queue's vector and that CPU's SMT sibling) */
+/* step I/O (engram_step.h), the default serving PP5, PP5_A4NX, TP4_PRO, TP4_EXL3 or TP4_FITQ from disk tables: one
+ * deduplicated read of a step's blocks at submit, on I/O threads per copy that verify and scatter rows; threads per
+ * copy, their busy-poll window, and pinning to the drive's completion CPU (its first I/O queue's vector and that
+ * CPU's SMT sibling)
+ */
 uint32_t engram_step_io;
-/* engram_step_io not given: it is its default (1 serving PP5, TP4_PRO or TP4_FITQ from the disk store, else 0) */
+/* engram_step_io not given: it is its default (1 serving those splits from the disk store, else 0) */
 bool engram_step_io_default;
 uint32_t engram_io_threads = ENGRAM_STEP_IO_THREADS_DEFAULT;
 uint32_t engram_spin_us = ENGRAM_STEP_SPIN_US_DEFAULT;
@@ -356,6 +358,9 @@ uint32_t wide_rows; /* 0: no wide steps; else a wide program of so many rows (mo
 /* --rows: the most rows of an ordinary step, and (0: none) those of a narrower program beside it, which a step takes
  * where it holds the step's rows: a round of --draft_positions drafts is that and 1 */
 uint32_t step_rows[STEP_ROW_PROGRAMS] = { 1 };
+bool second_rows_given;
+uint32_t second_rows_left_out;
+bool second_rows_kept;
 uint32_t generated_token_limit; /* 0 until given: the command's default */
 /* speculative decoding (front_end_seam.h): off by default; a round verifies at most draft_positions proposals, and at
  * most --rows less 1, of the lookup drafter's n-grams of lookup_ngram_max down to lookup_ngram_min tokens */
@@ -417,6 +422,8 @@ struct model_plan *plan;
 struct model_tensor *tensor_model;
 struct execution_program *programs[MOST_PROGRAMS];
 struct execution_program *image_programs[MOST_PROGRAMS];
+struct execution_program *beside_programs[MOST_PROGRAMS];
+struct execution_program *beside_image_programs[MOST_PROGRAMS];
 struct model_head_banks *head_program_banks;
 uint32_t program_count;
 struct engram_record *engram;
@@ -1188,7 +1195,8 @@ static bool thin_rounds_apply(bool several)
  * - --prefill_prompt_chunks: 1 for a THIN serve on a TP split, of one session or several, else 0 (PP5's axis base
  *   gives 1);
  * - --prefill_decode_rows and --prefill_decode_share: thin_rounds_apply's;
- * - --tp_parallel_launch: TP_PARALLEL_LAUNCH_FRONT_STEPS on a split whose table says so (TP4_FITQ), else 0.
+ * - --tp_parallel_launch: TP_PARALLEL_LAUNCH_FRONT_STEPS on a split whose table says so (TP4_FITQ and
+ *   TP4_EXL3), else 0.
  * parse_arguments takes them for the parsed count (SESSION_SLOTS_MAX_PARSED for max), and the fit again for one
  * session when max resolves to one (single_session_defaults). */
 void session_defaults(uint32_t sessions)
@@ -1230,7 +1238,9 @@ void session_defaults(uint32_t sessions)
 					       PREFILL_DECODE_DEFAULT_SHARE :
 					       0u;
 	/* TP4_FITQ (t3a, t5p, 13 Dec 2026): a 50K first token 0.4 to 1.0 % sooner from a launcher a card; t5n's trace
-	 * put the decode cost (-0.25 to -0.4 % one-stream) on the decode steps' launches, which front steps leave */
+	 * put the decode cost (-0.25 to -0.4 % one-stream) on the decode steps' launches, which front steps leave.
+	 * TP4_EXL3 (23 Dec 2026): a 53,865-token first token 13.304 s against 13.368, a 16,000-token
+	 * prompt's beside a decoder 6.925 s against 6.993, decode the same */
 	if (!parallel_launch_was_given)
 		tp_parallel_launch = support->parallel_launch_front ?
 					     TP_PARALLEL_LAUNCH_FRONT_STEPS :
@@ -1579,6 +1589,9 @@ bool parse_arguments(int argument_count, char **arguments)
 	decode_rows_was_given = false;
 	decode_share_was_given = false;
 	parallel_launch_was_given = false;
+	second_rows_given = false;
+	second_rows_left_out = 0;
+	second_rows_kept = false;
 	bool engram_step_io_was_given = false;
 	bool engram_ram_auto_was_given = false;
 	draft_policy_was_given = false;
@@ -1694,6 +1707,10 @@ bool parse_arguments(int argument_count, char **arguments)
 				(is_taken &&
 				 scanned[index]->numbers == &draft_positions &&
 				 !axis_word_inserted(argument));
+			if (is_taken && scanned[index]->numbers == step_rows)
+				second_rows_given =
+					step_rows[1] != 0 &&
+					!axis_word_inserted(argument);
 			engram_step_io_was_given =
 				engram_step_io_was_given ||
 				(is_taken &&
@@ -1819,7 +1836,7 @@ bool parse_arguments(int argument_count, char **arguments)
 		session_slots_max = true; /* serve's default: as many as fit */
 		session_slots = SESSION_SLOTS_MAX_PARSED;
 	}
-	/* A BATCH serve's session count (at most STEP_BATCH_MAXIMUM_SESSIONS; original BATCH exactly its own),
+	/* A BATCH serve's session count (at most split_batch_sessions_most; original BATCH exactly its own),
 	 * named: the model's */
 	if (!model_written_none(MODEL_WRITTEN_BATCH_SESSIONS))
 		return false;

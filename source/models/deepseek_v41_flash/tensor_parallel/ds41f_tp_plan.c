@@ -19,6 +19,7 @@
 #include "engine/engram/engram_disk.h"
 #include "engine/program/numerics.h"
 #include "engine/library/exl3/exl3_tc_records.h"
+#include "engine/formats/weights/exl3_storage.h"
 #include "engine/topology/gpu_splits.h"
 #include "ds41f_tp_layer_scales.h"
 #include "ds41f_tp_model.h"
@@ -161,6 +162,7 @@ ds41f_tensor_create(const struct model_tensor_request *request,
 		.tcp_two_blocks = exl3 && ds41f_exl3_tcp_two_blocks != 0,
 		.tcp_row_sums = exl3 && ds41f_fitq_prefill_row_sums != 0,
 		.tcp_form = exl3 ? ds41f_fitq_prefill_form : 0u,
+		.exl3_tcp_form = exl3 ? ds41f_exl3_prefill_form : 0u,
 		.tc_form = exl3 ? ds41f_exl3_tc_form : EXL3_TC_FORM_F16,
 		.fitq_k_order = exl3 ? ds41f_fitq_k_order(values) :
 				       EXL3_TC_FRAGMENT_ORDER,
@@ -435,6 +437,24 @@ ds41f_tensor_load(struct ds41f_tp2_model *model,
 				      model->fitq_shared_suh_layers :
 				      0u,
 			      EXL3_TCP_CHUNK_ROWS);
+	/* --exl3_prefill_form=1: the mul1 layers, whose experts are one width a rank */
+	if (status == STATUS_OK &&
+	    model->description.exl3_tcp_form == EXL3_TC_FORM_I8X2 &&
+	    model->description.exl3_tc_moe) {
+		uint32_t mul1_layers = 0;
+		for (uint32_t layer = 0; layer < DS41F_LAYERS; layer++)
+			mul1_layers +=
+				model->views[0]->exl3_bits[layer] != 0 &&
+						model->views[0]->exl3_codebook
+								[layer] ==
+							EXL3_CODEBOOK_MUL1 ?
+					1u :
+					0u;
+		(void)fprintf(request->out,
+			      "TP EXL3 prefill operands: I8X2 on %" PRIu32
+			      " layers, in the chunk programs\n",
+			      mul1_layers);
+	}
 	/* per card: the sum over its loaded ranges of their on-card digests at their offsets (tp_load.h) */
 	for (uint32_t card = 0;
 	     card < request->card_count && status == STATUS_OK; card++)

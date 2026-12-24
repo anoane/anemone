@@ -48,6 +48,8 @@ extern uint32_t ds41f_span_core;
 #define DS41F_EXPERT_SCALE_BYTE_BITS 8u
 extern uint32_t ds41f_expert_scale_bits;
 extern uint32_t ds41f_core_softmax_once;
+#define DS41F_CORE_ROW_BLOCKS_BY_LOAD \
+	2u /* the row form while fewer sessions decode than read a prompt */
 extern uint32_t ds41f_core_row_blocks;
 extern uint32_t ds41f_expert_tile_rows;
 extern uint32_t ds41f_index_scan_segments;
@@ -92,6 +94,7 @@ extern uint32_t ds41f_exl3_tc_group_combine;
 extern uint32_t ds41f_a4nx_decode_pointer_steps;
 extern uint32_t ds41f_fitq_prefill_row_sums;
 extern uint32_t ds41f_fitq_prefill_form;
+extern uint32_t ds41f_exl3_prefill_form;
 extern uint32_t ds41f_fitq_shared_operand_rows;
 extern uint32_t ds41f_fitq_layer_input_scales;
 extern uint32_t ds41f_tp_queries_piece;
@@ -157,7 +160,7 @@ extern uint32_t ds41f_prefill_tail_sets;
 #define DS41F_PREFILL_SCHEDULING_WIDE_ROWS_MOST 2048u
 #define DS41F_TAIL_LEAST_WIDE_ROWS \
 	1024u /* the tail programs' least wide rows */
-#define DS41F_NUMBER_OPTIONS 106u /* its rows of the cli's number options */
+#define DS41F_NUMBER_OPTIONS 107u /* its rows of the cli's number options */
 extern const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS];
 #define DS41F_CORE_HEADS_STEP \
 	8u /* the attention core's tile of heads (ds41f_attention_core_records.h) */

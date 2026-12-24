@@ -12,10 +12,17 @@
  * form's call as one graph, the two sampled in turn on the card's clock (card_timing.h): microseconds a call. Rows
  * 512 and 1,024 (gate and up in one launch), 2,048 (gate, then up); K3, K2 at 1,024, K2.5 at 1,024 and 2,048 (the
  * prefill tensor-core MoE takes no K4); then the A4NX codebook's entries (exl3_storage.h: the same random words read
- * as A4NX states) at K2 and K2.5 (1,024 and 2,048 rows) and K3 (1,024), bit for bit across the forms, and timed. It
- * needs the cards free (gpu_run).
+ * as A4NX states) at K2 and K2.5 (1,024 and 2,048 rows) and K3 (1,024), bit for bit across the forms, and timed.
+ * The mul1 cases also run the INT8 form (exl3_tc_entries.form I8X2, --exl3_prefill_form=1): every row within FP32
+ * rounding of the host's reference of that form (exl3_int8_reference.h: the operands' rounding, exact integer sums, the
+ * scales, the clamp), its halves' call bit for bit its whole call's, its distance from the base call's rows printed and
+ * within wide bounds, and timed against the default call. One row in four holds values the activation clamps. The
+ * skewed cases give a few experts most rows, so that their route tiles hold every count of rows up to 64, at both
+ * ranks' widths; two of them store down at K3 behind gate and up at K2. It needs the cards free (gpu_run).
  */
 #include <inttypes.h>
+#include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,6 +30,7 @@
 #include <string.h>
 
 #include "engine/backend/backend_seam.h"
+#include "engine/library/exl3/exl3_int8_reference.h"
 #include "engine/library/exl3/exl3_records.h"
 #include "engine/formats/weights/exl3_storage.h"
 #include "engine/formats/exl3/exl3_format.h"
@@ -44,7 +52,9 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define HIDDEN DS41F_EXL3_TC_HIDDEN
 #define EXPERTS DS41F_EXL3_TCP_EXPERTS
 #define PAIRS DS41F_EXL3_TC_PAIRS_PER_ROW
-#define WIDTH DS41F_EXL3_TC_MIXED_WIDTH /* the 640-column rank's intermediate */
+/* the ranks' intermediates */
+#define WIDE DS41F_EXL3_TC_MIXED_WIDTH
+#define NARROW (DS41F_EXL3_TC_MIXED_WIDTH - 128u)
 #define EXPERT_SETS 96u
 #define ACTIVATION_LIMIT 10.0f
 #define WORK_CAPACITY (768ull << 20)
@@ -62,10 +72,40 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define STREAM_STRIDE 131u
 #define ROW_STREAM_STRIDE 977u
 #define DRAW_STRIDE 1000u
-#define FORMS 4u /* the base i640 call, the hybrid h640 call, the default call with the halves' route, the default
-		    call with the two-blocks GEMMs */
-#define HALVES_FORM 2u
-#define TWO_BLOCKS_FORM 3u
+/* a case's calls: the base i640 call, the hybrid h640 call, the default call with the halves' route, the default call
+ * with the two-blocks GEMMs, the INT8 call and the INT8 call with the halves' route */
+enum call_form {
+	BASE_FORM,
+	HYBRID_FORM,
+	HALVES_FORM,
+	TWO_BLOCKS_FORM,
+	INT8_FORM,
+	INT8_HALVES_FORM,
+	FORMS
+};
+/* one row in CLAMPED_ROW_STEP keeps the plain values: its gate and up lie far beyond ACTIVATION_LIMIT (rms 240); the
+ * others are 2^-ROW_EXPONENT_DOWN of them, gate and up mostly inside it (rms 4) */
+#define CLAMPED_ROW_STEP 4u
+#define ROW_EXPONENT_DOWN 6u
+#define BFLOAT16_FRACTION_BITS 7u
+/* An INT8 row against the host's reference: the rms of the difference over the row's rms, and the largest difference
+ * over the row's largest magnitude (the reference's own operations in FP32: 5.9e-5 and 6.2e-5 at most in 1,024 rows) */
+#define REFERENCE_MOST_RMS 1.5e-4
+#define REFERENCE_MOST_LARGEST 2.0e-4
+#define REFERENCE_THREADS 16u
+/* The INT8 rows against the base call's, the two kinds of rows apart: the largest difference over the largest
+ * magnitude, the rms relative. A weight's code rounds by 0.76 % of the weights' rms; in doubles three matrices make
+ * that 1.1 % of a row, and 4.3 to 4.8 % where the values are clamped (the rounding turns the sign of some of them) */
+#define INT8_MOST_RELATIVE 0.05
+#define INT8_MOST_RMS 0.03
+#define INT8_CLAMPED_MOST_RELATIVE 0.12
+#define INT8_CLAMPED_MOST_RMS 0.1
+#define BFLOAT16_SHIFT 16u
+#define HOT_EXPERTS \
+	5u /* a skewed case: each row's first draws, a row's hot ones by its index */
+#define HOT_DRAWS 3u
+#define HOT_ROW_STEP \
+	2u /* draw d leaves a row in every d + 2 to the drawn experts */
 #define WARM_RUNS 3u
 #define TIME_SAMPLES 9u
 #define SIGN_SHIFT 16 /* the hash bit that signs a scale */
@@ -75,23 +115,49 @@ static const struct exl3_moe_geometry exl3_moe_geometry =
 #define TIMED_PAIR 2u /* a timing pair's two forms */
 #define FIRST_STREAM 41u
 
+static const char *const form_names[FORMS] = { "base",	 "hybrid",
+					       "halves", "two-blocks",
+					       "INT8",	 "INT8 halves" };
+
 struct test_case {
-	uint32_t rows, bits; /* bits: the stored width (exl3_records.h) */
+	uint32_t rows;
+	uint32_t bits,
+		down_bits; /* the stored widths of gate and up, and of down (exl3_records.h) */
 	uint32_t codebook; /* enum exl3_codebook */
+	uint32_t inner; /* the rank's intermediate */
+	bool skewed;
 };
 static const struct test_case cases[] = {
-	{ 512, EXL3_K3, EXL3_CODEBOOK_MUL1 },
-	{ 1024, EXL3_K3, EXL3_CODEBOOK_MUL1 },
-	{ 2048, EXL3_K3, EXL3_CODEBOOK_MUL1 },
-	{ 1024, EXL3_K2, EXL3_CODEBOOK_MUL1 },
-	{ 1024, EXL3_K2_5, EXL3_CODEBOOK_MUL1 },
-	{ 2048, EXL3_K2_5, EXL3_CODEBOOK_MUL1 },
-	{ 1024, EXL3_K2, EXL3_CODEBOOK_A4NX },
-	{ 2048, EXL3_K2, EXL3_CODEBOOK_A4NX },
-	{ 1024, EXL3_K2_5, EXL3_CODEBOOK_A4NX },
-	{ 2048, EXL3_K2_5, EXL3_CODEBOOK_A4NX },
-	{ 1024, EXL3_K3, EXL3_CODEBOOK_A4NX }
+	{ 512, EXL3_K3, EXL3_K3, EXL3_CODEBOOK_MUL1, WIDE, false },
+	{ 1024, EXL3_K3, EXL3_K3, EXL3_CODEBOOK_MUL1, WIDE, false },
+	{ 2048, EXL3_K3, EXL3_K3, EXL3_CODEBOOK_MUL1, WIDE, false },
+	{ 1024, EXL3_K2, EXL3_K2, EXL3_CODEBOOK_MUL1, WIDE, false },
+	{ 1024, EXL3_K2_5, EXL3_K2_5, EXL3_CODEBOOK_MUL1, WIDE, false },
+	{ 2048, EXL3_K2_5, EXL3_K2_5, EXL3_CODEBOOK_MUL1, WIDE, false },
+	{ 1024, EXL3_K2, EXL3_K2, EXL3_CODEBOOK_A4NX, WIDE, false },
+	{ 2048, EXL3_K2, EXL3_K2, EXL3_CODEBOOK_A4NX, WIDE, false },
+	{ 1024, EXL3_K2_5, EXL3_K2_5, EXL3_CODEBOOK_A4NX, WIDE, false },
+	{ 2048, EXL3_K2_5, EXL3_K2_5, EXL3_CODEBOOK_A4NX, WIDE, false },
+	{ 1024, EXL3_K3, EXL3_K3, EXL3_CODEBOOK_A4NX, WIDE, false },
+	{ 65, EXL3_K3, EXL3_K3, EXL3_CODEBOOK_MUL1, WIDE, true },
+	{ 700, EXL3_K2, EXL3_K2, EXL3_CODEBOOK_MUL1, NARROW, true },
+	{ 1024, EXL3_K3, EXL3_K3, EXL3_CODEBOOK_MUL1, NARROW, true },
+	{ 1024, EXL3_K3, EXL3_K3, EXL3_CODEBOOK_MUL1, WIDE, true },
+	{ 1024, EXL3_K2, EXL3_K2, EXL3_CODEBOOK_MUL1, WIDE, true },
+	{ 2048, EXL3_K3, EXL3_K3, EXL3_CODEBOOK_MUL1, NARROW, true },
+	{ 2048, EXL3_K3, EXL3_K3, EXL3_CODEBOOK_MUL1, WIDE, true },
+	{ 2048, EXL3_K2, EXL3_K2, EXL3_CODEBOOK_MUL1, NARROW, true },
+	{ 2048, EXL3_K2, EXL3_K2, EXL3_CODEBOOK_MUL1, WIDE, true },
+	{ 2048, EXL3_K2_5, EXL3_K2_5, EXL3_CODEBOOK_MUL1, NARROW, true },
+	{ 1024, EXL3_K2, EXL3_K3, EXL3_CODEBOOK_MUL1, WIDE, true },
+	{ 1024, EXL3_K2, EXL3_K3, EXL3_CODEBOOK_MUL1, NARROW, true }
 };
+
+/* the stored width of an expert's matrix */
+static uint32_t matrix_bits(const struct test_case *test, uint32_t matrix)
+{
+	return matrix == DOWN_MATRIX ? test->down_bits : test->bits;
+}
 
 static uint64_t matrix_bytes(uint64_t input, uint64_t output, uint32_t bits)
 {
@@ -119,14 +185,25 @@ static void matrix_fill(unsigned char *stored, uint64_t input, uint64_t output, 
 }
 
 /* each row's six distinct experts (ascending) and their weights */
-static void picks_fill(struct router_pick *picks, uint32_t rows,
+static void picks_fill(struct router_pick *picks, uint32_t rows, bool skewed,
 		       uint64_t stream)
 {
 	for (uint32_t row = 0; row < rows; row++) {
 		uint32_t count = 0;
 		for (uint64_t draw = 0; count < PAIRS; draw++) {
+			const uint32_t drawn =
+				(uint32_t)(test_linear_hash(
+						   stream,
+						   (uint64_t)(row *
+							      DRAW_STRIDE) +
+							   draw) %
+					   EXPERTS);
 			const uint32_t expert =
-				(uint32_t)(test_linear_hash(stream, (uint64_t)(row * DRAW_STRIDE) + draw) % EXPERTS);
+				skewed && draw < HOT_DRAWS &&
+						row % (draw + HOT_ROW_STEP) !=
+							0 ?
+					(uint32_t)((row + draw) % HOT_EXPERTS) :
+					drawn;
 			bool taken = false;
 			for (uint32_t slot = 0; slot < count; slot++)
 				taken = taken || picks[row * PAIRS + slot].expert == expert;
@@ -148,16 +225,235 @@ static void picks_fill(struct router_pick *picks, uint32_t rows,
 	}
 }
 
+static bool is_int8(uint32_t form)
+{
+	return form == INT8_FORM || form == INT8_HALVES_FORM;
+}
+
+/* the calls of a case: INT8 operands with mul1's entries alone */
+static uint32_t case_forms(const struct test_case *test)
+{
+	return test->codebook == EXL3_CODEBOOK_MUL1 ? FORMS : INT8_FORM;
+}
+
+static bool row_is_clamped(uint32_t row)
+{
+	return row % CLAMPED_ROW_STEP == 0;
+}
+
+/* the INT8 call's clamped rows, or its others, within the bounds of the base call's */
+static bool int8_rows_near(const float *base, const float *rows, uint32_t count,
+			   bool clamped)
+{
+	double largest = 0.0, difference = 0.0, square = 0.0, error = 0.0;
+	for (uint32_t row = 0; row < count; row++) {
+		if (row_is_clamped(row) != clamped)
+			continue;
+		for (uint32_t column = 0; column < HIDDEN; column++) {
+			const size_t value = (size_t)row * HIDDEN + column;
+			const double exact = (double)base[value],
+				     off = (double)rows[value] - exact;
+			largest = fmax(largest, fabs(exact));
+			difference = fmax(difference, fabs(off));
+			square += exact * exact;
+			error += off * off;
+		}
+	}
+	const double relative = largest > 0.0 ? difference / largest :
+						(double)INFINITY;
+	const double rms = square > 0.0 ? sqrt(error / square) :
+					  (double)INFINITY;
+	(void)printf(
+		"INT8 rows%s: largest relative difference %.3e, rms relative %.3e (largest %.4g)\n",
+		clamped ? ", clamped" : "", relative, rms, largest);
+	return test_linear_expect(
+		relative <= (clamped ? INT8_CLAMPED_MOST_RELATIVE :
+				       INT8_MOST_RELATIVE) &&
+			rms <= (clamped ? INT8_CLAMPED_MOST_RMS :
+					  INT8_MOST_RMS),
+		"the INT8 rows are near the FP16 call's");
+}
+
+/* A case's INT8 rows beside the host's reference */
+struct reference_case {
+	const struct test_case *test;
+	const unsigned char *stored[EXPERT_SETS]; /* the experts' sets */
+	uint8_t *codes; /* [set]: gate, up, down */
+	uint16_t (*scales)[DS41F_EXPERT_MATRICES][HIDDEN + WIDE];
+	const uint16_t *rows;
+	const struct router_pick *picks;
+	const float *int8;
+};
+struct reference_worker {
+	const struct reference_case *work;
+	uint32_t index, rows_beyond;
+	double worst_rms, worst_largest;
+};
+
+/* a matrix's codes, one byte a weight */
+static uint8_t *matrix_codes(const struct reference_case *work, uint64_t set,
+			     uint64_t matrix)
+{
+	const uint64_t bytes = (uint64_t)HIDDEN * work->test->inner;
+	return work->codes + (set * DS41F_EXPERT_MATRICES + matrix) * bytes;
+}
+
+/* the worker's sets: their matrices' codes and scales */
+static void *reference_codes(void *argument)
+{
+	const struct reference_worker *const self = argument;
+	const struct reference_case *const work = self->work;
+	const uint32_t inner = work->test->inner;
+	for (uint32_t set = self->index; set < EXPERT_SETS;
+	     set += REFERENCE_THREADS) {
+		const unsigned char *stored = work->stored[set];
+		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
+		     matrix++) {
+			const uint32_t inputs = matrix == DOWN_MATRIX ? inner :
+									HIDDEN;
+			const uint32_t outputs = HIDDEN + inner - inputs;
+			const uint32_t bits = matrix_bits(work->test, matrix);
+			test_exl3_int8_codes(stored, inputs, outputs, bits,
+					     matrix_codes(work, set, matrix));
+			memcpy(work->scales[set][matrix],
+			       stored + exl3_code_bytes(inputs, outputs,
+							exl3_bits_x2(bits)),
+			       (size_t)(HIDDEN + inner) * HALF_BYTES);
+			stored += matrix_bytes(inputs, outputs, bits);
+		}
+	}
+	return NULL;
+}
+
+/* a row's reference: its six experts' rows by their weights */
+static void reference_row(const struct reference_case *work, uint32_t row,
+			  double *output)
+{
+	const uint32_t inner = work->test->inner;
+	double input[HIDDEN];
+	for (uint32_t column = 0; column < HIDDEN; column++) {
+		const uint32_t bits =
+			(uint32_t)work->rows[(size_t)row * HIDDEN + column]
+			<< BFLOAT16_SHIFT;
+		float value;
+		memcpy(&value, &bits, sizeof(value));
+		input[column] = (double)value;
+		output[column] = 0.0;
+	}
+	for (uint32_t slot = 0; slot < PAIRS; slot++) {
+		const struct router_pick *const pick =
+			&work->picks[row * PAIRS + slot];
+		const uint32_t set = pick->expert % EXPERT_SETS;
+		struct test_exl3_int8_matrix matrices[DS41F_EXPERT_MATRICES];
+		for (uint32_t matrix = 0; matrix < DS41F_EXPERT_MATRICES;
+		     matrix++) {
+			const uint32_t inputs = matrix == DOWN_MATRIX ? inner :
+									HIDDEN;
+			matrices[matrix] = (struct test_exl3_int8_matrix){
+				matrix_codes(work, set, matrix),
+				work->scales[set][matrix],
+				work->scales[set][matrix] + inputs, inputs,
+				HIDDEN + inner - inputs
+			};
+		}
+		test_exl3_int8_expert(matrices, input, (double)ACTIVATION_LIMIT,
+				      (double)pick->route_weight, output);
+	}
+}
+
+/* the worker's rows beside their reference */
+static void *reference_rows(void *argument)
+{
+	struct reference_worker *const self = argument;
+	const struct reference_case *const work = self->work;
+	for (uint32_t row = self->index; row < work->test->rows;
+	     row += REFERENCE_THREADS) {
+		double output[HIDDEN];
+		reference_row(work, row, output);
+		double largest = 0.0, difference = 0.0, square = 0.0,
+		       error = 0.0;
+		for (uint32_t column = 0; column < HIDDEN; column++) {
+			const double off =
+				(double)work
+					->int8[(size_t)row * HIDDEN + column] -
+				output[column];
+			largest = fmax(largest, fabs(output[column]));
+			difference = fmax(difference, fabs(off));
+			square += output[column] * output[column];
+			error += off * off;
+		}
+		const double rms = sqrt(error / square),
+			     relative = difference / largest;
+		/* a row that is no number is beyond the bounds too */
+		if (!(rms <= REFERENCE_MOST_RMS &&
+		      relative <= REFERENCE_MOST_LARGEST))
+			self->rows_beyond++;
+		self->worst_rms = fmax(self->worst_rms, rms);
+		self->worst_largest = fmax(self->worst_largest, relative);
+	}
+	return NULL;
+}
+
+static bool workers_run(struct reference_worker *workers, void *(*body)(void *))
+{
+	pthread_t threads[REFERENCE_THREADS];
+	uint32_t begun = 0;
+	while (begun < REFERENCE_THREADS &&
+	       pthread_create(&threads[begun], NULL, body, &workers[begun]) ==
+		       0)
+		begun++;
+	for (uint32_t index = 0; index < begun; index++)
+		(void)pthread_join(threads[index], NULL);
+	return begun == REFERENCE_THREADS;
+}
+
+static bool int8_rows_are_the_reference(struct reference_case *work)
+{
+	struct reference_worker workers[REFERENCE_THREADS] = { 0 };
+	for (uint32_t index = 0; index < REFERENCE_THREADS; index++) {
+		workers[index].work = work;
+		workers[index].index = index;
+	}
+	work->codes = malloc((uint64_t)HIDDEN * work->test->inner *
+			     DS41F_EXPERT_MATRICES * EXPERT_SETS);
+	work->scales = malloc(EXPERT_SETS * sizeof(*work->scales));
+	const bool ran = work->codes != NULL && work->scales != NULL &&
+			 workers_run(workers, reference_codes) &&
+			 workers_run(workers, reference_rows);
+	free(work->codes);
+	free(work->scales);
+	if (!ran)
+		return test_linear_expect(
+			false, "host memory and threads for the reference");
+	double rms = 0.0, largest = 0.0;
+	uint32_t beyond = 0;
+	for (uint32_t index = 0; index < REFERENCE_THREADS; index++) {
+		rms = fmax(rms, workers[index].worst_rms);
+		largest = fmax(largest, workers[index].worst_largest);
+		beyond += workers[index].rows_beyond;
+	}
+	(void)printf(
+		"INT8 rows, host reference: worst row's rms relative %.3e, largest %.3e, %u of %u rows beyond\n",
+		rms, largest, beyond, work->test->rows);
+	return test_linear_expect(
+		beyond == 0,
+		"every INT8 row is the host reference's within FP32 rounding");
+}
+
 static bool case_run(struct test_linear_card *card, const struct test_case *test, uint64_t stream)
 {
-	test_linear_context("rows %u, stored width %u, codebook %u", test->rows,
-			    test->bits, test->codebook);
+	test_linear_context(
+		"rows %u, stored widths %u and %u, codebook %u, columns %u",
+		test->rows, test->bits, test->down_bits, test->codebook,
+		test->inner);
+	const uint32_t inner = test->inner, forms = case_forms(test);
 	test_linear_card_clear(card);
-	const uint64_t gate_up = matrix_bytes(HIDDEN, WIDTH, test->bits);
-	const uint64_t expert =
-		DOWN_MATRIX * gate_up + matrix_bytes(WIDTH, HIDDEN, test->bits);
+	const uint64_t gate_up = matrix_bytes(HIDDEN, inner, test->bits);
+	const uint64_t expert = DOWN_MATRIX * gate_up +
+				matrix_bytes(inner, HIDDEN, test->down_bits);
 	static uint64_t offsets[EXPERTS][DS41F_EXPERT_MATRICES];
 	uint64_t sets[EXPERT_SETS];
+	struct reference_case reference = { .test = test };
 	for (uint32_t set = 0; set < EXPERT_SETS; set++) {
 		const struct linear_range range =
 			test_linear_card_weights(card, expert);
@@ -165,12 +461,14 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 		if (stored == NULL)
 			return test_linear_expect(false, "room for the experts");
 		sets[set] = range.byte_offset;
+		reference.stored[set] = stored;
 		const uint64_t base =
 			stream * STREAM_STRIDE + (uint64_t)(set * DS41F_EXPERT_MATRICES);
-		matrix_fill(stored, HIDDEN, WIDTH, test->bits, base);
-		matrix_fill(stored + gate_up, HIDDEN, WIDTH, test->bits, base + 1u);
-		matrix_fill(stored + DOWN_MATRIX * gate_up, WIDTH, HIDDEN,
-			    test->bits, base + DOWN_MATRIX);
+		matrix_fill(stored, HIDDEN, inner, test->bits, base);
+		matrix_fill(stored + gate_up, HIDDEN, inner, test->bits,
+			    base + 1u);
+		matrix_fill(stored + DOWN_MATRIX * gate_up, inner, HIDDEN,
+			    test->down_bits, base + DOWN_MATRIX);
 	}
 	for (uint32_t index = 0; index < EXPERTS; index++) {
 		offsets[index][0] = sets[index % EXPERT_SETS];
@@ -189,11 +487,19 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 		return test_linear_expect(false, "host memory");
 	}
 	bool passed = true;
-	picks_fill(picks, test->rows, stream);
-	for (uint32_t row = 0; row < test->rows; row++)
-		test_linear_values(rows + (size_t)row * HIDDEN, HIDDEN,
+	picks_fill(picks, test->rows, test->skewed, stream);
+	for (uint32_t row = 0; row < test->rows; row++) {
+		uint16_t *const values = rows + (size_t)row * HIDDEN;
+		test_linear_values(values, HIDDEN,
 				   stream * ROW_STREAM_STRIDE + row,
 				   TEST_LINEAR_VALUES_PLAIN);
+		for (uint32_t column = 0;
+		     column < HIDDEN && !row_is_clamped(row); column++)
+			values[column] =
+				(uint16_t)(values[column] -
+					   (ROW_EXPONENT_DOWN
+					    << BFLOAT16_FRACTION_BITS));
+	}
 	const struct linear_range pick_range =
 		test_linear_card_work(card, sizeof(*picks) * pairs);
 	const struct linear_range offset_range =
@@ -201,11 +507,11 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 	const struct linear_range hidden = test_linear_card_work(
 		card, (uint64_t)test->rows * HIDDEN * HALF_BYTES);
 	const struct linear_range workspace = test_linear_card_work(
-		card, exl3_tcp_workspace_bytes(test->rows, WIDTH, HIDDEN,
+		card, exl3_tcp_workspace_bytes(test->rows, inner, HIDDEN,
 					       DS41F_EXL3_TC_PAIRS_PER_ROW,
 					       DS41F_EXL3_TCP_ROUTE_EXPERTS));
 	struct linear_range output_ranges[FORMS];
-	for (uint32_t form = 0; form < FORMS; form++)
+	for (uint32_t form = 0; form < forms; form++)
 		output_ranges[form] = test_linear_card_work(card, (uint64_t)test->rows * HIDDEN * FLOAT_BYTES);
 	passed = passed && test_linear_card_has_room(card) &&
 		 test_linear_card_put(card, hidden, 0, rows, (uint64_t)test->rows * HIDDEN * HALF_BYTES) &&
@@ -214,7 +520,7 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 		 test_linear_card_load(card);
 	struct kernel_launch launches[FORMS][EXL3_TCP_MOST_LAUNCHES];
 	uint32_t counts[FORMS] = { 0 };
-	for (uint32_t form = 0; form < FORMS && passed; form++) {
+	for (uint32_t form = 0; form < forms && passed; form++) {
 		const struct exl3_tcp_record tcp = {
 			.picks_offset = pick_range.byte_offset,
 			.expert_offsets_offset = offset_range.byte_offset,
@@ -222,24 +528,30 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 			.workspace_offset = workspace.byte_offset,
 			.output_offset = output_ranges[form].byte_offset,
 			.row_count = test->rows,
-			.intermediate = WIDTH,
+			.intermediate = inner,
 			.bits_x2 = exl3_bits_x2(test->bits),
 			.activation_limit = ACTIVATION_LIMIT,
 			.rotation = 0,
-			.half_rows = form == HALVES_FORM ? test->rows / HALVES :
-							   0u,
+			.half_rows = form == HALVES_FORM ||
+						     form == INT8_HALVES_FORM ?
+					     test->rows / HALVES :
+					     0u,
 			.two_blocks = form == TWO_BLOCKS_FORM ? 1u : 0u
 		};
-		const struct exl3_tc_entries entries = { test->codebook,
-							 EXL3_TC_FORM_F16,
-							 0,
-							 EXL3_TC_FRAGMENT_ORDER,
-							 0,
-							 0,
-							 0,
-							 0,
-							 0,
-							 0u };
+		const struct exl3_tc_entries entries = {
+			test->codebook,
+			is_int8(form) ? EXL3_TC_FORM_I8X2 : EXL3_TC_FORM_F16,
+			test->down_bits != test->bits ?
+				exl3_bits_x2(test->down_bits) :
+				0u,
+			EXL3_TC_FRAGMENT_ORDER,
+			0,
+			0,
+			0,
+			0,
+			0,
+			0u
+		};
 		passed = test_linear_expect_status(
 				 exl3_tcp_prepare_entries(
 					 &tcp, entries,
@@ -256,32 +568,52 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 					      counts[form]);
 	}
 	passed = passed && test_linear_card_fetch(card);
-	for (uint32_t form = 0; form < FORMS && passed; form++)
+	for (uint32_t form = 0; form < forms && passed; form++)
 		passed = test_linear_card_get(card, output_ranges[form], 0,
 					      outputs + (size_t)form * test->rows * HIDDEN,
 					      (uint64_t)test->rows * HIDDEN * FLOAT_BYTES);
-	for (uint32_t form = 1; form < FORMS && passed; form++) {
+	const size_t call_values = (size_t)test->rows * HIDDEN;
+	for (uint32_t form = 1; form < forms && passed; form++) {
+		if (form == INT8_FORM) {
+			const float *const int8 = outputs + form * call_values;
+			reference.rows = rows;
+			reference.picks = picks;
+			reference.int8 = int8;
+			passed = int8_rows_near(outputs, int8, test->rows,
+						false);
+			passed = int8_rows_near(outputs, int8, test->rows,
+						true) &&
+				 passed;
+			passed = int8_rows_are_the_reference(&reference) &&
+				 passed;
+			continue;
+		}
+		const uint32_t like = form == INT8_HALVES_FORM ? INT8_FORM :
+								 BASE_FORM;
 		uint32_t differing_rows = 0, first_differing = UINT32_MAX;
 		for (uint32_t row = 0; row < test->rows; row++) {
-			const float *const base = outputs + (size_t)row * HIDDEN;
-			const float *const other = outputs + ((size_t)form * test->rows + row) * HIDDEN;
+			const float *const base = outputs + like * call_values +
+						  (size_t)row * HIDDEN;
+			const float *const other = outputs +
+						   form * call_values +
+						   (size_t)row * HIDDEN;
 			if (!bytes_identical(base, other, (size_t)(HIDDEN * FLOAT_BYTES))) {
 				differing_rows++;
 				first_differing = first_differing == UINT32_MAX ? row : first_differing;
 			}
 		}
 		(void)printf(
-			"rows %u width %u: %u rows of the %s call differ from the i640 call (first %d)\n",
-			test->rows, test->bits, differing_rows,
-			form == HALVES_FORM	? "halves" :
-			form == TWO_BLOCKS_FORM ? "two-blocks" :
-						  "hybrid",
+			"rows %u width %u columns %u: %u rows of the %s call differ from the %s call (first %d)\n",
+			test->rows, test->bits, inner, differing_rows,
+			form_names[form], form_names[like],
 			first_differing == UINT32_MAX ? -1 :
 							(int)first_differing);
-		passed = test_linear_expect(differing_rows == 0, "every row is the i640 call's, bit for bit");
+		passed = test_linear_expect(
+			differing_rows == 0,
+			"every row is the like call's, bit for bit");
 	}
 	uint32_t graphs[FORMS] = { 0 };
-	for (uint32_t form = 0; form < FORMS && passed; form++)
+	for (uint32_t form = 0; form < forms && passed; form++)
 		passed = test_linear_expect_status(
 			backend_cuda_value.graph_capture(
 				card->card, launches[form], counts[form],
@@ -323,6 +655,24 @@ static bool case_run(struct test_linear_card *card, const struct test_case *test
 			     test->bits, test->codebook);
 		test_card_timing_print(samples, TIME_SAMPLES, 1.0, "default");
 		test_card_timing_print(samples + TIME_SAMPLES, TIME_SAMPLES, 1.0, "two_blocks");
+		test_card_timing_print(savings, TIME_SAMPLES, 1.0, "saving");
+		(void)printf("\n");
+	}
+	/* the INT8 call against the default call */
+	const struct test_card_timing_form int8_timed[TIMED_PAIR] = {
+		{ &graphs[test->rows <= EXL3_TCP_JOINT_ROWS ? HYBRID_FORM :
+							      BASE_FORM],
+		  1 },
+		{ &graphs[INT8_FORM], 1 }
+	};
+	if (passed && forms > INT8_FORM &&
+	    test_card_timing_pair(card->card, int8_timed, WARM_RUNS, 1,
+				  TIME_SAMPLES, samples, savings)) {
+		(void)printf("TIME rows=%u width=%u codebook=%u columns=%u",
+			     test->rows, test->bits, test->codebook, inner);
+		test_card_timing_print(samples, TIME_SAMPLES, 1.0, "default");
+		test_card_timing_print(samples + TIME_SAMPLES, TIME_SAMPLES,
+				       1.0, "int8");
 		test_card_timing_print(savings, TIME_SAMPLES, 1.0, "saving");
 		(void)printf("\n");
 	}

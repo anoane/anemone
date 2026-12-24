@@ -338,7 +338,8 @@ kernels: $(KERNEL_MODULES)
 # The converters' searches and sums on the cards (tools/convert/), which their Python drives through ctypes: one
 # shared library each, $(BUILD)/encoders/lib<name>.so, for both card classes. libfitq_trellis_cuda.so: FITQ's trellis
 # and beam searches, the exact Hessians and factors (ozaki_gram) and the refit's sums (fitq_ldlq.py's --library);
-# libexl3_encode.so: the EXL3 tile quantizer; liba4nx_encode.so: the A4NX tile search. Each carries its CPU
+# libexl3_encode.so: the EXL3 tile quantizer, its block LDLQ and the exact Hessians and factors (exl3_ldlq.py's
+# --library); liba4nx_encode.so: the A4NX tile search. Each carries its CPU
 # reference (the normative form of its kernels). The kernels are built as their identity with the references was
 # proved on the cards: nvcc's default contraction, for the targets of sm_80 and sm_120 (the FP16 numerics of EXL3
 # take nvcc's fused products as exllamav3 does; every exact sum writes its fused multiply-adds), their spills as
@@ -349,7 +350,8 @@ ENCODERS := $(BUILD)/encoders
 ENCODER_LIBRARIES := fitq_trellis_cuda exl3_encode a4nx_encode
 ENCODER_SOURCES_fitq_trellis_cuda := fitq_trellis.cu fitq_beam.cu ozaki_gram.cu fitq_refit.cu ozaki_gram_reference.c \
     fitq_refit_reference.c
-ENCODER_SOURCES_exl3_encode := exl3_encode.cu exl3_encode_reference.c
+ENCODER_SOURCES_exl3_encode := exl3_encode.cu exl3_ldlq.cu ozaki_gram.cu exl3_encode_reference.c \
+    exl3_ldlq_reference.c ozaki_gram_reference.c
 ENCODER_SOURCES_a4nx_encode := a4nx_encode.cu a4nx_encode_reference.c
 ENCODER_TARGETS := -gencode arch=compute_80,code=sm_80 -gencode arch=compute_120,code=sm_120
 ENCODER_NVCC_FLAGS := -O3 -std=c++17 $(ENCODER_TARGETS) -Werror all-warnings \
@@ -469,8 +471,10 @@ CARD_TEST_PROGRAMS := $(filter %_card_test,$(foreach build_type,$(CARD_TEST_BUIL
 SANITIZED_PROGRAMS := $(filter %_card_test,$(TEST_PROGRAMS_profile))
 # The gate of the linear compares with what the reference captured from a real pack, which a machine may not hold:
 # LINEAR_GATE="<gate file> <pack copy>..." gives it its arguments in every build; without them it says that it
-# compared nothing. It is not run under compute-sanitizer, which takes a program that never calls the driver for a
-# failure: its kernels, and the model's shapes, are those of the tests that are.
+# compared nothing, as the replays of official captures do without theirs. card_tests counts such a run apart from those
+# that passed and names it at its end (tools/check/card_test_run.sh). It is not run under compute-sanitizer, which takes
+# a program that never calls the driver for a failure: its kernels, and the model's shapes, are those of the tests that
+# are.
 LINEAR_GATE ?=
 GATE_TEST := %linear_gate_card_test
 # The trunk tests open the one card they see at the PCI address they are given (--bus=): each runs on every class-80
@@ -480,7 +484,8 @@ ONE_CARD_RUN = nvidia-smi --query-gpu=index,pci.bus_id,compute_cap --format=csv,
 	while IFS=', ' read -r card bus capability; do [ "$$capability" = 8.0 ] || continue; \
 	bus=$$(echo "$$bus" | sed -E 's/^0*([0-9A-Fa-f]{4}:)/\1/' | tr A-F a-f); \
 	echo "$(strip $(1) $(2)) --bus=$$bus (card $$card alone)"; \
-	CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$$card $(1) $(2) --bus=$$bus < /dev/null; done
+	CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$$card $(CARD_TEST_RUN) $(1) $(2) --bus=$$bus \
+	< /dev/null; done
 # The vision, image-routing and index-selection tests open the one card they see: each runs on every CMP 170HX and RTX
 # PRO 6000 in turn (compute capability 8.0 or 12.0, numbered in PCI order), that card alone visible.
 ONE_VISIBLE_CARD_TESTS := %_vision_card_test %_vision_wide_card_test %_vision_merge_card_test \
@@ -488,29 +493,39 @@ ONE_VISIBLE_CARD_TESTS := %_vision_card_test %_vision_wide_card_test %_vision_me
 ONE_VISIBLE_CARD_RUN = nvidia-smi --query-gpu=index,compute_cap --format=csv,noheader | \
 	while IFS=', ' read -r card capability; do case "$$capability" in 8.0 | 12.0) ;; *) continue ;; esac; \
 	echo "$(strip $(1) $(2)) (card $$card alone)"; \
-	CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$$card $(1) $(2) < /dev/null; done
+	CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=$$card $(CARD_TEST_RUN) $(1) $(2) $(3) < /dev/null; done
+# The index selection's deep pools (512K and 1M entries) and its chunks of 16 and 32 rows over them: in the plain runs,
+# not under compute-sanitizer, which would pass the test's time limit.
+DEEP_TEST := %_index_select_split_card_test
+DEEP_ARGUMENTS := --deep --wide
 # compute-sanitizer passes a program that makes no driver call (a replay test without its fixture says so and
 # compares nothing), and tells the backend tests it runs them: the tool keeps memory of its own on a card past the
 # card's close, so they do not compare a closed card's free memory under it (its --leak-check full finds no
 # allocation of theirs left behind).
 SANITIZED_CARD_TEST := CARD_TEST_UNDER_COMPUTE_SANITIZER=1 $(COMPUTE_SANITIZER) --error-exitcode 1 \
 	--report-api-errors no --require-cuda-init no
+CARD_TEST_RUNS := $(BUILD)/card_tests.txt
+CARD_TEST_RUN := tools/check/card_test_run.sh $(CARD_TEST_RUNS)
 card_tests: $(CARD_TEST_BUILD_TYPES)
+	@: > $(CARD_TEST_RUNS)
 	@set -e; for test_program in $(filter-out $(GATE_TEST) $(ONE_CARD_TESTS) $(ONE_VISIBLE_CARD_TESTS),\
-	    $(CARD_TEST_PROGRAMS)); do echo "$$test_program"; $$test_program; done
+	    $(CARD_TEST_PROGRAMS)); do echo "$$test_program"; $(CARD_TEST_RUN) $$test_program; done
 	@set -e; for test_program in $(filter $(ONE_CARD_TESTS),$(CARD_TEST_PROGRAMS)); do \
 	    $(call ONE_CARD_RUN,,$$test_program); done
-	@set -e; for test_program in $(filter $(ONE_VISIBLE_CARD_TESTS),$(CARD_TEST_PROGRAMS)); do \
-	    $(call ONE_VISIBLE_CARD_RUN,,$$test_program); done
+	@set -e; for test_program in $(filter-out $(DEEP_TEST),$(filter $(ONE_VISIBLE_CARD_TESTS),\
+	    $(CARD_TEST_PROGRAMS))); do $(call ONE_VISIBLE_CARD_RUN,,$$test_program); done
+	@set -e; for test_program in $(filter $(DEEP_TEST),$(CARD_TEST_PROGRAMS)); do \
+	    $(call ONE_VISIBLE_CARD_RUN,,$$test_program,$(DEEP_ARGUMENTS)); done
 	@set -e; for test_program in $(filter $(GATE_TEST),$(CARD_TEST_PROGRAMS)); do \
-	    echo "$$test_program $(LINEAR_GATE)"; $$test_program $(LINEAR_GATE); done
+	    echo "$$test_program $(LINEAR_GATE)"; $(CARD_TEST_RUN) $$test_program $(LINEAR_GATE); done
 	@set -e; for test_program in $(filter-out $(GATE_TEST) $(ONE_CARD_TESTS) $(ONE_VISIBLE_CARD_TESTS),\
 	    $(SANITIZED_PROGRAMS)); do echo "compute-sanitizer $$test_program"; \
-	    $(SANITIZED_CARD_TEST) $$test_program; done
+	    $(CARD_TEST_RUN) $(SANITIZED_CARD_TEST) $$test_program; done
 	@set -e; for test_program in $(filter $(ONE_CARD_TESTS),$(SANITIZED_PROGRAMS)); do \
 	    $(call ONE_CARD_RUN,$(SANITIZED_CARD_TEST),$$test_program); done
 	@set -e; for test_program in $(filter $(ONE_VISIBLE_CARD_TESTS),$(SANITIZED_PROGRAMS)); do \
 	    $(call ONE_VISIBLE_CARD_RUN,$(SANITIZED_CARD_TEST),$$test_program); done
+	@$(CARD_TEST_RUN)
 
 clean:
 	rm -rf build

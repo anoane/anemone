@@ -22,11 +22,12 @@
  *   - On the I/O thread, every block is checked against its pack digest; a failed read or digest is read again from a
  *     copy not yet tried whose ring is live. A block no such copy is left for (every copy tried or retired), or whose
  *     slot the flight quarantined, goes to the waiters: the thread in engram_step_wait (of any table of the step)
- *     reads it through the store's synchronous fallback (every copy, two reads each) into a buffer of its own, so no
- *     I/O thread blocks on a synchronous read and no byte comes from a slot a retired ring may still write. A
- *     verified block's rows go to destinations[table] + (row × rows per token + j) × ENGRAM_ROW_BYTES and the block
- *     into the cache. Rows are never taken from unverified bytes, and a quarantined slot is not used again until
- *     the flight gives it back (its read's late completion landed).
+ *     reads it through the store's synchronous fallback (every copy, two reads each, and again behind pauses that
+ *     take 750 ms a step at most) into a buffer of its own, so no I/O thread blocks on a synchronous read and no byte
+ *     comes from a slot a retired ring may still write. Once a block has failed, those still left to the waiters are
+ *     finished unread. A verified block's rows go to destinations[table] + (row × rows per token + j) ×
+ *     ENGRAM_ROW_BYTES and the block into the cache. Rows are never taken from unverified bytes, and a quarantined
+ *     slot is not used again until the flight gives it back (its read's late completion landed).
  *   - engram_step_wait returns once every row of the table is in place (STATUS_OK), when a block failed on every copy
  *     (its status), or after the flight's read limit times (copies + 1) (STATUS_TIMED_OUT): longer than a stalled
  *     read's own deadline, so its re-read on another copy lands first. It busy-polls for spin_nanoseconds, then sleeps
@@ -113,9 +114,11 @@ bool engram_disk_cache_rows(struct engram_disk *disk, uint32_t table,
 			    unsigned char *const *outputs, uint32_t count);
 void engram_disk_cache_store(struct engram_disk *disk, uint32_t table,
 			     uint64_t block, const unsigned char *bytes);
-MUST_CHECK result_status engram_disk_block_fetch(struct engram_disk *disk,
-						 uint32_t table, uint64_t block,
-						 unsigned char *destination);
+/* shared_pauses_ns: 0 at first, then the pauses of every block fetched with it, which one sum bounds; NULL: this block
+ * alone. */
+MUST_CHECK result_status engram_disk_block_fetch(
+	struct engram_disk *disk, uint32_t table, uint64_t block,
+	unsigned char *destination, _Atomic uint64_t *shared_pauses_ns);
 uint32_t engram_disk_failed_copies(const struct engram_disk *disk);
 void engram_disk_copy_state(struct engram_disk *disk, uint32_t copy,
 			    bool failed);

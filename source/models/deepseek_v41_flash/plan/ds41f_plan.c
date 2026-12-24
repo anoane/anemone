@@ -1200,6 +1200,9 @@ result_status ds41f_plan_create(const struct pack_record *pack,
 		plan->core_row_blocks = ds41f_core_row_blocks != 0 &&
 					plan->span_core &&
 					plan->core_softmax_once;
+		plan->core_by_load = plan->core_row_blocks &&
+				     ds41f_core_row_blocks ==
+					     DS41F_CORE_ROW_BLOCKS_BY_LOAD;
 		plan->index_scan_segments = ds41f_index_scan_segments;
 		plan->expert_tile_rows = ds41f_expert_tile_rows;
 		plan->dense_staged =

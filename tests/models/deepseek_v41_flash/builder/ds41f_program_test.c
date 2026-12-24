@@ -4744,6 +4744,104 @@ static void row_blocks_expect(
 	}
 }
 
+/* Every launch of a card of a the same kernel over the same grid and blocks as b's; with same_plan the same bytes. */
+static bool launches_are_same(const struct program_card_record *a,
+			      const struct program_card_record *b,
+			      bool same_plan)
+{
+	bool same = a->launch_count == b->launch_count;
+	for (uint32_t index = 0; same && index < a->launch_count; index++) {
+		const struct kernel_launch *const own = &a->launches[index],
+						  *const other =
+							  &b->launches[index];
+		same = same_plan ? memcmp(own, other, sizeof(*own)) == 0 :
+				   own->kernel == other->kernel &&
+					   memcmp(own->grid, other->grid,
+						  sizeof(own->grid)) == 0 &&
+					   memcmp(own->block, other->block,
+						  sizeof(own->block)) == 0;
+	}
+	return same;
+}
+
+/* --core_row_blocks=2: the program of a plan is value 1's byte for byte; its second form, where a card of class 80 has
+ * the row form, runs value 0's launches, a span's scratch in the pair arrays as value 1's, and nowhere else is one. */
+static void by_load_expect(const struct execution_program *const made[],
+			   const struct execution_program *beside,
+			   const struct ds41f_plan *plan, uint32_t rows)
+{
+	bool has_spans = false;
+	for (uint32_t card = 0; card < plan->card_count; card++) {
+		has_spans = has_spans || plan->cards[card].core_span_rows != 0;
+		expect(launches_are_same(
+			       &made[1]->cards[card],
+			       &made[DS41F_CORE_ROW_BLOCKS_BY_LOAD]->cards[card],
+			       true),
+		       "by load the first form is that of every chunk");
+	}
+	has_spans = has_spans && rows + DS41F_WINDOW - 1u <= DS41F_RING_SLOTS;
+	expect((beside != NULL) == (has_spans && made[0]->kind != PROGRAM_THIN),
+	       "a chunk's program has a second form where it has spans, a thin step's none");
+	for (uint32_t card = 0; beside != NULL && card < plan->card_count;
+	     card++) {
+		const struct ds41f_card *const planned = &plan->cards[card];
+		const struct overlay_walk walk = overlay_walk_of(
+			card, &beside->cards[card], planned->core_span_offset,
+			planned->core_span_offset +
+				planned->core_span_rows * SPAN_ROW_BYTES);
+		expect(launches_are_same(&made[0]->cards[card],
+					 &beside->cards[card], false),
+		       "the second form's launches are those without the row form");
+		expect(walk.broken == 0 && walk.row_cores == 0 &&
+			       walk.most_rows <= DS41F_SPAN_ROWS &&
+			       (walk.tile_cores == 0 || walk.attention != 0),
+		       "its spans of 64 rows use the pair arrays as a span of the first form does");
+	}
+}
+
+/* --core_row_blocks=2 where no core has the row form, though the plan has its spans: the fixed sum order, and a pool of
+ * FP4 records (PP5's exactness=fast). A second form would be the first again, without its step graphs: none is made. */
+static void
+no_second_form_expect(const struct model_program_operations *model,
+		      const struct pack_record *pack,
+		      const struct interleaved_layout *placed,
+		      struct device_card *const *cards,
+		      const struct card_description_record *descriptions)
+{
+	static const struct {
+		uint32_t pool_records, linear_order;
+		bool has_second;
+	} cases[] = { { 0, LINEAR_ORDER_REFERENCE, true },
+		      { 0, LINEAR_ORDER_FIXED, false },
+		      { 1u, LINEAR_ORDER_REFERENCE, false } };
+	for (size_t index = 0; index < COUNT_OF(cases); index++) {
+		struct execution_program *beside = NULL;
+		bool has_spans = false;
+		ds41f_attention_pool_fp4 = cases[index].pool_records;
+		struct ds41f_plan *const plan = interleaved_plan_of(
+			pack, placed, WIDE_CAPACITY, CONTEXT);
+		ds41f_attention_pool_fp4 = 0;
+		if (plan == NULL)
+			continue;
+		plan->limits.linear_order = cases[index].linear_order;
+		for (uint32_t card = 0; card < plan->card_count; card++)
+			has_spans = has_spans ||
+				    plan->cards[card].core_span_rows != 0;
+		expect(has_spans && plan->core_by_load &&
+			       plan->pool_records == cases[index].pool_records,
+		       "a plan with spans whose chunks go by load");
+		expect_status(ds41f_beside_program_prepare(
+				      plan, &test_host_memory_backend, cards,
+				      descriptions, PROGRAM_FULL, WIDE_CAPACITY,
+				      false, &beside),
+			      STATUS_OK, "the second form is asked for");
+		expect((beside != NULL) == cases[index].has_second,
+		       "a second form only where a core has the row form");
+		model->program_destroy(beside);
+		model->plan_destroy((void *)plan);
+	}
+}
+
 /* --core_row_blocks=1 on PP5's layout R5, which visits a card twice: chunks of whole and of broken spans, one behind
  * the ring's reach, thin steps, and plans whose pair arrays hold no span. */
 static void test_row_blocks(const struct model_program_operations *model,
@@ -4782,8 +4880,9 @@ static void test_row_blocks(const struct model_program_operations *model,
 	cards_open(cards, descriptions);
 	for (size_t index = 0; placed != NULL && index < COUNT_OF(cases);
 	     index++) {
-		struct ds41f_plan *plans[] = { NULL, NULL };
-		struct execution_program *made[] = { NULL, NULL };
+		struct ds41f_plan *plans[] = { NULL, NULL, NULL };
+		struct execution_program *made[] = { NULL, NULL, NULL },
+					 *beside = NULL;
 		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {
 			ds41f_core_row_blocks = with;
 			plans[with] = interleaved_plan_of(
@@ -4805,14 +4904,38 @@ static void test_row_blocks(const struct model_program_operations *model,
 		if (made[0] != NULL && made[1] != NULL) {
 			row_blocks_expect(made[0], made[1], plans[1],
 					  descriptions, cases[index].rows);
+			expect(ds41f_beside_program_prepare(
+				       plans[1], &test_host_memory_backend,
+				       cards, descriptions, cases[index].kind,
+				       cases[index].rows, false,
+				       &beside) == STATUS_OK &&
+				       beside == NULL,
+			       "a fixed form has no second one");
+		}
+		if (made[0] != NULL && made[1] != NULL &&
+		    made[DS41F_CORE_ROW_BLOCKS_BY_LOAD] != NULL) {
+			expect_status(
+				ds41f_beside_program_prepare(
+					plans[DS41F_CORE_ROW_BLOCKS_BY_LOAD],
+					&test_host_memory_backend, cards,
+					descriptions, cases[index].kind,
+					cases[index].rows, false, &beside),
+				STATUS_OK, "the second form is made");
+			by_load_expect(
+				(const struct execution_program *const *)made,
+				beside, plans[DS41F_CORE_ROW_BLOCKS_BY_LOAD],
+				cases[index].rows);
+			model->program_destroy(beside);
 		}
 		for (uint32_t with = 0; with < COUNT_OF(plans); with++) {
 			model->program_destroy(made[with]);
 			model->plan_destroy((void *)plans[with]);
 		}
 	}
+	ds41f_core_row_blocks = DS41F_CORE_ROW_BLOCKS_BY_LOAD; /* its default */
+	if (placed != NULL)
+		no_second_form_expect(model, pack, placed, cards, descriptions);
 	ds41f_core_softmax_once = was;
-	ds41f_core_row_blocks = 1u; /* its default */
 }
 
 /* ---- the index keys as FP4 records ---- */

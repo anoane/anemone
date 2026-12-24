@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Host-backed BATCH scheduling and all-owner publication. Main alone executes this fixture. */
+#include <inttypes.h>
+#include <math.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,6 +17,7 @@
 #include "engine/runtime/step/step_validation.h"
 #include "support/byte_identity.h"
 #include "support/engine_model_numbers.h"
+#include "support/step_model_numbers.h"
 
 #define OWNERS 8u
 #define DRAFTS 5u
@@ -25,6 +28,7 @@
 #define EVENTS 256u
 #define WAIT_MS 5000
 #define SNAPSHOT_TOKENS 32u
+#define NUMBERLESS_POSITION 40u
 #define COST_SESSION_MODE 11u
 #define COST_SINGLE_ROWS (DRAFTS + 1u)
 #define COST_SHARED_OWNERS 2u
@@ -70,6 +74,26 @@ enum program_bucket {
 #define CANCEL_OWNERS 2
 #define CANCEL_ROWS 12
 #define SURVIVOR_TAG 2
+/* More sessions open than a step takes (turns_run), alone or with one-token requests on the last TURNS_SHORT_SLOTS
+ * slots, one behind the other; with two sessions cancelled; and with a second turn behind each one's kept tokens. */
+#define MANY_OWNERS STEP_BATCH_MOST_SLOTS
+#define TURNS_SHORT_SLOTS 2u
+#define TURNS_SHORTS_LEAST 8u
+#define TURNS_CANCELLED_FIRST 3u
+#define TURNS_CANCELLED_SECOND 12u
+#define TURNS_CANCEL_TOKENS 5u
+#define TURNS_KEPT_CASES 4u
+#define TURNS_FEW_ROWS \
+	6u /* a step of fewer rows than STEP_BATCH_MAXIMUM_SESSIONS */
+#define TURNS_TWO_STEPS \
+	(2u * STEP_BATCH_MAXIMUM_SESSIONS) /* sessions that fill two steps */
+enum turns_beside {
+	TURNS_ALONE,
+	TURNS_SHORTS,
+	TURNS_CANCELS,
+	TURNS_AGAIN,
+	TURNS_CASES
+};
 #define REQUIRE(condition)                                             \
 	do {                                                           \
 		if (!(condition)) {                                    \
@@ -83,7 +107,7 @@ struct trace {
 	struct generation_event events[EVENTS];
 	uint32_t count;
 };
-static uint32_t prompt[OWNERS][PROMPT];
+static uint32_t prompt[MANY_OWNERS][PROMPT];
 static struct draft_policy_record policy;
 static const uint32_t script[] = { TEST_BATCH_END_TOKEN };
 static const uint32_t *const scripts[] = { script };
@@ -144,7 +168,8 @@ static void collect(struct inference_engine *engine, uint32_t owners,
 	uint32_t finals = 0;
 	while (finals != owners) {
 		const struct generation_event event = next_event(engine);
-		REQUIRE(event.request_tag != 0 && event.request_tag <= OWNERS);
+		REQUIRE(event.request_tag != 0 &&
+			event.request_tag <= MANY_OWNERS);
 		struct trace *const trace = &traces[event.request_tag - 1u];
 		REQUIRE(trace->count < EVENTS);
 		trace->events[trace->count++] = event;
@@ -361,6 +386,40 @@ static void late_corruption(void)
 			test_batch_fault_reach(slot));
 		REQUIRE(driver->token_counts[slot] <= anchor);
 	}
+	test_batch_close();
+}
+
+/* A row of no number in a shared step (its token 0 and a logit that is none): every owner fails with the engine, and no
+ * token of it goes out. */
+static void numberless_row(void)
+{
+	struct trace traces[OWNERS] = { 0 };
+	struct inference_engine *const engine =
+		open_engine(OWNERS, ROWS, DRAFTS, CONTEXT);
+	test_batch_set_numberless_position(NUMBERLESS_POSITION);
+	/* every owner admitted before the row can come: a failed engine takes no command */
+	test_batch_hold_first_step(true);
+	for (uint32_t slot = 0; slot < OWNERS; slot++) {
+		const struct generation_command_record current =
+			command(slot, slot, TEMPERATURE);
+		REQUIRE(engine_submit(engine, &current) == STATUS_OK);
+		REQUIRE(slot != 0 || test_batch_wait_first_step());
+	}
+	test_batch_hold_first_step(false);
+	collect(engine, OWNERS, traces);
+	for (uint32_t slot = 0; slot < OWNERS; slot++) {
+		const struct trace *const trace = &traces[slot];
+		REQUIRE(trace->count != 0);
+		const struct generation_event final =
+			trace->events[trace->count - 1u];
+		REQUIRE(final.event_kind == GENERATION_EVENT_FAILED &&
+			final.status == STATUS_DEVICE_ERROR);
+		for (uint32_t event = 0; event + 1u < trace->count; event++)
+			REQUIRE(isfinite(trace->events[event].logit) &&
+				trace->events[event].session_token_count <=
+					NUMBERLESS_POSITION + 1u);
+	}
+	REQUIRE(engine_failure(engine) == STATUS_DEVICE_ERROR);
 	test_batch_close();
 }
 
@@ -605,11 +664,313 @@ static void measured_cost_integration(void)
 	policy = saved_policy;
 }
 
+/* What the steps from first on held, of a run whose requests all waited at first: with more slots than a step takes
+ * sessions (STEP_BATCH_MAXIMUM_SESSIONS, or its rows where they are fewer), a session takes a row at least every
+ * (slots - 1) / that many + 1 steps up to its last one, and with nothing beside them the steps are full while so many
+ * sessions decode. */
+static void turns_held(uint32_t slots, uint32_t rows, uint32_t owners,
+		       bool alone, uint64_t first)
+{
+	const uint64_t steps = test_batch_step_count();
+	const uint32_t step_sessions = rows < STEP_BATCH_MAXIMUM_SESSIONS ?
+					       rows :
+					       STEP_BATCH_MAXIMUM_SESSIONS;
+	const uint32_t waited_most = (slots - 1u) / step_sessions;
+	uint64_t last[MANY_OWNERS] = { 0 };
+	uint32_t waited[MANY_OWNERS] = { 0 }, longest = 0;
+	REQUIRE(steps > first && steps <= TEST_BATCH_LOGGED_STEPS);
+	for (uint64_t step = first; step < steps; step++)
+		for (uint32_t slot = 0; slot < owners; slot++)
+			if ((test_batch_step_slots(step) >> slot & 1u) != 0)
+				last[slot] = step;
+	for (uint64_t step = first; step < steps; step++) {
+		const uint32_t seated = test_batch_step_slots(step);
+		uint32_t active = 0, taken = 0;
+		for (uint32_t slot = 0; slot < slots; slot++)
+			taken += seated >> slot & 1u;
+		for (uint32_t slot = 0; slot < owners; slot++) {
+			if (step > last[slot])
+				continue;
+			active++;
+			waited[slot] = (seated >> slot & 1u) != 0 ?
+					       0u :
+					       waited[slot] + 1u;
+			longest = waited[slot] > longest ? waited[slot] :
+							   longest;
+		}
+		const uint32_t full = active < step_sessions ? active :
+							       step_sessions;
+		REQUIRE(taken <= step_sessions && (!alone || taken == full));
+	}
+	printf("BATCH turns: %u of %u slots decode in steps of %u rows, %" PRIu64
+	       " steps, a session waits for at most %u in a row (%u allowed)\n",
+	       owners, slots, rows, steps - first, longest, waited_most);
+	REQUIRE(longest <= waited_most);
+}
+
+static void short_submit(struct inference_engine *engine, uint32_t slot)
+{
+	const struct generation_command_record request = {
+		.new_token_ids = prompt[slot],
+		.session_slot = slot,
+		.new_token_count = 1,
+		.generated_token_limit = 1,
+		.sampler_top_p = 1.0f,
+		.request_tag = slot + 1u
+	};
+	REQUIRE(engine_submit(engine, &request) == STATUS_OK);
+}
+
+/* A second turn of owner's session at slot: its prompt and the first tokens of its answer (solo's), the last few of
+ * them read again behind kept ones (kept 0: the whole prompt), and one new token. */
+static void again_submit(struct inference_engine *engine,
+			 const struct trace *solo, uint32_t slot,
+			 uint32_t owner, uint32_t kept)
+{
+	/* the engine reads them until the request ends */
+	static uint32_t all_tokens[MANY_OWNERS][SNAPSHOT_TOKENS + 1u];
+	uint32_t *const tokens = all_tokens[slot];
+	memcpy(tokens, prompt[owner], sizeof(prompt[owner]));
+	for (uint32_t token = PROMPT; token < SNAPSHOT_TOKENS; token++)
+		tokens[token] = solo[owner].events[token - PROMPT].token_id;
+	tokens[SNAPSHOT_TOKENS] = CONTINUED_TOKEN;
+	const struct generation_command_record next = {
+		.new_token_ids = tokens + kept,
+		.sampler_seed = owner,
+		.session_slot = slot,
+		.kept_token_count = kept,
+		.new_token_count = SNAPSHOT_TOKENS + 1u - kept,
+		.generated_token_limit = CONTINUED_LIMIT,
+		.sampler_temperature = TEMPERATURE,
+		.sampler_top_p = 1.0f,
+		.request_tag = owner + 1u
+	};
+	REQUIRE(engine_submit(engine, &next) == STATUS_OK);
+}
+
+/* The next step waits on the card, every session not in it for its turn: two of them are cancelled there, at most one
+ * of which has a row in it. The step's number. */
+static uint64_t turns_cancel(struct inference_engine *engine)
+{
+	test_batch_hold_first_step(true);
+	REQUIRE(test_batch_wait_first_step());
+	const uint64_t step = test_batch_step_count();
+	REQUIRE(engine_cancel(engine, TURNS_CANCELLED_FIRST) == STATUS_OK &&
+		engine_cancel(engine, TURNS_CANCELLED_SECOND) == STATUS_OK);
+	test_batch_hold_first_step(false);
+	return step;
+}
+
+/* No row of the two cancelled sessions behind the step in the air, and one of them at least was cancelled while it
+ * waited for its turn. */
+static void cancels_held(const struct trace *traces, uint64_t cancelled_at)
+{
+	const uint32_t cancelled = 1u << TURNS_CANCELLED_FIRST |
+				   1u << TURNS_CANCELLED_SECOND;
+	/* the step in the air is this one, or, held in its draft, the one before */
+	REQUIRE((test_batch_step_slots(cancelled_at) & cancelled) !=
+			cancelled &&
+		(test_batch_step_slots(cancelled_at - 1u) & cancelled) !=
+			cancelled);
+	for (uint64_t step = cancelled_at + 1u; step < test_batch_step_count();
+	     step++)
+		REQUIRE((test_batch_step_slots(step) & cancelled) == 0);
+	for (uint32_t slot = 0; slot < MANY_OWNERS; slot++)
+		if ((cancelled >> slot & 1u) != 0)
+			REQUIRE(traces[slot]
+					.events[traces[slot].count - 1u]
+					.event_kind ==
+				GENERATION_EVENT_CANCELLED);
+}
+
+/* The rows of every step of slots sessions that fit in one step are the ones v0.0.18's engine made: the digest of all
+ * of them, and the steps, taken with its scheduler in this test. */
+struct step_rows_case {
+	uint64_t steps, digest;
+};
+
+static void rows_held(uint32_t slots)
+{
+	static const struct step_rows_case cases[] = {
+		{ 112, UINT64_C(0x1068d2577e7d9e5c) },
+		{ 112, UINT64_C(0xee9855790ae2e0d8) },
+		{ 112, UINT64_C(0x3ce93945e27785ad) },
+		{ 112, UINT64_C(0xf5cbbe9aac9b47f8) },
+		{ 112, UINT64_C(0x67185d45a8187633) },
+		{ 112, UINT64_C(0x8c661db130e403fe) },
+		{ 115, UINT64_C(0x1e9c8a37afcc8bde) },
+		{ 115, UINT64_C(0x75ffe8d87e579ef5) },
+	};
+	_Static_assert(sizeof(cases) / sizeof(cases[0]) ==
+			       STEP_BATCH_MAXIMUM_SESSIONS,
+		       "a case for each count of one step");
+	const uint64_t steps = test_batch_step_count(),
+		       digest = test_batch_rows_digest();
+	printf("BATCH rows: %u slots, %" PRIu64 " steps, digest %016" PRIx64
+	       "\n",
+	       slots, steps, digest);
+	REQUIRE(slots > STEP_BATCH_MAXIMUM_SESSIONS ||
+		(steps == cases[slots - 1u].steps &&
+		 digest == cases[slots - 1u].digest));
+}
+
+/* slots sessions open, all of them waiting while the first step is on the card: each keeps its solo trace, whatever
+ * joins the steps beside it. In steps of rows rows; of fewer than ROWS no session drafts, for the driver has then no
+ * program of several drafting ones. */
+static void turns_run(const struct trace *solo, const struct trace *solo_again,
+		      uint32_t slots, uint32_t rows, enum turns_beside beside)
+{
+	static struct trace traces[MANY_OWNERS];
+	const uint32_t owners =
+		beside == TURNS_SHORTS ? slots - TURNS_SHORT_SLOTS : slots;
+	struct inference_engine *const engine =
+		open_engine(slots, rows, rows == ROWS ? DRAFTS : 0u, CONTEXT);
+	memset(traces, 0, sizeof(traces));
+	test_batch_hold_first_step(true);
+	for (uint32_t slot = 0; slot < owners; slot++) {
+		const struct generation_command_record current =
+			command(slot, slot, TEMPERATURE);
+		REQUIRE(engine_submit(engine, &current) == STATUS_OK);
+		REQUIRE(slot != 0 || test_batch_wait_first_step());
+	}
+	for (uint32_t slot = owners; slot < slots; slot++)
+		short_submit(engine, slot);
+	test_batch_hold_first_step(false);
+	uint32_t finals = 0, shorts = 0, shorts_open = slots - owners;
+	uint64_t cancelled_at = 0;
+	while (finals != owners || shorts_open != 0) {
+		const struct generation_event event = next_event(engine);
+		const uint32_t slot = event.request_tag - 1u;
+		const bool is_final = event.event_kind !=
+				      GENERATION_EVENT_TOKEN;
+		REQUIRE(slot < slots);
+		if (slot >= owners) {
+			REQUIRE(event.status == STATUS_OK);
+			shorts += is_final ? 1u : 0u;
+			if (is_final && finals != owners)
+				short_submit(engine, slot);
+			else if (is_final)
+				shorts_open--;
+			continue;
+		}
+		struct trace *const trace = &traces[slot];
+		REQUIRE(trace->count < EVENTS);
+		trace->events[trace->count++] = event;
+		finals += is_final ? 1u : 0u;
+		if (beside == TURNS_CANCELS && cancelled_at == 0 &&
+		    trace->count == TURNS_CANCEL_TOKENS)
+			cancelled_at = turns_cancel(engine);
+	}
+	for (uint32_t slot = 0; slot < owners; slot++)
+		if (beside != TURNS_CANCELS || (slot != TURNS_CANCELLED_FIRST &&
+						slot != TURNS_CANCELLED_SECOND))
+			same(&solo[slot], &traces[slot], "turns", slot);
+	if (beside == TURNS_CANCELS)
+		cancels_held(traces, cancelled_at);
+	REQUIRE(beside != TURNS_SHORTS || shorts >= TURNS_SHORTS_LEAST);
+	turns_held(slots, rows, owners, beside == TURNS_ALONE, 1u);
+	if (beside == TURNS_ALONE && rows == ROWS)
+		rows_held(slots);
+	if (beside == TURNS_AGAIN) {
+		const uint64_t before = test_batch_step_count();
+		memset(traces, 0, sizeof(traces));
+		test_batch_hold_first_step(true);
+		for (uint32_t slot = 0; slot < slots; slot++) {
+			again_submit(engine, solo, slot, slot,
+				     SNAPSHOT_TOKENS -
+					     slot % TURNS_KEPT_CASES *
+						     TEST_STEP_KEPT_GRANULE);
+			REQUIRE(slot != 0 || test_batch_wait_first_step());
+		}
+		test_batch_hold_first_step(false);
+		collect(engine, slots, traces);
+		for (uint32_t slot = 0; slot < slots; slot++)
+			same(&solo_again[slot], &traces[slot], "turns again",
+			     slot);
+		turns_held(slots, rows, slots, true, before + 1u);
+	}
+	test_batch_close();
+}
+
+/* A round of one session that fails its check fails the step, and with it every session, also those that wait for
+ * their turn. */
+static void turns_corruption(uint32_t slots)
+{
+	struct inference_engine *const engine =
+		open_engine(slots, ROWS, DRAFTS, CONTEXT);
+	test_batch_set_batch_fault(slots - 1u);
+	for (uint32_t slot = 0; slot < slots; slot++) {
+		const struct generation_command_record current =
+			command(slot, slot, TEMPERATURE);
+		REQUIRE(engine_submit(engine, &current) == STATUS_OK);
+	}
+	uint32_t failed = 0;
+	while (failed != slots) {
+		const struct generation_event event = next_event(engine);
+		REQUIRE(event.event_kind == GENERATION_EVENT_TOKEN ||
+			event.event_kind == GENERATION_EVENT_FAILED);
+		failed += event.event_kind == GENERATION_EVENT_FAILED ? 1u : 0u;
+	}
+	test_batch_close();
+	test_batch_set_batch_fault(UINT32_MAX);
+}
+
+static void turns_runs(void)
+{
+	static const uint32_t slots[] = { 1u, 2u, 3u,  4u,  5u,	 6u, 7u,
+					  8u, 9u, 12u, 16u, 17u, 32u };
+	static struct trace solo[MANY_OWNERS], solo_again[MANY_OWNERS];
+	for (uint32_t owner = 0; owner < MANY_OWNERS; owner++) {
+		struct inference_engine *const engine =
+			open_engine(1, 1, 0, CONTEXT);
+		test_batch_set_step_delay(0);
+		const struct generation_command_record current =
+			command(0, owner, TEMPERATURE);
+		REQUIRE(engine_submit(engine, &current) == STATUS_OK);
+		collect(engine, 1, solo);
+		again_submit(engine, solo, 0, owner, 0);
+		collect(engine, 1, solo_again);
+		test_batch_close();
+	}
+	for (uint32_t index = 0; index < sizeof(slots) / sizeof(slots[0]);
+	     index++)
+		for (enum turns_beside beside = TURNS_ALONE;
+		     beside < TURNS_CASES && slots[index] <= MANY_OWNERS;
+		     beside++)
+			if (slots[index] >
+			    (beside == TURNS_CANCELS ? TURNS_CANCELLED_SECOND :
+			     beside == TURNS_SHORTS  ? TURNS_SHORT_SLOTS :
+						       0u))
+				turns_run(solo, solo_again, slots[index], ROWS,
+					  beside);
+	/* steps of fewer rows take turns from as many slots on */
+	for (enum turns_beside beside = TURNS_ALONE; beside < TURNS_CASES;
+	     beside++) {
+		turns_run(solo, solo_again, TURNS_TWO_STEPS, TURNS_FEW_ROWS,
+			  beside);
+		if (beside != TURNS_CANCELS)
+			turns_run(solo, solo_again, STEP_BATCH_MAXIMUM_SESSIONS,
+				  TURNS_FEW_ROWS, beside);
+	}
+	turns_corruption(MANY_OWNERS < TURNS_TWO_STEPS ? MANY_OWNERS :
+							 TURNS_TWO_STEPS);
+	struct inference_engine *const engine =
+		open_engine(MANY_OWNERS, ROWS, DRAFTS, CONTEXT);
+	struct engine_description_record description = engine->description;
+	struct inference_engine *unchanged = engine;
+	description.session_slot_count = MANY_OWNERS + 1u;
+	REQUIRE(engine_create(test_batch_driver(), &description,
+			      &test_engine_model_numbers, ROWS,
+			      &unchanged) == STATUS_INVALID_ARGUMENT &&
+		unchanged == engine);
+	test_batch_close();
+}
+
 int main(void)
 {
 	draft_policy_default(&policy);
 	policy.depth_policy = DRAFT_DEPTH_FIXED;
-	for (uint32_t slot = 0; slot < OWNERS; slot++)
+	for (uint32_t slot = 0; slot < MANY_OWNERS; slot++)
 		for (uint32_t token = 0; token < PROMPT; token++)
 			prompt[slot][token] = (slot * PROMPT_SLOT_STRIDE +
 					       token * PROMPT_TOKEN_STRIDE) %
@@ -619,9 +980,11 @@ int main(void)
 	paired_runs(TEMPERATURE, CONTEXT);
 	paired_runs(TEMPERATURE, SHORT_CONTEXT);
 	late_corruption();
+	numberless_row();
 	snapshots_and_cancel();
 	measured_cost_integration();
+	turns_runs();
 	puts("BATCH host scheduling: eight K5 owners, counter keys, EOS, rejection, late corruption, "
-	     "snapshot and cancel");
+	     "snapshot and cancel; turns of 9 to 32 sessions");
 	return 0;
 }

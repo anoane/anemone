@@ -27,6 +27,13 @@
 #define MAXIMUM_DEVICE_WEIGHT 1000000u
 #define BLOCK_READ_ATTEMPTS \
 	2u /* per copy and block: one retry of a transient error or a torn read */
+/* A block that no copy gave is asked for again behind pauses of 50, 100, 200 and 400 ms: a drive that answers with
+ * errors for a moment ends no session. All pauses of a step's blocks together stay within that sum, so a drive that is
+ * gone holds the step's thread no longer than one block of it does. */
+#define BLOCK_READ_FIRST_PAUSE_NS 50000000ull
+#define BLOCK_READ_PAUSES_NS 750000000ull
+#define BLOCK_READ_PAUSE_GROWTH 2u
+#define NANOSECONDS_PER_MILLISECOND 1000000ul
 
 #define BLOCK_DIGEST_BYTES \
 	sizeof(uint64_t) /* one block's digest in a table's block_digests */
@@ -475,9 +482,10 @@ engram_disk_description(const struct engram_disk *disk)
 	return disk != NULL ? &disk->description : NULL;
 }
 
-MUST_CHECK static result_status block_read(struct engram_disk *disk,
-					   uint32_t table_index, uint64_t block,
-					   unsigned char *destination)
+MUST_CHECK static result_status copies_read(struct engram_disk *disk,
+					    uint32_t table_index,
+					    uint64_t block,
+					    unsigned char *destination)
 {
 	const struct disk_table *const table = &disk->tables[table_index];
 	const uint32_t first = first_copy(disk, block);
@@ -519,12 +527,53 @@ MUST_CHECK static result_status block_read(struct engram_disk *disk,
 						       bit,
 						       memory_order_relaxed);
 		}
+	return status;
+}
+
+/* shared_pauses_ns: the pauses its caller's blocks have taken together; NULL: this block has all of them. A read that
+ * ran into its own time limit is not asked for again: it has waited longer than the pauses would. */
+MUST_CHECK static result_status block_read(struct engram_disk *disk,
+					   uint32_t table_index, uint64_t block,
+					   unsigned char *destination,
+					   _Atomic uint64_t *shared_pauses_ns)
+{
+	result_status status =
+		copies_read(disk, table_index, block, destination);
+	if (status == STATUS_OK)
+		return status;
+	_Atomic uint64_t own_pauses_ns = 0;
+	_Atomic uint64_t *const pauses_ns =
+		shared_pauses_ns != NULL ? shared_pauses_ns : &own_pauses_ns;
+	uint64_t paused = 0;
+	uint32_t turns = 1;
+	for (uint64_t pause = BLOCK_READ_FIRST_PAUSE_NS;
+	     status != STATUS_OK && status != STATUS_TIMED_OUT &&
+	     atomic_fetch_add(pauses_ns, pause) + pause <= BLOCK_READ_PAUSES_NS;
+	     pause *= BLOCK_READ_PAUSE_GROWTH, turns++) {
+		const struct timespec length = { 0, (long)pause };
+		(void)nanosleep(&length, NULL);
+		paused += pause;
+		status = copies_read(disk, table_index, block, destination);
+	}
 	/* A product line, in every build (a logging hook is compiled out of release); only on this failure path. */
-	(void)fprintf(stderr,
-		      "engram: table %u block %" PRIu64
-		      " failed on every one of %u copies, %u reads each: %s\n",
-		      table_index, block, disk->copies.copy_count,
-		      BLOCK_READ_ATTEMPTS, status_text(status));
+	if (status == STATUS_OK)
+		(void)fprintf(
+			stderr,
+			"engram: table %u block %" PRIu64
+			" failed on every one of %u copies and came %" PRIu64
+			" ms later\n",
+			table_index, block, disk->copies.copy_count,
+			paused / NANOSECONDS_PER_MILLISECOND);
+	else
+		(void)fprintf(
+			stderr,
+			"engram: table %u block %" PRIu64
+			" failed on every one of %u copies, %u reads each, %u times, %" PRIu64
+			" ms of pauses: %s\n",
+			table_index, block, disk->copies.copy_count,
+			BLOCK_READ_ATTEMPTS, turns,
+			paused / NANOSECONDS_PER_MILLISECOND,
+			status_text(status));
 	return status;
 }
 
@@ -635,7 +684,7 @@ MUST_CHECK static result_status batch_gather(struct engram_disk *disk,
 						1u << copies[miss],
 						memory_order_relaxed);
 				const result_status status = block_read(
-					disk, table_index, block, bytes);
+					disk, table_index, block, bytes, NULL);
 				if (status != STATUS_OK)
 					return status;
 			} else {
@@ -687,8 +736,8 @@ result_status engram_disk_gather(struct engram_disk *disk, uint32_t table_index,
 			continue;
 		}
 		if (disk->slots_in_use == 0) {
-			const result_status status =
-				block_read(disk, table_index, block, scratch);
+			const result_status status = block_read(
+				disk, table_index, block, scratch, NULL);
 			if (status != STATUS_OK)
 				return status;
 			memcpy(output, scratch + offset, ENGRAM_ROW_BYTES);
@@ -711,7 +760,8 @@ result_status engram_disk_gather(struct engram_disk *disk, uint32_t table_index,
 		result_status status = STATUS_OK;
 		if (entry->block != block || entry->table != table_index) {
 			entry->block = CACHE_EMPTY;
-			status = block_read(disk, table_index, block, bytes);
+			status = block_read(disk, table_index, block, bytes,
+					    NULL);
 			if (status == STATUS_OK) {
 				entry->block = block;
 				entry->table = table_index;
@@ -864,12 +914,13 @@ void engram_disk_cache_store(struct engram_disk *disk, uint32_t table,
 	(void)pthread_mutex_unlock(mutex);
 }
 
-/* The synchronous fallback: every copy, those without a recent failure first, two reads each. */
+/* The synchronous fallback: every copy, those without a recent failure first, two reads each, again behind pauses. */
 result_status engram_disk_block_fetch(struct engram_disk *disk, uint32_t table,
 				      uint64_t block,
-				      unsigned char *destination)
+				      unsigned char *destination,
+				      _Atomic uint64_t *shared_pauses_ns)
 {
-	return block_read(disk, table, block, destination);
+	return block_read(disk, table, block, destination, shared_pauses_ns);
 }
 
 /* The copies whose last read failed (tried last, never skipped), and a copy's new state. */

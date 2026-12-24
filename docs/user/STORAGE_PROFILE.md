@@ -130,7 +130,7 @@ Without a profile the TP load reads exactly as before.
 
 `--stage=engram` runs the Engram stage alone. It tunes serving's step I/O, the path that reads the n-gram tables'
 blocks from the drives when the Engram fit puts tables on disk (`--engram_step_io`, the default for disk Engram on
-PP5 and TP4_PRO), through serving's own code (`engram_steps` over the drives' I/O rings):
+PP5, PP5_A4NX, TP4_PRO, TP4_EXL3 and TP4_FITQ), through serving's own code (`engram_steps` over the drives' I/O rings):
 
 ```sh
 anemone autotune /srv/model.anemone --stage=engram --tokens=/srv/prompt1_ids.u32 --tokens=/srv/prompt2_ids.u32 --profile=/srv/runtime/storage-profile.json
@@ -221,8 +221,7 @@ never the section's. The startup line `engram step io: N copies, T threads a cop
 default|default), spin S us (...), pin P (...), ...` says which applied, and then `engram section applied` or `engram
 section not applied: REASON`, one of `profile_off`, `missing`, `not_a_stage_profile`, `no_engram_section`,
 `engram_section_malformed`, `engram_section_candidate`, `engram_section_stale_pack`, `engram_section_stale_copies` or
-`engram_section_stale_shape`. With every table in RAM no step I/O starts and the section is not read; on TP4_EXL3 it
-applies only with `--engram_step_io=1`.
+`engram_section_stale_shape`. With every table in RAM no step I/O starts and the section is not read.
 
 The load and Engram stages share only the schema 3 profile's container (a member's splice, the writable check and the
 qualify flip, by the member's name), the pack and copy identity reader and matcher (the pack's header digest and

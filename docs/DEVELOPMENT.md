@@ -50,6 +50,10 @@ Their card tests (`tests/tools/convert/<encoder>_card_test.c`) hold each card
 search to its CPU reference bit for bit on every card the process sees, knob
 settings and refusals included; `make card_tests` runs them with the others.
 
+`make card_tests` ends with one line: how many runs passed, and how many of them
+compared nothing, with their names. The replays of official captures compare
+nothing unless they are given a capture folder; such a run exits with 77.
+
 These optional commands are separate from a release-only verification. Native
 host tests exclude GPU card tests. GPU tests and measurement probes require
 explicitly reserved devices and the operator's own execution guard; they do not
@@ -60,6 +64,11 @@ keyless server. It checks that sessions stay apart: users behind one shared prom
 head, tails around the sizes prompts are kept by, requests dropped midway, edge
 prompts, 16 and 17 images, and a word-for-word copy out of a long document. A wrong
 answer ends it with exit 1; `--parts` picks the parts, `--help` describes them.
+With `--same_texts` a request must also get the text it got alone, whatever runs
+beside it and whatever was kept of it: `--parts=usadlc --same_texts` on PP5 at its
+defaults. On a tensor-parallel split a text may follow the steps its prompt was read
+in and the draft ([USAGE.md](USAGE.md#knob-prefix_reuse)); without the option the
+tool counts such texts.
 
 ## Regenerate pinned inputs
 

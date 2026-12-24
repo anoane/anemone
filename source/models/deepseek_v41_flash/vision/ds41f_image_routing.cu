@@ -34,7 +34,6 @@ image_router_select(struct ds41f_image_router_arguments record,
 		       pair_count = live_rows * DS41F_ROUTER_PICKS;
 	LINEAR_DEVICE_CHECK(blockDim.x == ROUTER_THREADS &&
 			    arguments.row_count <= LINEAR_MAXIMUM_ROWS &&
-			    step_rows >= 1u &&
 			    step_rows <= arguments.row_count &&
 			    arguments.reference_order <= 1u);
 	for (uint32_t index = threadIdx.x;

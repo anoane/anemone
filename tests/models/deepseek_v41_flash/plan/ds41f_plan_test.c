@@ -38,6 +38,8 @@
  *     by piece behind the states, and answers a changed byte, a failed download, upload or digest, and a plan whose
  *     copy is not inside its cards or a backend without downloads; by codes (--draft_quantized_embedding) it holds the
  *     rows' codes and scales as the contract makes them (a row of zeros among them) and answers a changed code.
+ *   - What each card's arena takes for a session is the ranges that a snapshot takes, the checkpoints' windows and the
+ *     slot's step words, which share no byte (session_ranges.h): with and without the draft, thin and chunked.
  *   - --core_row_blocks: the rows of a chunk's span in the pair arrays by the plan's rows, inside them on every card;
  *     each card's state smaller by exactly the 56 rows of the three arrays; no span on the lane's cards.
  *   - --decode_lane: a plan with a lane is the one without it and the lane's areas behind each card's; the lane's own
@@ -71,6 +73,7 @@
 #include "engine/formats/weights/weight_format_seam.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
+#include "support/session_ranges.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
@@ -93,6 +96,8 @@
 #define ROWS 8u
 #define WIDE_ROWS 1024u
 #define SESSIONS 3u
+#define GROWTH_SESSIONS \
+	9u /* 8 more than one: step words of 160 bytes, over half an alignment */
 #define MEBIBYTE 1048576.0
 #define REGIONS_PER_LAYER 7u                         /* table, selection, ring, checkpoint, slots, pool, keys */
 #define SHORTENED_BLOCKS 2u                                      /* below any card's last tensor */
@@ -1594,6 +1599,87 @@ static void expect_draft_ranges(const struct ds41f_plan *off,
     test_host_memory_backend_reset(0, 0);
 }
 
+/* The plans of 1 and of GROWTH_SESSIONS sessions of the same limits: a session's bytes on every card are its ranges. */
+static void expect_session_ranges(const struct pack_record *pack,
+				  const uint32_t *card_of_unit,
+				  const struct program_limits *of_limits)
+{
+	static struct session_range saved[DS41F_MOST_SESSION_RANGES],
+		kept[DS41F_MOST_SESSION_RANGES];
+	struct ds41f_plan *plans[PLAN_PAIR] = { NULL, NULL };
+	struct load_layout *layouts[PLAN_PAIR] = { NULL, NULL };
+	const uint32_t sessions[PLAN_PAIR] = { 1u, GROWTH_SESSIONS };
+	for (uint32_t index = 0; index < PLAN_PAIR; index++) {
+		struct program_limits limits = *of_limits;
+		result_status status = STATUS_OK;
+		limits.session_capacity = sessions[index];
+		plans[index] = plan_of(pack, card_of_unit, CARDS, &limits,
+				       &status, &layouts[index]);
+		expect_status(status, STATUS_OK,
+			      "a plan of that many sessions is made");
+	}
+	const struct ds41f_plan *const plan = plans[1];
+	const uint32_t saved_count =
+		plan != NULL ? ds41f_session_ranges_make(plan, saved) : 0u;
+	for (uint32_t card = 0;
+	     card < CARDS && plans[0] != NULL && plan != NULL; card++) {
+		const struct ds41f_card *const planned = &plan->cards[card];
+		uint32_t count = 0;
+		for (uint32_t index = 0; index < saved_count; index++)
+			if (saved[index].card == card)
+				kept[count++] = saved[index];
+		for (uint32_t layer = 0; layer < DS41F_WALK_LAYERS; layer++)
+			if (planned->checkpoint_offset[layer] !=
+			    PROGRAM_NOWHERE)
+				kept[count++] = (struct session_range){
+					planned->checkpoint_offset[layer],
+					DS41F_CHECKPOINT_SESSION_BYTES,
+					DS41F_CHECKPOINT_SESSION_BYTES,
+					1u,
+					0,
+					card,
+					UINT32_MAX
+				};
+		if (planned->array_offset[DS41F_ARRAY_SESSIONS] !=
+		    PROGRAM_NOWHERE)
+			kept[count++] = (struct session_range){
+				planned->array_offset[DS41F_ARRAY_SESSIONS],
+				STEP_SESSION_BYTES,
+				STEP_SESSION_BYTES,
+				1u,
+				0,
+				card,
+				UINT32_MAX
+			};
+		const struct test_session_arenas arenas = {
+			{ sessions[0], sessions[1] },
+			{ plans[0]->cards[card].arena_byte_count,
+			  planned->arena_byte_count },
+			DS41F_ARRAY_ALIGNMENT_BYTES
+		};
+		char title[CAPTURE_CAPACITY];
+		(void)snprintf(title, sizeof(title),
+			       "%s, %" PRIu32 " rows, card %" PRIu32,
+			       context_text, of_limits->row_capacity, card);
+		expect(count != 0 &&
+			       test_session_growth_is_listed(title, kept, count,
+							     &arenas) &&
+			       test_session_ranges_are_apart(title, kept, count,
+							     &arenas),
+		       "a session's bytes on a card are its ranges, apart from every other session's");
+		expect(count == 0 ||
+			       kept[0].session_stride <
+				       DS41F_ARRAY_ALIGNMENT_BYTES ||
+			       !test_session_growth_is_listed(
+				       NULL, kept + 1, count - 1u, &arenas),
+		       "a range left out of the list is missed");
+	}
+	for (uint32_t index = 0; index < PLAN_PAIR; index++) {
+		ds41f_plan_destroy(plans[index]);
+		load_layout_destroy(layouts[index]);
+	}
+}
+
 static void test_draft_plans(void)
 {
     static uint32_t card_of_unit[DRAFT_UNIT_COUNT];
@@ -1610,6 +1696,12 @@ static void test_draft_plans(void)
     const struct placement_record placement = { card_of_unit, DRAFT_UNIT_COUNT,
 						CARDS };
     for (size_t index = 0; pack != NULL && index < sizeof(row_capacities) / sizeof(row_capacities[0]); index++) {
+	    for (uint32_t block = 0; block <= DS41F_DRAFT_BLOCK;
+		 block += DS41F_DRAFT_BLOCK) {
+		    const struct program_limits limits =
+			    draft_limits(row_capacities[index], block);
+		    expect_session_ranges(pack, card_of_unit, &limits);
+	    }
 	    for (uint32_t block = DS41F_DRAFT_BLOCK; block <= STEP_DRAFT_MOST;
 		 block++) {
 		    const struct program_limits off_limits =

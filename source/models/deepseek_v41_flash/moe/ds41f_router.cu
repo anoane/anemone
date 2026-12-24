@@ -50,7 +50,6 @@ router_select(struct ds41f_router_select_arguments arguments, unsigned char *are
 		       pair = threadIdx.x, pair_count = live_rows * picks;
 	LINEAR_DEVICE_CHECK(blockDim.x == ROUTER_THREADS &&
 			    arguments.row_count <= LINEAR_MAXIMUM_ROWS &&
-			    step_rows >= 1u &&
 			    step_rows <= arguments.row_count &&
 			    arguments.reference_order <=
 				    (picks == DS41F_ROUTER_PICKS ? 1u : 0u));

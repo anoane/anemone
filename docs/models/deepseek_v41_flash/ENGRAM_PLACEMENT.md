@@ -27,7 +27,7 @@ paired serving qualification is pending.
 | `--engram_io=1` | Eight prepared io_uring lanes, registered files and batches of up to 32 independent 4096-byte reads. Refuses unsupported setup or unknown direct alignment. |
 | `--engram_sources=PACK[,PACK...]` | Optional independent flat table sources. Source model weights are ignored. |
 | `--turbo-nvme-engrams=1` | Interleave runtime reads among table sources on distinct physical devices. Default 0. Requires disk placement and at least two sources. |
-| `--engram_step_io=1` | Read a step's blocks at once when its row ids are known, on I/O threads per copy that verify each block and fall back to another copy. The default when serving PP5, TP4_PRO or TP4_FITQ from disk tables; `--engram_step_io=0` keeps the per-row gathers, the default elsewhere. The startup line `engram step io:` names the path. |
+| `--engram_step_io=1` | Read a step's blocks at once when its row ids are known, on I/O threads per copy that verify each block and fall back to another copy. The default when serving PP5, PP5_A4NX, TP4_PRO, TP4_EXL3 or TP4_FITQ from disk tables; `--engram_step_io=0` keeps the per-row gathers, the default elsewhere. The startup line `engram step io:` names the path. |
 | `--engram_io_threads=1..4`, `--engram_spin_us=0..100000`, `--engram_io_pin=0\|1` | Step I/O threads per copy (default 2), their busy-poll window after the last read before sleeping (default 200 µs), and pinning to each drive's completion CPU and its sibling (default 1). A value not given as a knob comes from the storage profile's enabled engram section when it names this pack, these copies and this flight shape (`anemone autotune PACK --stage=engram`), else from the default. |
 | `--engram_hot_set=FILE --engram_hot_sha256=HEX [--engram_hot_mib=N]` | A static hot set of table blocks held in RAM and served like the RAM prefix (default none, at most 512 MiB). |
 
@@ -93,9 +93,17 @@ recorded block digest. I/O errors, short reads and changed blocks retry once on
 the same copy and then try another. A failed batched read has already marked its
 copy, so the other copies are tried first and that copy last. A copy whose read
 failed is tried last but never retired, and a verified read clears that mark.
-When every copy fails a block, that gather returns failure with one error line
-on stderr, in every build, naming the table, the block and the status, and
-never uses partial output.
+When every copy fails a block, all of them are read again after pauses of 50,
+100, 200 and 400 ms, so a drive that fails for a moment ends no session. If a
+later read gives the block, one line on stderr says after how long; if none
+does, the gather returns failure with one error line there naming the table,
+the block and the status, and never uses partial output. Both lines are in
+every build. The blocks of one step share those pauses, 750 ms in all, and
+once one of them has failed the step reads no other, so a drive that is gone
+and says so at once ends a step within a second; one whose errors come late
+takes as long as its reads do. On PP5 two cards wait for their tables at the
+same time and spend the pauses together: about 350 ms there. A read that ran into its own time limit is not
+asked for again.
 The cache uses fixed direct-mapped slots with sixteen locks; cache metadata and
 block digests are additional to its byte limit. Eight io_uring buffer lanes use
 1 MiB total; a gather uses at most 128 KiB of stack, and at most 64 requested

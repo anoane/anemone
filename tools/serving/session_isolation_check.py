@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Sessions of a running server kept apart: session_isolation_check.py [--port N] [--parts usadlceiv] [--records N].
+"""Sessions of a running server kept apart: session_isolation_check.py [--port N] [--parts usadlceiv] [--records N]
+[--same_texts].
 
 A client of a keyless server on 127.0.0.1, its model loaded. Each part prints a JSON line a check; a wrong answer, an
 error or a server gone ends the run with exit 1. Every request has a code of five digits of its own and, in u and a, a
@@ -32,7 +33,13 @@ Each answer is of one kind: refused (no text), other (it holds a code or a recor
 not), wrong (its own code or record is missing), same (as asked alone), cut (one is the beginning of the other), drawn
 (another text than alone, its code and record right: a recipe whose sums depend on the rows of a step may do that
 beside other sessions), misread (asked alone, nothing beside it, and yet without its own code or record: the model's).
-Refused, other and wrong fail the check; the rest are counted.
+Refused, other and wrong fail the check; the rest are counted. With --same_texts cut and drawn fail it too, and in e an
+answer that the same request does not get again: for a server that promises a request's text whatever runs beside it and
+whatever was kept of it. PP5 does at its defaults (docs/USAGE.md, --prefill_prompt_chunks); on a tensor-parallel split
+a text may follow the steps its prompt was read in and the draft (--prefix_reuse, --tp_head_mma). Each answer that
+differs is shown with the characters from there on, beside and alone, and with what the server's statistics tell of its
+prompt: the steps that read it, here and alone, by kind, and how many other prompts were being read meanwhile. With none
+its chunks held no other user's rows; with some they may have.
 The abort storm and the block-boundary tails follow HalfVulpes/Deepinfer-SM80's serving tests."""
 import argparse
 import base64
@@ -52,6 +59,8 @@ TAIL_SIZES = (1, 2, 3, 5, 7, 127, 128, 129)
 IMAGE_COUNTS = (16, 17)
 IMAGE_SIDE = 224
 REQUEST_SECONDS = 900
+SHOWN_CHARACTERS = 40  # of a text from where it differs
+SAME_TEXT_PARTS = 'usadlce'  # those that ask a request more than once
 KINDS = ('same', 'cut', 'drawn', 'misread', 'refused', 'other', 'wrong')  # of an answer; from misread on named in a row
 USERS = 16
 STORM = 32
@@ -68,6 +77,7 @@ END_STEP, END_REST = 64, 50  # a prompt of so many tokens over whole large steps
 END_BEFORE, END_WHOLE = 420, 128  # it leaves in the large steps before them; the last rows whose state is whole
 FILLERS = 12  # short requests at once: more than the slots, so none holds a long prompt any more
 WATCH_SECONDS = 0.05
+RECORD_TRIES = 40  # for the statistics to hold a request that was just answered
 ENDED_SECONDS = 10
 # a digit's lit bars on a display of seven: top, upper left, upper right, middle, lower left, lower right, bottom
 DIGITS = ('1110111', '0010010', '1011101', '1011011', '0111010', '1101011', '1101111', '1010010', '1111111', '1111011')
@@ -138,9 +148,19 @@ def kind_of(answer, alone, own, marks, requests):
     return 'cut' if text.startswith(reference) or reference.startswith(text) else 'drawn'
 
 
+def difference(answer, alone):
+    """Where the text leaves the one alone: the character's place and both texts from there on."""
+    text, reference = answer['text'], alone.get('text') or ''
+    shorter = min(len(text), len(reference))
+    at = next((i for i in range(shorter) if text[i] != reference[i]), shorter)
+    return {'character': at, 'beside': text[at:at + SHOWN_CHARACTERS], 'alone': reference[at:at + SHOWN_CHARACTERS]}
+
+
 class Check:
-    def __init__(self, port, raw=None):
+    def __init__(self, port, raw=None, same_texts=False):
         self.port, self.failed, self.raw, self.storm, self.clients = port, 0, raw, None, {}
+        self.same_texts = same_texts
+        self.reads = {}  # of each client, a request each: when its prompt was being read, from and to
         self.rows_of = []  # of each answer with nothing beside it: its prompt, cached tokens, prompt rows run
 
     def row(self, kind, passed, **values):
@@ -161,13 +181,15 @@ class Check:
         """The answer's text and counts; {'error': ...} for anything else. drop_after: seconds until the client goes, or
         a function of the client's address that returns when it is to go; drop_at: the text of a streamed answer it goes
         at."""
-        connection = None
+        connection, sent = None, time.perf_counter()
         try:
             connection, client = self.connected()
+            self.reads[client] = sent, float('inf')
             connection.request('POST', '/v1/chat/completions', json.dumps(request),
                                {'Content-Type': 'application/json'})
             if drop_after is not None:
                 drop_after(client) if callable(drop_after) else time.sleep(drop_after)
+                self.reads[client] = sent, time.perf_counter()
                 return {'dropped': True, 'client': client}
             reply = connection.getresponse()
             if drop_at is not None:
@@ -178,6 +200,7 @@ class Check:
                     if texts == drop_at:
                         break
                 reply.close()
+                self.reads[client] = sent, time.perf_counter()
                 return {'dropped': True, 'client': client}
             raw = reply.read()
             if reply.status != 200:
@@ -186,12 +209,39 @@ class Check:
             return {'text': answer['choices'][0]['message'].get('content') or '',
                     'finish': answer['choices'][0]['finish_reason'], 'prompt': answer['usage']['prompt_tokens'],
                     'made': answer['usage']['completion_tokens'],
-                    'cached': (answer['usage'].get('prompt_tokens_details') or {}).get('cached_tokens')}
+                    'cached': (answer['usage'].get('prompt_tokens_details') or {}).get('cached_tokens'),
+                    'client': client, 'steps': self.prompt_steps(client, sent)}
         except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
             return {'error': repr(error)[:200]}
         finally:
             if connection is not None:
                 connection.close()
+
+    def prompt_steps(self, client, sent):
+        """The steps that read the prompt of a request that has ended, by kind; None: the server keeps no statistics."""
+        for _ in range(RECORD_TRIES):
+            connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=REQUEST_SECONDS)
+            try:
+                connection.request('GET', '/v1/anemone/stats')
+                found = json.loads(connection.getresponse().read())
+                for record in found['finished'] + found['requests']:
+                    if record['identity']['client'] == client and record['output']['finish_reason']:
+                        began = sent + (record['timeline']['queue_wait_ms'] or 0) / 1000
+                        self.reads[client] = began, began + (record['prompt']['prefill_elapsed_ms'] or 0) / 1000
+                        return {kind: count for kind, count in record['prompt']['steps_by_kind'].items() if count}
+            except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+                break
+            finally:
+                connection.close()
+            time.sleep(WATCH_SECONDS)
+        self.reads[client] = sent, time.perf_counter()
+        return None
+
+    def prompts_beside(self, client):
+        """How many other prompts were being read while this one was."""
+        began, ended = self.reads[client]
+        others = [span for other, span in list(self.reads.items()) if other != client]
+        return sum(start < ended and end > began for start, end in others)
 
     def rows_read(self):
         """The prompt rows the server's steps have run, once none runs; None: it serves no /metrics."""
@@ -256,8 +306,13 @@ class Check:
             if self.raw:
                 print(json.dumps({'check': kind, 'request': own, 'kind': name, 'marks': marks[own], 'beside': answer,
                                   'alone': alone[own]}, ensure_ascii=False), file=self.raw, flush=True)
-        self.row(kind, not counts['refused'] + counts['other'] + counts['wrong'], asked=len(answers), **counts,
-                 failed=[(own, name) for own, name in zip(owns, kinds) if name in KINDS[3:]])
+        failing = ('refused', 'other', 'wrong') + (('cut', 'drawn') if self.same_texts else ())
+        differs = [{'request': own, **difference(answer, alone[own]), 'steps': answer['steps'],
+                    'steps_alone': alone[own].get('steps'), 'prompts_beside': self.prompts_beside(answer['client'])}
+                   for answer, own, name in zip(answers, owns, kinds) if name in ('cut', 'drawn')]
+        self.row(kind, not sum(counts[name] for name in failing), asked=len(answers), **counts,
+                 failed=[(own, name) for own, name in zip(owns, kinds) if name in KINDS[3:] or name in failing],
+                 **({'differences': differs} if differs else {}))
 
     def users(self):
         log = own_records('shared', 170, random.Random(17))
@@ -546,8 +601,9 @@ class Check:
                                lambda a: a['text'])}
         for name, (request, is_right) in cases.items():
             answer, again = self.asked(request), self.asked(request)
-            self.row(f'edge: {name}', 'error' not in answer and is_right(answer), **answer,
-                     again_equal=answer.get('text') == again.get('text'))
+            is_same = answer.get('text') == again.get('text')
+            self.row(f'edge: {name}', 'error' not in answer and is_right(answer) and (is_same or not self.same_texts),
+                     **answer, again_equal=is_same)
 
     def images(self):
         shown = random.Random(5).sample(range(10, 100), max(IMAGE_COUNTS))
@@ -583,8 +639,11 @@ def main():
     options.add_argument('--parts', default='usadev')
     options.add_argument('--records', type=int, default=19000)
     options.add_argument('--raw', type=argparse.FileType('w'))
+    options.add_argument('--same_texts', action='store_true')
     given = options.parse_args()
-    check = Check(given.port, given.raw)
+    if given.same_texts and not set(given.parts) & set(SAME_TEXT_PARTS):
+        options.error(f'--same_texts: none of the parts {SAME_TEXT_PARTS} is asked for')
+    check = Check(given.port, given.raw, given.same_texts)
     parts = {'u': check.users, 's': check.tails, 'a': check.abort_storm,
              'l': check.late, 'c': check.cached, 'd': check.dropped_again, 'e': check.edges, 'i': check.images,
              'v': lambda: check.verbatim(given.records)}

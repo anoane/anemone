@@ -488,6 +488,9 @@ result_status step_pool_grow(struct step_driver *driver, uint32_t session_slot,
 	const struct execution_program *const program = driver->programs[0];
 	if (session_slot >= program->limits.session_capacity)
 		return STATUS_INVALID_ARGUMENT;
+	/* a card that hangs may never answer a hold, and a refused one would wait for its queued work */
+	if (driver->failure != OK)
+		return driver->failure;
 	if (token_count <= pool->held_tokens[session_slot])
 		return OK;
 	const uint32_t reach = pool_reach(driver, token_count);

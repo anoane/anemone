@@ -63,7 +63,7 @@ enum phase {
 struct connection {
 	int descriptor; /* -1: the place is free */
 	uint32_t phase; /* enum phase */
-	double read_deadline; /* reading: of the whole request; draining: of the linger */
+	double read_deadline; /* reading: of the head, then of the body; draining: of the linger */
 	double write_deadline; /* of the output's next progress, while is_writing */
 	double keep_alive_deadline; /* a stream's next event comment, if no piece goes before */
 	bool is_writing; /* output waits to be sent */
@@ -174,7 +174,9 @@ struct http_server {
 	uint32_t reasoning_end_token;
 	const char *storage_replica_info;
 	size_t storage_replica_info_bytes;
-	int listener;
+	int listener; /* -1 once the run's end began */
+	double accept_seconds; /* no connection is taken before it (ACCEPT_PAUSE_SECONDS) */
+	double failed_linger_seconds;
 	uint32_t stats_user_count;
 	struct server_keys_record keys; /* owned only by the HTTP poller */
 	char *key_path;
@@ -346,9 +348,11 @@ void server_waiting_joined(struct http_server *server, uint32_t index);
 /* The next per-user FIFO head in round-robin order; pending snapshot heads block their user alone.
  * A completed successful snapshot prerequisite resumes its already-started turn before ordinary heads.
  * Poll-thread records must have valid bounds and bound identities. Returns waiting_count if none is eligible,
- * leaving user_out untouched; NULL arguments return MOST_WAITING. First users: dispatch and deterministic tests. */
+ * leaving user_out untouched; NULL arguments return MOST_WAITING. passed_index: the request that this round passes
+ * over, as it waits for the elastic pool's room; NO_CONNECTION for none. First users: dispatch and deterministic
+ * tests. */
 uint32_t server_next_waiting(const struct http_server *server,
-			     uint32_t *user_out);
+			     uint32_t passed_index, uint32_t *user_out);
 /* server_sessions.c's (its top): the store opened at run and closed at its end; before a request takes a slot, a
  * save or a load it starts first (true: the request waits for it); a session command's final event taken (true:
  * it was one); the saves of an idle spell, and the deadline that ends it; every session saved at the end. Before the

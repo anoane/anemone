@@ -49,7 +49,8 @@
 
 #define TEST_BATCH_ROWS 4u
 #define TEST_BATCH_MOST_ROWS 64u /* a thin step's: LINEAR_MAXIMUM_ROWS */
-#define TEST_BATCH_MOST_SLOTS 8u
+#define TEST_BATCH_MOST_SLOTS 32u /* STEP_BATCH_MOST_SLOTS */
+#define TEST_BATCH_LOGGED_STEPS 8192u /* test_batch_step_slots */
 #define TEST_BATCH_STATE_POSITIONS 32768u
 #define TEST_BATCH_WINDOW \
 	4u /* state bytes a draw of the function model reads */
@@ -100,10 +101,19 @@ void test_batch_set_function_end(uint32_t position);
 void test_batch_set_ring(uint32_t positions, uint32_t window);
 void test_batch_set_interleaved(uint32_t depth);
 void test_batch_set_fault_position(uint32_t position);
+/* Likewise a row that draws at that position leaves token 0 with a logit that is no number, as the sampler does for a
+ * row of no number, and its card goes on. */
+void test_batch_set_numberless_position(uint32_t position);
 uint64_t test_batch_rows_seen(void);
 uint64_t test_batch_front_rows_seen(void);
 void test_batch_set_step_delay(uint64_t nanoseconds);
 uint64_t test_batch_step_count(void);
+/* The sessions with a row in the model's step number step since the open (below test_batch_step_count and
+ * TEST_BATCH_LOGGED_STEPS), a bit a slot. */
+uint32_t test_batch_step_slots(uint64_t step);
+/* A digest of every row of the model's steps since the open, in order: equal for two runs that read the same rows in
+ * the same steps. */
+uint64_t test_batch_rows_digest(void);
 /* Arm after open, before submission. The first launch waits at most five seconds; false releases it. Waiting
  * for entry is also bounded, and close always releases the latch before joining the worker. */
 void test_batch_hold_first_step(bool hold);

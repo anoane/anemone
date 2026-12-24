@@ -55,6 +55,9 @@ struct step_driver {
 		programs; /* the first's card areas and hand-offs are every one's */
 	const struct execution_program **
 		image_programs; /* parallel table; only steps with IMAGE rows select it */
+	const struct execution_program **
+		beside_programs; /* [form][program], form 1 the image programs': a step's while takes_beside; a NULL
+				    entry: none, the step's own; the table NULL: none at all */
 	const struct execution_program **flight_programs,
 		**flight_image_programs; /* [bank][program], copied startup pointer tables */
 	uint32_t flight_bank_count;
@@ -68,6 +71,8 @@ struct step_driver {
 	unsigned char *staging;
 	uint32_t *run_graphs; /* [program][segment]: graph handle + 1, or eager */
 	uint32_t graph_full_cards; /* step_graphs_prepare's cards whose graphs filled (BUSY): later segments eager */
+	uint32_t spare_program; /* step_spare_rows' program + 1; 0: none */
+	uint32_t left_out_program; /* that one where a card did not hold its graphs: no step takes it; 0: none */
 	uint32_t *companion_segments; /* NULL: ordinary PP; first program's immutable segment-to-peer map */
 	uint64_t companion_identity; /* TP arithmetic recipe; absent from ordinary PP snapshot identity */
 	struct step_launchers *
@@ -128,6 +133,7 @@ struct step_driver {
 	bool round_domain_attached;
 	bool batch_eager_started; /* cold depth-one declaration; never starts queued workers */
 	bool sessions_changed, graphs_attempted, has_finished;
+	bool takes_beside; /* step_beside_programs_take: the next steps take beside_programs' entries */
 	/* those that ride on the next step submitted (step_checkpoint_ride) */
 	struct step_checkpoint riding[STEP_CHECKPOINTS_RIDING];
 	uint32_t riding_count;

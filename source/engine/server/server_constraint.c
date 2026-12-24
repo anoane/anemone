@@ -9,9 +9,10 @@
 #include "engine/runtime/constraint/json_constraint.h"
 #include "server_internal.h"
 
-#define CONSTRAINT_UNSUPPORTED                                       \
-	"an answer held to a format or to its tools needs a server " \
-	"without --batch_rows and head program banks"
+#define CONSTRAINT_UNSUPPORTED                                               \
+	"an answer held to a format or to its tools needs a server on thin " \
+	"steps: --concurrency=single, no --batch_rows and no "               \
+	"--original_head_offload=1"
 #define CONSTRAINT_NO_REASONING_END                                            \
 	"an answer held to a format or to its tools needs, beside reasoning, " \
 	"a model whose reasoning ends with one token"

@@ -44,6 +44,11 @@
  *   its kernel by handle, so a renamed module is compared through that table. --case runs one case. Without --dump
  *   each case prepares its serve's list, images and banks and prints nothing but the verdict. No CUDA context, no model
  *   extent and no kernel run.
+ * - Without --dump the first program of each kind of a case is prepared twice more, in memory whose segment table, then
+ *   whose hand-off table counts as full (full_table): both must be refused with nothing made, in a release build too.
+ * - On a TP split every program made, text and image, must give each group's cards the same exchanges in the same order
+ *   (support/exchange_sequence.h): a card that is one exchange out of step waits for its peers until the deadline.
+ *   Each card's attention must read what its own layer wrote (support/ds41f_attention_flow.h).
  * - Not dumped: the tower as plan_create places it from a pack (registered here), the image encoder's per-image
  *   launches (ds41f_vision_prepare), the step graphs' grouping, the driver's attachments (BATCH verifiers, TP groups
  *   and launchers, flight programs and image programs), a TP stage's description (its input; its plan is dumped),
@@ -64,12 +69,15 @@
 #include "engine/runtime/placement/placement.h"
 #include "engine/library/block_scaled_linear/relaxed_linear_records.h"
 #include "engine/library/exl3/exl3_tc_records.h"
+#include "support/exchange_sequence.h"
 #include "support/host_memory_backend.h"
 #include "support/memory_storage.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
 #include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "models/deepseek_v41_flash/plan/ds41f_plan.h"
+#include "models/deepseek_v41_flash/builder/ds41f_builder.h"
 #include "models/deepseek_v41_flash/head_offload/ds41f_head.h"
+#include "models/deepseek_v41_flash/support/ds41f_attention_flow.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_stage.h"
@@ -923,6 +931,70 @@ struct prepared {
 	uint32_t count;
 };
 
+/* A table of the next program's memory that counts as full from the start, so that the walk's first record of it finds
+ * no room; TABLES_AS_THEY_ARE outside full_tables_refused. */
+enum { TABLES_AS_THEY_ARE, FULL_SEGMENTS, FULL_HAND_OFFS, FULL_TABLES_END };
+static uint32_t full_table;
+
+/* The library's calloc for this program, and where full_table comes in: a prepare takes a program's memory from it. */
+void *calloc(size_t count, size_t bytes)
+{
+	size_t total = 0;
+	unsigned char *const block =
+		__builtin_mul_overflow(count, bytes, &total) ? NULL :
+							       malloc(total);
+	if (block == NULL)
+		return NULL;
+	/* the compiler makes a calloc of a malloc and a memset it sees together */
+	__asm__ volatile("" : : "r"(block) : "memory");
+	memset(block, 0, total);
+	if (full_table != TABLES_AS_THEY_ARE &&
+	    total >= sizeof(struct ds41f_made_program)) {
+		struct ds41f_made_program *const made = (void *)block;
+		if (full_table == FULL_SEGMENTS)
+			made->program.segment_count = DS41F_MOST_SEGMENTS;
+		else
+			made->program.hand_off_count = DS41F_MOST_HAND_OFFS;
+		full_table = TABLES_AS_THEY_ARE;
+	}
+	return block;
+}
+
+/* A program that prepares, prepared again with each table full: refused, for a record of it would be lost. */
+static void full_tables_refused(const struct serve_program_target *target,
+				const struct serve_program *own,
+				const struct execution_program *program)
+{
+	for (uint32_t table = FULL_SEGMENTS; table < FULL_TABLES_END; table++) {
+		if (table == FULL_HAND_OFFS && program->hand_off_count == 0)
+			continue;
+		struct execution_program *again = NULL;
+		struct step_companion_program companions = { 0 };
+		full_table = table;
+		const result_status status =
+			serve_program_prepare(target, own, &again, &companions);
+		if (full_table != TABLES_AS_THEY_ARE)
+			failed("a program's memory comes from calloc",
+			       STATUS_INVALID_ARGUMENT);
+		full_table = TABLES_AS_THEY_ARE;
+		if (status != STATUS_INVALID_ARGUMENT || again != NULL)
+			failed(table == FULL_SEGMENTS ?
+				       "refuse a program that lost a segment" :
+				       "refuse a program that lost a hand-off",
+			       status);
+	}
+}
+
+/* Whether the case's last program is its first of that kind */
+static bool is_first_of_kind(const struct prepared *made)
+{
+	const uint32_t last = made->count - 1u;
+	for (uint32_t index = 0; index < last; index++)
+		if (made->programs[index]->kind == made->programs[last]->kind)
+			return false;
+	return true;
+}
+
 /* One text program as the serve's start prepares it (serve_program_prepare); a must program that is refused fails
  * the case */
 static void program_add(struct prepared *made,
@@ -945,6 +1017,8 @@ static void program_add(struct prepared *made,
 	made->count += status == STATUS_OK ? 1u : 0u;
 	if (status != STATUS_OK && must)
 		failed("a program every serve of its split prepares", status);
+	if (status == STATUS_OK && !is_dumped && is_first_of_kind(made))
+		full_tables_refused(target, own, *program);
 }
 
 /* Whether the serve's list holds a program of kind and rows */
@@ -1106,6 +1180,86 @@ static void suh_launches_check(const struct execution_program *program)
 				    named[layer] == (places[layer] != 0);
 		if (!all_known)
 			failed("a card's TC MoE launches name its own suh of each FITQ layer",
+			       STATUS_INVALID_ARGUMENT);
+	}
+}
+
+/* Every program's exchanges are the same on the cards of each tensor-parallel group of the split, in the same order: a
+ * group is a stage's cards from its rank 0 on, and a card alone exchanges with none */
+static void exchanges_check(const struct prepared *made)
+{
+	const struct ds41f_tp2_model *const split_model =
+		(const void *)tensor_model;
+	const uint32_t card_total = split_model->canonical->card_count;
+	uint32_t compared = 0, most = 0;
+	for (uint32_t first = 0; first < card_total; first++) {
+		const struct ds41f_tp2_stage_plan *const stage =
+			split_model->stages[first];
+		const uint32_t ranks = stage->description.rank_count;
+		uint32_t group[DS41F_TP4_RANKS];
+		if (stage->description.rank != 0 || ranks < DS41F_TP2_RANKS)
+			continue;
+		for (uint32_t rank = 0; rank < ranks && rank < DS41F_TP4_RANKS;
+		     rank++)
+			group[rank] = first + rank;
+		for (uint32_t index = 0; index < made->count + made->count;
+		     index++) {
+			const struct execution_program *const program =
+				index < made->count ?
+					made->programs[index] :
+					made->images[index - made->count];
+			char title[DUMP_NAME_BYTES];
+			uint32_t exchanges = 0;
+			if (program == NULL)
+				continue;
+			(void)snprintf(title, sizeof(title),
+				       "program %" PRIu32 " (kind %u, %" PRIu32
+				       " rows)",
+				       index, (unsigned int)program->kind,
+				       program->row_count);
+			if (exchange_sequence_failures(program, group, ranks,
+						       title, &exchanges) != 0)
+				failed("the cards of a group run the same exchanges in the same order",
+				       STATUS_INVALID_ARGUMENT);
+			compared++;
+			most = exchanges > most ? exchanges : most;
+		}
+	}
+	if (compared == 0 || most == 0)
+		failed("a tensor-parallel split's programs exchange",
+		       STATUS_INVALID_ARGUMENT);
+}
+
+/* Every program's attention reads on every card of the split what its own layer wrote */
+static void flow_check(const struct prepared *made)
+{
+	const struct ds41f_tp2_model *const split_model =
+		(const void *)tensor_model;
+	const struct ds41f_plan *views[DS41F_TP2_PROGRAM_CARDS] = { NULL };
+	const struct ds41f_tp2_stage_plan *stages[DS41F_TP2_PROGRAM_CARDS] = {
+		NULL
+	};
+	struct ds41f_attention_flow_totals totals = { 0 };
+	for (uint32_t card = 0; card < split_model->canonical->card_count;
+	     card++) {
+		views[card] = split_model->views[card];
+		stages[card] = split_model->stages[card];
+	}
+	for (uint32_t index = 0; index < made->count + made->count; index++) {
+		const struct execution_program *const program =
+			index < made->count ? made->programs[index] :
+					      made->images[index - made->count];
+		char title[DUMP_NAME_BYTES];
+		if (program == NULL)
+			continue;
+		(void)snprintf(title, sizeof(title),
+			       "program %" PRIu32 " (kind %u, %" PRIu32
+			       " rows)",
+			       index, (unsigned int)program->kind,
+			       program->row_count);
+		if (ds41f_attention_flow_failures(program, views, stages, title,
+						  &totals) != 0)
+			failed("a card's attention reads what its own layer wrote",
 			       STATUS_INVALID_ARGUMENT);
 	}
 }
@@ -1396,6 +1550,10 @@ static bool case_run(const struct dump_case *own_case)
 	if (status == STATUS_OK && !tensor &&
 	    ds41f_original_head_offload == DS41F_HEAD_MODE_BANKED)
 		banks_dump(&made, &target, images);
+	if (status == STATUS_OK && tensor) {
+		exchanges_check(&made);
+		flow_check(&made);
+	}
 	kernels_dump(stand_in_cards);
 	for (uint32_t index = 0; index < made.count; index++) {
 		if (model != NULL) {

@@ -54,6 +54,8 @@ _Static_assert(MODEL_PROMPT_MOST_IMAGES == IMAGE_MAX_IMAGES,
 #define DRAIN_BYTES 4096u
 #define CHUNK_SPARE_BYTES 64u /* a chunked body's framing read past a full buffer, a piece at a time */
 #define LISTEN_BACKLOG 64
+#define ACCEPT_PAUSE_SECONDS \
+	0.1 /* until another connection is tried where none could be taken */
 #define MILLISECONDS_PER_SECOND 1000.0
 #define NANOSECONDS_PER_SECOND 1e9
 #define IDENTIFIER_CAPACITY 48u
@@ -562,6 +564,22 @@ static uint32_t image_job_start(struct http_server *server, uint32_t index,
 	return 0;
 }
 
+/* The image job of a connection that no longer waits for it: a worker leaves it behind the image it is at. */
+static void image_job_left(struct http_server *server, uint32_t index)
+{
+	for (uint32_t slot = 0; slot < IMAGE_JOBS; slot++) {
+		struct image_job *const job = server->image_jobs[slot];
+		if (job && job->connection_index == index && job->started) {
+			job->connection_index = NO_CONNECTION;
+			atomic_store_explicit(&job->is_cancelled, true,
+					      memory_order_relaxed);
+		} else if (job && job->connection_index == index) {
+			server->image_jobs[slot] = NULL;
+			image_job_destroy(job);
+		}
+	}
+}
+
 static void connection_close(struct http_server *server, uint32_t index)
 {
     struct connection *const connection = &server->connections[index];
@@ -569,17 +587,7 @@ static void connection_close(struct http_server *server, uint32_t index)
 	    server->pool_held = NO_CONNECTION;
     }
     if (connection->phase == PHASE_IMAGES)
-	    for (uint32_t slot = 0; slot < IMAGE_JOBS; slot++) {
-		    struct image_job *job = server->image_jobs[slot];
-		    if (job && job->connection_index == index && job->started) {
-			    job->connection_index = NO_CONNECTION;
-			    atomic_store_explicit(&job->is_cancelled, true,
-						  memory_order_relaxed);
-		    } else if (job && job->connection_index == index) {
-			    server->image_jobs[slot] = NULL;
-			    image_job_destroy(job);
-		    }
-	    }
+	    image_job_left(server, index);
     if (server->metrics.enabled)
 	    server_metrics_http_done(server, connection, monotonic_seconds());
     server_stats_disconnected(server, connection, monotonic_seconds());
@@ -787,16 +795,19 @@ static uint32_t waiting_head(const struct http_server *server,
             const struct connection *const connection = &server->connections[server->waiting[place]];
             if (strcmp(connection->live.user, server->live.users[user].user) == 0) {
                 const uint32_t slot = connection->waiting_snapshot_slot;
-                const bool is_granted = slot >= WAITING_SNAPSHOT_READY && slot < NO_WAITING_SNAPSHOT;
-                if (is_passed(passed, server->waiting[place])) {
-                    if (is_granted)
-                        break; /* none of the user's later requests overtakes its granted turn */
-                    continue; /* it waits for the pool's room this round */
-                }
-                if (is_granted) {
-			if (server->active[slot - WAITING_SNAPSHOT_READY]
-					    .token_ids == NULL &&
-			    !server->slot_read_leased[slot -
+		/* a granted slot that another request took while this one waited for room is no grant */
+		const bool is_granted =
+			slot >= WAITING_SNAPSHOT_READY &&
+			slot < NO_WAITING_SNAPSHOT &&
+			server->active[slot - WAITING_SNAPSHOT_READY]
+					.token_ids == NULL;
+		if (is_passed(passed, server->waiting[place])) {
+			if (is_granted)
+				break; /* none of the user's later requests overtakes its granted turn */
+			continue; /* it waits for the pool's room this round */
+		}
+		if (is_granted) {
+			if (!server->slot_read_leased[slot -
 						      WAITING_SNAPSHOT_READY]) {
 				*user_out = user;
 				/* Finish the granted turn before another head consumes its prefix. */
@@ -863,11 +874,15 @@ void server_waiting_joined(struct http_server *server, uint32_t index)
 }
 
 uint32_t server_next_waiting(const struct http_server *server,
-			     uint32_t *user_out)
+			     uint32_t passed_index, uint32_t *user_out)
 {
+	const struct passed_requests passed = {
+		.count = passed_index != NO_CONNECTION ? 1u : 0u,
+		.indices = { passed_index }
+	};
 	return server == NULL || user_out == NULL ?
 		       SERVER_MOST_WAITING :
-		       waiting_head(server, user_out, NULL);
+		       waiting_head(server, user_out, &passed);
 }
 
 #if CHECKING_HOOKS_ENABLED
@@ -1684,14 +1699,15 @@ static bool head_answered(struct http_server *server,
 		refusal.status = allowed ? 0 : HTTP_FORBIDDEN;
 	}
     explicit_bzero(connection->input.bytes + head->key_begin, head->key_end - head->key_begin);
-    if (refusal.status == 0 && head->route == CHAT_ROUTE_HEALTH &&
-	server->engine_failed) {
-	    refusal = (struct chat_refusal){ HTTP_UNAVAILABLE,
+    const bool is_chat = head->route == CHAT_ROUTE_COMPLETIONS ||
+			 head->route == CHAT_ROUTE_RESPONSES ||
+			 head->route == CHAT_ROUTE_MESSAGES;
+    if (refusal.status == 0 && server->engine_failed &&
+	(is_chat || head->route == CHAT_ROUTE_HEALTH)) {
+	    refusal = (struct chat_refusal){ is_chat ? HTTP_SERVER_ERROR :
+						       HTTP_UNAVAILABLE,
 					     CHAT_ENGINE_FAILED, NULL, 0, 0 };
-    } else if (refusal.status == 0 &&
-	       (head->route == CHAT_ROUTE_COMPLETIONS ||
-		head->route == CHAT_ROUTE_RESPONSES ||
-		head->route == CHAT_ROUTE_MESSAGES) &&
+    } else if (refusal.status == 0 && is_chat &&
 	       waiting_is_full(server, connection->live.user, NULL)) {
 	    server->metrics.admission_rejections +=
 		    server->metrics.enabled ? 1u : 0u;
@@ -1701,9 +1717,7 @@ static bool head_answered(struct http_server *server,
     if (refusal.status != 0) {
         return refusal_sent(server, connection, &refusal, NULL, now);
     }
-    if (head->route == CHAT_ROUTE_COMPLETIONS ||
-	head->route == CHAT_ROUTE_RESPONSES ||
-	head->route == CHAT_ROUTE_MESSAGES) {
+    if (is_chat) {
 	    const bool is_early = !server_body_whole(
 		    head, connection->input.count - head->head_byte_count);
 	    byte_buffer_write(output, CONTINUE_RESPONSE,
@@ -1798,6 +1812,9 @@ static bool request_bytes_read(struct http_server *server,
 	    connection->is_head_read = server_head_read_options(
 		    input->bytes, input->count, server->metrics.enabled,
 		    server->anthropic_messages, head);
+	    connection->read_deadline = connection->is_head_read ?
+						now + SERVER_READ_SECONDS :
+						connection->read_deadline;
 	    is_open = !connection->is_head_read ||
 		      head_answered(server, connection, now);
 	    /* the body bytes that came with the head */
@@ -1824,7 +1841,12 @@ static bool request_bytes_read(struct http_server *server,
     }
     if (is_open && connection->phase == PHASE_READING && connection->is_head_read &&
 	server_body_whole(head, input->count - head->head_byte_count)) {
-        is_open = chat_answered(server, connection, index, now);
+	    const double began = monotonic_seconds();
+	    is_open = chat_answered(server, connection, index, now);
+	    const double elapsed = monotonic_seconds() - began;
+	    server->live.request_prepare_seconds += elapsed;
+	    if (elapsed > server->live.request_prepare_longest_seconds)
+		    server->live.request_prepare_longest_seconds = elapsed;
     }
     return is_open;
 }
@@ -1865,10 +1887,9 @@ history_taken(struct http_server *server, uint32_t session_slot,
 	struct slot_history *const history =
 		&server->slot_histories[session_slot];
 	const uint32_t holds =
-		event->event_kind == GENERATION_EVENT_FAILED ||
-				event->session_token_count >
-					active->prompt_token_count +
-						active->generated_token_count ?
+		event->session_token_count >
+				active->prompt_token_count +
+					active->generated_token_count ?
 			0u :
 			event->session_token_count;
 	history->token_count = holds;
@@ -2031,7 +2052,7 @@ MUST_CHECK static result_status events_taken(struct http_server *server,
 			event.status == STATUS_UNSUPPORTED &&
 			active->constraint != NULL;
 		/* a command can fail alone (no token that fits its format, no host memory for a paused session's
-		 * pages): the server goes on */
+		 * pages, no card memory for its next rows, an image refused): the server goes on */
 		server->engine_failed =
 			server->engine_failed ||
 			(event.event_kind == GENERATION_EVENT_FAILED &&
@@ -2146,7 +2167,11 @@ MUST_CHECK static result_status connections_accepted(struct http_server *server,
             const bool is_passing = errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ||
                                     errno == ECONNABORTED || errno == EPROTO || errno == EMFILE || errno == ENFILE ||
                                     errno == ENOBUFS || errno == ENOMEM || errno == EPERM;
-            if (!is_passing) {
+	    /* no descriptor or memory for it: it stays in the queue, and the poll would find it there at once */
+	    if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS ||
+		errno == ENOMEM)
+		    server->accept_seconds = now + ACCEPT_PAUSE_SECONDS;
+	    if (!is_passing) {
 		    LOG_ERROR("server: the listening socket failed: errno %d",
 			      errno);
 	    }
@@ -2159,7 +2184,7 @@ MUST_CHECK static result_status connections_accepted(struct http_server *server,
 	server->connections[index] = (struct connection){
 		.descriptor = descriptor,
 		.phase = PHASE_READING,
-		.read_deadline = now + SERVER_READ_SECONDS,
+		.read_deadline = now + SERVER_HEAD_SECONDS,
 		.finished_index = LIVE_STATS_FINISHED_CAPACITY,
 		.live = { .slot = UINT32_MAX, .arrival_seconds = now }
 	};
@@ -2381,6 +2406,9 @@ result_status server_open(const struct server_options *options,
     server->session_directory = options->session_directory;
     server->session_directory_bytes = options->session_directory_bytes;
     server->metrics.enabled = options->metrics;
+    server->failed_linger_seconds = options->failed_linger_seconds > 0.0 ?
+					    options->failed_linger_seconds :
+					    SERVER_LINGER_SECONDS;
     server->live_stats_interval_ms = options->live_stats_interval_ms;
     server->live_stats_json = options->live_stats_json;
     server->live_stats_table = options->live_stats_table;
@@ -2462,15 +2490,21 @@ result_status server_storage_info(struct http_server *server, const char *text,
 	return STATUS_OK;
 }
 
+static void listener_close(struct http_server *server)
+{
+	if (server->listener >= 0 && close(server->listener) != 0) {
+		LOG_DEBUG_ENTRY(
+			"server: the listening socket did not close cleanly");
+	}
+	server->listener = -1;
+}
+
 void server_close(struct http_server *server)
 {
     if (server == NULL) {
         return;
     }
-    if (server->listener >= 0 && close(server->listener) != 0) {
-	    LOG_DEBUG_ENTRY(
-		    "server: the listening socket did not close cleanly");
-    }
+    listener_close(server);
     explicit_bzero(&server->keys, sizeof(server->keys));
     free(server->metrics.text);
     free(server->key_path);
@@ -2497,13 +2531,128 @@ static bool any_ends_first(const struct http_server *server)
 	return slot < server->description.session_slot_count;
 }
 
+/* Each open connection's poll behind the server's own; nearest_io moves to its earliest deadline. Returns their end. */
+static uint32_t connections_watched(struct http_server *server,
+				    double *nearest_io)
+{
+	uint32_t poll_count = POLLS_BEFORE_CONNECTIONS;
+	double nearest = *nearest_io;
+	for (uint32_t index = 0; index < server->connection_limit; index++) {
+		const struct connection *const connection =
+			&server->connections[index];
+		const bool is_reading = connection->phase == PHASE_READING ||
+					connection->phase == PHASE_DRAINING;
+		if (connection->descriptor < 0) {
+			continue;
+		}
+		nearest = is_reading && connection->read_deadline < nearest ?
+				  connection->read_deadline :
+				  nearest;
+		nearest = connection->is_writing &&
+					  connection->write_deadline < nearest ?
+				  connection->write_deadline :
+				  nearest;
+		nearest = connection->phase == PHASE_GENERATING &&
+					  connection->request.is_streamed &&
+					  connection->keep_alive_deadline <
+						  nearest ?
+				  connection->keep_alive_deadline :
+				  nearest;
+		server->polled[poll_count - POLLS_BEFORE_CONNECTIONS] = index;
+		server->polls[poll_count++] = (struct pollfd){
+			connection->descriptor,
+			(short)((connection->phase == PHASE_SENDING ?
+					 0 :
+					 POLLIN | POLLRDHUP) |
+				(connection->is_writing ? POLLOUT : 0)),
+			0
+		};
+	}
+	*nearest_io = nearest;
+	return poll_count;
+}
+
+/* Whether a connection's request has begun to come, read or still in its socket. */
+static bool is_begun(const struct connection *connection)
+{
+	char first = 0;
+	return connection->descriptor >= 0 &&
+	       (connection->input.count != 0 ||
+		recv(connection->descriptor, &first, sizeof(first),
+		     MSG_PEEK | MSG_DONTWAIT) > 0);
+}
+
+/* What each open connection is told as the server stops: a stream that is not whole ends in an error's event (its head
+ * says no length, so a bare close would look like the whole answer), who has no answer yet gets a 503. What the sockets
+ * take of it, and of the answers on their way, goes out within SERVER_LINGER_SECONDS. */
+static void stop_told(struct http_server *server)
+{
+	static const struct chat_refusal stopping = { HTTP_UNAVAILABLE,
+						      CHAT_SERVER_STOPPING,
+						      NULL, 0, 0 };
+	double now = monotonic_seconds();
+	const double deadline = now + SERVER_LINGER_SECONDS;
+	for (uint32_t index = 0; index < server->connection_limit; index++) {
+		struct connection *const connection =
+			&server->connections[index];
+		const bool is_stream = connection->phase == PHASE_GENERATING &&
+				       connection->request.is_streamed;
+		const bool is_asked = connection->phase == PHASE_GENERATING ||
+				      connection->phase == PHASE_WAITING ||
+				      connection->phase == PHASE_IMAGES ||
+				      (connection->phase == PHASE_READING &&
+				       is_begun(connection));
+		bool is_open = is_asked || connection->phase == PHASE_SENDING ||
+			       connection->phase == PHASE_DRAINING;
+		if (connection->phase == PHASE_IMAGES)
+			image_job_left(server, index);
+		if (is_stream) {
+			connection->answer.is_server_stopping = true;
+			chat_answer_fail(&connection->answer);
+			is_open = response_sent(server, connection, now);
+		} else if (is_asked) {
+			is_open = refusal_sent(server, connection, &stopping,
+					       NULL, now);
+		}
+		if (connection->descriptor >= 0 && !is_open)
+			connection_close(server, index);
+	}
+	for (uint32_t own = 0; own < POLLS_BEFORE_CONNECTIONS; own++)
+		server->polls[own] = (struct pollfd){ .fd = -1 };
+	while (now < deadline) {
+		double nearest = deadline;
+		const uint32_t poll_count =
+			connections_watched(server, &nearest);
+		if (poll_count == POLLS_BEFORE_CONNECTIONS ||
+		    (poll(server->polls, poll_count,
+			  (int)ceil((deadline - now) *
+				    MILLISECONDS_PER_SECOND)) < 0 &&
+		     errno != EINTR))
+			break;
+		now = monotonic_seconds();
+		for (uint32_t place = POLLS_BEFORE_CONNECTIONS;
+		     place < poll_count; place++)
+			connection_polled(
+				server,
+				server->polled[place - POLLS_BEFORE_CONNECTIONS],
+				&server->polls[place], now);
+	}
+}
+
 /* Each disconnected command retains its prompt until final TAKEN. A timeout
  * quarantines host prompts; it never claims card or driver retirement. */
 static void server_stopped(struct http_server *server, int event_descriptor)
 {
-	const double deadline = monotonic_seconds() + SERVER_WRITE_SECONDS;
 	ASSERT(server_tables_present(server));
 	server->is_stopping = true;
+	/* the end may take minutes (sessions saved, a card that hangs): who comes now is refused, not left to wait; who
+	 * came before is told with the others */
+	if (connections_accepted(server, monotonic_seconds()) != OK)
+		LOG_ERROR(
+			"server: requests that came before the stop get no answer");
+	listener_close(server);
+	stop_told(server);
+	const double deadline = monotonic_seconds() + SERVER_WRITE_SECONDS;
 	for (uint32_t index = 0; index < server->connection_limit; index++) {
 		if (server->connections[index].descriptor >= 0) {
 			connection_close(server, index);
@@ -2552,6 +2701,45 @@ static void server_stopped(struct http_server *server, int event_descriptor)
 				(struct slot_history){ 0 };
 		}
 	}
+}
+
+/* An engine failure is final (front_end_seam.h), and what restarts the process waits for its end: true once the run is
+ * over. Its open answers end first, for SERVER_WRITE_SECONDS at most; then /health says 503 and chats are refused for
+ * failed_linger_seconds more. A chat still being read, or whose images are prepared, is refused at the first call.
+ * deadline: INFINITY before it. */
+static bool failure_is_over(struct http_server *server, double now,
+			    double *deadline)
+{
+	static const struct chat_refusal failed = { HTTP_SERVER_ERROR,
+						    CHAT_ENGINE_FAILED, NULL, 0,
+						    0 };
+	const bool is_new = isinf(*deadline);
+	bool is_open = server->waiting_count != 0 ||
+		       server_commands_are_active(server);
+	if (is_new) {
+		*deadline = now + SERVER_WRITE_SECONDS;
+		(void)fprintf(
+			stderr,
+			"server: the engine failed: the open answers end, then the server, with a failure\n");
+	}
+	for (uint32_t index = 0; index < server->connection_limit; index++) {
+		struct connection *const connection =
+			&server->connections[index];
+		const bool is_prepared = connection->phase == PHASE_IMAGES;
+		if (is_new && is_prepared)
+			image_job_left(server, index);
+		if (is_new &&
+		    (is_prepared || (connection->phase == PHASE_READING &&
+				     connection->is_head_read)) &&
+		    !refusal_sent(server, connection, &failed, NULL, now))
+			connection_close(server, index);
+		is_open = is_open || (connection->phase != PHASE_FREE &&
+				      connection->phase != PHASE_READING &&
+				      connection->phase != PHASE_DRAINING);
+	}
+	if (!is_open && *deadline > now + server->failed_linger_seconds)
+		*deadline = now + server->failed_linger_seconds;
+	return now >= *deadline;
 }
 
 result_status server_tables(struct http_server *server)
@@ -2739,47 +2927,38 @@ result_status server_run(struct http_server *server,
     status = status == OK ? server_sessions_open(server) : status;
     server->idle_since = monotonic_seconds();
     server_stats_open(server, server->idle_since);
+    double failure_deadline = INFINITY;
     while (status == OK) {
         double now = monotonic_seconds(), nearest = INFINITY;
+	if (server->engine_failed &&
+	    failure_is_over(server, now, &failure_deadline))
+		break;
 	server_stats_sample(server, now);
-	nearest = server->live_sample_seconds;
+	nearest = server->live_sample_seconds < failure_deadline ?
+			  server->live_sample_seconds :
+			  failure_deadline;
 	image_jobs_finish(server, now, &nearest);
-	uint32_t poll_count = POLLS_BEFORE_CONNECTIONS;
-        for (uint32_t index = 0; index < server->connection_limit; index++) {
-            const struct connection *const connection = &server->connections[index];
-            const bool is_reading = connection->phase == PHASE_READING || connection->phase == PHASE_DRAINING;
-            if (connection->descriptor < 0) {
-                continue;
-            }
-            nearest = is_reading && connection->read_deadline < nearest ? connection->read_deadline : nearest;
-            nearest = connection->is_writing && connection->write_deadline < nearest ? connection->write_deadline
-                                                                                     : nearest;
-            nearest = connection->phase == PHASE_GENERATING && connection->request.is_streamed &&
-                      connection->keep_alive_deadline < nearest ? connection->keep_alive_deadline : nearest;
-	    server->polled[poll_count - POLLS_BEFORE_CONNECTIONS] = index;
-	    server->polls[poll_count++] = (struct pollfd){
-		    connection->descriptor,
-		    (short)((connection->phase == PHASE_SENDING ?
-				     0 :
-				     POLLIN | POLLRDHUP) |
-			    (connection->is_writing ? POLLOUT : 0)),
-		    0
-	    };
-	}
+	const uint32_t poll_count = connections_watched(server, &nearest);
 	server->polls[STOP_POLL] =
 		(struct pollfd){ stop_descriptor, POLLIN, 0 };
 	server->polls[EVENT_POLL] =
 		(struct pollfd){ event_descriptor, POLLIN, 0 };
-	server->polls[LISTEN_POLL] =
-		(struct pollfd){ poll_count - POLLS_BEFORE_CONNECTIONS <
-						 server->connection_limit ?
-					 server->listener :
-					 -1,
-				 POLLIN, 0 };
+	server->polls[LISTEN_POLL] = (struct pollfd){
+		poll_count - POLLS_BEFORE_CONNECTIONS <
+					server->connection_limit &&
+				now >= server->accept_seconds ?
+			server->listener :
+			-1,
+		POLLIN, 0
+	};
 	server->polls[FOLDER_POLL] = (struct pollfd){
 		server_sessions_descriptor(server), POLLIN, 0
 	};
 	server_sessions_idle(server, now, &nearest);
+	nearest = now < server->accept_seconds &&
+				  server->accept_seconds < nearest ?
+			  server->accept_seconds :
+			  nearest;
 	nearest = server->live_stats_interval_ms != 0 && server->live_next_seconds < nearest
                   ? server->live_next_seconds : nearest;
         const int timeout = isinf(nearest) ? -1 : nearest <= now ? 0
@@ -2859,6 +3038,11 @@ result_status server_run(struct http_server *server,
     image_jobs_finish(server, monotonic_seconds(), NULL);
     server_stats_close(server);
     server_sessions_kept_at_end(server, event_descriptor);
+    /* also a failure that a stop met, or one of the end's own commands: what restarts the process must see it */
+    const result_status failed = engine_failure(engine);
+    status = failed != OK	   ? failed :
+	     server->engine_failed ? STATUS_DEVICE_ERROR :
+				     status;
     server_sessions_close(server);
     free(server->prompt);
     free(server->encoded);

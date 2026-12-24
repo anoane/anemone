@@ -517,21 +517,23 @@ static uint32_t markers_counted(const struct text *text)
 	return markers;
 }
 
-/* Whether Messages takes a whole answer's calls: names of [A-Za-z0-9_-], at most 64 bytes, no namespace, and
- * arguments that are a JSON object with no NaN, no Infinity and no key twice. */
-static bool messages_take(const struct text *calls)
+/* The number of a whole answer's calls that Messages gives out: those with a name and with arguments that are a JSON
+ * object with no NaN, no Infinity and no key twice. are_names_taken_out: every call's name is one of [A-Za-z0-9_-], at
+ * most 64 bytes, and has no namespace, so the reference reading takes it too. */
+static uint32_t taken_by_messages(const struct text *calls,
+				  bool *are_names_taken_out)
 {
 	static const char name_key[] = "\"name\":\"",
 			  arguments_key[] = "\"arguments\":";
 	static char scratch_bytes[SCRATCH_CAPACITY];
-	bool takes = calls->count == 0 ||
-		     strstr(calls->bytes, "\"namespace\"") == NULL;
+	uint32_t taken = 0;
+	*are_names_taken_out = calls->count == 0 ||
+			       strstr(calls->bytes, "\"namespace\"") == NULL;
 	for (const char *at = calls->count != 0 ? calls->bytes : NULL;
-	     takes && at != NULL;) {
+	     at != NULL;) {
 		at = strstr(at, name_key);
-		if (at == NULL) {
+		if (at == NULL)
 			break;
-		}
 		at += strlen(name_key);
 		const size_t length = strspn(at, MESSAGES_NAME_BYTES);
 		const char *const arguments = strstr(at, arguments_key);
@@ -540,21 +542,24 @@ static bool messages_take(const struct text *calls)
 		struct json_scratch scratch = { .bytes = scratch_bytes,
 						.capacity =
 							sizeof(scratch_bytes) };
-		if (arguments != NULL) {
+		if (arguments != NULL)
 			(void)string_unescaped(
 				arguments + strlen(arguments_key),
 				calls->bytes + calls->count, &value);
-		}
-		takes = at[length] == '"' && length != 0 &&
-			length <= MESSAGES_NAME_MOST && value.bytes != NULL &&
+		*are_names_taken_out = *are_names_taken_out &&
+				       at[length] == '"' && length != 0 &&
+				       length <= MESSAGES_NAME_MOST;
+		const bool is_taken =
+			at[0] != '"' && value.bytes != NULL &&
 			json_read_document(value.bytes, value.count,
 					   &document) == JSON_DOCUMENT_VALID &&
 			document.text[document.begin] == '{' &&
 			!json_has_unquoted(document, "NI") &&
 			!json_has_repeated_key(&scratch, document);
+		taken += is_taken ? 1u : 0u;
 		free(value.bytes);
 	}
-	return takes;
+	return taken;
 }
 
 /* Every feeding of a case, every API: one answer each time; with expectations, the model's. */
@@ -611,14 +616,19 @@ static void case_checked(const struct calls_case *calls_case, bool every_split)
 			if (!has_first) {
 				continue;
 			}
-			const bool is_taken = api != API_MESSAGES ||
-					      messages_take(&whole.calls);
-			expect(!is_taken ||
-				       first.call_count == whole.call_count,
-			       "every API gives the same calls");
-			expect(api != API_MESSAGES ||
-				       first.is_failed != is_taken,
-			       "Messages takes the calls it can, and fails on the others");
+			bool are_names_taken = true;
+			const uint32_t taken =
+				api != API_MESSAGES ?
+					whole.call_count :
+					taken_by_messages(&whole.calls,
+							  &are_names_taken);
+			const bool fails =
+				calls_case->is_reference &&
+				(taken != whole.call_count || !are_names_taken);
+			expect(fails || first.call_count == taken,
+			       "every API gives the same calls, Messages those it can take");
+			expect(api != API_MESSAGES || first.is_failed == fails,
+			       "Messages fails on the others with the reference reading alone");
 			if (api == API_CHAT && streamed != 0) {
 				expect(texts_equal(&first.content,
 						   &whole.content) &&
@@ -1153,6 +1163,134 @@ static void regressions_checked(void)
 	(void)printf(
 		"chat_tool_calls_test: %u regression cases, %llu feedings\n",
 		cases, (unsigned long long)runs);
+}
+
+/* ---- calls that Messages gives out as text -------------------------------------------------------------------- */
+
+#define TOOL_USE_SHOWN "[tool_use]"
+#define ODD_CALL                                            \
+	"<" DSML " invoke name=\"read\">\n<" DSML           \
+	" parameter name=\"p\" string=\"false\">NaN</" DSML \
+	" parameter>\n</" DSML " invoke>"
+#define ODD_CALL_TEXT "read {\"p\": NaN}"
+#define RIGHT_CALL                                       \
+	"<" DSML " invoke name=\"job\">\n<" DSML         \
+	" parameter name=\"p\" string=\"true\">v</" DSML \
+	" parameter>\n</" DSML " invoke>"
+#define CALLS_BEGIN "<" DSML " calls>\n"
+#define CALLS_END "\n</" DSML " calls>"
+
+/* A Messages answer's content in its order, whole or streamed: the text blocks' text, a tool_use block as
+ * TOOL_USE_SHOWN. */
+static void messages_content_read(const struct text *output,
+				  struct text *content)
+{
+	static const char *const text_keys[] = {
+		"{\"type\":\"text\",\"text\":",
+		"{\"type\":\"text_delta\",\"text\":"
+	};
+	static const char tool_use[] = "{\"type\":\"tool_use\"";
+	const char *const end = output->bytes + output->count;
+	text_set(content, "", 0);
+	for (const char *at = output->bytes; at < end; at++) {
+		const size_t left = (size_t)(end - at);
+		if (left > strlen(tool_use) &&
+		    memcmp(at, tool_use, strlen(tool_use)) == 0) {
+			text_appended(content, TOOL_USE_SHOWN,
+				      strlen(TOOL_USE_SHOWN));
+		}
+		for (size_t key = 0;
+		     key < sizeof(text_keys) / sizeof(text_keys[0]); key++) {
+			const size_t length = strlen(text_keys[key]);
+			if (left > length &&
+			    memcmp(at, text_keys[key], length) == 0) {
+				at = string_unescaped(at + length, end,
+						      content);
+				break;
+			}
+		}
+	}
+}
+
+/* A call whose arguments Messages does not take is text, once: alone, beside a right one, before one the reference
+ * refuses and before bytes that are no call, whatever pieces the block comes in. */
+static void odd_calls_checked(void)
+{
+	static const struct {
+		const char *name, *before, *block, *content;
+	} cases[] = {
+		{ "an odd call alone", "\n\n", CALLS_BEGIN ODD_CALL CALLS_END,
+		  ODD_CALL_TEXT },
+		{ "an odd call behind text", "Done.\n\n",
+		  CALLS_BEGIN ODD_CALL CALLS_END, "Done.\n" ODD_CALL_TEXT },
+		{ "two odd calls", "\n\n",
+		  CALLS_BEGIN ODD_CALL "\n" ODD_CALL CALLS_END,
+		  ODD_CALL_TEXT "\n" ODD_CALL_TEXT },
+		{ "an odd call, a right one", "\n\n",
+		  CALLS_BEGIN ODD_CALL "\n" RIGHT_CALL CALLS_END,
+		  ODD_CALL_TEXT TOOL_USE_SHOWN },
+		{ "a right call, an odd one", "\n\n",
+		  CALLS_BEGIN RIGHT_CALL "\n" ODD_CALL CALLS_END,
+		  TOOL_USE_SHOWN ODD_CALL_TEXT },
+		{ "an odd call, a malformed one that is read", "\n\n",
+		  CALLS_BEGIN ODD_CALL "\n<|dsml|invoke name='job'>\n</" DSML
+				       " invoke>" CALLS_END,
+		  ODD_CALL_TEXT TOOL_USE_SHOWN },
+		{ "an odd call, text that is no call", "\n\n",
+		  CALLS_BEGIN ODD_CALL "junk" CALLS_END, ODD_CALL_TEXT "junk" },
+		{ "an odd call, an invoke with no name", "\n\n",
+		  CALLS_BEGIN ODD_CALL "\n<" DSML " invoke>\n</" DSML
+				       " invoke>" CALLS_END,
+		  ODD_CALL_TEXT },
+		{ "an odd call with no closing", "\n\n", CALLS_BEGIN ODD_CALL,
+		  ODD_CALL_TEXT }
+	};
+	struct calls_case calls_case = { 0 };
+	struct observed observed = { 0 };
+	struct text content = { 0 };
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		case_made(&calls_case, cases[index].name, cases[index].before,
+			  cases[index].block, false, false);
+		case_checked(&calls_case, true);
+		context = cases[index].name;
+		const size_t length = calls_case.stream.count;
+		for (uint32_t streamed = 0; streamed <= 1; streamed++) {
+			/* split at every byte, then in pieces of one to LARGEST_PIECE bytes */
+			for (size_t size = 1; size <= length + LARGEST_PIECE;
+			     size++) {
+				const bool is_split = size <= length;
+				if (!answered(&calls_case, API_MESSAGES,
+					      streamed != 0,
+					      is_split ? FEED_SPLIT :
+							 FEED_FIXED,
+					      is_split ? size : size - length,
+					      size % FEEDINGS_DEFERRED == 0,
+					      &observed)) {
+					expect(false, "the request is read");
+					continue;
+				}
+				messages_content_read(&observed.output,
+						      &content);
+				const bool same =
+					strcmp(content.bytes,
+					       cases[index].content) == 0;
+				expect(same && !observed.is_failed,
+				       "Messages gives each call and text once, in order");
+				if (!same) {
+					(void)printf(
+						"  streamed %u size %zu [%s]\n",
+						streamed, size, content.bytes);
+				}
+				expect(observed.repairs[DS41F_CALLS_REPAIR_BLOCK_AS_TEXT] ==
+					       0,
+				       "a call read as text is no block given out as text");
+				observed_free(&observed);
+			}
+		}
+		case_free(&calls_case);
+	}
+	free(content.bytes);
 }
 
 /* ---- the corpus ---------------------------------------------------------------------------------------------- */
@@ -1767,6 +1905,7 @@ int main(int argc, char **argv)
 			cases, (unsigned long long)runs, failures);
 	} else {
 		regressions_checked();
+		odd_calls_checked();
 		decisions_checked();
 		reproductions_checked();
 		closing_tails_checked();

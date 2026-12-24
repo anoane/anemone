@@ -104,5 +104,8 @@ MUST_CHECK result_status ds41f_tp2_program_layer_pair(
 	struct ds41f_tp2_layer_plan *tensor, struct step_companion_pair *pairs,
 	uint32_t *pair_count, uint32_t layer, uint32_t source, uint32_t group,
 	bool front);
+MUST_CHECK result_status ds41f_tp4_graph_ranges_merge(
+	struct ds41f_made_program *made, struct step_companion_pair *pairs,
+	uint32_t *pair_count, uint32_t graph_parts);
 
 #endif

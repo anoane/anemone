@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Image programs share the base driver's state and staging, with immutable per-step selection. */
+/* The variants of the programs (image rows', and the second forms beside decoders) share the base driver's state and
+ * staging, with immutable per-step selection. */
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,10 @@
 #include "step_runs.h"
 #include "step_images.h"
 #include "step_validation.h"
+
+#define PROGRAM_FORMS \
+	2u /* of beside_programs: a text step's, an image step's */
+#define THEN(call) (status != STATUS_OK ? status : (call))
 
 static bool program_views_match(const struct execution_program *image,
 				const struct execution_program *text)
@@ -53,52 +58,139 @@ static bool program_segments_match(const struct execution_program *image,
 	return match;
 }
 
+/* Whether variant may stand in for text, a base program: only its launches differ (step_images.h). */
+MUST_CHECK static result_status
+variant_checked(const struct step_driver *driver,
+		const struct execution_program *variant,
+		const struct execution_program *text)
+{
+	bool unsupported = false;
+	if (step_program_problem(variant, driver->programs[0], driver->cards,
+				 driver->engram, &unsupported) == NULL &&
+	    variant->row_count == text->row_count &&
+	    variant->kind == text->kind &&
+	    variant->cone_rows == text->cone_rows &&
+	    program_views_match(variant, text) &&
+	    (driver->companion_segments == NULL ||
+	     program_segments_match(variant, text)))
+		return STATUS_OK;
+	LOG_ERROR(
+		"step program variants: one differs from its base program in more than its launches");
+	return unsupported ? STATUS_UNSUPPORTED : STATUS_INVALID_ARGUMENT;
+}
+
+/* A step driver before its first step, pipeline and flight bank: variants may be attached. */
+static bool takes_variants(const struct step_driver *driver,
+			   uint32_t program_count)
+{
+	return driver != NULL && program_count != 0 &&
+	       program_count == driver->program_count &&
+	       driver->sequence == 0 && driver->pipeline == NULL &&
+	       driver->flight_bank_count == 0;
+}
+
+MUST_CHECK static const struct execution_program **
+variant_table(uint32_t entries)
+{
+	return FAULT_POINT(step_driver_memory) ?
+		       NULL :
+		       (const struct execution_program **)calloc(
+			       entries,
+			       sizeof(const struct execution_program *));
+}
+
 result_status
 step_image_programs_attach(struct step_driver *driver,
 			   const struct execution_program *const *programs,
 			   uint32_t program_count)
 {
-	if (driver == NULL || programs == NULL || program_count == 0 ||
-	    program_count != driver->program_count ||
-	    driver->image_programs != NULL || driver->sequence != 0 ||
-	    driver->pipeline != NULL || driver->flight_bank_count != 0) {
+	if (!takes_variants(driver, program_count) || programs == NULL ||
+	    driver->image_programs != NULL || driver->beside_programs != NULL)
 		return STATUS_INVALID_ARGUMENT;
-	}
-	if (driver->failure != STATUS_OK) {
-		return driver->failure;
-	}
-	bool unsupported = false;
-	for (uint32_t index = 0; index < program_count; index++) {
-		const struct execution_program *const image = programs[index];
-		const struct execution_program *const text =
-			driver->programs[index];
-		const char *const problem = step_program_problem(
-			image, driver->programs[0], driver->cards,
-			driver->engram, &unsupported);
-		if (problem != NULL || image->row_count != text->row_count ||
-		    image->kind != text->kind ||
-		    image->cone_rows != text->cone_rows ||
-		    !program_views_match(image, text) ||
-		    (driver->companion_segments != NULL &&
-		     !program_segments_match(image, text))) {
-			LOG_ERROR(
-				"image step programs: incompatible base and image program metadata");
-			return unsupported ? STATUS_UNSUPPORTED :
-					     STATUS_INVALID_ARGUMENT;
-		}
-	}
+	result_status status = driver->failure;
+	for (uint32_t index = 0; index < program_count; index++)
+		status = THEN(variant_checked(driver, programs[index],
+					      driver->programs[index]));
+	if (status != STATUS_OK)
+		return status;
 	const struct execution_program **const prepared =
-		FAULT_POINT(step_driver_memory) ?
-			NULL :
-			(const struct execution_program **)calloc(
-				program_count, sizeof(*prepared));
-	if (prepared == NULL) {
+		variant_table(program_count);
+	if (prepared == NULL)
 		return STATUS_OUT_OF_MEMORY;
-	}
 	memcpy((void *)prepared, (const void *)programs,
 	       (size_t)program_count * sizeof(*prepared));
 	driver->image_programs = prepared;
 	return STATUS_OK;
+}
+
+result_status step_beside_programs_attach(
+	struct step_driver *driver,
+	const struct execution_program *const *programs,
+	const struct execution_program *const *image_programs,
+	uint32_t program_count)
+{
+	if (!takes_variants(driver, program_count) || programs == NULL ||
+	    driver->beside_programs != NULL ||
+	    (image_programs != NULL && driver->image_programs == NULL))
+		return STATUS_INVALID_ARGUMENT;
+	if (driver->companion_segments != NULL)
+		return STATUS_UNSUPPORTED;
+	const struct execution_program *const *const forms[PROGRAM_FORMS] = {
+		programs, image_programs
+	};
+	result_status status = driver->failure;
+	for (uint32_t form = 0; form < PROGRAM_FORMS; form++)
+		for (uint32_t index = 0;
+		     forms[form] != NULL && index < program_count; index++)
+			status = forms[form][index] == NULL ?
+					 status :
+					 THEN(variant_checked(
+						 driver, forms[form][index],
+						 driver->programs[index]));
+	if (status != STATUS_OK)
+		return status;
+	const struct execution_program **const prepared =
+		variant_table(PROGRAM_FORMS * program_count);
+	if (prepared == NULL)
+		return STATUS_OUT_OF_MEMORY;
+	for (uint32_t form = 0; form < PROGRAM_FORMS; form++)
+		if (forms[form] != NULL)
+			memcpy((void *)(prepared +
+					(size_t)form * program_count),
+			       (const void *)forms[form],
+			       (size_t)program_count * sizeof(*prepared));
+	driver->beside_programs = prepared;
+	return STATUS_OK;
+}
+
+void step_beside_programs_take(struct step_driver *driver, bool takes)
+{
+	driver->takes_beside = takes;
+}
+
+/* The program a step of base runs: base itself, its image variant where a row is an image's (NULL: it has none), or
+ * with takes_beside the second form of either, where there is one. */
+static const struct execution_program *
+variant_of(const struct step_driver *driver,
+	   const struct execution_program *base, bool has_images)
+{
+	uint32_t index = 0;
+	while (index < driver->program_count && driver->programs[index] != base)
+		index++;
+	if (index == driver->program_count)
+		return NULL;
+	const struct execution_program *const own =
+		!has_images		       ? base :
+		driver->image_programs != NULL ? driver->image_programs[index] :
+						 NULL;
+	const struct execution_program *const beside =
+		driver->beside_programs != NULL && driver->takes_beside ?
+			driver->beside_programs[(has_images ?
+							 driver->program_count :
+							 0u) +
+						index] :
+			NULL;
+	return beside != NULL ? beside : own;
 }
 
 const struct execution_program *
@@ -189,19 +281,12 @@ step_program_for_rows(const struct step_driver *driver,
 		has_images = has_images ||
 			     (rows[row].flags & STEP_ROW_IMAGE) != 0;
 	}
-	if (!has_images || base == NULL) {
-		return base;
-	}
-	/* Graph storage belongs solely to base programs. Image variants use their checked eager launch list. */
-	*run_graphs_out = NULL;
-	for (uint32_t index = 0;
-	     driver->image_programs != NULL && index < driver->program_count;
-	     index++) {
-		if (driver->programs[index] == base) {
-			return driver->image_programs[index];
-		}
-	}
-	return NULL;
+	const struct execution_program *const taken =
+		base != NULL ? variant_of(driver, base, has_images) : NULL;
+	/* Graph storage belongs solely to base programs. A variant uses its checked eager launch list. */
+	if (base != NULL && taken != base)
+		*run_graphs_out = NULL;
+	return taken;
 }
 
 result_status step_batch_verifiers_attach(struct step_driver *driver,

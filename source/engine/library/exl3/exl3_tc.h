@@ -17,11 +17,12 @@ MUST_CHECK result_status exl3_tc_prepare(
 	struct kernel_launch launches_out[EXL3_TC_LAUNCHES]);
 
 /* Which entries a call launches: its matrices' codebook (enum exl3_codebook), its TC products' B operand (enum
- * exl3_tc_form; the prefill takes FP16, and I8X2 on FITQ's lane stream with a gate/up operand a row) and its down
- * matrices' bits_x2 (0: the record's; another TC width: a split call, a layer's w2 at another width than its w1 and w3,
- * on a TP rank's slice or the full intermediate, without rotation: the _d<width> operands, activation and prefill down
- * rows, the down products and the combine at that width). The records leave them out, their bytes 4823caa8's, so that
- * mul1's entries keep their instructions; the functions without _entries are mul1's with FP16. */
+ * exl3_tc_form; the prefill takes FP16, and I8X2 on FITQ's lane stream with a gate/up operand a row or on mul1 without
+ * a rotation) and its down matrices' bits_x2 (0: the record's; another TC width: a split call, a layer's w2 at another
+ * width than its w1 and w3, on a TP rank's slice or the full intermediate, without rotation: the _d<width> operands,
+ * activation and prefill down rows, the down products and the combine at that width). The records leave them out, their
+ * bytes 4823caa8's, so that mul1's entries keep their instructions; the functions without _entries are mul1's with
+ * FP16. */
 struct exl3_tc_entries {
 	uint32_t codebook;
 	uint32_t form;

@@ -14,8 +14,8 @@
  * front) each original layer's halves by the ordered wide kernels and each split layer's prefill call by the _dk3 down
  * rows. Without split_overlap, on the owner rings and on the copy-engine rings, a wide program whose router refuses
  * its table (an entry moved off the alignment) is refused: the ring sums behind the router keep its refusal.
- * Every wide and full program made here holds the data flow of its attention (flow_wrong): what a launch reads was
- * written behind what it is made from, so in the same layer; a full program without its last launch of qr does not. */
+ * Every thin, wide and full program made here holds the data flow of its attention (support/ds41f_attention_flow.h):
+ * what a launch reads was written behind what it is made from, so in the same layer. */
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,28 +25,21 @@
 #include <string.h>
 
 #include "models/deepseek_v41_flash/moe/ds41f_exl3_tc_geometry.h"
-#include "models/deepseek_v41_flash/attention/ds41f_attention_core_records.h"
-#include "models/deepseek_v41_flash/attention/ds41f_attention_state_records.h"
 #include "models/deepseek_v41_flash/builder/ds41f_builder.h"
-#include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection_records.h"
-#include "models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h"
-#include "engine/backend/copy_records.h"
-#include "engine/library/bf16_linear/dense_linear_records.h"
-#include "engine/library/bf16_linear/trunk_mma_records.h"
 #include "engine/library/block_scaled_linear/expert_relaxed.h"
-#include "engine/library/block_scaled_linear/relaxed_linear_records.h"
-#include "engine/library/tensor_parallel/tp_join_records.h"
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/runtime/step/step.h"
 #include "support/step_model_numbers.h"
 #include "engine/program/program_attach.h"
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/options/ds41f_options.h"
+#include "models/deepseek_v41_flash/support/ds41f_attention_flow.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 
 #define SPLIT_CARDS DS41F_TP4_RANKS
 #define SPLIT_CARD_BYTES 4096u
+#define SPLIT_TITLE_BYTES 128u
 #define SPLIT_REPORTED_BYTES (1ull << 40u)
 #define SPLIT_SESSIONS 8u
 #define SPLIT_THIN_ROWS 6u
@@ -101,6 +94,8 @@ static bool router_first_whole; /* --tp_router_first_whole=1 for the next progra
 static bool rows_trimmed; /* --prefill_dead_halves=2 for the next programs_prepare */
 static bool queries_piece; /* --tp_queries_piece=1 for the next programs_prepare */
 static bool index_span; /* --tp_index_span=1 for the next programs_prepare */
+static uint32_t
+	span_rows; /* a span's scan launch in the last programs_prepare's stages (0: they differ) */
 static uint32_t context_tokens =
 	DS41F_CONTEXT_WITHOUT_CANDIDATES; /* of the next programs_prepare */
 static bool balance_weighted; /* --tp_gather_balance=3 for the next programs_prepare */
@@ -185,220 +180,34 @@ static uint32_t named_launches(const struct execution_program *program,
 	return count;
 }
 
-/* The data flow of a program's attention on one card. A TP card's launches are one segment, so the program does not
- * say where a layer ends. A site's first launch here writes its hidden rows; every row of the arrays below keeps
- * which launch wrote the hidden row it descends from, through the array it is made from, and a launch that reads the
- * row must find the hidden row of now. A row that a layer reads and does not write descends from the layer before's and
- * counts as wrong. Not held: a stage's compact rows (a rank's own heads and core output between wq_b, the joins and
- * wo_a), the exchanges' inboxes and the experts. A gather's rows of the compressor's products (--tp_pool_gather) are
- * taken as the peers' copies bring them: each card computes its own and copies them out. */
-#define FLOW_ARRAYS 13u
-#define FLOW_GRID_0 UINT32_MAX /* flow_access.rows_at: the launch's grid[0] */
-#define FLOW_GRID_1 (UINT32_MAX - 1u) /* and its grid[1] */
-#define FLOW_PACKED_IN_A_ROW 2u /* BF16 rows in a float32 one */
-#define FLOW_CONTROL_PARTS 2u /* the control's writes of qr: those of a program's first half */
-#define FLOW_AT(record, field) ((uint32_t)offsetof(struct record, field))
+static struct ds41f_attention_flow_totals flow; /* of every program made here */
 
-static const struct flow_array {
-	enum ds41f_array array, made_from; /* itself: the hidden rows */
-} flow_arrays[FLOW_ARRAYS] = {
-	{ DS41F_ARRAY_HIDDEN, DS41F_ARRAY_HIDDEN },
-	{ DS41F_ARRAY_QUERY_RANK, DS41F_ARRAY_HIDDEN },
-	{ DS41F_ARRAY_WINDOW_INPUT, DS41F_ARRAY_HIDDEN },
-	{ DS41F_ARRAY_QUERY_NORMED, DS41F_ARRAY_QUERY_RANK },
-	{ DS41F_ARRAY_HEADS, DS41F_ARRAY_QUERY_NORMED },
-	{ DS41F_ARRAY_QUERIES, DS41F_ARRAY_QUERY_NORMED },
-	{ DS41F_ARRAY_ATTENTION_OUTPUT, DS41F_ARRAY_QUERIES },
-	{ DS41F_ARRAY_INDEX_HEADS, DS41F_ARRAY_QUERY_NORMED },
-	{ DS41F_ARRAY_INDEX_QUERIES, DS41F_ARRAY_INDEX_HEADS },
-	{ DS41F_ARRAY_INDEX_WEIGHTS, DS41F_ARRAY_HIDDEN },
-	{ DS41F_ARRAY_COMPRESSOR_KV, DS41F_ARRAY_HIDDEN },
-	{ DS41F_ARRAY_LATENT, DS41F_ARRAY_COMPRESSOR_KV },
-	{ DS41F_ARRAY_KEY_INPUT, DS41F_ARRAY_LATENT },
-};
-
-/* The arrays' bytes a row, of their own table (ds41f_tensors.h) */
-#define FLOW_ROW_BYTES(array, row_bytes, fixed_bytes, holder, rows) [DS41F_ARRAY_##array] = (uint64_t)(row_bytes),
-static const uint64_t flow_row_bytes[DS41F_ARRAY_COUNT] = { DS41F_ARRAYS(FLOW_ROW_BYTES) };
-#undef FLOW_ROW_BYTES
-
-/* The offsets of the kernels' records (functions whose names start with function) that name rows of those arrays; a
- * product's two ends name one of them or an array not held. */
-#define FLOW_COUNTED(record, field) FLOW_AT(record, field), FLOW_AT(record, row_count)
-static const struct flow_access {
-	const char *function;
-	uint32_t offset_at; /* the byte of the offset in the record */
-	uint32_t rows_at; /* the byte of the row count, or FLOW_GRID_* */
-	bool is_write;
-} flow_accesses[] = {
-	{ DS41F_KERNEL_HYPER_MIX_FINISH, FLOW_AT(ds41f_hyper_finish_arguments, hidden_offset), FLOW_GRID_1, true },
-	{ DS41F_KERNEL_ATTENTION_PREPARE, FLOW_AT(ds41f_attention_prepare_arguments, query_rank_offset), FLOW_GRID_0,
-	  false },
-	{ DS41F_KERNEL_ATTENTION_PREPARE, FLOW_AT(ds41f_attention_prepare_arguments, window_input_offset), FLOW_GRID_0,
-	  false },
-	{ DS41F_KERNEL_ATTENTION_PREPARE, FLOW_AT(ds41f_attention_prepare_arguments, query_normed_offset), FLOW_GRID_0,
-	  true },
-	{ DS41F_KERNEL_ATTENTION_WINDOW, FLOW_AT(ds41f_attention_prepare_arguments, window_input_offset), FLOW_GRID_0,
-	  false },
-	{ DS41F_KERNEL_ATTENTION_QUERIES, FLOW_AT(ds41f_attention_queries_arguments, heads_offset), FLOW_GRID_1,
-	  false },
-	{ DS41F_KERNEL_ATTENTION_QUERIES, FLOW_AT(ds41f_attention_queries_arguments, index_heads_offset), FLOW_GRID_1,
-	  false },
-	{ DS41F_KERNEL_ATTENTION_QUERIES, FLOW_AT(ds41f_attention_queries_arguments, queries_offset), FLOW_GRID_1,
-	  true },
-	{ DS41F_KERNEL_ATTENTION_QUERIES, FLOW_AT(ds41f_attention_queries_arguments, index_queries_offset), FLOW_GRID_1,
-	  true },
-	{ DS41F_KERNEL_ATTENTION_COMPRESSOR, FLOW_AT(ds41f_attention_compressor_arguments, kv_offset), FLOW_GRID_0,
-	  false },
-	{ DS41F_KERNEL_ATTENTION_COMPRESSOR, FLOW_AT(ds41f_attention_compressor_arguments, latent_offset), FLOW_GRID_0,
-	  true },
-	{ DS41F_KERNEL_ATTENTION_KEY, FLOW_AT(ds41f_attention_key_arguments, key_input_offset), FLOW_GRID_0, false },
-	{ DS41F_KERNEL_INDEX_SCAN, FLOW_COUNTED(ds41f_index_scan_arguments_record, queries_offset), false },
-	{ DS41F_KERNEL_INDEX_SCAN, FLOW_COUNTED(ds41f_index_scan_arguments_record, weights_offset), false },
-	{ DS41F_KERNEL_ATTENTION_CORE, FLOW_AT(ds41f_attention_core_arguments_record, queries_offset), FLOW_GRID_0,
-	  false },
-	{ DS41F_KERNEL_ATTENTION_CORE, FLOW_AT(ds41f_attention_core_arguments_record, output_offset), FLOW_GRID_0,
-	  true },
-	{ KERNEL_DENSE_LINEAR_STEM, FLOW_COUNTED(dense_linear_arguments, rows_offset), false },
-	{ KERNEL_DENSE_LINEAR_STEM, FLOW_COUNTED(dense_linear_arguments, output_offset), true },
-	{ TRUNK_MMA_WIDE_KERNEL, FLOW_COUNTED(trunk_relaxed_bfloat16_arguments, values_offset), false },
-	{ TRUNK_MMA_WIDE_KERNEL, FLOW_COUNTED(trunk_relaxed_bfloat16_arguments, output_offset), true },
-	{ KERNEL_ORDERED_WIDE_BFLOAT16_SMALL, FLOW_COUNTED(trunk_relaxed_bfloat16_arguments, values_offset), false },
-	{ KERNEL_ORDERED_WIDE_BFLOAT16_SMALL, FLOW_COUNTED(trunk_relaxed_bfloat16_arguments, output_offset), true },
-	{ KERNEL_RELAXED_REDUCE, FLOW_COUNTED(trunk_relaxed_reduce_arguments, output_offset[0]), true },
-	{ KERNEL_RELAXED_REDUCE, FLOW_COUNTED(trunk_relaxed_reduce_arguments, output_offset[1]), true },
-	{ KERNEL_TP2_JOIN, FLOW_COUNTED(tp2_join_arguments, source_offset), false },
-	{ KERNEL_TP2_JOIN, FLOW_COUNTED(tp2_join_arguments, output_offset), true },
-};
-
-/* Whether the launch takes the compressor's products packed as BF16 (a source of one row an entry), half the float32
- * row of their array */
-static bool flow_is_packed(const struct kernel_launch *launch, const struct flow_access *access)
-{
-	struct ds41f_attention_compressor_arguments compressor;
-	struct dense_linear_arguments dense;
-	memcpy(&compressor, launch->argument, sizeof(compressor));
-	memcpy(&dense, launch->argument, sizeof(dense));
-	return strcmp(access->function, DS41F_KERNEL_ATTENTION_COMPRESSOR) == 0 ?
-		       compressor.ratio == DS41F_DIRECT_RATIO :
-		       dense.output_type == DENSE_BFLOAT16;
-}
-
-/* The entry of flow_arrays whose rows on the card hold offset, FLOW_ARRAYS for none */
-static uint32_t flow_array_at(const struct ds41f_plan *plan, uint32_t card, uint64_t offset)
-{
-	uint32_t held = 0;
-	for (; held < FLOW_ARRAYS; held++) {
-		const enum ds41f_array array = flow_arrays[held].array;
-		const uint64_t start = plan->cards[card].array_offset[array];
-		if (start != PROGRAM_NOWHERE && offset >= start &&
-		    offset < start + plan->limits.row_capacity * flow_row_bytes[array])
-			break;
-	}
-	return held;
-}
-
-/* The reads of the card's launches that find rows of another hidden row (above), with no write of qr from launch
- * qr_end on; reads[] the launches that read each array. */
-static uint32_t flow_wrong(const struct execution_program *program,
-			   const struct ds41f_plan *plan, uint32_t card,
-			   uint32_t qr_end, uint32_t reads[FLOW_ARRAYS])
-{
-	/* of each row, 1 + the launch that wrote its hidden row; 0: not written */
-	static uint32_t hidden_of[DS41F_ARRAY_COUNT][SPLIT_WIDEST_ROWS];
-	uint32_t wrong = 0;
-	memset(hidden_of, 0, sizeof(hidden_of));
-	memset(reads, 0, FLOW_ARRAYS * sizeof(reads[0]));
-	for (uint32_t index = 0; index < program->cards[card].launch_count; index++) {
-		const struct kernel_launch *const launch = &program->cards[card].launches[index];
-		struct test_host_memory_backend_kernel kernel;
-		struct exchange_copy_arguments copy;
-		memcpy(&copy, launch->argument, sizeof(copy));
-		const uint32_t copied = launch->kernel == BACKEND_COPY ?
-						flow_array_at(plan, card, copy.source.offset) :
-						FLOW_ARRAYS;
-		if (copied < FLOW_ARRAYS && flow_arrays[copied].array == DS41F_ARRAY_COMPRESSOR_KV)
-			memcpy(hidden_of[DS41F_ARRAY_COMPRESSOR_KV], hidden_of[DS41F_ARRAY_HIDDEN],
-			       sizeof(hidden_of[DS41F_ARRAY_HIDDEN]));
-		if (!test_host_memory_backend_kernel_of(card, launch->kernel, &kernel))
-			continue;
-		for (uint32_t at = 0; at < sizeof(flow_accesses) / sizeof(flow_accesses[0]); at++) {
-			const struct flow_access *const access = &flow_accesses[at];
-			uint64_t offset = 0;
-			uint32_t row_count = 0;
-			if (strncmp(kernel.function_name, access->function, strlen(access->function)) != 0)
-				continue;
-			memcpy(&offset, launch->argument + access->offset_at, sizeof(offset));
-			const uint32_t held = flow_array_at(plan, card, offset);
-			if (held == FLOW_ARRAYS ||
-			    (access->is_write && index >= qr_end &&
-			     flow_arrays[held].array == DS41F_ARRAY_QUERY_NORMED))
-				continue;
-			if (access->rows_at == FLOW_GRID_0 || access->rows_at == FLOW_GRID_1)
-				row_count = launch->grid[access->rows_at == FLOW_GRID_0 ? 0 : 1];
-			else
-				memcpy(&row_count, launch->argument + access->rows_at, sizeof(row_count));
-			const enum ds41f_array array = flow_arrays[held].array;
-			const bool is_packed = array == DS41F_ARRAY_COMPRESSOR_KV && flow_is_packed(launch, access);
-			const uint64_t row_bytes = flow_row_bytes[array] / (is_packed ? FLOW_PACKED_IN_A_ROW : 1u);
-			const uint32_t first_row =
-				(uint32_t)((offset - plan->cards[card].array_offset[array]) / row_bytes);
-			const uint32_t end = first_row + row_count;
-			bool holds = row_count != 0 && end <= SPLIT_WIDEST_ROWS;
-			for (uint32_t row = first_row; row < end && holds; row++) {
-				const uint32_t hidden = hidden_of[DS41F_ARRAY_HIDDEN][row];
-				if (access->is_write)
-					hidden_of[array][row] = array == DS41F_ARRAY_HIDDEN ?
-									index + 1u :
-									hidden_of[flow_arrays[held].made_from][row];
-				else
-					holds = hidden != 0 && hidden_of[array][row] == hidden;
-			}
-			reads[held] += access->is_write ? 0u : 1u;
-			wrong += holds ? 0u : 1u;
-		}
-	}
-	return wrong;
-}
-
-static uint64_t flow_reads[FLOW_ARRAYS]; /* the launches that read each array, of every program checked */
-static uint64_t flow_unwritten; /* the wrong reads of the copies without the later writes of qr */
-
-/* A wide or full program's attention holds on every card as made, and does not without the writes of qr of its second
- * half. */
+/* A program's attention holds on every card as made, and does not in the altered copies. */
 static void flow_check(const struct execution_program *program,
 		       const struct ds41f_tp2_program_description *build)
 {
-	for (uint32_t card = 0; card < program->card_count; card++) {
-		const uint32_t launches = program->cards[card].launch_count;
-		uint32_t reads[FLOW_ARRAYS];
-		const uint32_t unwritten =
-			flow_wrong(program, build->views[card], card, launches / FLOW_CONTROL_PARTS, reads);
-		const uint32_t wrong = flow_wrong(program, build->views[card], card, launches, reads);
-		for (uint32_t held = 0; held < FLOW_ARRAYS; held++)
-			flow_reads[held] += reads[held];
-		flow_unwritten += unwritten;
-		if (wrong != 0)
-			printf("split_overlap_program_test: card %" PRIu32 ", %" PRIu32 " rows: %" PRIu32
-			       " reads of the attention's arrays find rows of a layer before\n",
-			       card, program->row_count, wrong);
-		expect(wrong == 0, "a program's attention reads what its own layer wrote");
-		expect(unwritten != 0, "a program without its later writes of qr reads rows of a layer before");
-	}
+	char title[SPLIT_TITLE_BYTES];
+	(void)snprintf(title, sizeof(title),
+		       "split_overlap_program_test: kind %u, %" PRIu32 " rows",
+		       (unsigned int)program->kind, program->row_count);
+	expect(ds41f_attention_flow_failures(program, build->views,
+					     build->stages, title, &flow) == 0,
+	       "a program's attention reads what its own layer wrote");
 }
 
-/* Every array held was read by some program (compact rows stand for the heads and the core's output in most, and a
- * balance may leave a card no scan), so no entry of flow_accesses has lost its kernel's name. */
+/* Every array held was read by some program (compact rows stand for the full ones in most, and a balance may leave a
+ * card no scan), so no kernel of the check's table has lost its name. */
 static void flow_reads_check(void)
 {
 	uint64_t reads = 0;
-	for (uint32_t held = 0; held < FLOW_ARRAYS; held++) {
-		expect(flow_reads[held] != 0, "each array of the data flow is read by some program");
-		reads += flow_reads[held];
+	for (uint32_t held = 0; held < DS41F_ATTENTION_FLOW_ARRAYS; held++) {
+		expect(flow.reads[held] != 0,
+		       "each array of the data flow is read by some program");
+		reads += flow.reads[held];
 	}
-	printf("data flow of the wide and full programs: %" PRIu64 " reads; %" PRIu64
-	       " wrong without the later writes of qr\n",
-	       reads, flow_unwritten);
+	printf("data flow of the programs: %" PRIu64 " reads; %" PRIu64
+	       " wrong in the altered copies\n",
+	       reads, flow.altered);
 }
 
 static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
@@ -502,6 +311,21 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 		pack_close(pack);
 		return false;
 	}
+	span_rows = build.stages[0]->index_rows;
+	for (uint32_t card = 0; card < SPLIT_CARDS; card++) {
+		const struct ds41f_tp2_stage_plan *const stage =
+			build.stages[card];
+		const uint64_t *const arrays =
+			stage->model->cards[card].array_offset;
+		span_rows = stage->index_rows == span_rows ? span_rows : 0u;
+		expect(stage->index_rows == 0 ||
+			       (stage->index_scores.byte_offset ==
+					arrays[DS41F_ARRAY_ATTENTION_SCORES] &&
+				stage->index_scores.byte_offset +
+						stage->index_scores.byte_count <=
+					arrays[DS41F_ARRAY_GROUPS]),
+		       "index_span: a span's scores inside the attention core's scratch");
+	}
 	if (router_moved) {
 		const struct ds41f_card *const card =
 			&build.canonical->cards[0];
@@ -555,8 +379,7 @@ static bool programs_prepare(uint32_t split, uint32_t exchange, bool chunk_core,
 			const uint32_t none = 0; /* no engram tables on the host backend */
 			memcpy((void *)(uintptr_t)&programs[index]->cards[card].engram_tables, &none, sizeof(none));
 		}
-		if (kinds[index] != PROGRAM_THIN)
-			flow_check(programs[index], &build);
+		flow_check(programs[index], &build);
 	}
 	if (split != 0) {
 		struct step_driver *driver = NULL;
@@ -1352,18 +1175,32 @@ int main(void)
 		DS41F_SPLIT_JOINT, rings, true, SPLIT_WIDEST_ROWS, spans);
 	index_span = pool_chunk_alone = false;
 	expect(spans_ready, "the joint programs with index_span prepare");
-	for (uint32_t card = 0; card < SPLIT_CARDS && spans_ready && pool_plain_ready; card++)
+	const uint32_t index_layers = (uint32_t)__builtin_popcountll(
+			       DS41F_INDEX_LAYERS),
+		       wide_layers = (uint32_t)__builtin_popcountll(
+			       DS41F_INDEX_LAYERS &
+			       ((1ull << DS41F_DECODER_FIRST_LAYER) - 1u));
+	for (uint32_t card = 0;
+	     card < SPLIT_CARDS && spans_ready && pool_plain_ready; card++) {
+		uint32_t wide_fewer = 0;
 		for (uint32_t index = 0; index < SPLIT_PROGRAMS; index++) {
 			const uint32_t fewer = pool_plain[index]->cards[card].launch_count -
 					       spans[index]->cards[card].launch_count;
+			wide_fewer = index == 1u ? fewer : wide_fewer;
 			printf("program %" PRIu32 " card %" PRIu32 " index_span: %" PRIu32 " launches fewer\n",
 			       index, card, fewer);
 			expect(index == 0 ? fewer == 0 :
 				       fewer != 0 && fewer < pool_plain[index]->cards[card].launch_count,
 			       "index_span: the thin program the same, fewer wide and full launches");
+			/* layer 20 (every entry of the index scored, more launches a scan than the layers before it) */
+			expect(index != SPLIT_PROGRAMS - 1u ||
+				       fewer * wide_layers >
+					       wide_fewer * index_layers,
+			       "index_span: layer 20 of two wide launches' rows by spans too");
 		}
-	/* a longer context: a span's scores of fewer rows, so a chunk takes more scan launches and its step graph more
-	 * memory, what ds41f_tp_thin_graph_bytes keeps by the context; the rotation adds no launch (by_layer above) */
+	}
+	/* a longer context: a span's scores of 64 rows fit the attention core's scratch at every context limit (2,048
+	 * rows), so a chunk takes no more scan launches; the rotation adds no launch (by_layer above) */
 	uint32_t shorter[SPLIT_PROGRAMS][SPLIT_CARDS] = { { 0 } };
 	static const uint32_t contexts[] = { DS41F_TP_THIN_GRAPH_SHORT_CONTEXT,
 					     DS41F_CONTEXT_MOST };
@@ -1378,6 +1215,8 @@ int main(void)
 		index_span = pool_chunk_alone = false;
 		expect(longer_ready,
 		       "the joint programs with index_span prepare at a longer context");
+		expect(span_rows == DS41F_SPAN_ROWS,
+		       "index_span: 64 rows a scan launch at 256K and at 1M with chunks of 2,048 rows");
 		for (uint32_t index = 0; index < SPLIT_PROGRAMS && longer_ready;
 		     index++) {
 			for (uint32_t card = 0; card < SPLIT_CARDS; card++) {
@@ -1388,19 +1227,32 @@ int main(void)
 				       " launches\n",
 				       index, card, contexts[at], launches);
 				expect(at == 0 ||
-					       (index == 0 ?
-							launches ==
-								shorter[index]
-								       [card] :
-							launches >
-								shorter[index]
-								       [card]),
-				       "1M of context: the thin program's launches the same, more wide and full ones");
+					       launches == shorter[index][card],
+				       "1M of context: every program's launches the same");
 				shorter[index][card] = launches;
 			}
 			free(longer[index]);
 		}
 	}
+	/* by the chunk's rows at 1M (a stage's thin program alone): 1,024 rows hold the whole span, 512 half of it */
+	static const struct {
+		uint32_t rows, taken;
+	} span_cases[] = { { SPLIT_WIDE_ROWS, DS41F_SPAN_ROWS },
+			   { SPLIT_WIDE_ROWS / SPLIT_HALVES,
+			     DS41F_SPAN_ROWS / SPLIT_HALVES } };
+	index_span = pool_chunk_alone = thin_only = true;
+	context_tokens = DS41F_CONTEXT_MOST;
+	for (size_t at = 0; at < sizeof(span_cases) / sizeof(span_cases[0]);
+	     at++) {
+		struct execution_program *thin[SPLIT_PROGRAMS] = { 0 };
+		expect(programs_prepare(0, rings, true, span_cases[at].rows,
+					thin) &&
+			       span_rows == span_cases[at].taken,
+		       "index_span: at 1M 64 rows a scan launch with chunks of 1,024 rows, 32 with 512");
+		free(thin[0]);
+	}
+	index_span = pool_chunk_alone = thin_only = false;
+	context_tokens = DS41F_CONTEXT_WITHOUT_CANDIDATES;
 	/* what the fit keeps covers the most a serve's graphs took on a card, and is at most an eighth above it */
 	static const struct {
 		uint32_t rows, context, most_mib;

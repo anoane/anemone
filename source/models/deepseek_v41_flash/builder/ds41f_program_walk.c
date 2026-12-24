@@ -396,10 +396,9 @@ static uint32_t span_scan_rows(const struct ds41f_builder *b, uint32_t layer,
 			DS41F_CONTEXT_WITHOUT_CANDIDATES :
 			b->plan->key_session_bytes[source] /
 				DS41F_KEY_ENTRY_BYTES(b->plan->key_records);
-	const uint64_t fit = b->plan->cards[b->card].index_scores_byte_count /
-			     ds41f_index_score_row_bytes(entries) /
-			     LINEAR_MAXIMUM_ROWS * LINEAR_MAXIMUM_ROWS;
-	return fit < DS41F_SPAN_ROWS ? (uint32_t)fit : DS41F_SPAN_ROWS;
+	return ds41f_index_span_rows(
+		b->plan->cards[b->card].index_scores_byte_count, entries,
+		DS41F_SPAN_ROWS);
 }
 
 /* span_core's attention of a chunk behind its state writes, the slab walk's bits: of each span (span_rows_of) its
@@ -646,13 +645,12 @@ static uint32_t leases_make(const struct ds41f_plan *plan,
 	return count;
 }
 
-MUST_CHECK static result_status
-program_prepare_mode(const struct ds41f_plan *plan,
-		     const struct backend_operations *backend,
-		     struct device_card *const *cards,
-		     const struct card_description_record *descriptions,
-		     enum program_kind kind, uint32_t row_count,
-		     bool vision_active, struct execution_program **program_out)
+MUST_CHECK static result_status program_prepare_mode(
+	const struct ds41f_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions,
+	enum program_kind kind, uint32_t row_count, bool vision_active,
+	bool core_tiles, struct execution_program **program_out)
 {
 	if (plan == NULL || backend == NULL || cards == NULL ||
 	    descriptions == NULL || program_out == NULL ||
@@ -809,6 +807,7 @@ program_prepare_mode(const struct ds41f_plan *plan,
 				     .program_rows = row_count,
 				     .slab_count = slabs,
 				     .vision_active = vision_active,
+				     .core_tiles = core_tiles,
 				     .head_stream_kernel = BACKEND_NO_KERNEL,
 				     .head_mma_kernel = BACKEND_NO_KERNEL };
 	for (uint32_t card = 0, base = 0; card < plan->card_count; card++) {
@@ -853,8 +852,9 @@ program_prepare_mode(const struct ds41f_plan *plan,
 				nowhere
 		};
 	}
-	const result_status status = is_wide ? chunk_walk(b, is_full) :
-					       program_walk(b);
+	result_status status = is_wide ? chunk_walk(b, is_full) :
+					 program_walk(b);
+	status = DS41F_THEN(ds41f_records_kept(b));
 	if (status == DS41F_OK) {
 		const uint32_t draft_first =
 			!is_wide && plan->limits.draft_positions != 0 ?
@@ -921,7 +921,7 @@ MUST_CHECK result_status ds41f_program_prepare(
 	struct execution_program **program_out)
 {
 	return program_prepare_mode(plan, backend, cards, descriptions, kind,
-				    row_count, false, program_out);
+				    row_count, false, false, program_out);
 }
 
 result_status
@@ -933,7 +933,36 @@ ds41f_image_program_prepare(const struct ds41f_plan *plan,
 			    struct execution_program **program_out)
 {
 	return program_prepare_mode(plan, backend, cards, descriptions, kind,
-				    row_count, true, program_out);
+				    row_count, true, false, program_out);
+}
+
+result_status ds41f_beside_program_prepare(
+	const struct ds41f_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions,
+	enum program_kind kind, uint32_t row_count, bool has_images,
+	struct execution_program **program_out)
+{
+	if (plan == NULL || descriptions == NULL || program_out == NULL ||
+	    plan->card_count > BACKEND_MAXIMUM_CARDS)
+		return STATUS_INVALID_ARGUMENT;
+	*program_out = NULL;
+	bool has_row_form = false;
+	for (uint32_t card = 0; card < plan->card_count; card++)
+		has_row_form = has_row_form ||
+			       (plan->cards[card].core_span_rows != 0 &&
+				descriptions[card].arithmetic_class ==
+					ARITHMETIC_CLASS_SM_80);
+	/* the plan's part of ds41f_row_blocks_apply; a chunk past the ring's reach runs slab by slab
+	 * (ds41f_span_core_applies) */
+	has_row_form = has_row_form && plan->pool_records == 0 &&
+		       plan->limits.linear_order == LINEAR_ORDER_REFERENCE &&
+		       row_count + DS41F_WINDOW - 1u <= DS41F_RING_SLOTS;
+	return plan->core_by_load && has_row_form && kind != PROGRAM_THIN ?
+		       program_prepare_mode(plan, backend, cards, descriptions,
+					    kind, row_count, has_images, true,
+					    program_out) :
+		       STATUS_OK;
 }
 
 void ds41f_program_destroy(struct execution_program *program)

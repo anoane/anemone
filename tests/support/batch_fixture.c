@@ -4,6 +4,7 @@
  */
 #include "batch_fixture.h"
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -78,12 +79,17 @@
 /* the BATCH sampler's race: a state-dependent quarter of the byte vocabulary, every FIXTURE_QUARTERS-th token */
 #define FIXTURE_QUARTER_MASK 3u
 #define FIXTURE_QUARTERS 4u
+/* the rows' digest: a row's position below its slot, its token below its flags */
+#define ROW_SLOT_SHIFT 32u
+#define ROW_FLAGS_SHIFT 32u
 
 static struct device_card *cards[CARDS];
 static struct kernel_launch launches[PROGRAMS][CARDS][LAUNCHES];
 static struct segment_record segments[PROGRAMS][SEGMENTS];
 static uint32_t cone_rows; /* test_batch_set_cone's, for the next open */
 static bool interleaved; /* test_batch_set_interleaved's, for the next open */
+static _Atomic uint32_t numberless_position =
+	UINT32_MAX; /* a row that draws there leaves no number */
 static _Atomic uint32_t fault_position =
 	UINT32_MAX; /* the model faults on a row there */
 static _Atomic uint64_t rows_seen;
@@ -115,6 +121,8 @@ static int32_t last_position =
 	-1; /* the last step's last row: the stepping thread's */
 static _Atomic uint64_t step_delay_nanoseconds;
 static _Atomic uint64_t steps;
+static _Atomic uint32_t step_slots
+	[TEST_BATCH_LOGGED_STEPS]; /* by step: its sessions, a bit a slot */
 static uint32_t slot_count = 1, pipeline_depth = 1,
 		engine_rows = TEST_BATCH_ROWS,
 		draft_positions; /* of the next open */
@@ -138,6 +146,7 @@ static _Atomic bool first_step_armed;
 static pthread_mutex_t first_step_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t first_step_wake = PTHREAD_COND_INITIALIZER;
 static bool first_step_hold, first_step_waiting;
+static _Atomic uint64_t rows_digest; /* test_batch_rows_digest */
 
 /* A fixture launch may wait under the backend mutex; the release operation touches only this independent latch. */
 static bool first_step_permitted(void)
@@ -461,6 +470,9 @@ static bool model_stand_in(const struct kernel_launch *launch,
 	} else {
 		memcpy(arena + RESULT_OFFSET, &answer, sizeof(answer));
 	}
+	uint32_t slots_seen = 0;
+	uint64_t digest =
+		pack_digest_mix(atomic_load(&rows_digest) + block.row_count);
 	for (uint32_t row = 0; row < block.row_count; row++) {
 		struct step_row_record step_row;
 		struct step_session own;
@@ -473,6 +485,15 @@ static bool model_stand_in(const struct kernel_launch *launch,
 			       (size_t)step_row.session_slot *
 				       STEP_SESSION_BYTES,
 		       sizeof(own));
+		slots_seen |= 1u << step_row.session_slot;
+		digest = pack_digest_mix(
+			digest ^
+			(((uint64_t)step_row.session_slot << ROW_SLOT_SHIFT) |
+			 (uint32_t)step_row.position));
+		digest = pack_digest_mix(
+			digest ^
+			(((uint64_t)step_row.flags << ROW_FLAGS_SHIFT) |
+			 (uint32_t)step_row.token_id));
 		const bool draws = (step_row.flags & STEP_ROW_LOGITS) != 0;
 		if ((uint32_t)step_row.position ==
 		    atomic_load(&fault_position)) {
@@ -496,13 +517,20 @@ static bool model_stand_in(const struct kernel_launch *launch,
 				function_drawn(state, &own,
 					       (uint32_t)step_row.position) :
 				token;
-		const struct step_row_result result = {
+		struct step_row_result result = {
 			.token_id = draws ? (int32_t)token : STEP_NO_TOKEN,
 			.logit = draws ? (float)step_row.position : 0.0f
 		};
+		if (draws && (uint32_t)step_row.position ==
+				     atomic_load(&numberless_position))
+			result = (struct step_row_result){ 0, NAN };
 		script_cursor += draws ? 1u : 0u;
 		memcpy(arena + result_row_offset(row), &result, sizeof(result));
 	}
+	atomic_store(&rows_digest, digest);
+	const uint64_t step = atomic_load(&steps);
+	if (step < TEST_BATCH_LOGGED_STEPS)
+		atomic_store(&step_slots[step], slots_seen);
 	atomic_fetch_add(&steps, 1u);
 	return true;
 }
@@ -557,8 +585,10 @@ result_status test_batch_open(uint32_t context_tokens,
 	test_batch_hold_first_step(false);
 	atomic_store(&step_delay_nanoseconds, 0);
 	atomic_store(&rows_seen, 0);
+	atomic_store(&rows_digest, 0);
 	atomic_store(&front_rows_seen, 0);
 	atomic_store(&fault_position, UINT32_MAX);
+	atomic_store(&numberless_position, UINT32_MAX);
 	atomic_store(&device_rounds, 0);
 	atomic_store(&device_rejections, 0);
 	atomic_store(&maximum_rows, 0);
@@ -763,6 +793,11 @@ void test_batch_set_interleaved(uint32_t depth)
 	pipeline_depth = depth != 0 ? depth : 1u;
 }
 
+void test_batch_set_numberless_position(uint32_t position)
+{
+	atomic_store(&numberless_position, position);
+}
+
 void test_batch_set_fault_position(uint32_t position)
 {
 	atomic_store(&fault_position, position);
@@ -868,6 +903,17 @@ void test_batch_set_step_delay(uint64_t nanoseconds)
 uint64_t test_batch_step_count(void)
 {
 	return atomic_load(&steps);
+}
+
+uint32_t test_batch_step_slots(uint64_t step)
+{
+	return step < TEST_BATCH_LOGGED_STEPS ? atomic_load(&step_slots[step]) :
+						0u;
+}
+
+uint64_t test_batch_rows_digest(void)
+{
+	return atomic_load(&rows_digest);
 }
 
 void test_batch_hold_first_step(bool hold)

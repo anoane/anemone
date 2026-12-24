@@ -70,6 +70,9 @@
  *                                  with STATUS_DEVICE_ERROR and the card begins no new work
  *       fail_launch                the launch_number-th launch of that card from now on, counted from 1, faults,
  *                                  once, as when its stand-in returns false
+ *       hang                       that card has stopped answering: launch_wait answers STATUS_TIMED_OUT and
+ *                                  card_close false at once, and that leaves it open and failed, with the card of
+ *                                  a queue; is_hung false lets it answer again
  *     A launch that faults leaves launch_run's answer STATUS_OK, as a kernel's fault is seen only later on
  *     a card: the card has failed. No stand-in runs from that launch on, and launch_wait, every call that would
  *     begin work and every ticket not yet reported finished answer STATUS_DEVICE_ERROR. That goes with the
@@ -145,6 +148,7 @@ void test_host_memory_backend_set_polls_before_a_mark_passes(uint32_t card_index
 void test_host_memory_backend_fail_upload(uint32_t card_index, uint64_t upload_ticket);
 void test_host_memory_backend_flip_bit_in_next_upload(uint32_t card_index, uint64_t arena_byte_offset);
 void test_host_memory_backend_fail_staging_allocation(uint64_t allocation_number);
+void test_host_memory_backend_hang(uint32_t card_index, bool is_hung);
 void test_host_memory_backend_fail_digest(uint32_t card_index, uint64_t digest_number);
 void test_host_memory_backend_fail_launch(uint32_t card_index, uint64_t launch_number);
 /* INVALID_ARGUMENT for a missing or empty name, or one of TEST_HOST_MEMORY_BACKEND_FUNCTION_NAME_CAPACITY bytes or

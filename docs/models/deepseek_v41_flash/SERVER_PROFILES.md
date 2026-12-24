@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Server profiles for Anemone v0.0.18-beta
+# Server profiles for Anemone v0.0.19-beta
 
 The default-off [Messages adapter](../../ANTHROPIC_MESSAGES.md) and shared HTTP
 `top_k` extension are newer than the `6b9e276` option-map snapshots and functional
@@ -9,7 +9,7 @@ enables nor exercises them.
 
 Use this page for the four release launch recipes: original exact, original
 balanced, EXL3 balanced and TP4_A4NX balanced (new in v0.0.10-beta). Each complete command below is checked with the
-real axis resolver and argument parser at source `3654aee2ce9abbfb9fe93a2c725dbe441163d0df` (v0.0.18-beta):
+real axis resolver and argument parser at source `d8aaf4cec726f32af7044b6a1630cae801e383e7` (v0.0.19-beta):
 7 of 7 passed (the five arrays without data paths, and the two 1214 arrays of their section with the folder missing;
 the runs over prepared 1017 maps are not repeated); at source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta)
 8 of 8 passed; at source `8b4d8a74aff8d86ab59c7e03980b33a5f31f5a52` (v0.0.12-beta) 8 of 8 passed; at source `8c2ea295124957f6f73c74ac45b0e001a61a1a95` (v0.0.11-beta) 8 of 8 passed; at source `f4d79d13d47e49d1c5f685193c662a03a7f47648` (v0.0.10-beta) each passed. Four separate functional
@@ -39,7 +39,7 @@ numerical controls when comparing a measurement.
 
 1. Follow [BUILD.md](../../../BUILD.md) from a fresh release export on Linux x86-64.
    The tested CUDA 13.5 V13.5.37 and GCC 14.2.0 release build needs neither Git nor Python nor
-   GPU devices. Check `./build/release/anemone --version` for `v0.0.18-beta`.
+   GPU devices. Check `./build/release/anemone --version` for `v0.0.19-beta`.
 2. Follow [MODEL_DATA.md](MODEL_DATA.md) for the separate CPU Python
    environment, all 112 pinned input files, SHA256 verification and every
    producer command. The official source is
@@ -168,7 +168,8 @@ while a prompt is read (v0.0.15; 0 keeps the cards' one queue).
 `prefix_reuse_tokens=0` reuses any prefix a slot kept, as v0.0.15 did: a repeated
 short prompt goes on from its kept tokens, and its T=0 text keeps its bits (the
 raw default 64, the TP splits', reads a kept prefix under 64 tokens again,
-except on TP4_FITQ where a short prompt's holds its cold read's bits).
+except on TP4_FITQ and TP4_EXL3 where a short prompt's holds its cold read's
+bits).
 `card_memory_kept_free_mib=0` adds no placement reserve;
 the full memory plan must still fit. The remaining capacity, endpoint and
 sampling flags have the same meanings as above, with eight slots and 65,536
@@ -305,8 +306,8 @@ row, whose axis tables give TP4_EXL3's measured THIN recipe on the A4NX map with
 (`--exl3_tc_form=1`) and relaxed numerics; without the flag the row is the same. At startup the thin fit
 holds the 8 sessions asked for, the BATCH fit is asked before any weight loads, and the command runs again once with
 TP4_A4NX's concurrency=multiple set (batch_adaptive on the A4NX map, prompt order 3) when BATCH holds them, as it does
-here. Drop `--context_tokens`, `--generated_tokens` and `--session_slots` to serve 1M sessions: 4 fit, on BATCH at
-2,048 wide rows. Its outputs are not TP4_EXL3's (another map), and it is never another split's default.
+here. Drop `--context_tokens`, `--generated_tokens` and `--session_slots` to serve 1M sessions: 5 fit, on BATCH at
+1,024 wide rows. Its outputs are not TP4_EXL3's (another map), and it is never another split's default.
 
 ```sh
 CUDA_DEVICE_ORDER=PCI_BUS_ID ./build/release/anemone serve \
@@ -333,7 +334,8 @@ the row is the same), with the default 1,048,576-token context and as many sessi
 `original_1214` and `fitq_1214` (optional) in [SERVER_PROFILE_COMMANDS.json](SERVER_PROFILE_COMMANDS.json). The recipes
 above, their evidence and every measurement on this page are checkpoint 1017's. On 1214, TP4_PRO, TP4_EXL3, TP4_A4NX and
 PP5_A4NX are unqualified: TP4_PRO would load the 1214 pack (the same two files as PP5) but has no 1214 gate or
-measurement, and no EXL3 or A4NX map of 1214 exists. The two arrays passed the parser of the v0.0.13-beta release
+measurement, no A4NX map of 1214 exists, and TP4_EXL3 runs a public EXL3 map of 1214 with `--exl3_unrated_map=1`
+([MODEL_DATA.md](MODEL_DATA.md)). The two arrays passed the parser of the v0.0.13-beta release
 executable (SHA-256 `54a8abaf…`) and of the v0.0.14-beta release executable (SHA-256 `764ccbe3…`) with the folder
 missing: each resolved its split's all-balanced row and stopped at the folder's resolution, before any file, card or
 socket. `original_1214` served the 12 smoke requests (text, Engram, thinking, tool calls, an image, drafted prose, code
@@ -414,10 +416,12 @@ fit read it: the fit counts every process's memory, so another process's memory 
 900 MiB on a CMP took 2 sessions at 128K on TP4_FITQ) shows there. Before the arenas open each card is read again, and a
 card that lost more than the fit's slack plus 64 MiB since the fit refuses the start with a line naming the card and
 the shortfall. TP4_EXL3
-concurrency=multiple runs BATCH on serve up to `--session_slots=8` (max: the fit's count up to 8; measured at
-`--context_tokens=65536 --session_slots=8`); above 8 it runs its concurrency=balanced row, and that line says
-`concurrency=multiple: ...; BATCH serves at most 8` (exactly 8 from 9 Nov to 2 Dec 2026). Since 2 Dec 2026 a
-concurrency=balanced TP4_EXL3 serve whose thin fit resolves at most 8 sessions reruns once with that BATCH set, which serves as many as it fits where that is at least the thin count and 2 (USAGE.md). The interim it replaces (stage 2: TP4_PRO and TP4_EXL3 balanced repeated their
+concurrency=multiple runs BATCH on serve up to `--session_slots=32`, 8 sessions a step and more of them in turns (max:
+the fit's count up to 32; measured at `--context_tokens=65536 --session_slots=8`; at most 8 sessions up to v0.0.18);
+above 32 it runs its concurrency=balanced row, and that line says `concurrency=multiple: ...; BATCH serves at most 32`.
+Since 2 Dec 2026 a concurrency=balanced TP4_EXL3 serve reruns once with that BATCH set, which serves as many as it fits,
+where that is at least the thin count and 2, or at max a full step's 8 (on the elastic pool, and since v0.0.19 on the
+static one from 32,768 tokens on) ([USAGE.md](../../USAGE.md#knob-session_slots)). The interim it replaces (stage 2: TP4_PRO and TP4_EXL3 balanced repeated their
 single set, one slot) stays the comparison arm of the stage 3 GPU confirmation (9 Nov 2026: each balanced serve booted
 at its session count, a 1M fill a slot, C1 to CN against the interim and against `--axes=off`). On TP4_PRO the
 recipe leaves the draft block, depth, policy, session acceptance and rows to category=code (depth 7) and focus=decode
@@ -622,7 +626,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 | [--exl3_wide_entry](SERVING.md#knob-exl3_wide_entry): 0..1. Run each chunk's EXL3 experts once over the full chunk. | 1 | 1 (I) | 1 (I) | 1 |
 | [--exl3_tc_moe](SERVING.md#knob-exl3_tc_moe): 0..1. Use GNmac-style tensor-core EXL3 routed MoE products. | 0 | 0 (I) | 0 (I) | 1 |
 | [--exl3_tc_product_blocks](SERVING.md#knob-exl3_tc_product_blocks): 0..592. Override the two EXL3 TC-MoE product grids in THIN/BATCH programs. | 0 | 0 (I) | 0 (I) | 0 |
-| [--exl3_expert_rotation](SERVING.md#knob-exl3_expert_rotation): 0 fixed chunks;1 four-way rotation;2 three-way rotation;3 three-way rotation by layer. Rotate the routed experts' TC chunks across four ranks or three non-head ranks, per expert (1, 2) or per layer (3). | 0 | 0 (I) | 0 (I) | 0 |
+| [--exl3_expert_rotation](SERVING.md#knob-exl3_expert_rotation): 0 fixed chunks;1 four-way rotation;2 three-way rotation;3 three-way rotation by layer. Rotate the routed experts' TC chunks across four ranks or three non-head ranks, per expert (1, 2) or per layer (3). | 0 | 0 (I) | 0 (I) | 3 |
 | [--tp_router_mma](SERVING.md#knob-tp_router_mma): 0 dense;1 BATCH router MMA;2 also prefill routers. Use split-K tensor-core BATCH router products (two alternate modes). | 0 | 0 (I) | 0 (I) | 0 |
 | [--exl3_tcp_two_blocks](SERVING.md#knob-exl3_tcp_two_blocks): 0..1. Launch prefill TC MoE products at two blocks per multiprocessor. | 1 | 1 (I) | 1 (I) | 1 |
 
@@ -705,7 +709,7 @@ serve takes `--session_slots=max` and 1M context when they are omitted.
 
 | Option, accepted vocabulary and effect | Raw O / E | Original exact | Original balanced | EXL3 balanced |
 | --- | --- | --- | --- | --- |
-| [--tp_parallel_launch](../../USAGE.md#knob-tp_parallel_launch): 0..2. Launch each TP card's graph groups from a separate host thread (2: front steps only; TP4_FITQ's default). | 0 | 0 (I) | 0 (I) | 0 |
+| [--tp_parallel_launch](../../USAGE.md#knob-tp_parallel_launch): 0..2. Launch each TP card's graph groups from a separate host thread (2: front steps only; the default of TP4_FITQ and TP4_EXL3). | O: 0; E: 2 | 0 (I) | 0 (I) | 2 |
 | [--tp_graph_parts](SERVING.md#knob-tp_graph_parts): 1..8. Partition each card's graph behind the prefill cone. | 1 | 1 (I) | 1 (I) | 1 |
 | [--tp_ordered_wide](SERVING.md#knob-tp_ordered_wide): 0..1. Use ordered-wide attention trunk products for EXL3 prefill. | 0 | 0 (I) | 0 (I) | 1 |
 | [--tp_graph_branches](SERVING.md#knob-tp_graph_branches): 0..2. Branch shared-expert work beside routed experts; mode two includes BATCH. | 1 | 1 (I) | 1 (I) | 1 |
@@ -850,7 +854,7 @@ their resolved values. Its snapshot and complete command were checked separately
 
 ## Evidence and limits of this setup check
 
-At source `3654aee2ce9abbfb9fe93a2c725dbe441163d0df` (v0.0.18-beta), the release executable runs the same
+At source `d8aaf4cec726f32af7044b6a1630cae801e383e7` (v0.0.19-beta), the release executable runs the same
 check over the five arrays without data paths and the two 1214 arrays with the folder missing: 7 of 7 passed (the
 runs over prepared 1017 maps are not repeated). At source `519227b876b268abc206d9ac9838c420af19131d` (v0.0.13-beta),
 the release executable ran it: 8 of 8 passed (the five arrays without data paths, and the EXL3 balanced, TP4_A4NX balanced and EXL3 guard

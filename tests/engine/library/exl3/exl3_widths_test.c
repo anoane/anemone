@@ -427,8 +427,8 @@ static void tensor_core_check(void)
 				&backend, card, launches,
 				&launch_count) == STATUS_UNSUPPORTED,
 	       "the prefill tensor-core MoE refuses K4, unsupported", EXL3_K4);
-	/* the prefill's INT8 operands: FITQ's lane stream with a gate/up operand a row alone (K4 behind that check:
-	 * unsupported), and no statistics of them */
+	/* the prefill's INT8 operands: on a FITQ layer the lane stream with a gate/up operand a row alone (K4 behind
+	 * that check: unsupported), and no statistics of them; mul1's run in the prefill forms' card test */
 	struct exl3_tc_entries int8 = { .codebook = EXL3_CODEBOOK_FITQ,
 					.form = EXL3_TC_FORM_I8X2,
 					.k_order = EXL3_TC_LANE_STREAM };

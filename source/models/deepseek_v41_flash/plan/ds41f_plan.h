@@ -263,6 +263,8 @@ struct ds41f_plan {
 	bool core_softmax_once; /* a chunk's attention core runs a row's softmax once (--core_softmax_once) */
 	bool core_row_blocks; /* with both: a chunk's spans of up to DS41F_CORE_SPAN_ROWS rows in the pair arrays, a CMP
 			       * card's core in the row form (--core_row_blocks) */
+	bool core_by_load; /* with it: the chunks beside enough decoders keep the core's other form
+			    * (ds41f_beside_program_prepare), over the same arrays */
 	bool exl3_tc_only; /* a TP stage whose EXL3 layers take the tensor-core MoE in every program (exl3_tc_moe on
 			    * the BF16 recipe, chunks of at most EXL3_TCP_CHUNK_ROWS): no cold passes' scratch */
 	bool pairs_narrow; /* exl3_tc_only with every layer EXL3: no routed expert of a chunk takes the pair arrays,
@@ -372,6 +374,17 @@ MUST_CHECK result_status ds41f_image_program_prepare(
 	struct device_card *const *cards,
 	const struct card_description_record *descriptions,
 	enum program_kind kind, uint32_t row_count,
+	struct execution_program **program_out);
+
+/* With core_by_load: the second form of a chunk's program, beside decoders (model_program.h's
+ * beside_program_prepare): the ordinary one, or with has_images the image one, but that its attention cores on the CMP
+ * cards take spans of DS41F_SPAN_ROWS rows and the launches without the row form; the same plan, so the same arrays and
+ * bits. *program_out NULL: no card's core of such a program has the row form. */
+MUST_CHECK result_status ds41f_beside_program_prepare(
+	const struct ds41f_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions,
+	enum program_kind kind, uint32_t row_count, bool has_images,
 	struct execution_program **program_out);
 
 /* The words of both thetas (ds41f_geometry.h), bit for bit those REF:376-387 forms on the card: the reference's own,

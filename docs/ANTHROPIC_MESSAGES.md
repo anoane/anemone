@@ -63,7 +63,7 @@ available output at low, three quarters at medium/high/xhigh, and all remaining
 output at max. Available output is the smaller of max_tokens and the actual context room after tokenization. An explicit enabled budget that cannot fit is refused; adaptive is clamped to that room. The model may finish reasoning sooner. The cap includes the
 closing native token. The engine commits the actual `</think>` token when
 needed and continues decoding from it, suppressing speculation in reasoning
-so a sampled successor cannot cross that forced boundary. Closing preserves complete UTF-8 characters and may occur up to three tokens early. A token that finishes one character and starts another can be reduced to the reserved continuation byte tokens before closing. The decoder recognizes the actual closing control token; literal text spelling it does not close reasoning. Tool calls inside budgeted reasoning are malformed output and fail only that request.
+so a sampled successor cannot cross that forced boundary. Closing preserves complete UTF-8 characters and may occur up to three tokens early. A token that finishes one character and starts another can be reduced to the reserved continuation byte tokens before closing. A character that the model itself leaves unfinished goes out as U+FFFD, as without a cap. The decoder recognizes the actual closing control token; literal text spelling it does not close reasoning. Tool calls inside budgeted reasoning are malformed output and fail only that request.
 
 The Messages template keeps supplied prior thinking through the encoder's
 existing keep-thinking option. Each prior turn retains its own mode/effort;
@@ -150,13 +150,14 @@ Responses contain Message thinking/text/tool_use blocks and stop reasons `end_tu
 `max_tokens`, `model_context_window_exceeded`, `tool_use` or `stop_sequence`, with the matched string for the
 last case. Usage reports local rendered prompt and actual generated token
 counts, including EOS and tool delimiters. It omits Anthropic billing/cache
-fields. Malformed generated tool JSON produces `api_error` if no complete call exists. Once a valid call is complete, the rest of its block is read by the tolerant grammar (`--dsml_parsing=tolerant`, the default): an invoke still open at the end token closes there and is a call; an invoke cut by `max_tokens` goes out as a text block after the calls, never as a call (a verbatim replay reads it, as above); text between tags goes out as text, before the next call (a verbatim replay reads it too). Under `--dsml_parsing=reference` a malformed or trailing suffix is discarded, as before. Completed calls remain replayable and the reason is tool_use at EOS or max_tokens at the output limit. Context exhaustion uses model_context_window_exceeded. These reasons are accepted for both supported versions.
+fields. A generated call that this API cannot carry fails no answer. In a tool name each byte outside ASCII letters, digits, underscores and hyphens becomes an underscore, and what is past 64 bytes is dropped. A call whose arguments are not one JSON object (or hold NaN, Infinity or a repeated key), and one past the 128th go out as a text block, `NAME ARGUMENTS`, and count as no call. An invoke without a name is passed over beside calls; a block in which no call can be read goes out as text, as it is. The block is read by the tolerant grammar (`--dsml_parsing=tolerant`, the default): an invoke still open at the end token closes there and is a call; an invoke cut by `max_tokens` goes out as a text block after the calls, never as a call (a verbatim replay reads it, as above); text between tags goes out as text, before the next call (a verbatim replay reads it too). Under `--dsml_parsing=reference` all such calls produce `api_error`, malformed markup does so if no complete call exists, and a malformed or trailing suffix behind a complete call is discarded, as before. Completed calls remain replayable and the reason is tool_use at EOS or max_tokens at the output limit. Context exhaustion uses model_context_window_exceeded. These reasons are accepted for both supported versions.
 
 SSE uses named message/content-block events, text or JSON deltas, cumulative
 output usage in `message_delta` and terminal `message_stop`; there is no
 `[DONE]`. Errors after the stream starts emit `event:error` without a success
 terminal. Errors use `{type:"error",error:{type,message}}`. Queue saturation
-retains native HTTP 503 with `Retry-After` and `overloaded_error`.
+retains native HTTP 503 with `Retry-After` and `overloaded_error`; a server that
+stops answers likewise, and a stream it cuts ends in an error event of that type.
 
 The contract was reviewed against the official
 [Messages](https://platform.claude.com/docs/en/api/messages/create),

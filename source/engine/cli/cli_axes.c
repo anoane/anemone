@@ -77,7 +77,7 @@ static size_t option_key(const char *option, const char **key_out)
 	return bytes;
 }
 
-static bool explicit_key(const char *option, int count, char *const *values)
+bool explicit_key(const char *option, int count, char *const *values)
 {
 	const char *key;
 	const size_t bytes = option_key(option, &key);
@@ -569,7 +569,7 @@ static const struct axis_choice *balanced_row(const struct axis_choice *choice)
 }
 
 /* The row of choice's split and values with concurrency=multiple where that row carries a set up to a serving slot
- * count (TP4_EXL3 BATCH's 8) and is not held: what a concurrency=balanced serve takes where its thin fit resolves at
+ * count (TP4_EXL3 BATCH's 32) and is not held: what a concurrency=balanced serve takes where its thin fit resolves at
  * most that many sessions and the set fits at least as many and 2 (cli_run.c batch_auto_after_fit). NULL: none. */
 static const struct axis_choice *batch_row(const struct axis_choice *choice)
 {
@@ -715,7 +715,7 @@ static bool batch_rerun_take(struct batch_rerun *rerun)
 	unsigned long floor = 0, process = 0;
 	bool valid = fits && (thin || batch), over_rung = false;
 	if (valid && batch) {
-		valid = rerun_number(text, STEP_BATCH_MAXIMUM_SESSIONS, &floor,
+		valid = rerun_number(text, STEP_BATCH_MOST_SLOTS, &floor,
 				     &text) &&
 			floor >= AXIS_BATCH_AUTO_LEAST_SESSIONS;
 		over_rung = valid && text[0] == AXIS_BATCH_AUTO_OVER_RUNG;
@@ -970,13 +970,23 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 			      result->choice->hold);
 		return false;
 	}
-	/* A set that holds a most session count (TP4_EXL3 BATCH's 8) applies where the user's --session_slots is at
+	/* A set that holds a most session count (TP4_EXL3 BATCH's 32) applies where the user's --session_slots is at
 	 * most that count, or max (the default: the fit's count up to it); above it the serve runs the row's
 	 * concurrency=balanced row, thin steps for as many sessions as fit, and startup says how many fit. */
 	const unsigned slots = serving ? slots_given(count, values) : 0u;
-	if (serving && result->choice->serve_slots_most != 0u &&
-	    slots != AXIS_SLOTS_FIT &&
-	    slots > result->choice->serve_slots_most) {
+	const unsigned slots_most = serving && slots != AXIS_SLOTS_FIT ?
+					    result->choice->serve_slots_most :
+					    0u;
+	const bool above_set = slots_most != 0u && slots > slots_most;
+	/* up to it, above one BATCH step's sessions: thin steps only where the parser refuses the set beside the user's
+	 * words, or the cards do not hold the count with it (thin_if_refused, then the rerun) */
+	const bool above_step = slots_most != 0u && !above_set &&
+				slots > STEP_BATCH_MAXIMUM_SESSIONS;
+	result->batch_refused = above_step && rerun.kind == BATCH_RERUN_THIN;
+	result->thin_if_refused = above_step && !result->batch_refused;
+	if (above_set || result->batch_refused) {
+		if (result->batch_refused)
+			rerun.kind = BATCH_RERUN_NONE; /* used */
 		result->slots_unmet = result->choice;
 		result->choice = balanced_row(result->choice);
 		if (result->choice == NULL || result->choice->hold[0] != '\0')
@@ -984,12 +994,11 @@ bool axis_expand(int count, char **values, struct axis_arguments_record *result)
 	} else if (serving && result->slots_unmet == NULL &&
 		   strcmp(result->choice->value[AXIS_CONCURRENCY],
 			  "balanced") == 0) {
-		/* concurrency=balanced: its split's multiple row's set where the thin fit resolves at most its most
-		 * sessions and that set then fits at least as many and 2 (cli_run.c batch_auto_after_fit reruns the
-		 * command for it, which serves as many as BATCH fits), or where an explicit count thin steps do not
-		 * hold is one the set holds (batch_auto_explicit); not where the user's own words already choose
-		 * BATCH or a pipeline depth BATCH refuses, give an order-changing rung's key (order_key_given), or
-		 * one session */
+		/* concurrency=balanced: its split's multiple row's set where that holds cli_fit.c
+		 * batch_least_over_thin's (cli_run.c batch_auto_after_fit reruns the command for it, which serves as
+		 * many as BATCH fits), or where an explicit count thin steps do not hold is one the set holds
+		 * (batch_auto_explicit); not where the user's own words already choose BATCH or a pipeline depth BATCH
+		 * refuses, give an order-changing rung's key (order_key_given), or one session */
 		const struct axis_choice *const batch =
 			batch_row(result->choice);
 		bool by_user = false;
@@ -1194,9 +1203,7 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 			stream,
 			"axes concurrency=balanced: the %s row's BATCH set, rerun for %s%u sessions%s%s\n",
 			choice->value[AXIS_CONCURRENCY],
-			arguments->batch_count_asked ? "the " :
-			arguments->batch_over_rung   ? "" :
-						       "the thin fit's ",
+			arguments->batch_count_asked ? "the " : "at least ",
 			arguments->batch_floor,
 			arguments->batch_count_asked ?
 				" --session_slots asks for" :
@@ -1212,6 +1219,12 @@ void axis_log(const struct axis_arguments_record *arguments, FILE *stream)
 			"axes concurrency=balanced: thin steps; 2 to %u sessions take the multiple row's BATCH set "
 			"(the command reruns once its fit resolves them)\n",
 			arguments->batch_auto->serve_slots_most);
+	if (arguments->batch_refused)
+		(void)fputs(
+			"axes concurrency=multiple: BATCH was asked for, but its set was refused beside this "
+			"command's words or does not hold its sessions (the line above says which): thin steps, the "
+			"concurrency=balanced row\n",
+			stream);
 	for (unsigned index = 0; index < arguments->inserted_count; index++)
 		(void)fprintf(stream, "axes set %s\n",
 			      arguments->values[AXIS_OPTION_START + index]);
@@ -1319,10 +1332,11 @@ int help_axes(FILE *stream)
 		"axis. An unset axis takes balanced, so a generate or serve without axis flags runs the split's\n"
 		"all-balanced row. No set pins the context or the slots: by default every session has 1M\n"
 		"context and serve takes as many sessions as fit (--session_slots=max), up to the split's served\n"
-		"bound. TP4_EXL3's concurrency=multiple runs BATCH up to --session_slots=8 (max: the fit's\n"
-		"count up to 8; above it its concurrency=balanced row); a concurrency=balanced serve runs it\n"
-		"where its thin fit resolves at most 8 sessions and BATCH fits at least as many and 2 (the command\n"
-		"reruns once; BATCH then serves as many as it fits).\n"
+		"bound. TP4_EXL3's concurrency=multiple runs BATCH up to --session_slots=32 (max: the fit's\n"
+		"count up to 32; above it its concurrency=balanced row), 8 sessions a step, more of them in turns;\n"
+		"a concurrency=balanced serve runs it where BATCH fits at least as many sessions as thin steps\n"
+		"and 2, or at max a full step of 8 (on the elastic pool, and on the static one from 32,768 tokens\n"
+		"on); the command reruns once, and BATCH then serves as many as it fits.\n"
 		"--axes=off runs the raw engine defaults with nothing inserted.\n"
 		"Explicit low-level knobs win in either order; ordinary admission still applies.\n"
 		"Exact selects the split's reference recipe, one session (PP5: text/C1 serial M1; TP4_EXL3: exact\n"

@@ -113,7 +113,7 @@ struct model_tool_calls_sink {
 /* An answer's block as a tolerant reading leaves it between pieces */
 struct model_tool_calls_state {
 	size_t read; /* the bytes of the block whose calls were given out */
-	uint32_t call_count; /* the answer's calls given out */
+	uint32_t call_count; /* the calls read of it, given out as calls or as text */
 	bool is_tolerant; /* the reference's rule refused the block: read tolerantly from read */
 	bool is_closed;
 };

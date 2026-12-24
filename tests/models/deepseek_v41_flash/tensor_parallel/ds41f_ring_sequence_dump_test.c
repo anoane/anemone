@@ -3,10 +3,11 @@
  * rings whose per-block generation counters live in a bank of a site's channel, one bank a row count) of the programs
  * one driver takes, for the THIN recipe (thin 6 and 8, wide, full) and the BATCH recipe (BATCH 12 and 8, wide, full) at
  * 64 and 1,024-row chunks, in the order each card runs them, by segment range (front steps run the front, drafting
- * steps every segment, the others stop before the draft). Two cards whose rings on one bank differ in count or grid
- * fall out of step: a peer then waits on another epoch's slots until the ring's deadline. Prints the first
- * disagreement a range; with RING_DUMP_DIRECTORY set, every card's launches a program (the BATCH recipe's wide and
- * full programs are the THIN recipe's). Always passes; its output is the evidence. */
+ * steps every segment, the others stop before the draft). Fails where the four cards' exchanges, the rings and the wide
+ * ones, are not the same in the same order (support/exchange_sequence.h), and at a model or program that does not
+ * prepare where the build holds kernel images. With RING_DUMP_DIRECTORY set, every card's launches a program are
+ * written too (the BATCH recipe's wide and full programs are the THIN recipe's). The recipes are written out here; the
+ * programs a serve prepares at each split's defaults are compared by ds41f_split_program_dump_test. */
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -14,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "engine/backend/cuda/backend_cuda_kernel_images.h"
 #include "engine/library/bf16_linear/dense_linear_records.h"
 #include "engine/library/rings/exact_ring_records.h"
 #include "engine/library/exl3/exl3_tc_records.h"
@@ -23,6 +25,7 @@
 #include "engine/library/sampling/sampler_shard_records.h"
 #include "engine/runtime/step/step.h"
 #include "engine/program/program_attach.h"
+#include "support/exchange_sequence.h"
 #include "support/host_memory_backend.h"
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
@@ -48,9 +51,6 @@
 #define DUMP_GRID_Z 2 /* a launch grid's third dimension */
 #define DUMP_THIRD_CARD 2
 #define DUMP_FOURTH_CARD 3
-/* the rings shown around a first disagreement: from DUMP_SHOWN_BEFORE before it to DUMP_SHOWN_AFTER - 1 after */
-#define DUMP_SHOWN_BEFORE 2u
-#define DUMP_SHOWN_AFTER 3u
 #define DUMP_SIDE_AND_RESUME 2u /* a side run's launch and its resume, before its chain */
 #define DUMP_FNV_OFFSET 14695981039346656037ull /* FNV-1a 64 */
 #define DUMP_FNV_PRIME 1099511628211ull
@@ -95,9 +95,15 @@ static void rings_collect(const struct execution_program *program)
 					    card, launch->kernel, &kernel) ||
 				    strncmp(kernel.function_name,
 					    KERNEL_EXACT_RING,
-					    strlen(KERNEL_EXACT_RING)) != 0 ||
-				    call_counts[card] == DUMP_MOST_RINGS)
+					    strlen(KERNEL_EXACT_RING)) != 0)
 					continue;
+				if (call_counts[card] == DUMP_MOST_RINGS) {
+					printf("  card %" PRIu32
+					       ": FAILED: more than %u rings\n",
+					       card, DUMP_MOST_RINGS);
+					dump_failures++;
+					break;
+				}
 				struct ring_call call = {
 					.segment = segment,
 					.launch = index,
@@ -134,6 +140,15 @@ static uint32_t calls_below(uint32_t card, uint32_t end)
 	while (count < call_counts[card] && calls[card][count].segment < end)
 		count++;
 	return count;
+}
+
+/* A model or a program that did not prepare: a failure where the build holds kernel images (the Mac pre-check holds
+ * none, and prepares no program). */
+static void unprepared_report(const char *name, result_status status)
+{
+	printf("%s: did not prepare (%s)%s\n", name, status_text(status),
+	       cuda_kernel_image_count == 0 ? "" : ": FAILED");
+	dump_failures += cuda_kernel_image_count == 0 ? 0u : 1u;
 }
 
 /* Every card's launches (segment, name, grid, branch) to RING_DUMP_DIRECTORY/<title>_card<c>.txt, when it is set. */
@@ -341,53 +356,13 @@ static void program_report(const char *name,
 		       " %" PRIu32 "\n",
 		       range_names[range], counts[0], counts[1],
 		       counts[DUMP_THIRD_CARD], counts[DUMP_FOURTH_CARD]);
-		uint32_t most = 0;
-		for (uint32_t card = 0; card < DUMP_CARDS; card++)
-			most = counts[card] > most ? counts[card] : most;
-		for (uint32_t index = 0; index < most; index++) {
-			bool same = true;
-			for (uint32_t card = 1; card < DUMP_CARDS && same;
-			     card++) {
-				same = index < counts[0] &&
-				       index < counts[card] &&
-				       calls[card][index].bank ==
-					       calls[0][index].bank &&
-				       calls[card][index].grid ==
-					       calls[0][index].grid &&
-				       calls[card][index].packs ==
-					       calls[0][index].packs &&
-				       calls[card][index].unequal ==
-					       calls[0][index].unequal;
-			}
-			if (same)
-				continue;
-			printf("  %-8s first disagreement at ring %" PRIu32
-			       ":\n",
-			       range_names[range], index);
-			for (uint32_t card = 0; card < DUMP_CARDS; card++) {
-				for (uint32_t at = index > DUMP_SHOWN_BEFORE ? index - DUMP_SHOWN_BEFORE : 0;
-				     at < index + DUMP_SHOWN_AFTER && at < counts[card];
-				     at++) {
-					const struct ring_call *const call =
-						&calls[card][at];
-					printf("    card %" PRIu32
-					       " ring %4" PRIu32
-					       " segment %3" PRIu32
-					       " launch %5" PRIu32
-					       " bank +%10" PRIu64
-					       " packs %6" PRIu32
-					       " grid %2" PRIu32
-					       " mode %" PRIu32 "%s\n",
-					       card, at, call->segment,
-					       call->launch, call->bank,
-					       call->packs, call->grid,
-					       call->mode,
-					       call->unequal ? " unequal" : "");
-				}
-			}
-			break;
-		}
 	}
+	static const uint32_t group[DUMP_CARDS] = { 0, 1, DUMP_THIRD_CARD,
+						    DUMP_FOURTH_CARD };
+	uint32_t exchanges = 0;
+	dump_failures += exchange_sequence_failures(program, group, DUMP_CARDS,
+						    name, &exchanges);
+	printf("  exchanges a card: %" PRIu32 "\n", exchanges);
 	/* the banks each card uses, with each bank's grids (a bank's generation counters are a block's) */
 	for (uint32_t card = 0; card < 1u; card++) {
 		printf("  card %" PRIu32 " banks (bank: calls, grids):", card);
@@ -952,7 +927,8 @@ static void recipe_report(const char *name, bool batch, uint32_t wide_rows)
 		.kind = DS41F_TEST_MODEL_V41_CHANGE_EXL3
 	};
 	if (ds41f_test_model_v41_draft_pack_open(change, &pack) != STATUS_OK) {
-		printf("ring_sequence_dump_test: the fixture did not open\n");
+		printf("ring_sequence_dump_test: FAILED: the fixture did not open\n");
+		dump_failures++;
 		return;
 	}
 	struct ds41f_tp2_model_description description = {
@@ -1011,8 +987,7 @@ static void recipe_report(const char *name, bool batch, uint32_t wide_rows)
 			created :
 			ds41f_tp2_model_program_description(model, &build);
 	if (described != STATUS_OK) {
-		printf("%s: the model did not prepare (%s)\n", name,
-		       status_text(described));
+		unprepared_report(name, described);
 		pack_close(pack);
 		return;
 	}
@@ -1036,8 +1011,7 @@ static void recipe_report(const char *name, bool batch, uint32_t wide_rows)
 		(void)snprintf(title, sizeof(title), "%s %s %" PRIu32, name,
 			       names[index], rows[index]);
 		if (prepared != STATUS_OK || program == NULL) {
-			printf("%s: did not prepare (%s)\n", title,
-			       status_text(prepared));
+			unprepared_report(title, prepared);
 			continue;
 		}
 		program_report(title, program);
@@ -1108,8 +1082,7 @@ static void recipe_report(const char *name, bool batch, uint32_t wide_rows)
 			       "%s BATCH %" PRIu32 " verifiers %" PRIu32, name,
 			       decoupled[index][0], decoupled[index][1]);
 		if (prepared != STATUS_OK || program == NULL) {
-			printf("%s: did not prepare (%s)\n", title,
-			       status_text(prepared));
+			unprepared_report(title, prepared);
 			continue;
 		}
 		program_report(title, program);

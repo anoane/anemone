@@ -199,8 +199,15 @@ MUST_CHECK result_status step_session_set(struct step_driver *driver,
  * arguments, and graph replay reads changing step data only through stable arena offsets. This API proves no
  * agreement with the original model and selects no serving preset. */
 MUST_CHECK result_status step_graphs_prepare(struct step_driver *driver);
+/* Before step_graphs_prepare: the driver's THIN program of rows rows is a spare one, below another whose steps give its
+ * rows the same bits. Its graphs are captured behind every other program's, and where a card is full before them or by
+ * them the driver leaves it out: its rows go in the next THIN program's steps. No such program, or a driver with flight
+ * banks: nothing changes. */
+void step_spare_rows(struct step_driver *driver, uint32_t rows);
+bool step_spare_left_out(const struct step_driver *driver);
 /* The cards whose graphs filled (BUSY: the card's graph table or its memory) at a successful step_graphs_prepare,
- * one bit a card, whose later segments run eager; 0 before it, after a refusal and for NULL. */
+ * one bit a card, whose later segments run eager (a spare program's own apart: no step takes it then); 0 before it,
+ * after a refusal and for NULL. */
 uint32_t step_graph_full_cards(const struct step_driver *driver);
 
 /* BATCH is initially eager only: an initial depth1 declaration succeeds without queued workers; other
@@ -497,7 +504,8 @@ bool step_pool_need(const struct step_driver *driver, uint32_t token_count,
  * the one does not fit. */
 uint32_t step_pool_sessions_backed(const struct step_driver *driver,
 				   uint32_t whole_tokens);
-/* Holds what session_slot's growing ranges need for token_count tokens (and the reach ahead); OK without a pool. */
+/* Holds what session_slot's growing ranges need for token_count tokens (and the reach ahead); OK without a pool; a
+ * failed driver's failure, its cards left alone. */
 MUST_CHECK result_status step_pool_grow(struct step_driver *driver,
 					uint32_t session_slot,
 					uint32_t token_count);

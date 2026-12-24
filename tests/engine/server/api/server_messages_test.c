@@ -375,6 +375,8 @@ static int fixture(int argc, char **argv)
 		.metrics = metrics,
 		.queue_depth = QUEUE_DEPTH,
 		.user_queue_depth = USER_QUEUE_DEPTH,
+		/* a failed engine's server answers until it is stopped: what is asked then takes as long as it does */
+		.failed_linger_seconds = SERVER_WRITE_SECONDS,
 		.disable_prefix_reuse = strcmp(mode, "reasoning") != 0,
 		.defaults = defaults
 	};

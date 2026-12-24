@@ -344,7 +344,7 @@ result_status step_session_discard(struct step_driver *driver,
 	driver->session_sequences[session_slot] = 0;
 	/* the host copy holds the session it replaces: none of it goes on in the next one (a pause reads it back) */
 	step_pool_host_reset(driver, session_slot);
-	if (session_slot < STEP_BATCH_MAXIMUM_SESSIONS) {
+	if (session_slot < STEP_BATCH_MOST_SLOTS) {
 		driver->last_rounds.valid_mask &= ~(1u << session_slot);
 		driver->last_rounds.rounds[session_slot] =
 			(struct step_round){ .session_slot = STEP_NO_SESSION };

@@ -51,7 +51,8 @@ step_flight_programs_attach(struct step_driver *driver,
 	    bank_count == 0 || bank_count > STEP_PIPELINE_MOST ||
 	    program_count == 0 || program_count != driver->program_count ||
 	    driver->sequence != 0 || driver->pipeline != NULL ||
-	    driver->graphs_attempted || driver->flight_bank_count != 0)
+	    driver->graphs_attempted || driver->flight_bank_count != 0 ||
+	    driver->beside_programs != NULL)
 		return STATUS_INVALID_ARGUMENT;
 	if (driver->failure != STATUS_OK)
 		return driver->failure;

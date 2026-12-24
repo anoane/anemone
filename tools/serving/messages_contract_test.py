@@ -28,8 +28,8 @@ from messages_metrics_checks import value as metric_value, check_success, check_
 # those modes skip themselves.
 GENERIC = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path('build/release/server_messages_test').resolve()
 MODEL = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
-MODEL_MODES = {'invalid_tool', 'invalid_tool_metrics', 'invalid_tool_detached', 'tool_suffix', 'tool_suffix_reference',
-               'text_between', 'text_around'}
+MODEL_MODES = {'invalid_tool', 'invalid_tool_metrics', 'invalid_tool_detached', 'odd_tool_name', 'odd_tool_arguments',
+               'tool_suffix', 'tool_suffix_reference', 'text_between', 'text_around'}
 BINARIES = [GENERIC] + ([MODEL] if MODEL is not None else [])  # the contracts both answer: tool turns, reasoning calls
 # Each fixture's native efforts, its format's scale: Messages' default (thinking enabled) and each output_config level;
 # the generic fixture's are the synthetic format's (test_prompt_format.h), the model's its own template's
@@ -122,7 +122,8 @@ def fixture(mode='text', binary=None):
                     process.wait(timeout=5)
                     raise
                 process.stdout.close()
-                if status != 0:
+                # a stop does not hide that the engine failed
+                if (status != 0) != (mode == 'metrics_error'):
                     errors.seek(0)
                     raise RuntimeError('fixture exit ' + str(status) + ': ' + errors.read())
 
@@ -349,6 +350,34 @@ class MessagesContract(unittest.TestCase):
                 self.assertNotIn(b'message_stop', wire)
                 value = events(wire)[-1] if streamed else json.loads(wire)
                 self.assertEqual(value['error']['type'], 'api_error')
+
+    def odd_call(self, mode, stop):
+        """The one content block of an answer with such a call, whole and streamed, taken back as history."""
+        blocks = []
+        with fixture(mode) as port:
+            for streamed in (False, True):
+                status, _, wire = request(port, dict(BASE, max_tokens=1024, tools=[TOOL], stream=streamed))
+                self.assertEqual(status, 200)
+                message = reconstruct(wire) if streamed else json.loads(wire)
+                self.check_message(message, stop)
+                self.assertEqual(len(message['content']), 1)
+                self.assertNotIn(b'DSML', wire)
+                block = message['content'][0]
+                turn = ({'type': 'tool_result', 'tool_use_id': block['id'], 'content': 'no such tool', 'is_error': True}
+                        if stop == 'tool_use' else {'type': 'text', 'text': 'go on'})
+                history = BASE['messages'] + [{'role': 'assistant', 'content': message['content']},
+                                              {'role': 'user', 'content': [turn]}]
+                self.assertEqual(request(port, dict(BASE, messages=history, max_tokens=1, tools=[TOOL]))[0], 200)
+                block.pop('id', None)
+                blocks.append(block)
+        self.assertEqual(*blocks)
+        return blocks[0]
+
+    def test_odd_calls_fail_no_answer(self):
+        self.assertEqual(self.odd_call('odd_tool_name', 'tool_use'),
+                         {'type': 'tool_use', 'name': 'fs_read', 'input': {'city': 'Rome'}})
+        self.assertEqual(self.odd_call('odd_tool_arguments', 'end_turn'),
+                         {'type': 'text', 'text': 'lookup {"city": NaN}'})
 
     def tool_turns(self, binary):
         with fixture('tool', binary) as port:
@@ -665,14 +694,18 @@ class MessagesContract(unittest.TestCase):
                         self.assertIn('</think>', value['content'][0]['thinking'])
                     else:
                         self.assertTrue(value['content'][0]['thinking'].startswith('\U0001f600'))
-    def test_invalid_reasoning_output_does_not_poison_serving(self):
+
+    def test_invalid_reasoning_output_goes_on(self):
+        """A character that thinking leaves unfinished is U+FFFD, under a budget as without one."""
         with fixture('reasoning_invalid') as port:
             for streamed in (False, True):
                 status, _, wire = request(port, dict(BASE, max_tokens=1030, stream=streamed,
                     thinking={'type': 'enabled', 'budget_tokens': 1024}))
-                self.assertEqual(status, 200 if streamed else 500)
-                value = events(wire)[-1] if streamed else json.loads(wire)
-                self.assertEqual(value['error']['type'], 'api_error')
+                self.assertEqual(status, 200)
+                value = reconstruct(wire) if streamed else json.loads(wire)
+                self.assertTrue(value['content'][0]['thinking'].startswith('\ufffdr'))
+                self.assertEqual(value['content'][-1], {'type': 'text', 'text': 'A'})
+                self.assertLessEqual(value['usage']['output_tokens_details']['thinking_tokens'], 1024)
                 self.assertEqual(request(port, dict(BASE, thinking={'type': 'disabled'}))[0], 200)
 
     def test_budgeted_calls_in_reasoning_are_refused(self):

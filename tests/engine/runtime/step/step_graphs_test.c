@@ -152,6 +152,53 @@ static void test_graph_simple_step(struct step_driver *driver,
 	step_expecting(driver, &row, 1, 1);
 }
 
+/* step_spare_rows: with room for one program's graphs a card the spare program is left out, and every graph of the
+ * other is there; with room for both it runs with its own. Not named: the driver's order, as ever. */
+static void test_graph_spare(void)
+{
+	enum { SPARE_FITS, SPARE_LEFT_OUT, SPARE_ALL_FULL, SPARE_NOT_NAMED };
+	uint32_t runs = 0; /* a program's most graphs a card */
+	for (uint32_t pass = SPARE_FITS; pass <= SPARE_NOT_NAMED; pass++) {
+		context_text = "a spare program";
+		test_graph_reset(pass == SPARE_FITS ? BACKEND_MAXIMUM_GRAPHS :
+				 pass == SPARE_ALL_FULL ? runs - 1u :
+							  runs);
+		struct fixture fixture;
+		struct step_driver *const driver = test_graph_driver(&fixture);
+		step_spare_rows(NULL, 1u);
+		step_spare_rows(driver, ROW_CAPACITY); /* the largest */
+		if (pass != SPARE_NOT_NAMED)
+			step_spare_rows(driver, 1u);
+		expect_status(step_graphs_prepare(driver), STATUS_OK,
+			      "the graphs prepared with a spare program");
+		step_spare_rows(driver, 1u); /* too late */
+		for (uint32_t card = 0; pass == SPARE_FITS && card < CARDS;
+		     card++)
+			runs = test_graph_counts[card] / PROGRAMS > runs ?
+				       test_graph_counts[card] / PROGRAMS :
+				       runs;
+		const bool left_out = pass == SPARE_LEFT_OUT ||
+				      pass == SPARE_ALL_FULL;
+		const uint32_t *graphs = NULL;
+		expect(step_spare_left_out(driver) == left_out &&
+			       step_program_of(driver, 1u, false, &graphs) ==
+				       fixture.pointers[left_out ? 1 : 0],
+		       "a spare program is left out exactly where a card is full");
+		expect((step_graph_full_cards(driver) != 0) ==
+			       (pass == SPARE_ALL_FULL ||
+				pass == SPARE_NOT_NAMED),
+		       "a card is full of the other programs' graphs, not of a spare one's");
+		const struct step_row_record row = { 0, 1, 0, STEP_ROW_LOGITS };
+		step_expecting(driver, &row, 1, left_out ? ROW_CAPACITY : 1u);
+		expect((test_graph_replays == LAUNCH_RUNS) ==
+			       (pass != SPARE_ALL_FULL),
+		       "every run of the step's program is a graph where the others' fit");
+		step_driver_destroy(driver);
+		test_graph_close();
+	}
+	expect(!step_spare_left_out(NULL), "no driver leaves nothing out");
+}
+
 static void test_graph_refusals(void)
 {
 	struct fixture fixture;
@@ -538,6 +585,7 @@ int main(void)
 	expect_status(test_engram_pack_open(&engram_pack, &engram), STATUS_OK,
 		      "n-gram tables open");
 	test_graph_full_cards();
+	test_graph_spare();
 	test_graph_equivalence();
 	test_graph_interleaved();
 	test_graph_refusals();

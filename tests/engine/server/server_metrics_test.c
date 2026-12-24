@@ -882,6 +882,8 @@ static bool start(struct running *running, bool metrics)
 		.disable_prefix_reuse = true,
 		.queue_depth = TEST_OUTPUT,
 		.user_queue_depth = TEST_OUTPUT,
+		/* a failed engine's server answers until it is stopped: what is asked then takes as long as it does */
+		.failed_linger_seconds = SERVER_WRITE_SECONDS,
 		.defaults = { .max_tokens = TEST_OUTPUT,
 			      .top_p = 1.0f,
 			      .is_seeded = true,
@@ -905,16 +907,22 @@ static bool start(struct running *running, bool metrics)
 	return true;
 }
 
-static void stop(struct running *running)
+/* The server's end by its stop pipe, with status: an engine's failure stays one */
+static void stop_with(struct running *running, result_status status)
 {
 	const char byte = 'x';
 	expect(write(running->stop[1], &byte, 1) == 1 &&
 		       pthread_join(running->thread, NULL) == 0,
 	       "server thread retires");
-	expect(running->status == STATUS_OK, "server_run status");
+	expect(running->status == status, "server_run status");
 	server_close(running->server);
 	expect(close(running->stop[0]) == 0 && close(running->stop[1]) == 0,
 	       "stop descriptors close");
+}
+
+static void stop(struct running *running)
+{
+	stop_with(running, STATUS_OK);
 }
 
 static int connect_request(const char *request)
@@ -1505,7 +1513,7 @@ int main(int argument_count, char **arguments)
 				       "exposition artifact written");
 			}
 		}
-		stop(&running);
+		stop_with(&running, STATUS_DEVICE_ERROR);
 		test_serving_close();
 	}
 	expect(test_serving_open(TEST_CONTEXT, scripts, 1, &engine) ==

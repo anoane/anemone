@@ -13,8 +13,9 @@
  * younger one here and before a new one (engine_session_room), and only a younger one is ever paused: so the oldest
  * always reaches its end, and then the next is the oldest.
  *
- * The stepping thread alone runs this, at the head of its loop. Fault point: pool_page.
+ * The stepping thread alone runs this, at the head of its loop. Fault points: pool_page, pool_page_room.
  */
+#include <fcntl.h>
 #include <inttypes.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -245,6 +246,8 @@ static void taken_out(struct inference_engine *engine,
 	cursor->pool_descriptor =
 		FAULT_POINT(pool_page) ?
 			-1 :
+		FAULT_POINT(pool_page_room) ?
+			open("/dev/full", O_RDWR | O_CLOEXEC) :
 			memfd_create("anemone_session", MFD_CLOEXEC);
 	const result_status status = pages_moved(engine, cursor, true);
 	(void)pthread_mutex_lock(&engine->lock);
@@ -254,7 +257,9 @@ static void taken_out(struct inference_engine *engine,
 			  session_slot, status_text(status));
 		if (cursor->pool_descriptor >= 0)
 			(void)close(cursor->pool_descriptor);
-		cursor->status = status;
+		/* a page the host does not take is a write that fails: memory all the same, unless a card failed */
+		cursor->status = engine->failure != OK ? status :
+							 STATUS_OUT_OF_MEMORY;
 		let_go(engine, cursor);
 		return;
 	}

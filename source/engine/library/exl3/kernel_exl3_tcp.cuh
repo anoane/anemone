@@ -48,6 +48,16 @@
 #define TCP_VECTOR_WORDS 4
 #define TCP_WORD_VALUES 2         /* 16-bit values a 32-bit word */
 #define TCP_HIGH_HALF_MASK 0xffff0000u
+#define TCP_MUL1_STEP_INPUTS 32
+#define TCP_MUL1_STEP_QUADS 4
+#define TCP_MUL1_HALF_QUADS 2 /* the 4 x 4 transpose's first distance */
+#define TCP_MUL1_PLANES 2 /* q, then q2 */
+#define TCP_MUL1_PLANE_BYTES 8 /* a quad's bytes of a plane a k32 step */
+#define TCP_MUL1_HIGH_HALVES 0x7632 /* __byte_perm: two words' high halves */
+/* an FP16 weight is (1024 + h) x 0x1EEE - 0xC931's magnitude: four times that scale a step of u, and the u whose
+ * weight is 0, the mean over the 65,536 states */
+#define TCP_MUL1_CODE_SCALE 0.0270690917969f
+#define TCP_MUL1_CENTRE 127.692067f
 #define TCP_BYTE_BITS 8
 #define TCP_BYTE_MASK 0xffu
 /* the route table's int32 words: its counts, sorted[pairs] (16-byte aligned), int4 tiles, positions */
@@ -574,14 +584,100 @@ tcp_store8_bytes(const float *value, float inverse, int8_t *high, int8_t *low)
 	*(uint2 *)low = make_uint2(low_words[TCP_X], low_words[TCP_Y]);
 	return total;
 }
-/* An I8X2 row's step (its 2^-e slot) and residual, the centre's part of its outputs: less the centre times its sum. */
+/* An I8X2 row's step (its 2^-e slot) and residual, the centre's part of its outputs: less the centre times its sum;
+ * mul1's step a unit of 254 S + S2 in weight units too, FITQ's outputs times their row scales. */
+template <int codebook>
 __device__ __forceinline__ void
 tcp_store_int8_scales(float peak, int total, float *step, float *residual)
 {
-	*step = tc_moe_int8_step<EXL3_TC_FORM_I8X2>(peak);
-	*residual = __fmul_rn(-(float)EXL3_FITQ_CENTRE_NUMERATOR /
-				      EXL3_FITQ_CENTRE_DENOMINATOR,
+	const float unit = tc_moe_int8_step<EXL3_TC_FORM_I8X2>(peak);
+	constexpr bool mul1 = codebook == EXL3_CODEBOOK_MUL1;
+	*step = mul1 ? __fmul_rn(unit, TCP_MUL1_CODE_SCALE) : unit;
+	*residual = __fmul_rn(mul1 ? -TCP_MUL1_CENTRE :
+				     -(float)EXL3_FITQ_CENTRE_NUMERATOR /
+					      EXL3_FITQ_CENTRE_DENOMINATOR,
 			      (float)total);
+}
+
+/* ---- a mul1 map's INT8 rows (kernel_exl3_tcp_mul1.cuh's products): the same two planes, 128 bytes a K chunk of 64 in
+ * its lane quads' 16 bytes: at (4 s + t) x 16 quad t of k32 step s, its eight bytes q (inputs 32 s + 2 t + 0, 1, 8 and
+ * 9, then the same 16 on), then its eight bytes q2 ---- */
+/* v's two planes: q in the low half's byte, q2 in the high half's, both at byte `place` of their halves; returns
+ * 254 q + q2 */
+__device__ __forceinline__ int tcp_mul1_planes(float value, float inverse,
+					       int place, uint32_t *planes)
+{
+	const float scaled = __fmul_rn(value, inverse);
+	const int first = tc_moe_int8(scaled);
+	const int second = tc_moe_int8(__fmul_rn(
+		__fsub_rn(scaled, (float)first), TC_MOE_I8X2_SECOND_FLOAT));
+	*planes |= (((uint32_t)first & TCP_BYTE_MASK) |
+		    ((uint32_t)second & TCP_BYTE_MASK) << TC_MOE_HALFWORD_BITS)
+		   << (place * TCP_BYTE_BITS);
+	return TC_MOE_I8X2_SECOND * first + second;
+}
+/* A lane group's eight consecutive values (lane p of 8: inputs 8 p on of a K chunk) in the quads' order at `row`, the
+ * row's first byte, the values' first column `column`: the four lanes of a k32 step each hold two inputs of every quad
+ * and transpose them, a lane its own quad's 16 bytes in one store. Every lane calls it; returns the values' part of the
+ * row's sum. */
+__device__ __forceinline__ int tcp_store8_quads(const float *value,
+						float inverse, int lane,
+						int column, int8_t *row)
+{
+	uint32_t piece[TCP_MUL1_STEP_QUADS] = {};
+	int total = 0;
+#pragma unroll
+	for (int index = 0; index < TCP_VECTOR_VALUES; index++)
+		total += tcp_mul1_planes(value[index], inverse,
+					 index % TC_MOE_LANE_COLUMNS,
+					 &piece[index / TC_MOE_LANE_COLUMNS]);
+	/* the 4 x 4 transpose, (lane, quad) for (quad, lane): the halves two lanes apart, then the neighbours */
+#pragma unroll
+	for (int distance = TCP_MUL1_HALF_QUADS; distance > 0; distance >>= 1) {
+		const bool upper = (lane & distance) != 0;
+#pragma unroll
+		for (int low = 0; low < TCP_MUL1_STEP_QUADS; low++) {
+			if ((low & distance) != 0)
+				continue;
+			const uint32_t got = __shfl_xor_sync(
+				TC_MOE_FULL_MASK,
+				upper ? piece[low] : piece[low + distance],
+				distance);
+			if (upper)
+				piece[low] = got;
+			else
+				piece[low + distance] = got;
+		}
+	}
+	/* piece[p]: lanes p's two inputs of this lane's quad, q's in the low half, q2's in the high one */
+	*(uint4 *)(row + TCP_MUL1_PLANES * column) = make_uint4(
+		__byte_perm(piece[TCP_X], piece[TCP_Y], TC_MOE_LOW_HALVES),
+		__byte_perm(piece[TCP_Z], piece[TCP_W], TC_MOE_LOW_HALVES),
+		__byte_perm(piece[TCP_X], piece[TCP_Y], TCP_MUL1_HIGH_HALVES),
+		__byte_perm(piece[TCP_Z], piece[TCP_W], TCP_MUL1_HIGH_HALVES));
+	return total;
+}
+/* One value at input `column` of `row` in the quads' order (the down rows' tail blocks) */
+__device__ __forceinline__ int tcp_store_quad_value(float value, float inverse,
+						    int column, int8_t *row)
+{
+	uint32_t planes = 0;
+	const int total = tcp_mul1_planes(value, inverse, 0, &planes);
+	const int input = column % TC_MOE_TILE;
+	/* the quad's 16 bytes, then its input's place in a plane: the k16 tile, the tile's half, the odd one */
+	int8_t *const to = row +
+			   TCP_MUL1_PLANES * (column / TCP_MUL1_STEP_INPUTS *
+					      TCP_MUL1_STEP_INPUTS) +
+			   input % TCP_VECTOR_VALUES / TC_MOE_LANE_COLUMNS *
+				   TCP_VECTOR_BYTES +
+			   column % TCP_MUL1_STEP_INPUTS / TC_MOE_TILE *
+				   TC_MOE_WORD_BYTES +
+			   input / TCP_VECTOR_VALUES * TC_MOE_LANE_COLUMNS +
+			   input % TC_MOE_LANE_COLUMNS;
+	to[0] = (int8_t)(planes & TCP_BYTE_MASK);
+	to[TCP_MUL1_PLANE_BYTES] =
+		(int8_t)(planes >> TC_MOE_HALFWORD_BITS & TCP_BYTE_MASK);
+	return total;
 }
 
 /* ---- FITQ's operand row residuals (the _rs forms): each row's centre residual, TC_MOE_FITQ_CENTRE_RESIDUAL times
@@ -689,9 +785,10 @@ tcp_input_span(const __nv_bfloat16 *row, const __half *suh, bool vector,
 }
 
 /* The row's split operand (K halves high, then K halves low) at operand and its 2^-e; fitq_residual: its centre
- * residual too (tcp_row_residual). form I8X2: K bytes q, then K bytes q2, its step and residual. Every thread of the
- * block calls it. */
-template <int hidden, bool fitq_residual = false, int form = EXL3_TC_FORM_F16>
+ * residual too (tcp_row_residual). form I8X2: K bytes q, then K bytes q2 (codebook mul1: the 2 K bytes in
+ * tcp_store8_quads' order), its step and residual. Every thread of the block calls it. */
+template <int hidden, bool fitq_residual = false, int form = EXL3_TC_FORM_F16,
+	  int codebook = EXL3_CODEBOOK_FITQ>
 __device__ __forceinline__ void
 tcp_operand_row(const __nv_bfloat16 *row, const __half *suh, __half *operand,
 		float *unscale, float *residual = nullptr)
@@ -734,10 +831,17 @@ tcp_operand_row(const __nv_bfloat16 *row, const __half *suh, __half *operand,
 					TCP_SPAN_VALUES *
 						(spans_per_warp * warp + span) +
 					TCP_HALF_BLOCK * half + lane_column;
-				total += tcp_store8_bytes(
-					&value[span][TCP_VECTOR_VALUES * half],
-					inverse, bytes + column,
-					bytes + hidden + column);
+				const float *const values =
+					&value[span][TCP_VECTOR_VALUES * half];
+				if constexpr (codebook == EXL3_CODEBOOK_MUL1)
+					total += tcp_store8_quads(values,
+								  inverse, lane,
+								  column,
+								  bytes);
+				else
+					total += tcp_store8_bytes(
+						values, inverse, bytes + column,
+						bytes + hidden + column);
 			}
 		total = __reduce_add_sync(TC_MOE_FULL_MASK, total);
 		if (lane == 0)
@@ -748,7 +852,8 @@ tcp_operand_row(const __nv_bfloat16 *row, const __half *suh, __half *operand,
 #pragma unroll
 			for (int other = 0; other < warps; other++)
 				total += __float_as_int(warp_peak[other]);
-			tcp_store_int8_scales(peak, total, unscale, residual);
+			tcp_store_int8_scales<codebook>(peak, total, unscale,
+							residual);
 		}
 		__syncthreads(); /* warp_peak is rewritten by the next task */
 		return;
@@ -797,9 +902,10 @@ __device__ __forceinline__ float tcp_down_input(float gate, float up, float gate
  * (--exl3_expert_rotation): a narrow expert (128 narrower) lacks the last tail block, neither loaded (its scales end
  * before it) nor stored, zeros in the peak (a zero never raises a peak of magnitudes): a call's at its width.
  * fitq_residual: the row's centre residual too (tcp_row_residual), in the warp's part of the block's step sums.
- * form I8X2: the split row's place holds I bytes q, then I bytes q2; its step and residual. */
+ * form I8X2: the split row's place holds I bytes q, then I bytes q2 (codebook mul1: the 2 I bytes in
+ * tcp_store8_quads' order); its step and residual. */
 template <int intermediate, bool mixed = false, bool fitq_residual = false,
-	  int form = EXL3_TC_FORM_F16>
+	  int form = EXL3_TC_FORM_F16, int codebook = EXL3_CODEBOOK_FITQ>
 __device__ __forceinline__ void
 tcp_down_row(float *gate_row, const float *up_row, const __half *gate_svh,
 	     const __half *up_svh, const __half *down_suh, float limit,
@@ -901,26 +1007,47 @@ tcp_down_row(float *gate_row, const float *up_row, const __half *gate_svh,
 				const int column = TCP_SPAN_VALUES * span +
 						   lane_column +
 						   TCP_HALF_BLOCK * half;
-				total += tcp_store8_bytes(
-					&value[span][TCP_VECTOR_VALUES * half],
-					inverse, bytes + column,
-					bytes + intermediate + column);
+				const float *const values =
+					&value[span][TCP_VECTOR_VALUES * half];
+				if constexpr (codebook == EXL3_CODEBOOK_MUL1)
+					total += tcp_store8_quads(values,
+								  inverse, lane,
+								  column,
+								  bytes);
+				else
+					total += tcp_store8_bytes(
+						values, inverse, bytes + column,
+						bytes + intermediate + column);
 			}
 #pragma unroll
 		for (int block = 0; block < tail; block++) {
+			const int base = tail_base + TC_MOE_TRANSFORM * block;
 			int parts[TC_MOE_LANE_VALUES];
-			tc_moe_store_bytes<form, EXL3_TC_LANE_TILES>(
-				tail_value[block], lane,
-				tail_base + TC_MOE_TRANSFORM * block, inverse,
-				(__half *)bytes,
-				(__half *)(bytes + intermediate), parts);
+			if constexpr (codebook == EXL3_CODEBOOK_MUL1) {
+#pragma unroll
+				for (int index = 0; index < TC_MOE_LANE_VALUES;
+				     index++)
+					parts[index] = tcp_store_quad_value(
+						tail_value[block][index],
+						inverse,
+						base + lane +
+							TC_MOE_WARP * index,
+						bytes);
+			} else {
+				tc_moe_store_bytes<form, EXL3_TC_LANE_TILES>(
+					tail_value[block], lane, base, inverse,
+					(__half *)bytes,
+					(__half *)(bytes + intermediate),
+					parts);
+			}
 #pragma unroll
 			for (int index = 0; index < TC_MOE_LANE_VALUES; index++)
 				total += parts[index];
 		}
 		total = __reduce_add_sync(TC_MOE_FULL_MASK, total);
 		if (lane == 0)
-			tcp_store_int8_scales(peak, total, unscale, residual);
+			tcp_store_int8_scales<codebook>(peak, total, unscale,
+							residual);
 		return;
 	}
 	const int exponent = tc_moe_exponent(peak);

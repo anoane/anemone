@@ -47,7 +47,8 @@ of accepted findings but one named debt, a table that only shrinks: L4's `L4_TES
 - L2: nothing outside a model's folders (`source/`, `tests/`, `tools/`, `generated/` `models/<model>/`) reaches
   its files, and no model reaches another's.
 - L3: no generic object uses a model's symbol; a model's object (below `source/models/`) uses none of
-  `engine/runtime`, `engine/server` or `engine/cli`; a model's tests (below `tests/models/`) drive the engine.
+  `engine/runtime`, `engine/server` or `engine/cli`; a model's tests (below `tests/models/`) drive the engine. A
+  test program's own definition of a C library name (a `calloc` in a `*_test.c`) is no symbol of its model.
 - L4: a `<what>_internal.h` is included from its own folder only (a test in its subject's mirror folder too).
 - L5: outside a model's folders no identifier, string or comment holds its words or its tensor names, but the
   public interfaces of `tools/check/model_words_allowed.txt` (`tools/check/model_words_baseline.txt`, debt D-l5's

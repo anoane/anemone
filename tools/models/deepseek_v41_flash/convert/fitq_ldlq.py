@@ -196,6 +196,19 @@ def card_rotated(sums, signs):
     return full
 
 
+def rows_named(arguments):
+    """--rows and --rows-dir: {layer: its dumps' paths}"""
+    rows = {}
+    for layer, _, path in (text.partition(":") for text in arguments.rows):
+        rows.setdefault(int(layer), []).append(path)
+    for folder in map(pathlib.Path, arguments.rows_dir):
+        for layer in range(fitq_encode.LAYERS):
+            found = sorted(folder.glob(f"L{layer}")) + sorted(folder.glob(f"L{layer}.r*"))
+            if found:
+                rows.setdefault(layer, []).extend(map(str, found))
+    return rows
+
+
 def rows_identity(rows, most_rows, finished=None):
     """the capture a recipe reads: its dump files by layer, name and size, hashed (the rows are those bytes);
     finished: {layer: [(path, bytes)]}, dumps deleted after their layers finished (--finished-rows), at their bytes"""
@@ -338,9 +351,13 @@ class LayerRows:
         self.bounds = numpy.searchsorted(experts[self.order], numpy.arange(EXPERTS + 1))
         sample = numpy.unique(numpy.linspace(0, self.starts[-1] - 1, min(MEAN_ROWS, self.starts[-1])).astype(
             numpy.int64))
-        inputs = rotated(self.gathered(sample), self.gate_up_signs)
+        inputs = self.mean_inputs(sample)
         squares = (self.weights.reshape(-1, ROUTES)[sample] ** 2).sum(1)
         self.layer_mean = (inputs.T * squares) @ inputs / max(float(squares.sum()), 1e-30)
+
+    def mean_inputs(self, sample):
+        """the sampled rows in the basis of the layer's mean Hessian: gate/up's rotated one"""
+        return rotated(self.gathered(sample), self.gate_up_signs)
 
     def gathered(self, rows, raw=False):
         """the FFN input rows float32 [len(rows)][HIDDEN] of the (sorted) row numbers (raw: their bfloat16 bits)"""
@@ -831,14 +848,7 @@ def main():
     parser.add_argument("--deadline", type=float, help="unix time the calls must end by: a worker starts no call or "
                         "kind its card's measured time a matrix projects past it (the rest stays for a resume)")
     arguments = parser.parse_args()
-    rows = {}
-    for layer, _, path in (text.partition(":") for text in arguments.rows):
-        rows.setdefault(int(layer), []).append(path)
-    for folder in map(pathlib.Path, arguments.rows_dir):
-        for layer in range(fitq_encode.LAYERS):
-            found = sorted(folder.glob(f"L{layer}")) + sorted(folder.glob(f"L{layer}.r*"))
-            if found:
-                rows.setdefault(layer, []).extend(map(str, found))
+    rows = rows_named(arguments)
     if arguments.plan:
         try:
             arguments.layers = ",".join(str(layer) for layer, _ in fitq_encode.plan_of(arguments.plan, [], set(),

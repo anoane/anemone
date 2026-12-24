@@ -67,6 +67,7 @@
 #define LADDER_SECOND 1u /* chunk_rows' place behind wide_rows */
 #define LADDER_HALVING \
 	2u /* above the model's ladder top: wide_rows, then its half and that half's halves */
+#define PROGRAM_FORMS 2u /* text programs, image programs */
 static struct step_companion_program tensor_companions[MOST_PROGRAMS];
 
 /* Whether model_plan's programs take images: the run's model has an encoder, enabled on the plan, and the plan's recipe
@@ -321,6 +322,57 @@ serve_head_banks_create(const struct serve_program_target *target,
 						  count, banks_out);
 }
 
+/* The second forms of the programs, and with_images of their image programs, for the steps beside decoders, where the
+ * model has any; a line with what they are. A TP split and flight banks take none (step_images.h). */
+MUST_CHECK static result_status
+beside_programs_prepared(const struct serve_program_target *target,
+			 bool with_images)
+{
+	if (target->model->beside_program_prepare == NULL ||
+	    target->tensor_programs != NULL || head_offload_banked())
+		return STATUS_OK;
+	result_status status = STATUS_OK;
+	uint32_t prepared = 0;
+	uint64_t launches = 0;
+	for (uint32_t form = 0; form < (with_images ? PROGRAM_FORMS : 1u);
+	     form++) {
+		struct execution_program **const made =
+			form == 0 ? beside_programs : beside_image_programs;
+		for (uint32_t index = 0;
+		     index < program_count && status == STATUS_OK; index++) {
+			status = target->model->beside_program_prepare(
+				target->plan, target->backend, target->cards,
+				target->descriptions, programs[index]->kind,
+				programs[index]->row_count, form != 0,
+				&made[index]);
+			prepared += made[index] != NULL ? 1u : 0u;
+			for (uint32_t card = 0; made[index] != NULL &&
+						card < made[index]->card_count;
+			     card++)
+				launches +=
+					made[index]->cards[card].launch_count;
+		}
+	}
+	const uint64_t host_kib =
+		launches * sizeof(struct kernel_launch) / BYTES_PER_KIB;
+	if (prepared != 0 && status == STATUS_OK)
+		(void)fprintf(stderr,
+			      "programs beside decoders: %" PRIu32
+			      " second forms, %" PRIu64 " launches, %" PRIu64
+			      " KiB of host memory\n",
+			      prepared, launches, host_kib);
+	return status;
+}
+
+static bool has_beside_programs(void)
+{
+	bool has = false;
+	for (uint32_t index = 0; index < program_count; index++)
+		has = has || beside_programs[index] != NULL ||
+		      beside_image_programs[index] != NULL;
+	return has;
+}
+
 /* The split's card headroom (model_split_support's card_free_mib_least): after the arenas and before the step graphs,
  * the first card in the split's order (the startup line's card 0) keeps at least that free memory, else the start is
  * refused with a line, before any request: below it the split's first request was measured to fault there. */
@@ -481,6 +533,9 @@ MUST_CHECK static result_status graphs_prepared(void)
 				       card_order[card], &now) == STATUS_OK ?
 				       now.memory_free_bytes :
 				       0;
+	/* a TP split's second THIN program that the command did not give costs no other its graphs */
+	if (tensor_model != NULL && step_rows[1] != 0 && !second_rows_given)
+		step_spare_rows(driver, step_rows[1]);
 	const result_status status = step_graphs_prepare(driver);
 	(void)printf("step graphs: card free MiB");
 	for (uint32_t card = 0; card < card_count; card++)
@@ -502,6 +557,11 @@ MUST_CHECK static result_status graphs_prepared(void)
 			": its later segments run eager (fewer --session_slots or more "
 			"--card_memory_kept_free_mib keep every graph)\n");
 	}
+	if (step_spare_left_out(driver))
+		(void)printf("step rows: %" PRIu32
+			     " alone, without the program of %" PRIu32
+			     " rows: a card has no room for its step graphs\n",
+			     step_rows[0], step_rows[1]);
 	return status;
 }
 
@@ -839,6 +899,10 @@ engine_failed_to_start(struct engine_description_record *description)
 			serve_image_program_prepare(&target, programs[index],
 						    &image_programs[index]));
 	}
+	failed = failed ||
+		 step_failed("prepare the second forms beside decoders",
+			     beside_programs_prepared(&target,
+						      image_programs_enabled));
 	if (!failed && head_offload_banked())
 		failed = step_failed(
 			"prepare immutable original head program banks",
@@ -919,6 +983,18 @@ engine_failed_to_start(struct engine_description_record *description)
 					head_banks[0].image_programs :
 					(const struct execution_program *const *)
 						image_programs,
+				program_count))) ||
+	       (has_beside_programs() &&
+		step_failed(
+			"attach the second forms beside decoders",
+			step_beside_programs_attach(
+				driver,
+				(const struct execution_program *const *)
+					beside_programs,
+				image_programs_enabled ?
+					(const struct execution_program *const *)
+						beside_image_programs :
+					NULL,
 				program_count))) ||
 	       (head_banks != NULL &&
 		step_failed("attach immutable original head flight banks",

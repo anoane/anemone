@@ -4,6 +4,7 @@
  * the stepping thread: whether a drawn token may come, and the token that takes the place of one that may not.
  */
 #include <inttypes.h>
+#include <math.h>
 
 #include "common/hooks.h"
 #include "scheduler_internal.h"
@@ -85,6 +86,14 @@ result_status engine_constraint_redrawn(struct inference_engine *engine,
 			  " within its constraint at position %" PRId32 ": %s",
 			  command->session_slot, position, status_text(status));
 		return status;
+	}
+	/* no number in the part of the vocabulary that fits: a card's fault, as a drawn row's (drawn_is_sound) */
+	if (!isfinite(engine->constraint_logits[token])) {
+		LOG_ERROR("engine: slot %" PRIu32 ", position %" PRId32
+			  ": the fitting token's logit is no number",
+			  command->session_slot, position);
+		engine_driver_failed(engine, STATUS_DEVICE_ERROR);
+		return STATUS_DEVICE_ERROR;
 	}
 	walk_taken(constraint);
 	constraint->redraws++;

@@ -319,9 +319,8 @@ const char *step_program_problem(const struct execution_program *program,
 			       program->segment_count;
 	if ((program->kind != PROGRAM_THIN && !is_batch && !is_chunked) ||
 	    (!is_chunked && is_batch != (first->kind == PROGRAM_BATCH)) ||
-	    (is_batch &&
-	     (program->row_count > STEP_BATCH_MAXIMUM_ROWS ||
-	      limits->session_capacity > STEP_BATCH_MAXIMUM_SESSIONS)) ||
+	    (is_batch && (program->row_count > STEP_BATCH_MAXIMUM_ROWS ||
+			  limits->session_capacity > STEP_BATCH_MOST_SLOTS)) ||
 	    (has_draft && (is_chunked || limits->draft_positions == 0)) ||
 	    (!is_chunked && !has_draft && limits->draft_positions != 0) ||
 	    (!is_chunked && !is_batch &&

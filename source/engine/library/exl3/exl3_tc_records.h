@@ -257,16 +257,15 @@ exl3_tc_workspace_bytes(uint64_t pair_count, uint64_t intermediate,
 }
 
 /* ---- the prefill form (kernel_exl3_tcp.cuh, Morrowmake's `moe_out_prefill_try`): calls of more than 64 rows ----
- * Six or eight launches a sequence of at most EXL3_TCP_CHUNK_ROWS rows: route (one block, from the router's
- * picks), gate/up operands, gate/up GEMMs (both at once up to EXL3_TCP_JOINT_ROWS rows, and with INT8 operands at every
- * row count, else gate then up),
- * down operands, down GEMM, combine (FP32 out). The pass field names the GEMM launch's projections. With half_rows (a
- * joint call's first half: split_overlap mode 7) the route gives an expert's two halves adjacent positions and the
- * gate/up tiles over both (each expert's weights decoded once a tile, as the joint call's), a retile behind the
- * gate/up GEMMs makes the down tiles (an expert of at most 32 pairs one over both halves, else each half's), the down
- * operands run over the whole call, then the down GEMM of the first part (the joint tiles and the first half's) and
- * the first half's combine, then the second half's tiles and combine (part): every row's arithmetic the whole
- * call's, so the first half's FFN sums may begin while the second half's down GEMM runs. */
+ * Six or eight launches a sequence of at most EXL3_TCP_CHUNK_ROWS rows: route (one block, from the router's picks),
+ * gate/up operands, gate/up GEMMs (both at once up to EXL3_TCP_JOINT_ROWS rows, and with FITQ's INT8 operands at every
+ * row count, else gate then up), down operands, down GEMM, combine (FP32 out). The pass field names the GEMM launch's
+ * projections. With half_rows (a joint call's first half: split_overlap mode 7) the route gives an expert's two halves
+ * adjacent positions and the gate/up tiles over both (each expert's weights decoded once a tile, as the joint call's),
+ * a retile behind the gate/up GEMMs makes the down tiles (an expert of at most 32 pairs one over both halves, else each
+ * half's), the down operands run over the whole call, then the down GEMM of the first part (the joint tiles and the
+ * first half's) and the first half's combine, then the second half's tiles and combine (part): every row's arithmetic
+ * the whole call's, so the first half's FFN sums may begin while the second half's down GEMM runs. */
 /* the kernels: a model's build of kernel_exl3_tcp_moe.cuh, the module its geometry names (exl3_tc.h), whose numbers
  * (routes a row, experts and the route's, an expert a half) the geometry holds */
 #define EXL3_TCP_TILE_ROWS 64u

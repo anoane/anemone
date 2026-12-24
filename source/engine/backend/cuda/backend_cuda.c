@@ -16,8 +16,9 @@
  *     fails the card and every ticket not yet reported finished, issued or not. A copy of a failed card, one whose
  *     begin failed too, may read or write its staging memory until card_close.
  *   - A card runs one digest kernel at a time: a digest waits inside its limit for its turn and for a kernel whose
- *     caller gave up, and with a limit of 0 begins none. card_close waits its limit for the uploads, then with no
- *     limit for the driver to end what is in flight (one error line): nothing else stops a copy that reads staging.
+ *     caller gave up, and with a limit of 0 begins none. card_close asks the driver, until its limit, whether every
+ *     stream of the card is empty and releases nothing before: nothing else stops a copy that reads staging. It never
+ *     waits inside the driver nor queues an event, which a card that has stopped answering may never take.
  *   - arithmetic_class is ARITHMETIC_CLASS_SM_120 or _SM_80, or 0 for an older card, which card_open
  *     refuses (UNSUPPORTED). An arena or staging block the driver does not give is OUT_OF_MEMORY, whatever its reason.
  *   - Every driver call is a fault point named backend_cuda_<function>; reading a link file is backend_cuda_link_read.
@@ -69,6 +70,9 @@
 
 /* The whole GT/s current_link_speed begins with ("2.5 GT/s PCIe" gives 2), at the index of its link generation. */
 static const unsigned long link_speeds[] = { 0, 2, 5, 8, 16, 32, 64 };
+
+/* A staging block's reader by a copy without a ticket (side_download_begin): its card's close retires it, no wait. */
+#define READER_UNTIL_CLOSE UINT64_MAX
 
 static pthread_once_t backend_once = PTHREAD_ONCE_INIT;
 static result_status backend_status =
@@ -1236,7 +1240,8 @@ copy_begin(struct device_card *card, uint64_t arena_byte_offset,
 						       mailbox_byte_offset) ?
 			 STATUS_INVALID_ARGUMENT :
 			 status;
-	if (status == STATUS_OK) {
+	if (status == STATUS_OK &&
+	    staging_blocks[block].reader_ticket[reader] != READER_UNTIL_CLOSE) {
 		staging_blocks[block].reader_ticket[reader] = ticket;
 	}
 	if (staging_is_locked) {
@@ -1350,6 +1355,23 @@ MUST_CHECK static result_status side_open(struct device_card *card,
 	return status;
 }
 
+/* The range's staging block has the card for its reader until the card closes: a copy without a ticket is under way.
+ * false: no block of the caller's holds the range. */
+static bool staging_reader_kept(const struct device_card *card,
+				const void *range, uint64_t byte_count)
+{
+	if (pthread_mutex_lock(&staging_mutex) != 0)
+		return false;
+	const uint32_t block = staging_block_holding(range, byte_count);
+	const bool is_held = block < staging_block_count &&
+			     !staging_blocks[block].released;
+	if (is_held)
+		staging_blocks[block].reader_ticket[card - cards] =
+			READER_UNTIL_CLOSE;
+	(void)pthread_mutex_unlock(&staging_mutex);
+	return is_held;
+}
+
 /* No ticket: its event would finish out of the card stream's queue order (upload_wait's assumption). */
 MUST_CHECK static result_status
 side_download_begin(struct device_card *card, uint64_t arena_byte_offset,
@@ -1374,6 +1396,9 @@ side_download_begin(struct device_card *card, uint64_t arena_byte_offset,
 						      mailbox_byte_offset ?
 			 STATUS_INVALID_ARGUMENT :
 		 state->first_failed_ticket != 0 ? STATUS_DEVICE_ERROR :
+		 !staging_reader_kept(card, page_locked_destination,
+				      byte_count) ?
+						   STATUS_INVALID_ARGUMENT :
 						   STATUS_OK;
 	const CUevent
 		filled = region < BACKEND_SIDE_REGIONS ?
@@ -1526,40 +1551,110 @@ MUST_CHECK static result_status queue_open(struct device_card *card,
 	return is_obtained ? STATUS_OK : STATUS_DEVICE_ERROR;
 }
 
-static void card_close(struct device_card *card,
-		       uint64_t wait_limit_nanoseconds)
+/* Whether everything queued on an open card has ended, also on one that failed: asks each of its streams. */
+MUST_CHECK static result_status
+streams_poll(const struct open_card_state *state)
+{
+	const CUstream streams[] = { state->stream, state->side_stream,
+				     state->side_up_stream };
+	result_status status = STATUS_OK;
+	for (size_t index = 0; index < sizeof(streams) / sizeof(streams[0]) &&
+			       status == STATUS_OK;
+	     index++) {
+		if (streams[index] == NULL)
+			continue;
+		const CUresult result =
+			FAULT_POINT(backend_cuda_cuStreamQuery) ?
+				CUDA_ERROR_UNKNOWN :
+				cuStreamQuery(streams[index]);
+		status = result == CUDA_ERROR_NOT_READY ? STATUS_TIMED_OUT :
+			 cuda_driver_succeeded("cuStreamQuery", result) ?
+							  STATUS_OK :
+							  STATUS_DEVICE_ERROR;
+	}
+	return status;
+}
+
+/* Whether a further queue of the card at index is open (queue_open); a queue has none. */
+static bool has_open_queue(uint32_t index)
+{
+	bool is_open = false;
+	for (uint32_t queue = 0;
+	     index < NO_CARD_INDEX && queue < BACKEND_QUEUES; queue++) {
+		result_status status = STATUS_OK;
+		struct device_card *const own =
+			&cards[QUEUE_INDEX(queue, index)];
+		if (cuda_card_enter(own, true, &status) != NULL)
+			cuda_card_leave(own);
+		is_open = is_open || status != STATUS_INVALID_ARGUMENT;
+	}
+	return is_open;
+}
+
+/* An open card begins no new work. */
+static void card_failed(struct device_card *card)
 {
 	result_status status = STATUS_OK;
-	struct open_card_state *state =
-		card == NULL ? NULL : cuda_card_enter(card, true, &status);
-	if (card == NULL) {
-		return;
-	}
-	if (state != NULL) {
-		const uint64_t last_ticket = state->last_ticket_issued;
-		cuda_card_leave(card);
-		if (upload_wait(card, last_ticket, wait_limit_nanoseconds) ==
-		    STATUS_TIMED_OUT) {
-			LOG_ERROR(
-				"card %s: its close waits past its limit for its uploads",
-				card->description.bus_address);
-		}
-		state = cuda_card_enter(card, true, &status);
-	}
-	if (state == NULL) {
-		LOG_ERROR(
-			"card_close: not an open card of this backend, or its context cannot be made current");
-		return;
-	}
-	if (!DRIVER_CALL(cuStreamSynchronize, state->stream)) {
-		state->first_failed_ticket = state->last_ticket_finished + 1;
-		cuda_card_leave(card);
-		return; /* Failed card and staging remain owned; no completion proof. */
-	}
-	(void)staging_readers_retire((uint32_t)(card - cards), 0, true);
-	card_release(state);
+	struct open_card_state *const state =
+		cuda_card_enter(card, true, &status);
+	if (state == NULL)
+		return; /* closed, or failed by the call itself */
+	state->first_failed_ticket = state->last_ticket_finished + 1;
 	cuda_card_leave(card);
-	staging_reclaim();
+}
+
+static bool card_close(struct device_card *card,
+		       uint64_t wait_limit_nanoseconds)
+{
+	const uint64_t started_nanoseconds = cuda_monotonic_nanoseconds();
+	const uintptr_t place = ((uintptr_t)card - (uintptr_t)cards) /
+				sizeof(cards[0]); /* wraps below them */
+	const uint32_t index = place < RECORD_COUNT ? (uint32_t)place :
+						      NO_CARD_INDEX;
+	const bool is_queue = index > NO_CARD_INDEX;
+	const bool has_queue = has_open_queue(index);
+	result_status status = STATUS_INVALID_ARGUMENT;
+	if (card == NULL)
+		return true;
+	do {
+		struct open_card_state *const state =
+			cuda_card_enter(card, true, &status);
+		if (state == NULL)
+			break;
+		status = has_queue ? STATUS_BUSY_VALUE : streams_poll(state);
+		if (status == STATUS_OK) {
+			(void)staging_readers_retire(index, 0, true);
+			card_release(state);
+		}
+		cuda_card_leave(card);
+	} while (status == STATUS_TIMED_OUT &&
+		 cuda_sleep_before_next_poll(started_nanoseconds,
+					     wait_limit_nanoseconds));
+	if (status == STATUS_OK) {
+		staging_reclaim();
+		return true;
+	}
+	if (status == STATUS_INVALID_ARGUMENT || index == NO_CARD_INDEX) {
+		LOG_ERROR("card_close: not an open card of this backend");
+		return false;
+	}
+	card_failed(card);
+	if (is_queue) /* its card's arena is still in use */
+		card_failed(&cards[(index - QUEUE_INDEX(0u, 0u)) %
+				   BACKEND_MAXIMUM_CARDS]);
+	/* written in every build, as a failed driver call is */
+	(void)fprintf(
+		stderr,
+		"cuda: %scard %s %s (limit %" PRIu64
+		" ms): it stays open, with its memory, until the process ends\n",
+		is_queue ? "a queue of " : "", card->description.bus_address,
+		has_queue ? "has a queue that stays open" :
+		status == STATUS_TIMED_OUT ?
+			    "has not ended its queued work" :
+			    "does not say that its work has ended",
+		(uint64_t)(wait_limit_nanoseconds /
+			   NANOSECONDS_PER_MILLISECOND));
+	return false;
 }
 
 /* The call that launched the kernel owns it while it waits for it: until it has read the sum, failed, or given up at
@@ -2039,7 +2134,7 @@ static bool format_supported(uint32_t card_index,
 }
 
 /* backend_seam.h's: the card opened elastic, then each gap between the growing extents held, from the granule of its
- * first byte to the granule of its last. A refusal closes the card again. */
+ * first byte to the granule of its last. A refusal closes the card again; one that then stays open is the caller's. */
 MUST_CHECK static result_status
 card_open_elastic(uint32_t card_index, uint64_t arena_byte_count,
 		  const uint64_t (*growing)[BACKEND_EXTENT_WORDS],
@@ -2087,8 +2182,9 @@ card_open_elastic(uint32_t card_index, uint64_t arena_byte_count,
 	if (status == STATUS_OK) {
 		*granule_bytes_out = granule;
 		*card_out = opened;
-	} else if (opened != NULL) {
-		card_close(opened, CARD_OPEN_CLOSE_NANOSECONDS);
+	} else if (opened != NULL &&
+		   !card_close(opened, CARD_OPEN_CLOSE_NANOSECONDS)) {
+		*card_out = opened;
 	}
 	return status;
 }

@@ -90,6 +90,7 @@ struct ds41f_tp2_model_description {
 	bool exl3_tc_moe; /* default off, BF16 recipe EXL3 tensor layers: GNmac's tensor-core MoE (exl3_tc.h) */
 	bool tcp_row_sums; /* FITQ's prefill TC MoE: each operand row summed once (ds41f_tp_stage.h) */
 	uint32_t tcp_form; /* and its operands' form (ds41f_tp_stage.h) */
+	uint32_t exl3_tcp_form; /* a mul1 map's (ds41f_tp_stage.h) */
 	uint32_t fitq_shared_rows; /* the lane forms' shared gate/up operand rows where the load's suh check passes
 				      (ds41f_tp_stage.h) */
 	const struct ds41f_tp_layer_scales *

@@ -106,8 +106,8 @@ struct axis_choice {
 	 * final values, explicit ones included (old is the set value). */
 	const char *clamps, *generate_clamps;
 	/* On serve the row applies where the final --session_slots is at most this count, or max (the fit's count up
-	 * to it: BATCH's 8); above it its concurrency=balanced row runs (thin steps for as many sessions as fit). 0: at
-	 * any count. */
+	 * to it: BATCH's 32); above it its concurrency=balanced row runs (thin steps for as many sessions as fit). 0:
+	 * at any count. */
 	unsigned serve_slots_most;
 	/* With serve_slots_most: knobs (one --key=value a line) a concurrency=balanced serve's fit of this set takes as
 	 * the user's own where the set holds fewer sessions than its floor (cli_run.c batch_auto_after_fit); "": none,
@@ -167,6 +167,7 @@ enum model_usage_place {
 	MODEL_USAGE_AFTER_PLACEMENT, /* after --placement */
 	MODEL_USAGE_AFTER_PLACEMENT_SECOND, /* right after it: a string literal holds at most 4,095 characters */
 	MODEL_USAGE_AFTER_UNRATED_MAP, /* after --exl3_unrated_map */
+	MODEL_USAGE_AFTER_UNRATED_MAP_SECOND, /* right after it, for the same reason */
 	MODEL_USAGE_AFTER_PARALLEL_LAUNCH, /* after --tp_parallel_launch */
 	MODEL_USAGE_AFTER_BATCH_ROWS, /* after --batch_rows */
 	MODEL_USAGE_AFTER_PLAN_TIES, /* after --batch_plan_ties */
@@ -225,8 +226,9 @@ struct model_split_support {
 	/* a serve's depth with several sessions and the device draft, without BATCH, --pipeline_steps unset; 0: one */
 	uint32_t pipeline_steps_several;
 	bool draft_rate_when_several; /* the rate objective for BATCH or several sessions, --draft_policy unset */
-	/* a concurrency=balanced serve at --session_slots=max takes the BATCH route that holds the most sessions, among
-	 * equals the wide rows' (cli_fit.c batch_oracle_most); false: the first that holds the thin fit's */
+	/* a concurrency=balanced serve at --session_slots=max takes the first BATCH route that fills a step, or the one
+	 * that holds the most sessions, among equals the wide rows' (cli_fit.c batch_oracle_most); false: the first
+	 * that holds the thin fit's */
 	bool batch_most_sessions;
 	bool engram_step_io_default; /* Engram step I/O by default (measured there), --engram_step_io unset */
 	/* --tp_parallel_launch unset: TP_PARALLEL_LAUNCH_FRONT_STEPS (a front step's groups from a launcher a card);
@@ -237,16 +239,20 @@ struct model_split_support {
 	bool shares_chunks;
 	/* the least context (tokens) at which --session_slots=max weighs the rung its ladder gives (fit_rungs, below)
 	 * also where the run's settings hold sessions, and takes it where it holds more than they do and than the
-	 * BATCH concurrency=balanced takes next (cli_fit.c rung_weighed, rung_to_beat, fit_rung_over); below it, and
+	 * BATCH concurrency=balanced takes next (cli_fit.c rung_weighed, fit_rung_over,
+	 * batch_oracle_over_rung); below it, and
 	 * with 0 at every context, their route stays, but for settings with rung_over_word (an option and its value, by
 	 * an axis or by the command) and without the first rung's words: it takes so much memory that they hold few
 	 * sessions where the ladder's rung holds many (NULL: no such word) */
 	uint32_t rung_over_context;
 	const char *rung_over_word;
 	/* the least context (tokens) at which a concurrency=balanced serve at --session_slots=max on the static pool
-	 * keeps a full BATCH until thin steps hold half as many sessions again (cli_fit.c thin_most_for_batch); below
-	 * it, and with 0 at every context, more thin sessions than BATCH's most win */
+	 * takes a BATCH that fills its step whatever thin steps hold (cli_fit.c batch_least_over_thin); below it, and
+	 * with 0 at every context, the most sessions win */
 	uint32_t batch_kept_context;
+	/* the most sessions a BATCH serve keeps open here, --batch_rows' or its set's; 0: one step's
+	 * (split_batch_sessions_most) */
+	uint32_t batch_sessions_most;
 	/* the options (name and =, NULL-ended) with which a command sets the plan's memory itself: beside one of them,
 	 * or --wide_rows, the most sessions win at every context (cli_fit.c fit_word_given); NULL: --wide_rows alone */
 	const char *const *fit_memory_keys;
@@ -288,6 +294,14 @@ struct model_split_support {
 	 * it), run again with it (cli_fit.c fit_rung_for); NULL: none */
 	const char *fit_spare_word;
 };
+
+/* The most sessions a BATCH serve keeps open on split: its fit's at --session_slots=max, and a given count's bound */
+static inline uint32_t
+split_batch_sessions_most(const struct model_split_support *split)
+{
+	return split->batch_sessions_most != 0u ? split->batch_sessions_most :
+						  STEP_BATCH_MAXIMUM_SESSIONS;
+}
 
 #define FIT_RUNG_WORDS_MOST 4u /* a fit rung's words at most */
 #define FIT_RUNG_BYTES \

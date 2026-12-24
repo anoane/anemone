@@ -71,42 +71,59 @@ uint32_t ds41f_copied_row_bytes(const struct ds41f_plan *plan, uint32_t array)
 const struct linear_range ds41f_no_range = { 0, 0 };
 #define EXL3_ATTENTION_SLICES 4u
 
-/* The card's launches from first_launch on as a segment of layer; none, no segment. */
+/* The card's launches from first_launch on as a segment of layer; none, no segment. A full table takes none and marks
+ * the program (ds41f_records_kept). */
 void ds41f_segment_add(struct ds41f_builder *b, uint32_t layer,
 		       uint32_t first_launch)
 {
 	struct execution_program *const program = &b->made->program;
 	const uint32_t count =
 		b->made->cards[b->card].launch_count - first_launch;
-	ASSERT(program->segment_count < DS41F_MOST_SEGMENTS);
-	if (count != 0 && program->segment_count < DS41F_MOST_SEGMENTS) {
-		b->made->segments[program->segment_count++] =
-			(struct segment_record){ b->card,      b->stage, layer,
-						 first_launch, count,	 0 };
+	if (count == 0)
+		return;
+	if (program->segment_count >= DS41F_MOST_SEGMENTS) {
+		b->has_lost_record = true;
+		return;
 	}
+	b->made->segments[program->segment_count++] =
+		(struct segment_record){ b->card,      b->stage, layer,
+					 first_launch, count,	 0 };
 }
 
-/* A hand-off from the builder's card to card to, behind the last segment (model_program.h). */
+/* A hand-off from the builder's card to card to, behind the last segment (model_program.h). A full table, or no segment
+ * to stand behind, takes none and marks the program (ds41f_records_kept). */
 void ds41f_hand_off(struct ds41f_builder *b, uint32_t to,
 		    uint64_t source_offset, uint64_t destination_offset,
 		    uint32_t byte_count, uint32_t entry_ratio,
 		    uint64_t session_stride)
 {
 	struct execution_program *const program = &b->made->program;
-	ASSERT(program->hand_off_count < DS41F_MOST_HAND_OFFS &&
-	       program->segment_count != 0);
-	if (program->hand_off_count < DS41F_MOST_HAND_OFFS) {
-		b->made->hand_offs[program->hand_off_count++] =
-			(struct hand_off_record){ source_offset,
-						  destination_offset,
-						  session_stride,
-						  byte_count,
-						  entry_ratio,
-						  b->card,
-						  to,
-						  program->segment_count - 1u,
-						  0 };
+	if (program->hand_off_count >= DS41F_MOST_HAND_OFFS ||
+	    program->segment_count == 0) {
+		b->has_lost_record = true;
+		return;
 	}
+	b->made->hand_offs[program->hand_off_count++] =
+		(struct hand_off_record){ source_offset,
+					  destination_offset,
+					  session_stride,
+					  byte_count,
+					  entry_ratio,
+					  b->card,
+					  to,
+					  program->segment_count - 1u,
+					  0 };
+}
+
+/* A program without one of its segments or hand-offs would run, and a later card would read stale rows: refused. */
+result_status ds41f_records_kept(const struct ds41f_builder *b)
+{
+	if (!b->has_lost_record)
+		return DS41F_OK;
+	LOG_ERROR(
+		"program_prepare: a program of %u rows needs more than %u segments or %u hand-offs",
+		b->program_rows, DS41F_MOST_SEGMENTS, DS41F_MOST_HAND_OFFS);
+	return STATUS_INVALID_ARGUMENT;
 }
 
 /* Behind the last segment: of the copied arrays (a bit each, COPIED_ARRAYS' order) the selection of an index

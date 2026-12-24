@@ -43,7 +43,8 @@ uint32_t ds41f_exl3_wide_entry =
 	1; /* chunked steps run an EXL3 layer's experts once over the chunk (fast01/02) */
 uint32_t ds41f_exl3_tc_moe; /* tp4_exl3 BF16 recipe: GNmac's tensor-core EXL3 MoE (exl3_tc.h; GNmac numerics) */
 uint32_t ds41f_exl3_tc_product_blocks; /* decode product grid override; 0 keeps the measured 148-block grid */
-uint32_t ds41f_exl3_expert_rotation; /* with exl3_tc_moe: per-expert chunk rotation 1 or 2 (ds41f_exl3_tc_geometry.h) */
+uint32_t ds41f_exl3_expert_rotation; /* with exl3_tc_moe: chunk rotation per expert (1, 2) or by layer (3)
+				      * (ds41f_exl3_tc_geometry.h); 3 on TP4_EXL3 (knob_defaults) */
 uint32_t ds41f_tp_head_mma; /* tp4_exl3 BF16 recipe: the head products on the tensor cores (kernel_head_mma) */
 uint32_t ds41f_tp_trunk_mma; /* tp4_exl3 BF16 recipe: thin BF16-row trunk products on the tensor cores (GNmac) */
 uint32_t ds41f_tp_trunk_mma_fused; /* trunk_mma's _64 form adds its own splits (same bits; relbench03: 1-5 us slower) */
@@ -127,6 +128,10 @@ uint32_t ds41f_fitq_prefill_row_sums = 1;
  * refuses to start) on the layers whose gate/up operand is one a row, two INT8 planes a value as the decode's; other
  * bits */
 uint32_t ds41f_fitq_prefill_form = EXL3_TC_FORM_F16;
+/* a mul1 map's prefill TC MoE operands (enum exl3_tc_form): EXL3_TC_FORM_F16 (0, the default), or EXL3_TC_FORM_I8X2
+ * (1): two INT8 planes a value over the weights' codes rounded to a byte, on a call whose experts are one width a rank
+ * (--exl3_expert_rotation 0 or 3); other bits */
+uint32_t ds41f_exl3_prefill_form = EXL3_TC_FORM_F16;
 /* the plans' DS41F_LIMIT_WORD_PP_EXL3_TC, set with the knobs' defaults (knob_defaults): PP5_A4NX's 1 + its form, with
  * DS41F_PP_EXL3_TC_WARP_COMBINE under --exl3_tc_group_combine=0 */
 static uint32_t ds41f_pp_exl3_tc;
@@ -268,9 +273,11 @@ uint32_t ds41f_expert_scale_bits = DS41F_EXPERT_SCALE_BYTE_BITS;
  * dims; the same bits (default since 22 Dec 2026) */
 uint32_t ds41f_core_softmax_once = 1;
 /* PP5: a prompt chunk's attention core on a CMP card, its scores and its values, with a block a row in place of ten and
- * four, over spans of up to 512 rows whose scratch lies in the routed experts' pair arrays; the same bits (default
- * since 23 Dec 2026) */
-uint32_t ds41f_core_row_blocks = 1;
+ * four, over spans of up to 512 rows whose scratch lies in the routed experts' pair arrays; the same bits. 0: never;
+ * 1: every chunk (v0.0.18's default); DS41F_CORE_ROW_BLOCKS_BY_LOAD: the chunks that begin while fewer sessions decode
+ * than read a prompt, or none decodes; the others, at a tie too, in the ten and four blocks over spans of 64 rows,
+ * which slow a decoder less (default) */
+uint32_t ds41f_core_row_blocks = DS41F_CORE_ROW_BLOCKS_BY_LOAD;
 /* the rows from which a prompt chunk's routed experts of the original format, on a CMP card in the reference order,
  * take the tiles of up to 64 rows an expert, not 8 rows at a time; the same bits (512 up to v0.0.17, and on a TP split
  * unless given) */
@@ -361,6 +368,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	{ "--fitq_prefill_row_sums=", &ds41f_fitq_prefill_row_sums, 0, 1, 1,
 	  TAKEN_BY_ALL },
 	{ "--fitq_prefill_form=", &ds41f_fitq_prefill_form, 0,
+	  EXL3_TC_FORM_I8X2, 1, TAKEN_BY_ALL | CHANGES_BITS },
+	{ "--exl3_prefill_form=", &ds41f_exl3_prefill_form, 0,
 	  EXL3_TC_FORM_I8X2, 1, TAKEN_BY_ALL | CHANGES_BITS },
 	{ "--fitq_shared_operand_rows=", &ds41f_fitq_shared_operand_rows, 0,
 	  EXL3_TC_SHARED_ROWS_SPREAD, 1, TAKEN_BY_ALL },
@@ -486,7 +495,8 @@ const struct number_option ds41f_number_options[DS41F_NUMBER_OPTIONS] = {
 	  TAKEN_BY_GENERATE | TAKEN_BY_SERVE },
 	{ "--core_softmax_once=", &ds41f_core_softmax_once, 0, 1, 1,
 	  TAKEN_BY_ALL },
-	{ "--core_row_blocks=", &ds41f_core_row_blocks, 0, 1, 1, TAKEN_BY_ALL },
+	{ "--core_row_blocks=", &ds41f_core_row_blocks, 0,
+	  DS41F_CORE_ROW_BLOCKS_BY_LOAD, 1, TAKEN_BY_ALL },
 	{ "--expert_tile_rows=", &ds41f_expert_tile_rows,
 	  EXPERT_ORDERED_LEAST_ROWS, EXPERT_ORDERED_MOST_ROWS, 1,
 	  TAKEN_BY_ALL },
@@ -539,11 +549,13 @@ static void text_written(const void *state)
 }
 
 /* A BATCH serve's sessions, named; state: the values. Original BATCH runs exactly DS41F_ORIGINAL_BATCH_SESSIONS
- * (its programs'); TP4_EXL3 BATCH at most STEP_BATCH_MAXIMUM_SESSIONS (its step's round table), --session_slots=max
- * the fit's count up to it. */
+ * (its programs'); TP4_EXL3 BATCH at most its split's (split_batch_sessions_most), --session_slots=max the fit's count
+ * up to it. */
 static void batch_sessions_written(const void *state)
 {
 	const struct engine_option_values *const values = state;
+	const uint32_t most =
+		split_batch_sessions_most(&ds41f_splits[values->split]);
 	if (ds41f_original_batch != 0 && values->session_slots_max)
 		(void)fprintf(
 			stderr,
@@ -562,13 +574,14 @@ static void batch_sessions_written(const void *state)
 	else
 		(void)fprintf(
 			stderr,
-			"serve: BATCH (--batch_rows) runs at most %u sessions, not --session_slots=%" PRIu32
-			": give --session_slots=max (the fit's count up to %u) or at most %u, or serve without "
-			"the BATCH knobs (thin steps) for %" PRIu32
+			"serve: BATCH (--batch_rows) runs at most %" PRIu32
+			" sessions here, not --session_slots=%" PRIu32
+			": give --session_slots=max (the fit's count up to %" PRIu32
+			") or at most %" PRIu32
+			", or serve without the BATCH knobs (thin steps) for %" PRIu32
 			" sessions\n",
-			STEP_BATCH_MAXIMUM_SESSIONS, values->session_slots,
-			STEP_BATCH_MAXIMUM_SESSIONS,
-			STEP_BATCH_MAXIMUM_SESSIONS, values->session_slots);
+			most, values->session_slots, most, most,
+			values->session_slots);
 }
 
 /* A BATCH serve's sessions: a written group of its own, evaluated where it stood (ds41f_options.h) */
@@ -589,7 +602,8 @@ ds41f_batch_sessions_refusals(const struct engine_option_values *values,
 			    values->batch_rows[0] != 0 &&
 			    !values->session_slots_max &&
 			    values->session_slots >
-				    STEP_BATCH_MAXIMUM_SESSIONS)),
+				    split_batch_sessions_most(
+					    &ds41f_splits[values->split]))),
 		  batch_sessions_written, values }
 	};
 	GROUP_FITS(refusals);
@@ -1024,6 +1038,23 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 				   DS41F_EXL3_EXPERT_REFERENCE_PARTS),
 		  "--exl3_expert_rotation",
 		  "needs TP4_EXL3 with the BF16 wire, --exl3_tc_moe=1 and the reference expert parts" },
+		{ ds41f_exl3_prefill_form != EXL3_TC_FORM_F16 &&
+			  values->split != GPU_SPLIT_TP4_EXL3,
+		  "--exl3_prefill_form",
+		  "1 (INT8 prompts) is TP4_EXL3's alone: its map's mul1 layers read it" },
+		{ ds41f_exl3_prefill_form != EXL3_TC_FORM_F16 &&
+			  (ds41f_tp_wire_bf16 == 0 || ds41f_exl3_tc_moe == 0),
+		  "--exl3_prefill_form",
+		  "1 (INT8 prompts) needs --tp_wire_bf16=1 and --exl3_tc_moe=1: its products are the tensor-core "
+		  "MoE's" },
+		/* a rotation by expert mixes both widths in a call: no INT8 product takes it */
+		{ ds41f_exl3_prefill_form != EXL3_TC_FORM_F16 &&
+			  ds41f_exl3_expert_rotation != 0 &&
+			  ds41f_exl3_expert_rotation !=
+				  DS41F_EXL3_TC_ROTATION_LAYERS,
+		  "--exl3_prefill_form",
+		  "1 (INT8 prompts) needs --exl3_expert_rotation=0 or 3: the rotations by expert mix two widths in "
+		  "a call" },
 		/* PP5_A4NX's routed experts run at the full intermediate, where the TC MoE takes FP16 or I8X2 alone
 		 * (exl3_tc.c): refused here, never at the program build after the load */
 		{ values->split == GPU_SPLIT_PP5_A4NX &&
@@ -1041,7 +1072,13 @@ uint32_t ds41f_tensor_refusals(const struct engine_option_values *values,
 			     ds41f_batch_wide_head == 0))),
 		  "--tp_draft_layers",
 		  "needs TP4_EXL3 with the BF16 wire and --tp_draft_shards=1 (BATCH: also --batch_draft_rows=1 and "
-		  "--batch_wide_head=1)" }
+		  "--batch_wide_head=1)" },
+		/* the draft's layers on every card embed the draft's rows there (ds41f_tp_model.c) */
+		{ ds41f_tp_draft_layers != 0 &&
+			  ds41f_tp_replicated_embedding == 0,
+		  "--tp_replicated_embedding",
+		  "0 needs --tp_draft_layers=0 too: the draft's layers on every card (--tp_draft_layers=1, which "
+		  "--focus=decode and --concurrency=multiple set) embed their rows there" }
 	};
 	GROUP_FITS(refusals);
 	return refusals_written(refusals,
@@ -1292,11 +1329,16 @@ static bool bounded_batch_recipe(const struct engine_option_values *values)
 }
 
 /* A thin or BATCH step's rows have the same bits beside any others: that recipe on a FITQ map (20 Dec 2026: the layers
- * and the cache equal at 1, 2 and 6 rows a step and beside a long prompt; the other maps' forms are unproven) */
+ * and the cache equal at 1, 2 and 6 rows a step and beside a long prompt) and on an EXL3 map whose experts rotate by
+ * layer (23 Dec 2026: at 8 rows too, layers at K2 and at K3); the other forms are unproven, and sums rounded once
+ * (--tp_decode_round_once=1) are not a prompt's, whose tail runs in full steps */
 static bool thin_prefix_qualified(const struct engine_option_values *values)
 {
-	return gpu_splits[values->split].fitq_map &&
-	       bounded_batch_recipe(values);
+	return (gpu_splits[values->split].fitq_map ||
+		(values->split == GPU_SPLIT_TP4_EXL3 &&
+		 ds41f_exl3_expert_rotation ==
+			 DS41F_EXL3_TC_ROTATION_LAYERS)) &&
+	       ds41f_tp_decode_round_once == 0 && bounded_batch_recipe(values);
 }
 
 /* the measured wide expert pass, where its admission allows it: TP4_PRO's exact reference recipe with wide rows */
@@ -1387,6 +1429,18 @@ static void scheduling_defaults(const struct engine_option_values *values,
 			bounded_default ? PREFILL_DECODE_DEFAULT_SHARE : 0u;
 }
 
+/* TP4_EXL3's rotation by layer, its default outside the exact profile where the command's wire, tensor-core MoE and
+ * expert parts allow it (its refusal's conditions, above): it levels the ranks' weights, so more sessions fit (23 Dec
+ * 2026, checkpoint 1214 at 2.9 bpw: 14 of 1M by thin steps on the elastic pool, 3 without it; KL to the original
+ * weights on three prompt sets lower or within its 95 % interval) */
+static bool rotation_by_layer_applies(const struct engine_option_values *values)
+{
+	return values->split == GPU_SPLIT_TP4_EXL3 &&
+	       values->numerics != NUMERICS_EXACT &&
+	       tensor_core_moe_selected(values) &&
+	       ds41f_exl3_expert_parts == DS41F_EXL3_EXPERT_REFERENCE_PARTS;
+}
+
 /* --original_wide_experts: the measured wide expert pass, by default only where its admission allows it; an
  * explicit zero keeps the slab path (generated axis recipes too) */
 static void knob_defaults(const struct engine_option_values *values,
@@ -1397,7 +1451,7 @@ static void knob_defaults(const struct engine_option_values *values,
 	const bool is_pp5_drawing = values->split == GPU_SPLIT_PP5 &&
 				    values->is_generating &&
 				    !values->is_capturing;
-	bool is_screen_given = false;
+	bool is_screen_given = false, is_rotation_given = false;
 	for (uint32_t row = 0; row < DS41F_NUMBER_OPTIONS; row++) {
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_original_wide_experts &&
@@ -1413,13 +1467,17 @@ static void knob_defaults(const struct engine_option_values *values,
 		if (ds41f_number_options[row].numbers ==
 		    &ds41f_fitq_prefill_form)
 			prefill_form_given = given_counts[row] != 0;
-		if ((ds41f_number_options[row].numbers ==
-			     &ds41f_tp_compact_scratch ||
-		     ds41f_number_options[row].numbers ==
-			     &ds41f_tp_exchange_priority) &&
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_tp_compact_scratch &&
 		    given_counts[row] == 0 &&
 		    gpu_splits[values->split].fitq_map)
-			*ds41f_number_options[row].numbers = 1;
+			ds41f_tp_compact_scratch = 1;
+		if (ds41f_number_options[row].numbers ==
+			    &ds41f_tp_exchange_priority &&
+		    given_counts[row] == 0 &&
+		    (gpu_splits[values->split].fitq_map ||
+		     values->split == GPU_SPLIT_TP4_EXL3))
+			ds41f_tp_exchange_priority = 1;
 		if (ds41f_number_options[row].numbers ==
 			    &ds41f_tp_index_share &&
 		    given_counts[row] == 0 &&
@@ -1445,7 +1503,12 @@ static void knob_defaults(const struct engine_option_values *values,
 			ds41f_draft_quantized_head = 1;
 		if (ds41f_number_options[row].numbers == &ds41f_head_screen)
 			is_screen_given = given_counts[row] != 0;
+		if (ds41f_number_options[row].numbers ==
+		    &ds41f_exl3_expert_rotation)
+			is_rotation_given = given_counts[row] != 0;
 	}
+	if (!is_rotation_given && rotation_by_layer_applies(values))
+		ds41f_exl3_expert_rotation = DS41F_EXL3_TC_ROTATION_LAYERS;
 	/* TP4_FITQ's prefill operand: the same I8X2 where its products can run (every other knob's default is set by
 	 * now), but FP16 for DIAG_MOE_STATS, whose sums read FP16 rows: a prompt's bits follow the value, and it names
 	 * the saved sessions' folder (model_knobs_salt). This split's alone, as the variable's own default would move

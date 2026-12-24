@@ -49,7 +49,7 @@
 #define REQUEST_MOST_BYTES \
 	1152u /* v0.0.14-beta's 1136 and the answer's schema: every connection and live record holds a request */
 #define ANSWER_MOST_BYTES \
-	10312u /* v0.0.5-alpha's 10304 and is_format_unmet, is_engine_failed: every connection holds an answer */
+	10312u /* v0.0.5-alpha's 10304 and three reasons an answer fails for: every connection holds an answer */
 _Static_assert(
 	sizeof(struct chat_request) <= REQUEST_MOST_BYTES &&
 		sizeof(struct chat_answer) <= ANSWER_MOST_BYTES,
@@ -1442,20 +1442,22 @@ static bool held_released(struct chat_answer *answer, bool is_last)
 	}
 }
 
-
-/* One call given out: a stream's tool_calls delta of its index, or a whole answer's entry. */
-static void call_given_out(struct chat_answer *answer, struct json_bytes name,
+/* One call read and given out: a stream's tool_calls delta of its index, or a whole answer's entry. False: not given
+ * out, for the request's API takes no such call (server_messages_call). */
+static bool call_given_out(struct chat_answer *answer, struct json_bytes name,
 			   const struct byte_buffer *arguments)
 {
+	answer->read_call_count++;
 	if (answer->request->is_messages) {
-		server_messages_call(answer, name, arguments);
-		answer->call_count++;
-		return;
+		const bool is_given =
+			server_messages_call(answer, name, arguments);
+		answer->call_count += is_given ? 1u : 0u;
+		return is_given;
 	}
 	if (answer->request->is_responses) {
 		server_responses_call(answer, name, arguments);
 		answer->call_count++;
-		return;
+		return true;
 	}
 	struct byte_buffer *const target =
 		answer->request->is_streamed ? &answer->output : &answer->calls;
@@ -1504,6 +1506,7 @@ static void call_given_out(struct chat_answer *answer, struct json_bytes name,
 		chunk_end(answer, NULL);
 	}
     answer->call_count++;
+    return true;
 }
 
 
@@ -1537,12 +1540,19 @@ static void bytes_given_out_as_text(struct chat_answer *answer,
 	answer->held_count = 0;
 }
 
-/* The reading's sink: a call given out, and text that is no call given out through held, with the stray heads it
- * formed with the content given before it. */
+/* The reading's sink: a call given out, one that the request's API does not take as a line of text, and text that is no
+ * call given out through held, with the stray heads it formed with the content given before it. */
 static void call_sunk(void *context, struct json_bytes name,
 		      const struct byte_buffer *arguments)
 {
-	call_given_out(context, name, arguments);
+	struct chat_answer *const answer = context;
+	if (call_given_out(answer, name, arguments))
+		return;
+	if (answer->messages.text_open)
+		bytes_given_out_as_text(answer, "\n", 1u);
+	bytes_given_out_as_text(answer, name.data, name.count);
+	bytes_given_out_as_text(answer, " ", 1u);
+	bytes_given_out_as_text(answer, arguments->bytes, arguments->count);
 }
 
 static void text_sunk(void *context, const char *bytes, size_t count,
@@ -1564,7 +1574,7 @@ static void calls_read_tolerantly(struct chat_answer *answer, bool is_last,
 						    &answer->is_finished };
 	struct model_tool_calls_state state = {
 		.read = answer->calls_block_read,
-		.call_count = answer->call_count,
+		.call_count = answer->read_call_count,
 		.is_tolerant = answer->are_calls_malformed,
 		.is_closed = answer->are_calls_closed
 	};
@@ -1597,7 +1607,7 @@ static void calls_given_out(struct chat_answer *answer, bool is_last,
 		answer->output.is_short = answer->output.is_short ||
 					  arguments.is_short;
 		if (reading == MODEL_TOOL_CALL_WHOLE) {
-			call_given_out(answer, name, &arguments);
+			(void)call_given_out(answer, name, &arguments);
 		}
 		answer->are_calls_closed = reading == MODEL_TOOL_CALLS_CLOSED;
 		answer->are_calls_malformed = reading ==
@@ -1610,12 +1620,12 @@ static void calls_given_out(struct chat_answer *answer, bool is_last,
 static void block_given_out_as_text(struct chat_answer *answer)
 {
 	const bool skips_closing =
-		answer->call_count != 0 &&
+		answer->read_call_count != 0 &&
 		answer->calls_block_read < answer->calls_block.count &&
 		answer->calls_block.bytes[answer->calls_block_read] ==
 			answer->request->format->calls->reference_call_end;
 	const size_t taken =
-		answer->call_count == 0 ?
+		answer->read_call_count == 0 ?
 			0 :
 			answer->calls_block_read +
 				(skips_closing ?
@@ -1654,6 +1664,7 @@ void chat_answer_begin(struct chat_answer *answer,
     answer->heads_as_text = 0;
     answer->request = request;
     answer->held_count = answer->completion_token_count = answer->call_count = answer->cached_token_count = 0;
+    answer->read_call_count = 0;
     answer->reasoning_token_count = 0;
     answer->matched_stop = request->stop_count;
     answer->calls_block_read = 0;
@@ -1765,7 +1776,7 @@ void chat_answer_finish(struct chat_answer *answer, const char *finish_reason)
 	    calls_given_out(answer, true,
 			    !answer->stop_matched &&
 				    strcmp(finish_reason, "length") == 0);
-	    if (answer->call_count == 0) {
+	    if (answer->read_call_count == 0) {
 		    bytes_given_out_as_text(answer, answer->calls_block.bytes,
 					    answer->are_calls_closed ?
 						    answer->calls_block_read :
@@ -1775,7 +1786,7 @@ void chat_answer_finish(struct chat_answer *answer, const char *finish_reason)
 	    answer->are_calls_malformed =
 		    false; /* reparse the held suffix at EOS or the token limit */
 	    calls_given_out(answer, true, false);
-	    if (answer->call_count == 0 ||
+	    if (answer->read_call_count == 0 ||
 		(!answer->request->is_messages && !answer->are_calls_closed &&
 		 answer->calls_block_read < answer->calls_block.count)) {
 		    block_given_out_as_text(answer);
@@ -1841,9 +1852,10 @@ void chat_answer_finish(struct chat_answer *answer, const char *finish_reason)
 
 const char *chat_answer_failure(const struct chat_answer *answer)
 {
-	return answer->is_format_unmet	? CHAT_FORMAT_UNMET :
-	       answer->is_engine_failed ? CHAT_ENGINE_FAILED :
-					  CHAT_REQUEST_FAILED;
+	return answer->is_format_unmet	  ? CHAT_FORMAT_UNMET :
+	       answer->is_engine_failed	  ? CHAT_ENGINE_FAILED :
+	       answer->is_server_stopping ? CHAT_SERVER_STOPPING :
+					    CHAT_REQUEST_FAILED;
 }
 
 void chat_answer_fail(struct chat_answer *answer)
@@ -1891,12 +1903,13 @@ void chat_answer_repairs(const struct chat_answer *answer, bool is_limited,
 	const struct model_tool_calls *const calls = request->format->calls;
 	repairs[calls->repair_stray] = answer->heads_as_text;
 	if (answer->is_calling &&
-	    (request->is_calls_reference || answer->call_count == 0)) {
+	    (request->is_calls_reference || answer->read_call_count == 0)) {
 		repairs[calls->repair_as_text] =
-			answer->call_count == 0 || (!request->is_messages &&
-						    !answer->are_calls_closed &&
-						    answer->calls_block_read <
-							    block->count) ?
+			answer->read_call_count == 0 ||
+					(!request->is_messages &&
+					 !answer->are_calls_closed &&
+					 answer->calls_block_read <
+						 block->count) ?
 				1u :
 				0u;
 		return;

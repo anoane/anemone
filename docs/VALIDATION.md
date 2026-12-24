@@ -1,6 +1,72 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Validation and evidence boundaries
 
+## v0.0.19-beta
+
+The v0.0.19-beta release executable, built from source `d8aaf4cec726f32af7044b6a1630cae801e383e7`, has SHA256:
+
+```text
+82256c324f05974a782450afbb58a490d1b5414cefd03ef1bc2f1846e7b7dff5
+```
+
+The whole `make check` ran on 24 December 2026 (`env -i`, `HOME` an empty folder, no visible GPU) at the
+release source and passed (every target): 218 native host programs in each of the four builds (v0.0.18-beta's 215), 18
+python test programs, the lints, 1,056 header compilations (1,035), cppcheck and clang-tidy (0 findings), the second
+model's build and the audit of 143 CUDA modules. A clean `make release` of an export of the release source
+gave the SHA256 above; two builds in other folders gave it too. The published tree's code is the release source's.
+The server-profile parser check with the release executable: 7
+of 7.
+
+GPU evidence, checkpoint 1214, original weights on PP5, the public 2.9 bpw EXL3 map (SHA-256 `6645f0bf...`) on TP4_EXL3
+and the two published maps on TP4_FITQ. On the release executable itself (24 December 2026):
+- **Logits equal to v0.0.18-beta's in every bit:** PP5 on golden 54 (54 cases, 7,969 positions); TP4_EXL3 on golden 54
+  (7,969 positions) and long54 (54 cases, 6,751 positions), v0.0.18-beta with `--exl3_expert_rotation=3`, this release's
+  default.
+- **Stability runs,** a server of its own under 1 to 16 mixed users (streams, whole answers, tool calls, wrong requests,
+  clients that leave, one conversation that grows), every prompt with a code of its own to give back, each compared with
+  its answer alone: PP5 at 1M, 15.0 minutes, 1,010 requests, 829 of 829 compared texts the same, 23 of 23 codes of the
+  growing conversation right up to 536,659 tokens; TP4_EXL3 at 512K (elastic pool, 21 sessions), 14.5 minutes, 775
+  requests, 572 of 572 texts the same, 25 of 25 codes up to 208,325 tokens; no failure in either. Stopped under load
+  both servers left within 2.6 seconds and told every open request.
+  TP4_EXL3 once more for 52.9 minutes: 6,670 requests, 4,945 of 4,945 texts the same, 75 of 75 codes, no request failed.
+  The server's resident memory rose once, by 174 MiB between minutes 30 and 36, and by 7 MiB in the 17 minutes after. The
+  pages that hold anything but zeros did not grow (1,737 MiB, 15 minutes and some 2,000 requests later 1,727), and an
+  earlier build's two servers showed one such step each (150 and 143 MiB) and the same size at the end. That points
+  to Linux's huge pages, which fill areas in partial use up to 2 MiB with zeros, and not to the server; it is not proven
+  page by page, as no count was taken before the step.
+- **Clients that leave,** PP5 at 1M, six sessions: 32 requests left in the middle of their prompt or answer; 154 of 154
+  texts of the others, and of the same requests asked again, equal their reference.
+- **TP4_EXL3 at its defaults** (BATCH, 512K, 8 sessions, elastic pool): 160 of 160 answers the same alone, together, in
+  two turns and through two storms of clients that leave.
+- **Eight long sessions together:** 8 of 8 texts equal those alone on TP4_EXL3 and on PP5 (8 sessions of 512K).
+  Once more with 1,536 tokens an answer: 8 of 8 texts equal on both, all eight drawing at the same time for 20.3 s on
+  TP4_EXL3 and 17.3 s on PP5, each with a slot of its own.
+- **Card tests:** of the 108 runs of `make card_tests`'s 82 programs, 36 had run at the release and passed, on the
+  source before the last merges, whose 143 CUDA modules are the release's byte for byte. Three programs (the router's,
+  the wide router's and the site front's) failed in v0.0.18-beta by their own fault: they placed their matrices where a
+  table's entry may not name them.
+- **Session counts:** 52 counts of the manuals and the release notes equal the start's own fit, on the reference machine's
+  free memory (no card used).
+- **Speed was not measured:** the README's speed tables are v0.0.18-beta's.
+
+Without a card, against v0.0.18-beta:
+- **No start holds fewer sessions than it was asked for or than v0.0.18-beta gave:** 1,800 starts of TP4_EXL3, 2,016 of
+  both TP splits with `--concurrency=multiple` and 9 to 32 sessions, 4,050 of TP4_EXL3's elastic pool with
+  `--wide_rows=1024`.
+
+On development executables whose changes are all in the release's source:
+- **Long stability runs** (source `26cc3a101`): PP5 at 1M for 52.4 and 52.9 minutes, 18,213 requests, no failure; the
+  server's own memory grew by 6.9 MiB in the second run's last 29 minutes. TP4_EXL3 at 512K for 52.4 minutes, 6,126
+  requests, 72 of 72 codes up to 208,325 tokens; TP4_EXL3 at 1M for 16.9 minutes.
+- **The checked kernels** (debug build) serve TP4_EXL3 on BATCH: 288 of 288 texts equal the release build's. In
+  v0.0.18-beta two of their checks stopped the cards on a slab without a row, which the kernels allow and skip.
+- **A card that refuses memory:** four CMP cards filled up to about 3 MiB: 320 of 320 refusals came from the call that
+  asks for the memory, the one that fails one request alone.
+- **`--exl3_prefill_form=1`:** the INT8 products against their host reference on the CMP cards, 18 of 18 cases; its
+  quality and speed in SERVING.md.
+- **TP4_EXL3's `--rows=8,6`:** logits equal in every bit to `--rows=8`'s on golden 54 (7,969 positions) and long54even
+  (6,853).
+
 ## v0.0.18-beta
 
 The v0.0.18-beta release executable, built from source `3654aee2ce9abbfb9fe93a2c725dbe441163d0df`, has SHA256:

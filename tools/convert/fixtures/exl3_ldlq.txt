@@ -1,0 +1,4 @@
+# tools/convert/fixtures/exl3_ldlq.txt: written by its reference test's --write (make encoder_fixtures)
+exl3 ldlq K2 MUL1 EXACT 2 matrices 32x48	c5b67ad264e023c776ac7fb9bb0338ff0aeca129ea22413b684006280619d6c3
+exl3 ldlq K3 MUL1 EXACT 2 matrices 32x48	a9a4974a6a62e2f0a36298db3dc21237175c341fb2757b8eef49712c3bf1ae98
+exl3 ldlq K4 MUL1 EXACT 2 matrices 32x48	2cd1283dbd377ac40c5a03588670070647a56f7b4ee082af7c8b70ec826768ee

@@ -31,6 +31,9 @@
 #define TOOL_PREFIX                                                                                   \
 	"\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"lookup\">\n<｜DSML｜ parameter name=\"city\" " \
 	"string=\"true\">Rome</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+#define ODD_NAME_CALL                                                                                  \
+	"\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"fs.read\">\n<｜DSML｜ parameter name=\"city\" " \
+	"string=\"true\">Rome</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"
 #define CUT_INVOKE \
 	"\n<｜DSML｜ invoke name=\"lookup\">\n<｜DSML｜ parameter name=\"city\" string=\"true\">bad"
 #define CALL_PARIS                                                                                                \
@@ -559,8 +562,11 @@ static int fixture(int argc, char **argv)
 	uint32_t script[OUTPUT_LIMIT];
 	uint32_t reasoning_script[OUTPUT_LIMIT];
 	uint32_t reasoning_count = 0;
-	/* invalid_tool_metrics: the invalid tool output with metrics enabled; invalid_tool_detached: the same, with the
-	 * steps after the failing call slow, so the connection closes before the engine's final event (as natively) */
+	/* invalid_tool: under --dsml_parsing=reference, where such a call fails the answer; odd_tool_arguments: the
+	 * same call as the tolerant reading gives it out; odd_tool_name: a name outside the API's alphabet.
+	 * invalid_tool_metrics: the invalid tool output with metrics enabled; invalid_tool_detached: the same, with
+	 * the steps after the failing call slow, so the connection closes before the engine's final event (as
+	 * natively) */
 	const bool detached =
 		strcmp(argv[MODE_ARGUMENT], "invalid_tool_detached") == 0;
 	const bool invalid_tool =
@@ -583,15 +589,21 @@ static int fixture(int argc, char **argv)
 						    "text_between") == 0;
 	if (is_between)
 		(void)between_answer(between, sizeof(between), is_around);
+	const bool is_odd = strcmp(argv[MODE_ARGUMENT], "odd_tool_arguments") ==
+			    0,
+		   is_odd_name = strcmp(argv[MODE_ARGUMENT], "odd_tool_name") ==
+				 0;
 	const char *const tool =
-		invalid_tool ?
+		is_odd_name ?
+			ODD_NAME_CALL :
+		invalid_tool || is_odd ?
 			"\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"lookup\">\n<｜DSML｜ parameter name=\"city\" "
 			"string=\"false\">NaN</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>" :
 		is_between ? between :
 			     TOOL_PREFIX;
 	const uint32_t *selected = hello;
 	if (strcmp(argv[MODE_ARGUMENT], "tool") == 0 || invalid_tool ||
-	    is_between) {
+	    is_odd || is_odd_name || is_between) {
 		for (size_t index = 0; index < strlen(tool); index++)
 			script[index] = (unsigned char)tool[index];
 		script[strlen(tool)] = TEST_SERVING_END_TOKEN;
@@ -606,7 +618,7 @@ static int fixture(int argc, char **argv)
 	const bool reference =
 		strcmp(argv[MODE_ARGUMENT], "tool_suffix_reference") == 0;
 	struct chat_request fixture_defaults = defaults;
-	fixture_defaults.is_calls_reference = reference;
+	fixture_defaults.is_calls_reference = reference || invalid_tool;
 	if (strcmp(argv[MODE_ARGUMENT], "tool_suffix") == 0 || reference) {
 		const char *const close =
 			strstr(TOOL_PREFIX, "\n</｜DSML｜ calls>");
@@ -680,6 +692,8 @@ static int fixture(int argc, char **argv)
 		.metrics = metrics,
 		.queue_depth = QUEUE_DEPTH,
 		.user_queue_depth = USER_QUEUE_DEPTH,
+		/* a failed engine's server answers until it is stopped: what is asked then takes as long as it does */
+		.failed_linger_seconds = SERVER_WRITE_SECONDS,
 		.disable_prefix_reuse =
 			strcmp(argv[MODE_ARGUMENT], "reasoning") != 0,
 		.defaults = fixture_defaults

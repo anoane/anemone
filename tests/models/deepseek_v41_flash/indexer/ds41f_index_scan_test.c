@@ -34,6 +34,7 @@
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan.h"
 #include "models/deepseek_v41_flash/indexer/ds41f_index_scan_records.h"
 #include "models/deepseek_v41_flash/ds41f_geometry.h"
+#include "models/deepseek_v41_flash/tensors/ds41f_tensors.h"
 #include "common/status.h"
 #include "engine/program/step_records.h"
 #include "support/host_memory_backend.h"
@@ -642,6 +643,35 @@ static void test_accepted(void)
     }
 }
 
+/* The rows of a span's scan launch by its scratch: whole slabs, at most the span; one byte short of a slab more: that
+ * slab is left out. With the most entries (layer 20 at 1M) and with the candidate readers' extent. */
+static void test_span_rows(void)
+{
+	context_text = "the rows of a span's scan launch";
+	static const uint64_t entries[] = { DS41F_CONTEXT_MOST,
+					    DS41F_CONTEXT_WITHOUT_CANDIDATES };
+	for (size_t at = 0; at < COUNT_OF(entries); at++) {
+		const uint64_t row_bytes =
+			ds41f_index_score_row_bytes(entries[at]);
+		for (uint32_t held = 0;
+		     held <= DS41F_SPAN_ROWS + LINEAR_MAXIMUM_ROWS;
+		     held += LINEAR_MAXIMUM_ROWS) {
+			const uint32_t taken =
+				held < DS41F_SPAN_ROWS ? held : DS41F_SPAN_ROWS;
+			expect(ds41f_index_span_rows(held * row_bytes,
+						     entries[at],
+						     DS41F_SPAN_ROWS) == taken,
+			       "whole slabs of the scratch, at most the span");
+			expect(ds41f_index_span_rows(
+				       (held + LINEAR_MAXIMUM_ROWS) *
+						       row_bytes -
+					       1u,
+				       entries[at], DS41F_SPAN_ROWS) == taken,
+			       "a byte short of a slab leaves the slab out");
+		}
+	}
+}
+
 /* step_row_first and split_rows (index_span's launches over a span of a view's slabs): a span of 64 rows from row 8
  * of a split shape (8 rows' rule) takes the split selection with its annex behind its scores, every record's
  * row_first the first row, the step read up to its last row; a span past the most rows is refused. */
@@ -1135,6 +1165,7 @@ int main(void)
     test_kernels_prepare();
     test_accepted();
     test_most_segments();
+    test_span_rows();
     test_offset_rows();
     test_refused();
     test_split_refused();

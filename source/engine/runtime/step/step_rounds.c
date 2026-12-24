@@ -51,7 +51,7 @@ step_rounds_validate(const struct step_round_description *description,
 	    description->context_token_limit == 0 ||
 	    description->context_token_limit > INT32_MAX ||
 	    description->session_capacity == 0 ||
-	    description->session_capacity > STEP_BATCH_MAXIMUM_SESSIONS ||
+	    description->session_capacity > STEP_BATCH_MOST_SLOTS ||
 	    description->vocabulary_size == 0 ||
 	    description->vocabulary_size > INT32_MAX ||
 	    description->draft_positions > STEP_DRAFT_MOST ||
@@ -81,8 +81,8 @@ step_rounds_validate(const struct step_round_description *description,
 	    header->row_count != description->row_count ||
 	    header->reserved_zero != 0)
 		return STATUS_DEVICE_ERROR;
-	struct session_rows sessions[STEP_BATCH_MAXIMUM_SESSIONS] = { 0 };
-	for (uint32_t slot = 0; slot < STEP_BATCH_MAXIMUM_SESSIONS; slot++) {
+	struct session_rows sessions[STEP_BATCH_MOST_SLOTS] = { 0 };
+	for (uint32_t slot = 0; slot < STEP_BATCH_MOST_SLOTS; slot++) {
 		sessions[slot].first_position = UINT32_MAX;
 		sessions[slot].first_proposed = UINT32_MAX;
 		sessions[slot].anchor = NO_ROW;
@@ -142,7 +142,7 @@ step_rounds_validate(const struct step_round_description *description,
 		return STATUS_INVALID_ARGUMENT;
 	struct step_round_table pending;
 	memset(&pending, 0, sizeof(pending));
-	for (uint32_t slot = 0; slot < STEP_BATCH_MAXIMUM_SESSIONS; slot++)
+	for (uint32_t slot = 0; slot < STEP_BATCH_MOST_SLOTS; slot++)
 		pending.rounds[slot].session_slot = STEP_NO_SESSION;
 	for (uint32_t slot = 0; slot < description->session_capacity; slot++) {
 		const struct session_rows *const own = &sessions[slot];
@@ -291,8 +291,8 @@ result_status step_batch_result_take(struct step_driver *driver,
 	const uint32_t capacity = program->limits.session_capacity;
 	struct step_result header;
 	struct step_row_result results[STEP_BATCH_MAXIMUM_ROWS];
-	struct step_round rounds[STEP_BATCH_MAXIMUM_SESSIONS];
-	if (capacity == 0 || capacity > STEP_BATCH_MAXIMUM_SESSIONS)
+	struct step_round rounds[STEP_BATCH_MOST_SLOTS];
+	if (capacity == 0 || capacity > STEP_BATCH_MOST_SLOTS)
 		return STATUS_INVALID_ARGUMENT;
 	const uint32_t slab_count =
 		(program->row_count + STEP_BATCH_SLAB_ROWS - 1u) /

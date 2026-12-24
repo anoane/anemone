@@ -113,10 +113,10 @@
 	((uint64_t)(row_capacity) * DS41F_TP_BATCH_GRAPH_BYTES_PER_ROW)
 /* A thin fit's step graphs on a card (--step_graphs=1; ds41f_tp_model.c), elastic (--session_pool=elastic: the pool's
  * budget is what the graphs leave) or static (else the last graphs find no room and run eager), so the fit keeps them.
- * They grow with the rows, a little with the sessions, and with the context (a scan's scores fill
- * DS41F_INDEX_SPAN_BYTES in fewer rows, so a chunk takes more scan launches), not with the experts' rotation 3 (the
- * same launches). The most a TP4_FITQ thin serve's "step graphs: card free MiB" line took on a card (13-20 Dec 2026),
- * and the bytes kept for it:
+ * They grow with the rows, a little with the sessions, and grew with the context while a span's scores had 32 MiB of
+ * their own, which held fewer rows and so took more scan launches (to v0.0.18; now ds41f_index_span_rows of the core's
+ * scratch), not with the experts' rotation 3 (the same launches). The most a TP4_FITQ thin serve's "step graphs: card
+ * free MiB" line took on a card (13-20 Dec 2026), and the bytes kept for it:
  *   512 rows: 130 MiB at 256K of context, 152 at 1M                               320 KiB a row, 160 MiB
  *   1,024 rows: 268 at 128K                                                       320 KiB a row, 320 MiB
  *   1,024 rows above 256K, at 1M: 314 (2 sessions, rotation 0), 310 (2,
@@ -127,7 +127,8 @@
  *     (--exl3_expert_rotation=2 up to 992, 22 Dec 2026: a static fit's floor holds the rest)
  *   --rows' second count, a THIN program more: 6 to 12 (32K to 1M, 1,024 and
  *     2,048 rows, both maps, 22 Dec 2026)                                         16 MiB
- * TP4_EXL3 thin takes the same until measured */
+ * TP4_EXL3 thin takes the same: 1214's 2.9 bpw map at 1M (23 Dec 2026) 942 at 2,048 rows and 310 at 1,024 with a
+ * span's scores apart, 798 at 2,048 rows with them in the core's scratch, 4 to 12 for --rows' second count */
 #define DS41F_TP_THIN_GRAPH_FEW_ROWS 512u
 #define DS41F_TP_THIN_GRAPH_SOME_ROWS 1024u
 #define DS41F_TP_THIN_GRAPH_SHORT_CONTEXT 262144u
@@ -381,6 +382,9 @@ struct ds41f_tp2_stage_description {
 	 * its prefill calls' operands and products (exl3_tc_records.h enum exl3_tc_form; FP16 0, the default; I8X2 1,
 	 * other bits) */
 	uint32_t tcp_form;
+	/* --exl3_prefill_form, exl3_tc_moe on a mul1 layer: the same for its prefill calls (FP16 0, the default;
+	 * I8X2 1, other bits), the layer's experts one width a rank */
+	uint32_t exl3_tcp_form;
 	/* --exl3_tc_form, exl3_tc_moe on an A4NX or FITQ map: the decode TC MoE's B operand (exl3_tc_records.h enum
 	 * exl3_tc_form; FP16 0, the default; an INT8 form is lossy, its products not paired) */
 	uint32_t tc_form;
@@ -443,8 +447,8 @@ struct ds41f_tp2_stage_description {
 	bool index_span; /* default off, a wide program of pool_chunk: a chunk's (half's) index scans and selections
 			    over up to DS41F_SPAN_ROWS rows a launch (a view's rows from a row on,
 			    ds41f_index_scan.h), not a slab at a time, each row's selection by the kernels a slab's
-			    takes (split_rows): the same bits; the scores of a span (within DS41F_INDEX_SPAN_BYTES a
-			    card, else off) */
+			    takes (split_rows): the same bits; a span's scores in the attention core's scratch (none for
+			    fewer than two slabs: off) */
 	bool core_compact_halves; /* default off, split_overlap's halves: a half's core writes the rank's heads into
 				     the compact rows wo_a reads (ds41f_attention_core.h output_compact), not the full
 				     rows and a tp2_join copy; the halves' attention runs in order on the chain
@@ -613,8 +617,8 @@ struct ds41f_tp2_stage_plan {
 	struct linear_range compact, exact_hidden, exact_sums;
 	struct linear_range
 		dense_input; /* exact_dense: the gathers' owner-major slots, [ranks][rows][width] */
-	/* index_span: the scores [index_rows][the card's most entries] and the split annex of index_rows rows (0:
-	 * none) */
+	/* index_span: in the attention core's scratch, the scores [index_rows][the card's most entries] and the split
+	 * annex of index_rows rows (0: none) */
 	struct linear_range index_scores;
 	uint32_t index_rows;
 	struct linear_range

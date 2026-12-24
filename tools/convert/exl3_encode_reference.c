@@ -173,6 +173,12 @@ static double codebook_value(int codebook, uint32_t state)
 			  half_value(mixed >> HALF_WORD_BITS));
 }
 
+void exl3_encode_codebook(int codebook, float *values)
+{
+	for (uint32_t state = 0; state < EXL3_ENCODE_STATES; state++)
+		values[state] = (float)codebook_value(codebook, state);
+}
+
 static uint32_t reverse_lane_bits(uint32_t value)
 {
 	uint32_t reversed = 0;

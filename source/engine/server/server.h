@@ -15,11 +15,13 @@
  *     trailer fields ignored; bad framing 400, above the cap 413); a GET none; another coding is 501, chunked with a
  *     Content-Length, twice or from HTTP/1.0 400; Expect is only
  *     100-continue (417), answered when the head is read, and ignored from HTTP/1.0 (RFC 9110 10.1.1), which gets no
- *     100. The request must be whole SERVER_READ_SECONDS after the connection (408); output that makes no
+ *     100. The head must be whole SERVER_HEAD_SECONDS after the connection, the body SERVER_READ_SECONDS after the
+ *     head (408): a connection that sends nothing gives its place back soon. Output that makes no
  *     progress for SERVER_WRITE_SECONDS ends the connection, and so does output above
  *     CHAT_MOST_OUTPUT_BYTES. The connection limit is SERVER_CONNECTION_FACTOR times
  *     (engine slots + queue_depth), plus SERVER_CONNECTION_HEADROOM; further connections wait in the
- *     listening queue. The connection storage is sized from those counts when a run starts.
+ *     listening queue, as they do while the process has no descriptor or memory for one. The connection storage is
+ *     sized from those counts when a run starts.
  *   - With a key file, every route but /health takes "Authorization: Bearer <key>", compared in constant time, else
  *     401 before any body is read. server_keys.h defines named keys and the single-line legacy fallback;
  *     a file that group or others may access is refused. Keys are never logged and are erased at close/reload;
@@ -85,10 +87,16 @@
  *     a slot first when it keeps more of a request than the slot does (front_end_seam.h's session commands).
  *     A directory whose disk makes no progress for session_file_limit_ms is left out, its requests computed, until
  *     a small file is written there again; a slow disk that moves is waited for.
+ *   - An engine that failed ends the run: every open answer ends with its error, requests that wait, are being read
+ *     or have their images prepared are 500, and server_run returns the engine's failure failed_linger_seconds after
+ *     the last of them, at most SERVER_WRITE_SECONDS after the failure; meanwhile /health is 503 and a new chat 500,
+ *     before its body.
  *   - server_run returns when the stop descriptor polls readable, or with the status of a failure of the
- *     engine's queue or listening socket. Before return, every connection closes and all active commands are
- *     cancelled, with every final event waited for up to SERVER_WRITE_SECONDS; past that an error line says
- *     so and its prompt's ids stay allocated, as the engine may still read them. Fault point: server_memory.
+ *     engine (also one that a stop met), its queue or the listening socket. Before return, the listening socket closes,
+ *     a stream that is not whole ends in an error's event, requests without an answer are 503, and what the sockets
+ *     take of it goes out within SERVER_LINGER_SECONDS; every connection closes and all active commands are
+ *     cancelled, with every final event waited for up to SERVER_WRITE_SECONDS; past that an error line says so and
+ *     its prompt's ids stay allocated, as the engine may still read them. Fault point: server_memory.
  */
 #ifndef SERVER_H
 #define SERVER_H
@@ -116,8 +124,10 @@
 #define SERVER_CONNECTION_HEADROOM 8u
 #define SERVER_MOST_HEAD_BYTES 16384u
 #define SERVER_MOST_HEAD_FIELDS 64u
+#define SERVER_HEAD_SECONDS \
+	30.0 /* a connection's head, before its key is known */
 #define SERVER_READ_SECONDS \
-	600.0 /* a whole request: a million-token history through a slow uplink */
+	600.0 /* a request's body: a million-token history through a slow uplink */
 #define SERVER_WRITE_SECONDS 30.0
 #define SERVER_KEEP_ALIVE_SECONDS \
 	15.0 /* a stream without a piece this long gets an event comment */
@@ -202,6 +212,8 @@ struct server_options {
 	uint32_t session_load_tokens; /* zero selects DEFAULT_LOAD_TOKENS; otherwise minimum reusable-token gain */
 	uint32_t shared_prefix_tokens; /* the least tokens prompts share that run once and are saved; 0: never */
 	uint32_t session_idle_save_seconds; /* zero selects DEFAULT_IDLE_SAVE_SECONDS */
+	double failed_linger_seconds; /* how long a server whose engine failed answers on behind its last open answer;
+				       * zero selects SERVER_LINGER_SECONDS */
 	/* the token an image's positions take in the prompt, and the model's image processor (its encoder's; NULL:
 	 * none, and so on an engine whose image_math_identity is 0: a request's images are refused) */
 	uint32_t image_token_id;

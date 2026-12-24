@@ -33,6 +33,11 @@
  *     (the model reads every byte of the pool back, and a page no slot holds is overwritten), the pool never holds
  *     more than its budget, and a paused command takes a cancel; one whose pages find no memory ends as failed, the
  *     others unharmed. The test is the front end: it takes idle slots back where engine_pool_wanted asks.
+ *   - A card that refuses a session's next granule inside the budget (another process took the memory): that command
+ *     ends as failed with OUT_OF_MEMORY and leaves the pool nothing held, so that the other session, which grows
+ *     behind it, draws what it draws alone; the slot takes a new conversation; with one slot, with several, through a
+ *     pipeline, beside a decode lane and with drafts. Memory that a slot taken back still holds is no refusal.
+ *   - A prompt whose image is refused ends alone, too.
  * Before the fix the flights path never trimmed (slot 0 kept its holds and slot 1 its longest reach), a session
  * command grew its slot while slot 0 still held its granules, a command that never stepped left its slot's holds
  * above the reserve published for it, and a waiting command's slot kept them while a later one grew. */
@@ -50,6 +55,7 @@
 #include "engine/runtime/scheduler/front_end_seam.h"
 #include "engine/program/program_records.h"
 #include "common/hooks.h"
+#include "support/engine_model_numbers.h"
 #include "support/held_files.h"
 #include "support/serving_fixture.h"
 #include "support/stats_tables.h"
@@ -100,6 +106,16 @@ enum failing_slot {
 #define CLOSE_SECONDS \
 	8.0 /* a few of the fixture's wait limits, of a second each */
 #define NANOSECONDS_A_SECOND 1e9
+/* every session grows by a granule at every fourth position (no reach ahead), and a step takes two rows: when a drawing
+ * row fails, sessions that are not in its step stand where they grow. The prompts end below that row's position. */
+#define GROWTH_DECODERS 4u
+#define GROWTH_SLOTS 6u /* and two prompts */
+#define GROWTH_ROWS 2u
+#define GROWTH_GRANULE_TOKENS 4u
+#define GROWTH_GRANULE_BYTES (256ull << 10u) /* 4 tokens of the pool range */
+#define GROWTH_BUDGET_GRANULES 1024u
+#define GROWTH_FAULT_POSITION (LONG_PROMPT + 40u)
+#define GROWTH_STEP_NS 500000ull
 #define BUSY_REQUEST_TAG 3u
 #define WAITING_REQUEST_TAG 4u
 #define WAITING_COMMAND_SEED 4u
@@ -132,6 +148,15 @@ enum waiting_final { BUSY_FINAL, WAITING_FINAL, LOAD_FINAL, WAITING_FINALS };
 #define PICTURE_TURNS \
 	64u /* more than the other's steps until it is past that room */
 enum picture_final { PICTURE_FINAL, OTHER_FINAL, PICTURE_FINALS };
+/* a session holds 64 tokens (2 granules) at first, 128 past them (4) and 192 past those (6). Alone slot 0's and slot
+ * 1's conversations hold 4 each; together slot 0's longer one asks for 6 while slot 1's holds 2, and the card has 7 */
+#define REFUSED_PROMPT 112u
+#define REFUSED_LIMIT 40u
+#define BESIDE_PROMPT 4u
+#define BESIDE_LIMIT 80u
+#define REACH_POSITION 128u
+#define DROP_POSITION \
+	120u /* the cards stop before slot 0's row there until slot 1 is taken back */
 #define SLOT_MULTIPLIER 11u
 #define TOKEN_MULTIPLIER 37u
 #define BYTE_TOKENS 256u
@@ -562,14 +587,47 @@ static struct session_command snapshot_made(struct inference_engine *engine,
 	};
 }
 
+/* A prompt with an image on slot 1, of bytes (NULL: the driver refuses it) */
+static struct generation_command_record picture_command(uint8_t *bytes)
+{
+	static struct chat_images pictures;
+	static uint16_t patches[PICTURE_BYTES / sizeof(uint16_t)];
+	static uint32_t picture_prompt[PICTURE_PROMPT];
+	for (uint32_t row = 0; row < PICTURE_PROMPT; row++)
+		picture_prompt[row] = row >= PICTURE_BEGIN &&
+						      row - PICTURE_BEGIN <
+							      PICTURE_TOKENS ?
+					      TEST_SERVING_IMAGE_TOKEN :
+					      prompt[row];
+	pictures.count = 1;
+	pictures.images[0] = (struct chat_image_input){
+		.bytes = bytes,
+		.patches = patches,
+		.byte_count = 1u,
+		.plan = { .width = 1u,
+			  .height = 1u,
+			  .vit_width = 1u,
+			  .vit_height = 1u,
+			  .token_count = PICTURE_TOKENS,
+			  .patch_elements = PICTURE_BYTES / sizeof(uint16_t) },
+		.token_begin = PICTURE_BEGIN
+	};
+	return (struct generation_command_record){
+		.new_token_ids = picture_prompt,
+		.session_slot = 1,
+		.new_token_count = PICTURE_PROMPT,
+		.generated_token_limit = GENERATED_LIMIT,
+		.sampler_top_p = 1.0f,
+		.request_tag = SESSION_TAG + 1u,
+		.images = &pictures
+	};
+}
+
 /* A prompt with an image on slot 1, which held a longer conversation, then a long prompt or a load into slot 0 that
  * takes its steps between the image's turns: slot 1 gives back what it held past its prefix before the other grows. */
 static void picture_run(uint32_t depth, bool is_load)
 {
-	static struct chat_images pictures;
 	static uint8_t bytes[1];
-	static uint16_t patches[PICTURE_BYTES / sizeof(uint16_t)];
-	static uint32_t picture_prompt[PICTURE_PROMPT];
 	struct inference_engine *engine = NULL;
 	int descriptor = -1;
 	test_serving_set_engine(SEVERAL_SLOTS, depth, TEST_SERVING_ROWS, 0);
@@ -589,34 +647,7 @@ static void picture_run(uint32_t depth, bool is_load)
 		return;
 	struct session_command load =
 		snapshot_made(engine, descriptor, 1, LONG_PROMPT, SESSION_TAG);
-	for (uint32_t row = 0; row < PICTURE_PROMPT; row++)
-		picture_prompt[row] = row >= PICTURE_BEGIN &&
-						      row - PICTURE_BEGIN <
-							      PICTURE_TOKENS ?
-					      TEST_SERVING_IMAGE_TOKEN :
-					      prompt[row];
-	pictures.count = 1;
-	pictures.images[0] = (struct chat_image_input){
-		.bytes = bytes,
-		.patches = patches,
-		.byte_count = sizeof(bytes),
-		.plan = { .width = 1u,
-			  .height = 1u,
-			  .vit_width = 1u,
-			  .vit_height = 1u,
-			  .token_count = PICTURE_TOKENS,
-			  .patch_elements = PICTURE_BYTES / sizeof(uint16_t) },
-		.token_begin = PICTURE_BEGIN
-	};
-	struct generation_command_record command = {
-		.new_token_ids = picture_prompt,
-		.session_slot = 1,
-		.new_token_count = PICTURE_PROMPT,
-		.generated_token_limit = GENERATED_LIMIT,
-		.sampler_top_p = 1.0f,
-		.request_tag = SESSION_TAG + 1u,
-		.images = &pictures
-	};
+	struct generation_command_record command = picture_command(bytes);
 	expect(engine_submit(engine, &command) == STATUS_OK &&
 		       test_serving_image_awaited(),
 	       "slot 1's image is on its way");
@@ -651,6 +682,49 @@ static void picture_run(uint32_t depth, bool is_load)
 		(unsigned long long)end);
 	test_serving_close();
 	expect(close(load.descriptor) == 0, "the memory file closes");
+}
+
+/* An image the driver refuses fails its prompt alone: the conversation beside it finishes, its slot takes another. */
+static void refused_picture_run(uint32_t depth)
+{
+	struct inference_engine *engine = NULL;
+	int descriptor = -1;
+	test_serving_set_engine(SEVERAL_SLOTS, depth, TEST_SERVING_ROWS, 0);
+	test_serving_set_function_model(true, SHORT_PROMPT);
+	test_serving_set_images(1);
+	test_serving_set_pool(0, 0, 0);
+	const result_status opened =
+		test_serving_open(CONTEXT_TOKENS, scripts, 1, &engine);
+	test_serving_set_images(0);
+	test_serving_set_function_model(false, 0);
+	expect(opened == STATUS_OK && engine_event_descriptor(
+					      engine, &descriptor) == STATUS_OK,
+	       "an engine with an encoder");
+	if (engine == NULL)
+		return;
+	const struct generation_command_record refused = picture_command(NULL);
+	struct generation_command_record beside = refused;
+	beside.new_token_ids = prompt;
+	beside.session_slot = 0;
+	beside.new_token_count = LONG_PROMPT;
+	beside.request_tag = refused.request_tag + 1u;
+	beside.images = NULL;
+	const uint32_t tags[PICTURE_FINALS] = {
+		[PICTURE_FINAL] = refused.request_tag,
+		[OTHER_FINAL] = beside.request_tag
+	};
+	uint32_t kinds[PICTURE_FINALS] = { 0 };
+	expect(engine_submit(engine, &beside) == STATUS_OK &&
+		       engine_submit(engine, &refused) == STATUS_OK,
+	       "both admitted");
+	expect(finals_taken(engine, descriptor, tags, kinds, PICTURE_FINALS) &&
+		       kinds[PICTURE_FINAL] == GENERATION_EVENT_FAILED &&
+		       is_finish(kinds[OTHER_FINAL]),
+	       "the refused image's prompt fails, the other finishes");
+	expect(engine_failure(engine) == STATUS_OK, "the engine goes on");
+	expect(conversation_run(engine, descriptor, 1, SHORT_PROMPT, 1),
+	       "the slot takes a new conversation");
+	test_serving_close();
 }
 
 /* Whether a call on held file 0's disk, which hangs, is on its way. */
@@ -981,10 +1055,75 @@ static void failed_beside_waiting_run(uint32_t lane, bool hangs)
 	test_serving_set_function_model(false, 0);
 }
 
+/* A drawing row fails, on the decode lane if there is one, while other sessions read and draw and stand where they
+ * grow: none asks a card for memory once the engine failed. */
+static void failed_beside_growth_run(uint32_t depth, uint32_t lane,
+				     uint32_t position)
+{
+	struct inference_engine *engine = NULL;
+	int descriptor = -1;
+	test_serving_set_engine(GROWTH_SLOTS, depth, GROWTH_ROWS, 0);
+	test_serving_set_function_model(true, SHORT_PROMPT);
+	test_serving_set_lane(lane);
+	test_serving_set_pool(GROWTH_GRANULE_BYTES,
+			      GROWTH_BUDGET_GRANULES * GROWTH_GRANULE_BYTES, 0);
+	expect(test_serving_open(CONTEXT_TOKENS, scripts, 1, &engine) ==
+			       STATUS_OK &&
+		       engine_event_descriptor(engine, &descriptor) ==
+			       STATUS_OK,
+	       "an engine over the pool");
+	if (engine == NULL)
+		return;
+	test_serving_set_step_delay(GROWTH_STEP_NS);
+	test_serving_set_fault_position(position);
+	uint32_t tags[GROWTH_SLOTS] = { 0 }, kinds[GROWTH_SLOTS] = { 0 };
+	uint32_t admitted = 0;
+	for (uint32_t slot = 0; slot < GROWTH_SLOTS; slot++) {
+		const struct generation_command_record command = {
+			.new_token_ids = prompt,
+			.session_slot = slot,
+			.new_token_count = LONG_PROMPT,
+			.generated_token_limit = BUSY_TOKENS,
+			.sampler_top_p = 1.0f,
+			.request_tag = SESSION_TAG + slot
+		};
+		struct pollfd poll_entry = { descriptor, POLLIN, 0 };
+		/* the prompts come behind the first draw */
+		expect(slot != GROWTH_DECODERS ||
+			       poll(&poll_entry, 1, POLL_MILLISECONDS) == 1,
+		       "a session draws");
+		const result_status submitted = engine_submit(engine, &command);
+		expect(submitted == STATUS_OK ||
+			       (slot >= GROWTH_DECODERS &&
+				engine_failure(engine) != STATUS_OK),
+		       "a command admitted, or the engine has failed");
+		tags[admitted] = command.request_tag;
+		admitted += submitted == STATUS_OK ? 1u : 0u;
+	}
+	expect(finals_taken(engine, descriptor, tags, kinds, admitted) &&
+		       engine_failure(engine) != STATUS_OK,
+	       "every command ends, the engine failed");
+	for (uint32_t index = 0; index < admitted; index++)
+		expect(kinds[index] == GENERATION_EVENT_FAILED,
+		       "a command ends as failed");
+	expect(test_serving_holds_behind_failure() == 0,
+	       "no card is asked for memory once the engine failed");
+	(void)printf(
+		"engine_pool_test: %s: %u commands, %llu granules taken, %u calls for a hold behind the failure\n",
+		context_text, admitted,
+		(unsigned long long)test_serving_pool_taken(),
+		test_serving_holds_behind_failure());
+	test_serving_set_step_delay(0);
+	test_serving_close();
+	test_serving_set_lane(0);
+	test_serving_set_function_model(false, 0);
+}
+
 enum growing_case {
 	GROWING_ALL,
 	GROWING_CANCEL,
-	GROWING_NO_MEMORY,
+	GROWING_NO_MEMORY, /* no file for the paused session */
+	GROWING_NO_ROOM, /* no memory for its pages */
 	GROWING_CASES
 };
 struct growing_session {
@@ -1120,14 +1259,19 @@ static void growing_reserve_run(uint32_t depth, uint32_t drafts, uint32_t lane,
 			       "its slot taken back");
 		}
 #if CHECKING_HOOKS_ENABLED
-		if (pass == 1u && what == GROWING_NO_MEMORY)
-			expect(fault_arm("pool_page", 1), "no memory");
+		const bool is_fault = pass == 1u && what >= GROWING_NO_MEMORY;
+		if (is_fault)
+			expect(fault_arm(what == GROWING_NO_ROOM ?
+						 "pool_page_room" :
+						 "pool_page",
+					 1),
+			       "no memory");
 #endif
 		if (pass == 1u)
 			growing_run(engine, descriptor, 0, GROWING_SLOTS, what,
 				    together);
 #if CHECKING_HOOKS_ENABLED
-		if (pass == 1u && what == GROWING_NO_MEMORY)
+		if (is_fault)
 			expect(fault_disarm() != 0, "a pause was tried");
 #endif
 		expect(engine_failure(engine) == STATUS_OK,
@@ -1145,7 +1289,7 @@ static void growing_reserve_run(uint32_t depth, uint32_t drafts, uint32_t lane,
 		expect(pass == 0 ?
 			       stats.pool_extensions != 0 &&
 				       stats.pool_pauses == 0 :
-			       (what == GROWING_NO_MEMORY ||
+			       (what >= GROWING_NO_MEMORY ||
 				stats.pool_pauses != 0) &&
 				       stats.pool_resumes +
 						       (what == GROWING_CANCEL ?
@@ -1173,10 +1317,12 @@ static void growing_reserve_run(uint32_t depth, uint32_t drafts, uint32_t lane,
 		expect(ends_early ?
 			       own->count < alone[slot].count &&
 				       own->held == 0 &&
-				       own->kind ==
-					       (what == GROWING_CANCEL ?
+				       (what == GROWING_CANCEL ?
+						own->kind ==
 							GENERATION_EVENT_CANCELLED :
-							GENERATION_EVENT_FAILED) :
+						own->kind == GENERATION_EVENT_FAILED &&
+							own->status ==
+								STATUS_OUT_OF_MEMORY) :
 			       own->count == alone[slot].count &&
 				       own->kind == alone[slot].kind,
 		       "it ends as it does alone, or as it was made to");
@@ -1185,6 +1331,184 @@ static void growing_reserve_run(uint32_t depth, uint32_t drafts, uint32_t lane,
 	test_serving_set_lane(0);
 	test_serving_set_function_model(false, 0);
 	test_serving_set_function_end(UINT32_MAX);
+}
+
+/* The next event of the commands tagged slot + 1, into its session; false when none comes. */
+static bool session_event_taken(struct inference_engine *engine, int descriptor,
+				struct growing_session *sessions,
+				uint32_t *left)
+{
+	struct pollfd poll_entry = { descriptor, POLLIN, 0 };
+	struct generation_event event = { 0 };
+	bool is_available = false;
+	if (poll(&poll_entry, 1, POLL_MILLISECONDS) != 1 ||
+	    engine_next_event(engine, &event, &is_available) != STATUS_OK)
+		return false;
+	if (!is_available || event.request_tag == 0 ||
+	    event.request_tag > SEVERAL_SLOTS)
+		return true;
+	struct growing_session *const session =
+		&sessions[event.request_tag - 1u];
+	if (event.event_kind == GENERATION_EVENT_TOKEN) {
+		if (session->count < CONTEXT_TOKENS)
+			session->tokens[session->count++] = event.token_id;
+		return true;
+	}
+	session->kind = event.event_kind;
+	session->status = event.status;
+	--*left;
+	return true;
+}
+
+/* A new conversation on each of slots [first, end): slot 0's of REFUSED_PROMPT tokens and first_limit more, slot 1's of
+ * BESIDE_PROMPT and BESIDE_LIMIT. */
+static void beside_submitted(struct inference_engine *engine, uint32_t first,
+			     uint32_t end, uint32_t first_limit,
+			     struct growing_session *sessions)
+{
+	for (uint32_t slot = first; slot < end; slot++) {
+		sessions[slot] = (struct growing_session){ 0 };
+		const struct generation_command_record command = {
+			.new_token_ids = prompt + slot,
+			.session_slot = slot,
+			.new_token_count = slot == 0 ? REFUSED_PROMPT :
+						       BESIDE_PROMPT,
+			.generated_token_limit = slot == 0 ? first_limit :
+							     BESIDE_LIMIT,
+			.sampler_top_p = 1.0f,
+			.request_tag = slot + 1u
+		};
+		expect(engine_submit(engine, &command) == STATUS_OK,
+		       "a conversation admitted");
+	}
+}
+
+static void beside_run(struct inference_engine *engine, int descriptor,
+		       uint32_t first, uint32_t end, uint32_t first_limit,
+		       struct growing_session *sessions)
+{
+	uint32_t left = end - first;
+	if (left !=
+	    1u) { /* slot 0's prompt is read before slot 1's first step, and its draws are fewer to its end */
+		test_serving_set_fault_position(REFUSED_PROMPT);
+		test_serving_hold_failing_step();
+		beside_submitted(engine, first, 1u, first_limit, sessions);
+		expect(test_serving_steps_awaited(), "slot 0's prompt is read");
+		first = 1u;
+	}
+	beside_submitted(engine, first, end, first_limit, sessions);
+	test_serving_set_fault_position(UINT32_MAX);
+	test_serving_steps_released();
+	while (left != 0 &&
+	       session_event_taken(engine, descriptor, sessions, &left)) {
+	}
+	expect(left == 0, "every conversation ended");
+}
+
+static bool is_same_session(const struct growing_session *one,
+			    const struct growing_session *other)
+{
+	return one->kind == GENERATION_EVENT_FINISHED_AT_LIMIT &&
+	       other->kind == one->kind && other->count == one->count &&
+	       memcmp(other->tokens, one->tokens,
+		      one->count * sizeof(*one->tokens)) == 0;
+}
+
+/* Slot 0 grows past its reach where slot 1, idle, holds the rest of the card's memory. The front end has taken slot 1
+ * back since slot 0's first step, so no command's first step has given its granules back yet: the growth does. */
+static void dropped_run(struct inference_engine *engine, int descriptor,
+			uint64_t held, const struct growing_session *alone,
+			struct growing_session *sessions)
+{
+	test_serving_set_pool_foreign(OCCUPIED_BUDGET_GRANULES - held);
+	beside_run(engine, descriptor, 1u, SEVERAL_SLOTS, 0, sessions);
+	expect(is_same_session(&alone[1], &sessions[1]),
+	       "a conversation for slot 1");
+	test_serving_set_fault_position(DROP_POSITION);
+	test_serving_hold_failing_step();
+	beside_submitted(engine, 0, 1u, REFUSED_LIMIT, sessions);
+	uint32_t left = 1u;
+	while (left != 0 && sessions[0].count == 0 &&
+	       session_event_taken(engine, descriptor, sessions, &left)) {
+	}
+	expect(sessions[0].count != 0 &&
+		       engine_session_drop(engine, 1u) == STATUS_OK,
+	       "slot 1 is taken back while slot 0 runs");
+	test_serving_set_fault_position(UINT32_MAX);
+	test_serving_steps_released();
+	while (left != 0 &&
+	       session_event_taken(engine, descriptor, sessions, &left)) {
+	}
+	expect(sessions[0].kind == GENERATION_EVENT_FINISHED_AT_LIMIT &&
+		       sessions[0].count == REFUSED_LIMIT &&
+		       memcmp(sessions[0].tokens, alone[0].tokens,
+			      alone[0].count * sizeof(*alone[0].tokens)) == 0,
+	       "slot 0 grows into the room of the slot taken back");
+	expect(test_serving_pool_holds(1u) == 0, "which holds nothing more");
+}
+
+/* Every slot alone, then together where the card has fewer granules than those conversations held, though the budget
+ * counts on them: slot 0's longer one fails, alone, and what it held is what slot 1's grows into. */
+static void refused_run(uint32_t slots, uint32_t depth, uint32_t lane,
+			uint32_t drafts)
+{
+	static struct growing_session alone[SEVERAL_SLOTS],
+		beside[SEVERAL_SLOTS], again[SEVERAL_SLOTS];
+	struct inference_engine *engine = NULL;
+	int descriptor = -1;
+	test_serving_set_engine(slots, depth, TEST_SERVING_MOST_ROWS, drafts);
+	test_serving_set_function_model(true, SHORT_PROMPT);
+	test_serving_set_pool(GRANULE_BYTES,
+			      OCCUPIED_BUDGET_GRANULES * GRANULE_BYTES,
+			      AHEAD_TOKENS);
+	test_serving_set_lane(lane);
+	const result_status opened =
+		test_serving_open(CONTEXT_TOKENS, scripts, 1, &engine);
+	test_serving_set_lane(0);
+	expect(opened == STATUS_OK && engine_event_descriptor(
+					      engine, &descriptor) == STATUS_OK,
+	       "an engine over the pool");
+	if (engine == NULL) {
+		test_serving_set_function_model(false, 0);
+		return;
+	}
+	uint64_t held = 0;
+	for (uint32_t slot = 0; slot < slots; slot++) {
+		beside_run(engine, descriptor, slot, slot + 1u, GENERATED_LIMIT,
+			   alone);
+		held += test_serving_pool_holds(slot);
+		expect(engine_session_drop(engine, slot) == STATUS_OK,
+		       "its slot taken back");
+	}
+	test_serving_set_pool_foreign(OCCUPIED_BUDGET_GRANULES - held + slots -
+				      1u);
+	beside_run(engine, descriptor, 0, slots, REFUSED_LIMIT, beside);
+	(void)printf(
+		"engine_pool_test: %s: %llu granules, slot 0 %u tokens, status %u; slot 1 %u tokens, status %u\n",
+		context_text, (unsigned long long)held, beside[0].count,
+		beside[0].status, beside[1].count, beside[1].status);
+	expect(beside[0].kind == GENERATION_EVENT_FAILED &&
+		       beside[0].status == STATUS_OUT_OF_MEMORY &&
+		       beside[0].count > GENERATED_LIMIT &&
+		       beside[0].count <= REACH_POSITION - REFUSED_PROMPT + 1u,
+	       "the session the card has no memory for fails");
+	expect(test_serving_pool_holds(0) == 0, "and holds none any more");
+	expect(memcmp(beside[0].tokens, alone[0].tokens,
+		      alone[0].count * sizeof(*alone[0].tokens)) == 0,
+	       "its tokens until then are those it draws alone");
+	expect(slots == 1 || is_same_session(&alone[1], &beside[1]),
+	       "the other session grows behind it and ends as it does alone");
+	expect(engine_failure(engine) == STATUS_OK, "the engine goes on");
+	/* what the front end does for a prompt that finds no room beside an idle slot */
+	expect(slots == 1 || engine_session_drop(engine, 1u) == STATUS_OK,
+	       "slot 1 is taken back");
+	beside_run(engine, descriptor, 0, 1, GENERATED_LIMIT, again);
+	expect(is_same_session(&alone[0], &again[0]),
+	       "the slot takes a new conversation");
+	if (slots != 1u && depth == 1u && lane == 0 && drafts == 0)
+		dropped_run(engine, descriptor, held, alone, again);
+	test_serving_close();
+	test_serving_set_function_model(false, 0);
 }
 
 /* The tokens slot 0's command draws until it stops for HELD_MILLISECONDS or ends (ended_out). */
@@ -1372,6 +1696,8 @@ int main(void)
 		picture_run(depth, false);
 		context_text = "a load beside another's image";
 		picture_run(depth, true);
+		context_text = "an image the driver refuses";
+		refused_picture_run(depth);
 	}
 	static const struct behind_case behind[] = {
 		{ "a prompt behind a load that waits", 0, false, false, false },
@@ -1414,18 +1740,35 @@ int main(void)
 		       { PIPELINE_DEPTH, 1u } };
 	for (uint32_t queue = 0; queue < sizeof(queues) / sizeof(*queues);
 	     queue++)
+		for (uint32_t later = 0; later < GROWTH_GRANULE_TOKENS;
+		     later++) {
+			const uint32_t position = GROWTH_FAULT_POSITION + later;
+			(void)snprintf(
+				text, sizeof(text),
+				"growth behind a failure, depth %u%s, at %u",
+				queues[queue].depth,
+				queues[queue].lane != 0 ? " and a lane" : "",
+				position);
+			context_text = text;
+			failed_beside_growth_run(queues[queue].depth,
+						 queues[queue].lane, position);
+		}
+	for (uint32_t queue = 0; queue < sizeof(queues) / sizeof(*queues);
+	     queue++)
 		for (uint32_t drafts = 0; drafts <= GROWING_DRAFTS;
 		     drafts += GROWING_DRAFTS)
 			for (uint32_t what = GROWING_ALL; what < GROWING_CASES;
 			     what++) {
 #if !CHECKING_HOOKS_ENABLED
-				if (what == GROWING_NO_MEMORY)
+				if (what >= GROWING_NO_MEMORY)
 					continue;
 #endif
 				static const char *const names[] = {
 					[GROWING_ALL] = "all",
 					[GROWING_CANCEL] = "a cancel",
-					[GROWING_NO_MEMORY] = "no memory"
+					[GROWING_NO_MEMORY] = "no memory",
+					[GROWING_NO_ROOM] =
+						"no memory for the pages"
 				};
 				(void)snprintf(
 					text, sizeof(text),
@@ -1440,6 +1783,22 @@ int main(void)
 						    queues[queue].lane,
 						    (enum growing_case)what);
 			}
+	context_text = "no memory for a session, 1 slot";
+	refused_run(1u, 1u, 0u, 0u);
+	for (uint32_t queue = 0; queue < sizeof(queues) / sizeof(*queues);
+	     queue++)
+		for (uint32_t drafts = 0; drafts <= GROWING_DRAFTS;
+		     drafts += GROWING_DRAFTS) {
+			(void)snprintf(
+				text, sizeof(text),
+				"no memory for a session, depth %u%s, drafts %u",
+				queues[queue].depth,
+				queues[queue].lane != 0 ? " and a lane" : "",
+				drafts);
+			context_text = text;
+			refused_run(SEVERAL_SLOTS, queues[queue].depth,
+				    queues[queue].lane, drafts);
+		}
 	test_serving_set_pool(0, 0, 0);
 	(void)printf("engine_pool_test: %u failures\n", failures);
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

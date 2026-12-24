@@ -110,6 +110,7 @@ struct device_card {
 	uint32_t arithmetic_class;
 	uint32_t kernel_count; /* prepared since the card was opened */
 	bool side_open_refused; /* what a test set: side_open answers STATUS_OUT_OF_MEMORY */
+	bool is_hung; /* what a test set: launch_wait and card_close find its work never ended */
 	bool flip_is_armed;
 	bool has_failed; /* it reported a device error: it begins no new work */
 	bool mark_is_set[BACKEND_MAXIMUM_MARKS]; /* since the card was opened */
@@ -394,16 +395,38 @@ MUST_CHECK static result_status queue_open(struct device_card *card,
 	return status;
 }
 
+/* The further queues of a card that are open: it has one or none of a kind, a queue none. */
+static bool has_open_queue(const struct device_card *card)
+{
+	const uint32_t card_index = (uint32_t)(card - cards);
+	bool is_open = false;
+	for (uint32_t queue = 0;
+	     card_index < BACKEND_MAXIMUM_CARDS && queue < BACKEND_QUEUES;
+	     queue++)
+		is_open =
+			is_open ||
+			cards[TEST_HOST_MEMORY_BACKEND_QUEUE(queue, card_index)]
+					.arena != NULL;
+	return is_open;
+}
+
 /* There is nothing to wait for: an upload copies when it begins. With the card go its uploads in flight and its
- * kernels. */
-static void card_close(struct device_card *card,
+ * kernels. One that a test hung stays open and failed, and a queue's card fails with it. */
+static bool card_close(struct device_card *card,
 		       uint64_t wait_limit_nanoseconds)
 {
     bool was_open = false;
+    bool is_closed = card == NULL;
     (void)wait_limit_nanoseconds;
     backend_lock();
-    was_open = card_is_open(card);
-    if (was_open) {
+    was_open = card != NULL && card_is_open(card);
+    if (was_open)
+	    is_closed = !has_open_queue(card) && !card->is_hung;
+    if (was_open && !is_closed) {
+	    card->has_failed = true;
+	    /* a queue's card with it (TEST_HOST_MEMORY_BACKEND_QUEUE) */
+	    cards[(card - cards) % BACKEND_MAXIMUM_CARDS].has_failed = true;
+    } else if (was_open) {
 	    if (card <
 		&cards[BACKEND_MAXIMUM_CARDS]) /* a queue's arena is its card's */
 		    free(card->arena);
@@ -420,6 +443,7 @@ static void card_close(struct device_card *card,
 	    LOG_ERROR(
 		    "card_close: the address is no open card of the test backend");
     }
+    return is_closed;
 }
 
 MUST_CHECK static result_status staging_allocate(uint64_t byte_count,
@@ -985,7 +1009,9 @@ MUST_CHECK static result_status launch_wait(struct device_card *card,
 	(void)wait_limit_nanoseconds;
 	backend_lock();
 	if (card_is_open(card)) {
-		status = card->has_failed ? STATUS_DEVICE_ERROR : STATUS_OK;
+		status = card->has_failed ? STATUS_DEVICE_ERROR :
+			 card->is_hung	  ? STATUS_TIMED_OUT :
+					    STATUS_OK;
 	}
 	backend_unlock();
 	return status;
@@ -1147,6 +1173,15 @@ void test_host_memory_backend_set_polls_before_a_mark_passes(
 	struct device_card *const card = locked_card(card_index);
 	if (card != NULL) {
 		card->polls_before_a_mark_passes = poll_count;
+		backend_unlock();
+	}
+}
+
+void test_host_memory_backend_hang(uint32_t card_index, bool is_hung)
+{
+	struct device_card *const card = locked_card(card_index);
+	if (card != NULL) {
+		card->is_hung = is_hung;
 		backend_unlock();
 	}
 }

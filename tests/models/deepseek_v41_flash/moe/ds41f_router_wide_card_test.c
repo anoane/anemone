@@ -77,14 +77,15 @@
 #define MOST_JOBS ROUTER_WIDE_JOBS(MOST_ROWS)
 #define TABLE_ENTRIES (DS41F_EXPERTS * DS41F_EXPERT_MATRICES)
 #define WORK_CAPACITY 16777216u                 /* 16 MiB: the largest case is about 12.6 */
-/* The experts: matrices of 64 by 64 at 4 bits, every entry of the table its own place, 16 bytes after the one before,
+/* The experts: matrices of 64 by 64 at 4 bits, every entry of the table its own place, 64 bytes after the one before,
  * in a range that holds the last one whole (ds41f_router_card_test's). */
 #define SMALL_SIZE 64u
 #define E2M1_BITS_PER_WEIGHT 4u
 #define SMALL_MATRIX_BYTES 2176u
-#define WEIGHTS_BYTES \
-	(SMALL_MATRIX_BYTES + TABLE_ENTRIES * LINEAR_OFFSET_ALIGNMENT_BYTES)
-#define WEIGHTS_CAPACITY 65536u
+#define WEIGHTS_BYTES         \
+	(SMALL_MATRIX_BYTES + \
+	 TABLE_ENTRIES * WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES)
+#define WEIGHTS_CAPACITY 131072u
 #define RUBBISH_BYTE 0x5A
 #define RUBBISH_BYTES ((size_t)MOST_ROWS * DS41F_ROUTER_ROW_BYTES)
 #define STEP_SEQUENCE 1u
@@ -245,7 +246,7 @@ static bool case_lay_out(struct test_linear_card *card, struct wide_case *wide, 
     for (uint32_t entry = 0; entry < TABLE_ENTRIES; entry++) {
 	    expert_offsets[entry] =
 		    wide->weights.byte_offset +
-		    (uint64_t)entry * LINEAR_OFFSET_ALIGNMENT_BYTES;
+		    (uint64_t)entry * WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES;
     }
     wide->description = (struct router_wide_description){
 	    .expert_offsets = expert_offsets,

@@ -453,7 +453,8 @@ front_scores(const struct ds41f_site_front_arguments *arguments, unsigned char *
     const uint4 *const rows = (const uint4 *)(arena + arguments->hidden_offset);
     constexpr bool is_held = row_capacity == 1u;            /* the weights wait for the rows in registers, or in L2 */
     uint4 held[is_held ? SCORE_STEPS : 1u][SCORE_EXPERTS];
-    LINEAR_DEVICE_CHECK(step_rows >= 1u && step_rows <= row_count && select->reference_order <= 1u);
+    LINEAR_DEVICE_CHECK(step_rows <= row_count &&
+			select->reference_order <= 1u);
 #pragma unroll
     for (uint32_t step = 0; step < SCORE_STEPS; step++) {
         const uint32_t chunk = thread + step * FRONT_THREADS;

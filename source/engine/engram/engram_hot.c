@@ -356,7 +356,8 @@ static void *load_part(void *argument)
 				self->status = engram_disk_block_fetch(
 					self->disk, table,
 					hot->tables[table].ids[id],
-					hot->arena + index * PACK_BLOCK_BYTES);
+					hot->arena + index * PACK_BLOCK_BYTES,
+					NULL);
 	return NULL;
 }
 

@@ -171,6 +171,16 @@ struct model_program_operations {
 		const struct card_description_record *descriptions,
 		enum program_kind kind, uint32_t row_count,
 		struct execution_program **program_out);
+	/* Optional (NULL: the model has none). The second form of a text program of kind and row_count, or with
+	 * has_images of its image variant, for prompt steps beside decoders (the scheduler chooses): the same bits by
+	 * launches that leave more of a card to the decoders. *program_out NULL: the first form serves both. */
+	MUST_CHECK result_status (*beside_program_prepare)(
+		const struct model_plan *plan,
+		const struct backend_operations *backend,
+		struct device_card *const *cards,
+		const struct card_description_record *descriptions,
+		enum program_kind kind, uint32_t row_count, bool has_images,
+		struct execution_program **program_out);
 };
 
 #endif

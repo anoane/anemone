@@ -24,8 +24,8 @@
  * A new snapshot supersedes those whose reusable prefixes it covers entirely; beyond the byte budget, or with
  * MOST_SNAPSHOTS in the index, others go in least_needed's order. A load whose bytes
  * are not those saved removes its snapshot; after any other failure the file stays for the next server: this one loads
- * it no more, but counts it in the budget and lets a save replace it. A failed save counts the session as saved. So
- * neither is tried again and again.
+ * it no more, but counts it in the budget and lets a save replace it. A failed save counts the session as saved, prints
+ * one line and is counted (snapshot_saves_failed). So neither is tried again and again.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -504,6 +504,19 @@ static struct folder_work *file_made(const struct session_store *store,
 	return file;
 }
 
+/* A session that is in no file though it should be: once its slot is taken, its next turn computes the prompt
+ * again. */
+static void save_failed(struct http_server *server, uint32_t session_slot,
+			const char *reason)
+{
+	server->live.snapshot_saves_failed++;
+	(void)fprintf(
+		stderr,
+		"server: a session of %" PRIu32
+		" tokens was not saved (%s): once its slot is taken, its next turn computes the prompt again\n",
+		server->slot_histories[session_slot].processed_count, reason);
+}
+
 /* What the slot ran, to the kept granule */
 static struct folder_work *save_made(const struct http_server *server,
 				     uint32_t session_slot,
@@ -583,12 +596,14 @@ SESSIONS_STATIC bool session_started(struct http_server *server, uint32_t sessio
 		is_save	 ? save_made(server, session_slot, &state) :
 			   load_made(store, &store->snapshots[snapshot]);
 	if (file == NULL) {
-		LOG_ERROR("server: a session could not be %s",
-			  is_save ? "saved" : "loaded");
-		if (is_save)
+		if (is_save) {
+			save_failed(server, session_slot,
+				    "its file could not be prepared");
 			history->saved_count = history->processed_count;
-		else
+		} else {
+			LOG_ERROR("server: a session could not be loaded");
 			store->snapshots[snapshot].is_set_aside = true;
+		}
 		return false;
 	}
 	/* a save's prompt is what it holds, to the kept granule: the file's tokens, not the slot's drawn token too */
@@ -682,9 +697,12 @@ static void opening_failed(struct http_server *server, uint32_t session_slot,
 {
 	struct session_store *const store = server->store;
 	const uint32_t index = snapshot_named(store, file->name);
-	LOG_ERROR("server: a session could not be %s",
-		  file->is_save ? "saved" : "loaded");
+	if (!file->is_save)
+		LOG_ERROR("server: a session could not be loaded");
 	if (file->is_save) {
+		save_failed(server, session_slot,
+			    file->is_done ? "the engine refused it" :
+					    "its file did not open");
 		save_answered(server, session_slot);
 	} else if (index < store->snapshot_count) {
 		if (file->is_done || file->was_refused)
@@ -1244,8 +1262,12 @@ bool server_session_final(struct http_server *server, uint32_t session_slot,
 		load_ended(server, session_slot, event);
 	else if (is_hung)
 		save_unanswered(server, session_slot);
-	else if (event->event_kind != GENERATION_EVENT_CANCELLED)
+	else if (event->event_kind != GENERATION_EVENT_CANCELLED) {
+		if (!is_through)
+			save_failed(server, session_slot,
+				    status_text((result_status)event->status));
 		save_answered(server, session_slot);
+	}
 	file_parted(server, session_slot);
 	file_left(store, file);
 	if (is_hung)
@@ -1270,6 +1292,9 @@ static void file_came_back(struct http_server *server, uint32_t session_slot,
 	if (is_whole) {
 		server->live.pool_spill_bytes +=
 			is_kept && store->saving_spill ? file->file_bytes : 0u;
+		if (!is_kept)
+			save_failed(server, session_slot,
+				    "its file could not be finished");
 		save_answered(server, session_slot);
 	} else if (!store->is_out) {
 		if (file_moves(server, session_slot, file))

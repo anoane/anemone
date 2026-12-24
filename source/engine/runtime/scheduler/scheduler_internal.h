@@ -68,8 +68,8 @@ struct flight {
 		[FLIGHT_MOST_OWNERS]; /* of them, the proposals behind its anchor, by owner */
 	uint32_t proposal_tokens[FLIGHT_MOST_OWNERS][SERVING_DRAFT_MOST];
 	bool drafts[FLIGHT_MOST_OWNERS]; /* indexed by owner turn */
-	/* BATCH only (its engine takes at most STEP_BATCH_MAXIMUM_SESSIONS slots): indexed by session slot */
-	struct step_round rounds[STEP_BATCH_MAXIMUM_SESSIONS];
+	/* BATCH only (its engine takes at most STEP_BATCH_MOST_SLOTS slots): indexed by session slot */
+	struct step_round rounds[STEP_BATCH_MOST_SLOTS];
 	uint32_t round_valid_mask; /* of rounds; published only after every owner validates */
 	/* A round in several steps (draft_round_steps): the drafts verified before this one's, its own first row with
 	 * them; in its first step the drafts of the whole round; whether the queue's next flight is its next step;
@@ -191,6 +191,9 @@ struct inference_engine {
 	uint32_t decode_rounds_left; /* remaining ordinary rounds in a sliced-prefill burst */
 	uint32_t head_bypass_steps; /* prefill_order_wait: the steps of a head other than the oldest prompt in a row */
 	uint64_t head_chunk_turns; /* the head chunks taken under a shortest order (command_cursor.head_chunk_turn) */
+	/* BATCH with more slots than a step takes sessions (batch_seats): its steps so far, and by slot the last one
+	 * it had a row in */
+	uint64_t batch_steps, batch_seated_at[STEP_BATCH_MOST_SLOTS];
 	result_status failure; /* shared driver poison; protected by lock */
 	uint32_t depth; /* steps in flight at most: the driver's pipeline */
 	struct queued_event events[EVENT_CAPACITY];
@@ -241,6 +244,11 @@ struct inference_engine {
 
 /* Product timestamps; zero if the monotonic clock fails. No optional timing hooks. */
 uint64_t engine_now_ns(void);
+#if CHECKING_HOOKS_ENABLED
+/* A test's: the clock engine_now_ns reads, so that what the engine decides by time follows the test's launches and not
+ * the machine's load; set while no engine is open; NULL: the system's */
+extern uint64_t (*engine_clock_seam)(void);
+#endif
 /* With engine lock held, publish worker-owned fixed records at an existing boundary. */
 void engine_live_publish(struct inference_engine *engine);
 /* Worker only: records one successfully landed step without taking a lock. */
@@ -249,8 +257,8 @@ void engine_live_step(struct inference_engine *engine,
 		      const struct step_row_record *rows, uint32_t row_count,
 		      uint64_t submitted_ns);
 /* The decode rounds behind a chunk: at least rounds (0: one), and as many of round_ns as leave chunk_ns the rest of its
- * and their time together but share percent; at most PREFILL_DECODE_MOST_ROUNDS. The part of a round that did not fit
- * stays in *left_ns for the next chunk, so the share holds on average. */
+ * and their time together but share percent; at most PREFILL_DECODE_MOST_ROUNDS, however many rounds are. The part of a
+ * round that did not fit stays in *left_ns for the next chunk, so the share holds on average. */
 uint32_t engine_burst_rounds(uint32_t rounds, uint32_t share, uint64_t chunk_ns,
 			     uint64_t round_ns, uint64_t *left_ns);
 /* Exact plan: only whole-granule chunks obey prefill_chunk_limit; the reference tail retains its own forms. */

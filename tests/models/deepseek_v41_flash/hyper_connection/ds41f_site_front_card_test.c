@@ -8,11 +8,11 @@
  * On every card:
  *   - 1 to 8 rows; the attention site (today: the mix project, the mix finish and the quantization of its input; fused:
  *     the site front) and the FFN site (today: those and the router's dense product and select, between the finish and
- *     the quantization, as ds41f_program_experts.c launches them; fused: the FFN front), with live rows all and one
- *     fewer and in both orders: today's launches, then the fused one from the same image. Every byte of post, comb, the
- *     carried pre, hidden, codes, exponents, operands, scores, affinities and the job table equal (all of each range,
- *     rubbish where neither writes), and today's mixes array the fused launch's scratch mixes; the scratch's counters
- *     zero again; the guards and the ranges only read untouched.
+ *     the quantization, as ds41f_program_experts.c launches them; fused: the FFN front), with live rows all, one fewer
+ *     and none (a slab's view: step_records.h) and in both orders: today's launches, then the fused one from the same
+ *     image. Every byte of post, comb, the carried pre, hidden, codes, exponents, operands, scores, affinities and the
+ *     job table equal (all of each range, rubbish where neither writes), and today's mixes array the fused launch's
+ *     scratch mixes; the scratch's counters zero again; the guards and the ranges only read untouched.
  *   - The order of the chains, on the host: every warp sum of the mix project the fused launch published in its
  *     scratch, and every score it wrote, are the host's fmaf chains in the dense product's order (logical thread t:
  *     chunks t, t + 256, ...; a warp by exchanges 16 down to 1; the warps from +0 in order), bit for bit; the same
@@ -86,13 +86,14 @@
 #define WEIGHTS_SLACK_BYTES (32ull << 20u)      /* the ranges' alignment, the bias and the experts' table */
 #define WEIGHTS_CAPACITY (COLD_CYCLE_BYTES + WEIGHTS_SLACK_BYTES)  /* with --time: one site's cold copies at a time */
 #define CHECK_WEIGHTS_CAPACITY (12ull << 20u)   /* without: one copy of the weights */
-/* The experts of the router's job table: matrices of 64 by 64 at 4 bits, every entry of the table its own place, 16
+/* The experts of the router's job table: matrices of 64 by 64 at 4 bits, every entry of the table its own place, 64
  * bytes after the one before, in a range that holds the last one whole (ds41f_router_card_test's). */
 #define SMALL_SIZE 64u
 #define E2M1_BITS_PER_WEIGHT 4u
 #define SMALL_MATRIX_BYTES 2176u
-#define EXPERT_WEIGHTS_BYTES \
-	(SMALL_MATRIX_BYTES + TABLE_ENTRIES * LINEAR_OFFSET_ALIGNMENT_BYTES)
+#define EXPERT_WEIGHTS_BYTES  \
+	(SMALL_MATRIX_BYTES + \
+	 TABLE_ENTRIES * WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES)
 #define RUBBISH_BYTE 0x5A
 #define SEED 0x53465254u
 #define HASH_UNIT 0x1p-64
@@ -123,7 +124,8 @@
 #define NANOSECONDS_PER_MICROSECOND 1000.0
 #define FAILURES_SHOWN 8u
 #define BITS_PER_HALF 16u
-#define LIVE_KINDS 2u                           /* live rows: all, and one fewer */
+#define LIVE_KINDS \
+	3u /* live rows: all, none, and one fewer (of more than one) */
 #define ARGUMENTS_WITH_TIME 2                   /* the program's name and --time */
 
 enum test_status { TEST_PASSED = 0, TEST_FAILED = 1, TEST_WRONG_USAGE = 2 };
@@ -310,7 +312,7 @@ static bool layout_make(struct test_linear_card *card, struct layout *layout, ui
     for (uint32_t entry = 0; entry < TABLE_ENTRIES; entry++) {
 	    expert_offsets[entry] =
 		    layout->experts.byte_offset +
-		    (uint64_t)entry * LINEAR_OFFSET_ALIGNMENT_BYTES;
+		    (uint64_t)entry * WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES;
     }
     bool is_laid_out = test_linear_card_has_room(card) &&
                        test_linear_card_put(card, layout->bias, 0, bias_in, sizeof(bias_in)) &&
@@ -948,15 +950,25 @@ static void card_run(uint32_t card_index)
 	    layout_make(&card, &layout, 1u, 1u);
     for (uint32_t row_count = 1; is_passed && row_count <= ROWS; row_count++) {
         for (uint32_t site = 0; is_passed && site < SITES; site++) {
-            const uint32_t live_kinds = site == FFN_SITE && row_count > 1u ? LIVE_KINDS : 1u;
-            for (uint32_t live = 0; is_passed && live < live_kinds; live++) {
-                for (uint32_t order = 0; is_passed && order <= (site == FFN_SITE ? 1u : 0u); order++) {
-                    is_passed = case_run(&card, &kernels, &layout, (enum site)site, row_count, row_count - live,
-                                         order != 0, &order_sensitive);
-                    case_count++;
-                }
-            }
-        }
+		const uint32_t live_counts[LIVE_KINDS] = { row_count, 0,
+							   row_count - 1u };
+		const uint32_t live_kinds = site != FFN_SITE ? 1u :
+					    row_count > 1u   ? LIVE_KINDS :
+							       LIVE_KINDS - 1u;
+		for (uint32_t live = 0; is_passed && live < live_kinds;
+		     live++) {
+			for (uint32_t order = 0;
+			     is_passed && order <= (site == FFN_SITE ? 1u : 0u);
+			     order++) {
+				is_passed = case_run(&card, &kernels, &layout,
+						     (enum site)site, row_count,
+						     live_counts[live],
+						     order != 0,
+						     &order_sensitive);
+				case_count++;
+			}
+		}
+	}
     }
     is_passed = is_passed && control_run(&card, &kernels, &layout, false) &&
                 control_run(&card, &kernels, &layout, true) && test_linear_card_expect_weights_untouched(&card);

@@ -14,7 +14,7 @@
  * Result logits are not changed or newly constrained; legacy token validation remains authoritative.
  *
  * No heap allocation, CUDA, event emission or mutation of caller metadata occurs. Fixed stack scratch holds
- * at most eight sessions. Success replaces the complete output, using NO_SESSION records for inactive slots.
+ * STEP_BATCH_MOST_SLOTS sessions. Success replaces the complete output, using NO_SESSION records for inactive slots.
  * Failure leaves every output byte, including the valid mask and padding, untouched. This is a serialized
  * all-or-nothing boundary, not a lock-free multiword publication protocol. All owners must pass before events.
  */
@@ -42,11 +42,11 @@ struct step_round_description {
 };
 
 struct step_round_table {
-	struct step_round rounds[STEP_BATCH_MAXIMUM_SESSIONS];
+	struct step_round rounds[STEP_BATCH_MOST_SLOTS];
 	uint32_t valid_mask; /* indexed by session slot */
 };
 #define STEP_ROUND_MASK_BITS 32u /* valid_mask's bits, one a session slot */
-_Static_assert(STEP_BATCH_MAXIMUM_SESSIONS <= STEP_ROUND_MASK_BITS,
+_Static_assert(STEP_BATCH_MOST_SLOTS <= STEP_ROUND_MASK_BITS,
 	       "a BATCH round mask (uint32_t) holds every BATCH session slot");
 
 MUST_CHECK result_status

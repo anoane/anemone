@@ -419,10 +419,10 @@ class AxisNumericalContractTest(unittest.TestCase):
                 GENERATOR.validate_registry(data)
 
     def test_no_all_balanced_row_selects_batch(self):
-        """Unbounded sessions (9 Nov): serve's default is --session_slots=max, and a BATCH serve runs at most 8
-        sessions (2 Dec; exactly 8 before), so no split's all-balanced row (the run without axis flags) may carry a
-        BATCH knob; it serves thin steps for as many sessions as fit, and startup takes the multiple row's BATCH set
-        only where that fit resolves at most 8 sessions and BATCH fits at least as many and 2 (cli_run.c)."""
+        """Unbounded sessions (9 Nov): serve's default is --session_slots=max, and a BATCH serve keeps a bounded
+        number of sessions open (its row's serve_slots_most), so no split's all-balanced row (the run without axis
+        flags) may carry a BATCH knob; its first run fits thin steps, and startup takes the multiple row's BATCH set
+        where that holds what batch_least_over_thin asks for (cli_fit.c)."""
         rows = {(row['split'], row['values']): row for row in
                 GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
         for split in GENERATOR.SPLITS:
@@ -1221,16 +1221,17 @@ class AxisNumericalContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'a row pins no context or session count'):
             GENERATOR.make_choices(GENERATOR.validate_registry(data))
 
-    def test_batch_applies_up_to_its_eight_slots(self):
-        """TP4_EXL3 concurrency=multiple's BATCH set runs at most 8 sessions (2 Dec; 9 Nov: exactly 8), so on serve
-        it applies up to --session_slots=8 (max: the fit's count up to 8); above it startup runs the row's
-        concurrency=balanced row (thin steps for as many as fit). The table marks those rows with the count and keeps
-        their balanced rows unheld; only a concurrency set may carry the rule."""
+    def test_batch_applies_up_to_its_slots(self):
+        """concurrency=multiple's BATCH set keeps at most 32 sessions open, 8 of them in a step (TP4_A4NX, measured
+        with 8 open only: 8), so on serve it applies up to that --session_slots (max: the fit's count up to it); above
+        it startup runs the row's concurrency=balanced row (thin steps for as many as fit). The table marks those rows
+        with the count and keeps their balanced rows unheld; only a concurrency set may carry the rule."""
+        slots_most = {'tp4_exl3': 32, 'tp4_a4nx': 8, 'tp4_fitq': 32}
         rows = {(row['split'], row['values']): row for row in
                 GENERATOR.make_choices(GENERATOR.validate_registry(registry()))}
         for (split, values), row in rows.items():
-            batch = split in ('tp4_exl3', 'tp4_a4nx', 'tp4_fitq') and values[2] == 'multiple' and not row['hold']
-            self.assertEqual(row['serve_slots_most'], 8 if batch else 0, (split, values))
+            batch = split in slots_most and values[2] == 'multiple' and not row['hold']
+            self.assertEqual(row['serve_slots_most'], slots_most[split] if batch else 0, (split, values))
             if batch:
                 self.assertIn('--batch_rows=8,8,12,12,16,24,32,48', row['settings'].splitlines())
                 fallback = rows[split, (values[0], values[1], 'balanced', values[3])]
@@ -1693,7 +1694,7 @@ class LadderNoteTest(unittest.TestCase):
     def test_each_ladder_is_the_splits_source(self):
         """AXES.md's ladder line reads the C ladders: TP4_FITQ's two thin ladders open with the rotation by layer, their
         only rungs of another TP sum order, then the two 1,024-row rungs (the router gathered from 512-row halves,
-        then plain), and a split without ladders has no line."""
+        then plain), TP4_EXL3's is one rung of 1,024 rows, and a split without ladders has no line."""
         ladders, order_key = GENERATOR.split_ladders("tp4_fitq")
         named = dict(ladders)
         by_layer = ["--exl3_expert_rotation=3",
@@ -1705,8 +1706,9 @@ class LadderNoteTest(unittest.TestCase):
             "--wide_rows=512 --tp_replicated_embedding=0"])
         changing = [rung for _, rungs in ladders for rung in rungs if order_key in rung]
         self.assertEqual(changing, by_layer + by_layer)
-        self.assertEqual(GENERATOR.split_ladders("tp4_exl3"), ([], None))
-        self.assertEqual(GENERATOR.ladder_note("tp4_exl3"), [])
+        self.assertEqual(GENERATOR.split_ladders("tp4_exl3"), ([("the fit ladder", ["--wide_rows=1024"])], None))
+        self.assertEqual(GENERATOR.split_ladders("tp4_a4nx"), ([], None))
+        self.assertEqual(GENERATOR.ladder_note("tp4_a4nx"), [])
 
 
 if __name__ == "__main__":

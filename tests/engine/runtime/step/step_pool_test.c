@@ -517,7 +517,13 @@ int main(void)
 		       driver.failure == STATUS_DEVICE_ERROR &&
 		       bytes_are_holds(&driver),
 	       "a device error fails the driver and counts nothing");
+	/* from then on no card is asked, for a slot that needs a hold or for one that needs none */
 	hold_answer = STATUS_OK;
+	expect(step_pool_grow(&driver, LAST_SLOT, 1) == STATUS_DEVICE_ERROR &&
+		       holds[0][token_first(LAST_SLOT)] == 0u &&
+		       step_pool_grow(&driver, 1, 1) == STATUS_DEVICE_ERROR &&
+		       bytes_are_holds(&driver),
+	       "a failed driver's cards are asked for no hold");
 	driver.failure = STATUS_OK;
 
 	/* rows grow their slots; a row of no session grows none */

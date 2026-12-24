@@ -169,6 +169,7 @@
 #define INTERLEAVED_DEPTH 3u                            /* steps in flight of the interleaved programs */
 #define INTERLEAVED_PROMPT 37u                          /* ten steps of rows: nine of 4, then one */
 #define INTERLEAVED_PROMPT_STEPS 10u
+#define NUMBERLESS_POSITION 20u /* past a prompt of PROMPT_TOKENS */
 #define FAULTING_POSITION 2u                            /* of a prompt: its first step faults */
 #define LIVE_GENERATED_TOKENS 80u                       /* wraps the fixed 64-token ring */
 #define LIVE_ARENA_BYTES 1234u
@@ -594,8 +595,9 @@ static void test_refusals(struct inference_engine *engine)
 	   "a token beyond is found when read");
     const uint32_t count = events_until_final(engine, events);
     expect(count == 1u && events[0].event_kind == GENERATION_EVENT_FAILED &&
-		   events[0].status == STATUS_INVALID_ARGUMENT,
-	   "it fails the command");
+		   events[0].status == STATUS_INVALID_ARGUMENT &&
+		   events[0].session_token_count == 0,
+	   "it fails the command, whose session holds no row that never ran");
     struct engine_slot_stats rejected = { 0 };
     expect(engine_stats_slot(engine, 0, &rejected) == STATUS_OK &&
 		   rejected.prompt_processed == 0 &&
@@ -2749,6 +2751,50 @@ static void test_interleaved(void)
 	test_serving_set_interleaved(0);
 }
 
+/* A row of no number draws token 0 with a logit that is none (sampler_records.h): the engine fails on it, and no token
+ * of it goes out, with one step in flight and with several. */
+static void test_numberless_row(void)
+{
+	static struct generation_event events[MOST_EVENTS];
+	static const uint32_t depths[] = { 1, PIPELINE_DEPTH };
+	const uint32_t before =
+		NUMBERLESS_POSITION + 1u - PROMPT_TOKENS; /* tokens drawn */
+	context_text = "a row of no number";
+	for (size_t index = 0; index < sizeof(depths) / sizeof(depths[0]);
+	     index++) {
+		struct inference_engine *engine = NULL;
+		test_serving_set_engine(1, depths[index], TEST_SERVING_ROWS, 0);
+		expect(test_serving_open(CONTEXT, scripts,
+					 sizeof(scripts) / sizeof(scripts[0]),
+					 &engine) == STATUS_OK,
+		       "the engine opens");
+		if (engine == NULL)
+			continue;
+		test_serving_set_numberless_position(NUMBERLESS_POSITION);
+		const struct generation_command_record command = command_of(
+			PROMPT_TOKENS, ENDLESS_TOKENS, SCRIPT_ENDLESS);
+		expect(engine_submit(engine, &command) == STATUS_OK,
+		       "submitted");
+		const uint32_t count = events_until_final(engine, events);
+		bool are_numbers = count == before + 1u;
+		for (uint32_t event = 0; event + 1u < count; event++)
+			are_numbers = are_numbers &&
+				      events[event].event_kind ==
+					      GENERATION_EVENT_TOKEN &&
+				      isfinite(events[event].logit);
+		expect(are_numbers, "the tokens before it, and no other");
+		expect(count != 0 &&
+			       events[count - 1u].event_kind ==
+				       GENERATION_EVENT_FAILED &&
+			       events[count - 1u].status ==
+				       STATUS_DEVICE_ERROR &&
+			       engine_failure(engine) == STATUS_DEVICE_ERROR,
+		       "the command and the engine fail");
+		test_serving_close();
+	}
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+}
+
 /* The actual device round path (no host drafter replacement): every event agrees for greedy and seeded draws,
  * rejection at each of five positions, eager and pipelined execution, and a card visited twice. */
 static void test_device_rounds(bool fixed_depth, uint32_t block)
@@ -3717,18 +3763,22 @@ struct burst_case {
 };
 
 static const struct burst_case burst_cases[] = {
-    { 0, 0, 307000000, 14200000, 0, 1, 0 },
-    { 3, 0, 307000000, 14200000, 0, 3, 0 },
-    { 1, 20, 307000000, 0, 0, 1, 0 },
-    { 1, 20, 0, 14200000, 0, 1, 0 },
-    { 1, 20, 307000000, 14200000, 0, 5, 5750000 },
-    { 1, 20, 307000000, 14200000, 5750000, 5, 11500000 },
-    { 1, 20, 307000000, 14200000, 11500000, 6, 3050000 },
-    { 6, 20, 307000000, 14200000, 5750000, 6, 0 },
-    { 1, 20, 20000000, 14200000, 0, 1, 0 },
-    { 1, 50, 307000000, 10000000, 0, 30, 7000000 },
-    { 1, 99, 307000000, 1000000, 0, PREFILL_DECODE_MOST_ROUNDS, 0 },
-    { 1, 100, 307000000, 0, 0, PREFILL_DECODE_MOST_ROUNDS, 0 }
+	{ 0, 0, 307000000, 14200000, 0, 1, 0 },
+	{ 3, 0, 307000000, 14200000, 0, 3, 0 },
+	{ 1, 20, 307000000, 0, 0, 1, 0 },
+	{ 1, 20, 0, 14200000, 0, 1, 0 },
+	{ 1, 20, 307000000, 14200000, 0, 5, 5750000 },
+	{ 1, 20, 307000000, 14200000, 5750000, 5, 11500000 },
+	{ 1, 20, 307000000, 14200000, 11500000, 6, 3050000 },
+	{ 6, 20, 307000000, 14200000, 5750000, 6, 0 },
+	{ 1, 20, 20000000, 14200000, 0, 1, 0 },
+	{ 1, 50, 307000000, 10000000, 0, 30, 7000000 },
+	{ 1, 99, 307000000, 1000000, 0, PREFILL_DECODE_MOST_ROUNDS, 0 },
+	{ 1, 100, 307000000, 0, 0, PREFILL_DECODE_MOST_ROUNDS, 0 },
+	/* a count above the most: the most, whatever the share fits */
+	{ 80, 0, 307000000, 14200000, 0, PREFILL_DECODE_MOST_ROUNDS, 0 },
+	{ 80, 90, 307000000, 37800000, 0, PREFILL_DECODE_MOST_ROUNDS, 0 },
+	{ 80, 95, 307000000, 37800000, 0, PREFILL_DECODE_MOST_ROUNDS, 0 }
 };
 
 static void test_burst_rounds(void)
@@ -4518,6 +4568,7 @@ static void run_engine_cases(bool metrics_enabled)
     test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
     test_serving_set_function_model(false, 0);
     test_interleaved();
+    test_numberless_row();
     test_live_statistics(1, metrics_enabled);
     test_live_statistics(PIPELINE_DEPTH, metrics_enabled);
     test_live_busy_wait();

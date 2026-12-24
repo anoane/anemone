@@ -11,12 +11,45 @@
 #define EMOJI_SECOND 0x9Fu
 #define EMOJI_THIRD 0x98u
 #define EMOJI_LAST 0x80u
+#define UTF8_NEVER 0xFFu /* a byte of no character */
 static int failures;
 static void expect(bool holds, const char *message)
 {
 	if (!holds) {
 		(void)printf("FAILED: %s\n", message);
 		failures++;
+	}
+}
+/* Bytes that are no UTF-8 and characters left open go on as drawn: a token that breaks a character begins anew, and
+ * near the cap one whose character could not be finished closes the reasoning instead. */
+static void malformed_run(const struct generation_command_record *command)
+{
+	static const struct {
+		uint32_t draws[BUDGET], expected[BUDGET];
+	} cases[] = { { { EMOJI_FIRST, 'x', EMOJI_LAST, UTF8_NEVER, EMOJI_FIRST,
+			  EMOJI_FIRST, 'x', 'x' },
+			{ EMOJI_FIRST, 'x', EMOJI_LAST, UTF8_NEVER,
+			  TEST_SERVING_REASONING_END_TOKEN } },
+		      { { EMOJI_FIRST, EMOJI_SECOND, EMOJI_FIRST, EMOJI_SECOND,
+			  'x', 'x', TEST_SERVING_END_TOKEN },
+			{ EMOJI_FIRST, EMOJI_SECOND, EMOJI_FIRST, EMOJI_SECOND,
+			  'x', 'x', TEST_SERVING_REASONING_END_TOKEN } },
+		      { { 'r', 'r', 'r', EMOJI_FIRST, EMOJI_FIRST, 'x' },
+			{ 'r', 'r', 'r', EMOJI_FIRST,
+			  TEST_SERVING_REASONING_END_TOKEN } } };
+	for (size_t at = 0; at < sizeof(cases) / sizeof(cases[0]); at++) {
+		struct reasoning_state state = { 0 };
+		for (uint32_t index = 0; index < BUDGET && !state.closed;
+		     index++) {
+			uint32_t token = 0;
+			expect(reasoning_token(command, TEST_SERVING_END_TOKEN,
+					       cases[at].draws[index], &state,
+					       &token) == STATUS_OK &&
+				       token == cases[at].expected[index],
+			       "malformed bytes do not fail the request");
+		}
+		expect(state.closed && state.generated <= BUDGET,
+		       "and the hard cap holds");
 	}
 }
 int main(void)
@@ -65,8 +98,11 @@ int main(void)
 	       "partial character admitted with sufficient room");
 	expect(reasoning_token(&command, TEST_SERVING_END_TOKEN,
 			       TEST_SERVING_END_TOKEN, &state,
-			       &token) == STATUS_UNSUPPORTED,
-	       "malformed unfinished model character fails without forcing a split");
+			       &token) == STATUS_OK &&
+		       token == TEST_SERVING_REASONING_END_TOKEN &&
+		       state.closed,
+	       "an end inside a character closes the reasoning");
+	malformed_run(&command);
 	const struct generation_command_record ordinary = { 0 };
 	state = (struct reasoning_state){ 0 };
 	expect(reasoning_token(&ordinary, TEST_SERVING_END_TOKEN,

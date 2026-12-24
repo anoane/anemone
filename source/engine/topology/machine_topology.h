@@ -31,4 +31,13 @@ card_group_drain(const struct backend_operations *backend,
 		 uint32_t group_ranks, uint32_t isolated_card,
 		 uint64_t wait_limit_nanoseconds, uint32_t *retained_out);
 
+/* Closes the open cards of cards[0..card_count), in card order, each with a wait of its own; kept (bit c: card c) stay
+ * open, as card_group_drain's *retained_out says. The cards that are open after it: kept, and those whose close found
+ * their work not ended. Queues of cards (backend_seam.h's queue_open) close the same way, before their cards: one that
+ * stays open fails its card, so that card_group_drain keeps the card's group and the card does not close either. */
+MUST_CHECK uint32_t card_group_close(const struct backend_operations *backend,
+				     struct device_card *const *cards,
+				     uint32_t card_count, uint32_t kept,
+				     uint64_t wait_limit_nanoseconds);
+
 #endif

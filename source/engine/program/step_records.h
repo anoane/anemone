@@ -116,8 +116,9 @@
 #define STEP_DRAFT_RESULT_BYTES \
 	32u /* a one-row result area, its 16-byte alignment kept */
 #define STEP_BATCH_MAXIMUM_ROWS 64u
-#define STEP_BATCH_MAXIMUM_SESSIONS \
-	8u /* a BATCH step's sessions; its round tables and masks are indexed by session slot */
+#define STEP_BATCH_MAXIMUM_SESSIONS 8u /* the sessions in one BATCH step */
+#define STEP_BATCH_MOST_SLOTS \
+	32u /* the sessions a BATCH serve keeps open: its round tables and masks are indexed by session slot */
 #define STEP_BATCH_SLAB_ROWS 8u
 #define STEP_BATCH_SLAB_RESULT_BYTES \
 	(STEP_RESULT_BYTES + STEP_BATCH_SLAB_ROWS * STEP_ROW_RESULT_BYTES)

@@ -40,9 +40,9 @@
 	6784u /* v0.0.5-alpha's 6760, its request's prompt format and answer's schema: each request and session
 		 slot holds one */
 /* v0.0.5-alpha's 74760, its records' prompt formats and schemas and the elastic pool's counters, its growing reserve's
- * five with them, the constrained answers' two, the shared beginnings' two, the lost prefixes' two, and each card's
- * two of the pool: each snapshot is copied whole */
-#define SNAPSHOT_MOST_BYTES 75344u
+ * five with them, the constrained answers' two, the shared beginnings' two, the lost prefixes' two, the failed saves'
+ * one, the request preparations' two, and each card's two of the pool: each snapshot is copied whole */
+#define SNAPSHOT_MOST_BYTES 75368u
 
 _Static_assert(sizeof(struct live_request_record) <=
 			       REQUEST_RECORD_MOST_BYTES &&
@@ -956,6 +956,11 @@ result_status live_stats_json_entry(const struct live_snapshot *snapshot,
 	integer(&global, "pool_held_requests", snapshot->pool_held_requests);
 	real(&global, "pool_held_ms",
 	     snapshot->pool_held_seconds * MILLISECONDS_PER_SECOND);
+	real(&global, "request_prepare_ms",
+	     snapshot->request_prepare_seconds * MILLISECONDS_PER_SECOND);
+	real(&global, "request_prepare_longest_ms",
+	     snapshot->request_prepare_longest_seconds *
+		     MILLISECONDS_PER_SECOND);
 	integer(&global, "pool_reserve_steps", engine->pool_extensions);
 	integer(&global, "pool_sessions_paused", engine->pool_pauses);
 	integer(&global, "pool_sessions_resumed", engine->pool_resumes);
@@ -1038,6 +1043,8 @@ result_status live_stats_json_entry(const struct live_snapshot *snapshot,
 	integer(&global, "prompt_checkpoints_restored",
 		engine->checkpoints_restored);
 	integer(&global, "snapshots_saved", engine->snapshots_saved);
+	integer(&global, "snapshot_saves_failed",
+		snapshot->snapshot_saves_failed);
 	integer(&global, "snapshots_loaded", engine->snapshots_loaded);
 	integer(&global, "snapshot_save_bytes", engine->snapshot_save_bytes);
 	integer(&global, "snapshot_load_bytes", engine->snapshot_load_bytes);

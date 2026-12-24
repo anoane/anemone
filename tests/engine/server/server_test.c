@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -30,6 +31,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -65,6 +67,12 @@
 #define PORT_SPREAD 20000u
 #define PORT_ATTEMPTS 64u
 #define RECEIVE_SECONDS 10
+#define HEAD_MARGIN_SECONDS 10.0 /* a loaded machine's */
+#define DESCRIPTORS_HELD 256u /* the process' limit in test_no_descriptor */
+#define NO_DESCRIPTOR_TURNS 20u
+#define NO_DESCRIPTOR_MILLISECONDS 500
+#define NO_DESCRIPTOR_SHARE \
+	0.25 /* of that time, at most what the server's thread runs */
 #define KEY "abcdefghijklmnop0123456789-._~+/="
 #define KEY_FILE_PATTERN "/tmp/anemone_server_test_XXXXXX"
 #define OWNER_ONLY 0600
@@ -79,13 +87,21 @@
 #define LIVE_SCHEMA_VERSION 2u
 #define METRICS_SAMPLE_WAIT_NS 2200000000ull
 #define TEST_NANOSECONDS_PER_SECOND 1000000000ull
+#define MILLISECONDS_PER_SECOND 1000.0
 #define METRICS_MIN_SAMPLES 2u
 #define METRICS_BUSY_PERCENT_MAX 100.0
 #define QUEUE_TABLE_WIDE_COLUMNS 160u
 #define SLOW_STEP_NANOSECONDS 20000000ull
 #define LEAVING_STEP_NANOSECONDS 2000000ull
+#define RENDER_TURNS 5000u /* of LEAVING_STEP_NANOSECONDS */
+#define HALF_HEAD_BYTES 10u
+#define FLOOD_CLIENTS 512u
+#define FLOOD_CONNECT_MICROSECONDS 100000
+#define FLOOD_END_SECONDS \
+	HEAD_MARGIN_SECONDS /* the commands' cancels and the tables; far less than a linger a client */
 #define SETTLE_NANOSECONDS 100000000ull
 #define LONG_SCRIPT 2000u
+#define FAILURE_POSITION 600u /* of a stream of LONG_SCRIPT tokens */
 #define FIELDS_BEYOND (SERVER_MOST_HEAD_FIELDS + 1u)
 #define BODY_LENGTH_SAID 5u
 #define TOO_MANY_DIGITS "12345678901234567890"
@@ -2225,6 +2241,402 @@ static void test_configured_queues(const struct text_tokenizer *tokenizer)
 	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
 }
 
+/* Nobody waits at a server whose run is over, however long its owner takes to give the cards back. */
+static bool connection_refused(void)
+{
+	struct sockaddr_in address = { .sin_family = AF_INET,
+				       .sin_port = htons((uint16_t)port) };
+	const int descriptor = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	const bool is_refused =
+		descriptor >= 0 &&
+		inet_pton(AF_INET, SERVER_DEFAULT_ADDRESS, &address.sin_addr) ==
+			1 &&
+		connect(descriptor, (const struct sockaddr *)&address,
+			sizeof(address)) != 0 &&
+		errno == ECONNREFUSED;
+	expect(descriptor < 0 || close(descriptor) == 0, "closed");
+	return is_refused;
+}
+
+/* The server's own end, waited for so long; false: it still runs, and its stop pipe ends it. */
+static bool server_left(struct running_server *running, time_t seconds)
+{
+	struct timespec until = { 0 };
+	bool left = clock_gettime(CLOCK_REALTIME, &until) == 0;
+	until.tv_sec += seconds;
+	left = left && pthread_timedjoin_np(running->thread, NULL, &until) == 0;
+	expect(left || (write(running->stop[1], "", 1) == 1 &&
+			pthread_join(running->thread, NULL) == 0),
+	       "the server ends");
+	expect(connection_refused(), "no connection behind the run's end");
+	expect(close(running->stop[0]) == 0 && close(running->stop[1]) == 0,
+	       "the pipe closed");
+	server_close(running->server);
+	return left;
+}
+
+enum open_client {
+	CLIENT_STREAM,
+	CLIENT_WHOLE,
+	CLIENT_WAITING, /* the two before it hold the slots */
+	CLIENT_UPLOADING,
+	CLIENT_SILENT, /* connected, no byte sent */
+	OPEN_CLIENTS
+};
+/* test_stop_told's besides */
+enum late_client {
+	CLIENT_HALF_HEAD = OPEN_CLIENTS,
+	CLIENT_RENDERED,
+	CLIENT_UNREAD,
+	CLIENT_NOT_TAKEN,
+	STOP_CLIENTS
+};
+static const char whole_body[] =
+	"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"seed\":3}";
+static const char stream_body[] =
+	"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"seed\":3,\"stream\":true}";
+
+/* A request in each state an open one can be in: a stream and a whole answer that generate, one that waits, one whose
+ * body is short of a byte, and a connection that sent nothing. */
+static void open_requests_sent(int *clients, const char *stream)
+{
+	static char request[REQUEST_CAPACITY];
+	for (uint32_t client = 0; client < OPEN_CLIENTS; client++) {
+		clients[client] = connected();
+		if (client == CLIENT_STREAM)
+			(void)snprintf(request, sizeof(request), "%s", stream);
+		else
+			(void)chat(request, whole_body);
+		sent_bytes(clients[client], request,
+			   client == CLIENT_SILENT    ? 0 :
+			   client == CLIENT_UPLOADING ? strlen(request) - 1u :
+							strlen(request));
+		pause_for(SETTLE_NANOSECONDS);
+	}
+}
+
+/* A step that fails (a card, a driver, a disk) fails the engine for good: each open answer ends with its error, a
+ * request that waits or is still being read gets a 500, and the server then ends by itself with the failure, for what
+ * restarts it. It used to stay up and refuse every request until a person came. With is_stopped the server answers on
+ * behind them (failed_linger_seconds), so that what is asked then may take its time, and the stop that ends it does not
+ * hide the failure. */
+static void engine_failure_run(const struct text_tokenizer *tokenizer,
+			       bool is_stopped)
+{
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY];
+	context_text = is_stopped ? "a step that fails, then a stop" :
+				    "a step that fails";
+	struct inference_engine *engine = NULL;
+	test_serving_set_engine(CLIENT_WAITING, 1, TEST_SERVING_ROWS, 0);
+	const bool is_open = test_serving_open(CONTEXT, scripts, SCRIPTS,
+					       &engine) == STATUS_OK;
+	expect(is_open, "the engine opens");
+	struct running_server running = { .engine = engine,
+					  .tokenizer = tokenizer };
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = UINT32_MAX,
+			      .top_p = 1.0f,
+			      .is_seeded = true },
+		.failed_linger_seconds = is_stopped ? SERVER_WRITE_SECONDS : 0.0
+	};
+	if (is_open && server_started(&running, &options)) {
+		int clients[OPEN_CLIENTS];
+		test_serving_set_step_delay(LEAVING_STEP_NANOSECONDS);
+		test_serving_set_fault_position(FAILURE_POSITION);
+		open_requests_sent(clients, chat(request, stream_body));
+		for (uint32_t client = 0; client < CLIENT_SILENT; client++) {
+			(void)received(clients[client], response,
+				       sizeof(response));
+			expect(strncmp(response,
+				       client == CLIENT_STREAM ?
+					       "HTTP/1.1 200 " :
+					       "HTTP/1.1 500 ",
+				       strlen("HTTP/1.1 200 ")) == 0 &&
+				       strstr(response, CHAT_ENGINE_FAILED) !=
+					       NULL,
+			       "every request is answered with the engine's failure");
+		}
+		if (is_stopped) {
+			(void)exchange(
+				"GET /health HTTP/1.1\r\nHost: x\r\n\r\n",
+				response);
+			expect(strncmp(response, "HTTP/1.1 503 ",
+				       strlen("HTTP/1.1 503 ")) == 0,
+			       "/health of a failed engine");
+			(void)chat(request, whole_body);
+			const int late = connected();
+			sent_bytes(late, request,
+				   strlen(request) - strlen(whole_body));
+			(void)received(late, response, sizeof(response));
+			expect(strncmp(response, "HTTP/1.1 500 ",
+				       strlen("HTTP/1.1 500 ")) == 0 &&
+				       strstr(response, CHAT_ENGINE_FAILED) !=
+					       NULL,
+			       "a request after the failure: refused before its body");
+			expect(late < 0 || close(late) == 0, "closed");
+			expect(write(running.stop[1], "", 1) == 1,
+			       "the stop is asked");
+		}
+		expect(server_left(&running, RECEIVE_SECONDS) &&
+			       running.status == STATUS_DEVICE_ERROR,
+		       "the server ends, with the failure");
+		for (uint32_t client = 0; client < OPEN_CLIENTS; client++)
+			expect(clients[client] < 0 ||
+				       close(clients[client]) == 0,
+			       "closed");
+		test_serving_set_step_delay(0);
+	}
+	test_serving_close();
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+}
+
+static void test_engine_failure(const struct text_tokenizer *tokenizer)
+{
+	engine_failure_run(tokenizer, false);
+	engine_failure_run(tokenizer, true);
+}
+
+static atomic_bool is_render_held, is_rendering;
+
+/* The synthetic format's prompt, the server's thread held in it while the test says so. */
+MUST_CHECK static result_status
+held_render(const char *messages_json, size_t messages_byte_count,
+	    const char *tools_json, size_t tools_byte_count,
+	    const struct model_prompt_options *options, char *prompt_out,
+	    size_t prompt_capacity, size_t *prompt_byte_count_out,
+	    struct model_prompt_spans *spans_out)
+{
+	atomic_store(&is_rendering, true);
+	while (atomic_load(&is_render_held))
+		pause_for(LEAVING_STEP_NANOSECONDS);
+	return test_synthetic_prompt_format.render_spans(
+		messages_json, messages_byte_count, tools_json,
+		tools_byte_count, options, prompt_out, prompt_capacity,
+		prompt_byte_count_out, spans_out);
+}
+
+/* Beside open_requests_sent's: a head short of its end, and, as the stop comes, a prompt that is rendered with two
+ * requests behind it that nobody has read, one of a connection taken before and one not taken yet. */
+static void late_requests_sent(int clients[STOP_CLIENTS], int stop)
+{
+	static char request[REQUEST_CAPACITY];
+	(void)chat(request, whole_body);
+	clients[CLIENT_HALF_HEAD] = connected();
+	sent_bytes(clients[CLIENT_HALF_HEAD], request, HALF_HEAD_BYTES);
+	clients[CLIENT_UNREAD] = connected();
+	clients[CLIENT_RENDERED] = connected();
+	pause_for(SETTLE_NANOSECONDS);
+	atomic_store(&is_rendering, false);
+	atomic_store(&is_render_held, true);
+	sent(clients[CLIENT_RENDERED], request);
+	for (uint32_t turn = 0;
+	     turn < RENDER_TURNS && !atomic_load(&is_rendering); turn++)
+		pause_for(LEAVING_STEP_NANOSECONDS);
+	expect(atomic_load(&is_rendering), "the server's thread is held");
+	sent(clients[CLIENT_UNREAD], request);
+	clients[CLIENT_NOT_TAKEN] = connected();
+	sent(clients[CLIENT_NOT_TAKEN], request);
+	expect(write(stop, "", 1) == 1, "the stop is asked");
+	atomic_store(&is_render_held, false);
+}
+
+/* A stop of the server amid open requests, the stream one of each interface: it ends in an error where it is not
+ * whole, the others are 503, before their connections close; the one that sent nothing just closes. */
+static void test_stop_told(const struct text_tokenizer *tokenizer)
+{
+	static const struct stopped_stream {
+		const char *name, *head, *body, *told, *whole;
+	} streams[] = {
+		{ "a stop amid open requests, Chat",
+		  "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n",
+		  stream_body, "data: {\"error\"", "[DONE]" },
+		{ "a stop amid open requests, Messages",
+		  "POST /v1/messages HTTP/1.1\r\nHost: x\r\n"
+		  "anthropic-version: 2023-06-01\r\n",
+		  "{\"model\":\"anemone\",\"max_tokens\":4000,\"stream\":true,"
+		  "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+		  "\"type\":\"overloaded_error\"", "message_stop" },
+		{ "a stop amid open requests, Responses",
+		  "POST /v1/responses HTTP/1.1\r\nHost: x\r\n",
+		  "{\"input\":\"hi\",\"stream\":true}", "response.failed",
+		  "response.completed" }
+	};
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY];
+	struct model_prompt_format format = test_synthetic_prompt_format;
+	format.render_spans = held_render;
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.anthropic_messages = true,
+		.defaults = { .format = &format,
+			      .max_tokens = UINT32_MAX,
+			      .seed = SCRIPT_LONG,
+			      .top_p = 1.0f,
+			      .is_seeded = true }
+	};
+	for (size_t run = 0; run < sizeof(streams) / sizeof(streams[0]);
+	     run++) {
+		const struct stopped_stream *const stream = &streams[run];
+		int clients[STOP_CLIENTS];
+		struct inference_engine *engine = NULL;
+		context_text = stream->name;
+		test_serving_set_engine(CLIENT_WAITING, 1, TEST_SERVING_ROWS,
+					0);
+		const bool is_open =
+			test_serving_open(CONTEXT, scripts, SCRIPTS, &engine) ==
+			STATUS_OK;
+		expect(is_open, "the engine opens");
+		struct running_server running = { .engine = engine,
+						  .tokenizer = tokenizer };
+		if (!is_open || !server_started(&running, &options)) {
+			test_serving_close();
+			continue;
+		}
+		test_serving_set_step_delay(LEAVING_STEP_NANOSECONDS);
+		(void)snprintf(request, sizeof(request),
+			       "%sContent-Length: %zu\r\n\r\n%s", stream->head,
+			       strlen(stream->body), stream->body);
+		open_requests_sent(clients, request);
+		late_requests_sent(clients, running.stop[1]);
+		for (uint32_t client = 0; client < STOP_CLIENTS; client++) {
+			const bool is_stream = client == CLIENT_STREAM;
+			const size_t length = received(
+				clients[client], response, sizeof(response));
+			(void)printf("server_test: %s: client %u: %.12s\n",
+				     context_text, client, response);
+			if (client == CLIENT_SILENT) {
+				expect(length == 0, "nothing was asked");
+				continue;
+			}
+			expect(strncmp(response,
+				       is_stream ? "HTTP/1.1 200 " :
+						   "HTTP/1.1 503 ",
+				       strlen("HTTP/1.1 200 ")) == 0 &&
+				       strstr(response, CHAT_SERVER_STOPPING) !=
+					       NULL,
+			       "every request is told that the server stops");
+			expect(is_stream ?
+				       strstr(response, stream->told) != NULL &&
+					       strstr(response,
+						      stream->whole) == NULL :
+				       strstr(response, "Retry-After: ") !=
+					       NULL,
+			       "a stream ends in its error, the others may come again");
+		}
+		for (uint32_t client = 0; client < STOP_CLIENTS; client++)
+			expect(clients[client] < 0 ||
+				       close(clients[client]) == 0,
+			       "closed");
+		expect(server_left(&running, RECEIVE_SECONDS) &&
+			       running.status == STATUS_OK,
+		       "the server ends");
+		test_serving_set_step_delay(0);
+		test_serving_close();
+	}
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+}
+
+/* Clients that come one after another, each with a request it never reads the answer of, until none gets through. */
+struct flood {
+	int clients[FLOOD_CLIENTS];
+	uint32_t count;
+	atomic_uint sent;
+	atomic_bool is_over;
+};
+
+static void *flood_main(void *argument)
+{
+	static char request[REQUEST_CAPACITY];
+	struct flood *const flood = argument;
+	const struct timeval limit = { 0, FLOOD_CONNECT_MICROSECONDS };
+	const struct sockaddr_in address = { .sin_family = AF_INET,
+					     .sin_port = htons((uint16_t)port),
+					     .sin_addr = {
+						     htonl(INADDR_LOOPBACK) } };
+	(void)chat(request, whole_body);
+	while (!atomic_load(&flood->is_over) && flood->count < FLOOD_CLIENTS) {
+		const int client =
+			socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		if (client < 0)
+			break;
+		flood->clients[flood->count++] = client;
+		/* a full listening queue holds a connect for that long */
+		if (setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &limit,
+			       sizeof(limit)) != 0)
+			break;
+		if (connect(client, (const struct sockaddr *)&address,
+			    sizeof(address)) != 0) {
+			if (errno == ECONNREFUSED)
+				atomic_store(&flood->is_over, true);
+			continue;
+		}
+		if (send(client, request, strlen(request), MSG_NOSIGNAL) > 0)
+			(void)atomic_fetch_add(&flood->sent, 1u);
+	}
+	return NULL;
+}
+
+/* Requests that keep coming as the server stops: what it tells them all takes SERVER_LINGER_SECONDS at most. */
+static void test_stop_in_flood(const struct text_tokenizer *tokenizer)
+{
+	static struct flood flood;
+	struct inference_engine *engine = NULL;
+	context_text = "a stop amid a flood of requests";
+	test_serving_set_engine(CLIENT_WAITING, 1, TEST_SERVING_ROWS, 0);
+	const bool is_open = test_serving_open(CONTEXT, scripts, SCRIPTS,
+					       &engine) == STATUS_OK;
+	expect(is_open, "the engine opens");
+	struct running_server running = { .engine = engine,
+					  .tokenizer = tokenizer };
+	struct server_options options = {
+		.bind_address = SERVER_DEFAULT_ADDRESS,
+		.defaults = { .format = &test_synthetic_prompt_format,
+			      .max_tokens = UINT32_MAX,
+			      .top_p = 1.0f,
+			      .is_seeded = true }
+	};
+	pthread_t thread;
+	if (is_open && server_started(&running, &options)) {
+		test_serving_set_step_delay(LEAVING_STEP_NANOSECONDS);
+		const bool is_flooded =
+			pthread_create(&thread, NULL, flood_main, &flood) == 0;
+		expect(is_flooded, "a thread of clients");
+		for (uint32_t turn = 0;
+		     turn < RENDER_TURNS && atomic_load(&flood.sent) == 0;
+		     turn++)
+			pause_for(LEAVING_STEP_NANOSECONDS);
+		const uint32_t before = atomic_load(&flood.sent);
+		struct timespec began = { 0 }, ended = { 0 };
+		expect(clock_gettime(CLOCK_MONOTONIC, &began) == 0 &&
+			       write(running.stop[1], "", 1) == 1,
+		       "the stop is asked");
+		expect(server_left(&running, RECEIVE_SECONDS) &&
+			       running.status == STATUS_OK &&
+			       clock_gettime(CLOCK_MONOTONIC, &ended) == 0,
+		       "the server ends");
+		const double seconds =
+			(double)(ended.tv_sec - began.tv_sec) +
+			(double)(ended.tv_nsec - began.tv_nsec) /
+				(double)TEST_NANOSECONDS_PER_SECOND;
+		atomic_store(&flood.is_over, true);
+		expect(!is_flooded || pthread_join(thread, NULL) == 0,
+		       "the clients end");
+		(void)printf(
+			"server_test: %s: %u requests before the stop, %u in all, the end %.2f s behind it\n",
+			context_text, before, atomic_load(&flood.sent),
+			seconds);
+		expect(before != 0, "requests come as it stops");
+		expect(seconds < SERVER_LINGER_SECONDS + FLOOD_END_SECONDS,
+		       "one bound for all of them");
+		for (uint32_t client = 0; client < flood.count; client++)
+			expect(close(flood.clients[client]) == 0, "closed");
+		test_serving_set_step_delay(0);
+	}
+	test_serving_close();
+	test_serving_set_engine(1, 1, TEST_SERVING_ROWS, 0);
+}
+
 /* More session slots than a word's bits (unbounded sessions): the room's slots (72) admit as many streams at once
  * beside a waiting queue, the statistics show every slot and request, and the connection limit follows the slots. */
 static void test_wide_slots(const struct text_tokenizer *tokenizer)
@@ -2768,6 +3180,109 @@ static double test_seconds(void)
 	(void)clock_gettime(CLOCK_MONOTONIC, &now);
 	return (double)now.tv_sec +
 	       (double)now.tv_nsec / (double)TEST_NANOSECONDS_PER_SECOND;
+}
+
+/* A connection that sends nothing, or only a part of its head, gets 408 and gives its place back after
+ * SERVER_HEAD_SECONDS; one whose head came has longer for its body. */
+static void test_head_deadline(void)
+{
+	static const char part[] =
+		"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n";
+	static const char body[] =
+		"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"seed\":3}";
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY];
+	context_text = "a connection without a whole head";
+	const int silent = connected(), partial = connected(),
+		  uploading = connected();
+	sent(partial, part);
+	(void)chat(request, body);
+	sent_bytes(uploading, request, strlen(request) - 1u);
+	const double begun = test_seconds();
+	for (uint32_t client = 0; client <= 1u; client++) {
+		struct pollfd refused = { client == 0 ? silent : partial,
+					  POLLIN, 0 };
+		(void)poll(&refused, 1,
+			   (int)((SERVER_HEAD_SECONDS + HEAD_MARGIN_SECONDS) *
+				 MILLISECONDS_PER_SECOND));
+		const double waited = test_seconds() - begun;
+		(void)received(refused.fd, response, sizeof(response));
+		expect(strncmp(response, "HTTP/1.1 408 ",
+			       strlen("HTTP/1.1 408 ")) == 0 &&
+			       waited < SERVER_HEAD_SECONDS +
+						HEAD_MARGIN_SECONDS,
+		       "it is answered 408 after the head's time");
+	}
+	expect(nothing_received(uploading), "an upload goes on");
+	sent(uploading, request + strlen(request) - 1u);
+	(void)received(uploading, response, sizeof(response));
+	expect(strncmp(response, "HTTP/1.1 200 ", strlen("HTTP/1.1 200 ")) == 0,
+	       "and is answered");
+	expect((silent < 0 || close(silent) == 0) &&
+		       (partial < 0 || close(partial) == 0) &&
+		       (uploading < 0 || close(uploading) == 0),
+	       "closed");
+}
+
+/* Takes every descriptor the process has left; count of them in held after it. */
+static uint32_t descriptors_held(int *held, uint32_t count)
+{
+	while (count < DESCRIPTORS_HELD &&
+	       (held[count] = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0)) >= 0)
+		count++;
+	expect(count != 0 && count < DESCRIPTORS_HELD && errno == EMFILE,
+	       "no descriptor is left");
+	return count;
+}
+
+/* A connection that the process has no descriptor for waits in the listening queue, and the server's thread rests
+ * meanwhile; it is taken once a descriptor is free. An earlier connection that the server closes only now gives its
+ * descriptor to the one that waits: the next one is tried then. */
+static void test_no_descriptor(pthread_t server_thread)
+{
+	static char response[RESPONSE_CAPACITY];
+	static int held[DESCRIPTORS_HELD];
+	struct rlimit limit = { 0 };
+	struct timespec before = { 0 }, after = { 0 };
+	clockid_t clock = CLOCK_MONOTONIC;
+	uint32_t count = 0;
+	double began = 0;
+	int client = -1;
+	context_text = "a connection without a descriptor";
+	const bool is_limited = getrlimit(RLIMIT_NOFILE, &limit) == 0 &&
+				limit.rlim_cur >= DESCRIPTORS_HELD;
+	const struct rlimit few = { DESCRIPTORS_HELD, limit.rlim_max };
+	expect(is_limited && setrlimit(RLIMIT_NOFILE, &few) == 0,
+	       "the process has few descriptors");
+	expect(pthread_getcpuclockid(server_thread, &clock) == 0,
+	       "the server's thread has a clock");
+	bool is_taken = true;
+	for (uint32_t turn = 0; turn < NO_DESCRIPTOR_TURNS && is_taken;
+	     turn++) {
+		expect(client < 0 || close(client) == 0, "closed");
+		count = descriptors_held(held, count) - 1;
+		expect(close(held[count]) == 0, "one is left, the client's");
+		client = connected();
+		count = descriptors_held(held, count);
+		sent(client, "GET /health HTTP/1.1\r\nHost: x\r\n\r\n");
+		struct pollfd answered = { client, POLLIN, 0 };
+		began = test_seconds();
+		expect(clock_gettime(clock, &before) == 0, "its time");
+		is_taken = poll(&answered, 1, NO_DESCRIPTOR_MILLISECONDS) != 0;
+		expect(clock_gettime(clock, &after) == 0, "its time");
+	}
+	const double ran = (double)(after.tv_sec - before.tv_sec) +
+			   (double)(after.tv_nsec - before.tv_nsec) /
+				   (double)TEST_NANOSECONDS_PER_SECOND;
+	expect(!is_taken, "the connection waits");
+	expect(ran < (test_seconds() - began) * NO_DESCRIPTOR_SHARE,
+	       "the server's thread rests");
+	for (uint32_t index = 0; index < count; index++)
+		expect(close(held[index]) == 0, "closed");
+	expect(setrlimit(RLIMIT_NOFILE, &limit) == 0, "the limit is back");
+	(void)received(client, response, sizeof(response));
+	expect(strncmp(response, "HTTP/1.1 200 ", strlen("HTTP/1.1 200 ")) == 0,
+	       "the connection is taken once a descriptor is free");
+	expect(client < 0 || close(client) == 0, "closed");
 }
 
 /* The letter's session asked for beside another user's stream, which has begun: its cached tokens. While the disk
@@ -3846,6 +4361,7 @@ static bool named_active(struct json_value document, const char *name,
 static void test_snapshot_fifo_selection(void)
 {
 	enum { ALICE_FIRST, ALICE_NEXT, BOB_FIRST, WAITING_CASES };
+	enum { OTHER_TAG = WAITING_CASES };
 	struct http_server *const server = calloc(1, sizeof(*server));
 	context_text = "per-user FIFO selection during snapshot prerequisites";
 	expect(server != NULL, "snapshot queue records allocate");
@@ -3871,7 +4387,8 @@ static void test_snapshot_fifo_selection(void)
 			       index == BOB_FIRST ? "bob" : "alice");
 	}
 	server->last_waiting_user = 0;
-	expect(server_next_waiting(server, &user) == BOB_FIRST && user == 1,
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == BOB_FIRST &&
+		       user == 1,
 	       "the next user overtakes the previous user's older FIFO head");
 	server->last_waiting_user = 1;
 	server->connections[ALICE_FIRST].waiting_snapshot_slot = 0;
@@ -3879,7 +4396,8 @@ static void test_snapshot_fifo_selection(void)
 	server->active[0] = (struct active_command){
 		.token_ids = &token, .request_tag = 1, .operation = SESSION_SAVE
 	};
-	expect(server_next_waiting(server, &user) == BOB_FIRST && user == 1,
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == BOB_FIRST &&
+		       user == 1,
 	       "pending save blocks its user's head and later requests, while another user stays eligible");
 	server->connections[BOB_FIRST].waiting_snapshot_slot = 1;
 	server->connections[BOB_FIRST].waiting_snapshot_tag = 0;
@@ -3887,13 +4405,15 @@ static void test_snapshot_fifo_selection(void)
 		.token_ids = &token, .request_tag = 0, .operation = SESSION_LOAD
 	};
 	user = UINT32_MAX;
-	expect(server_next_waiting(server, &user) == WAITING_CASES &&
+	expect(server_next_waiting(server, NO_CONNECTION, &user) ==
+			       WAITING_CASES &&
 		       user == UINT32_MAX,
 	       "all blocked FIFO heads stop dispatch without publishing a user or spinning");
 	server->waiting[0] = ALICE_NEXT;
 	server->waiting[1] = BOB_FIRST;
 	server->waiting_count = FAIR_USER_COUNT;
-	expect(server_next_waiting(server, &user) == 0 && user == 0,
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == 0 &&
+		       user == 0,
 	       "cancelling a snapshot waiter releases its user's next head while the orphaned transfer finishes");
 	server->waiting[0] = ALICE_FIRST;
 	server->active[0] =
@@ -3905,29 +4425,58 @@ static void test_snapshot_fifo_selection(void)
 	server->last_waiting_user = 0;
 	server->connections[ALICE_FIRST].waiting_snapshot_slot =
 		WAITING_SNAPSHOT_READY;
-	expect(server_next_waiting(server, &user) == 0 && user == 0,
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == 0 &&
+		       user == 0,
 	       "successful SAVE resumes the same granted turn through any following LOAD to generation");
 	server->connections[ALICE_FIRST].waiting_snapshot_slot =
 		NO_WAITING_SNAPSHOT;
-	expect(server_next_waiting(server, &user) == 1 && user == 1,
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == 1 &&
+		       user == 1,
 	       "a failed SAVE clears its prerequisite without granting continuation priority");
 	server->connections[ALICE_FIRST].waiting_snapshot_slot =
 		WAITING_SNAPSHOT_READY;
-	expect(server_next_waiting(server, &user) == 0 && user == 0 &&
-		       server->last_waiting_user == 0,
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == 0 &&
+		       user == 0 && server->last_waiting_user == 0,
 	       "successful LOAD resumes its granted turn before B can overwrite the ready prefix");
+	server->last_waiting_user = 1;
+	server->slot_read_leased[0] = true;
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == 1 &&
+		       user == 1,
+	       "a granted slot that is read for another keeps its turn, and the user's queue waits for it");
+	server->slot_read_leased[0] = false;
+	server->active[0] = (struct active_command){ .token_ids = &token,
+						     .request_tag = OTHER_TAG };
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == 0 &&
+		       user == 0,
+	       "a granted slot that another request took is no grant: its request is tried again");
+	server->waiting[1] = ALICE_NEXT;
+	expect(server_next_waiting(server, ALICE_FIRST, &user) == 1 &&
+		       user == 0,
+	       "nor does it hold the user's later request back while the first waits for the pool's room");
+	server->active[0].token_ids = NULL;
+	expect(server_next_waiting(server, ALICE_FIRST, &user) ==
+		       FAIR_USER_COUNT,
+	       "a grant whose slot is free holds it back");
+	server->waiting[1] = BOB_FIRST;
+	server->active[0] =
+		(struct active_command){ .connection = NO_CONNECTION };
+	server->last_waiting_user = 0;
 	server->connections[ALICE_FIRST].waiting_snapshot_slot =
 		NO_WAITING_SNAPSHOT;
-	expect(server_next_waiting(server, &user) == 1 && user == 1,
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == 1 &&
+		       user == 1,
 	       "a failed LOAD clears its prerequisite without granting continuation priority");
 	server->connections[ALICE_FIRST].waiting_snapshot_slot =
 		WAITING_SNAPSHOT_READY;
 	server->waiting[0] = BOB_FIRST;
 	server->waiting_count = 1;
-	expect(server_next_waiting(server, &user) == 0 && user == 1,
+	expect(server_next_waiting(server, NO_CONNECTION, &user) == 0 &&
+		       user == 1,
 	       "cancelling a ready LOAD continuation releases its prepared slot and queue place");
-	expect(server_next_waiting(NULL, &user) == SERVER_MOST_WAITING &&
-		       server_next_waiting(server, NULL) == SERVER_MOST_WAITING,
+	expect(server_next_waiting(NULL, NO_CONNECTION, &user) ==
+			       SERVER_MOST_WAITING &&
+		       server_next_waiting(server, NO_CONNECTION, NULL) ==
+			       SERVER_MOST_WAITING,
 	       "the internal dispatch probe refuses missing pointers");
 	server_tables_free(server);
 	free(server);
@@ -4056,8 +4605,8 @@ static void test_queue_overtakes_most(void)
 				server_waiting_joined(server, index);
 			}
 			uint32_t user = 0;
-			const uint32_t place =
-				server_next_waiting(server, &user);
+			const uint32_t place = server_next_waiting(
+				server, NO_CONNECTION, &user);
 			expect(place < server->waiting_count,
 			       "a request is next");
 			if (place >= server->waiting_count)
@@ -4692,6 +5241,11 @@ static void test_pool_hold(const struct text_tokenizer *tokenizer)
 			       live_real(global, "pool_held_ms") > 0 &&
 			       live_integer(global, "queued_requests") == 0,
 		       "the statistics count the held head's wait");
+		const double longest =
+			live_real(global, "request_prepare_longest_ms");
+		expect(longest > 0 && live_real(global, "request_prepare_ms") >
+					      longest,
+		       "and the time that reading several requests took");
 		server_pool_calls = engine_calls;
 		server_stopped(&running);
 	}
@@ -5407,6 +5961,8 @@ int main(void)
 		test_queue_and_leaving(SERVER_DEFAULT_QUEUE_DEPTH, 1);
 		test_kept_lag(tokenizer);
 		test_finished_statistics();
+		test_head_deadline();
+		test_no_descriptor(running.thread);
 		server_stopped(&running);
 	}
 	context_text = "a server with a key";
@@ -5465,6 +6021,9 @@ int main(void)
 	test_blocked_statistics_output(tokenizer, engine);
 	test_serving_close();
 	test_configured_queues(tokenizer);
+	test_engine_failure(tokenizer);
+	test_stop_told(tokenizer);
+	test_stop_in_flood(tokenizer);
 	test_wide_slots(tokenizer);
 	test_sampling_requests(tokenizer);
 	test_metrics_without_printer(tokenizer);

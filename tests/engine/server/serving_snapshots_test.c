@@ -1625,8 +1625,9 @@ static void test_unfinished_saves(void)
 	expect(snapshots_counted(NULL, NULL) == 0 &&
 		       server.store->snapshot_count == 0 &&
 		       server.store->unanswered_saves == 0 &&
+		       server.live.snapshot_saves_failed == 1u &&
 		       !server.engine_failed,
-	       "no snapshot of the failed save, an answer all the same, the server serving");
+	       "no snapshot of the failed save, counted as failed, an answer all the same, the server serving");
 	expect(rmdir(store_folder) == 0 && mkdir(store_folder, S_IRWXU) == 0,
 	       "the failed save left no file");
 	prefilling(engine, FIRST_COUNT - TEST_KEPT_GRANULE, LONGER_COUNT);
@@ -1763,8 +1764,9 @@ static void test_failed_close(void)
 	server.store->unanswered_saves = 1u;
 	store_saved(&server, FIRST_COUNT);
 	expect(fault_disarm() != 0, "a file was closed");
-	expect(server.store->unanswered_saves == 0,
-	       "a close that fails in time is an answer");
+	expect(server.store->unanswered_saves == 0 &&
+		       server.live.snapshot_saves_failed == 1u,
+	       "a close that fails in time is an answer, and a failed save");
 	expect(server.store->snapshot_count == 0 && !server.engine_failed &&
 		       rmdir(store_folder) == 0 &&
 		       mkdir(store_folder, S_IRWXU) == 0,

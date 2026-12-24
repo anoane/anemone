@@ -74,8 +74,9 @@ void wrong_usage(void)
 		" served with no quality claim; refused otherwise)]",
 		stderr);
 	model_usage_piece(MODEL_USAGE_AFTER_UNRATED_MAP);
+	model_usage_piece(MODEL_USAGE_AFTER_UNRATED_MAP_SECOND);
 	(void)fputs(
-		" [--tp_parallel_launch=0|1|2 (default 0, tp4_fitq 2; TP: the cards' graphs of"
+		" [--tp_parallel_launch=0|1|2 (default 0, tp4_fitq and tp4_exl3 2; TP: the cards' graphs of"
 		" a step's group launched from a thread a card, not in turn; 2: a front (prefill) step's only;"
 		" the same launches a card, the same bits; on whenever TP segments run eager: --step_graphs=0 or"
 		" a card whose graphs filled)]"
@@ -140,8 +141,8 @@ void wrong_usage(void)
 		" [--engram_io=0|1 (default 0; 1: prepared io_uring batches)]"
 		" [--engram_cache_mib=0..32768 (default 0; bounded disk block cache)]"
 		" [--turbo-nvme-engrams=0|1 (default 0; interleave admitted full replicas)]"
-		" [--engram_step_io=0|1 (default 1 serving PP5, TP4_PRO or TP4_FITQ from disk tables, else 0;"
-		" 1: a step's blocks read at once on I/O threads per copy)]"
+		" [--engram_step_io=0|1 (default 1 serving PP5, PP5_A4NX, TP4_PRO, TP4_EXL3 or TP4_FITQ from disk"
+		" tables, else 0; 1: a step's blocks read at once on I/O threads per copy)]"
 		" [--engram_io_threads=1..4 (default 2)] [--engram_spin_us=0..100000 (default 200)]"
 		" [--engram_io_pin=0|1 (default 1)]"
 		" [--engram_scan_threads=0..4 (default 2: the startup digest scan reads every copy at once"
@@ -267,7 +268,7 @@ void wrong_usage(void)
 		" --session_directory=<snapshots of sessions>"
 		" --prefix_reuse=0|1 (default 1; 0 disables GPU prefix reuse and refuses session_directory)"
 		" --prefix_reuse_tokens=N (default %u on the TP splits, 0 on PP5's and PP5_A4NX's serve;"
-		" a kept prefix under N is read again, except a short prompt's on TP4_FITQ; 0: any)"
+		" a kept prefix under N is read again, except a short prompt's on TP4_FITQ and TP4_EXL3; 0: any)"
 		" --prefix_reuse_exact=0|1|2 (default 0; 1 final-row repeat; 2 cold boundaries;"
 		" fixed exact plan; prefill_chunk_rows=prefill_decode_rows=0;"
 		" multiple slots require prefill_first=1 or prefill_order; no snapshots)"

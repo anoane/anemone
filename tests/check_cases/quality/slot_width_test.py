@@ -3,7 +3,7 @@
 indexes, and every bit read of a right shift by a session-slot amount.
 
 A server takes up to SERVING_SLOTS_MOST session slots, far above a 32- or 64-bit word, so no mask may be indexed by
-session slot except the BATCH round tables, whose engine takes at most STEP_BATCH_MAXIMUM_SESSIONS slots. Each shift
+session slot except the BATCH round tables, whose engine takes at most STEP_BATCH_MOST_SLOTS slots. Each shift
 amount is classified below; a shift whose amount is not classified, a session-slot shift outside the BATCH sites, or a
 bit read `(mask >> slot) & 1` by a session-slot amount anywhere (none exists) fails. Run from
 the repository root. This lexical check reads the amount's text, not its type.
@@ -90,7 +90,7 @@ FILE_SHIFTS = {
     'source/models/deepseek_v41_flash/plan/ds41f_packing.c': {'DS41F_EXPERT_MATRICES', 'place', 'EXPERT_SCALE_CODE_BITS'},
 }
 SESSION_SLOT = ('slot', 'session_slot', 'row->session_slot', 'owner')
-# The session-slot shifts allowed: BATCH round tables only (slot < STEP_BATCH_MAXIMUM_SESSIONS <= 32), by file.
+# The session-slot shifts allowed: BATCH round tables only (slot < STEP_BATCH_MOST_SLOTS <= 32), by file.
 BATCH_SITES = Counter({('source/engine/runtime/scheduler/scheduler_flights.c', 'row->session_slot'): 1,
                        ('source/engine/runtime/scheduler/scheduler_flights.c', 'slot'): 1,
                        ('source/engine/runtime/step/step.c', 'session_slot'): 1,

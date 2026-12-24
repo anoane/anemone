@@ -774,8 +774,9 @@ def ladder_note(split):
             "hold more sessions than the rung, or as many at its prompt step rows, at least 2 (cli_fit.c "
             "batch_oracle_over_rung). From the split's rung_over_context on, and with its rung_over_word at every "
             "context, thin steps that hold sessions at --session_slots=max run again too where that rung holds more "
-            "of them than they do and than the BATCH concurrency=balanced takes next, a full BATCH on the elastic "
-            "pool counted as half as many again (cli_fit.c rung_weighed, rung_to_beat, fit_rung_over). " +
+            "of them than they do (cli_fit.c rung_weighed, fit_rung_over). On the elastic pool a BATCH that fills its "
+            "step of 8 sessions, which step together, is taken over thin steps and over any rung of fewer than 12, half "
+            "as many again (cli_fit.c batch_least_over_thin, batch_weighs_more). " +
             text[:1].upper() +
             text[1:] + "."]
 
@@ -1348,10 +1349,10 @@ def split_tables(registry):
                     if entry.get("applies_up_to_session_slots"):
                         knobs += (f"; on serve up to `--session_slots={entry['applies_up_to_session_slots']}`"
                                   " (max: the fit's count up to it; above it the concurrency=balanced row, which"
-                                  " takes this set where its thin fit resolves at most"
-                                  f" {entry['applies_up_to_session_slots']} sessions (at a split's"
-                                  " batch_kept_context and on the elastic pool more: cli_fit.c"
-                                  " thin_most_for_batch) and the set fits as many, or its most, and 2)")
+                                  " takes this set where the set fits as many sessions as its thin steps, and 2; at"
+                                  " max also where the set fills its step, however many thin steps hold, on the"
+                                  " elastic pool and, from a split's batch_kept_context on, on the static one:"
+                                  " cli_fit.c batch_least_over_thin)")
                     if entry.get("fallback_settings"):
                         knobs += ("; where the set holds fewer, its fit with " +
                                   " ".join(f"`{argument}`" for argument in entry["fallback_settings"]) +
@@ -1455,9 +1456,9 @@ def markdown_text(registry, choices, registry_sha256):
               for value, entry in values.items() if entry.get("applies_with")] or ["- none"]
     lines += ["", "Sets that apply on serve only up to one serving slot count (`--session_slots=max`, the default, is",
               "the fit's count up to it; above it the row runs its concurrency=balanced row, and startup says how",
-              "many sessions fit). A concurrency=balanced serve of that split takes the set where its thin fit",
-              "resolves at most that many sessions and the set fits at least as many and 2, then serves as many",
-              "as the set fits (cli_run.c batch_auto_after_fit):", ""]
+              "many sessions fit). A concurrency=balanced serve of that split takes the set where it holds its floor",
+              "(cli_fit.c batch_least_over_thin), then serves as many as the set fits (cli_run.c",
+              "batch_auto_after_fit):", ""]
     lines += [f"- {split.upper()} {axis}={value}: up to `--session_slots="
               f"{entry['applies_up_to_session_slots']}`" +
               ("; where the set holds fewer than its floor, its fit with " +

@@ -296,6 +296,14 @@
     "commands": "TAKEN_BY_ALL | CHANGES_BITS"
   },
   {
+    "name": "exl3_prefill_form",
+    "variable": "&ds41f_exl3_prefill_form",
+    "least": "0",
+    "most": "EXL3_TC_FORM_I8X2",
+    "count": "1",
+    "commands": "TAKEN_BY_ALL | CHANGES_BITS"
+  },
+  {
     "name": "fitq_shared_operand_rows",
     "variable": "&ds41f_fitq_shared_operand_rows",
     "least": "0",
@@ -811,7 +819,7 @@
     "name": "core_row_blocks",
     "variable": "&ds41f_core_row_blocks",
     "least": "0",
-    "most": "1",
+    "most": "DS41F_CORE_ROW_BLOCKS_BY_LOAD",
     "count": "1",
     "commands": "TAKEN_BY_ALL"
   },

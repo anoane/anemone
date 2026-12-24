@@ -42,8 +42,9 @@
  *     earlier so prompt plus drawn tokens stay within the admitted short context.
  *   - After a final event the session holds the first session_token_count tokens of the kept, the new and the
  *     generated tokens, in that order: all of them after FINISHED_AT_END_TOKEN and FINISHED_AT_LIMIT, those read
- *     or generated up to the step boundary after CANCELLED, whatever survived, possibly none, after FAILED. The
- *     next command of the slot may keep at most that many.
+ *     or generated up to the step boundary after CANCELLED, and after FAILED where the command failed alone; none
+ *     where it was refused memory (OUT_OF_MEMORY) or the engine failed. The next command of the slot may keep at
+ *     most that many.
  *   - A slot takes one command at a time: a submit before the final event of the previous one has been taken
  *     fails with STATUS_BUSY_VALUE. So submit knows what the session holds, and it refuses
  *     (STATUS_INVALID_ARGUMENT) a kept_token_count above what the cards ran of that, off the kept granule or
@@ -61,7 +62,8 @@
  *   - One worker steps one driver. One session retains serial chunking; four sessions admit context<=256 with
  *     prepared thin programs and a startup row limit1/2/4. Default1 retains RR; optional2/4 take at most one next
  *     row per ready owner, in RR order, with actual live3 using program4. All selected sampler settings precede
- *     dispatch; every result is checked before any batch token is published. Numerical equivalence is unqualified.
+ *     dispatch; every result is checked before any batch token is published (its token of the vocabulary, its logit
+ *     a number: a row of no number is a driver failure). Numerical equivalence is unqualified.
  *     Tags must differ across live commands until
  *     final TAKEN; a duplicate in a free slot is INVALID_ARGUMENT. A driver failure poisons admission; peers
  *     receive FAILED without more driver calls. Host command finalization does not establish card retirement.
@@ -136,7 +138,7 @@ enum generation_event_kind {
 	GENERATION_EVENT_FINISHED_AT_END_TOKEN, /* final: the model's end token was generated */
 	GENERATION_EVENT_FINISHED_AT_LIMIT, /* final: the limit of the command or of the context */
 	GENERATION_EVENT_CANCELLED, /* final: engine_cancel ended it */
-	GENERATION_EVENT_FAILED, /* final: status says why */
+	GENERATION_EVENT_FAILED, /* final: status says why; engine_failure says whether it ends the engine too */
 	GENERATION_EVENT_KIND_COUNT
 };
 

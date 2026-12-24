@@ -11,12 +11,12 @@
  * run and it says that nothing was replayed.
  *
  * On every card, synthetic (a hash of the case, the row and the expert):
- *   - launches of 1, 2, 5 and 8 rows, each with every count of live rows (the step block's row_count) up to its own
- *     and, with the release modules, one above it (the checked ones trap on it), in both orders; scores of five
- *     kinds: plain (|s| < 8); wide (from -120, where e^s is not a normal float32, to 40, beyond the threshold, 20
- *     itself among them); ties (four values and two biases, so that biased affinities tie and the lower expert must
- *     win); shared (each row its neighbour's scores but a few, so that rows choose the same experts); and plain with
- *     a not-a-number and both infinities in the first row;
+ *   - launches of 1, 2, 5 and 8 rows, each with every count of live rows (the step block's row_count) from 0, a slab's
+ *     view without a row, up to its own and, with the release modules, one above it (the checked ones trap on it), in
+ *     both orders; scores of five kinds: plain (|s| < 8); wide (from -120, where e^s is not a normal float32, to 40,
+ *     beyond the threshold, 20 itself among them); ties (four values and two biases, so that biased affinities tie and
+ *     the lower expert must win); shared (each row its neighbour's scores but a few, so that rows choose the same
+ *     experts); and plain with a not-a-number and both infinities in the first row;
  *   - the affinities of the live rows hold against the double-precision affinity, those behind them are untouched;
  *   - the job table is, byte for byte (but weights that are a not-a-number on both sides), ds41f_test_router_jobs of
  *     ds41f_test_router_select of the card's own affinities: every expert, offset, slot, column and weight; nothing of
@@ -76,13 +76,14 @@
 #define TABLE_ENTRIES (DS41F_EXPERTS * DS41F_EXPERT_MATRICES)
 #define WORK_CAPACITY 1048576u                  /* far above a case's ranges and guards */
 /* The experts of the launches: matrices of 64 by 64 at 4 bits (2,048 bytes and 128 of scales), every entry of the
- * table its own place, 16 bytes after the one before, in a range that holds the last one whole. */
+ * table its own place, 64 bytes after the one before, in a range that holds the last one whole. */
 #define SMALL_SIZE 64u
 #define E2M1_BITS_PER_WEIGHT 4u
 #define SMALL_MATRIX_BYTES 2176u
-#define WEIGHTS_BYTES \
-	(SMALL_MATRIX_BYTES + TABLE_ENTRIES * LINEAR_OFFSET_ALIGNMENT_BYTES)
-#define WEIGHTS_CAPACITY 65536u
+#define WEIGHTS_BYTES         \
+	(SMALL_MATRIX_BYTES + \
+	 TABLE_ENTRIES * WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES)
+#define WEIGHTS_CAPACITY 131072u
 #define RUBBISH_BYTE 0x5A
 #define HALF 0.5
 #define WIDE_KINDS 2u                           /* a wide score is one of the table or one of the span */
@@ -217,7 +218,7 @@ static bool case_lay_out(struct test_linear_card *card,
 	for (uint32_t entry = 0; entry < TABLE_ENTRIES; entry++) {
 		expert_offsets[entry] =
 			router_case->weights.byte_offset +
-			(uint64_t)entry * LINEAR_OFFSET_ALIGNMENT_BYTES;
+			(uint64_t)entry * WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES;
 	}
 	router_case->experts = (struct linear_routed_experts_description){
 		.jobs = router_case->jobs,
@@ -383,39 +384,56 @@ static bool synthetic_run(struct test_linear_card *card)
     uint64_t stream = 0;
     for (uint32_t kind = 0; kind < KIND_COUNT; kind++) {
         for (size_t launch = 0; launch < COUNT_OF(launch_rows); launch++) {
-            for (uint32_t live_rows = 1; live_rows <= launch_rows[launch] + ROWS_ABOVE_THE_LAUNCH; live_rows++) {
-                for (uint32_t order = 0; order <= 1; order++) {
-                    const bool is_reference = order != 0;
-                    stream++;
-                    router_case.row_count = launch_rows[launch];
-                    test_linear_context("card %" PRIu32 ", %s scores, %" PRIu32 " of %" PRIu32 " rows live, %s order",
-                                        card->card_index, kind_names[kind], live_rows, launch_rows[launch],
-                                        is_reference ? "the reference's" : "the fixed");
-                    scores_make(&router_case, (enum score_kind)kind, stream);
-		    bool is_passed =
-			    case_lay_out(card, &router_case, live_rows,
-					 is_reference ? LINEAR_ORDER_REFERENCE :
+		for (uint32_t live_rows = 0;
+		     live_rows <= launch_rows[launch] + ROWS_ABOVE_THE_LAUNCH;
+		     live_rows++) {
+			for (uint32_t order = 0; order <= 1; order++) {
+				const bool is_reference = order != 0;
+				stream++;
+				router_case.row_count = launch_rows[launch];
+				test_linear_context(
+					"card %" PRIu32 ", %s scores, %" PRIu32
+					" of %" PRIu32 " rows live, %s order",
+					card->card_index, kind_names[kind],
+					live_rows, launch_rows[launch],
+					is_reference ? "the reference's" :
+						       "the fixed");
+				scores_make(&router_case, (enum score_kind)kind,
+					    stream);
+				bool is_passed =
+					case_lay_out(
+						card, &router_case, live_rows,
+						is_reference ?
+							LINEAR_ORDER_REFERENCE :
 							LINEAR_ORDER_FIXED) &&
-			    test_linear_card_load(card) &&
-			    case_run(card, &router_case) &&
-			    case_check(card, &router_case, is_reference);
-		    if (is_passed && kind == PLAIN && live_rows == MOST_ROWS && launch_rows[launch] == MOST_ROWS &&
-                        !is_reference) {
-			    is_passed = rows_alone_check(card, &router_case,
-							 stream) &&
-					case_lay_out(card, &router_case,
-						     live_rows,
-						     LINEAR_ORDER_FIXED) &&
 					test_linear_card_load(card) &&
 					case_run(card, &router_case) &&
-					case_check(card, &router_case, false) &&
-					lowered_bias_check(card, &router_case);
-		    }
-                    case_count++;
-                    failed_count += is_passed ? 0u : 1u;
-                }
-            }
-        }
+					case_check(card, &router_case,
+						   is_reference);
+				if (is_passed && kind == PLAIN &&
+				    live_rows == MOST_ROWS &&
+				    launch_rows[launch] == MOST_ROWS &&
+				    !is_reference) {
+					is_passed =
+						rows_alone_check(card,
+								 &router_case,
+								 stream) &&
+						case_lay_out(
+							card, &router_case,
+							live_rows,
+							LINEAR_ORDER_FIXED) &&
+						test_linear_card_load(card) &&
+						case_run(card, &router_case) &&
+						case_check(card, &router_case,
+							   false) &&
+						lowered_bias_check(
+							card, &router_case);
+				}
+				case_count++;
+				failed_count += is_passed ? 0u : 1u;
+			}
+		}
+	}
     }
     (void)printf("card %" PRIu32 " (class %" PRIu32 "): %" PRIu32 " synthetic cases, %" PRIu32 " failed\n",
                  card->card_index, card->arithmetic_class, case_count, failed_count);
@@ -465,7 +483,7 @@ static bool draft_case_run(struct test_linear_card *card, struct draft_case *dra
 		    entry < DRAFT_EXPERTS * DS41F_EXPERT_MATRICES ?
 			    draft->weights.byte_offset +
 				    (uint64_t)entry *
-					    LINEAR_OFFSET_ALIGNMENT_BYTES :
+					    WEIGHT_FORMAT_MATRIX_ALIGNMENT_BYTES :
 			    0;
     }
     draft->experts = (struct linear_routed_experts_description){
@@ -563,31 +581,50 @@ static bool draft_run(struct test_linear_card *card)
     uint64_t stream = DRAFT_STREAM_BASE;
     for (uint32_t kind = 0; kind < KIND_COUNT; kind++) {
         for (size_t launch = 0; launch < COUNT_OF(launch_rows); launch++) {
-            for (uint32_t live_rows = 1; live_rows <= launch_rows[launch] + ROWS_ABOVE_THE_LAUNCH; live_rows++) {
-                stream++;
-                scores_of.row_count = draft.row_count = launch_rows[launch];
-                draft.live_rows = live_rows;
-                scores_make(&scores_of, (enum score_kind)kind, stream);
-                for (uint32_t row = 0; row < draft.row_count; row++) {
-                    memcpy(draft.scores_given[row], scores_of.scores_given[row], DRAFT_ROW_BYTES);
-                }
-                memcpy(draft.bias_given, scores_of.bias_given, DRAFT_ROW_BYTES);
-                test_linear_context("card %" PRIu32 ", the draft's router, %s scores, %" PRIu32 " of %" PRIu32
-                                    " rows live", card->card_index, kind_names[kind], live_rows, launch_rows[launch]);
-                bool is_passed = draft_case_run(card, &draft) && draft_case_check(card, &draft);
-                if (is_passed && kind == PLAIN && live_rows == MOST_ROWS && launch_rows[launch] == MOST_ROWS) {
-                    memcpy(expected_before, draft.jobs_expected, sizeof(expected_before));
-                    draft.bias_given[draft.experts_expected[0][0]] -= BIAS_LOWERED;
-                    is_passed = draft_case_run(card, &draft) &&
-                                test_linear_expect(ds41f_test_router_jobs_differ(draft.jobs_back, expected_before,
-                                                                           MOST_DRAFT_JOBS) != 0,
-                                                   "a lowered bias: the draft's table differs from the one before") &&
-                                draft_case_check(card, &draft);
-                }
-                case_count++;
-                failed_count += is_passed ? 0u : 1u;
-            }
-        }
+		for (uint32_t live_rows = 0;
+		     live_rows <= launch_rows[launch] + ROWS_ABOVE_THE_LAUNCH;
+		     live_rows++) {
+			stream++;
+			scores_of.row_count = draft.row_count =
+				launch_rows[launch];
+			draft.live_rows = live_rows;
+			scores_make(&scores_of, (enum score_kind)kind, stream);
+			for (uint32_t row = 0; row < draft.row_count; row++) {
+				memcpy(draft.scores_given[row],
+				       scores_of.scores_given[row],
+				       DRAFT_ROW_BYTES);
+			}
+			memcpy(draft.bias_given, scores_of.bias_given,
+			       DRAFT_ROW_BYTES);
+			test_linear_context(
+				"card %" PRIu32
+				", the draft's router, %s scores, %" PRIu32
+				" of %" PRIu32 " rows live",
+				card->card_index, kind_names[kind], live_rows,
+				launch_rows[launch]);
+			bool is_passed = draft_case_run(card, &draft) &&
+					 draft_case_check(card, &draft);
+			if (is_passed && kind == PLAIN &&
+			    live_rows == MOST_ROWS &&
+			    launch_rows[launch] == MOST_ROWS) {
+				memcpy(expected_before, draft.jobs_expected,
+				       sizeof(expected_before));
+				draft.bias_given[draft.experts_expected[0][0]] -=
+					BIAS_LOWERED;
+				is_passed =
+					draft_case_run(card, &draft) &&
+					test_linear_expect(
+						ds41f_test_router_jobs_differ(
+							draft.jobs_back,
+							expected_before,
+							MOST_DRAFT_JOBS) != 0,
+						"a lowered bias: the draft's table differs from the one before") &&
+					draft_case_check(card, &draft);
+			}
+			case_count++;
+			failed_count += is_passed ? 0u : 1u;
+		}
+	}
     }
     (void)printf("card %" PRIu32 " (class %" PRIu32 "): %" PRIu32 " cases of the draft's router, %" PRIu32
                  " failed\n", card->card_index, card->arithmetic_class, case_count, failed_count);

@@ -236,42 +236,61 @@ void server_messages_text(struct chat_answer *answer, const char *bytes,
 	}
 }
 /* Generated arguments must also meet JSON's contract; a format's call markup can hold arbitrary scalar spellings. */
+static bool are_arguments_valid(const struct server_messages_output *state,
+				const struct byte_buffer *arguments)
+{
+	struct json_value document = { 0 };
+	struct json_scratch scratch = { .bytes = state->scratch,
+					.capacity = state->scratch_capacity };
+	return scratch.bytes != NULL &&
+	       json_read_document(arguments->bytes, arguments->count,
+				  &document) == JSON_DOCUMENT_VALID &&
+	       document.text[document.begin] == '{' &&
+	       !json_has_unquoted(document, "NI") &&
+	       !json_has_repeated_key(&scratch, document) && !scratch.is_short;
+}
 
-void server_messages_call(struct chat_answer *answer, struct json_bytes name,
+/* The name as the clients' API takes it, into taken (MESSAGES_NAME_BYTES); whether it is the name as it was */
+static bool name_taken(struct json_bytes name, char *taken,
+		       struct json_bytes *name_out)
+{
+	const size_t count = name.count < MESSAGES_NAME_BYTES ?
+				     name.count :
+				     MESSAGES_NAME_BYTES;
+	bool is_same = count == name.count;
+	for (size_t index = 0; index < count; index++) {
+		const char byte = name.data[index];
+		const bool fits = (byte >= 'a' && byte <= 'z') ||
+				  (byte >= 'A' && byte <= 'Z') ||
+				  (byte >= '0' && byte <= '9') || byte == '_' ||
+				  byte == '-';
+		taken[index] = '_';
+		if (fits)
+			taken[index] = byte;
+		is_same = is_same && fits;
+	}
+	*name_out = (struct json_bytes){ taken, count };
+	return is_same;
+}
+
+bool server_messages_call(struct chat_answer *answer, struct json_bytes name,
 			  const struct byte_buffer *arguments)
 {
 	struct server_messages_output *const state = &answer->messages;
 	if (!state->active || state->failed)
-		return;
-	struct json_value document = { 0 };
-	bool valid = name.count > 0 && name.count <= MESSAGES_NAME_BYTES &&
-		     answer->call_count < MESSAGES_MOST_TOOLS;
-	for (size_t index = 0; index < name.count; index++) {
-		const char byte = name.data[index];
-		valid = valid && ((byte >= 'a' && byte <= 'z') ||
-				  (byte >= 'A' && byte <= 'Z') ||
-				  (byte >= '0' && byte <= '9') || byte == '_' ||
-				  byte == '-');
-	}
-	struct json_scratch scratch = { .bytes = state->scratch,
-					.capacity = state->scratch_capacity };
-	if (valid && scratch.bytes != NULL) {
-		const enum json_document parsed = json_read_document(
-			arguments->bytes, arguments->count, &document);
-		valid = parsed == JSON_DOCUMENT_VALID;
-	} else
-		valid = false;
-	if (valid)
-		valid = document.text[document.begin] == '{' &&
-			!json_has_unquoted(document, "NI");
-	if (valid) {
-		const bool repeated = json_has_repeated_key(&scratch, document);
-		valid = !repeated && !scratch.is_short;
-	}
-	if (!valid) {
+		return true;
+	char taken[MESSAGES_NAME_BYTES];
+	struct json_bytes given = { 0 };
+	const bool is_same = name_taken(name, taken, &given);
+	const bool is_call = given.count != 0 &&
+			     answer->call_count < MESSAGES_MOST_TOOLS &&
+			     are_arguments_valid(state, arguments);
+	if (answer->request->is_calls_reference && !(is_call && is_same)) {
 		server_messages_fail(answer);
-		return;
+		return true;
 	}
+	if (!is_call)
+		return false;
 	close_text(answer);
 	char identifier[TOOL_ID_BYTES];
 	const int count = snprintf(identifier, sizeof(identifier),
@@ -279,7 +298,7 @@ void server_messages_call(struct chat_answer *answer, struct json_bytes name,
 				   answer->call_count);
 	if (count <= 0 || (size_t)count >= sizeof(identifier)) {
 		answer->output.is_short = true;
-		return;
+		return true;
 	}
 	struct byte_buffer *const block = answer->request->is_streamed ?
 						  &answer->output :
@@ -292,7 +311,7 @@ void server_messages_call(struct chat_answer *answer, struct json_bytes name,
 	text(block, "{\"type\":\"tool_use\",\"id\":");
 	quoted(block, identifier);
 	text(block, ",\"name\":");
-	string(block, name.data, name.count);
+	string(block, given.data, given.count);
 	text(block, ",\"input\":");
 	if (answer->request->is_streamed)
 		text(block, "{}");
@@ -313,6 +332,7 @@ void server_messages_call(struct chat_answer *answer, struct json_bytes name,
 	} else
 		state->index++;
 	answer->output.is_short = answer->output.is_short || block->is_short;
+	return true;
 }
 void server_messages_finish(struct chat_answer *answer, const char *reason)
 {
@@ -369,17 +389,23 @@ void server_messages_fail(struct chat_answer *answer)
 	if (answer->messages.failed)
 		return;
 	answer->messages.failed = true;
+	const bool is_stopping = answer->is_server_stopping;
+	const struct chat_refusal refusal = {
+		.status = HTTP_SERVER_ERROR,
+		.message =
+			is_stopping ?
+				chat_answer_failure(answer) :
+				"generation failed or produced unsupported tool output"
+	};
 	if (answer->request->is_streamed) {
 		text(&answer->output,
-		     "event: error\ndata:"
-		     " {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"generation failed or"
-		     " produced unsupported tool output\"}}\n\n");
+		     "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":");
+		quoted(&answer->output,
+		       is_stopping ? "overloaded_error" : "api_error");
+		text(&answer->output, ",\"message\":");
+		quoted(&answer->output, refusal.message);
+		text(&answer->output, "}}\n\n");
 	} else {
-		const struct chat_refusal refusal = {
-			.status = HTTP_SERVER_ERROR,
-			.message =
-				"generation failed or produced unsupported tool output"
-		};
 		server_messages_refuse(&answer->output, &refusal, NULL);
 	}
 	answer->is_finished = true;

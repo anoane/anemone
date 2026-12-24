@@ -45,7 +45,9 @@
 #define TEST_SHORT_ROUND_CAPACITY 2
 #define TEST_HALF_ROUND_CAPACITY 4
 #define TEST_ROUND_OFFSET 1024
-#define TEST_RESULT_AREA_BYTES 2048
+#define TEST_RESULT_AREA_BYTES \
+	4096 /* and STEP_BATCH_MOST_SLOTS rounds behind it */
+#define TEST_STALE_STEPS 1u /* a round of so many steps before */
 #define REQUIRE(condition)                                             \
 	do {                                                           \
 		if (!(condition)) {                                    \
@@ -58,7 +60,7 @@
 struct fixture {
 	struct step_row_record rows[STEP_BATCH_MAXIMUM_ROWS];
 	struct step_row_result results[STEP_BATCH_MAXIMUM_ROWS];
-	struct step_round rounds[STEP_BATCH_MAXIMUM_SESSIONS];
+	struct step_round rounds[STEP_BATCH_MOST_SLOTS]; /* by slot */
 	struct step_result header;
 	struct step_round_description description;
 };
@@ -163,7 +165,7 @@ accept(const struct step_round_description *description, uint32_t mask)
 	memset(&output, TEST_POISON, sizeof(output));
 	REQUIRE(step_rounds_validate(description, &output) == STATUS_OK);
 	REQUIRE(output.valid_mask == mask);
-	for (uint32_t slot = 0; slot < STEP_BATCH_MAXIMUM_SESSIONS; slot++) {
+	for (uint32_t slot = 0; slot < STEP_BATCH_MOST_SLOTS; slot++) {
 		if ((mask & (1u << slot)) == 0) {
 			struct step_round inactive = { 0 };
 			inactive.session_slot = STEP_NO_SESSION;
@@ -648,7 +650,8 @@ static void corrupt_description(const struct fixture *base)
 			break;
 		case DESCRIPTION_SESSIONS_PAST_BATCH:
 			description->session_capacity =
-				STEP_BATCH_MAXIMUM_SESSIONS + 1u;
+				description->round_capacity =
+					STEP_BATCH_MOST_SLOTS + 1u;
 			break;
 		case DESCRIPTION_NO_VOCABULARY:
 			description->vocabulary_size = 0;
@@ -711,7 +714,7 @@ static void overlap_cases(const struct fixture *base)
 		struct step_round_table table;
 		struct step_row_record rows[TEST_ROWS];
 		struct step_row_result results[TEST_ROWS];
-		struct step_round rounds[STEP_BATCH_MAXIMUM_SESSIONS];
+		struct step_round rounds[STEP_BATCH_MOST_SLOTS];
 		struct step_result header;
 		struct step_round_description description;
 	} storage, before;
@@ -887,6 +890,83 @@ static void driver_boundary(const struct fixture *base)
 		next.session_slot == STEP_NO_SESSION);
 }
 
+/* A step's sessions anywhere among STEP_BATCH_MOST_SLOTS open ones: the rounds by slot, whatever the slots without a
+ * row hold (their last round), and each session's own round from the driver. */
+static void many_slots(const struct fixture *base)
+{
+	static const uint32_t slots[STEP_BATCH_MAXIMUM_SESSIONS] = {
+		0u,  STEP_BATCH_MAXIMUM_SESSIONS - 1u, 8u, 15u, 16u, 23u,
+		30u, STEP_BATCH_MOST_SLOTS - 1u
+	};
+	struct fixture fixture, changed;
+	uint32_t mask = 0;
+	copy(&fixture, base);
+	fixture.description.session_capacity =
+		fixture.description.round_capacity = STEP_BATCH_MOST_SLOTS;
+	for (uint32_t slot = 0; slot < STEP_BATCH_MOST_SLOTS; slot++) {
+		fixture.rounds[slot] = base->rounds[0];
+		fixture.rounds[slot].session_slot = slot;
+		fixture.rounds[slot].sequence -= TEST_STALE_STEPS;
+	}
+	for (uint32_t owner = 0; owner < STEP_BATCH_MAXIMUM_SESSIONS; owner++) {
+		for (uint32_t row = 0; row < TEST_OWNER_ROWS; row++)
+			fixture.rows[owner_row(owner, row)].session_slot =
+				slots[owner];
+		fixture.rounds[slots[owner]] = base->rounds[owner];
+		fixture.rounds[slots[owner]].session_slot = slots[owner];
+		mask |= 1u << slots[owner];
+	}
+	(void)accept(&fixture.description, mask);
+	for (uint32_t owner = 0; owner < STEP_BATCH_MAXIMUM_SESSIONS; owner++) {
+		copy(&changed, &fixture);
+		changed.rounds[slots[owner]].sequence -= TEST_STALE_STEPS;
+		refuse(&changed.description);
+		copy(&changed, &fixture);
+		changed.description.session_capacity = slots[owner];
+		refuse(&changed.description);
+	}
+	struct program_card_record card = { .result_offset = 0,
+					    .round_offset = TEST_ROUND_OFFSET };
+	struct execution_program program = {
+		.cards = &card,
+		.kind = PROGRAM_BATCH,
+		.row_count = STEP_BATCH_MAXIMUM_ROWS,
+		.limits = { .context_token_limit = TEST_CONTEXT,
+			    .session_capacity = STEP_BATCH_MOST_SLOTS,
+			    .draft_positions = TEST_DRAFTS }
+	};
+	const struct execution_program *programs[] = { &program };
+	struct step_driver driver = { .programs = programs,
+				      .program_count = 1,
+				      .largest_row_count =
+					      STEP_BATCH_MAXIMUM_ROWS };
+	unsigned char bytes[TEST_RESULT_AREA_BYTES] = { 0 };
+	struct step_row_result output[TEST_ROWS];
+	_Static_assert(TEST_ROUND_OFFSET + sizeof(fixture.rounds) <=
+			       sizeof(bytes),
+		       "the rounds of every slot lie behind the result");
+	REQUIRE(step_rounds_domain_attach(&driver, TEST_VOCABULARY,
+					  TEST_END_TOKEN) == STATUS_OK);
+	slab_bytes(bytes, &fixture);
+	memcpy(bytes + card.round_offset, fixture.rounds,
+	       sizeof(fixture.rounds));
+	REQUIRE(step_batch_result_take(&driver, bytes, TEST_SEQUENCE,
+				       fixture.rows, TEST_ROWS,
+				       output) == STATUS_OK);
+	REQUIRE(bytes_identical(output, fixture.results, sizeof(output)) &&
+		driver.last_rounds.valid_mask == mask);
+	driver.has_finished = true;
+	for (uint32_t slot = 0; slot < STEP_BATCH_MOST_SLOTS; slot++) {
+		struct step_round next;
+		const bool has_round = (mask >> slot & 1u) != 0;
+		REQUIRE(step_round_take_for_session(&driver, slot, &next) ==
+			(has_round ? STATUS_OK : STATUS_INVALID_ARGUMENT));
+		REQUIRE(!has_round ||
+			bytes_identical(&next, &fixture.rounds[slot],
+					sizeof(next)));
+	}
+}
+
 int main(void)
 {
 	struct fixture base;
@@ -898,7 +978,10 @@ int main(void)
 	corrupt_rows(&base);
 	corrupt_description(&base);
 	overlap_cases(&base);
-	printf("tp_batch round table PASS: %u valid, %u refused; record=%u bytes, owners=%u; no CUDA/NVML\n",
-	       checks, refusals, STEP_ROUND_BYTES, STEP_BATCH_MAXIMUM_SESSIONS);
+	many_slots(&base);
+	printf("tp_batch round table PASS: %u valid, %u refused; record=%u bytes,"
+	       " owners=%u of %u slots; no CUDA/NVML\n",
+	       checks, refusals, STEP_ROUND_BYTES, STEP_BATCH_MAXIMUM_SESSIONS,
+	       STEP_BATCH_MOST_SLOTS);
 	return 0;
 }

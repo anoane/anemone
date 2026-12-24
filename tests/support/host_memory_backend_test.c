@@ -42,6 +42,7 @@
 #include "host_memory_backend.h"
 
 #define CARD_COUNT 4u
+#define LANE_AND_CARD 2u /* test_hang: what is open of one card */
 #define CARD_MEMORY_BYTES 65536u
 #define ARENA_BYTES 16384u
 #define STAGING_BYTES 4096u
@@ -730,6 +731,40 @@ static void test_faults(void)
     test_host_memory_backend.staging_free(staging);
 }
 
+/* A card that a test hung keeps the seam's contract of a close: it stays open and failed, a queue's card fails with it,
+ * a card with an open queue does not close, and each closes once it answers again. */
+static void test_hang(void)
+{
+	const uint32_t lane_index = TEST_HOST_MEMORY_BACKEND_LANE(0u);
+	struct device_card *card = NULL, *lane = NULL;
+	context_text = "a hung card";
+	test_host_memory_backend_reset(1, CARD_MEMORY_BYTES);
+	open_cards(&card, 1);
+	expect(test_host_memory_backend.queue_open(card, BACKEND_QUEUE_LANE,
+						   &lane) == STATUS_OK,
+	       "the card's lane opens");
+	expect(test_host_memory_backend.card_close(NULL, 0),
+	       "no card is closed at once");
+	test_host_memory_backend_hang(lane_index, true);
+	expect(test_host_memory_backend.launch_wait(lane, 0) ==
+			       STATUS_TIMED_OUT &&
+		       test_host_memory_backend.launch_wait(card, 0) ==
+			       STATUS_OK,
+	       "the hung lane alone does not answer");
+	expect(!test_host_memory_backend.card_close(lane, 0) &&
+		       test_host_memory_backend.launch_wait(card, 0) ==
+			       STATUS_DEVICE_ERROR &&
+		       !test_host_memory_backend.card_close(card, 0) &&
+		       test_host_memory_backend_open_card_count() ==
+			       LANE_AND_CARD,
+	       "neither closes, and the card has failed");
+	test_host_memory_backend_hang(lane_index, false);
+	expect(test_host_memory_backend.card_close(lane, 0) &&
+		       test_host_memory_backend.card_close(card, 0) &&
+		       test_host_memory_backend_open_card_count() == 0,
+	       "both close once the lane answers");
+}
+
 static void test_full_log(void)
 {
 	struct device_card *card = NULL;
@@ -873,6 +908,7 @@ int main(void)
     test_shared_memory();
     test_log_and_stand_ins();
     test_faults();
+    test_hang();
     test_full_log();
     test_threads();
     context_text = "the end of the test";

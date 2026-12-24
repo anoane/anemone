@@ -19,6 +19,7 @@
 #include "models/deepseek_v41_flash/hyper_connection/ds41f_hyper_connection.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc.h"
 #include "models/deepseek_v41_flash/official/ds41f_official_hc_partitioned.h"
+#include "support/compared_nothing.h"
 #include "support/capture_reader.h"
 #include "support/capture_writer.h"
 #include "support/card_timing.h"
@@ -414,7 +415,7 @@ int main(int argument_count, char **arguments)
 	if (argument_count == 1) {
 		(void)puts(
 			"official_site_replay_card_test: no fixture supplied; no official comparison executed");
-		return EXIT_SUCCESS;
+		return TEST_COMPARED_NOTHING;
 	}
 	const char *const supplied_method =
 		argument_count > 1 ? arguments[MODE_ARGUMENT] : "";

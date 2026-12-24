@@ -59,6 +59,7 @@
 #include "common/status.h"
 #include "engine/storage/storage_seam.h"
 #include "engine/formats/weights/weight_format_seam.h"
+#include "support/compared_nothing.h"
 #include "linear_card_fixture.h"
 #include "linear_reference.h"
 
@@ -697,8 +698,9 @@ int main(int argument_count, char **arguments)
     uint32_t failed_count = 0;
 
     if (argument_count == 1) {
-        (void)printf("linear_gate_card_test passed (nothing compared: it needs a gate file and a pack)\n");
-        return TEST_PASSED;
+	    (void)printf(
+		    "linear_gate_card_test: nothing compared: it needs a gate file and a pack\n");
+	    return TEST_COMPARED_NOTHING;
     }
     if (argument_count <= ARGUMENTS_BEFORE_THE_COPIES ||
 	argument_count - ARGUMENTS_BEFORE_THE_COPIES > STORAGE_MAXIMUM_COPIES) {

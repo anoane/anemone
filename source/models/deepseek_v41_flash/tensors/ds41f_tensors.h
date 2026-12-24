@@ -30,9 +30,6 @@
 	64u /* ours: 8 slabs, the rows of a chunk's queries launch */
 #define DS41F_CORE_SPAN_ROWS \
 	512u /* ours: --core_row_blocks: the most rows of a span, whose scratch lies in the pair arrays */
-#define DS41F_INDEX_SPAN_BYTES \
-	(32ull                 \
-	 << 20u) /* ours: index_span's scores a card at most (ds41f_tp_stage.h) */
 #define DS41F_HALF_VIEWS \
 	2u /* ours: a wide plan's views of the chunk's two halves */
 #define DS41F_PRODUCER_ARRIVALS_BYTES                            \

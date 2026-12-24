@@ -293,27 +293,23 @@ tp2_stage_channels(struct ds41f_tp2_stage_plan *stage)
 	stage->compact =
 		(struct linear_range){ ds41f_take(&next, compact_bytes),
 				       compact_bytes };
-	if (description->index_span) {
-		/* a span's scores and split annex (ds41f_index_scan.h), in whole slabs within DS41F_INDEX_SPAN_BYTES;
-		 * fewer
-         * than two slabs: none (the scans a slab at a time) */
-		const uint64_t row_bytes =
-			card_index_entries(stage->model, card) *
-				DS41F_INDEX_SCORE_BYTES +
-			DS41F_INDEX_SPLIT_ROW_BYTES;
-		const uint64_t fit = DS41F_INDEX_SPAN_BYTES / row_bytes /
-				     LINEAR_MAXIMUM_ROWS * LINEAR_MAXIMUM_ROWS;
-		const uint64_t rows = fit < DS41F_SPAN_ROWS ? fit :
-							      DS41F_SPAN_ROWS;
-		stage->index_rows =
-			rows > LINEAR_MAXIMUM_ROWS &&
-					row_bytes >
-						DS41F_INDEX_SPLIT_ROW_BYTES ?
-				(uint32_t)rows :
-				0u;
+	const uint64_t scratch =
+			       card->array_offset[DS41F_ARRAY_ATTENTION_SCORES],
+		       behind = card->array_offset[DS41F_ARRAY_GROUPS];
+	if (description->index_span && scratch != PROGRAM_NOWHERE &&
+	    behind != PROGRAM_NOWHERE) {
+		/* a span's scores and split annex (ds41f_index_scan.h) in the attention core's scratch, which a half's
+		 * core writes only behind the half's scans; candidate readers score a fixed extent at any context */
+		const uint64_t keys = card_index_entries(stage->model, card);
+		const uint64_t entries =
+			keys > DS41F_CONTEXT_WITHOUT_CANDIDATES ?
+				keys :
+				DS41F_CONTEXT_WITHOUT_CANDIDATES;
+		stage->index_rows = ds41f_index_span_rows(
+			behind - scratch, entries, DS41F_SPAN_ROWS);
 		stage->index_scores = (struct linear_range){
-			ds41f_take(&next, stage->index_rows * row_bytes),
-			stage->index_rows * row_bytes
+			scratch,
+			stage->index_rows * ds41f_index_score_row_bytes(entries)
 		};
 	}
 	if (description->exact_output_shards ||
@@ -1074,6 +1070,10 @@ tp2_stage_batch_results(struct ds41f_tp2_stage_plan *stage)
 				 (stage->description.draft_shards &&
 				  stage->description.batch_draft_rows);
 	const uint64_t sessions = stage->description.limits.session_capacity;
+	/* a draft area for each session of a step but the first */
+	const uint64_t drafting = sessions < STEP_BATCH_MAXIMUM_SESSIONS ?
+					  sessions :
+					  STEP_BATCH_MAXIMUM_SESSIONS;
 	if (rounds_here)
 		stage->batch_rounds = (struct linear_range){
 			ds41f_take(&next, sessions * STEP_ROUND_BYTES),
@@ -1094,7 +1094,7 @@ tp2_stage_batch_results(struct ds41f_tp2_stage_plan *stage)
 		const uint64_t drafts =
 			stage->description.batch_draft_rows ?
 				0u :
-				(sessions - 1u) *
+				(drafting - 1u) *
 					ds41f_batch_draft_offset(
 						DS41F_BATCH_DRAFT_PARTS,
 						positions);

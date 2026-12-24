@@ -180,6 +180,18 @@ table_image_program_prepare(const struct model_plan *plan,
 					   program_out);
 }
 
+MUST_CHECK static result_status table_beside_program_prepare(
+	const struct model_plan *plan, const struct backend_operations *backend,
+	struct device_card *const *cards,
+	const struct card_description_record *descriptions,
+	enum program_kind kind, uint32_t row_count, bool has_images,
+	struct execution_program **program_out)
+{
+	return ds41f_beside_program_prepare((const void *)plan, backend, cards,
+					    descriptions, kind, row_count,
+					    has_images, program_out);
+}
+
 static const struct model_program_operations ds41f_program_operations = {
 	.describe = ds41f_describe,
 	.state_byte_count = ds41f_state_byte_count,
@@ -202,6 +214,7 @@ static const struct model_program_operations ds41f_program_operations = {
 				      "mtp.2.confidence_head.proj.weight" },
 	.stats_draft_first_layer = DS41F_DRAFT_FIRST_LAYER,
 	.image_program_prepare = table_image_program_prepare,
+	.beside_program_prepare = table_beside_program_prepare,
 };
 
 /* The tensor table's tensor model is DeepSeek's TP model, its canonical plan the model's plan (through void *) */

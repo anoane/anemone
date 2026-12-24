@@ -10,12 +10,24 @@
 #include "step_runs.h"
 #define OK STATUS_OK
 
+/* The program captured in a bank's turn: the driver's order, the spare one last */
+static uint32_t program_of_turn(const struct step_driver *driver, uint32_t turn)
+{
+	const uint32_t spare = driver->spare_program != 0 ?
+				       driver->spare_program - 1u :
+				       driver->program_count;
+	return turn < spare			 ? turn :
+	       turn + 1u < driver->program_count ? turn + 1u :
+						   spare;
+}
+
 /* Explicit startup work only. The unpublished table never controls a step; card resources are never driver-owned.
  * A first BUSY stops attempts on that card, including later programs, with deterministic eager fallback. */
 result_status step_graphs_prepare(struct step_driver *driver)
 {
 	size_t segment_total = 0;
 	uint32_t full_cards = 0, captured_count = 0, reused_count = 0;
+	uint32_t others_full = 0; /* full_cards before the spare program */
 	if (driver != NULL && driver->failure != OK) {
 		return driver->failure;
 	}
@@ -54,12 +66,21 @@ result_status step_graphs_prepare(struct step_driver *driver)
 	}
 	const uint64_t began =
 		driver->flight_bank_count != 0 ? step_clock_ns() : 0;
-	uint32_t *program_graphs = graphs;
 	result_status status = OK, completion = OK;
 	for (uint32_t bank = 0; bank < banks && status == OK; bank++) {
 		uint32_t bank_captured = 0, bank_eager = 0;
-		for (uint32_t index = 0;
-		     index < driver->program_count && status == OK; index++) {
+		for (uint32_t turn = 0;
+		     turn < driver->program_count && status == OK; turn++) {
+			const uint32_t index = program_of_turn(driver, turn);
+			uint32_t *program_graphs = graphs + bank * bank_stride;
+			for (uint32_t before = 0; before < index; before++)
+				program_graphs +=
+					driver->programs[before]->segment_count;
+			if (index + 1u == driver->spare_program) {
+				others_full = full_cards;
+				if (full_cards != 0)
+					continue; /* left out */
+			}
 			const struct execution_program *const program =
 				driver->flight_bank_count != 0 ?
 					driver->flight_programs
@@ -94,7 +115,6 @@ result_status step_graphs_prepare(struct step_driver *driver)
 						next_hand_off++;
 					segment = last + 1u;
 				}
-				program_graphs += program->segment_count;
 				continue;
 			}
 			uint32_t hand_off = 0;
@@ -144,7 +164,6 @@ result_status step_graphs_prepare(struct step_driver *driver)
 					hand_off++;
 				}
 			}
-			program_graphs += program->segment_count;
 		}
 		if (driver->flight_bank_count != 0)
 			(void)fprintf(
@@ -160,8 +179,12 @@ result_status step_graphs_prepare(struct step_driver *driver)
 		completion = completion != OK ? completion : waited;
 	}
 	status = completion != OK ? completion : status;
-	if (status == OK)
-		driver->graph_full_cards = full_cards;
+	if (status == OK) {
+		driver->left_out_program =
+			full_cards != 0 ? driver->spare_program : 0;
+		driver->graph_full_cards =
+			driver->spare_program != 0 ? others_full : full_cards;
+	}
 	if (status == OK && captured_count != 0) {
 		driver->run_graphs = graphs;
 		driver->flight_graph_stride = bank_stride;
@@ -183,6 +206,28 @@ result_status step_graphs_prepare(struct step_driver *driver)
 		completion != OK || status == STATUS_DEVICE_ERROR ? status : OK;
 	COUNTER_ADD(step_graphs_prepared, status == OK ? captured_count : 0u);
 	return status;
+}
+
+void step_spare_rows(struct step_driver *driver, uint32_t rows)
+{
+	uint32_t spare = 0, larger = 0;
+	if (driver == NULL || driver->graphs_attempted ||
+	    driver->flight_bank_count != 0)
+		return;
+	for (uint32_t index = 0; index < driver->program_count; index++) {
+		const struct execution_program *const program =
+			driver->programs[index];
+		if (program->kind != PROGRAM_THIN)
+			continue;
+		spare = program->row_count == rows ? index + 1u : spare;
+		larger += program->row_count > rows ? 1u : 0u;
+	}
+	driver->spare_program = larger != 0 ? spare : 0;
+}
+
+bool step_spare_left_out(const struct step_driver *driver)
+{
+	return driver != NULL && driver->left_out_program != 0;
 }
 
 uint32_t step_graph_full_cards(const struct step_driver *driver)

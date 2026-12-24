@@ -46,15 +46,31 @@
 	1024u /* and its largest chunk, which holds more of their runs than that */
 #define SLICE_ROWS STEP_FULL_GRANULE_ROWS
 #define THIN_ROWS LINEAR_MAXIMUM_ROWS
+#define BESIDE_WORDS 1u /* a second form's launches: the record's word_count */
+#define FORMS_STEPS \
+	6u /* form_changes_run: the long prompt's chunks before the decoder comes */
+#define FORMS_LIMIT 5u /* and the decoder's tokens */
+#define FORMS_WAIT_MS \
+	100 /* beside a decode lane: without an event so long, the decoder waits for the prompt's next step */
+#define FORMS_CHANGES 2u /* the chunks' forms': as it begins, as it ends */
+#define FORMS_SIDES 3u /* form_sides_run's cases */
+#define ROUND_STEPS 2u /* form_void_run: the steps of a decoder's round */
+#define ROUND_DRAFTS 5u /* and its drafts */
+#define ROUND_END_ROW   \
+	(SHORT_PROMPT + \
+	 10u) /* first of its round's four, two a step: behind the prompt, a probe's two, a round's four */
 #define CHUNK_SIZES 3u
 #define PROGRAMS (1u + 2u * CHUNK_SIZES)
-#define SEGMENTS 3u
+#define SEGMENTS 4u /* a thin step's, with the draft's (draft_rounds) */
 #define STEP_OFFSET 0u
 #define MOST_ROWS 2048u /* of a chunk: image_windows_run's */
 #define SESSION_OFFSET 36864u
 #define IMAGES_OFFSET 45056u /* with takes_images: each session's record */
 #define IMAGE_RECORD_BYTES 16u
 #define RESULT_OFFSET 49152u
+#define ROUND_OFFSET     \
+	(RESULT_OFFSET + \
+	 256u) /* the draft's round, behind a thin step's rows */
 #define VIEWS_OFFSET 69632u
 #define STATE_OFFSET 126976u
 #define ROW_VALUES_OFFSET \
@@ -74,10 +90,10 @@
 #define LONG_LIMIT 8u
 #define WARM_TOKENS 8u
 #define EVENTS (SHORT_LIMIT + 1u)
-#define WAIT_NS 1000000000ull
-#define WAIT_MS 5000
+#define WAIT_NS 60000000000ull /* no case waits it out, nor WAIT_MS */
+#define WAIT_MS 60000
 #define WAKE_TURNS 1000u /* wakes_kept_run: its requests */
-#define WAKE_SECONDS 5 /* and the most for each */
+#define WAKE_SECONDS 60 /* and the most for each */
 #define SEAM_SLOT \
 	1u /* request_before_sleep_run: the request that the seam submits */
 #define SEAM_REQUESTS 2u
@@ -97,7 +113,9 @@
 #define FOLLOWER_POLLS \
 	5000u /* its wait for the step behind a prompt's end, DELAY_NS each */
 #define TEST_SHARE 50u
-#define SHARE_ROUNDS_LEAST 2u /* a chunk, as a mean over the prompt */
+#define SHARE_ROUNDS_LEAST \
+	20u /* a chunk, as a mean over the prompt: its 10 ms are 33 rounds' of three launches */
+#define SHARE_CLOCK_START 1000000000ull /* no time is 0 */
 #define PREFILL_MARGIN 127u
 #define AMID_LONG_SLOT \
 	2u /* the prompt's slot with decoders on both sides (amid_decoders) */
@@ -122,7 +140,7 @@
 #define IMAGE_PROMPT (IMAGE_MAX_IMAGES * IMAGE_STRIDE + 640u)
 #define IMAGE_SLOT 0u
 #define IMAGE_PROMPTS 2u /* that prompt and one of text */
-#define ENCODE_VALUE 3u /* its launch's, behind the segments' */
+#define ENCODE_VALUE 4u /* its launch's, behind the segments' */
 #define IMAGE_QUEUE TEST_HOST_MEMORY_BACKEND_QUEUE(BACKEND_QUEUE_IMAGES, 0u)
 #define IMAGE_LOOKS \
 	4u /* with images_queued: the looks at an image before its mark passes */
@@ -139,6 +157,11 @@
 	1u /* lead_prompts_run: the other's first token at most so many steps later */
 #define SHARED_FEWER_STEPS \
 	8u /* shared_chunks_run: the prompts' steps with shared chunks, at least so many fewer than with their own */
+#define TURNS_MOST_SLOTS \
+	STEP_BATCH_MOST_SLOTS /* batch_turns_run: its sessions at most */
+#define TURNS_TWO_STEPS \
+	(2u * STEP_BATCH_MAXIMUM_SESSIONS) /* decoders that fill two steps */
+#define CONCURRENT_PROMPTS 2u /* and its long prompts */
 #define SHARE_MODES 3u /* own chunks, shared ones, shared and mixed ones */
 #define MIXED_DECODERS \
 	3u /* mixed_chunks_run: no decoder, one in turns with the prompts, one in its lane */
@@ -171,7 +194,7 @@
 #define FORM_SALT \
 	0x9e3779b9u /* a row's value moved by its form's number times this (row_form) */
 
-enum operation { FRONT, TARGET, HEAD };
+enum operation { FRONT, TARGET, HEAD, DRAFT };
 enum follower { /* prompt_ends_run */
 		FOLLOWER_NONE,
 		FOLLOWER_KEPT,
@@ -192,6 +215,11 @@ struct fixture {
 	struct execution_program programs[PROGRAMS], lane_program;
 	struct program_card_record cards[PROGRAMS], lane_record;
 	struct kernel_launch launches[PROGRAMS][SEGMENTS];
+	/* second_forms: the chunks' second forms (step_beside_programs_attach), whose launches say so (BESIDE_WORDS) */
+	struct execution_program beside[PROGRAMS];
+	struct program_card_record beside_cards[PROGRAMS];
+	struct kernel_launch beside_launches[PROGRAMS][SEGMENTS];
+	const struct execution_program *beside_pointers[PROGRAMS];
 	struct segment_record segments[PROGRAMS][SEGMENTS];
 	struct step_view views[VIEWS];
 	const struct execution_program *pointers[PROGRAMS];
@@ -209,9 +237,13 @@ struct fixture {
 	atomic_bool
 		is_held; /* prompts_together_run: the card waits while the prompts are submitted */
 	atomic_bool is_awaiting; /* from then to the first row of theirs */
+	atomic_uint held_step; /* the step whose launch waits, counted from 1 */
+	uint32_t holding_slot,
+		holding_draw; /* is_held is set by this decoder's draw of this number (0: by none) */
 	atomic_bool holds_chunks,
 		is_begun; /* mixed_prompts_open: a chunk stays on the card; one is or was there */
 	atomic_uint steps_let; /* holds_chunks: steps that pass */
+	atomic_bool has_chunk_waited; /* and whether one behind them has waited */
 	atomic_bool holds_mixed,
 		is_mixed; /* mixed_chunks_run: its first mixed chunk stays on the card; is there */
 	uint32_t awaited_draws; /* the decoder's draws meanwhile */
@@ -221,6 +253,10 @@ struct fixture {
 	uint32_t first_draws
 		[CROWD]; /* each slot's first drawing row's step; 0: none yet */
 	uint32_t long_steps; /* the steps with rows of long_slot's prompt */
+	uint32_t form_chunks
+		[SWITCH_VALUES]; /* the chunks in the first form, in the second */
+	uint32_t form_changes; /* the chunks in another form than the one before */
+	bool last_beside; /* the form of the last one */
 	uint32_t steps_beside,
 		most_steps_beside; /* the steps in a row without, while it is read, and the most */
 	uint32_t most_rows; /* the most rows of a chunk */
@@ -232,6 +268,8 @@ struct fixture {
 	atomic_bool
 		awaits_stop; /* the first of them stays on the card until its session is stopped */
 	atomic_bool is_ending; /* and is there */
+	bool has_void; /* form_void_run: the next step is void, and stays until the prompt's first chunk is in flight */
+	uint64_t submitted; /* flights_reached's: the steps submitted by its last look */
 };
 static uint32_t prompt[LONG_PROMPT], image_prompt[IMAGE_PROMPT];
 static struct backend_operations
@@ -250,6 +288,10 @@ static bool
 	lone_head; /* a step of one row draws by another form of the head, as --tp_head_mma's THIN steps do */
 static uint32_t
 	decode_share; /* for the next open: prefill_decode_share, with chunks of CHUNK_DELAY_NS a launch */
+static bool second_forms =
+	true; /* for the next open: the chunks have second forms (chunk_yields) */
+static bool
+	engine_is_timed; /* and the engine has share_runs' clock (a build with checks) */
 static bool
 	keeps_windows; /* for the next open: programs with a checkpoint of each session's last rows */
 static bool
@@ -274,6 +316,10 @@ static uint32_t
 	session_count = SESSIONS,
 	chunk_rows =
 		CHUNK_ROWS; /* for the next open: its sessions and its largest chunk */
+static bool
+	draft_rounds; /* for the next open: thin steps draft, a lone session's round in up to ROUND_STEPS steps */
+static int32_t end_position =
+	-1; /* slot 0's row there draws the end token (form_void_run); -1: none */
 static const uint32_t *
 	prompt_lengths; /* for submit: each slot's prompt tokens; NULL: a long or a short prompt */
 
@@ -362,22 +408,136 @@ static bool ends_short_prompt(const struct step_block *block,
 	return false;
 }
 
-/* The card holds a step until another one is in flight behind it, by the count the engine publishes; false when none
- * comes. */
-static bool next_step_joins(struct fixture *fixture,
-			    const struct timespec *pause)
+/* Waits until so many steps are in flight and more than submitted ones were submitted in all, by the counts the engine
+ * publishes together (landed and in flight), and keeps that sum; false when they never are. */
+static bool flights_reached(struct fixture *fixture,
+			    const struct timespec *pause, uint32_t flights,
+			    uint64_t submitted)
 {
 	struct engine_stats stats = { 0 };
-	bool joins = false,
+	bool reached = false,
 	     waits = engine_stats_tables(&stats, session_count) == STATUS_OK;
 	for (uint32_t poll = 0; poll < FOLLOWER_POLLS && waits; poll++) {
 		waits = engine_stats_counters(fixture->engine, &stats) ==
 			STATUS_OK;
-		joins = waits && stats.flights == PIPELINE_DEPTH;
-		waits = waits && !joins && nanosleep(pause, NULL) == 0;
+		fixture->submitted = stats.steps_landed + stats.flights;
+		reached = waits && stats.flights == flights &&
+			  fixture->submitted > submitted;
+		waits = waits && !reached && nanosleep(pause, NULL) == 0;
 	}
 	engine_stats_tables_free(&stats);
-	return joins;
+	return reached;
+}
+
+/* The draft's launch behind a thin step: the round of its DRAFTS row, whose next proposals are tokens 0. Once the row
+ * of end_position has drawn, the step stays on the card until awaits_stop goes; the next one is in flight by then. */
+static bool round_written(struct fixture *fixture,
+			  const struct step_block *block, unsigned char *arena,
+			  const struct timespec *pause)
+{
+	struct step_round round = { .sequence = block->sequence,
+				    .proposal_count = ROUND_DRAFTS };
+	bool goes_on = false;
+	for (uint32_t row = 0; row < block->row_count; row++) {
+		struct step_row_record own;
+		struct step_row_result drawn;
+		memcpy(&own,
+		       arena + STEP_OFFSET + STEP_BLOCK_BYTES_VALUE +
+			       (size_t)(row * STEP_ROW_BYTES_VALUE),
+		       sizeof(own));
+		memcpy(&drawn,
+		       arena + RESULT_OFFSET + STEP_RESULT_BYTES +
+			       row * sizeof(drawn),
+		       sizeof(drawn));
+		goes_on = (own.flags & STEP_ROW_DRAFTS) != 0 ||
+			  (goes_on && (own.flags & STEP_ROW_PROPOSED) != 0 &&
+			   own.token_id == round.anchor_token);
+		if (!goes_on)
+			continue;
+		round.session_slot = own.session_slot;
+		round.emitted_count++;
+		round.anchor_position = own.position + 1;
+		round.anchor_token = drawn.token_id;
+	}
+	memcpy(arena + ROUND_OFFSET, &round, sizeof(round));
+	if (round.anchor_token == (int32_t)END_TOKEN) {
+		REQUIRE(flights_reached(fixture, pause, ROUND_STEPS, 0));
+		fixture->has_void = true;
+		atomic_store(&fixture->is_ending, true);
+		while (atomic_load(&fixture->awaits_stop))
+			REQUIRE(nanosleep(pause, NULL) == 0);
+	}
+	return round.emitted_count != 0;
+}
+
+#if CHECKING_HOOKS_ENABLED
+/* share_runs' clock and card: a launch begins once the card is free and takes its time there, a download ends with the
+ * launches before it, and only a wait moves the clock, to the end of what it waits for. One thread writes them: the
+ * engine's at depth 1, at more the pipeline's worker of the card. */
+static _Atomic uint64_t share_clock_ns;
+static uint64_t share_card_ns; /* until when the card has work */
+static uint64_t share_ends_ns[BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT];
+
+static uint64_t share_clock(void)
+{
+	return atomic_load(&share_clock_ns);
+}
+
+MUST_CHECK static result_status
+share_download_begin(struct device_card *card, uint64_t arena_byte_offset,
+		     void *page_locked_destination, uint64_t byte_count,
+		     uint64_t *ticket_out)
+{
+	const result_status status = test_host_memory_backend.download_begin(
+		card, arena_byte_offset, page_locked_destination, byte_count,
+		ticket_out);
+	if (status == STATUS_OK)
+		share_ends_ns[*ticket_out % BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT] =
+			share_card_ns;
+	return status;
+}
+
+static void share_clock_moved(uint64_t end)
+{
+	if (end > share_clock())
+		atomic_store(&share_clock_ns, end);
+}
+
+MUST_CHECK static result_status share_upload_wait(struct device_card *card,
+						  uint64_t ticket,
+						  uint64_t wait_limit)
+{
+	const result_status status =
+		test_host_memory_backend.upload_wait(card, ticket, wait_limit);
+	if (status == STATUS_OK)
+		share_clock_moved(
+			share_ends_ns[ticket %
+				      BACKEND_MAXIMUM_UPLOADS_IN_FLIGHT]);
+	return status;
+}
+
+MUST_CHECK static result_status share_launch_wait(struct device_card *card,
+						  uint64_t wait_limit)
+{
+	share_clock_moved(share_card_ns);
+	return test_host_memory_backend.launch_wait(card, wait_limit);
+}
+#endif
+
+/* A launch takes its time: with decode_share on share_runs' card, where the build lets a test give the engine a clock,
+ * else a sleep. */
+static bool launch_passed(long delay_ns)
+{
+#if CHECKING_HOOKS_ENABLED
+	if (decode_share != 0) {
+		const uint64_t now = share_clock();
+		share_card_ns = (share_card_ns > now ? share_card_ns : now) +
+				(uint64_t)delay_ns;
+		return true;
+	}
+#endif
+	const struct timespec delay = { 0, delay_ns };
+	return nanosleep(&delay, NULL) == 0;
 }
 
 static bool model_run(const struct kernel_launch *launch, uint32_t card,
@@ -410,25 +570,34 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 	    block.row_count == 0 || block.row_count > chunk_rows)
 		return false;
 	while (atomic_load(&fixture->is_held)) {
+		atomic_store(&fixture->held_step,
+			     fixture->front_steps +
+				     (record.value == FRONT ? 1u : 0u));
 		fixture->is_awaiting = true;
 		if (nanosleep(&held, NULL) != 0)
 			return false;
 	}
-	const struct timespec delay = {
-		0, decode_share != 0 && launch->grid[0] > THIN_ROWS ?
-			   CHUNK_DELAY_NS :
-		   fixture->is_awaiting && card == LANE_CARD ?
-			   AWAITED_DELAY_NS :
-			   DELAY_NS
-	};
-	if (nanosleep(&delay, NULL) != 0)
+	if (!launch_passed(decode_share != 0 && launch->grid[0] > THIN_ROWS ?
+				   CHUNK_DELAY_NS :
+			   fixture->is_awaiting && card == LANE_CARD ?
+				   AWAITED_DELAY_NS :
+				   DELAY_NS))
 		return false;
+	if (fixture->has_void && record.value == FRONT) {
+		fixture->has_void = false;
+		REQUIRE(flights_reached(fixture, &held, ROUND_STEPS,
+					fixture->submitted));
+	}
 	if (record.value == TARGET)
 		return true;
+	if (record.value == DRAFT)
+		return round_written(fixture, &block, arena, &held);
 	if (keeps_windows && record.value == HEAD && card == 0 &&
 	    ends_short_prompt(&block, arena)) {
-		fixture->ends_followed += next_step_joins(fixture, &held) ? 1u :
-									    0u;
+		fixture->ends_followed +=
+			flights_reached(fixture, &held, PIPELINE_DEPTH, 0) ?
+				1u :
+				0u;
 		atomic_store(&fixture->is_ending, true);
 		while (atomic_load(&fixture->awaits_stop))
 			if (nanosleep(&held, NULL) != 0)
@@ -449,6 +618,15 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 			block.row_count);
 		if (prompts == 0 || mixed == UINT32_MAX)
 			return false;
+		const bool is_beside = record.word_count == BESIDE_WORDS;
+		fixture->form_changes +=
+			(fixture->form_chunks[0] != 0 ||
+			 fixture->form_chunks[1] != 0) &&
+					is_beside != fixture->last_beside ?
+				1u :
+				0u;
+		fixture->form_chunks[is_beside ? 1u : 0u]++;
+		fixture->last_beside = is_beside;
 		fixture->mixed_steps += mixed != 0 ? 1u : 0u;
 		if (mixed != 0)
 			atomic_store(&fixture->is_mixed, true);
@@ -456,9 +634,11 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 		while ((atomic_load(&fixture->holds_chunks) &&
 			fixture->front_steps >
 				atomic_load(&fixture->steps_let)) ||
-		       (mixed != 0 && atomic_load(&fixture->holds_mixed)))
+		       (mixed != 0 && atomic_load(&fixture->holds_mixed))) {
+			atomic_store(&fixture->has_chunk_waited, true);
 			if (nanosleep(&held, NULL) != 0)
 				return false;
+		}
 		fixture->shared_steps += prompts > 1u ? 1u : 0u;
 		fixture->most_prompts = prompts > fixture->most_prompts ?
 						prompts :
@@ -542,6 +722,13 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 				if (launch->grid[0] != THIN_ROWS)
 					return false;
 				fixture->short_draws[own.session_slot]++;
+				if (fixture->holding_draw != 0 &&
+				    own.session_slot == fixture->holding_slot &&
+				    fixture->short_draws[own.session_slot] ==
+					    fixture->holding_draw) {
+					fixture->holding_draw = 0;
+					atomic_store(&fixture->is_held, true);
+				}
 				draws_short = true;
 				fixture->waiting_chunks[own.session_slot] = 0;
 				if (fixture->long_started &&
@@ -565,9 +752,12 @@ static bool model_run(const struct kernel_launch *launch, uint32_t card,
 				  (lone_head && block.row_count == 1u ? 1u :
 									0u)) &
 				 LOGIT_MASK);
+			const bool ends = own.session_slot == 0 &&
+					  own.position == end_position;
 			struct step_row_result result = {
-				draws ? (int32_t)(value % END_TOKEN) :
-					STEP_NO_TOKEN,
+				!draws ? STEP_NO_TOKEN :
+				ends   ? (int32_t)END_TOKEN :
+					 (int32_t)(value % END_TOKEN),
 				0.0f
 			};
 			if (draws)
@@ -641,7 +831,7 @@ encoder_describe(const struct model_plan *plan)
 		.patch_bytes_most = IMAGE_RECORD_BYTES,
 		.quantum = 1u,
 		.context_token_limit = CONTEXT,
-		.session_capacity = SESSIONS,
+		.session_capacity = session_count,
 		.embedding_rows = IMAGE_ROWS,
 		.resident_most = IMAGE_RESIDENT
 	};
@@ -753,6 +943,20 @@ static void open_lane(struct fixture *fixture, uint32_t depth)
 		STATUS_INVALID_ARGUMENT);
 }
 
+/* form_void_run's: a draft of any confidence is right half the time, so that a round takes two rows a step. */
+static void round_policy_made(struct draft_policy_record *policy)
+{
+	draft_policy_default(policy);
+	policy->depth_policy = DRAFT_DEPTH_RATE;
+	for (uint32_t mode = 0; mode < DRAFT_SAMPLING_MODES; mode++)
+		for (uint32_t position = 0;
+		     position < DRAFT_CALIBRATION_POSITIONS; position++)
+			for (uint32_t bin = 0; bin < DRAFT_CONFIDENCE_BINS;
+			     bin++)
+				policy->acceptance[mode][position][bin] =
+					DRAFT_PROBABILITY_SCALE >> 1u;
+}
+
 static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			 uint32_t first, uint32_t cap, uint32_t depth,
 			 uint32_t rounds, uint32_t waiters, bool prompt_chunks)
@@ -779,12 +983,14 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		fixture->views[view] =
 			(struct step_view){ VIEWS_OFFSET + view * VIEW_BYTES,
 					    view * THIN_ROWS, THIN_ROWS };
-	const struct program_limits limits = { .context_token_limit = CONTEXT,
-					       .row_capacity = chunk_rows,
-					       .session_capacity =
-						       session_count,
-					       .state_width = STATE_WIDTH_16,
-					       .cmp_order = sums_order };
+	const struct program_limits limits = {
+		.context_token_limit = CONTEXT,
+		.row_capacity = chunk_rows,
+		.session_capacity = session_count,
+		.state_width = STATE_WIDTH_16,
+		.cmp_order = sums_order,
+		.draft_positions = draft_rounds ? ROUND_DRAFTS : 0
+	};
 	const uint32_t sizes[CHUNK_SIZES] = {
 		chunk_rows, chunk_rows < SLICE_ROWS ? chunk_rows : SLICE_ROWS,
 		STEP_WIDE_LEAST_ROWS
@@ -812,7 +1018,9 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		const uint32_t rows = index == 0 ?
 					      THIN_ROWS :
 					      sizes[(index - 1u) % CHUNK_SIZES];
-		const uint32_t segments = index == 0	       ? SEGMENTS :
+		const uint32_t segments = index == 0 && draft_rounds ?
+						  SEGMENTS :
+					  index == 0	       ? DRAFT :
 					  kind == PROGRAM_WIDE ? 1u :
 								 HEAD;
 		for (uint32_t segment = 0; segment < segments; segment++) {
@@ -824,7 +1032,7 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 				(struct segment_record){
 					.first_launch = segment,
 					.launch_count = 1,
-					.layer = segment == HEAD ?
+					.layer = segment >= HEAD ?
 							 SEGMENT_NO_LAYER :
 							 segment
 				};
@@ -839,7 +1047,9 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			.streams_offset = PROGRAM_NOWHERE,
 			.carried_pre_offset = PROGRAM_NOWHERE,
 			.engram_rows_offset = PROGRAM_NOWHERE,
-			.round_offset = PROGRAM_NOWHERE,
+			.round_offset = index == 0 && draft_rounds ?
+						ROUND_OFFSET :
+						PROGRAM_NOWHERE,
 			.launch_count = segments,
 			.views = index == 0 ? NULL : fixture->views,
 			.view_count = index == 0 ? 0u : rows / THIN_ROWS
@@ -854,13 +1064,28 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			.kind = kind,
 			.front_segment_count = 1,
 			.cone_rows = 1,
-			.draft_segment_first = segments,
+			.draft_segment_first = index == 0 ? DRAFT : segments,
 			.session_ranges = keeps_windows ? &states : NULL,
 			.session_range_count = keeps_windows ? 1u : 0u,
 			.checkpoints = keeps_windows ? &windows : NULL,
 			.checkpoint_count = keeps_windows ? 1u : 0u
 		};
 		fixture->pointers[index] = &fixture->programs[index];
+		for (uint32_t segment = 0; segment < segments; segment++) {
+			const struct fill_record record = {
+				.word_count = BESIDE_WORDS, .value = segment
+			};
+			prepare_launch_fill(
+				&fixture->beside_launches[index][segment],
+				kernel, rows, 1, 1, 0, &record, sizeof(record));
+		}
+		fixture->beside_cards[index] = fixture->cards[index];
+		fixture->beside_cards[index].launches =
+			fixture->beside_launches[index];
+		fixture->beside[index] = fixture->programs[index];
+		fixture->beside[index].cards = &fixture->beside_cards[index];
+		fixture->beside_pointers[index] =
+			index == 0 ? NULL : &fixture->beside[index];
 	}
 	REQUIRE(step_driver_create(&test_backend, &fixture->card,
 				   fixture->pointers, PROGRAMS, NULL,
@@ -885,11 +1110,18 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 			test_host_memory_backend_set_polls_before_a_mark_passes(
 				IMAGE_QUEUE, image_looks);
 	}
+	if (second_forms)
+		REQUIRE(step_beside_programs_attach(
+				fixture->driver, fixture->beside_pointers,
+				takes_images ? fixture->beside_pointers : NULL,
+				PROGRAMS) == STATUS_OK);
 	if (depth > 1u)
 		REQUIRE(step_pipeline_start(fixture->driver, depth) ==
 			STATUS_OK);
 	if (lane_beside != 0 && depth > 1u) /* a lane needs a pipeline */
 		open_lane(fixture, depth);
+	struct draft_policy_record round_policy; /* the engine copies it */
+	round_policy_made(&round_policy);
 	fixture->description = (struct engine_description_record){
 		.session_slot_count = session_count,
 		.context_token_limit = CONTEXT,
@@ -910,7 +1142,10 @@ static void open_fixture(struct fixture *fixture, bool batch, uint32_t order,
 		.prefill_lead_chunks = lead_chunks,
 		.prefill_shared_chunks = shared_chunks ? 1u : 0u,
 		.prefill_mixed_chunks = mixed_chunks ? 1u : 0u,
-		.prefill_cone_skip = mixed_chunks ? 1u : 0u
+		.prefill_cone_skip = mixed_chunks ? 1u : 0u,
+		.speculative_depth = draft_rounds ? ROUND_DRAFTS : 0u,
+		.draft_policy = draft_rounds ? &round_policy : NULL,
+		.draft_round_steps = draft_rounds ? ROUND_STEPS : 0u
 	};
 	REQUIRE(engine_create(fixture->driver, &fixture->description,
 			      &test_engine_model_numbers, THIN_ROWS,
@@ -955,9 +1190,35 @@ static void submit(struct fixture *fixture, uint32_t slot)
 		    reads_long ? LONG_LIMIT : SHORT_LIMIT);
 }
 
+/* With a pipeline the launch of a step holds the card's thread, and the engine's may still take off a step beside it.
+ * Waits until the held step is the oldest in flight and as many fly as can, one an owner: the engine's thread, which
+ * counts them and looks for commands under one hold of its lock, then finds what is submitted at its next landing. */
+static void pipeline_held(struct fixture *fixture, uint32_t owners)
+{
+	const struct timespec pause = { 0, DELAY_NS };
+	const uint32_t flights = owners < PIPELINE_DEPTH ? owners :
+							   PIPELINE_DEPTH;
+	struct engine_stats stats = { 0 };
+	atomic_store(&fixture->is_held, true);
+	while (!atomic_load(&fixture->is_awaiting))
+		REQUIRE(nanosleep(&pause, NULL) == 0);
+	REQUIRE(engine_stats_tables(&stats, session_count) == STATUS_OK);
+	bool is_full = false;
+	for (uint32_t poll = 0; poll < FOLLOWER_POLLS && !is_full; poll++) {
+		REQUIRE(nanosleep(&pause, NULL) == 0 &&
+			engine_stats_counters(fixture->engine, &stats) ==
+				STATUS_OK);
+		is_full = stats.flights == flights &&
+			  stats.steps_landed + 1u ==
+				  atomic_load(&fixture->held_step);
+	}
+	engine_stats_tables_free(&stats);
+	REQUIRE(is_full);
+}
+
 /* Submits the prompts at slots while the engine's thread is held in the launch of a step (a decoder's, or that of a
- * prompt submitted with is_held set): it finds all of them at its next look, however long this thread pauses between
- * two. */
+ * prompt submitted with is_held set; with a pipeline behind pipeline_held): it finds all of them at its next look,
+ * however long this thread pauses between two. */
 static void submit_together(struct fixture *fixture, const uint32_t *slots,
 			    uint32_t count)
 {
@@ -970,14 +1231,19 @@ static void submit_together(struct fixture *fixture, const uint32_t *slots,
 	atomic_store(&fixture->is_held, false);
 }
 
-static bool take(struct fixture *fixture, struct trace traces[SESSIONS])
+/* Whether an event came within wait_ms; it goes to its trace, *is_final_out says whether it is a final one. */
+static bool taken_within(struct fixture *fixture, struct trace traces[SESSIONS],
+			 int wait_ms, bool *is_final_out)
 {
 	int descriptor = -1;
 	REQUIRE(engine_event_descriptor(fixture->engine, &descriptor) ==
 		STATUS_OK);
 	for (;;) {
 		struct pollfd poll_event = { descriptor, POLLIN, 0 };
-		REQUIRE(poll(&poll_event, 1, WAIT_MS) == 1);
+		const int ready = poll(&poll_event, 1, wait_ms);
+		REQUIRE(ready >= 0);
+		if (ready == 0)
+			return false;
 		struct generation_event event;
 		bool available = false;
 		REQUIRE(engine_next_event(fixture->engine, &event,
@@ -990,8 +1256,16 @@ static bool take(struct fixture *fixture, struct trace traces[SESSIONS])
 		struct trace *const trace = &traces[event.request_tag - 1u];
 		REQUIRE(trace->count < EVENTS);
 		trace->events[trace->count++] = event;
-		return event.event_kind != GENERATION_EVENT_TOKEN;
+		*is_final_out = event.event_kind != GENERATION_EVENT_TOKEN;
+		return true;
 	}
+}
+
+static bool take(struct fixture *fixture, struct trace traces[SESSIONS])
+{
+	bool is_final = false;
+	REQUIRE(taken_within(fixture, traces, WAIT_MS, &is_final));
+	return is_final;
 }
 
 static bool same_events(const struct trace *own, const struct trace *other)
@@ -1026,12 +1300,19 @@ static bool mixed_run(const struct trace solo[SESSIONS], bool batch,
 	struct trace traces[SESSIONS] = { 0 };
 	open_fixture(&fixture, batch, order, first, cap, depth, rounds, waiters,
 		     prompt_chunks);
+	/* on share_runs' clock the decoder may be far ahead of this thread: the card holds it until every prompt is in,
+	 * so that it has the same tokens left to draw beside them in every run */
+	fixture.holding_draw = engine_is_timed ? WARM_TOKENS : 0u;
 	submit(&fixture, 0);
-	while (traces[0].count < WARM_TOKENS)
+	const struct timespec pause = { 0, DELAY_NS };
+	while (engine_is_timed && !atomic_load(&fixture.is_awaiting))
+		REQUIRE(nanosleep(&pause, NULL) == 0);
+	while (!engine_is_timed && traces[0].count < WARM_TOKENS)
 		REQUIRE(!take(&fixture, traces));
 	for (uint32_t slot = 1; slot < short_owners; slot++)
 		submit(&fixture, slot);
 	submit(&fixture, LONG_SLOT);
+	atomic_store(&fixture.is_held, false);
 	uint32_t finals = 0;
 	while (finals < short_owners + 1u)
 		finals += take(&fixture, traces) ? 1u : 0u;
@@ -1057,7 +1338,7 @@ static bool mixed_run(const struct trace solo[SESSIONS], bool batch,
 			 (waiters != 0 &&
 			  fixture.largest_chunk == CHUNK_ROWS)) &&
 			fixture.most_chunks == 1u);
-		if (decode_share != 0)
+		if (engine_is_timed && depth == 1u)
 			REQUIRE(fixture.during_prefill[0] >=
 				SHARE_ROUNDS_LEAST * LONG_PROMPT / SLICE_ROWS);
 		if (short_owners == 1u)
@@ -1081,12 +1362,150 @@ static bool mixed_run(const struct trace solo[SESSIONS], bool batch,
 	return same;
 }
 
+/* step_beside_programs_attach: a decoder that begins and ends within one prompt, and the same two without second
+ * forms. The prompt's chunks take the first form, the second while the decoder runs (one beside one: at a tie the chunk
+ * yields), the first again; both prompts have the bits of the first form alone. The decoder comes while a chunk waits
+ * for it. A decode lane, whose steps another thread runs, takes one step beside each of the prompt's, so the chunks
+ * pass one at a time until the decoder has ended, whatever the machine runs beside this test. */
+static void form_changes_run(uint32_t depth, bool has_lane)
+{
+	static struct trace plain[SESSIONS], traces[SESSIONS];
+	const struct timespec pause = { 0, DELAY_NS };
+	for (uint32_t run = 0; run < SWITCH_VALUES; run++) {
+		struct fixture fixture;
+		second_forms = run != 0;
+		lane_beside = has_lane ? 1u : 0u;
+		memset(traces, 0, sizeof(traces));
+		open_fixture(&fixture, false, 0, 0, SLICE_ROWS, depth, 1u, 0,
+			     true);
+		lane_beside = 0;
+		atomic_store(&fixture.steps_let, FORMS_STEPS);
+		atomic_store(&fixture.holds_chunks, true);
+		submit(&fixture, LONG_SLOT);
+		while (!atomic_load(&fixture.has_chunk_waited))
+			REQUIRE(nanosleep(&pause, NULL) == 0);
+		submit_rows(&fixture, 0, prompt, 0, SHORT_PROMPT, FORMS_LIMIT);
+		for (uint32_t passed = FORMS_STEPS;
+		     has_lane &&
+		     last_kind(&traces[0]) == GENERATION_EVENT_TOKEN;) {
+			bool is_final = false;
+			if (!taken_within(&fixture, traces, FORMS_WAIT_MS,
+					  &is_final))
+				atomic_store(&fixture.steps_let, ++passed);
+		}
+		atomic_store(&fixture.holds_chunks, false);
+		for (uint32_t finals = has_lane ? 1u : 0u;
+		     finals < ENDING_PROMPTS;)
+			finals += take(&fixture, traces) ? 1u : 0u;
+		close_fixture(&fixture);
+		if (run == 0)
+			memcpy(plain, traces, sizeof(plain));
+		printf("forms depth=%u lane=%u: %u chunks in the first, %u in the second, %u changes\n",
+		       depth, has_lane ? 1u : 0u, fixture.form_chunks[0],
+		       fixture.form_chunks[1], fixture.form_changes);
+		REQUIRE(same_events(&plain[0], &traces[0]) &&
+			same_events(&plain[LONG_SLOT], &traces[LONG_SLOT]));
+		REQUIRE(second_forms ?
+				fixture.form_chunks[0] > FORMS_STEPS &&
+					fixture.form_chunks[1] != 0 &&
+					fixture.form_changes == FORMS_CHANGES &&
+					!fixture.last_beside :
+				fixture.form_chunks[1] == 0);
+	}
+	second_forms = true;
+}
+
+/* chunk_yields: three decoders beside one prompt and two beside two, whose chunks all take the second form; then one
+ * decoder beside two prompts, whose chunks take the first form until the shorter is read, and the second from there on,
+ * the sides being equal. The chunks take rows of both prompts, so that the shorter's end waits for no chunk of the
+ * other. Each session has the bits of the same run without second forms. */
+static void form_sides_run(uint32_t depth)
+{
+	static const uint32_t slots[] = { LONG_SLOT, LONG_SLOT - 1u };
+	static const uint32_t lengths[SESSIONS] = {
+		[LONG_SLOT - 1u] = LONG_PROMPT / 2u, [LONG_SLOT] = LONG_PROMPT
+	};
+	static const uint32_t sides[FORMS_SIDES][SWITCH_VALUES] = {
+		{ 3u, 1u }, { 2u, 2u }, { 1u, 2u }
+	}; /* decoders, prompts */
+	static struct trace plain[SESSIONS], traces[SESSIONS];
+	one_form = shared_chunks = mixed_chunks = true;
+	for (uint32_t run = 0; run < FORMS_SIDES * SWITCH_VALUES; run++) {
+		const uint32_t decoders = sides[run / SWITCH_VALUES][0],
+			       prompts = sides[run / SWITCH_VALUES][1];
+		struct fixture fixture;
+		second_forms = run % SWITCH_VALUES != 0;
+		memset(traces, 0, sizeof(traces));
+		open_fixture(&fixture, false, 0, 0, 0, depth, 1u, 0, true);
+		for (uint32_t slot = 0; slot < decoders; slot++)
+			submit(&fixture, slot);
+		for (uint32_t slot = 0; slot < decoders; slot++)
+			while (traces[slot].count == 0)
+				REQUIRE(!take(&fixture, traces));
+		if (depth > 1u)
+			pipeline_held(&fixture, decoders);
+		prompt_lengths = lengths;
+		submit_together(&fixture, slots, prompts);
+		prompt_lengths = NULL;
+		for (uint32_t finals = 0; finals < decoders + prompts;)
+			finals += take(&fixture, traces) ? 1u : 0u;
+		close_fixture(&fixture);
+		printf("sides depth=%u, %u decoders, %u prompts: %u chunks in the first form,"
+		       " %u in the second, %u changes\n",
+		       depth, decoders, prompts, fixture.form_chunks[0],
+		       fixture.form_chunks[1], fixture.form_changes);
+		if (!second_forms) {
+			memcpy(plain, traces, sizeof(plain));
+			REQUIRE(fixture.form_chunks[1] == 0);
+			continue;
+		}
+		for (uint32_t slot = 0; slot < SESSIONS; slot++)
+			REQUIRE(same_events(&plain[slot], &traces[slot]));
+		REQUIRE(fixture.last_beside && fixture.form_chunks[1] != 0 &&
+			(fixture.form_chunks[0] != 0) == (prompts > decoders) &&
+			fixture.form_changes == (prompts > decoders ? 1u : 0u));
+	}
+	one_form = shared_chunks = mixed_chunks = false;
+	second_forms = true;
+}
+
+/* chunk_yields: a decoder whose end token has landed decodes no more, though a void step of its last round is still in
+ * flight (final_kind): the chunks of a prompt that came meanwhile take the first form. */
+static void form_void_run(void)
+{
+	static struct trace traces[SESSIONS];
+	const struct timespec pause = { 0, DELAY_NS };
+	struct fixture fixture;
+	memset(traces, 0, sizeof(traces));
+	draft_rounds = true;
+	end_position = (int32_t)ROUND_END_ROW;
+	open_fixture(&fixture, false, 0, 0, SLICE_ROWS, PIPELINE_DEPTH, 1u, 0,
+		     true);
+	atomic_store(&fixture.awaits_stop, true);
+	submit(&fixture, 0);
+	while (!atomic_load(&fixture.is_ending))
+		REQUIRE(nanosleep(&pause, NULL) == 0);
+	submit(&fixture, LONG_SLOT);
+	atomic_store(&fixture.awaits_stop, false);
+	for (uint32_t finals = 0; finals < ENDING_PROMPTS;)
+		finals += take(&fixture, traces) ? 1u : 0u;
+	close_fixture(&fixture);
+	draft_rounds = false;
+	end_position = -1;
+	printf("a void step: %u chunks in the first form, %u in the second\n",
+	       fixture.form_chunks[0], fixture.form_chunks[1]);
+	REQUIRE(last_kind(&traces[0]) ==
+			GENERATION_EVENT_FINISHED_AT_END_TOKEN &&
+		fixture.form_chunks[0] != 0 && fixture.form_chunks[1] == 0);
+}
+
 /* prefill_prompt_chunks: only the decoders and the prompt are ready. Landing a prompt flight must not consume an
  * emitting decoder's next turn, and a decoders' step that passes over the chunk-ready prompt leaves it the next turn,
  * wherever its slot lies among theirs: each decoder draws once between two chunks. One decoder in both slot orders
  * (the warm arrival shifted by one token exercises both round-robin phases), and decoders on both sides of the
- * prompt's slot, which a walk from any decoder wraps over. */
-static void guarded_decoder_run(bool batch, uint32_t long_slot,
+ * prompt's slot, which a walk from any decoder wraps over. The same with a prefill_order (its prompt head's turn)
+ * without prefill_first and prefill_decode_rows. */
+static void guarded_decoder_run(bool batch, uint32_t order, uint32_t long_slot,
 				const uint32_t *decoders,
 				uint32_t decoder_count, uint32_t warm_tokens)
 {
@@ -1102,7 +1521,8 @@ static void guarded_decoder_run(bool batch, uint32_t long_slot,
 		close_fixture(&fixture);
 	}
 	struct trace traces[SESSIONS] = { 0 };
-	open_fixture(&fixture, batch, 0, 0, 0, 1, 1, 0, true);
+	open_fixture(&fixture, batch, order, 0, 0, 1, 1, 0,
+		     prompt_chunks_needed(order, 0));
 	fixture.long_slot = long_slot;
 	for (uint32_t owner = 0; owner < decoder_count; owner++) {
 		submit(&fixture, decoders[owner]);
@@ -1130,10 +1550,10 @@ static void guarded_decoder_run(bool batch, uint32_t long_slot,
 		fixture.fewest_chunk_rounds >= 1u);
 	for (uint32_t owner = 0; owner < decoder_count; owner++) {
 		const uint32_t slot = decoders[owner];
-		printf("guarded %s first0/order0/cap0 depth1 decoder%u of %u prompt%u"
+		printf("guarded %s first0/order%u/cap0 depth1 decoder%u of %u prompt%u"
 		       " warm%u during=%u chunk_gap=%u min_rounds=%u\n",
-		       batch ? "BATCH" : "THIN", slot, decoder_count, long_slot,
-		       warm_tokens, fixture.during_prefill[slot],
+		       batch ? "BATCH" : "THIN", order, slot, decoder_count,
+		       long_slot, warm_tokens, fixture.during_prefill[slot],
 		       fixture.most_waiting_chunks[slot],
 		       fixture.fewest_chunk_rounds);
 		REQUIRE(fixture.during_prefill[slot] != 0);
@@ -1221,6 +1641,7 @@ static void lead_prompts_run(void)
 		fixture.second_slot = SECOND_LONG_SLOT;
 		atomic_store(&fixture.is_held, true);
 		submit_rows(&fixture, FILL_SLOT, prompt, 0, SHORT_PROMPT, 1u);
+		pipeline_held(&fixture, 1u);
 		submit_together(&fixture, slots, SWITCH_VALUES);
 		uint32_t finals = 0;
 		while (finals < SWITCH_VALUES + 1u)
@@ -1422,6 +1843,7 @@ static void mixed_chunks_run(void)
 		       fixture.long_steps, long_alone,
 		       fixture.most_steps_beside, fixture.mixed_steps);
 		/* two thin steps hold the shortest: it takes no chunk */
+		REQUIRE(decoder == 0 || fixture.form_chunks[1] != 0);
 		REQUIRE((fixture.mixed_steps != 0) ==
 			(mixes != 0 &&
 			 (own == MIXED_ALL || lengths[own] > MIXED_THIN_ROWS)));
@@ -1597,6 +2019,7 @@ static void mixed_first_run(void)
 			atomic_store(&fixture.is_held, true);
 			submit_rows(&fixture, FILL_SLOT, prompt, 0,
 				    SHORT_PROMPT, 1u);
+			pipeline_held(&fixture, 1u);
 			submit_together(&fixture, slots, MIXED_FIRST_PROMPTS);
 		}
 		for (uint32_t finals = 0;
@@ -1706,7 +2129,8 @@ static void shared_crowd_run(void)
 	static uint32_t lengths[CROWD];
 	for (uint32_t slot = 0; slot < CROWD;
 	     slot++) /* a run of one granule, or of two */
-		lengths[slot] = (1u + (slot & 1u)) * TEST_STEP_KEPT_GRANULE + 1u;
+		lengths[slot] =
+			(1u + (slot & 1u)) * TEST_STEP_KEPT_GRANULE + 1u;
 	lengths[CROWD - 1u] = LONG_PROMPT;
 	memset(traces, 0, sizeof(traces));
 	one_form = true;
@@ -1850,20 +2274,43 @@ static void lane_runs(const struct trace solo[SESSIONS])
 	images_queued = false;
 }
 
-/* prefill_decode_share: a chunk lasts a hundred launches of a decode round, so as much time again holds many of them
- * even on a busy host; every owner keeps solo bits, at one round and at BURST_ROUNDS as the least. */
+/* prefill_decode_share: a chunk lasts a hundred launches of a decode round, so as much time again holds many of them;
+ * every owner keeps solo bits. The engine counts the rounds by its clock, which here is share_clock: only the launches'
+ * times move it, so that at depth 1 the rounds are the same in every run, however busy the machine is. At more the
+ * card's worker moves it beside the engine's thread, and whose step a time falls to is the threads' order; and a build
+ * without the checks has the system's clock, on which a busy machine's rounds may last as long as a chunk: in both the
+ * rounds are printed, not held to a number. */
 static void share_runs(const struct trace solo[SESSIONS])
 {
 	decode_share = TEST_SHARE;
+#if CHECKING_HOOKS_ENABLED
+	atomic_store(&share_clock_ns, SHARE_CLOCK_START);
+	engine_clock_seam = share_clock;
+	engine_is_timed = true;
+	test_backend.download_begin = share_download_begin;
+	test_backend.upload_wait = share_upload_wait;
+	test_backend.launch_wait = share_launch_wait;
+#endif
 	for (uint32_t batch = 0; batch < SWITCH_VALUES; batch++)
-		for (uint32_t order = 0; order <= PREFILL_ORDER_SHORTEST;
-		     order += PREFILL_ORDER_SHORTEST)
-			for (uint32_t owners = 1; owners <= SHORT_OWNERS;
-			     owners += SHORT_OWNERS - 1u)
-				REQUIRE(mixed_run(
-					solo, batch != 0,
-					batch != 0 ? 1u : PIPELINE_DEPTH, order,
-					1, SLICE_ROWS, 1u, owners, 0, false));
+		for (uint32_t depth = 1;
+		     depth <= (batch != 0 ? 1u : PIPELINE_DEPTH); depth++)
+			for (uint32_t order = 0;
+			     order <= PREFILL_ORDER_SHORTEST;
+			     order += PREFILL_ORDER_SHORTEST)
+				for (uint32_t owners = 1;
+				     owners <= SHORT_OWNERS;
+				     owners += SHORT_OWNERS - 1u)
+					REQUIRE(mixed_run(solo, batch != 0,
+							  depth, order, 1,
+							  SLICE_ROWS, 1u,
+							  owners, 0, false));
+#if CHECKING_HOOKS_ENABLED
+	engine_clock_seam = NULL;
+	engine_is_timed = false;
+	test_backend.download_begin = test_host_memory_backend.download_begin;
+	test_backend.upload_wait = test_host_memory_backend.upload_wait;
+	test_backend.launch_wait = test_host_memory_backend.launch_wait;
+#endif
 	decode_share = 0;
 }
 
@@ -2128,7 +2575,7 @@ static void images_beside_decoder_run(const struct trace *solo)
 	REQUIRE(same_events(solo, &traces[IMAGE_SLOT]) &&
 		same_events(&alone[decoder], &traces[decoder]) &&
 		fixture.encoded == IMAGE_MAX_IMAGES &&
-		fixture.encoded_beside != 0);
+		fixture.encoded_beside != 0 && fixture.form_chunks[1] != 0);
 }
 
 /* What a caller of the idle cards finds: whether the queue's image has landed */
@@ -2302,6 +2749,147 @@ static void images_failed_run(void)
 	REQUIRE(test_host_memory_backend_staging_block_count() == 0);
 }
 
+/* A prompt of images, encoded on their queue, beside more decoders than a BATCH step takes: it and each decoder keep
+ * their solo traces, and no decoder waits for more than one of its chunks. */
+static void batch_images_run(const struct trace *solo)
+{
+	static struct trace alone[SESSIONS], traces[TURNS_MOST_SLOTS];
+	const uint32_t decoders = TURNS_TWO_STEPS, first = IMAGE_SLOT + 1u;
+	const struct timespec pause = { 0, DELAY_NS };
+	struct fixture fixture;
+	memset(alone, 0, sizeof(alone));
+	memset(traces, 0, sizeof(traces));
+	open_fixture(&fixture, true, 0, 0, 0, 1u, 1u, 0, false);
+	submit(&fixture, first);
+	while (!take(&fixture, alone)) {
+	}
+	close_fixture(&fixture);
+	session_count = first + decoders;
+	open_fixture(&fixture, true, PREFILL_ORDER_SHORT_ROWS, 1u, SLICE_ROWS,
+		     1u, 1u, 0, false);
+	fixture.long_slot = IMAGE_SLOT;
+	/* the card waits while the decoders are submitted, and again behind the last one's first draw: none has ended
+	 * when the images' prompt is read */
+	atomic_store(&fixture.is_held, true);
+	submit(&fixture, first);
+	while (!atomic_load(&fixture.is_awaiting))
+		REQUIRE(nanosleep(&pause, NULL) == 0);
+	for (uint32_t slot = first + 1u; slot < session_count; slot++)
+		submit(&fixture, slot);
+	fixture.holding_slot = session_count - 1u;
+	fixture.holding_draw = 1u;
+	atomic_store(&fixture.is_held, false);
+	while (!atomic_load(&fixture.is_held))
+		REQUIRE(nanosleep(&pause, NULL) == 0);
+	images_submit(&fixture);
+	atomic_store(&fixture.is_held, false);
+	for (uint32_t finals = 0; finals < session_count;)
+		finals += take(&fixture, traces) ? 1u : 0u;
+	close_fixture(&fixture);
+	uint32_t most_waiting = 0;
+	for (uint32_t slot = first; slot < session_count; slot++) {
+		for (uint32_t event = 0; event < traces[slot].count; event++)
+			traces[slot].events[event].request_tag = first + 1u;
+		REQUIRE(same_events(&alone[first], &traces[slot]) &&
+			fixture.during_prefill[slot] != 0);
+		most_waiting = fixture.most_waiting_chunks[slot] >
+					       most_waiting ?
+				       fixture.most_waiting_chunks[slot] :
+				       most_waiting;
+	}
+	printf("BATCH turns: a prompt of %u images beside %u decoders: a decoder waits for %u chunks at most\n",
+	       fixture.encoded, decoders, most_waiting);
+	REQUIRE(same_events(solo, &traces[IMAGE_SLOT]) &&
+		fixture.encoded == IMAGE_MAX_IMAGES && most_waiting <= 1u);
+	session_count = SESSIONS;
+}
+
+/* Without image queues, one step in flight: a prompt of images, encoded when the turns' cursor finds its slot, and a
+ * prompt of text, submitted together with decoders that each step serves all, or as many as it seats. Every decoder
+ * draws while either prompt is read and none reaches its end first, so none of the prompts loses its turn, and each
+ * session keeps its solo trace. */
+static void image_turns_run(const struct trace *solo)
+{
+	static const struct image_turns_case {
+		uint32_t order, first, cap;
+		bool batch, prompt_chunks;
+	} cases[] = { { 0, 0, 0, false, true },
+		      { 0, 0, SLICE_ROWS, false, true },
+		      { PREFILL_ORDER_SHORTEST, 0, 0, false, false },
+		      { PREFILL_ORDER_SHORT_ROWS, 1u, SLICE_ROWS, true, false },
+		      { PREFILL_ORDER_SHORTEST, 0, 0, true, false } };
+	static const uint32_t decoders[] = { AMID_LONG_SLOT,
+					     STEP_BATCH_MAXIMUM_SESSIONS - 1u,
+					     TURNS_TWO_STEPS };
+	const uint32_t case_count = sizeof(cases) / sizeof(cases[0]),
+		       size_count = sizeof(decoders) / sizeof(decoders[0]);
+	const struct timespec pause = { 0, DELAY_NS };
+	static struct trace alone[SESSIONS], traces[TURNS_MOST_SLOTS];
+	struct fixture fixture;
+	const uint32_t first = IMAGE_SLOT + 1u;
+	memset(alone, 0, sizeof(alone));
+	for (uint32_t slot = first; slot <= AMID_LONG_SLOT; slot++) {
+		open_fixture(&fixture, false, 0, 0, 0, 1u, 1u, 0, true);
+		fixture.long_slot = AMID_LONG_SLOT;
+		submit(&fixture, slot);
+		while (!take(&fixture, alone)) {
+		}
+		close_fixture(&fixture);
+	}
+	for (uint32_t run = 0; run < case_count * size_count * SWITCH_VALUES;
+	     run++) {
+		const struct image_turns_case *const own =
+			&cases[run / SWITCH_VALUES / size_count];
+		/* the decoders sit on both sides of the text's slot; the prompt that is watched */
+		const uint32_t count =
+			decoders[run / SWITCH_VALUES % size_count];
+		const bool is_text = run % SWITCH_VALUES != 0;
+		memset(traces, 0, sizeof(traces));
+		session_count = first + count + 1u;
+		open_fixture(&fixture, own->batch, own->order, own->first,
+			     own->cap, 1u, 1u, 0, own->prompt_chunks);
+		fixture.long_slot = is_text ? AMID_LONG_SLOT : IMAGE_SLOT;
+		fixture.second_slot = is_text ? IMAGE_SLOT : AMID_LONG_SLOT;
+		atomic_store(&fixture.is_held, true);
+		submit(&fixture, first);
+		while (!atomic_load(&fixture.is_awaiting))
+			REQUIRE(nanosleep(&pause, NULL) == 0);
+		for (uint32_t slot = first + 1u; slot < session_count; slot++)
+			submit(&fixture, slot);
+		images_submit(&fixture);
+		atomic_store(&fixture.is_held, false);
+		for (uint32_t finals = 0; finals < session_count;)
+			finals += take(&fixture, traces) ? 1u : 0u;
+		close_fixture(&fixture);
+		uint32_t fewest = UINT32_MAX, most = 0;
+		for (uint32_t slot = first; slot < session_count; slot++) {
+			const uint32_t alike =
+				slot == AMID_LONG_SLOT ? AMID_LONG_SLOT : first;
+			for (uint32_t event = 0; event < traces[slot].count;
+			     event++)
+				traces[slot].events[event].request_tag =
+					alike + 1u;
+			REQUIRE(same_events(&alone[alike], &traces[slot]));
+			if (slot == AMID_LONG_SLOT)
+				continue;
+			const uint32_t drawn = fixture.during_prefill[slot];
+			fewest = drawn < fewest ? drawn : fewest;
+			most = drawn > most ? drawn : most;
+		}
+		printf("image turns, %s order%u/first%u/cap%u, %u decoders: %u to %u tokens each while the %s prompt"
+		       " is read, drawn at step %u of %u\n",
+		       own->batch ? "BATCH" : "THIN", own->order, own->first,
+		       own->cap, count, fewest, most,
+		       is_text ? "text" : "images",
+		       fixture.drawn_steps[fixture.long_slot],
+		       fixture.front_steps);
+		REQUIRE(same_events(solo, &traces[IMAGE_SLOT]) &&
+			fixture.encoded == IMAGE_MAX_IMAGES && fewest != 0 &&
+			most < SHORT_LIMIT);
+	}
+	session_count = SESSIONS;
+}
+
 /* Images so small that a session's most resident ones hold fewer rows than a chunk (--image_tokens=64): the prompt
  * with IMAGE_MAX_IMAGES of them, alone and beside a prompt of text, with its own chunks and with shared ones, of 1,024
  * and of 2,048 rows, draws what it draws in steps of CHUNK_ROWS, which every window covers. Its steps end at its
@@ -2380,9 +2968,14 @@ static void image_windows_run(void)
 	}
 	shared_chunks = false;
 	mixed_chunks = false;
+	chunk_rows = CHUNK_ROWS;
+	images_queued = false;
+	image_turns_run(&solo[IMAGE_SLOT]);
+	chunk_rows = sizes[size_count - 1u];
 	images_queued = true;
 	images_beside_decoder_run(&solo[IMAGE_SLOT]);
 	images_cancelled_run(&solo[IMAGE_SLOT]);
+	batch_images_run(&solo[IMAGE_SLOT]);
 	wakes_kept_run();
 	images_failed_run();
 	one_form = false;
@@ -2390,6 +2983,68 @@ static void image_windows_run(void)
 	images_queued = false;
 	slot_images = NULL;
 	chunk_rows = CHUNK_ROWS;
+}
+
+/* BATCH with more decoders than a step takes, beside one or two long prompts: a decode round between two chunks is as
+ * many steps as give every decoder one, so that no decoder waits for more than one chunk, and each keeps its solo
+ * trace; rounds of them behind a chunk where the engine is asked for more. All decoders read the same prompt, so that
+ * one solo run stands for each. */
+static void batch_turns_run(const struct trace solo[SESSIONS],
+			    uint32_t decoders, uint32_t prompts,
+			    uint32_t rounds, uint32_t waiters)
+{
+	static struct trace traces[TURNS_MOST_SLOTS];
+	struct fixture fixture;
+	memset(traces, 0, sizeof(traces));
+	session_count = decoders + prompts;
+	REQUIRE(session_count <= TURNS_MOST_SLOTS && prompts != 0 &&
+		prompts <= CONCURRENT_PROMPTS);
+	open_fixture(&fixture, true, PREFILL_ORDER_SHORT_ROWS, 1u, SLICE_ROWS,
+		     1u, rounds, waiters, false);
+	fixture.long_slot = decoders;
+	fixture.second_slot = prompts > 1u ? decoders + 1u : NO_SLOT;
+	uint32_t finals = 0, begun = 0;
+	for (uint32_t slot = 0; slot < decoders; slot++)
+		submit(&fixture, slot);
+	while (begun < decoders) {
+		REQUIRE(!take(&fixture, traces));
+		begun = 0;
+		for (uint32_t slot = 0; slot < decoders; slot++)
+			begun += traces[slot].count != 0 ? 1u : 0u;
+	}
+	for (uint32_t slot = decoders; slot < session_count; slot++)
+		submit(&fixture, slot);
+	while (finals < session_count)
+		finals += take(&fixture, traces) ? 1u : 0u;
+	close_fixture(&fixture);
+	const uint32_t round_steps =
+		(decoders + STEP_BATCH_MAXIMUM_SESSIONS - 1u) /
+		STEP_BATCH_MAXIMUM_SESSIONS;
+	uint32_t most_waiting = 0;
+	for (uint32_t slot = 0; slot < session_count; slot++) {
+		const struct trace *const own =
+			&solo[slot < decoders ? 0u : LONG_SLOT];
+		for (uint32_t event = 0; event < traces[slot].count; event++)
+			traces[slot].events[event].request_tag =
+				own->events[0].request_tag;
+		REQUIRE(same_events(own, &traces[slot]));
+		if (slot < decoders) {
+			REQUIRE(fixture.during_prefill[slot] != 0);
+			most_waiting =
+				fixture.most_waiting_chunks[slot] >
+						most_waiting ?
+					fixture.most_waiting_chunks[slot] :
+					most_waiting;
+		}
+	}
+	printf("BATCH turns: %u decoders, %u long prompts, rounds=%u waiters=%u:"
+	       " at least %u steps between two chunks, a decoder waits for %u chunks at most\n",
+	       decoders, prompts, rounds, waiters, fixture.fewest_chunk_rounds,
+	       most_waiting);
+	REQUIRE(fixture.most_chunks == 1u && most_waiting <= 1u &&
+		fixture.fewest_chunk_rounds != UINT32_MAX &&
+		fixture.fewest_chunk_rounds >= rounds * round_steps);
+	session_count = SESSIONS;
 }
 
 int main(void)
@@ -2480,14 +3135,19 @@ int main(void)
 				const uint32_t decoder =
 					swapped != 0 ? LONG_SLOT : 0u;
 				guarded_decoder_run(
-					batch != 0,
+					batch != 0, 0,
 					swapped != 0 ? 0u : LONG_SLOT, &decoder,
 					1u, WARM_TOKENS + phase);
 			}
-		guarded_decoder_run(batch != 0, AMID_LONG_SLOT, amid_decoders,
-				    sizeof(amid_decoders) /
-					    sizeof(amid_decoders[0]),
-				    WARM_TOKENS);
+		for (uint32_t order = 0;
+		     order <= (batch != 0 ? PREFILL_ORDER_SERIAL_TIES :
+					    PREFILL_ORDER_SHORTEST);
+		     order++)
+			guarded_decoder_run(batch != 0, order, AMID_LONG_SLOT,
+					    amid_decoders,
+					    sizeof(amid_decoders) /
+						    sizeof(amid_decoders[0]),
+					    WARM_TOKENS);
 	}
 	for (uint32_t depth = 1; depth <= PIPELINE_DEPTH; depth++)
 		for (uint32_t capped = 0; capped < SWITCH_VALUES; capped++) {
@@ -2503,6 +3163,26 @@ int main(void)
 					chunked != 0);
 			}
 		}
+	for (uint32_t depth = 1; depth <= PIPELINE_DEPTH; depth++) {
+		form_changes_run(depth, false);
+		form_sides_run(depth);
+	}
+	form_changes_run(PIPELINE_DEPTH, true);
+	form_void_run();
+	static const uint32_t turns_decoders[] = {
+		STEP_BATCH_MAXIMUM_SESSIONS, STEP_BATCH_MAXIMUM_SESSIONS + 1u,
+		TURNS_TWO_STEPS, TURNS_MOST_SLOTS - CONCURRENT_PROMPTS
+	};
+	for (uint32_t index = 0;
+	     index < sizeof(turns_decoders) / sizeof(turns_decoders[0]);
+	     index++)
+		for (uint32_t prompts = 1; prompts <= CONCURRENT_PROMPTS;
+		     prompts++)
+			for (uint32_t waiters = 0; waiters < SWITCH_VALUES;
+			     waiters++)
+				batch_turns_run(solo, turns_decoders[index],
+						prompts, 1u, waiters);
+	batch_turns_run(solo, TURNS_TWO_STEPS, 1u, BURST_ROUNDS, 0);
 	lead_prompts_run();
 	shared_chunks_run();
 	mixed_chunks_run();

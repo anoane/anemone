@@ -1066,11 +1066,13 @@ static uint32_t tcp_tile_parts(uint32_t rows)
 {
 	return (EXL3_TCP_TILE_ROWS + rows - 1u) / rows;
 }
-static uint32_t tcp_shared_bytes(uint32_t tiles_per_warp, uint32_t bits_x2)
+/* operand_bytes: a stage's operand rows (mul1's INT8 rows half the FP16 ones') */
+static uint32_t tcp_shared_bytes(uint32_t operand_bytes,
+				 uint32_t tiles_per_warp, uint32_t bits_x2)
 {
-	return TCP_STAGES * (TCP_OPERAND_STAGE_BYTES +
-			     TCP_K_STEPS * TCP_GEMM_WARPS * tiles_per_warp *
-				     TC_TILE_BYTES_PER_BITS_X2 * bits_x2);
+	return TCP_STAGES *
+	       (operand_bytes + TCP_K_STEPS * TCP_GEMM_WARPS * tiles_per_warp *
+					TC_TILE_BYTES_PER_BITS_X2 * bits_x2);
 }
 
 /* A 640-column record's gate/up GEMMs: i640 (five 128-column blocks of a tile a warp) or h640 (two 256-column blocks
@@ -1102,6 +1104,7 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	    form >= EXL3_TCP_CALL_FORMS ||
 	    entries.k_order >= EXL3_TC_K_ORDERS ||
 	    (entries.form == EXL3_TC_FORM_I8X2 &&
+	     entries.codebook != EXL3_CODEBOOK_MUL1 &&
 	     (entries.k_order != EXL3_TC_LANE_STREAM ||
 	      record->shared_gate_up_rows == 0)) ||
 	    (entries.k_order == EXL3_TC_LANE_STREAM &&
@@ -1125,13 +1128,15 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	if (!exl3_tc_width_supported(record->bits_x2) ||
 	    !exl3_tc_width_supported(down_bits_x2))
 		return STATUS_UNSUPPORTED;
-	/* the full intermediate: A4NX's GEMMs at one block a multiprocessor; a split call: no rotation; FITQ: its base
-	 * forms */
+	/* the full intermediate: A4NX's GEMMs at one block a multiprocessor; a split call: no rotation; FITQ and mul1's
+	 * INT8 products: their base forms */
 	const bool full = tc_is_full(record->intermediate, geometry);
 	if ((full && (entries.codebook != EXL3_CODEBOOK_A4NX ||
 		      record->two_blocks != 0 || record->rotation != 0)) ||
 	    (down_bits_x2 != record->bits_x2 && record->rotation != 0) ||
-	    (entries.codebook == EXL3_CODEBOOK_FITQ && record->rotation != 0))
+	    ((entries.codebook == EXL3_CODEBOOK_FITQ ||
+	      entries.form != EXL3_TC_FORM_F16) &&
+	     record->rotation != 0))
 		return STATUS_UNSUPPORTED;
 	const uint64_t pairs =
 		(uint64_t)record->row_count * geometry->routes_per_row;
@@ -1167,10 +1172,12 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	     (record->step_offset > arena_byte_count ||
 	      step_bytes > arena_byte_count - record->step_offset)))
 		return STATUS_INVALID_ARGUMENT;
-	/* I8X2 (FITQ's lane stream, a gate/up operand row a row): its own operand rows and products
-	 * (kernel_exl3_tcp_lanes.cuh), gate and up in one launch at every row count */
+	/* I8X2, its own operand rows and products: FITQ's lane stream with a gate/up operand row a row
+	 * (kernel_exl3_tcp_lanes.cuh), gate and up in one launch at every row count; mul1's natural trellis
+	 * (kernel_exl3_tcp_mul1.cuh) in the FP16 base forms' launches and items */
 	const bool int8 = entries.form == EXL3_TC_FORM_I8X2;
-	const bool joint = record->row_count <= EXL3_TCP_JOINT_ROWS || int8;
+	const bool lanes = int8 && entries.codebook == EXL3_CODEBOOK_FITQ;
+	const bool joint = record->row_count <= EXL3_TCP_JOINT_ROWS || lanes;
 	const bool i640 = record->intermediate == EXL3_TC_WIDE_INTERMEDIATE,
 		   mixed = record->rotation != 0;
 	const bool h640 = i640 && !mixed && !int8 &&
@@ -1189,8 +1196,10 @@ tcp_prepare(const struct exl3_tcp_record *record,
 		(h640 ? 1u : 0u);
 	const uint32_t down_column_blocks =
 		geometry->hidden /
-		(int8 ? EXL3_TCP_LANE_WARP_COLUMNS * EXL3_TCP_LANE_DOWN_WARPS :
-			TCP_TILE_COLUMNS * TCP_GEMM_WARPS * TCP_WIDE_TILES);
+		(lanes ? EXL3_TCP_LANE_WARP_COLUMNS * EXL3_TCP_LANE_DOWN_WARPS :
+			 TCP_TILE_COLUMNS * TCP_GEMM_WARPS * TCP_WIDE_TILES);
+	const uint32_t operand_stage_bytes =
+		TCP_OPERAND_STAGE_BYTES / (int8 ? EXL3_HALF_BYTES : 1u);
 	char name[TC_NAME_BYTES], split[TC_SPLIT_BYTES];
 	const char *const width_name = exl3_width_name(record->bits_x2),
 			  *const down_width_name =
@@ -1212,7 +1221,8 @@ tcp_prepare(const struct exl3_tcp_record *record,
 	const bool fitq = entries.codebook == EXL3_CODEBOOK_FITQ;
 	const bool row_residuals = record->operand_residuals != 0 && fitq;
 	part.operand_residuals = row_residuals ? 1u : 0u;
-	const char *const residuals = int8	    ? "_i8x2" :
+	const char *const residuals = lanes	    ? "_i8x2" :
+				      int8	    ? "_i8x2q" :
 				      row_residuals ? "_rs" :
 						      "";
 	/* two_blocks: the GEMMs' forms at two blocks a multiprocessor (kernel_exl3_tcp_moe.cuh's _b2); FITQ's with
@@ -1266,20 +1276,21 @@ tcp_prepare(const struct exl3_tcp_record *record,
 			status = tc_launch_bytes(
 				&part, sizeof(part), geometry->tcp_module, name,
 				tiles * projections *
-					(int8 ? tcp_tile_parts(
-							EXL3_TCP_LANE_GATE_UP_ROWS) :
-						gate_up_column_blocks),
-				int8 ? record->intermediate /
+					(lanes ? tcp_tile_parts(
+							 EXL3_TCP_LANE_GATE_UP_ROWS) :
+						 gate_up_column_blocks),
+				lanes ? record->intermediate /
 						EXL3_TCP_LANE_WARP_COLUMNS *
 						EXL3_TCP_LANE_WARP_THREADS :
-				       EXL3_TCP_GEMM_THREADS,
-				int8 ? EXL3_TCP_LANE_SHARED_BYTES(
-					       EXL3_TCP_LANE_GATE_UP_ROWS,
-					       record->intermediate /
-						       EXL3_TCP_LANE_WARP_COLUMNS,
-					       record->bits_x2) :
-				       tcp_shared_bytes(gate_up_tpw,
-							record->bits_x2),
+					EXL3_TCP_GEMM_THREADS,
+				lanes ? EXL3_TCP_LANE_SHARED_BYTES(
+						EXL3_TCP_LANE_GATE_UP_ROWS,
+						record->intermediate /
+							EXL3_TCP_LANE_WARP_COLUMNS,
+						record->bits_x2) :
+					tcp_shared_bytes(operand_stage_bytes,
+							 gate_up_tpw,
+							 record->bits_x2),
 				backend, card, &launches[count++]);
 	}
 	/* half_rows: each half's down tiles behind the gate/up GEMMs (the paired route's tiles span both halves) */
@@ -1330,18 +1341,19 @@ tcp_prepare(const struct exl3_tcp_record *record,
 			status = tc_launch_bytes(
 				&down, sizeof(down), geometry->tcp_module, name,
 				tiles * down_column_blocks *
-					(int8 ? tcp_tile_parts(
-							EXL3_TCP_LANE_DOWN_ROWS) :
-						1u),
-				int8 ? EXL3_TCP_LANE_DOWN_WARPS *
+					(lanes ? tcp_tile_parts(
+							 EXL3_TCP_LANE_DOWN_ROWS) :
+						 1u),
+				lanes ? EXL3_TCP_LANE_DOWN_WARPS *
 						EXL3_TCP_LANE_WARP_THREADS :
-				       EXL3_TCP_GEMM_THREADS,
-				int8 ? EXL3_TCP_LANE_SHARED_BYTES(
-					       EXL3_TCP_LANE_DOWN_ROWS,
-					       EXL3_TCP_LANE_DOWN_WARPS,
-					       down_bits_x2) :
-				       tcp_shared_bytes(TCP_WIDE_TILES,
-							down_bits_x2),
+					EXL3_TCP_GEMM_THREADS,
+				lanes ? EXL3_TCP_LANE_SHARED_BYTES(
+						EXL3_TCP_LANE_DOWN_ROWS,
+						EXL3_TCP_LANE_DOWN_WARPS,
+						down_bits_x2) :
+					tcp_shared_bytes(operand_stage_bytes,
+							 TCP_WIDE_TILES,
+							 down_bits_x2),
 				backend, card, &launches[count++]);
 		down.pass = 0;
 		if (status == OK)

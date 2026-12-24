@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Model data for Anemone v0.0.18-beta
+# Model data for Anemone v0.0.19-beta
 
 The release can prepare its model data on a CPU machine from two public,
 revision-pinned Hugging Face snapshots. The converters are separate from the
@@ -25,14 +25,15 @@ computed and matched against the public pinned Hugging Face tree metadata.
 | Official FP8/FP4 weights, BF16 embedding/head, vision, DSpark and Engram | [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/1bae0e1088993b9b82de08f59de5be5a34e42170) | `1bae0e1088993b9b82de08f59de5be5a34e42170` |
 | Quantized routed experts | [LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw/tree/0be63c3337efbb2a0061d5b8bb4006fa186d433f) | `0be63c3337efbb2a0061d5b8bb4006fa186d433f` |
 | Official weights of checkpoint 1214 (PP5 and TP4_FITQ in v0.0.14-beta) | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe) | `8108c1f477ea07125394e8be834696f6f9b13cfe` |
+| Quantized routed experts of checkpoint 1214 (layers 18 to 22 at K2, the others at K3) | [LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw/tree/014871e1a8cb08053af54f803dca48f638f70a8d) | `014871e1a8cb08053af54f803dca48f638f70a8d` |
 
 Checkpoint 1214 has 1017's architecture, file names and tokenizer tables (`tokenizer.bin` a5ce9880…, the same
 bytes); its weights and `encoding/encoding.py` (git blob 0aad4176: grounding markers in an assistant's text are
 control tokens, which the template follows on both checkpoints) differ. Both revisions ship the encoder's test pairs
 `encoding/tests` (10 files, byte-identical), which neither hash list selects: `make_front_end_golden.py` needs them
-beside `encoding.py`. No EXL3 or A4NX checkpoint of 1214 exists: on 1214 only PP5 and TP4_FITQ are qualified; TP4_PRO
-would load the 1214 pack (the same two files as PP5) but has no 1214 gate or measurement, and TP4_EXL3, TP4_A4NX and
-PP5_A4NX have no 1214 map. Its checks are [official-1214.sha256](model-data/official-1214.sha256)
+beside `encoding.py`. On 1214 only PP5 and TP4_FITQ are qualified. TP4_EXL3 runs the EXL3 checkpoint named above (its
+map records no quality, so with `--exl3_unrated_map=1`); TP4_PRO would load the 1214 pack (the same two files as PP5) but
+has no 1214 gate or measurement; no A4NX checkpoint of 1214 exists. Its checks are [official-1214.sha256](model-data/official-1214.sha256)
 (62 files totaling 510,310,748,806 bytes, checked on the reference workstation's download, 14 Dec 2026) and
 [outputs-1214.sha256](model-data/outputs-1214.sha256) (`tokenizer.bin`, 1017's bytes, and the 1214 pack: 517,258,440,704
 bytes, 1017's count, SHA256 `8271b79e…`; the pack passed `make_pack.py verify`).
@@ -504,6 +505,86 @@ the ordinary pack reader and fails. Regenerate the map whenever referenced
 paths change. A relocated map legitimately has a different SHA256. Rebuilding
 with unchanged source paths produces the reference hash below; changing only
 the hybrid directory preserved all bytes outside the fixed-width path records.
+
+## Encoding an EXL3 map of your own
+
+`tools/models/deepseek_v41_flash/convert/exl3_ldlq.py` encodes the routed experts of the layers you name from the
+native pack, against Hessians of this model's own routed rows, and leaves an EXL3 checkpoint that `make_hybrid.py` and
+`make_virtual_pack.py` take like a downloaded one. It needs NVIDIA cards of the classes `make encoders` builds for
+(sm_80, which sm_86 and sm_89 run too, or sm_120; about 6 GB free a worker), about 12 GB of host memory a worker, and the
+disk below. Nothing is downloaded.
+
+**What it reads**
+
+- The original pack, `original.anemone` (above). The trunk, the head, the draft and Engram are not encoded: a map takes
+  them from this pack.
+- Calibration rows: for each layer to encode, files of the rows that reach its experts, 10,288 bytes a row (the FFN's
+  input and its six routes), as [`DIAG_MOE_ROWS`](../../USAGE.md#knob-diag_moe_rows) writes them on a TP4 split. Send
+  complete conversations of the kind you serve (chat, code, tools), one a request, and keep them apart from everything
+  you judge the map with. An expert's Hessian has 5,120 inputs, so aim for some 20,000 rows an expert: 1.3 million
+  rows a layer, 14 GB. Capture and encode a few layers at a time when the disk is small. Name the files `L<layer>` (more
+  of a layer: `L<layer>.r1`, ...) in one folder.
+
+**The commands** (paths as above; `$ROWS` the folder of rows, `$OWN` a new folder of about 5.1 GB a layer at K3 and
+3.4 GB at K2)
+
+```sh
+make encoders
+OPENBLAS_NUM_THREADS=8 "$PYTHON" tools/models/deepseek_v41_flash/convert/exl3_ldlq.py --pack "$DATA/original.anemone" \
+    --rows-dir "$ROWS" --out "$OWN" --library build/encoders/libexl3_encode.so --widths 0-39:3,18-22:2 \
+    --devices 0,0,1,1,2,2,3,3
+"$PYTHON" tools/models/deepseek_v41_flash/convert/make_hybrid.py "$OFFICIAL" "$OWN" "$DATA/hybrid_own"
+"$PYTHON" tools/models/deepseek_v41_flash/convert/make_virtual_pack.py --native "$DATA/original.anemone" \
+    --hybrid "$DATA/hybrid_own" --exl3-config "$OWN/quantization_config.json" \
+    --exl3-source "own encode @ <your name for it>" --output "$DATA/own.exl3map"
+```
+
+The map's descriptor says that no quality is recorded, so TP4_EXL3 serves it with `--exl3_unrated_map=1`; score it with
+the golden captures ([GOLDEN_METRICS.md](results/GOLDEN_METRICS.md)) before you rely on it.
+
+**Settings**
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--pack`, `--out`, `--library` | required | the original pack; the checkpoint's folder; `libexl3_encode.so` of `make encoders` |
+| `--rows L:FILE`, `--rows-dir DIR` | one required | the layers' calibration rows; both may be repeated, a layer's files are joined |
+| `--layers` | every layer with rows | the layers to encode, `0-9,18` |
+| `--widths` | `0-39:3` | bits a weight by layer, 2 or 3; a later entry overrides an earlier one. K2 in layers 18 to 22 is the layout of the 2.9 bpw map. 4 is encoded too, but TP4_EXL3's default tensor-core experts refuse a map with a K4 layer: it needs `--exl3_tc_moe=0`, which excludes `--exl3_expert_rotation` |
+| `--base` | none | another EXL3 checkpoint, a folder of this tool's too: it fills the layers not encoded here, by links named `base-<file>`. The folder is then a whole checkpoint after any number of layers, and a later run may add more |
+| `--devices` | `0,0` | one worker a named card. Name each card twice: one worker prepares while the other searches |
+| `--group` | 16 | experts a search call; fewer take less card and host memory, more do not go faster |
+| `--shrink` | 1 | how far an expert with few rows is drawn to a plain search: a ridge of a / (1 - a), a = C K / (K + rows) |
+| `--damp` | 0.01 | the least ridge, as a share of the Hessian's mean diagonal |
+| `--prior-rows` | 256 | the weight of the layer's mean Hessian in each expert's (gate and up), in rows |
+| `--most-rows` | 131,072 | the rows an expert reads at most, evenly spaced; 0: all |
+| `--deadline` | none | unix time: no call starts that would end past it |
+| `--experts`, `--source-commit` | all; from git | a test's subset; the converter's commit for a copy outside its git tree |
+
+**Stopping and resuming.** Each layer is one file, `layer-<LL>.safetensors.part` until its last matrix; its room is
+reserved when the run begins, so a full disk shows at the start. Beside it a `.done` log has a line for each finished
+record (an expert's gate and up together, or its down): SHA-256, rows, ridge and the weighted error before and after
+the last fit. Run the same command again after any stop: it encodes what the log lacks. A file made with other rows,
+settings or code is refused by name, since its records would not match; the settings are kept in the file's own header.
+Rows count as other rows when their files' names or sizes differ, or a hash over 4,096 evenly spaced rows of each file.
+The files are the same bytes on every supported card. The conversion is in `exl3_ldlq.py`'s header text, the search in
+`tools/convert/exl3_ldlq_reference.h`.
+
+**Measured on checkpoint 1214** (23 December 2026, v0.0.18-beta, TP4_EXL3 with `--exl3_expert_rotation=3`). The public
+2.9 bpw map (LibertAIDAI, revision `014871e1`) against the same map with eight of its layers from this encoder at the
+same widths: 10, 14 and 27 at K3, 18 to 22 at K2, from 1.37 million calibration rows a layer. KL to our own references,
+lower is better, with 95 % intervals over the prompts:
+
+| Set | All prompts | Without the prompts that share text with the calibration |
+| --- | --- | --- |
+| golden 54 (7 to 452 tokens) | 0.0228 -> 0.0201, -0.0027 [-0.0041, -0.0012] | 0.0270 -> 0.0237, -0.0033 [-0.0047, -0.0017] |
+| long54 (2,049 to 27,901 tokens) | 0.0514 -> 0.0516, +0.0002 [-0.0020, +0.0024] | 0.0473 -> 0.0485, +0.0013 [-0.0012, +0.0038] |
+| long54even (the same prompts, one token longer or shorter) | 0.0501 -> 0.0497, -0.0005 [-0.0028, +0.0020] | 0.0475 -> 0.0491, +0.0016 [-0.0013, +0.0046] |
+
+The gain is on short prompts; on long ones none is shown. The last column leaves out each prompt that has a run of 32
+tokens or more in common with the calibration. In golden 54 these are two prompts with the model's fixed tool
+instruction and five answers that count from 1; in the long sets 20 of 54 prompts, most by a fixed extraction
+instruction, one by 1,022 tokens of a news page. Compare your calibration with your test sets by tokens in the same way,
+and leave out what they share, before you quote a figure.
 
 ## Offline FITQ calibration experiment
 

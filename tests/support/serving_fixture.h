@@ -112,8 +112,13 @@ void test_serving_set_file_limit(uint32_t limit_ms);
 uint64_t test_serving_pool_holds(uint32_t slot);
 /* The most holds card 0's pool counted at once since the open (every slot's) */
 uint64_t test_serving_pool_peak(void);
+/* After an open over the pool: another process holds so many granules of card 0's memory, which its budget still counts
+ * on; a hold past what they leave is refused (OUT_OF_MEMORY). Each open begins with 0. */
+void test_serving_set_pool_foreign(uint64_t granules);
 /* The holds taken since the open, a granule given back and taken again counted each time */
 uint64_t test_serving_pool_taken(void);
+/* The calls for a hold since the open that came once the engine had failed */
+uint32_t test_serving_holds_behind_failure(void);
 /* Before an open: the model writes each step's drawing rows' session slots into slots, then STEP_NO_SESSION at the
  * step's end, up to capacity entries (NULL: no trace); test_serving_trace_count gives the entries written. */
 void test_serving_set_trace(uint32_t *slots, uint32_t capacity);
@@ -172,11 +177,19 @@ void test_serving_set_ring(uint32_t positions, uint32_t window);
 void test_serving_set_interleaved(uint32_t depth);
 void test_serving_set_lane(uint32_t most_beside);
 void test_serving_set_fault_position(uint32_t position);
+/* Likewise a row that draws at that position leaves token 0 with a logit that is no number, as the sampler does for a
+ * row of no number, and its card goes on. */
+void test_serving_set_numberless_position(uint32_t position);
+/* Likewise a row that draws at that position keeps its drawn token's logit, and no other column is a number: a part of
+ * the vocabulary that another card holds. */
+void test_serving_set_numberless_rest(uint32_t position);
 /* After an open over the pool, for a fault's position where a row takes new room of the pool: from the end of the step
  * before that row's on, no step begins or ends on a card until test_serving_steps_released, while the engine goes on.
- * test_serving_failing_step_awaited waits for the engine to queue that row's step; false when it does not. */
+ * test_serving_failing_step_awaited waits for the engine to queue that row's step; false when it does not.
+ * test_serving_steps_awaited waits until the cards have stopped there, wherever that row's memory is from. */
 void test_serving_hold_failing_step(void);
 bool test_serving_failing_step_awaited(void);
+bool test_serving_steps_awaited(void);
 void test_serving_steps_released(void);
 /* With those, over the pool: the row at the fault's position fails nothing, but no wait for its step's queue, nor a
  * drop of the pool once the step is queued, ends before its limit. The count is of those drops. */

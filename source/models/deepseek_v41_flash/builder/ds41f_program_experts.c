@@ -1312,13 +1312,20 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 		    b->tensor_layer->exl3_tcp_workspace.byte_count != 0) {
 			/* exl3_tc_moe, a chunk of more than 64 rows: GNmac's prefill MoE from the wide router's
 			 * picks; the lane stream's layers its stream calls (the trellis repacked at load);
-			 * --fitq_prefill_form: FITQ's INT8 operands on such a layer with a gate/up operand a row */
+			 * --fitq_prefill_form: FITQ's INT8 operands on such a layer with a gate/up operand a row;
+			 * --exl3_prefill_form: mul1's, its experts one width a rank */
 			const struct exl3_tc_entries tcp_entries = {
 				entries.codebook,
+				b->tp_description == NULL ?
+					EXL3_TC_FORM_F16 :
 				tc_entries.k_order == EXL3_TC_LANE_STREAM &&
 						shared_rows != 0u ?
 					b->tp_description->stages[b->card]
 						->description.tcp_form :
+				entries.codebook == EXL3_CODEBOOK_MUL1 &&
+						rotation == 0u ?
+					b->tp_description->stages[b->card]
+						->description.exl3_tcp_form :
 					EXL3_TC_FORM_F16,
 				entries.down_bits_x2,
 				tc_entries.k_order == EXL3_TC_LANE_STREAM ?
@@ -1526,7 +1533,7 @@ exl3_routed_launches(struct ds41f_builder *b, uint32_t layer,
 			    tcp_entries.form != EXL3_TC_FORM_F16) {
 				LOG_ERROR(
 					"program_prepare: DIAG_MOE_STATS reads FP16 rows: "
-					"give --fitq_prefill_form=0");
+					"give --fitq_prefill_form=0 or --exl3_prefill_form=0");
 				tcp_status = STATUS_UNSUPPORTED;
 			}
 			if (tcp_status == DS41F_OK && stats != 0 &&

@@ -27339,7 +27339,7 @@
       "id": "PP5's focus=decode lets a decode step go ahead of a chunk's long launches on serve (--decode_lane_hold=100, v0.0.18, 22 Dec 2026)",
       "phase": "v0.0.18: one executable, 0 / 100 / 50 / 100 / 0 percent, lease v55h",
       "route": "GPU split PP5, the base's row (R5, not focus=decode's L4), 6 sessions of 1M, checkpoint 1214",
-      "scope": "T=0, two runs an arm at 0 and 100, means, 0 -> 100. Beside one cold prompt of 53,863 tokens one, three, five and six decoders: 77.7 -> 85.1, 67.9 -> 81.3, 46.6 -> 56.0 and 37.8 -> 44.5 tok/s each (six at 512K, twelve sessions); the prompt's first token 11.45 -> 12.38, 13.40 -> 14.53, 13.54 -> 14.50 and 13.45 -> 14.47 s; all done after 16.77 -> 15.32, 17.12 -> 16.55, 16.73 -> 16.52 and 16.74 -> 16.52 s. Six conversations of several turns: 57.3 -> 68.9 tok/s, a follow-up's first token 1.54 -> 1.72 s, all done after 20.05 -> 20.10 s; with a prompt of 32,398 tokens among them 61.4 -> 72.0, 1.65 -> 1.83 s, 22.14 -> 22.27 s. Alone: one decoder 108.9 -> 108.8 tok/s, one prompt 10.02 -> 10.07 s. Every text equal in all arms.",
+      "scope": "T=0, two runs an arm at 0 and 100, means, 0 -> 100. Beside one cold prompt of 53,863 tokens one, three, five and six decoders: 77.7 -> 85.1, 67.9 -> 81.3, 46.6 -> 56.0 and 37.8 -> 44.5 tok/s each over their whole answers (six at 512K, twelve sessions), one 61.3 -> 79.1 while the prompt is read; the prompt's first token 11.45 -> 12.38, 13.40 -> 14.53, 13.54 -> 14.50 and 13.45 -> 14.47 s; all done after 16.77 -> 15.32, 17.12 -> 16.55, 16.73 -> 16.52 and 16.74 -> 16.52 s. Six conversations of several turns: 57.3 -> 68.9 tok/s, a follow-up's first token 1.54 -> 1.72 s, all done after 20.05 -> 20.10 s; with a prompt of 32,398 tokens among them 61.4 -> 72.0, 1.65 -> 1.83 s, 22.14 -> 22.27 s. Alone: one decoder 108.9 -> 108.8 tok/s, one prompt 10.02 -> 10.07 s. Every text equal in all arms.",
       "evidence_sha256": "8292358b67c707be5ed4362f5230fa8167ecf196f96425919b11bde70d86cf1b",
       "control_binary_sha256": "f408036edc1bbd43c6bb24cd3f22d4e87df69f5ccd73f1d3e8bb49a06966a1fd",
       "candidate_binary_sha256": "f408036edc1bbd43c6bb24cd3f22d4e87df69f5ccd73f1d3e8bb49a06966a1fd",
@@ -36012,6 +36012,1478 @@
       "candidate_binary_sha256": "7f0964cd1a5f2163a3a044543792eab85bb50189546d6f5f41900680d7e24d8a",
       "source_commit": "4b399cdaea077f3e6ba9799ff8da404df49c0922",
       "scope": "TP4_FITQ's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. TP4_FITQ thin steps on both maps of checkpoint 1214, 150 W CMPs, 22 and 23 Dec 2026, not every row's own start. One executable of 4b399cda (v0.0.18's first TP4_FITQ commits with the second THIN program), --rows=8 against 8,6: 1M, one session, three runs a kind: every text equal, one user 4 % faster, first tokens of cold prompts of 7 to 1,009 tokens level. The same executable with 8,6 against v0.0.17-beta's release with 8: every logit equal on golden 54 (7,969 positions) and long54even (6,853), both maps."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "9b75f9bda072dcf3c31e9ae8163d2e30cd0f2f1dbc7abffdecb05ca9fcec7407"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "6f325806baa39558919d8b3586febcbb4c20f69db924a43a15f4283c8486419c"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "9b75f9bda072dcf3c31e9ae8163d2e30cd0f2f1dbc7abffdecb05ca9fcec7407"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "6f325806baa39558919d8b3586febcbb4c20f69db924a43a15f4283c8486419c"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "9b75f9bda072dcf3c31e9ae8163d2e30cd0f2f1dbc7abffdecb05ca9fcec7407"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "6f325806baa39558919d8b3586febcbb4c20f69db924a43a15f4283c8486419c"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "9b75f9bda072dcf3c31e9ae8163d2e30cd0f2f1dbc7abffdecb05ca9fcec7407"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "6f325806baa39558919d8b3586febcbb4c20f69db924a43a15f4283c8486419c"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "code",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "d3ce7ef788bc41f6dd047f2a3433a6c89a5058b23c557e42cbf42eacc61a5c21"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "ccd931eabb9760d9c7fc1b966ae10108c0b0d90af954227ba4da320b5a97150d"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "prose",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "structured",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "balanced",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "balanced",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "fast",
+        "single",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "balanced"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "ttft"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "decode"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "64791f4c489358caace4fd7cf42129888e34c74fac5938a62c79a09d8bae2e25"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "8ab3211797cb4e4cebc67b2c5fe56c094233505be9e3463bddda09eaa6d3945f"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
+    },
+    {
+      "split": "tp4_exl3",
+      "values": [
+        "balanced",
+        "fast",
+        "balanced",
+        "prefill"
+      ],
+      "before": {
+        "held": false,
+        "route_sha256": "4466ab7d5eeae9520d560579acb0c530d434597411831e437b445ff22da3550b"
+      },
+      "after": {
+        "held": false,
+        "route_sha256": "9bd78a64a4054238e4381bfefab7093ab995e1952db44a5eba5ebc5c471d80d5"
+      },
+      "outputs_identical": true,
+      "evidence_sha256": "10c512d04f4419ac10fceb2dbbadaff202e2798c58af26a38a230730f23cd99f",
+      "control_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "candidate_binary_sha256": "bcece9879e8b3b8cf966237df91e7d47b287c9019179b24a2a0c01c385910e5c",
+      "source_commit": "864669c5e21324810e4b23a0fbfb0ffc1fd50105",
+      "scope": "TP4_EXL3's base prepares a second THIN program of 6 rows (--rows=8,6): one session's whole round of five drafts takes it, a prompt's steps of 7 or 8 rows keep the 8-row one; BATCH's rows are not touched. One executable for both sides (v0.0.18-beta's release, the rows given as knobs), LibertAIDAI's 2.9 bpw EXL3 map of checkpoint 1214 (6645f0bf), --exl3_expert_rotation=3, 150 W CMPs, 23 Dec 2026, not every row's own start: thin steps at 1M with one session, two starts a side: every fixed prompt's text at T=0 equal, one user 3 % faster (code 219.1 to 225.9, prose 151.1 to 155.4, structured 318.4 to 328.3 tok/s). A logging build of 4b399cda: every logit equal on golden 54 (7,969 positions) and long54even (6,853)."
     }
   ],
   "modifier_measurements": [],

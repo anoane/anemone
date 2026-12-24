@@ -103,6 +103,8 @@
 #define CHAT_RETRY_AFTER "5" /* seconds, as the header writes them */
 #define CHAT_ENGINE_FAILED \
 	"the engine failed: this server answers no more requests"
+#define CHAT_SERVER_STOPPING \
+	"the server is stopping: this answer is not whole, send the request again once a server runs"
 #define CHAT_REQUEST_FAILED \
 	"this request failed: the server's log has the cause, and the server answers further requests"
 #define CHAT_FORMAT_UNMET                                                 \
@@ -238,13 +240,15 @@ struct chat_answer {
 		tool_names; /* chat_tool_names_kept's, the owner's: set after begin, kept through repairs; NULL: none */
 	size_t calls_block_read; /* bytes of the block whose calls were given out */
 	uint32_t cached_token_count; /* of the prompt's, those kept and not read again: usage says them */
-	uint32_t call_count;
+	uint32_t call_count; /* the calls given out as calls: their indices, and the finish reason */
+	uint32_t read_call_count; /* the calls read of the block, those given out as text with them */
 	bool is_reasoning, is_calling, are_calls_closed, is_finished;
 	bool are_calls_malformed; /* refused by the reference: held for one final parse, or read tolerantly from
 				     calls_block_read; never a stop decision */
 	bool defers_stop_finish, stop_matched, has_draft_statistics;
 	bool is_format_unmet; /* it fails for its response_format, not for the engine */
 	bool is_engine_failed; /* it fails with the engine, not alone */
+	bool is_server_stopping; /* the server ends before it */
 	struct draft_statistics draft_command,
 		draft_total; /* usage.anemone_draft, set before finish */
 };
@@ -282,7 +286,8 @@ bool chat_answer_token(struct chat_answer *answer, const char *bytes,
 		       uint32_t byte_count);
 void chat_answer_finish(struct chat_answer *answer, const char *finish_reason);
 void chat_answer_fail(struct chat_answer *answer);
-/* What a failed answer's error says: its format was not met, the engine failed, or this request failed alone. */
+/* What a failed answer's error says: its format was not met, the engine failed, the server stops, or this request
+ * failed alone. */
 const char *chat_answer_failure(const struct chat_answer *answer);
 /* A finished answer's repairs by its format's kinds (struct model_tool_calls' repair_names): the stray heads it gave
  * out as text and its block's; is_limited when it finished "length" at a request limit. */

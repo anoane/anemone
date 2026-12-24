@@ -50,6 +50,13 @@ static unsigned cases_run;
 		"--exl3_tc_product_blocks=0", "--tp_decode_round_once=0",      \
 		"--reasoning_effort=0", "--context_tokens=65536",              \
 		"--generated_tokens=65536", "--session_slots=8"
+/* a TP4_EXL3 serve whose axes set the rest, and what the embedding on one card is told beside the draft's layers on
+ * every card */
+#define TP4_SERVE                                                      \
+	"serve", "--placement=tp4_exl3", "--context_tokens=65536",     \
+		"--session_slots=8"
+#define EMBEDDING_REFUSED \
+	"refused: --tp_replicated_embedding: 0 needs --tp_draft_layers=0 too: "
 /* capture's three required options */
 #define CAPTURE_WORDS                                                     \
 	"capture", "--capture_golden=golden", "--capture_cases=keys.txt", \
@@ -100,7 +107,7 @@ static bool child_case(const struct refusal_case *test)
 		(void)fclose(diagnostic);
 	}
 	passed = passed && strstr(text, test->message) != NULL &&
-		 (!test->axes ||
+		 (!test->axes || !parsed ||
 		  strstr(text, "axes set --pipeline_steps=2") == NULL);
 	if (!passed)
 		(void)fprintf(stderr, "stderr was:\n%s", text);
@@ -531,6 +538,28 @@ int main(void)
 		  "refused: --batch_rows: BATCH runs on TP4_EXL3 (or with --original_batch=1) at "
 		  "--pipeline_steps=1\n",
 		  false,
+		  true},
+		/* the draft's layers on every card, an axis' or the user's, against the embedding on one */
+		{ { TP4_SERVE, "--focus=decode", "--tp_replicated_embedding=0",
+		    "tables", "pack.exl3map" },
+		  EMBEDDING_REFUSED,
+		  false,
+		  true },
+		{ { TP4_SERVE, "--concurrency=multiple",
+		    "--tp_replicated_embedding=0", "tables", "pack.exl3map" },
+		  EMBEDDING_REFUSED,
+		  false,
+		  true },
+		{ { TP4_SERVE, "--tp_draft_layers=1",
+		    "--tp_replicated_embedding=0", "tables", "pack.exl3map" },
+		  EMBEDDING_REFUSED,
+		  false,
+		  true },
+		{ { TP4_SERVE, "--concurrency=multiple",
+		    "--tp_replicated_embedding=0", "--tp_draft_layers=0",
+		    "tables", "pack.exl3map" },
+		  "axes set --tp_draft_shards=1",
+		  true,
 		  true }
 	};
 	bool passed = true;

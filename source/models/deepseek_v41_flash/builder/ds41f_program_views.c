@@ -232,7 +232,7 @@ bool ds41f_span_core_applies(const struct ds41f_builder *b)
  * (ds41f_attention_core_records.h), in place of the launches of fewer rows. */
 bool ds41f_row_blocks_apply(const struct ds41f_builder *b, uint32_t rows)
 {
-	return b->plan->cards[b->card].core_span_rows != 0 &&
+	return !b->core_tiles && b->plan->cards[b->card].core_span_rows != 0 &&
 	       b->slab_count > 1u && rows >= DS41F_SPAN_ROWS &&
 	       b->arithmetic_class == ARITHMETIC_CLASS_SM_80 &&
 	       b->plan->limits.linear_order == LINEAR_ORDER_REFERENCE &&

@@ -2,7 +2,7 @@
 # Axis table
 
 Generated from `tools/cli/axes.json` (the engine's sections) and `tools/models/deepseek_v41_flash/cli/axes.json` (the model's) by `tools/cli/generate_axes.py`.
-Registry SHA256: `3624e1074c21606080162228b98ba4f4219ba0ba425bd6a3a90fe7ccb18f425b` (engine), `3077327734a8333a15b5539962fe92ec4ee9e6c4f446ee99e11abb9304fd4faf` (model).
+Registry SHA256: `3624e1074c21606080162228b98ba4f4219ba0ba425bd6a3a90fe7ccb18f425b` (engine), `daff6babdc53fd2b8152ac349b8d6d30dcf539ea591f9618ecc82cbd128d58c8` (model).
 
 The four selectors apply to generate and serve. There are no selectable names or aliases.
 

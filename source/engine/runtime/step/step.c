@@ -895,6 +895,7 @@ static void driver_free(struct step_driver *driver)
 	step_pool_destroy(driver); /* its holds go with the cards */
 	free((void *)driver->programs);
 	free((void *)driver->image_programs);
+	free((void *)driver->beside_programs);
 	free((void *)driver->flight_programs);
 	if (!driver->borrows_sessions)
 		free(driver->histories);
@@ -1542,6 +1543,8 @@ step_program_of(const struct step_driver *driver, uint32_t row_count,
 		const struct execution_program *const candidate =
 			driver->programs[index];
 		const bool holds =
+			index + 1u == driver->left_out_program ?
+				false :
 			candidate->kind == PROGRAM_WIDE ?
 				is_front && candidate->row_count == row_count :
 			candidate->kind == PROGRAM_FULL ?

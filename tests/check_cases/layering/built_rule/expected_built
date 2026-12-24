@@ -1,1 +1,3 @@
+source/engine/cli/cli_case: L3: uses omega_case_test_bytes, which the model omega's tests/models/omega/omega_case_test defines
+source/engine/cli/cli_case: L3: uses realloc, which the model omega's tests/models/omega/omega_case_support defines
 source/models/omega/omega_case: L3: the model's object uses cli_case_value of source/engine/cli/cli_case

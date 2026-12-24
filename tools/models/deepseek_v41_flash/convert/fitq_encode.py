@@ -158,18 +158,23 @@ def pack_identity(path):
     return dict(zip(PACK_KEYS, (header["header_digest"], header["file_byte_count"])))
 
 
-def meta_of(arguments, plan):
-    """The file's meta; the converter's commit from its tree's git, or --source-commit for a copy outside one."""
+def converter_of(source_commit):
+    """The converter's commit from its tree's git, or --source-commit for a copy outside one."""
     root = pathlib.Path(__file__).resolve().parents[4]
     git = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True)
     dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "tools/convert",
                             "tools/models/deepseek_v41_flash/convert"], capture_output=True,
                            text=True).stdout if git.returncode == 0 else ""
-    commit = arguments.source_commit or git.stdout.strip() or "unknown"
+    commit = source_commit or git.stdout.strip() or "unknown"
+    return {"commit": commit, "dirty": bool(dirty.strip())}
+
+
+def meta_of(arguments, plan):
+    """The file's meta."""
     return {"names": NAMES, "activation_route": "a8", "num_experts": EXPERTS, "experts_per_token": ROUTES_PER_TOKEN,
             "partial": {"layers": sorted({layer for layer, _ in plan})}, "seeds": {"rotation": SIGN_SEED},
             "rotation": {"in": ROTATION, "out": ROTATION},
-            "converter": {"commit": commit, "dirty": bool(dirty.strip())},
+            "converter": converter_of(arguments.source_commit),
             "recipe": {"tool": "anemone tools/models/deepseek_v41_flash/convert/fitq_encode.py",
                        "keep": arguments.keep,
                        "codes": codes_of(plan),

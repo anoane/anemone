@@ -306,11 +306,9 @@ int main(int argument_count, char **arguments)
     }
     result_status status = backend_cuda_value.card_count(&card_count);
     if (status != STATUS_OK || card_count == 0) {
-	    (void)printf("step_card_test: no card (%s): compared nothing%s\n",
-			 status_text(status),
-			 is_broken ? ", so no break was shown: FAILED" : "");
-	    return status == STATUS_OK && !is_broken ? TEST_PASSED :
-						       TEST_FAILED;
+	    (void)printf("step_card_test FAILED: no card (%s)\n",
+			 status_text(status));
+	    return TEST_FAILED;
     }
     card_count = card_count > BACKEND_MAXIMUM_CARDS ? BACKEND_MAXIMUM_CARDS :
 						      card_count;

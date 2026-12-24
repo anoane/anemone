@@ -19,7 +19,10 @@ includer's folder, then source/, generated/, and tests/ for a file under tests/)
   - L2: an object of a generic file whose .d names a model's file, transitively included;
   - L3: an object of a generic file that leaves undefined a symbol a model's object defines (nm; debug objects have no
     LTO, so their symbols are exact), and a model's object below source/models/ that uses a symbol of engine/runtime,
-    engine/server or engine/cli (a model's tests, below tests/models/, drive the engine).
+    engine/server or engine/cli (a model's tests, below tests/models/, drive the engine). A name of the C library that
+    a test program's own object (tests/, <name>_test) defines over the library's, its own calloc for example, is no
+    symbol of a model: that object is linked into that one program, and every other one takes the library's. Any other
+    name it defines counts, and so does the library's name in a test's support object, which every test program links.
 --model-folder FOLDER (before the mode, repeated as needed): a model folder outside source/models, make
 second_model's stub below tests/check_cases/, read as source/models/<its name>/: its files are the tree's under that
 name and its module.mk that model's (and in the .d files and the objects, its paths are named so).
@@ -28,6 +31,7 @@ error; the count goes to standard output; the exit status is 1 when there is one
 
 Check tool: not part of the engine.
 """
+import ctypes
 import os
 import re
 import subprocess
@@ -43,6 +47,7 @@ INCLUDES_ARGUMENTS = 2
 LEAST_BUILT_ARGUMENTS = 3
 SCHEDULER_INTERNAL = "source/engine/runtime/scheduler/scheduler_internal.h"
 SERVER_INTERNAL = "source/engine/server/server_internal.h"
+C_LIBRARY = "libc.so.6"  # whose names a test program may define for itself (L3)
 PROGRAM_FILE = "source/main.c"  # the program's main(), in no module (layout_lint.py)
 PROGRAM_REQUIRES = {"engine/cli"}  # the modules it may include: source/main.c's row of the layering
 # Debt D-L4 (v0.0.9: a test-only seam header for the fields of struct inference_engine and of the server that these
@@ -189,16 +194,18 @@ def built_problems(tree, builds):
                                             f"the model {model} ({path})")
                 elif name.endswith(".o"):
                     objects.append((build, path))
-    defined, undefined = {}, {}
+    defined, undefined, library = {}, {}, ctypes.CDLL(C_LIBRARY)
     for build, path in objects:
         relative = tree.named(os.path.relpath(path, build)[:-len(".o")] + ".c")[:-len(".c")]
         if not relative.startswith(("source/", "tests/")):
             continue
+        own_program = relative.startswith("tests/") and relative.endswith("_test")
         listed = subprocess.run(["nm", "-g", path], capture_output = True, text = True, check = True).stdout
         for line in listed.split("\n"):
             fields = line.split()
             if len(fields) == 3:
-                defined.setdefault(fields[2], relative)
+                if not (own_program and hasattr(library, fields[2])):
+                    defined.setdefault(fields[2], relative)
             elif len(fields) == 2 and fields[0] == "U":
                 undefined.setdefault(relative, set()).add(fields[1])
     for relative, names in sorted(undefined.items()):

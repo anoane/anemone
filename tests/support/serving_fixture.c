@@ -4,6 +4,7 @@
  */
 #include "serving_fixture.h"
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -124,6 +125,10 @@ static uint32_t cone_rows; /* test_serving_set_cone's, for the next open */
 static uint32_t
 	cone_margin; /* test_serving_set_cone_margin's, for the next open */
 static bool interleaved; /* test_serving_set_interleaved's, for the next open */
+static _Atomic uint32_t numberless_position =
+	UINT32_MAX; /* a row that draws there leaves no number */
+static _Atomic uint32_t numberless_rest =
+	UINT32_MAX; /* there, no column but the drawn token's is one */
 static _Atomic uint32_t fault_position =
 	UINT32_MAX; /* the model faults on a row there */
 static atomic_bool holds_failing_step; /* test_serving_hold_failing_step's */
@@ -185,12 +190,14 @@ static bool device_draft;
 /* test_serving_set_pool's, for the next open; the open's arena (ARENA_BYTES, with a pool its range too); card 0's
  * holds a granule; the host memory backend with those holds counted */
 static uint64_t pool_granule_bytes, pool_budget_bytes;
+static _Atomic uint64_t pool_foreign; /* test_serving_set_pool_foreign's */
 static uint32_t pool_ahead_tokens;
 static uint64_t arena_bytes = ARENA_BYTES;
 static uint32_t pool_hold_counts[POOL_GRANULES_MOST];
 static uint64_t pool_stride = PROGRAM_POOL_LEAST_GROWING_BYTES; /* a slot's */
 /* card 0's holds now and the most at once since the open */
 static uint64_t pool_holds_now, pool_holds_peak, pool_holds_taken;
+static atomic_uint holds_behind_failure;
 /* card 0's, once a step ran: set by its worker, read by the scheduler */
 static unsigned char *_Atomic pool_arena;
 static uint32_t
@@ -588,19 +595,24 @@ static bool model_stand_in(const struct kernel_launch *launch,
 					'r';
 			reasoning_offsets[slot]++;
 		}
-		const struct step_row_result result = {
+		struct step_row_result result = {
 			.token_id = draws ? (int32_t)token : STEP_NO_TOKEN,
 			.logit = draws ? (float)step_row.position : 0.0f
 		};
+		if (draws && (uint32_t)step_row.position ==
+				     atomic_load(&numberless_position))
+			result = (struct step_row_result){ 0, NAN };
+		const bool is_numberless_rest = (uint32_t)step_row.position ==
+						atomic_load(&numberless_rest);
 		/* the head: the draw's logit the row's position, every other below; not kept: in another order */
 		for (uint32_t column = 0;
 		     draws && column < TEST_SERVING_VOCABULARY; column++) {
 			const float logit =
-				column == token ?
-					result.logit :
-				keeps_logits ?
-					-(float)(column + 1u) :
-					(float)column - TEST_SERVING_VOCABULARY;
+				column == token	   ? result.logit :
+				is_numberless_rest ? NAN :
+				keeps_logits ? -(float)(column + 1u) :
+					       (float)column -
+						       TEST_SERVING_VOCABULARY;
 			memcpy(arena + LOGITS_OFFSET +
 				       ((size_t)row * TEST_SERVING_VOCABULARY +
 					column) *
@@ -680,9 +692,14 @@ MUST_CHECK static result_status pool_hold(struct device_card *card,
 					  uint64_t first, uint64_t count)
 {
 	(void)card;
+	/* the stepping thread asks, the engine's lock not held */
+	if (engine != NULL && engine_failure(engine) != STATUS_OK)
+		atomic_fetch_add(&holds_behind_failure, 1u);
 	if (first + count > POOL_GRANULES_MOST)
 		return STATUS_INVALID_ARGUMENT;
-	if ((pool_holds_now + count) * pool_granule_bytes > pool_budget_bytes)
+	if ((pool_holds_now + count + atomic_load(&pool_foreign)) *
+		    pool_granule_bytes >
+	    pool_budget_bytes)
 		return STATUS_OUT_OF_MEMORY;
 	/* the engine's thread, about to queue the step */
 	if (atomic_load(&holds_failing_step) &&
@@ -733,6 +750,11 @@ void test_serving_set_pool(uint64_t granule_bytes, uint64_t budget_bytes,
 	pool_ahead_tokens = ahead_tokens;
 }
 
+void test_serving_set_pool_foreign(uint64_t granules)
+{
+	atomic_store(&pool_foreign, granules);
+}
+
 void test_serving_set_pool_growth(uint32_t tokens)
 {
 	pool_growth = tokens;
@@ -751,6 +773,11 @@ uint64_t test_serving_pool_peak(void)
 uint64_t test_serving_pool_taken(void)
 {
 	return pool_holds_taken;
+}
+
+uint32_t test_serving_holds_behind_failure(void)
+{
+	return atomic_load(&holds_behind_failure);
 }
 
 uint64_t test_serving_pool_holds(uint32_t slot)
@@ -1032,12 +1059,15 @@ result_status test_serving_open(uint32_t context_tokens,
 	atomic_store(&rows_seen, 0);
 	atomic_store(&front_rows_seen, 0);
 	atomic_store(&fault_position, UINT32_MAX);
+	atomic_store(&numberless_position, UINT32_MAX);
+	atomic_store(&numberless_rest, UINT32_MAX);
 	atomic_store(&holds_failing_step, false);
 	atomic_store(&failing_step_queued, false);
 	atomic_store(&fault_hangs, false);
 	for (uint32_t queue = 0; queue < QUEUES; queue++)
 		atomic_store(&queue_hangs[queue], false);
 	atomic_store(&drops_beside_hang, 0);
+	atomic_store(&holds_behind_failure, 0);
 	atomic_store(&image_began, false);
 	atomic_store(&device_rounds, 0);
 	atomic_store(&device_short_rounds, 0);
@@ -1090,6 +1120,7 @@ result_status test_serving_open(uint32_t context_tokens,
 		memset(pool_hold_counts, 0, sizeof(pool_hold_counts));
 		pool_holds_now = 0;
 		pool_holds_peak = 0;
+		atomic_store(&pool_foreign, 0);
 		pool_holds_taken = 0;
 		atomic_store(&pool_arena, NULL);
 		pool_backend = test_host_memory_backend;
@@ -1329,6 +1360,16 @@ void test_serving_set_lane(uint32_t most_beside)
 	lane_beside = most_beside;
 }
 
+void test_serving_set_numberless_position(uint32_t position)
+{
+	atomic_store(&numberless_position, position);
+}
+
+void test_serving_set_numberless_rest(uint32_t position)
+{
+	atomic_store(&numberless_rest, position);
+}
+
 void test_serving_set_fault_position(uint32_t position)
 {
 	atomic_store(&fault_position, position);
@@ -1361,6 +1402,11 @@ static bool awaited(atomic_bool *event)
 bool test_serving_failing_step_awaited(void)
 {
 	return awaited(&failing_step_queued);
+}
+
+bool test_serving_steps_awaited(void)
+{
+	return awaited(&steps_held);
 }
 
 void test_serving_set_images(uint32_t turns)

@@ -1,6 +1,197 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Release notes
 
+## v0.0.19-beta
+
+Anemone v0.0.19-beta is about stability: a card that refuses a session memory, a drive that fails for a moment or a
+client that misbehaves now costs one request at most and not the server, and a server whose card or drive has really
+failed ends with a failure code, so that a service manager starts it again. TP4_EXL3 and TP4_FITQ hold more sessions, up
+to 32 open at once on BATCH (8 before), and TP4_EXL3, which runs a public 2.9 bpw EXL3 map of checkpoint 1214, gets most
+of the speed work TP4_FITQ had. PP5 decodes faster while it reads a prompt. Maps and packs are unchanged and need no new
+download.
+
+### Fixed in v0.0.19-beta
+
+- **A server whose engine has failed now ends.** After a card, driver or step failure v0.0.18-beta stayed up and refused
+  every request. Now each open answer ends with an error, `/health` says 503, and the process ends by itself with a
+  failure code, within about 30 seconds where the cards still answer. The systemd unit in INSTALL.md has new lines for it
+  (its stop time and its limit of starts): take them over.
+- **A card that refuses a session's memory** (`--session_pool=elastic`) fails that request alone; its session gives back
+  what it held, and its next turn is read again from the start. In v0.0.18-beta the same refusal failed the whole engine:
+  every session ended, and the server refused all further requests.
+- **A card that has stopped answering** no longer holds the server's end: its close gives up after 10 seconds (for each
+  such card, decode lane or image queue), says so, and the process ends with status 1. Where a call of the driver itself
+  does not return, SIGALRM ends a server 120 seconds after the engine's failure. The limits below name what is left.
+- **A drawn token without a valid number** (faulty card memory, a kernel or a map) ends the engine with a line that names
+  session and position. v0.0.18-beta wrote token 0 into the answer and went on.
+- **Engram tables on a drive that fails for a moment.** A block that no copy gives is read again after pauses of 50 to
+  400 ms, 750 ms in all for a step (about 350 ms on PP5); v0.0.18-beta read every copy twice without a pause and then
+  ended every session. A read that ran into its own time limit is not asked for again.
+- **A request that fails for its own reasons** (an answer that does not keep to its schema or its tools) keeps its
+  session's tokens, so the next request of that conversation is not read again from the start.
+- **A stop tells its clients.** Open streams end in an error event, open requests get a 503 with `Retry-After`, new
+  connections are refused at once.
+- **Connections.** A request's head must be whole 30 seconds after the connection, its body 600 seconds after the head,
+  else 408; v0.0.18-beta gave both 600 seconds together, so silent connections could take every place. Without a free file
+  descriptor the server waits instead of trying again without a pause.
+- **Turns.** With `--prefill_order` but without `--prefill_first`, or with images and `--image_queue=0` (no default start
+  has either), a prompt that a step passes over keeps its turn; before, it could wait until the decoders beside it had
+  ended. On the elastic pool a free session that another request took no longer holds back the one it was meant for.
+- **Messages API.** A tool's name or arguments that the API cannot carry no longer fail the whole answer, and a thinking
+  budget that runs out in the middle of a character closes cleanly.
+- **Saved sessions.** A save that fails prints a line and counts in `snapshot_saves_failed`.
+- **Refused by name:** `--tp_replicated_embedding=0` beside the draft's layers on every card, which `--focus=decode` and
+  `--concurrency=multiple` set.
+
+### Changed defaults
+
+- **TP4_EXL3 rotates its experts by layer** (`--exl3_expert_rotation=3`), except with `--exactness=exact`. That levels the
+  cards' memory, so more sessions fit. The cards add their parts in another order, so an answer can differ from
+  v0.0.18-beta's; against the original weights the quality is the same or a little better (KL on three sets 0.0228 /
+  0.0514 / 0.0501, before 0.0233 / 0.0520 / 0.0497). Sessions saved by v0.0.18-beta are not loaded: their prompts are
+  read again, once. `--exl3_expert_rotation=0` gives the old order and its fewer sessions.
+- **TP4_EXL3's default start at 1M serves 2 sessions on BATCH**, where v0.0.18-beta served 1 on thin steps. BATCH steps
+  the sessions together and reads prompts in chunks of 1,024 rows, not 2,048, so a long cold prompt takes longer.
+  **It does not serve answers held to a format:** `response_format`, `tool_choice` with `required` or a name, `strict`
+  tools and `parallel_tool_calls: false` get a 400. `--concurrency=single` keeps thin steps, holds 2 sessions too and
+  serves them all. TP4_EXL3 moves from thin steps to BATCH also at 128K and 64K, on its elastic pool at 1M, and with a
+  given `--session_slots` that BATCH holds now and did not before (4 or 5 at 256K, 7 or 8 at 128K, 9 to 32 anywhere);
+  so do some of TP4_FITQ's starts (USAGE.md, `--session_directory`, lists them).
+- **BATCH keeps up to 32 sessions open** on TP4_EXL3 and TP4_FITQ (8 before), 8 of them in a step and the rest in turns.
+- **PP5 decodes faster beside a prompt** (`--core_row_blocks=2`): 62.3 tok/s instead of 58.8 while a prompt of 53,866
+  tokens is read, and that prompt's first token comes after 11.19 s instead of 10.72 s. Alone the prompt is as fast as
+  before. `--core_row_blocks=1` is v0.0.18-beta's. PP5_A4NX has the same default; it was not measured there.
+- **TP4_EXL3 on thin steps** runs `--rows=8,6`, as TP4_FITQ does: one user at 1M, structured / code / prose, 328.3 /
+  225.9 / 155.4 tok/s instead of 318.4 / 219.1 / 151.1, with the same bits.
+- **TP4_EXL3's prompts:** exchanges go ahead of the launches beside them (`--tp_exchange_priority=1`) and each card has a
+  launcher (`--tp_parallel_launch=2`). With one session of 1M a cold prompt of 53,865 tokens takes 12.80 s instead of
+  13.29 s with the first; the launchers, measured on their own, take 13.30 s instead of 13.37 s. A decoder beside a
+  prompt writes 0.4 % less.
+- **TP4_EXL3 with Engram tables on disk** reads them a step at a time (`--engram_step_io=1`): a prompt of 7,413 tokens
+  has its first token after 2.67 s instead of 82.6 s.
+- **A second `--rows` program that you did not ask for** never costs a session: where the cards hold more without it, the
+  start leaves it out and says so (`step rows:`).
+- **On the elastic pool a TP4_EXL3 or TP4_FITQ start that holds few sessions** (one to three on thin steps, fewer than 8
+  on BATCH) takes narrower prompt chunks where more sessions fit so, and names both counts; a cold prompt is then read
+  more slowly. `--session_slots=N` with the smaller count keeps the wider chunks.
+
+### More sessions in v0.0.19-beta
+
+Counts by the start's own fit at the reference machine's free memory, v0.0.18-beta's in brackets.
+
+- **TP4_EXL3, 2.9 bpw map of checkpoint 1214:** static pool, by default 2 sessions of 1M (1), 4 of 512K (2), 8 of 256K
+  (5), 9 of 128K (9) and 14 of 64K (14); elastic pool, by default 8 of 1M (3), 15 of 512K (8) and 18 of 256K (8).
+  Sixteen users on the elastic pool's 15 sessions of 512K get 355 to 363 tok/s in all instead of 322, and their first
+  token after 1.7 s instead of 8.8 s (median; two runs of a development executable, 23 December 2026), because hardly
+  anybody waits for a free session. SERVING.md has the whole table.
+- **TP4_FITQ, default start:** at 1M 2 on the static pool as before, and 12 on the K3 map (8) and 10 on the hybrid map
+  (8) on the elastic one; with `--concurrency=multiple` 17 and 16 there. Below 1M, all on BATCH:
+
+  | Context | Static, K3 | Static, hybrid | Elastic, K3 | Elastic, hybrid |
+  | --- | ---: | ---: | ---: | ---: |
+  | 512K | 4 (4) | 4 (4) | 19 (17) | 17 (15) |
+  | 256K | 7 (7) | 7 (7) | 13 (8) | 11 (8) |
+  | 128K | 9 (8) | 9 (8) | 13 (8) | 11 (8) |
+  | 64K | 11 (8) | 10 (8) | 15 (8) | 13 (8) |
+  | 32K | 15 (12) | 13 (8) | 15 (8) | 13 (8) |
+
+- **Where prompt chunks of 2,048 rows do not fit but 1,024 do,** TP4_EXL3 now runs again with `--wide_rows=1024`, or on
+  BATCH where that holds the sessions, instead of being refused.
+
+### Saved sessions of v0.0.18-beta
+
+- **PP5 and most TP4_FITQ starts** go on from their folder.
+- **TP4_FITQ starts that now run BATCH in place of thin steps** save in another folder and read a saved prompt again
+  once: by default 16K to 31K on both maps and 32K and 33K on the K3 map (static pool), 512K and 768K on both maps
+  (elastic pool). USAGE.md (`--session_directory`) lists all of them; `--concurrency=single` with the rows and rotation
+  that v0.0.18-beta printed keeps the old folder.
+- **TP4_EXL3** reads every saved prompt again once (above), except with `--exactness=exact`.
+- A folder that no start uses any more is not removed. Delete it by hand.
+
+### Faster in v0.0.19-beta
+
+- **TP4_EXL3, TP4_FITQ and TP4_A4NX, the same bits:** index scans keep their scores in memory the attention already has,
+  32 MiB a card less, and with prompt chunks of 1,024 rows or more take 64 rows a launch at every context: a cold 50K
+  prompt on TP4_EXL3 with one session of 1M in chunks of 2,048 rows 12.59 s instead of 12.88 s. Layer 20 of a prompt chunk
+  runs in the same pipeline as the others: prompts of about 2,300 tokens 1.177 s instead of 1.206 s.
+- **A short prompt (up to 64 tokens) sent again on TP4_EXL3** goes on from its kept tokens, as on TP4_FITQ (with
+  `--exl3_expert_rotation=3`, the default). The kept tokens have the cold read's bits; on thin steps some of the answer's
+  logits differ by about 2 millionths (81 of 2,060), on BATCH none. All 109 texts at T=0 were the cold read's. With
+  `--tp_decode_round_once=1` (off by default) both splits read such a prompt whole again, new on TP4_FITQ.
+
+### New in v0.0.19-beta
+
+- `--exl3_prefill_form=1` (TP4_EXL3, off by default): a prompt's experts run in INT8. A cold prompt of 54K tokens has its
+  first token after 12.09 s instead of 13.20 s, one of 8K after 2.70 s instead of 2.87 s. The bits are not the same: on
+  two sets of long texts KL to the original weights did not change measurably, and top-1 agreement fell by 0.24 points on
+  one (95 % interval -0.49 to 0) and rose by 0.12 on the other (-0.22 to +0.45). Prompts of fewer than 512 tokens do not
+  use it, and a session saved without it is not continued with it.
+- `tools/models/deepseek_v41_flash/convert/exl3_ldlq.py` encodes the routed experts of an EXL3 map from the original pack
+  and calibration rows that you capture yourself (`DIAG_MOE_ROWS` on a TP4 split, about 14 GB a layer); MODEL_DATA.md has
+  the steps.
+- `session_isolation_check.py --same_texts` also fails where a request does not get the text it got alone: a check for PP5
+  at its defaults. On a TP split texts may differ without a fault.
+- `/v1/anemone/stats`: `snapshot_saves_failed`, `request_prepare_ms` and `request_prepare_longest_ms`.
+
+### Measured on checkpoint 1214
+
+**This release was not benchmarked.** The README's speed tables are v0.0.18-beta's, measured on its release executable on
+23 December 2026. Every figure above is a comparison of one change, on a development executable of 23 December 2026,
+unless it says otherwise. What to expect against the README's tables:
+
+- **PP5:** the same bits and the same programs, but for a prompt's chunks beside decoders (`--core_row_blocks=2`, above).
+- **TP4_FITQ, one user with `--concurrency=single`:** the same bits; a cold prompt should be a little faster (index scans,
+  layer 20). The default 64K start holds more sessions than the tables' 8; `--session_slots=8` gives their start.
+- **TP4_EXL3** has no row in the tables. One user of the new default start at 1M (BATCH, prompt chunks of 1,024 rows) was
+  not measured against `--concurrency=single` (chunks of 2,048 rows); a long cold prompt takes longer on the default.
+
+### Limits of v0.0.19-beta
+
+- **BATCH does not serve answers held to a format or forced tool calls** (above); `--concurrency=single` does.
+- **Eight users on TP4_FITQ's K3 map with `--concurrency=multiple` at 1M on the elastic pool:** 17 sessions fit, and eight
+  streams get 392 to 396 tok/s in all; `--session_slots=8` gives 422 to 427, as v0.0.18-beta did.
+- **TP4_EXL3 stays unqualified on 1214** and needs `--exl3_unrated_map=1`. Its session table was planned by the start's
+  fit, not served count by count on the cards.
+- **On the elastic pool** a session's card memory is given back in the pieces it was taken in, so the cards can hold a
+  little more than the pool counts (about 50 MiB a session at the defaults, by reading; far more for a session that
+  `--session_pool_growth`, off by default, had paused). A card without room then refuses one request; no other is touched.
+- **A drive whose errors come late** holds a step for as long as its reads take, up to five times.
+- **PP5: a long prompt read beside streams** has its first token 4 to 5 % later than in v0.0.18-beta: with 53,866 tokens
+  11.19 s instead of 10.72 s beside one stream, 13.29 s instead of 12.67 s beside three; a longer prompt loses more.
+  `--core_row_blocks=1` avoids it.
+- **A card that stops answering can still hold the server** where a step is launched kernel by kernel: with
+  `--step_graphs=0`, on a card whose step graphs are full, in a step with images, and on PP5, new by default, in a
+  prompt's chunks beside decoders (`--core_row_blocks=1` launches those from graphs as before). The launch may then block
+  in the driver, and only a second signal ends the process.
+- **The other limits of v0.0.18-beta stay,** but for two on TP4_FITQ: with `--exl3_expert_rotation=0` on the elastic pool a
+  start serves at least the session count its fit ladder prints, and most of the starts listed there as stepping one
+  session at a time run BATCH again (not 768K on the static pool and `--focus=decode` at 512K on the elastic pool, both on
+  the hybrid map).
+
+### Release check of v0.0.19-beta
+
+The release executable (SHA-256 `82256c324f05974a782450afbb58a490d1b5414cefd03ef1bc2f1846e7b7dff5`, source
+`d8aaf4cec726f32af7044b6a1630cae801e383e7`, which prints `Anemone v0.0.19-beta`) was built on the reference machine
+(`make -j32 release` in a clean export of that source, `env -i`, no visible GPU). The commits after that source change
+only documentation.
+
+- **CPU:** the whole `make check` passed at the release source: 218 host programs in each of the release,
+  debug, thread and profile builds, 18 python test programs, the lints, 1,056 header compilations, cppcheck and
+  clang-tidy (0 findings), the second model's build and the audit of 143 CUDA modules. The server-profile parser check
+  passed 7 of 7 on the release executable. No start compared holds fewer sessions than it was asked for or than
+  v0.0.18-beta gave.
+- **GPU, on the release executable:** PP5's logits on golden 54, and TP4_EXL3's on golden 54 and long54, equal to
+  v0.0.18-beta's in every bit (TP4_EXL3 with `--exl3_expert_rotation=3` on both); mixed users for 15.0 minutes on PP5 at 1M
+  (1,010 requests) and 14.5 minutes on TP4_EXL3 at 512K (775 requests) without a failure, every compared text the same;
+  TP4_EXL3 once more for 52.9 minutes (6,670 requests, no request failed, 4,945 texts the same; VALIDATION.md has the
+  server's memory);
+  eight long sessions together on both, every text the one its prompt gives alone; clients that leave, 154 of 154 texts of
+  the others equal; TP4_EXL3 at its defaults, 160 of 160 answers equal alone and together.
+- **GPU, on development executables whose changes are all in the release:** the long stability runs, the card that refuses
+  memory, the INT8 prompt products against their host reference, the checked kernels. VALIDATION.md names each.
+- **Not measured:** speed (above). One start of PP5 on a machine under heavy load took 203 seconds to be ready instead of
+  about 60; two later ones under the same load took 60 and 61 seconds, and the cause of the slow one was not found.
+
 ## v0.0.18-beta
 
 Anemone v0.0.18-beta reads prompts faster, lets a short prompt or a picture pass a long one on PP5, answers a single

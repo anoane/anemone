@@ -17,6 +17,7 @@
 #include "models/deepseek_v41_flash/support/ds41f_test_pack.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_layer.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program.h"
+#include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_program_internal.h"
 #include "models/deepseek_v41_flash/tensor_parallel/ds41f_tp_model.h"
 #include "support/pack_builder.h"
 #include "engine/formats/digest/pack_digest.h"
@@ -2715,6 +2716,41 @@ static void check_original_batch_nonoriginal_pack(void)
 	pack_close(pack);
 }
 
+/* The graph parts of a prefix of one group, a segment of a launch on each CMP, with the PRO's segment behind it, and
+ * then inside it: the parts cover ranks alone, so that one is refused and not dropped. */
+static void check_graph_ranges(void)
+{
+	for (uint32_t inside = 0; inside <= 1u; inside++) {
+		struct ds41f_made_program *const made =
+			calloc(1, sizeof(*made));
+		expect(made != NULL, "memory for a hand-made program");
+		if (made == NULL)
+			return;
+		for (uint32_t card = 0; card < CARDS; card++)
+			made->segments[card] =
+				(struct segment_record){ .card = card,
+							 .launch_count = 1u };
+		made->program.segment_count = CARDS;
+		made->program.draft_segment_first = CARDS;
+		made->program.front_segment_count = PRO_CARD + inside;
+		struct step_companion_pair pairs[1] = { { 0, PRO_CARD - 1u +
+								     inside } };
+		uint32_t pair_count = 1u;
+		const result_status status = ds41f_tp4_graph_ranges_merge(
+			made, pairs, &pair_count, 1u);
+		if (inside == 0)
+			expect(status == STATUS_OK && pair_count == 1u &&
+				       made->program.segment_count == CARDS &&
+				       made->segments[PRO_CARD].card ==
+					       PRO_CARD,
+			       "a segment behind the parts stays its own");
+		else
+			expect(status == STATUS_INVALID_ARGUMENT,
+			       "a part with a segment of a card past the ranks is refused");
+		free(made);
+	}
+}
+
 int main(void)
 {
 	struct fixture fixture = { 0 };
@@ -2722,6 +2758,7 @@ int main(void)
 	/* a chunk's core without the softmax once a row, the default: its own two launches (ds41f_program_test) */
 	ds41f_core_softmax_once = 0;
 	test_memory_storage_reset();
+	check_graph_ranges();
 	const result_status opened = ds41f_test_model_v41_draft_pack_open(
 		(struct ds41f_test_model_v41_change){ DS41F_TEST_MODEL_V41_CHANGE_NONE,
 						NULL, 0 },

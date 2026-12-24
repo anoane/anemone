@@ -77,6 +77,8 @@ struct engram_step {
 	_Atomic uint32_t pending[ENGRAM_MAXIMUM_TABLES], next_miss;
 	_Atomic int
 		failure; /* a result_status: the first block that failed on every copy */
+	_Atomic uint64_t
+		pauses_ns; /* what its fallback reads have paused, all blocks together */
 	_Atomic uint32_t issued; /* tables issued and not yet waited for */
 	pthread_mutex_t fallback_lock;
 	_Atomic uint32_t
@@ -466,8 +468,8 @@ static uint32_t fallback_take(struct engram_step *step)
 }
 
 /* A waiter reads a fallback block through the store's synchronous path into its own buffer (with read false, as at
- * destroy, it finishes it unread, recording nothing), scatters its rows, takes its lane's next miss when it carries
- * one, and finishes it. */
+ * destroy and in a step that has failed, it finishes it unread, recording nothing), scatters its rows, takes its
+ * lane's next miss when it carries one, and finishes it. */
 static void fallback_serve(struct engram_step *step, uint32_t index,
 			   unsigned char *buffer, bool read)
 {
@@ -475,7 +477,8 @@ static void fallback_serve(struct engram_step *step, uint32_t index,
 	struct planned_block *const block = &step->blocks[index];
 	const result_status status =
 		read ? engram_disk_block_fetch(steps->disk, block->table,
-					       block->block, buffer) :
+					       block->block, buffer,
+					       &step->pauses_ns) :
 		       STATUS_OK;
 	if (status == STATUS_OK && read) {
 		for (uint32_t reference = block->first_reference;
@@ -522,7 +525,9 @@ MUST_CHECK static bool table_drain(struct engram_step *step, uint32_t table,
 			return true;
 		const uint32_t fallback = fallback_take(step);
 		if (fallback != NONE) {
-			fallback_serve(step, fallback, buffer, read);
+			fallback_serve(step, fallback, buffer,
+				       read && atomic_load(&step->failure) ==
+						       STATUS_OK);
 			continue;
 		}
 		const uint64_t now = monotonic_nanoseconds();
@@ -840,6 +845,7 @@ engram_step_issue(struct engram_step *step, const uint64_t *row_ids,
 	}
 	copies_recover(steps);
 	atomic_store(&step->failure, STATUS_OK);
+	atomic_store(&step->pauses_ns, 0);
 	step->stamp++;
 	step->block_count = 0;
 	step->miss_count = 0;

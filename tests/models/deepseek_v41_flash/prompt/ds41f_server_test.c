@@ -6,7 +6,8 @@
  * marker text that reaches generation as ordinary pieces, the developer role rendered as the system's, a tool it
  * refuses, calls streamed with mixed whitespace and the tools-only prompt's empty system message, answers held to
  * their tools, a DSML block's finish, usage and live counters at EOF, malformed and at a limit, more image requests
- * at once than image workers, an image URL with downloads off, and a client or a server that leaves its images.
+ * at once than image workers, an image URL with downloads off, and a client, a server or an engine that leaves its
+ * images.
  * The cases moved whole from tests/engine/server/server_test.c, which keeps the format-free ones on the
  * synthetic format.
  */
@@ -38,6 +39,8 @@
 #define END TEST_SERVING_END_TOKEN
 #define THINK_END TEST_SERVING_REASONING_END_TOKEN
 #define CONTEXT 4096u
+#define REST_LOOKS \
+	100000u /* constraint_redraws: the statistics read at most so often until no slot is busy */
 #define RESPONSE_CAPACITY 262144u
 #define REQUEST_CAPACITY 4096u
 #define IMAGE_REQUESTS 24u /* more than the server's image workers and jobs */
@@ -49,6 +52,8 @@
 	"data:image/bmp;base64,Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQA" \
 	"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
 #define SLOW_IMAGES 20u
+#define LEFT_IMAGES \
+	5u /* begun at most by a worker that is told to leave at its first */
 #define SLOW_PLAN_NANOSECONDS 100000000
 #define SLOW_IMAGES_SECONDS 3 /* more than all of them take */
 #define SLOW_POLL_NANOSECONDS 1000000
@@ -717,12 +722,21 @@ static void test_calls_block_statistics(void)
 	}
 }
 
+/* Of every answer so far. An answer whose calls have closed is sent before the engine sees its cancel and counts its
+ * tokens drawn again, so they are read once no slot is busy. */
 static uint64_t constraint_redraws(char response[RESPONSE_CAPACITY])
 {
-	(void)exchange("GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
-		       response);
-	return live_integer(live_member(live_document(response), "global"),
-			    "constraint_redraws");
+	struct json_value global = { 0 };
+	uint64_t busy = 1;
+	for (uint32_t look = 0; busy != 0 && look < REST_LOOKS; look++) {
+		(void)exchange(
+			"GET /v1/anemone/stats HTTP/1.1\r\nHost: x\r\n\r\n",
+			response);
+		global = live_member(live_document(response), "global");
+		busy = live_integer(global, "slots_busy");
+	}
+	expect(busy == 0, "the engine comes to rest behind an answer");
+	return live_integer(global, "constraint_redraws");
 }
 
 static bool answered_with(const char *response, const char *status,
@@ -889,20 +903,51 @@ static int slow_request(void)
 }
 
 /* A client that leaves while its images are prepared, and a server that stops then, end the worker behind the image it
- * is at: neither waits for the rest of them. Stops the server. */
+ * is at: neither waits for the rest of them, and the request of the stopped one gets a 503. Stops the server. */
 static void test_images_left(struct running_server *running)
 {
+	static char response[RESPONSE_CAPACITY];
 	const struct timespec all = { SLOW_IMAGES_SECONDS, 0 };
 	context_text = "a request's client leaves its images";
 	expect(close(slow_request()) == 0, "closed");
 	(void)nanosleep(&all, NULL);
-	expect(atomic_load(&slow_plans) < SLOW_IMAGES,
+	expect(atomic_load(&slow_plans) < LEFT_IMAGES,
 	       "the worker leaves the rest of a closed connection's images");
 	context_text = "a server stops beside images";
 	const int descriptor = slow_request();
 	server_stopped(running);
-	expect(atomic_load(&slow_plans) < SLOW_IMAGES,
-	       "a stopping server waits for the image in hand alone");
+	expect(atomic_load(&slow_plans) < LEFT_IMAGES,
+	       "a stopping server ends the worker behind the image in hand, not behind the answers' last bytes");
+	(void)received(descriptor, response, sizeof(response));
+	expect(answered_with(response, "HTTP/1.1 503 ", CHAT_SERVER_STOPPING),
+	       "the request of the images is told that the server stops");
+	expect(descriptor < 0 || close(descriptor) == 0, "closed");
+}
+
+/* A request whose images are prepared as a step of another fails: it gets the engine's failure at once, not behind its
+ * images, and the server ends with it. */
+static void test_images_at_failure(struct running_server *running)
+{
+	static char response[RESPONSE_CAPACITY], request[REQUEST_CAPACITY];
+	context_text = "an engine fails beside images";
+	const int descriptor = slow_request();
+	test_serving_set_fault_position(0);
+	(void)exchange(
+		chat(request,
+		     "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"),
+		response);
+	(void)received(descriptor, response, sizeof(response));
+	expect(atomic_load(&slow_plans) < SLOW_IMAGES &&
+		       strncmp(response, "HTTP/1.1 500 ",
+			       strlen("HTTP/1.1 500 ")) == 0 &&
+		       strstr(response, CHAT_ENGINE_FAILED) != NULL,
+	       "the request of the images is told");
+	expect(pthread_join(running->thread, NULL) == 0 &&
+		       running->status == STATUS_DEVICE_ERROR,
+	       "the server ends with the failure");
+	expect(close(running->stop[0]) == 0 && close(running->stop[1]) == 0,
+	       "the pipe closed");
+	server_close(running->server);
 	expect(descriptor < 0 || close(descriptor) == 0, "closed");
 }
 
@@ -987,6 +1032,10 @@ int main(void)
 	options.image_processor = &slow;
 	if (server_started(&running, &options)) {
 		test_images_left(&running);
+	}
+	/* the last: the engine is done for */
+	if (server_started(&running, &options)) {
+		test_images_at_failure(&running);
 	}
 	test_serving_close();
 	tokenizer_close(tokenizer);

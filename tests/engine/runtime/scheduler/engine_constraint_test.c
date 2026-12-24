@@ -12,6 +12,8 @@
  *     does not fit runs again, but not the prompt's last, nor one on the path without a pipeline or drafts.
  *   - A model that hardly draws a fitting token: the engine ends the answer with STATUS_UNSUPPORTED after the tokens
  *     drawn again it allows.
+ *   - A row whose drawn token has a logit, and the tokens that fit none (their part of the vocabulary from a card at
+ *     fault): no token of it goes out, and the engine fails.
  *   - An answer a limit cuts, a cancel, and the commands refused: forced, past its end token, an end token not the
  *     model's, no logits. */
 #include <poll.h>
@@ -54,6 +56,8 @@
 #define FLAG_TURN 2u /* a path's first turn with row_logits_on_flag */
 #define PATH_TURNS \
 	4u /* a path's: with and without a reasoning part, with and without row_logits_on_flag */
+/* others_from: from there both draw ANSWER_LIMIT random bytes without an end token */
+#define LONG_FROM 21u
 #define WALKS 2u /* an answer_constraint's: where it stands, and the next */
 
 /* 'x' is no beginning of an object; "2x", "trie" and ",," stand where they cannot. What follows the object is the
@@ -110,6 +114,10 @@ static const struct path_shape {
 
 struct answer {
 	uint32_t tokens[MOST_ANSWER], count, kind;
+	/* of its final event: the status, the session's tokens, and the granules its slot holds then */
+	uint32_t status, held;
+	uint64_t granules;
+	uint32_t others_drawn; /* the tokens of the other sessions until then */
 };
 
 static int failures = 0;
@@ -118,6 +126,8 @@ static const uint32_t no_script[] = { TEST_SERVING_END_TOKEN };
 static const uint32_t *const scripts[] = { no_script };
 static struct json_constraint *object;
 static struct json_walk *walks[WALKS];
+/* where in the ordinary line the others' prompts begin, a slot further each */
+static uint32_t others_from;
 
 static void expect(bool condition, const char *what)
 {
@@ -224,7 +234,8 @@ static void commands_run(struct inference_engine *engine,
 			prompts[slot][index] =
 				(unsigned char)(slot == 0 ?
 							faulty[index] :
-							ordinary[(index + slot) %
+							ordinary[(index + slot +
+								  others_from) %
 								 (sizeof(ordinary) -
 								  1u)]);
 		const struct generation_command_record command = {
@@ -269,6 +280,15 @@ static void commands_run(struct inference_engine *engine,
 				       "the cancel");
 		} else {
 			own->kind = event.event_kind;
+			own->status = event.status;
+			own->held = event.session_token_count;
+			own->granules =
+				test_serving_pool_holds(event.request_tag - 1u);
+			for (uint32_t slot = 0; slot < slots; slot++)
+				own->others_drawn +=
+					&answers[slot] == own ?
+						0u :
+						answers[slot].count;
 			left--;
 		}
 	}
@@ -438,11 +458,12 @@ static void ends_run(const struct path_shape *shape)
 }
 
 /* A model that draws bytes at random under a schema that takes one text alone (an object's strings would take nearly
- * every byte): token after token is drawn again until the engine ends the answer; the next command is served. */
-static void unmet_run(void)
+ * every byte): token after token is drawn again until the engine ends the answer, beside the other slots' ordinary
+ * ones, which go on; the next commands are served, and the others' tokens are the same beside an ordinary answer. */
+static void unmet_run(const struct path_shape *shape)
 {
-	static const uint32_t never[] = { 'n', 'e', 'v', 'e', 'r' };
 	static const char schema[] = "{\"const\": \"" ONE_TEXT "\"}";
+	static struct answer answers[SLOTS], again[SLOTS], expected;
 	struct json_constraint_refusal refusal;
 	struct json_constraint *one_text = NULL;
 	expect(json_constraint_create(schema, sizeof(schema) - 1u, &one_text,
@@ -451,50 +472,25 @@ static void unmet_run(void)
 	struct json_walk *const walk = json_walk_create(one_text),
 				*const next = json_walk_create(one_text);
 	expect(walk != NULL && next != NULL, "its walks");
-	static struct answer answers[SLOTS], expected;
-	const struct path_shape *const shape = &shapes[ALONE];
 	struct answer_constraint constraint = constraint_made(false);
 	constraint.walk = walk;
 	constraint.next = next;
-	struct generation_command_record command = {
-		.new_token_ids = never,
-		.new_token_count = sizeof(never) / sizeof(never[0]),
-		.generated_token_limit = ANSWER_LIMIT,
-		.sampler_top_p = 1.0f,
-		.request_tag = 1,
-		.constraint = &constraint
-	};
-	(void)snprintf(context_text, sizeof(context_text), "never JSON");
+	(void)snprintf(context_text, sizeof(context_text), "never JSON, %s",
+		       shape->name);
 	(void)answer_expected(false, &expected);
 	struct inference_engine *engine = engine_opened(shape, 0);
-	int descriptor = -1;
-	if (engine == NULL ||
-	    engine_event_descriptor(engine, &descriptor) != STATUS_OK) {
-		test_serving_close();
-		json_walk_destroy(walk);
-		json_walk_destroy(next);
-		json_constraint_destroy(one_text);
-		return;
-	}
-	struct generation_event event = { 0 };
-	expect(engine_submit(engine, &command) == STATUS_OK,
-	       "a command is admitted");
-	for (bool is_final = false; !is_final;) {
-		struct pollfd poll_entry = { descriptor, POLLIN, 0 };
-		bool is_available = false;
-		if (poll(&poll_entry, 1, POLL_MILLISECONDS) != 1 ||
-		    engine_next_event(engine, &event, &is_available) !=
-			    STATUS_OK)
-			break;
-		is_final = is_available &&
-			   event.event_kind != GENERATION_EVENT_TOKEN;
-	}
+	others_from = LONG_FROM;
+	if (engine != NULL)
+		commands_run(engine, &constraint, shape->slots, ANSWER_LIMIT, 0,
+			     answers);
+	const struct answer *const unmet = &answers[0];
 	(void)printf(
-		"engine_constraint_test: never JSON: event %u, status %u, %u tokens, %u drawn again\n",
-		event.event_kind, event.status, constraint.tokens,
-		constraint.redraws);
-	expect(event.event_kind == GENERATION_EVENT_FAILED &&
-		       event.status == STATUS_UNSUPPORTED,
+		"engine_constraint_test: %s: event %u, status %u, %u tokens, %u drawn again, session of %u, %u tokens "
+		"beside it\n",
+		context_text, unmet->kind, unmet->status, constraint.tokens,
+		constraint.redraws, unmet->held, unmet->others_drawn);
+	expect(unmet->kind == GENERATION_EVENT_FAILED &&
+		       unmet->status == STATUS_UNSUPPORTED,
 	       "an answer that never fits ends, with a status of its own");
 	expect(constraint.redraws ==
 			       ANSWER_CONSTRAINT_FREE_REDRAWS +
@@ -502,17 +498,66 @@ static void unmet_run(void)
 					       ANSWER_CONSTRAINT_TOKENS_A_REDRAW &&
 		       constraint.tokens >= constraint.redraws,
 	       "after the redraws allowed");
-	constraint = constraint_made(false);
+	expect(unmet->held == PROMPT + constraint.tokens &&
+		       (!shape->has_pool || unmet->granules != 0),
+	       "the session keeps the rows of the answer so far");
+	uint32_t others_count = 0;
+	/* the front end's room for the next commands: what the idle slots hold */
+	for (uint32_t slot = 0;
+	     engine != NULL && shape->has_pool && slot < shape->slots; slot++)
+		expect(engine_session_drop(engine, slot) == STATUS_OK,
+		       "a slot taken back");
+	if (engine != NULL)
+		commands_run(engine, NULL, shape->slots, ANSWER_LIMIT, 0,
+			     again);
+	for (uint32_t slot = 1; slot < shape->slots; slot++) {
+		others_count += answers[slot].count;
+		expect(answers[slot].kind == again[slot].kind &&
+			       answers[slot].count == again[slot].count &&
+			       answers_equal(&answers[slot], &again[slot],
+					     again[slot].count),
+		       "the others' tokens are their own");
+	}
+	/* a growing pool pauses the youngest, the constrained one, until the others have ended */
+	expect(shape->slots == 1u || (unmet->others_drawn != 0 &&
+				      (shape->has_pool ||
+				       unmet->others_drawn < others_count)),
+	       "the others answer beside it and behind its end");
 	test_serving_close();
 	json_walk_destroy(walk);
 	json_walk_destroy(next);
 	json_constraint_destroy(one_text);
+	others_from = 0;
+	constraint = constraint_made(false);
 	engine = engine_opened(shape, PROMPT);
 	if (engine != NULL)
 		commands_run(engine, &constraint, shape->slots, ANSWER_LIMIT, 0,
 			     answers);
 	expect(answers_equal(&answers[0], &expected, expected.count),
 	       "a later answer is whole");
+	test_serving_close();
+}
+
+/* The prompt's last row draws a token that does not fit, a number; no column that fits is one. */
+static void numberless_run(void)
+{
+	static struct answer answers[SLOTS];
+	const struct path_shape *const shape = &shapes[ALONE];
+	(void)snprintf(context_text, sizeof(context_text),
+		       "fitting tokens without a number");
+	struct inference_engine *const engine = engine_opened(shape, PROMPT);
+	if (engine == NULL)
+		return;
+	struct answer_constraint constraint = constraint_made(false);
+	test_serving_set_numberless_rest(PROMPT - 1u);
+	commands_run(engine, &constraint, shape->slots, ANSWER_LIMIT, 0,
+		     answers);
+	expect(answers[0].count == 0 &&
+		       answers[0].kind == GENERATION_EVENT_FAILED &&
+		       constraint.redraws == 0,
+	       "no token without a number goes out");
+	expect(engine_failure(engine) == STATUS_DEVICE_ERROR,
+	       "the engine fails with the card");
 	test_serving_close();
 }
 
@@ -579,7 +624,12 @@ int main(void)
 	ends_run(&shapes[ALONE_DRAFTS]);
 	ends_run(&shapes[BESIDE_PIPELINE_DRAFTS]);
 	ends_run(&shapes[BESIDE_LANE_ROUND_STEPS]);
-	unmet_run();
+	unmet_run(&shapes[ALONE]);
+	unmet_run(&shapes[ALONE_DRAFTS]);
+	unmet_run(&shapes[BESIDE_PIPELINE_DRAFTS]);
+	unmet_run(&shapes[BESIDE_LANE_DRAFTS]);
+	unmet_run(&shapes[BESIDE_POOL]);
+	numberless_run();
 	refusals_run();
 	json_walk_destroy(walks[0]);
 	json_walk_destroy(walks[1]);
